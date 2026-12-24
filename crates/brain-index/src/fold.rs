@@ -169,6 +169,8 @@ fn fold(
     // Every lock is taken before the first copy, so a busy file leaves nothing behind.
     let mut sources = Vec::new();
     let mut unreadable = Vec::new();
+    // Whether the stub stands at the words' name, as the look below found it.
+    let mut words_stub = false;
     for l in legacy {
         let path = data.join(l.file);
         if damaged(data, &path)? {
@@ -186,19 +188,24 @@ fn fold(
         };
         match found(&conn).with_context(|| format!("reading {}", path.display()))? {
             Found::Records => sources.push((l, Some(conn))),
-            Found::Stub
-                if !folded.iter().any(|f| f == l.file) && has_records(&archive, l.file)? =>
-            {
-                sources.push((l, None));
+            Found::Stub => {
+                words_stub |= l.file == files::TRANSCRIPTS;
+                if !folded.iter().any(|f| f == l.file) && has_records(&archive, l.file)? {
+                    sources.push((l, None));
+                }
             }
-            Found::Stub | Found::Nothing => {}
+            Found::Nothing => {}
         }
     }
+    // Once an upgrade has begun, finished or not, only an earlier release, or a hand, leaves
+    // anything but the stub at the words' name, nothing included: a reset cut short there leaves
+    // no file at all.
+    let ran = archive.is_dir() && !words_stub;
     // A record found gone, whether or not a copy took its place.
     let gone = legacy
         .iter()
         .any(|l| data.join(files::lost(l.file)).exists());
-    if sources.is_empty() && unreadable.is_empty() && !gone {
+    if sources.is_empty() && unreadable.is_empty() && !gone && !ran {
         return Ok(Held::default());
     }
 
@@ -306,6 +313,43 @@ fn fold(
     if !all_read {
         shut(&tx)?;
     }
+    // Whether `cache.db` has yet to be given what the copies hold.
+    let words_owed = meta(&tx, "legacy_folded")?.is_none();
+    let live = sources
+        .iter()
+        .any(|(l, lock)| l.file == files::TRANSCRIPTS && lock.is_some());
+    // No stub and no records at the words' name, where an earlier release ran, the words are
+    // still owed or the file cannot be read: what it held is not to be had. What that release
+    // reset is recorded nowhere, and the newest copy may be from before the reset.
+    let no_store = !words_stub
+        && !live
+        && (ran || words_owed || unreadable.iter().any(|l| l.file == files::TRANSCRIPTS));
+    if no_store && newest(&archive, files::TRANSCRIPTS)?.is_some() {
+        sessions::fence_reset(&tx, now)?;
+    }
+    let aside = if ran || live || no_store {
+        sessions::copy_words_aside(data, now)?
+    } else {
+        None
+    };
+    if let Some((_, path)) = &aside {
+        written.push(path.clone());
+        let name = path.file_name().context("a store has a name")?;
+        // One under the name of a store the person removed says the same words again.
+        store::unsay(&tx, store::LEGACY_WRITTEN)?;
+        say(
+            &tx,
+            "main",
+            store::LEGACY_WRITTEN,
+            &format!(
+                "brain set aside what past sessions had said, since an earlier release of brain \
+                 may have run again and reset some of it. Past sessions whose files are gone will \
+                 not be found by search: they are kept in {} in brain's data folder until you \
+                 remove it, and what you delete is still taken out of it.",
+                name.display()
+            ),
+        )?;
+    }
     let today = now.to_zoned(TimeZone::system()).date();
     let lost = gone
         || (upgraded && new)
@@ -337,11 +381,19 @@ fn fold(
     // As every change to a fence does, so a mirror without what was added never counts as whole.
     // A cache that cannot be written is left to the writer start that rechecks it, and one that
     // is there is owed its copy until then. With none there is no mark to go stale.
-    let cache = data.join(files::CACHE);
-    if cache.exists() {
+    let path = data.join(files::CACHE);
+    if path.exists() {
         sessions::owe_mirror(data);
     }
-    if let Ok(cache) = db::open_copy(&cache) {
+    // What this run changed is not in a cache still owed the words: it takes the copies beside
+    // what it holds, words past sessions said since an upgrade before this one too. Before the
+    // commit, so a cut fold, done again, still leaves it to take them. One SQLite cannot read is
+    // cleared first.
+    if words_owed && path.exists() && !copies::unreadable(&path) {
+        let cache = db::open_copy(&path).context("opening cache.db")?;
+        untake(&cache).context("telling cache.db it lacks the copies made now")?;
+    }
+    if let Ok(cache) = db::open_copy(&path) {
         let _ = sessions::unmark(&cache);
     }
     abort_at("fold-before-commit");
@@ -351,6 +403,11 @@ fn fold(
         db::seal(conn, &target, &brain_db)?;
     }
     written.clear();
+    // Once `brain.db` says where they are.
+    if let Some((cache, _)) = aside {
+        abort_at("words-aside-committed");
+        sessions::drop_words(&cache)?;
+    }
     abort_at("fold-committed");
     for l in unreadable {
         copies::move_aside_existing(data, l.file, now)?;
@@ -696,6 +753,14 @@ pub(crate) fn has_taken(cache: &Connection) -> rusqlite::Result<bool> {
     Ok(db::has_table(cache, "meta")? && meta(cache, TAKEN_COPIES)?.is_some())
 }
 
+/// Takes away the mark that `cache` holds what the copies of the old files gave.
+fn untake(cache: &Connection) -> rusqlite::Result<()> {
+    if db::has_table(cache, "meta")? {
+        cache.execute("DELETE FROM meta WHERE key = ?1", [TAKEN_COPIES])?;
+    }
+    Ok(())
+}
+
 pub(crate) fn mark_taken(cache: &Connection) -> rusqlite::Result<()> {
     cache.execute(
         "INSERT OR REPLACE INTO meta(key, value) VALUES (?1, '1')",
@@ -726,7 +791,7 @@ fn add_copies(data: &Path, idx: &mut Index, extra: &[ExtraFold<'_>]) -> anyhow::
         let path = bring_up(data, &l, &whole)?;
         if l.file == files::TRANSCRIPTS {
             // Before a word of it is in the file being built, which a cut run leaves.
-            sessions::take_out(&db::open_copy(&path)?, &truth, "")?;
+            sessions::take_out_of_copy(&db::open_copy(&path)?, &truth)?;
         }
         db::attach(&idx.conn, &path, &schema(i), l.steps)?;
         add(&idx.conn, &schema(i), &l)?;

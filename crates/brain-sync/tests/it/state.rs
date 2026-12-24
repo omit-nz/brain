@@ -2,6 +2,8 @@
 //! off, and the refusals that stop a log.
 
 use std::path::Path;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use brain_sync::state::{MIGRATIONS, STOP_AFTER, State};
 use brain_wire::{Entry, Head, Id, Wire};
@@ -330,6 +332,61 @@ fn the_write_ahead_log_is_emptied_of_a_deleted_path_or_the_caller_is_told() {
     );
     reader.execute_batch("COMMIT").unwrap();
     state.forget_wal().unwrap();
+    assert!(
+        !wal_text(dir.path())
+            .windows(marker.len())
+            .any(|w| w == marker)
+    );
+}
+
+/// Whether a checkpoint of the file behind `conn` answered busy.
+fn checkpoint_busy(conn: &Connection, mode: &str) -> bool {
+    conn.query_row(&format!("PRAGMA wal_checkpoint({mode})"), [], |r| {
+        r.get::<_, i64>(0)
+    })
+    .unwrap()
+        != 0
+}
+
+/// Starts a checkpoint of `path` that is still running when this returns, and lasts until
+/// `reader` ends half a second later.
+fn hold_checkpoint(path: &Path, reader: Connection) -> JoinHandle<()> {
+    let other = Connection::open(path).unwrap();
+    let probe = Connection::open(path).unwrap();
+    let checkpoint = std::thread::spawn(move || while checkpoint_busy(&other, "TRUNCATE") {});
+    // A passive checkpoint waits for nothing, so it is busy only once the other one runs.
+    while !checkpoint_busy(&probe, "PASSIVE") {}
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(500));
+        drop(reader);
+        checkpoint.join().unwrap();
+    })
+}
+
+/// SQLite answers busy at once, past the busy handler, while another checkpoint runs.
+#[test]
+fn forget_wal_waits_out_another_checkpoint() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = open(dir.path());
+    let marker = b"PLAINTEXT-MARKER-OF-A-PATH";
+    state
+        .set_folder(LOG, Path::new("/notes/PLAINTEXT-MARKER-OF-A-PATH"))
+        .unwrap();
+    let path = dir.path().join("sync.db");
+    let reader = Connection::open(&path).unwrap();
+    reader
+        .execute_batch("BEGIN; SELECT count(*) FROM folders;")
+        .unwrap();
+    state.forget_folder(LOG).unwrap();
+    let held = hold_checkpoint(&path, reader);
+    let started = Instant::now();
+
+    let done = state.forget_wal();
+
+    // Sooner than the busy timeout: it asked again, and stopped once the log was clear.
+    assert!(started.elapsed() < Duration::from_secs(5));
+    held.join().unwrap();
+    done.unwrap();
     assert!(
         !wal_text(dir.path())
             .windows(marker.len())

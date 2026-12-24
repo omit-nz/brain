@@ -4,7 +4,7 @@
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex, PoisonError};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context, bail, ensure};
 use brain_platform::clock::{Clock, SystemClock};
@@ -16,7 +16,9 @@ use brain_platform::shared_memory::system_calls;
 use rusqlite::backup::{Backup, StepResult};
 use rusqlite::config::DbConfig;
 use rusqlite::functions::FunctionFlags;
-use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, TransactionBehavior, ffi};
+use rusqlite::{
+    Connection, ErrorCode, OpenFlags, OptionalExtension, TransactionBehavior, ffi, params,
+};
 
 mod keyed;
 pub use keyed::open_keyed;
@@ -624,29 +626,115 @@ fn drop_earlier_copies(path: &Path) -> anyhow::Result<()> {
 
 pub(crate) const BUSY_MS: u64 = 5000;
 
-/// Writes `schema`'s WAL into its database and empties it, so rows deleted with secure_delete
-/// leave no copy in it. Best effort: a reader still holding an older snapshot keeps the WAL, and
-/// the next call empties it.
-pub fn forget_wal(conn: &Connection, schema: &str) -> anyhow::Result<()> {
-    wal_emptied(conn, schema).map(drop)
-}
+/// The key of `meta` that says a log still holds what was removed.
+const LOG_OWED: &str = "log_owed";
 
-/// `forget_wal`, saying whether the WAL is empty: false when a reader still holding an older
-/// snapshot kept it, with whatever text deleted rows left in it.
-pub fn wal_emptied(conn: &Connection, schema: &str) -> anyhow::Result<bool> {
-    let busy: i64 = conn.query_row(
-        &format!("PRAGMA \"{schema}\".wal_checkpoint(TRUNCATE)"),
-        [],
+/// The file that says it for the database of `schema`, where its `meta` cannot: writing that needs
+/// the write lock. None for one held in memory.
+fn owed_file(conn: &Connection, schema: &str) -> rusqlite::Result<Option<PathBuf>> {
+    let file: String = conn.query_row(
+        "SELECT file FROM pragma_database_list WHERE name = ?1",
+        [schema],
         |r| r.get(0),
     )?;
-    Ok(busy == 0)
+    Ok((!file.is_empty()).then(|| PathBuf::from(format!("{file}.log-owed"))))
+}
+
+/// `clear_log` of `schema`'s log, after rows were deleted with secure_delete; false when another
+/// connection keeps it. That log is owed: its `meta` says so until a later call empties it, or
+/// a file beside it where `meta` cannot be written. Neither failing stops what follows a removal.
+pub fn forget_wal(conn: &Connection, schema: &str) -> anyhow::Result<bool> {
+    let sql = format!("PRAGMA \"{schema}\".wal_checkpoint(TRUNCATE)");
+    let file = owed_file(conn, schema)?;
+    // What another call comes to owe from here on is not this one's to clear: only the mark and
+    // the file seen before the log is emptied. There may be no `meta` to hold a mark.
+    let seen: Option<String> = conn
+        .query_row(
+            &format!("SELECT value FROM \"{schema}\".meta WHERE key = ?1"),
+            [LOG_OWED],
+            |r| r.get(0),
+        )
+        .ok();
+    let filed = file.as_ref().is_some_and(|file| file.exists());
+    let emptied = truncate(conn, &sql)?;
+    // A test has another call owe a log here.
+    wait_at_gate("BRAIN_TEST_EMPTIED_GATE");
+    let said = if emptied {
+        conn.execute(
+            &format!("DELETE FROM \"{schema}\".meta WHERE key = ?1 AND value IS ?2"),
+            params![LOG_OWED, seen],
+        )
+    } else {
+        eprintln!(
+            "brain: another connection keeps a log, so what was removed may still be in it; a \
+             later pass tries again"
+        );
+        // A value of its own, so a call that saw an earlier mark leaves this one.
+        conn.execute(
+            &format!(
+                "INSERT OR REPLACE INTO \"{schema}\".meta(key, value)
+                 VALUES (?1, hex(randomblob(8)))"
+            ),
+            [LOG_OWED],
+        )
+    };
+    if let Some(file) = file {
+        let noted = match &said {
+            _ if emptied && filed => remove(&file),
+            _ if emptied => Ok(()),
+            Err(_) => ensure_private_file(
+                file.parent().context("a database is in a folder")?,
+                Path::new(file.file_name().context("a database has a name")?),
+            ),
+            Ok(_) => Ok(()),
+        };
+        if let Err(e) = noted {
+            eprintln!("brain: could not record whether a log is owed: {e}");
+        }
+    }
+    Ok(emptied)
+}
+
+/// Whether `forget_wal` left the log of `schema` holding what was removed.
+pub(crate) fn log_owed(conn: &Connection, schema: &str) -> rusqlite::Result<bool> {
+    if owed_file(conn, schema)?.is_some_and(|file| file.exists()) {
+        return Ok(true);
+    }
+    // A file only other namespaces made has nowhere to have said it.
+    let meta = format!("SELECT count(*) FROM \"{schema}\".sqlite_master WHERE name = 'meta'");
+    if conn.query_row(&meta, [], |r| r.get::<_, i64>(0))? == 0 {
+        return Ok(false);
+    }
+    conn.query_row(
+        &format!("SELECT EXISTS (SELECT 1 FROM \"{schema}\".meta WHERE key = ?1)"),
+        [LOG_OWED],
+        |r| r.get(0),
+    )
 }
 
 /// Folds the log into the file behind `conn` and empties it; false when another connection kept
-/// it, and with it the pages of what was deleted. Nothing happens in rollback mode.
-pub(crate) fn clear_log(conn: &Connection) -> rusqlite::Result<bool> {
-    let busy: i64 = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
-    Ok(busy == 0)
+/// it, and with it the pages of what was deleted. Nothing happens in rollback mode. While another
+/// connection checkpoints, SQLite answers busy at once, past the busy handler, so it is asked
+/// again until the connection's own busy timeout is spent.
+pub fn clear_log(conn: &Connection) -> rusqlite::Result<bool> {
+    truncate(conn, "PRAGMA wal_checkpoint(TRUNCATE)")
+}
+
+fn truncate(conn: &Connection, checkpoint: &str) -> rusqlite::Result<bool> {
+    let waits: u32 = conn.query_row("PRAGMA busy_timeout", [], |r| r.get(0))?;
+    let until = Instant::now() + Duration::from_millis(waits.into());
+    let emptied = loop {
+        // The busy handler waits only what is left, so the two waits are not added up.
+        conn.busy_timeout(until.saturating_duration_since(Instant::now()))?;
+        match conn.query_row(checkpoint, [], |r| r.get::<_, i64>(0)) {
+            Ok(busy) if busy != 0 && Instant::now() < until => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            done => break done.map(|busy| busy == 0),
+        }
+    };
+    conn.busy_timeout(Duration::from_millis(waits.into()))?;
+    emptied
 }
 
 /// Switching to WAL takes an exclusive lock, and SQLite answers a second connection switching at

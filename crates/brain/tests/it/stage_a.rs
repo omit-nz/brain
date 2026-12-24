@@ -123,11 +123,118 @@ fn a_lost_hours_record_is_brought_back_by_a_writers_start() {
     }
 }
 
+/// The steps back know a stub by bytes no record that quotes its words holds. A release after the
+/// first with `brain.db` walks no way back, so what a stub is made of is held here.
+#[test]
+fn the_way_back_knows_a_stub_by_sight() {
+    let steps = include_str!("../../../../docs/going-back.md");
+    let pattern = "triggermeta_insertedmeta[C]REATE TRIGGER meta_inserted";
+    let sight = pattern.replace("[C]", "C");
+    assert_eq!(steps.matches(&format!("grep -qs '{pattern}'")).count(), 2);
+    assert!(
+        !steps.contains(&sight),
+        "a record that quotes the page must not be taken for a stub"
+    );
+    let h = Home::new();
+    h.init();
+    fs::remove_dir_all(h.home.path().join("data")).unwrap();
+    hours(&data(&h).join(files::HOURS));
+    h.run(&["index"]);
+    for name in [
+        files::STORE,
+        files::HOURS,
+        files::TRANSCRIPTS,
+        files::ACTIVITY,
+        files::VERDICTS,
+        files::INDEX_2,
+    ] {
+        let stub = fs::read(data(&h).join(name)).unwrap();
+        assert!(
+            stub.windows(sight.len()).any(|w| w == sight.as_bytes()),
+            "{name}"
+        );
+    }
+}
+
+/// The sh block under `heading` of `docs/going-back.md`, which is what a person runs.
+#[cfg(unix)]
+fn steps_under(heading: &str) -> &'static str {
+    let doc = include_str!("../../../../docs/going-back.md");
+    let under = doc.split_once(&format!("\n## {heading}\n")).unwrap().1;
+    let code = under.split_once("\n```sh\n").unwrap().1;
+    code.split_once("\n```\n").unwrap().0
+}
+
+/// The steps for coming forward, cut once the log was moved and before its database, keep the two
+/// together when run again; and they take no name a record or a log already has.
+#[cfg(unix)]
+#[test]
+fn coming_forward_again_keeps_a_record_with_its_log() {
+    let second = 1_700_000_000;
+    let aside = |second: u64, end: &str| format!("{}.unreadable-{second}{end}", files::BRAIN);
+    let steps = steps_under("Coming forward again");
+    // A run cut as it comes to the database, its logs moved.
+    let cut = format!("mv() {{ [ \"$1\" != brain.db ] || exit 7; command mv \"$@\"; }}\n{steps}");
+    let run = |data: &Path, steps: &str| {
+        std::process::Command::new("sh")
+            .args(["-c", steps, "sh"])
+            .arg(data)
+            .status()
+            .unwrap()
+    };
+    let folder = || {
+        let data = tempfile::tempdir().unwrap();
+        fs::create_dir(data.path().join(files::LEGACY_ARCHIVE)).unwrap();
+        let brain = fs::File::create(data.path().join(files::BRAIN)).unwrap();
+        brain
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(second))
+            .unwrap();
+        fs::write(data.path().join("brain.db-wal"), "current log").unwrap();
+        data
+    };
+
+    let data = folder();
+    let data = data.path();
+    // The archive holds a record set aside under this database's own second.
+    fs::write(
+        data.join(files::LEGACY_ARCHIVE).join(aside(second, "")),
+        "held",
+    )
+    .unwrap();
+    assert_eq!(run(data, &cut).code(), Some(7));
+    assert!(run(data, steps).success());
+    assert!(data.join(aside(second + 1, "")).exists());
+    let log = fs::read_to_string(data.join(aside(second + 1, "-wal"))).unwrap();
+    assert_eq!(log, "current log");
+
+    // A log with no database, as a set aside of brain's own cut short leaves one: the current
+    // record is never put beside it, and it is not written over.
+    for orphan in [100, second] {
+        let data = folder();
+        let data = data.path();
+        fs::write(data.join(aside(orphan, "-wal")), "an older log").unwrap();
+        assert!(run(data, steps).success());
+        let left = fs::read_to_string(data.join(aside(orphan, "-wal"))).unwrap();
+        assert_eq!(left, "an older log", "{orphan}");
+        assert!(!data.join(aside(orphan, "")).exists(), "{orphan}");
+    }
+}
+
 /// `brain setup` answering no to what agents said.
 fn setup_says_no(h: &Home) {
     let out = setup(h, &["--me", "Ann Example", "--agent-sessions", "off"], "");
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "{err}");
+}
+
+/// An empty words store as an earlier release makes it at `path`.
+pub(crate) fn words_store(path: &Path) {
+    let steps = brain_index::sessions::LEGACY_SESSIONS_MIGRATIONS;
+    released(
+        path,
+        steps,
+        "UPDATE meta SET value = '2' WHERE key = 'schema_version';",
+    );
 }
 
 /// A words store as an earlier release left it at `path`, holding one thing an agent said.

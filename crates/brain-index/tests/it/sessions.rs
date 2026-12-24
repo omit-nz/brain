@@ -1,5 +1,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use brain_index::db::{self, Durability};
 use brain_index::files;
@@ -48,14 +49,11 @@ fn ready() -> tempfile::TempDir {
     for migrations in [store::MIGRATIONS, BRAIN_SESSIONS_MIGRATIONS] {
         drop(db::open(&brain, migrations, Durability::Full).unwrap());
     }
-    drop(
-        db::open(
-            &dir.path().join(files::CACHE),
-            CACHE_SESSIONS_MIGRATIONS,
-            Durability::Normal,
-        )
-        .unwrap(),
-    );
+    // One file holds the index and what was said, as a writer's start makes it.
+    for migrations in [db::INDEX_MIGRATIONS, CACHE_SESSIONS_MIGRATIONS] {
+        let cache = dir.path().join(files::CACHE);
+        drop(db::open(&cache, migrations, Durability::Normal).unwrap());
+    }
     fs::write(dir.path().join(files::BRAIN_MADE), "").unwrap();
     dir
 }
@@ -677,6 +675,34 @@ fn agent_rows_give_no_title_and_drop_apart() {
     assert_eq!(left[0].title.as_deref(), Some("Glazes"));
 }
 
+/// The rows are gone at the first try, so the next finds none to take and must not say done.
+#[test]
+fn a_repeated_drop_of_agents_still_says_the_log_is_kept() {
+    let mut t = Store::new();
+    let mut said = ex("a1", "s1", 20, "the qzvx7word from an agent");
+    said.agent = true;
+    t.take("s1/agent.jsonl", vec![said]);
+    t.take("s2.jsonl", vec![ex("u1", "s2", 20, "an unrelated line")]);
+    let reader = sql(t.dir.path(), files::CACHE);
+    reader
+        .execute_batch("BEGIN; SELECT count(*) FROM session_exchanges")
+        .unwrap();
+
+    for (attempt, dropped) in [("first", 1), ("again", 0)] {
+        let gone = t.s.set_agents(false).unwrap();
+        assert_eq!(
+            (gone.exchanges, gone.log_kept),
+            (dropped, true),
+            "{attempt}"
+        );
+        assert!(t.holds("qzvx7word"), "{attempt}");
+    }
+
+    drop(reader);
+    assert!(!t.s.set_agents(false).unwrap().log_kept);
+    assert!(!t.holds("qzvx7word"));
+}
+
 fn said_by_agent(t: &mut Store) {
     t.s.set_agents(true).unwrap();
     let mut said = ex("a1", "s1", 20, "glaze briefing for an agent");
@@ -747,6 +773,19 @@ fn what_agents_said_stays_until_they_are_unticked() {
     t.s.skip(Path::new("/elsewhere")).unwrap();
 
     assert_eq!(t.find("glaze").len(), 1);
+}
+
+/// A pass with nothing past the window has nothing to empty the log for.
+#[test]
+fn a_prune_with_nothing_old_leaves_the_log() {
+    let mut t = Store::new();
+    t.take("a.jsonl", vec![ex("u1", "s1", 20, "glaze shelf")]);
+    let log = t.path().join(format!("{}-wal", files::CACHE));
+    assert!(fs::metadata(&log).unwrap().len() > 0);
+
+    assert_eq!(t.s.prune(at(28)).unwrap(), 0);
+
+    assert!(fs::metadata(&log).unwrap().len() > 0);
 }
 
 /// What agents said is read under one choice and written under the same, or not at all.
@@ -1362,6 +1401,291 @@ fn a_delete_takes_a_fork_copy_set_aside_before() {
             refused: 1
         }
     );
+}
+
+/// The days of the one day `on`, in `folders`.
+fn on_day(on: i8, folders: &[&str]) -> Which {
+    Which::Days {
+        from: day(on),
+        to: day(on),
+        folders: folders.iter().map(PathBuf::from).collect(),
+    }
+}
+
+/// An exchange under another id that holds the record `record`, as a fork's copy does.
+fn copy_of(record: &str, uuid: &str, session: &str) -> Exchange {
+    Exchange {
+        records: vec![record.into()],
+        ..ex(uuid, session, 21, "glaze shelf copied")
+    }
+}
+
+/// A store as the reset of an earlier release left it under `ASIDE`, its tables unprefixed.
+fn reset_by_an_earlier_release(data: &Path, rows: &[(&str, &str, &str)]) {
+    let conn = db::open(
+        &data.join(ASIDE),
+        LEGACY_SESSIONS_MIGRATIONS,
+        Durability::Normal,
+    )
+    .unwrap();
+    let said = at(20).as_millisecond();
+    for (uuid, session, record) in rows {
+        conn.execute(
+            "INSERT INTO exchanges(uuid, session, cwd, at, until, agent, text)
+             VALUES (?1, ?2, '/work/kiln', ?3, ?3, 0, 'the qzvx7word shelf')",
+            rusqlite::params![uuid, session, said],
+        )
+        .unwrap();
+        let id = conn.last_insert_rowid();
+        conn.execute(
+            "INSERT INTO records VALUES (?1, ?2, 1)",
+            rusqlite::params![id, record],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO seen VALUES (?1, ?2)",
+            rusqlite::params![id, session],
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn a_delete_counts_a_store_an_earlier_release_set_aside() {
+    for which in [Which::Session("s1".into()), on_day(20, &[])] {
+        let mut t = Store::new();
+        reset_by_an_earlier_release(t.dir.path(), &[("u1", "s1", "u1")]);
+        let seen = t.s.preview(&which, &Default::default()).unwrap();
+        assert_eq!((seen.exchanges, &*seen.sessions), (1, &["s1".into()][..]));
+        let gone = t.s.delete(&which, &Default::default(), at(28)).unwrap();
+        assert_eq!((gone.exchanges, &*gone.sessions), (1, &["s1".into()][..]));
+        assert!(!t.holds("qzvx7word"), "{which:?}");
+    }
+}
+
+/// The record ids a session's file gives name a copy in such a store too.
+#[test]
+fn a_delete_counts_a_copy_in_a_store_an_earlier_release_set_aside() {
+    let t = Store::new();
+    reset_by_an_earlier_release(t.dir.path(), &[("u9", "s2", "r1")]);
+    let gone = ["r1".to_string()].into();
+    let seen = t.s.preview(&Which::Session("s1".into()), &gone).unwrap();
+    assert_eq!((seen.exchanges, &*seen.sessions), (1, &["s2".into()][..]));
+}
+
+#[test]
+fn a_preview_names_a_held_store_set_aside_and_a_delete_by_days_refuses() {
+    let mut t = Store::new();
+    t.take("a.jsonl", vec![ex("u1", "s1", 20, "glaze shelf")]);
+    t.s.set_aside(&t.path().join(ASIDE)).unwrap();
+    t.s.set_switch(Switch::On).unwrap();
+    t.take("b.jsonl", vec![ex("u2", "s2", 20, "glaze kiln")]);
+    let held = sql(t.dir.path(), ASIDE);
+    held.execute_batch("PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE; COMMIT")
+        .unwrap();
+
+    let seen = t.s.preview(&on_day(20, &[]), &Default::default()).unwrap();
+    assert_eq!((seen.exchanges, &*seen.unread), (1, &[ASIDE.into()][..]));
+    let done = t.s.delete(&on_day(20, &[]), &Default::default(), at(28));
+
+    let said = format!("{:#}", done.expect_err("deleted over a held store"));
+    assert!(said.contains("nothing was deleted"), "{said}");
+    assert!(said.contains("what was said in those days"), "{said}");
+    assert_eq!(t.find("glaze").len(), 1);
+}
+
+/// A damaged store no retry mends is named, and the rest is deleted.
+#[test]
+fn a_delete_names_a_damaged_store_set_aside_and_takes_the_rest() {
+    let mut t = Store::new();
+    t.take("a.jsonl", vec![ex("u1", "s1", 20, "glaze shelf")]);
+    fs::write(t.path().join(ASIDE), "not a database ".repeat(400)).unwrap();
+
+    let seen = t.s.preview(&on_day(20, &[]), &Default::default()).unwrap();
+    assert_eq!((seen.exchanges, &*seen.unread), (1, &[ASIDE.into()][..]));
+    let gone =
+        t.s.delete(&on_day(20, &[]), &Default::default(), at(28))
+            .unwrap();
+
+    assert_eq!((gone.exchanges, &*gone.unread), (1, &[ASIDE.into()][..]));
+    assert!(t.find("glaze").is_empty());
+}
+
+/// A fork read since its session was set aside is counted by the records held there.
+#[test]
+fn a_delete_counts_a_fork_by_the_records_of_a_store_set_aside() {
+    let mut t = Store::new();
+    t.take("a.jsonl", vec![ex("u1", "s1", 20, "glaze shelf")]);
+    t.s.set_aside(&t.path().join(ASIDE)).unwrap();
+    t.s.set_switch(Switch::On).unwrap();
+    t.take("fork.jsonl", vec![copy_of("u1", "u9", "s2")]);
+    let which = Which::Session("s1".into());
+
+    let seen = t.s.preview(&which, &Default::default()).unwrap();
+    assert_eq!(seen.sessions, ["s1", "s2"]);
+    let gone = t.s.delete(&which, &Default::default(), at(28)).unwrap();
+
+    assert_eq!((gone.exchanges, &*gone.sessions), (2, &*seen.sessions));
+}
+
+/// And one set aside is counted by the records held live.
+#[test]
+fn a_delete_counts_a_fork_set_aside_by_the_records_held_live() {
+    let mut t = Store::new();
+    t.take("fork.jsonl", vec![copy_of("u1", "u9", "s2")]);
+    t.s.set_aside(&t.path().join(ASIDE)).unwrap();
+    t.s.set_switch(Switch::On).unwrap();
+    t.take("a.jsonl", vec![ex("u1", "s1", 20, "glaze shelf")]);
+
+    let seen =
+        t.s.preview(&Which::Session("s1".into()), &Default::default())
+            .unwrap();
+
+    assert_eq!(
+        (seen.exchanges, &*seen.sessions),
+        (2, &["s1".into(), "s2".into()][..])
+    );
+}
+
+/// A delete by days and folder learns the records of words only a store set aside holds, so a
+/// copy met later in another folder is not read.
+#[test]
+fn a_delete_by_days_refuses_a_copy_of_words_only_set_aside() {
+    let mut t = Store::new();
+    t.take("a.jsonl", vec![ex("u1", "s1", 20, "glaze shelf")]);
+    t.s.set_aside(&t.path().join(ASIDE)).unwrap();
+    t.s.set_switch(Switch::On).unwrap();
+
+    t.s.delete(&on_day(20, &["/work/kiln"]), &Default::default(), at(28))
+        .unwrap();
+
+    let elsewhere = Exchange {
+        cwd: Some("/work/shed".into()),
+        ..ex("u1", "s2", 21, "glaze shelf")
+    };
+    assert_eq!(
+        t.take("fork.jsonl", vec![elsewhere]),
+        Taken::Read {
+            stored: 0,
+            refused: 1
+        }
+    );
+}
+
+/// Leaves each of `indexes` of the database at `path` reading an empty tree, the rows as they
+/// were.
+fn stale(path: &Path, indexes: &[&str]) {
+    let c = Connection::open(path).unwrap();
+    for (n, index) in indexes.iter().enumerate() {
+        c.execute_batch(&format!(
+            "CREATE TABLE bare{n}(x); INSERT INTO bare{n} VALUES ('other');
+             CREATE INDEX bare{n}_x ON bare{n}(x);
+             PRAGMA writable_schema = ON;
+             UPDATE sqlite_master SET rootpage =
+                 (SELECT sum(rootpage) FROM sqlite_master WHERE name IN ('{index}', 'bare{n}_x'))
+                 - rootpage
+             WHERE name IN ('{index}', 'bare{n}_x');
+             PRAGMA writable_schema = RESET;"
+        ))
+        .unwrap();
+    }
+}
+
+/// An index of a store set aside that is out of step with its rows hides nothing from a count,
+/// which also says whose traces and hook files a delete clears.
+#[test]
+fn a_delete_counts_past_a_stale_index_of_a_store_set_aside() {
+    let mut t = Store::new();
+    t.take("fork.jsonl", vec![ex("u1", "s2", 20, "glaze shelf")]);
+    t.take("a.jsonl", vec![ex("u1", "s1", 20, "glaze shelf")]);
+    let aside = t.path().join(ASIDE);
+    t.s.set_aside(&aside).unwrap();
+    stale(
+        &aside,
+        &[
+            "sqlite_autoindex_session_seen_1",
+            "session_seen_session",
+            "sqlite_autoindex_session_records_1",
+        ],
+    );
+    // Statistics that call the index of `seen` the smaller read, so SQLite takes it unless told
+    // not to.
+    Connection::open(&aside)
+        .unwrap()
+        .execute_batch(
+            "ANALYZE sqlite_master;
+             INSERT INTO sqlite_stat1 VALUES
+                 ('session_seen', 'sqlite_autoindex_session_seen_1', '1000 2 1 sz=2'),
+                 ('session_seen', NULL, '1000 sz=200');",
+        )
+        .unwrap();
+    let both: Vec<String> = vec!["s1".into(), "s2".into()];
+
+    for (session, records) in [("s1", None), ("s2", None), ("s9", Some("u1"))] {
+        let gone = records.map(String::from).into_iter().collect();
+        let seen = t.s.preview(&Which::Session(session.into()), &gone).unwrap();
+        assert_eq!(
+            (seen.exchanges, &seen.sessions),
+            (1, &both),
+            "{session} {records:?}"
+        );
+    }
+    let gone =
+        t.s.delete(&Which::Session("s1".into()), &Default::default(), at(28))
+            .unwrap();
+    assert_eq!((gone.exchanges, &gone.sessions), (1, &both));
+}
+
+/// A damaged store set aside, which stops no delete, does not hide a kept one that does.
+#[test]
+fn a_preview_names_a_held_kept_store_beside_a_damaged_one_set_aside() {
+    let mut t = Store::new();
+    t.take("a.jsonl", vec![ex("u1", "s1", 20, "glaze shelf")]);
+    fs::write(t.path().join(ASIDE), "not a database ".repeat(400)).unwrap();
+    let archive = t.path().join(files::LEGACY_ARCHIVE);
+    fs::create_dir(&archive).unwrap();
+    let kept = archive.join(format!("{}.1", files::TRANSCRIPTS));
+    let held = Connection::open(&kept).unwrap();
+    held.execute_batch(
+        "CREATE TABLE seen(exchange INTEGER, session TEXT);
+         CREATE TABLE records(exchange INTEGER, record TEXT);
+         PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE; COMMIT",
+    )
+    .unwrap();
+    let which = Which::Session("s1".into());
+
+    let seen = t.s.preview(&which, &Default::default()).unwrap();
+
+    let kept = kept.display().to_string();
+    assert!(
+        seen.unread.len() == 2 && seen.unread.iter().any(|u| u.contains(&kept)),
+        "{:?}",
+        seen.unread
+    );
+    assert!(t.s.delete(&which, &Default::default(), at(28)).is_err());
+}
+
+/// A delete changes no file through a link, so it neither counts one nor says it took from it.
+#[cfg(unix)]
+#[test]
+fn a_delete_names_a_linked_store_set_aside_and_takes_nothing_from_it() {
+    let mut t = Store::new();
+    t.take("a.jsonl", vec![ex("u1", "s1", 20, "the qzvx7word shelf")]);
+    let aside = t.path().join(ASIDE);
+    t.s.set_aside(&aside).unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let moved = elsewhere.path().join("moved.db");
+    fs::rename(&aside, &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, &aside).unwrap();
+    let which = Which::Session("s1".into());
+
+    let seen = t.s.preview(&which, &Default::default()).unwrap();
+    assert_eq!((seen.exchanges, &*seen.unread), (0, &[ASIDE.into()][..]));
+    let gone = t.s.delete(&which, &Default::default(), at(28)).unwrap();
+
+    assert_eq!((gone.exchanges, &*gone.unread), (0, &[ASIDE.into()][..]));
+    assert!(gone.sessions.is_empty(), "{:?}", gone.sessions);
+    assert!(held_under(elsewhere.path(), "qzvx7word"));
 }
 
 #[test]
@@ -2094,6 +2418,12 @@ fn a_delete_that_cannot_read_a_kept_store_deletes_nothing() {
     .unwrap();
     let which = Which::Session("s1".into());
 
+    let seen = t.s.preview(&which, &Default::default()).unwrap();
+    assert!(
+        seen.unread.len() == 1 && seen.unread[0].contains(&kept.display().to_string()),
+        "{:?}",
+        seen.unread
+    );
     let done = t.s.delete(&which, &Default::default(), at(28));
 
     let said = format!(
@@ -2116,4 +2446,129 @@ fn a_delete_that_cannot_read_a_kept_store_deletes_nothing() {
     drop(held);
     t.s.delete(&which, &Default::default(), at(28)).unwrap();
     assert!(t.find("glaze").is_empty());
+}
+
+/// A reader of an earlier state keeps the log, and with it the words just deleted. The log is
+/// owed, and a later pass with nothing past the window empties it.
+#[test]
+fn a_log_a_reader_keeps_after_a_delete_is_emptied_by_a_later_prune() {
+    let mut t = Store::new();
+    t.take(
+        "a.jsonl",
+        vec![ex("u1", "s1", 20, "the qzvx7word is kept here")],
+    );
+    t.take("b.jsonl", vec![ex("u2", "s2", 20, "an unrelated line")]);
+    let reader = sql(t.dir.path(), files::CACHE);
+    reader
+        .execute_batch("BEGIN; SELECT count(*) FROM session_exchanges")
+        .unwrap();
+    let gone =
+        t.s.delete(&Which::Session("s1".into()), &Default::default(), at(28))
+            .unwrap();
+    assert!(gone.log_kept);
+    assert!(t.holds("qzvx7word"));
+    drop(reader);
+
+    assert_eq!(t.s.prune(at(28)).unwrap(), 0);
+
+    assert!(!t.holds("qzvx7word"));
+}
+
+/// Saying the log is owed needs the database's write lock, which another may hold.
+#[test]
+fn a_log_owed_that_cannot_be_said_in_the_database_is_still_owed() {
+    let mut t = Store::new();
+    t.take(
+        "a.jsonl",
+        vec![ex("u1", "s1", 20, "the qzvx7word is kept here")],
+    );
+    t.take("b.jsonl", vec![ex("u2", "s2", 20, "an unrelated line")]);
+    sql(t.dir.path(), files::CACHE)
+        .execute_batch(
+            "CREATE TRIGGER no_owed BEFORE INSERT ON meta WHEN new.key = 'log_owed'
+             BEGIN SELECT RAISE(ABORT, 'held'); END",
+        )
+        .unwrap();
+    let reader = sql(t.dir.path(), files::CACHE);
+    reader
+        .execute_batch("BEGIN; SELECT count(*) FROM session_exchanges")
+        .unwrap();
+    let gone =
+        t.s.delete(&Which::Session("s1".into()), &Default::default(), at(28))
+            .unwrap();
+    assert!(gone.log_kept);
+    drop(reader);
+
+    t.s.prune(at(28)).unwrap();
+
+    assert!(!t.holds("qzvx7word"));
+}
+
+/// What another call comes to owe while this one empties the log is still owed afterwards.
+#[test]
+fn a_log_owed_said_while_another_empties_it_stays_owed() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("owed.db");
+    let c = Connection::open(&path).unwrap();
+    c.execute_batch(
+        "PRAGMA journal_mode = WAL; CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT);
+         CREATE TABLE t(x); INSERT INTO t VALUES (1)",
+    )
+    .unwrap();
+    let gate = dir.path().join("gate");
+    fs::write(&gate, "").unwrap();
+    let waiting = gate.with_extension("waiting");
+    std::thread::scope(|scope| {
+        let first = scope.spawn(|| {
+            let _gate = brain_platform::fs::gate_this_thread("BRAIN_TEST_EMPTIED_GATE", &gate);
+            db::forget_wal(&Connection::open(&path).unwrap(), "main").unwrap()
+        });
+        while !waiting.exists() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // A reader keeps the log of what is removed now.
+        let reader = Connection::open(&path).unwrap();
+        reader
+            .execute_batch("BEGIN; SELECT count(*) FROM t")
+            .unwrap();
+        c.execute("DELETE FROM t", []).unwrap();
+        c.busy_timeout(Duration::from_millis(50)).unwrap();
+        assert!(!db::forget_wal(&c, "main").unwrap());
+        fs::remove_file(&waiting).unwrap();
+        assert!(first.join().unwrap());
+    });
+
+    let owed: i64 = c
+        .query_row(
+            "SELECT count(*) FROM meta WHERE key = 'log_owed'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(owed, 1);
+}
+
+/// A connection that may not wait long for a lock does not wait long to empty a log either.
+#[test]
+fn emptying_a_log_waits_no_longer_than_its_connection_does() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("owed.db");
+    let c = Connection::open(&path).unwrap();
+    c.execute_batch("PRAGMA journal_mode = WAL; CREATE TABLE t(x); INSERT INTO t VALUES (1)")
+        .unwrap();
+    let reader = Connection::open(&path).unwrap();
+    reader
+        .execute_batch("BEGIN; SELECT count(*) FROM t")
+        .unwrap();
+    c.execute("DELETE FROM t", []).unwrap();
+    c.busy_timeout(Duration::from_millis(50)).unwrap();
+
+    let asked = std::time::Instant::now();
+    assert!(!db::clear_log(&c).unwrap());
+
+    assert!(
+        asked.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        asked.elapsed()
+    );
 }

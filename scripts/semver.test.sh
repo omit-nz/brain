@@ -106,6 +106,18 @@ git tag -a v0.3.0 -m v0.3.0
 git checkout -q v0.2.14
 expect 0 "a rollback release moves past the bad one" release 0.3.1
 
+# A release cut from a side branch, as v0.12.0 was, is still the floor for main.
+repo 0.2.14
+git checkout -q -b release
+commit "chore: version 0.3.0"
+git tag -a v0.3.0 -m v0.3.0
+git checkout -q main
+commit "fix: one"
+expect 1 "a version below a side branch's release is refused" release 0.2.15
+says err "make this 0.3.1"
+expect 1 "and that release's own number" release 0.3.0
+expect 0 "the next one after it passes" release 0.3.1
+
 git init -q -b main "$work/bare"
 cd "$work/bare"
 commit "feat: one"

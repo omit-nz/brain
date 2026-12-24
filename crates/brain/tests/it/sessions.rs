@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use brain_index::files::{BRAIN, LEGACY_ARCHIVE};
+use brain_index::files::{BRAIN, LEGACY_ARCHIVE, TRANSCRIPTS};
 use brain_index::sessions::project_name;
 use brain_platform::clock::{Clock, SystemClock};
 use serde_json::{Value, json};
@@ -1725,4 +1725,73 @@ fn what_codex_and_antigravity_agents_said_waits_for_the_tick() {
     h.run(&["transcripts", "run"]);
     assert!(found(&h, "celadon").contains("(agent)"));
     assert!(found(&h, "bottom").contains("(agent)"));
+}
+
+/// An earlier release that ran again has the words set aside, and the daemon then reads again by
+/// itself every session file still there. With reading off, nothing is read.
+#[test]
+fn words_set_aside_are_read_again_from_the_files_still_there() {
+    for reading in [true, false] {
+        let h = Home::new();
+        let data = super::stage_a::data(&h);
+        let words = data.join(TRANSCRIPTS);
+        super::stage_a::words_store(&words);
+        h.init();
+        h.run(&["transcripts", "on"]);
+        session(&h, "kiln", "s1", &glaze("s1", "celadon"));
+        let removed = session(&h, "kiln", "s2", &glaze("s2", "tenmoku"));
+        h.run(&["transcripts", "run"]);
+        fs::remove_file(removed).unwrap();
+        if !reading {
+            h.run(&["transcripts", "off"]);
+        }
+
+        // The earlier release has its own file there again.
+        for end in ["", "-wal", "-shm"] {
+            let _ = fs::remove_file(data.join(format!("{TRANSCRIPTS}{end}")));
+        }
+        super::stage_a::words_store(&words);
+        if reading {
+            let daemon = Daemon::start_with(&h, &[]);
+            // A search finds both until the daemon's start sets the words aside, so only the
+            // daemon's own line says the file was read again.
+            until(
+                "the file still there is read again",
+                || {
+                    let read = "sessions: read 1 session file: 1 exchange";
+                    daemon.stderr().contains(read)
+                },
+                || daemon.stderr(),
+            );
+            assert!(found(&h, "celadon glaze").contains("where is the celadon"));
+            assert!(!found(&h, "tenmoku glaze").contains("where is the tenmoku"));
+        } else {
+            h.run(&["index"]);
+            h.run(&["transcripts", "run"]);
+            assert_eq!(sessions_json(&h)["reading"], "off");
+            assert_eq!(sessions_json(&h)["exchanges"], 0);
+        }
+        let aside = fs::read_dir(&data)
+            .unwrap()
+            .filter_map(|e| e.unwrap().file_name().into_string().ok())
+            .filter(|n| n.starts_with("transcripts-set-aside-") && n.ends_with(".db"))
+            .count();
+        assert_eq!(aside, 1, "reading: {reading}");
+    }
+}
+
+/// A count that did not reach a store set aside says so, and does not say nothing is stored.
+#[test]
+fn a_delete_names_a_store_set_aside_it_could_not_read() {
+    let h = ready();
+    let name = "transcripts-set-aside-2026-11-20.db";
+    let aside = super::stage_a::data(&h).join(name);
+    fs::write(aside, "not a database ".repeat(400)).unwrap();
+
+    for apply in [&[][..], &["--apply"]] {
+        let said = h.run(&[&["transcripts", "delete", "--session", "s1"], apply].concat());
+        let note = format!("could not reach {name} in brain's data folder");
+        assert!(said.contains(&note), "{said}");
+        assert!(!said.contains("nothing stored has that id"), "{said}");
+    }
 }
