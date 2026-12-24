@@ -33,6 +33,13 @@ impl Said {
                 .collect(),
         }
     }
+
+    /// Whether any part holds a name of `names` as whole words.
+    pub fn holds(&self, names: &Names) -> bool {
+        self.folded
+            .iter()
+            .any(|reading| names.lines_in(reading, Edge::Word).next().is_some())
+    }
 }
 
 /// One `names_lists` file, at whole words.
@@ -55,11 +62,7 @@ impl Listed {
 
     pub fn is_in(&self, said: &Said) -> bool {
         said.seen.iter().any(|s| self.old.is_match(s))
-            || self.new.as_ref().is_some_and(|names| {
-                said.folded
-                    .iter()
-                    .any(|reading| names.lines_in(reading, Edge::Word).next().is_some())
-            })
+            || self.new.as_ref().is_some_and(|names| said.holds(names))
     }
 }
 
