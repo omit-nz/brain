@@ -37,9 +37,7 @@ impl Said {
 
     /// Whether any part holds a name of `names` as whole words.
     pub fn holds(&self, names: &Names) -> bool {
-        self.folded
-            .iter()
-            .any(|reading| names.lines_in(reading, Edge::Word).next().is_some())
+        names.is_in_any(&self.folded, Edge::Word)
     }
 }
 
