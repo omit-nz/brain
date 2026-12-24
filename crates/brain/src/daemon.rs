@@ -560,12 +560,17 @@ fn serve(
     }
     // The daemon's own first: it runs while it waits for the writer's.
     let _one = wait_for(&dirs.data.join(brain_index::files::DAEMON_START_LOCK))?;
-    // Running from here, waiting for another writer too, until a start fails.
-    let mut daemon = Some(wait_for(&dirs.data.join(brain_index::files::DAEMON_LOCK))?);
     // A dead daemon's socket, beside a held lock, reads as a daemon busy for as long as this one
     // serves nothing, the wait for another writer too. Only the holder of `daemon.lock` serves
-    // one, of this release or of one with no `daemon-start.lock`.
-    let _ = ipc::clear(&dirs.data);
+    // one, of this release or of one with no `daemon-start.lock`, which may have served and died
+    // between two tries: each time the lock is taken, what it left goes.
+    let serving_lock = || -> anyhow::Result<Lock> {
+        let serving = wait_for(&dirs.data.join(brain_index::files::DAEMON_LOCK))?;
+        let _ = ipc::clear(&dirs.data);
+        Ok(serving)
+    };
+    // Running from here, waiting for another writer too, until a start fails.
+    let mut daemon = Some(serving_lock()?);
     let mut lock = Some(wait_for(&writer_lock(dirs))?);
     // A vault on a disk not yet mounted at login is waited for, not exited on, so launchd never
     // restarts the daemon into the same failure every few seconds.
@@ -606,12 +611,17 @@ fn serve(
     let (vault, mut idx, _daemon, _lock) = loop {
         let serving = match daemon.take() {
             Some(serving) => serving,
-            None => wait_for(&dirs.data.join(brain_index::files::DAEMON_LOCK))?,
+            None => serving_lock()?,
         };
         let held = match lock.take() {
             Some(held) => held,
             None => wait_for(&writer_lock(dirs))?,
         };
+        // After a try that failed, whatever the sleep and the waits above held through: a folder
+        // moved, a link left where it was too, or another one named, is not started again.
+        if start_said.is_some() && (!is_folder(&root) || another_vault(dirs, &root)) {
+            return Ok(None);
+        }
         let vault = match Vault::open(&root) {
             // Moved while this started: the wait above finds it.
             Err(_) if !root.is_dir() => return Ok(None),
@@ -646,10 +656,6 @@ fn serve(
             next_check = Instant::now() + wait;
         }
         std::thread::sleep(start_retry);
-        // And while it waited: the old folder is not started again.
-        if !is_folder(&root) || another_vault(dirs, &root) {
-            return Ok(None);
-        }
     };
     let (provider, reranker) = load_models();
     // Every session on this computer asks these two models, so none loads its own. Served until

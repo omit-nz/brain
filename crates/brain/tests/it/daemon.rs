@@ -1374,8 +1374,16 @@ fn a_daemon_whose_start_fails_lets_others_write_and_reads_as_not_running() {
         assert!(status.contains("brain is updating"), "{status}");
         assert!(!status.contains("not started yet"), "{status}");
         let status = h.json(&["status", "--json"]);
-        assert_eq!(status["daemon_retrying"], false, "{status}");
+        // The JSON says what the daemon does, as it does once there is a record.
+        assert_eq!(status["daemon"], false, "{status}");
+        assert_eq!(status["daemon_retrying"], true, "{status}");
     }
+    let aside = "setup-unreadable-2026-11-29.json";
+    put_whole_data(&h, aside);
+    let status = h.run(&["status"]);
+    assert!(status.contains(aside), "{status}");
+    let status = h.json(&["status", "--json"]);
+    assert_eq!(status["setup_unreadable"], json!([aside]));
     // What share, search, held posts, status and the model host ask of a daemon.
     assert!(
         !brain_platform::fs::Lock::is_held(&stage_a::data(&h).join(files::DAEMON_LOCK)),
@@ -1428,12 +1436,134 @@ fn a_second_daemon_waits_while_the_first_tries_its_start_again() {
     );
 }
 
+fn put_whole_data(h: &Home, name: &str) {
+    fs::write(stage_a::data(h).join(name), "{not json").unwrap();
+}
+
+/// A daemon making its first record is there and serving: no reader takes it for one that failed.
+#[test]
+fn a_daemon_making_its_record_reads_as_running() {
+    let h = Home::new();
+    h.init();
+    fs::remove_dir_all(h.home.path().join("data")).unwrap();
+    let gate = start_gate(&h);
+    fs::write(&gate, "").unwrap();
+    let waiting = gate.with_extension("waiting");
+    let d = Daemon::start_with(&h, &[("BRAIN_TEST_START_GATE", gate.to_str().unwrap())]);
+    until("the held start", || waiting.exists(), || d.stderr());
+
+    let status = h.json(&["status", "--json"]);
+
+    assert_eq!(status["daemon"], true, "{status}");
+    assert_eq!(status["daemon_retrying"], false, "{status}");
+    fs::remove_file(&waiting).unwrap();
+}
+
+/// Between tries of a start that fails the daemon is there, so no reply offers to turn it on.
+#[test]
+fn a_reply_between_tries_of_a_start_offers_no_turning_on() {
+    let h = Home::new();
+    h.init();
+    h.put("a.md", &note_with_id(1, "mailbox"));
+    h.run(&["index"]);
+    block_the_fold(&h);
+    stage_a::hours(&stage_a::data(&h).join(files::HOURS));
+    let d = Daemon::start_with(&h, &[("BRAIN_TEST_START_RETRY_MS", "60000")]);
+    until(
+        "the failed start",
+        || d.stderr().contains(NOT_STARTED),
+        || d.stderr(),
+    );
+
+    let mut m = Mcp::start(&h);
+    let (said, _) = m.text("search_my_brain", json!({"query": "mailbox"}));
+
+    assert!(said.contains("tries again by itself"), "{said}");
+    assert!(!said.contains("turn_updating_on"), "{said}");
+    assert!(!said.contains("brain daemon in a terminal"), "{said}");
+}
+
+/// A release before `daemon-start.lock` may serve and die between two tries, and what it leaves
+/// goes when this daemon takes its own lock again.
+#[cfg(unix)]
+#[test]
+fn a_daemon_trying_again_takes_away_a_socket_left_between_its_tries() {
+    let h = Home::new();
+    h.init();
+    let data = stage_a::data(&h);
+    block_the_fold(&h);
+    stage_a::hours(&data.join(files::HOURS));
+    let d = Daemon::start_with(&h, &[("BRAIN_TEST_START_RETRY_MS", "200")]);
+    until(
+        "the failed start",
+        || d.stderr().contains(NOT_STARTED),
+        || d.stderr(),
+    );
+    let earlier = brain_platform::fs::Lock::acquire(&data.join(files::DAEMON_LOCK)).unwrap();
+    let writer = brain_platform::fs::Lock::acquire(&data.join(files::WRITER_LOCK)).unwrap();
+    // Left by it, never to be answered.
+    std::mem::forget(ipc::Server::bind(&data).unwrap());
+
+    drop(earlier);
+
+    let dial = || ipc::connect(&data, Duration::from_secs(1), Duration::from_secs(1));
+    until(
+        "the socket gone",
+        || matches!(dial(), Err(ConnectError::NotFound)),
+        || d.stderr(),
+    );
+    drop(writer);
+}
+
+/// A folder moved while a daemon between tries waits for another writer, a link left where it
+/// was: it is followed, not opened.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_folder_moved_while_a_retry_waits_for_a_writer_is_followed() {
+    let (h, root) = movable();
+    h.run(&["index"]);
+    let data = stage_a::data(&h);
+    let obstacle = block_the_fold(&h);
+    let d = Daemon::start_with(&h, &[("BRAIN_TEST_START_RETRY_MS", "200")]);
+    until(
+        "the failed start",
+        || d.stderr().contains(NOT_STARTED),
+        || d.stderr(),
+    );
+    let writer = brain_platform::fs::Lock::acquire(&data.join(files::WRITER_LOCK)).unwrap();
+    until(
+        "the wait for the writer",
+        || {
+            d.stderr()
+                .contains("waiting for another brain writer to finish")
+        },
+        || d.stderr(),
+    );
+    fs::create_dir(root.join("cloud")).unwrap();
+    fs::rename(root.join("old"), root.join("cloud/notes")).unwrap();
+    std::os::unix::fs::symlink(root.join("cloud/notes"), root.join("old")).unwrap();
+
+    drop(writer);
+
+    until(
+        "the folder followed, or the daemon gone",
+        || {
+            let said = d.stderr();
+            said.contains("brain followed it") || said.contains("is a link")
+        },
+        || d.stderr(),
+    );
+    assert!(!d.stderr().contains("is a link"), "{}", d.stderr());
+    fs::remove_file(obstacle).unwrap();
+    wait_followed(&h, &d, &root.join("cloud/notes"));
+}
+
 /// Holds the daemon's next start at the gate, and lets the one held there go.
 fn next_start(h: &Home) {
     let gate = start_gate(h);
     let waiting = gate.with_extension("waiting");
-    fs::remove_file(&waiting).ok();
     fs::write(&gate, "").unwrap();
+    fs::remove_file(&waiting).ok();
     until(
         "the held start",
         || waiting.exists(),
