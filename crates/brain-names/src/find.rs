@@ -1,0 +1,315 @@
+use std::collections::{BTreeSet, HashMap};
+use std::sync::LazyLock;
+
+use regex::Regex;
+
+use crate::SEPARATORS;
+use crate::fold::variants;
+use crate::list::Names;
+
+/// What carries a word on.
+static WORD: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"[\p{L}\p{N}\p{M}]").expect("a fixed pattern"));
+
+fn is_word(c: char) -> bool {
+    WORD.is_match(c.encode_utf8(&mut [0; 4]))
+}
+
+/// What a gap between two parts holds so far.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Gap {
+    /// Nothing, or joining signs on one line.
+    Open,
+    /// A line break and joining signs alone.
+    Wrapped,
+    /// Some other sign, so it stays on one line.
+    Signs,
+}
+
+impl Gap {
+    /// The gap with `c` added, or None where `c` cannot be in it.
+    fn over(self, c: char) -> Option<Gap> {
+        if is_word(c) {
+            return None;
+        }
+        let breaks = matches!(c, '\n' | '\r');
+        let joins = SEPARATORS.is_match(c.encode_utf8(&mut [0; 4]));
+        match self {
+            Gap::Open if breaks => Some(Gap::Wrapped),
+            Gap::Open if joins => Some(Gap::Open),
+            Gap::Open => Some(Gap::Signs),
+            Gap::Wrapped => joins.then_some(Gap::Wrapped),
+            Gap::Signs => (!breaks).then_some(Gap::Signs),
+        }
+    }
+}
+
+/// A node, the gap being walked if any, and the place in the text.
+type State = (usize, Option<Gap>, usize);
+
+/// Where a name may match: anywhere, also inside a longer word, or as whole words only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Edge {
+    Inside,
+    Word,
+}
+
+impl Names {
+    /// The numbers of the lines of `text` on which a name starts, sorted, from 1.
+    pub fn find(&self, text: &[u8], edge: Edge) -> Vec<u32> {
+        let mut found = BTreeSet::new();
+        for folded in variants(text) {
+            // The line of the start that last walked each state.
+            let mut walked = HashMap::new();
+            for start in 0..folded.chars.len() {
+                let bounded =
+                    edge == Edge::Inside || start == 0 || !is_word(folded.chars[start - 1]);
+                let line = folded.lines[start];
+                if bounded && self.starts_at(&folded.chars, start, edge, line, &mut walked) {
+                    found.insert(line);
+                }
+            }
+        }
+        found.into_iter().collect()
+    }
+
+    /// Whether an entry matches `chars` from `start`, on `line`. A state an earlier start of the
+    /// same line walked is not walked again: it gave that line, or nothing. So a long run of signs
+    /// is walked once, not once from every place in it.
+    fn starts_at(
+        &self,
+        chars: &[char],
+        start: usize,
+        edge: Edge,
+        line: u32,
+        walked: &mut HashMap<State, u32>,
+    ) -> bool {
+        let mut stack: Vec<State> = vec![(0, None, start)];
+        while let Some(state) = stack.pop() {
+            if walked.insert(state, line) == Some(line) {
+                continue;
+            }
+            let (at, gap, place) = state;
+            let node = &self.nodes[at];
+            let c = chars.get(place).copied();
+            if node.ends && (edge == Edge::Inside || !c.is_some_and(is_word)) {
+                return true;
+            }
+            if let Some(&to) = c.and_then(|c| node.next.get(&c)) {
+                stack.push((to, None, place + 1));
+            }
+            if let Some(to) = node.join {
+                stack.push((to, Some(Gap::Open), place));
+            }
+            if let Some(to) = node.apart
+                && let Some(begun) = c.and_then(|c| Gap::Open.over(c))
+            {
+                stack.push((to, Some(begun), place + 1));
+            }
+            if let Some(longer) = gap.zip(c).and_then(|(gap, c)| gap.over(c)) {
+                stack.push((at, Some(longer), place + 1));
+            }
+        }
+        false
+    }
+
+    pub fn is_in(&self, text: &[u8], edge: Edge) -> bool {
+        !self.find(text, edge).is_empty()
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    pub(crate) fn names(list: &str) -> Names {
+        Names::from_list(list).expect("a usable list")
+    }
+
+    #[track_caller]
+    pub(crate) fn assert_in(list: &str, edge: Edge, hit: &[&str], miss: &[&str]) {
+        let names = names(list);
+        for text in hit {
+            assert!(names.is_in(text.as_bytes(), edge), "should match {text:?}");
+        }
+        for text in miss {
+            assert!(
+                !names.is_in(text.as_bytes(), edge),
+                "should not match {text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn parts_join_by_nothing_or_any_signs() {
+        assert_in(
+            "Acme Widgets",
+            Edge::Word,
+            &[
+                "acmewidgets",
+                "acme & | widgets",
+                "acme_widgets",
+                "ACME\"widgets",
+            ],
+            &["acme and widgets", "acme 2 widgets", "widgets acme"],
+        );
+    }
+
+    #[test]
+    fn a_name_wraps_over_lines_only_across_the_joining_signs() {
+        let names = names("Acme Widgets");
+        for text in [
+            "acme -\nwidgets",
+            "acme \n widgets",
+            "acme\r\n-widgets",
+            "acme\n\n.widgets",
+        ] {
+            assert_eq!(
+                names.find(text.as_bytes(), Edge::Inside),
+                [1],
+                "should match {text:?}"
+            );
+        }
+        for text in [
+            "\"acme\",\n\"widgets\"",
+            "acme,\nwidgets",
+            "acme\n,widgets",
+            "acme\r\"widgets",
+            "acme\"\rwidgets",
+        ] {
+            assert!(
+                names.find(text.as_bytes(), Edge::Inside).is_empty(),
+                "should not match {text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn inside_matches_in_a_longer_word_and_word_does_not() {
+        assert_in("Zorb", Edge::Inside, &["azorbs", "a zorb."], &[]);
+        assert_in(
+            "Zorb",
+            Edge::Word,
+            &["a zorb.", "zorb"],
+            &["azorbs", "azorb", "zorbs", "2zorb"],
+        );
+        // A vowel sign belongs to its word, so the name is not whole inside a longer one.
+        assert_in(
+            "\u{930}\u{93e}\u{92e}",
+            Edge::Word,
+            &["\u{930}\u{93e}\u{92e}"],
+            &["\u{930}\u{93e}\u{92e}\u{940}"],
+        );
+        // Whatever the entry itself starts with.
+        assert_in("(Zorb)", Edge::Word, &["(zorb)"], &["a(zorb)", "(zorb)a"]);
+    }
+
+    #[test]
+    fn initials_need_a_gap_and_one_letter_with_signs_is_as_written() {
+        assert_in(
+            "I.T.",
+            Edge::Word,
+            &["I.T", "i t"],
+            &["it", "leave it there"],
+        );
+        assert_in("A+", Edge::Word, &["A+", "grade a+."], &["a", "a plus"]);
+        assert_in("J.S. Holdings", Edge::Word, &["JS Holdings"], &[]);
+    }
+
+    #[test]
+    fn a_part_that_is_a_sign_joins_like_any_other() {
+        assert_in(
+            "Zorb & Sons",
+            Edge::Word,
+            &["zorb & sons", "\"zorb\" & \"sons\"", "zorb&sons"],
+            &["zorb and sons"],
+        );
+        assert_in("(x) Ltd", Edge::Word, &["(x) ltd"], &["x ltd"]);
+        let run = format!("a{}", "&".repeat(100_000));
+        assert_in("Zorb & Sons", Edge::Inside, &[], &[&run]);
+        assert_in("& &&", Edge::Inside, &[], &[&run]);
+    }
+
+    /// Every sign of the run starts the name, and each walks the same gap.
+    #[test]
+    fn a_run_walked_from_every_place_in_it_is_walked_once() {
+        let names = names("& Sons");
+        let run = "&".repeat(8_000);
+        let began = std::time::Instant::now();
+        assert!(!names.is_in(run.as_bytes(), Edge::Inside));
+        assert!(began.elapsed().as_secs() < 5, "{:?}", began.elapsed());
+    }
+
+    #[test]
+    fn a_plain_listed_name_hits_accented_text() {
+        assert_in("Zorb", Edge::Word, &["Z\u{f6}rb"], &[]);
+        assert_in("Z\u{f6}rb", Edge::Word, &["zorb"], &[]);
+    }
+
+    #[test]
+    fn a_line_of_signs_matches_as_written() {
+        assert_in("&&", Edge::Inside, &["x && y"], &["x & y"]);
+        assert_in("& &&", Edge::Inside, &["x & && y"], &["x &&& y"]);
+    }
+
+    #[test]
+    fn lines_are_where_a_match_starts() {
+        let found = |list: &str, text: &str| names(list).find(text.as_bytes(), Edge::Word);
+        assert_eq!(found("Zorb", "one\nZorb\n\nZorb"), [2, 4]);
+        // Read both as written and unescaped, and reported once.
+        assert_eq!(found("Zorb Sons", "zorb\nsons \\t"), [1]);
+        assert_eq!(found("Zorb Sons", "\\x5aorb\n\\x73ons"), [1]);
+        // Only the unescaped reading holds it, from where the written one gave up.
+        assert_eq!(found("Zorb Sons", "Zorb \\x73ons"), [1]);
+        // A written line break adds no line.
+        assert_eq!(found("Zorb", "a\\nZorb\nZorb"), [1, 2]);
+        // Two starts on two lines that end in the same place are two lines.
+        assert_eq!(found("& & Sons", "&\n& & sons"), [1, 2]);
+    }
+
+    #[test]
+    fn a_long_list_and_a_long_run_of_signs_stay_quick() {
+        let list: String = (0..3000)
+            .map(|n| format!("alpha{n} beta{n} gamma{n} delta{n}\n"))
+            .collect();
+        let text = format!("alpha1{}beta1 gamma1 delta1", "-".repeat(100_000));
+        assert_in(&list, Edge::Word, &[&text], &["alpha1 beta2 gamma1 delta1"]);
+    }
+
+    #[test]
+    fn each_joining_sign_splits_an_entry_and_carries_a_name_over_a_line() {
+        let wrapped = names("Acme Widgets");
+        for sign in [
+            ' ', '_', '-', '\u{2013}', '\u{1}', '\u{2212}', '.', '/', '+', '\'', '\u{2019}',
+        ] {
+            assert_in(
+                &format!("Acme{sign}Widgets"),
+                Edge::Word,
+                &["acmewidgets"],
+                &[],
+            );
+            let text = format!("acme{sign}\nwidgets");
+            assert!(wrapped.is_in(text.as_bytes(), Edge::Word), "{sign:?}");
+        }
+    }
+
+    #[test]
+    fn parts_are_taken_from_any_entry_with_a_letter_or_digit() {
+        assert_in("24 7", Edge::Word, &["247", "24-7"], &[]);
+        assert_in("Q.Z.V.", Edge::Word, &["QZV"], &[]);
+        assert_in("Zorb.", Edge::Word, &["zorb"], &[]);
+    }
+
+    #[test]
+    fn the_white_space_round_an_entry_is_no_part_of_it() {
+        assert_in("  && \t", Edge::Inside, &["x&&y"], &[]);
+        assert_in("A+ \t", Edge::Word, &["a+"], &[]);
+    }
+
+    #[test]
+    fn an_entry_is_matched_in_both_forms() {
+        assert_in("\u{ff3a}orb", Edge::Word, &["zorb"], &[]);
+        // The sign turns into letters that run on from the name in one form only.
+        assert_in("Zorb\u{2122}", Edge::Word, &["\u{2122}Zorb\u{2122}"], &[]);
+    }
+}

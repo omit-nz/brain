@@ -1,0 +1,311 @@
+use std::borrow::Cow;
+use std::sync::LazyLock;
+
+use regex::{Captures, Regex};
+use unicode_normalization::UnicodeNormalization;
+use unicode_normalization::char::is_combining_mark;
+
+/// What shows nothing or reorders what does, by Unicode's own property and the three
+/// interlinear annotation marks it leaves out: the inside of a regex class.
+pub const UNSEEN_CLASS: &str = r"\p{Default_Ignorable_Code_Point}\x{fff9}-\x{fffb}";
+
+pub static UNSEEN: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(&format!("[{UNSEEN_CLASS}]")).expect("a fixed pattern"));
+
+/// The letters whose accents a reader types or leaves out. In other scripts a mark is part of the
+/// word.
+static ACCENTED: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"[\p{Latin}\p{Greek}\p{Cyrillic}]").expect("a fixed pattern"));
+
+/// One byte written as an escape: hex, octal or percent.
+const BYTE: &str = r"\\x([0-9a-fA-F]{2})|\\([0-3][0-7]{2})|%([0-9a-fA-F]{2})";
+
+static BYTES: LazyLock<Regex> = LazyLock::new(|| Regex::new(BYTE).expect("a fixed pattern"));
+
+static ESCAPE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        &[
+            // A surrogate pair, then one `\u` alone.
+            r"\\u([dD][89abAB][0-9a-fA-F]{2})\\u([dD][c-fC-F][0-9a-fA-F]{2})",
+            r"\\u([0-9a-fA-F]{4})",
+            r"\\u\{([0-9a-fA-F]{1,6})\}",
+            r"\\U([0-9a-fA-F]{8})",
+            r"&#([0-9]+);",
+            r"&#[xX]([0-9a-fA-F]+);",
+            r"&(shy|zwnj|zwj|nbsp|amp|apos);",
+            r"\\([nrt/])",
+            &format!("((?:{BYTE})+)"),
+        ]
+        .join("|"),
+    )
+    .expect("a fixed pattern")
+});
+
+#[derive(PartialEq)]
+pub(crate) struct Folded {
+    pub chars: Vec<char>,
+    pub lines: Vec<u32>,
+}
+
+impl Folded {
+    fn push(&mut self, c: char, line: u32) {
+        self.chars.push(c);
+        self.lines.push(line);
+    }
+}
+
+/// `text` without what does not show and without accents, in lower case: composed, or with
+/// look-alike letters also turned into plain ones. Neither form is enough alone, since a sign such
+/// as a trade mark turns into letters that run on from a name.
+fn fold(text: &str, compat: bool) -> String {
+    let shown = UNSEEN.replace_all(text, "");
+    let apart: String = if compat {
+        shown.nfkd().collect()
+    } else {
+        shown.nfd().collect()
+    };
+    let mut drops = false;
+    apart
+        .chars()
+        .filter(|&c| {
+            if is_combining_mark(c) {
+                return !drops;
+            }
+            drops = ACCENTED.is_match(c.encode_utf8(&mut [0; 4]));
+            true
+        })
+        .nfc()
+        .flat_map(char::to_lowercase)
+        .map(|c| if c == '\u{3c2}' { '\u{3c3}' } else { c })
+        .collect()
+}
+
+/// Valid UTF-8 as it is, and every other byte as Latin-1.
+fn decode(bytes: &[u8]) -> String {
+    let mut text = String::with_capacity(bytes.len());
+    for chunk in bytes.utf8_chunks() {
+        text.push_str(chunk.valid());
+        text.extend(chunk.invalid().iter().map(|&b| char::from(b)));
+    }
+    text
+}
+
+/// What one match of `ESCAPE` stands for, or the match itself when it stands for nothing.
+fn written_out(found: &Captures) -> String {
+    let number = |group: usize, radix| {
+        let digits = found.get(group)?;
+        u32::from_str_radix(digits.as_str(), radix).ok()
+    };
+    if let (Some(high), Some(low)) = (number(1, 16), number(2, 16)) {
+        let pair = [high as u16, low as u16];
+        return char::decode_utf16(pair).filter_map(Result::ok).collect();
+    }
+    if let Some(sign) = found.get(8).or_else(|| found.get(9)) {
+        return match sign.as_str() {
+            "shy" => "\u{ad}",
+            "zwnj" => "\u{200c}",
+            "zwj" => "\u{200d}",
+            "nbsp" => "\u{a0}",
+            "amp" => "&",
+            "apos" => "'",
+            "n" => "\n",
+            "r" => "\r",
+            "t" => "\t",
+            _ => "/",
+        }
+        .to_string();
+    }
+    if let Some(run) = found.get(10) {
+        return decode(&bytes(run.as_str()));
+    }
+    let code = number(3, 16)
+        .or_else(|| number(4, 16))
+        .or_else(|| number(5, 16))
+        .or_else(|| number(6, 10))
+        .or_else(|| number(7, 16));
+    code.and_then(char::from_u32)
+        .map_or_else(|| found[0].to_string(), String::from)
+}
+
+/// The bytes a run of byte escapes writes.
+fn bytes(run: &str) -> Vec<u8> {
+    BYTES
+        .captures_iter(run)
+        .filter_map(|byte| {
+            let (digits, radix) = match (byte.get(1).or_else(|| byte.get(3)), byte.get(2)) {
+                (Some(hex), _) => (hex, 16),
+                (None, octal) => (octal?, 8),
+            };
+            u8::from_str_radix(digits.as_str(), radix).ok()
+        })
+        .collect()
+}
+
+/// A list entry folded as a text is, in both forms, with no escape written out.
+pub(crate) fn fold_str(entry: &str) -> [String; 2] {
+    [fold(entry, false), fold(entry, true)]
+}
+
+/// Every way `text` is read: as written and with its escapes written out once, with and without
+/// NUL bytes, in both forms. Each character keeps the number of the line it was written on, so an
+/// escaped line break adds none.
+pub(crate) fn variants(text: &[u8]) -> Vec<Folded> {
+    let written: Vec<String> = text.split(|&b| b == b'\n').map(decode).collect();
+    let mut out: Vec<Folded> = Vec::new();
+    for without_nul in [false, true] {
+        for unescaped in [false, true] {
+            for compat in [false, true] {
+                let mut folded = Folded {
+                    chars: Vec::new(),
+                    lines: Vec::new(),
+                };
+                for (number, line) in (1..).zip(&written) {
+                    let mut line = Cow::from(line.as_str());
+                    if without_nul {
+                        line = line.replace('\0', "").into();
+                    }
+                    if unescaped {
+                        line = ESCAPE.replace_all(&line, written_out).into_owned().into();
+                    }
+                    if number > 1 {
+                        folded.push('\n', number - 1);
+                    }
+                    for c in fold(&line, compat).chars() {
+                        folded.push(c, number);
+                    }
+                }
+                if !out.contains(&folded) {
+                    out.push(folded);
+                }
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn texts(bytes: &[u8]) -> Vec<String> {
+        variants(bytes)
+            .iter()
+            .map(|v| v.chars.iter().collect())
+            .collect()
+    }
+
+    fn assert_variant(bytes: &[u8], want: &str) {
+        let found = texts(bytes);
+        assert!(
+            found.iter().any(|t| t == want),
+            "no {want:?} among {found:?}"
+        );
+    }
+
+    #[test]
+    fn accents_are_folded_for_latin_greek_and_cyrillic() {
+        assert_variant("Zo\u{eb}".as_bytes(), "zoe");
+        assert_variant("Zoe\u{308}".as_bytes(), "zoe");
+        assert_variant("\u{439}".as_bytes(), "\u{438}");
+        assert_variant("\u{3ac}".as_bytes(), "\u{3b1}");
+        assert_variant("\u{930}\u{93e}".as_bytes(), "\u{930}\u{93e}");
+        // A mark that stays is composed again with its base.
+        assert_variant("\u{304b}\u{3099}".as_bytes(), "\u{304c}");
+    }
+
+    #[test]
+    fn bytes_that_are_not_utf8_are_read_as_latin_1() {
+        assert_variant(b"Zo\xebb \xc3\xa9", "zoeb e");
+    }
+
+    #[test]
+    fn escapes_are_written_out_once() {
+        for written in [
+            r"Z\u006frblat",
+            r"Z\u{6f}rblat",
+            r"Z\U0000006Frblat",
+            r"Z\x6frblat",
+            r"Z\157rblat",
+            "Z%6Frblat",
+            "Z&#111;rblat",
+            "Z&#x6f;rblat",
+            "Z&#X6F;rblat",
+            "Zor&shy;blat",
+        ] {
+            assert_variant(written.as_bytes(), "zorblat");
+        }
+        assert_variant(br"\\u006f", r"\o");
+        assert!(!texts(br"\\u006f").contains(&"o".to_string()));
+        // What only looks like one stays as written.
+        for written in [r"\u00g1", r"\u{110000}", r"\400", "%2", "&#xfffffffff;"] {
+            assert_eq!(texts(written.as_bytes()), [written]);
+        }
+    }
+
+    #[test]
+    fn the_other_escapes_are_written_out() {
+        for (written, meant) in [
+            ("zor&zwnj;blat", "zorblat"),
+            ("zor&zwj;blat", "zorblat"),
+            ("zorb&nbsp;sons", "zorb\u{a0}sons"),
+            (r"zorb\rsons", "zorb\rsons"),
+            (r"zorb\tsons", "zorb\tsons"),
+            (r"zorb\nsons", "zorb\nsons"),
+            ("zorb &amp; sons", "zorb & sons"),
+            ("o&apos;zorb", "o'zorb"),
+            (r"zorb\/sons", "zorb/sons"),
+        ] {
+            assert_variant(written.as_bytes(), meant);
+        }
+    }
+
+    #[test]
+    fn a_surrogate_pair_and_a_byte_run_join() {
+        assert_variant(br"\ud835\udc33", "z");
+        assert_variant(br"\xc3\xa9", "e");
+        assert_variant(br"%C3\251", "e");
+        // Half a pair is no character.
+        assert_eq!(texts(br"\ud835 \udc33"), [r"\ud835 \udc33"]);
+    }
+
+    #[test]
+    fn nul_bytes_are_also_removed() {
+        assert_variant(b"z\0o\0r\0", "zor");
+        // Also read with them, or one that parts two words joins them.
+        assert_variant(b"a\0zor", "a\0zor");
+        // UTF-16, its escapes written out too.
+        assert_variant(b"&\0a\0m\0p\0;\0", "&");
+    }
+
+    #[test]
+    fn a_written_line_break_does_not_move_line_numbers() {
+        let lines = |text: &[u8], want: &str| {
+            let found = variants(text);
+            let v = found
+                .iter()
+                .find(|v| v.chars.iter().collect::<String>() == want)
+                .unwrap_or_else(|| panic!("no {want:?} among {:?}", texts(text)));
+            v.lines.clone()
+        };
+        assert_eq!(lines(b"a\\nb\nc", "a\nb\nc"), [1, 1, 1, 1, 2]);
+        assert_eq!(lines(b"a\\nb\nc", "a\\nb\nc"), [1, 1, 1, 1, 1, 2]);
+    }
+
+    #[test]
+    fn what_does_not_show_is_dropped() {
+        assert_variant("Zor\u{200b}bl\u{fffa}at".as_bytes(), "zorblat");
+    }
+
+    #[test]
+    fn both_forms_are_given_and_equal_ones_once() {
+        assert_eq!(texts(b"Zorblat"), ["zorblat"]);
+        let sign = "Zorblat\u{2122}".as_bytes();
+        assert_eq!(texts(sign), ["zorblat\u{2122}", "zorblattm"]);
+    }
+
+    #[test]
+    fn a_final_sigma_is_a_sigma() {
+        assert_variant("\u{39f}\u{3a3}".as_bytes(), "\u{3bf}\u{3c3}");
+        assert_variant("\u{3bf}\u{3c2}".as_bytes(), "\u{3bf}\u{3c3}");
+    }
+}

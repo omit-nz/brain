@@ -514,6 +514,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "brain-names"
+version = "0.9.0"
+dependencies = [
+ "anyhow",
+ "brain-platform",
+ "regex",
+ "serde",
+ "serde_json",
+ "unicode-normalization",
+]
+
+[[package]]
 name = "brain-note"
 version = "0.9.0"
 dependencies = [
