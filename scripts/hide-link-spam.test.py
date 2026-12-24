@@ -100,7 +100,8 @@ class Run:
                 # The step ends where the indent does, so a step added after it is not run.
                 block = "".join(itertools.takewhile(lambda line: line.startswith(" " * 10) or not line.strip(), lines))
                 (state / "run.sh").write_text(block)
-                command = ["sh", "-e", str(state / "run.sh")]
+                # As Actions runs a step that names no shell.
+                command = ["bash", "-e", str(state / "run.sh")]
             else:
                 command = [sys.executable, "-I", str(SCRIPT)]
             done = subprocess.run(
@@ -400,7 +401,7 @@ expect("an edit that turns code into a link", "hide", link, body="https://exampl
 check("the workflow puts no body in the environment or the shell text",
       "github.event.comment.body" not in WORKFLOW.read_text())
 check("a comment's newer run cancels the older one",
-      "\nconcurrency:\n  group: hide-link-spam-${{ github.event.comment.id }}\n  cancel-in-progress: true\n"
+      "\nconcurrency:\n  group: hide-link-spam-${{ github.event.comment.node_id }}\n  cancel-in-progress: true\n"
       in WORKFLOW.read_text())
 
 # The workflow's run step: the clone, the script it reads and three tries.
