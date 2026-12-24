@@ -77,11 +77,13 @@ pub fn orphaned(_: i32) -> bool {
     false
 }
 
-/// Whether `path` is a file that can be run: where the system marks that with a bit, one has it.
+/// Whether `path` is a file this process can run.
 #[cfg(unix)]
 pub fn runnable(path: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
+    // The bit too: to root the system allows a file that has none.
     std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        && rustix::fs::access(path, rustix::fs::Access::EXEC_OK).is_ok()
 }
 
 /// Whether `path` is a file that can be run.
