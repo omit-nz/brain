@@ -430,7 +430,13 @@ impl Sessions {
             CACHE_SESSIONS_MIGRATIONS,
             db::Durability::Full,
         )?);
-        self.set_switch(Switch::Off)?;
+        let now = self.now.as_millisecond();
+        // With reading off, the reset is recorded: no copy of an earlier release's words may
+        // give back what is moved here.
+        self.fence(|tx| {
+            set_meta(tx, "switch", "off")?;
+            set_meta(tx, &format!("reset:{now}"), &now.to_string())
+        })?;
         db::attach(&self.conn, aside, "aside", CACHE_SESSIONS_MIGRATIONS)?;
         // Two files are not committed as one: the copy is kept before the words are taken, and
         // a run cut between copies over what it already has.
@@ -801,6 +807,16 @@ impl Sessions {
     /// Drops what is older than the window, and says how many.
     pub fn prune(&mut self, now: Timestamp) -> anyhow::Result<usize> {
         let oldest = oldest(now, self.settings()?.days)?.as_millisecond();
+        // A removal empties the log even when it finds nothing, for a delete run again: a pass
+        // with nothing old has no such call to answer.
+        let any: bool = self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM session_exchanges WHERE at < ?1)",
+            [oldest],
+            |r| r.get(0),
+        )?;
+        if !any {
+            return Ok(0);
+        }
         let removed = self.removal(|tx| {
             ids(
                 tx,
@@ -880,6 +896,23 @@ pub(crate) fn take_out(
     prefix: &str,
 ) -> anyhow::Result<usize> {
     Ok(Refusals::load(truth, Timestamp::MIN)?.take_out(conn, truth, prefix)?)
+}
+
+/// `take_out`, for a copy of an earlier release's words about to be added to `cache.db`: what was
+/// said before a reset was moved aside, and its files are to be read again, not taken as read.
+pub(crate) fn take_out_of_copy(conn: &Connection, truth: &Connection) -> anyhow::Result<()> {
+    take_out(conn, truth, "")?;
+    let reset: Option<i64> = truth.query_row(
+        "SELECT max(CAST(value AS INTEGER)) FROM session_meta WHERE key LIKE 'reset:%'",
+        [],
+        |r| r.get(0),
+    )?;
+    if let Some(reset) = reset {
+        let before = ids(conn, "SELECT id FROM exchanges WHERE at <= ?1", [reset])?;
+        remove(conn, "", &before)?;
+        conn.execute("DELETE FROM reads", [])?;
+    }
+    Ok(())
 }
 
 /// Adds to `records` those of every exchange a kept store saw under `session`. It only reads,
@@ -1099,9 +1132,9 @@ pub(crate) const FENCES: [Fence; 9] = [
         table: "session_meta",
         columns: "key, value",
         rows: "(key = 'switch' AND value = 'off') OR (key = 'paused' AND value = '1') \
-               OR (key = 'agents' AND value = '0')",
+               OR (key = 'agents' AND value = '0') OR key LIKE 'reset:%'",
         mirror: Some("fence_meta"),
-        mirrored: Some("key IN ('switch', 'paused', 'agents')"),
+        mirrored: Some("key IN ('switch', 'paused', 'agents') OR key LIKE 'reset:%'"),
         clash: "REPLACE",
         of_a_person: false,
     },

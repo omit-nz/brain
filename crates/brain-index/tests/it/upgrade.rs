@@ -2423,32 +2423,7 @@ fn coming_forward_keeps_the_words_said_since_the_upgrade() {
             [],
         )
         .unwrap();
-    // Going back: each stub's newest copy in its place.
-    let archive = data_file(&f, files::LEGACY_ARCHIVE);
-    let kept = names_in(&archive);
-    for name in [
-        files::STORE,
-        files::HOURS,
-        files::TRANSCRIPTS,
-        files::ACTIVITY,
-        files::VERDICTS,
-        files::INDEX_2,
-    ] {
-        for end in ["", "-wal", "-shm"] {
-            let _ = fs::remove_file(data_file(&f, &format!("{name}{end}")));
-        }
-        let newest = kept
-            .iter()
-            .filter_map(|k| match k.strip_prefix(name) {
-                Some("") => Some((0, k)),
-                Some(n) => n.strip_prefix('.')?.parse::<u64>().ok().map(|n| (n, k)),
-                None => None,
-            })
-            .max();
-        if let Some((_, copy)) = newest {
-            fs::copy(archive.join(copy), data_file(&f, name)).unwrap();
-        }
-    }
+    go_back(&f);
     // The earlier release records a session meanwhile.
     let back = Connection::open(data_file(&f, files::TRANSCRIPTS)).unwrap();
     fold::said(&back, "back", "s9", "/work/b", "the numbat said back");
@@ -2459,19 +2434,7 @@ fn coming_forward_keeps_the_words_said_since_the_upgrade() {
     )
     .unwrap();
     drop(back);
-    // Coming forward: the record set aside, its copies in the archive, `cache.db` kept.
-    let copies = data_file(&f, files::BRAIN_COPIES);
-    if copies.exists() {
-        fs::rename(&copies, archive.join("brain-copies.1700000000")).unwrap();
-    }
-    fs::remove_file(data_file(&f, files::BRAIN_MADE)).unwrap();
-    for end in ["-shm", "-wal", ""] {
-        let from = data_file(&f, &format!("{}{end}", files::BRAIN));
-        if from.exists() {
-            let to = format!("{}.unreadable-1700000000{end}", files::BRAIN);
-            fs::rename(from, data_file(&f, &to)).unwrap();
-        }
-    }
+    come_forward(&f);
 
     start(&f);
 
@@ -2484,6 +2447,148 @@ fn coming_forward_keeps_the_words_said_since_the_upgrade() {
             "the wombat said since"
         ]
     );
+}
+
+/// Going back, as `docs/going-back.md` does: each stub's newest copy in its place.
+fn go_back(f: &Fixture) {
+    let archive = data_file(f, files::LEGACY_ARCHIVE);
+    let kept = names_in(&archive);
+    for name in [
+        files::STORE,
+        files::HOURS,
+        files::TRANSCRIPTS,
+        files::ACTIVITY,
+        files::VERDICTS,
+        files::INDEX_2,
+    ] {
+        for end in ["", "-wal", "-shm"] {
+            let _ = fs::remove_file(data_file(f, &format!("{name}{end}")));
+        }
+        let newest = kept
+            .iter()
+            .filter_map(|k| match k.strip_prefix(name) {
+                Some("") => Some((0, k)),
+                Some(n) => n.strip_prefix('.')?.parse::<u64>().ok().map(|n| (n, k)),
+                None => None,
+            })
+            .max();
+        if let Some((_, copy)) = newest {
+            fs::copy(archive.join(copy), data_file(f, name)).unwrap();
+        }
+    }
+}
+
+/// Coming forward, as `docs/going-back.md` does: the record set aside, its copies in the archive,
+/// `cache.db` kept.
+fn come_forward(f: &Fixture) {
+    let copies = data_file(f, files::BRAIN_COPIES);
+    if copies.exists() {
+        let archive = data_file(f, files::LEGACY_ARCHIVE);
+        fs::rename(&copies, archive.join("brain-copies.1700000000")).unwrap();
+    }
+    fs::remove_file(data_file(f, files::BRAIN_MADE)).unwrap();
+    for end in ["-shm", "-wal", ""] {
+        let from = data_file(f, &format!("{}{end}", files::BRAIN));
+        if from.exists() {
+            let to = format!("{}.unreadable-1700000000{end}", files::BRAIN);
+            fs::rename(from, data_file(f, &to)).unwrap();
+        }
+    }
+}
+
+/// A folder upgraded from a release where agents were read, with one exchange of an agent's.
+fn upgraded_with_an_agents_words() -> Fixture {
+    let f = Fixture::new();
+    released(&f, "0.9.0");
+    let old = Connection::open(data_file(&f, files::TRANSCRIPTS)).unwrap();
+    fold::said(&old, "agent", "s7", "/work/a", "the lemur said by an agent");
+    old.execute_batch(
+        "UPDATE exchanges SET agent = 1 WHERE uuid = 'agent';
+         INSERT OR REPLACE INTO meta VALUES ('agents', '1');",
+    )
+    .unwrap();
+    drop(old);
+    start(&f);
+    f
+}
+
+fn past_sessions(f: &Fixture) -> sessions::Sessions {
+    sessions::Sessions::open(f.data.path(), crate::now(), env!("CARGO_PKG_VERSION")).unwrap()
+}
+
+fn words(f: &Fixture) -> Vec<String> {
+    cache_column(f, "SELECT text FROM session_exchanges ORDER BY text")
+}
+
+#[test]
+fn coming_forward_brings_back_nothing_agents_said_once_unticked() {
+    let f = upgraded_with_an_agents_words();
+    past_sessions(&f).set_agents(false).unwrap();
+    assert_eq!(words(&f), ["the quokka said once"]);
+
+    go_back(&f);
+    come_forward(&f);
+    start(&f);
+
+    assert_eq!(words(&f), ["the quokka said once"]);
+}
+
+/// `brain transcripts reset` moves the words aside, and the copies of an earlier release's words
+/// hold the older of them still.
+#[test]
+fn coming_forward_brings_back_nothing_that_was_reset() {
+    let f = upgraded_with_an_agents_words();
+    let aside = data_file(&f, "transcripts-set-aside-2026-12-01.db");
+    past_sessions(&f).set_aside(&aside).unwrap();
+
+    go_back(&f);
+    // What the earlier release records after the reset is not what was reset.
+    let back = Connection::open(data_file(&f, files::TRANSCRIPTS)).unwrap();
+    fold::said(&back, "back", "s9", "/work/b", "the numbat said back");
+    back.execute(
+        "UPDATE exchanges SET at = at + 86400000, until = until + 86400000 WHERE uuid = 'back'",
+        [],
+    )
+    .unwrap();
+    drop(back);
+    come_forward(&f);
+    start(&f);
+
+    assert_eq!(words(&f), ["the numbat said back"]);
+    // So `brain transcripts on` reads every file again, as after a reset with no going back.
+    assert_eq!(cache_column(&f, "SELECT file FROM session_reads"), [""; 0]);
+}
+
+/// The reset is told beside the words too, so a lost `brain.db` with no copy does not undo it.
+#[test]
+fn a_record_lost_after_a_reset_brings_back_nothing_that_was_reset() {
+    let f = upgraded_with_an_agents_words();
+    let aside = data_file(&f, "transcripts-set-aside-2026-12-01.db");
+    past_sessions(&f).set_aside(&aside).unwrap();
+
+    lose(&f, files::BRAIN);
+    let _ = fs::remove_dir_all(data_file(&f, files::BRAIN_COPIES));
+    start(&f);
+
+    assert_eq!(words(&f), [""; 0]);
+}
+
+/// A `cache.db` that is no database is cleared and made again, whatever the fold takes.
+#[test]
+fn coming_forward_over_a_cache_that_is_no_database_makes_it_again() {
+    let f = Fixture::new();
+    released(&f, "0.9.0");
+    start(&f);
+    go_back(&f);
+    come_forward(&f);
+    for end in ["-wal", "-shm"] {
+        let _ = fs::remove_file(data_file(&f, &format!("{}{end}", files::CACHE)));
+    }
+    fs::write(f.db(), GARBAGE).unwrap();
+
+    start(&f);
+
+    assert_eq!(words(&f), ["the quokka said once"]);
 }
 
 fn names_in(dir: &Path) -> Vec<String> {
@@ -3348,6 +3453,48 @@ fn a_forget_waits_out_another_checkpoint() {
         assert_eq!(done.changed, 1, "{}", path.display());
         assert_eq!(words_left(&path), 0, "{}", path.display());
     }
+}
+
+/// Another's checkpoint answers busy at once and a reader makes the busy handler wait: the two
+/// are one busy timeout, not one each.
+#[test]
+fn a_log_is_waited_for_no_longer_than_one_busy_timeout() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.db");
+    let conn = Connection::open(&path).unwrap();
+    conn.execute_batch("PRAGMA journal_mode = WAL; CREATE TABLE t(x); INSERT INTO t VALUES (1);")
+        .unwrap();
+    let reader = Connection::open(&path).unwrap();
+    reader
+        .execute_batch("BEGIN; SELECT count(*) FROM t")
+        .unwrap();
+    conn.execute_batch("INSERT INTO t VALUES (2)").unwrap();
+    let other = Connection::open(&path).unwrap();
+    other.busy_timeout(Duration::from_secs(4)).unwrap();
+    let probe = Connection::open(&path).unwrap();
+    let held = std::thread::spawn(move || {
+        // A probe may hold the lock when it first asks, which is answered at once.
+        loop {
+            let asked = Instant::now();
+            assert!(checkpoint_busy(&other, "TRUNCATE"));
+            if asked.elapsed() > Duration::from_secs(1) {
+                break;
+            }
+        }
+    });
+    while !checkpoint_busy(&probe, "PASSIVE") {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let started = Instant::now();
+
+    let emptied = brain_index::db::clear_log(&conn).unwrap();
+
+    let took = started.elapsed();
+    assert!(!emptied);
+    assert!(took < Duration::from_millis(7500), "{took:?}");
+    // The connection waits as long as it did.
+    assert_eq!(one::<i64>(&conn, "PRAGMA busy_timeout", []), 5000);
+    held.join().unwrap();
 }
 
 /// A reader of an earlier state keeps a removal in the log, and the page it took out in the file.

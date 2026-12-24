@@ -477,9 +477,13 @@ impl Index {
         }
         tx.commit()?;
         // A note's words and path leave the WAL too, not only its table.
-        if !missed.is_empty() || !unsearched.is_empty() {
-            crate::db::forget_wal(&self.conn, "main")?;
-            crate::db::forget_wal(&self.conn, "store")?;
+        let removed = !missed.is_empty() || !unsearched.is_empty();
+        for schema in ["main", "store"] {
+            if removed || crate::db::log_owed(&self.conn, schema)? {
+                crate::db::forget_wal(&self.conn, schema)?;
+            }
+        }
+        if removed {
             // And the copies, once the record has committed: a restore never brings them back.
             let scrubbed: Vec<Uuid> = missed
                 .iter()

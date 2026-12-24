@@ -607,16 +607,38 @@ fn drop_earlier_copies(path: &Path) -> anyhow::Result<()> {
 
 pub(crate) const BUSY_MS: u64 = 5000;
 
-/// Writes `schema`'s WAL into its database and empties it, so rows deleted with secure_delete
-/// leave no copy in it. Best effort: a reader still holding an older snapshot keeps the WAL, and
-/// the next call empties it.
+/// The key of `meta` that says a log still holds what was removed.
+const LOG_OWED: &str = "log_owed";
+
+/// `clear_log` of `schema`'s log, after rows were deleted with secure_delete. One another
+/// connection keeps is owed: its `meta` says so until a later call empties it.
 pub fn forget_wal(conn: &Connection, schema: &str) -> anyhow::Result<()> {
-    conn.query_row(
-        &format!("PRAGMA \"{schema}\".wal_checkpoint(TRUNCATE)"),
-        [],
-        |_| Ok(()),
-    )?;
+    let sql = format!("PRAGMA \"{schema}\".wal_checkpoint(TRUNCATE)");
+    if truncate(conn, &sql)? {
+        conn.execute(
+            &format!("DELETE FROM \"{schema}\".meta WHERE key = ?1"),
+            [LOG_OWED],
+        )?;
+    } else {
+        conn.execute(
+            &format!("INSERT OR REPLACE INTO \"{schema}\".meta(key, value) VALUES (?1, '1')"),
+            [LOG_OWED],
+        )?;
+        eprintln!(
+            "brain: another connection keeps a log, so what was removed may still be in it; a \
+             later pass tries again"
+        );
+    }
     Ok(())
+}
+
+/// Whether `forget_wal` left the log of `schema` holding what was removed.
+pub(crate) fn log_owed(conn: &Connection, schema: &str) -> rusqlite::Result<bool> {
+    conn.query_row(
+        &format!("SELECT EXISTS (SELECT 1 FROM \"{schema}\".meta WHERE key = ?1)"),
+        [LOG_OWED],
+        |r| r.get(0),
+    )
 }
 
 /// Folds the log into the file behind `conn` and empties it; false when another connection kept
@@ -624,14 +646,24 @@ pub fn forget_wal(conn: &Connection, schema: &str) -> anyhow::Result<()> {
 /// connection checkpoints, SQLite answers busy at once, past the busy handler, so it is asked
 /// again until `BUSY_MS` is spent.
 pub fn clear_log(conn: &Connection) -> rusqlite::Result<bool> {
+    truncate(conn, "PRAGMA wal_checkpoint(TRUNCATE)")
+}
+
+fn truncate(conn: &Connection, checkpoint: &str) -> rusqlite::Result<bool> {
     let until = Instant::now() + Duration::from_millis(BUSY_MS);
-    loop {
-        let busy: i64 = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
-        if busy == 0 || Instant::now() >= until {
-            return Ok(busy == 0);
+    let waits: u32 = conn.query_row("PRAGMA busy_timeout", [], |r| r.get(0))?;
+    let emptied = loop {
+        // The busy handler waits only what is left, so the two waits are not added up.
+        conn.busy_timeout(until.saturating_duration_since(Instant::now()))?;
+        match conn.query_row(checkpoint, [], |r| r.get::<_, i64>(0)) {
+            Ok(busy) if busy != 0 && Instant::now() < until => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            done => break done.map(|busy| busy == 0),
         }
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    };
+    conn.busy_timeout(Duration::from_millis(waits.into()))?;
+    emptied
 }
 
 /// Switching to WAL takes an exclusive lock, and SQLite answers a second connection switching at

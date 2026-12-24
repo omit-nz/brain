@@ -335,16 +335,16 @@ fn fold(
     // As every change to a fence does, so a mirror without what was added never counts as whole.
     // A cache that cannot be written is left to the writer start that rechecks it, and one that
     // is there is owed its copy until then. With none there is no mark to go stale.
-    let cache = data.join(files::CACHE);
-    if cache.exists() {
+    let path = data.join(files::CACHE);
+    if path.exists() {
         sessions::owe_mirror(data);
     }
-    if let Ok(cache) = db::open_copy(&cache) {
+    if let Ok(cache) = db::open_copy(&path) {
         let _ = sessions::unmark(&cache);
         // The copies made here are not in it: it takes them beside what it holds, words past
         // sessions said since an upgrade before this one too. Before the commit, so a cut fold,
-        // done again, still leaves it to take them.
-        if !sources.is_empty() {
+        // done again, still leaves it to take them. One SQLite cannot read is cleared first.
+        if !sources.is_empty() && !copies::unreadable(&path) {
             untake(&cache).context("telling cache.db it lacks the copies made now")?;
         }
     }
@@ -743,7 +743,7 @@ fn add_copies(data: &Path, idx: &mut Index, extra: &[ExtraFold<'_>]) -> anyhow::
         let path = bring_up(data, &l, &whole)?;
         if l.file == files::TRANSCRIPTS {
             // Before a word of it is in the file being built, which a cut run leaves.
-            sessions::take_out(&db::open_copy(&path)?, &truth, "")?;
+            sessions::take_out_of_copy(&db::open_copy(&path)?, &truth)?;
         }
         db::attach(&idx.conn, &path, &schema(i), l.steps)?;
         add(&idx.conn, &schema(i), &l)?;

@@ -777,6 +777,19 @@ fn what_agents_said_stays_until_they_are_unticked() {
     assert_eq!(t.find("glaze").len(), 1);
 }
 
+/// A pass with nothing past the window has nothing to empty the log for.
+#[test]
+fn a_prune_with_nothing_old_leaves_the_log() {
+    let mut t = Store::new();
+    t.take("a.jsonl", vec![ex("u1", "s1", 20, "glaze shelf")]);
+    let log = t.path().join(format!("{}-wal", files::CACHE));
+    assert!(fs::metadata(&log).unwrap().len() > 0);
+
+    assert_eq!(t.s.prune(at(28)).unwrap(), 0);
+
+    assert!(fs::metadata(&log).unwrap().len() > 0);
+}
+
 /// What agents said is read under one choice and written under the same, or not at all.
 #[test]
 fn a_choice_about_agents_made_under_a_read_holds() {

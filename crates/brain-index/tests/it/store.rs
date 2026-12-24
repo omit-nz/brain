@@ -2625,6 +2625,56 @@ fn holding(f: &Fixture, secret: &str) -> Vec<String> {
         .collect()
 }
 
+/// A reader of an earlier state keeps the log, and with it the words of a note that was removed.
+/// The log is owed, and a later pass with nothing else to remove empties it.
+#[test]
+fn a_log_a_reader_keeps_is_emptied_by_a_later_pass() {
+    let f = Fixture::new();
+    f.put("a.md", "the qzvx7word note\n");
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    f.store()
+        .execute(
+            "INSERT INTO confirmed_words(note, title, body) VALUES (?1, 'a', 'the qzvx7word note')",
+            [f.record_of("a.md").unwrap()],
+        )
+        .unwrap();
+    let files = [f.db(), f.store_db()];
+    let readers = files.clone().map(|db| {
+        let reader = Connection::open(db).unwrap();
+        reader
+            .execute_batch("BEGIN; SELECT count(*) FROM meta")
+            .unwrap();
+        reader
+    });
+
+    fs::remove_file(f.vault.path().join("a.md")).unwrap();
+    // Missed, then gone: after these two no pass finds anything to remove.
+    f.pass(&mut idx);
+    f.pass(&mut idx);
+    for file in &files {
+        assert!(
+            bytes_hold(file, "qzvx7word"),
+            "nothing kept {}",
+            file.display()
+        );
+    }
+    drop(readers);
+    f.pass(&mut idx);
+
+    for file in &files {
+        assert!(!bytes_hold(file, "qzvx7word"), "{}", file.display());
+        // Nothing is owed once the log is empty.
+        let owed = "SELECT count(*) FROM meta WHERE key = 'log_owed'";
+        assert_eq!(
+            one::<i64>(&Connection::open(file).unwrap(), owed, []),
+            0,
+            "{}",
+            file.display()
+        );
+    }
+}
+
 /// The words confirmed in a memory that now holds a secret leave every file of the data folder,
 /// even while a daemon holds the index open.
 #[test]
