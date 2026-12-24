@@ -534,10 +534,12 @@ fn width(text: &str, end: usize) -> Option<usize> {
 /// that starts at `since`. A blank line or a bare quote mark between them is no line of it, and
 /// blanks at a line's end are no part of its width.
 fn width_above(text: &str, since: usize, at: usize) -> Option<usize> {
+    let bytes = text.as_bytes();
     let from = at.saturating_sub(WIDEST);
-    let before = &text.as_bytes()[from..at];
-    let above = &before[..before.iter().rposition(|&b| b == b'\n')?];
-    let last = above
+    let line = from + bytes[from..at].iter().rposition(|&b| b == b'\n')?;
+    // What parts the two lines is looked back over from there, however long the lower one is.
+    let from = line.saturating_sub(WIDEST);
+    let last = bytes[from..line]
         .iter()
         .rposition(|&b| !(b.is_ascii_whitespace() || b == b'>'))?;
     let end = from + last + 1;

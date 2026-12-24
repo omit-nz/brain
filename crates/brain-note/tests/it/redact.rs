@@ -1867,6 +1867,33 @@ fn a_marked_invite_wrapped_narrower_than_a_token_keeps_its_marker() {
     }
 }
 
+/// The line above is looked for however long the line under it is.
+#[test]
+fn a_cut_short_invite_in_lines_near_the_widest_keeps_no_tail() {
+    let cut = cat(&[
+        "brain1-",
+        &run("68", 300),
+        "-",
+        &run("0a", 16),
+        "-",
+        &run("1b", 16),
+        "-",
+        &run("2c", 16),
+        "-",
+        &run("a1", 400),
+    ]);
+    for width in [448, 500, 510, 511] {
+        for sep in ["\n", "\r\n", "\n\n"] {
+            let text = cat(&[&chunked(&cut[..2 * width], width, sep), sep, "x7Q (soon)"]);
+            assert_eq!(
+                found(&text).clean,
+                format!("{GONE} (soon)"),
+                "{width} {sep:?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn a_cut_short_invite_wrapped_inside_its_parts_is_removed_whole() {
     let parts = |tail: &str| {
