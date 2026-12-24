@@ -306,6 +306,7 @@ function heldOld({ holdSpend = false } = {}) {
     if (bearer({ options }) === "Bearer " + TOKEN && !out.answer) {
       return new Promise((done, failed) => {
         out.answer = (status, body) => done(json(status, body));
+        out.respond = (response) => done(response);
         out.fail = () => failed(new TypeError("failed to fetch"));
       });
     }
@@ -468,9 +469,30 @@ test("session_js_a_page_stopped_while_the_proof_is_read_sends_nothing", async ()
   });
   assert.equal(await page.brainSession.ready, true);
   const sent = page.brainSession.send("/api/secret", { method: "POST", body: "key" });
-  while (!giveProof) await settle();
+  // One bounded wait, not a loop: a send that never reads the body ends red here.
+  await settle();
+  assert.ok(giveProof, "send() did not read the proof from /alive");
   assert.equal(await page.brainSession.request("/api/other"), null);
   giveProof({ proof: PROOF });
   assert.equal(await sent, null);
   assert.ok(!page.asked.some((r) => r.path === "/api/secret"), "a secret went");
+});
+
+test("session_js_a_code_pasted_while_the_proof_is_read_sends_nothing", async () => {
+  // /alive on the old session answers, its body held; a new code is pasted and kept; then the
+  // body gives the old session's right proof.
+  const t = heldOld();
+  assert.equal(await t.page.brainSession.ready, true);
+  const sent = t.page.brainSession.send("/api/secret", { method: "POST", body: "key" });
+  await settle();
+  assert.equal(t.page.asked.at(-1).path, "/alive");
+  let giveProof;
+  t.respond({ ok: true, status: 200, json: () => new Promise((done) => { giveProof = done; }) });
+  await settle();
+  assert.ok(giveProof, "send() did not read the proof from /alive");
+  await t.paste();
+  giveProof({ proof: PROOF });
+  assert.equal(await sent, null);
+  assert.ok(!t.page.asked.some((r) => r.path === "/api/secret"), "a secret went on the old token");
+  await t.liveOnNewer();
 });
