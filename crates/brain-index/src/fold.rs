@@ -1565,7 +1565,7 @@ fn say_restored(conn: &Connection, data: &Path, file: &str) -> anyhow::Result<()
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(e).with_context(|| format!("reading {}", mark.display())),
     };
-    let kept = if copies::set_aside(data, file).is_empty() {
+    let kept = if !copies::left_aside(data, file)? {
         String::new()
     } else {
         format!(

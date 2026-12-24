@@ -2302,7 +2302,8 @@ fn status_with_no_record(
     config: &Config,
     as_json: bool,
     retrying: bool,
-    (aside, aside_lines): (&[String], &[String]),
+    [aside, hours, stores]: [&[String]; 3],
+    lines: &[&String],
 ) -> anyhow::Result<()> {
     let why = if retrying {
         "brain has not finished updating its record of your notes".into()
@@ -2317,6 +2318,8 @@ fn status_with_no_record(
             "daemon_retrying": !daemon && daemon::alive(dirs),
             "index": why,
             "setup_unreadable": aside,
+            "hours_unreadable": hours,
+            "store_unreadable": stores,
             "vault": config.vault,
             "version": version,
         });
@@ -2326,7 +2329,7 @@ fn status_with_no_record(
             "brain {version}, vault {}\n{why}\n{DAEMON_RETRYING}",
             config.vault.display()
         );
-        for line in aside_lines {
+        for line in lines {
             text = format!("{text}\n{line}");
         }
         println!("{}", terminal(&text));
@@ -2355,28 +2358,6 @@ fn status(
             eprintln!("{}", terminal(line));
         }
     })?;
-    let idx = match index(dirs) {
-        Err(e) if e.chain().any(|c| c.is::<Updating>()) => {
-            // A first upgrade that fails leaves no record yet, and between its tries no writer.
-            let retrying = !crate::out::writer_at_work(dirs) && daemon::alive(dirs);
-            // With no daemon retrying, only `--json` is answered here: the text is the one every
-            // command says.
-            if !retrying && !as_json {
-                return Err(e);
-            }
-            let aside = (&aside[..], &aside_lines[..]);
-            return status_with_no_record(dirs, &config, as_json, retrying, aside);
-        }
-        idx => idx?,
-    };
-    // Another vault's counts are not this one's.
-    let other = idx.check(&config.vault).err().map(|e| e.to_string());
-    let s = idx.stats()?;
-    let lost = idx.lost_told(now)?;
-    let mark = idx.mark_problem(&config.vault)?;
-    let folder = idx.shared_folder()?;
-    let unsaid = idx.notices(store::Door::Status)?;
-    let notices: Vec<&String> = unsaid.iter().map(|(_, text)| text).collect();
     let aside_stores = store::set_aside(&dirs.data);
     let aside_hours = brain_index::copies::set_aside(&dirs.data, brain_index::files::HOURS);
     let aside_store_lines: Vec<String> = [("notes", &aside_stores), ("hours", &aside_hours)]
@@ -2392,6 +2373,29 @@ fn status(
             )
         })
         .collect();
+    let idx = match index(dirs) {
+        Err(e) if e.chain().any(|c| c.is::<Updating>()) => {
+            // A first upgrade that fails leaves no record yet, and between its tries no writer.
+            let retrying = !crate::out::writer_at_work(dirs) && daemon::alive(dirs);
+            // With no daemon retrying, only `--json` is answered here: the text is the one every
+            // command says.
+            if !retrying && !as_json {
+                return Err(e);
+            }
+            let aside = [&aside[..], &aside_hours[..], &aside_stores[..]];
+            let lines: Vec<&String> = aside_store_lines.iter().chain(&aside_lines).collect();
+            return status_with_no_record(dirs, &config, as_json, retrying, aside, &lines);
+        }
+        idx => idx?,
+    };
+    // Another vault's counts are not this one's.
+    let other = idx.check(&config.vault).err().map(|e| e.to_string());
+    let s = idx.stats()?;
+    let lost = idx.lost_told(now)?;
+    let mark = idx.mark_problem(&config.vault)?;
+    let folder = idx.shared_folder()?;
+    let unsaid = idx.notices(store::Door::Status)?;
+    let notices: Vec<&String> = unsaid.iter().map(|(_, text)| text).collect();
     // Marked once it is printed; if that cannot be written it is only said again.
     let said = || {
         for (kind, text) in &unsaid {

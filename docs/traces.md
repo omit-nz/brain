@@ -38,16 +38,19 @@ Before brain is set up neither a hook nor a tool call is recorded. On a brain ma
   records name it and no note in the index holds it. Anything that gives an agent or a person text
   from a run or a verdict must say which of its sources are archived, worked out when it is read,
   as `brain calls --json` does (the plain list says how many). Nothing else reads that text back yet.
-- `verdicts.db`, beside it: one row per reflex per hook, with what it picked and any label you
-  give it. The daemon drops a row with no label after 90 days.
+- `cache.db`, beside it, holds the verdicts: one row per reflex per hook, with what it read, what it
+  picked and any label you give it. The daemon drops a row with no label after 90 days.
 
 A tool call that was answered from a past session also names it, as `session:<id>`, beside the
 notes; the session's words are not kept in the run. `brain transcripts delete` purges the calls
 that named a session it deletes.
 
 Both files can be read by you alone, and neither is ever synced or sent. The usage report holds
-counts only and reads neither. To remove the runs and verdicts, delete the two files and their
-`-wal` and `-shm` neighbours. The gaps and the misses sessions reported, the unread asks and which
+counts only and reads neither. To remove the runs, delete `traces.db` and its `-wal` and `-shm`
+neighbours. brain has no command that empties the verdicts, and `cache.db` also holds your search
+index and what past sessions said, so deleting it removes far more than these. What an earlier
+release kept in `verdicts.db` is in `legacy-pre-brain-db` too, and the `verdicts.db` left beside
+`traces.db` holds none of it: keep that one, which stops an earlier release from writing again. The gaps and the misses sessions reported, the unread asks and which
 asks brain showed to whom (by the ask's id and the session name, written at the read and dropped by
 the daemon after a week, [usage.md](usage.md)) are kept in `brain.db`, and so are your clients and
 hours: each client's name, sites, contacts, projects and signs, and the hours counted. `brain.db`

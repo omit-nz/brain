@@ -380,6 +380,18 @@ impl Sessions {
         self.fence(|tx| set_meta(tx, "agents", flag(agents)))
     }
 
+    /// Setup's no. Where what agents said was never on, here or in an earlier release, there is
+    /// nothing to drop and no off to record: the switch was never said and no store holds a word
+    /// of an agent's. Where that cannot be told, the off is recorded, as it is for a switch off.
+    pub fn refuse_agents(&mut self) -> anyhow::Result<Removed> {
+        if meta(&self.truth, "agents")?.is_none()
+            && matches!(holds_agent_words(&self.conn, &self.data), Ok(false))
+        {
+            return Ok(Removed::default());
+        }
+        self.set_agents(false)
+    }
+
     /// Every change to what keeps a session from being read. `brain.db`'s write lock is had
     /// before the copy beside the words is marked incomplete, so no reconcile marks it again
     /// over the fences as they stood, and a cut after the commit leaves it marked incomplete.
@@ -886,6 +898,24 @@ impl Sessions {
 
 /// The names the word tables of a kept store have had.
 const PREFIXES: [&str; 2] = ["session_", ""];
+
+/// Whether a word an agent said is held, in `cache` or in a store set aside or archived.
+fn holds_agent_words(cache: &Connection, data: &Path) -> anyhow::Result<bool> {
+    let held = |conn: &Connection| -> rusqlite::Result<bool> {
+        for prefix in PREFIXES {
+            if !db::has_table(conn, &format!("{prefix}exchanges"))? {
+                continue;
+            }
+            let sql =
+                format!("SELECT EXISTS(SELECT 1 FROM {prefix}exchanges NOT INDEXED WHERE agent)");
+            if conn.query_row(&sql, [], |r| r.get(0))? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    };
+    Ok(held(cache)? || scrub::any_target(data, held)?)
+}
 
 /// Takes what `truth` fences out of the stores set aside and archived.
 fn scrub_kept(data: &Path, truth: &Connection) -> anyhow::Result<scrub::ScrubOutcome> {

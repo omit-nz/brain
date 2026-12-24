@@ -1384,6 +1384,17 @@ fn a_daemon_whose_start_fails_lets_others_write_and_reads_as_not_running() {
     assert!(status.contains(aside), "{status}");
     let status = h.json(&["status", "--json"]);
     assert_eq!(status["setup_unreadable"], json!([aside]));
+    // A record set aside is named here too, before there is a record to count from.
+    let (hours, notes) = ("hours.db.unreadable-1", "brain.db.unreadable-1");
+    let data = stage_a::data(&h);
+    for name in [hours, notes] {
+        fs::write(data.join(name), "set aside").unwrap();
+    }
+    let said = h.run(&["status"]);
+    assert!(said.contains(hours) && said.contains(notes), "{said}");
+    let status = h.json(&["status", "--json"]);
+    assert_eq!(status["hours_unreadable"], json!([hours]), "{status}");
+    assert_eq!(status["store_unreadable"], json!([notes]), "{status}");
     // What share, search, held posts, status and the model host ask of a daemon.
     assert!(
         !brain_platform::fs::Lock::is_held(&stage_a::data(&h).join(files::DAEMON_LOCK)),
@@ -1562,8 +1573,13 @@ fn a_folder_moved_while_a_retry_waits_for_a_writer_is_followed() {
 fn next_start(h: &Home) {
     let gate = start_gate(h);
     let waiting = gate.with_extension("waiting");
+    // Only a start held before the gate is written is let go: one that comes to the gate after
+    // renames it to `waiting`, which must stay.
+    let held = waiting.exists();
     fs::write(&gate, "").unwrap();
-    fs::remove_file(&waiting).ok();
+    if held {
+        fs::remove_file(&waiting).unwrap();
+    }
     until(
         "the held start",
         || waiting.exists(),

@@ -778,7 +778,8 @@ pub fn choose(
     match choices.agents {
         // Ticked already: nothing new to read the files again for.
         Some(cli::Switch::On) if store.settings()?.agents => {}
-        Some(switch) => log_kept |= switch_agents(&mut store, switch)?.log_kept,
+        Some(cli::Switch::On) => log_kept |= switch_agents(&mut store, cli::Switch::On)?.log_kept,
+        Some(cli::Switch::Off) => log_kept |= store.refuse_agents()?.log_kept,
         None => {}
     }
     match choices.switch {
