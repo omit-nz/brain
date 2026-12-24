@@ -23,6 +23,7 @@ pub fn asked() -> io::Result<impl Future<Output = ()>> {
     })
 }
 
+/// The Windows side of the above.
 #[cfg(windows)]
 pub fn asked() -> io::Result<impl Future<Output = ()>> {
     use tokio::signal::windows;

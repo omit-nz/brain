@@ -376,6 +376,39 @@ fn another_host_or_origin_is_refused_on_every_path() {
     assert!(back.starts_with("HTTP/1.1 200"), "{back}");
 }
 
+/// A request line that names another host is not let past on its `Host` header.
+#[test]
+fn a_target_that_names_another_host_is_refused() {
+    let h = gardened();
+    let s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
+    for (authority, status) in [("rebound.example", 403), ("brain.example", 200)] {
+        let raw = format!(
+            "GET http://{authority}/.well-known/oauth-protected-resource HTTP/1.1\r\nhost: 127.0.0.1\r\nconnection: close\r\n\r\n"
+        );
+        let back = s.raw(&raw, Duration::from_secs(10));
+        assert!(
+            back.starts_with(&format!("HTTP/1.1 {status}")),
+            "{authority}: {back}"
+        );
+    }
+}
+
+#[test]
+fn a_metadata_path_says_it_takes_get_alone() {
+    let h = gardened();
+    let s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
+    for path in [
+        "/.well-known/oauth-protected-resource",
+        "/.well-known/oauth-protected-resource/mcp",
+        "/.well-known/oauth-authorization-server",
+        "/.well-known/openid-configuration",
+    ] {
+        let r = s.http.post(format!("{}{path}", s.local)).send().unwrap();
+        assert_eq!(r.status(), 405, "{path}");
+        assert_eq!(r.headers()["allow"], "GET", "{path}");
+    }
+}
+
 /// A header named twice is not judged by its first value alone.
 #[test]
 fn a_second_host_or_origin_is_not_passed_over() {
@@ -417,7 +450,17 @@ fn stalled_bodies_hold_their_connections_only_for_the_read_time() {
         .collect();
     std::thread::sleep(Duration::from_millis(300));
     let get = "GET /.well-known/oauth-protected-resource HTTP/1.1\r\nhost: 127.0.0.1\r\nconnection: close\r\n\r\n";
-    assert_eq!(s.raw(get, Duration::from_secs(1)), "", "a 33rd is closed");
+    // Closed, not left waiting: a read that only timed out would answer with nothing too.
+    let mut extra = TcpStream::connect(("127.0.0.1", s.port)).unwrap();
+    extra
+        .set_read_timeout(Some(Duration::from_secs(1)))
+        .unwrap();
+    let _ = extra.write_all(get.as_bytes());
+    match extra.read(&mut [0; 1]) {
+        Ok(0) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => {}
+        other => panic!("a 33rd is closed: {other:?}"),
+    }
     for mut c in held {
         c.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
         let mut back = String::new();
@@ -500,6 +543,30 @@ fn a_body_past_the_cap_is_refused() {
 fn a_connection_that_cannot_be_taken_does_not_end_the_server() {
     let h = gardened();
     let mut s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
+    fail_an_accept(&mut s);
+    h.run(&["remote", "off"]);
+    assert!(s.stopped_within(Duration::from_secs(5)));
+    let err = s.stderr();
+    assert_eq!(
+        err.matches("a connection could not be taken").count(),
+        1,
+        "{err}"
+    );
+}
+
+/// Saying so must not end it either, where stderr is closed.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_connection_that_cannot_be_taken_is_survived_with_stderr_closed() {
+    let h = gardened();
+    let mut s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
+    drop(s.child.stderr.take());
+    fail_an_accept(&mut s);
+}
+
+/// Takes `s`'s descriptors from it over one connection, and sees it answer once they are back.
+#[cfg(target_os = "linux")]
+fn fail_an_accept(s: &mut Serving) {
     let pid = s.child.id().to_string();
     let open: Vec<usize> = std::fs::read_dir(format!("/proc/{pid}/fd"))
         .unwrap()
@@ -522,14 +589,6 @@ fn a_connection_that_cannot_be_taken_does_not_end_the_server() {
     drop(waiting);
     let r = s.get("/.well-known/oauth-protected-resource");
     assert_eq!(r.status(), 200);
-    h.run(&["remote", "off"]);
-    assert!(s.stopped_within(Duration::from_secs(5)));
-    let err = s.stderr();
-    assert_eq!(
-        err.matches("a connection could not be taken").count(),
-        1,
-        "{err}"
-    );
 }
 
 /// Ctrl-C, SIGTERM and a closed terminal end it as `brain remote off` does, not where it stands.
@@ -693,6 +752,83 @@ fn tailscale_funnel_runs_as_a_child_for_as_long_as_it_serves() {
     assert!(!s.rest().contains("still serves"));
 }
 
+/// A name is used in lower case, as a browser sends it.
+#[cfg(unix)]
+#[test]
+fn a_tailscale_name_is_lowercased() {
+    let h = gardened();
+    let ts = Tailscale::fake(&h, ITSELF, "{}");
+    let script = std::fs::read_to_string(&ts.bin).unwrap();
+    let script = script.replace("\"desk.tail1.ts.net.\"", "\"Desk.Tail1.TS.net.\"");
+    std::fs::write(&ts.bin, script).unwrap();
+    let s = ts.serve(&h);
+    assert!(
+        s.said
+            .iter()
+            .any(|l| l == "brain's address is https://desk.tail1.ts.net/mcp"),
+        "{:?}",
+        s.said
+    );
+}
+
+/// An `off` while Tailscale is still being asked is seen before there is a child to start.
+#[cfg(unix)]
+#[test]
+fn an_off_before_the_funnel_starts_none() {
+    let h = gardened();
+    let ts = Tailscale::fake(&h, ITSELF, "{}");
+    let hold = ts.dir.join("hold");
+    std::fs::write(&hold, "").unwrap();
+    let brain = h
+        .command()
+        .args(["remote", "on", "--tailscale", "--port", "0"])
+        .env("BRAIN_TAILSCALE", &ts.bin)
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let within = |file: std::path::PathBuf| {
+        let until = Instant::now() + Duration::from_secs(10);
+        while !file.is_file() {
+            assert!(Instant::now() < until, "no {file:?}: {}", ts.asked());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    within(ts.dir.join("holding"));
+    let mut off = h.command().args(["remote", "off"]).spawn().unwrap();
+    within(h.home.path().join("data").join("remote.stop"));
+    std::fs::remove_file(&hold).unwrap();
+    let out = brain.wait_with_output().unwrap();
+    assert!(off.wait().unwrap().success());
+    assert!(out.status.success(), "{out:?}");
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(!said.contains("brain's address"), "{said}");
+    let asked = ts.asked();
+    assert!(
+        asked.lines().all(|l| l.ends_with("status --json")),
+        "{asked}"
+    );
+}
+
+/// A stop file that cannot be removed does not take the place of why brain ended.
+#[cfg(unix)]
+#[test]
+fn a_stop_that_cannot_be_removed_does_not_hide_why_brain_ended() {
+    let h = gardened();
+    let stop = h.home.path().join("data").join("remote.stop");
+    // A folder there, which removing a file does not take away.
+    let run = format!("mkdir '{}'; exit 1", stop.display());
+    let ts = Tailscale::fake(&h, &run, "{}");
+    let out = h
+        .brain()
+        .args(["remote", "on", "--tailscale", "--port", "0"])
+        .env("BRAIN_TAILSCALE", &ts.bin)
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("tailscale funnel ended"), "{err}");
+}
+
 /// A standard output closed before the address is printed ends nothing and leaves no client.
 #[cfg(unix)]
 #[test]
@@ -709,7 +845,8 @@ fn an_output_closed_before_the_address_is_printed_is_no_matter() {
         .spawn()
         .unwrap();
     let client = ts.client();
-    h.run(&["remote", "off"]);
+    let said = h.run(&["remote", "off"]);
+    assert!(said.contains("no longer reachable"), "{said}");
     let ended = brain.wait().unwrap();
     assert!(ended.success(), "{ended}");
     assert!(!runs(&client));
@@ -801,6 +938,11 @@ fn a_tailscale_that_answers_badly_is_named() {
             "'status --json') echo 'logged out'; exit 1 ;;".to_string(),
             "failed: logged out",
         ),
+        ("'status --json') exit 3 ;;".to_string(), "exit status: 3"),
+        (
+            "'status --json') echo null ;;".to_string(),
+            "did not answer in JSON",
+        ),
     ];
     let refused = |bin: &str, said: &str| {
         let out = h
@@ -828,7 +970,8 @@ fn a_tailscale_that_answers_badly_is_named() {
 #[test]
 fn a_tailscale_that_does_not_answer_is_given_up_on() {
     let h = gardened();
-    for stuck in ["exec sleep 8", "sleep 8 & exit 0"] {
+    // The second's is written where `Tailscale` ends it once the test has.
+    for stuck in ["exec sleep 8", "sleep 8 & echo $! > client; exit 0"] {
         let ts = Tailscale::fake(&h, "exit 1", "{}");
         let script = std::fs::read_to_string(&ts.bin).unwrap();
         let script = script.replace(
@@ -998,6 +1141,7 @@ fn a_sign_in_goes_back_only_to_an_allowed_app_and_only_with_the_code_on_screen()
     );
     assert!(csp.contains("default-src 'none';"), "{csp}");
     assert!(csp.contains("frame-ancestors 'none'"), "{csp}");
+    assert!(csp.contains("base-uri 'none'"), "{csp}");
     let page = page.text().unwrap();
     assert!(page.contains("Let Claude reach your brain?"), "{page}");
     assert!(
@@ -1147,6 +1291,8 @@ fn another_apps_redirect_is_allowed_only_once_named() {
     assert!(err.contains("not an https address"), "{err}");
     assert!(err.contains("a port from 1 to 65535"), "{err}");
     assert!(err.contains("a full IPv4 address"), "{err}");
+    assert!(err.contains("no leading zero"), "{err}");
+    assert!(err.contains("two hex digits"), "{err}");
 }
 
 /// Each sign-in step takes twenty a minute, in all, and then says how long to wait.
