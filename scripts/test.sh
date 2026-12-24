@@ -10,10 +10,11 @@ if [ -z "${ORT_DYLIB_PATH:-}" ] && [ -f "$installed" ]; then
 fi
 
 # The embedding model the tests link into their homes, unless its folder is already named. Fetched
-# once: a good copy is kept. Tests that need no model still run where it cannot be fetched.
+# once: a good copy is kept. Tests that need no model still run where it cannot be fetched, and with no
+# retry they start at once; the next run tries again.
 if [ -z "${LL_MODELS_DIR:-}" ]; then
   export LL_MODELS_DIR="$PWD/target/test-models"
-  scripts/fetch-models.sh "$LL_MODELS_DIR" ||
+  scripts/fetch-models.sh "$LL_MODELS_DIR" 0 ||
     echo "test.sh: no embedding model, so the tests that need it will fail" >&2
 fi
 

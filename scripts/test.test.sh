@@ -51,7 +51,7 @@ ran() {
 (cd "$box/elsewhere" && sh "$box/repo/scripts/test.sh" -E 'test(a b)')
 check "tests its own checkout, passing arguments on" \
   "$box/repo||nextest run -E test(a b)" "$(ran)"
-check "stages the embedding model" "$box/repo/target/test-models" "$(cat "$FETCH_LOG")"
+check "stages the embedding model, with no retry" "$box/repo/target/test-models 0" "$(cat "$FETCH_LOG")"
 check "and names its folder to the tests" "$box/repo/target/test-models" "$(cat "$MODELS_LOG")"
 FETCH_FAIL=1 sh "$box/repo/scripts/test.sh" 2>/dev/null
 check "runs the tests when the model cannot be fetched" "$box/repo||nextest run" "$(ran)"

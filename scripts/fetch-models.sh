@@ -8,28 +8,33 @@
 #
 # Needs curl.
 #
-# Usage: fetch-models.sh <models dir>, the folder LL_MODELS_DIR names
+# Usage: fetch-models.sh <models dir> [retries], the folder LL_MODELS_DIR names and how often a failed
+# download is tried again: 8 times unless given
 set -euo pipefail
 
 revision=ea104dacec62c0de699686887e3f920caeb4f3e3
-dir=${1:?usage: fetch-models.sh <models dir>}/bge-small-en-v1.5
+dir=${1:?usage: fetch-models.sh <models dir> [retries]}/bge-small-en-v1.5
+retries=${2:-8}
+
+# This run's own download, so another run in the same folder cannot take it or write into it.
+part=
+trap '[ -z "$part" ] || rm -f "$part"' EXIT
 
 sha_of() {
   if command -v sha256sum >/dev/null; then sha256sum <"$1" | cut -d' ' -f1; else shasum -a 256 <"$1" | cut -d' ' -f1; fi
 }
 
 place() {
-  local remote=$1 sha256=$2 to got part
+  local remote=$1 sha256=$2 to got
   to="$dir/$(basename "$remote")"
   if [ -f "$to" ] && [ "$(sha_of "$to")" = "$sha256" ]; then
     return
   fi
-  part="$to.part"
-  curl --retry 8 --retry-all-errors --connect-timeout 30 --speed-limit 1000 --speed-time 60 --proto '=https' -fsSL -o "$part" \
+  part="$to.$$.part"
+  curl --retry "$retries" --retry-all-errors --connect-timeout 30 --speed-limit 1000 --speed-time 60 --proto '=https' -fsSL -o "$part" \
     "https://huggingface.co/Xenova/bge-small-en-v1.5/resolve/$revision/$remote"
   got=$(sha_of "$part")
   if [ "$got" != "$sha256" ]; then
-    rm -f "$part"
     echo "fetch-models.sh: $remote has SHA-256 $got, expected $sha256" >&2
     exit 1
   fi

@@ -27,6 +27,15 @@ while [ \$# -gt 0 ]; do
   shift
 done
 [ ! -f "\$box/reset" ] || { printf half >"\$out"; exit 18; }
+if [ -f "\$box/meanwhile" ]; then
+  # Another whole run, while this download is half written.
+  rm "\$box/meanwhile"
+  exec 3>"\$out"
+  printf %s ${model:0:9} >&3
+  bash "$here/fetch-models.sh" "\$box/models" || : >"\$box/other-failed"
+  printf %s ${model:9} >&3
+  exit 0
+fi
 [ ! -f "\$box/wrong" ] || { printf wrong >"\$out"; exit 0; }
 case \$url in
   */model_quantized.onnx) printf %s $model >"\$out" ;;
@@ -35,13 +44,13 @@ esac
 STUB
 chmod +x "$box/bin/curl" "$box/bin/sha256sum"
 
-fetch() { PATH="$box/bin:$PATH" bash "$here/fetch-models.sh" "$box/models" 2>"$box/err"; }
+fetch() { PATH="$box/bin:$PATH" bash "$here/fetch-models.sh" "$box/models" "$@" 2>"$box/err"; }
 fail() {
   echo "FAIL: $1" >&2
   cat "$box/err" >&2
   exit 1
 }
-clear_all() { rm -rf "$box/models" "$box/calls" "$box/reset" "$box/wrong"; }
+clear_all() { rm -rf "$box/models" "$box/calls" "$box/reset" "$box/wrong" "$box/meanwhile" "$box/other-failed"; }
 both() { [ "$(cat "$dir/model_quantized.onnx")" = "$model" ] && [ "$(cat "$dir/tokenizer.json")" = "$tokens" ]; }
 
 clear_all
@@ -72,5 +81,18 @@ echo "ok: wrong bytes are refused and removed"
 clear_all
 : >"$box/reset"
 ! fetch || fail "a failed download passes"
-[ ! -e "$dir/model_quantized.onnx" ] || fail "a half download is placed"
-echo "ok: a failed download places nothing"
+[ -z "$(ls "$dir")" ] || fail "a half download is placed or left behind"
+echo "ok: a failed download places nothing and leaves nothing"
+
+clear_all
+fetch 0 || fail "a fetch with no retry fails"
+[ "$(grep -cF -e '--retry 0 ' "$box/calls")" = 2 ] || fail "a download that ignores the retries it was given"
+echo "ok: the retries can be given"
+
+clear_all
+: >"$box/meanwhile"
+fetch || fail "a run fails when another runs in the middle of its download"
+[ ! -e "$box/other-failed" ] || fail "the run in the middle of another's download fails"
+both || fail "two runs at once do not place both files"
+[ "$(find "$dir" -type f | wc -l | tr -d ' ')" = 2 ] || fail "two runs at once leave a download behind"
+echo "ok: two runs at once both place the files"
