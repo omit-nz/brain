@@ -6,7 +6,7 @@ use std::path::Path;
 
 use objc2_core_foundation::{CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType};
 
-use super::front::{System, engine};
+use super::front::{System, engine, only};
 use super::input::session_locked;
 use super::{Embedded, Mac, MacProbe, Unavailable, Unread};
 use crate::fs::{Privacy, create_dir_private, write_atomic};
@@ -107,6 +107,18 @@ fn a_bundle_says_which_web_engine_it_carries() {
 fn an_app_that_cannot_be_found_has_an_unread_engine() {
     // No process has this pid, so there is no app and no bundle to look in.
     assert_eq!(System.embedded_web(i32::MAX), Err(Unread));
+}
+
+#[test]
+fn only_the_one_instance_is_alone() {
+    for (running, alone) in [
+        (&[][..], false),
+        (&[501], true),
+        (&[502], false),
+        (&[501, 502], false),
+    ] {
+        assert_eq!(only(running, 501), alone, "{running:?}");
+    }
 }
 
 #[test]

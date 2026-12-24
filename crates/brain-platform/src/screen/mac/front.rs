@@ -107,8 +107,16 @@ fn alone(pid: i32) -> Option<bool> {
         let all = NSRunningApplication::runningApplicationsWithBundleIdentifier(
             &*app.bundleIdentifier()?,
         );
-        Some(all.count() == 1 && all.objectAtIndex(0).processIdentifier() == pid)
+        let running: Vec<i32> = (0..all.count())
+            .map(|i| all.objectAtIndex(i).processIdentifier())
+            .collect();
+        Some(only(&running, pid))
     })
+}
+
+/// Whether `pid` is all there is of the `running` instances of its bundle.
+pub(super) fn only(running: &[i32], pid: i32) -> bool {
+    running == [pid]
 }
 
 /// The web engine the bundle of app `pid` carries among its frameworks, if any; unread when
