@@ -668,6 +668,8 @@ fn a_marked_kit_typed_with_spaces_or_no_dashes_is_removed_whole() {
         cat(&["brain-kit1: ", &spaced(20), " QR"]),
         cat(&["brain-kit1: ", &spaced(4), "-", &kit(8)]),
         cat(&["brain-kit1: ", &spaced(6), "\n", &kit(6)]),
+        // A first group alone, a dash on the next line, then groups parted by blanks.
+        cat(&["brain-kit1:\n", &kit(1), "\n", &kit(2), "\n", &spaced(11)]),
         cat(&["brain-kit1: ", &spaced(6), "-", &kit(2), "\n", &spaced(6)]),
         cat(&["brain-kit1: ", &spaced(6), "\n", &groups(6).join("\t")]),
         // What is taken today: a long run after a dash.

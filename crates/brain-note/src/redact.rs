@@ -399,7 +399,10 @@ fn spaced_kit(text: &str, at: usize) -> usize {
     loop {
         let (start, broken) =
             next_group(text, end).unwrap_or_else(|| (end + blanks(text, end), false));
-        if broken && ((dashed && !blank) || (groups >= SPACED && !only_groups(text, start))) {
+        // Dashes say where a kit typed with them goes on, unless a dashless break came first and
+        // the next line is plainly more of it: groups alone, and more than a sentence ends in.
+        let ended = dashed && !blank && !(spaced && groups_alone(text, start) > 2);
+        if broken && (ended || (groups >= SPACED && groups_alone(text, start) == 0)) {
             break;
         }
         let Some(next) = four(text, start, typed) else {
@@ -420,21 +423,23 @@ fn spaced_kit(text: &str, at: usize) -> usize {
     if spaced && groups >= SPACED { end } else { at }
 }
 
-/// Whether nothing but groups of a kit stands between `at` and the end of its line: each of
-/// four, but for the last, which may be shorter.
-fn only_groups(text: &str, at: usize) -> bool {
+/// How many groups of a kit stand between `at` and the end of its line when nothing else does:
+/// each of four, but for the last, which may be shorter. Else none.
+fn groups_alone(text: &str, at: usize) -> usize {
     let line = text[at..].lines().next().unwrap_or_default();
     let mut words = line
         .split([' ', '\t', '-'])
         .filter(|word| !word.is_empty())
         .peekable();
+    let mut count = 0;
     while let Some(word) = words.next() {
         let group = word.len() == 4 || (word.len() < 4 && words.peek().is_none());
         if !(group && word.bytes().all(|b| b.is_ascii_alphanumeric())) {
-            return false;
+            return 0;
         }
+        count += 1;
     }
-    true
+    count
 }
 
 fn kit_byte(b: u8) -> bool {
@@ -578,11 +583,15 @@ fn read_on(text: &str, since: usize, from: usize, mut taken: usize) -> usize {
 
 /// What an invite starts with, wrapped anywhere as the rest of it may be.
 static INVITE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(&format!("(?i){}", wrappable("brain1-"))).expect("invite pattern"));
+    LazyLock::new(|| Regex::new(&invite_start()).expect("invite pattern"));
 
 /// The prefix, where it stands first.
 static PREFIX: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(&format!("(?i)^{}", wrappable("brain1-"))).expect("invite prefix"));
+    LazyLock::new(|| Regex::new(&format!("^(?:{})", invite_start())).expect("invite prefix"));
+
+fn invite_start() -> String {
+    format!("(?i){}", wrappable("brain1-"))
+}
 
 /// A part of an invite in hex and its dash, wrapped anywhere.
 fn part() -> String {
