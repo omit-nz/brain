@@ -1139,7 +1139,7 @@ fn a_test_job_that_refetches_the_model_is_found() {
 }
 
 /// The test job's model cache falls back to the one main saved under the key before, and does so
-/// before cargo runs. ll-core's build fetches the reranker when it is not there and fails on a bad
+/// before cargo runs, in a step that cannot be passed over. ll-core's build fetches the reranker when it is not there and fails on a bad
 /// answer, so a new key alone starts every system with that download.
 fn falls_back_to_the_saved_models(workflow: &str) -> Result<(), String> {
     let docs = YamlLoader::load_from_str(workflow).map_err(|e| e.to_string())?;
@@ -1153,6 +1153,8 @@ fn falls_back_to_the_saved_models(workflow: &str) -> Result<(), String> {
             s["uses"]
                 .as_str()
                 .is_some_and(|u| u.starts_with("actions/cache@"))
+                && s["if"].is_badvalue()
+                && s["continue-on-error"].is_badvalue()
         })
         .map(|s| &s["with"])
         .filter(|with| with["path"].as_str() == Some(".model-cache"))
@@ -1179,6 +1181,25 @@ fn the_test_job_falls_back_to_the_models_main_saved() {
         let planted = workflow.replace(&line, planted);
         assert!(falls_back_to_the_saved_models(&planted).is_err());
     }
+    let end = workflow.find(&line).unwrap() + line.len();
+    let start = workflow[..end]
+        .rfind("      - uses: actions/cache@")
+        .unwrap();
+    let step = &workflow[start..end];
+    for passed_over in ["if: false", "continue-on-error: true"] {
+        let planted = workflow.replace(step, &format!("{step}        {passed_over}\n"));
+        assert!(
+            falls_back_to_the_saved_models(&planted).is_err(),
+            "{passed_over} passed"
+        );
+    }
+    let clippy = "      - run: cargo clippy --workspace --all-targets --locked -- -D warnings\n";
+    assert!(workflow.contains(clippy), "nothing to plant on");
+    let late = workflow
+        .replace(step, "")
+        .replace(clippy, &format!("{clippy}{step}"));
+    assert!(late.contains(step), "nothing to plant on");
+    assert!(falls_back_to_the_saved_models(&late).is_err());
 }
 
 const FETCH_MODELS: &str = r#"scripts/fetch-models.sh "$LL_MODELS_DIR""#;
