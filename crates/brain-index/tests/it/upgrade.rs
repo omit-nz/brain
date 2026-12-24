@@ -2487,6 +2487,11 @@ fn a_lost_record_that_left_only_its_log_says_it_was_kept() {
         said.contains("files whose names start hours.db.unreadable-"),
         "{said:?}"
     );
+    // No removal reaches a log with no file to go with.
+    assert!(
+        said.contains("may still hold what you have removed"),
+        "{said:?}"
+    );
 }
 
 /// A start cut once the restored copy is in place has no other word of the loss than its mark.

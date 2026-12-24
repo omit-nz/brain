@@ -2776,6 +2776,37 @@ fn a_file_moved_aside_takes_its_logs_and_says_where() {
     );
 }
 
+/// A journal left by a cut write goes aside with its file: left behind, SQLite would roll it back
+/// into whatever takes the file's name.
+#[test]
+fn a_file_moved_aside_takes_its_journal() {
+    use brain_index::copies;
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("t.db-journal"), "pages").unwrap();
+    let now = jiff::Timestamp::from_second(1_700_000_000).unwrap();
+
+    let moved = copies::move_aside_existing(dir.path(), "t.db", now).unwrap();
+
+    let aside = "t.db.unreadable-1700000000";
+    assert_eq!(moved, Some(dir.path().join(aside)));
+    assert!(dir.path().join(format!("{aside}-journal")).exists());
+    assert!(!dir.path().join("t.db-journal").exists());
+}
+
+/// Nor is a journal left beside a name another file takes.
+#[test]
+fn clearing_a_database_takes_its_journal() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.db");
+    let journal = dir.path().join("t.db-journal");
+    fs::write(&path, "").unwrap();
+    fs::write(&journal, "pages").unwrap();
+
+    brain_index::db::clear(&path).unwrap();
+
+    assert!(!journal.exists());
+}
+
 /// The words of the note the scrubs take back: once on one table leaf page of each file.
 const SECRET: &str = "qzxscrubsecret200 the words a person took back";
 const HEADER: &[u8; 16] = b"SQLite format 3\0";

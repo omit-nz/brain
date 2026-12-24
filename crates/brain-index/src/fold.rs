@@ -1543,7 +1543,7 @@ fn say_restored(conn: &Connection, data: &Path, file: &str) -> anyhow::Result<()
     } else {
         format!(
             " Whatever was left of it brain kept in its data folder, as files whose names start \
-             {file}.unreadable-."
+             {file}.unreadable-. They may still hold what you have removed."
         )
     };
     let text = if let Some(day) = said.strip_prefix(RESTORED_FROM) {
@@ -1657,14 +1657,12 @@ mod tests {
         db::vacuum_into(&memory, path).unwrap();
     }
 
-    /// A name too long to be looked up is no free name, and the search for one ends.
+    /// A name too long to be looked up is no free name, and the search for one ends. The file
+    /// is never made: Windows cannot make one at a path this long.
     #[test]
     fn a_file_whose_kept_name_cannot_be_looked_up_is_an_error() {
         let dir = tempfile::tempdir().unwrap();
-        let folder = dir.path().join("a".repeat(120));
-        create_dir_private(&folder).unwrap();
-        let path = folder.join(format!("{}.db", "b".repeat(130)));
-        made(&path, "CREATE TABLE t(x)");
+        let path = dir.path().join("b".repeat(250));
 
         assert!(rebuild(dir.path(), &path).is_err());
     }
