@@ -546,7 +546,7 @@ fn an_idle_server_says_it_is_closing_before_it_exits() {
 #[test]
 fn calls_arriving_once_closing_take_no_thread() {
     let h = indexed(&[]);
-    // The save runs on well past the threads being counted: they are counted about 4 s into it.
+    // The save runs on well past the threads being counted, which is about 1 to 3 s into it.
     let (mut orphan, mut m, err) = pausing(&h, "15000");
     m.send_call(
         "capture",
