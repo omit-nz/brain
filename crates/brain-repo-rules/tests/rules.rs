@@ -1649,16 +1649,12 @@ fn a_job_that_builds_or_runs_brain_takes_the_saved_models() {
             .unwrap_or_else(|| panic!("nothing to plant on: {from} {nth}"));
         format!("{}{to}{}", &workflow[..at], &workflow[at + from.len()..])
     };
-    // None in ci.yml, whose test job is planted on below; build, upgrade and verify in release.yml.
-    for (from, to, in_ci, in_release) in [
-        (restore, saves, 0, 3),
-        (key, "key: another\n          restore-keys", 0, 3),
-        (dir, "LL_UNRELATED: 1\n    steps:", 0, 2),
+    // build, upgrade and verify in release.yml. ci.yml's one copy, the test job's, is planted on below.
+    for (from, to, in_release) in [
+        (restore, saves, 3),
+        (key, "key: another\n          restore-keys", 3),
+        (dir, "LL_UNRELATED: 1\n    steps:", 2),
     ] {
-        for nth in 0..in_ci {
-            let planted = planted_nth(&ci, from, to, nth);
-            assert!(takes_the_saved_models(&planted, &release).is_err(), "{to}");
-        }
         for nth in 0..in_release {
             let planted = planted_nth(&release, from, to, nth);
             assert!(takes_the_saved_models(&ci, &planted).is_err(), "{to} {nth}");
