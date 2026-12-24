@@ -39,6 +39,7 @@ use crate::mcp;
 use crate::meetings;
 use crate::memory_trim;
 use crate::misses;
+use crate::names_seen;
 use crate::offer;
 use crate::open;
 use crate::out::terminal;
@@ -2538,7 +2539,11 @@ fn status(
         Err(e) => lines.push(sessions::unreadable(e)),
     }
     lines.extend(config.out_of_bounds());
-    lines.extend(config.guard.status());
+    let guard = config.guard.status();
+    if guard.is_empty() {
+        lines.extend(names_seen::status_lines(&dirs.config, &dirs.data));
+    }
+    lines.extend(guard);
     // Only what `connect` wrote can be seen, not whether Claude Code still runs it.
     if !plugin::any_written(dirs) {
         lines.push(

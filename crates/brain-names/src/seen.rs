@@ -191,7 +191,10 @@ fn locked(data: &Path) -> io::Result<Lock> {
 /// Adds the values not seen before. One that cannot lock or write leaves it to a later call.
 pub fn remember(data: &Path, sources: &[Source]) {
     let write = || -> io::Result<()> {
-        create_dir_private(data)?;
+        // One that is there keeps its mode: a check changes nothing it did not write.
+        if !data.is_dir() {
+            create_dir_private(data)?;
+        }
         let Some(_lock) = Lock::try_acquire(&data.join(LOCK))? else {
             return Ok(());
         };

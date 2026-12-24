@@ -268,6 +268,44 @@ fn a_names_toml_that_cannot_be_used_holds_guarded_rooms_only() {
     }
 }
 
+#[test]
+fn a_gone_name_refuses_guarded_rooms_only() {
+    let (h, list) = both("Zorblat Widgets\n");
+    let (ok, said) = post(&h, "bot-inbox", &["a job"]);
+    assert!(ok, "{said}");
+    fs::write(list, "Ysolde\n").unwrap();
+    let said = refused_again(&h, "bot-inbox");
+    assert!(said.contains("is gone"), "{said}");
+    assert!(h.home.path().join("data/requests/names").is_file());
+    let (ok, told) = post(&h, "squads", &["a job"]);
+    assert!(ok, "{told}");
+    let status = h.run(&["status"]);
+    assert!(status.contains("waits for your answer"), "{status}");
+}
+
+#[test]
+fn a_memory_with_no_names_toml_refuses() {
+    let (h, _) = both("Zorblat Widgets\n");
+    let (ok, said) = post(&h, "bot-inbox", &["a job"]);
+    assert!(ok, "{said}");
+    fs::remove_file(h.home.path().join("config/names.toml")).unwrap();
+    let said = refused_again(&h, "bot-inbox");
+    assert!(said.contains("names.toml is missing"), "{said}");
+    let (ok, told) = post(&h, "squads", &["a job"]);
+    assert!(ok, "{told}");
+    let status = h.run(&["status"]);
+    assert!(status.contains("names.toml is missing"), "{status}");
+}
+
+/// A refusal in a room that holds a post already.
+fn refused_again(h: &Home, room: &str) -> String {
+    let had = held(h, room);
+    let (ok, said) = post(h, room, &["a job"]);
+    assert!(!ok && said.contains("refused: "), "{said}");
+    assert_eq!(held(h, room), had);
+    said
+}
+
 /// `reader` reads `room`, so an ask for it posted elsewhere is copied there.
 fn reads(h: &Home, room: &str, reader: &str) {
     let (ok, said) = post(h, room, &["up", "--as", reader]);

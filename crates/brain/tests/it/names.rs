@@ -166,6 +166,8 @@ fn usage_is_exit_2() {
         &["check", "--list"],
         &["check", "--ref", "a", "--ref", "b"],
         &["check", folder],
+        &["status", "--word"],
+        &["accept", folder],
     ] {
         let ran = run(h.command(), args, "a job");
         answers(&ran, 2, "");
@@ -264,6 +266,7 @@ fn no_output_names_an_entry_or_a_folder() {
     add_client(&h, "ysolde", "Ysolde Partners");
     let records = "[[source]]\nrecords = true\n";
     toml(&h, records);
+    forget(&h);
     let ran = check(&h, &[], "the ysolde partners job");
     answers(&ran, 1, "1\n");
     said.push(ran.out + &ran.err);
@@ -286,6 +289,7 @@ fn no_output_names_an_entry_or_a_folder() {
         format!("{}\0", h.home.path().join("ysolde-gone").display()),
     ] {
         toml(&h, records);
+        forget(&h);
         let ran = check(&h, &["--paths"], &text);
         said.push(ran.out + &ran.err);
     }
@@ -307,6 +311,21 @@ fn no_output_names_an_entry_or_a_folder() {
         let ran = check(&h, &args, &batch(&[("ysolde", "Ysolde Partners")]));
         said.push(ran.out + &ran.err);
     }
+    // A name gone from a list, and what each door says of it.
+    toml(&h, &listed);
+    forget(&h);
+    fs::remove_dir(clients.join("vantablue")).unwrap();
+    check(&h, &[], "a job");
+    let list = clients.join("quillon").join("names.txt");
+    fs::write(&list, "Vantablue Partners\n").unwrap();
+    let ran = check(&h, &[], "a job");
+    answers(&ran, 3, "");
+    said.push(ran.out + &ran.err);
+    for args in [["status"], ["accept"]] {
+        let ran = run(h.command(), &args, "");
+        said.push(ran.out + &ran.err);
+    }
+    said.push(h.run(&["status"]));
     for said in said {
         let low = said.to_lowercase();
         for secret in ["zorblat", "quillon", "vantablue", "ysolde"] {
@@ -541,4 +560,165 @@ fn allow_without_inputs_is_wrong_usage() {
     let h = home();
     let at = allow(&h, "a.txt\tZorblat Widgets\n");
     answers(&check(&h, &["--allow", &at], "a job"), 2, "");
+}
+
+/// Rewrites the one list of `home()`.
+fn listed(h: &Home, names: &str) {
+    put(&h.home.path().join("clients/quillon/names.txt"), names);
+}
+
+fn request_left(h: &Home) -> bool {
+    h.home.path().join("data/requests/names").is_file()
+}
+
+/// A home whose list held two names at its last check, and holds one now.
+fn one_gone() -> Home {
+    let h = home();
+    listed(&h, "Zorblat Widgets\nQuill Vantor\n");
+    answers(&check(&h, &[], "a job"), 0, "clean\n");
+    listed(&h, "Quill Vantor\n");
+    h
+}
+
+#[test]
+fn a_name_swapped_for_another_stops_every_check() {
+    let h = home();
+    answers(&check(&h, &[], "a job"), 0, "clean\n");
+    assert!(!request_left(&h));
+    listed(&h, "Quill Vantor\n");
+    for text in ["a job", "the Quill Vantor job"] {
+        let ran = check(&h, &[], text);
+        answers(&ran, 3, "");
+        assert!(ran.err.contains("is gone"), "{}", ran.err);
+    }
+    assert!(request_left(&h));
+    listed(&h, "Zorblat Widgets\nQuill Vantor\n");
+    answers(&check(&h, &[], "a job"), 0, "clean\n");
+}
+
+#[test]
+fn a_removed_name_in_a_read_only_data_folder_exits_3() {
+    let h = one_gone();
+    let data = h.home.path().join("data");
+    let mut paths: Vec<_> = fs::read_dir(&data)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.is_file())
+        .collect();
+    paths.push(data);
+    let before: Vec<_> = paths
+        .iter()
+        .map(|p| fs::metadata(p).unwrap().permissions())
+        .collect();
+    for (path, mode) in paths.iter().zip(&before) {
+        let mut shut = mode.clone();
+        shut.set_readonly(true);
+        fs::set_permissions(path, shut).unwrap();
+    }
+    let ran = check(&h, &[], "a job");
+    // Put back before any assert, so the folder can be removed.
+    for (path, mode) in paths.iter().zip(before).rev() {
+        fs::set_permissions(path, mode).unwrap();
+    }
+    answers(&ran, 3, "");
+}
+
+#[test]
+fn only_lists_reads_no_memory() {
+    let h = one_gone();
+    let list = h.home.path().join("clients/quillon/names.txt");
+    let args = ["--only-lists", "--list", list.to_str().unwrap()];
+    answers(&check(&h, &args, "a job"), 0, "clean\n");
+    assert!(!request_left(&h));
+}
+
+#[test]
+fn status_says_what_waits() {
+    let h = home();
+    answers(&run(h.command(), &["status"], ""), 0, "ready\n");
+    let h = one_gone();
+    let ran = run(h.command(), &["status"], "");
+    assert_eq!(ran.code, 3, "{}", ran.err);
+    assert!(
+        ran.out
+            .contains("1 name listed before is gone and waits for your answer (source 1)"),
+        "{}",
+        ran.out
+    );
+    assert!(!request_left(&h), "status asks nothing");
+    let status = h.run(&["status"]);
+    assert!(status.contains("waits for your answer"), "{status}");
+    fs::remove_file(h.home.path().join("clients/quillon/names.txt")).unwrap();
+    let ran = run(h.command(), &["status"], "");
+    assert_eq!(ran.code, 3);
+    assert!(ran.out.contains("files = "), "{}", ran.out);
+}
+
+#[test]
+fn accept_with_nothing_waiting_exits_0() {
+    let h = home();
+    answers(
+        &run(h.command(), &["accept"], ""),
+        0,
+        "nothing waits for an answer\n",
+    );
+    assert!(!request_left(&h));
+}
+
+#[test]
+fn accept_with_no_daemon_exits_3() {
+    let h = one_gone();
+    let mut command = h.command();
+    command.env("BRAIN_TEST_DIALOG", "unused");
+    let ran = run(command, &["accept"], "");
+    answers(&ran, 3, "");
+    assert!(ran.err.contains("brain start"), "{}", ran.err);
+    assert!(!request_left(&h));
+}
+
+#[test]
+fn no_refusal_names_the_memory_file() {
+    let h = one_gone();
+    let memory = h.home.path().join("data/names-seen");
+    let mut said = Vec::new();
+    for damaged in [false, true] {
+        if damaged {
+            fs::write(&memory, "other").unwrap();
+        }
+        let ran = check(&h, &[], "a job");
+        answers(&ran, 3, "");
+        said.push(ran.err);
+        for args in [["status"], ["accept"]] {
+            let ran = run(h.command(), &args, "");
+            assert_eq!(ran.code, 3, "{}", ran.err);
+            said.push(ran.out + &ran.err);
+        }
+    }
+    for said in said {
+        assert!(!said.contains("names-seen"), "{said}");
+    }
+}
+
+/// Drops what was remembered, for a test that changes its sources at will.
+fn forget(h: &Home) {
+    let _ = fs::remove_file(h.home.path().join("data/names-seen"));
+}
+
+#[test]
+fn brain_status_says_nothing_of_names_with_no_sources() {
+    let h = Home::new();
+    h.init();
+    let status = h.run(&["status"]);
+    assert!(!status.contains("names"), "{status}");
+}
+
+/// macOS can always open one, so only the other systems reach this.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn accept_where_no_window_opens_says_so() {
+    let h = one_gone();
+    let ran = run(h.command(), &["accept"], "");
+    answers(&ran, 3, "");
+    assert!(ran.err.contains("no window can open"), "{}", ran.err);
+    assert!(!request_left(&h));
 }

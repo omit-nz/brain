@@ -12,6 +12,7 @@ use anyhow::{anyhow, bail};
 use brain_names::{Listed, SOURCES_FILE, Said, Source, UNREAD, Wanted, error_line, expand, load};
 use serde::Deserialize;
 
+use crate::names_seen;
 use crate::records::records;
 use crate::room::check_room;
 
@@ -155,6 +156,16 @@ impl Guard {
                 .filter_map(|s| Some(format!("{} {}", s.shown, s.names.as_ref().err()?)))
                 .collect(),
         };
+        let mut unusable = unusable;
+        if !there && names_seen::remembered(&rules.data) {
+            unusable.push(format!("{SOURCES_FILE} is missing"));
+        }
+        if there
+            && unusable.is_empty()
+            && let Ok(sources) = rules.sources()
+        {
+            unusable.extend(names_seen::waiting_line(&rules.data, &sources));
+        }
         lines.extend(
             unusable
                 .iter()
@@ -200,14 +211,24 @@ impl Guard {
             }
         }
         if !there {
+            if names_seen::remembered(&rules.data) {
+                bail!("refused: {SOURCES_FILE} is missing, and names were checked from it before");
+            }
             return Ok(());
         }
-        for source in rules.sources().map_err(|e| anyhow!("refused: {e}"))? {
-            let shown = source.shown;
-            match source.names {
+        let sources = rules.sources().map_err(|e| anyhow!("refused: {e}"))?;
+        let mut matchers = Vec::new();
+        for source in &sources {
+            let shown = &source.shown;
+            match &source.names {
                 Err(why) => bail!("refused: {shown} {why}"),
-                Ok(names) if said.holds(&names) => bail!("refused: names a client in {shown}"),
-                Ok(_) => {}
+                Ok(names) => matchers.push((shown, names)),
+            }
+        }
+        names_seen::gate(&rules.data, &sources).map_err(|why| anyhow!("refused: {why}"))?;
+        for (shown, names) in matchers {
+            if said.holds(names) {
+                bail!("refused: names a client in {shown}");
             }
         }
         Ok(())
