@@ -325,6 +325,35 @@ fn a_copy_over_a_link_to_the_shared_model_leaves_it_whole() {
     assert_eq!(fs::read_dir(&home).unwrap().count(), 1);
 }
 
+/// Two processes may seed one home at once. The later one finds the first one's link where it means
+/// to put its own, and must not write through it into the shared model.
+#[test]
+fn a_home_seeded_twice_at_once_leaves_the_shared_model_whole() {
+    let shared = tempfile::tempdir().unwrap();
+    let model = shared.path().join("bge-small-en-v1.5");
+    fs::create_dir_all(&model).unwrap();
+    fs::write(model.join("model_quantized.onnx"), "model").unwrap();
+    fs::write(model.join("tokenizer.json"), "tokens").unwrap();
+    for round in 0..500 {
+        let home = tempfile::tempdir().unwrap();
+        let start = std::sync::Barrier::new(2);
+        std::thread::scope(|s| {
+            for _ in 0..2 {
+                s.spawn(|| {
+                    start.wait();
+                    seed_models(home.path(), Some(shared.path()));
+                });
+            }
+        });
+        let seeded = home.path().join("data/models/bge-small-en-v1.5");
+        for dir in [&model, &seeded] {
+            let read = |name| fs::read_to_string(dir.join(name)).unwrap();
+            let got = (read("model_quantized.onnx"), read("tokenizer.json"));
+            assert_eq!(got, ("model".into(), "tokens".into()), "round {round}");
+        }
+    }
+}
+
 /// `seed_models` from the folder this test run was given.
 pub(crate) fn seed_models_from_env(home: &Path) {
     seed_models(
