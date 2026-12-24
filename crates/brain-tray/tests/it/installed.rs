@@ -119,8 +119,9 @@ fn no_more_is_taken_than_is_kept() {
         .checked_sub(Duration::from_millis(1))
         .unwrap();
     let (say, said) = mpsc::channel();
-    (0..3).for_each(|_| say.send(vec![0; 1 << 20]).unwrap());
-    assert!(trailing(&said, end).len() <= 1 << 20);
+    (0..3).for_each(|_| say.send(vec![0; 600_000]).unwrap());
+    assert_eq!(trailing(&said, end).len(), 1 << 20);
+    assert_eq!(said.try_iter().count(), 1, "taken past the cap");
 }
 
 /// What waits while a command runs is held in memory, so it is capped as it is sent. The rest is

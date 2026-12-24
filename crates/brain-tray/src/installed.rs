@@ -45,6 +45,7 @@ pub fn trailing(said: &mpsc::Receiver<Vec<u8>>, end: Instant) -> Vec<u8> {
             break;
         }
     }
+    out.truncate(MOST);
     out
 }
 
