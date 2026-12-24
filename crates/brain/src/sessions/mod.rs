@@ -151,6 +151,8 @@ pub struct Passed {
     /// Files due and not tried: what the next pass has to do.
     pub left: usize,
     pub failed: Vec<(PathBuf, String)>,
+    /// What is said of a purge an earlier delete still owes and this pass could not do.
+    pub unpurged: Option<String>,
 }
 
 impl Passed {
@@ -168,6 +170,7 @@ impl Passed {
         self.failed
             .iter()
             .map(|(path, why)| format!("could not read {}: {why}", path.display()))
+            .chain(self.unpurged.clone())
     }
 
     /// The daemon's line, when it read something.
@@ -224,11 +227,11 @@ pub fn pass(
     if let Some(why) = store.reconcile()?.unscrubbed {
         eprintln!("{}", terminal(&format!("brain: {}", unfinished(&why))));
     }
-    if let Err(e) = settle_deleted(dirs, &store) {
-        eprintln!("{}", terminal(&format!("brain: {}", unpurged(&e))));
-    }
     let settings = store.settings()?;
-    let mut out = Passed::default();
+    let mut out = Passed {
+        unpurged: settle_deleted(dirs, &store).err().map(|e| unpurged(&e)),
+        ..Passed::default()
+    };
     // Whether or not reading is on: the file may be gone by the time it is.
     bury(&mut store, sources, now, &mut out.failed)?;
     if reading(&settings) != "on" {
@@ -622,7 +625,14 @@ fn delete(
     };
     let gone = gone(&sources()?, &which)?;
     let all = match args.apply {
-        true => store.delete(&which, &gone.records, now)?,
+        true => store
+            .delete(&which, &gone.records, now)
+            // A refused delete still tries what an earlier one owes.
+            .inspect_err(|_| {
+                if let Err(e) = settle_deleted(dirs, store) {
+                    eprintln!("{}", terminal(&format!("brain: {}", unpurged(&e))));
+                }
+            })?,
         false => store.preview(&which, &gone.records)?,
     };
     let size = format!(
@@ -644,6 +654,11 @@ fn delete(
             said.push_str(&note);
         }
         return Ok(said);
+    }
+    // That a session runs, what it follows, what it staged. Cleared by the delete only: one still
+    // running writes them again.
+    for id in all.sessions.iter().chain(&args.session) {
+        crate::push::remove_session_files(&dirs.data, id);
     }
     let purged = settle_deleted(dirs, store);
     // The list a preview left names what is now gone.
@@ -668,14 +683,10 @@ fn delete(
     Ok(said)
 }
 
-/// Clears what a hook kept for each session a delete took, and purges the calls that were
-/// answered from it. A session stays owed until its purge is done, for a later delete or pass.
+/// Purges the calls that were answered from each session a delete took. A session stays owed
+/// until its purge is done, for a later delete or pass.
 fn settle_deleted(dirs: &Dirs, store: &Sessions) -> anyhow::Result<()> {
     let owed = store.purge_owed()?;
-    // That the session runs, what it follows, what it staged.
-    for id in &owed {
-        crate::push::remove_session_files(&dirs.data, id);
-    }
     // Named as a reply named them.
     let named = owed.iter().map(|id| {
         let id: String = id.chars().take(TITLE_CHARS).collect();
@@ -957,6 +968,7 @@ fn run(dirs: &Dirs, now: Timestamp) -> anyhow::Result<()> {
         total.withheld += passed.withheld;
         total.files += passed.files;
         total.left = passed.left;
+        total.unpurged = passed.unpurged;
         // A file that cannot be read is tried again by each pass, and said once.
         for failed in passed.failed {
             if !total.failed.iter().any(|(path, _)| *path == failed.0) {

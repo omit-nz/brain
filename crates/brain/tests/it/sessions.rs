@@ -1054,6 +1054,70 @@ fn a_delete_purges_the_calls_that_named_it() {
     assert_eq!(named(), 0);
 }
 
+/// Puts a folder where the traces are, so that nothing can be purged from them, or puts them
+/// back.
+fn block_purge(h: &Home, blocked: bool) {
+    let data = h.home.path().join("data");
+    let aside = h.home.path().join("traces-aside");
+    fs::create_dir_all(&aside).unwrap();
+    if !blocked {
+        fs::remove_dir(data.join("traces.db")).unwrap();
+    }
+    let (from, to) = match blocked {
+        true => (&data, &aside),
+        false => (&aside, &data),
+    };
+    for end in ["", "-wal", "-shm"] {
+        let name = format!("traces.db{end}");
+        if from.join(&name).exists() {
+            fs::rename(from.join(&name), to.join(&name)).unwrap();
+        }
+    }
+    if blocked {
+        fs::create_dir(data.join("traces.db")).unwrap();
+    }
+}
+
+/// How many recorded calls name `s1`.
+fn calls_of_s1(h: &Home) -> i64 {
+    rusqlite::Connection::open(h.home.path().join("data/traces.db"))
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM span_sources WHERE source = 'session:s1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+/// A call answered from `s1`, then `delete`, which takes `s1` and cannot purge the call. The
+/// traces are left blocked, and the purge owed.
+fn owing(h: &Home, delete: &[&str]) {
+    h.run(&["index"]);
+    let said = turn(
+        "s1",
+        "u1",
+        "/work/kiln",
+        ago(HOUR),
+        "where is the celadon glaze kept",
+        "The celadon glaze is kept on the top shelf of the kiln shed.",
+    );
+    session(h, "-work-kiln", "s1", &said);
+    h.run(&["transcripts", "run"]);
+    let ort = std::env::var("ORT_DYLIB_PATH")
+        .expect("set ORT_DYLIB_PATH (scripts/fetch-ort.sh); CI does");
+    let mut m = super::mcp::Mcp::start_with(h, &[("ORT_DYLIB_PATH", &ort)]);
+    m.text(
+        "search_my_brain",
+        json!({"query": "where is the celadon glaze kept"}),
+    );
+    drop(m);
+    assert_eq!(calls_of_s1(h), 1);
+    block_purge(h, true);
+    let out = h.brain().args(delete).output().unwrap();
+    assert!(!out.status.success());
+}
+
 /// A purge that failed is owed until it is done: by the delete run again, though it now takes
 /// nothing, or by the next pass.
 #[test]
@@ -1070,74 +1134,71 @@ fn a_purge_that_failed_is_done_by_what_runs_next() {
     ];
     for again in [days, &["transcripts", "run"]] {
         let h = ready();
-        h.run(&["index"]);
-        let said = turn(
-            "s1",
-            "u1",
-            "/work/kiln",
-            ago(HOUR),
-            "where is the celadon glaze kept",
-            "The celadon glaze is kept on the top shelf of the kiln shed.",
-        );
-        session(&h, "-work-kiln", "s1", &said);
-        h.run(&["transcripts", "run"]);
-        let ort = std::env::var("ORT_DYLIB_PATH")
-            .expect("set ORT_DYLIB_PATH (scripts/fetch-ort.sh); CI does");
-        let mut m = super::mcp::Mcp::start_with(&h, &[("ORT_DYLIB_PATH", &ort)]);
-        m.text(
-            "search_my_brain",
-            json!({"query": "where is the celadon glaze kept"}),
-        );
-        drop(m);
-        let data = h.home.path().join("data");
-        let named = || -> i64 {
-            rusqlite::Connection::open(data.join("traces.db"))
-                .unwrap()
-                .query_row(
-                    "SELECT count(*) FROM span_sources WHERE source = 'session:s1'",
-                    [],
-                    |r| r.get(0),
-                )
-                .unwrap()
-        };
-        assert_eq!(named(), 1);
-        let aside = tempfile::tempdir().unwrap();
-        let block = |blocked: bool| {
-            let (from, to) = match blocked {
-                true => (data.as_path(), aside.path()),
-                false => (aside.path(), data.as_path()),
-            };
-            if !blocked {
-                fs::remove_dir(data.join("traces.db")).unwrap();
-            }
-            for end in ["", "-wal", "-shm"] {
-                let name = format!("traces.db{end}");
-                if from.join(&name).exists() {
-                    fs::rename(from.join(&name), to.join(&name)).unwrap();
-                }
-            }
-            if blocked {
-                fs::create_dir(data.join("traces.db")).unwrap();
-            }
-        };
-        block(true);
-        let out = h.brain().args(days).output().unwrap();
-        assert!(!out.status.success());
-        let still = h.brain().args(["transcripts", "run"]).output().unwrap();
-        let said = String::from_utf8_lossy(&still.stderr);
-        assert_eq!(said.matches("could not be purged").count(), 1, "{said}");
-        block(false);
-        assert_eq!(named(), 1);
+        owing(&h, days);
+        // The session may still be running, and its hooks have written for it again.
+        let pushed = h.home.path().join("data/push/s1.live");
+        fs::create_dir_all(pushed.parent().unwrap()).unwrap();
+        fs::write(&pushed, "").unwrap();
+        let still = h.run(&["transcripts", "run"]);
+        assert!(pushed.exists(), "a pass cleared a running session's files");
+        assert_eq!(still.matches("could not be purged").count(), 1, "{still}");
+        block_purge(&h, false);
+        assert_eq!(calls_of_s1(&h), 1);
 
         h.run(again);
 
-        assert_eq!(named(), 0, "{again:?}");
+        assert_eq!(calls_of_s1(&h), 0, "{again:?}");
         // Paid, so nothing is tried again.
-        block(true);
-        let after = h.brain().args(["transcripts", "run"]).output().unwrap();
-        let said = String::from_utf8_lossy(&after.stderr);
-        assert!(!said.contains("could not be purged"), "{again:?} {said}");
+        block_purge(&h, true);
+        let after = h.run(&["transcripts", "run"]);
+        assert!(!after.contains("could not be purged"), "{again:?} {after}");
     }
+}
+
+/// A delete that takes nothing, for a kept file it cannot read, still pays what an earlier one
+/// owes, and says so when it cannot.
+#[test]
+fn a_refused_delete_still_does_the_purge_that_is_owed() {
+    let h = ready();
+    let delete = ["transcripts", "delete", "--session", "s1", "--apply"];
+    owing(&h, &delete);
+    let kept = h
+        .home
+        .path()
+        .join("data/transcripts-set-aside-2026-01-01.db");
+    fs::write(kept, "junk").unwrap();
+    let refused = || {
+        let out = h.brain().args(delete).output().unwrap();
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(!out.status.success(), "{said}");
+        assert!(said.contains("nothing was deleted"), "{said}");
+        said
+    };
+
+    let said = refused();
+    assert!(said.contains("could not be purged"), "{said}");
+    block_purge(&h, false);
+    let said = refused();
+
+    assert!(!said.contains("could not be purged"), "{said}");
+    assert_eq!(calls_of_s1(&h), 0);
+}
+
+/// The daemon says a purge it cannot do once, not at every pass.
+#[test]
+fn the_daemon_says_a_purge_it_cannot_do_once() {
+    let h = ready();
+    owing(&h, &["transcripts", "delete", "--session", "s1", "--apply"]);
+    let d = Daemon::start_with(&h, &[("BRAIN_TEST_SESSIONS_EVERY_MS", "100")]);
+    // Each session is read by a pass of its own, so two passes at least have tried the purge.
+    for (read, name) in [(1, "s2"), (2, "s3")] {
+        session(&h, "-work-kiln", name, &glaze(name, "shino"));
+        until("the session read", || exchanges(&h) == read, || d.stderr());
+    }
+
+    let said = d.stderr();
+
+    assert_eq!(said.matches("could not be purged").count(), 1, "{said}");
 }
 
 /// A session asking brain is not shown what it said itself, and is shown another session's work.
