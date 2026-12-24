@@ -809,6 +809,31 @@ fn a_tailscale_on_the_path_that_cannot_run_is_passed_over() {
     assert!(err.contains("tailscale funnel ended"), "{err}");
 }
 
+/// A `tailscale` that is a wrapper script finds what it runs on the PATH brain gives it.
+#[cfg(unix)]
+#[test]
+fn what_tailscale_runs_is_not_looked_for_in_the_current_folder() {
+    let h = gardened();
+    let (bin, cloned) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let tailscale = bin.path().join("tailscale");
+    super::connect::script(&tailscale, "helper\nexit 1");
+    let ran = cloned.path().join("ran");
+    super::connect::script(
+        &cloned.path().join("helper"),
+        &format!(": > '{}'", ran.display()),
+    );
+    let out = h
+        .brain()
+        .args(["remote", "on", "--tailscale", "--port", "0"])
+        .current_dir(&cloned)
+        .env("BRAIN_TAILSCALE", &tailscale)
+        .env("PATH", ".")
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "{out:?}");
+    assert!(!ran.exists(), "{out:?}");
+}
+
 /// A name `BRAIN_TAILSCALE` gives without its folders would be looked up on the PATH, so the file
 /// checked would not be the one run.
 #[cfg(unix)]
@@ -1750,10 +1775,14 @@ fn until_ready(brain: &mut Reaped) -> (String, BufReader<ChildStdout>) {
         let (mut line, mut said) = (String::new(), String::new());
         while !line.starts_with(READY) {
             line.clear();
-            if out.read_line(&mut line).unwrap_or(0) == 0 {
-                break;
+            match out.read_line(&mut line) {
+                Ok(0) => break,
+                Ok(_) => said.push_str(&line),
+                Err(e) => {
+                    said.push_str(&format!("reading its output failed: {e}"));
+                    break;
+                }
             }
-            said.push_str(&line);
         }
         let _ = to.send((line.starts_with(READY), said, out));
     });
@@ -1762,6 +1791,20 @@ fn until_ready(brain: &mut Reaped) -> (String, BufReader<ChildStdout>) {
         .expect("no ready line in 30 s");
     assert!(ready, "{said}");
     (said, out)
+}
+
+#[cfg(unix)]
+#[test]
+#[should_panic(expected = "reading its output failed")]
+fn output_that_cannot_be_read_is_said() {
+    let mut brain = Reaped(
+        std::process::Command::new("printf")
+            .arg("\\377")
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    until_ready(&mut brain);
 }
 
 /// What the tunnel forwards to is said, a port the system picked included.

@@ -285,13 +285,20 @@ impl Tailscale {
 
     fn installed(app: &Path, path: &OsStr, runs: impl Fn(&Path) -> bool) -> Option<Tailscale> {
         let name = format!("tailscale{}", std::env::consts::EXE_SUFFIX);
-        let on_path = std::env::split_paths(path)
-            .filter(|dir| dir.is_absolute())
-            .map(|dir| dir.join(&name));
+        let on_path = std::env::split_paths(path).map(|dir| dir.join(&name));
+        // A path that is not full would be read against the current folder, and on Windows the
+        // Mac app's, which names no drive, against the current drive.
         std::iter::once(app.to_path_buf())
             .chain(on_path)
-            .find(|p| runs(p))
+            .find(|p| p.is_absolute() && runs(p))
             .map(Tailscale)
+    }
+
+    /// The command may be a wrapper script, which finds what it runs on the PATH.
+    fn command(&self) -> Command {
+        let mut command = Command::new(&self.0);
+        command.env("PATH", brain_platform::process::full_path());
+        command
     }
 
     fn run(&self, args: &[&str]) -> anyhow::Result<String> {
@@ -303,7 +310,8 @@ impl Tailscale {
                 args.join(" ")
             )
         };
-        let mut child = Command::new(&self.0)
+        let mut child = self
+            .command()
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -394,7 +402,8 @@ impl Tailscale {
     /// so Ctrl-C and a closed terminal reach it too, and no reboot brings it back. Its standard
     /// input is closed, so no prompt holds it; what it says is the person's to read.
     fn start(self, port: u16) -> anyhow::Result<Funnel> {
-        let child = Command::new(&self.0)
+        let child = self
+            .command()
             .args(["funnel", &port.to_string()])
             .stdin(Stdio::null())
             .spawn()
@@ -998,6 +1007,12 @@ mod tests {
             let found = Tailscale::installed(app, path, |p| p != app).map(|t| t.0);
             assert_eq!(found, None, "{path:?}");
         }
+    }
+
+    #[test]
+    fn an_app_path_that_is_not_a_full_path_is_not_run() {
+        let found = Tailscale::installed(Path::new("rel/app"), OsStr::new(""), |_| true);
+        assert_eq!(found.map(|t| t.0), None);
     }
 
     #[test]
