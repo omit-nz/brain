@@ -268,7 +268,7 @@ impl Tailscale {
         if let Some(named) = std::env::var_os("BRAIN_TAILSCALE") {
             let named = PathBuf::from(named);
             anyhow::ensure!(
-                named.is_file(),
+                named.is_absolute() && named.is_file(),
                 "Tailscale is not on this computer where BRAIN_TAILSCALE says: {}",
                 named.display()
             );
@@ -286,7 +286,7 @@ impl Tailscale {
     fn installed(app: &Path, path: &OsStr, runs: impl Fn(&Path) -> bool) -> Option<Tailscale> {
         let name = format!("tailscale{}", std::env::consts::EXE_SUFFIX);
         let on_path = std::env::split_paths(path)
-            .filter(|dir| !dir.as_os_str().is_empty())
+            .filter(|dir| dir.is_absolute())
             .map(|dir| dir.join(&name));
         std::iter::once(app.to_path_buf())
             .chain(on_path)
@@ -730,7 +730,7 @@ impl App {
             Ok(body) => body,
             Err((status, said)) => return closing(status, said),
         };
-        // Built only for a method that is sent it.
+        // Not built for a refused method.
         let metadata: fn(&App) -> Value = match parts.uri.path() {
             "/register" => {
                 return match parts.method {
@@ -988,12 +988,13 @@ mod tests {
         assert_eq!(found(), Some(app.clone()));
     }
 
-    /// `PATH` unset or with nothing between two separators names no folder, so the current one
-    /// is not searched.
+    /// `PATH` unset, an empty entry or a relative one would search the current folder.
     #[test]
-    fn an_empty_path_entry_is_not_searched() {
+    fn a_path_entry_that_is_not_a_full_path_is_not_searched() {
         let app = Path::new("no-such-app");
-        for path in [OsStr::new(""), &std::env::join_paths(["", ""]).unwrap()] {
+        let empty = std::env::join_paths(["", ""]).unwrap();
+        let relative = std::env::join_paths([".", "bin"]).unwrap();
+        for path in [OsStr::new(""), &empty, &relative] {
             let found = Tailscale::installed(app, path, |p| p != app).map(|t| t.0);
             assert_eq!(found, None, "{path:?}");
         }
