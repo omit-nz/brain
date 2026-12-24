@@ -16,17 +16,36 @@ const MAX_DEPTH: usize = 32;
 pub fn kept_from_ai(split: &Split<'_>) -> bool {
     let tagged = match &split.fm {
         Err(_) => true,
-        Ok(None) => false,
+        Ok(None) => opens_with_a_lone_return(split.body),
         Ok(Some(fm)) => {
             let text = fm.text();
             commented(&text) || yaml_keeps(&text)
         }
     };
-    tagged
-        || split
-            .body
-            .split(|c: char| !(c.is_alphanumeric() || matches!(c, '#' | '-' | '_' | '/')))
-            .any(|word| word.strip_prefix('#').is_some_and(names_tag))
+    tagged || body_names_tag(split.body)
+}
+
+/// Whether the `tags` and the body an index kept of a note show the tag. They do not hold the
+/// older `tag` key, a comment in the frontmatter or a doubt about it, so a no is not a promise.
+pub fn index_shows_no_ai(tags: &str, body: &str) -> bool {
+    names_tag(tags) || body_names_tag(body) || opens_with_a_lone_return(body)
+}
+
+/// Whether `text` opens with a frontmatter fence ended by a carriage return and no line feed. The
+/// parser ends a line at a line feed alone, so what follows is not read as frontmatter: doubt.
+fn opens_with_a_lone_return(text: &str) -> bool {
+    text.strip_prefix("---")
+        .and_then(|rest| rest.trim_start_matches([' ', '\t']).strip_prefix('\r'))
+        .is_some_and(|rest| !rest.starts_with('\n'))
+}
+
+fn body_names_tag(body: &str) -> bool {
+    body.split(|c: char| !(c.is_alphanumeric() || matches!(c, '#' | '-' | '_' | '/')))
+        // Underscores around a word are emphasis.
+        .any(|word| {
+            let word = word.trim_matches('_');
+            word.strip_prefix('#').is_some_and(names_tag)
+        })
 }
 
 /// Whether a comment in the block names the tag. YAML drops `tags: #no-ai`, `[client] # no-ai`
@@ -110,7 +129,7 @@ fn walk(text: &str) -> Result<bool, ScanError> {
 fn names_tag(value: &str) -> bool {
     value
         .split(|c: char| matches!(c, ',' | '/') || c.is_whitespace())
-        .any(|part| is_tag(part.trim_matches(|c| matches!(c, '"' | '\'' | '#' | '[' | ']'))))
+        .any(|part| is_tag(part.trim_matches(|c| matches!(c, '"' | '\'' | '#' | '[' | ']' | '_'))))
 }
 
 fn is_tag(word: &str) -> bool {

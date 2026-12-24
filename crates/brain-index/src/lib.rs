@@ -36,7 +36,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use brain_note::Kind;
+use brain_note::{Kind, index_shows_no_ai, is_post, posted_at};
 use rusqlite::{Connection, OptionalExtension};
 
 pub use embed::{Embedded, HashEmbedder, TokenCount};
@@ -410,6 +410,65 @@ impl Index {
         Ok(out)
     }
 
+    /// Every note but room posts that this caller may see, newest said first and the undated last,
+    /// they too newest first by the day brain first saw them. Those of one day go by path.
+    pub fn listed(&self, today: jiff::civil::Date) -> anyhow::Result<Vec<Listed>> {
+        let named = self.named("notes", today)?;
+        let overtaken = recent::every_overtaker(&named);
+        let mut st = self
+            .conn
+            .prepare_cached("SELECT note, path, title, told_said, first_seen, hash FROM known")?;
+        let mut rows = st.query([])?;
+        let mut out = Vec::new();
+        while let Some(r) = rows.next()? {
+            let path: String = r.get(1)?;
+            if is_post_in_any_case(&path) {
+                continue;
+            }
+            out.push(Listed {
+                note: record_id(r, 0)?,
+                title: r.get(2)?,
+                said: recent::said(r.get::<_, Option<String>>(3)?.as_deref(), today),
+                first_seen: r.get::<_, String>(4)?.parse()?,
+                hash: r.get(5)?,
+                overtakers: overtaken
+                    .get(path.as_str())
+                    .into_iter()
+                    .flatten()
+                    .filter(|by| !is_post_in_any_case(by))
+                    .map(|by| by.to_string())
+                    .collect(),
+                path,
+            });
+        }
+        out.sort_by(|a, b| {
+            b.said
+                .cmp(&a.said)
+                .then_with(|| match a.said {
+                    // The day a dated note was first seen is not shown, so it orders nothing.
+                    Some(_) => std::cmp::Ordering::Equal,
+                    None => b.first_seen.cmp(&a.first_seen),
+                })
+                .then_with(|| a.path.cmp(&b.path))
+        });
+        Ok(out)
+    }
+
+    /// Whether what the index holds of `note` shows that it was tagged `no-ai` when it was read.
+    pub fn was_tagged(&self, note: uuid::Uuid) -> anyhow::Result<bool> {
+        let held = self
+            .conn
+            .prepare_cached(
+                "SELECT c.tags, c.body FROM known n JOIN notes_content c ON c.id = n.id
+                 WHERE n.note = ?1",
+            )?
+            .query_row([note.to_string()], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })
+            .optional()?;
+        Ok(held.is_some_and(|(tags, body)| index_shows_no_ai(&tags, &body)))
+    }
+
     fn shown(
         &self,
         only: &str,
@@ -531,6 +590,47 @@ pub struct Noted {
     pub kind: Kind,
     /// The id its file holds, when no other note holds it too.
     pub frontmatter_id: Option<uuid::Uuid>,
+}
+
+/// Whether `path` is a room post: anything under `rooms`, or `rooms/<room>/<file>` with "rooms" in
+/// any ASCII case and a file name brain gives a post, `<time>-<words>`. On a disk that ignores
+/// case, brain's posts land in a `Rooms` folder the person already has, under its spelling. Any
+/// other name in that folder, at any depth, is the person's own note.
+fn is_post_in_any_case(path: &str) -> bool {
+    if is_post(Path::new(path)) {
+        return true;
+    }
+    let mut parts = path.split('/');
+    let (Some(rooms), Some(_), Some(file), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return false;
+    };
+    rooms.eq_ignore_ascii_case("rooms")
+        && posted_at(file).is_some()
+        && file.as_bytes().get(16) == Some(&b'-')
+}
+
+/// A note as a list of notes names it.
+#[derive(Debug, Clone)]
+pub struct Listed {
+    pub note: uuid::Uuid,
+    pub path: String,
+    pub title: String,
+    pub said: Option<jiff::civil::Date>,
+    /// The day brain first saw the note, which is not the day it was written.
+    pub first_seen: jiff::civil::Date,
+    /// The SHA-256 of the file's text as the index read it.
+    pub hash: [u8; 32],
+    /// The paths of the notes that correct or supersede this one, newest first, room posts left out.
+    pub overtakers: Vec<String>,
+}
+
+impl Listed {
+    /// Whether `text` is what the index read this row from, so the row's title and days are its.
+    pub fn is_of(&self, text: &str) -> bool {
+        self.hash == reindex::sha256(text)
+    }
 }
 
 /// A kept note whose review has come.

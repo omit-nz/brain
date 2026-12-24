@@ -323,3 +323,26 @@ fn the_folder_match_follows_the_gate() {
         brain_note::floor::floors_enabled()
     );
 }
+
+/// The bytes are no text, so opening the file would be an error and not `None`.
+#[test]
+fn a_file_the_caller_says_no_to_is_not_opened() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("away.md"), [0xff, 0xfe]).unwrap();
+    let vault = Vault::open(dir.path()).unwrap();
+    let away = Path::new("away.md");
+    assert_eq!(vault.read_if(away, |_| false), Ok(None));
+    assert_eq!(vault.read_if(away, |_| true), Err(Skip::NotUtf8));
+}
+
+#[test]
+fn a_note_behind_a_link_is_refused_before_the_caller_is_asked() {
+    let (dir, away) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    fs::write(away.path().join("a.md"), "words\n").unwrap();
+    link_dir(away.path(), &dir.path().join("studio"));
+    let vault = Vault::open(dir.path()).unwrap();
+    let behind = Path::new("studio/a.md");
+    let asked = |_: &Path| -> bool { panic!("asked about a file behind a link") };
+    assert_eq!(vault.read_if(behind, asked), Err(Skip::Link));
+    assert_eq!(vault.read(behind), Err(Skip::Link));
+}

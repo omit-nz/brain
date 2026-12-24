@@ -23,10 +23,10 @@ pub use disclosure::{
 };
 pub use frontmatter::{FmError, Frontmatter, Split, Value, text_of};
 pub use links::wikilinks;
-pub use no_ai::kept_from_ai;
+pub use no_ai::{index_shows_no_ai, kept_from_ai};
 pub use note::{Kind, Lines, Note, owner, rel_key};
 pub use prose::{prose, prose_lines};
 pub use vault::{
     COPY_OF, Entry, INBOX, Layout, MAX_NOTE_BYTES, POSTED, SLIP_OF, Skip, Vault, Walk, is_post,
-    is_room_copy, under, under_with,
+    is_room_copy, posted_at, under, under_with,
 };

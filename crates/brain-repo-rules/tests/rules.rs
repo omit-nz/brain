@@ -2562,6 +2562,19 @@ fn visibility_doc_names_the_shared_folder() {
     assert!(!doc.contains("shared by default"));
 }
 
+/// The list of notes was the first to read the `no-ai` rule, so the page says so and that search
+/// does not.
+#[test]
+fn visibility_doc_says_what_reads_the_no_ai_rule() {
+    let doc = fs::read_to_string(root().join("docs/visibility.md")).unwrap();
+    assert!(!doc.contains("Nothing reads this rule yet"));
+    assert!(doc.contains("`list_notes` tool) leaves out a note this rule keeps back"));
+    assert!(doc.contains("search does not yet"));
+    // Said last, this read as if the list were unchanged too.
+    assert!(!doc.contains("the other ways in are unchanged by it"));
+    assert!(doc.contains("a tagged note can still reach a model through them"));
+}
+
 const REACHES_OUT: [&str; 15] = [
     "std::net",
     "std::os::unix::net",

@@ -39,6 +39,7 @@ use crate::mcp;
 use crate::meetings;
 use crate::memory_trim;
 use crate::misses;
+use crate::notes;
 use crate::offer;
 use crate::open;
 use crate::out::terminal;
@@ -253,6 +254,11 @@ enum Command {
         within: i64,
         #[arg(long)]
         json: bool,
+    },
+    /// List notes, newest first: all of them, or those of some days or one folder.
+    Notes {
+        #[command(flatten)]
+        ask: notes::Ask,
     },
     /// Print a note, by its id, its path in the vault, or its title.
     Show { target: String },
@@ -1002,6 +1008,7 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             Ok(())
         }
         Command::Show { target } => show(dirs, &*clock, &target, asking),
+        Command::Notes { ask } => list_notes(dirs, &*clock, &ask, asking),
         Command::Share { folder } => share_folder(dirs, &folder, clock.now()),
         Command::Status { json } => status(dirs, clock.now(), json, asking),
         Command::Update { check, from_dir } => match from_dir {
@@ -1609,11 +1616,7 @@ fn search(
             .changed
             .map(|d| format!(", changed {d}"))
             .unwrap_or_default();
-        let overtaken = h
-            .overtaken_by
-            .as_ref()
-            .map(|by| format!("\n    overtaken by {by}"))
-            .unwrap_or_default();
+        let overtaken = overtaken_line(h.overtaken_by.as_deref());
         let older = h
             .older_than
             .as_ref()
@@ -2062,6 +2065,65 @@ fn due(
         println!("{more} more not listed.");
     }
     if let Some(line) = open.unread_line() {
+        println!("{line}");
+    }
+    Ok(())
+}
+
+/// The line under a note that another corrects or supersedes.
+fn overtaken_line(by: Option<&str>) -> String {
+    by.map(|by| format!("\n    overtaken by {by}"))
+        .unwrap_or_default()
+}
+
+fn list_notes(
+    dirs: &Dirs,
+    clock: &dyn Clock,
+    ask: &notes::Ask,
+    asking: Option<&str>,
+) -> anyhow::Result<()> {
+    let config = Config::load(dirs)?;
+    let vault = Vault::open(&config.vault)?;
+    let index = reader(dirs, &config, asking)?;
+    let reader = notes::Reader::at_the_command(asking);
+    // Asked before the list is made, so that a daemon that starts meanwhile does not unsay it.
+    let stopped = !daemon::running(dirs);
+    let page = notes::list(&index, &vault, clock.today(), ask, reader);
+    // A refused folder, an empty name among them, gets the line too: its notes may wait for an
+    // index pass. A bad date or month waits for nothing.
+    let answered = match &page {
+        Ok(_) => true,
+        Err(e) => e.is::<notes::NoFolder>(),
+    };
+    if answered && stopped {
+        eprintln!("{}", daemon::BEHIND);
+    }
+    let page = page?;
+    for notes::Line {
+        note: n,
+        held,
+        overtaken_by,
+    } in &page.notes
+    {
+        let day = match n.said {
+            Some(said) => said.to_string(),
+            None => format!("first seen {}", n.first_seen),
+        };
+        let held = if *held {
+            format!("\n    {}", notes::HELD)
+        } else {
+            String::new()
+        };
+        // Each alone: an escape left open in one must not eat what follows it.
+        println!(
+            "{day}  {}  {}  {}{held}{}",
+            n.note,
+            terminal(&n.path),
+            terminal(&n.title),
+            terminal(&overtaken_line(overtaken_by.as_deref()))
+        );
+    }
+    for line in page.after(page.more.then_some(notes::MORE)) {
         println!("{line}");
     }
     Ok(())

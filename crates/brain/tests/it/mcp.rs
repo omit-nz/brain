@@ -273,7 +273,16 @@ pub(crate) fn indexed(notes: &[(&str, &str)]) -> Home {
 }
 
 #[test]
-fn the_server_lists_the_twenty_one_tools() {
+fn the_connections_page_counts_the_tools_the_server_has() {
+    let page = include_str!("../../../../docs/connections.md");
+    let r = Mcp::start(&indexed(&[])).request("tools/list", json!({}));
+    assert_eq!(r["result"]["tools"].as_array().unwrap().len(), 22);
+    assert!(page.contains("the same twenty two tools: "));
+    assert!(page.contains("list your notes by date or folder (from the next release)"));
+}
+
+#[test]
+fn the_server_lists_the_twenty_two_tools() {
     let h = indexed(&[]);
     let mut m = Mcp::start(&h);
     let r = m.request("tools/list", json!({}));
@@ -289,6 +298,7 @@ fn the_server_lists_the_twenty_one_tools() {
             "correct",
             "due",
             "hours",
+            "list_notes",
             "report_miss",
             "report_slip",
             "room_join",
@@ -322,12 +332,22 @@ fn the_server_lists_the_twenty_one_tools() {
         read_only(tools),
         [
             "due",
+            "list_notes",
             "room_list",
             "search_company",
             "search_my_brain",
             "setup"
         ]
     );
+    let architecture = include_str!("../../../../ARCHITECTURE.md");
+    let hint = architecture
+        .split_once("carries the read only hint only when")
+        .and_then(|(_, rest)| rest.split_once("brain's counts of its own use"))
+        .unwrap()
+        .0;
+    for name in read_only(tools) {
+        assert!(hint.contains(&format!("`{name}`")), "{name}: {hint}");
+    }
     for t in tools {
         if read_only(tools).contains(&t["name"].as_str().unwrap()) {
             assert_eq!(t["annotations"]["destructiveHint"], false, "{t}");
@@ -1243,6 +1263,38 @@ fn a_punctuation_query_answers_without_an_error() {
     let mut m = Mcp::start(&h);
     let (_, err) = m.text("search_my_brain", json!({"query": "\"*-:()"}));
     assert!(!err);
+}
+
+/// A note edited since the index is held and a new one is not there, which only a pass mends.
+#[test]
+fn a_list_without_the_daemon_says_the_index_may_be_behind() {
+    let day = "---\ndate: 2026-12-01\n---\n";
+    let h = indexed(&[("studio/a.md", &format!("{day}one\n"))]);
+    h.install();
+    h.put("studio/a.md", &format!("{day}one, edited\n"));
+    let mut m = Mcp::start(&h);
+    let (text, err) = m.text("list_notes", json!({"month": "2026-12"}));
+    assert!(!err, "{text}");
+    let rest = text.strip_prefix(NO_DAEMON).expect(&text);
+    assert!(
+        rest.starts_with("\nNo note brain indexes matches.\n"),
+        "{text}"
+    );
+    let studio = json!({"folder": "studio"});
+    let (text, err) = m.text("list_notes", studio.clone());
+    assert!(err, "{text}");
+    let refused = "no folder studio holds a note brain can list";
+    assert_eq!(text, format!("{NO_DAEMON}\n{refused}"));
+    let (text, err) = m.text("list_notes", json!({"month": "never"}));
+    assert!(err && !text.contains(NO_DAEMON), "{text}");
+    let daemon = super::daemon::Daemon::start_with(&h, &[]);
+    daemon.wait_for_passes(1);
+    let (text, err) = m.text("list_notes", studio);
+    assert!(!err, "{text}");
+    assert!(text.starts_with("<note "), "{text}");
+    let (text, err) = m.text("list_notes", json!({"folder": "garden"}));
+    assert!(err, "{text}");
+    assert_eq!(text, "no folder garden holds a note brain can list");
 }
 
 #[test]
@@ -2225,6 +2277,9 @@ fn no_tool_can_flood_a_session() {
         // Only the long paths answer this one.
         ("search_my_brain", json!({"query": "numbat", "limit": 20})),
         ("due", json!({"within_days": 365})),
+        ("list_notes", json!({"limit": 1_000_000})),
+        ("list_notes", json!({"folder": huge})),
+        ("list_notes", json!({"month": huge})),
         ("room_list", json!({})),
         ("setup", json!({})),
         ("room_new", json!({})),
@@ -2316,13 +2371,14 @@ const NOT_SET_UP: &str = "brain is not set up yet. /brain:setup or `brain setup`
 const SET_UP: &str = "brain is set up. To change a choice, run `brain setup --guided`.";
 
 /// A call of each tool, with `word` wherever the tool takes words.
-fn each_tool(word: &str) -> [(&'static str, Value); 17] {
+fn each_tool(word: &str) -> [(&'static str, Value); 18] {
     [
         ("search_my_brain", json!({"query": word})),
         ("search_company", json!({"query": word})),
         ("capture", json!({"text": word})),
         ("correct", json!({"target": "a.md", "correction": word})),
         ("due", json!({})),
+        ("list_notes", json!({})),
         ("room_post", json!({"room": word, "text": word})),
         ("room_new", json!({"room": word})),
         ("room_list", json!({})),

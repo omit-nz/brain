@@ -52,13 +52,22 @@ pub fn notes(index: &Index, vault: &Vault, owner: &str, today: Date) -> anyhow::
             Ok(text) => left_open(Split::parse(&text).body),
             Err(_) => {
                 // One gone since the index was made holds nothing any more.
-                let gone = matches!(vault.root.join(path).try_exists(), Ok(false));
-                unread += usize::from(!gone);
+                unread += usize::from(!gone(vault, path));
                 false
             }
         }
     });
     Ok(Open { notes, unread })
+}
+
+/// Whether the note at `path` in the vault, which could not be read, is no longer there: nothing
+/// is, or a folder is, or a file is where one of its folders was.
+pub fn gone(vault: &Vault, path: &Path) -> bool {
+    use std::io::ErrorKind::{NotADirectory, NotFound};
+    match std::fs::metadata(vault.root.join(path)) {
+        Ok(there) => there.is_dir(),
+        Err(e) => matches!(e.kind(), NotFound | NotADirectory),
+    }
 }
 
 /// Whether a heading outside code holds the word `open` or `waiting`.

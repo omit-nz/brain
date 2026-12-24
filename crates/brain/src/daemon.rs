@@ -82,6 +82,9 @@ pub fn writer_lock(dirs: &Dirs) -> PathBuf {
     dirs.data.join(brain_index::files::WRITER_LOCK)
 }
 
+/// Said with an answer from the index while no daemon runs.
+pub const BEHIND: &str = "brain's background updating is not running, so notes added or changed since the last index may be missing or out of date here.";
+
 /// Whether a daemon runs. Any writer holds `writer.lock`; only a daemon holds this one.
 pub fn running(dirs: &Dirs) -> bool {
     Lock::is_held(&dirs.data.join(brain_index::files::DAEMON_LOCK))

@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::Context;
 pub(crate) use brain_note::SLIP_OF;
+pub(crate) use brain_note::posted_at;
 use brain_note::{COPY_OF, Frontmatter, MAX_NOTE_BYTES, POSTED, Split, Vault, rel_key, text_of};
 use brain_platform::fs::{
     Lock, Privacy, create_dir_private, create_new, is_folder, is_link, write_atomic,
@@ -886,18 +887,6 @@ pub struct RoomInfo {
     /// How many posts it holds and the newest one's time (RFC 3339, read from its file name),
     /// or why its folder cannot be read.
     pub posts: Result<(usize, Option<String>), String>,
-}
-
-/// When a post named `20261126T080000Z-...` was posted.
-pub(crate) fn posted_at(file: &str) -> Option<Timestamp> {
-    let t = file.get(..16)?;
-    let zoned = jiff::fmt::strtime::parse("%Y%m%dT%H%M%SZ", t)
-        .ok()?
-        .to_datetime()
-        .ok()?
-        .to_zoned(jiff::tz::TimeZone::UTC)
-        .ok()?;
-    Some(zoned.timestamp())
 }
 
 /// `20261126T080000Z-...` as `2026-11-26T08:00:00Z`.
