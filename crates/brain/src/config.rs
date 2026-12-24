@@ -375,7 +375,7 @@ impl Config {
         };
         let mut config: Config =
             toml::from_str(&text).with_context(|| format!("reading {}", path.display()))?;
-        config.guard = Guard::load(&dirs.config);
+        config.guard = Guard::load(&dirs.config, &dirs.data);
         Ok(Some(config))
     }
 

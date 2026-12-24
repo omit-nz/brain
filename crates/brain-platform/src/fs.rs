@@ -492,6 +492,29 @@ fn injected() -> io::Result<()> {
     Ok(())
 }
 
+/// Opens `path` without following a link at its end and without waiting for a pipe's writer.
+#[cfg(unix)]
+pub(crate) fn open_itself(path: &Path) -> io::Result<fs::File> {
+    use rustix::fs::OFlags;
+    use std::os::unix::fs::OpenOptionsExt;
+    let flags = OFlags::NOFOLLOW | OFlags::NONBLOCK;
+    fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(flags.bits() as i32)
+        .open(path)
+}
+
+/// Opens a reparse point as itself, so that it can be refused.
+#[cfg(windows)]
+pub(crate) fn open_itself(path: &Path) -> io::Result<fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+    fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+}
+
 /// Removes the file at `path`; one already gone is no error, so processes clearing the same
 /// leftover at once all succeed.
 pub fn remove(path: &Path) -> io::Result<()> {

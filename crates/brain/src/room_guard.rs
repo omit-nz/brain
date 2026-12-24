@@ -12,6 +12,7 @@ use anyhow::{anyhow, bail};
 use brain_names::{Listed, SOURCES_FILE, Said, Source, UNREAD, Wanted, error_line, expand, load};
 use serde::Deserialize;
 
+use crate::records::records;
 use crate::room::check_room;
 
 pub(crate) const FILE: &str = "rooms-guard.toml";
@@ -27,6 +28,9 @@ struct Rules {
     /// Where `names.toml` is looked for, at each guarded post.
     #[serde(skip)]
     config: PathBuf,
+    /// Where the client records are read from, at each guarded post.
+    #[serde(skip)]
+    data: PathBuf,
 }
 
 impl Rules {
@@ -43,6 +47,7 @@ impl Rules {
             config: Some(&self.config),
             lists: &[],
             rev: None,
+            records: &|| records(&self.data),
         })
     }
 
@@ -68,7 +73,7 @@ enum State {
 }
 
 impl Guard {
-    pub fn load(config_dir: &Path) -> Guard {
+    pub fn load(config_dir: &Path, data_dir: &Path) -> Guard {
         let path = config_dir.join(FILE);
         let broken = |why: &str| {
             Guard(State::Broken(format!(
@@ -95,6 +100,7 @@ impl Guard {
             }
         };
         rules.config = config_dir.to_path_buf();
+        rules.data = data_dir.to_path_buf();
         if rules.guarded.is_empty() || (rules.names_lists.is_empty() && !rules.has_sources()) {
             return broken(EMPTY);
         }
@@ -224,6 +230,7 @@ mod tests {
             guarded: vec!["bot-inbox".into()],
             names_lists: Vec::new(),
             config: PathBuf::from("no-such-folder"),
+            data: PathBuf::from("no-such-folder"),
         })));
         for room in ["bot-inbox", "squads"] {
             assert!(guard.check(room, &["a job"]).is_err(), "{room}");

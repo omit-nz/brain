@@ -113,7 +113,7 @@ fn every_source_that_cannot_be_used_exits_3() {
     for text in [
         files(&missing),
         "[[source]".to_string(),
-        "[[source]]\nrecords = true\n".to_string(),
+        "[[source]]\nrecords = true\nfiles = '/n'\n".to_string(),
     ] {
         toml(&h, &text);
         for said in ["a job", ""] {
@@ -160,8 +160,8 @@ fn usage_is_exit_2() {
         &[][..],
         &["chek"],
         &["check", "--allow", "x"],
-        &["check", "--paths"],
-        &["check", "--batch"],
+        &["check", "--paths", "--allow"],
+        &["check", "--paths", "--allow", "x", "--allow", "y"],
         &["check", "--only-lists"],
         &["check", "--list"],
         &["check", "--ref", "a", "--ref", "b"],
@@ -260,10 +260,285 @@ fn no_output_names_an_entry_or_a_folder() {
     let ran = check(&h, &[], "zorblat widgets");
     assert_eq!(ran.code, 3, "{}", ran.err);
     said.push(ran.out + &ran.err);
+    // A client record, by itself and in `brain status` under a room guard.
+    add_client(&h, "ysolde", "Ysolde Partners");
+    let records = "[[source]]\nrecords = true\n";
+    toml(&h, records);
+    let ran = check(&h, &[], "the ysolde partners job");
+    answers(&ran, 1, "1\n");
+    said.push(ran.out + &ran.err);
+    put(
+        &h.home.path().join("config/rooms-guard.toml"),
+        "guarded = [\"bot-*\"]\n",
+    );
+    let status = h.run(&["status"]);
+    assert!(status.contains("brain refuses listed names"), "{status}");
+    said.push(status);
+    toml(&h, &format!("{records}{listed}"));
+    let status = h.run(&["status"]);
+    assert!(status.contains("no post goes into them"), "{status}");
+    said.push(status);
+    // A file that is named, and one that cannot be read.
+    let named = h.home.path().join("zorblat.txt");
+    fs::write(&named, "Ysolde Partners").unwrap();
+    for text in [
+        format!("{}\0", named.display()),
+        format!("{}\0", h.home.path().join("ysolde-gone").display()),
+    ] {
+        toml(&h, records);
+        let ran = check(&h, &["--paths"], &text);
+        said.push(ran.out + &ran.err);
+    }
+    for text in [
+        batch(&[("zorblat", "Ysolde Partners")]),
+        "9 zorblat\n".into(),
+    ] {
+        let ran = check(&h, &["--batch"], &text);
+        said.push(ran.out + &ran.err);
+    }
+    // An allow file that is used, one of another shape and one that is not there.
+    let allow = h.home.path().join("zorblat-allow.txt");
+    for text in [Some("ysolde\tYsolde Partners\n"), Some("ysolde"), None] {
+        match text {
+            Some(text) => fs::write(&allow, text).unwrap(),
+            None => fs::remove_file(&allow).unwrap(),
+        }
+        let args = ["--batch", "--allow", allow.to_str().unwrap()];
+        let ran = check(&h, &args, &batch(&[("ysolde", "Ysolde Partners")]));
+        said.push(ran.out + &ran.err);
+    }
     for said in said {
         let low = said.to_lowercase();
-        for secret in ["zorblat", "quillon", "vantablue"] {
+        for secret in ["zorblat", "quillon", "vantablue", "ysolde"] {
             assert!(!low.contains(secret), "{said}");
         }
     }
+}
+
+/// A home whose one source is the client records.
+fn records_home() -> Home {
+    let h = Home::new();
+    h.init();
+    toml(&h, "[[source]]\nrecords = true\n");
+    h
+}
+
+fn add_client(h: &Home, id: &str, name: &str) {
+    let hours = brain_hours::Hours::open(&h.home.path().join("data")).unwrap();
+    hours
+        .client_add(&brain_hours::Client {
+            id: id.into(),
+            name: name.into(),
+            active: true,
+        })
+        .unwrap();
+}
+
+#[test]
+fn a_check_reads_records_with_no_daemon_and_a_read_only_data_folder() {
+    let h = records_home();
+    add_client(&h, "zorblat", "Zorblat Widgets");
+    let data = h.home.path().join("data");
+    let mut paths: Vec<_> = fs::read_dir(&data)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.is_file())
+        .collect();
+    paths.push(data);
+    let modes = || -> Vec<fs::Permissions> {
+        paths
+            .iter()
+            .map(|p| fs::metadata(p).unwrap().permissions())
+            .collect()
+    };
+    let before = modes();
+    for (path, mut mode) in paths.iter().zip(modes()) {
+        mode.set_readonly(true);
+        fs::set_permissions(path, mode).unwrap();
+    }
+    let shut = modes();
+    let ran = check(&h, &[], "the Zorblat Widgets job");
+    let left = modes();
+    // Put back before any assert, so the folder can be removed.
+    for (path, mode) in paths.iter().zip(before).rev() {
+        fs::set_permissions(path, mode).unwrap();
+    }
+    answers(&ran, 1, "1\n");
+    assert!(left == shut, "a mode was changed");
+}
+
+#[test]
+fn records_that_were_never_made_exit_3() {
+    let h = Home::new();
+    toml(&h, "[[source]]\nrecords = true\n");
+    let ran = check(&h, &[], "a job");
+    answers(&ran, 3, "");
+    assert!(ran.err.contains("records = true"), "{}", ran.err);
+    assert!(ran.err.contains("daemon"), "{}", ran.err);
+    let h = records_home();
+    drop(brain_hours::Hours::open(&h.home.path().join("data")).unwrap());
+    let ran = check(&h, &[], "a job");
+    answers(&ran, 3, "");
+    assert!(
+        ran.err.contains("records = true holds no name"),
+        "{}",
+        ran.err
+    );
+}
+
+#[test]
+fn a_store_from_a_newer_brain_exits_3() {
+    let h = records_home();
+    add_client(&h, "zorblat", "Zorblat Widgets");
+    rusqlite::Connection::open(h.home.path().join("data/brain.db"))
+        .unwrap()
+        .execute(
+            "INSERT INTO schema_migrations (namespace, id, applied_at) \
+             VALUES ('hours', '9999_future', '2026-12-11T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+    let ran = check(&h, &[], "a job");
+    answers(&ran, 3, "");
+    assert!(ran.err.contains("newer brain"), "{}", ran.err);
+}
+
+/// The `--batch` form of `records`, each a label and a content.
+fn batch(records: &[(&str, &str)]) -> String {
+    records
+        .iter()
+        .map(|(label, content)| format!("{} {}\n{label}{content}", label.len(), content.len()))
+        .collect()
+}
+
+/// The `--paths` form of `paths`, with the trailing NUL `git diff -z` writes.
+fn nul_ended(paths: &[&Path]) -> String {
+    paths.iter().map(|p| format!("{}\0", p.display())).collect()
+}
+
+#[test]
+fn paths_name_each_file_by_content_and_by_path() {
+    let h = home();
+    let clean = h.home.path().join("a.txt");
+    let inside = h.home.path().join("b.txt");
+    let by_name = h.home.path().join("zorblat-widgets.txt");
+    put(&clean, "a job");
+    put(&inside, "the Zorblat Widgets job");
+    put(&by_name, "a job");
+    let ran = check(&h, &["--paths"], &nul_ended(&[&clean, &inside, &by_name]));
+    answers(&ran, 1, "0 clean\n1 named\n2 named\nchecked 3\n");
+}
+
+#[test]
+fn batch_names_each_record() {
+    let h = home();
+    let text = batch(&[("a.txt", "a job"), ("zorblat-widgets.txt", "")]);
+    answers(
+        &check(&h, &["--batch"], &text),
+        1,
+        "0 clean\n1 named\nchecked 2\n",
+    );
+    let text = batch(&[("a.txt", "a job"), ("b.txt", "two\nlines\n")]);
+    answers(
+        &check(&h, &["--batch"], &text),
+        0,
+        "0 clean\n1 clean\nchecked 2\n",
+    );
+}
+
+#[test]
+fn an_input_that_cannot_be_checked_exits_3() {
+    let h = home();
+    let good = h.home.path().join("a.txt");
+    put(&good, "a job");
+    let folder = h.home.path().join("clients");
+    let gone = h.home.path().join("gone");
+    for text in [
+        nul_ended(&[&good, &folder]),
+        nul_ended(&[&good, &gone]),
+        format!("{}\0\0", good.display()),
+        "\0".to_string(),
+    ] {
+        answers(&check(&h, &["--paths"], &text), 3, "");
+    }
+    let whole = batch(&[("a.txt", "a job")]);
+    for text in [
+        "5\n".to_string(),
+        format!("{whole}5 5\na.txtjob"),
+        format!("{whole}5 5"),
+        "+1 0\na".to_string(),
+        "1 0 0\na".to_string(),
+        "18446744073709551615 1\na".to_string(),
+    ] {
+        answers(&check(&h, &["--batch"], &text), 3, "");
+    }
+}
+
+#[test]
+fn empty_input_is_checked_0() {
+    let h = home();
+    for how in ["--paths", "--batch"] {
+        answers(&check(&h, &[how], ""), 0, "checked 0\n");
+    }
+}
+
+#[test]
+fn paths_and_batch_together_are_wrong_usage() {
+    let h = home();
+    answers(&check(&h, &["--paths", "--batch"], ""), 2, "");
+}
+
+/// Writes an allow file and gives its path.
+fn allow(h: &Home, text: &str) -> String {
+    let at = h.home.path().join("allow.txt");
+    put(&at, text);
+    at.to_str().unwrap().to_string()
+}
+
+#[test]
+fn an_allow_line_clears_one_input() {
+    let h = home();
+    let at = allow(&h, "a.txt\tZorblat Widgets\n");
+    let text = batch(&[
+        ("a.txt", "the Zorblat Widgets job"),
+        ("b.txt", "the Zorblat Widgets job"),
+    ]);
+    let ran = check(&h, &["--batch", "--allow", &at], &text);
+    answers(&ran, 1, "0 clean\n1 named\nchecked 2\n");
+    let file = h.home.path().join("c.txt");
+    put(&file, "the Zorblat Widgets job");
+    let at = allow(&h, &format!("{}\tZorblat Widgets\n", file.display()));
+    let ran = check(&h, &["--paths", "--allow", &at], &nul_ended(&[&file]));
+    answers(&ran, 0, "0 clean\nchecked 1\n");
+}
+
+#[test]
+fn an_allow_file_that_cannot_be_read_exits_3() {
+    let h = home();
+    let gone = h.home.path().join("gone");
+    let bad = allow(&h, "Zorblat Widgets\n");
+    let folder = h.home.path().join("clients");
+    let latin = h.home.path().join("latin.txt");
+    fs::write(&latin, b"a\tZo\xeb\n").unwrap();
+    for at in [&gone, Path::new(&bad), &folder, &latin] {
+        let ran = check(&h, &["--batch", "--allow", at.to_str().unwrap()], "");
+        answers(&ran, 3, "");
+        assert!(ran.err.contains("--allow"), "{}", ran.err);
+    }
+}
+
+#[test]
+fn a_broken_source_with_allow_exits_3() {
+    let h = home();
+    let at = allow(&h, "a.txt\tZorblat Widgets\n");
+    toml(&h, &files(&h.home.path().join("gone.txt")));
+    let text = batch(&[("a.txt", "a job")]);
+    answers(&check(&h, &["--batch", "--allow", &at], &text), 3, "");
+}
+
+#[test]
+fn allow_without_inputs_is_wrong_usage() {
+    let h = home();
+    let at = allow(&h, "a.txt\tZorblat Widgets\n");
+    answers(&check(&h, &["--allow", &at], "a job"), 2, "");
 }

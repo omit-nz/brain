@@ -5,8 +5,12 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use brain_names::{Edge, NoGitSource, SOURCES_FILE, Source, Wanted, load};
+use brain_names::{Edge, NoGitSource, Record, SOURCES_FILE, Source, Wanted, load};
 use tempfile::TempDir;
+
+fn unread() -> Result<Vec<Record>, &'static str> {
+    Err("x")
+}
 
 struct Home(TempDir);
 
@@ -55,6 +59,7 @@ impl Home {
             config: Some(&config),
             lists,
             rev,
+            records: &unread,
         })
     }
 }
@@ -269,9 +274,13 @@ fn a_source_that_cannot_be_used_is_an_error() {
             "[[source]]\nfiles = '/n'\nref = 'main'\n".into(),
             SOURCES_FILE,
         ),
-        ("[[source]]\nrecords = true\n".into(), SOURCES_FILE),
+        ("[[source]]\nrecords = false\n".into(), SOURCES_FILE),
         (
-            format!("except = ['Zorblat']\n{}", all("clients/one/names.txt")),
+            "[[source]]\nrecords = true\nfiles = '/n'\n".into(),
+            SOURCES_FILE,
+        ),
+        (
+            "[[source]]\nrecords = true\nref = 'main'\n".into(),
             SOURCES_FILE,
         ),
         ("[[source]\nfiles = 'Zorblat".into(), SOURCES_FILE),
@@ -293,6 +302,7 @@ fn a_source_that_cannot_be_used_is_an_error() {
         config: None,
         lists: &relative,
         rev: None,
+        records: &unread,
     });
     assert!(!failures(only).is_empty(), "a relative --list");
 }
@@ -483,6 +493,7 @@ fn a_list_given_to_one_call_is_named_by_its_place() {
         config: None,
         lists: &[empty],
         rev: None,
+        records: &unread,
     });
     let said = failures(loaded);
     assert!(said[0].starts_with("--list number 1"), "{said:?}");
@@ -498,4 +509,85 @@ fn every_kind_of_line_break_parts_two_names() {
         let sources = h.load(&[], None).unwrap();
         assert_eq!(named(&sources, "quillon"), [1], "{parted:?}");
     }
+}
+
+fn client(name: &str, contacts: &[&str], projects: &[&str]) -> Record {
+    Record {
+        name: name.into(),
+        domains: Vec::new(),
+        contacts: contacts.iter().map(|c| c.to_string()).collect(),
+        projects: projects.iter().map(|p| p.to_string()).collect(),
+    }
+}
+
+impl Home {
+    fn load_records(&self, records: &[Record]) -> anyhow::Result<Vec<Source>> {
+        let config = self.config();
+        let read = || Ok(records.to_vec());
+        load(&Wanted {
+            config: Some(&config),
+            lists: &[],
+            rev: None,
+            records: &read,
+        })
+    }
+}
+
+#[test]
+fn except_clears_a_record_entry_and_no_list_line() {
+    let h = Home::new();
+    let list = h.put("list.txt", "Bluefin\n");
+    h.toml(&format!(
+        "except = ['ysolde', 'BLUEFIN']\n[[source]]\nrecords = true\n{}",
+        files(&list)
+    ));
+    let records = [client("Zorblat", &["Ysolde"], &["Bluefin"])];
+    let sources = h.load_records(&records).unwrap();
+    assert_eq!(sources[0].shown, "records = true");
+    assert_eq!(named(&sources[..1], "zorblat\nysolde\nbluefin"), [1]);
+    assert_eq!(named(&sources, "ysolde\nbluefin"), [2]);
+}
+
+#[test]
+fn records_left_with_no_entry_are_an_empty_source() {
+    let h = Home::new();
+    h.toml("except = ['Zorblat']\n[[source]]\nrecords = true\n");
+    for records in [vec![client("Zorblat", &[], &[])], Vec::new()] {
+        let said = failures(h.load_records(&records));
+        assert_eq!(said, ["records = true: holds no name"], "{records:?}");
+    }
+}
+
+#[test]
+fn records_that_cannot_be_read_say_why() {
+    let h = Home::new();
+    h.toml("[[source]]\nrecords = true\n");
+    assert_eq!(failures(h.load(&[], None)), ["records = true: x"]);
+}
+
+#[test]
+fn a_record_value_is_an_entry_whatever_it_starts_with_and_each_line_of_it_is() {
+    let h = Home::new();
+    h.toml("[[source]]\nrecords = true\n");
+    let records = [client(
+        "Zorblat",
+        &[],
+        &["#zorb-launch", "Quillon\u{2028}Vantablue"],
+    )];
+    let sources = h.load_records(&records).unwrap();
+    assert_eq!(
+        named(&sources, "#zorb-launch\nquillon\nvantablue"),
+        [1, 2, 3]
+    );
+}
+
+#[test]
+fn a_record_value_with_a_nul_is_an_error() {
+    let h = Home::new();
+    h.toml("[[source]]\nrecords = true\n");
+    let records = [client("Zorblat\0", &[], &[])];
+    assert_eq!(
+        failures(h.load_records(&records)),
+        ["records = true: holds a NUL byte"]
+    );
 }

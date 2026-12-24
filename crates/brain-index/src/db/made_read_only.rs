@@ -1,0 +1,125 @@
+//! The door of a reader that may write nothing, and what every writer does so that there can be
+//! one: SQLite reads a WAL database in a folder it cannot write only while `-wal` and `-shm` are
+//! there, so a writer keeps them at its last close, the log emptied.
+
+use std::ffi::{CString, c_int};
+use std::path::Path;
+use std::time::Duration;
+
+use rusqlite::{Connection, OpenFlags, ffi};
+
+use super::{Applied, Migrations, open_file, opened};
+
+/// Has `conn`'s database `schema` keep `-wal` and `-shm` when `conn` is the last to close it, and
+/// empty the log then, or a row deleted before would stay in it.
+pub(super) fn keep_log(conn: &Connection, schema: &str) -> rusqlite::Result<()> {
+    let name = CString::new(schema)?;
+    let mut keep: c_int = 1;
+    // SAFETY: the handle is `conn`'s own, open while `conn` is borrowed, `name` outlives the call,
+    // and this control reads and writes one `int`.
+    let code = unsafe {
+        ffi::sqlite3_file_control(
+            conn.handle(),
+            name.as_ptr(),
+            ffi::SQLITE_FCNTL_PERSIST_WAL,
+            (&raw mut keep).cast(),
+        )
+    };
+    if code != ffi::SQLITE_OK {
+        let error = ffi::Error::new(code);
+        return Err(rusqlite::Error::SqliteFailure(error, None));
+    }
+    conn.pragma_update(Some(schema), "journal_size_limit", 0)
+}
+
+/// `open_made`, for a reader that may write nothing, the data folder's modes included: no store,
+/// or one behind `migrations`, is `Updating`, and one from a newer brain is `Newer`.
+pub fn open_made_read_only(
+    data: &Path,
+    file: &str,
+    migrations: &Migrations,
+    busy: Duration,
+) -> anyhow::Result<Connection> {
+    let path = data.join(file);
+    let there = std::fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() > 0);
+    if !data.join(crate::files::BRAIN_MADE).exists() || !there {
+        return Err(crate::store::Updating.into());
+    }
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = opened(open_file(&path, flags), &path)?;
+    conn.busy_timeout(busy)?;
+    if Applied::read_at(&conn, &path, "main", migrations)?.behind() {
+        return Err(crate::store::Updating.into());
+    }
+    Ok(conn)
+}
+
+#[cfg(test)]
+mod tests {
+    use brain_platform::fs::{Privacy, write_atomic};
+
+    use super::super::*;
+
+    fn make_marker(data: &Path) {
+        let marker = Path::new(crate::files::BRAIN_MADE);
+        write_atomic(data, marker, b"", Privacy::Private).unwrap();
+    }
+
+    #[test]
+    fn the_read_only_door_wants_a_made_store_and_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join(crate::files::BRAIN_MADE);
+        let steps = crate::store::MIGRATIONS;
+        let busy = Duration::from_secs(1);
+        let door = || open_made_read_only(dir.path(), "t.db", steps, busy);
+        let not_made = |what: &str| {
+            let error = door().expect_err(what);
+            assert!(error.is::<crate::store::Updating>(), "{what}: {error:#}");
+        };
+        make_marker(dir.path());
+        not_made("no store");
+        brain_platform::fs::remove(&marker).unwrap();
+        drop(open(&dir.path().join("t.db"), steps, Durability::Full).unwrap());
+        not_made("no made marker");
+        make_marker(dir.path());
+        let wrote = door().unwrap().execute_batch("CREATE TABLE zorblat(x)");
+        assert!(wrote.is_err());
+    }
+
+    #[test]
+    fn every_writable_opener_keeps_the_wal_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.db");
+        let steps = crate::store::MIGRATIONS;
+        make_marker(dir.path());
+        let kept = |by: &str| {
+            let size = |end| std::fs::metadata(dir.path().join(format!("t.db{end}")));
+            assert!(size("-shm").is_ok(), "{by}");
+            assert_eq!(size("-wal").ok().map(|m| m.len()), Some(0), "{by}");
+        };
+        let write = |conn: &Connection, table: &str| {
+            conn.execute_batch(&format!(
+                "CREATE TABLE IF NOT EXISTS {table}(x); INSERT INTO {table} VALUES ('zorblat')"
+            ))
+            .unwrap();
+        };
+        let full = Durability::Full;
+        write(&open(&path, steps, full).unwrap(), "t");
+        kept("open");
+        write(&open_existing(&path, steps, full).unwrap().unwrap(), "t");
+        kept("open_existing");
+        let busy = Duration::from_secs(1);
+        let made = open_made(dir.path(), "t.db", steps, full, busy);
+        write(&made.unwrap(), "t");
+        kept("open_made");
+        let conn = open_memory().unwrap();
+        attach(&conn, &path, "s", steps).unwrap();
+        write(&conn, "s.t");
+        drop(conn);
+        kept("attach");
+        write(&open_copy(&path).unwrap(), "t");
+        kept("open_copy");
+        assert_eq!(quick_check(&path).unwrap(), "ok");
+        kept("quick_check");
+    }
+}

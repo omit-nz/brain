@@ -229,70 +229,7 @@ impl Hours {
     }
 
     pub fn directory(&self) -> anyhow::Result<Directory> {
-        let mut clients = Vec::new();
-        let mut stmt = self
-            .conn
-            .prepare("SELECT id, name, active FROM clients ORDER BY id")?;
-        for row in stmt.query_map([], |r| {
-            Ok(DirectoryClient {
-                id: r.get(0)?,
-                name: r.get(1)?,
-                active: r.get(2)?,
-                domains: Vec::new(),
-                contacts: Vec::new(),
-            })
-        })? {
-            clients.push(row?);
-        }
-        for (table, column) in [("client_domains", "domain"), ("client_contacts", "contact")] {
-            let mut stmt = self.conn.prepare(&format!(
-                "SELECT client_id, {column} FROM {table} ORDER BY client_id, {column}"
-            ))?;
-            for row in stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get(1)?)))? {
-                let (id, value) = row?;
-                if let Some(c) = clients.iter_mut().find(|c| c.id == id) {
-                    match table {
-                        "client_domains" => c.domains.push(value),
-                        _ => c.contacts.push(value),
-                    }
-                }
-            }
-        }
-        let mut projects = Vec::new();
-        let mut stmt = self
-            .conn
-            .prepare("SELECT id, client_id, name, active FROM projects ORDER BY id")?;
-        for row in stmt.query_map([], |r| {
-            Ok(Project {
-                id: r.get(0)?,
-                client_id: r.get(1)?,
-                name: r.get(2)?,
-                active: r.get(3)?,
-                signs: Vec::new(),
-            })
-        })? {
-            projects.push(row?);
-        }
-        let mut stmt = self.conn.prepare(
-            "SELECT project_id, kind, value FROM project_signs ORDER BY project_id, kind, value",
-        )?;
-        for row in stmt.query_map([], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-            ))
-        })? {
-            let (id, kind, value) = row?;
-            let (Some(p), Some(kind)) = (
-                projects.iter_mut().find(|p| p.id == id),
-                SignKind::parse(&kind),
-            ) else {
-                continue;
-            };
-            p.signs.push(Sign { kind, value });
-        }
-        Ok(Directory { clients, projects })
+        directory_of(&self.conn)
     }
 
     /// Runs `work` as one change: everything it writes is kept, or on a failure none of it. One
@@ -375,6 +312,82 @@ impl Hours {
         }
         Ok(())
     }
+}
+
+/// The client directory of a reader that may write nothing, as a command run in a sandbox is.
+pub fn read_directory(data: &Path) -> anyhow::Result<Directory> {
+    let busy = Duration::from_secs(1);
+    let conn = db::open_made_read_only(data, files::BRAIN, BRAIN_HOURS_MIGRATIONS, busy)?;
+    directory_of(&conn)
+}
+
+fn directory_of(conn: &Connection) -> anyhow::Result<Directory> {
+    // One read of one state, or a project moved to a client added meanwhile is in neither. A
+    // caller already in a transaction has that.
+    let _one_state = conn
+        .is_autocommit()
+        .then(|| conn.unchecked_transaction())
+        .transpose()?;
+    let mut clients = Vec::new();
+    let mut stmt = conn.prepare("SELECT id, name, active FROM clients ORDER BY id")?;
+    for row in stmt.query_map([], |r| {
+        Ok(DirectoryClient {
+            id: r.get(0)?,
+            name: r.get(1)?,
+            active: r.get(2)?,
+            domains: Vec::new(),
+            contacts: Vec::new(),
+        })
+    })? {
+        clients.push(row?);
+    }
+    for (table, column) in [("client_domains", "domain"), ("client_contacts", "contact")] {
+        let mut stmt = conn.prepare(&format!(
+            "SELECT client_id, {column} FROM {table} ORDER BY client_id, {column}"
+        ))?;
+        for row in stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get(1)?)))? {
+            let (id, value) = row?;
+            if let Some(c) = clients.iter_mut().find(|c| c.id == id) {
+                match table {
+                    "client_domains" => c.domains.push(value),
+                    _ => c.contacts.push(value),
+                }
+            }
+        }
+    }
+    let mut projects = Vec::new();
+    let mut stmt = conn.prepare("SELECT id, client_id, name, active FROM projects ORDER BY id")?;
+    for row in stmt.query_map([], |r| {
+        Ok(Project {
+            id: r.get(0)?,
+            client_id: r.get(1)?,
+            name: r.get(2)?,
+            active: r.get(3)?,
+            signs: Vec::new(),
+        })
+    })? {
+        projects.push(row?);
+    }
+    let mut stmt = conn.prepare(
+        "SELECT project_id, kind, value FROM project_signs ORDER BY project_id, kind, value",
+    )?;
+    for row in stmt.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+        ))
+    })? {
+        let (id, kind, value) = row?;
+        let (Some(p), Some(kind)) = (
+            projects.iter_mut().find(|p| p.id == id),
+            SignKind::parse(&kind),
+        ) else {
+            continue;
+        };
+        p.signs.push(Sign { kind, value });
+    }
+    Ok(Directory { clients, projects })
 }
 
 #[cfg(test)]

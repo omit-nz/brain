@@ -442,3 +442,22 @@ fn a_status_line_of_the_guard_holds_no_control_character() {
     let status = h.run(&["status"]);
     assert!(status.contains("zor blat"), "{status}");
 }
+
+#[test]
+fn a_record_name_refuses_a_guarded_post() {
+    let h = home();
+    guard(&h, &["bot-inbox"], &[]);
+    let text = "[[source]]\nrecords = true\n";
+    fs::write(h.home.path().join("config/names.toml"), text).unwrap();
+    brain_hours::Hours::open(&h.home.path().join("data"))
+        .unwrap()
+        .client_add(&brain_hours::Client {
+            id: "zorblat".into(),
+            name: "Zorblat Widgets".into(),
+            active: false,
+        })
+        .unwrap();
+    let said = refused(&h, "bot-inbox", &[NAMED]);
+    assert!(said.contains("records = true"), "{said}");
+    assert!(!said.to_lowercase().contains("zorblat"), "{said}");
+}
