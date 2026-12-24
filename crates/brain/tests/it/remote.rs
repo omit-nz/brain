@@ -283,7 +283,7 @@ fn a_target_that_names_another_host_is_refused() {
 }
 
 #[test]
-fn a_metadata_path_says_it_takes_get_alone() {
+fn a_metadata_path_takes_get_and_head_alone() {
     let h = gardened();
     let s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
     for path in [
@@ -294,7 +294,9 @@ fn a_metadata_path_says_it_takes_get_alone() {
     ] {
         let r = s.http.post(format!("{}{path}", s.local)).send().unwrap();
         assert_eq!(r.status(), 405, "{path}");
-        assert_eq!(r.headers()["allow"], "GET", "{path}");
+        assert_eq!(r.headers()["allow"], "GET, HEAD", "{path}");
+        let r = s.http.head(format!("{}{path}", s.local)).send().unwrap();
+        assert_eq!(r.status(), 200, "{path}");
     }
 }
 
@@ -478,7 +480,8 @@ fn fail_an_accept(s: &mut Serving) {
     limit(&free.to_string());
     let waiting = TcpStream::connect(("127.0.0.1", s.port)).unwrap();
     std::thread::sleep(Duration::from_millis(500));
-    assert!(s.child.try_wait().unwrap().is_none(), "{}", s.stderr());
+    let ended = s.child.try_wait().unwrap();
+    assert!(ended.is_none(), "{ended:?}: {}", s.stderr());
     limit("1024");
     drop(waiting);
     let r = s.get("/.well-known/oauth-protected-resource");

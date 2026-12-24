@@ -221,6 +221,18 @@ fn json_reply(status: StatusCode, v: &Value) -> Response<Body> {
     reply(status, "application/json", v.to_string())
 }
 
+/// The path is served, by the methods `allow` names alone.
+fn not_allowed(allow: &'static str) -> Response<Body> {
+    let mut r = reply(
+        StatusCode::METHOD_NOT_ALLOWED,
+        "text/plain",
+        "method not allowed",
+    );
+    r.headers_mut()
+        .insert(header::ALLOW, HeaderValue::from_static(allow));
+    r
+}
+
 /// A refusal after which the connection is closed, since what is left of its body is unread.
 fn closing(status: StatusCode, said: &'static str) -> Response<Body> {
     let mut r = reply(status, "text/plain", said);
@@ -300,28 +312,18 @@ impl App {
         if let Err((status, said)) = read(body, BODY).await {
             return closing(status, said);
         }
-        match (&parts.method, parts.uri.path()) {
-            (&Method::GET, "/.well-known/oauth-protected-resource")
-            | (&Method::GET, "/.well-known/oauth-protected-resource/mcp") => {
-                json_reply(StatusCode::OK, &self.metadata_resource())
+        let metadata = match parts.uri.path() {
+            "/.well-known/oauth-protected-resource"
+            | "/.well-known/oauth-protected-resource/mcp" => self.metadata_resource(),
+            "/.well-known/oauth-authorization-server" | "/.well-known/openid-configuration" => {
+                self.metadata_server()
             }
-            (&Method::GET, "/.well-known/oauth-authorization-server")
-            | (&Method::GET, "/.well-known/openid-configuration") => {
-                json_reply(StatusCode::OK, &self.metadata_server())
-            }
-            (
-                _,
-                "/.well-known/oauth-protected-resource"
-                | "/.well-known/oauth-protected-resource/mcp"
-                | "/.well-known/oauth-authorization-server"
-                | "/.well-known/openid-configuration",
-            ) => {
-                let mut r = reply(StatusCode::METHOD_NOT_ALLOWED, "text/plain", "GET only");
-                r.headers_mut()
-                    .insert(header::ALLOW, HeaderValue::from_static("GET"));
-                r
-            }
-            _ => reply(StatusCode::NOT_FOUND, "text/plain", "not found"),
+            _ => return reply(StatusCode::NOT_FOUND, "text/plain", "not found"),
+        };
+        // hyper sends a HEAD the headers alone.
+        match parts.method {
+            Method::GET | Method::HEAD => json_reply(StatusCode::OK, &metadata),
+            _ => not_allowed("GET, HEAD"),
         }
     }
 }
