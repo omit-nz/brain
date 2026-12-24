@@ -306,6 +306,8 @@ fn fold(
     if !all_read {
         shut(&tx)?;
     }
+    let store_unreadable = unreadable.iter().any(|l| l.file == files::TRANSCRIPTS);
+    sessions::honour_earlier_resets(&tx, data, upgraded, store_unreadable)?;
     let today = now.to_zoned(TimeZone::system()).date();
     let lost = gone
         || (upgraded && new)

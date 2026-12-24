@@ -2589,6 +2589,18 @@ fn reset_on_the_earlier_release(f: &Fixture, day: jiff::civil::Date) {
         .unwrap();
 }
 
+/// Words said into `cache.db` after the upgrade, "the `uuid` said since" at `at`.
+fn say_since(f: &Fixture, uuid: &str, at: i64) {
+    Connection::open(f.db())
+        .unwrap()
+        .execute(
+            "INSERT INTO session_exchanges(uuid, session, at, until, agent, typed, text)
+             VALUES (?1, 's3', ?2, ?2, 0, 0, 'the ' || ?1 || ' said since')",
+            rusqlite::params![uuid, at],
+        )
+        .unwrap();
+}
+
 /// A folder upgraded and then used: words said since, and a session file read.
 fn upgraded_and_read_since() -> Fixture {
     let f = upgraded_with_an_agents_words();
@@ -2643,6 +2655,92 @@ fn coming_forward_keeps_what_was_said_after_an_earlier_reset() {
     start(&f);
 
     assert!(words(&f).contains(&"the wombat said since".to_string()));
+}
+
+/// `brain transcripts reset` on this release leaves a store under the same name, and is held by
+/// its own fence: it takes nothing said since.
+#[test]
+fn coming_forward_keeps_what_was_said_after_a_reset_on_this_release() {
+    let f = upgraded_and_read_since();
+    let day = crate::today();
+    let aside = data_file(&f, &format!("transcripts-set-aside-{day}.db"));
+    past_sessions(&f).set_aside(&aside).unwrap();
+    say_since(&f, "after", crate::now().as_millisecond() + 1);
+    go_back(&f);
+    come_forward(&f);
+
+    start(&f);
+
+    assert_eq!(words(&f), ["the after said since"]);
+}
+
+/// A store that cannot be read is not known to be an earlier release's.
+#[test]
+fn a_set_aside_file_that_cannot_be_read_is_taken_for_no_reset() {
+    let f = upgraded_and_read_since();
+    go_back(&f);
+    let day = crate::today();
+    let aside = data_file(&f, &format!("transcripts-set-aside-{day}.db"));
+    fs::write(aside, GARBAGE).unwrap();
+    come_forward(&f);
+
+    start(&f);
+
+    assert!(words(&f).contains(&"the wombat said since".to_string()));
+}
+
+/// Starting this release again, with no coming forward, honours a reset made on the earlier one,
+/// and only once.
+#[test]
+fn starting_again_brings_back_nothing_reset_on_the_earlier_release() {
+    let f = upgraded_and_read_since();
+    go_back(&f);
+    reset_on_the_earlier_release(&f, crate::today());
+
+    start(&f);
+
+    assert_eq!(words(&f), [""; 0]);
+    assert_eq!(cache_column(&f, "SELECT file FROM session_reads"), [""; 0]);
+    let left = fs::read(f.db()).unwrap();
+    assert!(!left.windows(6).any(|w| w == b"wombat"));
+
+    say_since(&f, "after", 3);
+    go_back(&f);
+    start(&f);
+    assert_eq!(words(&f), ["the after said since"]);
+}
+
+/// A reset from before the upgrade is in the words the upgrade took, and takes no more of them at
+/// a later start.
+#[test]
+fn starting_again_after_going_back_leaves_a_reset_from_before_the_upgrade() {
+    let f = Fixture::new();
+    released(&f, "0.9.0");
+    reset_on_the_earlier_release(&f, crate::today());
+    start(&f);
+    say_since(&f, "after", 3);
+    go_back(&f);
+
+    start(&f);
+
+    assert_eq!(words(&f), ["the after said since"]);
+}
+
+/// The newest copy left of a `transcripts.db` that cannot be read is from before the reset.
+#[test]
+fn coming_forward_over_an_unreadable_store_brings_back_nothing_reset() {
+    let f = upgraded_and_read_since();
+    go_back(&f);
+    reset_on_the_earlier_release(&f, crate::today());
+    for end in ["-wal", "-shm"] {
+        let _ = fs::remove_file(data_file(&f, &format!("{}{end}", files::TRANSCRIPTS)));
+    }
+    fs::write(data_file(&f, files::TRANSCRIPTS), GARBAGE).unwrap();
+    come_forward(&f);
+
+    start(&f);
+
+    assert_eq!(words(&f), [""; 0]);
 }
 
 /// A `cache.db` that is no database is cleared and made again, whatever the fold takes.

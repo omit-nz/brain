@@ -2129,3 +2129,33 @@ fn a_log_a_reader_keeps_after_a_delete_is_emptied_by_a_later_prune() {
 
     assert!(!t.holds("qzvx7word"));
 }
+
+/// Saying the log is owed needs the database's write lock, which another may hold.
+#[test]
+fn a_log_owed_that_cannot_be_said_in_the_database_is_still_owed() {
+    let mut t = Store::new();
+    t.take(
+        "a.jsonl",
+        vec![ex("u1", "s1", 20, "the qzvx7word is kept here")],
+    );
+    t.take("b.jsonl", vec![ex("u2", "s2", 20, "an unrelated line")]);
+    sql(t.dir.path(), files::CACHE)
+        .execute_batch(
+            "CREATE TRIGGER no_owed BEFORE INSERT ON meta WHEN new.key = 'log_owed'
+             BEGIN SELECT RAISE(ABORT, 'held'); END",
+        )
+        .unwrap();
+    let reader = sql(t.dir.path(), files::CACHE);
+    reader
+        .execute_batch("BEGIN; SELECT count(*) FROM session_exchanges")
+        .unwrap();
+    let gone =
+        t.s.delete(&Which::Session("s1".into()), &Default::default(), at(28))
+            .unwrap();
+    assert!(gone.log_kept);
+    drop(reader);
+
+    t.s.prune(at(28)).unwrap();
+
+    assert!(!t.holds("qzvx7word"));
+}

@@ -26,7 +26,7 @@ use crate::reindex::abort_at;
 use crate::rerank::{Reranker, best_first};
 use crate::search::passage;
 use crate::search::{every_word, is_topic};
-use crate::{RERANK_FLOOR, db, files, scrub};
+use crate::{RERANK_FLOOR, copies, db, files, scrub};
 
 /// The session steps of brain 0.9.0's own file, frozen as that release shipped them.
 pub const LEGACY_SESSIONS_MIGRATIONS: &db::Migrations = &db::Migrations {
@@ -921,29 +921,104 @@ pub(crate) fn take_out_of_copy(conn: &Connection, truth: &Connection) -> anyhow:
     Ok(())
 }
 
-/// Takes from the words `cache.db` carried over what a `brain transcripts reset` on an earlier
-/// release moved aside. That release recorded it nowhere: the store it moved the words to, named
-/// for the day, is all that says so.
-pub(crate) fn take_out_reset_aside(conn: &Connection, data: &Path) -> anyhow::Result<()> {
-    let mut last = None;
+/// The stores a `brain transcripts reset` on a release before `brain.db` moved words to, by name,
+/// with the day in it: that release recorded the reset nowhere else. This release's `reset` takes
+/// the same names, has its `reset:` fence, and is told apart by its tables.
+fn earlier_resets(data: &Path) -> anyhow::Result<Vec<(String, Date)>> {
+    let mut found = Vec::new();
     for entry in std::fs::read_dir(data)? {
-        last = last.max(entry?.file_name().to_str().and_then(set_aside_day));
+        let entry = entry?;
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        let Some(day) = set_aside_day(&name) else {
+            continue;
+        };
+        let path = entry.path();
+        let earlier = db::open_read_only(&path).and_then(|conn| match conn {
+            Some(conn) => Ok(db::has_table(&conn, "exchanges")?),
+            None => Ok(false),
+        });
+        match earlier {
+            Ok(true) => found.push((name, day)),
+            Ok(false) => {}
+            Err(_) if copies::unreadable(&path) => eprintln!(
+                "brain: {name} cannot be read, so it is not taken for a reset made on an earlier \
+                 release; if you made one, run `brain transcripts reset` again"
+            ),
+            Err(e) => return Err(e).with_context(|| format!("reading {name}")),
+        }
     }
-    let Some(day) = last else {
-        return Ok(());
-    };
-    // The whole day, and one more for a time zone that moved since.
-    let end = day
-        .checked_add(2.days())?
-        .to_zoned(TimeZone::system())?
-        .timestamp();
+    Ok(found)
+}
+
+/// Where the words a reset on `day` moved aside end, in milliseconds: the whole day, and one more
+/// for a time zone that moved since.
+fn reset_end(day: Date) -> anyhow::Result<i64> {
+    let end = day.checked_add(2.days())?.to_zoned(TimeZone::system())?;
+    Ok(end.timestamp().as_millisecond())
+}
+
+/// Takes from `cache.db`'s words those said before `end`, and marks every session file unread.
+fn take_out_before(conn: &Connection, end: i64) -> anyhow::Result<()> {
     let before = ids(
         conn,
         "SELECT id FROM session_exchanges WHERE at < ?1",
-        [end.as_millisecond()],
+        [end],
     )?;
     remove(conn, "session_", &before)?;
     conn.execute("DELETE FROM session_reads", [])?;
+    Ok(())
+}
+
+/// Takes from the words `cache.db` carried over what a reset on an earlier release moved aside.
+pub(crate) fn take_out_reset_aside(conn: &Connection, data: &Path) -> anyhow::Result<()> {
+    let last = earlier_resets(data)?.into_iter().map(|(_, day)| day).max();
+    if let Some(day) = last {
+        take_out_before(conn, reset_end(day)?)?;
+    }
+    Ok(())
+}
+
+/// Run by the fold, which `brain` is the transaction of. In a folder already `upgraded`, where an
+/// earlier release ran again and only this one was started, takes from `cache.db` what a reset
+/// there moved aside, once for each store it left. In one not yet upgraded it only notes them:
+/// `take_out_reset_aside` answers for those, in the `cache.db` built next. Where `transcripts.db`
+/// cannot be read, the newest copy of it may be from before the reset, so the reset is fenced.
+pub(crate) fn honour_earlier_resets(
+    brain: &Connection,
+    data: &Path,
+    upgraded: bool,
+    store_unreadable: bool,
+) -> anyhow::Result<()> {
+    let resets = earlier_resets(data)?;
+    let mut new = None;
+    for (name, day) in &resets {
+        let key = format!("reset_aside:{name}");
+        if meta(brain, &key)?.is_none() {
+            new = new.max(Some(*day));
+            set_meta(brain, &key, "1")?;
+        }
+    }
+    if store_unreadable && let Some(day) = resets.iter().map(|(_, day)| *day).max() {
+        let end = reset_end(day)?;
+        set_meta(brain, &format!("reset:{end}"), &end.to_string())?;
+    }
+    let cache = data.join(files::CACHE);
+    let Some(day) = new.filter(|_| upgraded) else {
+        return Ok(());
+    };
+    // One that is no database holds no words, and is made again.
+    if !cache.is_file() || copies::unreadable(&cache) {
+        return Ok(());
+    }
+    let mut conn = db::open_copy(&cache)?;
+    if db::has_table(&conn, "session_exchanges")? {
+        let tx = write(&mut conn)?;
+        take_out_before(&tx, reset_end(day)?)?;
+        tx.commit()?;
+        forget_wal(&conn, "main")?;
+    }
     Ok(())
 }
 

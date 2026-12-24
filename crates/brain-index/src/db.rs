@@ -610,9 +610,20 @@ pub(crate) const BUSY_MS: u64 = 5000;
 /// The key of `meta` that says a log still holds what was removed.
 const LOG_OWED: &str = "log_owed";
 
+/// The file that says it for the database of `schema`, where its `meta` cannot: writing that needs
+/// the write lock. None for one held in memory.
+fn owed_file(conn: &Connection, schema: &str) -> rusqlite::Result<Option<PathBuf>> {
+    let file: String = conn.query_row(
+        "SELECT file FROM pragma_database_list WHERE name = ?1",
+        [schema],
+        |r| r.get(0),
+    )?;
+    Ok((!file.is_empty()).then(|| PathBuf::from(format!("{file}.log-owed"))))
+}
+
 /// `clear_log` of `schema`'s log, after rows were deleted with secure_delete; false when another
-/// connection keeps it. That log is owed: its `meta` says so until a later call empties it. A
-/// `meta` that cannot be written is only said, so what follows a removal still runs.
+/// connection keeps it. That log is owed: its `meta` says so until a later call empties it, or
+/// a file beside it where `meta` cannot be written. Neither failing stops what follows a removal.
 pub fn forget_wal(conn: &Connection, schema: &str) -> anyhow::Result<bool> {
     let sql = format!("PRAGMA \"{schema}\".wal_checkpoint(TRUNCATE)");
     let emptied = truncate(conn, &sql)?;
@@ -625,14 +636,28 @@ pub fn forget_wal(conn: &Connection, schema: &str) -> anyhow::Result<bool> {
         );
         format!("INSERT OR REPLACE INTO \"{schema}\".meta(key, value) VALUES (?1, '1')")
     };
-    if let Err(e) = conn.execute(&owed, [LOG_OWED]) {
-        eprintln!("brain: could not record whether a log is owed: {e}");
+    let said = conn.execute(&owed, [LOG_OWED]);
+    if let Some(file) = owed_file(conn, schema)? {
+        let noted = match &said {
+            _ if emptied => remove(&file),
+            Err(_) => ensure_private_file(
+                file.parent().context("a database is in a folder")?,
+                Path::new(file.file_name().context("a database has a name")?),
+            ),
+            Ok(_) => Ok(()),
+        };
+        if let Err(e) = noted {
+            eprintln!("brain: could not record whether a log is owed: {e}");
+        }
     }
     Ok(emptied)
 }
 
 /// Whether `forget_wal` left the log of `schema` holding what was removed.
 pub(crate) fn log_owed(conn: &Connection, schema: &str) -> rusqlite::Result<bool> {
+    if owed_file(conn, schema)?.is_some_and(|file| file.exists()) {
+        return Ok(true);
+    }
     // A file only other namespaces made has nowhere to have said it.
     let meta = format!("SELECT count(*) FROM \"{schema}\".sqlite_master WHERE name = 'meta'");
     if conn.query_row(&meta, [], |r| r.get::<_, i64>(0))? == 0 {
