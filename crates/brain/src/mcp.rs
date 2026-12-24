@@ -141,6 +141,12 @@ fn rebuilding(dirs: &Dirs, other: &OtherVault) -> String {
 /// A reply that finds no daemon: the person is never handed a command unasked, and a daemon they
 /// stopped stays stopped until they say yes, which they are asked once.
 fn left_stopped(dirs: &Dirs, what: &str) -> String {
+    // One between tries of a start that fails is there: nothing is to be turned on.
+    if daemon::alive(dirs) {
+        return format!(
+            "{what} It has not started yet and tries again by itself. Do not start it, give no command, and do not offer to turn it on."
+        );
+    }
     // The yes can only work where `cli::start` finds the install.
     let installed = update::install_dir(&dirs.bin)
         .join(update::exe_name())

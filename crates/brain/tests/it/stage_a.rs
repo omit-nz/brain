@@ -11,7 +11,7 @@ use rusqlite::Connection;
 use crate::Home;
 use crate::setup::setup;
 
-fn data(h: &Home) -> PathBuf {
+pub(crate) fn data(h: &Home) -> PathBuf {
     let data = h.home.path().join("data");
     brain_platform::fs::create_dir_private(&data).unwrap();
     data
@@ -29,7 +29,7 @@ fn released(path: &Path, steps: &db::Migrations, sql: &str) {
     .unwrap();
 }
 
-fn hours(path: &Path) {
+pub(crate) fn hours(path: &Path) {
     released(
         path,
         brain_hours::LEGACY.steps,
@@ -40,7 +40,7 @@ fn hours(path: &Path) {
     );
 }
 
-fn column(path: &Path, sql: &str) -> Vec<String> {
+pub(crate) fn column(path: &Path, sql: &str) -> Vec<String> {
     let c = Connection::open(path).unwrap();
     let mut st = c.prepare(sql).unwrap();
     st.query_map([], |r| r.get(0))
