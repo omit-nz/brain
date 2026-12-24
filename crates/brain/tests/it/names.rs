@@ -1074,6 +1074,8 @@ mod window {
         assert!(shown(h)[1].starts_with("1 name that"), "{:?}", shown(h));
     }
 
+    // `brain share` asks on macOS only, so nowhere else is there a share window to wait for.
+    #[cfg(target_os = "macos")]
     #[test]
     fn the_window_waits_for_a_share_window() {
         let h = one_gone();
