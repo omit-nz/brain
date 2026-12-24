@@ -123,6 +123,31 @@ fn a_channel_is_asked_by_its_own_id() {
 }
 
 #[test]
+fn an_ask_sends_exactly_its_one_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let args = dir.path().join("args");
+    let script = stub(
+        dir.path(),
+        "osascript",
+        &format!("printf '%s\\n' \"$@\" > '{}'", args.display()),
+    );
+    let chrome = app("com.google.Chrome");
+    let mut p = MacProbe::with(FakeMac::default(), Osascript::at(script)).unwrap();
+    let sent = |what: &str| {
+        let line = format!(
+            "if application id \"com.google.Chrome\" is running then \
+             tell application id \"com.google.Chrome\" to get {what}"
+        );
+        let said = fs::read_to_string(&args).unwrap();
+        assert_eq!(said, format!("-e\n{line}\n"));
+    };
+    p.privacy(&chrome);
+    sent("mode of front window");
+    p.browser_url(&chrome);
+    sent("URL of active tab of front window");
+}
+
+#[test]
 fn an_answer_another_instance_could_give_is_none() {
     let dir = tempfile::tempdir().unwrap();
     let other = dir.path().join("other");
