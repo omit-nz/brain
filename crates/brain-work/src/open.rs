@@ -2,6 +2,8 @@
 
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
+use crate::applier::NODE_CLASSES;
+
 /// The open nodes, oldest moved first.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpenList {
@@ -69,8 +71,10 @@ pub struct ChainNode {
 }
 
 /// A node as `open_node` and then `show` read it, at the time `?1`.
-const NODE: &str = "
-    SELECT n.id, n.version, n.owner, n.title, n.state, n.blocker_class, n.blocker_ref,
+fn select_node() -> String {
+    let classes = NODE_CLASSES.map(|class| format!("'{class}'")).join(", ");
+    format!(
+        "SELECT n.id, n.version, n.owner, n.title, n.state, n.blocker_class, n.blocker_ref,
            b.state AS blocker_state, c.room, c.author,
            coalesce((SELECT max(at) FROM work_moves WHERE node = n.id), n.created_at) AS last_moved,
            coalesce(n.target_date < ?1, 0) AS past_date,
@@ -79,8 +83,10 @@ const NODE: &str = "
            n.tier, n.target, n.target_date, n.due, n.done_check
       FROM work_nodes n
       LEFT JOIN work_nodes b ON b.id = n.blocker_ref
-           AND n.blocker_class IN ('owner_decision', 'external_wait', 'dependency')
-      LEFT JOIN work_clears c ON c.node = n.id";
+           AND n.blocker_class IN ({classes})
+      LEFT JOIN work_clears c ON c.node = n.id"
+    )
+}
 
 fn open_node(r: &Row) -> rusqlite::Result<OpenNode> {
     let room: Option<String> = r.get("room")?;
@@ -114,8 +120,9 @@ fn open_node(r: &Row) -> rusqlite::Result<OpenNode> {
 fn open_sql(owned: bool) -> String {
     let owner = if owned { "AND n.owner = ?2" } else { "" };
     format!(
-        "{NODE} WHERE n.state NOT IN ('done', 'dropped') {owner}
-         ORDER BY last_moved, n.id"
+        "{} WHERE n.state NOT IN ('done', 'dropped') {owner}
+         ORDER BY last_moved, n.id",
+        select_node()
     )
 }
 
@@ -147,7 +154,7 @@ pub fn show(conn: &Connection, id: &str, now_ms: i64) -> anyhow::Result<Option<N
 fn view(conn: &Connection, id: &str, now_ms: i64) -> rusqlite::Result<Option<NodeView>> {
     let found = conn
         .query_row(
-            &format!("{NODE} WHERE n.id = ?2"),
+            &format!("{} WHERE n.id = ?2", select_node()),
             params![now_ms, id],
             |r| {
                 Ok(NodeView {
