@@ -1,0 +1,17 @@
+# brain-names
+
+## Inputs
+
+The brain crates it builds on, as its `Cargo.toml` names them: `brain-platform`.
+
+## Process
+
+The one name matcher: which lines of a text name an entry of a list. It folds both sides alike (characters that do not show dropped, composed and compatibility forms, accents off Latin, Greek and Cyrillic letters, lower case), and in the text checked alone it also reads bytes that are not UTF-8 as Latin-1 and writes out escapes once. It walks one trie of every entry over the text, so no list is too long for it. A caller picks the edge: anywhere, or whole words. `load` reads the sources of `names.toml` (list files, and files at a git ref by the `git` program) and the lists of one call, each source into one matcher; `brain names check` (`brain`'s `names`, dispatched before the command line is parsed) and the room guard call it. The room guard (`brain`'s `room_guard`) calls it: `expand` reads the `*` of a list path, and `Listed` matches a `names_lists` file at whole words as 0.13.0 matched it (`legacy`) and by the rule above, so a post that release refused is still refused.
+
+## Outputs
+
+Its public API in `src/lib.rs`, for the crates above it; a change there is a change to each of them.
+
+## Check
+
+`scripts/test.sh -p brain-names`
