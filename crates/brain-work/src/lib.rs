@@ -2,6 +2,7 @@
 //! on and when it moved. Times are milliseconds since 1970, and every caller passes the time it
 //! is. `work_clears.since` alone is whole seconds, as a room post's time is.
 
+pub mod health;
 pub mod open;
 mod store;
 

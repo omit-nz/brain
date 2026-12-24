@@ -1,3 +1,4 @@
+mod health;
 mod invariants;
 
 use std::path::Path;
