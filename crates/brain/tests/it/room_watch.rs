@@ -186,10 +186,14 @@ fn a_watch_passes_over_its_own_posts() {
     post(&h, "writer", "theirs");
     let line = w.next(BOUND).unwrap();
     assert!(line.contains(">theirs</post>"), "{line}");
-    // The seen set is saved just after the line is written; a kill in between shows it again.
-    std::thread::sleep(Duration::from_secs(1));
+    // The seen set is saved just after a line is written, and before the room is read again: once a
+    // later post is heard, both of these are saved. A kill may still show the later one again.
+    post(&h, "writer", "later");
+    let line = w.next(BOUND).unwrap();
+    assert!(line.contains(">later</post>"), "{line}");
     drop(w);
-    assert_eq!(new_titles(&h, "reader").trim(), "nothing new in squads");
+    let rest = new_titles(&h, "reader");
+    assert!(!rest.contains("mine") && !rest.contains("theirs"), "{rest}");
 }
 
 #[test]
@@ -205,11 +209,21 @@ fn a_named_watch_prints_only_posts_naming_it() {
     let w = Watch::start(&h, &["--as", "Ana", "--named"], &[]);
     assert!(w.next(BOUND).unwrap().contains("title=\"ask ana\""));
     assert!(w.next(BOUND).unwrap().contains("Ana, look"));
-    assert_eq!(w.next(Duration::from_secs(1)), None);
+    // The next line is the next post that names it, so no note was printed; and hearing it means
+    // both posts before it are saved as seen, though a kill may still show this one again.
+    post(&h, "writer", "Ana, later");
+    assert!(w.next(BOUND).unwrap().contains("Ana, later"));
     drop(w);
-    let rest = new_titles(&h, "Ana");
-    assert!(rest.contains("note 0"), "{rest}");
-    assert!(rest.contains("10 more not shown"), "{rest}");
+    let mut rest = new_titles(&h, "Ana");
+    assert!(rest.contains(" more not shown"), "{rest}");
+    rest.push_str(&new_titles(&h, "Ana"));
+    for i in 0..60 {
+        assert!(rest.contains(&format!("note {i}\n")), "note {i}: {rest}");
+    }
+    assert!(
+        !rest.contains("ask ana") && !rest.contains("Ana, look"),
+        "{rest}"
+    );
 }
 
 #[test]
