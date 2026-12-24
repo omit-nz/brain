@@ -11,7 +11,7 @@ use hyper::{Response, StatusCode};
 use serde_json::{Value, json};
 
 use super::auth::{CODE_LIFE, Code, digest, new_token};
-use super::{App, Body, json_reply, oauth_error, origin_of, reply, too_many};
+use super::{App, Body, json_reply, oauth_error, origin_of, reply, retry_after, too_many};
 
 /// Calls a minute for each sign-in step, in all.
 const SIGN_IN_PER_MINUTE: u32 = 20;
@@ -29,7 +29,7 @@ fn canonical(resource: &str) -> String {
     format!(
         "{}://{host}{}",
         scheme.to_ascii_lowercase(),
-        path.trim_end_matches('/')
+        path.strip_suffix('/').unwrap_or(path)
     )
 }
 
@@ -66,7 +66,8 @@ fn unseen(c: char) -> bool {
     c.is_control()
         || matches!(c, '\u{ad}' | '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'
             | '\u{34f}' | '\u{115f}' | '\u{1160}' | '\u{180e}' | '\u{2800}' | '\u{3164}' | '\u{ffa0}'
-            | '\u{e0000}'..='\u{e007f}')
+            | '\u{17b4}' | '\u{17b5}' | '\u{180b}'..='\u{180d}' | '\u{180f}' | '\u{fe00}'..='\u{fe0f}'
+            | '\u{e0000}'..='\u{e007f}' | '\u{e0100}'..='\u{e01ef}')
 }
 
 /// A sign-in page, which no other page can frame. Its form posts to this server, which answers
@@ -131,14 +132,14 @@ impl App {
         if let Some(r) = self.refused("register") {
             return r;
         }
-        let Ok(asked) = serde_json::from_slice::<Value>(body) else {
+        let Ok(asked @ Value::Object(_)) = serde_json::from_slice::<Value>(body) else {
             return oauth_error(
                 StatusCode::BAD_REQUEST,
                 "invalid_client_metadata",
-                "the registration is not JSON",
+                "the registration is not a JSON object",
             );
         };
-        let redirects: Vec<String> =
+        let mut redirects: Vec<String> =
             serde_json::from_value(asked["redirect_uris"].clone()).unwrap_or_default();
         if redirects.is_empty() || !redirects.iter().all(|r| self.redirects.contains(r)) {
             return oauth_error(
@@ -147,6 +148,8 @@ impl App {
                 "brain sends a sign-in back only to an app the person allowed with brain remote on",
             );
         }
+        redirects.sort();
+        redirects.dedup();
         let method = &asked["token_endpoint_auth_method"];
         if !method.is_null() && method != "none" {
             return oauth_error(
@@ -156,7 +159,10 @@ impl App {
             );
         }
         let given = asked["client_name"].as_str().unwrap_or_default();
-        let name: String = given.chars().filter(|c| !unseen(*c)).take(60).collect();
+        let name: String = (given.chars().filter(|c| !unseen(*c)))
+            .skip_while(|c| c.is_whitespace())
+            .take(60)
+            .collect();
         let name = match name.trim() {
             "" => "an app",
             name => name,
@@ -294,7 +300,16 @@ impl App {
     }
 
     pub(super) fn authorize(&self, body: &[u8]) -> Response<Body> {
-        if let Some(r) = self.refused("authorize") {
+        let taken = (self.auth().limits).take("authorize", SIGN_IN_PER_MINUTE, Instant::now());
+        if let Err(wait) = taken {
+            // A person's browser shows this one, so it is a page.
+            let mut r = page(
+                StatusCode::TOO_MANY_REQUESTS,
+                "<p>Too many sign-ins; wait a minute and try again.</p>",
+                &[],
+            );
+            r.headers_mut()
+                .insert(header::RETRY_AFTER, retry_after(wait));
             return r;
         }
         let Some(f) = &form(body) else {
@@ -349,6 +364,10 @@ mod tests {
         );
         assert_ne!(
             canonical("https://brain.example/other"),
+            canonical("https://brain.example/mcp")
+        );
+        assert_ne!(
+            canonical("https://brain.example/mcp//"),
             canonical("https://brain.example/mcp")
         );
     }
