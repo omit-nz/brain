@@ -170,7 +170,7 @@ fn a_promise_past_its_due_date_is_at_risk() {
     g.at("fair").target_date = None;
     g.says(
         Status::AtRisk,
-        &["the due date has passed and the fair (work:fair) is still open"],
+        &["the fair (work:fair) is still open and the due date has passed"],
     );
 }
 
@@ -614,4 +614,95 @@ fn a_promise_that_a_slow_node_would_make_late_is_watched() {
     g.node("bunting", "queued", None);
     g.edge("bunting", "fair");
     assert_eq!(g.fair().status, Status::NeedsDate);
+}
+
+const CAKE_DRIFTS: &str =
+    "the cake (work:cake) is in a pool whose finished work is running past its forecasts";
+
+impl Graph {
+    /// `fair` due tomorrow behind a `cake` of two days, in a kitchen that has finished `count`
+    /// nodes of two days each before the last week.
+    fn with_a_kitchen(count: usize) -> Graph {
+        let mut g = Graph::with_bare_fair();
+        g.at("fair").due = Some(NOW + DAY);
+        g.waiting("cake");
+        g.edge("cake", "fair");
+        for _ in 0..count {
+            g.finished("brief", 8 * DAY, 2 * DAY);
+        }
+        g
+    }
+
+    /// Work finished in the last week, the later the further on in `took`.
+    fn last_week(&mut self, took: &[i64]) {
+        for (i, took) in took.iter().enumerate() {
+            self.finished("brief", 6 * DAY - i as i64 * HOUR, *took);
+        }
+    }
+}
+
+#[test]
+fn a_pool_that_has_slowed_down_is_recalibrating_and_not_red() {
+    for count in [10, 30] {
+        let mut g = Graph::with_a_kitchen(count);
+        assert_eq!(g.fair().status, Status::AtRisk);
+        g.last_week(&[5 * DAY, 5 * DAY]);
+        g.says(Status::Recalibrating, &[CAKE_DRIFTS]);
+        // Not for a date gone by either.
+        g.node("flour", "locked", PAST);
+        g.edge("flour", "fair");
+        g.says(Status::Recalibrating, &[CAKE_DRIFTS]);
+    }
+}
+
+#[test]
+fn a_pool_drifts_when_more_than_two_in_five_ran_over() {
+    let (as_said, over) = (2 * DAY, 2 * DAY + 1);
+    let mut g = Graph::with_a_kitchen(30);
+    g.last_week(&[over, over, as_said, as_said, as_said]);
+    assert_eq!(g.fair().status, Status::AtRisk);
+    let mut g = Graph::with_a_kitchen(30);
+    g.last_week(&[over, over, over, as_said, as_said, as_said, as_said]);
+    assert_eq!(g.fair().status, Status::Recalibrating);
+}
+
+/// Each is held to what was forecast when it finished, not to what is forecast now.
+#[test]
+fn a_forecast_that_has_caught_up_does_not_hide_what_ran_over_it() {
+    let mut g = Graph::with_a_kitchen(10);
+    g.last_week(&[5 * DAY, 5 * DAY, 5 * DAY]);
+    g.at("fair").due = Some(NOW + 9 * DAY);
+    g.says(Status::Recalibrating, &[CAKE_DRIFTS]);
+}
+
+#[test]
+fn work_over_its_forecast_before_the_last_week_is_no_drift() {
+    let mut g = Graph::with_a_kitchen(30);
+    for _ in 0..5 {
+        g.finished("brief", 7 * DAY + 1, 5 * DAY);
+    }
+    assert_eq!(g.fair().status, Status::AtRisk);
+}
+
+/// There was nothing for them to run over.
+#[test]
+fn work_finished_with_no_forecast_is_not_counted() {
+    let mut g = Graph::with_a_kitchen(3);
+    g.at("fair").due = Some(NOW + 9 * DAY);
+    g.last_week(&[DAY, 9 * DAY, 9 * DAY, 9 * DAY]);
+    assert_eq!(g.fair().status, Status::NeedsDate);
+}
+
+#[test]
+fn only_a_promise_with_open_work_in_the_pool_is_recalibrating() {
+    let mut g = Graph::with_a_kitchen(10);
+    g.last_week(&[5 * DAY, 5 * DAY]);
+    g.at("cake").pool = Some("choir".into());
+    g.at("cake").target_date = PAST;
+    assert_eq!(g.fair().status, Status::AtRisk);
+    g.at("cake").pool = Some("kitchen".into());
+    g.at("cake").state = "dropped".into();
+    g.says(Status::OnTrack, &[]);
+    g.at("fair").pool = Some("kitchen".into());
+    assert_eq!(g.fair().status, Status::Recalibrating);
 }

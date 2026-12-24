@@ -17,6 +17,9 @@ const OWN_TIER_PERCENTILE: usize = 80;
 const OWN_TIER_WINDOWS: [i64; 2] = [10 * DAY, 20 * DAY];
 /// What the work left is multiplied by to see whether a promise is to be watched.
 const BUFFER_PERCENT: i64 = 150;
+/// A pool drifts when more than this share of what it finished in the last days ran over.
+const DRIFT_PERCENT: usize = 40;
+const DRIFT_WINDOW: i64 = 7 * DAY;
 
 /// A row of `work_nodes`, as far as health reads it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,6 +53,7 @@ pub struct Move {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {
+    Recalibrating,
     AtRisk,
     NeedsDate,
     Watch,
@@ -86,19 +90,11 @@ pub fn health(nodes: &[Node], edges: &[Edge], moves: &[Move], now_ms: i64) -> He
         .filter(|n| n.due.is_some() && is_open(n))
         .map(|n| graph.promise(n))
         .collect();
-    let over = |n: &&Node| {
-        graph
-            .work
-            .get(n.id.as_str())
-            .is_some_and(|w| w.active > w.forecast)
-    };
+    let work = |n: &Node| graph.work.get(n.id.as_str());
+    let over = |n: &&Node| work(n).is_some_and(|w| w.active > w.forecast);
     let flag = |n: &Node| Flag {
         node: n.id.clone(),
-        cause: format!(
-            "{} has been worked on for longer than its forecast{}",
-            name(n),
-            graph.class(n)
-        ),
+        cause: graph.line(n, "has been worked on for longer than its forecast"),
     };
     Health {
         promises,
@@ -172,6 +168,25 @@ fn forecast(samples: &[Sample], pool: &str, tier: &str, at: i64) -> Option<i64> 
     own_tier.or_else(|| percentile(pooled().map(|s| s.took), POOL_PERCENTILE))
 }
 
+/// The pools whose forecasts no longer hold: too much of what they finished lately ran over the
+/// forecast in force when it finished. What had no forecast then is not counted.
+fn drifting<'a>(samples: &[Sample<'a>], now: i64) -> BTreeSet<&'a str> {
+    let mut judged: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
+    for (i, s) in samples.iter().enumerate() {
+        if now - s.finished > DRIFT_WINDOW {
+            continue;
+        }
+        if let Some(forecast) = forecast(&samples[..i], s.pool, s.tier, s.finished) {
+            let (over, all) = judged.entry(s.pool).or_default();
+            *over += usize::from(s.took > forecast);
+            *all += 1;
+        }
+    }
+    let drifts = |(over, all): &(usize, usize)| over * 100 > all * DRIFT_PERCENT;
+    judged.retain(|_, counts| drifts(counts));
+    judged.into_keys().collect()
+}
+
 /// By nearest rank.
 fn percentile(times: impl Iterator<Item = i64>, percent: usize) -> Option<i64> {
     let mut times: Vec<i64> = times.collect();
@@ -198,6 +213,7 @@ struct Graph<'a> {
     into: BTreeMap<&'a str, BTreeSet<&'a str>>,
     /// The open nodes that have a forecast. Any other is judged by its owner's date.
     work: BTreeMap<&'a str, Work>,
+    drifting: BTreeSet<&'a str>,
     now: i64,
 }
 
@@ -233,6 +249,7 @@ impl<'a> Graph<'a> {
         });
         Graph {
             work: work.collect(),
+            drifting: drifting(&samples, now),
             nodes: by_id,
             into,
             now,
@@ -319,76 +336,73 @@ impl<'a> Graph<'a> {
         }
     }
 
-    /// A dropped blocker or a date gone by is a fact, so it is the cause named before a finish
-    /// that is only worked out.
+    /// The status, and the line that says which node is at the root of it. A dropped blocker or a
+    /// date gone by is a fact, so it is named before a finish that is only worked out.
     fn judge(&self, promise: &'a Node, chain: &[&'a Node]) -> (Status, Option<String>) {
         let open = || chain.iter().copied().filter(|n| is_open(n));
+        let drifts = |n: &&Node| {
+            let pool = n.pool.as_deref();
+            pool.is_some_and(|pool| self.drifting.contains(pool))
+        };
+        if let Some(node) = open().find(drifts) {
+            let line = self.line(
+                node,
+                "is in a pool whose finished work is running past its forecasts",
+            );
+            return (Status::Recalibrating, Some(line));
+        }
         let dropped = open().find_map(|n| {
             let by = self.nodes.get(n.blocker_ref.as_str())?;
             (blocked_on_a_node(n) && by.state == "dropped").then_some((n, by))
         });
         if let Some((node, by)) = dropped {
-            let line = format!(
-                "{} is blocked on {}, which was dropped, so nothing will release it{}",
-                name(node),
-                name(by),
-                self.class(node)
+            let said = format!(
+                "is blocked on {}, which was dropped, so nothing will release it",
+                name(by)
             );
-            return (Status::AtRisk, Some(line));
+            return (Status::AtRisk, Some(self.line(node, &said)));
         }
-        let uncalibrated = || open().filter(|n| !self.work.contains_key(n.id.as_str()));
+        let forecast = |n: &Node| self.work.contains_key(n.id.as_str());
+        let uncalibrated = || open().filter(|n| !forecast(n));
         let late = |n: &&Node| n.target_date.is_some_and(|date| date < self.now);
         if let Some(node) = uncalibrated().find(late) {
-            let line = format!(
-                "{} is late by the owner's date{}",
-                name(node),
-                self.class(node)
-            );
+            let line = self.line(node, "is late by the owner's date");
             return (Status::AtRisk, Some(line));
         }
         let due = promise.due.unwrap_or(i64::MAX);
         let steps = self.steps(chain, 100);
         if steps[promise.id.as_str()].finish > due {
             let node = self.longest(&steps, promise, is_open);
-            let line = if due < self.now {
-                format!(
-                    "the due date has passed and {} is still open{}",
-                    name(node),
-                    self.class(node)
-                )
+            let said = if due < self.now {
+                "is still open and the due date has passed"
+            } else if forecast(node) {
+                "takes it past the due date, by its forecast"
             } else {
-                let by = if self.work.contains_key(node.id.as_str()) {
-                    "its forecast"
-                } else {
-                    "the owner's date"
-                };
-                format!(
-                    "{} takes it past the due date, by {by}{}",
-                    name(node),
-                    self.class(node)
-                )
+                "takes it past the due date, by the owner's date"
             };
-            return (Status::AtRisk, Some(line));
+            return (Status::AtRisk, Some(self.line(node, said)));
         }
         if let Some(node) = uncalibrated().find(|n| n.target_date.is_none()) {
-            let line = format!(
-                "{} has no date, and too little like it is finished to forecast it",
-                name(node)
+            let line = self.line(
+                node,
+                "has no date, and too little like it is finished to forecast it",
             );
             return (Status::NeedsDate, Some(line));
         }
         let steps = self.steps(chain, BUFFER_PERCENT);
         if steps[promise.id.as_str()].finish > due {
-            let forecast = |n: &Node| self.work.contains_key(n.id.as_str());
-            let node = self.longest(&steps, promise, forecast);
-            let line = format!(
-                "{} would take it past the due date if it ran half as long again{}",
-                name(node),
-                self.class(node)
+            let line = self.line(
+                self.longest(&steps, promise, forecast),
+                "would take it past the due date if it ran half as long again",
             );
             return (Status::Watch, Some(line));
         }
         (Status::OnTrack, None)
+    }
+
+    /// What is said of `node`, with its name and the class.
+    fn line(&self, node: &Node, said: &str) -> String {
+        format!("{} {said}{}", name(node), self.class(node))
     }
 
     /// The class `node` is blocked by, or that it holds another node up as.
