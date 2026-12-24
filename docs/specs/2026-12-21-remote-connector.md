@@ -44,7 +44,7 @@ From Anthropic's connector pages and the MCP specification. Every line names its
 
 `brain remote on` serves Streamable HTTP and a small OAuth 2.1 authorization server on `127.0.0.1`. The person's tunnel, Tailscale Funnel or one of their own, gives it a public HTTPS name. claude.ai registers itself (DCR), opens the sign-in page, and the person types the pairing code `brain remote on` printed on their own screen. brain sends a one-time code back to claude.ai's callback, and claude.ai trades it, with its PKCE verifier, for an access token (an hour at most) and a refresh token (used once).
 
-- Works with any app that speaks the connector spec and registers itself (DCR) as a public client and signs in through an `https` callback, not only Claude; a callback other than claude.ai's has to be named with `--allow-redirect`. An app that holds a client secret, registers only by CIMD, or has a loopback `http` or custom-scheme callback cannot sign in.
+- Works with any app that speaks the connector spec and registers itself (DCR) as a public client and signs in through an `https` callback, not only Claude; a callback other than claude.ai's has to be named with `--allow-redirect` and pass its rule under "What will be built". An app that holds a client secret, registers only by CIMD, or has a loopback `http` or custom-scheme callback cannot sign in.
 - An app calls brain from its own servers. brain answers no CORS preflight, so one that runs only in a browser cannot.
 - No long-lived secret is ever in a URL, and no token is stored outside the serving process.
 - Funnel keeps TLS on the person's computer, so no relay reads a note.
@@ -229,7 +229,7 @@ Numbers are `VISION.md`'s.
 - **5, local first:** the notes stay put; what leaves goes only to the app the person signed in, and with Funnel no one in between can read it. Cloudflare and ngrok are named as reading the traffic. Content tagged `no-ai` reaches no model: see "What a signed-in app may read".
 - **6, consent first:** nothing is reachable until the person runs the command and types the code; saving needs a second, separate choice.
 - **8, say only what a release does:** the docs page will say "from the next release" and name what was not tried against claude.ai.
-- **9, model agnostic:** the sign-in follows the MCP specification, not one vendor's API, so an app that takes remote connectors, calls from its own servers, registers itself as a public client and has an `https` callback can use it with `--allow-redirect`; client secrets, CIMD alone, and loopback and custom-scheme callbacks are not taken.
+- **9, model agnostic:** the sign-in follows the MCP specification, not one vendor's API, so an app that takes remote connectors, calls from its own servers, registers itself as a public client and has an `https` callback that passes the `--allow-redirect` rule under "What will be built" can use it; client secrets, CIMD alone, and loopback and custom-scheme callbacks are not taken.
 
 ## Not verified
 
