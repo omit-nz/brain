@@ -2874,9 +2874,10 @@ mod tests {
     ];
     const COMMANDS: &str = include_str!("../../../docs/commands.md");
 
-    /// Spans that name an installed extension, which clap does not know.
-    const EXTENSIONS: &[&str] = &["brain meet"];
-    /// Whether `span` runs an extension, whose own arguments clap does not know either.
+    /// Spans that name a command clap does not know: an installed extension, and `brain names`,
+    /// which `main` takes before the command line is parsed.
+    const EXTENSIONS: &[&str] = &["brain meet", "brain names check"];
+    /// Whether `span` runs one of them, whose own arguments clap does not know either.
     fn runs_an_extension(span: &str) -> bool {
         EXTENSIONS
             .iter()
