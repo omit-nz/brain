@@ -5,7 +5,7 @@ mod hotkey;
 mod icons;
 mod tray;
 
-pub use hotkey::{KEYS, Key, Shortcut, claim, counts, refusal, x11_session};
+pub use hotkey::{KEYS, Key, Shortcut, claim, press, refusal, x11_session};
 pub use icons::mask;
 pub use tray::{act, args_from_id, follow, host_present, id_from_args, menu_label, run};
 

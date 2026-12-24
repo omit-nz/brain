@@ -51,9 +51,7 @@ fn turn(
             app.clicked(&args);
         }
     }
-    if hotkey::pressed() {
-        app.pressed();
-    }
+    hotkey::press(hotkey::states(), app);
     let step = app.tick();
     act(
         follow(key, app, step, hotkey::grab),

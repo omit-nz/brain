@@ -5,6 +5,7 @@ use std::ffi::OsString;
 use global_hotkey::hotkey::{Code, HotKey, Modifiers};
 use global_hotkey::{Error, GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 
+use super::App;
 use crate::screen::session::{Session, kind_from};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -115,16 +116,18 @@ pub(super) fn grab() -> (Shortcut, Option<GlobalHotKeyManager>) {
     })
 }
 
-/// A release arrives too, and is no press.
-pub fn counts(state: HotKeyState) -> bool {
-    state == HotKeyState::Pressed
+/// Tells `app` of each press among `states`. A release arrives too, and is no press.
+pub fn press(states: impl Iterator<Item = HotKeyState>, app: &mut dyn App) {
+    for state in states {
+        if state == HotKeyState::Pressed {
+            app.pressed();
+        }
+    }
 }
 
-/// Whether the key went down since this was last asked.
-pub(super) fn pressed() -> bool {
+/// What the key did since this was last asked.
+pub(super) fn states() -> impl Iterator<Item = HotKeyState> {
     GlobalHotKeyEvent::receiver()
         .try_iter()
-        .filter(|event| counts(event.state()))
-        .count()
-        > 0
+        .map(|event| event.state())
 }

@@ -1,15 +1,50 @@
 use std::rc::Rc;
 
 use brain_platform::gui::{
-    Face, KEYS, Key, Shortcut, Step, act, claim, counts, mask, refusal, x11_session,
+    App, Entry, Face, KEYS, Key, Shortcut, Step, act, claim, mask, press, refusal, x11_session,
 };
 use global_hotkey::hotkey::{Code, HotKey};
 use global_hotkey::{Error, HotKeyState};
 
+/// An app that only counts the presses it is told of.
+struct Presses(usize);
+
+impl App for Presses {
+    fn menu(&self) -> &[Entry] {
+        &[]
+    }
+
+    fn wants_shortcut(&self) -> bool {
+        true
+    }
+
+    fn shortcut(&mut self, _: Shortcut) {}
+
+    fn pressed(&mut self) {
+        self.0 += 1;
+    }
+
+    fn tick(&mut self) -> Step {
+        Step::Stay
+    }
+
+    fn clicked(&mut self, _: &[String]) {}
+}
+
+/// Two quick presses may both wait for one turn of the loop. A release is no press.
 #[test]
-fn a_release_is_not_a_press() {
-    assert!(counts(HotKeyState::Pressed));
-    assert!(!counts(HotKeyState::Released));
+fn each_press_in_one_turn_is_told() {
+    let (down, up) = (HotKeyState::Pressed, HotKeyState::Released);
+    for (states, want) in [
+        (vec![], 0),
+        (vec![up], 0),
+        (vec![down, up], 1),
+        (vec![down, up, down, up], 2),
+    ] {
+        let mut app = Presses(0);
+        press(states.into_iter(), &mut app);
+        assert_eq!(app.0, want);
+    }
 }
 
 #[test]

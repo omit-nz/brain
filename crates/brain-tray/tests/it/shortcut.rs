@@ -369,26 +369,30 @@ fn a_cross_behind_a_tick_is_still_shown() {
 }
 
 /// A tray with a cross on its icon for `flash`, and the answer to a mark that was recorded waiting.
-fn crossed(flash: Duration) -> Tray {
+/// Also a time from before the cross.
+fn crossed(flash: Duration) -> (Tray, Instant) {
     let mut brain = stub("on\n");
     brain.fails = "screen mark --tag=alpha";
     let brain: &'static Stub = Box::leak(Box::new(brain));
     let mut tray = Tray::new(Controller::new(brain), || true, LIMIT, flash);
+    let began = Instant::now();
     tray.clicked(&words(brain.fails));
     assert_eq!(face(&mut tray), Face::Cross);
     click_and_wait(brain, &mut tray, "screen mark");
-    tray
+    (tray, began)
 }
 
 #[test]
 fn a_tick_does_not_replace_a_cross() {
-    let mut tray = crossed(Duration::from_secs(3600));
+    let (mut tray, _) = crossed(Duration::from_secs(3600));
     assert!(!matches!(tray.tick(), Step::Face(_)));
 }
 
 #[test]
 fn a_tick_that_waited_for_a_cross_is_shown_after_it() {
-    let mut tray = crossed(Duration::from_millis(100));
+    let flash = Duration::from_millis(500);
+    let (mut tray, began) = crossed(flash);
     assert_eq!(face(&mut tray), Face::Tick);
+    assert!(began.elapsed() >= flash);
     assert_eq!(face(&mut tray), Face::Ring);
 }
