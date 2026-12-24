@@ -604,6 +604,8 @@ fn the_rooms_and_names_of_a_call_made_while_brain_updates_are_kept_as_their_leng
     drop(m);
     fs::rename(&aside, &made).unwrap();
     let held = written(&h, 2);
+    assert_eq!(held[0]["error"], false, "{}", held[0]);
+    assert_eq!(held[1]["error"], false, "{}", held[1]);
     assert_eq!(held[0]["args"]["room"], "12 characters");
     assert_eq!(held[0]["args"]["owes"], "11 characters");
     assert_eq!(held[1]["args"]["room"], "15 characters");
@@ -629,6 +631,7 @@ fn the_folder_and_days_of_a_list_asked_while_brain_updates_are_kept_as_their_len
     drop(m);
     fs::rename(&aside, &made).unwrap();
     let held = written(&h, 1);
+    assert_eq!(held[0]["error"], false, "{}", held[0]);
     let asked = &held[0]["args"];
     assert_eq!(asked["folder"], "15 characters");
     assert_eq!(asked["from"], "12 characters");

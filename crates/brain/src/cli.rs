@@ -2082,14 +2082,16 @@ fn list_notes(
     let vault = Vault::open(&config.vault)?;
     let index = reader(dirs, &config, asking)?;
     let reader = notes::Reader::at_the_command(asking);
+    // Asked before the list is made, so that a daemon that starts meanwhile does not unsay it.
+    let stopped = !daemon::running(dirs);
     let page = notes::list(&index, &vault, clock.today(), ask, reader);
-    // A folder that holds nothing may hold notes that wait for an index pass. What is asked wrongly
-    // waits for nothing.
+    // A refused folder, an empty name among them, gets the line too: its notes may wait for an
+    // index pass. A bad date or month waits for nothing.
     let answered = match &page {
         Ok(_) => true,
         Err(e) => e.is::<notes::NoFolder>(),
     };
-    if answered && !daemon::running(dirs) {
+    if answered && stopped {
         eprintln!("{}", daemon::BEHIND);
     }
     let page = page?;
@@ -2108,10 +2110,12 @@ fn list_notes(
         } else {
             String::new()
         };
-        // Each line alone: an escape a title leaves open must not eat the mark under it.
+        // Each alone: an escape left open in one must not eat what follows it.
         println!(
-            "{}{held}{}",
-            terminal(&format!("{day}  {}  {}  {}", n.note, n.path, n.title)),
+            "{day}  {}  {}  {}{held}{}",
+            n.note,
+            terminal(&n.path),
+            terminal(&n.title),
             terminal(&overtaken_line(overtaken_by.as_deref()))
         );
     }

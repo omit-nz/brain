@@ -823,6 +823,7 @@ fn notes_reply(page: &notes::Page, limit: Option<u32>, notice: Option<String>) -
         .iter()
         .map(|line| line.len() + 1)
         .sum();
+    let (head, room) = (bytes, REPLY_BYTES - reserve);
     for notes::Line {
         note: n,
         overtaken_by,
@@ -840,9 +841,13 @@ fn notes_reply(page: &notes::Page, limit: Option<u32>, notice: Option<String>) -
             attrs.push_str(&overtaken(by));
         }
         let line = format!("<note{attrs} />");
-        // A line too long to fit leaves its own note out, never the ones after it.
-        if bytes + line.len() + 1 > REPLY_BYTES - reserve {
-            continue;
+        if bytes + line.len() + 1 > room {
+            // A line no reply has room for leaves its own note out, never the ones after it. A
+            // full reply ends, so that no older note stands where a newer one was left out.
+            if head + line.len() + 1 > room {
+                continue;
+            }
+            break;
         }
         bytes += line.len() + 1;
         out.push(line);
@@ -1459,7 +1464,7 @@ impl Server {
     }
 
     #[tool(
-        description = "List this person's notes by date or folder, newest first, to see what was written in a day, a month or a folder. A list by date leaves out notes that state no day, or only a day still to come. A note whose text contains no-ai, in any case, or whose tags brain cannot read, is held from AI: it is left out, and the reply says how many of the notes looked at were held, never which. The hold is this list's: search and show do not apply it yet.",
+        description = "List this person's notes by date or folder, newest first, to see what was written in a day, a month or a folder. A list by date leaves out notes that state no day, or only a day still to come. A note whose text contains no-ai, in any case and even inside a longer word, or whose tags brain cannot read, is held from AI and left out of this list. Only a list with no folder and no dates says how many were held, never which. The hold is this list's.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -2387,6 +2392,40 @@ mod tests {
         let said = notes_reply(&page, None, None);
         assert!(said.contains("path=\"next.md\""), "{said}");
         assert!(said.ends_with(notes::MORE_THAN_THE_TOOL_NAMES), "{said}");
+    }
+
+    fn listing(paths: [String; 3]) -> notes::Page {
+        notes::Page {
+            notes: paths.map(listed).into(),
+            more: false,
+            unchecked: 0,
+            held: 0,
+            by_day: false,
+        }
+    }
+
+    #[test]
+    fn a_full_list_ends_and_names_no_older_note() {
+        let long = |c: &str| c.repeat(REPLY_BYTES * 2 / 3);
+        let page = listing([long("a"), long("b"), "next.md".into()]);
+        let said = notes_reply(&page, None, None);
+        assert!(said.contains("path=\"aaa"), "{said}");
+        assert!(!said.contains("path=\"bbb"), "{said}");
+        assert!(!said.contains("next.md"), "{said}");
+        assert!(said.ends_with(notes::MORE_THAN_THE_TOOL_NAMES), "{said}");
+    }
+
+    /// A line that fits a reply of its own and not one under the notice is in no reply either.
+    #[test]
+    fn a_note_too_long_under_the_notice_does_not_hide_the_rest() {
+        let long = "p".repeat(REPLY_BYTES - notes::MORE_THAN_THE_TOOL_NAMES.len() - 400);
+        let page = listing([long, "next.md".into(), "last.md".into()]);
+        let said = notes_reply(&page, None, Some("n".repeat(600)));
+        assert!(!said.contains("path=\"ppp"), "{said}");
+        assert!(
+            said.contains("next.md") && said.contains("last.md"),
+            "{said}"
+        );
     }
 
     /// Linux can only be made to say this by replacing a running binary, so the name is built here.

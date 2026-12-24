@@ -79,10 +79,13 @@ fn seen(h: &Home, args: &[&str]) -> String {
 
 /// The line that counts the held notes.
 fn held(count: usize) -> String {
-    format!("{count} held from AI among the notes looked at, and left out.")
+    format!("{count} held from AI, and left out.")
 }
 
 const PROSE: &str = "The no-ai tag is one to read up on.\n";
+
+/// What a mark says in place of a name it does not give.
+const UNTOLD: &str = "a note that could not be checked";
 
 /// Checks that a note of `text` is only counted to a program, and marked for the person.
 fn is_held(text: &str) {
@@ -146,7 +149,9 @@ fn a_caller_with_an_id_is_no_person_even_at_a_terminal() {
         let mut brain = h.brain();
         brain.env("BRAIN_TEST_TERMINAL", "1").arg("notes");
         more(&mut brain);
-        String::from_utf8(brain.output().unwrap().stdout).unwrap()
+        let out = brain.output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
     };
     assert!(ask(&|_| ()).contains("prose.md"));
     for said in [
@@ -155,6 +160,14 @@ fn a_caller_with_an_id_is_no_person_even_at_a_terminal() {
         }),
         ask(&|brain| {
             brain.env("BRAIN_CALLER", "someone");
+        }),
+        ask(&|brain| {
+            brain.env("BRAIN_CALLER", "");
+        }),
+        #[cfg(unix)]
+        ask(&|brain| {
+            use std::os::unix::ffi::OsStrExt;
+            brain.env("BRAIN_CALLER", std::ffi::OsStr::from_bytes(&[0xff]));
         }),
     ] {
         assert!(!said.contains("prose"), "{said}");
@@ -178,7 +191,7 @@ fn the_person_sees_a_held_note_in_its_place() {
 }
 
 #[test]
-fn the_count_is_of_the_notes_looked_at() {
+fn the_whole_list_counts_every_held_note_whatever_the_limit() {
     let h = indexed(&[
         ("a.md", &note("2026-12-05", "no-ai")),
         ("b.md", &note("2026-12-04", "words")),
@@ -188,9 +201,9 @@ fn the_count_is_of_the_notes_looked_at() {
     ]);
     let after = |said: &str| said.split_once('\n').unwrap().1.trim_end().to_owned();
     let (said, _) = tool(&h, json!({"limit": 1}));
-    assert_eq!(after(&said), format!("{MORE_BY_THE_TOOL}\n{}", held(2)));
+    assert_eq!(after(&said), format!("{MORE_BY_THE_TOOL}\n{}", held(3)));
     let said = h.run(&["notes", "--limit", "1"]);
-    assert_eq!(after(&said), format!("{MORE}\n{}", held(2)));
+    assert_eq!(after(&said), format!("{MORE}\n{}", held(3)));
     let (said, _) = tool(&h, json!({}));
     assert_eq!(said.lines().last(), Some(&*held(3)), "{said}");
 }
@@ -213,14 +226,12 @@ fn a_mark_names_a_held_note_only_to_the_person() {
         ("later.md", "---\nsupersedes: old\n---\non the no-ai tag\n"),
     ]);
     let (said, _) = tool(&h, json!({}));
-    let held = " overtaken_by=\"a newer note held from AI\" />";
-    assert!(line_of(&said, "old.md").ends_with(held), "{said}");
+    let unnamed = format!(" overtaken_by=\"{UNTOLD}\" />");
+    assert!(line_of(&said, "old.md").ends_with(&unnamed), "{said}");
     assert!(!said.contains("later"), "{said}");
     let said = h.run(&["notes"]);
-    assert!(
-        said.contains("a newer note held from AI") && !said.contains("later"),
-        "{said}"
-    );
+    let unnamed = format!("\n    overtaken by {UNTOLD}\n");
+    assert!(said.contains(&unnamed) && !said.contains("later"), "{said}");
     let said = seen(&h, &[]);
     assert!(
         said.contains("  Old\n    overtaken by later.md\n"),
@@ -253,8 +264,7 @@ fn a_newer_note_held_for_the_word_alone_lets_no_older_one_make_the_mark() {
             by_command(seen(&h, &[])),
         ]
     };
-    let held = "a newer note held from AI";
-    assert_eq!(marks(PROSE), [held, held, "second.md"]);
+    assert_eq!(marks(PROSE), [UNTOLD, UNTOLD, "second.md"]);
     assert_eq!(marks("#no-ai"), ["first.md", "first.md", "second.md"]);
 }
 
@@ -357,20 +367,25 @@ fn the_command_says_when_background_updating_is_not_running() {
     let behind = "brain's background updating is not running, so notes added or changed since the \
                   last index may be missing or out of date here.\n";
     let h = kept();
-    let said = |args: &[&str]| {
+    // What stderr says, of a run that lists every note or one that is refused and lists none.
+    let said = |args: &[&str], answers: bool| {
         let out = h.brain().arg("notes").args(args).output().unwrap();
+        assert_eq!(out.status.success(), answers, "{args:?}: {out:?}");
+        let listed = String::from_utf8(out.stdout).unwrap();
+        let lines = if answers { 4 } else { 0 };
+        assert_eq!(listed.lines().count(), lines, "{args:?}: {listed}");
         String::from_utf8(out.stderr).unwrap()
     };
-    assert_eq!(said(&[]), behind);
-    let garden = said(&["--folder", "garden"]);
+    assert_eq!(said(&[], true), behind);
+    let garden = said(&["--folder", "garden"], false);
     assert!(garden.starts_with(behind), "{garden}");
     assert!(garden.contains("no folder garden"), "{garden}");
-    let never = said(&["--month", "never"]);
+    let never = said(&["--month", "never"], false);
     assert!(!never.contains("updating"), "no index was asked: {never}");
     let daemon = crate::daemon::Daemon::start_with(&h, &[]);
     daemon.wait_for_passes(1);
-    assert_eq!(said(&[]), "");
-    let garden = said(&["--folder", "garden"]);
+    assert_eq!(said(&[], true), "");
+    let garden = said(&["--folder", "garden"], false);
     assert!(!garden.contains("updating"), "{garden}");
 }
 
@@ -603,6 +618,20 @@ fn a_list_by_day_says_that_notes_with_no_day_are_not_in_it() {
     assert!(!said.contains(BY_DAY), "{said}");
 }
 
+/// The description claims no more than a reply gives, and speaks of this list alone.
+#[test]
+fn the_tool_says_that_only_the_whole_list_counts_the_held() {
+    let h = indexed(&[]);
+    let r = Mcp::start(&h).request("tools/list", json!({}));
+    let tools = r["result"]["tools"].as_array().unwrap();
+    let tool = tools.iter().find(|t| t["name"] == "list_notes").unwrap();
+    let said = tool["description"].as_str().unwrap();
+    let counted = "Only a list with no folder and no dates says how many were held";
+    assert!(said.contains(counted), "{said}");
+    assert!(said.contains("even inside a longer word"), "{said}");
+    assert!(!said.contains("search") && !said.contains("show"), "{said}");
+}
+
 /// Said before the call too, so the model does not read a list by day as every note.
 #[test]
 fn the_tool_and_its_days_say_that_notes_with_no_day_are_left_out() {
@@ -754,6 +783,15 @@ fn the_command_marks_an_overtaken_note_as_the_tool_does() {
         said.contains("old.md") && !said.contains("overtaken"),
         "{said}"
     );
+}
+
+/// Windows takes no escape in a file name.
+#[cfg(unix)]
+#[test]
+fn an_escape_a_path_leaves_open_does_not_eat_the_title() {
+    let h = indexed(&[("kiln\u{1b}]0;.md", "# Ledger\n")]);
+    let said = h.run(&["notes"]);
+    assert!(said.ends_with("  kiln  Ledger\n"), "{said:?}");
 }
 
 #[test]
@@ -946,6 +984,13 @@ fn an_edited_note_marks_nothing_when_the_index_holds_it_as_tagged() {
     assert_eq!(mark_after(older, edited).as_deref(), untold);
 }
 
+/// A changed note is judged by what the index holds of it, not by a word it now reads.
+#[test]
+fn a_note_edited_to_the_bare_word_marks_nothing_when_the_index_holds_it_as_tagged() {
+    let bare = |h: &Home| h.put("later.md", &format!("{LATER}no-ai\n"));
+    assert_eq!(mark_after(&format!("{LATER}#no-ai\n"), bare), None);
+}
+
 #[test]
 fn a_tagged_note_that_supersedes_one_is_not_named_by_its_mark() {
     let h = indexed(&[
@@ -999,20 +1044,54 @@ fn a_tagged_note_is_counted_as_held_and_not_as_more() {
 }
 
 #[test]
-fn a_folder_of_held_notes_answers_with_their_count() {
+fn a_list_by_folder_or_day_says_nothing_of_held_notes() {
     let h = indexed(&[
-        ("open.md", &note("2026-12-10", "# Open")),
-        ("vaulted/x.md", TAGGED),
+        ("studio/glaze.md", &note("2026-12-02", "# Glaze")),
+        ("studio/tagged.md", &note("2026-12-03", "#no-ai")),
+        ("studio/prose.md", &note("2026-12-03", PROSE)),
+        ("vaulted/tagged.md", TAGGED),
+        ("vaulted/prose.md", &note("2026-11-05", PROSE)),
     ]);
-    let (said, err) = tool(&h, json!({"folder": "vaulted"}));
+    let none = format!("No note brain indexes matches.\n{BY_DAY}");
+    let (said, err) = tool(&h, json!({"folder": "studio"}));
     assert!(!err, "{said}");
-    assert_eq!(said, held(1));
-    let said = h.run(&["notes", "--folder", "vaulted"]);
-    assert_eq!(said.trim_end(), held(1));
-    // The one it holds is of another month, so it is no match to count.
-    let (said, err) = tool(&h, json!({"folder": "vaulted", "month": "2025-01"}));
-    assert!(!err, "{said}");
-    assert_eq!(said, format!("No note brain indexes matches.\n{BY_DAY}"));
+    assert_eq!(said.lines().count(), 1, "{said}");
+    let said = h.run(&["notes", "--folder", "studio"]);
+    assert_eq!(said.lines().count(), 1, "{said}");
+    // A day and a month that hold held notes alone.
+    for (args, asked) in [
+        (
+            ["--from", "2026-12-03"],
+            json!({"from": "2026-12-03", "to": "2026-12-03"}),
+        ),
+        (["--month", "2026-11"], json!({"month": "2026-11"})),
+    ] {
+        let (said, err) = tool(&h, asked.clone());
+        assert!(!err, "{asked}: {said}");
+        assert_eq!(said, none, "{asked}");
+        let said = h.run(&["notes", args[0], args[1]]);
+        assert_eq!(said.trim_end(), none, "{args:?}");
+    }
+    let (said, _) = tool(&h, json!({"month": "2026-12"}));
+    assert_eq!(said.lines().count(), 2, "{said}");
+    assert_eq!(said.lines().last(), Some(BY_DAY), "{said}");
+    let refused_as = "no folder vaulted holds a note brain can list";
+    for asked in [
+        json!({"folder": "vaulted"}),
+        json!({"folder": "vaulted", "month": "2026-11"}),
+        // A month none of its notes is of.
+        json!({"folder": "vaulted", "month": "2025-01"}),
+    ] {
+        let (said, err) = tool(&h, asked.clone());
+        assert!(err, "{asked}: {said}");
+        assert_eq!(said, refused_as, "{asked}");
+    }
+    for args in [&[][..], &["--month", "2026-11"], &["--month", "2025-01"]] {
+        let args = [&["--folder", "vaulted"][..], args].concat();
+        let why = refused(&h, &args);
+        assert!(why.contains(refused_as), "{args:?}: {why}");
+        assert!(!why.contains("held"), "{args:?}: {why}");
+    }
 }
 
 #[cfg(unix)]
@@ -1099,7 +1178,7 @@ fn a_file_marked_offline_is_left_out_and_said_to_be_unchecked() {
     assert!(h.run(&folder).contains("wheel.md"));
     let set = std::process::Command::new("attrib")
         .arg("+O")
-        .arg(h.vault.path().join("studio-old/wheel.md"))
+        .arg(h.vault.path().join("studio-old").join("wheel.md"))
         .status()
         .unwrap();
     assert!(set.success());
