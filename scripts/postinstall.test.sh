@@ -146,27 +146,33 @@ for line in '  export PATH="$HOME/.local/bin:$PATH"' '	PATH=~/.local/bin:$PATH' 
   check "in an if, $line: the PATH line is added" "$(count "$home/.zprofile")" 1
   rm -rf "$home"
 done
-# A block's lines may not run, indented or not, however it is spelled.
+# After a line that could open a block, a function, a string, a heredoc or a continuation, no line counts,
+# whatever seems to close it. The line the installer then adds is still found by the next install.
 # shellcheck disable=SC2016
 own='export PATH="$HOME/.local/bin:$PATH"'
-for block in "if false; then\n$own\nfi" "if false\nthen\n$own\nelse\n:\nfi" \
-  "if false; then # fi\nif true; then :; fi\n$own\nfi" "if false; then if true; then\n:\nfi\n$own\nfi" \
-  "case x in\ny)\n$own\n;;\nesac" "for x in; do\n$own\ndone" "while false\ndo\n$own\ndone" \
-  "if false; then\necho \"wi fi\"\n$own\nfi"; do
+# shellcheck disable=SC1003,SC2016
+for above in 'if false; then' 'if false\nthen' 'if false; then # fi\nif true; then :; fi' \
+  'if false; then if true; then\n:\nfi' 'case x in\ny)' 'for x in; do' 'while false\ndo' \
+  'if false; then\necho "wi fi"' 'if false; then\necho ${done}' 'if false; then\necho "(done)"' \
+  'if false; then\ncase x in\ndone) : ;;\nesac' 'if false; then\ncat <<END\nfi\nEND' 'if false; then\nx="\nfi\n"' \
+  '[ "$x" = " #" ] || if false; then' 'f() {' 'f()\n{' 'function f\n{' 'false && {' 'false &&' 'false && \\' \
+  'false && # why' 'false ||' 'cat <<END' 'x="' "x='" "x='\"' y=\"''" 'x=$(' 'x=`' 'echo \\' '(' \
+  'while read -r x; do :; done<"$f"' 'alias a="x; if y"'; do
   home=$(mktemp -d)
-  # shellcheck disable=SC2059
-  printf "$block\n" >"$home/.zprofile"
+  printf '%b\n%s\n' "$above" "$own" >"$home/.zprofile"
   run
-  check "a block that may not run, $block: the PATH line is added" "$(count "$home/.zprofile")" 1
+  check "after a line that could open more, $above: the PATH line is added" "$(count "$home/.zprofile")" 1
+  run
+  check "and a second install adds no other" "$(count "$home/.zprofile")" 1
   rm -rf "$home"
 done
-for before in 'if true; then :; fi' 'if true; then\n  :\nfi' '# if this, then that' 'echo what if' 'alias x="echo done"' \
-  'for x in a; do if true; then :; fi; done' 'case x in x) : ;; esac' 'fi_x=1'; do
+# shellcheck disable=SC1003,SC2016
+for above in '# if this, then (that) \\' 'eval "$(/opt/homebrew/bin/brew shellenv)"' '. "$HOME/.cargo/env"' \
+  'export FOO="a b"' "alias ll='ls -l'" 'x=${FOO}/y' 'fi_x=1; format=2' '' '  export BAR=1 '; do
   home=$(mktemp -d)
-  # shellcheck disable=SC2059
-  printf "$before\n$own\n" >"$home/.zprofile"
+  printf '%b\n%s\n' "$above" "$own" >"$home/.zprofile"
   run
-  check "a PATH line after $before: nothing is added" "$(count "$home/.zprofile")" 0
+  check "a PATH line after plain lines, $above: nothing is added" "$(count "$home/.zprofile")" 0
   rm -rf "$home"
 done
 
