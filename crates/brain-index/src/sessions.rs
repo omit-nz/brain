@@ -986,7 +986,10 @@ fn earlier_resets(data: &Path, unread: &mut Vec<String>) -> anyhow::Result<Vec<R
         });
         match earlier {
             Ok(true) => found.push(Reset {
-                store: format!("{name}:{}", made_at(&entry.metadata()?)),
+                store: format!(
+                    "{name}:{}",
+                    mark_of(&path).with_context(|| unread_stops(&name))?
+                ),
                 day,
             }),
             Ok(false) => {}
@@ -994,36 +997,43 @@ fn earlier_resets(data: &Path, unread: &mut Vec<String>) -> anyhow::Result<Vec<R
                 eprintln!("brain: {}", not_taken_for_a_reset(&name));
                 unread.push(name);
             }
-            Err(e) => {
-                return Err(e).with_context(|| {
-                    format!(
-                        "reading {name}, which brain has to read to tell whether a reset on an \
-                         earlier release left it: close whatever has it open and let your account \
-                         read it, or move it out of the data folder and keep it, then run `brain \
-                         transcripts reset` if you made one"
-                    )
-                });
-            }
+            Err(e) => return Err(e).with_context(|| unread_stops(&name)),
         }
     }
     Ok(found)
 }
 
-/// A store a reset on an earlier release moved the words to.
-struct Reset {
-    /// Its name and the moment its file was made: a later file under the name is another store,
-    /// and what SQLite writes into one does not move that moment.
-    store: String,
-    day: Date,
+fn unread_stops(name: &str) -> String {
+    format!(
+        "reading {name}, which brain has to read and mark to tell whether a reset on an earlier \
+         release left it: close whatever has it open and let your account read and write it, or \
+         move it out of the data folder and keep it, then run `brain transcripts reset` if you \
+         made one"
+    )
 }
 
-/// The moment the file behind `metadata` was made, in nanoseconds; 0 where no system says.
-fn made_at(metadata: &std::fs::Metadata) -> u128 {
-    metadata
-        .created()
-        .ok()
-        .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
-        .map_or(0, |since| since.as_nanos())
+/// The mark brain keeps in a set aside store, written the first time it is seen: a copy of the
+/// file carries it, and a later store under its name has none.
+fn mark_of(path: &Path) -> anyhow::Result<String> {
+    // An earlier release's store keeps its own `meta`, not `session_meta`.
+    const READ: &str = "SELECT value FROM meta WHERE key = 'reset_mark'";
+    let conn = db::open_copy(path)?;
+    let read = || conn.query_row(READ, [], |r| r.get(0)).optional();
+    if let Some(mark) = read()? {
+        return Ok(mark);
+    }
+    conn.execute(
+        "INSERT OR IGNORE INTO meta(key, value) VALUES ('reset_mark', lower(hex(randomblob(16))))",
+        [],
+    )?;
+    read()?.context("the mark just written is not there")
+}
+
+/// A store a reset on an earlier release moved the words to.
+struct Reset {
+    /// Its name and its mark.
+    store: String,
+    day: Date,
 }
 
 fn not_taken_for_a_reset(name: &str) -> String {

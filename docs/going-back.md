@@ -10,7 +10,7 @@ To go back instead, take the steps below. They replace only what was stubbed, so
 
 ## What going back loses
 
-Everything the new release recorded after the upgrade, including what you took back with it: a deleted session, a left out folder, sharing off, sessions off, hours off, a declined person. The old files hold those as they were before. All of it stays in `brain.db`, which an earlier release cannot read, and what past sessions said since the upgrade stays in `cache.db`, which no step below deletes. Your notes are never written by these steps.
+Everything the new release recorded after the upgrade, including what you took back with it: a deleted session, a left out folder, sharing off, sessions off, hours off, a declined person. The old files hold those as they were before. All of it stays in `brain.db`, which an earlier release cannot read, and what past sessions said since the upgrade stays in `cache.db`, which no step below deletes (a `brain transcripts reset` made on the earlier release takes words out of it at the next start of the new one, as [Coming forward again](#coming-forward-again) says). Your notes are never written by these steps.
 
 ## Before you start
 
@@ -76,7 +76,7 @@ Then run `brain index` with the earlier release, from where you unpacked it. It 
 
 If you only start the new release again, it keeps what the earlier one wrote in `legacy-pre-brain-db/`, takes from it only what keeps things from being read or recorded, turns sharing off and says so. A `brain transcripts reset` made on the earlier release is honoured then too, as below.
 
-To take in what the earlier release wrote instead, run this after the steps above, before the new release first starts, with the earlier one stopped. Save it as `coming-forward.sh` and run `sh coming-forward.sh "<data folder>"`; pasted into zsh, which reads `#` as a comment only in a script, its comments are read as commands and `$1` is empty. It refuses a folder those steps have not finished on: a stub left, or a record, a copy folder or a marker not yet put back. If it stops, run it again before the new release starts. Records only the new release could hold then leave the live record. What keeps things from being read or recorded, such as a left out folder or a deleted session, is read back from the record set aside, and sharing is off. What past sessions said since the upgrade is only in `cache.db`, which the steps keep: the new release adds what the earlier one recorded beside it, and leaves out a session either one deleted, what agents said once you unticked them, and what was said before a `brain transcripts reset`. The earlier release records its reset nowhere, so the `transcripts-set-aside-<day>.db` it left in the data folder is what says so: coming forward, or starting the new release again, leaves out every word `cache.db` holds up to the end of the day after that one. Each such file counts once: what was said since is kept at a later start and at a later coming forward. A reset made on the new release leaves a file of the same name, which is told apart and leaves out nothing more. If you removed the earlier release's file, or brain says it cannot read it, run `brain transcripts reset` again once the new release has started.
+To take in what the earlier release wrote instead, run this after the steps above, before the new release first starts, with the earlier one stopped. Save it as `coming-forward.sh` and run `sh coming-forward.sh "<data folder>"`; pasted into zsh, which reads `#` as a comment only in a script, its comments are read as commands and `$1` is empty. It refuses a folder those steps have not finished on: a stub left, or a record, a copy folder or a marker not yet put back. If it stops, run it again before the new release starts. Records only the new release could hold then leave the live record. What keeps things from being read or recorded, such as a left out folder or a deleted session, is read back from the record set aside, and sharing is off. What past sessions said since the upgrade is only in `cache.db`, which the steps keep: the new release adds what the earlier one recorded beside it, and leaves out a session either one deleted, what agents said once you unticked them, and what was said before a `brain transcripts reset`. The earlier release records its reset nowhere, so the `transcripts-set-aside-<day>.db` it left in the data folder is what says so: coming forward, or starting the new release again, leaves out every word `cache.db` holds up to the end of the day after that one. Those words are removed from `cache.db`, not moved aside, so no store holds the ones said on the new release afterwards. Each such file counts once, a copy of it in a moved or restored data folder too: brain writes a mark of its own into it, and what was said since is kept at a later start and at a later coming forward. A reset made on the new release leaves a file of the same name, which is told apart and leaves out nothing more. If you removed the earlier release's file, or brain says it cannot read it, run `brain transcripts reset` again once the new release has started.
 
 ```sh
 set -eu
@@ -93,20 +93,29 @@ for name in store.db hours.db transcripts.db activity.db verdicts.db index-2.db 
     exit 1
   fi
 done
-# The record's own date, so a run after a cut one names its files alike; a name already taken, by
-# a record set aside in that second or kept in the archive, moves it on.
-sec=$(date -r brain.db +%s)
-while [ -e "brain.db.unreadable-$sec" ] || [ -e "legacy-pre-brain-db/brain.db.unreadable-$sec" ] ||
-  { [ -d brain-copies ] && [ -e "legacy-pre-brain-db/brain-copies.$sec" ]; }; do
-  sec=$((sec + 1))
-done
-# A log a cut run moved before its database names the second that run used.
-for moved in brain.db.unreadable-*-wal brain.db.unreadable-*-shm; do
-  base=${moved%-???}
-  if [ -e "$moved" ] && [ ! -e "$base" ] && { [ ! -e "$base-wal" ] || [ ! -e brain.db-wal ]; }; then
-    sec=${base##*-}
-  fi
-done
+# The record's own date names what is set aside; a second any record or log already has, in the
+# folder or the archive, is passed over. The second is noted before anything moves, so a run
+# after a cut one keeps the files of one record together.
+at=$(date -r brain.db +%s)
+sec=
+if [ -f coming-forward.sec ]; then
+  read -r noted sec <coming-forward.sec || true
+  [ "$noted" = "$at" ] || sec=
+fi
+if [ -z "$sec" ]; then
+  sec=$at
+  taken() {
+    for held in "brain.db.unreadable-$sec"* "legacy-pre-brain-db/brain.db.unreadable-$sec"*; do
+      if [ -e "$held" ]; then return 0; fi
+    done
+    return 1
+  }
+  while taken ||
+    { [ -d brain-copies ] && [ -e "legacy-pre-brain-db/brain-copies.$sec" ]; }; do
+    sec=$((sec + 1))
+  done
+  echo "$at $sec" >coming-forward.sec
+fi
 # In the archive, a later delete still reaches them.
 if [ -d brain-copies ]; then mv brain-copies "legacy-pre-brain-db/brain-copies.$sec"; fi
 # A record set aside before, whose fences brain.db took in, is kept in the archive too: without
@@ -126,6 +135,7 @@ rm -f brain.made
 for end in -shm -wal ''; do
   if [ -e "brain.db$end" ]; then mv "brain.db$end" "brain.db.unreadable-$sec$end"; fi
 done
+rm -f coming-forward.sec
 ```
 
 The new release then says it could not read its record and set it aside: that is the file the step above renamed. A record brain had set aside before and already taken in is moved into `legacy-pre-brain-db/` with it.

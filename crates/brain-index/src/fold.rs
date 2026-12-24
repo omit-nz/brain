@@ -169,6 +169,8 @@ fn fold(
     // Every lock is taken before the first copy, so a busy file leaves nothing behind.
     let mut sources = Vec::new();
     let mut unreadable = Vec::new();
+    // Folded and stubbed by an earlier run: the newest copy of the words is the current one.
+    let mut words_stubbed = false;
     for l in legacy {
         let path = data.join(l.file);
         if damaged(data, &path)? {
@@ -191,7 +193,10 @@ fn fold(
             {
                 sources.push((l, None));
             }
-            Found::Stub | Found::Nothing => {}
+            Found::Stub => {
+                words_stubbed |= l.file == files::TRANSCRIPTS && folded.iter().any(|f| f == l.file);
+            }
+            Found::Nothing => {}
         }
     }
     // A record found gone, whether or not a copy took its place.
@@ -311,6 +316,7 @@ fn fold(
     // Unreadable, or gone while the words are still owed: the copy taken next is an older one.
     let older_copy = unreadable.iter().any(|l| l.file == files::TRANSCRIPTS)
         || (words_owed
+            && !words_stubbed
             && !sources
                 .iter()
                 .any(|(l, lock)| l.file == files::TRANSCRIPTS && lock.is_some()));

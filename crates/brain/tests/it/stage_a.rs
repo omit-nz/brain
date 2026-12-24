@@ -166,42 +166,57 @@ fn steps_under(heading: &str) -> &'static str {
 }
 
 /// The steps for coming forward, cut once the log was moved and before its database, keep the two
-/// together when run again; and they take no name a record in the archive already has.
+/// together when run again; and they take no name a record or a log already has.
 #[cfg(unix)]
 #[test]
 fn coming_forward_again_keeps_a_record_with_its_log() {
     let second = 1_700_000_000;
-    for (held, moved, expected) in [
-        // A cut run moved the log, under the second after a name then taken.
-        (None, Some(second + 1), second + 1),
-        // The archive holds a record set aside under this database's own second.
-        (Some(second), None, second + 1),
-    ] {
+    let aside = |second: u64, end: &str| format!("{}.unreadable-{second}{end}", files::BRAIN);
+    let steps = steps_under("Coming forward again");
+    // A run cut as it comes to the database, its logs moved.
+    let cut = format!("mv() {{ [ \"$1\" != brain.db ] || exit 7; command mv \"$@\"; }}\n{steps}");
+    let run = |data: &Path, steps: &str| {
+        std::process::Command::new("sh")
+            .args(["-c", steps, "sh"])
+            .arg(data)
+            .status()
+            .unwrap()
+    };
+    let folder = || {
         let data = tempfile::tempdir().unwrap();
-        let data = data.path();
-        fs::create_dir(data.join(files::LEGACY_ARCHIVE)).unwrap();
-        let brain = fs::File::create(data.join(files::BRAIN)).unwrap();
+        fs::create_dir(data.path().join(files::LEGACY_ARCHIVE)).unwrap();
+        let brain = fs::File::create(data.path().join(files::BRAIN)).unwrap();
         brain
             .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(second))
             .unwrap();
-        if let Some(held) = held {
-            let name = format!("{}.unreadable-{held}", files::BRAIN);
-            fs::write(data.join(files::LEGACY_ARCHIVE).join(name), "held").unwrap();
-        }
-        if let Some(moved) = moved {
-            let name = format!("{}.unreadable-{moved}-wal", files::BRAIN);
-            fs::write(data.join(name), "log").unwrap();
-        }
+        fs::write(data.path().join("brain.db-wal"), "current log").unwrap();
+        data
+    };
 
-        let done = std::process::Command::new("sh")
-            .args(["-c", steps_under("Coming forward again"), "sh"])
-            .arg(data)
-            .status()
-            .unwrap();
+    let data = folder();
+    let data = data.path();
+    // The archive holds a record set aside under this database's own second.
+    fs::write(
+        data.join(files::LEGACY_ARCHIVE).join(aside(second, "")),
+        "held",
+    )
+    .unwrap();
+    assert_eq!(run(data, &cut).code(), Some(7));
+    assert!(run(data, steps).success());
+    assert!(data.join(aside(second + 1, "")).exists());
+    let log = fs::read_to_string(data.join(aside(second + 1, "-wal"))).unwrap();
+    assert_eq!(log, "current log");
 
-        assert!(done.success());
-        let aside = format!("{}.unreadable-{expected}", files::BRAIN);
-        assert!(data.join(&aside).exists(), "{aside}");
+    // A log with no database, as a set aside of brain's own cut short leaves one: the current
+    // record is never put beside it, and it is not written over.
+    for orphan in [100, second] {
+        let data = folder();
+        let data = data.path();
+        fs::write(data.join(aside(orphan, "-wal")), "an older log").unwrap();
+        assert!(run(data, steps).success());
+        let left = fs::read_to_string(data.join(aside(orphan, "-wal"))).unwrap();
+        assert_eq!(left, "an older log", "{orphan}");
+        assert!(!data.join(aside(orphan, "")).exists(), "{orphan}");
     }
 }
 

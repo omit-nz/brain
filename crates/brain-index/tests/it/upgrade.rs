@@ -2864,6 +2864,44 @@ fn a_reset_under_a_name_used_before_counts_again() {
     assert_eq!(words(&f), [""; 0]);
 }
 
+/// A data folder copied to another computer makes every file anew. A store already counted is
+/// still that store, and takes nothing said since.
+#[test]
+fn a_reset_counted_once_is_not_counted_again_in_a_copied_folder() {
+    let f = upgraded_and_read_since();
+    reset_and_start_again(&f);
+    say_since(&f, "between", 3);
+    let aside = data_file(
+        &f,
+        &format!("transcripts-set-aside-{}-1.db", crate::today()),
+    );
+    let held = fs::read(&aside).unwrap();
+    fs::remove_file(&aside).unwrap();
+    fs::write(&aside, held).unwrap();
+    go_back(&f);
+
+    start(&f);
+
+    assert!(words(&f).contains(&"the between said since".to_string()));
+}
+
+/// A start cut once `transcripts.db` is a stub has its newest copy from after any reset made
+/// before it: the next start takes no word said since that reset.
+#[test]
+fn a_start_cut_at_the_words_stub_keeps_what_was_said_after_a_reset() {
+    let f = Fixture::new();
+    released(&f, "0.9.0");
+    reset_on_the_earlier_release(&f, crate::today());
+    let back = Connection::open(data_file(&f, files::TRANSCRIPTS)).unwrap();
+    fold::said(&back, "back", "s9", "/work/b", "the numbat said back");
+    drop(back);
+    cut_in(&f, "upgrade::start_child", "stubbed:transcripts.db");
+
+    start(&f);
+
+    assert_eq!(words(&f), ["the numbat said back"]);
+}
+
 /// With `cache.db` gone when the reset is first seen, it is noted all the same, and takes nothing
 /// said afterwards at a later start.
 #[test]
