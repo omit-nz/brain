@@ -212,3 +212,22 @@ impl Guard {
 fn listed(list: &Path) -> Result<Listed, &'static str> {
     Listed::from_list(&fs::read_to_string(list).map_err(|_| UNREAD)?)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The file can go between the load and a later look, which no command can be made to do.
+    #[test]
+    fn a_names_toml_gone_after_load_refuses() {
+        let guard = Guard(State::Rules(std::sync::Arc::new(Rules {
+            guarded: vec!["bot-inbox".into()],
+            names_lists: Vec::new(),
+            config: PathBuf::from("no-such-folder"),
+        })));
+        for room in ["bot-inbox", "squads"] {
+            assert!(guard.check(room, &["a job"]).is_err(), "{room}");
+        }
+        assert!(guard.status()[0].contains("brain posts in no room"));
+    }
+}

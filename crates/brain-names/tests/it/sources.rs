@@ -391,6 +391,22 @@ fn a_large_file_pointer_is_no_list() {
 }
 
 #[test]
+fn an_encrypted_file_is_no_list() {
+    let h = Home::new();
+    for stored in [
+        "U2FsdGVkX19abc\n",
+        "$ANSIBLE_VAULT;1.1;AES256\n00\n",
+        "-----BEGIN AGE ENCRYPTED FILE-----\n",
+        "age-encryption.org/v1\n",
+        "-----BEGIN PGP MESSAGE-----\n",
+    ] {
+        let list = h.put("list.txt", stored);
+        h.toml(&files(&list));
+        assert_eq!(failures(h.load(&[], None)).len(), 1, "{stored:?}");
+    }
+}
+
+#[test]
 fn a_replaced_commit_is_still_read_as_it_is() {
     let h = Home::new();
     let repo = h.repo("repo", &[("names.txt", "Globex\n")]);

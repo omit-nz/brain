@@ -20,7 +20,7 @@ fn is_word(c: char) -> bool {
 enum Gap {
     /// Nothing, or joining signs on one line.
     Open,
-    /// A line break just passed: a diff's `+` or `-` may come next.
+    /// A line break just passed: a diff's `+` and `-` signs may come next.
     Break,
     /// The start of a line: white space and the signs that start a quoted line alone.
     LineStart,
@@ -42,8 +42,8 @@ impl Gap {
         match self {
             Gap::Signs => (!breaks).then_some(Gap::Signs),
             _ if breaks => Some(Gap::Break),
-            Gap::Break if quotes || matches!(c, '+' | '-') => Some(Gap::LineStart),
-            Gap::LineStart if quotes => Some(Gap::LineStart),
+            Gap::Break if matches!(c, '+' | '-') => Some(Gap::Break),
+            Gap::Break | Gap::LineStart if quotes => Some(Gap::LineStart),
             Gap::Break | Gap::LineStart | Gap::Wrapped => joins.then_some(Gap::Wrapped),
             Gap::Open if joins => Some(Gap::Open),
             Gap::Open => Some(Gap::Signs),
@@ -203,11 +203,13 @@ pub(crate) mod tests {
                 "+> Zorblat\n+> Widgets",
                 "-# Zorblat\n-# Widgets",
                 "Zorblat\n-> Widgets",
+                "++# Zorblat\n++# Widgets",
+                "Zorblat\n--> Widgets",
             ],
             &[
                 "\"Zorblat\",\n\"Widgets\"",
                 "Zorblat |\nWidgets",
-                "Zorblat\n--> Widgets",
+                "Zorblat\n.> Widgets",
             ],
         );
     }

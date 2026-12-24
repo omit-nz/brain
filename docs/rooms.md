@@ -56,7 +56,7 @@ ref = "origin/main"
 files = "clients/*/names.txt"
 ```
 
-A `files` source is a full path. A `git` source is the same files as they are at a ref of a repo, by their path under its root, so a stale checkout still knows what was added upstream since its last fetch. brain does not fetch. It reads the bytes git stores, so a list kept in Git LFS or encrypted by a filter cannot be read, and a ref that both a branch and a tag or remote branch go by is refused. Each path may hold one `*` as a whole part that is not the last, and then every folder there must hold the file. Lines are read as in a `names_lists` file, except that a line starting `#` is a comment.
+A `files` source is a full path. A `git` source is the same files as they are at a ref of a repo, by their path under its root, so a stale checkout still knows what was added upstream since its last fetch. brain does not fetch. It reads the bytes git stores, so keep a list out of Git LFS and any filter: a Git LFS pointer and transcrypt, git-crypt, Ansible Vault, age and PGP forms are refused, and another filter's stored form would be read as names. Also a ref that both a branch and a tag or remote branch go by is refused. Each path may hold one `*` as a whole part that is not the last, and then every folder there must hold the file. Lines are read as in a `names_lists` file, except that a line starting `#` is a comment.
 
 `brain names check` reads a text on stdin and says whether it names anyone listed:
 

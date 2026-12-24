@@ -21,15 +21,12 @@ pub(crate) struct Entry {
     pub path: Vec<u8>,
 }
 
-/// What `git -C repo args` printed. It reads `repo` itself, never a repo above it, and the
-/// commits as they are, with nothing put in their place.
+/// What `git -C repo args` printed. It reads the commits as they are, with nothing put in their
+/// place.
 fn run(repo: &Path, args: &[&str]) -> Option<Output> {
     let mut command: Command = brain_platform::process::tool("git");
     for name in INHERITED {
         command.env_remove(name);
-    }
-    if let Some(above) = repo.parent() {
-        command.env("GIT_CEILING_DIRECTORIES", above);
     }
     command
         .env("GIT_NO_LAZY_FETCH", "1")
@@ -61,7 +58,10 @@ pub(crate) enum NoCommit {
 
 /// The commit `rev` names in `repo`.
 pub(crate) fn commit(repo: &Path, rev: &str) -> Result<String, NoCommit> {
-    if rev.starts_with('-') {
+    // git looks above a folder that is no repo, and would read the one it finds there.
+    let top = git(repo, &["rev-parse", "--show-prefix"])
+        .is_some_and(|prefix| prefix.trim_ascii().is_empty());
+    if rev.starts_with('-') || !top {
         return Err(NoCommit::Missing);
     }
     let rev = format!("{rev}^{{commit}}");

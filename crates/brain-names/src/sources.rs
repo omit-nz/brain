@@ -28,7 +28,17 @@ const RELATIVE: &str = "is not a full path";
 const NO_COMMIT: &str = "has a ref that names no commit of a repo there";
 const GIT_FAILED: &str = "cannot be read by git";
 const AMBIGUOUS: &str = "has a ref that more than one branch or tag goes by";
-const POINTER: &str = "has a file that is a Git LFS pointer, not the list";
+const STAND_IN: &str = "has a file that is a Git LFS pointer or encrypted, not the list";
+/// How a stored form that stands in for a file begins: a Git LFS pointer, then the encrypted
+/// forms of transcrypt (`Salted__` in base64), Ansible Vault, age and PGP. git-crypt's holds a NUL.
+const STAND_INS: [&str; 6] = [
+    "version https://git-lfs.github.com/spec/",
+    "U2FsdGVkX1",
+    "$ANSIBLE_VAULT;",
+    "-----BEGIN AGE ENCRYPTED FILE-----",
+    "age-encryption.org/",
+    "-----BEGIN PGP MESSAGE-----",
+];
 
 /// What one call asks for.
 pub struct Wanted<'a> {
@@ -164,8 +174,8 @@ pub fn load(wanted: &Wanted) -> anyhow::Result<Vec<Source>> {
 fn add(names: &mut Names, bytes: Vec<u8>) -> Result<(), &'static str> {
     let text = String::from_utf8(bytes).map_err(|_| UNREADABLE)?;
     // Its own three lines would be read as names, and none of the list's.
-    if text.starts_with("version https://git-lfs.github.com/spec/") {
-        return Err(POINTER);
+    if STAND_INS.iter().any(|start| text.starts_with(start)) {
+        return Err(STAND_IN);
     }
     names.add_list(&text).map_err(|why| match why {
         Unusable::NoEntry => NO_ENTRY,
