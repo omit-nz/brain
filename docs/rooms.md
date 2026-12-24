@@ -62,11 +62,15 @@ A `files` source is a full path. A `git` source is the same files as they are at
 
 | exit | meaning | prints |
 |---|---|---|
-| 0 | no name | `clean` |
-| 1 | a name | the line numbers, one a line |
+| 0 | no name | `clean`; with `--paths` and `--batch`, the lines below |
+| 1 | a name | the line numbers, one a line; with `--paths` and `--batch`, the lines below |
 | 2 | wrong usage | why, on stderr |
 | 3 | it could not check | why, on stderr |
 
 A script lets the text through only on exit 0 with `clean` printed. A name matches inside a longer word too; `--word` matches whole words only. `--list <path>` adds a list for one call, `--only-lists` reads those lists and nothing else, and `--ref <rev>` reads each `git` source at one more rev, for a branch that adds a name. A missing `names.toml`, or a source, file or ref that cannot be used, is exit 3. Nothing printed holds a name or a folder a `*` stands for.
+
+To check many things in one call, give `--paths` the paths of files, each ended by a NUL byte as `git diff -z --name-only` writes them, or give `--batch` records that are not on disk: a line `<label bytes> <content bytes>`, then the label and the content. Each path or label is checked as well as its content, so pass them relative to the folder you publish. The answer is `<index> clean` or `<index> named` for each input, from 0, then `checked <N>`. Let through only what is printed `clean`, and only when the exit is 0 or 1 and `<N>` is the number you sent. One input that cannot be read, such as a folder or a link, makes the whole call exit 3.
+
+`--allow <file>` clears a name that is right where it is. Each line of the file is a label (the path or label as you pass it), a tab and the name, and may add a tab and one line of the content, so that only that line is cleared. A blank line and a line starting `#` are skipped. It clears content, never a path or label, and only the name exactly as you write it, standing alone: not inside a longer word, address or escape. It clears that name alone, so a longer listed name that holds it is still named.
 
 Rooms in `rooms-guard.toml` check these sources too, as whole words, and then `names_lists` may be left out. Keep `names_lists` while any brain 0.13 process runs on the computer: without it such a release refuses every post in every room, and with it, it does not read `names.toml`.

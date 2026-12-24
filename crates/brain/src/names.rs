@@ -6,14 +6,15 @@ use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::panic::{UnwindSafe, catch_unwind};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use brain::out;
-use brain_names::{Edge, Names, NoGitSource, Wanted, load};
+use brain_names::{Allow, Edge, Judge, NoGitSource, Wanted, load};
 use brain_platform::dirs::Dirs;
+use brain_platform::input;
 
-use crate::names_inputs::{Input, from_batch, from_paths};
+use crate::names_inputs::{from_batch, from_paths};
 use crate::records::records;
 
 const NAMED: u8 = 1;
@@ -22,7 +23,7 @@ const NO_ANSWER: u8 = 3;
 
 /// Fixed, since an argument may be a folder the shell wrote out from a `*`.
 const HOW: &str = "usage: brain names check [--paths | --batch] [--word] [--list <path>]... \
-                   [--ref <rev>] [--only-lists], with the text, paths or records on stdin";
+                   [--allow <file>] [--ref <rev>] [--only-lists], with the text, paths or records on stdin";
 
 #[derive(Default)]
 struct Asked {
@@ -31,6 +32,7 @@ struct Asked {
     rev: Option<String>,
     only_lists: bool,
     many: Option<Many>,
+    allow: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy)]
@@ -79,11 +81,15 @@ fn asked(args: Vec<OsString>) -> Option<Asked> {
             "--paths" if asked.many.is_none() => asked.many = Some(Many::Paths),
             "--batch" if asked.many.is_none() => asked.many = Some(Many::Batch),
             "--list" => asked.lists.push(args.next()?.into()),
+            "--allow" if asked.allow.is_none() => asked.allow = Some(args.next()?.into()),
             "--ref" if asked.rev.is_none() => asked.rev = Some(args.next()?.into_string().ok()?),
             _ => return None,
         }
     }
-    (!asked.only_lists || !asked.lists.is_empty()).then_some(asked)
+    let lists = !asked.only_lists || !asked.lists.is_empty();
+    // One text on stdin has no label for an allow line to name.
+    let labelled = asked.allow.is_none() || asked.many.is_some();
+    (lists && labelled).then_some(asked)
 }
 
 fn check(asked: &Asked) -> Result<ExitCode, Failed> {
@@ -119,6 +125,7 @@ fn check(asked: &Asked) -> Result<ExitCode, Failed> {
             .map_err(|why| Failed::Cannot(format!("{} {why}", source.shown)))?;
         matchers.push(names);
     }
+    let allow = allowed(asked.allow.as_deref()).map_err(Failed::Cannot)?;
     let mut text = Vec::new();
     std::io::stdin()
         .read_to_end(&mut text)
@@ -140,7 +147,11 @@ fn check(asked: &Asked) -> Result<ExitCode, Failed> {
                 Many::Batch => from_batch(&text),
             }
             .map_err(cannot)?;
-            let named = judge(&matchers, &inputs, edge);
+            let judge = Judge::new(&sources, &allow, edge).map_err(cannot)?;
+            let named: Vec<bool> = inputs
+                .iter()
+                .map(|input| judge.named(&input.label, &input.content))
+                .collect();
             say_each(&named).map_err(unsaid)?;
             named.contains(&true)
         }
@@ -152,14 +163,14 @@ fn check(asked: &Asked) -> Result<ExitCode, Failed> {
     })
 }
 
-/// Whether each input names an entry, in its label or its content.
-fn judge(matchers: &[&Names], inputs: &[Input], edge: Edge) -> Vec<bool> {
-    let named = |input: &Input| {
-        matchers
-            .iter()
-            .any(|names| names.is_in(&input.label, edge) || names.is_in(&input.content, edge))
+/// The allow file of a call, or one that allows nothing.
+fn allowed(file: Option<&Path>) -> Result<Allow, String> {
+    let Some(file) = file else {
+        return Allow::parse("").map_err(String::from);
     };
-    inputs.iter().map(named).collect()
+    let bytes = input::read_regular(file).map_err(|_| "the --allow file cannot be read")?;
+    let text = String::from_utf8(bytes).map_err(|_| "the --allow file is not UTF-8")?;
+    Allow::parse(&text).map_err(|why| format!("the --allow file {why}"))
 }
 
 fn say_each(named: &[bool]) -> std::io::Result<()> {

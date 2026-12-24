@@ -46,6 +46,8 @@ pub(crate) struct Node {
 pub struct Names {
     /// The trie, its root first.
     pub(crate) nodes: Vec<Node>,
+    /// Each entry as it is written, to build a matcher without some of them.
+    pub(crate) entries: Vec<String>,
 }
 
 impl Names {
@@ -60,6 +62,7 @@ impl Names {
     pub(crate) fn empty() -> Names {
         Names {
             nodes: vec![Node::default()],
+            entries: Vec::new(),
         }
     }
 
@@ -90,6 +93,7 @@ impl Names {
         for form in &forms {
             self.add(&parts(form));
         }
+        self.entries.push(entry.to_string());
         true
     }
 

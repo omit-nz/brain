@@ -1,0 +1,360 @@
+//! `--allow`: one name cleared for one input. An allow line never clears a label, and clears an
+//! entry only where the content holds the name as the line writes it, standing alone.
+
+use std::collections::HashMap;
+use std::sync::LazyLock;
+
+use regex::Regex;
+
+use crate::find::Edge;
+use crate::fold::{UNSEEN, variants};
+use crate::list::Names;
+use crate::records::key;
+use crate::sources::Source;
+
+/// What a copy of an allowed name may not touch: with one of these beside it, it is part of a
+/// longer word, address or escape.
+static TOUCHES: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"[\p{L}\p{N}\p{M}\p{Pd}\x{2212}._\\&%]").expect("a fixed pattern")
+});
+
+const SHAPE: &str = "has a line that is not a label, a tab, a name and at most a tab and a line";
+
+/// One allow line, its label aside.
+struct Line {
+    /// The name as written: a copy is these characters and no others.
+    name: String,
+    /// The only line it is cleared on, trimmed.
+    on: Option<String>,
+}
+
+/// The lines of an allow file that name one entry.
+struct Entry {
+    key: Vec<String>,
+    lines: Vec<Line>,
+}
+
+/// The lines of an allow file, under their labels.
+pub struct Allow {
+    labels: HashMap<Vec<u8>, Vec<Entry>>,
+}
+
+impl Allow {
+    pub fn parse(text: &str) -> Result<Allow, &'static str> {
+        let mut labels: HashMap<Vec<u8>, Vec<Entry>> = HashMap::new();
+        for written in text.lines() {
+            if written.starts_with('#') || written.trim().is_empty() {
+                continue;
+            }
+            let mut columns = written.splitn(3, '\t');
+            let label = columns
+                .next()
+                .filter(|label| !label.is_empty())
+                .ok_or(SHAPE)?;
+            let filled = |column: &str| {
+                let column = column.trim();
+                (!column.is_empty())
+                    .then(|| column.to_string())
+                    .ok_or(SHAPE)
+            };
+            let name = filled(columns.next().ok_or(SHAPE)?)?;
+            let on = columns.next().map(filled).transpose()?;
+            let entries = labels.entry(label.as_bytes().to_vec()).or_default();
+            let key = key(&name);
+            let line = Line { name, on };
+            match entries.iter_mut().find(|entry| entry.key == key) {
+                Some(entry) => entry.lines.push(line),
+                None => entries.push(Entry {
+                    key,
+                    lines: vec![line],
+                }),
+            }
+        }
+        Ok(Allow { labels })
+    }
+}
+
+/// What matches the content of one label of the allow file.
+struct Cleared<'a> {
+    /// Every entry no allow line names, over the content as it is.
+    rest: Names,
+    /// The entries of each allowed name, over the content with that name's copies alone blanked.
+    each: Vec<(Names, &'a [Line])>,
+}
+
+/// The matchers of the sources and of an allow file, built once for every input of a call.
+pub struct Judge<'a> {
+    sources: Vec<&'a Names>,
+    labels: HashMap<&'a [u8], Cleared<'a>>,
+    edge: Edge,
+}
+
+impl<'a> Judge<'a> {
+    /// An error for any source that cannot be used.
+    pub fn new(
+        sources: &'a [Source],
+        allow: &'a Allow,
+        edge: Edge,
+    ) -> Result<Judge<'a>, &'static str> {
+        let sources: Vec<&Names> = sources
+            .iter()
+            .map(|source| source.names.as_ref().map_err(|why| *why))
+            .collect::<Result<_, _>>()?;
+        let entries: Vec<(Vec<String>, &str)> = sources
+            .iter()
+            .flat_map(|names| &names.entries)
+            .map(|entry| (key(entry), entry.as_str()))
+            .collect();
+        let matcher = |keep: &dyn Fn(&Vec<String>) -> bool| {
+            let mut names = Names::empty();
+            for (_, entry) in entries.iter().filter(|(key, _)| keep(key)) {
+                names.add_entry(entry);
+            }
+            names
+        };
+        let labels = allow
+            .labels
+            .iter()
+            .map(|(label, allowed)| {
+                let rest = matcher(&|key| allowed.iter().all(|entry| entry.key != *key));
+                let each = allowed
+                    .iter()
+                    .map(|entry| (matcher(&|key| entry.key == *key), &entry.lines[..]))
+                    .collect();
+                (&label[..], Cleared { rest, each })
+            })
+            .collect();
+        Ok(Judge {
+            sources,
+            labels,
+            edge,
+        })
+    }
+
+    /// Whether an input names an entry, in its label or its content.
+    pub fn named(&self, label: &[u8], content: &[u8]) -> bool {
+        let cleared = self.labels.get(label);
+        let any = |text: &[u8]| {
+            let readings = variants(text);
+            self.sources
+                .iter()
+                .any(|names| names.is_in_any(&readings, self.edge))
+        };
+        // The label is matched against every entry: no allow line clears it.
+        let Some(cleared) = cleared else {
+            return any(label) || any(content);
+        };
+        if any(label) {
+            return true;
+        }
+        let readings = variants(content);
+        cleared.rest.is_in_any(&readings, self.edge)
+            || cleared.each.iter().any(|(names, lines)| {
+                let blanked = blank(content, lines);
+                if blanked == content {
+                    names.is_in_any(&readings, self.edge)
+                } else {
+                    names.is_in(&blanked, self.edge)
+                }
+            })
+    }
+}
+
+/// `content` with every copy `lines` clears replaced by U+FFFD.
+fn blank(content: &[u8], lines: &[Line]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(content.len());
+    for text in content.split_inclusive(|&byte| byte == b'\n') {
+        let mut cleared = vec![false; text.len()];
+        for line in lines {
+            let elsewhere = line
+                .on
+                .as_ref()
+                .is_some_and(|on| String::from_utf8_lossy(text).trim() != on);
+            if elsewhere {
+                continue;
+            }
+            let name = line.name.as_bytes();
+            for (at, found) in text.windows(name.len()).enumerate() {
+                let end = at + name.len();
+                if found == name && alone(&text[..at], &text[end..]) {
+                    cleared[at..end].fill(true);
+                }
+            }
+        }
+        for (at, &byte) in text.iter().enumerate() {
+            if !cleared[at] {
+                out.push(byte);
+            } else if at == 0 || !cleared[at - 1] {
+                out.extend_from_slice("\u{fffd}".as_bytes());
+            }
+        }
+    }
+    out
+}
+
+/// Whether neither side of a copy touches it, passing over what does not show.
+fn alone(before: &[u8], after: &[u8]) -> bool {
+    let shows = |c: &char| *c != '\0' && !UNSEEN.is_match(c.encode_utf8(&mut [0; 4]));
+    let free = |c: Option<char>| c.is_none_or(|c| !TOUCHES.is_match(c.encode_utf8(&mut [0; 4])));
+    free(last_first(before).find(shows)) && free(first_first(after).find(shows))
+}
+
+/// What a byte that is not UTF-8 reads as here. It may be any sign of another encoding, so it is a
+/// letter, which touches.
+const UNKNOWN: char = 'x';
+
+/// The characters of `bytes` from the start, decoded as they are asked for.
+fn first_first(mut bytes: &[u8]) -> impl Iterator<Item = char> {
+    std::iter::from_fn(move || {
+        let chunk = bytes.utf8_chunks().next()?;
+        let c = chunk.valid().chars().next();
+        bytes = &bytes[c.map_or(chunk.invalid().len(), char::len_utf8)..];
+        Some(c.unwrap_or(UNKNOWN))
+    })
+}
+
+/// The characters of `bytes` from the end, decoded as they are asked for.
+fn last_first(mut bytes: &[u8]) -> impl Iterator<Item = char> {
+    std::iter::from_fn(move || {
+        let last = bytes.len().checked_sub(1)?;
+        let found = (1..=bytes.len().min(4)).find_map(|long| {
+            let text = str::from_utf8(&bytes[bytes.len() - long..]).ok()?;
+            text.chars().next()
+        });
+        bytes = &bytes[..bytes.len() - found.map_or(bytes.len() - last, char::len_utf8)];
+        Some(found.unwrap_or(UNKNOWN))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::list::Names;
+
+    fn sources(list: &str) -> Vec<Source> {
+        vec![Source {
+            shown: "test".into(),
+            names: Names::from_list(list).map_err(|_| "holds no name"),
+        }]
+    }
+
+    /// Whether each content, under its label, is named.
+    #[track_caller]
+    fn assert_named(list: &str, allow: &str, inputs: &[(&str, &str, bool)]) {
+        let sources = sources(list);
+        let allow = Allow::parse(allow).expect("a usable allow file");
+        let judge = Judge::new(&sources, &allow, Edge::Inside).expect("usable sources");
+        for (label, content, named) in inputs {
+            assert_eq!(
+                judge.named(label.as_bytes(), content.as_bytes()),
+                *named,
+                "{label:?} {content:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_allow_line_clears_its_own_entry_alone() {
+        assert_named(
+            "Zorb\nZorb Holdings",
+            "# why\n\na.txt\tZorb\n",
+            &[
+                ("a.txt", "Zorb", false),
+                ("a.txt", "the (Zorb) job", false),
+                ("a.txt", "Zorb Holdings", true),
+                ("a.txt", "Zorb.example", true),
+                ("b.txt", "Zorb", true),
+                ("a.txt", "Zorb and ZORB", true),
+            ],
+        );
+    }
+
+    #[test]
+    fn a_third_column_clears_that_line_alone() {
+        assert_named(
+            "Zorb",
+            "a.txt\tZorb\tsee Zorb here\r\n",
+            &[
+                ("a.txt", "  see Zorb here\t\r\nnothing", false),
+                ("a.txt", "see Zorb here\nand Zorb there", true),
+                ("a.txt", "and Zorb there", true),
+            ],
+        );
+    }
+
+    #[test]
+    fn a_path_is_never_cleared() {
+        assert_named(
+            "Zorb",
+            "zorb/a.txt\tZorb\nZorb\tZorb\n",
+            &[("zorb/a.txt", "a job", true), ("Zorb", "a job", true)],
+        );
+    }
+
+    #[test]
+    fn two_allowed_names_do_not_clear_each_other() {
+        assert_named(
+            "Zorb\nZorb Holdings",
+            "a\tZorb\na\tZorb Holdings\tZorb Holdings is the supplier\n",
+            &[
+                ("a", "Zorb Holdings is the supplier", false),
+                ("a", "the Zorb Holdings invoice", true),
+            ],
+        );
+        assert_named(
+            "Zorb\nZorb Holdings",
+            "a\tZorb\na\tZorb Holdings\n",
+            &[
+                ("a", "Zorb Holdings", false),
+                ("a", "Zorb HOLDINGS", true),
+                ("a", "Zorb\nHoldings", true),
+            ],
+        );
+    }
+
+    #[test]
+    fn a_copy_inside_a_longer_token_is_not_cleared() {
+        let touched = [
+            "Zorb\u{200b}s",
+            "s\u{ad}Zorb",
+            "Zorb\0s",
+            "Zorbs",
+            "1Zorb",
+            "Zorb\u{301}",
+            "Zorb&#46;example",
+            "Zorb%2Eexample",
+            "Zorb\u{2013}x",
+            "x\u{2212}Zorb",
+            "Zorb-",
+            ".Zorb",
+            "Zorb_x",
+            "\\Zorb",
+        ];
+        for content in touched {
+            assert_named("Zorb", "a\tZorb\n", &[("a", content, true)]);
+        }
+        let sources = sources("Zorb");
+        let allow = Allow::parse("a\tZorb\n").expect("a usable allow file");
+        let judge = Judge::new(&sources, &allow, Edge::Inside).expect("usable sources");
+        assert!(judge.named(b"a", b"Zorb\x96x"), "a byte that is no UTF-8");
+        assert!(!judge.named(b"a", b"Zorb\x00\n(Zorb)\x00"));
+    }
+
+    #[test]
+    fn a_line_of_another_shape_cannot_be_used() {
+        for text in ["Zorb", "a\t", "\tZorb", "a\t \tline", "a\tZorb\t"] {
+            assert!(Allow::parse(text).is_err(), "{text:?}");
+        }
+        assert!(Allow::parse("#a\n\n  \na\tZorb\tx\ty\n").is_ok());
+    }
+
+    #[test]
+    fn a_source_that_cannot_be_used_is_an_error() {
+        let sources = sources("---");
+        let allow = Allow::parse("").expect("an empty file allows nothing");
+        assert_eq!(
+            Judge::new(&sources, &allow, Edge::Inside).err(),
+            Some("holds no name")
+        );
+    }
+}

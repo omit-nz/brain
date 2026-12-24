@@ -160,6 +160,8 @@ fn usage_is_exit_2() {
         &[][..],
         &["chek"],
         &["check", "--allow", "x"],
+        &["check", "--paths", "--allow"],
+        &["check", "--paths", "--allow", "x", "--allow", "y"],
         &["check", "--only-lists"],
         &["check", "--list"],
         &["check", "--ref", "a", "--ref", "b"],
@@ -292,6 +294,17 @@ fn no_output_names_an_entry_or_a_folder() {
         "9 zorblat\n".into(),
     ] {
         let ran = check(&h, &["--batch"], &text);
+        said.push(ran.out + &ran.err);
+    }
+    // An allow file that is used, one of another shape and one that is not there.
+    let allow = h.home.path().join("zorblat-allow.txt");
+    for text in [Some("ysolde\tYsolde Partners\n"), Some("ysolde"), None] {
+        match text {
+            Some(text) => fs::write(&allow, text).unwrap(),
+            None => fs::remove_file(&allow).unwrap(),
+        }
+        let args = ["--batch", "--allow", allow.to_str().unwrap()];
+        let ran = check(&h, &args, &batch(&[("ysolde", "Ysolde Partners")]));
         said.push(ran.out + &ran.err);
     }
     for said in said {
@@ -473,4 +486,59 @@ fn empty_input_is_checked_0() {
 fn paths_and_batch_together_are_wrong_usage() {
     let h = home();
     answers(&check(&h, &["--paths", "--batch"], ""), 2, "");
+}
+
+/// Writes an allow file and gives its path.
+fn allow(h: &Home, text: &str) -> String {
+    let at = h.home.path().join("allow.txt");
+    put(&at, text);
+    at.to_str().unwrap().to_string()
+}
+
+#[test]
+fn an_allow_line_clears_one_input() {
+    let h = home();
+    let at = allow(&h, "a.txt\tZorblat Widgets\n");
+    let text = batch(&[
+        ("a.txt", "the Zorblat Widgets job"),
+        ("b.txt", "the Zorblat Widgets job"),
+    ]);
+    let ran = check(&h, &["--batch", "--allow", &at], &text);
+    answers(&ran, 1, "0 clean\n1 named\nchecked 2\n");
+    let file = h.home.path().join("c.txt");
+    put(&file, "the Zorblat Widgets job");
+    let at = allow(&h, &format!("{}\tZorblat Widgets\n", file.display()));
+    let ran = check(&h, &["--paths", "--allow", &at], &nul_ended(&[&file]));
+    answers(&ran, 0, "0 clean\nchecked 1\n");
+}
+
+#[test]
+fn an_allow_file_that_cannot_be_read_exits_3() {
+    let h = home();
+    let gone = h.home.path().join("gone");
+    let bad = allow(&h, "Zorblat Widgets\n");
+    let folder = h.home.path().join("clients");
+    let latin = h.home.path().join("latin.txt");
+    fs::write(&latin, b"a\tZo\xeb\n").unwrap();
+    for at in [&gone, Path::new(&bad), &folder, &latin] {
+        let ran = check(&h, &["--batch", "--allow", at.to_str().unwrap()], "");
+        answers(&ran, 3, "");
+        assert!(ran.err.contains("--allow"), "{}", ran.err);
+    }
+}
+
+#[test]
+fn a_broken_source_with_allow_exits_3() {
+    let h = home();
+    let at = allow(&h, "a.txt\tZorblat Widgets\n");
+    toml(&h, &files(&h.home.path().join("gone.txt")));
+    let text = batch(&[("a.txt", "a job")]);
+    answers(&check(&h, &["--batch", "--allow", &at], &text), 3, "");
+}
+
+#[test]
+fn allow_without_inputs_is_wrong_usage() {
+    let h = home();
+    let at = allow(&h, "a.txt\tZorblat Widgets\n");
+    answers(&check(&h, &["--allow", &at], "a job"), 2, "");
 }
