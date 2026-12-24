@@ -115,7 +115,7 @@ pub fn on(dirs: &Dirs, on: On) -> anyhow::Result<()> {
     for r in &on.redirects {
         anyhow::ensure!(
             redirect_allowed(r),
-            "{r} is not an https address an app can be sent back to: it needs a host name, a port from 1 to 65535 if it names one, and only the characters a URI path takes, with no user name, query, #, ;, comma or single quote"
+            "{r} is not an https address an app can be sent back to: it needs a host name (a full IPv4 address if it ends in a number), a port from 1 to 65535 if it names one, and only the characters a URI path takes, with no user name, query, #, ;, comma or single quote"
         );
         if !redirects.contains(r) {
             redirects.push(r.clone());
