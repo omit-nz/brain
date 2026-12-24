@@ -152,6 +152,10 @@ pub fn ready_with(
         drop(db::open(&at(files::BRAIN), migrations, Durability::Full)?);
     }
     made(data)?;
+    // Kept until now, so the run after a cut one still fails closed for what was lost.
+    for record in &legacy {
+        remove(&data.join(files::lost(record.file)))?;
+    }
     let store = store::Store::open(data)?;
     store::ensure_due_indexes(&store.conn);
     fold::tell_rebuilt(data, &store.conn)?;
@@ -216,8 +220,8 @@ pub fn ready_with(
 
 /// Brings back a record of a release before `brain.db` that its marker or its copies show was
 /// made and that is gone, empty or unreadable, from the newest copy that reads whole; one with
-/// none is only set aside. `files::lost` marks it until a fold has failed closed for it: a copy
-/// lacks every delete and every no said after it was made.
+/// none is only set aside. `files::lost` marks it until a start has failed closed for it and
+/// finished: a copy lacks every delete and every no said after it was made.
 fn restore_legacy(data: &Path, record: &fold::Legacy<'_>, now: Timestamp) -> anyhow::Result<()> {
     let made = record.made.is_some_and(|m| data.join(m).exists());
     if !made
