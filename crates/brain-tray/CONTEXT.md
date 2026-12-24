@@ -6,7 +6,7 @@ The brain crates it builds on, as its `Cargo.toml` names them: `brain-platform`.
 
 ## Process
 
-The tray icon, a second program. It first asks whether there is somewhere to show the icon (on Linux, a StatusNotifierWatcher with a host registered) and only then takes `tray.lock`, which it holds while the icon shows, so screen context can be recorded only while a person can see that it is; where there is nowhere, or no longer, it exits and the lock is free. It talks to brain only through `brain screen` commands. The tray and its event loops are in `brain-platform` behind the `gui` feature, which only `brain-tray` turns on, and releases build it in its own cargo run, so `brain` links no GUI library.
+The tray icon, a second program. It first asks whether there is somewhere to show the icon (on Linux, a StatusNotifierWatcher with a host registered) and only then takes `tray.lock`, which it holds while the icon shows, so screen context can be recorded only while a person can see that it is; where there is nowhere, or no longer, it exits and the lock is free. It talks to brain only by running `brain` commands. The tray and its event loops are in `brain-platform` behind the `gui` feature, which only `brain-tray` turns on, and releases build it in its own cargo run, so `brain` links no GUI library.
 
 ## Outputs
 
