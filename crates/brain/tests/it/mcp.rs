@@ -3357,7 +3357,7 @@ exit 0
 /// Puts the stand-in in place of the installed brain the way an update does, renamed over it
 /// whole, with its folder and flags written into it so each version keeps its own.
 #[cfg(unix)]
-fn install_stand_in(bin: &Path, state: &Path, flags: &[(&str, &str)]) {
+pub(crate) fn install_stand_in(bin: &Path, state: &Path, flags: &[(&str, &str)]) {
     use std::os::unix::fs::PermissionsExt;
     fs::create_dir_all(state).unwrap();
     let mut script = format!("#!/bin/sh\nSTAND_IN_DIR='{}'\n", state.display());

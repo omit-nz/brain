@@ -56,7 +56,7 @@ fn said(out: &Output) -> String {
 
 /// A set up home with the install's `brain` in place and the firm's two folders indexed, the
 /// retainers floored at `commercial` by the person at a terminal.
-fn firm() -> Home {
+pub(crate) fn firm() -> Home {
     let h = Home::with_floors();
     h.init();
     install(&h);
@@ -107,7 +107,7 @@ fn registered(calls: &Path) -> String {
 }
 
 /// Pins a seat of `tier` on its own config folder and returns its id.
-fn seat(h: &Home, tier: &str, config: &Path) -> String {
+pub(crate) fn seat(h: &Home, tier: &str, config: &Path) -> String {
     let typed_in = format!("yes anthropic/{tier}\n");
     let (out, stub) = connect_claude(
         h,
@@ -119,7 +119,7 @@ fn seat(h: &Home, tier: &str, config: &Path) -> String {
     registered(&stub.path().join("calls"))
 }
 
-fn config_folder(name: &str) -> tempfile::TempDir {
+pub(crate) fn config_folder(name: &str) -> tempfile::TempDir {
     tempfile::Builder::new().prefix(name).tempdir().unwrap()
 }
 

@@ -15,6 +15,8 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::Home;
+use super::callers::{config_folder, firm, seat};
+use super::mcp::install_stand_in;
 
 const PUBLIC: &str = "https://brain.example";
 pub(crate) const CALLBACK: &str = "https://claude.ai/api/mcp/auth_callback";
@@ -34,8 +36,17 @@ impl Serving {
     /// Started with `args` after `remote on --port 0`, waiting for `ready`.
     pub(crate) fn start(h: &Home, args: &[&str], env: &[(&str, &str)], ready: &str) -> Serving {
         super::seed_models_for_runtime(h.home.path(), env);
-        let mut child = h
-            .command()
+        Serving::start_from(h.command(), args, env, ready)
+    }
+
+    /// The same, from `brain`, a command for one installed elsewhere.
+    fn start_from(
+        mut brain: std::process::Command,
+        args: &[&str],
+        env: &[(&str, &str)],
+        ready: &str,
+    ) -> Serving {
+        let mut child = brain
             .args(["remote", "on", "--port", "0"])
             .args(args)
             .envs(env.iter().copied())
@@ -3781,4 +3792,46 @@ fn a_remote_correction_is_refused_while_any_other_correction_is_unread() {
     let said = fix("old-copy.md");
     assert!(said.contains("no one note answers to that"), "{said}");
     assert_eq!(h.inbox(), saved);
+}
+
+/// An app is no seat of the firm: whatever caller the terminal that started it names, it reads
+/// what is open to all.
+#[cfg(unix)]
+#[test]
+fn an_app_reads_the_open_floor_only_whoever_started_the_server() {
+    let h = firm();
+    let config = config_folder("seat-a");
+    let id = seat(&h, "commercial", config.path());
+    let env = [("BRAIN_CALLER", id.as_str())];
+    let mut s = Serving::start(&h, &["--url", PUBLIC], &env, READY);
+    let token = s.sign_in();
+    let ask = |query: &str| s.call(&token, "search_my_brain", json!({"query": query}));
+    let found = ask("paid monthly quokkaretainer");
+    assert!(!found.contains("retainers/fees.md"), "{found}");
+    let found = ask("sends them on Monday");
+    assert!(found.contains("suppliers/roses.md"), "{found}");
+}
+
+/// A newer brain an update installed is never handed a call an app made: it would not know whose
+/// call it is.
+#[cfg(unix)]
+#[test]
+fn a_newer_installed_brain_is_not_handed_an_apps_call() {
+    let h = gardened();
+    let bin = h.home.path().join("data/bin");
+    let current = bin.join("brain-current");
+    std::fs::create_dir_all(&current).unwrap();
+    let exe = current.join(brain::update::exe_name());
+    std::fs::copy(crate::built(), &exe).unwrap();
+    let mut brain = crate::confined(&exe, h.user.path());
+    brain
+        .env("BRAIN_HOME", h.home.path())
+        .current_dir(h.vault.path());
+    let mut s = Serving::start_from(brain, &["--url", PUBLIC], &[], READY);
+    let token = s.sign_in();
+    let newer = h.home.path().join("v2");
+    install_stand_in(&bin, &newer, &[]);
+    let said = s.call(&token, "due", json!({}));
+    assert!(!said.contains("stand-in"), "{said}");
+    assert!(!newer.join("spawns.count").exists(), "the newer brain ran");
 }
