@@ -208,8 +208,6 @@ fn set_time(path: &Path, at: SystemTime) {
     file.set_modified(at).unwrap();
 }
 
-/// The file a window process left in the temporary folder whose name starts `prefix`, once it
-/// is there.
 /// Waits until the window process has let go of the lock in the temporary folder whose name
 /// starts `prefix`.
 fn until_free(w: &Windows, prefix: &str) {
@@ -224,6 +222,8 @@ fn until_free(w: &Windows, prefix: &str) {
     }
 }
 
+/// The file a window process left in the temporary folder whose name starts `prefix`, once it
+/// is there.
 fn left(w: &Windows, prefix: &str) -> PathBuf {
     let started = Instant::now();
     loop {
@@ -912,6 +912,18 @@ fn it_asks_once_however_often_it_is_started() {
     // Started again after the answer, once its process has gone: none for a day from the answer,
     // though the window opened two days ago.
     until_free(&w, "brain-installer-window.lock-");
+    // The marker was written again on the answer: the test had set it two days back.
+    let asked = left(&w, "brain-installer-window-asked-");
+    assert!(
+        fs::metadata(&asked)
+            .unwrap()
+            .modified()
+            .unwrap()
+            .elapsed()
+            .unwrap()
+            < Duration::from_secs(60 * 60),
+        "the marker was not written on the answer"
+    );
     for _ in 0..3 {
         w.extension_exits(&h);
     }
