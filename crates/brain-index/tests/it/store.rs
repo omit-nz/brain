@@ -395,6 +395,8 @@ fn fresh_brain_db_and_cache_db_apply_all_namespaces_without_meta_collision() {
         applied(&brain),
         pairs(&[
             ("activity", "0001_activity_truth"),
+            ("activity", "0002_send_states"),
+            ("activity", "0003_slip_states"),
             ("sessions", "0001_sessions_truth"),
             ("store", "0001_store"),
             ("store", "0002_shown"),
