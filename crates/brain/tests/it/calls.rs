@@ -57,13 +57,18 @@ fn wait(h: &Home, n: usize, whole: bool) -> Vec<Value> {
     }
 }
 
-/// The server's stderr once it says a call was not traced, or as it stands ten seconds after
-/// `asked`, and how long after `asked` that was.
-fn untraced(h: &Home, asked: Instant) -> (String, Duration) {
+/// The server's stderr once it says `n` calls were not traced, or as it stands ten seconds after
+/// `asked`, and how long after `asked` that was. Stderr is written a piece at a time, so only a line
+/// that has ended is counted: before that, the reason may not be there yet.
+fn untraced(h: &Home, n: usize, asked: Instant) -> (String, Duration) {
     let err = h.home.path().join("mcp.err");
     let said = loop {
         let said = fs::read_to_string(&err).unwrap_or_default();
-        if said.contains("not traced") || asked.elapsed() > Duration::from_secs(10) {
+        let whole = said
+            .split_inclusive('\n')
+            .filter(|l| l.contains("not traced") && l.ends_with('\n'))
+            .count();
+        if whole >= n || asked.elapsed() > Duration::from_secs(10) {
             break said;
         }
         std::thread::sleep(Duration::from_millis(20));
@@ -319,6 +324,9 @@ fn a_store_busy_past_its_wait_still_records_the_call() {
     let h = one_note();
     let mut m = Mcp::start(&h);
     m.text("room_list", json!({}));
+    // Held only once brain has made it and let it go: a slow runner writes this record after its
+    // reply.
+    written(&h, 1);
     let held = db(&h);
     held.execute_batch("BEGIN IMMEDIATE").unwrap();
     let asked = Instant::now();
@@ -508,23 +516,27 @@ fn a_trace_store_that_cannot_be_written_leaves_the_reply_alone() {
 }
 
 /// A store that stays shut is tried for four seconds once, not for every call: when the first
-/// record has given up, the next gets one try, and its reply does not wait its full second.
+/// record has given up, the next gets one try, so its reply is not held.
 #[test]
-fn a_store_that_stays_shut_holds_no_reply_after_the_first_record_gives_up() {
+fn a_store_that_stays_shut_is_waited_on_once_not_for_every_call() {
     let h = one_note();
-    fs::create_dir_all(h.home.path().join("data").join(TRACES)).unwrap();
+    fs::create_dir_all(h.home.path().join("data")).unwrap();
+    // Brain cannot make its own table over this one. It is an error not known to last, so it is
+    // tried again, and it comes at once, where a busy store waits its own five seconds.
+    db(&h).execute_batch("CREATE TABLE runs (x)").unwrap();
     let mut m = Mcp::start(&h);
     let asked = Instant::now();
     m.text("room_list", json!({}));
-    let (said, _) = untraced(&h, asked);
-    assert!(said.contains("not traced"), "{said}");
+    let (said, took) = untraced(&h, 1, asked);
+    assert!(said.contains("already exists"), "{said}");
+    assert!(took > Duration::from_secs(3), "given up after {took:?}");
     let asked = Instant::now();
     let (text, err) = m.text("room_list", json!({}));
-    let took = asked.elapsed();
     assert!(!err && text.starts_with("No rooms yet"), "{text}");
-    // Tried again, the record outlasts the second a reply waits for it, so the reply can take no
-    // less. One failed open takes milliseconds, and the rest is slack for a slow runner.
-    assert!(took < Duration::from_secs(1), "answered after {took:?}");
+    let (said, took) = untraced(&h, 2, asked);
+    assert_eq!(said.matches("not traced").count(), 2, "{said}");
+    // The same bound as for a link below, halfway to the four seconds a retry would take.
+    assert!(took < Duration::from_secs(2), "said after {took:?}");
 }
 
 /// A link in the trace store's place is not tried again: waiting does not change it, so the call
@@ -540,7 +552,7 @@ fn a_trace_store_that_is_a_link_is_not_tried_again() {
     let asked = Instant::now();
     let (text, err) = m.text("room_list", json!({}));
     assert!(!err && text.starts_with("No rooms yet"), "{text}");
-    let (said, took) = untraced(&h, asked);
+    let (said, took) = untraced(&h, 1, asked);
     assert!(said.contains("is a link"), "{said}");
     // Tried again, it would be said after the four seconds of `AGAIN`; said at once, it takes one
     // failed open and a line to stderr. Two seconds sits halfway, so a slow runner has two
@@ -560,7 +572,7 @@ fn a_trace_store_from_a_newer_release_is_not_tried_again() {
     let asked = Instant::now();
     let (text, err) = m.text("room_list", json!({}));
     assert!(!err && text.starts_with("No rooms yet"), "{text}");
-    let (said, took) = untraced(&h, asked);
+    let (said, took) = untraced(&h, 1, asked);
     assert!(said.contains("made by a newer release"), "{said}");
     // The same bound as for a link, halfway to the four seconds a retry would take.
     assert!(took < Duration::from_secs(2), "said after {took:?}");
