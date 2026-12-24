@@ -1,6 +1,6 @@
 //! What health says of hand-made graphs. A promise is `fair`, unless a test needs two.
 
-use brain_work::health::{Edge, Health, Move, Node, Promise, Status, health};
+use brain_work::health::{Edge, Flag, Health, Move, Node, Promise, Status, health};
 
 const NOW: i64 = 1_800_000_000_000;
 const HOUR: i64 = 3_600_000;
@@ -302,4 +302,316 @@ fn only_an_open_node_with_a_due_date_is_a_promise() {
     g.node("raffle", "dropped", PAST).due = Some(NOW);
     let ids: Vec<String> = g.read().promises.into_iter().map(|p| p.id).collect();
     assert_eq!(ids, ["fair"]);
+}
+
+/// Nodes with a forecast, in a pool with a record.
+impl Graph {
+    fn moved(&mut self, id: &str, from_state: &str, to_state: &str, at: i64) {
+        self.moves.push(Move {
+            node: id.into(),
+            from_state: from_state.into(),
+            to_state: to_state.into(),
+            at,
+        });
+    }
+
+    /// A node of the kitchen's finished `ago` before now, after `took` of work.
+    fn finished(&mut self, tier: &str, ago: i64, took: i64) -> String {
+        let id = format!("done-{:03}", self.nodes.len());
+        let node = self.node(&id, "done", None);
+        node.pool = Some("kitchen".into());
+        node.tier = tier.into();
+        self.moved(&id, "queued", "locked", NOW - ago - took - DAY);
+        self.moved(&id, "locked", "active", NOW - ago - took);
+        self.moved(&id, "active", "done", NOW - ago);
+        id
+    }
+
+    /// Ten nodes that took `took` each, long enough ago to say nothing of the last week.
+    fn calibrate(&mut self, took: i64) {
+        for _ in 0..10 {
+            self.finished("brief", 9 * DAY, took);
+        }
+    }
+
+    /// A node of the kitchen's that nobody has started.
+    fn waiting(&mut self, id: &str) -> &mut Node {
+        let node = self.node(id, "queued", None);
+        node.pool = Some("kitchen".into());
+        node
+    }
+
+    /// `fair`, which adds nothing to what it waits for.
+    fn with_bare_fair() -> Graph {
+        let mut g = Graph::default();
+        g.node("fair", "active", Some(NOW)).due = Some(NOW);
+        g
+    }
+
+    /// Due then it is not At risk, and due a moment before it is.
+    #[track_caller]
+    fn finishes_in(&mut self, left: i64) {
+        self.at("fair").due = Some(NOW + left);
+        assert_ne!(self.fair().status, Status::AtRisk, "later than {left}");
+        self.at("fair").due = Some(NOW + left - 1);
+        assert_eq!(self.fair().status, Status::AtRisk, "sooner than {left}");
+    }
+
+    /// As `finishes_in`, of the finish with what is left of the work multiplied.
+    #[track_caller]
+    fn finishes_with_buffer_in(&mut self, left: i64) {
+        self.at("fair").due = Some(NOW + left);
+        assert_eq!(self.fair().status, Status::OnTrack, "later than {left}");
+        self.at("fair").due = Some(NOW + left - 1);
+        assert_eq!(self.fair().status, Status::Watch, "sooner than {left}");
+    }
+}
+
+#[test]
+fn under_ten_samples_a_node_is_judged_by_its_owners_date() {
+    let mut g = Graph::with_fair();
+    g.waiting("cake").target_date = PAST;
+    g.edge("cake", "fair");
+    for _ in 0..9 {
+        g.finished("brief", 9 * DAY, DAY);
+    }
+    // None of these is one more: another tier, given up, never worked on, in another pool.
+    g.finished("full", 9 * DAY, DAY);
+    let id = g.finished("brief", 9 * DAY, DAY);
+    g.at(&id).state = "dropped".into();
+    let id = g.finished("brief", 9 * DAY, DAY);
+    g.moves.retain(|m| m.node != id);
+    g.moved(&id, "locked", "done", NOW - 9 * DAY);
+    let id = g.finished("brief", 9 * DAY, DAY);
+    g.at(&id).pool = Some("choir".into());
+    g.says(
+        Status::AtRisk,
+        &["the cake (work:cake) is late by the owner's date"],
+    );
+    g.finished("brief", 9 * DAY, DAY);
+    g.says(Status::OnTrack, &[]);
+    g.at("cake").target_date = None;
+    g.says(Status::OnTrack, &[]);
+}
+
+#[test]
+fn work_in_no_pool_is_never_forecast() {
+    let mut g = Graph::with_fair();
+    g.waiting("cake").pool = None;
+    g.edge("cake", "fair");
+    for _ in 0..40 {
+        let id = g.finished("brief", 9 * DAY, DAY);
+        g.at(&id).pool = None;
+    }
+    assert_eq!(g.fair().status, Status::NeedsDate);
+}
+
+#[test]
+fn from_ten_samples_the_forecast_is_the_pools_p90_over_every_tier() {
+    let mut g = Graph::with_bare_fair();
+    g.waiting("cake");
+    g.edge("cake", "fair");
+    for days in 1..=10 {
+        g.finished("brief", 9 * DAY, days * DAY);
+    }
+    g.finishes_in(9 * DAY);
+    for _ in 0..10 {
+        g.finished("full", 9 * DAY, 20 * DAY);
+    }
+    g.finishes_in(20 * DAY);
+}
+
+#[test]
+fn from_thirty_samples_it_is_the_tiers_own_p80() {
+    let mut g = Graph::with_bare_fair();
+    g.waiting("cake");
+    g.edge("cake", "fair");
+    for days in 1..=29 {
+        g.finished("brief", 9 * DAY, days * DAY);
+    }
+    g.finishes_in(27 * DAY);
+    g.finished("brief", 9 * DAY, 30 * DAY);
+    g.finishes_in(24 * DAY);
+    for _ in 0..40 {
+        g.finished("full", 9 * DAY, 90 * DAY);
+    }
+    g.finishes_in(24 * DAY);
+}
+
+#[test]
+fn it_is_the_larger_p80_of_the_last_ten_days_and_the_last_twenty() {
+    for (recent, older, larger) in [(2, 3, 3), (3, 2, 3)] {
+        let mut g = Graph::with_bare_fair();
+        g.waiting("cake");
+        g.edge("cake", "fair");
+        for _ in 0..10 {
+            g.finished("brief", 9 * DAY, recent * DAY);
+        }
+        for _ in 0..40 {
+            g.finished("brief", 15 * DAY, older * DAY);
+        }
+        // Too long ago for either.
+        for _ in 0..90 {
+            g.finished("brief", 21 * DAY, 9 * DAY);
+        }
+        g.finishes_in(larger * DAY);
+    }
+}
+
+#[test]
+fn a_window_with_no_sample_is_left_out_and_with_neither_it_is_the_pools_p90() {
+    let mut g = Graph::with_bare_fair();
+    g.waiting("cake");
+    g.edge("cake", "fair");
+    for days in 1..=30 {
+        g.finished("brief", 25 * DAY, days * DAY);
+    }
+    g.finishes_in(27 * DAY);
+    g.finished("brief", 15 * DAY, 4 * DAY);
+    g.finishes_in(4 * DAY);
+}
+
+/// Waiting is another node's time, or an outage, and not work.
+#[test]
+fn a_sample_is_only_the_time_spent_active() {
+    let mut g = Graph::with_bare_fair();
+    g.waiting("cake");
+    g.edge("cake", "fair");
+    for _ in 0..10 {
+        let id = g.finished("brief", 9 * DAY, 8 * DAY);
+        g.moved(&id, "active", "blocked", NOW - 16 * DAY);
+        g.moved(&id, "blocked", "active", NOW - 10 * DAY);
+    }
+    g.finishes_in(2 * DAY);
+}
+
+#[test]
+fn what_is_left_is_the_forecast_less_the_time_active() {
+    let mut g = Graph::with_bare_fair();
+    g.calibrate(4 * DAY);
+    g.waiting("cake").state = "active".into();
+    g.edge("cake", "fair");
+    g.moved("cake", "locked", "active", NOW - DAY);
+    g.finishes_in(3 * DAY);
+    g.finishes_with_buffer_in(4 * DAY + DAY / 2);
+    // Two days of work around five blocked.
+    g.moves.retain(|m| m.node != "cake");
+    g.moved("cake", "locked", "active", NOW - 7 * DAY);
+    g.moved("cake", "active", "blocked", NOW - 6 * DAY);
+    g.moved("cake", "blocked", "active", NOW - DAY);
+    g.finishes_in(2 * DAY);
+}
+
+#[test]
+fn a_node_past_its_forecast_is_flagged_on_its_own() {
+    let mut g = Graph::with_fair();
+    g.calibrate(4 * DAY);
+    g.waiting("cake").state = "active".into();
+    g.edge("cake", "fair");
+    g.moved("cake", "locked", "active", NOW - 4 * DAY);
+    assert_eq!(g.read().over_forecast, []);
+    g.moves.last_mut().unwrap().at -= 1;
+    g.says(Status::OnTrack, &[]);
+    let flag = Flag {
+        node: "cake".into(),
+        cause: "the cake (work:cake) has been worked on for longer than its forecast".into(),
+    };
+    assert_eq!(g.read().over_forecast, [flag]);
+    // It has nothing left, and not less than nothing.
+    g.waiting("icing");
+    g.edge("cake", "icing");
+    g.edge("icing", "fair");
+    g.at("fair").target_date = Some(NOW);
+    g.finishes_in(4 * DAY);
+}
+
+/// Five days to the date and three of work are eight, and nine and a half with the work
+/// multiplied: a date never is.
+#[test]
+fn work_after_a_dated_node_starts_at_its_date() {
+    let mut g = Graph::with_bare_fair();
+    g.calibrate(3 * DAY);
+    g.node("flour", "locked", Some(NOW + 5 * DAY));
+    g.waiting("cake");
+    g.edge("flour", "cake");
+    g.edge("cake", "fair");
+    g.finishes_in(8 * DAY);
+    g.finishes_with_buffer_in(9 * DAY + DAY / 2);
+}
+
+#[test]
+fn the_finish_is_the_longest_path() {
+    let mut g = Graph::with_bare_fair();
+    g.calibrate(2 * DAY);
+    for id in ["cake", "icing", "candles", "stall"] {
+        g.waiting(id);
+    }
+    g.edge("cake", "icing");
+    g.edge("cake", "candles");
+    g.edge("icing", "candles");
+    g.edge("icing", "fair");
+    g.edge("candles", "fair");
+    g.edge("stall", "fair");
+    g.finishes_in(6 * DAY);
+    // What is given up takes no time, and what waited behind it still counts.
+    g.at("icing").state = "dropped".into();
+    g.finishes_in(4 * DAY);
+    // The promise's own work comes after all of it.
+    g.at("fair").pool = Some("kitchen".into());
+    g.finishes_in(6 * DAY);
+}
+
+#[test]
+fn work_done_long_ago_does_not_bring_the_finish_before_now() {
+    let mut g = Graph::with_bare_fair();
+    g.calibrate(2 * DAY);
+    let long_ago = g.finished("brief", 40 * DAY, DAY);
+    g.at(&long_ago).target_date = Some(NOW - 40 * DAY);
+    g.waiting("cake");
+    g.edge(&long_ago, "cake");
+    g.edge("cake", "fair");
+    g.finishes_in(2 * DAY);
+}
+
+/// The node with the most left is what there is to do something about.
+#[test]
+fn a_late_finish_names_the_node_that_adds_most() {
+    let mut g = Graph::with_fair();
+    g.calibrate(2 * DAY);
+    g.at("fair").due = Some(NOW + 6 * DAY);
+    g.at("fair").target_date = Some(NOW);
+    g.node("flour", "locked", Some(NOW + 5 * DAY));
+    g.waiting("cake");
+    g.edge("flour", "cake");
+    g.edge("cake", "fair");
+    g.says(
+        Status::AtRisk,
+        &["the flour (work:flour) takes it past the due date, by the owner's date"],
+    );
+    g.at("flour").target_date = Some(NOW + DAY);
+    g.at("fair").due = Some(NOW + 2 * DAY);
+    g.says(
+        Status::AtRisk,
+        &["the cake (work:cake) takes it past the due date, by its forecast"],
+    );
+}
+
+/// A date is never multiplied, so a dated node is not what a promise is watched for.
+#[test]
+fn a_promise_that_a_slow_node_would_make_late_is_watched() {
+    let mut g = Graph::with_fair();
+    g.calibrate(2 * DAY);
+    g.at("fair").due = Some(NOW + 7 * DAY);
+    g.at("fair").target_date = Some(NOW);
+    g.node("flour", "locked", Some(NOW + 5 * DAY));
+    g.waiting("cake");
+    g.edge("flour", "cake");
+    g.edge("cake", "fair");
+    g.says(
+        Status::Watch,
+        &["the cake (work:cake) would take it past the due date if it ran half as long again"],
+    );
+    g.node("bunting", "queued", None);
+    g.edge("bunting", "fair");
+    assert_eq!(g.fair().status, Status::NeedsDate);
 }
