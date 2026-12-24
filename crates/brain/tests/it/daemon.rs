@@ -1349,6 +1349,46 @@ fn a_daemon_whose_start_fails_lets_others_write_and_reads_as_not_running() {
     assert!(d.child.try_wait().unwrap().is_none(), "{}", d.stderr());
 }
 
+/// One daemon a computer, started or not: a second waits while the first is between tries of a
+/// start that fails, and both it and `status` say a daemon is there.
+#[test]
+fn a_second_daemon_waits_while_the_first_tries_its_start_again() {
+    let h = Home::new();
+    h.init();
+    // An upgraded folder an earlier release wrote in again, so `status` reads it all the same.
+    stage_a::hours(&stage_a::data(&h).join(files::HOURS));
+    block_the_fold(&h);
+    let first = Daemon::start_with(&h, &[("BRAIN_TEST_START_RETRY_MS", "60000")]);
+    until(
+        "the failed start",
+        || first.stderr().contains(NOT_STARTED),
+        || first.stderr(),
+    );
+    let status = h.run(&["status"]);
+    assert!(status.contains("daemon: not started yet"), "{status}");
+
+    let second = Daemon::start_with(&h, &[("BRAIN_TEST_START_RETRY_MS", "60000")]);
+    until(
+        "the wait line",
+        || second.stderr().contains("waiting for another brain writer"),
+        || second.stderr(),
+    );
+    std::thread::sleep(Duration::from_secs(1));
+
+    assert!(
+        second
+            .stderr()
+            .contains("a brain daemon is already running here"),
+        "{}",
+        second.stderr()
+    );
+    assert!(
+        !second.stderr().contains(NOT_STARTED),
+        "{}",
+        second.stderr()
+    );
+}
+
 /// Holds the daemon's next start at the gate, and lets the one held there go.
 fn next_start(h: &Home) {
     let gate = start_gate(h);
@@ -1680,6 +1720,30 @@ fn a_daemon_waiting_for_a_writer_takes_away_a_dead_daemons_socket() {
     );
 
     assert!(matches!(dial(), Err(ConnectError::NotFound)));
+}
+
+/// A release before `daemon-start.lock` serves its socket holding `daemon.lock` alone, and a
+/// daemon started beside it leaves that socket.
+#[cfg(unix)]
+#[test]
+fn a_daemon_started_beside_an_earlier_releases_leaves_its_socket() {
+    let h = Home::new();
+    h.init();
+    let data = stage_a::data(&h);
+    let _served = ipc::Server::bind(&data).unwrap();
+    let _earlier = brain_platform::fs::Lock::acquire(&data.join(files::DAEMON_LOCK)).unwrap();
+
+    let d = Daemon::start(&h);
+    until(
+        "the wait for the earlier daemon",
+        || {
+            d.stderr()
+                .contains("waiting for another brain writer to finish")
+        },
+        || d.stderr(),
+    );
+
+    ipc::connect(&data, Duration::from_secs(1), Duration::from_secs(1)).unwrap();
 }
 
 /// Saves a note and waits for the pass it wakes, `pass N:` in the daemon's stderr.
@@ -2316,6 +2380,20 @@ fn setup_says_to_restart_a_daemon_it_did_not() {
     d.wait_for_passes(1);
     let said = h.run(&["setup", "--auto"]);
     assert!(said.contains(line), "{said}");
+}
+
+/// A daemon between tries of its start holds only the lock that makes it the one daemon, and
+/// goes on running the code it started with all the same.
+#[test]
+fn setup_says_to_restart_a_daemon_that_has_not_started() {
+    let h = Home::new();
+    h.init();
+    let lock = stage_a::data(&h).join(files::DAEMON_START_LOCK);
+    let _between = brain_platform::fs::Lock::acquire(&lock).unwrap();
+
+    let said = h.run(&["setup", "--auto"]);
+
+    assert!(said.contains("was not restarted"), "{said}");
 }
 
 /// Following becomes a default of setup, never of an update: nothing but a setup run starts it.

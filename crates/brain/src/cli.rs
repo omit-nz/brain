@@ -2351,6 +2351,13 @@ fn status(
     let version = env!("CARGO_PKG_VERSION");
     let runtime = std::env::var_os("ORT_DYLIB_PATH").map(PathBuf::from);
     let daemon = daemon::running(dirs);
+    let daemon_line = if daemon {
+        "daemon: running"
+    } else if daemon::alive(dirs) {
+        "daemon: not started yet; it tries again, and its output says why"
+    } else {
+        "daemon: not running"
+    };
     let models = infer::status(&dirs.data);
     // `None` for a count its records cannot say.
     let (mut behind, mut archived, mut unread) = (Some(0), Some(0), Vec::new());
@@ -2394,9 +2401,8 @@ fn status(
             println!("{}", serde_json::to_string_pretty(&v)?);
         } else {
             let mut lines = vec![format!(
-                "brain {version}, vault {}\n{why}\ndaemon: {}",
-                config.vault.display(),
-                if daemon { "running" } else { "not running" }
+                "brain {version}, vault {}\n{why}\n{daemon_line}",
+                config.vault.display()
             )];
             if !s.search_indexes_built {
                 lines.push(NOT_BUILT.into());
@@ -2461,7 +2467,7 @@ fn status(
             Some(lib) => format!("ONNX Runtime: {}", lib.display()),
             None => "ONNX Runtime: none, so search uses words and links only".into(),
         },
-        format!("daemon: {}", if daemon { "running" } else { "not running" }),
+        daemon_line.into(),
         match &models {
             Some(m) => format!(
                 "Shared models: ready ({} workers, reranking on {}, {} searches, {} busy)",
