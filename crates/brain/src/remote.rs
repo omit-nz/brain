@@ -91,16 +91,19 @@ pub fn on(dirs: &Dirs, on: On) -> anyhow::Result<()> {
         ))))
         .with_context(|| format!("listening on 127.0.0.1:{}", on.port))?;
     // No claim that it answers there: whether the tunnel carries it is not known here.
-    println!("brain's address is {}", app.resource);
-    println!(
+    // Written, never printed: a closed standard output must not fail a server that ran well.
+    let mut out = std::io::stdout();
+    let _ = writeln!(out, "brain's address is {}", app.resource);
+    let _ = writeln!(
+        out,
         "It listens on http://{}, where your tunnel forwards.",
         listener.local_addr()?
     );
-    println!("Stop with Ctrl-C or brain remote off.");
-    let _ = std::io::stdout().flush();
+    let _ = writeln!(out, "Stop with Ctrl-C or brain remote off.");
+    let _ = out.flush();
     let served = runtime.block_on(serve(listener, app, &dirs.data));
     brain_platform::fs::remove(&dirs.data.join(STOP))?;
-    println!("brain is no longer reachable remotely.");
+    let _ = writeln!(out, "brain is no longer reachable remotely.");
     served
 }
 
