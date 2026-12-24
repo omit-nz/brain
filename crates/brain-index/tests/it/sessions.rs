@@ -2070,6 +2070,30 @@ fn a_kept_store_being_written_still_gives_up_its_records() {
     );
 }
 
+/// What a folder that cannot be listed holds is not known, so it is not taken for nothing.
+#[cfg(unix)]
+#[test]
+fn a_delete_that_cannot_list_a_kept_folder_deletes_nothing() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut t = Store::new();
+    t.take("a.jsonl", vec![ex("u1", "s1", 20, "glaze shelf")]);
+    let shut = t.path().join(files::LEGACY_ARCHIVE).join("older");
+    fs::create_dir_all(&shut).unwrap();
+    fs::set_permissions(&shut, fs::Permissions::from_mode(0o000)).unwrap();
+
+    let done =
+        t.s.delete(&Which::Session("s1".into()), &Default::default(), at(28));
+    fs::set_permissions(&shut, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let said = format!(
+        "{:#}",
+        done.expect_err("deleted past a folder it could not list")
+    );
+    assert!(said.contains("nothing was deleted"), "{said}");
+    assert!(said.contains(&shut.display().to_string()), "{said}");
+    assert_eq!(t.find("glaze").len(), 1);
+}
+
 /// A delete learns a session's records from the kept stores too. One it cannot read may hold a
 /// copy under another id, so nothing is deleted and nothing says it was.
 #[test]
@@ -2096,7 +2120,10 @@ fn a_delete_that_cannot_read_a_kept_store_deletes_nothing() {
     );
     assert!(said.contains("nothing was deleted"), "{said}");
     // What to do about it, and about which file.
-    assert!(said.contains("make it readable or remove it"), "{said}");
+    let advice = "move it and any -wal, -shm or -journal beside it out of brain's data folder \
+                  and keep them";
+    assert!(said.contains(advice), "{said}");
+    assert!(!said.contains("remove it"), "{said}");
     assert!(said.contains(&kept.display().to_string()), "{said}");
     assert_eq!(t.find("glaze").len(), 1);
     drop(held);

@@ -1366,6 +1366,16 @@ fn a_daemon_whose_start_fails_lets_others_write_and_reads_as_not_running() {
     let status = h.json(&["status", "--json"]);
     assert_eq!(status["daemon"], false);
     assert_eq!(status["daemon_retrying"], true);
+    // While another writer is at work the record is being made, and no retry is said.
+    {
+        let data = stage_a::data(&h);
+        let _writer = brain_platform::fs::Lock::acquire(&data.join(files::WRITER_LOCK)).unwrap();
+        let status = h.run(&["status"]);
+        assert!(status.contains("brain is updating"), "{status}");
+        assert!(!status.contains("not started yet"), "{status}");
+        let status = h.json(&["status", "--json"]);
+        assert_eq!(status["daemon_retrying"], false, "{status}");
+    }
     // What share, search, held posts, status and the model host ask of a daemon.
     assert!(
         !brain_platform::fs::Lock::is_held(&stage_a::data(&h).join(files::DAEMON_LOCK)),

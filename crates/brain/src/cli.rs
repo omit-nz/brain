@@ -2297,13 +2297,22 @@ const NOT_BUILT: &str =
 const DAEMON_RETRYING: &str = "daemon: not started yet; it tries again, and its output says why";
 
 /// What status says while a daemon's first upgrade fails, with no record to count from.
-fn retrying_with_no_record(config: &Config, as_json: bool) -> anyhow::Result<()> {
-    let why = "brain has not finished updating its record of your notes";
+fn status_with_no_record(
+    dirs: &Dirs,
+    config: &Config,
+    as_json: bool,
+    retrying: bool,
+) -> anyhow::Result<()> {
+    let why = if retrying {
+        "brain has not finished updating its record of your notes".into()
+    } else {
+        crate::out::updating(dirs, crate::out::make_the_record)
+    };
     let version = env!("CARGO_PKG_VERSION");
     if as_json {
         let v = json!({
-            "daemon": false,
-            "daemon_retrying": true,
+            "daemon": !retrying && daemon::running(dirs),
+            "daemon_retrying": retrying,
             "index": why,
             "vault": config.vault,
             "version": version,
@@ -2341,13 +2350,15 @@ fn status(
         }
     })?;
     let idx = match index(dirs) {
-        // A first upgrade that fails leaves no record yet, and between its tries no writer.
-        Err(e)
-            if e.chain().any(|c| c.is::<Updating>())
-                && !crate::out::writer_at_work(dirs)
-                && daemon::alive(dirs) =>
-        {
-            return retrying_with_no_record(&config, as_json);
+        Err(e) if e.chain().any(|c| c.is::<Updating>()) => {
+            // A first upgrade that fails leaves no record yet, and between its tries no writer.
+            let retrying = !crate::out::writer_at_work(dirs) && daemon::alive(dirs);
+            // With no daemon retrying, only `--json` is answered here: the text is the one every
+            // command says.
+            if !retrying && !as_json {
+                return Err(e);
+            }
+            return status_with_no_record(dirs, &config, as_json, retrying);
         }
         idx => idx?,
     };
@@ -2367,8 +2378,9 @@ fn status(
         .map(|(what, name)| {
             format!(
                 "brain could not read its record of your {what} and set it aside as {name}; \
-                 it went on from the newest copy that read, or a fresh record; once you do not need \
-                 it, delete the files in {} whose names start with {name}",
+                 it went on from the newest copy that read, or a fresh record. Keep the files in {} \
+                 whose names start with {name}: they may be the only copy of what it held. To stop \
+                 this line, move them out of that folder; brain then takes nothing more out of them",
                 dirs.data.display()
             )
         })

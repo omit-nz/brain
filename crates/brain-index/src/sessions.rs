@@ -733,8 +733,11 @@ impl Sessions {
         if let Which::Session(session) = which {
             // Once the scrub has run there is nothing left to learn them from.
             kept_records(&self.data, session, &mut records).context(
-                "nothing was deleted, because brain could not read a file it keeps: make it \
-                     readable or remove it, then run this again",
+                "nothing was deleted, because brain could not read something it keeps: close \
+                     whatever has it open, or let your account read it, then run this again. If it \
+                     still cannot be read, move it and any -wal, -shm or -journal beside it out of \
+                     brain's data folder and keep them; brain then deletes from the rest and leaves \
+                     those as they are",
             )?;
         }
         let made = now.as_millisecond();

@@ -66,9 +66,17 @@ fn a_reader_before_the_migration_creates_no_store() {
         search.contains("brain needs to update its record"),
         "{search}"
     );
-    for args in [&["status"][..], &["due"]] {
-        h.brain().args(args).output().unwrap();
-    }
+    // With no daemon there is none to say is retrying, and `--json` is still JSON.
+    let status = h.run(&["status"]);
+    assert!(
+        status.contains("brain needs to update its record"),
+        "{status}"
+    );
+    assert!(!status.contains("not started yet"), "{status}");
+    let status = h.json(&["status", "--json"]);
+    assert_eq!(status["daemon"], false, "{status}");
+    assert_eq!(status["daemon_retrying"], false, "{status}");
+    h.brain().args(["due"]).output().unwrap();
     let mut m = Mcp::start(&h);
     let (text, _) = m.text("search_my_brain", json!({"query": "x"}));
     assert!(text.contains("brain needs to update its record"), "{text}");
@@ -224,8 +232,9 @@ fn status_says_a_store_was_set_aside() {
         .expect("the unreadable store is kept");
     let said = format!(
         "brain could not read its record of your notes and set it aside as {name}; \
-         it went on from the newest copy that read, or a fresh record; once you do not need it, \
-         delete the files in {} whose names start with {name}",
+         it went on from the newest copy that read, or a fresh record. Keep the files in {} whose \
+         names start with {name}: they may be the only copy of what it held. To stop this line, \
+         move them out of that folder; brain then takes nothing more out of them",
         data.display()
     );
     let text = h.run(&["status"]);

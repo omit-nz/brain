@@ -1528,9 +1528,9 @@ fn say_unreadable(conn: &Connection, file: &str) -> rusqlite::Result<()> {
         store::LEGACY_UNREADABLE,
         &format!(
             "brain could not read {file}, which an earlier release wrote. It kept it in its data \
-             folder as a file whose name starts {file}.unreadable- and upgraded the rest. That file \
-             may still hold words confirmed in a note that brain no longer holds: brain takes out \
-             what it can read there, and you can delete the file to be sure."
+             folder, as files whose names start {file}.unreadable-, and upgraded the rest. Keep \
+             them: they may be the only copy of what {file} held. They may still hold what you \
+             have removed."
         ),
     )
 }
