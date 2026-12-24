@@ -361,15 +361,15 @@ fn running_and_built(status: &serde_json::Value) -> (bool, bool) {
     )
 }
 
-/// Why the index is not built, from a status whose daemon runs: the reason brain gives for an
-/// index it cannot use, or else that the first one goes on building.
+/// Why the index is not built, from a status whose daemon runs, in words of this door's own: the
+/// `index` key is an index that still holds another folder's notes, which the daemon rebuilds,
+/// and its text, written for a terminal, is never echoed.
 fn unbuilt(status: &serde_json::Value) -> String {
-    status["index"].as_str().map_or(
-        "its first index was not built within 30 seconds; it goes on building, so answers from \
-         their notes may take a few minutes."
-            .to_string(),
-        |why| format!("brain cannot use its index: {why}."),
-    )
+    let why = status.get("index").map_or(
+        "its first index was not built within 30 seconds; it goes on building",
+        |_| "its index still holds the notes of another folder and is being rebuilt",
+    );
+    format!("{why}, so answers from their notes may take a few minutes.")
 }
 
 /// The extension opened before brain.pkg: a window, in a process of its own so the extension
@@ -434,17 +434,29 @@ mod tests {
         assert_eq!(running_and_built(&status), (true, true));
     }
 
-    /// Not built: the reason in the `index` key where there is one, else that it goes on.
+    /// Not built: an index of another folder's notes being rebuilt, where the status has the key
+    /// as cli.rs makes it, from `OtherVault`, with nothing of its terminal words; else that the
+    /// first index goes on.
     #[test]
     fn an_index_not_built_says_why() {
+        let other = brain_index::OtherVault {
+            held: "/notes/old".into(),
+            asked: "/notes/new".into(),
+        };
         let status = serde_json::json!({
             "daemon": true,
-            "index": "the index was built for another notes folder",
+            "index": other.to_string(),
             "search_indexes_built": true,
         });
+        let said = unbuilt(&status);
         assert_eq!(
-            unbuilt(&status),
-            "brain cannot use its index: the index was built for another notes folder."
+            said,
+            "its index still holds the notes of another folder and is being rebuilt, so answers \
+             from their notes may take a few minutes."
+        );
+        assert!(
+            !said.contains('`') && !said.contains("brain index"),
+            "{said}"
         );
         let status = serde_json::json!({"daemon": true, "search_indexes_built": false});
         assert_eq!(
