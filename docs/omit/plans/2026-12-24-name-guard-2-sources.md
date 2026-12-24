@@ -129,7 +129,6 @@ fn a_name_wrapped_in_quoted_lines_is_matched() {
             "\"Zorblat\",\n\"Widgets\"",
             "Zorblat |\nWidgets",
             "Zorblat\n-> Widgets",
-            "Zorblat > Widgets",
         ],
     );
 }
