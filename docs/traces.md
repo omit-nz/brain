@@ -46,7 +46,7 @@ notes; the session's words are not kept in the run. `brain transcripts delete` p
 that named a session it deletes.
 
 Both files can be read by you alone, and neither is ever synced or sent. The usage report holds
-counts only and reads neither. To remove the runs, delete `traces.db` and its `-wal` and `-shm`
+counts only, and reads no run and no verdict. To remove the runs, delete `traces.db` and its `-wal` and `-shm`
 neighbours. brain has no command that empties the verdicts, and `cache.db` also holds your search
 index and what past sessions said, so deleting it removes far more than these. What an earlier
 release kept in `verdicts.db` is in `legacy-pre-brain-db` too, and the `verdicts.db` left beside
@@ -57,8 +57,8 @@ hours: each client's name, sites, contacts, projects and signs, and the hours co
 is also brain's record of your notes, so deleting it removes far more than these, and copies of it
 from the last seven days brain ran are in `brain-copies`. `brain clients remove` takes a client off
 the list. What an earlier release kept in `hours.db`, `activity.db` and their copies is in
-`legacy-pre-brain-db`, and any record brain could not read is set aside as a file whose name holds
-`.unreadable-`.
+`legacy-pre-brain-db`; keep the files of those names left beside `brain.db`, as with `verdicts.db`.
+Any record brain could not read is set aside as a file whose name holds `.unreadable-`.
 
 Each `new`, `join` or `watch` read of a room writes `room-readers/<hash>.read` in the data folder:
 when the reader last read, the room and the reader's name, so a post addressed to it can tell where

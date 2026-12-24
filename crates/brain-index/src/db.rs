@@ -453,8 +453,12 @@ pub fn open_read_only(path: &Path) -> anyhow::Result<Option<Connection>> {
         // It may hold anything.
         Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
     }
+    wait_at_gate("BRAIN_TEST_READ_ONLY_GATE");
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    opened(open_file(path, flags), path).map(Some)
+    match open_file(path, flags) {
+        Err(e) if gone(&e.error, path) => Ok(None),
+        result => opened(result, path).map(Some),
+    }
 }
 
 /// A daily copy opened to change in place, as it is: never made, migrated or switched to WAL,
@@ -515,8 +519,8 @@ pub fn open_memory() -> anyhow::Result<Connection> {
 }
 
 /// Puts the database `conn` built at `built` in place of `to`: everything written moves into the
-/// file, the connection closes, and a `-wal` or `-shm` left beside either name goes first, since a
-/// stale log beside a renamed-in database would be read as its own.
+/// file, the connection closes, and a log left beside either name goes first, since a stale log
+/// beside a renamed-in database would be read as its own.
 pub fn seal(conn: Connection, built: &Path, to: &Path) -> anyhow::Result<()> {
     conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
     conn.close().map_err(|(_, e)| e)?;
@@ -525,15 +529,15 @@ pub fn seal(conn: Connection, built: &Path, to: &Path) -> anyhow::Result<()> {
     replace_file(built, to).with_context(|| format!("putting {} in place", to.display()))
 }
 
-/// Removes the database at `path` and the `-wal` and `-shm` beside it.
+/// Removes the database at `path` and the logs beside it.
 pub fn clear(path: &Path) -> anyhow::Result<()> {
     remove(path)?;
     remove_logs(path)
 }
 
-/// Removes the `-wal` and `-shm` beside `path`.
+/// Removes the `-wal`, `-shm` and rollback `-journal` beside `path`.
 pub(crate) fn remove_logs(path: &Path) -> anyhow::Result<()> {
-    for end in ["-wal", "-shm"] {
+    for end in ["-wal", "-shm", "-journal"] {
         let mut name = path.as_os_str().to_owned();
         name.push(end);
         remove(Path::new(&name))?;
@@ -903,6 +907,34 @@ mod tests {
             .map(|e| e.unwrap().file_name())
             .collect();
         assert_eq!(left, ["copy.db"]);
+    }
+
+    /// Another process drops a daily copy between the look at it and its open.
+    #[test]
+    fn a_database_gone_before_its_open_to_read_is_not_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("copy.db");
+        ensure_private_file(dir.path(), Path::new("copy.db")).unwrap();
+        let gate = dir.path().join("gate");
+        ensure_private_file(dir.path(), Path::new("gate")).unwrap();
+        let _gate = brain_platform::fs::gate_this_thread("BRAIN_TEST_READ_ONLY_GATE", &gate);
+        let (waiting, gone) = (gate.with_extension("waiting"), path.clone());
+        let release = std::thread::spawn(move || {
+            for _ in 0..1000 {
+                if waiting.exists() {
+                    remove(&gone).unwrap();
+                    remove(&waiting).unwrap();
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            panic!("no open met the gate");
+        });
+
+        let opened = open_read_only(&path);
+
+        release.join().unwrap();
+        assert!(matches!(opened, Ok(None)), "{:?}", opened.err());
     }
 
     #[test]

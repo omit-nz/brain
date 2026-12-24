@@ -616,8 +616,8 @@ pub(crate) fn without_words(conn: &Connection) -> anyhow::Result<Vec<Uuid>> {
     Ok(ids.iter().filter_map(|id| id.parse().ok()).collect())
 }
 
-/// Renames a store SQLite cannot read whole, with its `-wal` and `-shm`, to a name of its own, so
-/// a copy can take its place and nothing of it is lost.
+/// Renames a store SQLite cannot read whole, with its logs, to a name of its own, so a copy can
+/// take its place and nothing of it is lost.
 pub(crate) fn move_unreadable_aside(data: &Path, now: Timestamp) -> anyhow::Result<()> {
     copies::move_unreadable_aside(data, files::BRAIN, now)
 }
