@@ -224,9 +224,7 @@ pub fn pass(
     let mut store = open(dirs, now)?;
     store.prune(now)?;
     // Each pass writes the copy of the fences again, for a change that could not reach it.
-    if let Some(why) = store.reconcile()?.unscrubbed {
-        eprintln!("{}", terminal(&format!("brain: {}", unfinished(&why))));
-    }
+    store.reconcile()?;
     let settings = store.settings()?;
     let mut out = Passed {
         unpurged: settle_deleted(dirs, &store).err().map(|e| unpurged(&e)),
@@ -234,6 +232,8 @@ pub fn pass(
     };
     // Whether or not reading is on: the file may be gone by the time it is.
     bury(&mut store, sources, now, &mut out.failed)?;
+    // Burying scrubs again, so what stands is said after it.
+    say_unscrubbed(&store);
     if reading(&settings) != "on" {
         return Ok(out);
     }
@@ -483,9 +483,7 @@ pub fn command(dirs: &Dirs, now: Timestamp, action: TranscriptsAction) -> anyhow
     };
     println!("{}", terminal(&said));
     // A change that drops words says this itself, and has failed by here.
-    if let Some(why) = store.unscrubbed() {
-        eprintln!("{}", terminal(&format!("brain: {}", unfinished(why))));
-    }
+    say_unscrubbed(&store);
     Ok(())
 }
 
@@ -589,6 +587,13 @@ fn with_log_kept(said: String, log_kept: bool) -> String {
 /// What is said of a change after which a kept file may still hold what it took.
 fn unfinished(why: &str) -> String {
     format!("a kept file may still hold the words, and brain tries again at its next pass ({why}).")
+}
+
+/// Says why a kept file may still hold what was taken, where the run goes on.
+fn say_unscrubbed(store: &Sessions) {
+    if let Some(why) = store.unscrubbed() {
+        eprintln!("{}", terminal(&format!("brain: {}", unfinished(why))));
+    }
 }
 
 /// `said` of a change that dropped words, an error when a kept file could not be scrubbed.
@@ -891,10 +896,12 @@ fn switch_agents(store: &mut Sessions, switch: cli::Switch) -> anyhow::Result<Re
             Ok(Removed::default())
         }
         cli::Switch::Off => {
-            let unscrubbed = store.set_agents(false)?.unscrubbed;
+            let fenced = store.set_agents(false)?;
+            let dropped = store.drop_agents()?;
             Ok(Removed {
-                unscrubbed,
-                ..store.drop_agents()?
+                log_kept: fenced.log_kept || dropped.log_kept,
+                unscrubbed: fenced.unscrubbed,
+                ..dropped
             })
         }
     }
@@ -1028,6 +1035,7 @@ fn reset(dirs: &Dirs, now: Timestamp) -> anyhow::Result<()> {
     store
         .set_aside(&aside)
         .with_context(|| format!("setting aside {}", aside.display()))?;
+    say_unscrubbed(&store);
     println!(
         "{}",
         terminal(&format!(
@@ -1090,6 +1098,25 @@ mod tests {
             let store = open(&self.dirs, self.now).unwrap();
             !store.search(word, 5, None, None).unwrap().is_empty()
         }
+    }
+
+    /// The unticking itself finds the log kept, and the drop after it has nothing to take.
+    #[test]
+    fn an_unticking_says_a_reader_kept_the_log_when_no_agent_exchange_was_left() {
+        let h = Home::new();
+        h.session("s1", "celadon", 60);
+        h.pass(u64::MAX);
+        let mut store = open(&h.dirs, h.now).unwrap();
+        let cache = h.dirs.data.join(brain_index::files::CACHE);
+        let reader = brain_index::db::open_read_only(&cache).unwrap().unwrap();
+        reader.execute_batch("BEGIN").unwrap();
+        let held = "SELECT count(*) FROM session_exchanges";
+        let exchanges: i64 = reader.query_row(held, [], |r| r.get(0)).unwrap();
+        assert_eq!(exchanges, 1);
+
+        let removed = switch_agents(&mut store, cli::Switch::Off).unwrap();
+
+        assert_eq!((removed.exchanges, removed.log_kept), (0, true));
     }
 
     /// A reset records the no, so nothing later takes it for never asked.

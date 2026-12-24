@@ -877,6 +877,42 @@ fn a_command_that_drops_nothing_says_a_kept_file_could_not_be_scrubbed() {
     }
 }
 
+/// A deleted session with its delete done, and then a kept store no scrub can read.
+fn damaged_after_a_delete(h: &Home) {
+    session(h, "-work-kiln", "s1", &glaze("s1", "celadon"));
+    h.run(&["transcripts", "run"]);
+    delete_s1(h);
+    let folder = h.home.path().join("data/legacy-pre-brain-db");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("transcripts.db.1"), "junk").unwrap();
+}
+
+/// What was said after the delete is buried by the next pass, which scrubs again.
+#[test]
+fn a_pass_says_what_its_burying_could_not_scrub() {
+    let h = ready();
+    damaged_after_a_delete(&h);
+    let more = format!("{}{}", glaze("s1", "celadon"), glaze("s1", "tenmoku"));
+    session(&h, "-work-kiln", "s1", &more);
+
+    let out = h.brain().args(["transcripts", "run"]).output().unwrap();
+
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(said.matches("tries again").count(), 1, "{said}");
+}
+
+#[test]
+fn a_reset_says_a_kept_file_could_not_be_scrubbed() {
+    let h = ready();
+    damaged_after_a_delete(&h);
+
+    let out = h.brain().args(["transcripts", "reset"]).output().unwrap();
+
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{said}");
+    assert!(said.contains("may still hold the words"), "{said}");
+}
+
 /// What can never hold a session's words is not waited on, by the scrub or the purge after it.
 #[cfg(unix)]
 #[test]
