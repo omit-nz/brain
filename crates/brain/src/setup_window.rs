@@ -375,7 +375,7 @@ fn unbuilt(status: &serde_json::Value) -> String {
 /// The extension opened before brain.pkg: a window, in a process of its own so the extension
 /// exits at once, says to open it first. Claude Desktop starts the extension's server at each
 /// start and again after it exits, so it is held to once: none while one is open, and none for a
-/// day after one opened.
+/// day after it was answered.
 pub fn installer_first() {
     if dialog::can_ask() {
         let _ = detach(&[OsStr::new("setup-window"), OsStr::new("--installer")]);
@@ -392,7 +392,8 @@ pub fn run_installer(dirs: &Dirs) -> anyhow::Result<()> {
         return Ok(());
     }
     // Written as the window opens, so a server started while it is open, or after the process
-    // that holds the lock is gone with the window still up, opens none either.
+    // that holds the lock is gone with the window still up, opens none either; and again on the
+    // answer, so the day counts from then.
     write_temp(&asked, "")?;
     let answer = dialog::ask(&Ask::Confirm {
         title: TITLE,
@@ -401,8 +402,13 @@ pub fn run_installer(dirs: &Dirs) -> anyhow::Result<()> {
         yes: "Get brain.pkg",
     });
     match answer {
-        Ok(Answer::Yes) => open_page(SETUP_PAGE),
-        Ok(Answer::No) => {}
+        // Written while the lock is still held, before the page opens.
+        Ok(answer) => {
+            let _ = write_temp(&asked, "");
+            if matches!(answer, Answer::Yes) {
+                open_page(SETUP_PAGE);
+            }
+        }
         // Not shown, so not asked: the next start may try again.
         Err(_) => {
             let _ = brain_platform::fs::remove(&asked);

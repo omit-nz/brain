@@ -210,6 +210,20 @@ fn set_time(path: &Path, at: SystemTime) {
 
 /// The file a window process left in the temporary folder whose name starts `prefix`, once it
 /// is there.
+/// Waits until the window process has let go of the lock in the temporary folder whose name
+/// starts `prefix`.
+fn until_free(w: &Windows, prefix: &str) {
+    let lock = left(w, prefix);
+    let started = Instant::now();
+    while brain_platform::fs::Lock::is_held(&lock) {
+        assert!(
+            started.elapsed() < Duration::from_secs(30),
+            "{prefix} still held"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 fn left(w: &Windows, prefix: &str) -> PathBuf {
     let started = Instant::now();
     loop {
@@ -895,7 +909,9 @@ fn it_asks_once_however_often_it_is_started() {
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(w.shown().len(), 1);
     w.release();
-    // Started again after the answer: none for a day.
+    // Started again after the answer, once its process has gone: none for a day from the answer,
+    // though the window opened two days ago.
+    until_free(&w, "brain-installer-window.lock-");
     for _ in 0..3 {
         w.extension_exits(&h);
     }
@@ -920,8 +936,9 @@ fn it_asks_again_after_a_day() {
     w.extension_exits(&h);
     w.until_shown(1);
     let asked = left(&w, "brain-installer-window-asked-");
-    // Its process is gone before the next start reads the marker.
-    std::thread::sleep(Duration::from_millis(500));
+    // Its process is gone, the marker written on the answer, before the marker is aged and the
+    // next start reads it.
+    until_free(&w, "brain-installer-window.lock-");
     set_age(&asked, Duration::from_secs(23 * 60 * 60));
     w.extension_exits(&h);
     std::thread::sleep(Duration::from_millis(500));
@@ -1048,7 +1065,7 @@ fn a_clock_set_back_holds_nothing_up() {
     w.extension_exits(&h);
     w.until_shown(1);
     let asked = left(&w, "brain-installer-window-asked-");
-    std::thread::sleep(Duration::from_millis(500));
+    until_free(&w, "brain-installer-window.lock-");
     set_time(&asked, now() + Duration::from_secs(60 * 60));
     w.extension_exits(&h);
     w.until_shown(2);
@@ -1089,7 +1106,8 @@ fn an_installer_window_that_failed_is_asked_again() {
         );
         std::thread::sleep(Duration::from_millis(50));
     }
-    std::thread::sleep(Duration::from_millis(500));
+    // The marker goes before the process lets go of the lock.
+    until_free(&w, "brain-installer-window.lock-");
     w.extension_exits(&h);
     w.until_shown(2);
 }
