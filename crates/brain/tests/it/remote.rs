@@ -458,7 +458,12 @@ fn stalled_bodies_hold_their_connections_only_for_the_read_time() {
     let _ = extra.write_all(get.as_bytes());
     match extra.read(&mut [0; 1]) {
         Ok(0) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => {}
+        // Windows may say aborted where the others say reset.
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted
+            ) => {}
         other => panic!("a 33rd is closed: {other:?}"),
     }
     for mut c in held {
@@ -1295,6 +1300,17 @@ fn another_apps_redirect_is_allowed_only_once_named() {
     assert!(err.contains("two hex digits"), "{err}");
 }
 
+#[test]
+fn a_sign_in_path_says_which_methods_it_takes() {
+    let h = gardened();
+    let s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
+    for (path, allow) in [("/register", "POST"), ("/authorize", "GET, POST")] {
+        let r = s.http.put(format!("{}{path}", s.local)).send().unwrap();
+        assert_eq!(r.status(), 405, "{path}");
+        assert_eq!(r.headers()["allow"], allow, "{path}");
+    }
+}
+
 /// Each sign-in step takes twenty a minute, in all, and then says how long to wait.
 #[test]
 fn each_sign_in_step_takes_twenty_a_minute() {
@@ -1654,6 +1670,28 @@ fn the_port_brain_listens_on_is_said() {
     h.run(&["remote", "off"]);
     assert!(brain.wait().unwrap().success());
     assert_eq!(answered.map(|s| s.as_u16()), Some(200), "{said}");
+}
+
+/// Whatever read its output may be gone by the time it stops.
+#[test]
+fn an_output_closed_while_it_serves_does_not_fail_the_stop() {
+    let h = gardened();
+    let mut brain = h
+        .command()
+        .args(["remote", "on", "--url", PUBLIC, "--port", "0"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut out = BufReader::new(brain.stdout.take().unwrap());
+    let mut line = String::new();
+    while !line.starts_with(READY) {
+        line.clear();
+        assert!(out.read_line(&mut line).unwrap() > 0);
+    }
+    drop(out);
+    h.run(&["remote", "off"]);
+    let ended = brain.wait().unwrap();
+    assert!(ended.success(), "{ended}");
 }
 
 /// A stop left by a server that was killed, or by an `off` that gave up, is not the next one's.
