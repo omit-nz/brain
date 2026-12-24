@@ -295,8 +295,23 @@ fn a_metadata_path_takes_get_and_head_alone() {
         let r = s.http.post(format!("{}{path}", s.local)).send().unwrap();
         assert_eq!(r.status(), 405, "{path}");
         assert_eq!(r.headers()["allow"], "GET, HEAD", "{path}");
-        let r = s.http.head(format!("{}{path}", s.local)).send().unwrap();
-        assert_eq!(r.status(), 200, "{path}");
+        // Read off the wire: a client drops a HEAD's body unseen. The headers are the GET's.
+        let sent = |method: &str| {
+            let ask =
+                format!("{method} {path} HTTP/1.1\r\nhost: 127.0.0.1\r\nconnection: close\r\n\r\n");
+            let back = s.raw(&ask, Duration::from_secs(10));
+            let (head, body) = back.split_once("\r\n\r\n").expect(&back);
+            let head: Vec<String> = head
+                .lines()
+                .filter(|l| !l.starts_with("date:"))
+                .map(str::to_string)
+                .collect();
+            (head, body.to_string())
+        };
+        let (get, head) = (sent("GET"), sent("HEAD"));
+        assert!(head.0[0].starts_with("HTTP/1.1 200"), "{path}: {head:?}");
+        assert_eq!(head.0, get.0, "{path}");
+        assert_eq!(head.1, "", "{path}");
     }
 }
 
@@ -498,17 +513,28 @@ fn the_listener_is_on_loopback_alone() {
     assert_eq!(other.kind(), std::io::ErrorKind::ConnectionRefused);
 }
 
+/// Killed when dropped, so a test that fails leaves no `brain` running.
+struct Reaped(std::process::Child);
+
+impl Drop for Reaped {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 /// What the tunnel forwards to is said, a port the system picked included.
 #[test]
 fn the_port_brain_listens_on_is_said() {
     let h = gardened();
-    let mut brain = h
-        .command()
-        .args(["remote", "on", "--url", PUBLIC, "--port", "0"])
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut out = BufReader::new(brain.stdout.take().unwrap());
+    let mut brain = Reaped(
+        h.command()
+            .args(["remote", "on", "--url", PUBLIC, "--port", "0"])
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let mut out = BufReader::new(brain.0.stdout.take().unwrap());
     let (mut line, mut said) = (String::new(), String::new());
     while !line.starts_with(READY) {
         line.clear();
@@ -525,7 +551,7 @@ fn the_port_brain_listens_on_is_said() {
         client.get(url).send().unwrap().status()
     });
     h.run(&["remote", "off"]);
-    assert!(brain.wait().unwrap().success());
+    assert!(brain.0.wait().unwrap().success());
     assert_eq!(answered.map(|s| s.as_u16()), Some(200), "{said}");
 }
 
@@ -533,13 +559,14 @@ fn the_port_brain_listens_on_is_said() {
 #[test]
 fn an_output_closed_while_it_serves_does_not_fail_the_stop() {
     let h = gardened();
-    let mut brain = h
-        .command()
-        .args(["remote", "on", "--url", PUBLIC, "--port", "0"])
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut out = BufReader::new(brain.stdout.take().unwrap());
+    let mut brain = Reaped(
+        h.command()
+            .args(["remote", "on", "--url", PUBLIC, "--port", "0"])
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let mut out = BufReader::new(brain.0.stdout.take().unwrap());
     let mut line = String::new();
     while !line.starts_with(READY) {
         line.clear();
@@ -547,7 +574,7 @@ fn an_output_closed_while_it_serves_does_not_fail_the_stop() {
     }
     drop(out);
     h.run(&["remote", "off"]);
-    let ended = brain.wait().unwrap();
+    let ended = brain.0.wait().unwrap();
     assert!(ended.success(), "{ended}");
 }
 

@@ -312,17 +312,18 @@ impl App {
         if let Err((status, said)) = read(body, BODY).await {
             return closing(status, said);
         }
-        let metadata = match parts.uri.path() {
+        // Built only for a method that is sent it.
+        let metadata: fn(&App) -> Value = match parts.uri.path() {
             "/.well-known/oauth-protected-resource"
-            | "/.well-known/oauth-protected-resource/mcp" => self.metadata_resource(),
+            | "/.well-known/oauth-protected-resource/mcp" => App::metadata_resource,
             "/.well-known/oauth-authorization-server" | "/.well-known/openid-configuration" => {
-                self.metadata_server()
+                App::metadata_server
             }
             _ => return reply(StatusCode::NOT_FOUND, "text/plain", "not found"),
         };
         // hyper sends a HEAD the headers alone.
         match parts.method {
-            Method::GET | Method::HEAD => json_reply(StatusCode::OK, &metadata),
+            Method::GET | Method::HEAD => json_reply(StatusCode::OK, &metadata(&self)),
             _ => not_allowed("GET, HEAD"),
         }
     }
