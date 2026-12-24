@@ -126,12 +126,17 @@ pub fn walk_sqlite_targets(data: &Path) -> Vec<(PathBuf, bool)> {
 }
 
 /// Every file under the archive `dir`, however deep: it holds stores by any name. A link, at
-/// any depth, is not a folder to go into.
+/// any depth, is not a folder to go into. A folder that cannot be listed is a target itself, so
+/// opening it fails and it is named rather than taken for empty.
 fn archived(dir: &Path, found: &mut Vec<(PathBuf, bool)>) {
     if !is_folder(dir) {
         return;
     }
-    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+    let Ok(entries) = fs::read_dir(dir) else {
+        found.push((dir.to_path_buf(), false));
+        return;
+    };
+    for entry in entries.flatten() {
         archived(&entry.path(), found);
     }
     found.extend(files_in(dir).into_iter().map(|(path, _)| (path, false)));
@@ -160,6 +165,14 @@ fn files_in(dir: &Path) -> Vec<(PathBuf, String)> {
         .collect()
 }
 
+/// Fails for a folder among the targets, which is one that could not be listed.
+fn listed(path: &Path) -> anyhow::Result<()> {
+    if is_folder(path) {
+        fs::read_dir(path)?;
+    }
+    Ok(())
+}
+
 /// Runs `work` on every target in `data` that SQLite can read, opened only to read: nothing is
 /// changed, held or said. A target SQLite cannot read is passed over, as a scrub says it. One
 /// that fails otherwise does not stop the rest, and the first such failure is returned once they
@@ -170,10 +183,12 @@ pub fn read_every_target(
 ) -> anyhow::Result<()> {
     let mut failed = None;
     for (path, _) in walk_sqlite_targets(data) {
-        let read = db::open_read_only(&path).and_then(|conn| match conn {
-            Some(conn) => Ok(readable(work(&conn))?),
-            None => Ok(None),
-        });
+        let read = listed(&path)
+            .and_then(|()| db::open_read_only(&path))
+            .and_then(|conn| match conn {
+                Some(conn) => Ok(readable(work(&conn))?),
+                None => Ok(None),
+            });
         if let Err(e) = read {
             failed.get_or_insert(e.context(format!("reading {}", path.display())));
         }
@@ -193,19 +208,22 @@ pub fn in_every_target(
     let mut outcome = ScrubOutcome::default();
     let mut failed = None;
     for (path, deletable) in walk_sqlite_targets(data) {
-        let reached = scrub(&path, deletable, &mut work).and_then(|(changed, whole)| {
-            outcome.changed += changed;
-            if !whole && deletable {
-                db::clear(&path)?;
-            }
-            Ok(whole || deletable)
-        });
+        let reached = listed(&path)
+            .and_then(|()| scrub(&path, deletable, &mut work))
+            .and_then(|(changed, whole)| {
+                outcome.changed += changed;
+                if !whole && deletable {
+                    db::clear(&path)?;
+                }
+                Ok(whole || deletable)
+            });
         let why = match reached {
             Ok(true) => continue,
             Ok(false) => {
                 outcome.skipped_unreadable += 1;
                 "a file it keeps and cannot read whole. It may still hold what you have asked to \
-                 have removed, now or later, until you delete it."
+                 have removed, now or later. brain leaves it there, since it may be the only copy \
+                 of what else it holds."
             }
             Err(e) => {
                 failed.get_or_insert(e.context(format!("scrubbing {}", path.display())));

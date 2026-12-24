@@ -3901,6 +3901,8 @@ fn an_unreadable_cache_is_said_before_it_is_moved() {
     // The upgrade's scrub reaches that file too, and may not read it: the person is told no more
     // than the scrub's own warning allows.
     assert!(said[0].contains("may still hold"), "{said:?}");
+    assert!(said[0].contains("may be the only copy"), "{said:?}");
+    assert!(!said[0].contains("delete"), "{said:?}");
 }
 
 /// A file half built holds the words and can be large, so a failed Stage B takes it away.

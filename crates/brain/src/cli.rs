@@ -2367,8 +2367,9 @@ fn status(
         .map(|(what, name)| {
             format!(
                 "brain could not read its record of your {what} and set it aside as {name}; \
-                 it went on from the newest copy that read, or a fresh record; once you do not need \
-                 it, delete the files in {} whose names start with {name}",
+                 it went on from the newest copy that read, or a fresh record. Keep the files in {} \
+                 whose names start with {name}: they may be the only copy of what it held. To stop \
+                 this line, move them out of that folder; brain then takes nothing more out of them",
                 dirs.data.display()
             )
         })

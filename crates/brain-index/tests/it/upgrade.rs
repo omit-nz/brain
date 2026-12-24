@@ -3009,6 +3009,11 @@ fn a_forget_says_a_kept_file_no_rebuild_mends() {
         "{:?}",
         done.warnings
     );
+    assert!(
+        done.warnings.iter().all(|w| !w.contains("delete")),
+        "{:?}",
+        done.warnings
+    );
 }
 
 /// A rebuild mends indexes only: a file SQLite still faults after one may hold rows the delete
