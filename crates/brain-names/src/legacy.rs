@@ -221,7 +221,7 @@ mod tests {
 
     /// The newer rule has no limit, and its answer does not clear the older one's error.
     #[test]
-    fn more_names_than_0_13_0_could_match_is_still_an_error() {
+    fn a_list_0_13_0_could_not_compile_is_still_an_error() {
         let long = "ab ".repeat(200_000);
         assert!(Names::from_list(&long).is_ok());
         assert_eq!(

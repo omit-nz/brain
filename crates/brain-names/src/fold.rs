@@ -3,7 +3,7 @@ use std::sync::LazyLock;
 
 use regex::{Captures, Regex};
 use unicode_normalization::UnicodeNormalization;
-use unicode_normalization::char::is_combining_mark;
+use unicode_normalization::char::{decompose_compatible, is_combining_mark};
 
 /// What shows nothing or reorders what does, by Unicode's own property and the three
 /// interlinear annotation marks it leaves out: the inside of a regex class.
@@ -54,13 +54,27 @@ impl Folded {
     }
 }
 
+/// `text` with look-alikes made plain, bar a sign that would become letters or digits, such as a
+/// trade mark: those would run on from a name beside it.
+fn plain(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        let from = out.len();
+        decompose_compatible(c, |part| out.push(part));
+        if !c.is_alphanumeric() && out[from..].chars().any(char::is_alphanumeric) {
+            out.truncate(from);
+            out.push(c);
+        }
+    }
+    out
+}
+
 /// `text` without what does not show and without accents, in lower case: composed, or with
-/// look-alike letters also turned into plain ones. Neither form is enough alone, since a sign such
-/// as a trade mark turns into letters that run on from a name.
+/// look-alike letters also turned into plain ones.
 fn fold(text: &str, compat: bool) -> String {
     let shown = UNSEEN.replace_all(text, "");
     let apart: String = if compat {
-        shown.nfkd().collect()
+        plain(&shown)
     } else {
         shown.nfd().collect()
     };
@@ -313,7 +327,9 @@ mod tests {
     fn both_forms_are_given_and_equal_ones_once() {
         assert_eq!(texts(b"Zorblat"), ["zorblat"]);
         let sign = "Zorblat\u{2122}".as_bytes();
-        assert_eq!(texts(sign), ["zorblat\u{2122}", "zorblattm"]);
+        assert_eq!(texts(sign), ["zorblat\u{2122}"]);
+        let wide = "\u{ff3a}orb".as_bytes();
+        assert_eq!(texts(wide), ["\u{ff5a}orb", "zorb"]);
     }
 
     #[test]

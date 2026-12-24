@@ -3,17 +3,15 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::SEPARATORS;
 use crate::fold::fold_str;
+use crate::{SEPARATOR, SEPARATORS};
 
-/// A line of white space, controls, rules, bullets and punctuation alone.
-static RULE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(concat!(
-        r"^[\s\p{Cc}\p{Pd}\x{2212}_./+'\x{2019}=*~#|<>`",
-        r"\x{2500}-\x{259f}\x{2022}\x{2023}\x{2043}\x{25e6}\x{b7}]*$",
-    ))
-    .expect("a fixed pattern")
-});
+/// What rules and bullets are drawn with, beyond the joining signs.
+const DRAWN: &str = r"=*~#|<>`\x{2500}-\x{259f}\x{2022}\x{2023}\x{2043}\x{25e6}\x{b7}";
+
+/// A line of joining signs, rules and bullets alone.
+static RULE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(&format!("^[{SEPARATOR}{DRAWN}]*$")).expect("a fixed pattern"));
 
 static LETTER_OR_DIGIT: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"[\p{L}\p{N}]").expect("a fixed pattern"));

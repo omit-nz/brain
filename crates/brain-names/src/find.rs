@@ -88,7 +88,11 @@ impl Names {
     /// The line of each place in `reading` where a name starts, found as they are asked for.
     pub(crate) fn lines_in(&self, reading: &Folded, edge: Edge) -> impl Iterator<Item = u32> {
         let mut walked = Walked::default();
-        (0..reading.chars.len()).filter_map(move |start| {
+        // Passed over before anything is kept: most characters start no entry, and every list
+        // walks the whole of a post.
+        let first = &self.nodes[0].next;
+        let starts = (0..reading.chars.len()).filter(|&at| first.contains_key(&reading.chars[at]));
+        starts.filter_map(move |start| {
             let bounded = edge == Edge::Inside || start == 0 || !is_word(reading.chars[start - 1]);
             let line = reading.lines[start];
             (bounded && self.starts_at(&reading.chars, start, edge, line, &mut walked))
@@ -322,6 +326,24 @@ pub(crate) mod tests {
         assert!(walked.states.capacity() < 1000);
     }
 
+    /// A guard has a list for each client, and each walks every reading of a post.
+    #[test]
+    fn a_post_near_the_cap_is_quick_against_many_lists() {
+        let lists: Vec<Names> = (0..20)
+            .map(|n| names(&format!("Zorb{n}\nAcme Widgets {n}")))
+            .collect();
+        let chars = vec!['-'; 2 << 20];
+        let lines = vec![1; chars.len()];
+        let post = Folded { chars, lines };
+        let began = Instant::now();
+        for list in &lists {
+            assert_eq!(list.lines_in(&post, Edge::Word).next(), None);
+        }
+        // In a debug build this took 6 s, and 77 s when each list kept a state for every
+        // character, so the bound sits well clear of both.
+        assert!(began.elapsed().as_secs() < 30, "{:?}", began.elapsed());
+    }
+
     #[test]
     fn a_long_list_and_a_long_run_of_signs_stay_quick() {
         let list: String = (0..3000)
@@ -364,8 +386,20 @@ pub(crate) mod tests {
     #[test]
     fn an_entry_is_matched_in_both_forms() {
         assert_in("\u{ff3a}orb", Edge::Word, &["zorb"], &[]);
-        // The sign turns into letters that run on from the name in one form only.
+        // A sign that spells letters stays a sign, so they do not run on from the name.
         assert_in("Zorb\u{2122}", Edge::Word, &["\u{2122}Zorb\u{2122}"], &[]);
+    }
+
+    #[test]
+    fn a_look_alike_letter_is_read_beside_a_sign_that_spells_letters() {
+        assert_in(
+            "Zorb",
+            Edge::Word,
+            &["\u{ff3a}orb\u{2122}", "\u{2120}\u{ff3a}orb", "\u{24cf}orb"],
+            &[],
+        );
+        // A look-alike sign that spells no letters is still made plain.
+        assert_in("Zorb & Sons", Edge::Word, &["zorb \u{ff06} sons"], &[]);
     }
 
     #[test]
