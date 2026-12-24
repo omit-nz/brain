@@ -1274,6 +1274,7 @@ fn another_apps_redirect_is_allowed_only_once_named() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("not an https address"), "{err}");
     assert!(err.contains("a port from 1 to 65535"), "{err}");
+    assert!(err.contains("a full IPv4 address"), "{err}");
 }
 
 /// A browser's Origin names no default port, so a redirect allowed with `:443` written is the same
