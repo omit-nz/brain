@@ -217,17 +217,20 @@ fn write_checked(
     };
     check(&path)?;
     let parent = parent_dirs(root, &path)?;
-    let mut tmp = temp_in(parent, privacy)?;
-    tmp.write_all(bytes)?;
-    // Set on the open file, after the write: the create mode is masked by the umask, this is not.
-    if let Some(p) = existing {
-        tmp.as_file().set_permissions(p)?;
-    }
-    if sync {
-        #[cfg(any(test, feature = "count-syncs"))]
-        SYNCS.with(|s| s.set(s.get() + 1));
-        tmp.as_file().sync_all()?;
-    }
+    let tmp = temp_in(parent, privacy, |tmp| {
+        tmp.write_all(bytes)?;
+        // Set on the open file, after the write: the create mode is masked by the umask, this is
+        // not.
+        if let Some(p) = &existing {
+            tmp.as_file().set_permissions(p.clone())?;
+        }
+        if sync {
+            #[cfg(any(test, feature = "count-syncs"))]
+            SYNCS.with(|s| s.set(s.get() + 1));
+            tmp.as_file().sync_all()?;
+        }
+        Ok(())
+    })?;
     let (file, from) = tmp.keep().map_err(|e| e.error)?;
     drop(file);
     rename_when_free(&from, &path, || check(&path)).inspect_err(|_| {
@@ -240,15 +243,18 @@ fn write_checked(
 /// bytes once the second picks another.
 pub fn create_new(root: &Path, rel: &Path, bytes: &[u8], privacy: Privacy) -> io::Result<()> {
     let path = checked(root, rel)?;
-    let mut tmp = temp_in(parent_dirs(root, &path)?, privacy)?;
-    tmp.write_all(bytes)?;
-    tmp.as_file().sync_all()?;
+    let tmp = temp_in(parent_dirs(root, &path)?, privacy, |tmp| {
+        tmp.write_all(bytes)?;
+        tmp.as_file().sync_all()
+    })?;
     persist_new(tmp, &path)
 }
 
 /// Renames `tmp` to `path` unless a file is there (`AlreadyExists`). Windows can deny this rename
-/// for a moment with "access denied" for no cause brain can see (sixteen `brain add` processes
-/// with one title met it on CI, 10 Dec 2026), so it is tried again for up to five seconds.
+/// for a moment with "access denied" or a sharing violation for no cause brain can see (sixteen
+/// `brain add` processes with one title met it on CI, 10 Dec 2026), so it is tried again for up to
+/// five seconds. A denial that outlasts the tries while a file is at `path` leaves the name taken,
+/// so it is `AlreadyExists` and the writer moves on.
 fn persist_new(mut tmp: tempfile::NamedTempFile, path: &Path) -> io::Result<()> {
     let mut tries = 0;
     loop {
@@ -263,19 +269,38 @@ fn persist_new(mut tmp: tempfile::NamedTempFile, path: &Path) -> io::Result<()> 
             },
         };
         if !wait_if_denied(&e, &mut tries) {
+            if denied(&e) && fs::symlink_metadata(path).is_ok() {
+                return Err(io::Error::new(ErrorKind::AlreadyExists, e));
+            }
             return Err(e);
         }
     }
 }
 
-/// A temporary file beside its target, created with the mode `privacy` asks for.
-fn temp_in(parent: &Path, privacy: Privacy) -> io::Result<tempfile::NamedTempFile> {
+/// A temporary file beside its target, created with the mode `privacy` asks for and filled by
+/// `fill`. Windows can deny creating or writing it for a moment for no cause brain can see (a
+/// capture on CI, PR 406, 21 Dec 2026), so a denial drops the file and both are tried again, as a
+/// rename is.
+fn temp_in(
+    parent: &Path,
+    privacy: Privacy,
+    fill: impl Fn(&mut tempfile::NamedTempFile) -> io::Result<()>,
+) -> io::Result<tempfile::NamedTempFile> {
     let mut builder = tempfile::Builder::new();
     builder.prefix(".brain-");
     if let Some(p) = permissions(privacy) {
         builder.permissions(p);
     }
-    builder.tempfile_in(parent)
+    let mut tries = 0;
+    loop {
+        let made = injected_at_create()
+            .and_then(|()| builder.tempfile_in(parent))
+            .and_then(|mut tmp| fill(&mut tmp).map(|()| tmp));
+        match made {
+            Err(e) if wait_if_denied(&e, &mut tries) => {}
+            r => return r,
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -300,7 +325,7 @@ fn permissions(_: Privacy) -> Option<fs::Permissions> {
 pub fn ensure_private_file(root: &Path, rel: &Path) -> io::Result<()> {
     let path = checked(root, rel)?;
     let parent = parent_dirs(root, &path)?;
-    match persist_new(temp_in(parent, Privacy::Private)?, &path) {
+    match persist_new(temp_in(parent, Privacy::Private, |_| Ok(()))?, &path) {
         Err(e) if e.kind() == ErrorKind::AlreadyExists => {
             #[cfg(unix)]
             {
@@ -480,10 +505,9 @@ fn rename_when_free(from: &Path, to: &Path, check: impl Fn() -> io::Result<()>) 
     }
 }
 
-/// Whether a Windows "access denied" is worth another try, waiting 100 ms before it, fifty at most.
-/// A unit test stands in for Windows.
+/// Whether a Windows denial is worth another try, waiting 100 ms before it, fifty at most.
 fn wait_if_denied(e: &io::Error, tries: &mut u32) -> bool {
-    if !(cfg!(windows) || cfg!(test)) || e.kind() != ErrorKind::PermissionDenied || *tries >= 50 {
+    if !denied(e) || *tries >= 50 {
         return false;
     }
     *tries += 1;
@@ -491,12 +515,54 @@ fn wait_if_denied(e: &io::Error, tries: &mut u32) -> bool {
     true
 }
 
+/// Whether Windows refused a file step for now: "access denied" (os error 5), or a sharing
+/// violation (os error 32), which std gives no kind of its own. `tempfile` wraps its errors with
+/// the path, so the OS error is looked for in the sources too. A unit test stands in for Windows.
+fn denied(e: &io::Error) -> bool {
+    const SHARING_VIOLATION: i32 = 32;
+    (cfg!(windows) || cfg!(test))
+        && (e.kind() == ErrorKind::PermissionDenied || raw_os_error(e) == Some(SHARING_VIOLATION))
+}
+
+/// The OS error code of `e`, or of the first error under it that has one.
+fn raw_os_error(e: &io::Error) -> Option<i32> {
+    let mut next: Option<&(dyn std::error::Error + 'static)> = Some(e);
+    while let Some(err) = next {
+        if let Some(code) = err
+            .downcast_ref::<io::Error>()
+            .and_then(io::Error::raw_os_error)
+        {
+            return Some(code);
+        }
+        next = err.source();
+    }
+    None
+}
+
 /// What the OS says before a rename is tried: nothing in a build; in a unit test, the denials the
-/// test asked for, one per rename.
+/// test asked for, one per rename, as "access denied" or as the raw OS error the test names.
 fn injected() -> io::Result<()> {
     #[cfg(test)]
     if tests::DENIALS.with(|d| d.replace(d.get().saturating_sub(1))) > 0 {
-        return Err(io::Error::from(ErrorKind::PermissionDenied));
+        return Err(match tests::DENIED_AS.with(std::cell::Cell::get) {
+            Some(code) => io::Error::from_raw_os_error(code),
+            None => io::Error::from(ErrorKind::PermissionDenied),
+        });
+    }
+    Ok(())
+}
+
+/// What the OS says before a temporary file is created: nothing in a build; in a unit test, the
+/// denials the test asked for, one per creation, wrapped with the path as `tempfile` wraps its
+/// own, so the raw OS error is only in the source.
+fn injected_at_create() -> io::Result<()> {
+    #[cfg(test)]
+    if tests::CREATE_DENIALS.with(|d| d.replace(d.get().saturating_sub(1))) > 0 {
+        let raw = match tests::DENIED_AS.with(std::cell::Cell::get) {
+            Some(code) => io::Error::from_raw_os_error(code),
+            None => io::Error::from(ErrorKind::PermissionDenied),
+        };
+        return Err(io::Error::new(raw.kind(), tests::AtPath(raw)));
     }
     Ok(())
 }
@@ -957,38 +1023,84 @@ mod tests {
 
     thread_local! {
         pub(super) static DENIALS: Cell<u32> = const { Cell::new(0) };
+        pub(super) static DENIED_AS: Cell<Option<i32>> = const { Cell::new(None) };
+        pub(super) static CREATE_DENIALS: Cell<u32> = const { Cell::new(0) };
     }
 
-    /// A rename Windows denies for a moment (see `persist_new`) is waited out and lands.
+    /// An error with its path, as `tempfile` gives one: the OS error is the source, so the outer
+    /// error has no raw OS error of its own.
+    #[derive(Debug)]
+    pub(super) struct AtPath(pub(super) io::Error);
+
+    impl fmt::Display for AtPath {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            write!(f, "{} at path \".brain-test\"", self.0)
+        }
+    }
+
+    impl std::error::Error for AtPath {
+        fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+            Some(&self.0)
+        }
+    }
+
+    const SHARING_VIOLATION: i32 = 32;
+
+    /// Every write that goes through a temporary file beside its target.
+    const WRITES: [fn(&Path, &Path) -> io::Result<()>; 4] = [
+        |root, rel| create_new(root, rel, b"new", Privacy::Normal),
+        ensure_private_file,
+        |root, rel| write_atomic(root, rel, b"new", Privacy::Normal),
+        |root, rel| write_atomic_unsynced(root, rel, b"new", Privacy::Normal),
+    ];
+
+    /// Windows can deny creating or writing the temporary file for a moment, as it denied a
+    /// capture's on CI (PR 406, "Access is denied. (os error 5) at path ...\\.brain-6tVqLx"). The
+    /// denial, as access denied or as a sharing violation hidden in `tempfile`'s wrapper, is waited
+    /// out for every write, and the file lands.
+    #[test]
+    fn a_temp_file_denied_for_a_moment_is_tried_again() {
+        let root = tempfile::tempdir().unwrap();
+        for denied_as in [None, Some(SHARING_VIOLATION)] {
+            for (n, write) in WRITES.into_iter().enumerate() {
+                let rel = PathBuf::from(format!("{n}-{denied_as:?}.md"));
+                DENIED_AS.with(|d| d.set(denied_as));
+                CREATE_DENIALS.with(|d| d.set(3));
+                let wrote = write(root.path(), &rel);
+                assert!(wrote.is_ok(), "write {n}, {denied_as:?}: {wrote:?}");
+                assert_eq!(
+                    CREATE_DENIALS.with(Cell::get),
+                    0,
+                    "write {n} never asked the OS"
+                );
+                assert!(root.path().join(&rel).is_file());
+            }
+        }
+    }
+
+    /// A rename Windows denies for a moment (see `persist_new`), with access denied or a sharing
+    /// violation, is waited out and lands, for every write.
     #[test]
     fn a_rename_denied_for_a_moment_is_tried_again() {
         let root = tempfile::tempdir().unwrap();
-        let writes: [fn(&Path, &Path) -> io::Result<()>; 4] = [
-            |root, rel| create_new(root, rel, b"new", Privacy::Normal),
-            ensure_private_file,
-            |root, rel| write_atomic(root, rel, b"new", Privacy::Normal),
-            |root, rel| write_atomic_unsynced(root, rel, b"new", Privacy::Normal),
-        ];
-        for (n, write) in writes.into_iter().enumerate() {
-            let rel = PathBuf::from(format!("{n}.md"));
-            DENIALS.with(|d| d.set(3));
-            write(root.path(), &rel).unwrap();
-            assert_eq!(DENIALS.with(Cell::get), 0, "write {n} never asked the OS");
-            assert!(root.path().join(&rel).is_file());
+        for denied_as in [None, Some(SHARING_VIOLATION)] {
+            for (n, write) in WRITES.into_iter().enumerate() {
+                let rel = PathBuf::from(format!("{n}-{denied_as:?}.md"));
+                DENIED_AS.with(|d| d.set(denied_as));
+                DENIALS.with(|d| d.set(3));
+                let wrote = write(root.path(), &rel);
+                assert!(wrote.is_ok(), "write {n}, {denied_as:?}: {wrote:?}");
+                assert_eq!(DENIALS.with(Cell::get), 0, "write {n} never asked the OS");
+                assert!(root.path().join(&rel).is_file());
+            }
         }
     }
     /// A denial that outlasts the tries is the writer's error, and leaves no temp file behind.
     #[test]
     fn a_rename_denied_for_good_fails_and_leaves_nothing() {
         let root = tempfile::tempdir().unwrap();
-        let writes: [fn(&Path, &Path) -> io::Result<()>; 4] = [
-            |root, rel| create_new(root, rel, b"new", Privacy::Normal),
-            ensure_private_file,
-            |root, rel| write_atomic(root, rel, b"new", Privacy::Normal),
-            |root, rel| write_atomic_unsynced(root, rel, b"new", Privacy::Normal),
-        ];
         std::thread::scope(|s| {
-            for (n, write) in writes.into_iter().enumerate() {
+            for (n, write) in WRITES.into_iter().enumerate() {
                 let root = root.path();
                 s.spawn(move || {
                     DENIALS.with(|d| d.set(u32::MAX));
@@ -999,6 +1111,40 @@ mod tests {
         });
         let left: Vec<_> = fs::read_dir(root.path()).unwrap().collect();
         assert!(left.is_empty(), "{left:?}");
+    }
+
+    /// Racing writers on one name: Windows can answer a no-clobber rename with "access denied"
+    /// (os error 5) or a sharing violation (os error 32) instead of "exists". Once the tries run
+    /// out and a file is at the name, the name is taken, so the writer is told `AlreadyExists` and
+    /// picks the next one; the file there keeps its bytes.
+    #[test]
+    fn a_name_denied_for_good_but_taken_is_already_exists() {
+        let root = tempfile::tempdir().unwrap();
+        std::thread::scope(|s| {
+            for (n, denied_as) in [None, Some(SHARING_VIOLATION)].into_iter().enumerate() {
+                let root = root.path();
+                s.spawn(move || {
+                    let rel = PathBuf::from(format!("{n}.md"));
+                    fs::write(root.join(&rel), b"first").unwrap();
+                    DENIED_AS.with(|d| d.set(denied_as));
+                    DENIALS.with(|d| d.set(51));
+                    let err = create_new(root, &rel, b"second", Privacy::Normal).unwrap_err();
+                    assert_eq!(err.kind(), ErrorKind::AlreadyExists, "{denied_as:?}: {err}");
+                    assert_eq!(
+                        DENIALS.with(Cell::get),
+                        0,
+                        "{denied_as:?}: every try was waited"
+                    );
+                    assert_eq!(fs::read(root.join(&rel)).unwrap(), b"first");
+                });
+            }
+        });
+        let mut left: Vec<_> = fs::read_dir(root.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["0.md", "1.md"], "no temp file is left behind");
     }
 
     #[test]
