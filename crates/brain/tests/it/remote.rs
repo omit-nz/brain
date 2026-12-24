@@ -702,6 +702,31 @@ fn a_tailscale_on_the_path_that_cannot_run_is_passed_over() {
     assert!(err.contains("tailscale funnel ended"), "{err}");
 }
 
+/// A `tailscale` that is a wrapper script finds what it runs on the PATH brain gives it.
+#[cfg(unix)]
+#[test]
+fn what_tailscale_runs_is_not_looked_for_in_the_current_folder() {
+    let h = gardened();
+    let (bin, cloned) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let tailscale = bin.path().join("tailscale");
+    super::connect::script(&tailscale, "helper\nexit 1");
+    let ran = cloned.path().join("ran");
+    super::connect::script(
+        &cloned.path().join("helper"),
+        &format!(": > '{}'", ran.display()),
+    );
+    let out = h
+        .brain()
+        .args(["remote", "on", "--tailscale", "--port", "0"])
+        .current_dir(&cloned)
+        .env("BRAIN_TAILSCALE", &tailscale)
+        .env("PATH", ".")
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "{out:?}");
+    assert!(!ran.exists(), "{out:?}");
+}
+
 /// A name `BRAIN_TAILSCALE` gives without its folders would be looked up on the PATH, so the file
 /// checked would not be the one run.
 #[cfg(unix)]
