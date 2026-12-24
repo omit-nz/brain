@@ -2054,7 +2054,13 @@ fn due(
     let by = today.checked_add(within.days())?;
     let index = reader(dirs, &config, asking)?;
     let due = index.due(&config.me, by)?;
-    let open = open::notes(&index, &Vault::open(&config.vault)?, &config.me, today)?;
+    let open = open::notes(
+        &index,
+        &Vault::open(&config.vault)?,
+        &config.me,
+        today,
+        false,
+    )?;
     let lost = index.lost_told(clock.now())?;
     let shown = open.notes.iter().take(open::SHOWN);
     let more = open.notes.len().saturating_sub(open::SHOWN);

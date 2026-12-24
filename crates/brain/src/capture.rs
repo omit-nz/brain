@@ -68,6 +68,8 @@ pub struct Written {
     pub title: String,
     /// The title and body as the index will read them.
     pub indexed: (String, String),
+    /// The file as it was written.
+    pub written: String,
 }
 
 /// Writes `c` as a new inbox note owned by `me`. Its name is the slug of its title (or text),
@@ -138,6 +140,7 @@ pub fn write(
                     rel: rel_key(&rel),
                     id,
                     title: c.title.unwrap_or_default().to_string(),
+                    written: note,
                 });
             }
             Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,

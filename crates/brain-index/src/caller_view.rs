@@ -109,7 +109,7 @@ impl Index {
         // A database joins the snapshot at its first read, so the store is read here and not
         // after the notes are judged.
         self.conn
-            .query_row("SELECT COUNT(*) FROM store.notes", [], |_| Ok(()))?;
+            .query_row("SELECT max(rowid) FROM store.notes", [], |_| Ok(()))?;
         let (mut ids, mut marked) = (HashMap::new(), HashSet::new());
         {
             let mut st = self
@@ -144,11 +144,11 @@ impl Index {
     }
 
     /// Whether a note is indexed from the bytes `hash` is of, left out or not.
-    pub fn has_read(&self, hash: &[u8]) -> anyhow::Result<bool> {
+    pub fn has_read(&self, path: &str, hash: &[u8]) -> anyhow::Result<bool> {
         let mut st = self
             .conn
-            .prepare("SELECT 1 FROM main.notes WHERE hash = ?1")?;
-        Ok(st.exists([hash])?)
+            .prepare_cached("SELECT 1 FROM main.notes WHERE path = ?1 AND hash = ?2")?;
+        Ok(st.exists(rusqlite::params![path, hash])?)
     }
 
     /// Whether a note left out holds the frontmatter id `id`.

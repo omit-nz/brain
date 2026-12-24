@@ -39,7 +39,14 @@ impl Open {
 
 /// `owner`'s kept notes of the last two weeks with a section headed open or waiting that nothing
 /// overtakes, newest first. Copies of an AI tool's memory are never read.
-pub fn notes(index: &Index, vault: &Vault, owner: &str, today: Date) -> anyhow::Result<Open> {
+/// With `judged`, one that reads as tagged no-ai now is left out, however it was indexed.
+pub fn notes(
+    index: &Index,
+    vault: &Vault,
+    owner: &str,
+    today: Date,
+    judged: bool,
+) -> anyhow::Result<Open> {
     let since = today.checked_sub(DAYS.days())?;
     let mut notes = index.written_since(owner, since, today)?;
     let mut unread = 0;
@@ -49,7 +56,10 @@ pub fn notes(index: &Index, vault: &Vault, owner: &str, today: Date) -> anyhow::
             return false;
         }
         match vault.read(path) {
-            Ok(text) => left_open(Split::parse(&text).body),
+            Ok(text) => {
+                let split = Split::parse(&text);
+                !(judged && brain_note::kept_from_ai(&split)) && left_open(split.body)
+            }
             Err(_) => {
                 // One gone since the index was made holds nothing any more.
                 let gone = matches!(vault.root.join(path).try_exists(), Ok(false));
@@ -75,4 +85,48 @@ fn left_open(body: &str) -> bool {
                     .any(|w| word.eq_ignore_ascii_case(w))
             })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use brain_platform::clock::{Clock as _, SystemClock};
+    use brain_platform::dirs::Dirs;
+    use brain_platform::fs::{Privacy, create_dir_private, write_atomic};
+
+    use super::*;
+    use crate::daemon;
+
+    /// The index passed the note before it was tagged: what is read now decides for an app.
+    #[test]
+    fn a_note_tagged_since_it_was_indexed_is_not_left_open_for_an_app() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join("vault");
+        let data = home.path().join("data");
+        create_dir_private(&root).unwrap();
+        create_dir_private(&data).unwrap();
+        let put = |text: &str| {
+            let name = Path::new("feed.md");
+            write_atomic(&root, name, text.as_bytes(), Privacy::Private).unwrap();
+        };
+        let clock = SystemClock;
+        let today = clock.today();
+        let note = format!("---\nowner: riley\ndate: {today}\n---\n# Feed\n\n## Open\n\nkelp\n");
+        put(&note);
+        let vault = Vault::open(&root).unwrap();
+        let dirs = Dirs {
+            config: home.path().join("config"),
+            data: data.clone(),
+            models: home.path().join("models"),
+            bin: home.path().join("bin"),
+        };
+        let mut index = daemon::writer_index(&dirs, &vault, clock.now()).unwrap();
+        index.reindex(&vault, clock.now()).unwrap();
+        let listed = |judged| {
+            let open = notes(&index, &vault, "riley", today, judged).unwrap();
+            open.notes.len()
+        };
+        assert_eq!(listed(true), 1);
+        put(&format!("{note}#no-ai\n"));
+        assert_eq!((listed(true), listed(false)), (0, 1));
+    }
 }

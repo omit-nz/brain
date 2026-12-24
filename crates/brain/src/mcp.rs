@@ -1015,14 +1015,14 @@ fn correction_may_be_unread(
             Entry::Note { rel, place } => match vault.read(&rel) {
                 Ok(raw) => {
                     let hash: [u8; 32] = Sha256::digest(&raw).into();
-                    if index.has_read(&hash)?
+                    if index.has_read(&brain_note::rel_key(&rel), &hash)?
                         || saved.contains(&hash)
                         || vault.never_searched(&rel, &raw).is_some()
                     {
                         continue;
                     }
                     let note = Note::parse(&rel, &raw, place);
-                    if note.supersedes.is_some() || note.corrects.is_some() {
+                    if note.supersedes.is_some_and(|s| !s.is_empty()) || note.corrects.is_some() {
                         return Ok(true);
                     }
                     continue;
@@ -1494,8 +1494,12 @@ impl Server {
                 &correction,
                 remote,
             )?;
-            if remote && let Ok(raw) = vault.read(Path::new(&w.rel)) {
-                s.state.saved().insert(Sha256::digest(&raw).into());
+            // The bytes written, so a hand edit since is not taken for the app's own, and a
+            // correction that is itself tagged is left to be judged.
+            if remote && !brain_note::kept_from_ai(&brain_note::Split::parse(&w.written)) {
+                s.state
+                    .saved()
+                    .insert(Sha256::digest(w.written.as_bytes()).into());
             }
             s.withdraw(&w);
             usage::count(
@@ -1601,7 +1605,7 @@ impl Server {
             let (vault, me) = s.current()?;
             let index = s.index_of(&vault)?;
             let due = index.due(&me, by)?;
-            let open = open::notes(&index, &vault, &me, today)?;
+            let open = open::notes(&index, &vault, &me, today, s.state.remote)?;
             let remote = s.state.remote;
             // A note gone from the disk cannot be read for its tag, so an app is told of none.
             let lost = if remote {

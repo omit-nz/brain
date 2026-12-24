@@ -59,7 +59,7 @@ const BODY: usize = 16 * 1024;
 
 const MCP_BODY: usize = 256 * 1024;
 
-/// MCP requests a minute for each access token.
+/// MCP requests a minute for each sign-in.
 const MCP_PER_MINUTE: u32 = 120;
 
 /// Connections open at once; one more is closed unanswered.
@@ -135,9 +135,11 @@ pub fn on(dirs: &Dirs, clock: Box<dyn Clock>, on: On) -> anyhow::Result<()> {
     for r in &on.redirects {
         anyhow::ensure!(
             redirect_allowed(r),
-            "{r} is not an https address an app can be sent back to: it needs a host name, and plain ASCII with no user name, query, #, white space, ;, comma or single quote"
+            "{r} is not an https address an app can be sent back to: it needs a host name, and only the characters a URI path takes, with no user name, query, #, ;, comma or single quote"
         );
-        redirects.push(r.clone());
+        if !redirects.contains(r) {
+            redirects.push(r.clone());
+        }
     }
     let Some(_held) = Lock::try_acquire(&dirs.data.join(LOCK))? else {
         anyhow::bail!("brain remote is already running; brain remote off stops it");
@@ -177,21 +179,33 @@ pub fn on(dirs: &Dirs, clock: Box<dyn Clock>, on: On) -> anyhow::Result<()> {
             port,
         ))))
         .with_context(|| format!("listening on 127.0.0.1:{port}"))?;
+    if let Some(ts) = &tailscale {
+        ts.idle()?;
+    }
     // Listened for before there is a child, so no signal ends brain and leaves it.
     let stop = {
         let _in_runtime = runtime.enter();
         brain_platform::stop::asked()?
     };
     let port = listener.local_addr()?.port();
+    let forwards = if tailscale.is_some() {
+        "Tailscale Funnel"
+    } else {
+        "your tunnel"
+    };
     let mut funnel = tailscale.map(|ts| ts.start(port)).transpose()?;
     let code = app.auth().pairing.code.clone();
     // No claim that it answers there: whether the tunnel carries it is not known here.
-    println!("brain's address is {}", app.resource);
-    println!(
-        "It listens on http://{}, where your tunnel forwards.",
+    // Written, never printed: a closed standard output must not panic with a Funnel up.
+    let mut out = std::io::stdout();
+    let _ = writeln!(out, "brain's address is {}", app.resource);
+    let _ = writeln!(
+        out,
+        "It listens on http://{}, where {forwards} forwards.",
         listener.local_addr()?
     );
-    println!(
+    let _ = writeln!(
+        out,
         "It serves {} for as long as this runs.",
         if app.writes {
             "search, due, capture and correct"
@@ -199,10 +213,14 @@ pub fn on(dirs: &Dirs, clock: Box<dyn Clock>, on: On) -> anyhow::Result<()> {
             "search and due, reading only"
         }
     );
-    println!("Add it as a custom connector in claude.ai.");
-    println!("Pairing code to type when it asks: {}", show_code(&code));
-    println!("Stop with Ctrl-C or brain remote off.");
-    let _ = std::io::stdout().flush();
+    let _ = writeln!(out, "Add it as a custom connector in claude.ai.");
+    let _ = writeln!(
+        out,
+        "Pairing code to type when it asks: {}",
+        show_code(&code)
+    );
+    let _ = writeln!(out, "Stop with Ctrl-C or brain remote off.");
+    let _ = out.flush();
     let served = runtime.block_on(serve(
         &listener,
         app.clone(),
@@ -211,13 +229,15 @@ pub fn on(dirs: &Dirs, clock: Box<dyn Clock>, on: On) -> anyhow::Result<()> {
         funnel.as_mut(),
     ));
     // Before a word is printed: the terminal may be what closed.
-    let left = funnel.and_then(Funnel::end);
+    let ended = funnel.map(Funnel::end);
     // Held until `Funnel::end` returns, so no other program takes the port while the Funnel goes
     // down. Where it returns a warning, the port is freed all the same.
-    drop(listener);
     // Waits for the calls still running, so what they record is there to be written.
     runtime.shutdown_timeout(stop_time());
     app.mcp.finish();
+    // Asked only now: where the system ends a stop early, the records are already written.
+    let left = ended.and_then(Ended::left);
+    drop(listener);
     brain_platform::fs::remove(&dirs.data.join(STOP))?;
     let mut out = std::io::stdout();
     let _ = writeln!(out, "brain is no longer reachable remotely.");
@@ -238,8 +258,10 @@ pub fn off(dirs: &Dirs) -> anyhow::Result<String> {
                 "brain remote did not stop within {} seconds; stop it where it runs",
                 OFF_WAIT.as_secs()
             );
-            // Each time round: an `on` that has just taken the lock removes what it finds.
-            write_atomic(&dirs.data, Path::new(STOP), b"stop\n", Privacy::Private)?;
+            // Looked at each time round: an `on` that has just taken the lock removes what it finds.
+            if !dirs.data.join(STOP).is_file() {
+                write_atomic(&dirs.data, Path::new(STOP), b"stop\n", Privacy::Private)?;
+            }
             std::thread::sleep(Duration::from_millis(50));
         }
         "brain is no longer reachable remotely."
@@ -270,7 +292,13 @@ struct Tailscale(PathBuf);
 impl Tailscale {
     fn find() -> anyhow::Result<Tailscale> {
         if let Some(named) = std::env::var_os("BRAIN_TAILSCALE") {
-            return Ok(Tailscale(PathBuf::from(named)));
+            let named = PathBuf::from(named);
+            anyhow::ensure!(
+                named.is_file(),
+                "Tailscale is not on this computer where BRAIN_TAILSCALE says: {}",
+                named.display()
+            );
+            return Ok(Tailscale(named));
         }
         let path = std::env::var_os("PATH").unwrap_or_default();
         Self::installed(Path::new(TAILSCALE_APP), &path)
@@ -279,7 +307,7 @@ impl Tailscale {
 
     fn installed(app: &Path, path: &OsStr) -> Option<Tailscale> {
         let on_path = std::env::split_paths(path)
-            .flat_map(|dir| [dir.join("tailscale"), dir.join("tailscale.exe")]);
+            .flat_map(|dir| [dir.join("tailscale.exe"), dir.join("tailscale")]);
         std::iter::once(app.to_path_buf())
             .chain(on_path)
             .find(|p| p.is_file())
@@ -322,11 +350,12 @@ impl Tailscale {
                 .map_err(|_| late())
         };
         let (out, err) = (said(out)?, said(err)?);
+        let why = if err.trim().is_empty() { &out } else { &err };
         anyhow::ensure!(
             status.success(),
             "tailscale {} failed: {}",
             args.join(" "),
-            err.trim()
+            why.trim()
         );
         Ok(out)
     }
@@ -345,10 +374,7 @@ impl Tailscale {
             .trim_end_matches('.')
             .to_ascii_lowercase();
         anyhow::ensure!(
-            !name.is_empty()
-                && name
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b".-".contains(&b)),
+            name.contains('.') && host_ok(&name),
             "Tailscale gave this computer no name; sign in to Tailscale and turn on MagicDNS and HTTPS"
         );
         Ok(name)
@@ -356,15 +382,15 @@ impl Tailscale {
 
     /// What Serve and Funnel hold on this computer, foreground sessions included.
     fn serving(&self) -> anyhow::Result<Value> {
-        serde_json::from_str(&self.run(&["funnel", "status", "--json"])?)
-            .context("tailscale funnel status --json did not answer in JSON")
+        let said = self.run(&["funnel", "status", "--json"])?;
+        match serde_json::from_str(&said) {
+            Ok(held @ (Value::Object(_) | Value::Null)) => Ok(held),
+            _ => anyhow::bail!("tailscale funnel status --json did not answer in JSON"),
+        }
     }
 
-    /// Funnel on 443, to brain's `port`, in the foreground: a child in brain's own process group,
-    /// so Ctrl-C and a closed terminal reach it too, and no reboot brings it back. Its standard
-    /// input is closed, so no prompt holds it; what it says is the person's to read. A Serve or
-    /// Funnel already there is left alone.
-    fn start(self, port: u16) -> anyhow::Result<Funnel> {
+    /// A Serve or Funnel already there is left alone.
+    fn idle(&self) -> anyhow::Result<()> {
         let held = self.serving()?;
         let busy = held.as_object().is_some_and(|o| {
             o.values().any(|v| {
@@ -376,6 +402,13 @@ impl Tailscale {
             !busy,
             "Tailscale already serves something on this computer, which brain leaves alone. If it is not yours, a tailscale funnel <port> process an earlier brain remote on left may hold it: end that process. Or name a tunnel of your own with --url"
         );
+        Ok(())
+    }
+
+    /// Funnel on 443, to brain's `port`, in the foreground: a child in brain's own process group,
+    /// so Ctrl-C and a closed terminal reach it too, and no reboot brings it back. Its standard
+    /// input is closed, so no prompt holds it; what it says is the person's to read.
+    fn start(self, port: u16) -> anyhow::Result<Funnel> {
         let child = Command::new(&self.0)
             .args(["funnel", &port.to_string()])
             .stdin(Stdio::null())
@@ -410,9 +443,26 @@ impl Funnel {
 
     /// Ends the child, then says what is left for the person to end: a `tailscale` that is a
     /// wrapper script can leave the client it started running.
-    fn end(self) -> Option<String> {
-        let (port, tailscale) = (self.port, Tailscale(self.tailscale.0.clone()));
+    fn end(self) -> Ended {
+        let ended = Ended {
+            port: self.port,
+            tailscale: Tailscale(self.tailscale.0.clone()),
+        };
         drop(self);
+        ended
+    }
+}
+
+/// A Funnel whose client has been ended.
+struct Ended {
+    port: u16,
+    tailscale: Tailscale,
+}
+
+impl Ended {
+    /// What is left for the person to end.
+    fn left(self) -> Option<String> {
+        let Ended { port, tailscale } = self;
         let until = Instant::now() + FUNNEL_GONE;
         loop {
             match tailscale.serving() {
@@ -455,10 +505,7 @@ fn origin_host(url: &str) -> anyhow::Result<String> {
     let host = rest.strip_suffix('/').unwrap_or(rest).to_ascii_lowercase();
     let host = host.strip_suffix(":443").unwrap_or(&host).to_string();
     anyhow::ensure!(
-        !host.is_empty()
-            && host
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b".-".contains(&b)),
+        host_ok(&host),
         "the address must be https:// and a host name only, with no port, path or query (claude.ai reaches port 443 alone)"
     );
     Ok(host)
@@ -482,8 +529,6 @@ fn origin_of(url: &str) -> Option<String> {
 /// are as that policy spells a source (CSP3, 2.3.1): a browser drops any other, an IPv6 address
 /// among them, and the sign-in could not come back.
 fn redirect_allowed(url: &str) -> bool {
-    let label =
-        |l: &str| !l.is_empty() && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
     // As written, since `origin_of` has dropped a `:443`; a leading zero is a port no browser's
     // origin names.
     let port = |p: &str| {
@@ -498,17 +543,29 @@ fn redirect_allowed(url: &str) -> bool {
         None => (written, None),
     };
     origin_of(url).is_some()
-        && name.strip_suffix('.').unwrap_or(name).split('.').all(label)
+        && host_ok(name.strip_suffix('.').unwrap_or(name))
         && at.is_none_or(port)
         && url
             .bytes()
-            .all(|b| b.is_ascii_graphic() && !b"?#;,'".contains(&b))
+            .all(|b| b.is_ascii_graphic() && !b"?#;,'\"<>\\^`{|}[]".contains(&b))
+}
+
+/// A host name: labels of letters, digits and `-`, none empty and none led or ended by `-`.
+fn host_ok(name: &str) -> bool {
+    name.split('.').all(|label| {
+        !label.is_empty()
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    })
 }
 
 /// The name a `Host` header gives, without its port.
 fn host_name(host: &str) -> &str {
     match host.rsplit_once(':') {
-        Some((name, port)) if port.bytes().all(|b| b.is_ascii_digit()) => name,
+        Some((name, port)) if port.parse::<u16>().is_ok() => name,
         _ => host,
     }
 }
@@ -528,6 +585,17 @@ struct App {
 }
 
 type Body = BoxBody<Bytes, Infallible>;
+
+/// The one value of a header: `Some(None)` where it is not sent, and `None` where it is sent twice
+/// or is not text, since judging the first of two would let the second pass unread.
+fn only<B>(req: &Request<B>, name: header::HeaderName) -> Option<Option<&str>> {
+    let mut all = req.headers().get_all(name).iter();
+    match (all.next(), all.next()) {
+        (None, _) => Some(None),
+        (Some(one), None) => one.to_str().ok().map(Some),
+        _ => None,
+    }
+}
 
 fn reply(status: StatusCode, content_type: &str, body: impl Into<Bytes>) -> Response<Body> {
     let mut r = Response::new(Full::new(body.into()).boxed());
@@ -559,10 +627,8 @@ fn too_many(wait: Duration) -> Response<Body> {
         "slow_down",
         "too many requests; wait and try again",
     );
-    r.headers_mut().insert(
-        header::RETRY_AFTER,
-        HeaderValue::from(wait.as_secs().max(1)),
-    );
+    r.headers_mut()
+        .insert(header::RETRY_AFTER, retry_after(wait));
     r
 }
 
@@ -574,6 +640,10 @@ fn bearer(headers: &mut header::HeaderMap) -> Option<String> {
     scheme
         .eq_ignore_ascii_case("bearer")
         .then(|| token.trim().to_string())
+}
+
+fn retry_after(wait: Duration) -> HeaderValue {
+    HeaderValue::from(wait.as_secs().max(1))
 }
 
 /// A refusal after which the connection is closed, since what is left of its body is unread.
@@ -632,11 +702,7 @@ impl App {
     /// The request names the public host or this computer, so a page that rebinds a name of its
     /// own to `127.0.0.1` reaches nothing.
     fn host_allowed<B>(&self, req: &Request<B>) -> bool {
-        let named = req
-            .headers()
-            .get(header::HOST)
-            .and_then(|h| h.to_str().ok());
-        named.is_some_and(|h| {
+        only(req, header::HOST).flatten().is_some_and(|h| {
             let name = host_name(h);
             self.hosts.iter().any(|a| a.eq_ignore_ascii_case(name))
         })
@@ -651,12 +717,9 @@ impl App {
         } else {
             &self.origins
         };
-        match req.headers().get(header::ORIGIN) {
-            None => true,
-            Some(o) => o
-                .to_str()
-                .is_ok_and(|o| allowed.iter().any(|a| a.eq_ignore_ascii_case(o))),
-        }
+        only(req, header::ORIGIN).is_some_and(|sent| {
+            sent.is_none_or(|o| allowed.iter().any(|a| a.eq_ignore_ascii_case(o)))
+        })
     }
 
     async fn route(self: Arc<Self>, req: Request<Incoming>) -> Response<Body> {
@@ -694,15 +757,15 @@ impl App {
     }
 
     fn unauthorized(&self, presented: bool) -> Response<Body> {
-        let mut r = oauth_error(
-            StatusCode::UNAUTHORIZED,
-            "invalid_token",
-            "sign in to brain first",
-        );
-        let error = if presented {
-            ", error=\"invalid_token\""
+        let said = "sign in to brain first";
+        // A request with no token is told no error code (RFC 6750, 3.1).
+        let (mut r, error) = if presented {
+            (
+                oauth_error(StatusCode::UNAUTHORIZED, "invalid_token", said),
+                ", error=\"invalid_token\"",
+            )
         } else {
-            ""
+            (reply(StatusCode::UNAUTHORIZED, "text/plain", said), "")
         };
         r.headers_mut().insert(
             header::WWW_AUTHENTICATE,
@@ -838,10 +901,10 @@ async fn serve(
             }
             _ = &mut asked => return Ok(()),
             _ = look.tick() => {
-                app.auth().run_out(Time::now());
                 if stop.is_file() {
                     return Ok(());
                 }
+                app.auth().run_out(Time::now());
                 if let Some(how) = funnel.as_mut().and_then(|f| f.ended()) {
                     // Ctrl-C reaches the child too, and it may be the first to end.
                     let pause = Duration::from_millis(250);
@@ -920,7 +983,9 @@ mod tests {
     #[test]
     fn off_waits_longer_than_a_stop_takes() {
         let funnel = FUNNEL_GONE + tailscale_time();
-        assert!(funnel + stop_time() + crate::calls::LAST_WAIT < OFF_WAIT);
+        // The look for a stop, and the look at the Funnel's end.
+        let polls = Duration::from_millis(250 + 100);
+        assert!(polls + funnel + stop_time() + crate::calls::LAST_WAIT < OFF_WAIT);
     }
 
     #[test]
@@ -937,6 +1002,12 @@ mod tests {
             "https://a.example/?k=v",
             "https://user@a.example",
             "https://",
+            "https://.",
+            "https://..",
+            "https://a..b",
+            "https://a.example.",
+            "https://-a.example",
+            "https://a-.example",
         ] {
             assert!(origin_host(bad).is_err(), "{bad}");
         }
@@ -1015,6 +1086,14 @@ mod tests {
             "https://app.example/cb;x",
             "https://app.example/cb,x",
             "https://app.example/cb\nx",
+            "https://app.example/cb\"x",
+            "https://app.example/<cb>",
+            "https://app.example/c\\b",
+            "https://app.example/c^b",
+            "https://app.example/c`b",
+            "https://app.example/{cb}",
+            "https://app.example/c|b",
+            "https://app.example/[cb]",
         ];
         let taken: Vec<_> = refused.iter().filter(|r| redirect_allowed(r)).collect();
         assert!(taken.is_empty(), "{taken:?}");
