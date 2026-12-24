@@ -34,8 +34,9 @@ static ESCAPE: LazyLock<Regex> = LazyLock::new(|| {
             r"&(shy|zwnj|zwj|nbsp|amp|apos);",
             r"\\([nrt/])",
             &format!("((?:{BYTE})+)"),
-            // A NUL as `printf` writes it, after the octal escapes, which start the same.
-            r"\\(?<nul>0)",
+            // An octal escape of one or two digits as `printf` writes it, after those of three,
+            // which start the same: a NUL or a control sign.
+            r"\\(?<short>0[0-7]?)",
         ]
         .join("|"),
     )
@@ -160,8 +161,9 @@ fn written_out(found: &Captures) -> String {
         }
         .to_string();
     }
-    if found.name("nul").is_some() {
-        return "\0".to_string();
+    if let Some(digits) = found.name("short") {
+        let code = u8::from_str_radix(digits.as_str(), 8).unwrap_or_default();
+        return char::from(code).to_string();
     }
     if let Some(run) = found.get(10) {
         return decode(&bytes(run.as_str()));
@@ -242,12 +244,22 @@ pub(crate) fn variants(text: &[u8]) -> Vec<Folded> {
         .or_else(|| text.strip_prefix(b"\xfe\xff"))
         .unwrap_or(text);
     let written = lines_of(text);
-    let bare = without_nul(lines_of(unmarked));
+    // With no NUL byte and no mark, the bare reading is the written one.
+    let differs = unmarked.len() < text.len() || text.contains(&0);
+    let bare = differs.then(|| without_nul(lines_of(unmarked)));
     let written_out = unescaped(&written);
-    let bare_out = unescaped(&bare);
-    let barer_out = without_marks(without_nul(bare_out.clone()));
+    let bare_out = bare.as_deref().map(unescaped);
+    let of_nul = bare_out.clone().unwrap_or_else(|| written_out.clone());
+    let barer_out = without_marks(without_nul(of_nul));
     let mut distinct: Vec<Vec<String>> = Vec::new();
-    for reading in [written, written_out, bare, bare_out, barer_out] {
+    let readings = [
+        Some(written),
+        Some(written_out),
+        bare,
+        bare_out,
+        Some(barer_out),
+    ];
+    for reading in readings.into_iter().flatten() {
         // Most texts read the same every way, and folding is what costs.
         if !distinct.contains(&reading) {
             distinct.push(reading);

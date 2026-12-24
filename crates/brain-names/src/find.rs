@@ -406,6 +406,15 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_short_octal_escape_is_read_whole() {
+        let written = [r"Zor\00blat", r"Zor\0blat"];
+        assert_in("Zorblat", Edge::Word, &written, &[]);
+        // A control sign parts two words, as the same byte written raw does.
+        assert_in("Zorb Holdings", Edge::Word, &[r"Zorb\07Holdings"], &[]);
+        assert_in("Zorb7", Edge::Word, &[], &[r"Zorb\07"]);
+    }
+
+    #[test]
     fn a_byte_order_mark_written_as_escapes_runs_on_into_no_word() {
         let written = r"b'\xff\xfeZ\x00o\x00r\x00b\x00'";
         assert_in("Zorb", Edge::Word, &[written], &[]);
