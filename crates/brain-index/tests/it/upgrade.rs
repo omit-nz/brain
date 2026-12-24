@@ -2366,6 +2366,27 @@ fn a_lost_hours_record_is_restored_with_hours_still_off() {
     assert!(notice(&f, store::FENCE_LOSS));
 }
 
+/// The run after a cut one sees the loss again, so it does not take the sharing that `store.db`
+/// still records for what the person chose since.
+#[test]
+fn a_cut_start_after_a_lost_record_leaves_sharing_off() {
+    let f = Fixture::new();
+    released(&f, "0.9.0");
+    Connection::open(data_file(&f, files::STORE))
+        .unwrap()
+        .execute("UPDATE vaults SET shared_folder = 'work'", [])
+        .unwrap();
+    daily_copy(&f, files::HOURS, files::HOURS_COPIES, 3);
+    fs::write(data_file(&f, files::HOURS_MADE), "").unwrap();
+    lose(&f, files::HOURS);
+
+    cut_in(&f, "upgrade::start_child", "stub:store.db");
+    assert!(!fold::is_stub(&data_file(&f, files::STORE)));
+    start(&f);
+
+    assert_failed_closed(&f, "a cut run");
+}
+
 /// A store another holds cannot be read, which is not a store that holds nothing: the start
 /// fails and makes no `brain.db` from the vault over it. With no marker and no copies, nothing
 /// reads the store before the start asks whether it holds a record.
