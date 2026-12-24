@@ -1,5 +1,6 @@
 use std::sync::LazyLock;
 
+use crate::percent::{self, percent};
 use regex::{Captures, Regex};
 use unicode_normalization::UnicodeNormalization;
 use unicode_normalization::char::{decompose_compatible, is_combining_mark};
@@ -15,13 +16,6 @@ pub static UNSEEN: LazyLock<Regex> =
 /// word.
 static ACCENTED: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"[\p{Latin}\p{Greek}\p{Cyrillic}]").expect("a fixed pattern"));
-
-/// One byte as a percent escape. A macro, so `BYTE` can be built from it.
-macro_rules! percent {
-    () => {
-        "%([0-9a-fA-F]{2})"
-    };
-}
 
 /// One byte written as an escape: hex, octal or percent.
 const BYTE: &str = concat!(r"\\x([0-9a-fA-F]{2})|\\([0-3][0-7]{2})|", percent!());
@@ -49,10 +43,6 @@ static ESCAPE: LazyLock<Regex> = LazyLock::new(|| {
     )
     .expect("a fixed pattern")
 });
-
-/// A run of percent escapes, as a web address writes its bytes.
-static PERCENT: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(concat!("(?:", percent!(), ")+")).expect("a fixed pattern"));
 
 /// `ESCAPE`, with two backslashes read as the one they write. It reads `\\u006f` as text, so it is a
 /// reading beside the other, not in its place.
@@ -143,7 +133,7 @@ pub fn plain_letter(c: char) -> Option<&'static str> {
 }
 
 /// Valid UTF-8 as it is, and every other byte as Latin-1.
-fn decode(bytes: &[u8]) -> String {
+pub(crate) fn decode(bytes: &[u8]) -> String {
     let mut text = String::with_capacity(bytes.len());
     for chunk in bytes.utf8_chunks() {
         text.push_str(chunk.valid());
@@ -197,7 +187,7 @@ fn written_out(found: &Captures) -> String {
 }
 
 /// The bytes a run of byte escapes writes.
-fn bytes(run: &str) -> Vec<u8> {
+pub(crate) fn bytes(run: &str) -> Vec<u8> {
     BYTES
         .captures_iter(run)
         .filter_map(|byte| {
@@ -225,41 +215,13 @@ fn lines_of(bytes: &[u8]) -> Vec<String> {
     bytes.split(|&b| b == b'\n').map(decode).collect()
 }
 
-/// The lines after each of up to `rounds` more readings of their percent escapes, an address inside
-/// an address being written so. With `apart`, a byte that is not UTF-8 is a space, not the Latin-1
-/// letter that would run on into the word beside it.
-fn percent_rounds(lines: &[String], rounds: usize, apart: bool) -> Vec<Vec<String>> {
-    let read = |run: &Captures| {
-        let bytes = bytes(&run[0]);
-        if apart {
-            String::from_utf8_lossy(&bytes).replace('\u{fffd}', " ")
-        } else {
-            decode(&bytes)
-        }
-    };
-    let mut out: Vec<Vec<String>> = Vec::new();
-    let mut from = lines.to_vec();
-    for _ in 0..rounds {
-        if !from.iter().any(|line| PERCENT.is_match(line)) {
-            break;
-        }
-        for line in &mut from {
-            *line = PERCENT.replace_all(line, read).into_owned();
-        }
-        // A NUL read here parts two words in one reading and is gone from the other.
-        out.push(from.clone());
-        out.push(without_nul(from.clone()));
-    }
-    out
-}
-
 /// The lines with their escapes written out once, as `escape` finds them.
 fn unescaped(lines: &[String], escape: &Regex) -> Vec<String> {
     let write_out = |line: &String| escape.replace_all(line, written_out).into_owned();
     lines.iter().map(write_out).collect()
 }
 
-fn without_nul(mut lines: Vec<String>) -> Vec<String> {
+pub(crate) fn without_nul(mut lines: Vec<String>) -> Vec<String> {
     for line in &mut lines {
         if line.contains('\0') {
             *line = line.replace('\0', "");
@@ -269,7 +231,7 @@ fn without_nul(mut lines: Vec<String>) -> Vec<String> {
 }
 
 /// The lines with a byte order mark that was written as escapes, decoded as Latin-1, made a space.
-fn without_marks(mut lines: Vec<String>) -> Vec<String> {
+pub(crate) fn without_marks(mut lines: Vec<String>) -> Vec<String> {
     for line in &mut lines {
         for mark in ["\u{ff}\u{fe}", "\u{fe}\u{ff}"] {
             if line.contains(mark) {
@@ -297,15 +259,13 @@ pub(crate) fn variants(text: &[u8]) -> Vec<Folded> {
     let written_out = unescaped(&written, &ESCAPE);
     let bare_out = bare.as_deref().map(|lines| unescaped(lines, &ESCAPE));
     let of_nul = bare_out.clone().unwrap_or_else(|| written_out.clone());
-    let barer_out = without_marks(without_nul(of_nul));
+    let barer_out = without_marks(without_nul(of_nul.clone()));
     let plainest = bare.as_ref().unwrap_or(&written);
     let paired = plainest
         .iter()
         .any(|line| line.contains(r"\\"))
         .then(|| without_marks(without_nul(unescaped(plainest, &PAIRED))));
-    // `barer_out` has read the percent escapes once, and `plainest` not at all.
-    let deeper = percent_rounds(&barer_out, 2, false);
-    let apart = percent_rounds(plainest, 3, true);
+    let deeper = percent::deeper(&of_nul, plainest);
     let mut distinct: Vec<Vec<String>> = Vec::new();
     let readings = [
         Some(written),
@@ -315,7 +275,7 @@ pub(crate) fn variants(text: &[u8]) -> Vec<Folded> {
         Some(barer_out),
         paired,
     ];
-    for reading in readings.into_iter().flatten().chain(deeper).chain(apart) {
+    for reading in readings.into_iter().flatten().chain(deeper) {
         // Most texts read the same every way, and folding is what costs.
         if !distinct.contains(&reading) {
             distinct.push(reading);

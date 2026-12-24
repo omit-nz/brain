@@ -8,6 +8,7 @@ mod git;
 mod legacy;
 mod list;
 mod paths;
+mod percent;
 mod records;
 mod seen;
 mod sources;

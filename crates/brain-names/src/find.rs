@@ -202,45 +202,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_name_in_a_web_address_is_matched() {
-        let list = "Zorblat Widgets\nQ.V.\nCr\u{e8}me Brillo\nDeca Voss";
-        for edge in [Edge::Word, Edge::Inside] {
-            assert_in(
-                list,
-                edge,
-                &[
-                    "https:example.com?q=1&query=Zorblat%20Widgets",
-                    "q=zorblat+widgets",
-                    "q=zorblat%2Dwidgets",
-                    "q=zorblat%5fwidgets",
-                    "to=%2Fa%3Fq%3Dzorblat%2520widgets",
-                    "q=zorblat%252520widgets",
-                    "body=zorblat%0D%0Awidgets",
-                    "q=%7Aorblat%20widget%73",
-                    "q=CR%C3%88ME%20brillo",
-                    "q=zorblat%FF%20widgets",
-                    "q=zorblat%2525FF%252520widgets",
-                    "q=Q%20V",
-                    "100%Deca Voss",
-                    "q=5%25Deca%20Voss",
-                    "q=cr%E8me%20brillo",
-                    "q=cr%2525E8me%2520brillo",
-                    "q=zorb%00lat%20widgets",
-                    "q=zorb%2500lat%2520widgets",
-                    "q=a%2500zorblat%2520widgets",
-                    "q=a%252500zorblat%252520widgets",
-                ],
-                &[
-                    "q=zorblat%20and%20widgets",
-                    "q=zorblat%61widgets",
-                    "q=zorblat%25252520widgets",
-                    "50% of 0%25 %zz %",
-                ],
-            );
-        }
-    }
-
-    #[test]
     fn a_name_wrapped_in_quoted_lines_is_matched() {
         assert_in(
             "Zorblat Widgets",
