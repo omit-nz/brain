@@ -34,6 +34,16 @@ pub struct Upgraded {
     pub vectors_kept: usize,
 }
 
+impl std::fmt::Display for Upgraded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // A run that found the store already made counted no notes, and claims none.
+        if self.records > 0 {
+            write!(f, "{} notes, {} ids kept, ", self.records, self.ids_kept)?;
+        }
+        write!(f, "{} vectors kept", self.vectors_kept)
+    }
+}
+
 /// A namespace another part of brain keeps in `files::BRAIN` or `files::CACHE`, which a writer's
 /// start brings up to date with the rest.
 pub struct ExtraFold<'a> {
@@ -266,26 +276,28 @@ fn restore_legacy(data: &Path, record: &fold::Legacy<'_>, now: Timestamp) -> any
                 if record.file == files::STORE {
                     store::mark_restored(conn, copy_day, today)?;
                 }
+                // Before the copy is in place: a run cut after that finds a file that reads,
+                // and the mark is its only word of the loss.
+                marked(format!("{}{copy_day}", fold::RESTORED_FROM).as_bytes())?;
                 Ok(())
             })?
         }
         None => Restored::Fresh,
     };
+    abort_at("legacy-sealed");
     // The mark says what came back, so the fold tells it.
-    let said = match restored {
+    match restored {
         Restored::FromCopy(day) => {
             eprintln!("brain restored {} from its copy of {day}", record.file);
-            format!("{}{day}", fold::RESTORED_FROM)
         }
         Restored::Fresh => {
             eprintln!(
                 "brain could not bring back {}, which an earlier release wrote",
                 record.file
             );
-            fold::RESTORED_NONE.to_owned()
+            marked(fold::RESTORED_NONE.as_bytes())?;
         }
-    };
-    marked(said.as_bytes())?;
+    }
     abort_at("legacy-restored");
     Ok(())
 }

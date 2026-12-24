@@ -96,6 +96,11 @@ pub fn running(dirs: &Dirs) -> bool {
     Lock::is_held(&dirs.data.join(brain_index::files::DAEMON_LOCK))
 }
 
+/// Whether a daemon's process is there, serving or between tries of a start that fails.
+pub fn alive(dirs: &Dirs) -> bool {
+    Lock::is_held(&dirs.data.join(brain_index::files::DAEMON_START_LOCK))
+}
+
 /// The line a pass prints, and `brain index` too.
 pub fn summary(r: &Reindexed) -> String {
     format!(
@@ -371,10 +376,7 @@ pub fn writer_index(dirs: &Dirs, vault: &Vault, now: jiff::Timestamp) -> anyhow:
             legacy: Some(brain_reflex::LEGACY),
         }],
     )? {
-        eprintln!(
-            "brain upgraded its record of your notes: {} notes, {} ids kept, {} vectors kept",
-            u.records, u.ids_kept, u.vectors_kept
-        );
+        eprintln!("brain upgraded its record of your notes: {u}");
     }
     Index::open(&dirs.data)
 }
@@ -551,13 +553,19 @@ fn serve(
         eprintln!("waiting for another brain writer to finish");
         Ok(Lock::acquire(path)?)
     };
+    if alive(dirs) {
+        eprintln!(
+            "a brain daemon is already running here; if it has not started, its output says why"
+        );
+    }
     // The daemon's own first: it runs while it waits for the writer's.
     let _one = wait_for(&dirs.data.join(brain_index::files::DAEMON_START_LOCK))?;
-    // A dead daemon's socket, beside a held lock, reads as a daemon busy for as long as this one
-    // serves nothing, the wait for another writer too. Only this lock's holder serves one.
-    let _ = ipc::clear(&dirs.data);
     // Running from here, waiting for another writer too, until a start fails.
     let mut daemon = Some(wait_for(&dirs.data.join(brain_index::files::DAEMON_LOCK))?);
+    // A dead daemon's socket, beside a held lock, reads as a daemon busy for as long as this one
+    // serves nothing, the wait for another writer too. Only the holder of `daemon.lock` serves
+    // one, of this release or of one with no `daemon-start.lock`.
+    let _ = ipc::clear(&dirs.data);
     let mut lock = Some(wait_for(&writer_lock(dirs))?);
     // A vault on a disk not yet mounted at login is waited for, not exited on, so launchd never
     // restarts the daemon into the same failure every few seconds.

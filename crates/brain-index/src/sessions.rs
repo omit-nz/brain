@@ -368,9 +368,9 @@ impl Sessions {
         set_meta(&self.truth, "days", &days.clamp(least, most).to_string())
     }
 
-    pub fn set_agents(&mut self, agents: bool) -> anyhow::Result<()> {
-        self.fence(|tx| set_meta(tx, "agents", flag(agents)))?;
-        Ok(())
+    /// Unticking drops what agents said, from the words and every kept store.
+    pub fn set_agents(&mut self, agents: bool) -> anyhow::Result<Removed> {
+        self.fence(|tx| set_meta(tx, "agents", flag(agents)))
     }
 
     /// Every change to what keeps a session from being read. `brain.db`'s write lock is had
@@ -833,11 +833,6 @@ impl Sessions {
     /// The folders left out.
     pub fn skipped(&self) -> anyhow::Result<Vec<PathBuf>> {
         skips(&self.truth)
-    }
-
-    /// Drops what agents said.
-    pub fn drop_agents(&mut self) -> anyhow::Result<Removed> {
-        self.removal(|tx| ids(tx, "SELECT id FROM session_exchanges WHERE agent = ?1", [1]))
     }
 
     /// Takes out the exchanges `chosen` names in one transaction, leaving no bytes of them.
@@ -1363,6 +1358,8 @@ struct Refusals {
     oldest: Timestamp,
     skips: Vec<PathBuf>,
     days: Vec<(Date, Date, String)>,
+    /// Agents were unticked. Never ticked and a record that was lost say nothing.
+    unticked: bool,
 }
 
 impl Refusals {
@@ -1386,6 +1383,7 @@ impl Refusals {
             oldest,
             skips: skips(truth)?,
             days: ranges,
+            unticked: meta(truth, "agents")?.as_deref() == Some("0"),
         })
     }
 
@@ -1407,7 +1405,7 @@ impl Refusals {
             [],
             |r| r.get(0),
         )?;
-        Ok(!tombstoned && self.skips.is_empty())
+        Ok(!tombstoned && self.skips.is_empty() && !self.unticked)
     }
 
     fn refuse(&self, truth: &Connection, exchange: &Exchange) -> anyhow::Result<bool> {
@@ -1467,11 +1465,12 @@ impl Refusals {
             [],
             |r| r.get(0),
         )? && self.skips.is_empty()
+            && !self.unticked
         {
             return Ok(out);
         }
         let mut st = conn.prepare(&format!(
-            "SELECT id, ifnull(cwd, ''), at, until, session FROM {prefix}exchanges"
+            "SELECT id, ifnull(cwd, ''), at, until, session, agent FROM {prefix}exchanges"
         ))?;
         let mut held = conn.prepare(&format!(
             "SELECT record FROM {prefix}records WHERE exchange = ?1"
@@ -1494,7 +1493,9 @@ impl Refusals {
                 .query_map([id], |r| r.get(0))?
                 .collect::<Result<Vec<String>, _>>()?;
             let cwd: String = row.get(1)?;
-            if self.fenced(truth, &cwd, (time(2)?, time(3)?), &sessions, &records)? {
+            if (self.unticked && row.get(5)?)
+                || self.fenced(truth, &cwd, (time(2)?, time(3)?), &sessions, &records)?
+            {
                 out.push(id);
             }
         }

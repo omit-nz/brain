@@ -671,7 +671,7 @@ fn agent_rows_give_no_title_and_drop_apart() {
         vec![ex("u1", "s1", 20, "glaze question")],
         vec![("s1".into(), "Glazes".into(), 0)],
     );
-    assert_eq!(t.s.drop_agents().unwrap().exchanges, 1);
+    assert_eq!(t.s.set_agents(false).unwrap().exchanges, 1);
     let left = t.find("glaze");
     assert_eq!(left.len(), 1);
     assert_eq!(left[0].title.as_deref(), Some("Glazes"));
@@ -691,7 +691,7 @@ fn a_repeated_drop_of_agents_still_says_the_log_is_kept() {
         .unwrap();
 
     for (attempt, dropped) in [("first", 1), ("again", 0)] {
-        let gone = t.s.drop_agents().unwrap();
+        let gone = t.s.set_agents(false).unwrap();
         assert_eq!(
             (gone.exchanges, gone.log_kept),
             (dropped, true),
@@ -701,8 +701,80 @@ fn a_repeated_drop_of_agents_still_says_the_log_is_kept() {
     }
 
     drop(reader);
-    assert!(!t.s.drop_agents().unwrap().log_kept);
+    assert!(!t.s.set_agents(false).unwrap().log_kept);
     assert!(!t.holds("qzvx7word"));
+}
+
+fn said_by_agent(t: &mut Store) {
+    t.s.set_agents(true).unwrap();
+    let mut said = ex("a1", "s1", 20, "glaze briefing for an agent");
+    said.agent = true;
+    let read = Parsed {
+        exchanges: vec![said],
+        agents: true,
+        ..Parsed::default()
+    };
+    t.s.take_file(Path::new("agent.jsonl"), (1, 1), &read)
+        .unwrap();
+}
+
+#[test]
+fn the_cut_untick_child() {
+    if let Ok(data) = std::env::var("BRAIN_TEST_UNTICK_CRASH") {
+        let mut s = Sessions::open(Path::new(&data), at(28), "1").unwrap();
+        s.set_agents(false).unwrap();
+    }
+}
+
+/// The untick and the words it drops are two files, so a cut between them is finished by the
+/// next open and no later command.
+#[test]
+fn an_untick_cut_once_recorded_still_drops_what_agents_said() {
+    let mut t = Store::new();
+    t.take("a.jsonl", vec![ex("u1", "s1", 20, "glaze question")]);
+    said_by_agent(&mut t);
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["sessions::the_cut_untick_child", "--exact"])
+        .env("BRAIN_TEST_UNTICK_CRASH", t.path())
+        .env("BRAIN_TEST_ABORT_AT", "fence-committed")
+        .status()
+        .unwrap();
+    assert!(!status.success(), "the child did not stop at the gate");
+    assert_eq!(t.find("glaze").len(), 2, "cut too late");
+
+    let again = Sessions::open(&t.path(), at(28), "1").unwrap();
+
+    let left = again.search("glaze", 10, None, None).unwrap();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].text, "glaze question");
+}
+
+#[test]
+fn unticking_agents_takes_their_words_out_of_a_kept_store() {
+    let mut t = Store::new();
+    said_by_agent(&mut t);
+    let aside = t.path().join(ASIDE);
+    t.s.set_aside(&aside).unwrap();
+    let held = "SELECT count(*) FROM session_exchanges";
+    assert_eq!(count(&t.path(), ASIDE, held), 1);
+
+    t.s.set_agents(false).unwrap();
+
+    assert_eq!(count(&t.path(), ASIDE, held), 0);
+    assert!(!t.holds("briefing"));
+}
+
+/// A record that was lost says nothing of agents, which is not an untick.
+#[test]
+fn what_agents_said_stays_until_they_are_unticked() {
+    let mut t = Store::new();
+    let mut said = ex("a1", "s1", 20, "glaze briefing for an agent");
+    said.agent = true;
+    t.take("s1/agent.jsonl", vec![said]);
+
+    t.s.skip(Path::new("/elsewhere")).unwrap();
+
+    assert_eq!(t.find("glaze").len(), 1);
 }
 
 /// What agents said is read under one choice and written under the same, or not at all.

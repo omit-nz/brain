@@ -16,7 +16,7 @@ use brain_platform::fs::{Lock, create_dir_private, is_link};
 use crate::cli::{self, Switch};
 use crate::config::{Config, REVIEW_RANGE, review_range};
 use crate::connect;
-use crate::daemon::writer_lock;
+use crate::daemon::{self, writer_lock};
 use crate::import;
 use crate::offer;
 use crate::out::terminal;
@@ -267,7 +267,7 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
         ))
     );
     // Asked first: a daemon started below takes the lock itself.
-    let writing = Lock::is_held(&writer_lock(dirs));
+    let writing = Lock::is_held(&writer_lock(dirs)) || daemon::alive(dirs);
     // A brain that already had a config may have a daemon the person stopped.
     let restarted = if before.is_none() {
         cli::start_daemon(dirs);
