@@ -26,6 +26,7 @@ mod mcp;
 mod meetings;
 mod memory_trim;
 mod misses;
+mod names;
 mod offer;
 mod people_cli;
 mod post_write;
