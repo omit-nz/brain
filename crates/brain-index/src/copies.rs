@@ -2,6 +2,7 @@
 //! shared by brain's durable record files.
 
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
@@ -177,6 +178,17 @@ pub fn set_aside(data: &Path, file: &str) -> Vec<String> {
         .collect();
     names.sort();
     names
+}
+
+/// Whether anything of `file` is set aside in `data`, a log that had no file to go with included.
+pub fn left_aside(data: &Path, file: &str) -> io::Result<bool> {
+    let prefix = aside_prefix(file);
+    for entry in fs::read_dir(data)? {
+        if entry?.file_name().to_string_lossy().starts_with(&prefix) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Puts the highest numbered copy in `spec.dir` that reads whole in place of `spec.file`, migrated
