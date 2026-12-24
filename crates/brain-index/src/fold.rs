@@ -169,8 +169,8 @@ fn fold(
     // Every lock is taken before the first copy, so a busy file leaves nothing behind.
     let mut sources = Vec::new();
     let mut unreadable = Vec::new();
-    // Folded and stubbed by an earlier run: the newest copy of the words is the current one.
-    let mut words_stubbed = false;
+    // Whether the stub stands at the words' name, as the look below found it.
+    let mut words_stub = false;
     for l in legacy {
         let path = data.join(l.file);
         if damaged(data, &path)? {
@@ -188,20 +188,19 @@ fn fold(
         };
         match found(&conn).with_context(|| format!("reading {}", path.display()))? {
             Found::Records => sources.push((l, Some(conn))),
-            Found::Stub
-                if !folded.iter().any(|f| f == l.file) && has_records(&archive, l.file)? =>
-            {
-                sources.push((l, None));
-            }
             Found::Stub => {
-                words_stubbed |= l.file == files::TRANSCRIPTS && folded.iter().any(|f| f == l.file);
+                words_stub |= l.file == files::TRANSCRIPTS;
+                if !folded.iter().any(|f| f == l.file) && has_records(&archive, l.file)? {
+                    sources.push((l, None));
+                }
             }
             Found::Nothing => {}
         }
     }
-    // In an upgraded folder only an earlier release, or a hand, leaves anything but the stub at
-    // the words' name, nothing included: a reset cut short there leaves no file at all.
-    let ran = upgraded && archive.is_dir() && !is_stub(&data.join(files::TRANSCRIPTS));
+    // Once an upgrade has begun, finished or not, only an earlier release, or a hand, leaves
+    // anything but the stub at the words' name, nothing included: a reset cut short there leaves
+    // no file at all.
+    let ran = archive.is_dir() && !words_stub;
     // A record found gone, whether or not a copy took its place.
     let gone = legacy
         .iter()
@@ -316,23 +315,18 @@ fn fold(
     }
     // Whether `cache.db` has yet to be given what the copies hold.
     let words_owed = meta(&tx, "legacy_folded")?.is_none();
-    // Unreadable, or gone while the words are still owed: what it held is not to be had, and
-    // the copy taken next is an older one. Only an earlier release writes a `transcripts.db`
-    // after the upgrade, what it reset is recorded nowhere, and that copy may be from before
-    // the reset.
-    let no_store = (unreadable.iter().any(|l| l.file == files::TRANSCRIPTS)
-        || (words_owed
-            && !words_stubbed
-            && !sources
-                .iter()
-                .any(|(l, lock)| l.file == files::TRANSCRIPTS && lock.is_some())))
-        && !is_stub(&data.join(files::TRANSCRIPTS));
-    if no_store && newest(&archive, files::TRANSCRIPTS)?.is_some() {
-        sessions::fence_reset(&tx, now)?;
-    }
     let live = sources
         .iter()
         .any(|(l, lock)| l.file == files::TRANSCRIPTS && lock.is_some());
+    // No stub and no records at the words' name, where an earlier release ran, the words are
+    // still owed or the file cannot be read: what it held is not to be had. What that release
+    // reset is recorded nowhere, and the newest copy may be from before the reset.
+    let no_store = !words_stub
+        && !live
+        && (ran || words_owed || unreadable.iter().any(|l| l.file == files::TRANSCRIPTS));
+    if no_store && newest(&archive, files::TRANSCRIPTS)?.is_some() {
+        sessions::fence_reset(&tx, now)?;
+    }
     let aside = if ran || live || no_store {
         sessions::copy_words_aside(data, now)?
     } else {

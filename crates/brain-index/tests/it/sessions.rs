@@ -1572,6 +1572,99 @@ fn a_delete_by_days_refuses_a_copy_of_words_only_set_aside() {
     );
 }
 
+/// Leaves each of `indexes` of the database at `path` reading an empty tree, the rows as they
+/// were.
+fn stale(path: &Path, indexes: &[&str]) {
+    let c = Connection::open(path).unwrap();
+    for (n, index) in indexes.iter().enumerate() {
+        c.execute_batch(&format!(
+            "CREATE TABLE bare{n}(x); INSERT INTO bare{n} VALUES ('other');
+             CREATE INDEX bare{n}_x ON bare{n}(x);
+             PRAGMA writable_schema = ON;
+             UPDATE sqlite_master SET rootpage =
+                 (SELECT sum(rootpage) FROM sqlite_master WHERE name IN ('{index}', 'bare{n}_x'))
+                 - rootpage
+             WHERE name IN ('{index}', 'bare{n}_x');
+             PRAGMA writable_schema = RESET;"
+        ))
+        .unwrap();
+    }
+}
+
+/// An index of a store set aside that is out of step with its rows hides nothing from a count,
+/// which also says whose traces and hook files a delete clears.
+#[test]
+fn a_delete_counts_past_a_stale_index_of_a_store_set_aside() {
+    let mut t = Store::new();
+    t.take("fork.jsonl", vec![ex("u1", "s2", 20, "glaze shelf")]);
+    t.take("a.jsonl", vec![ex("u1", "s1", 20, "glaze shelf")]);
+    let aside = t.path().join(ASIDE);
+    t.s.set_aside(&aside).unwrap();
+    stale(
+        &aside,
+        &[
+            "sqlite_autoindex_session_seen_1",
+            "session_seen_session",
+            "sqlite_autoindex_session_records_1",
+        ],
+    );
+    // Statistics that call the index of `seen` the smaller read, so SQLite takes it unless told
+    // not to.
+    Connection::open(&aside)
+        .unwrap()
+        .execute_batch(
+            "ANALYZE sqlite_master;
+             INSERT INTO sqlite_stat1 VALUES
+                 ('session_seen', 'sqlite_autoindex_session_seen_1', '1000 2 1 sz=2'),
+                 ('session_seen', NULL, '1000 sz=200');",
+        )
+        .unwrap();
+    let both: Vec<String> = vec!["s1".into(), "s2".into()];
+
+    for (session, records) in [("s1", None), ("s2", None), ("s9", Some("u1"))] {
+        let gone = records.map(String::from).into_iter().collect();
+        let seen = t.s.preview(&Which::Session(session.into()), &gone).unwrap();
+        assert_eq!(
+            (seen.exchanges, &seen.sessions),
+            (1, &both),
+            "{session} {records:?}"
+        );
+    }
+    let gone =
+        t.s.delete(&Which::Session("s1".into()), &Default::default(), at(28))
+            .unwrap();
+    assert_eq!((gone.exchanges, &gone.sessions), (1, &both));
+}
+
+/// A damaged store set aside, which stops no delete, does not hide a kept one that does.
+#[test]
+fn a_preview_names_a_held_kept_store_beside_a_damaged_one_set_aside() {
+    let mut t = Store::new();
+    t.take("a.jsonl", vec![ex("u1", "s1", 20, "glaze shelf")]);
+    fs::write(t.path().join(ASIDE), "not a database ".repeat(400)).unwrap();
+    let archive = t.path().join(files::LEGACY_ARCHIVE);
+    fs::create_dir(&archive).unwrap();
+    let kept = archive.join(format!("{}.1", files::TRANSCRIPTS));
+    let held = Connection::open(&kept).unwrap();
+    held.execute_batch(
+        "CREATE TABLE seen(exchange INTEGER, session TEXT);
+         CREATE TABLE records(exchange INTEGER, record TEXT);
+         PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE; COMMIT",
+    )
+    .unwrap();
+    let which = Which::Session("s1".into());
+
+    let seen = t.s.preview(&which, &Default::default()).unwrap();
+
+    let kept = kept.display().to_string();
+    assert!(
+        seen.unread.len() == 2 && seen.unread.iter().any(|u| u.contains(&kept)),
+        "{:?}",
+        seen.unread
+    );
+    assert!(t.s.delete(&which, &Default::default(), at(28)).is_err());
+}
+
 /// A delete changes no file through a link, so it neither counts one nor says it took from it.
 #[cfg(unix)]
 #[test]

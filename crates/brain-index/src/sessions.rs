@@ -707,11 +707,13 @@ impl Sessions {
         let mut records = gone.clone();
         let kept = kept_records(&self.data, which, &mut records);
         let mut out = self.named(which, &mut records)?.1;
-        // What stops a delete is said here, where no store is named for it.
-        if let Err(e) = kept
-            && out.unread.is_empty()
-        {
-            out.unread.push(format!("something it keeps ({e:#})"));
+        // What stops a delete is said here, unless the store it names is already listed.
+        if let Err(e) = kept {
+            let said = format!("{e:#}");
+            let listed = |name: &String| said.contains(&self.data.join(name).display().to_string());
+            if !out.unread.iter().any(listed) {
+                out.unread.push(format!("something it keeps ({said})"));
+            }
         }
         Ok(out)
     }
@@ -1165,11 +1167,20 @@ pub(crate) fn copy_words_aside(
     let conn = db::open(&cache, CACHE_SESSIONS_MIGRATIONS, db::Durability::Full)?;
     let day = now.to_zoned(TimeZone::system()).date();
     let name = format!("transcripts-set-aside-{day}.db");
+    // A log left beside a removed store's name is kept as it is: SQLite would take it for the new
+    // store's own.
+    let logged = |name: &Path| {
+        ["-wal", "-shm", "-journal"].iter().any(|end| {
+            let mut log = data.join(name).into_os_string();
+            log.push(end);
+            std::fs::symlink_metadata(log).is_ok()
+        })
+    };
     let aside = data.join(fs::archive_name(
         data,
         Path::new(&name),
         Path::new(""),
-        |_| false,
+        logged,
     ));
     let copied =
         db::open(&aside, CACHE_SESSIONS_MIGRATIONS, db::Durability::Full).and_then(|made| {
@@ -1861,7 +1872,9 @@ fn holding(
     if records.is_empty() {
         return Ok(out);
     }
-    let mut st = conn.prepare(&format!("SELECT exchange, record FROM {prefix}records"))?;
+    let mut st = conn.prepare(&format!(
+        "SELECT exchange, record FROM {prefix}records NOT INDEXED"
+    ))?;
     let mut rows = st.query([])?;
     while let Some(row) = rows.next()? {
         if records.contains(&row.get::<_, String>(1)?) {
@@ -1881,32 +1894,35 @@ fn matching(
     out: &mut Deleted,
 ) -> anyhow::Result<Vec<i64>> {
     let copied = holding(conn, prefix, gone)?;
+    // Every session each exchange was said in, read once. Nothing here reads an index: that of a
+    // kept store may be out of step with its rows.
+    let mut seen: HashMap<i64, Vec<String>> = HashMap::new();
     let mut st = conn.prepare(&format!(
-        "SELECT id, session, cwd, at, until,
-                EXISTS (SELECT 1 FROM {prefix}seen s
-                        WHERE s.exchange = e.id AND s.session = ?1), uuid
-         FROM {prefix}exchanges e"
+        "SELECT exchange, session FROM {prefix}seen NOT INDEXED"
     ))?;
-    let named = match which {
-        Which::Session(session) => session.as_str(),
-        Which::Days { .. } => "",
-    };
-    let rows = st.query_map([named], |r| {
+    for row in st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))? {
+        let (id, session) = row?;
+        seen.entry(id).or_default().push(session);
+    }
+    let mut st = conn.prepare(&format!(
+        "SELECT id, session, cwd, at, until, uuid FROM {prefix}exchanges"
+    ))?;
+    let rows = st.query_map([], |r| {
         Ok((
             r.get::<_, i64>(0)?,
             r.get::<_, String>(1)?,
             r.get::<_, Option<String>>(2)?,
             r.get::<_, i64>(3)?,
             r.get::<_, i64>(4)?,
-            r.get::<_, bool>(5)?,
-            r.get::<_, String>(6)?,
+            r.get::<_, String>(5)?,
         ))
     })?;
     let mut ids = Vec::new();
     for row in rows {
-        let (id, session, cwd, at, until, seen, uuid) = row?;
+        let (id, session, cwd, at, until, uuid) = row?;
+        let under = seen.remove(&id).unwrap_or_default();
         let named = match which {
-            Which::Session(_) => seen,
+            Which::Session(session) => under.contains(session),
             Which::Days { from, to, folders } => {
                 among(*from, *to, folders, at, until, cwd.as_deref())?
             }
@@ -1915,12 +1931,7 @@ fn matching(
             ids.push(id);
             out.sessions.push(session);
             // Every session it was said in, so a copy's delete names the one it copied.
-            let mut under = conn.prepare_cached(&format!(
-                "SELECT session FROM {prefix}seen WHERE exchange = ?1"
-            ))?;
-            for seen in under.query_map([id], |r| r.get(0))? {
-                out.sessions.push(seen?);
-            }
+            out.sessions.extend(under);
             if counted.insert(uuid) {
                 out.exchanges += 1;
                 let folder = cwd.unwrap_or_else(|| "(no folder)".into());

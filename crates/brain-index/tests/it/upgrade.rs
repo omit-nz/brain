@@ -2967,6 +2967,146 @@ fn no_stub_at_the_words_name_has_the_words_set_aside() {
     }
 }
 
+/// The words' name left with no file, as a reset cut after it moved them away leaves it.
+fn cut_short_reset(f: &Fixture) {
+    for end in ["", "-wal", "-shm"] {
+        let _ = fs::remove_file(data_file(f, &format!("{}{end}", files::TRANSCRIPTS)));
+    }
+}
+
+/// The first upgrade cut before the words' name had its stub, and then a reset on the earlier
+/// release cut short: no start has finished, and the copy of the words is from before the reset.
+#[test]
+fn a_reset_cut_short_during_the_first_upgrade_brings_nothing_back() {
+    let f = Fixture::new();
+    released(&f, "0.9.0");
+    // A folder with no record to take after the words'.
+    for file in [files::ACTIVITY, files::HOURS] {
+        let _ = fs::remove_file(data_file(&f, file));
+    }
+    cut_in(&f, "upgrade::start_child", "stub:transcripts.db");
+    assert!(words_file_is_live(&f));
+    cut_short_reset(&f);
+
+    start(&f);
+
+    assert_eq!(words(&f), [""; 0]);
+}
+
+/// A reset cut short, met by a plain start after going back, is recorded: a record lost
+/// afterwards brings back nothing of before it.
+#[test]
+fn a_reset_cut_short_met_by_a_plain_start_is_recorded() {
+    let f = upgraded_and_read_since();
+    go_back(&f);
+    cut_short_reset(&f);
+    start(&f);
+    assert_eq!(words(&f), [""; 0]);
+
+    lose(&f, files::BRAIN);
+    let _ = fs::remove_dir_all(data_file(&f, files::BRAIN_COPIES));
+    start(&f);
+
+    assert_eq!(words(&f), [""; 0]);
+}
+
+/// What the fold found at the words' name is not asked a second time: a later look that fails
+/// would read as an earlier release having run.
+#[test]
+fn the_fold_looks_at_the_words_name_once() {
+    let f = upgraded_and_read_since();
+    let words_db = data_file(&f, files::TRANSCRIPTS);
+    let gate = data_file(&f, "gate");
+    let waiting = gate.with_extension("waiting");
+    fs::write(&gate, "").unwrap();
+    let _gate = gate_this_thread("BRAIN_TEST_READ_ONLY_GATE", &gate);
+    let done = std::sync::atomic::AtomicBool::new(false);
+    let brain = [
+        store::MIGRATIONS,
+        sessions::BRAIN_SESSIONS_MIGRATIONS,
+        activity::BRAIN_ACTIVITY_MIGRATIONS,
+    ];
+    let legacy = [
+        brain_index::fold::STORE,
+        brain_index::fold::TRANSCRIPTS,
+        brain_index::fold::ACTIVITY,
+    ];
+
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            let mut opens = 0;
+            while !done.load(std::sync::atomic::Ordering::SeqCst) {
+                if waiting.exists() {
+                    opens += 1;
+                    // The first is of `brain.db`; a second would be of the words' name.
+                    if opens == 1 {
+                        fs::write(&gate, "").unwrap();
+                    } else {
+                        fs::write(&words_db, GARBAGE).unwrap();
+                    }
+                    fs::remove_file(&waiting).unwrap();
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        });
+        let held = brain_index::fold::truth(f.data.path(), crate::now(), &brain, &legacy);
+        done.store(true, std::sync::atomic::Ordering::SeqCst);
+        held.unwrap();
+    });
+
+    assert_eq!(stores_aside(&f), [""; 0]);
+    assert_eq!(words(&f), SAID_SINCE);
+}
+
+/// A folder that never upgraded holds no copy of an earlier release's words. Where one has run
+/// since and left its words file damaged, or the record is made anew beside what it wrote, the
+/// words held are set aside all the same.
+#[test]
+fn a_folder_that_never_upgraded_still_has_the_words_set_aside() {
+    for damaged in [true, false] {
+        let f = Fixture::new();
+        put_notes(&f);
+        start(&f);
+        say_since(&f, "wombat", 2);
+        assert!(!data_file(&f, files::LEGACY_ARCHIVE).exists());
+        if damaged {
+            fs::write(data_file(&f, files::TRANSCRIPTS), GARBAGE).unwrap();
+        } else {
+            // An earlier release's own store, from which the fold makes the record again.
+            released_store(&f);
+            fs::remove_file(data_file(&f, files::BRAIN_MADE)).unwrap();
+            let _ = fs::remove_dir_all(data_file(&f, files::BRAIN_COPIES));
+            lose(&f, files::BRAIN);
+        }
+
+        start(&f);
+
+        assert_eq!(words(&f), [""; 0], "damaged: {damaged}");
+        assert_eq!(
+            held_in(&f, &stores_aside(&f)),
+            ["the wombat said since"],
+            "damaged: {damaged}"
+        );
+    }
+}
+
+/// A log left beside the name of a store the person removed is not taken over by the next one.
+#[test]
+fn a_store_is_not_made_beside_a_removed_stores_log() {
+    for end in ["-wal", "-shm", "-journal"] {
+        let f = upgraded_and_read_since();
+        let name = format!("transcripts-set-aside-{}.db{end}", crate::today());
+        fs::write(data_file(&f, &name), "what was removed").unwrap();
+        go_back(&f);
+
+        start(&f);
+
+        let left = fs::read(data_file(&f, &name)).ok();
+        assert_eq!(left, Some(b"what was removed".to_vec()), "{end}");
+        assert_eq!(held_in(&f, &stores_aside(&f)), SAID_SINCE, "{end}");
+    }
+}
+
 /// A start that cannot finish the copy leaves no half made store behind at each try.
 #[test]
 fn a_copy_that_fails_leaves_no_store_behind() {
