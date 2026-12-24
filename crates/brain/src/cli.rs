@@ -2881,7 +2881,12 @@ mod tests {
 
     /// Spans that name a command clap does not know: an installed extension, and `brain names`,
     /// which `main` takes before the command line is parsed.
-    const EXTENSIONS: &[&str] = &["brain meet", "brain names check"];
+    const EXTENSIONS: &[&str] = &[
+        "brain meet",
+        "brain names accept",
+        "brain names check",
+        "brain names status",
+    ];
     /// Whether `span` runs one of them, whose own arguments clap does not know either.
     fn runs_an_extension(span: &str) -> bool {
         EXTENSIONS
