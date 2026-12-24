@@ -814,9 +814,11 @@ impl App {
             }
             "/authorize" => {
                 return match parts.method {
-                    Method::GET => self.authorize_page(parts.uri.query().unwrap_or_default()),
+                    Method::GET | Method::HEAD => {
+                        self.authorize_page(parts.uri.query().unwrap_or_default())
+                    }
                     Method::POST => self.authorize(&body),
-                    _ => not_allowed("GET, POST"),
+                    _ => not_allowed("GET, HEAD, POST"),
                 };
             }
             "/token" => {

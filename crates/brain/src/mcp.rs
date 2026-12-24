@@ -1058,6 +1058,12 @@ impl std::ops::Deref for Call<'_> {
     }
 }
 
+/// A line for the terminal brain runs in, written and never printed: `eprintln!` panics where
+/// standard error's reader has gone, which would fail an app's call that was made.
+fn on_terminal(line: &str) {
+    let _ = writeln!(std::io::stderr(), "{line}");
+}
+
 /// What an app elsewhere is told of a failure: brain's own refusals, that brain needs a restart,
 /// or that the index is to be rebuilt. Anything else can name a folder on this computer, so it is
 /// said on the terminal `brain remote on` runs in instead.
@@ -1065,7 +1071,7 @@ fn said_to_an_app(state: &State, e: &anyhow::Error) -> String {
     if let Some(said) = e.downcast_ref::<Said>() {
         return said.0.clone();
     }
-    eprintln!("{}", terminal(&format!("brain remote: {e:#}")));
+    on_terminal(&terminal(&format!("brain remote: {e:#}")));
     match e.downcast_ref::<OtherVault>() {
         Some(other) => rebuilding(state, other),
         None => newer_message(e, true).unwrap_or_else(|| FAILED_FOR_AN_APP.into()),
@@ -1078,7 +1084,7 @@ fn past_failed(e: &anyhow::Error) -> Vec<String> {
     if e.downcast_ref::<InferBusy>().is_some() {
         return vec![SESSIONS_BUSY.into()];
     }
-    eprintln!("{}", terminal(&format!("brain: past sessions: {e:#}")));
+    on_terminal(&terminal(&format!("brain: past sessions: {e:#}")));
     vec![newer_message(e, false).unwrap_or_else(|| SESSIONS_UNAVAILABLE.into())]
 }
 
@@ -1114,12 +1120,9 @@ impl Call<'_> {
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner);
                 if said.as_deref() != Some(&why) {
-                    eprintln!(
-                        "{}",
-                        terminal(&format!(
-                            "brain could not use its models, so search matches words only: {why}"
-                        ))
-                    );
+                    on_terminal(&terminal(&format!(
+                        "brain could not use its models, so search matches words only: {why}"
+                    )));
                     *said = Some(why);
                 }
                 index.search(
@@ -1366,7 +1369,10 @@ impl Server {
             // Said on the terminal brain remote runs in, so the person sees what an app does.
             if let Some(app) = &signed {
                 let short: String = app.client.chars().take(6).collect();
-                eprintln!("brain remote: {} (app {short}) called {tool}", app.origin);
+                on_terminal(&format!(
+                    "brain remote: {} (app {short}) called {tool}",
+                    app.origin
+                ));
             }
             // After the record, which counts what the tool itself said. A remote server is
             // opened with no brief, which holds notes no check filters.
