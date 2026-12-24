@@ -94,10 +94,16 @@ clear_all
 : >"$box/killed"
 ! fetch || fail "a killed run passes"
 [ "$(find "$dir" -name '*.part' | wc -l | tr -d ' ')" = 1 ] || fail "a killed run leaves no download to remove"
+# One of a run this machine cannot see, and one by the name every run once shared.
+: >"$dir/tokenizer.json.99999999.part"
+: >"$dir/model_quantized.onnx.part"
 fetch || fail "a run after a killed one fails"
 both || fail "a run after a killed one does not place both files"
-[ "$(find "$dir" -type f | wc -l | tr -d ' ')" = 2 ] || fail "a killed run's download is never removed"
-echo "ok: a killed run's download is removed by the next"
+[ "$(find "$dir" -name '*.part' | wc -l | tr -d ' ')" = 3 ] || fail "a download that may still be running is removed"
+touch -t 202001010000 "$dir"/*.part
+fetch || fail "a run beside old downloads fails"
+[ "$(find "$dir" -type f | wc -l | tr -d ' ')" = 2 ] || fail "an old download is never removed"
+echo "ok: a download left behind is removed once it is old, and not before"
 
 clear_all
 : >"$box/meanwhile"
