@@ -269,11 +269,14 @@ impl App {
 
     /// The request names the public host or this computer, so a page that rebinds a name of its
     /// own to `127.0.0.1` reaches nothing.
+    /// A request line that names a host of its own is held to the same list (RFC 9112, 3.2.2).
     fn host_allowed<B>(&self, req: &Request<B>) -> bool {
-        only(req, header::HOST).flatten().is_some_and(|h| {
-            let name = host_name(h);
+        let ours = |named: &str| {
+            let name = host_name(named);
             self.hosts.iter().any(|a| a.eq_ignore_ascii_case(name))
-        })
+        };
+        only(req, header::HOST).flatten().is_some_and(ours)
+            && req.uri().authority().is_none_or(|a| ours(a.as_str()))
     }
 
     /// A browser's Origin, when one is sent, is one this server allows.
@@ -302,6 +305,18 @@ impl App {
             (&Method::GET, "/.well-known/oauth-authorization-server")
             | (&Method::GET, "/.well-known/openid-configuration") => {
                 json_reply(StatusCode::OK, &self.metadata_server())
+            }
+            (
+                _,
+                "/.well-known/oauth-protected-resource"
+                | "/.well-known/oauth-protected-resource/mcp"
+                | "/.well-known/oauth-authorization-server"
+                | "/.well-known/openid-configuration",
+            ) => {
+                let mut r = reply(StatusCode::METHOD_NOT_ALLOWED, "text/plain", "GET only");
+                r.headers_mut()
+                    .insert(header::ALLOW, HeaderValue::from_static("GET"));
+                r
             }
             _ => reply(StatusCode::NOT_FOUND, "text/plain", "not found"),
         }
@@ -372,7 +387,11 @@ async fn serve(
                     // server goes on, and tries the next after a pause.
                     Err(e) => {
                         if !said {
-                            eprintln!("brain remote: a connection could not be taken: {e}");
+                            // Not `eprintln!`, which panics where stderr is closed.
+                            let _ = writeln!(
+                                std::io::stderr(),
+                                "brain remote: a connection could not be taken: {e}"
+                            );
                             said = true;
                         }
                         tokio::time::sleep(ACCEPT_PAUSE).await;

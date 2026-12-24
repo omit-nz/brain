@@ -265,6 +265,39 @@ fn another_host_or_origin_is_refused_on_every_path() {
     assert!(back.starts_with("HTTP/1.1 200"), "{back}");
 }
 
+/// A request line that names another host is not let past on its `Host` header.
+#[test]
+fn a_target_that_names_another_host_is_refused() {
+    let h = gardened();
+    let s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
+    for (authority, status) in [("rebound.example", 403), ("brain.example", 200)] {
+        let raw = format!(
+            "GET http://{authority}/.well-known/oauth-protected-resource HTTP/1.1\r\nhost: 127.0.0.1\r\nconnection: close\r\n\r\n"
+        );
+        let back = s.raw(&raw, Duration::from_secs(10));
+        assert!(
+            back.starts_with(&format!("HTTP/1.1 {status}")),
+            "{authority}: {back}"
+        );
+    }
+}
+
+#[test]
+fn a_metadata_path_says_it_takes_get_alone() {
+    let h = gardened();
+    let s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
+    for path in [
+        "/.well-known/oauth-protected-resource",
+        "/.well-known/oauth-protected-resource/mcp",
+        "/.well-known/oauth-authorization-server",
+        "/.well-known/openid-configuration",
+    ] {
+        let r = s.http.post(format!("{}{path}", s.local)).send().unwrap();
+        assert_eq!(r.status(), 405, "{path}");
+        assert_eq!(r.headers()["allow"], "GET", "{path}");
+    }
+}
+
 /// A header named twice is not judged by its first value alone.
 #[test]
 fn a_second_host_or_origin_is_not_passed_over() {
@@ -306,7 +339,17 @@ fn stalled_bodies_hold_their_connections_only_for_the_read_time() {
         .collect();
     std::thread::sleep(Duration::from_millis(300));
     let get = "GET /.well-known/oauth-protected-resource HTTP/1.1\r\nhost: 127.0.0.1\r\nconnection: close\r\n\r\n";
-    assert_eq!(s.raw(get, Duration::from_secs(1)), "", "a 33rd is closed");
+    // Closed, not left waiting: a read that only timed out would answer with nothing too.
+    let mut extra = TcpStream::connect(("127.0.0.1", s.port)).unwrap();
+    extra
+        .set_read_timeout(Some(Duration::from_secs(1)))
+        .unwrap();
+    let _ = extra.write_all(get.as_bytes());
+    match extra.read(&mut [0; 1]) {
+        Ok(0) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => {}
+        other => panic!("a 33rd is closed: {other:?}"),
+    }
     for mut c in held {
         c.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
         let mut back = String::new();
@@ -389,6 +432,30 @@ fn a_body_past_the_cap_is_refused() {
 fn a_connection_that_cannot_be_taken_does_not_end_the_server() {
     let h = gardened();
     let mut s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
+    fail_an_accept(&mut s);
+    h.run(&["remote", "off"]);
+    assert!(s.stopped_within(Duration::from_secs(5)));
+    let err = s.stderr();
+    assert_eq!(
+        err.matches("a connection could not be taken").count(),
+        1,
+        "{err}"
+    );
+}
+
+/// Saying so must not end it either, where stderr is closed.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_connection_that_cannot_be_taken_is_survived_with_stderr_closed() {
+    let h = gardened();
+    let mut s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
+    drop(s.child.stderr.take());
+    fail_an_accept(&mut s);
+}
+
+/// Takes `s`'s descriptors from it over one connection, and sees it answer once they are back.
+#[cfg(target_os = "linux")]
+fn fail_an_accept(s: &mut Serving) {
     let pid = s.child.id().to_string();
     let open: Vec<usize> = std::fs::read_dir(format!("/proc/{pid}/fd"))
         .unwrap()
@@ -411,14 +478,6 @@ fn a_connection_that_cannot_be_taken_does_not_end_the_server() {
     drop(waiting);
     let r = s.get("/.well-known/oauth-protected-resource");
     assert_eq!(r.status(), 200);
-    h.run(&["remote", "off"]);
-    assert!(s.stopped_within(Duration::from_secs(5)));
-    let err = s.stderr();
-    assert_eq!(
-        err.matches("a connection could not be taken").count(),
-        1,
-        "{err}"
-    );
 }
 
 /// The listener is this computer's alone: all of 127/8 is local on Linux, and only .1 is taken.
