@@ -80,7 +80,7 @@ A 15 core MacBook with sccache, one heavy slot for each step, other sessions run
 
 ## Checks run
 
-The list below ran on the Linux machine, before the build script change. On the Mac only the timings, the graph comparison and, with that change in, the repo rules and model tests (107 and 9) ran.
+The list below ran on the Linux machine, before the build script change. The Mac section above records only timings and a graph comparison, not a run of this list. With that change in, the repo rules and model tests (107 and 9) passed.
 
 - The whole suite: 3,474 passed. `brain` with `team-sync`: 1,836 passed.
 - Clippy with warnings refused: the workspace, the workspace with `team-sync`, and `brain-usage` for wasm32.
