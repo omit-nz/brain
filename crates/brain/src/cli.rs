@@ -2360,8 +2360,12 @@ fn status(
             )
         })
         .collect();
-    // Marked once it is printed; if that cannot be written it is only said again.
+    // Marked once it is printed; if that cannot be written it is only said again. Each mark
+    // waits for a store another writer holds, so after one fails the rest are left to be said
+    // again rather than waited for in turn.
     let said = || {
+        // Held here, a test has another writer hold the store while status marks what it said.
+        brain_platform::fs::wait_at_gate("BRAIN_TEST_STATUS_MARK_GATE");
         for (kind, text) in &unsaid {
             // Nobody is recorded until this one is answered, so status says it each time.
             if *kind == store::FENCE_LOSS {
@@ -2369,6 +2373,7 @@ fn status(
             }
             if let Err(e) = idx.said(kind, store::Door::Status, text) {
                 eprintln!("{}", terminal(&format!("{e:#}")));
+                break;
             }
         }
     };
