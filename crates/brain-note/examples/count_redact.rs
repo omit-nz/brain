@@ -10,8 +10,8 @@ fn main() -> Result<(), String> {
     for line in stdin().lock().lines() {
         let line = line.map_err(|e| e.kind().to_string())?;
         // The parser's own message can quote the line.
-        let text: String = serde_json::from_str(&line)
-            .map_err(|_| format!("line {} is not a JSON string", read + 1))?;
+        let text =
+            text_of(&line).ok_or_else(|| format!("line {} is not a JSON string", read + 1))?;
         read += 1;
         if let Some(found) = brain_note::redact(&text) {
             hit += 1;
@@ -25,4 +25,23 @@ fn main() -> Result<(), String> {
         println!("{kind}: {count}");
     }
     Ok(())
+}
+
+fn text_of(line: &str) -> Option<String> {
+    serde_json::from_str(line)
+        .or_else(|_| serde_json::from_str(&brain_note::whole_escapes(line)))
+        .ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// JavaScript writes half a surrogate pair for a broken emoji.
+    #[test]
+    fn a_line_with_half_a_surrogate_pair_is_counted() {
+        let line = "\"a \\ud83d b\"";
+        assert_eq!(text_of(line).as_deref(), Some("a \u{fffd} b"));
+        assert_eq!(text_of("not json"), None);
+    }
 }

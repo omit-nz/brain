@@ -823,9 +823,10 @@ impl Guard {
     }
 }
 
-/// Whether the Claude Code on `folder` has brain at all, and whether its own settings show the
-/// plugin, whose hook is the guard, installed for the person and switched on.
-fn claude_folder_guard(folder: &Path) -> Option<Guard> {
+/// Whether the Claude Code on `folder` has brain at all, its plugin or a server in one of
+/// `servers`, and whether its own settings show the plugin, whose hook is the guard, installed for
+/// the person and switched on.
+fn claude_folder_guard(folder: &Path, servers: &[PathBuf]) -> Option<Guard> {
     let market = recorded(&folder.join("plugins/known_marketplaces.json"), |v| {
         !v["brain"].is_null()
     });
@@ -838,17 +839,27 @@ fn claude_folder_guard(folder: &Path) -> Option<Guard> {
             .as_array()
             .map(|all| all.iter().any(|p| p["scope"] == "user"))
     });
+    let server = any_record(
+        servers
+            .iter()
+            .map(|file| recorded(file, |v| server_says(&v["mcpServers"]))),
+    );
     let has_brain = market != Ok(false)
         || settings.map_or(true, |(on, _)| on.is_some())
-        || installed.map_or(true, |user| user.is_some());
+        || installed.map_or(true, |user| user.is_some())
+        || server != Ok(Found::Nothing);
     if !has_brain {
         return None;
     }
-    // With the marketplace record unread, a folder whose other records do not hold brain may or
-    // may not have it.
+    // With the marketplace or the server record unread, a folder whose other records do not
+    // hold brain may or may not have it.
+    let read =
+        market == Ok(true) || (market.is_ok() && server.is_ok()) || server == Ok(Found::Uncalled);
     Some(match (settings, installed) {
+        // A hook that is switched off stops nothing, whatever else cannot be read.
+        (Ok((Some(false), _) | (_, true)), _) => Guard::No,
         (Ok((Some(true), false)), Ok(Some(true))) => Guard::Stops,
-        (Ok((on, _)), Ok(user)) if market.is_ok() || on.is_some() || user.is_some() => Guard::No,
+        (Ok((on, _)), Ok(user)) if read || on.is_some() || user.is_some() => Guard::No,
         _ => Guard::CannotTell,
     })
 }
@@ -872,7 +883,13 @@ fn claude_guarded(dirs: &Dirs, home: &Path, rows: &[CallerRow]) -> Vec<String> {
     let mut found: Vec<(&PathBuf, Guard)> = folders
         .values()
         .filter_map(|folder| {
-            let here = claude_folder_guard(folder).or_else(|| {
+            // A connect registers the server for the person: inside the folder
+            // `CLAUDE_CONFIG_DIR` names, and beside `~/.claude` where it names none.
+            let mut servers = vec![folder.join(".claude.json")];
+            if seat_key(folder) == seat_key(&home.join(".claude")) {
+                servers.push(home.join(".claude.json"));
+            }
+            let here = claude_folder_guard(folder, &servers).or_else(|| {
                 called
                     .iter()
                     .any(|r| r.sits_on(folder))
@@ -938,7 +955,9 @@ pub fn guarded_lines(dirs: &Dirs) -> Vec<String> {
         (
             "Gemini CLI",
             "gemini",
-            Some(recorded(&gemini_settings(&home), gemini_says)),
+            Some(recorded(&gemini_settings(&home), |v| {
+                server_says(&v["mcpServers"])
+            })),
         ),
         ("Antigravity", "antigravity", Some(antigravity)),
         ("Claude Desktop", "claude-desktop", Some(desktop)),

@@ -341,3 +341,111 @@ fn an_app_with_only_brains_server_is_not_guarded() {
         }
     }
 }
+
+/// Claude Code keeps the server a connect registers in `.claude.json`, beside `~/.claude` or in the
+/// folder `CLAUDE_CONFIG_DIR` names, and a connect can fail after that.
+#[test]
+fn a_claude_code_with_only_brains_server_is_not_guarded() {
+    let server = r#"{"mcpServers":{"brain":{"command":"brain"}}}"#;
+    for file in [".claude.json", ".claude/.claude.json"] {
+        let h = Home::new();
+        h.init();
+        for (text, said) in [
+            (server, Some(NOT_GUARDED)),
+            ("{ brain", Some(CANNOT_TELL)),
+            (
+                r#"{"mcpServers":{"other":{"command":"brain"}},"projects":{"/brain":{}}}"#,
+                None,
+            ),
+        ] {
+            put(&h, file, text);
+            let expected: Vec<&str> = said.into_iter().collect();
+            assert_eq!(guarded(&h), expected, "{file} {text}");
+        }
+    }
+    // The folder `CLAUDE_CONFIG_DIR` names keeps its own record inside it.
+    let h = Home::new();
+    h.init();
+    let other = h.user.path().join("other-claude");
+    put(&h, "other-claude/.claude.json", server);
+    let out = h
+        .brain()
+        .env("CLAUDE_CONFIG_DIR", &other)
+        .arg("status")
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(said.lines().any(|line| line == NOT_GUARDED), "{said}");
+}
+
+/// A server that is registered beside a plugin that is on takes nothing from the guard.
+#[test]
+fn a_registered_server_leaves_a_guarded_claude_code_guarded() {
+    let h = Home::new();
+    h.init();
+    claude(&h, Some(ENABLED), Some(INSTALLED));
+    put(
+        &h,
+        ".claude.json",
+        r#"{"mcpServers":{"brain":{"command":"brain"}}}"#,
+    );
+    assert_eq!(guarded(&h), [GUARDED]);
+}
+
+/// A record that cannot be read hides nothing that another one says.
+#[test]
+fn an_unread_record_beside_one_that_holds_brain_is_not_guarded() {
+    let market = ".claude/plugins/known_marketplaces.json";
+    let server = r#"{"mcpServers":{"brain":{"command":"brain"}}}"#;
+    for (marketplace, record, said) in [
+        (MARKET, "{ brain", NOT_GUARDED),
+        ("{ brain", server, NOT_GUARDED),
+        ("{ brain", "{}", CANNOT_TELL),
+    ] {
+        let h = Home::new();
+        h.init();
+        put(&h, market, marketplace);
+        put(&h, ".claude.json", record);
+        assert_eq!(guarded(&h), [said], "{marketplace} {record}");
+    }
+}
+
+/// Settings that switch the hook off say so, whatever else cannot be read.
+#[test]
+fn a_hook_switched_off_is_not_guarded_whatever_else_cannot_be_read() {
+    for settings in [
+        r#"{"enabledPlugins":{"brain@brain":false}}"#,
+        r#"{"enabledPlugins":{"brain@brain":true},"disableAllHooks":true}"#,
+        r#"{"disableAllHooks":true}"#,
+    ] {
+        let h = Home::new();
+        h.init();
+        claude(&h, Some(settings), Some("{ brain"));
+        assert_eq!(guarded(&h), [NOT_GUARDED], "{settings}");
+    }
+}
+
+#[test]
+fn a_gemini_server_with_no_arguments_is_not_guarded() {
+    let h = Home::new();
+    h.init();
+    put(
+        &h,
+        ".gemini/settings.json",
+        r#"{"mcpServers":{"brain":{"command":"brain"}}}"#,
+    );
+    assert_eq!(guarded(&h), ["Gemini CLI: pasted secrets are not guarded"]);
+}
+
+/// TOML writes numbers JSON has none for.
+#[test]
+fn a_codex_config_with_a_number_json_cannot_hold_is_read() {
+    let h = Home::new();
+    h.init();
+    put(
+        &h,
+        ".codex/config.toml",
+        "# brain\na = nan\nb = -inf\nc = 1979-05-27\n[mcp_servers.other]\ncommand = \"x\"\n",
+    );
+    assert_eq!(guarded(&h), Vec::<String>::new());
+}

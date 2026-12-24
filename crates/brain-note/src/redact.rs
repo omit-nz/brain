@@ -66,8 +66,14 @@ pub fn redact(text: &str) -> Option<Redacted> {
     hits.sort_by_key(|hit| hit.span.start);
     let mut kinds = Vec::new();
     let mut spans: Vec<Range<usize>> = Vec::new();
+    // Where the last invite ends: a ticket before that is the invite's own.
+    let mut invited = 0_usize;
     for hit in &hits {
-        if !kinds.contains(&hit.kind) {
+        if hit.kind == SecretKind::Invite {
+            invited = invited.max(hit.span.end);
+        }
+        let held = hit.kind == SecretKind::Ticket && hit.span.end <= invited;
+        if !held && !kinds.contains(&hit.kind) {
             kinds.push(hit.kind);
         }
         match spans.last_mut() {
@@ -126,10 +132,12 @@ fn opening_quote(text: &str, at: usize) -> Option<char> {
 fn password(text: &str, at: usize, span: Range<usize>) -> Option<Range<usize>> {
     let run = &text[span.clone()];
     let mut end = run.len();
+    // A backslash escapes a quote unless it is itself escaped: an odd number of them does.
+    let escaped = |i: usize| run[..i].bytes().rev().take_while(|&b| b == b'\\').count() % 2 == 1;
     let closed = opening_quote(text, at).and_then(|quote| {
-        run.match_indices(quote).map(|(i, _)| i).find(|&i| {
-            !run[..i].ends_with('\\') && run[i + 1..].starts_with(|c| ",;:+)}]".contains(c))
-        })
+        run.match_indices(quote)
+            .map(|(i, _)| i)
+            .find(|&i| !escaped(i) && run[i + 1..].starts_with(|c| ",;:+)}]".contains(c)))
     });
     if let Some(close) = closed {
         let head = &run[..close];
@@ -164,10 +172,11 @@ static KEY_TEXT: LazyLock<Regex> = LazyLock::new(|| {
 fn holds_key_text(shape: &str) -> bool {
     KEY_TEXT.find_iter(shape).any(|found| {
         let (run, before) = (found.as_str(), &shape[..found.start()]);
-        // `//` that opens a line, past a quotation's or a diff's marks, comments a key out, and
-        // JSON may write `/` as `\/`, which is inside a key: neither starts a path.
+        // `//` that opens a line, past a quotation's, a diff's, a list's or a comment's marks,
+        // comments a key out, and JSON may write `/` as `\/`, which is inside a key: neither
+        // starts a path.
         let opens_line = before
-            .trim_end_matches([' ', '\t', '>', '-'])
+            .trim_end_matches([' ', '\t', '>', '-', '+', '*', '#', '|'])
             .ends_with('\n');
         let commented = run.starts_with("//") && opens_line;
         let from_root = run.starts_with('/') && !commented && !before.ends_with('\\');
@@ -252,11 +261,12 @@ fn marked(text: &str, hits: &mut Vec<Hit>) {
     for found in MARKER.captures_iter(text) {
         let after = found.get_match().end();
         // The kinds differ in their first letter, which no wrap can come before.
+        // Unicode folds `k` to the Kelvin sign, so a kit is what is neither of the others.
         let (kind, end_from): (_, fn(&str, usize) -> usize) =
             match found[1].as_bytes()[0].to_ascii_lowercase() {
-                b'k' => (SecretKind::RecoveryKit, marked_kit),
                 b'i' => (SecretKind::Invite, invite_end),
-                _ => (SecretKind::Ticket, marked_ticket),
+                b't' => (SecretKind::Ticket, marked_ticket),
+                _ => (SecretKind::RecoveryKit, marked_kit),
             };
         let end = starts(&text[after..])
             .map(|start| end_from(text, after + start))
@@ -384,11 +394,12 @@ fn spaced_kit(text: &str, at: usize) -> usize {
     let Some(mut end) = four(text, at, typed) else {
         return at;
     };
-    let (mut groups, mut spaced, mut dashed) = (1, false, false);
+    // `spaced` is any group no dash leads to; `blank` is one that a space on its line leads to.
+    let (mut groups, mut spaced, mut blank, mut dashed) = (1, false, false, false);
     loop {
         let (start, broken) =
             next_group(text, end).unwrap_or_else(|| (end + blanks(text, end), false));
-        if broken && ((dashed && !spaced) || (groups >= SPACED && !only_groups(text, start))) {
+        if broken && ((dashed && !blank) || (groups >= SPACED && !only_groups(text, start))) {
             break;
         }
         let Some(next) = four(text, start, typed) else {
@@ -402,17 +413,28 @@ fn spaced_kit(text: &str, at: usize) -> usize {
         let dash = text[end..start].contains('-');
         dashed |= dash;
         spaced |= !dash;
+        blank |= !dash && !broken;
         groups += 1;
         end = next;
     }
     if spaced && groups >= SPACED { end } else { at }
 }
 
-/// Whether nothing but groups of a kit stands between `at` and the end of its line.
+/// Whether nothing but groups of a kit stands between `at` and the end of its line: each of
+/// four, but for the last, which may be shorter.
 fn only_groups(text: &str, at: usize) -> bool {
     let line = text[at..].lines().next().unwrap_or_default();
-    line.split([' ', '\t', '-'])
-        .all(|word| word.len() <= 4 && word.bytes().all(|b| b.is_ascii_alphanumeric()))
+    let mut words = line
+        .split([' ', '\t', '-'])
+        .filter(|word| !word.is_empty())
+        .peekable();
+    while let Some(word) = words.next() {
+        let group = word.len() == 4 || (word.len() < 4 && words.peek().is_none());
+        if !(group && word.bytes().all(|b| b.is_ascii_alphanumeric())) {
+            return false;
+        }
+    }
+    true
 }
 
 fn kit_byte(b: u8) -> bool {
@@ -486,25 +508,69 @@ fn token_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b"_.-".contains(&b)
 }
 
-/// Where the invite or ticket starting at `at` ends. It goes on over a line break only into a
-/// line that is one token of 8 or more characters that no word is.
+/// No hard wrap is wider, so no line's width is looked for further back.
+const WIDEST: usize = 512;
+
+/// The width of the line up to `end`, where it is one a wrap could make.
+fn width(text: &str, end: usize) -> Option<usize> {
+    let from = end.saturating_sub(WIDEST);
+    match text.as_bytes()[from..end].iter().rposition(|&b| b == b'\n') {
+        Some(at) => Some(end - from - at - 1),
+        None => (from == 0).then_some(end),
+    }
+}
+
+/// The width of the line above the one that holds `at`, where that line holds some of the secret
+/// that starts at `since`.
+fn width_above(text: &str, since: usize, at: usize) -> Option<usize> {
+    let from = at.saturating_sub(WIDEST);
+    let line = from
+        + text.as_bytes()[from..at]
+            .iter()
+            .rposition(|&b| b == b'\n')?;
+    (line > since)
+        .then(|| width(text, line - usize::from(text[..line].ends_with('\r'))))
+        .flatten()
+}
+
+/// Where the invite or ticket starting at `at` ends.
 fn token_run(text: &str, at: usize) -> usize {
-    let mut end = at + span_of(text, at, token_byte);
-    let short = alphanumerics(&text[at..end]) < PAYLOAD;
-    while end > at {
-        let Some(start) = wrapped(text, end + blanks(text, end)) else {
-            break;
-        };
+    read_on(text, at, at, 0)
+}
+
+/// Reads on from `from`, in an invite or ticket that starts at `since` and has `taken` letters and
+/// digits before `from`. It goes on over a line break only into a token that no word is, and that
+/// has 8 or more characters alone on its line, is the long rest of a first line too short, or is
+/// the end of one that a hard wrap shows to go on.
+fn read_on(text: &str, since: usize, from: usize, mut taken: usize) -> usize {
+    let mut end = from + span_of(text, from, token_byte);
+    taken += alphanumerics(&text[from..end]);
+    // Looked for only once a line break is found, so that a long line is not read again for it.
+    let mut above = None;
+    while let Some(start) = wrapped(text, end + blanks(text, end)) {
         let len = span_of(text, start, token_byte);
-        // As for a kit: a long run under a first line too short to be a secret is its rest.
-        let rest = short && len >= PAYLOAD;
+        let line = &text[start..start + len];
+        let held = alphanumerics(line);
+        // As for a kit: a long run under lines too short to be a secret is its rest.
+        let rest = taken < PAYLOAD && len >= PAYLOAD && held >= PAYLOAD / 2;
         let alone = len >= 8 && ends_line(text, start + len);
-        let coded = text[start..start + len]
+        // Two lines of one width, both the secret's, show a hard wrap, and a token under them is
+        // its end: alone on its line, or with a remark in brackets after it. Other words make it
+        // a sentence's.
+        let here = width(text, end);
+        let after = start + len + blanks(text, start + len);
+        let last = held > 0
+            && (ends_line(text, start + len) || text[after..].starts_with('('))
+            && here.is_some()
+            && here == above.unwrap_or_else(|| width_above(text, since, end));
+        let coded = line
             .bytes()
             .any(|b| b.is_ascii_digit() || b"_.-".contains(&b));
-        if !(coded && (alone || rest)) {
+        if !(coded && (alone || rest || last)) {
             break;
         }
+        above = Some(here);
+        taken += held;
         end = start + len;
     }
     end
@@ -514,23 +580,43 @@ fn token_run(text: &str, at: usize) -> usize {
 static INVITE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(&format!("(?i){}", wrappable("brain1-"))).expect("invite pattern"));
 
-/// An invite's relay, organisation, inviter and genesis hash in hex, wrapped anywhere, then the
-/// first character of its ticket.
+/// The prefix, where it stands first.
+static PREFIX: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(&format!("(?i)^{}", wrappable("brain1-"))).expect("invite prefix"));
+
+/// A part of an invite in hex and its dash, wrapped anywhere.
+fn part() -> String {
+    format!(r"(?:[0-9a-fA-F]|{WRAP})+-(?:{WRAP})?")
+}
+
+/// An invite's relay, organisation, inviter and genesis hash, then the first character of its
+/// ticket.
 static INVITE_PARTS: LazyLock<Regex> = LazyLock::new(|| {
-    let part = format!(r"(?:[0-9a-fA-F]|{WRAP})+-(?:{WRAP})?");
-    Regex::new(&format!(r"^(?:{part}){{4}}[A-Za-z0-9_-]")).expect("invite parts")
+    Regex::new(&format!(r"^(?:{}){{4}}[A-Za-z0-9_-]", part())).expect("invite parts")
 });
+
+/// One part more: a partner's invite names its folder too.
+static FIFTH_PART: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(&format!(r"^{}[A-Za-z0-9_-]", part())).expect("fifth part"));
 
 /// The fewest hex digits of a part: a relay, an id or a hash has more, and a made up word such
 /// as `add-bad-cab-fed` has fewer.
 const PART: usize = 8;
 
-/// The invite whose parts start at `at`, when one stands there: where its ticket ends, if that
-/// is whole. A whole ticket says it is one whatever its parts hold. Without one, they have to hold
-/// as many hex digits between them as four of [`PART`], so that one short part hides nothing.
-fn invite_at(text: &str, at: usize) -> Option<Option<usize>> {
+/// The invite whose parts start at `at`, when one stands there: where its parts end, past the
+/// first character of its ticket, and where that ticket ends, if it is whole. A whole ticket says
+/// it is one whatever its parts hold. Without one, four of them have to hold as many hex digits
+/// between them as four of [`PART`], so that one short part hides nothing.
+fn invite_at(text: &str, at: usize) -> Option<(usize, Option<usize>)> {
     let found = INVITE_PARTS.find(&text[at..])?;
-    let ticket = ticket_end(text, at + found.end() - 1);
+    let mut parts = at + found.end();
+    let mut ticket = ticket_end(text, parts - 1);
+    if ticket.is_none()
+        && let Some(fifth) = FIFTH_PART.find(&text[parts - 1..])
+    {
+        parts += fifth.end() - 1;
+        ticket = ticket_end(text, parts - 1);
+    }
     let hex = found
         .as_str()
         .split('-')
@@ -538,29 +624,32 @@ fn invite_at(text: &str, at: usize) -> Option<Option<usize>> {
         .flat_map(str::bytes)
         .filter(u8::is_ascii_hexdigit)
         .count();
-    (ticket.is_some() || hex >= 4 * PART).then_some(ticket)
+    (ticket.is_some() || hex >= 4 * PART).then_some((parts, ticket))
 }
 
-/// Where the invite whose parts start at `at` ends. A whole ticket is counted out, so that what
-/// stands after it on its last line does not keep that line in.
+/// Where the invite marked before `at` ends, with or without its own prefix. A whole ticket is
+/// counted out, so that what stands after it on its last line does not keep that line in.
 fn invite_end(text: &str, at: usize) -> usize {
-    invite_at(text, at)
-        .flatten()
-        .unwrap_or_else(|| token_run(text, at))
+    let parts = at + PREFIX.find(&text[at..]).map_or(0, |prefix| prefix.end());
+    match invite_at(text, parts) {
+        Some((_, Some(ticket))) => ticket,
+        // Parts that are enough to be an invite are enough to be a secret.
+        Some((parts, None)) => read_on(text, at, parts, PAYLOAD),
+        None => token_run(text, at),
+    }
 }
 
 fn invites(text: &str, hits: &mut Vec<Hit>) {
-    // Where the last run read ends. A start inside it ends there too, and reading it again from
-    // each such start would take the square of the paste's length.
+    // Where the last run read ends. Parts that end inside it end there too, and reading it again
+    // from each such start would take the square of the paste's length.
     let mut run = 0;
     for found in INVITE.find_iter(text) {
-        let at = found.end();
-        let Some(ticket) = invite_at(text, at) else {
+        let Some((parts, ticket)) = invite_at(text, found.end()) else {
             continue;
         };
         let end = ticket.unwrap_or_else(|| {
-            if at >= run {
-                run = token_run(text, at);
+            if parts >= run {
+                run = read_on(text, found.start(), parts, PAYLOAD);
             }
             run
         });

@@ -933,6 +933,12 @@ fn a_key_commented_with_slashes_and_cut_short_is_stopped() {
         // A line of a diff.
         ("-//", "-//", "\n"),
         ("+//", "+//", "\n"),
+        // The mark, a blank, and then the comment.
+        ("+ //", "+ //", "\n"),
+        ("++ //", "++ //", "\n"),
+        (" * //", " * //", "\n"),
+        ("# //", "# //", "\n"),
+        ("| //", "| //", "\n"),
     ] {
         let body: String = lines
             .iter()
@@ -1710,5 +1716,354 @@ fn an_encrypted_token_with_an_empty_second_part_is_taken_whole() {
             &run("t", tag),
         ]);
         assert_eq!(redact(&text), None, "{text}");
+    }
+}
+
+/// A partner's invite names a folder too: five parts of hex before its ticket.
+fn partners_invite() -> String {
+    cat(&[
+        "brain1-",
+        &run("68", 24),
+        "-",
+        &run("0a", 16),
+        "-",
+        &run("3d", 16),
+        "-",
+        &run("1b", 32),
+        "-",
+        &run("2c", 32),
+        "-",
+        &ticket(),
+    ])
+}
+
+#[test]
+fn a_partners_invite_is_removed_whole_at_every_width() {
+    let whole = partners_invite();
+    let parts = &whole["brain1-".len()..];
+    let mut left = Vec::new();
+    for secret in [
+        whole.clone(),
+        cat(&["brain-invite1:", parts]),
+        cat(&["brain-invite1:", &whole]),
+    ] {
+        for width in 20..=120 {
+            for sep in ["\n", "\r\n\r\n", "\n> "] {
+                let text = format!("{} (expires Friday)", chunked(&secret, width, sep));
+                let got = found(&text);
+                if got.clean != format!("{GONE} (expires Friday)")
+                    || got.kinds != [SecretKind::Invite]
+                {
+                    left.push((width, sep, secret.len(), got.kinds));
+                }
+            }
+        }
+    }
+    assert!(
+        left.is_empty(),
+        "{} left in part, such as {:?}",
+        left.len(),
+        &left[..left.len().min(4)]
+    );
+}
+
+/// An invite wrapped after the dash before its ticket holds no second secret.
+#[test]
+fn an_invite_wrapped_before_its_ticket_is_one_kind() {
+    for secret in [invite(), partners_invite()] {
+        let at = secret.len() - ticket().len();
+        let text = format!("join {}\n{} now", &secret[..at], &secret[at..]);
+        let got = found(&text);
+        assert_eq!(got.clean, format!("join {GONE} now"), "{text}");
+        assert_eq!(got.kinds, [SecretKind::Invite], "{text}");
+    }
+    // A ticket beside an invite is still said.
+    let got = found(&format!("{} and {}", invite(), ticket()));
+    assert_eq!(got.kinds, [SecretKind::Invite, SecretKind::Ticket]);
+}
+
+/// A secret that is not whole says nothing of its length: under two lines of one width, what is
+/// too short to be a token by itself, or has words after it, is its end.
+#[test]
+fn the_last_line_under_two_of_one_width_goes_with_a_marked_secret() {
+    for marker in ["brain-invite1:", "brain-ticket1:"] {
+        let first = cat(&[marker, &run("a1", 20)[marker.len()..]]);
+        let second = run("b2", 20);
+        for tail in ["7", "x7Q", "aB3_x9z"] {
+            for (lead, sep) in [("", "\n"), ("", "\r\n"), ("> ", "\n> ")] {
+                for after in ["", " (expires Friday)"] {
+                    let text = cat(&[lead, &first, sep, &second, sep, tail, after]);
+                    let got = found(&text);
+                    assert!(!got.may_send, "{text:?}");
+                    assert_eq!(got.clean, cat(&[lead, GONE, after]), "{text:?}");
+                }
+            }
+        }
+        // A word under them is a sentence's, and lines of two widths show no wrap.
+        let text = cat(&[&first, "\n", &second, "\nThanks"]);
+        assert_eq!(found(&text).clean, format!("{GONE}\nThanks"));
+        let text = cat(&[&first, "\n", &run("b2", 17), "\nv2.1"]);
+        assert_eq!(found(&text).clean, format!("{GONE}\nv2.1"));
+    }
+}
+
+#[test]
+fn a_marked_invite_wrapped_narrower_than_a_token_keeps_its_marker() {
+    let invite = invite();
+    for width in 1..8 {
+        for text in [
+            cat(&[
+                "brain-invite1:brain1-\n",
+                &chunked(&invite["brain1-".len()..], width, "\n"),
+            ]),
+            cat(&["brain-invite1:\n", &chunked(&invite, width, "\n")]),
+        ] {
+            let got = found(&format!("{text} (soon)"));
+            assert!(!got.may_send, "{width} {text:?}");
+            assert_eq!(got.clean, format!("{GONE} (soon)"), "{width} {text:?}");
+        }
+    }
+    // Cut short as well, with no ticket to count out.
+    for sep in ["\n", "\r\n"] {
+        let cut = chunked(&invite[7..250], 7, sep);
+        let got = found(&cat(&["brain-invite1:brain1-", sep, &cut, " (soon)"]));
+        assert!(!got.may_send, "{sep:?}");
+        assert_eq!(got.clean, format!("{GONE} (soon)"), "{sep:?}");
+        // A marked one need not hold the prefix, so that only its marker finds it.
+        let got = found(&cat(&["brain-invite1:", sep, &cut, " (soon)"]));
+        assert_eq!(got.clean, format!("{GONE} (soon)"), "{sep:?}");
+        // With no marker the same lines go.
+        let got = found(&cat(&["brain1-", sep, &cut, " (soon)"]));
+        assert_eq!(got.clean, format!("{GONE} (soon)"), "{sep:?}");
+    }
+}
+
+#[test]
+fn a_cut_short_invite_wrapped_inside_its_parts_is_removed_whole() {
+    let parts = |tail: &str| {
+        cat(&[
+            "686868686868-0a\n0a0a0a-1b1b1b1b-2c2c2c2c-",
+            tail,
+            " (soon)",
+        ])
+    };
+    for marker in ["brain1-", "brain-invite1:brain1-", "brain-invite1:"] {
+        for tail in ["secret9", "\nsecret9", "\nse9"] {
+            let text = cat(&["join ", marker, &parts(tail)]);
+            assert_eq!(
+                found(&text).clean,
+                format!("join {GONE} (soon)"),
+                "{text:?}"
+            );
+        }
+    }
+    // One cut short invite, and on its second line another, whose parts go on to a third.
+    let text = cat(&[
+        "join brain1-",
+        &parts("x").replace(" (soon)", ""),
+        "\nbrain1-",
+        &run("68", 16),
+        "-\n",
+        &run("0a", 8),
+        "-",
+        &run("1b", 8),
+        "-",
+        &run("2c", 8),
+        "-secret9 (soon)",
+    ]);
+    let got = found(&text);
+    assert_eq!(got.clean, format!("join {GONE} (soon)"), "{text:?}");
+}
+
+/// A first line too short to be a secret takes the long run under it, and no more after that.
+#[test]
+fn a_short_first_line_takes_only_until_it_holds_a_secret() {
+    let prose = "version-2-of-the-notes is out";
+    for marker in ["brain-ticket1:", "brain-invite1:"] {
+        let text = cat(&[marker, "aB3_\n", &run("cD4_", 10), "\n", prose]);
+        assert_eq!(found(&text).clean, format!("{GONE}\n{prose}"), "{text}");
+    }
+    // A rule of punctuation is no rest of a secret, nor is a short word with more after it.
+    for under in ["----------------v2.1 of it", "version-12 of it"] {
+        let text = cat(&["brain-invite1:", &run("a1", 7), "\n", under]);
+        assert_eq!(redact(&text), None, "{text}");
+    }
+    // A line wider than any wrap shows none.
+    let text = cat(&["brain-invite1:", &run("a1", 300), "\nv2.1"]);
+    assert_eq!(found(&text).clean, format!("{GONE}\nv2.1"));
+}
+
+/// A kit's line may end in a short group and holds none before that.
+#[test]
+fn a_short_word_in_the_middle_of_a_line_is_no_group() {
+    let spaced = groups(14).join(" ");
+    for after in ["\nKeep it safe", "\nThe end is near"] {
+        let got = found(&cat(&["brain-kit1: ", &spaced, after]));
+        assert_eq!(got.clean, format!("{GONE}{after}"), "{after:?}");
+    }
+    // Double spaces part groups too.
+    let parted = cat(&["brain-kit1: ", &spaced, "\n", &groups(4).join("  "), " QR"]);
+    assert_eq!(found(&parted).clean, GONE);
+    // A line break after a dashed kit's first group is no space in it.
+    let all = groups(14);
+    let dashed = cat(&["brain-kit1: ", &all[0], "\n", &all[1..].join("-")]);
+    for after in ["\nKeep safe", "\nKeep this"] {
+        let got = found(&cat(&[&dashed, after]));
+        assert_eq!(got.clean, format!("{GONE}{after}"), "{after:?}");
+    }
+}
+
+/// Unicode folds `k` to the Kelvin sign.
+#[test]
+fn a_kit_marker_typed_with_a_kelvin_sign_is_a_kits() {
+    let got = found(&cat(&["brain-\u{212a}it1:", &groups(14).concat()]));
+    assert!(!got.may_send);
+    assert_eq!(got.clean, GONE);
+    assert_eq!(got.kinds, [SecretKind::RecoveryKit]);
+}
+
+#[test]
+fn an_encrypted_token_with_a_short_text_is_taken_whole() {
+    let header = cat(&["eyJ", &run("a", 30)]);
+    for length in [0, 1, 9] {
+        let jwe = cat(&[
+            &header,
+            ".",
+            &run("k", 40),
+            ".",
+            &run("i", 16),
+            ".",
+            &run("c", length),
+            ".",
+            &run("t", 22),
+        ]);
+        for pasted in [jwe.clone(), jwe.repeat(2)] {
+            let got = found(&format!("cookie {pasted} here"));
+            assert_eq!(got.clean, format!("cookie {GONE} here"), "{length}");
+        }
+    }
+}
+
+/// A backslash that is itself escaped escapes no quote.
+#[test]
+fn a_quote_after_an_escaped_backslash_closes_an_address() {
+    let start = "\"postgres://app:";
+    for backslashes in ["\\\\", "\\\\\\\\"] {
+        let rest = cat(&["@db.example.com", backslashes, "\";x=a@b"]);
+        let text = cat(&[start, "hunter22x", &rest]);
+        assert_eq!(found(&text).clean, cat(&[start, GONE, &rest]), "{text}");
+    }
+    for backslashes in ["\\", "\\\\\\"] {
+        let password = cat(&["pa", backslashes, "\",ss"]);
+        let text = cat(&[start, &password, "@db.example.com\""]);
+        let got = found(&text);
+        assert_eq!(
+            got.clean,
+            cat(&[start, GONE, "@db.example.com\""]),
+            "{text}"
+        );
+    }
+}
+
+/// The slowest new shapes: many markers on one long line, and many short lines under a marker.
+#[test]
+fn a_large_paste_of_markers_and_short_lines_is_read_in_one_pass() {
+    let started = std::time::Instant::now();
+    for text in [
+        "brain-invite1:a1a1 ".repeat(10_000),
+        cat(&["brain-invite1:", &run("a1", 20), "\n"]).repeat(5_000),
+        cat(&["brain-invite1:", &run("a1", 20), &"\na1".repeat(60_000)]),
+    ] {
+        redact(&text);
+    }
+    let took = started.elapsed();
+    assert!(took.as_secs() < 5, "{took:?}");
+}
+
+/// Each case a reviewer read as left in part.
+#[test]
+fn a_secret_beside_what_a_reviewer_named_is_taken() {
+    let ticket = ticket();
+    for width in [7, 16] {
+        let text = format!(
+            "{} (expires Friday)",
+            chunked(&cat(&["brain-ticket1:", &ticket]), width, "\n")
+        );
+        let got = found(&text);
+        assert!(!got.may_send, "{width}");
+        assert_eq!(got.clean, format!("{GONE} (expires Friday)"), "{width}");
+    }
+    let visa = "4111 1111 1111 1111";
+    for (before, after) in [
+        ("charge 19.99 ", ""),
+        ("", " 12.26"),
+        ("card1 ", ""),
+        ("", " 5pm"),
+    ] {
+        let text = cat(&[before, visa, after]);
+        assert_eq!(found(&text).clean, cat(&[before, GONE, after]), "{text}");
+    }
+    let got = found(&cat(&["brain-kit1:\n-", &kit(14)]));
+    assert!(!got.may_send);
+    assert_eq!(got.clean, GONE);
+    let json = |password: &str| {
+        cat(&[
+            r#"{"dsn":"postgres://app:"#,
+            password,
+            r#"@db.example.com","contact":"ops@company.com"}"#,
+        ])
+    };
+    assert_eq!(found(&json("hunter22x")).clean, json(GONE));
+}
+
+/// A key is read again from inside its last match, which can be inside a character.
+#[test]
+fn a_key_after_a_wide_space_is_read_again_without_fault() {
+    for space in ["\u{a0}", "\u{3000}"] {
+        let token = cat(&["Bear", "er", space, &run("a1", 128)[..255]]);
+        assert_eq!(found(&token).clean, GONE);
+    }
+}
+
+/// What a person types under a secret stays: two lines of one width are a wrap only where both
+/// are the secret's, and words after a token make it a sentence's.
+#[test]
+fn prose_under_a_marked_secret_stays() {
+    // Two tickets, one a line, and then what the person says about them.
+    let ticket = cat(&["brain-ticket1:", &ticket()]);
+    let two = format!("{ticket}\n{ticket}");
+    let gone = format!("{GONE}\n{GONE}");
+    // A line of prose that happens to be as wide as the secret under it.
+    let short = cat(&["brain-invite1:", &run("a1", 13)]);
+    let prose = "Here is the one Sam sent me on Tuesday: ";
+    assert_eq!(prose.len(), short.len());
+    let beside = format!("{prose}\n{short}");
+    let kept = format!("{prose}\n{GONE}");
+    // A secret wrapped over two lines of one width.
+    let first = cat(&["brain-invite1:", &run("a1", 13)]);
+    let wrapped = format!("{first}\n{}", run("b2", 20));
+    for (secret, left) in [
+        (&two, &gone),
+        (&beside, &kept),
+        (&wrapped, &GONE.to_string()),
+    ] {
+        for after in [
+            "1. send it to him",
+            "2 questions before I use it",
+            "PR-1234 is merged",
+            "v2.1 is out now",
+            "- and the kit too",
+            "---",
+        ] {
+            let text = format!("{secret}\n{after}");
+            assert_eq!(found(&text).clean, format!("{left}\n{after}"), "{text}");
+        }
+    }
+    // A short line alone, under a secret that no wrap of its own shows to go on.
+    for (secret, left) in [(&two, &gone), (&beside, &kept)] {
+        for after in ["2.", "v2"] {
+            let text = format!("{secret}\n{after}");
+            assert_eq!(found(&text).clean, format!("{left}\n{after}"), "{text}");
+        }
     }
 }

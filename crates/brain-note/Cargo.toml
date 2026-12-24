@@ -25,6 +25,11 @@ yaml-rust2.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 
+# Its tests run with the crate's.
+[[example]]
+name = "count_redact"
+test = true
+
 [[test]]
 name = "it"
 path = "tests/it/main.rs"
