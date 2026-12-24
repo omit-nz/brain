@@ -6,7 +6,7 @@ Measured on 2026-12-24. On a pull request the macOS job drops from 25.0 to 15.1 
 
 On a pull request, macOS and Windows run the whole default pass, then only the tests the `team-sync` feature adds: `-E "test(#sync*)"`. Linux, the merge queue and a push to main run both passes whole. No job is skipped and no required check changes its name.
 
-The team sync pass repeats the `brain` crate. On each system it has 5 tests the default pass does not, about 0.1 s in all, and between 1,515 (Windows) and 1,900 (macOS) that have just run there. The shipped build has the feature off.
+The team sync pass repeats the `brain` crate. On each system it has 5 tests the default pass does not, about 0.1 s in all, and between 1,500 (Windows) and 1,882 (macOS) that have just run there. The shipped build has the feature off.
 
 ## Minutes
 
