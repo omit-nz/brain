@@ -204,6 +204,19 @@ expect("a link to the proxy alone", "hide", p(a(camo)))
 expect("a link to another proxy address beside an image", "hide",
        image("http://localhost/a.png") + p(a(camo + "00")))
 expect("an empty original excuses nothing", "hide", image(""))
+expect("an original of only spaces excuses nothing", "hide", image(" &#9;"))
+expect("an original beside an address that cannot be read", "hide",
+       p('<img src="http://[" data-canonical-src="http://localhost/a.png">'))
+for name, tag, verdict in (
+    ("a proxied source set of this computer", f'srcset="{camo}" data-canonical-src="http://localhost/a.png"', "keep"),
+    ("a proxied source set from another host", f'srcset="{camo}" data-canonical-src="//example.com/a.png"', "hide"),
+    ("a proxied source set with no original", f'srcset="{camo}"', "hide"),
+    ("one original for two proxied sources", f'srcset="{camo} 1x, {camo}00 2x" data-canonical-src="http://localhost/a"',
+     "hide"),
+    ("an original beside a source and a source set", f'src="{camo}" srcset="{camo}00" data-canonical-src="http://localhost/a"',
+     "hide"),
+):
+    expect(name, verdict, p(f"<picture><source {tag}></picture>"))
 expect("an original beside an address that is no proxy", "hide",
        p('<img src="https://example.com/ad.png" data-canonical-src="http://localhost/a.png">'))
 expect("an original from another host with no proxy", "hide",

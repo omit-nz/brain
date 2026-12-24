@@ -152,13 +152,20 @@ class Addresses(HTMLParser):
         super().__init__()
         self.page, self.found, self.proxied = page, [], set()
 
+    def is_proxy(self, address):
+        try:
+            return read(address, self.page).netloc == PROXY
+        except ValueError:
+            return False
+
     def handle_starttag(self, tag, attrs):
         named = dict(attrs)
         # GitHub takes out a class a commenter types, so these two are its own.
         mention = {"user-mention", "team-mention"} & set((named.get("class") or "").split())
-        source = named.get("src") or ""
-        if named.get("data-canonical-src") and read(source, self.page).netloc == PROXY:
-            self.proxied.add(source)
+        # The one address an original can stand for: the src, or a source set's only source.
+        shown = [named["src"] or ""] if "src" in named else list(sources(named.get("srcset") or ""))
+        if (named.get("data-canonical-src") or "").strip(ENDS) and len(shown) == 1 and self.is_proxy(shown[0]):
+            self.proxied.add(shown[0])
         for name, value in attrs:
             value = value or ""
             if name in ("src", "data-canonical-src") or (name == "href" and not mention):
