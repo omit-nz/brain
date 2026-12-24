@@ -768,6 +768,9 @@ mod tests {
         let app = dir.path().join("Tailscale-app");
         let found = || Tailscale::installed(&app, dir.path().as_os_str()).map(|t| t.0);
         assert_eq!(found(), Some(on_path));
+        // Where one folder holds both, the Windows name is the program.
+        let exe = put("tailscale.exe");
+        assert_eq!(found(), Some(exe));
         put("Tailscale-app");
         assert_eq!(found(), Some(app.clone()));
     }

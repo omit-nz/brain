@@ -571,6 +571,13 @@ fn tailscale_funnel_runs_as_a_child_for_as_long_as_it_serves() {
         "{:?}",
         s.said
     );
+    assert!(
+        s.said
+            .iter()
+            .any(|l| l.ends_with("where Tailscale Funnel forwards.")),
+        "{:?}",
+        s.said
+    );
     let client = ts.client();
     let asked = ts.asked();
     assert!(asked.contains(&format!("funnel {}\n", s.port)), "{asked}");
@@ -581,6 +588,28 @@ fn tailscale_funnel_runs_as_a_child_for_as_long_as_it_serves() {
     s.wait_for("brain is no longer reachable remotely.");
     assert!(s.child.wait().unwrap().success());
     assert!(!s.rest().contains("still serves"));
+}
+
+/// A standard output closed before the address is printed ends nothing and leaves no client.
+#[cfg(unix)]
+#[test]
+fn an_output_closed_before_the_address_is_printed_is_no_matter() {
+    let h = gardened();
+    let ts = Tailscale::fake(&h, ITSELF, "{}");
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let mut brain = h
+        .command()
+        .args(["remote", "on", "--tailscale", "--port", "0"])
+        .env("BRAIN_TAILSCALE", &ts.bin)
+        .stdout(writer)
+        .spawn()
+        .unwrap();
+    let client = ts.client();
+    h.run(&["remote", "off"]);
+    let ended = brain.wait().unwrap();
+    assert!(ended.success(), "{ended}");
+    assert!(!runs(&client));
 }
 
 /// Each stop signal, sent to brain alone, ends the client too, and Ctrl-C, which the terminal

@@ -6,7 +6,6 @@ use std::time::Duration;
 fn asked_listens_and_waits_until_something_asks() {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
-        .enable_time()
         .build()
         .unwrap();
     runtime.block_on(async {
