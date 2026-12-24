@@ -247,8 +247,8 @@ pub fn status(dirs: &Dirs) -> String {
 const TAILSCALE_APP: &str = "/Applications/Tailscale.app/Contents/MacOS/Tailscale";
 
 /// The `tailscale` command: the one `BRAIN_TAILSCALE` names (so no test runs the real one), else
-/// the Mac app's, else the first on the PATH, which on a Mac may be a shell script around the
-/// app's: ending that would leave its client running.
+/// the Mac app's, else the first program of this platform's name on the PATH, which on a Mac may
+/// be a shell script around the app's: ending that would leave its client running.
 struct Tailscale(PathBuf);
 
 impl Tailscale {
@@ -263,19 +263,20 @@ impl Tailscale {
             return Ok(Tailscale(named));
         }
         let path = std::env::var_os("PATH").unwrap_or_default();
-        Self::installed(Path::new(TAILSCALE_APP), &path)
+        Self::installed(
+            Path::new(TAILSCALE_APP),
+            &path,
+            brain_platform::process::runnable,
+        )
             .context("Tailscale is not on this computer; install it, or name your own tunnel's address with --url")
     }
 
-    fn installed(app: &Path, path: &OsStr) -> Option<Tailscale> {
-        // This platform's name anywhere on the PATH, then a Windows one, which WSL runs too.
-        let native = format!("tailscale{}", std::env::consts::EXE_SUFFIX);
-        let on_path = [native.as_str(), "tailscale.exe"]
-            .into_iter()
-            .flat_map(|name| std::env::split_paths(path).map(move |dir| dir.join(name)));
+    fn installed(app: &Path, path: &OsStr, runs: impl Fn(&Path) -> bool) -> Option<Tailscale> {
+        let name = format!("tailscale{}", std::env::consts::EXE_SUFFIX);
+        let on_path = std::env::split_paths(path).map(|dir| dir.join(&name));
         std::iter::once(app.to_path_buf())
             .chain(on_path)
-            .find(|p| p.is_file())
+            .find(|p| runs(p))
             .map(Tailscale)
     }
 
@@ -593,6 +594,18 @@ fn json_reply(status: StatusCode, v: &Value) -> Response<Body> {
     reply(status, "application/json", v.to_string())
 }
 
+/// The path is served, by the methods `allow` names alone.
+fn not_allowed(allow: &'static str) -> Response<Body> {
+    let mut r = reply(
+        StatusCode::METHOD_NOT_ALLOWED,
+        "text/plain",
+        "method not allowed",
+    );
+    r.headers_mut()
+        .insert(header::ALLOW, HeaderValue::from_static(allow));
+    r
+}
+
 fn oauth_error(status: StatusCode, error: &str, said: &str) -> Response<Body> {
     json_reply(status, &json!({"error": error, "error_description": said}))
 }
@@ -726,12 +739,10 @@ impl App {
                 | "/.well-known/oauth-protected-resource/mcp"
                 | "/.well-known/oauth-authorization-server"
                 | "/.well-known/openid-configuration",
-            ) => {
-                let mut r = reply(StatusCode::METHOD_NOT_ALLOWED, "text/plain", "GET only");
-                r.headers_mut()
-                    .insert(header::ALLOW, HeaderValue::from_static("GET"));
-                r
-            }
+            ) => not_allowed("GET"),
+            (_, "/register") => not_allowed("POST"),
+            (_, "/authorize") => not_allowed("GET, POST"),
+            (_, "/token") => not_allowed("POST"),
             _ => reply(StatusCode::NOT_FOUND, "text/plain", "not found"),
         }
     }
@@ -949,7 +960,8 @@ mod tests {
         let native = format!("tailscale{}", std::env::consts::EXE_SUFFIX);
         let on_path = put(&native);
         let app = dir.path().join("Tailscale-app");
-        let found = || Tailscale::installed(&app, dir.path().as_os_str()).map(|t| t.0);
+        let found =
+            || Tailscale::installed(&app, dir.path().as_os_str(), Path::is_file).map(|t| t.0);
         assert_eq!(found(), Some(on_path.clone()));
         // The platform's own name, not another's in the same folder.
         put(if native == "tailscale" {
@@ -960,6 +972,39 @@ mod tests {
         assert_eq!(found(), Some(on_path));
         put("Tailscale-app");
         assert_eq!(found(), Some(app.clone()));
+    }
+
+    #[test]
+    fn only_a_program_of_this_platforms_name_is_run_from_the_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let native = format!("tailscale{}", std::env::consts::EXE_SUFFIX);
+        let [a, b] = ["a", "b"].map(|name| dir.path().join(name));
+        let put = |folder: &Path, name: &str| {
+            write_atomic(dir.path(), &folder.join(name), b"", Privacy::Private).unwrap();
+            folder.join(name)
+        };
+        // Another platform's program, such as the Windows one WSL can run, which would forward
+        // to that side's port and not to brain's.
+        put(
+            Path::new("a"),
+            if native == "tailscale" {
+                "tailscale.exe"
+            } else {
+                "tailscale"
+            },
+        );
+        let path = std::env::join_paths([&a, &b]).unwrap();
+        let found = |refused: Option<&Path>| {
+            let runs = |p: &Path| p.is_file() && Some(p) != refused;
+            Tailscale::installed(&dir.path().join("none"), &path, runs).map(|t| t.0)
+        };
+        assert_eq!(found(None), None);
+        put(Path::new("a"), &native);
+        put(Path::new("b"), &native);
+        let (first, second) = (a.join(&native), b.join(&native));
+        assert_eq!(found(None), Some(first.clone()));
+        // One that cannot be run is passed over.
+        assert_eq!(found(Some(&first)), Some(second));
     }
 
     #[test]

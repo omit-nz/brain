@@ -77,6 +77,19 @@ pub fn orphaned(_: i32) -> bool {
     false
 }
 
+/// Whether `path` is a file that can be run: where the system marks that with a bit, one has it.
+#[cfg(unix)]
+pub fn runnable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+/// Whether `path` is a file that can be run.
+#[cfg(not(unix))]
+pub fn runnable(path: &Path) -> bool {
+    path.is_file()
+}
+
 /// A command for an AI tool found on PATH. Rust looks for `name.exe` alone on Windows, so a tool
 /// npm installs as `name.cmd` (Codex, Gemini CLI) is found here.
 pub fn tool(program: impl AsRef<OsStr>) -> Command {
