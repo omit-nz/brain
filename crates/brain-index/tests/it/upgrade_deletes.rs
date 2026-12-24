@@ -532,6 +532,17 @@ fn an_upgrade_cut_once_marked_done_has_taken_the_deleted_words_out() {
     assert_eq!(holding(f.data.path(), "walrus"), Vec::<PathBuf>::new());
 }
 
+/// Cut with `cache.db` in place, the next start finds it made and still has the copies to do.
+#[test]
+fn an_upgrade_done_again_after_a_cut_takes_the_deleted_words_out() {
+    let f = as_0_13_2_left_it();
+    cut(&f, "cache-sealed");
+
+    upgraded(&f);
+
+    assert_eq!(holding(f.data.path(), "walrus"), Vec::<PathBuf>::new());
+}
+
 /// bo's file is back before the update, so only the upgrade itself has words to take out.
 #[test]
 fn an_upgrade_names_the_kept_copy_it_cannot_take_words_out_of_and_goes_on() {
