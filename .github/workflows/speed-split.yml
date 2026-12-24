@@ -17,7 +17,7 @@ jobs:
   # The two test runs as ci.yml has them, in one job.
   before:
     runs-on: ubuntu-24.04
-    steps: &whole
+    steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - name: Toolchain
         run: rustup show active-toolchain || rustup toolchain install
@@ -38,18 +38,9 @@ jobs:
           lib=$(scripts/fetch-ort.sh x86_64-unknown-linux-gnu "$RUNNER_TEMP/ort")
           echo "ORT_DYLIB_PATH=$lib" >>"$GITHUB_ENV"
       - name: Default tests
-        run: cargo nextest run --workspace --locked --partition "slice:$((${{ strategy.job-index }} + 1))/${{ strategy.job-total }}"
+        run: cargo nextest run --workspace --locked
       - name: Team sync tests
-        run: cargo nextest run -p brain --locked --features team-sync --partition "slice:$((${{ strategy.job-index }} + 1))/${{ strategy.job-total }}"
-
-  # Every shard compiles for itself from the cache.
-  each:
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3]
-    runs-on: ubuntu-24.04
-    steps: *whole
+        run: cargo nextest run -p brain --locked --features team-sync
 
   # One job compiles, and the shards run what it built.
   build:
@@ -120,11 +111,3 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - run: test "${{ needs.build.result }} ${{ needs.shard.result }}" = "success success"
-
-  # What GitHub reports for a job its condition leaves out, under a name of its own.
-  left-out:
-    if: ${{ github.event_name != 'push' }}
-    name: ${{ github.event_name == 'push' && 'left out under another name' || 'the required name' }}
-    runs-on: ubuntu-24.04
-    steps:
-      - run: exit 1
