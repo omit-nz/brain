@@ -10,6 +10,8 @@ The brain crates it builds on, as its `Cargo.toml` names them: `brain-platform`.
 @../../processes/memory-trim.md
 @../../processes/transcripts.md
 @../../processes/rooms.md
+@../../processes/sharing.md
+@../../processes/vault-identity.md
 
 ## Outputs
 

@@ -7,7 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 const HEADINGS: [&str; 4] = ["## Inputs", "## Process", "## Outputs", "## Check"];
-const ROUTER_MAX: usize = 9_000;
+const ROUTER_MAX: usize = 7_000;
 const CONTRACT_MAX: usize = 40_000;
 
 /// What every crate's session needs from outside its crate: which crate decides what a note may
@@ -24,9 +24,11 @@ const KEPT: [&str; 2] = [
 /// bridge in `brain`, 22 Dec; `scrub::in_every_target` in `brain-index`, `brain-hours`
 /// and `brain-reflex`, 22 Dec; `upgrade::ready` and `Index::open` in `brain-serve`, 22 Dec; the
 /// secret rules a session's turn is left out by, in `brain-note`, 23 Dec; `is_room_copy` in
-/// `brain-note`, the `room_shown` and `slips` tables in `brain-index`, 23 Dec). A session in any of
+/// `brain-note`, the `room_shown` and `slips` tables in `brain-index`, 23 Dec; `Sharing` and `vaults`
+/// in `brain-index`, `Sharing` and `Mark` in `brain-note`, the share requests and the moved-folder
+/// follow in `brain`, 24 Dec). A session in any of
 /// those crates must load the process.
-const SPANNING: [(&str, &[&str]); 8] = [
+const SPANNING: [(&str, &[&str]); 10] = [
     (
         "The record, in `brain.db`, holds an id per note",
         &[
@@ -64,6 +66,14 @@ const SPANNING: [(&str, &[&str]); 8] = [
     ),
     (
         "Rooms are folders of posts in the vault",
+        &["brain-index", "brain", "brain-note"],
+    ),
+    (
+        "Nothing is shared until a folder is chosen",
+        &["brain-index", "brain", "brain-note"],
+    ),
+    (
+        "A vault is recognised by its folder's identity first",
         &["brain-index", "brain", "brain-note"],
     ),
 ];
@@ -480,12 +490,17 @@ fn size_faults(root: &Path) -> Vec<String> {
 }
 
 /// The router keeps what every crate needs, and the root `CLAUDE.md`, which every session loads,
-/// imports it and nothing else.
+/// imports it and nothing else. A kept text may run over the lines of its paragraph, so each
+/// paragraph's lines are joined first.
 fn kept_faults(root: &Path) -> Vec<String> {
     let router = read(&root.join("ARCHITECTURE.md")).unwrap_or_default();
+    let paragraphs: Vec<String> = router
+        .split("\n\n")
+        .map(|p| p.lines().collect::<Vec<_>>().join(" "))
+        .collect();
     let mut faults: Vec<String> = KEPT
         .iter()
-        .filter(|kept| !router.contains(*kept))
+        .filter(|kept| !paragraphs.iter().any(|p| p.contains(*kept)))
         .map(|kept| format!("router lost: {}", &kept[..40]))
         .collect();
     let claude = read(&root.join("CLAUDE.md")).unwrap_or_default();
@@ -729,6 +744,19 @@ fn the_router_keeps_what_every_crate_needs() {
         )
         .unwrap()
     });
+}
+
+#[test]
+fn a_kept_paragraph_may_be_one_sentence_per_line_and_no_more() {
+    for (between, kept) in [("\n", true), ("\n\n", false)] {
+        let dir = fixture();
+        edit(
+            dir.path().join("ARCHITECTURE.md"),
+            KEPT[1],
+            &KEPT[1].replace(". ", &format!(".{between}")),
+        );
+        assert_eq!(kept_faults(dir.path()).is_empty(), kept, "{between:?}");
+    }
 }
 
 #[test]
