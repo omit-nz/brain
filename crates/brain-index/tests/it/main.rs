@@ -14,6 +14,7 @@ mod infer;
 mod latest;
 mod migrations;
 mod newer;
+mod opening;
 mod people_consent;
 mod people_store;
 mod pool;
@@ -25,6 +26,7 @@ mod sessions;
 mod sharing;
 mod stems;
 mod store;
+mod telemetry;
 mod upgrade;
 mod vaults;
 

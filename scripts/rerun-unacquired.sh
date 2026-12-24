@@ -9,11 +9,10 @@ run=$1 attempt=$2
 
 repo=repos/$GITHUB_REPOSITORY
 
-# A job that had a runner ran its steps, whatever it says. The two checks that only wait for their test
-# shards fail with them and are rerun with them, so the shards answer for both.
+# A job that had a runner ran its steps, whatever it says. The Linux pkg is left out: it only reports how
+# the test matrix ended, and is rerun with it.
 jobs=$(gh api "$repo/actions/runs/$run/jobs?per_page=100" \
-  -q '.jobs[] | select(.conclusion != "success" and .conclusion != "skipped")
-    | select(.name != "test (ubuntu-24.04)" and .name != "test (windows-2025)") | if .runner_name == "" then .id else "ran" end')
+  -q '.jobs[] | select(.conclusion != "success" and .conclusion != "skipped" and (.name != "pkg" or .runner_name == "" or .labels != ["ubuntu-24.04"])) | if .runner_name == "" then .id else "ran" end')
 [ -n "$jobs" ] || exit 0
 
 for job in $jobs; do
