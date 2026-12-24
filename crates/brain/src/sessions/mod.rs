@@ -655,7 +655,7 @@ fn delete(
 fn covered(session: Option<&str>, gone: &Gone, all: &Deleted) -> Vec<String> {
     let mut notes = Vec::new();
     if session.is_some() {
-        if gone.files == 0 && all.exchanges == 0 {
+        if gone.files == 0 && all.exchanges == 0 && all.unread.is_empty() {
             notes.push("no session file and nothing stored has that id.".into());
         } else if gone.files == 0 {
             notes.push(
@@ -678,6 +678,12 @@ fn covered(session: Option<&str>, gone: &Gone, all: &Deleted) -> Vec<String> {
         )
     });
     notes.extend(unread);
+    notes.extend(all.unread.iter().map(|name| {
+        format!(
+            "could not reach {name} in brain's data folder, which brain cannot read or which is a \
+             link: the count may be short, and it may still hold what you named."
+        )
+    }));
     notes
 }
 

@@ -1773,3 +1773,19 @@ fn words_set_aside_are_read_again_from_the_files_still_there() {
         assert_eq!(aside, 1, "reading: {reading}");
     }
 }
+
+/// A count that did not reach a store set aside says so, and does not say nothing is stored.
+#[test]
+fn a_delete_names_a_store_set_aside_it_could_not_read() {
+    let h = ready();
+    let name = "transcripts-set-aside-2026-11-20.db";
+    let aside = super::stage_a::data(&h).join(name);
+    fs::write(aside, "not a database ".repeat(400)).unwrap();
+
+    for apply in [&[][..], &["--apply"]] {
+        let said = h.run(&[&["transcripts", "delete", "--session", "s1"], apply].concat());
+        let note = format!("could not reach {name} in brain's data folder");
+        assert!(said.contains(&note), "{said}");
+        assert!(!said.contains("nothing stored has that id"), "{said}");
+    }
+}
