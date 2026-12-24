@@ -1034,30 +1034,28 @@ mod window {
 
     #[test]
     fn a_yes_that_cannot_be_written_is_asked_again() {
-        use std::os::unix::fs::PermissionsExt;
         let h = one_gone();
-        let data = h.home.path().join("data");
+        let lock = h.home.path().join("data/names-seen.lock");
         let once = h.home.path().join("once");
-        let shut = format!(
-            "[ -e '{once}' ] || {{ touch '{once}'; chmod 500 '{data}'; }}; exit {YES}",
+        // A folder where the lock file goes stops every write of the memory. A folder mode would
+        // not: brain sets its data folder private again.
+        let block = format!(
+            "[ -e '{once}' ] || {{ touch '{once}'; rm -f '{lock}'; mkdir '{lock}'; }}; exit {YES}",
             once = once.display(),
-            data = data.display()
+            lock = lock.display()
         );
-        let d = daemon_doing(&h, &shut);
-        let mode = fs::metadata(&data).unwrap().permissions();
+        let d = daemon_doing(&h, &block);
         answers(&check(&h, &[], "a job"), 3, "");
         until(
             "the yes refused",
             || d.stderr().contains("names: "),
             || d.stderr(),
         );
-        // Looks go by with nothing written, then the folder takes writes again.
+        // Looks go by with nothing written, then the memory takes writes again.
         a_while();
-        assert_eq!(
-            fs::metadata(&data).unwrap().permissions().mode() & 0o777,
-            0o500
-        );
-        fs::set_permissions(&data, mode).unwrap();
+        let memory = fs::read_to_string(h.home.path().join("data/names-seen")).unwrap();
+        assert!(memory.contains("\nheld "), "still held");
+        fs::remove_dir(&lock).unwrap();
         asked_again(&h, &d);
         clean(&h, &d);
     }
