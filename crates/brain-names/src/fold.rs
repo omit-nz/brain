@@ -43,6 +43,10 @@ static ESCAPE: LazyLock<Regex> = LazyLock::new(|| {
     .expect("a fixed pattern")
 });
 
+/// A run of percent escapes, as a web address writes its bytes.
+static PERCENT: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new("(?:%[0-9a-fA-F]{2})+").expect("a fixed pattern"));
+
 /// `ESCAPE`, with two backslashes read as the one they write. It reads `\\u006f` as text, so it is a
 /// reading beside the other, not in its place.
 static PAIRED: LazyLock<Regex> =
@@ -214,6 +218,32 @@ fn lines_of(bytes: &[u8]) -> Vec<String> {
     bytes.split(|&b| b == b'\n').map(decode).collect()
 }
 
+/// The lines after each of up to `rounds` more readings of their percent escapes, an address inside
+/// an address being written so. With `apart`, a byte that is not UTF-8 is a space, not the Latin-1
+/// letter that would run on into the word beside it.
+fn percent_rounds(lines: &[String], rounds: usize, apart: bool) -> Vec<Vec<String>> {
+    let read = |run: &Captures| {
+        let bytes = bytes(&run[0]);
+        if apart {
+            String::from_utf8_lossy(&bytes).replace('\u{fffd}', " ")
+        } else {
+            decode(&bytes)
+        }
+    };
+    let mut out: Vec<Vec<String>> = Vec::new();
+    for _ in 0..rounds {
+        let from = out.last().map_or(lines, Vec::as_slice);
+        if !from.iter().any(|line| PERCENT.is_match(line)) {
+            break;
+        }
+        let next = from
+            .iter()
+            .map(|line| PERCENT.replace_all(line, read).into_owned());
+        out.push(without_nul(next.collect()));
+    }
+    out
+}
+
 /// The lines with their escapes written out once, as `escape` finds them.
 fn unescaped(lines: &[String], escape: &Regex) -> Vec<String> {
     let write_out = |line: &String| escape.replace_all(line, written_out).into_owned();
@@ -241,8 +271,8 @@ fn without_marks(mut lines: Vec<String>) -> Vec<String> {
     lines
 }
 
-/// Every way `text` is read: as written and with its escapes written out once, with and without
-/// NUL bytes, escaped ones too, in every form. Each character keeps the number of the line it was
+/// Every way `text` is read: as written and with its escapes written out once, percent escapes up
+/// to three times, with and without NUL bytes, escaped ones too, in every form. Each character keeps the number of the line it was
 /// written on, so an escaped line break adds none.
 pub(crate) fn variants(text: &[u8]) -> Vec<Folded> {
     // The reading without NUL bytes is how UTF-16 is read, so its byte order mark goes too, or the
@@ -264,6 +294,9 @@ pub(crate) fn variants(text: &[u8]) -> Vec<Folded> {
         .iter()
         .any(|line| line.contains(r"\\"))
         .then(|| without_marks(without_nul(unescaped(plainest, &PAIRED))));
+    // `barer_out` has read the percent escapes once, and `plainest` not at all.
+    let deeper = percent_rounds(&barer_out, 2, false);
+    let apart = percent_rounds(plainest, 3, true);
     let mut distinct: Vec<Vec<String>> = Vec::new();
     let readings = [
         Some(written),
@@ -273,7 +306,7 @@ pub(crate) fn variants(text: &[u8]) -> Vec<Folded> {
         Some(barer_out),
         paired,
     ];
-    for reading in readings.into_iter().flatten() {
+    for reading in readings.into_iter().flatten().chain(deeper).chain(apart) {
         // Most texts read the same every way, and folding is what costs.
         if !distinct.contains(&reading) {
             distinct.push(reading);
