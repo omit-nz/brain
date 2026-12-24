@@ -58,11 +58,10 @@ pub struct Config {
 
 /// Where the search models run. `auto` moves them onto the GPU on a Mac with Apple silicon and
 /// keeps them on the processor elsewhere; `cpu` keeps them on the processor; `directml` moves
-/// them onto the graphics card on Windows. Using the graphics card loads Microsoft's DirectML.
-/// Microsoft's licence says it may collect information about you and your use of it and send it
-/// to Microsoft. We found it built to report technical usage data through Windows diagnostic
-/// data, saw nothing in those reports that carries your notes, and brain cannot turn it off. We
-/// have not watched it run.
+/// them onto the graphics card on Windows. That loads Microsoft's DirectML, whose licence says
+/// it may collect information about you and your use of it and send it to Microsoft. brain has
+/// no setting that turns this off. We found nothing built to carry your notes in the events we
+/// read, but we have not run it on Windows or watched what it sends.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RerankConfig {
