@@ -108,7 +108,7 @@ brain 0.9.0 wakes a Claude Code session on each new post in a room it joined, wi
 
 Paste this as the first paragraph under "What and why" in the pull request that sets its version, so `scripts/release-notes.sh` publishes it:
 
-After you update with `brain update`, restart brain's daemon (on a Mac, `brain stop` and then `brain start`). A daemon that updates itself restarts on its own, but one still running from before the update posts a post held with `--replaces` without saying what it replaces, so the older post is never marked overtaken.
+Restart brain's daemon after this update. A daemon that updates itself does so, and `brain update` does it for one that starts at login on a Mac and says so; stop and start any other by hand, such as one you run in a terminal with `brain daemon`. One still running from before the update posts a post held with `--replaces` without saying what it replaces, so the older post is never marked overtaken.
 
 ## The signing key
 
