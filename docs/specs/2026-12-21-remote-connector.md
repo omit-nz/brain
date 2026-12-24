@@ -229,7 +229,7 @@ Numbers are `VISION.md`'s.
 - **5, local first:** the notes stay put; what leaves goes only to the app the person signed in, and with Funnel no one in between can read it. Cloudflare and ngrok are named as reading the traffic. Content tagged `no-ai` reaches no model: see "What a signed-in app may read".
 - **6, consent first:** nothing is reachable until the person runs the command and types the code; saving needs a second, separate choice.
 - **8, say only what a release does:** the docs page will say "from the next release" and name what was not tried against claude.ai.
-- **9, model agnostic:** the sign-in follows the MCP specification, not one vendor's API, so an app that takes remote connectors, calls from its own servers, registers itself as a public client and has an `https` callback can use it once that callback is named with `--allow-redirect`, which takes only what its rule under "What will be built" allows; client secrets, CIMD alone, and loopback and custom-scheme callbacks are not taken.
+- **9, model agnostic:** the sign-in follows the MCP specification, not one vendor's API, so an app that takes remote connectors, calls from its own servers, registers itself as a public client and has an `https` callback can use it; a callback other than claude.ai's has to be named with `--allow-redirect`, which takes only what its rule under "What will be built" allows. Client secrets, CIMD alone, and loopback `http` and custom-scheme callbacks are not taken.
 
 ## Not verified
 
