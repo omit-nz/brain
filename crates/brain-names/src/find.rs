@@ -403,6 +403,13 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_sign_is_still_read_as_the_letters_it_spells() {
+        assert_in("No 5", Edge::Word, &["\u{2116} 5"], &[]);
+        // An entry written with the sign is found where the letters are typed out.
+        assert_in("Zorb\u{2122}", Edge::Word, &["zorbtm"], &[]);
+    }
+
+    #[test]
     fn a_utf16_byte_order_mark_does_not_hide_the_first_word() {
         let names = names("Zorb");
         for text in [&b"\xff\xfez\0o\0r\0b\0"[..], b"\xfe\xff\0z\0o\0r\0b"] {

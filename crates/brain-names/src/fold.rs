@@ -69,17 +69,14 @@ fn plain(text: &str) -> String {
     out
 }
 
-/// `text` without what does not show and without accents, in lower case: composed, or with
-/// look-alike letters also turned into plain ones.
-fn fold(text: &str, compat: bool) -> String {
+/// Composed, compatibility, and compatibility with its signs kept. None is enough alone.
+const FORMS: [fn(&str) -> String; 3] = [|t| t.nfd().collect(), |t| t.nfkd().collect(), plain];
+
+/// `text` in one of `FORMS`, without what does not show and without accents, in lower case.
+fn fold(text: &str, form: fn(&str) -> String) -> String {
     let shown = UNSEEN.replace_all(text, "");
-    let apart: String = if compat {
-        plain(&shown)
-    } else {
-        shown.nfd().collect()
-    };
     let mut drops = false;
-    apart
+    form(&shown)
         .chars()
         .filter(|&c| {
             if is_combining_mark(c) {
@@ -155,9 +152,9 @@ fn bytes(run: &str) -> Vec<u8> {
         .collect()
 }
 
-/// A list entry folded as a text is, in both forms, with no escape written out.
-pub(crate) fn fold_str(entry: &str) -> [String; 2] {
-    [fold(entry, false), fold(entry, true)]
+/// A list entry folded as a text is, in every form, with no escape written out.
+pub(crate) fn fold_str(entry: &str) -> [String; 3] {
+    FORMS.map(|form| fold(entry, form))
 }
 
 /// The lines of `bytes`, decoded.
@@ -166,7 +163,7 @@ fn lines_of(bytes: &[u8]) -> Vec<String> {
 }
 
 /// Every way `text` is read: as written and with its escapes written out once, with and without
-/// NUL bytes, in both forms. Each character keeps the number of the line it was written on, so an
+/// NUL bytes, in every form. Each character keeps the number of the line it was written on, so an
 /// escaped line break adds none.
 pub(crate) fn variants(text: &[u8]) -> Vec<Folded> {
     // The reading without NUL bytes is how UTF-16 is read, so its byte order mark goes too, or the
@@ -182,7 +179,7 @@ pub(crate) fn variants(text: &[u8]) -> Vec<Folded> {
     let mut out: Vec<Folded> = Vec::new();
     for written in [lines_of(text), without_nul] {
         for unescaped in [false, true] {
-            for compat in [false, true] {
+            for form in FORMS {
                 let mut folded = Folded {
                     chars: Vec::new(),
                     lines: Vec::new(),
@@ -195,7 +192,7 @@ pub(crate) fn variants(text: &[u8]) -> Vec<Folded> {
                     if number > 1 {
                         folded.push('\n', number - 1);
                     }
-                    for c in fold(&line, compat).chars() {
+                    for c in fold(&line, form).chars() {
                         folded.push(c, number);
                     }
                 }
@@ -324,12 +321,15 @@ mod tests {
     }
 
     #[test]
-    fn both_forms_are_given_and_equal_ones_once() {
+    fn every_form_is_given_and_equal_ones_once() {
         assert_eq!(texts(b"Zorblat"), ["zorblat"]);
         let sign = "Zorblat\u{2122}".as_bytes();
-        assert_eq!(texts(sign), ["zorblat\u{2122}"]);
-        let wide = "\u{ff3a}orb".as_bytes();
-        assert_eq!(texts(wide), ["\u{ff5a}orb", "zorb"]);
+        assert_eq!(texts(sign), ["zorblat\u{2122}", "zorblattm"]);
+        let both = "\u{ff3a}orb\u{2122}".as_bytes();
+        assert_eq!(
+            texts(both),
+            ["\u{ff5a}orb\u{2122}", "zorbtm", "zorb\u{2122}"]
+        );
     }
 
     #[test]
