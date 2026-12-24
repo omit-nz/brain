@@ -14,11 +14,26 @@ profile="$HOME/.zprofile"
 path_line='export PATH="$HOME/.local/bin:$PATH" # added by brain.pkg'
 # A PATH line with an entry that is the person's own ~/.local/bin, as a profile spells it: ~ outside
 # quotes, $HOME or ${HOME} outside single ones, or the home's own path. Not a longer name, another
-# folder's .local/bin, a comment or a later command. Not an indented line either: it may be inside an
-# `if` that is not true here, and a folder on the PATH twice does no harm, where one left off does.
+# folder's .local/bin, a comment or a later command. Not an indented line either: it may be inside a
+# function or braces, and a folder on the PATH twice does no harm, where one left off does.
 sets='^(export[[:space:]]+)?PATH='
 # A PATH set for one command only: PATH=, its value to the end of the word, then another word.
 once='^PATH=([^\"'"'"'[:space:];&|]|\\.|"[^"]*"|'"'[^']*'"')*[[:space:]]+[^[:space:]#;&|]'
+# The profile's lines outside every if, case and loop, whose lines may not run here. A word that opens
+# or closes one counts where a command may start, and not in a comment.
+# shellcheck disable=SC2016
+outside='{
+  line = " ; " $0 " "
+  sub(/[[:space:]]#.*/, " ", line)
+  gsub(/[;&|(){}]/, " ; ", line)
+  gsub(/[[:space:]]+/, " ", line)
+  gsub(/ (then|else|do) /, " ; ", line)
+  gsub(/ ; ; /, " ; ", line)
+  if (depth == 0) print
+  depth += gsub(/; (if|case|for|while|until|select) /, "; ", line)
+  depth -= gsub(/; (fi|esac|done) /, "; ", line)
+  if (depth < 0) depth = 0
+}'
 # The entry ends at a closing quote or not, then a colon, a semicolon, a space or the line's end.
 ends='/\.local/bin/?["'"'"']?([:;[:space:]]|$)'
 home=$(printf '%s' "${HOME%/}" | LC_ALL=C sed 's/[][\.*^$+?(){}|]/\\&/g')
@@ -33,7 +48,7 @@ if ! (
   fi
   if [ -f "$profile" ] && {
     grep -Fq '# added by brain.pkg' "$profile" ||
-      LC_ALL=C grep -Ev "$once" "$profile" | grep -Eq -e "$tilde" -e "$named" -e "$whole"
+      LC_ALL=C awk "$outside" "$profile" | LC_ALL=C grep -Ev "$once" | grep -Eq -e "$tilde" -e "$named" -e "$whole"
   }; then
     exit 0
   fi

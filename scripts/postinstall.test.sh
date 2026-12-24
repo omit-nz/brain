@@ -146,6 +146,30 @@ for line in '  export PATH="$HOME/.local/bin:$PATH"' '	PATH=~/.local/bin:$PATH' 
   check "in an if, $line: the PATH line is added" "$(count "$home/.zprofile")" 1
   rm -rf "$home"
 done
+# A block's lines may not run, indented or not, however it is spelled.
+# shellcheck disable=SC2016
+own='export PATH="$HOME/.local/bin:$PATH"'
+for block in "if false; then\n$own\nfi" "if false\nthen\n$own\nelse\n:\nfi" \
+  "if false; then # fi\nif true; then :; fi\n$own\nfi" "if false; then if true; then\n:\nfi\n$own\nfi" \
+  "case x in\ny)\n$own\n;;\nesac" "for x in; do\n$own\ndone" "while false\ndo\n$own\ndone" \
+  "if false; then\necho \"wi fi\"\n$own\nfi"; do
+  home=$(mktemp -d)
+  # shellcheck disable=SC2059
+  printf "$block\n" >"$home/.zprofile"
+  run
+  check "a block that may not run, $block: the PATH line is added" "$(count "$home/.zprofile")" 1
+  rm -rf "$home"
+done
+for before in 'if true; then :; fi' 'if true; then\n  :\nfi' '# if this, then that' 'echo what if' 'alias x="echo done"' \
+  'for x in a; do if true; then :; fi; done' 'case x in x) : ;; esac' 'fi_x=1'; do
+  home=$(mktemp -d)
+  # shellcheck disable=SC2059
+  printf "$before\n$own\n" >"$home/.zprofile"
+  run
+  check "a PATH line after $before: nothing is added" "$(count "$home/.zprofile")" 0
+  rm -rf "$home"
+done
+
 # shellcheck disable=SC2016
 for line in 'PATH="$HOME/.local/bin:$PATH" some-command' 'PATH=~/.local/bin:$PATH some-command "a;b"' \
   'PATH="$PATH:$HOME/.local/bin" some-command "a b"' 'PATH=$PATH:"$HOME/.local/bin" ./run; ls' \
