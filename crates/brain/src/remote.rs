@@ -139,6 +139,12 @@ pub fn on(dirs: &Dirs, on: On) -> anyhow::Result<()> {
     } else {
         "your tunnel"
     };
+    // An `off` since the lock was taken, while Tailscale was asked: there is no child to end yet.
+    if dirs.data.join(STOP).is_file() {
+        brain_platform::fs::remove(&dirs.data.join(STOP))?;
+        let _ = writeln!(std::io::stdout(), "brain is no longer reachable remotely.");
+        return Ok(());
+    }
     let mut funnel = tailscale.map(|ts| ts.start(port)).transpose()?;
     // No claim that it answers there: whether the tunnel carries it is not known here.
     // Written, never printed: a closed standard output must not panic with a Funnel up.
@@ -157,13 +163,14 @@ pub fn on(dirs: &Dirs, on: On) -> anyhow::Result<()> {
     // Held until `Funnel::end` returns, so no other program takes the port while the Funnel goes
     // down. Where it returns a warning, the port is freed all the same.
     drop(listener);
-    brain_platform::fs::remove(&dirs.data.join(STOP))?;
+    // Its failure is told after `served`'s, and after what is left to end.
+    let removed = brain_platform::fs::remove(&dirs.data.join(STOP));
     let mut out = std::io::stdout();
     let _ = writeln!(out, "brain is no longer reachable remotely.");
     if let Some(left) = left {
         let _ = writeln!(out, "{left}");
     }
-    served
+    served.and(removed.map_err(Into::into))
 }
 
 /// Asks the serving process to stop and waits for it.
@@ -224,8 +231,11 @@ impl Tailscale {
     }
 
     fn installed(app: &Path, path: &OsStr) -> Option<Tailscale> {
-        let on_path = std::env::split_paths(path)
-            .flat_map(|dir| [dir.join("tailscale.exe"), dir.join("tailscale")]);
+        // This platform's name anywhere on the PATH, then a Windows one, which WSL runs too.
+        let native = format!("tailscale{}", std::env::consts::EXE_SUFFIX);
+        let on_path = [native.as_str(), "tailscale.exe"]
+            .into_iter()
+            .flat_map(|name| std::env::split_paths(path).map(move |dir| dir.join(name)));
         std::iter::once(app.to_path_buf())
             .chain(on_path)
             .find(|p| p.is_file())
@@ -269,11 +279,14 @@ impl Tailscale {
         };
         let (out, err) = (said(out)?, said(err)?);
         let why = if err.trim().is_empty() { &out } else { &err };
+        let why = match why.trim() {
+            "" => status.to_string(),
+            said => said.to_string(),
+        };
         anyhow::ensure!(
             status.success(),
-            "tailscale {} failed: {}",
-            args.join(" "),
-            why.trim()
+            "tailscale {} failed: {why}",
+            args.join(" ")
         );
         Ok(out)
     }
@@ -282,6 +295,10 @@ impl Tailscale {
     fn host(&self) -> anyhow::Result<String> {
         let status: Value = serde_json::from_str(&self.run(&["status", "--json"])?)
             .context("tailscale status --json did not answer in JSON")?;
+        anyhow::ensure!(
+            status.is_object(),
+            "tailscale status --json did not answer in JSON"
+        );
         anyhow::ensure!(
             status["BackendState"] == "Running",
             "Tailscale is not running on this computer; start it and sign in"
@@ -530,11 +547,14 @@ impl App {
 
     /// The request names the public host or this computer, so a page that rebinds a name of its
     /// own to `127.0.0.1` reaches nothing.
+    /// A request line that names a host of its own is held to the same list (RFC 9112, 3.2.2).
     fn host_allowed<B>(&self, req: &Request<B>) -> bool {
-        only(req, header::HOST).flatten().is_some_and(|h| {
-            let name = host_name(h);
+        let ours = |named: &str| {
+            let name = host_name(named);
             self.hosts.iter().any(|a| a.eq_ignore_ascii_case(name))
-        })
+        };
+        only(req, header::HOST).flatten().is_some_and(ours)
+            && req.uri().authority().is_none_or(|a| ours(a.as_str()))
     }
 
     /// A browser's Origin, when one is sent, is one this server allows.
@@ -563,6 +583,18 @@ impl App {
             (&Method::GET, "/.well-known/oauth-authorization-server")
             | (&Method::GET, "/.well-known/openid-configuration") => {
                 json_reply(StatusCode::OK, &self.metadata_server())
+            }
+            (
+                _,
+                "/.well-known/oauth-protected-resource"
+                | "/.well-known/oauth-protected-resource/mcp"
+                | "/.well-known/oauth-authorization-server"
+                | "/.well-known/openid-configuration",
+            ) => {
+                let mut r = reply(StatusCode::METHOD_NOT_ALLOWED, "text/plain", "GET only");
+                r.headers_mut()
+                    .insert(header::ALLOW, HeaderValue::from_static("GET"));
+                r
             }
             _ => reply(StatusCode::NOT_FOUND, "text/plain", "not found"),
         }
@@ -634,7 +666,11 @@ async fn serve(
                     // server goes on, and tries the next after a pause.
                     Err(e) => {
                         if !said {
-                            eprintln!("brain remote: a connection could not be taken: {e}");
+                            // Not `eprintln!`, which panics where stderr is closed.
+                            let _ = writeln!(
+                                std::io::stderr(),
+                                "brain remote: a connection could not be taken: {e}"
+                            );
                             said = true;
                         }
                         tokio::time::sleep(ACCEPT_PAUSE).await;
@@ -764,13 +800,18 @@ mod tests {
             write_atomic(dir.path(), Path::new(name), b"", Privacy::Private).unwrap();
             dir.path().join(name)
         };
-        let on_path = put("tailscale");
+        let native = format!("tailscale{}", std::env::consts::EXE_SUFFIX);
+        let on_path = put(&native);
         let app = dir.path().join("Tailscale-app");
         let found = || Tailscale::installed(&app, dir.path().as_os_str()).map(|t| t.0);
+        assert_eq!(found(), Some(on_path.clone()));
+        // The platform's own name, not another's in the same folder.
+        put(if native == "tailscale" {
+            "tailscale.exe"
+        } else {
+            "tailscale"
+        });
         assert_eq!(found(), Some(on_path));
-        // Where one folder holds both, the Windows name is the program.
-        let exe = put("tailscale.exe");
-        assert_eq!(found(), Some(exe));
         put("Tailscale-app");
         assert_eq!(found(), Some(app.clone()));
     }
