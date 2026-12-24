@@ -274,7 +274,8 @@ pub fn tick(data: &Path, vault: &Vault, config: &Config, now: Timestamp) -> anyh
 
 /// Posts `slip` to the slips room, unless the room an earlier tick was posting it to holds it
 /// already: true when it wrote. The room is kept before the write, so a crash between posting and
-/// marking never posts it twice, and a room that cannot be looked in holds the slip back.
+/// marking never posts it twice, and a room that cannot be looked in holds the slip back, until
+/// its ask is older than `WINDOW` and no longer due.
 fn post(
     vault: &Vault,
     data: &Path,
@@ -291,6 +292,8 @@ fn post(
                 return Ok(false);
             }
         }
+        // It was never written there, so its room is picked afresh.
+        activity.mark_slip_posting(slip.id, None)?;
     }
     // Where the asker hears it: the room it read last that is still there.
     let to = match &config.rooms.unread_asks {
@@ -416,6 +419,7 @@ pub fn row(s: &Slip) -> Value {
         "at": s.at.to_string(),
         "source": s.source,
         "kind": s.kind,
+        "state": s.state.as_str(),
         "ask": s.ask,
         "room": s.room,
         "asker": s.asker,
