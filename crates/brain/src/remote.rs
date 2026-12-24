@@ -503,7 +503,12 @@ fn host_ok(name: &str) -> bool {
 /// The name a `Host` header gives, without its port.
 fn host_name(host: &str) -> &str {
     match host.rsplit_once(':') {
-        Some((name, port)) if port.parse::<u16>().is_ok() => name,
+        Some((name, port))
+            if port.bytes().all(|b| b.is_ascii_digit())
+                && (port.is_empty() || port.parse::<u16>().is_ok()) =>
+        {
+            name
+        }
         _ => host,
     }
 }
@@ -879,6 +884,9 @@ mod tests {
         let app = dir.path().join("Tailscale-app");
         let found = || Tailscale::installed(&app, dir.path().as_os_str()).map(|t| t.0);
         assert_eq!(found(), Some(on_path));
+        // Where one folder holds both, the Windows name is the program.
+        let exe = put("tailscale.exe");
+        assert_eq!(found(), Some(exe));
         put("Tailscale-app");
         assert_eq!(found(), Some(app.clone()));
     }
