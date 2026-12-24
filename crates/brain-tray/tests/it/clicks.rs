@@ -209,13 +209,14 @@ fn quitting_does_not_read_the_menu_again() {
 fn quitting_comes_before_a_menu_that_waits_to_be_shown() {
     let brain: &'static Stub = Box::leak(Box::new(stub("on\n")));
     let mut tray = Tray::new(Controller::new(brain), || true, LIMIT, FLASH);
-    wait(&mut tray, "the menu was not read", |_| {
-        (brain.reads.load(Ordering::Relaxed) == 1).then_some(())
+    tray.clicked(&words("screen mark"));
+    // The second read begins once the first menu was sent, so that menu waits ahead of the quit.
+    wait(&mut tray, "the menu was not read again", |_| {
+        (brain.reads.load(Ordering::Relaxed) == 2).then_some(())
     });
-    settle();
     tray.clicked(&words("tray off"));
     wait(&mut tray, "the click never ended", |_| {
-        (!brain.ran.lock().unwrap().is_empty() && brain.idle()).then_some(())
+        (brain.ran.lock().unwrap().len() == 2 && brain.idle()).then_some(())
     });
     assert!(matches!(tray.tick(), Step::Quit));
 }
@@ -230,7 +231,7 @@ fn clicks_that_end_together_share_one_read() {
     next_shown(&mut tray);
     let reads = || brain.reads.load(Ordering::Relaxed);
     let held = brain.held.lock().unwrap();
-    tray.clicked(&words("screen mark"));
+    tray.clicked(&words("screen forget --last 15m"));
     wait(&mut tray, "the menu was not read again", |_| {
         (reads() == 2).then_some(())
     });
@@ -251,16 +252,16 @@ fn clicks_that_end_together_share_one_read() {
     });
     settle();
     assert_eq!(reads(), 3);
-    // The fourth read begins once the third menu was sent, so one tick takes both.
+    // The fourth read begins once the third menu was sent, so one tick takes what waits.
     tray.clicked(&words("stop"));
     wait(&mut tray, "the menu was not read for the stop", |_| {
         (reads() == 4).then_some(())
     });
+    tray.tick();
     for line in others {
+        tray.clicked(&words(line));
         let late = format!("{line} did not run again");
-        wait(&mut tray, &late, |tray| {
-            tray.tick();
-            tray.clicked(&words(line));
+        wait(&mut tray, &late, |_| {
             let ran = brain.ran.lock().unwrap();
             (ran.iter().filter(|r| *r == line).count() >= 2).then_some(())
         });

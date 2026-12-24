@@ -949,7 +949,7 @@ fn a_brain_with_another_identifier_is_refused() {
     assert_eq!(err, "");
     // Each program is asked for its own identifier, not the other's.
     let (_, err) = update_to(
-        [&apple_signed(), &other, &other],
+        [&apple_signed(), &apple_signed(), &other],
         update::Code {
             tray: r#"identifier "nz.omit.brain.tray" and anchor apple"#.to_string(),
             ..code(r#"identifier "com.apple.ls" and anchor apple"#)
