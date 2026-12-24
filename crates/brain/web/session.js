@@ -142,12 +142,13 @@ const brainSession = (() => {
     return { token: kept.token, proof: kept.proof, n: latest };
   }
 
-  // A request with `session`'s token, or null if it fails. A failure ends `session` only.
+  // A request with `session`'s token, or null if it fails or `session` is no longer the tab's when
+  // it answers, whatever the answer says: every answer passes here. A failure ends `session` only.
   async function asked(session, path, options = {}) {
     const headers = Object.assign({}, options.headers, { Authorization: "Bearer " + session.token });
     const sent = Object.assign({}, options, { headers, credentials: "omit" });
     const answer = await fetch(path, sent).catch(() => null);
-    if (!answer || answer.status === 401) {
+    if (!answer || answer.status === 401 || !still(session.n)) {
       end(session.n, STOPPED);
       return null;
     }
@@ -160,7 +161,9 @@ const brainSession = (() => {
     return session && asked(session, path, options);
   }
 
-  // Whether the daemon answers with `session`'s proof now, while it is still the tab's.
+  // Whether the daemon answers with `session`'s proof now, while it is still the tab's. `asked`
+  // checks that as the answer comes; it is checked again here because reading the answer's body
+  // waits, and the page can stop or take a new code in that wait.
   async function proven(session) {
     const answer = await asked(session, "/alive", { method: "POST" });
     const said = answer && answer.ok ? await answer.json().catch(() => null) : null;

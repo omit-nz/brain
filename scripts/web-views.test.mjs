@@ -420,3 +420,57 @@ test("session_js_an_old_request_failing_while_a_pasted_code_is_spent_ends_nothin
     await t.liveOnNewer();
   }
 });
+
+test("session_js_an_answer_for_an_ended_session_is_null_whatever_it_says", async () => {
+  // A request is out; a second answers 401 and the page stops; the first then answers 200.
+  let answerFirst;
+  const page = tab("#c=" + CODE, (path) => {
+    if (path === "/session") return json(200, { token: TOKEN, proof: PROOF });
+    if (path === "/api/first") return new Promise((done) => { answerFirst = done; });
+    if (path === "/api/second") return json(401, {});
+    return json(200, {});
+  });
+  assert.equal(await page.brainSession.ready, true);
+  const first = page.brainSession.request("/api/first");
+  await settle();
+  assert.equal(await page.brainSession.request("/api/second"), null);
+  assert.deepEqual(said(page), [STOPPED]);
+  const before = page.asked.length;
+  answerFirst(json(200, { filled: "for a stopped page" }));
+  assert.equal(await first, null, "the stopped page's caller got its answer");
+  assert.deepEqual(said(page), [STOPPED]);
+  assert.deepEqual(page.fields.map((f) => f.value), ["", ""]);
+  assert.equal(page.asked.length, before);
+
+  // An old request that answers 200 after a newer code is kept.
+  const t = heldOld();
+  assert.equal(await t.page.brainSession.ready, true);
+  const old = t.page.brainSession.request("/api/status");
+  await settle();
+  await t.paste();
+  t.answer(200, { filled: "for the old session" });
+  assert.equal(await old, null, "the old session's caller got its answer");
+  assert.deepEqual(t.page.fields.map((f) => f.value), ["typed", "typed"]);
+  await t.liveOnNewer();
+});
+
+test("session_js_a_page_stopped_while_the_proof_is_read_sends_nothing", async () => {
+  // /alive answers, but its body is held; a second request answers 401 and stops the page; then
+  // the body gives the right proof.
+  let giveProof;
+  const page = tab("#c=" + CODE, (path) => {
+    if (path === "/session") return json(200, { token: TOKEN, proof: PROOF });
+    if (path === "/alive") {
+      return { ok: true, status: 200, json: () => new Promise((done) => { giveProof = done; }) };
+    }
+    if (path === "/api/other") return json(401, {});
+    return json(200, {});
+  });
+  assert.equal(await page.brainSession.ready, true);
+  const sent = page.brainSession.send("/api/secret", { method: "POST", body: "key" });
+  while (!giveProof) await settle();
+  assert.equal(await page.brainSession.request("/api/other"), null);
+  giveProof({ proof: PROOF });
+  assert.equal(await sent, null);
+  assert.ok(!page.asked.some((r) => r.path === "/api/secret"), "a secret went");
+});
