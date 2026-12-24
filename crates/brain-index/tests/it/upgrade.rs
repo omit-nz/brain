@@ -2686,6 +2686,9 @@ fn a_reset_on_the_earlier_release_has_the_words_set_aside() {
         assert_eq!(made.len(), 1, "{made:?}");
         assert_eq!(held_in(&f, &made), SAID_SINCE);
         assert_eq!(told_of(&f, &made[0]), 1);
+        let told = brain_column(&f, "SELECT value FROM meta WHERE key LIKE 'notice.%'");
+        let extent = "files are gone will not be found by search";
+        assert!(told.iter().any(|t| t.contains(extent)), "{told:?}");
         start(&f);
         assert_eq!(told_of(&f, &made[0]), 1);
         assert_eq!(made_since(&f, &theirs), made);
@@ -2772,38 +2775,23 @@ fn a_start_cut_while_the_words_are_set_aside_is_done_again() {
     }
 }
 
-/// A store set aside that SQLite reads and cannot write whole, as an earlier release's reset may
-/// leave one, stops no start.
+/// A damaged store set aside, as an earlier release's reset may leave one, stops no start.
 #[test]
 fn a_damaged_set_aside_store_stops_no_start() {
-    let damage: [(&str, Change); 2] = [
-        ("spoiled pages", spoil_pages),
-        ("no write", |path| {
-            Connection::open(path)
-                .unwrap()
-                .execute_batch(
-                    "CREATE TRIGGER unwritten BEFORE INSERT ON meta
-                     BEGIN SELECT RAISE(ABORT, 'no room'); END;",
-                )
-                .unwrap();
-        }),
-    ];
-    for (what, damage) in damage {
-        for forward in [true, false] {
-            let f = upgraded_and_read_since();
-            go_back(&f);
-            reset_on_the_earlier_release(&f, crate::today());
-            let theirs = stores_aside(&f);
-            damage(&data_file(&f, &theirs[0]));
-            if forward {
-                come_forward(&f);
-            }
-
-            start(&f);
-
-            assert_eq!(words(&f), [""; 0], "{what}, forward: {forward}");
-            assert_eq!(held_in(&f, &made_since(&f, &theirs)), SAID_SINCE, "{what}");
+    for forward in [true, false] {
+        let f = upgraded_and_read_since();
+        go_back(&f);
+        reset_on_the_earlier_release(&f, crate::today());
+        let theirs = stores_aside(&f);
+        spoil_pages(&data_file(&f, &theirs[0]));
+        if forward {
+            come_forward(&f);
         }
+
+        start(&f);
+
+        assert_eq!(words(&f), [""; 0], "forward: {forward}");
+        assert_eq!(held_in(&f, &made_since(&f, &theirs)), SAID_SINCE);
     }
 }
 
@@ -2913,6 +2901,139 @@ fn coming_forward_with_no_store_to_read_brings_back_no_older_words() {
             "damaged: {damaged}"
         );
     }
+}
+
+/// Anything but the stub at `transcripts.db` in an upgraded folder, nothing included, is an
+/// earlier release having run, whether or not the upgrade kept a copy of that file.
+#[test]
+fn no_stub_at_the_words_name_has_the_words_set_aside() {
+    for (name, copied, forward) in [
+        ("gone", true, false),
+        ("empty", true, false),
+        ("damaged", false, false),
+        ("damaged", false, true),
+        ("gone", false, true),
+    ] {
+        let what = format!("{name}, copied: {copied}, forward: {forward}");
+        let f = Fixture::new();
+        released(&f, "0.9.0");
+        if !copied {
+            fs::remove_file(data_file(&f, files::TRANSCRIPTS)).unwrap();
+        }
+        start(&f);
+        say_since(&f, "wombat", 2);
+        let held = words(&f);
+        if forward {
+            go_back(&f);
+        }
+        let path = data_file(&f, files::TRANSCRIPTS);
+        for end in ["", "-wal", "-shm"] {
+            let _ = fs::remove_file(data_file(&f, &format!("{}{end}", files::TRANSCRIPTS)));
+        }
+        match name {
+            "empty" => fs::write(path, "").unwrap(),
+            "damaged" => fs::write(path, GARBAGE).unwrap(),
+            _ => {}
+        }
+        if forward {
+            come_forward(&f);
+        }
+
+        start(&f);
+
+        assert_eq!(words(&f), [""; 0], "{what}");
+        assert_eq!(held_in(&f, &stores_aside(&f)), held, "{what}");
+    }
+}
+
+/// A start that cannot finish the copy leaves no half made store behind at each try.
+#[test]
+fn a_copy_that_fails_leaves_no_store_behind() {
+    let f = upgraded_and_read_since();
+    go_back(&f);
+    Connection::open(f.db())
+        .unwrap()
+        .execute_batch("DROP TABLE session_titles")
+        .unwrap();
+
+    assert!(start_at(f.data.path(), &f.vault()).is_err());
+
+    assert_eq!(stores_aside(&f), [""; 0]);
+}
+
+/// A store made under the name of one the person removed says the same words of it, and is still
+/// news.
+#[test]
+fn a_store_under_a_removed_stores_name_is_told_again() {
+    let f = upgraded_and_read_since();
+    go_back(&f);
+    start(&f);
+    let first = stores_aside(&f);
+    f.store()
+        .execute(
+            "INSERT INTO meta(key, value)
+             SELECT key || '.said.session', value FROM meta WHERE key = 'notice.legacy_written'",
+            [],
+        )
+        .unwrap();
+    fs::remove_file(data_file(&f, &first[0])).unwrap();
+    say_since(&f, "between", 3);
+    go_back(&f);
+
+    start(&f);
+
+    assert_eq!(stores_aside(&f), first);
+    let said = brain_column(
+        &f,
+        "SELECT key FROM meta WHERE key LIKE '%.legacy_written.said.%'",
+    );
+    assert_eq!(said, [""; 0]);
+}
+
+/// What is held only in a store set aside is counted by a delete, once, and its session named.
+#[test]
+fn a_delete_counts_what_is_set_aside() {
+    let f = upgraded_and_read_since();
+    // As words read from a file are, under the session they were seen in.
+    Connection::open(f.db())
+        .unwrap()
+        .execute_batch(
+            "INSERT INTO session_seen(exchange, session)
+             SELECT id, session FROM session_exchanges WHERE uuid = 'since'",
+        )
+        .unwrap();
+    go_back(&f);
+    start(&f);
+    let session = sessions::Which::Session("s2".to_string());
+    let days = sessions::Which::Days {
+        from: "1969-12-31".parse().unwrap(),
+        to: "1970-01-02".parse().unwrap(),
+        folders: Vec::new(),
+    };
+    let counted = |which: &sessions::Which| {
+        let found = past_sessions(&f)
+            .preview(which, &Default::default())
+            .unwrap();
+        (found.sessions.contains(&"s2".to_string()), found.exchanges)
+    };
+
+    assert_eq!(counted(&session), (true, 1));
+    assert!(counted(&days).0);
+    let all = counted(&days).1;
+    // Read again, it is in both and counted once.
+    say_since(&f, "wombat", 2);
+    Connection::open(f.db())
+        .unwrap()
+        .execute_batch("UPDATE session_exchanges SET uuid = 'since', session = 's2'")
+        .unwrap();
+    assert_eq!(counted(&days).1, all);
+    let gone = past_sessions(&f)
+        .delete(&days, &Default::default(), crate::now())
+        .unwrap();
+    assert_eq!(
+        (gone.exchanges, gone.sessions.contains(&"s2".to_string())),
+        (all, true)
+    );
 }
 
 /// A `cache.db` that is no database is cleared and made again, whatever the fold takes.

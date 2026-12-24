@@ -199,11 +199,14 @@ fn fold(
             Found::Nothing => {}
         }
     }
+    // In an upgraded folder only an earlier release, or a hand, leaves anything but the stub at
+    // the words' name, nothing included: a reset cut short there leaves no file at all.
+    let ran = upgraded && archive.is_dir() && !is_stub(&data.join(files::TRANSCRIPTS));
     // A record found gone, whether or not a copy took its place.
     let gone = legacy
         .iter()
         .any(|l| data.join(files::lost(l.file)).exists());
-    if sources.is_empty() && unreadable.is_empty() && !gone {
+    if sources.is_empty() && unreadable.is_empty() && !gone && !ran {
         return Ok(Held::default());
     }
 
@@ -313,24 +316,24 @@ fn fold(
     }
     // Whether `cache.db` has yet to be given what the copies hold.
     let words_owed = meta(&tx, "legacy_folded")?.is_none();
-    // Unreadable, or gone while the words are still owed: the copy taken next is an older one.
-    // Only an earlier release writes a `transcripts.db` after the upgrade, what it reset is
-    // recorded nowhere, and that copy may be from before the reset.
-    let older_copy = (unreadable.iter().any(|l| l.file == files::TRANSCRIPTS)
+    // Unreadable, or gone while the words are still owed: what it held is not to be had, and
+    // the copy taken next is an older one. Only an earlier release writes a `transcripts.db`
+    // after the upgrade, what it reset is recorded nowhere, and that copy may be from before
+    // the reset.
+    let no_store = (unreadable.iter().any(|l| l.file == files::TRANSCRIPTS)
         || (words_owed
             && !words_stubbed
             && !sources
                 .iter()
                 .any(|(l, lock)| l.file == files::TRANSCRIPTS && lock.is_some())))
-        && !is_stub(&data.join(files::TRANSCRIPTS))
-        && newest(&archive, files::TRANSCRIPTS)?.is_some();
-    if older_copy {
+        && !is_stub(&data.join(files::TRANSCRIPTS));
+    if no_store && newest(&archive, files::TRANSCRIPTS)?.is_some() {
         sessions::fence_reset(&tx, now)?;
     }
     let live = sources
         .iter()
         .any(|(l, lock)| l.file == files::TRANSCRIPTS && lock.is_some());
-    let aside = if live || older_copy {
+    let aside = if ran || live || no_store {
         sessions::copy_words_aside(data, now)?
     } else {
         None
@@ -338,14 +341,17 @@ fn fold(
     if let Some((_, path)) = &aside {
         written.push(path.clone());
         let name = path.file_name().context("a store has a name")?;
+        // One under the name of a store the person removed says the same words again.
+        store::unsay(&tx, store::LEGACY_WRITTEN)?;
         say(
             &tx,
             "main",
             store::LEGACY_WRITTEN,
             &format!(
                 "brain set aside what past sessions had said, since an earlier release of brain \
-                 ran again and may have reset some of it. It is in {} in brain's data folder, \
-                 where no search reads it, and what you delete is still taken out of it.",
+                 may have run again and reset some of it. Past sessions whose files are gone will \
+                 not be found by search: they are kept in {} in brain's data folder until you \
+                 remove it, and what you delete is still taken out of it.",
                 name.display()
             ),
         )?;

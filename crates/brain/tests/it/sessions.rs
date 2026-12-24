@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use brain_index::files::{BRAIN, LEGACY_ARCHIVE};
+use brain_index::files::{BRAIN, LEGACY_ARCHIVE, TRANSCRIPTS};
 use brain_index::sessions::project_name;
 use brain_platform::clock::{Clock, SystemClock};
 use serde_json::{Value, json};
@@ -324,7 +324,7 @@ fn a_paused_pass_reads_nothing_and_still_prunes() {
     h.run(&["transcripts", "run"]);
     assert!(!found(&h, "celadon").contains("top shelf"), "not pruned");
     assert!(
-        !found(&h, "tenmoku").contains("top shelf"),
+        !found(&h, "tenmoku").contains("where is the celadon"),
         "read while paused"
     );
     assert_eq!(sessions_json(&h)["reading"], "paused");
@@ -1725,4 +1725,51 @@ fn what_codex_and_antigravity_agents_said_waits_for_the_tick() {
     h.run(&["transcripts", "run"]);
     assert!(found(&h, "celadon").contains("(agent)"));
     assert!(found(&h, "bottom").contains("(agent)"));
+}
+
+/// An earlier release that ran again has the words set aside, and the daemon then reads again by
+/// itself every session file still there. With reading off, nothing is read.
+#[test]
+fn words_set_aside_are_read_again_from_the_files_still_there() {
+    for reading in [true, false] {
+        let h = Home::new();
+        let data = super::stage_a::data(&h);
+        let words = data.join(TRANSCRIPTS);
+        super::stage_a::words_store(&words);
+        h.init();
+        h.run(&["transcripts", "on"]);
+        session(&h, "kiln", "s1", &glaze("s1", "celadon"));
+        let removed = session(&h, "kiln", "s2", &glaze("s2", "tenmoku"));
+        h.run(&["transcripts", "run"]);
+        fs::remove_file(removed).unwrap();
+        if !reading {
+            h.run(&["transcripts", "off"]);
+        }
+
+        // The earlier release has its own file there again.
+        for end in ["", "-wal", "-shm"] {
+            let _ = fs::remove_file(data.join(format!("{TRANSCRIPTS}{end}")));
+        }
+        super::stage_a::words_store(&words);
+        if reading {
+            let daemon = Daemon::start_with(&h, &[]);
+            until(
+                "the file still there is read again",
+                || found(&h, "celadon glaze").contains("where is the celadon"),
+                || daemon.stderr(),
+            );
+            assert!(!found(&h, "tenmoku glaze").contains("where is the tenmoku"));
+        } else {
+            h.run(&["index"]);
+            h.run(&["transcripts", "run"]);
+            assert_eq!(sessions_json(&h)["reading"], "off");
+            assert_eq!(sessions_json(&h)["exchanges"], 0);
+        }
+        let aside = fs::read_dir(&data)
+            .unwrap()
+            .filter_map(|e| e.unwrap().file_name().into_string().ok())
+            .filter(|n| n.starts_with("transcripts-set-aside-") && n.ends_with(".db"))
+            .count();
+        assert_eq!(aside, 1, "reading: {reading}");
+    }
 }

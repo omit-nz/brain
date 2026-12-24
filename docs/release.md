@@ -91,6 +91,12 @@ The release key's public half is `crates/brain/src/keys/release.pub`, 32 bytes, 
 
 After `brain import clear-review-dates`, before going back past 0.2.7, run `scripts/clearing-rollback-check.py`: it exits 1 and names the copies an older brain would take for the person's edits, and says what to do. It also refuses when it cannot look at the data folder, the records or the vault, and it needs Python 3.11 or newer.
 
+## Notes for the upgrade into `brain.db`
+
+The first paragraph under "What and why" in the pull request that adds `docs/going-back.md`, so `scripts/release-notes.sh` publishes it:
+
+Do not go back a release after this update: an earlier release refuses your upgraded data, so a newer release is the way out of a bad one, and `docs/going-back.md` has the steps back and what they lose.
+
 ## Notes for 0.8.0
 
 Paste this as the first paragraph under "What and why" in the pull request that sets 0.8.0, so `scripts/release-notes.sh` publishes it:

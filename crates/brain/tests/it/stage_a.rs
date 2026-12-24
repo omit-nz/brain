@@ -227,6 +227,16 @@ fn setup_says_no(h: &Home) {
     assert!(out.status.success(), "{err}");
 }
 
+/// An empty words store as an earlier release makes it at `path`.
+pub(crate) fn words_store(path: &Path) {
+    let steps = brain_index::sessions::LEGACY_SESSIONS_MIGRATIONS;
+    released(
+        path,
+        steps,
+        "UPDATE meta SET value = '2' WHERE key = 'schema_version';",
+    );
+}
+
 /// A words store as an earlier release left it at `path`, holding one thing an agent said.
 fn agent_words(path: &Path, meta: &str) {
     let at = SystemClock.now().as_millisecond();

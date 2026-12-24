@@ -701,7 +701,29 @@ impl Sessions {
 
     /// What `delete` would take, taking nothing.
     pub fn preview(&self, which: &Which, gone: &BTreeSet<String>) -> anyhow::Result<Deleted> {
-        Ok(matching(&self.conn, which, gone)?.1)
+        Ok(self.named(which, gone)?.1)
+    }
+
+    /// What `which` names in `cache.db` and in every store of words set aside, one held in two
+    /// counted once, with the ids of those in `cache.db`. A store that cannot be read is passed
+    /// over: the delete's scrub says it.
+    fn named(&self, which: &Which, gone: &BTreeSet<String>) -> anyhow::Result<(Vec<i64>, Deleted)> {
+        let mut counted = HashSet::new();
+        let mut out = Deleted::default();
+        let ids = matching(&self.conn, which, gone, &mut counted, &mut out)?;
+        for entry in std::fs::read_dir(&self.data)? {
+            let name = entry?.file_name();
+            let name = name.to_string_lossy();
+            if name.starts_with("transcripts-set-aside-")
+                && name.ends_with(".db")
+                && let Ok(Some(conn)) = db::open_read_only(&self.data.join(&*name))
+            {
+                let _ = matching(&conn, which, gone, &mut counted, &mut out);
+            }
+        }
+        out.sessions.sort();
+        out.sessions.dedup();
+        Ok((ids, out))
     }
 
     /// Takes what `which` names out of the store, and keeps it from being read again, whether or
@@ -713,7 +735,7 @@ impl Sessions {
         gone: &BTreeSet<String>,
         now: Timestamp,
     ) -> anyhow::Result<Deleted> {
-        let (ids, mut deleted) = matching(&self.conn, which, gone)?;
+        let (ids, mut deleted) = self.named(which, gone)?;
         let mut records = gone.clone();
         let mut held = self
             .conn
@@ -1029,11 +1051,16 @@ pub(crate) fn copy_words_aside(
     if !cache.is_file() || copies::unreadable(&cache) {
         return Ok(None);
     }
-    let conn = db::open(&cache, CACHE_SESSIONS_MIGRATIONS, db::Durability::Full)?;
+    // Looked at before the open that migrates, so a cache with no word is left as it is.
+    let Some(look) = db::open_read_only(&cache)? else {
+        return Ok(None);
+    };
     let held = "SELECT EXISTS (SELECT 1 FROM session_exchanges)";
-    if !conn.query_row(held, [], |r| r.get(0))? {
+    if !db::has_table(&look, "session_exchanges")? || !look.query_row(held, [], |r| r.get(0))? {
         return Ok(None);
     }
+    drop(look);
+    let conn = db::open(&cache, CACHE_SESSIONS_MIGRATIONS, db::Durability::Full)?;
     let day = now.to_zoned(TimeZone::system()).date();
     let name = format!("transcripts-set-aside-{day}.db");
     let aside = data.join(fs::archive_name(
@@ -1042,12 +1069,17 @@ pub(crate) fn copy_words_aside(
         Path::new(""),
         |_| false,
     ));
-    drop(db::open(
-        &aside,
-        CACHE_SESSIONS_MIGRATIONS,
-        db::Durability::Full,
-    )?);
-    copy_words(&conn, &aside)?;
+    let copied =
+        db::open(&aside, CACHE_SESSIONS_MIGRATIONS, db::Durability::Full).and_then(|made| {
+            drop(made);
+            copy_words(&conn, &aside)
+        });
+    if let Err(e) = copied {
+        // Else each try of a start leaves one more. The failure that led here is the one to say.
+        drop(conn);
+        let _ = db::clear(&aside);
+        return Err(e);
+    }
     abort_at("set-aside-copied");
     Ok(Some((conn, aside)))
 }
@@ -1738,12 +1770,14 @@ fn matching(
     conn: &Connection,
     which: &Which,
     gone: &BTreeSet<String>,
-) -> anyhow::Result<(Vec<i64>, Deleted)> {
+    counted: &mut HashSet<String>,
+    out: &mut Deleted,
+) -> anyhow::Result<Vec<i64>> {
     let copied = holding(conn, gone)?;
     let mut st = conn.prepare(
         "SELECT id, session, cwd, at, until,
                 EXISTS (SELECT 1 FROM session_seen s
-                        WHERE s.exchange = e.id AND s.session = ?1)
+                        WHERE s.exchange = e.id AND s.session = ?1), uuid
          FROM session_exchanges e",
     )?;
     let named = match which {
@@ -1758,13 +1792,12 @@ fn matching(
             r.get::<_, i64>(3)?,
             r.get::<_, i64>(4)?,
             r.get::<_, bool>(5)?,
+            r.get::<_, String>(6)?,
         ))
     })?;
     let mut ids = Vec::new();
-    let mut out = Deleted::default();
-    let mut sessions = BTreeSet::new();
     for row in rows {
-        let (id, session, cwd, at, until, seen) = row?;
+        let (id, session, cwd, at, until, seen, uuid) = row?;
         let named = match which {
             Which::Session(_) => seen,
             Which::Days { from, to, folders } => {
@@ -1781,20 +1814,21 @@ fn matching(
         };
         if named || copied.contains(&id) {
             ids.push(id);
-            sessions.insert(session);
+            out.sessions.push(session);
             // Every session it was said in, so a copy's delete names the one it copied.
             let mut under =
                 conn.prepare_cached("SELECT session FROM session_seen WHERE exchange = ?1")?;
             for seen in under.query_map([id], |r| r.get(0))? {
-                sessions.insert(seen?);
+                out.sessions.push(seen?);
             }
-            let folder = cwd.unwrap_or_else(|| "(no folder)".into());
-            *out.by_folder.entry(folder).or_insert(0) += 1;
+            if counted.insert(uuid) {
+                out.exchanges += 1;
+                let folder = cwd.unwrap_or_else(|| "(no folder)".into());
+                *out.by_folder.entry(folder).or_insert(0) += 1;
+            }
         }
     }
-    out.exchanges = ids.len();
-    out.sessions = sessions.into_iter().collect();
-    Ok((ids, out))
+    Ok(ids)
 }
 
 fn ids(conn: &Connection, sql: &str, args: [i64; 1]) -> anyhow::Result<Vec<i64>> {
