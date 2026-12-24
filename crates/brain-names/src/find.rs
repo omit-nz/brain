@@ -155,7 +155,12 @@ impl Names {
     }
 
     pub fn is_in(&self, text: &[u8], edge: Edge) -> bool {
-        variants(text)
+        self.is_in_any(&variants(text), edge)
+    }
+
+    /// Whether a name is in any of `readings`.
+    pub(crate) fn is_in_any(&self, readings: &[Folded], edge: Edge) -> bool {
+        readings
             .iter()
             .any(|reading| self.lines_in(reading, edge).next().is_some())
     }
@@ -404,6 +409,8 @@ pub(crate) mod tests {
     fn a_byte_order_mark_written_as_escapes_runs_on_into_no_word() {
         let written = r"b'\xff\xfeZ\x00o\x00r\x00b\x00'";
         assert_in("Zorb", Edge::Word, &[written], &[]);
+        let other_order = r"b'\xfe\xff\x00Z\x00o\x00r\x00b'";
+        assert_in("Zorb", Edge::Word, &[other_order], &[]);
     }
 
     #[test]
