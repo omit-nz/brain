@@ -1,6 +1,6 @@
 # What macOS and Windows must run
 
-Status: DRAFT. The change is on `speed/per-os`, but its after time is not measured. The Linux measuring run ([50933355012](https://github.com/omit-nz/brain/actions/runs/50933355012)) was cancelled in the default pass, together with other runs in the same half minute. No macOS or Windows measuring run was started. Every "after" below is an estimate from past runs. `.github/workflows/speed-per-os.yml` stays until the measurement is taken.
+Measured on 2026-12-24. On a pull request the macOS job drops from 25.0 to 15.1 minutes and the Windows job from 20.8 to 13.6. A merge queue run does the same work as before.
 
 ## The change
 
@@ -9,6 +9,25 @@ On a pull request, macOS and Windows run the whole default pass, then only the t
 The team sync pass repeats the `brain` crate. On each system it has 5 tests the default pass does not, about 0.1 s in all, and between 1,515 (Windows) and 1,900 (macOS) that have just run there. The shipped build has the feature off.
 
 ## Minutes
+
+Measured in a temporary workflow with ci.yml's steps. Each job ran the default pass, then the team sync pass cut and whole on the same runner, so before and after differ in nothing else.
+
+| | macos-15 | windows-2025 | ubuntu-24.04 |
+|---|---|---|---|
+| default pass | 752 s | 627 s | 566 s |
+| build of the team sync pass, in both | 36 s | 37 s | 26 s |
+| team sync pass, whole (before) | 595 s, 1,887 tests | 433 s, 1,505 tests | 451 s, 1,823 tests |
+| team sync pass, its own tests (after) | 1 s, 5 tests | 1 s, 5 tests | 1 s, 5 tests |
+| job, before | 25.0 min | 20.8 min | whole pass kept |
+| job, after | 15.1 min | 13.6 min | whole pass kept |
+| saved on a pull request run | 9.9 min | 7.2 min | 0 |
+| saved on a merge queue run | 0 | 0 | 0 |
+
+Runs: [macOS and Windows](https://github.com/omit-nz/brain/actions/runs/51685145818), with main merged in, and [Linux](https://github.com/omit-nz/brain/actions/runs/50933355012), second attempt, before that merge. One sample each. The job times are the job's own less the extra pass and the step that listed test names; they leave out the package build and install macOS now does in ci.yml, and the Windows runtime check, which cost the same before and after. The Windows runner was one of the faster ones: past runs spent up to 13.1 minutes in this pass.
+
+On all three systems the list of tests the cut leaves out is, name for name, the `brain` crate's list in the default pass.
+
+### Across past runs
 
 Before, median of the 30 newest green first attempt pull request runs with all three systems, and 26 merge queue runs:
 
@@ -20,20 +39,20 @@ Before, median of the 30 newest green first attempt pull request runs with all t
 | of it, team sync pass | 8.3 | 7.9 |
 | ubuntu-24.04 job | 16.5 | 15.9 |
 
-After, estimated, with 1 minute left for the build and the 5 tests:
+What the cut would have made of those same pull request runs, an estimate that leaves 1 minute for the build and the 5 tests:
 
 | Pull request | before | after |
 |---|---|---|
 | longest test job | 24.6 | 17.6 |
 | push to verdict, runner waits included | 39.9 | 34.6 |
 
-About 9 macOS and 7 Windows runner minutes less for each pull request run. A merge queue run does the same work as before: 0 minutes saved, apart from any shorter wait for a runner.
+A merge queue run could still gain a shorter wait for a runner, which is not measured.
 
 Example runs: [50907423035](https://github.com/omit-nz/brain/actions/runs/50907423035), [50907678973](https://github.com/omit-nz/brain/actions/runs/50907678973), [50909655818](https://github.com/omit-nz/brain/actions/runs/50909655818).
 
 ## Why no deeper cut
 
-- Test time is in tests that start processes and write files. `brain::it` is 1,500 of 1,821 test seconds on macOS, and `brain::it` with `brain-index::it` is 2,964 of 3,215 on Windows. The crates with no platform code hold well under 3 percent.
+- Test time is in tests that start processes and write files. `brain::it` is 1,500 of 1,821 test seconds on macOS, and `brain::it` with `brain-index::it` is 2,964 of 3,215 on Windows. The crates with no platform code hold 1 to 2 percent.
 - No platform `cfg` does not mean a test cannot differ. `brain-hours` has none, and its tests appear 12 times among failures on Windows with Linux green.
 - 91 pull request runs in the history read (since 2026-11-24, last attempts and earlier ones) failed on macOS or Windows with Linux green. In 72 the default pass or a step before it failed, so that pass stays whole.
 
@@ -45,7 +64,7 @@ Example runs: [50907423035](https://github.com/omit-nz/brain/actions/runs/509074
 
 ## Tests
 
-- `scripts/ci-queue.test.sh` holds the exact line. It was red before the change, and refuses six planted faults.
+- `scripts/ci-queue.test.sh` holds the exact line. It was red before the change, and refuses the faults planted on that line.
 - `every_team_sync_test_is_named_sync` in `brain-repo-rules` refuses a feature-only test the filter would miss. It was red on a planted module.
 
 ## Vision
