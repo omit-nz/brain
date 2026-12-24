@@ -306,9 +306,11 @@ fn fold(
     if !all_read {
         shut(&tx)?;
     }
-    // Unreadable, or gone from a record that is new: the copy taken next is an older one.
+    // Whether `cache.db` has yet to be given what the copies hold.
+    let words_owed = meta(&tx, "legacy_folded")?.is_none();
+    // Unreadable, or gone while the words are still owed: the copy taken next is an older one.
     let older_copy = unreadable.iter().any(|l| l.file == files::TRANSCRIPTS)
-        || (new
+        || (words_owed
             && !sources
                 .iter()
                 .any(|(l, lock)| l.file == files::TRANSCRIPTS && lock.is_some()));
@@ -348,14 +350,16 @@ fn fold(
     if path.exists() {
         sessions::owe_mirror(data);
     }
+    // What this run changed is not in a cache still owed the words: it takes the copies beside
+    // what it holds, words past sessions said since an upgrade before this one too. Before the
+    // commit, so a cut fold, done again, still leaves it to take them. One SQLite cannot read is
+    // cleared first.
+    if words_owed && path.exists() && !copies::unreadable(&path) {
+        let cache = db::open_copy(&path).context("opening cache.db")?;
+        untake(&cache).context("telling cache.db it lacks the copies made now")?;
+    }
     if let Ok(cache) = db::open_copy(&path) {
         let _ = sessions::unmark(&cache);
-        // The copies made here are not in it: it takes them beside what it holds, words past
-        // sessions said since an upgrade before this one too. Before the commit, so a cut fold,
-        // done again, still leaves it to take them. One SQLite cannot read is cleared first.
-        if !sources.is_empty() && !copies::unreadable(&path) {
-            untake(&cache).context("telling cache.db it lacks the copies made now")?;
-        }
     }
     abort_at("fold-before-commit");
     tx.commit()?;

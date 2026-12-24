@@ -94,10 +94,18 @@ for name in store.db hours.db transcripts.db activity.db verdicts.db index-2.db 
   fi
 done
 # The record's own date, so a run after a cut one names its files alike; a name already taken, by
-# a record set aside in that second, moves it on. A log moved before its database is this run's.
+# a record set aside in that second or kept in the archive, moves it on.
 sec=$(date -r brain.db +%s)
-while [ -e "brain.db.unreadable-$sec" ] || { [ -d brain-copies ] && [ -e "legacy-pre-brain-db/brain-copies.$sec" ]; }; do
+while [ -e "brain.db.unreadable-$sec" ] || [ -e "legacy-pre-brain-db/brain.db.unreadable-$sec" ] ||
+  { [ -d brain-copies ] && [ -e "legacy-pre-brain-db/brain-copies.$sec" ]; }; do
   sec=$((sec + 1))
+done
+# A log a cut run moved before its database names the second that run used.
+for moved in brain.db.unreadable-*-wal brain.db.unreadable-*-shm; do
+  base=${moved%-???}
+  if [ -e "$moved" ] && [ ! -e "$base" ] && { [ ! -e "$base-wal" ] || [ ! -e brain.db-wal ]; }; then
+    sec=${base##*-}
+  fi
 done
 # In the archive, a later delete still reaches them.
 if [ -d brain-copies ]; then mv brain-copies "legacy-pre-brain-db/brain-copies.$sec"; fi

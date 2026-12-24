@@ -153,3 +153,52 @@ fn the_way_back_knows_a_stub_by_sight() {
         );
     }
 }
+
+/// The sh block under `heading` of `docs/going-back.md`, which is what a person runs.
+#[cfg(unix)]
+fn steps_under(heading: &str) -> &'static str {
+    let doc = include_str!("../../../../docs/going-back.md");
+    let under = doc.split_once(&format!("\n## {heading}\n")).unwrap().1;
+    let code = under.split_once("\n```sh\n").unwrap().1;
+    code.split_once("\n```\n").unwrap().0
+}
+
+/// The steps for coming forward, cut once the log was moved and before its database, keep the two
+/// together when run again; and they take no name a record in the archive already has.
+#[cfg(unix)]
+#[test]
+fn coming_forward_again_keeps_a_record_with_its_log() {
+    let second = 1_700_000_000;
+    for (held, moved, expected) in [
+        // A cut run moved the log, under the second after a name then taken.
+        (None, Some(second + 1), second + 1),
+        // The archive holds a record set aside under this database's own second.
+        (Some(second), None, second + 1),
+    ] {
+        let data = tempfile::tempdir().unwrap();
+        let data = data.path();
+        fs::create_dir(data.join(files::LEGACY_ARCHIVE)).unwrap();
+        let brain = fs::File::create(data.join(files::BRAIN)).unwrap();
+        brain
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(second))
+            .unwrap();
+        if let Some(held) = held {
+            let name = format!("{}.unreadable-{held}", files::BRAIN);
+            fs::write(data.join(files::LEGACY_ARCHIVE).join(name), "held").unwrap();
+        }
+        if let Some(moved) = moved {
+            let name = format!("{}.unreadable-{moved}-wal", files::BRAIN);
+            fs::write(data.join(name), "log").unwrap();
+        }
+
+        let done = std::process::Command::new("sh")
+            .args(["-c", steps_under("Coming forward again"), "sh"])
+            .arg(data)
+            .status()
+            .unwrap();
+
+        assert!(done.success());
+        let aside = format!("{}.unreadable-{expected}", files::BRAIN);
+        assert!(data.join(&aside).exists(), "{aside}");
+    }
+}

@@ -16,7 +16,9 @@ use brain_platform::shared_memory::system_calls;
 use rusqlite::backup::{Backup, StepResult};
 use rusqlite::config::DbConfig;
 use rusqlite::functions::FunctionFlags;
-use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, TransactionBehavior, ffi};
+use rusqlite::{
+    Connection, ErrorCode, OpenFlags, OptionalExtension, TransactionBehavior, ffi, params,
+};
 
 mod keyed;
 pub use keyed::open_keyed;
@@ -639,20 +641,43 @@ fn owed_file(conn: &Connection, schema: &str) -> rusqlite::Result<Option<PathBuf
 /// a file beside it where `meta` cannot be written. Neither failing stops what follows a removal.
 pub fn forget_wal(conn: &Connection, schema: &str) -> anyhow::Result<bool> {
     let sql = format!("PRAGMA \"{schema}\".wal_checkpoint(TRUNCATE)");
+    let file = owed_file(conn, schema)?;
+    // What another call comes to owe from here on is not this one's to clear: only the mark and
+    // the file seen before the log is emptied. There may be no `meta` to hold a mark.
+    let seen: Option<String> = conn
+        .query_row(
+            &format!("SELECT value FROM \"{schema}\".meta WHERE key = ?1"),
+            [LOG_OWED],
+            |r| r.get(0),
+        )
+        .ok();
+    let filed = file.as_ref().is_some_and(|file| file.exists());
     let emptied = truncate(conn, &sql)?;
-    let owed = if emptied {
-        format!("DELETE FROM \"{schema}\".meta WHERE key = ?1")
+    // A test has another call owe a log here.
+    wait_at_gate("BRAIN_TEST_EMPTIED_GATE");
+    let said = if emptied {
+        conn.execute(
+            &format!("DELETE FROM \"{schema}\".meta WHERE key = ?1 AND value IS ?2"),
+            params![LOG_OWED, seen],
+        )
     } else {
         eprintln!(
             "brain: another connection keeps a log, so what was removed may still be in it; a \
              later pass tries again"
         );
-        format!("INSERT OR REPLACE INTO \"{schema}\".meta(key, value) VALUES (?1, '1')")
+        // A value of its own, so a call that saw an earlier mark leaves this one.
+        conn.execute(
+            &format!(
+                "INSERT OR REPLACE INTO \"{schema}\".meta(key, value)
+                 VALUES (?1, hex(randomblob(8)))"
+            ),
+            [LOG_OWED],
+        )
     };
-    let said = conn.execute(&owed, [LOG_OWED]);
-    if let Some(file) = owed_file(conn, schema)? {
+    if let Some(file) = file {
         let noted = match &said {
-            _ if emptied => remove(&file),
+            _ if emptied && filed => remove(&file),
+            _ if emptied => Ok(()),
             Err(_) => ensure_private_file(
                 file.parent().context("a database is in a folder")?,
                 Path::new(file.file_name().context("a database has a name")?),
@@ -686,14 +711,14 @@ pub(crate) fn log_owed(conn: &Connection, schema: &str) -> rusqlite::Result<bool
 /// Folds the log into the file behind `conn` and empties it; false when another connection kept
 /// it, and with it the pages of what was deleted. Nothing happens in rollback mode. While another
 /// connection checkpoints, SQLite answers busy at once, past the busy handler, so it is asked
-/// again until `BUSY_MS` is spent.
+/// again until the connection's own busy timeout is spent.
 pub fn clear_log(conn: &Connection) -> rusqlite::Result<bool> {
     truncate(conn, "PRAGMA wal_checkpoint(TRUNCATE)")
 }
 
 fn truncate(conn: &Connection, checkpoint: &str) -> rusqlite::Result<bool> {
-    let until = Instant::now() + Duration::from_millis(BUSY_MS);
     let waits: u32 = conn.query_row("PRAGMA busy_timeout", [], |r| r.get(0))?;
+    let until = Instant::now() + Duration::from_millis(waits.into());
     let emptied = loop {
         // The busy handler waits only what is left, so the two waits are not added up.
         conn.busy_timeout(until.saturating_duration_since(Instant::now()))?;

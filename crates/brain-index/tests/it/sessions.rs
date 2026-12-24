@@ -1,5 +1,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use brain_index::db::{self, Durability};
 use brain_index::files;
@@ -2210,4 +2211,73 @@ fn a_log_owed_that_cannot_be_said_in_the_database_is_still_owed() {
     t.s.prune(at(28)).unwrap();
 
     assert!(!t.holds("qzvx7word"));
+}
+
+/// What another call comes to owe while this one empties the log is still owed afterwards.
+#[test]
+fn a_log_owed_said_while_another_empties_it_stays_owed() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("owed.db");
+    let c = Connection::open(&path).unwrap();
+    c.execute_batch(
+        "PRAGMA journal_mode = WAL; CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT);
+         CREATE TABLE t(x); INSERT INTO t VALUES (1)",
+    )
+    .unwrap();
+    let gate = dir.path().join("gate");
+    fs::write(&gate, "").unwrap();
+    let waiting = gate.with_extension("waiting");
+    std::thread::scope(|scope| {
+        let first = scope.spawn(|| {
+            let _gate = brain_platform::fs::gate_this_thread("BRAIN_TEST_EMPTIED_GATE", &gate);
+            db::forget_wal(&Connection::open(&path).unwrap(), "main").unwrap()
+        });
+        while !waiting.exists() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // A reader keeps the log of what is removed now.
+        let reader = Connection::open(&path).unwrap();
+        reader
+            .execute_batch("BEGIN; SELECT count(*) FROM t")
+            .unwrap();
+        c.execute("DELETE FROM t", []).unwrap();
+        c.busy_timeout(Duration::from_millis(50)).unwrap();
+        assert!(!db::forget_wal(&c, "main").unwrap());
+        fs::remove_file(&waiting).unwrap();
+        assert!(first.join().unwrap());
+    });
+
+    let owed: i64 = c
+        .query_row(
+            "SELECT count(*) FROM meta WHERE key = 'log_owed'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(owed, 1);
+}
+
+/// A connection that may not wait long for a lock does not wait long to empty a log either.
+#[test]
+fn emptying_a_log_waits_no_longer_than_its_connection_does() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("owed.db");
+    let c = Connection::open(&path).unwrap();
+    c.execute_batch("PRAGMA journal_mode = WAL; CREATE TABLE t(x); INSERT INTO t VALUES (1)")
+        .unwrap();
+    let reader = Connection::open(&path).unwrap();
+    reader
+        .execute_batch("BEGIN; SELECT count(*) FROM t")
+        .unwrap();
+    c.execute("DELETE FROM t", []).unwrap();
+    c.busy_timeout(Duration::from_millis(50)).unwrap();
+
+    let asked = std::time::Instant::now();
+    assert!(!db::clear_log(&c).unwrap());
+
+    assert!(
+        asked.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        asked.elapsed()
+    );
 }

@@ -56,10 +56,16 @@ pub const BRAIN_SESSIONS_MIGRATIONS: &db::Migrations = &db::Migrations {
 /// keeps a session from being read.
 pub const CACHE_SESSIONS_MIGRATIONS: &db::Migrations = &db::Migrations {
     namespace: "sessions_cache",
-    steps: &[(
-        "0001_sessions_cache",
-        include_str!("../migrations/cache_sessions/0001_sessions_cache.sql"),
-    )],
+    steps: &[
+        (
+            "0001_sessions_cache",
+            include_str!("../migrations/cache_sessions/0001_sessions_cache.sql"),
+        ),
+        (
+            "0002_sessions_resets",
+            include_str!("../migrations/cache_sessions/0002_sessions_resets.sql"),
+        ),
+    ],
 };
 
 /// Days kept when the person has set none, and the least and most they can set.
@@ -929,7 +935,7 @@ pub(crate) fn take_out_of_copy(conn: &Connection, truth: &Connection) -> anyhow:
 /// with the day in it: that release recorded the reset nowhere else. This release's `reset` takes
 /// the same names, has its `reset:` fence, and is told apart by its tables.
 /// Those it finds to be damaged are named in `unread`: no release can be told of them.
-fn earlier_resets(data: &Path, unread: &mut Vec<String>) -> anyhow::Result<Vec<(String, Date)>> {
+fn earlier_resets(data: &Path, unread: &mut Vec<String>) -> anyhow::Result<Vec<Reset>> {
     let mut found = Vec::new();
     for entry in std::fs::read_dir(data)? {
         let entry = entry?;
@@ -939,13 +945,20 @@ fn earlier_resets(data: &Path, unread: &mut Vec<String>) -> anyhow::Result<Vec<(
         let Some(day) = set_aside_day(&name) else {
             continue;
         };
+        // A link is nobody's store, as for a scrub.
+        if !entry.file_type()?.is_file() {
+            continue;
+        }
         let path = entry.path();
         let earlier = db::open_read_only(&path).and_then(|conn| match conn {
             Some(conn) => Ok(db::has_table(&conn, "exchanges")?),
             None => Ok(false),
         });
         match earlier {
-            Ok(true) => found.push((name, day)),
+            Ok(true) => found.push(Reset {
+                store: format!("{name}:{}", made_at(&entry.metadata()?)),
+                day,
+            }),
             Ok(false) => {}
             Err(_) if copies::unreadable(&path) => {
                 eprintln!("brain: {}", not_taken_for_a_reset(&name));
@@ -964,6 +977,23 @@ fn earlier_resets(data: &Path, unread: &mut Vec<String>) -> anyhow::Result<Vec<(
         }
     }
     Ok(found)
+}
+
+/// A store a reset on an earlier release moved the words to.
+struct Reset {
+    /// Its name and the moment its file was made: a later file under the name is another store,
+    /// and what SQLite writes into one does not move that moment.
+    store: String,
+    day: Date,
+}
+
+/// The moment the file behind `metadata` was made, in nanoseconds; 0 where no system says.
+fn made_at(metadata: &std::fs::Metadata) -> u128 {
+    metadata
+        .created()
+        .ok()
+        .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |since| since.as_nanos())
 }
 
 fn not_taken_for_a_reset(name: &str) -> String {
@@ -995,23 +1025,15 @@ fn take_out_before(conn: &Connection, end: i64) -> anyhow::Result<()> {
 /// Takes from the words in `cache`, a `cache.db`, what a reset on an earlier release moved aside,
 /// once for each store it left: the note of that is kept beside the words, so it lasts as long
 /// as they do, through a rebuild and a coming forward.
-fn take_out_unnoted(cache: &Connection, resets: &[(String, Date)]) -> anyhow::Result<()> {
-    // Only a file the index was never built in has nowhere to note it.
-    let notes = db::has_table(cache, "meta")?;
+fn take_out_unnoted(cache: &Connection, resets: &[Reset]) -> anyhow::Result<()> {
     let mut last = None;
-    for (name, day) in resets {
-        let key = format!("reset_aside:{name}");
-        let noted = notes
-            && cache.query_row(
-                "SELECT EXISTS (SELECT 1 FROM meta WHERE key = ?1)",
-                [&key],
-                |r| r.get(0),
-            )?;
-        if !noted {
-            last = last.max(Some(*day));
-            if notes {
-                cache.execute("INSERT INTO meta(key, value) VALUES (?1, '1')", [&key])?;
-            }
+    for reset in resets {
+        let new = cache.execute(
+            "INSERT OR IGNORE INTO session_resets(store) VALUES (?1)",
+            [&reset.store],
+        )?;
+        if new > 0 {
+            last = last.max(Some(reset.day));
         }
     }
     if let Some(day) = last {
@@ -1046,22 +1068,24 @@ pub(crate) fn honour_earlier_resets(
             fold::say(brain, "main", store::LEGACY_UNREADABLE, &said)?;
         }
     }
-    if older_copy && let Some(day) = resets.iter().map(|(_, day)| *day).max() {
+    if older_copy && let Some(day) = resets.iter().map(|reset| reset.day).max() {
         let end = reset_end(day)?;
         set_meta(brain, &format!("reset:{end}"), &end.to_string())?;
     }
-    let cache = data.join(files::CACHE);
-    // One that is no database holds no words, and is made again.
-    if !upgraded || resets.is_empty() || !cache.is_file() || copies::unreadable(&cache) {
+    if !upgraded || resets.is_empty() {
         return Ok(());
     }
-    let mut conn = db::open_copy(&cache)?;
-    if db::has_table(&conn, "session_exchanges")? {
-        let tx = write(&mut conn)?;
-        take_out_unnoted(&tx, &resets)?;
-        tx.commit()?;
-        forget_wal(&conn, "main")?;
+    let cache = data.join(files::CACHE);
+    // One that is no database holds no words, and is made again.
+    if copies::unreadable(&cache) {
+        db::clear(&cache)?;
     }
+    // Made where there is none, so the note is there for a later start all the same.
+    let mut conn = db::open(&cache, CACHE_SESSIONS_MIGRATIONS, db::Durability::Normal)?;
+    let tx = write(&mut conn)?;
+    take_out_unnoted(&tx, &resets)?;
+    tx.commit()?;
+    forget_wal(&conn, "main")?;
     Ok(())
 }
 
@@ -1069,7 +1093,10 @@ pub(crate) fn honour_earlier_resets(
 fn set_aside_day(name: &str) -> Option<Date> {
     let name = name.strip_prefix("transcripts-set-aside-")?;
     let (day, rest) = name.strip_suffix(".db")?.split_at_checked(10)?;
-    let numbered = rest.is_empty() || rest.starts_with('-');
+    let numbered = rest.is_empty()
+        || rest
+            .strip_prefix('-')
+            .is_some_and(|n| n.parse::<u32>().is_ok());
     day.parse().ok().filter(|_| numbered)
 }
 
@@ -1113,19 +1140,11 @@ pub(crate) fn carry(new: &Connection, old: &Path) -> anyhow::Result<()> {
             [],
         )?;
     }
-    let noted: bool = tx.query_row(
-        "SELECT EXISTS (SELECT 1 FROM old.sqlite_master WHERE name = 'meta')",
+    // What `take_out_unnoted` noted goes with the words.
+    tx.execute(
+        "INSERT INTO main.session_resets SELECT * FROM old.session_resets",
         [],
-        |r| r.get(0),
     )?;
-    if noted {
-        // What `take_out_unnoted` noted goes with the words.
-        tx.execute(
-            "INSERT INTO main.meta(key, value)
-             SELECT key, value FROM old.meta WHERE key LIKE 'reset_aside:%'",
-            [],
-        )?;
-    }
     tx.commit()?;
     new.execute("DETACH DATABASE old", [])?;
     Ok(())

@@ -140,6 +140,8 @@ forward='ls "$BRAIN_HOME"/data/brain.db.unreadable-* >/dev/null 2>&1'
 candidate status_after_forward '[ "$1" != status ] || ! '"$forward"' || exit 1'
 candidate drops_acme_after_forward '[ "$1-$2" != clients-list ] || ! '"$forward"' || { sh '"'$work/fake'"' new clients list | grep -v Acme; exit 0; }'
 candidate paused_after_forward '[ "$1-$2" != transcripts-status ] || ! '"$forward"' || { sh '"'$work/fake'"' new transcripts status; echo "reading sessions: paused"; exit 0; }'
+# Its status after coming forward fails the one time the check asks whether reading is paused.
+candidate status_fails_last '[ "$1-$2" != transcripts-status ] || ! '"$forward"' || { echo >>"$BRAIN_HOME/asked"; [ "$(wc -l <"$BRAIN_HOME/asked")" -lt 4 ] || exit 1; }'
 brain crashes "\"$work/good\" \"\$@\" || exit 1; [ \"\$1\" != search ] || exit 139"
 
 # A release since the upgrade: brain.db is its record, and it made no stub.
@@ -223,6 +225,8 @@ expect 1 "a way forward that loses the release's first clients fails" drops_acme
 said "after coming forward, the release's clients are gone"
 expect 1 "a way forward that pauses sessions fails" paused_after_forward
 said "after coming forward, reading sessions is paused"
+expect 1 "a way forward that cannot say whether sessions are paused fails" status_fails_last
+said "after coming forward, transcripts status fails"
 
 block() {
   awk -v heading="## $1" '

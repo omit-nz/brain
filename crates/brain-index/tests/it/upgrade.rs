@@ -2833,6 +2833,97 @@ fn coming_forward_over_an_unreadable_store_brings_back_nothing_reset() {
     assert_eq!(words(&f), [""; 0]);
 }
 
+/// Goes back, resets there, and starts this release again.
+fn reset_and_start_again(f: &Fixture) {
+    go_back(f);
+    reset_on_the_earlier_release(f, crate::today());
+    start(f);
+}
+
+/// A later reset may take the name of one whose store the person has removed. It is another
+/// file, so it counts.
+#[test]
+fn a_reset_under_a_name_used_before_counts_again() {
+    let f = upgraded_and_read_since();
+    reset_and_start_again(&f);
+    let name = format!("transcripts-set-aside-{}-1.db", crate::today());
+    say_since(&f, "between", 3);
+    go_back(&f);
+    for end in ["", "-wal", "-shm"] {
+        let _ = fs::remove_file(data_file(&f, &format!("{name}{end}")));
+    }
+    // The earlier release's own store since: a file of its own, as its reset leaves one.
+    let store = data_file(&f, files::TRANSCRIPTS);
+    let held = fs::read(&store).unwrap();
+    fs::remove_file(&store).unwrap();
+    fs::write(&store, held).unwrap();
+    reset_on_the_earlier_release(&f, crate::today());
+
+    start(&f);
+
+    assert_eq!(words(&f), [""; 0]);
+}
+
+/// With `cache.db` gone when the reset is first seen, it is noted all the same, and takes nothing
+/// said afterwards at a later start.
+#[test]
+fn a_reset_first_seen_with_no_cache_is_noted() {
+    for garbage in [false, true] {
+        let f = upgraded_and_read_since();
+        go_back(&f);
+        reset_on_the_earlier_release(&f, crate::today());
+        for end in ["", "-wal", "-shm"] {
+            let _ = fs::remove_file(data_file(&f, &format!("{}{end}", files::CACHE)));
+        }
+        if garbage {
+            fs::write(f.db(), GARBAGE).unwrap();
+        }
+        start(&f);
+        say_since(&f, "after", 3);
+        go_back(&f);
+
+        start(&f);
+
+        assert!(
+            words(&f).contains(&"the after said since".to_string()),
+            "garbage: {garbage}"
+        );
+    }
+}
+
+/// An upgrade cut before the words were done takes the newest copy at its next start, which is
+/// from before a reset made meanwhile on the earlier release.
+#[test]
+fn a_reset_made_before_the_words_were_done_brings_back_nothing() {
+    let f = Fixture::new();
+    released(&f, "0.9.0");
+    cut_in(&f, "upgrade::start_child", "cache-sealed");
+    go_back(&f);
+    reset_on_the_earlier_release(&f, crate::today());
+    for end in ["", "-wal", "-shm"] {
+        let _ = fs::remove_file(data_file(&f, &format!("{}{end}", files::TRANSCRIPTS)));
+    }
+
+    start(&f);
+
+    assert_eq!(words(&f), [""; 0]);
+}
+
+/// Only a name brain's reset gives counts: a date and a number.
+#[test]
+fn a_file_of_another_name_is_no_reset() {
+    let f = upgraded_and_read_since();
+    go_back(&f);
+    reset_on_the_earlier_release(&f, crate::today());
+    let name = format!("transcripts-set-aside-{}-1.db", crate::today());
+    let other = format!("transcripts-set-aside-{}-notes.db", crate::today());
+    fs::rename(data_file(&f, &name), data_file(&f, &other)).unwrap();
+
+    start(&f);
+
+    assert!(words(&f).contains(&"the wombat said since".to_string()));
+}
+
 /// A `cache.db` that is no database is cleared and made again, whatever the fold takes.
 #[test]
 fn coming_forward_over_a_cache_that_is_no_database_makes_it_again() {

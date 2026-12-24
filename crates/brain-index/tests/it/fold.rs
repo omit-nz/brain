@@ -4272,3 +4272,22 @@ fn a_number_moves_only_the_rows_that_refer_to_it() {
         ["1x/of x"]
     );
 }
+
+/// A fold that only sets a record aside still has `cache.db` take the copies, which is when an
+/// earlier release's reset is taken out of the words it holds.
+#[test]
+fn a_fold_that_only_sets_a_record_aside_has_the_cache_take_the_copies_again() {
+    let f = Fixture::new();
+    let c = Connection::open(f.data.path().join(files::CACHE)).unwrap();
+    c.execute_batch(
+        "CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+         INSERT INTO meta VALUES ('legacy_taken', '1')",
+    )
+    .unwrap();
+    let path = f.data.path().join(files::ACTIVITY);
+    fs::write(path, "not a database ".repeat(400)).unwrap();
+
+    run_at(f.data.path()).unwrap();
+
+    assert_eq!(column(&c, "SELECT key FROM meta"), Vec::<String>::new());
+}
