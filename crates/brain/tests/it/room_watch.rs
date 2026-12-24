@@ -1290,6 +1290,14 @@ fn a_red_post_goes_through_at_once() {
 }
 
 #[test]
+fn a_for_line_naming_nobody_still_wakes_a_batched_watch() {
+    let h = home();
+    let w = Watch::start(&h, &["--as", "reader", "--batch", "1", "--once"], &[]);
+    post_now(&h, "squads", "For now, hold all merges", "ask");
+    gets(&w, &["For now, hold all merges"]);
+}
+
+#[test]
 fn a_restarted_watch_counts_the_window_from_the_post() {
     let h = home();
     put(&h, &now_name(3600, "old"), b"an hour old\n");

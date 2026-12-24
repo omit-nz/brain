@@ -184,6 +184,11 @@ impl Readers {
         Ok(Readers { stamps, rooms })
     }
 
+    /// Whether `name` has read a room or has a lane room of its own.
+    pub fn knows(&self, data: &Path, name: &str) -> bool {
+        self.rooms.contains(&room::lane_room(&self::name(name))) || !self.of(data, name).is_empty()
+    }
+
     /// The rooms `name` reads, the most recently read first. A reader that left only its lock is
     /// found by hashing `name` itself against each room.
     pub fn of(&self, data: &Path, name: &str) -> Vec<Reading> {
@@ -639,6 +644,26 @@ mod tests {
     fn authors_normalise_the_same() {
         assert_eq!(name("bo [c4e2a9]"), name("The BO"));
         assert_eq!(name("ana"), "ana");
+    }
+
+    #[test]
+    fn a_name_is_known_by_its_lane_room_or_a_room_it_read() {
+        let (dir, data) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let vault = Vault::open(dir.path()).unwrap();
+        create_dir_private(&vault.root.join("rooms/lane-kiln-desk")).unwrap();
+        create_dir_private(&data.path().join(room::READERS)).unwrap();
+        write_atomic(
+            data.path(),
+            &room::reader_file("squads", "carol", "read"),
+            b"2026-11-26T08:00:00Z\nsquads\ncarol",
+            Privacy::Private,
+        )
+        .unwrap();
+        let readers = Readers::load(&vault, data.path()).unwrap();
+        for known in ["kiln desk", "carol"] {
+            assert!(readers.knows(data.path(), known), "{known}");
+        }
+        assert!(!readers.knows(data.path(), "now"));
     }
 
     #[test]

@@ -21,8 +21,15 @@ pub struct Batch {
 }
 
 /// When this post alone makes `reader`'s watch of `room` print: `None` never, `Timestamp::MIN` at
-/// once. The first rule that matches wins.
-pub fn due_at(p: &Post, room: &str, reader: &str, batch: &Batch) -> Option<Timestamp> {
+/// once. The first rule that matches wins. `known` says whether brain knows a name: a "For" line
+/// naming only unknown ones is prose, or a slip of the pen, and names nobody.
+pub fn due_at(
+    p: &Post,
+    room: &str,
+    reader: &str,
+    batch: &Batch,
+    known: &dyn Fn(&str) -> bool,
+) -> Option<Timestamp> {
     let (Some(posted), Ok(m)) = (room::posted_at(&p.file), &p.read) else {
         return Some(Timestamp::MIN);
     };
@@ -56,7 +63,7 @@ pub fn due_at(p: &Post, room: &str, reader: &str, batch: &Batch) -> Option<Times
         after(ASK_HOLD)
     } else if cc.contains(&me) {
         None
-    } else if to.is_empty() && cc.is_empty() {
+    } else if !to.iter().chain(&cc).any(|n| known(n)) {
         after(batch.window)
     } else if room == room::lane_room(&me) {
         after(ASK_HOLD)
@@ -121,18 +128,23 @@ mod tests {
         Some(posted() + ASK_HOLD)
     }
 
+    fn due_in(room: &str, reader: &str, p: &Post, red_from: &[&str]) -> Option<Timestamp> {
+        let known = |n: &str| matches!(n, "ana" | "bo" | "carol" | "kiln");
+        due_at(p, room, reader, &batch(red_from), &known)
+    }
+
     fn due(kind: Option<Kind>, body: &str) -> Option<Timestamp> {
-        due_at(&post("ana", kind, body), "squads", "bo", &batch(&[]))
+        due_in("squads", "bo", &post("ana", kind, body), &[])
     }
 
     #[test]
     fn row_1() {
         let mut p = post("ana", Some(Kind::Status), "x");
         p.file = "hand.md".into();
-        assert_eq!(due_at(&p, "squads", "bo", &batch(&[])), NOW);
+        assert_eq!(due_in("squads", "bo", &p, &[]), NOW);
         let mut p = post("ana", None, "x");
         p.read = Err("no".into());
-        assert_eq!(due_at(&p, "squads", "bo", &batch(&[])), NOW);
+        assert_eq!(due_in("squads", "bo", &p, &[]), NOW);
     }
 
     #[test]
@@ -144,15 +156,15 @@ mod tests {
     fn row_3() {
         assert_eq!(due(Some(Kind::Red), "For carol: x"), NOW);
         let p = post("The Chief", Some(Kind::Red), "x");
-        assert_eq!(due_at(&p, "squads", "bo", &batch(&["chief lane"])), NOW);
+        assert_eq!(due_in("squads", "bo", &p, &["chief lane"]), NOW);
     }
 
     #[test]
     fn an_untrusted_red_is_an_ordinary_ask() {
         let p = post("ana", Some(Kind::Red), "x");
-        assert_eq!(due_at(&p, "squads", "bo", &batch(&["chief"])), window());
+        assert_eq!(due_in("squads", "bo", &p, &["chief"]), window());
         let p = post("ana", Some(Kind::Red), "For carol: x");
-        assert_eq!(due_at(&p, "squads", "bo", &batch(&["chief"])), NEVER);
+        assert_eq!(due_in("squads", "bo", &p, &["chief"]), NEVER);
     }
 
     #[test]
@@ -190,7 +202,7 @@ mod tests {
         assert_eq!(due(None, "For ana, cc bo: x"), NEVER);
         // Even in its own lane room.
         let p = post("ana", None, "For ana, cc bo: x");
-        assert_eq!(due_at(&p, "lane-bo", "bo", &batch(&[])), NEVER);
+        assert_eq!(due_in("lane-bo", "bo", &p, &[]), NEVER);
     }
 
     #[test]
@@ -205,9 +217,21 @@ mod tests {
     }
 
     #[test]
+    fn a_for_line_naming_no_one_known_waits_the_window() {
+        for body in [
+            "For now, hold all merges",
+            "For everybody: x",
+            "For both lanes: x",
+        ] {
+            assert_eq!(due(None, body), window(), "{body}");
+        }
+        assert_eq!(due(None, "For carol and dave: x"), NEVER);
+    }
+
+    #[test]
     fn row_10() {
         let p = post("ana", None, "For carol: x");
-        assert_eq!(due_at(&p, "lane-bo", "bo", &batch(&[])), hold());
+        assert_eq!(due_in("lane-bo", "bo", &p, &[]), hold());
     }
 
     #[test]
@@ -219,9 +243,9 @@ mod tests {
     fn a_suffixed_reader_is_named() {
         let p = post("ana", None, "For the kiln lane: x");
         let reader = "Kiln lane [c4e2a9]";
-        assert_eq!(due_at(&p, "squads", reader, &batch(&[])), window());
+        assert_eq!(due_in("squads", reader, &p, &[]), window());
         let p = post("ana", None, "For carol: x");
-        assert_eq!(due_at(&p, "lane-kiln", reader, &batch(&[])), hold());
+        assert_eq!(due_in("lane-kiln", reader, &p, &[]), hold());
     }
 
     #[test]
@@ -246,7 +270,7 @@ mod tests {
                 "{body}"
             );
             for kind in kinds {
-                let got = due_at(&post("x", kind, body), "squads", "bo", &batch(&["y"]));
+                let got = due_in("squads", "bo", &post("x", kind, body), &["y"]);
                 assert!(got.is_some() && got <= hold(), "{body}: {got:?}");
             }
         }

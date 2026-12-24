@@ -542,6 +542,8 @@ fn a_join_with_a_batch_follows_in_batches() {
         server(&h, "s1").text("room_join", json!({"room": "squads", "batch_minutes": 60}));
     assert!(!err, "{text}");
     assert!(text.contains("Posts arrive in batches"), "{text}");
+    assert!(text.contains("some wake nobody"), "{text}");
+    assert!(!text.contains("Each new post now wakes"), "{text}");
     let all = fs::read_to_string(data(&h).join("push/s1.json")).unwrap();
     assert!(all.contains("\"batch_minutes\":60"), "{all}");
 }

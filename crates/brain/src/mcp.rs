@@ -813,7 +813,8 @@ struct RoomPostArgs {
     /// Who is posting, when this session posts under a name of its own.
     #[serde(rename = "as")]
     author: Option<String>,
-    /// What the post is for, so a watch can tell the routine ones: an ask unless given.
+    /// What the post is for: an ask unless given. To a session that follows in batches, red and
+    /// person wake at once, and status wakes only a session its "For" line names, within an hour.
     #[serde(skip_serializing_if = "Option::is_none")]
     kind: Option<room::Kind>,
     /// Post it then instead of now: "YYYY-MM-DD HH:MM" in this computer's time, or RFC 3339.
@@ -1526,8 +1527,9 @@ impl Server {
             if batch.is_some_and(|m| !(1..=60).contains(&m)) {
                 return Err(anyhow::anyhow!("batch_minutes is 1 to 60"));
             }
+            // On a line of its own: what comes before it may be a command to run.
             let batched = batch.map_or("", |_| {
-                " Posts arrive in batches, not each as it lands."
+                "\nPosts arrive in batches, not each as it lands: some wake nobody and arrive with the next batch, and room_new shows what is held."
             });
             let keep = |p: &Post| !named || crate::room_watch::keep(p, reader, true);
             // With a listener for this session the join is all it takes: the follow and the
@@ -1586,14 +1588,19 @@ impl Server {
                     format!("\nAnother session following {name} as {reader} no longer hears it.")
                 });
                 if hooked {
-                    let unbatched = batch.map_or("", |_| " Posts are not batched here.");
+                    let unbatched = batch.map_or("", |_| "\nPosts are not batched here.");
                     return Ok(format!(
                         "{new}\n\nJoined {name} as {reader} for conversation {id}. New posts arrive automatically during active turns and before turn end via Brain's Antigravity hooks; only when going idle to wait for a future post, run one background task: {} --peek --once{unbatched}{lost}",
                         watch_command(name, reader, named, None)?
                     ));
                 }
+                let each = if batch.is_some() {
+                    "This session is now woken"
+                } else {
+                    "Each new post now wakes this session"
+                };
                 return Ok(format!(
-                    "{new}\n\nJoined {name} as {reader}. Each new post now wakes this session on its own; run no watcher.{batched}{lost}"
+                    "{new}\n\nJoined {name} as {reader}. {each} on its own; run no watcher.{batched}{lost}"
                 ));
             }
             let command = watch_command(name, reader, named, batch)?;

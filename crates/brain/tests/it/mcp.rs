@@ -2914,6 +2914,21 @@ fn the_command_a_join_gives_carries_the_batch_in_seconds() {
 }
 
 #[test]
+fn the_post_tool_says_what_each_kind_wakes() {
+    let h = indexed(&[]);
+    let mut m = Mcp::start(&h);
+    let listed = m.request("tools/list", json!({}));
+    let tools = listed["result"]["tools"].as_array().unwrap();
+    let post = tools.iter().find(|t| t["name"] == "room_post").unwrap();
+    let said = post["inputSchema"]["properties"]["kind"]["description"]
+        .as_str()
+        .unwrap()
+        .replace('\n', " ");
+    assert!(said.contains("red and person wake at once"), "{said}");
+    assert!(said.contains("status wakes only"), "{said}");
+}
+
+#[test]
 fn room_join_reads_as_the_server_name_by_default() {
     let h = indexed(&[]);
     let mut m = Mcp::start_as(&h, "board");

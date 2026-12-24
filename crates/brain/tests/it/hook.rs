@@ -423,17 +423,23 @@ fn room_join_asks_for_a_live_conversation_and_a_plugin_that_is_on() {
 fn a_hooked_join_gives_an_unbatched_idle_command() {
     let h = Home::new();
     h.init();
-    plugin_on(&h);
     let mut m = Mcp::through(&h, "antigravity", &[], &[]);
-    start(&h, "conv-a");
-    let said = m
-        .text(
+    let join = |m: &mut Mcp| {
+        m.text(
             "room_join",
             json!({"room": "squads", "as": "agent-a", "session": "conv-a", "batch_minutes": 5}),
         )
-        .0;
+        .0
+    };
+    // The command ends its line, so a session that runs the line whole runs the command.
+    let ends_a_line = |said: &str, end: &str| said.lines().any(|l| l.ends_with(end));
+    let said = join(&mut m);
+    assert!(ends_a_line(&said, " --batch=300 --once"), "{said}");
+    plugin_on(&h);
+    start(&h, "conv-a");
+    let said = join(&mut m);
     assert!(said.contains("Posts are not batched here"), "{said}");
-    assert!(said.contains(" --peek --once"), "{said}");
+    assert!(ends_a_line(&said, " --peek --once"), "{said}");
     assert!(!said.contains("--batch"), "{said}");
 }
 

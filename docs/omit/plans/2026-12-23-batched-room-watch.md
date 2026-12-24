@@ -109,7 +109,7 @@ Decision list, first match wins. "Named" means `asks::address` puts `asks::name(
 | 6 | named, or everyone | posted + window |
 | 7 | addressed but not named (the reader is in `cc` by a form `addressees` counts) | posted + `ASK_HOLD` |
 | 8 | in `cc` | never |
-| 9 | names nobody (`to` and `cc` both empty), in any watched room; a slip is one | posted + window |
+| 9 | names nobody brain knows (no name in `to` or `cc` has read a room or has a lane room), in any watched room; a slip is one | posted + window |
 | 10 | in the reader's own room (`room::lane_room(&asks::name(reader))`), naming others | posted + `ASK_HOLD` |
 | 11 | anything else | never |
 

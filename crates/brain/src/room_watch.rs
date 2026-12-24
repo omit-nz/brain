@@ -2,7 +2,7 @@
 //! until the room's folder changes, so it starts nothing on a timer; a re-read every minute
 //! catches an event the operating system dropped.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::io::{self, Write};
@@ -16,6 +16,7 @@ use brain_platform::fs::{Privacy, create_dir_private, write_atomic};
 use jiff::Timestamp;
 use notify::{EventKindMask, RecursiveMode, Watcher};
 
+use crate::asks;
 use crate::daemon::test_ms;
 use crate::held_watch::Held;
 use crate::mcp::fence_post;
@@ -129,35 +130,53 @@ fn holds_mark(data: &Path, f: &Follow) -> bool {
     })
 }
 
-/// When each post a batched follow would print now is due.
+/// When each post a batched follow would print now is due, and when to look again at one still
+/// being written: the pass that prints may find it written.
 fn dues(
     vault: &Vault,
     data: &Path,
     f: &Follow,
     pass: Pass,
     peeked: &std::collections::HashSet<PathBuf>,
+    now: Timestamp,
 ) -> Vec<Timestamp> {
     let Some(batch) = f.batch.as_ref().filter(|_| holds_mark(data, f)) else {
         return Vec::new();
     };
     let folder = room::folder(&f.room);
+    let writing = Cell::new(false);
     let page = room::peek_new(
         vault,
         data,
         &f.room,
         &f.reader,
         |file| peeked.contains(&folder.join(file)),
-        |p| settled(vault, p) && keep(p, &f.reader, f.named),
+        |p| {
+            let wait = !settled(vault, p);
+            writing.set(writing.get() || wait);
+            !wait && keep(p, &f.reader, f.named)
+        },
         usize::MAX,
     );
     // A room that does not read is said by the read that follows.
     let Ok(page) = page else {
         return Vec::new();
     };
+    // A lookup that fails knows nobody, which wakes the reader and holds nothing back.
+    let readers = asks::Readers::load(vault, data).ok();
+    let seen = RefCell::new(HashMap::new());
+    let known = |n: &str| {
+        *seen
+            .borrow_mut()
+            .entry(n.to_string())
+            .or_insert_with(|| readers.as_ref().is_some_and(|r| r.knows(data, n)))
+    };
+    let again = writing.get().then(|| now + SETTLE);
     page.posts
         .iter()
         .filter(|p| !ignored(p, pass) && !own(p, &f.reader))
-        .filter_map(|p| wake::due_at(p, &f.room, &f.reader, batch))
+        .filter_map(|p| wake::due_at(p, &f.room, &f.reader, batch, &known))
+        .chain(again)
         .collect()
 }
 
@@ -637,7 +656,7 @@ pub(crate) fn hear(
         let opens = wake::opens_in(
             current
                 .iter()
-                .flat_map(|f| dues(vault, data, f, pass, &peeked)),
+                .flat_map(|f| dues(vault, data, f, pass, &peeked, clock.now())),
             clock.now(),
         );
         let shut = opens != Some(Duration::ZERO);
@@ -1123,6 +1142,35 @@ fn watch_if_there(
 mod tests {
     use super::*;
     use brain_platform::clock::SystemClock;
+
+    #[test]
+    fn a_post_still_being_written_is_looked_at_again_once_it_settles() {
+        let home = tempfile::tempdir().unwrap();
+        let folder = home.path().join("vault/rooms/squads");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("20261126T080000Z-half.md"), [0xff, 0xfe]).unwrap();
+        let vault = Vault::open(&home.path().join("vault")).unwrap();
+        let follow = Follow {
+            room: "squads".into(),
+            reader: "bo".into(),
+            named: false,
+            mark: None,
+            batch: Some(Batch {
+                window: jiff::SignedDuration::from_mins(5),
+                red_from: Vec::new(),
+            }),
+        };
+        let now = SystemClock.now();
+        let due = dues(
+            &vault,
+            &home.path().join("data"),
+            &follow,
+            Pass::default(),
+            &Default::default(),
+            now,
+        );
+        assert_eq!(due, [now + SETTLE]);
+    }
 
     #[test]
     fn a_watch_looks_again_at_once_then_less_often_up_to_the_re_read() {
