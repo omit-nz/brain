@@ -3,7 +3,7 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::process::{Child, Stdio};
+use std::process::{Child, ChildStdout, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -128,6 +128,26 @@ impl Serving {
             let _ = e.read_to_string(&mut err);
         }
         err
+    }
+
+    /// Read off the wire: a client drops a HEAD's body unseen. The headers are the GET's.
+    fn assert_head_is_get_without_its_body(&self, path: &str) {
+        let sent = |method: &str| {
+            let ask =
+                format!("{method} {path} HTTP/1.1\r\nhost: 127.0.0.1\r\nconnection: close\r\n\r\n");
+            let back = self.raw(&ask, Duration::from_secs(10));
+            let (head, body) = back.split_once("\r\n\r\n").expect(&back);
+            let head: Vec<String> = head
+                .lines()
+                .filter(|l| !l.starts_with("date:"))
+                .map(str::to_string)
+                .collect();
+            (head, body.to_string())
+        };
+        let (get, head) = (sent("GET"), sent("HEAD"));
+        assert!(head.0[0].starts_with("HTTP/1.1 200"), "{path}: {head:?}");
+        assert_eq!(head.0, get.0, "{path}");
+        assert_eq!(head.1, "", "{path}");
     }
 
     pub(crate) fn get(&self, path: &str) -> Response {
@@ -430,23 +450,7 @@ fn a_metadata_path_takes_get_and_head_alone() {
         let r = s.http.post(format!("{}{path}", s.local)).send().unwrap();
         assert_eq!(r.status(), 405, "{path}");
         assert_eq!(r.headers()["allow"], "GET, HEAD", "{path}");
-        // Read off the wire: a client drops a HEAD's body unseen. The headers are the GET's.
-        let sent = |method: &str| {
-            let ask =
-                format!("{method} {path} HTTP/1.1\r\nhost: 127.0.0.1\r\nconnection: close\r\n\r\n");
-            let back = s.raw(&ask, Duration::from_secs(10));
-            let (head, body) = back.split_once("\r\n\r\n").expect(&back);
-            let head: Vec<String> = head
-                .lines()
-                .filter(|l| !l.starts_with("date:"))
-                .map(str::to_string)
-                .collect();
-            (head, body.to_string())
-        };
-        let (get, head) = (sent("GET"), sent("HEAD"));
-        assert!(head.0[0].starts_with("HTTP/1.1 200"), "{path}: {head:?}");
-        assert_eq!(head.0, get.0, "{path}");
-        assert_eq!(head.1, "", "{path}");
+        s.assert_head_is_get_without_its_body(path);
     }
 }
 
@@ -677,13 +681,14 @@ impl Tailscale {
         let bin = dir.join("tailscale");
         let script = r#"#!/bin/sh
 cd 'DIR'
+PATH=/usr/bin:/bin
 echo "$*" >> asked
 # While the file is there, for 4 s at most, the answer waits.
 held() {
   if [ -f "$1" ]; then
     : > holding
     n=0
-    while [ -f "$1" ] && [ $n -lt 80 ]; do sleep 0.05; n=$((n + 1)); done
+    while [ -f "$1" ] && [ $n -lt 40 ]; do sleep 0.1; n=$((n + 1)); done
   fi
 }
 [ "$*" != 'status --json' ] || held hold-name
@@ -814,7 +819,8 @@ fn a_tailscale_on_the_path_that_cannot_run_is_passed_over() {
     let first = ts.dir.join("first");
     std::fs::create_dir(&first).unwrap();
     std::fs::write(first.join("tailscale"), "").unwrap();
-    let path = format!("{}:{}:/usr/bin:/bin", first.display(), ts.dir.display());
+    // No system folder, so nothing that goes wrong here can reach a real `tailscale`.
+    let path = std::env::join_paths([&first, &ts.dir]).unwrap();
     let out = h
         .command()
         .args(["remote", "on", "--tailscale", "--port", "0"])
@@ -823,7 +829,28 @@ fn a_tailscale_on_the_path_that_cannot_run_is_passed_over() {
         .output()
         .unwrap();
     let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{err}");
     assert!(err.contains("tailscale funnel ended"), "{err}");
+}
+
+/// A name `BRAIN_TAILSCALE` gives without its folders would be looked up on the PATH, so the file
+/// checked would not be the one run.
+#[cfg(unix)]
+#[test]
+fn brain_tailscale_is_a_full_path() {
+    let h = gardened();
+    let ts = Tailscale::fake(&h, "exit 1", "{}");
+    let out = h
+        .brain()
+        .args(["remote", "on", "--tailscale", "--port", "0"])
+        .current_dir(&ts.dir)
+        .env("BRAIN_TAILSCALE", "tailscale")
+        .env("PATH", ts.dir.join("none"))
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{err}");
+    assert!(err.contains("where BRAIN_TAILSCALE says"), "{err}");
 }
 
 /// A name is used in lower case, as a browser sends it.
@@ -928,17 +955,18 @@ fn an_output_closed_before_the_address_is_printed_is_no_matter() {
     let ts = Tailscale::fake(&h, ITSELF, "{}");
     let (reader, writer) = std::io::pipe().unwrap();
     drop(reader);
-    let mut brain = h
-        .command()
-        .args(["remote", "on", "--tailscale", "--port", "0"])
-        .env("BRAIN_TAILSCALE", &ts.bin)
-        .stdout(writer)
-        .spawn()
-        .unwrap();
+    let mut brain = Reaped(
+        h.command()
+            .args(["remote", "on", "--tailscale", "--port", "0"])
+            .env("BRAIN_TAILSCALE", &ts.bin)
+            .stdout(writer)
+            .spawn()
+            .unwrap(),
+    );
     let client = ts.client();
     let said = h.run(&["remote", "off"]);
     assert!(said.contains("no longer reachable"), "{said}");
-    let ended = brain.wait().unwrap();
+    let ended = brain.0.wait().unwrap();
     assert!(ended.success(), "{ended}");
     assert!(!runs(&client));
 }
@@ -958,29 +986,25 @@ fn every_stop_ends_the_funnel_client() {
         ("HUP", false),
     ] {
         let _ = std::fs::remove_file(ts.dir.join("client"));
-        let mut brain = h
-            .command()
-            .args(["remote", "on", "--tailscale", "--port", "0"])
-            .env("BRAIN_TAILSCALE", &ts.bin)
-            .process_group(0)
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut out = BufReader::new(brain.stdout.take().unwrap());
-        let mut line = String::new();
-        while !line.starts_with(READY) {
-            line.clear();
-            assert!(out.read_line(&mut line).unwrap() > 0);
-        }
+        let mut brain = Reaped(
+            h.command()
+                .args(["remote", "on", "--tailscale", "--port", "0"])
+                .env("BRAIN_TAILSCALE", &ts.bin)
+                .process_group(0)
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+        let (_, out) = until_ready(&mut brain);
         let client = ts.client();
         // What it prints from here on goes nowhere, as in a terminal that closed.
         drop(out);
-        let to = format!("{}{}", if group { "-" } else { "" }, brain.id());
+        let to = format!("{}{}", if group { "-" } else { "" }, brain.0.id());
         let sent = std::process::Command::new("kill")
             .args(["-s", signal, "--", &to])
             .status();
         assert!(sent.unwrap().success());
-        let ended = brain.wait().unwrap();
+        let ended = brain.0.wait().unwrap();
         assert!(!runs(&client), "{signal}");
         assert!(ended.success(), "{signal}: {ended}");
     }
@@ -1181,13 +1205,14 @@ fn tailscale_is_given_a_port_the_system_picks() {
     let ts = Tailscale::fake(&h, ITSELF, "{}");
     // 8787 being taken is no matter, whoever has it.
     let _taken = TcpListener::bind("127.0.0.1:8787");
-    let mut brain = h
-        .command()
-        .args(["remote", "on", "--tailscale"])
-        .env("BRAIN_TAILSCALE", &ts.bin)
-        .stdout(Stdio::null())
-        .spawn()
-        .unwrap();
+    let mut brain = Reaped(
+        h.command()
+            .args(["remote", "on", "--tailscale"])
+            .env("BRAIN_TAILSCALE", &ts.bin)
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
     ts.client();
     let port = std::fs::read_to_string(ts.dir.join("port")).unwrap();
     let r = reqwest::blocking::Client::builder()
@@ -1200,7 +1225,7 @@ fn tailscale_is_given_a_port_the_system_picks() {
         ))
         .send();
     h.run(&["remote", "off"]);
-    assert!(brain.wait().unwrap().success());
+    assert!(brain.0.wait().unwrap().success());
     assert_ne!(port.trim(), "8787");
     assert_eq!(r.unwrap().status(), 200);
 }
@@ -1399,10 +1424,11 @@ fn a_sign_in_path_says_which_methods_it_takes() {
         assert_eq!(r.status(), 405, "{path}");
         assert_eq!(r.headers()["allow"], allow, "{path}");
     }
-    // Answered as a GET of it is, here the page that refuses a request naming no app.
-    let url = format!("{}/authorize", s.local);
-    let got = s.http.get(&url).send().unwrap().status();
-    assert_eq!(s.http.head(&url).send().unwrap().status(), got);
+    // Answered as the GET is: the page of a registered app's sign-in, without its body.
+    let query = form_urlencoded::Serializer::new(String::new())
+        .extend_pairs(asked(&s.client(CALLBACK)))
+        .finish();
+    s.assert_head_is_get_without_its_body(&format!("/authorize?{query}"));
 }
 
 /// Each sign-in step takes twenty a minute, in all, and then says how long to wait.
@@ -1821,24 +1847,23 @@ fn a_pairing_code_left_past_its_life_is_replaced_on_screen() {
 #[test]
 fn a_sign_in_is_answered_with_the_screen_closed() {
     let h = gardened();
-    let mut brain = h
-        .command()
-        .args(["remote", "on", "--url", PUBLIC, "--port", "0"])
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut out = BufReader::new(brain.stdout.take().unwrap());
-    let (mut line, mut code, mut local) = (String::new(), String::new(), String::new());
-    while !line.starts_with(READY) {
-        line.clear();
-        assert!(out.read_line(&mut line).unwrap() > 0);
-        if let Some(shown) = line.strip_prefix("Pairing code to type when it asks: ") {
-            code = shown.trim().to_string();
-        }
-        if let Some(rest) = line.strip_prefix("It listens on ") {
-            local = rest.split_once(',').unwrap().0.to_string();
-        }
-    }
+    let mut brain = Reaped(
+        h.command()
+            .args(["remote", "on", "--url", PUBLIC, "--port", "0"])
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let (said, out) = until_ready(&mut brain);
+    let after = |start: &str| {
+        said.lines()
+            .find_map(|l| l.strip_prefix(start))
+            .expect(&said)
+    };
+    let code = after("Pairing code to type when it asks: ")
+        .trim()
+        .to_string();
+    let local = after("It listens on ").split_once(',').unwrap().0;
     drop(out);
     let http = Client::builder()
         .no_proxy()
@@ -1859,7 +1884,7 @@ fn a_sign_in_is_answered_with_the_screen_closed() {
         .body(body)
         .send();
     h.run(&["remote", "off"]);
-    let ended = brain.wait().unwrap();
+    let ended = brain.0.wait().unwrap();
     assert_eq!(answered.unwrap().status(), 303);
     assert!(ended.success(), "{ended}");
 }
@@ -1884,6 +1909,28 @@ impl Drop for Reaped {
     }
 }
 
+/// What `brain` printed up to the ready line, and the rest of its output; 30 s at most.
+fn until_ready(brain: &mut Reaped) -> (String, BufReader<ChildStdout>) {
+    let mut out = BufReader::new(brain.0.stdout.take().unwrap());
+    let (to, from) = mpsc::channel();
+    std::thread::spawn(move || {
+        let (mut line, mut said) = (String::new(), String::new());
+        while !line.starts_with(READY) {
+            line.clear();
+            if out.read_line(&mut line).unwrap_or(0) == 0 {
+                break;
+            }
+            said.push_str(&line);
+        }
+        let _ = to.send((line.starts_with(READY), said, out));
+    });
+    let (ready, said, out) = from
+        .recv_timeout(Duration::from_secs(30))
+        .expect("no ready line in 30 s");
+    assert!(ready, "{said}");
+    (said, out)
+}
+
 /// What the tunnel forwards to is said, a port the system picked included.
 #[test]
 fn the_port_brain_listens_on_is_said() {
@@ -1895,13 +1942,7 @@ fn the_port_brain_listens_on_is_said() {
             .spawn()
             .unwrap(),
     );
-    let mut out = BufReader::new(brain.0.stdout.take().unwrap());
-    let (mut line, mut said) = (String::new(), String::new());
-    while !line.starts_with(READY) {
-        line.clear();
-        assert!(out.read_line(&mut line).unwrap() > 0, "{said}");
-        said.push_str(&line);
-    }
+    let (said, _out) = until_ready(&mut brain);
     let at = said
         .lines()
         .find_map(|l| l.strip_prefix("It listens on http://127.0.0.1:"));
@@ -1927,12 +1968,7 @@ fn an_output_closed_while_it_serves_does_not_fail_the_stop() {
             .spawn()
             .unwrap(),
     );
-    let mut out = BufReader::new(brain.0.stdout.take().unwrap());
-    let mut line = String::new();
-    while !line.starts_with(READY) {
-        line.clear();
-        assert!(out.read_line(&mut line).unwrap() > 0);
-    }
+    let (_, out) = until_ready(&mut brain);
     drop(out);
     h.run(&["remote", "off"]);
     let ended = brain.0.wait().unwrap();
@@ -2018,7 +2054,7 @@ fn off_asks_again_where_its_stop_was_removed() {
     let held = brain_platform::fs::Lock::try_acquire(&data.join("remote.lock"))
         .unwrap()
         .unwrap();
-    let mut off = h.command().args(["remote", "off"]).spawn().unwrap();
+    let mut off = Reaped(h.command().args(["remote", "off"]).spawn().unwrap());
     let stop = data.join("remote.stop");
     let written = || {
         let until = Instant::now() + Duration::from_secs(5);
@@ -2035,7 +2071,7 @@ fn off_asks_again_where_its_stop_was_removed() {
     std::fs::remove_file(&stop).unwrap();
     assert!(written(), "not asked again");
     drop(held);
-    assert!(off.wait().unwrap().success());
+    assert!(off.0.wait().unwrap().success());
 }
 
 #[test]

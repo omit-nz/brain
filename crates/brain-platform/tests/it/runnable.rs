@@ -17,10 +17,12 @@ fn a_file_is_runnable_only_with_an_execute_bit() {
     assert!(!runnable(&file));
     mode(0o755);
     assert!(runnable(&file));
-    // A bit for others alone is none for the file's owner, which this test is.
-    mode(0o601);
-    assert!(!runnable(&file));
-    mode(0o755);
+    // A bit for others alone is none for the file's owner, which this test is. Root runs a file
+    // with any bit.
+    if !rustix::process::getuid().is_root() {
+        mode(0o601);
+        assert!(!runnable(&file));
+    }
     assert!(
         !runnable(dir.path()),
         "a folder has the bit and is no program"
