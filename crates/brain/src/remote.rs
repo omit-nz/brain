@@ -506,7 +506,7 @@ fn origin_host(url: &str) -> anyhow::Result<String> {
     let host = host.strip_suffix(":443").unwrap_or(&host).to_string();
     anyhow::ensure!(
         host_ok(&host),
-        "the address must be https:// and a host name only, with no port, path or query (claude.ai reaches port 443 alone)"
+        "the address must be https:// and a host name only, with no port, path or query (claude.ai reaches port 443 alone), and a name that ends in a number must be a full IPv4 address"
     );
     Ok(host)
 }
@@ -543,7 +543,12 @@ fn redirect_allowed(url: &str) -> bool {
         None => (written, None),
     };
     origin_of(url).is_some()
-        && host_ok(name.strip_suffix('.').unwrap_or(name))
+        // One trailing dot aside, which a browser keeps in a name and drops from an address.
+        && host_ok(
+            name.strip_suffix('.')
+                .filter(|bare| bare.parse::<Ipv4Addr>().is_err())
+                .unwrap_or(name),
+        )
         && at.is_none_or(port)
         // A `%` leads two hex digits, or the policy takes no source from it.
         && url.split('%').skip(1).all(|after| {
@@ -1029,6 +1034,8 @@ mod tests {
         ] {
             assert!(origin_host(bad).is_err(), "{bad}");
         }
+        let said = origin_host("https://127.1").unwrap_err().to_string();
+        assert!(said.contains("a full IPv4 address"), "{said}");
     }
 
     #[test]
@@ -1088,6 +1095,7 @@ mod tests {
             "https://0x7f.0.0.1/cb",
             "https://app.0x1f/cb",
             "https://127.0.0.1../cb",
+            "https://127.0.0.1./cb",
             "https://app.example/c%zz",
             "https://app.example/c%2",
             "https://app.example/c%",
