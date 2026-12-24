@@ -207,11 +207,31 @@ fn a_chromium_channel_or_web_app_whose_tree_is_not_built_reads_present() {
 
 #[test]
 fn a_firefox_channel_whose_tree_is_not_built_is_of_unknown_privacy() {
-    // Firefox says nothing of a private window, so a channel the catalogue did not know would
-    // read as a native app and keep a private window's title.
-    let nightly = app("org.mozilla.nightly");
+    unknown_privacy_unbuilt("org.mozilla.nightly");
+}
+
+#[test]
+fn a_browser_fork_or_safari_web_app_whose_tree_is_not_built_is_of_unknown_privacy() {
+    for id in [
+        "com.apple.Safari.WebApp.00000000-0000-0000-0000-000000000000",
+        "com.kagi.kagimacOS.RC",
+        "net.librewolf.librewolf",
+        "org.mozilla.librewolf",
+        "io.gitlab.librewolf-community.librewolf",
+        "net.mullvad.mullvadbrowser",
+        "net.waterfox.waterfox",
+        "org.torproject.torbrowseralpha",
+    ] {
+        unknown_privacy_unbuilt(id);
+    }
+}
+
+/// Such a browser says nothing of a private window, so one the catalogue did not know would
+/// read as a native app and keep a private window's title.
+fn unknown_privacy_unbuilt(bundle: &str) {
+    let a = app(bundle);
     let mac = FakeMac {
-        front: Some(nightly.clone()),
+        front: Some(a.clone()),
         nodes: vec![
             node(&[("AXRole", "AXWindow")], &[1]),
             node(&[("AXRole", "AXGroup")], &[]),
@@ -219,5 +239,5 @@ fn a_firefox_channel_whose_tree_is_not_built_is_of_unknown_privacy() {
         web: Ok(None),
         ..FakeMac::default()
     };
-    assert_eq!(probe(mac).privacy(&nightly), Privacy::Unknown);
+    assert_eq!(probe(mac).privacy(&a), Privacy::Unknown, "{bundle}");
 }

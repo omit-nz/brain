@@ -185,9 +185,28 @@ fn the_catalogue_turns_every_sensitive_kind_off() {
     for id in [
         "org.mozilla.nightly",
         "org.torproject.torbrowser",
+        "org.torproject.torbrowseralpha",
         "com.apple.SafariTechnologyPreview",
+        "com.apple.Safari.WebApp.00000000-0000-0000-0000-000000000000",
+        "com.kagi.kagimacOS.RC",
+        "net.librewolf.librewolf",
+        "org.mozilla.librewolf",
+        "io.gitlab.librewolf-community.librewolf",
+        "net.mullvad.mullvadbrowser",
+        "net.waterfox.waterfox",
     ] {
         assert_eq!(app_kind(Os::Mac, id), other, "{id}");
+    }
+    // A chat app's channels are off by default as the app itself is.
+    for id in [
+        "org.whispersystems.signal-desktop-beta",
+        "com.hnc.DiscordCanary",
+        "com.hnc.DiscordPTB",
+        "com.hnc.DiscordDevelopment",
+        "com.tdesktop.Telegram",
+    ] {
+        let kind = app_kind(Os::Mac, id);
+        assert_eq!(kind, Some(AppKind::PersonalChat), "{id}");
     }
     let mail = app_kind(Os::Mac, "org.mozilla.thunderbird");
     assert_eq!(mail, Some(AppKind::Mail));
