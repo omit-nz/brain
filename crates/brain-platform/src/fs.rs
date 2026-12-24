@@ -956,7 +956,6 @@ mod tests {
         pub(super) static DENIALS: Cell<u32> = const { Cell::new(0) };
     }
 
-    /// A rename Windows denies for a moment (see `persist_new`) is waited out and lands.
     /// Everywhere but Windows, where a refusal may pass, and of no other error.
     #[test]
     fn only_a_refusal_off_windows_is_for_good() {
@@ -965,6 +964,7 @@ mod tests {
         assert!(!denied_for_good(&ErrorKind::NotFound.into()));
     }
 
+    /// A rename Windows denies for a moment (see `persist_new`) is waited out and lands.
     #[test]
     fn a_rename_denied_for_a_moment_is_tried_again() {
         let root = tempfile::tempdir().unwrap();
