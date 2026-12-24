@@ -2351,9 +2351,11 @@ fn status(
     let version = env!("CARGO_PKG_VERSION");
     let runtime = std::env::var_os("ORT_DYLIB_PATH").map(PathBuf::from);
     let daemon = daemon::running(dirs);
+    // Between tries of a start that fails: there, and serving nothing.
+    let retrying = !daemon && daemon::alive(dirs);
     let daemon_line = if daemon {
         "daemon: running"
-    } else if daemon::alive(dirs) {
+    } else if retrying {
         "daemon: not started yet; it tries again, and its output says why"
     } else {
         "daemon: not running"
@@ -2389,6 +2391,7 @@ fn status(
         if as_json {
             let v = json!({
                 "daemon": daemon,
+                "daemon_retrying": retrying,
                 "index": why,
                 "search_indexes_built": s.search_indexes_built,
                 "notices": notices,
@@ -2423,6 +2426,7 @@ fn status(
     if as_json {
         let mut v = json!({
             "daemon": daemon,
+            "daemon_retrying": retrying,
             "shared_models": models,
             "runtime": runtime,
             "notes": s.notes,
