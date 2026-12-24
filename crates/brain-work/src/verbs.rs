@@ -218,6 +218,8 @@ pub fn block(
     Ok(outcome)
 }
 
+/// Sets a blocked node going again. The `blocks` edge from its blocker goes, however it was made,
+/// or a blocker worked around would keep the node from being done.
 pub fn unblock(
     conn: &mut Connection,
     writer: Writer,
@@ -225,15 +227,29 @@ pub fn unblock(
     id: &str,
     expect_version: i64,
 ) -> Result<Outcome, WriteError> {
-    set(
-        conn,
-        writer,
-        now_ms,
-        "unblock",
-        id,
-        expect_version,
-        |node| move_to(node, "active"),
-    )
+    write(conn, writer, "unblock", at(now_ms), |tx| {
+        let (_, before) = node(tx, id)?;
+        let mut after = before.clone();
+        move_to(&mut after, "active");
+        let mut changes = Vec::new();
+        let by = before["blocker_ref"].as_str().unwrap_or_default();
+        if on_a_node(&before)
+            && let Some((version, blocker)) = found(tx, by)?
+        {
+            let mut freed = blocker.clone();
+            for end in [&mut after, &mut freed] {
+                if let Some(edges) = end["edges"].as_array_mut() {
+                    edges.retain(|e| e["from"] != by || e["to"] != id || e["kind"] != "blocks");
+                }
+            }
+            changes.push(change("unblock", by, Some((version, &blocker)), &freed));
+        }
+        changes.insert(
+            0,
+            change("unblock", id, Some((expect_version, &before)), &after),
+        );
+        Ok(changes)
+    })
 }
 
 /// `work await`: lets a post by `author` in `room`, made after now and holding the node's
@@ -303,8 +319,7 @@ pub fn done(
             .collect::<Result<Vec<String>, _>>()?;
         for waiting in blocked {
             let (version, before) = node(tx, &waiting)?;
-            // A reason may spell a node's id.
-            if NODE_CLASSES.iter().any(|c| before["blocker_class"] == *c) {
+            if on_a_node(&before) {
                 let mut after = before.clone();
                 move_to(&mut after, "active");
                 changes.push(change("done", &waiting, Some((version, &before)), &after));
@@ -465,6 +480,11 @@ fn node(tx: &Transaction, id: &str) -> Result<(i64, Value), WriteError> {
         record: id.to_string(),
         current: None,
     })
+}
+
+/// Whether `node` is blocked on another. A reason may spell a node's id.
+fn on_a_node(node: &Value) -> bool {
+    NODE_CLASSES.iter().any(|c| node["blocker_class"] == *c)
 }
 
 /// Adds one new edge to both its ends.

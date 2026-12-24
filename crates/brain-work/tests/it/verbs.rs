@@ -517,16 +517,10 @@ fn release_returns_a_locked_node_to_queued() {
 fn done_with_an_open_node_leading_in_is_refused() {
     // Each leaves an open node that leads into the node it is given.
     type LeadIn = fn(&mut Graph, &str) -> String;
-    let ways: [LeadIn; 3] = [
+    let ways: [LeadIn; 2] = [
         |g, into| {
             let blocker = g.add("a linked blocker");
             g.link(&blocker, "blocks", into).unwrap();
-            blocker
-        },
-        |g, into| {
-            let blocker = g.node_in("locked");
-            g.block(into, "dependency", &blocker).unwrap();
-            g.unblock(into).unwrap();
             blocker
         },
         |g, into| {
@@ -616,9 +610,10 @@ fn undo_that_reopens_what_a_done_node_waited_on_is_refused() {
 fn undo_that_blocks_a_node_on_a_done_blocker_is_refused() {
     let mut g = graph();
     let (step, decision, _) = blocked_on_a_decision(&mut g);
-    let unblocked = g.unblock(&step).unwrap();
+    // A drop writes the step alone, where an unblock writes its blocker too.
+    let dropped = g.drop(&step).unwrap();
     g.done(&decision).unwrap();
-    let said = g.refuses(|g| g.undo(&unblocked));
+    let said = g.refuses(|g| g.undo(&dropped));
     assert!(said.contains(&step) && said.contains(&decision), "{said}");
 }
 
@@ -730,6 +725,7 @@ fn block_again_on_the_same_blocker() {
     let mut g = graph();
     let (step, decision, first) = blocked_on_a_decision(&mut g);
     g.unblock(&step).unwrap();
+    assert_eq!(g.count("work_edges"), 0);
     let again = g.block(&step, "external_wait", &decision).unwrap();
     assert_eq!(g.count("work_edges"), 1);
     assert_eq!(
@@ -737,12 +733,78 @@ fn block_again_on_the_same_blocker() {
         Some("external_wait")
     );
     g.undo(&again).unwrap();
-    assert_eq!(g.count("work_edges"), 1, "the first block's edge");
+    assert_eq!(g.count("work_edges"), 0, "the second block's own edge");
     let old = verbs::undo(g.conn(), me(), NOW, &first.batch);
     assert!(
         matches!(old, Err(WriteError::LaterBatchTouched { .. })),
         "{old:?}"
     );
+}
+
+#[test]
+fn unblock_removes_the_edge_so_the_node_can_be_done() {
+    for linked in [false, true] {
+        let mut g = graph();
+        let step = g.node_in("active");
+        let decision = g.node_in("locked");
+        // The other edges of each end stay.
+        let part = g.add("a part");
+        g.link(&step, "blocks", &part).unwrap();
+        g.link(&decision, "blocks", &part).unwrap();
+        if linked {
+            g.link(&decision, "blocks", &step).unwrap();
+        }
+        g.block(&step, "owner_decision", &decision).unwrap();
+        assert_eq!(g.count("work_edges"), 3);
+        let at = g.version(&decision);
+        let unblocked = g.unblock(&step).unwrap();
+        assert_eq!(unblocked.node, step);
+        assert_eq!(unblocked.version, Some(g.version(&step)));
+        assert_eq!(g.version(&decision), at + 1);
+        assert_eq!(g.count("work_edges"), 2);
+        g.done(&step).unwrap();
+        assert_eq!(g.state(&decision), "locked");
+    }
+}
+
+#[test]
+fn unblock_of_a_dropped_blocker_removes_the_edge() {
+    let mut g = graph();
+    let (step, decision, _) = blocked_on_a_decision(&mut g);
+    let ahead = g.add("ask the printer");
+    g.link(&ahead, "blocks", &decision).unwrap();
+    g.drop(&decision).unwrap();
+    g.unblock(&step).unwrap();
+    assert_eq!(g.count("work_edges"), 1);
+    // What leads into the dropped node no longer leads on to this one.
+    g.done(&step).unwrap();
+}
+
+#[test]
+fn undo_of_unblock_restores_the_edge() {
+    let mut g = graph();
+    let (step, decision, _) = blocked_on_a_decision(&mut g);
+    let before = [g.row(&step), g.row(&decision)];
+    let unblocked = g.unblock(&step).unwrap();
+    assert_eq!(g.count("work_edges"), 0);
+    let undone = g.undo(&unblocked).unwrap();
+    assert_eq!([g.row(&step), g.row(&decision)], before);
+    assert_eq!((undone.node, g.count("work_edges")), (step.clone(), 1));
+    g.done(&decision).unwrap();
+    assert_eq!(g.state(&step), "active");
+}
+
+#[test]
+fn unblock_from_a_reason_writes_the_node_alone() {
+    let mut g = graph();
+    let id = g.node_in("active");
+    // The reason spells the id of a node with an edge to this one.
+    let other = g.node_in("locked");
+    g.link(&other, "blocks", &id).unwrap();
+    g.block(&id, "missing_ruling", &other).unwrap();
+    let at = g.version(&other);
+    g.unblock(&id).unwrap();
+    assert_eq!((g.version(&other), g.count("work_edges")), (at, 1));
 }
 
 #[test]
@@ -1030,6 +1092,82 @@ fn follow_up_for_a_node_that_moved_is_refused() {
     let late = set_follow_up_post(g.conn(), &step, active, "post-2");
     assert!(matches!(late, Err(WriteError::Stale { .. })), "{late:?}");
     assert_eq!(g.text(&step, "follow_up_post").as_deref(), Some(""));
+}
+
+#[test]
+fn a_second_follow_up_post_is_refused() {
+    let mut g = graph();
+    let (step, _, blocked) = nudged(&mut g);
+    let second = set_follow_up_post(g.conn(), &step, blocked.version.unwrap(), "post-2");
+    assert!(
+        matches!(second, Err(WriteError::Stale { .. })),
+        "{second:?}"
+    );
+    assert_eq!(g.text(&step, "follow_up_post").as_deref(), Some("post-1"));
+}
+
+#[test]
+fn done_without_an_owner_is_refused_by_the_database() {
+    let mut g = graph();
+    let id = g.node_in("done");
+    for missing in ["owner = ' '", "target = ''", "target_date = NULL"] {
+        let sql = format!("UPDATE work_nodes SET {missing} WHERE id = ?1");
+        let done = g.conn().execute(&sql, [&id]);
+        assert!(
+            matches!(&done, Err(rusqlite::Error::SqliteFailure(e, _))
+                if e.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_CHECK),
+            "{missing}: {done:?}"
+        );
+    }
+}
+
+/// Takes `id` out past the door, with a batch that says the door removed it. No verb does yet.
+fn removed(g: &mut Graph, id: &str) -> BatchId {
+    let version = g.version(id);
+    let last = "SELECT after FROM changes WHERE record = ?1 ORDER BY id DESC LIMIT 1";
+    let body = g.strings(last, id).remove(0);
+    let c = g.conn();
+    for hangs in [
+        "work_moves WHERE node = ?1",
+        "work_clears WHERE node = ?1",
+        "work_edges WHERE from_node = ?1 OR to_node = ?1",
+        "work_nodes WHERE id = ?1",
+    ] {
+        c.execute(&format!("DELETE FROM {hangs}"), [id]).unwrap();
+    }
+    c.execute(
+        "INSERT INTO batches(id, seq, writer_kind, writer, at, label)
+         SELECT 'removal', max(seq) + 1, 'person', '', 1, 'remove' FROM batches",
+        [],
+    )
+    .unwrap();
+    c.execute(
+        "INSERT INTO changes(batch, record_kind, record, verb, version, before)
+         VALUES ('removal', 'work', ?1, 'remove', ?2, ?3)",
+        rusqlite::params![id, version, body],
+    )
+    .unwrap();
+    BatchId("removal".into())
+}
+
+#[test]
+fn expecting_a_version_of_a_removed_record_puts_it_back() {
+    let mut g = graph();
+    let (step, _, _) = blocked_on_a_decision(&mut g);
+    let (row, version) = (g.row(&step), g.version(&step));
+    let removal = removed(&mut g, &step);
+    let back = verbs::undo(g.conn(), Writer::Person, NOW, &removal).unwrap();
+    assert_eq!(back.version, Some(version + 1));
+    assert_eq!((g.row(&step), g.version(&step)), (row, version + 1));
+
+    // Its wait stays gone, as after any undo.
+    let mut g = graph();
+    let id = g.node_in("locked");
+    g.wait(&id).unwrap();
+    let removal = removed(&mut g, &id);
+    verbs::undo(g.conn(), Writer::Person, NOW, &removal).unwrap();
+    assert_eq!(g.state(&id), "locked");
+    assert_eq!(g.waits(&id), Vec::<String>::new());
 }
 
 #[test]

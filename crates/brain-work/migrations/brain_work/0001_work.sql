@@ -44,12 +44,12 @@ CREATE TABLE work_nodes(
                    CHECK (iif(json_valid(extensions), json_type(extensions) = 'object', 0)),
     version        INTEGER NOT NULL DEFAULT 0 CHECK (version >= 0),
     created_at     INTEGER NOT NULL,
-    -- Claimed work has an owner, a target and a date.
-    CHECK (state NOT IN ('locked', 'active', 'blocked')
+    -- Nothing is claimed or done without an owner, a target and a date.
+    CHECK (state IN ('queued', 'dropped')
            OR (trim(owner, ' ' || char(9) || char(10) || char(13)) <> ''
                AND trim(target, ' ' || char(9) || char(10) || char(13)) <> ''
                AND target_date IS NOT NULL)),
-    -- Nothing is claimed or done without saying how done is told.
+    -- Nor without saying how done is told.
     CHECK (state IN ('queued', 'dropped')
            OR trim(done_check, ' ' || char(9) || char(10) || char(13)) <> ''),
     -- A blocked node says on what, and when to ask again.

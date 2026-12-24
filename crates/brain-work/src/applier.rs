@@ -219,17 +219,21 @@ impl Applier for WorkApplier {
             )?;
         }
 
-        let written = match (change.expect_version, &change.after) {
+        let version = change.expect_version.map_or(0, |v| v + 1);
+        let written = match (&change.before, &change.after) {
+            // New, or removed at the version it expects and put back above it.
             (None, body) => tx.execute(
                 "INSERT INTO work_nodes(id, title, tier, state, owner, target, target_date, due,
-                                        done_check, created_at)
+                                        done_check, blocker_class, blocker_ref, follow_up_at,
+                                        version, created_at)
                  VALUES (?1, ?2 ->> 'title', ?2 ->> 'tier', ?2 ->> 'state', ?2 ->> 'owner',
                          ?2 ->> 'target', ?2 ->> 'target_date', ?2 ->> 'due',
-                         ?2 ->> 'done_check', ?2 ->> 'created_at')",
-                params![id, body],
+                         ?2 ->> 'done_check', ?2 ->> 'blocker_class', ?2 ->> 'blocker_ref',
+                         ?2 ->> 'follow_up_at', ?3, ?2 ->> 'created_at')",
+                params![id, body, version],
             ),
             // A held post outlives any change that leaves the node blocked, and no other.
-            (Some(version), Some(body)) => tx.execute(
+            (Some(_), Some(body)) => tx.execute(
                 "UPDATE work_nodes
                     SET state = ?3 ->> 'state', owner = ?3 ->> 'owner', target = ?3 ->> 'target',
                         target_date = ?3 ->> 'target_date', done_check = ?3 ->> 'done_check',
@@ -240,11 +244,11 @@ impl Applier for WorkApplier {
                                              follow_up_post, ''),
                         version = version + 1
                   WHERE id = ?1 AND version = ?2",
-                params![id, version, body],
+                params![id, change.expect_version, body],
             ),
-            (Some(version), None) => tx.execute(
+            (Some(_), None) => tx.execute(
                 "DELETE FROM work_nodes WHERE id = ?1 AND version = ?2",
-                params![id, version],
+                params![id, change.expect_version],
             ),
         }
         .map_err(|err| refused(err, || lacks(id, &after)))?;
@@ -296,7 +300,6 @@ impl Applier for WorkApplier {
                 ],
             )?;
         }
-        let version = change.expect_version.map_or(0, |v| v + 1);
         self.left
             .push((id.clone(), change.after.is_some().then_some(version)));
         Ok(())
@@ -367,11 +370,8 @@ impl Applier for WorkApplier {
     fn invert(&self, change: &Change) -> Change {
         let mut after = change.before.clone();
         // An answer that ended the wait must not close the node again: `await` arms it anew.
-        let ended = |body: &Option<String>| {
-            let node = body.as_deref().and_then(|b| parse(b).ok());
-            node.filter(|node| node["waits_on"].is_null()).is_some()
-        };
-        if ended(&change.after)
+        let left = change.after.as_deref().and_then(|b| parse(b).ok());
+        if left.is_none_or(|node| node["waits_on"].is_null())
             && let Some(mut node) = after.as_deref().and_then(|b| parse(b).ok())
         {
             node["waits_on"] = Value::Null;
@@ -387,7 +387,7 @@ impl Applier for WorkApplier {
 
 /// Records where the nudge of a node blocked at `version` is held. It is no change to the node:
 /// it makes no batch and leaves the version, so the block can still be undone. An error means
-/// the node has moved since, and the post is the caller's to cancel.
+/// the node has moved since or has a post held already, and this one is the caller's to cancel.
 pub fn set_follow_up_post(
     conn: &Connection,
     id: &str,
@@ -396,7 +396,7 @@ pub fn set_follow_up_post(
 ) -> Result<(), WriteError> {
     let stored = conn.execute(
         "UPDATE work_nodes SET follow_up_post = ?3
-          WHERE id = ?1 AND state = 'blocked' AND version = ?2",
+          WHERE id = ?1 AND state = 'blocked' AND version = ?2 AND follow_up_post = ''",
         params![id, version, post_id],
     )?;
     if stored == 0 {
