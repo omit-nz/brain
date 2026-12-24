@@ -1004,7 +1004,7 @@ fn kept_from_models(vault: &Vault, path: &str, indexed: &[u8]) -> bool {
 
 /// Whether a file of the vault that the index has not read as it is may be a supersession or a
 /// correction, which a correction from an app could then replace unseen. What an app saved
-/// through this server, the hashes in `saved`, it was shown the target of, and stops nothing.
+/// through this server, the hashes in `saved`, it was shown the target of, and stops nothing; a tagged one is not among them.
 fn correction_may_be_unread(
     index: &Index,
     vault: &Vault,

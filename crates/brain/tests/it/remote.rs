@@ -3841,7 +3841,12 @@ fn an_app_reads_the_open_floor_only_whoever_started_the_server() {
     let h = firm();
     let config = config_folder("seat-a");
     let id = seat(&h, "commercial", config.path());
-    let env = [("BRAIN_CALLER", id.as_str())];
+    // The seat is recorded with its config folder: without it a launcher's caller is unknown,
+    // and reads the open floor whether or not the server takes it.
+    let env = [
+        ("BRAIN_CALLER", id.as_str()),
+        ("CLAUDE_CONFIG_DIR", config.path().to_str().unwrap()),
+    ];
     let mut s = Serving::start(&h, &["--url", PUBLIC], &env, READY);
     let token = s.sign_in();
     let ask = |query: &str| s.call(&token, "search_my_brain", json!({"query": query}));

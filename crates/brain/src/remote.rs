@@ -82,7 +82,7 @@ fn connection_life() -> Duration {
 }
 
 /// How long `off` waits for the serving process to stop: longer than a stop takes at its worst,
-/// `Funnel::end` first.
+/// the look for a Funnel still up (`Ended::left`) included.
 const OFF_WAIT: Duration = Duration::from_secs(20);
 
 /// How long a stop waits for the calls still running. With the wait for their records after it,
@@ -230,8 +230,8 @@ pub fn on(dirs: &Dirs, clock: Box<dyn Clock>, on: On) -> anyhow::Result<()> {
     ));
     // Before a word is printed: the terminal may be what closed.
     let ended = funnel.map(Funnel::end);
-    // Held until `Funnel::end` returns, so no other program takes the port while the Funnel goes
-    // down. Where it returns a warning, the port is freed all the same.
+    // The port is held until `Ended::left` has looked, so no other program takes it while the
+    // Funnel goes down. Where that gives a warning, the port is freed all the same.
     // Waits for the calls still running, so what they record is there to be written.
     runtime.shutdown_timeout(stop_time());
     app.mcp.finish();
