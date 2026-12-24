@@ -2172,6 +2172,152 @@ fn a_delete_is_refused_while_a_store_under_another_name_is_damaged() {
     assert_eq!(t.texts("firing"), ["firing log"]);
 }
 
+/// The refusal comes before SQLite opens the store: what it makes beside one takes the store's
+/// own mode, and would stop the next run too.
+#[test]
+fn a_delete_is_refused_while_a_store_under_another_name_is_write_protected() {
+    let mut t = split_between_stores();
+    let path = t.path().join("legacy-pre-brain-db/old-sessions.db");
+    old_store(&path);
+    let logs = || {
+        ["-wal", "-shm"]
+            .iter()
+            .any(|end| PathBuf::from(format!("{}{end}", path.display())).exists())
+    };
+    assert!(!logs(), "the store was left open");
+    let allow = |readonly| {
+        let mut permissions = fs::metadata(&path).unwrap().permissions();
+        permissions.set_readonly(readonly);
+        fs::set_permissions(&path, permissions).unwrap();
+    };
+    allow(true);
+    if fs::OpenOptions::new().write(true).open(&path).is_ok() {
+        println!("skipped: run as root, so no file is write protected");
+        allow(false);
+        return;
+    }
+
+    let refused = delete_s1(&mut t.s);
+    let made = logs();
+    allow(false);
+    let refused = format!("{:#}", refused.expect_err("deleted past it"));
+
+    assert!(refused.contains("cannot be written"), "{refused}");
+    assert!(!made, "a log was made beside it");
+    delete_s1(&mut t.s).unwrap();
+}
+
+#[test]
+fn a_delete_is_not_refused_for_another_database_that_another_program_holds() {
+    // Either way the holder keeps a log beside it.
+    for mode in ["DELETE", "WAL"] {
+        let mut t = split_between_stores();
+        let other = t.path().join("legacy-pre-brain-db/other.db");
+        fs::create_dir_all(other.parent().unwrap()).unwrap();
+        let held = Connection::open(&other).unwrap();
+        held.execute_batch(&format!(
+            "PRAGMA locking_mode = EXCLUSIVE; PRAGMA journal_mode = {mode};
+             CREATE TABLE shelf(name TEXT); INSERT INTO shelf VALUES ('ash');"
+        ))
+        .unwrap();
+
+        delete_s1(&mut t.s).expect(mode);
+
+        assert!(t.find("firing").is_empty(), "{mode}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_delete_is_not_refused_for_another_database_where_no_log_can_be_made() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut t = split_between_stores();
+    let shut = t.path().join("legacy-pre-brain-db/shut");
+    fs::create_dir_all(&shut).unwrap();
+    Connection::open(shut.join("other.db"))
+        .unwrap()
+        .execute_batch("PRAGMA journal_mode = WAL; CREATE TABLE shelf(name TEXT);")
+        .unwrap();
+    fs::set_permissions(&shut, fs::Permissions::from_mode(0o500)).unwrap();
+
+    let deleted = delete_s1(&mut t.s);
+
+    fs::set_permissions(&shut, fs::Permissions::from_mode(0o700)).unwrap();
+    deleted.unwrap();
+    assert!(t.find("firing").is_empty());
+}
+
+/// A store whose tables are still only in its log is one all the same.
+#[test]
+fn a_delete_reads_a_store_under_another_name_that_is_still_all_in_its_log() {
+    let t = split_between_stores();
+    let outside = tempfile::tempdir().unwrap();
+    let source = outside.path().join("store.db");
+    let writer = Connection::open(&source).unwrap();
+    writer
+        .execute_batch("PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;")
+        .unwrap();
+    let said = at(20).as_millisecond();
+    writer
+        .execute_batch(&format!(
+            "CREATE TABLE exchanges(id INTEGER PRIMARY KEY, uuid, session, cwd, at, until);
+             CREATE TABLE titles(session);
+             CREATE TABLE seen(exchange, session);
+             CREATE TABLE records(exchange, record);
+             INSERT INTO exchanges VALUES (1, 'u9', 's1', NULL, {said}, {said});
+             INSERT INTO records VALUES (1, 'u9');"
+        ))
+        .unwrap();
+    let kept = t.path().join("legacy-pre-brain-db/old-sessions.db");
+    fs::create_dir_all(kept.parent().unwrap()).unwrap();
+    fs::copy(&source, &kept).unwrap();
+    fs::copy(
+        outside.path().join("store.db-wal"),
+        format!("{}-wal", kept.display()),
+    )
+    .unwrap();
+
+    let which = Which::Session("s1".into());
+    let preview = t.s.preview(&which, &Default::default()).unwrap();
+
+    // `u1` set aside, `u2` held and the one in the log.
+    assert_eq!(preview.exchanges, 3);
+}
+
+/// A cut write that was dropping a store's tables leaves a file that does not show them, and a
+/// journal that does.
+#[test]
+fn a_delete_reads_a_store_under_another_name_that_a_cut_write_left_torn() {
+    let t = split_between_stores();
+    let outside = tempfile::tempdir().unwrap();
+    let source = outside.path().join("store.db");
+    old_store(&source);
+    let writer = Connection::open(&source).unwrap();
+    writer
+        .execute_batch(
+            "PRAGMA journal_mode = DELETE; PRAGMA cache_size = 1; BEGIN;
+             DROP TABLE titles;
+             CREATE TABLE filler(body);
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2000)
+             INSERT INTO filler SELECT hex(zeroblob(200)) FROM n;",
+        )
+        .unwrap();
+    let kept = t.path().join("legacy-pre-brain-db/old-sessions.db");
+    fs::create_dir_all(kept.parent().unwrap()).unwrap();
+    fs::copy(&source, &kept).unwrap();
+    fs::copy(
+        outside.path().join("store.db-journal"),
+        format!("{}-journal", kept.display()),
+    )
+    .unwrap();
+    writer.execute_batch("ROLLBACK").unwrap();
+
+    let which = Which::Session("s1".into());
+    let preview = t.s.preview(&which, &Default::default()).unwrap();
+
+    assert_eq!(preview.exchanges, 3);
+}
+
 /// What is no store of past sessions is not asked to be one, however it stands.
 #[test]
 fn a_delete_is_not_refused_for_a_file_that_is_no_store_of_past_sessions() {

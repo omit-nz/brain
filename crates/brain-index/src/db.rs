@@ -420,6 +420,12 @@ fn uri(path: &Path) -> String {
     out
 }
 
+/// The database at `path` as its file lies: no lock is taken, no log is read and no file is made.
+pub(crate) fn open_as_it_lies(path: &Path) -> anyhow::Result<Connection> {
+    let name = format!("{}&immutable=1", uri(path));
+    opened(open_file(Path::new(&name), COPY_FLAGS), path)
+}
+
 /// What SQLite's `quick_check` says of the database at `path`, opened as it is: nothing is made or
 /// migrated, and a log beside it stays as it was found.
 pub(crate) fn quick_check(path: &Path) -> rusqlite::Result<String> {

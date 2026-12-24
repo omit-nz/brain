@@ -1035,18 +1035,29 @@ fn fixable(error: &anyhow::Error) -> bool {
 }
 
 /// Whether the database at `path` is a store of past sessions: it has words and their titles.
+/// One its file alone shows to be a store is not opened here, so that no file is made beside it
+/// before the write check.
 fn is_store(path: &Path) -> anyhow::Result<bool> {
-    let PlainTarget::Open(conn) = db::open_plain_to_read(path)? else {
-        return Ok(false);
-    };
-    for prefix in PREFIXES {
-        if db::has_table(&conn, &format!("{prefix}exchanges"))?
-            && db::has_table(&conn, &format!("{prefix}titles"))?
-        {
-            return Ok(true);
+    let has_words = |conn: Connection| -> anyhow::Result<bool> {
+        for prefix in PREFIXES {
+            if db::has_table(&conn, &format!("{prefix}exchanges"))?
+                && db::has_table(&conn, &format!("{prefix}titles"))?
+            {
+                return Ok(true);
+            }
         }
+        Ok(false)
+    };
+    let alone = db::open_as_it_lies(path).and_then(has_words);
+    if matches!(alone, Ok(true)) {
+        return alone;
     }
-    Ok(false)
+    let through = db::open_plain_to_read(path).and_then(|target| match target {
+        PlainTarget::Open(conn) => has_words(conn),
+        _ => Ok(false),
+    });
+    // One that cannot be opened is what its file shows, and the scrub's to fail on.
+    through.or_else(|e| alone.map_err(|_| e))
 }
 
 /// `kept_said` of the one file at `path`.
