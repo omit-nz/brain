@@ -6,8 +6,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use brain_names::{
-    Gone, Record, SEEN_FILE, SOURCES_FILE, Source, Waiting, Wanted, accept, compare, hold, load,
-    release, remember,
+    Gone, Record, SEEN_FILE, SOURCES_FILE, Source, Waiting, Wanted, accept, compare, hold,
+    holds_all, load, release, remember,
 };
 use tempfile::TempDir;
 
@@ -355,6 +355,19 @@ fn a_no_is_dropped_once_every_name_is_back() {
         fs::write(&memory, &whole).unwrap();
         h.remember();
     }
+}
+
+#[test]
+fn holds_all_is_every_value() {
+    let h = Home::new();
+    let list = h.list("a", "Zorblat Widgets\n");
+    h.sources_are(&[&list]);
+    let all = || holds_all(&h.data(), &h.load()).unwrap();
+    assert!(!all(), "nothing remembered yet");
+    h.remember();
+    assert!(all());
+    h.list("a", "Zorblat Widgets\nQuill Vantor\n");
+    assert!(!all(), "one of two");
 }
 
 #[test]

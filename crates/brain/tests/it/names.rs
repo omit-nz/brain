@@ -734,6 +734,8 @@ fn status_says_what_it_cannot_remember() {
         }
         let status = h.run(&["status"]);
         assert!(status.contains("cannot be remembered"), "{status}");
+        // It stops no check, so no room is said to be closed.
+        assert!(!status.contains("no post goes into them"), "{status}");
     }
 }
 

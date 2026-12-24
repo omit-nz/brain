@@ -210,8 +210,7 @@ impl Turn {
         if self.owed {
             self.owed = release(&dirs.data).is_err();
         }
-        // While one is owed its set cannot be held, so no window could open.
-        if self.asking.is_none() && !self.owed && !another_window {
+        if self.asking.is_none() && !another_window {
             self.asking = look(dirs, can_ask)?;
         }
         did

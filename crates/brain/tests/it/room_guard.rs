@@ -281,7 +281,21 @@ fn a_gone_name_refuses_guarded_rooms_only() {
     let (ok, told) = post(&h, "squads", &["a job"]);
     assert!(ok, "{told}");
     let status = h.run(&["status"]);
-    assert!(status.contains("waits for your answer"), "{status}");
+    assert!(
+        status.contains("no post goes into them: 1 name"),
+        "{status}"
+    );
+    assert_eq!(
+        status.matches("waits for your answer").count(),
+        1,
+        "{status}"
+    );
+    fs::write(h.home.path().join("data/names-seen"), "other").unwrap();
+    let status = h.run(&["status"]);
+    assert!(
+        status.contains("no post goes into them: what brain remembers"),
+        "{status}"
+    );
 }
 
 #[test]
