@@ -314,13 +314,42 @@ fn fold(
     // Whether `cache.db` has yet to be given what the copies hold.
     let words_owed = meta(&tx, "legacy_folded")?.is_none();
     // Unreadable, or gone while the words are still owed: the copy taken next is an older one.
-    let older_copy = unreadable.iter().any(|l| l.file == files::TRANSCRIPTS)
+    // Only an earlier release writes a `transcripts.db` after the upgrade, what it reset is
+    // recorded nowhere, and that copy may be from before the reset.
+    let older_copy = (unreadable.iter().any(|l| l.file == files::TRANSCRIPTS)
         || (words_owed
             && !words_stubbed
             && !sources
                 .iter()
-                .any(|(l, lock)| l.file == files::TRANSCRIPTS && lock.is_some()));
-    sessions::honour_earlier_resets(&tx, data, upgraded, older_copy)?;
+                .any(|(l, lock)| l.file == files::TRANSCRIPTS && lock.is_some())))
+        && !is_stub(&data.join(files::TRANSCRIPTS))
+        && newest(&archive, files::TRANSCRIPTS)?.is_some();
+    if older_copy {
+        sessions::fence_reset(&tx, now)?;
+    }
+    let live = sources
+        .iter()
+        .any(|(l, lock)| l.file == files::TRANSCRIPTS && lock.is_some());
+    let aside = if live || older_copy {
+        sessions::copy_words_aside(data, now)?
+    } else {
+        None
+    };
+    if let Some((_, path)) = &aside {
+        written.push(path.clone());
+        let name = path.file_name().context("a store has a name")?;
+        say(
+            &tx,
+            "main",
+            store::LEGACY_WRITTEN,
+            &format!(
+                "brain set aside what past sessions had said, since an earlier release of brain \
+                 ran again and may have reset some of it. It is in {} in brain's data folder, \
+                 where no search reads it, and what you delete is still taken out of it.",
+                name.display()
+            ),
+        )?;
+    }
     let today = now.to_zoned(TimeZone::system()).date();
     let lost = gone
         || (upgraded && new)
@@ -374,6 +403,11 @@ fn fold(
         db::seal(conn, &target, &brain_db)?;
     }
     written.clear();
+    // Once `brain.db` says where they are.
+    if let Some((cache, _)) = aside {
+        abort_at("words-aside-committed");
+        sessions::drop_words(&cache)?;
+    }
     abort_at("fold-committed");
     // What they marked is in `brain.db` now.
     for l in legacy {
@@ -748,8 +782,6 @@ fn add_copies(data: &Path, idx: &mut Index, extra: &[ExtraFold<'_>]) -> anyhow::
         Durability::Full,
         std::time::Duration::from_millis(db::BUSY_MS),
     )?;
-    // Before the copies are added: only what the old `cache.db` held is in the file yet.
-    sessions::take_out_reset_aside(&idx.conn, data)?;
     let kept = once(SAID).chain(extra.iter().filter_map(|e| e.legacy));
     for (i, l) in kept.enumerate() {
         let Some((_, copy)) = newest(&archive, l.file)? else {

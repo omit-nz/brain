@@ -4273,8 +4273,7 @@ fn a_number_moves_only_the_rows_that_refer_to_it() {
     );
 }
 
-/// A fold that only sets a record aside still has `cache.db` take the copies, which is when an
-/// earlier release's reset is taken out of the words it holds.
+/// A fold that only sets a record aside still has `cache.db` take the copies.
 #[test]
 fn a_fold_that_only_sets_a_record_aside_has_the_cache_take_the_copies_again() {
     let f = Fixture::new();

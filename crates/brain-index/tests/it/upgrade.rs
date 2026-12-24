@@ -2407,10 +2407,10 @@ fn an_empty_daily_copy_is_passed_over_for_an_older_whole_one() {
 }
 
 /// Going back and forward again, as `docs/going-back.md` does, with `cache.db` kept: what past
-/// sessions said under the new release is there alone, and stays beside what the earlier release
-/// recorded meanwhile, but for a session that release deleted.
+/// sessions said under the new release is there alone, and is kept set aside beside what the
+/// earlier release recorded meanwhile, but for a session that release deleted.
 #[test]
-fn coming_forward_keeps_the_words_said_since_the_upgrade() {
+fn coming_forward_sets_aside_the_words_said_since_the_upgrade() {
     let f = Fixture::new();
     released(&f, "0.9.0");
     start(&f);
@@ -2439,13 +2439,10 @@ fn coming_forward_keeps_the_words_said_since_the_upgrade() {
     start(&f);
 
     let words = cache_column(&f, "SELECT text FROM session_exchanges ORDER BY text");
+    assert_eq!(words, ["the numbat said back", "the quokka said once"]);
     assert_eq!(
-        words,
-        [
-            "the numbat said back",
-            "the quokka said once",
-            "the wombat said since"
-        ]
+        held_in(&f, &stores_aside(&f)),
+        ["the quokka said once", "the wombat said since"]
     );
 }
 
@@ -2481,16 +2478,20 @@ fn go_back(f: &Fixture) {
 /// Coming forward, as `docs/going-back.md` does: the record set aside, its copies in the archive,
 /// `cache.db` kept.
 fn come_forward(f: &Fixture) {
+    // As the script does, a second nothing already has.
+    let sec = (1_700_000_000..)
+        .find(|sec| !data_file(f, &format!("{}.unreadable-{sec}", files::BRAIN)).exists())
+        .unwrap();
     let copies = data_file(f, files::BRAIN_COPIES);
     if copies.exists() {
         let archive = data_file(f, files::LEGACY_ARCHIVE);
-        fs::rename(&copies, archive.join("brain-copies.1700000000")).unwrap();
+        fs::rename(&copies, archive.join(format!("brain-copies.{sec}"))).unwrap();
     }
     fs::remove_file(data_file(f, files::BRAIN_MADE)).unwrap();
     for end in ["-shm", "-wal", ""] {
         let from = data_file(f, &format!("{}{end}", files::BRAIN));
         if from.exists() {
-            let to = format!("{}.unreadable-1700000000{end}", files::BRAIN);
+            let to = format!("{}.unreadable-{sec}{end}", files::BRAIN);
             fs::rename(from, data_file(f, &to)).unwrap();
         }
     }
@@ -2531,6 +2532,279 @@ fn coming_forward_brings_back_nothing_agents_said_once_unticked() {
     start(&f);
 
     assert_eq!(words(&f), ["the quokka said once"]);
+}
+
+/// Every store of words set aside in the data folder.
+fn stores_aside(f: &Fixture) -> Vec<String> {
+    let mut names: Vec<String> = data_names(f)
+        .into_iter()
+        .filter(|n| n.starts_with("transcripts-set-aside-") && n.ends_with(".db"))
+        .collect();
+    names.sort();
+    names
+}
+
+/// Whether `transcripts.db` is an earlier release's own, and no stub.
+fn words_file_is_live(f: &Fixture) -> bool {
+    let path = data_file(f, files::TRANSCRIPTS);
+    path.exists()
+        && fold::column(
+            &Connection::open(path).unwrap(),
+            "SELECT value FROM meta WHERE key = 'schema_version'",
+        ) != ["999"]
+}
+
+/// Whether `cache.db` holds words of past sessions.
+fn words_held(f: &Fixture) -> bool {
+    let held = "SELECT name FROM sqlite_master WHERE name = 'session_exchanges'";
+    f.db().exists() && !cache_column(f, held).is_empty() && !words(f).is_empty()
+}
+
+/// The first start over what a release left, and one cut anywhere along it, sets no words aside:
+/// no run of it finds an earlier release's `transcripts.db` with words already in `cache.db`.
+#[test]
+fn an_ordinary_upgrade_sets_no_words_aside() {
+    let mut met_live = 0;
+    let cuts = [
+        None,
+        Some("fold-before-commit"),
+        Some("fold-before-seal"),
+        Some("fold-committed"),
+        Some("stub:transcripts.db"),
+        Some("stubbed:transcripts.db"),
+        Some("stubs-done"),
+        Some("legacy-added"),
+        Some("cache-sealed"),
+        Some("legacy-folded"),
+    ];
+    for (release, cut) in ["0.6.0", "0.8.0"]
+        .map(|release| (release, None))
+        .into_iter()
+        .chain(cuts.map(|cut| ("0.9.0", cut)))
+    {
+        let what = format!("{release}, cut at {cut:?}");
+        let f = Fixture::new();
+        released(&f, release);
+        if let Some(point) = cut {
+            cut_in(&f, "upgrade::start_child", point);
+        }
+        // What the next start finds, which is what it goes by.
+        let live = words_file_is_live(&f);
+        met_live += usize::from(live);
+        assert!(!(live && words_held(&f)), "{what}");
+
+        start(&f);
+        start(&f);
+
+        assert_eq!(stores_aside(&f), [""; 0], "{what}");
+        let told = brain_column(&f, "SELECT value FROM meta WHERE key LIKE 'notice.%'");
+        assert!(
+            !told.iter().any(|t| t.contains("set-aside")),
+            "{what}: {told:?}"
+        );
+        if release != "0.6.0" {
+            assert_eq!(words(&f), ["the quokka said once"], "{what}");
+        }
+    }
+    // Some cuts do leave the file live, so the line above was put to the test.
+    assert!(met_live > 3, "{met_live}");
+    // A lost record folds the copies again, over stubs.
+    let f = upgraded_and_read_since();
+    lose(&f, files::BRAIN);
+    start(&f);
+    assert_eq!(stores_aside(&f), [""; 0]);
+    assert!(words(&f).contains(&"the wombat said since".to_string()));
+}
+
+/// What each store in `names` holds, in order.
+fn held_in(f: &Fixture, names: &[String]) -> Vec<String> {
+    let mut held: Vec<String> = names
+        .iter()
+        .flat_map(|name| {
+            let c = Connection::open(data_file(f, name)).unwrap();
+            fold::column(&c, "SELECT text FROM session_exchanges NOT INDEXED")
+        })
+        .collect();
+    held.sort();
+    held
+}
+
+/// The stores made since `before` was listed.
+fn made_since(f: &Fixture, before: &[String]) -> Vec<String> {
+    let mut names = stores_aside(f);
+    names.retain(|n| !before.contains(n));
+    names
+}
+
+fn told_of(f: &Fixture, name: &str) -> usize {
+    brain_column(f, "SELECT value FROM meta WHERE key LIKE 'notice.%'")
+        .iter()
+        .map(|told| told.matches(name).count())
+        .sum()
+}
+
+const SAID_SINCE: [&str; 3] = [
+    "the lemur said by an agent",
+    "the quokka said once",
+    "the wombat said since",
+];
+
+/// A reset on the earlier release is recorded nowhere, so every word held is set aside: out of
+/// search, kept, named once, and reached by what is deleted later.
+#[test]
+fn a_reset_on_the_earlier_release_has_the_words_set_aside() {
+    for forward in [true, false] {
+        let f = upgraded_and_read_since();
+        go_back(&f);
+        reset_on_the_earlier_release(&f, crate::today());
+        let back = Connection::open(data_file(&f, files::TRANSCRIPTS)).unwrap();
+        fold::said(&back, "back", "s9", "/work/b", "the numbat said back");
+        drop(back);
+        let theirs = stores_aside(&f);
+        if forward {
+            come_forward(&f);
+        }
+
+        start(&f);
+
+        // A plain start takes no words of the earlier release's, as before.
+        let taken: &[&str] = if forward {
+            &["the numbat said back"]
+        } else {
+            &[]
+        };
+        assert_eq!(words(&f), taken, "forward: {forward}");
+        // The session file read on this release is read again.
+        let reads = cache_column(&f, "SELECT file FROM session_reads");
+        assert!(
+            !reads.contains(&"/work/a/s2.jsonl".to_string()),
+            "{reads:?}"
+        );
+        let left = fs::read(f.db()).unwrap();
+        assert!(!left.windows(6).any(|w| w == b"wombat"));
+        let made = made_since(&f, &theirs);
+        assert_eq!(made.len(), 1, "{made:?}");
+        assert_eq!(held_in(&f, &made), SAID_SINCE);
+        assert_eq!(told_of(&f, &made[0]), 1);
+        start(&f);
+        assert_eq!(told_of(&f, &made[0]), 1);
+        assert_eq!(made_since(&f, &theirs), made);
+        // What is deleted afterwards leaves it too, and it gives nothing back to search.
+        past_sessions(&f)
+            .delete(
+                &sessions::Which::Session("s2".to_string()),
+                &Default::default(),
+                crate::now(),
+            )
+            .unwrap();
+        assert_eq!(held_in(&f, &made), SAID_SINCE[..2]);
+        assert_eq!(words(&f), taken, "forward: {forward}");
+    }
+}
+
+/// Each time an earlier release has run, what is held by then is set aside in a store of its own,
+/// and a start with none in between sets nothing aside.
+#[test]
+fn back_and_forward_again_sets_aside_a_store_each_time() {
+    let f = upgraded_and_read_since();
+    go_back(&f);
+    come_forward(&f);
+    start(&f);
+    let first = stores_aside(&f);
+    assert_eq!(held_in(&f, &first), SAID_SINCE);
+    assert_eq!(words(&f), SAID_SINCE[..2]);
+    say_since(&f, "between", 3);
+    start(&f);
+    assert_eq!(stores_aside(&f), first);
+
+    go_back(&f);
+    come_forward(&f);
+    start(&f);
+
+    let second = made_since(&f, &first);
+    assert_eq!(second.len(), 1, "{second:?}");
+    assert_eq!(held_in(&f, &first), SAID_SINCE);
+    assert!(held_in(&f, &second).contains(&"the between said since".to_string()));
+    assert_eq!(words(&f), SAID_SINCE[..2]);
+}
+
+/// A start cut anywhere while the words are set aside loses none, brings none back, and still
+/// says where they are.
+#[test]
+fn a_start_cut_while_the_words_are_set_aside_is_done_again() {
+    for (forward, point) in [
+        (true, "set-aside-copied"),
+        (true, "fold-before-commit"),
+        (true, "fold-before-seal"),
+        (true, "words-aside-committed"),
+        (true, "fold-committed"),
+        (true, "stubbed:transcripts.db"),
+        (true, "cache-sealed"),
+        (false, "set-aside-copied"),
+        (false, "fold-before-commit"),
+        (false, "words-aside-committed"),
+        (false, "fold-committed"),
+        (false, "stubbed:transcripts.db"),
+    ] {
+        let what = format!("forward: {forward}, cut at {point}");
+        let f = upgraded_and_read_since();
+        go_back(&f);
+        if forward {
+            come_forward(&f);
+        }
+        cut_in(&f, "upgrade::start_child", point);
+
+        start(&f);
+
+        let taken: &[&str] = if forward { &SAID_SINCE[..2] } else { &[] };
+        assert_eq!(words(&f), taken, "{what}");
+        // One cut between the copy and its removal leaves a second store, which says the same.
+        let made = stores_aside(&f);
+        let told: Vec<&String> = made.iter().filter(|name| told_of(&f, name) > 0).collect();
+        assert!(!told.is_empty(), "{what}: {made:?}");
+        for name in told {
+            assert_eq!(
+                held_in(&f, std::slice::from_ref(name)),
+                SAID_SINCE,
+                "{what}"
+            );
+        }
+    }
+}
+
+/// A store set aside that SQLite reads and cannot write whole, as an earlier release's reset may
+/// leave one, stops no start.
+#[test]
+fn a_damaged_set_aside_store_stops_no_start() {
+    let damage: [(&str, Change); 2] = [
+        ("spoiled pages", spoil_pages),
+        ("no write", |path| {
+            Connection::open(path)
+                .unwrap()
+                .execute_batch(
+                    "CREATE TRIGGER unwritten BEFORE INSERT ON meta
+                     BEGIN SELECT RAISE(ABORT, 'no room'); END;",
+                )
+                .unwrap();
+        }),
+    ];
+    for (what, damage) in damage {
+        for forward in [true, false] {
+            let f = upgraded_and_read_since();
+            go_back(&f);
+            reset_on_the_earlier_release(&f, crate::today());
+            let theirs = stores_aside(&f);
+            damage(&data_file(&f, &theirs[0]));
+            if forward {
+                come_forward(&f);
+            }
+
+            start(&f);
+
+            assert_eq!(words(&f), [""; 0], "{what}, forward: {forward}");
+            assert_eq!(held_in(&f, &made_since(&f, &theirs)), SAID_SINCE, "{what}");
+        }
+    }
 }
 
 /// `brain transcripts reset` moves the words aside, and the copies of an earlier release's words
@@ -2615,376 +2889,30 @@ fn upgraded_and_read_since() -> Fixture {
     f
 }
 
+/// With no `transcripts.db` left, or one that cannot be read, the newest copy of it may be from
+/// before a reset made on the earlier release, so it gives no words.
 #[test]
-fn coming_forward_brings_back_nothing_reset_on_the_earlier_release() {
-    let f = upgraded_and_read_since();
-    go_back(&f);
-    reset_on_the_earlier_release(&f, crate::today());
-    let back = Connection::open(data_file(&f, files::TRANSCRIPTS)).unwrap();
-    fold::said(&back, "back", "s9", "/work/b", "the numbat said back");
-    drop(back);
-    come_forward(&f);
-
-    start(&f);
-
-    assert_eq!(words(&f), ["the numbat said back"]);
-    let reads = cache_column(&f, "SELECT file FROM session_reads");
-    assert!(
-        !reads.contains(&"/work/a/s2.jsonl".to_string()),
-        "{reads:?}"
-    );
-    let left = fs::read(f.db()).unwrap();
-    assert!(!left.windows(6).any(|w| w == b"wombat"));
-}
-
-/// A reset from before what was said leaves it.
-#[test]
-fn coming_forward_keeps_what_was_said_after_an_earlier_reset() {
-    let f = upgraded_and_read_since();
-    Connection::open(f.db())
-        .unwrap()
-        .execute(
-            "UPDATE session_exchanges SET at = ?1, until = ?1 WHERE uuid = 'since'",
-            [crate::now().as_millisecond()],
-        )
-        .unwrap();
-    go_back(&f);
-    reset_on_the_earlier_release(&f, crate::today() - jiff::Span::new().days(30));
-    come_forward(&f);
-
-    start(&f);
-
-    assert!(words(&f).contains(&"the wombat said since".to_string()));
-}
-
-/// `brain transcripts reset` on this release leaves a store under the same name, and is held by
-/// its own fence: it takes nothing said since.
-#[test]
-fn coming_forward_keeps_what_was_said_after_a_reset_on_this_release() {
-    let f = upgraded_and_read_since();
-    let day = crate::today();
-    let aside = data_file(&f, &format!("transcripts-set-aside-{day}.db"));
-    past_sessions(&f).set_aside(&aside).unwrap();
-    say_since(&f, "after", crate::now().as_millisecond() + 1);
-    go_back(&f);
-    come_forward(&f);
-
-    start(&f);
-
-    assert_eq!(words(&f), ["the after said since"]);
-}
-
-/// A store that cannot be read is not known to be an earlier release's.
-#[test]
-fn a_set_aside_file_that_cannot_be_read_is_taken_for_no_reset() {
-    let f = upgraded_and_read_since();
-    go_back(&f);
-    let day = crate::today();
-    let aside = data_file(&f, &format!("transcripts-set-aside-{day}.db"));
-    fs::write(aside, GARBAGE).unwrap();
-    come_forward(&f);
-
-    start(&f);
-
-    assert!(words(&f).contains(&"the wombat said since".to_string()));
-    // The person is told, and once.
-    let said = format!(
-        "SELECT value FROM meta WHERE key = 'notice.{}'",
-        store::LEGACY_UNREADABLE
-    );
-    let told = brain_column(&f, &said);
-    assert!(
-        told.len() == 1 && told[0].contains("run `brain transcripts reset` again"),
-        "{told:?}"
-    );
-    f.store()
-        .execute("DELETE FROM meta WHERE key LIKE 'notice.%'", [])
-        .unwrap();
-    go_back(&f);
-    start(&f);
-    let told = brain_column(&f, &said);
-    assert!(told.iter().all(|t| !t.contains("set-aside")), "{told:?}");
-}
-
-/// One that brain cannot mark may be any release's: the start stops until it can tell.
-#[test]
-fn a_set_aside_file_that_cannot_be_marked_stops_the_start() {
-    let f = upgraded_and_read_since();
-    go_back(&f);
-    reset_on_the_earlier_release(&f, crate::today());
-    let name = format!("transcripts-set-aside-{}-1.db", crate::today());
-    Connection::open(data_file(&f, &name))
-        .unwrap()
-        .execute_batch(
-            "CREATE TRIGGER unwritten BEFORE INSERT ON meta
-             BEGIN SELECT RAISE(ABORT, 'no room'); END;",
-        )
-        .unwrap();
-
-    let done = start_at(f.data.path(), &f.vault());
-
-    let Err(e) = done else {
-        panic!("started without telling");
-    };
-    let said = format!("{e:#}");
-    assert!(said.contains(&name), "{said}");
-    assert!(
-        said.contains("move it out of the data folder and keep it"),
-        "{said}"
-    );
-}
-
-/// A copy or a restore can leave the user's own file read-only, or closed to them.
-#[cfg(unix)]
-#[test]
-fn a_set_aside_file_the_user_may_not_write_is_made_theirs_and_marked() {
-    use std::os::unix::fs::PermissionsExt;
-    for mode in [0o400, 0o000] {
+fn coming_forward_with_no_store_to_read_brings_back_no_older_words() {
+    for damaged in [false, true] {
         let f = upgraded_and_read_since();
         go_back(&f);
-        reset_on_the_earlier_release(&f, crate::today());
-        let aside = data_file(
-            &f,
-            &format!("transcripts-set-aside-{}-1.db", crate::today()),
-        );
-        fs::set_permissions(&aside, fs::Permissions::from_mode(mode)).unwrap();
-
-        start(&f);
-
-        assert_eq!(words(&f), [""; 0], "{mode:o}");
-        let now = fs::metadata(&aside).unwrap().permissions().mode();
-        assert_eq!(now & 0o777, 0o600, "{mode:o}");
-    }
-}
-
-/// Starting this release again, with no coming forward, honours a reset made on the earlier one,
-/// and only once.
-#[test]
-fn starting_again_brings_back_nothing_reset_on_the_earlier_release() {
-    let f = upgraded_and_read_since();
-    go_back(&f);
-    reset_on_the_earlier_release(&f, crate::today());
-
-    start(&f);
-
-    assert_eq!(words(&f), [""; 0]);
-    assert_eq!(cache_column(&f, "SELECT file FROM session_reads"), [""; 0]);
-    let left = fs::read(f.db()).unwrap();
-    assert!(!left.windows(6).any(|w| w == b"wombat"));
-
-    say_since(&f, "after", 3);
-    go_back(&f);
-    start(&f);
-    assert_eq!(words(&f), ["the after said since"]);
-}
-
-/// A reset from before the upgrade is in the words the upgrade took, and takes no more of them at
-/// a later start.
-#[test]
-fn starting_again_after_going_back_leaves_a_reset_from_before_the_upgrade() {
-    let f = Fixture::new();
-    released(&f, "0.9.0");
-    reset_on_the_earlier_release(&f, crate::today());
-    start(&f);
-    say_since(&f, "after", 3);
-    go_back(&f);
-
-    start(&f);
-
-    assert_eq!(words(&f), ["the after said since"]);
-}
-
-/// A reset already honoured takes nothing more when the person later goes back and comes
-/// forward, though the record that comes forward is new.
-#[test]
-fn coming_forward_takes_nothing_more_for_a_reset_already_honoured() {
-    for before_the_upgrade in [false, true] {
-        let f = if before_the_upgrade {
-            let f = Fixture::new();
-            released(&f, "0.9.0");
-            reset_on_the_earlier_release(&f, crate::today());
-            start(&f);
-            f
-        } else {
-            let f = upgraded_and_read_since();
-            go_back(&f);
-            reset_on_the_earlier_release(&f, crate::today());
-            start(&f);
-            f
-        };
-        say_since(&f, "after", 3);
-        go_back(&f);
+        for end in ["", "-wal", "-shm"] {
+            let _ = fs::remove_file(data_file(&f, &format!("{}{end}", files::TRANSCRIPTS)));
+        }
+        if damaged {
+            fs::write(data_file(&f, files::TRANSCRIPTS), GARBAGE).unwrap();
+        }
         come_forward(&f);
 
         start(&f);
 
-        assert!(
-            words(&f).contains(&"the after said since".to_string()),
-            "reset before the upgrade: {before_the_upgrade}"
+        assert_eq!(words(&f), [""; 0], "damaged: {damaged}");
+        assert_eq!(
+            held_in(&f, &stores_aside(&f)),
+            SAID_SINCE,
+            "damaged: {damaged}"
         );
     }
-}
-
-/// With no `transcripts.db` left, the newest copy of it is from before the reset too.
-#[test]
-fn coming_forward_with_no_store_brings_back_nothing_reset() {
-    let f = upgraded_and_read_since();
-    go_back(&f);
-    reset_on_the_earlier_release(&f, crate::today());
-    for end in ["", "-wal", "-shm"] {
-        let _ = fs::remove_file(data_file(&f, &format!("{}{end}", files::TRANSCRIPTS)));
-    }
-    come_forward(&f);
-
-    start(&f);
-
-    assert_eq!(words(&f), [""; 0]);
-}
-
-/// The newest copy left of a `transcripts.db` that cannot be read is from before the reset.
-#[test]
-fn coming_forward_over_an_unreadable_store_brings_back_nothing_reset() {
-    let f = upgraded_and_read_since();
-    go_back(&f);
-    reset_on_the_earlier_release(&f, crate::today());
-    for end in ["-wal", "-shm"] {
-        let _ = fs::remove_file(data_file(&f, &format!("{}{end}", files::TRANSCRIPTS)));
-    }
-    fs::write(data_file(&f, files::TRANSCRIPTS), GARBAGE).unwrap();
-    come_forward(&f);
-
-    start(&f);
-
-    assert_eq!(words(&f), [""; 0]);
-}
-
-/// Goes back, resets there, and starts this release again.
-fn reset_and_start_again(f: &Fixture) {
-    go_back(f);
-    reset_on_the_earlier_release(f, crate::today());
-    start(f);
-}
-
-/// A later reset may take the name of one whose store the person has removed. It is another
-/// file, so it counts.
-#[test]
-fn a_reset_under_a_name_used_before_counts_again() {
-    let f = upgraded_and_read_since();
-    reset_and_start_again(&f);
-    let name = format!("transcripts-set-aside-{}-1.db", crate::today());
-    say_since(&f, "between", 3);
-    go_back(&f);
-    for end in ["", "-wal", "-shm"] {
-        let _ = fs::remove_file(data_file(&f, &format!("{name}{end}")));
-    }
-    // The earlier release's own store since: a file of its own, as its reset leaves one.
-    let store = data_file(&f, files::TRANSCRIPTS);
-    let held = fs::read(&store).unwrap();
-    fs::remove_file(&store).unwrap();
-    fs::write(&store, held).unwrap();
-    reset_on_the_earlier_release(&f, crate::today());
-
-    start(&f);
-
-    assert_eq!(words(&f), [""; 0]);
-}
-
-/// A data folder copied to another computer makes every file anew. A store already counted is
-/// still that store, and takes nothing said since.
-#[test]
-fn a_reset_counted_once_is_not_counted_again_in_a_copied_folder() {
-    let f = upgraded_and_read_since();
-    reset_and_start_again(&f);
-    say_since(&f, "between", 3);
-    let aside = data_file(
-        &f,
-        &format!("transcripts-set-aside-{}-1.db", crate::today()),
-    );
-    let held = fs::read(&aside).unwrap();
-    fs::remove_file(&aside).unwrap();
-    fs::write(&aside, held).unwrap();
-    go_back(&f);
-
-    start(&f);
-
-    assert!(words(&f).contains(&"the between said since".to_string()));
-}
-
-/// A start cut once `transcripts.db` is a stub has its newest copy from after any reset made
-/// before it: the next start takes no word said since that reset.
-#[test]
-fn a_start_cut_at_the_words_stub_keeps_what_was_said_after_a_reset() {
-    let f = Fixture::new();
-    released(&f, "0.9.0");
-    reset_on_the_earlier_release(&f, crate::today());
-    let back = Connection::open(data_file(&f, files::TRANSCRIPTS)).unwrap();
-    fold::said(&back, "back", "s9", "/work/b", "the numbat said back");
-    drop(back);
-    cut_in(&f, "upgrade::start_child", "stubbed:transcripts.db");
-
-    start(&f);
-
-    assert_eq!(words(&f), ["the numbat said back"]);
-}
-
-/// With `cache.db` gone when the reset is first seen, it is noted all the same, and takes nothing
-/// said afterwards at a later start.
-#[test]
-fn a_reset_first_seen_with_no_cache_is_noted() {
-    for garbage in [false, true] {
-        let f = upgraded_and_read_since();
-        go_back(&f);
-        reset_on_the_earlier_release(&f, crate::today());
-        for end in ["", "-wal", "-shm"] {
-            let _ = fs::remove_file(data_file(&f, &format!("{}{end}", files::CACHE)));
-        }
-        if garbage {
-            fs::write(f.db(), GARBAGE).unwrap();
-        }
-        start(&f);
-        say_since(&f, "after", 3);
-        go_back(&f);
-
-        start(&f);
-
-        assert!(
-            words(&f).contains(&"the after said since".to_string()),
-            "garbage: {garbage}"
-        );
-    }
-}
-
-/// An upgrade cut before the words were done takes the newest copy at its next start, which is
-/// from before a reset made meanwhile on the earlier release.
-#[test]
-fn a_reset_made_before_the_words_were_done_brings_back_nothing() {
-    let f = Fixture::new();
-    released(&f, "0.9.0");
-    cut_in(&f, "upgrade::start_child", "cache-sealed");
-    go_back(&f);
-    reset_on_the_earlier_release(&f, crate::today());
-    for end in ["", "-wal", "-shm"] {
-        let _ = fs::remove_file(data_file(&f, &format!("{}{end}", files::TRANSCRIPTS)));
-    }
-
-    start(&f);
-
-    assert_eq!(words(&f), [""; 0]);
-}
-
-/// Only a name brain's reset gives counts: a date and a number.
-#[test]
-fn a_file_of_another_name_is_no_reset() {
-    let f = upgraded_and_read_since();
-    go_back(&f);
-    reset_on_the_earlier_release(&f, crate::today());
-    let name = format!("transcripts-set-aside-{}-1.db", crate::today());
-    let other = format!("transcripts-set-aside-{}-notes.db", crate::today());
-    fs::rename(data_file(&f, &name), data_file(&f, &other)).unwrap();
-
-    start(&f);
-
-    assert!(words(&f).contains(&"the wombat said since".to_string()));
 }
 
 /// A `cache.db` that is no database is cleared and made again, whatever the fold takes.

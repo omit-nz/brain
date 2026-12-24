@@ -414,7 +414,6 @@ fn fresh_brain_db_and_cache_db_apply_all_namespaces_without_meta_collision() {
             ("index", "0003_pending"),
             ("index", "0004_stems"),
             ("sessions_cache", "0001_sessions_cache"),
-            ("sessions_cache", "0002_sessions_resets"),
         ])
     );
 
@@ -475,7 +474,6 @@ fn fresh_brain_db_and_cache_db_apply_all_namespaces_without_meta_collision() {
             "session_exchanges_fts",
             "session_reads",
             "session_records",
-            "session_resets",
             "session_seen",
             "session_titles",
             "skipped",

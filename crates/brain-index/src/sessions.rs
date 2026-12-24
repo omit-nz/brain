@@ -12,7 +12,7 @@ use brain_note::holds_secret;
 use brain_platform::fs::{self, Privacy, wait_at_gate, write_atomic};
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
-use jiff::{SignedDuration, Timestamp, ToSpan as _};
+use jiff::{SignedDuration, Timestamp};
 use ll_core::scoring::fts_escape_or;
 use rusqlite::types::Value;
 use rusqlite::{
@@ -26,7 +26,7 @@ use crate::reindex::abort_at;
 use crate::rerank::{Reranker, best_first};
 use crate::search::passage;
 use crate::search::{every_word, is_topic};
-use crate::{RERANK_FLOOR, copies, db, files, fold, scrub, store};
+use crate::{RERANK_FLOOR, copies, db, files, scrub};
 
 /// The session steps of brain 0.9.0's own file, frozen as that release shipped them.
 pub const LEGACY_SESSIONS_MIGRATIONS: &db::Migrations = &db::Migrations {
@@ -56,16 +56,10 @@ pub const BRAIN_SESSIONS_MIGRATIONS: &db::Migrations = &db::Migrations {
 /// keeps a session from being read.
 pub const CACHE_SESSIONS_MIGRATIONS: &db::Migrations = &db::Migrations {
     namespace: "sessions_cache",
-    steps: &[
-        (
-            "0001_sessions_cache",
-            include_str!("../migrations/cache_sessions/0001_sessions_cache.sql"),
-        ),
-        (
-            "0002_sessions_resets",
-            include_str!("../migrations/cache_sessions/0002_sessions_resets.sql"),
-        ),
-    ],
+    steps: &[(
+        "0001_sessions_cache",
+        include_str!("../migrations/cache_sessions/0001_sessions_cache.sql"),
+    )],
 };
 
 /// Days kept when the person has set none, and the least and most they can set.
@@ -449,33 +443,16 @@ impl Sessions {
             CACHE_SESSIONS_MIGRATIONS,
             db::Durability::Full,
         )?);
-        let now = self.now.as_millisecond();
         // With reading off, the reset is recorded: no copy of an earlier release's words may
         // give back what is moved here.
+        let now = self.now;
         self.fence(|tx| {
             set_meta(tx, "switch", "off")?;
-            set_meta(tx, &format!("reset:{now}"), &now.to_string())
+            fence_reset(tx, now)
         })?;
-        db::attach(&self.conn, aside, "aside", CACHE_SESSIONS_MIGRATIONS)?;
-        // Two files are not committed as one: the copy is kept before the words are taken, and
-        // a run cut between copies over what it already has.
-        let tx = write(&mut self.conn)?;
-        for table in WORDS {
-            tx.execute(
-                &format!("INSERT OR IGNORE INTO aside.{table} SELECT * FROM main.{table}"),
-                [],
-            )?;
-        }
-        tx.commit()?;
+        copy_words(&self.conn, aside)?;
         abort_at("set-aside-copied");
-        let tx = write(&mut self.conn)?;
-        for table in WORDS.iter().rev() {
-            tx.execute(&format!("DELETE FROM main.{table}"), [])?;
-        }
-        tx.commit()?;
-        self.conn.execute("DETACH DATABASE aside", [])?;
-        forget_wal(&self.conn, "main")?;
-        Ok(())
+        drop_words(&self.conn)
     }
 
     /// The one way anything of a session file is written. The switch, the pause, the agents
@@ -961,191 +938,6 @@ pub(crate) fn take_out_of_copy(conn: &Connection, truth: &Connection) -> anyhow:
     Ok(())
 }
 
-/// The stores a `brain transcripts reset` on a release before `brain.db` moved words to, by name,
-/// with the day in it: that release recorded the reset nowhere else. This release's `reset` takes
-/// the same names, has its `reset:` fence, and is told apart by its tables.
-/// Those it finds to be damaged are named in `unread`: no release can be told of them.
-fn earlier_resets(data: &Path, unread: &mut Vec<String>) -> anyhow::Result<Vec<Reset>> {
-    let mut found = Vec::new();
-    for entry in std::fs::read_dir(data)? {
-        let entry = entry?;
-        let Ok(name) = entry.file_name().into_string() else {
-            continue;
-        };
-        let Some(day) = set_aside_day(&name) else {
-            continue;
-        };
-        // A link is nobody's store, as for a scrub.
-        if !entry.file_type()?.is_file() {
-            continue;
-        }
-        let path = entry.path();
-        // Owner-only before the look, as a start makes the other stores: SQLite makes a log in
-        // its file's mode. A link, or a file this user does not own, is left as it is, and a
-        // mark that then cannot be written stops below.
-        for end in ["", "-wal", "-shm", "-journal"] {
-            let _ = fs::tighten_private_file(&data.join(format!("{name}{end}")));
-        }
-        let earlier = db::open_read_only(&path).and_then(|conn| match conn {
-            Some(conn) => Ok(db::has_table(&conn, "exchanges")?),
-            None => Ok(false),
-        });
-        match earlier {
-            Ok(true) => found.push(Reset {
-                store: format!(
-                    "{name}:{}",
-                    mark_of(&path).with_context(|| unread_stops(&name))?
-                ),
-                day,
-            }),
-            Ok(false) => {}
-            Err(_) if copies::unreadable(&path) => {
-                eprintln!("brain: {}", not_taken_for_a_reset(&name));
-                unread.push(name);
-            }
-            Err(e) => return Err(e).with_context(|| unread_stops(&name)),
-        }
-    }
-    Ok(found)
-}
-
-fn unread_stops(name: &str) -> String {
-    format!(
-        "reading {name}, which brain has to read and mark to tell whether a reset on an earlier \
-         release left it: close whatever has it open and let your account read and write it, or \
-         move it out of the data folder and keep it, then run `brain transcripts reset` if you \
-         made one"
-    )
-}
-
-/// The mark brain keeps in a set aside store, written the first time it is seen: a copy of the
-/// file carries it, and a later store under its name has none.
-fn mark_of(path: &Path) -> anyhow::Result<String> {
-    // An earlier release's store keeps its own `meta`, not `session_meta`.
-    const READ: &str = "SELECT value FROM meta WHERE key = 'reset_mark'";
-    let conn = db::open_copy(path)?;
-    let read = || conn.query_row(READ, [], |r| r.get(0)).optional();
-    if let Some(mark) = read()? {
-        return Ok(mark);
-    }
-    conn.execute(
-        "INSERT OR IGNORE INTO meta(key, value) VALUES ('reset_mark', lower(hex(randomblob(16))))",
-        [],
-    )?;
-    read()?.context("the mark just written is not there")
-}
-
-/// A store a reset on an earlier release moved the words to.
-struct Reset {
-    /// Its name and its mark.
-    store: String,
-    day: Date,
-}
-
-fn not_taken_for_a_reset(name: &str) -> String {
-    format!(
-        "{name} cannot be read, so it is not taken for a reset made on an earlier release; if you \
-         made one, run `brain transcripts reset` again"
-    )
-}
-
-/// Where the words a reset on `day` moved aside end, in milliseconds: the whole day, and one more
-/// for a time zone that moved since.
-fn reset_end(day: Date) -> anyhow::Result<i64> {
-    let end = day.checked_add(2.days())?.to_zoned(TimeZone::system())?;
-    Ok(end.timestamp().as_millisecond())
-}
-
-/// Takes from `cache.db`'s words those said before `end`, and marks every session file unread.
-fn take_out_before(conn: &Connection, end: i64) -> anyhow::Result<()> {
-    let before = ids(
-        conn,
-        "SELECT id FROM session_exchanges WHERE at < ?1",
-        [end],
-    )?;
-    remove(conn, "session_", &before)?;
-    conn.execute("DELETE FROM session_reads", [])?;
-    Ok(())
-}
-
-/// Takes from the words in `cache`, a `cache.db`, what a reset on an earlier release moved aside,
-/// once for each store it left: the note of that is kept beside the words, so it lasts as long
-/// as they do, through a rebuild and a coming forward.
-fn take_out_unnoted(cache: &Connection, resets: &[Reset]) -> anyhow::Result<()> {
-    let mut last = None;
-    for reset in resets {
-        let new = cache.execute(
-            "INSERT OR IGNORE INTO session_resets(store) VALUES (?1)",
-            [&reset.store],
-        )?;
-        if new > 0 {
-            last = last.max(Some(reset.day));
-        }
-    }
-    if let Some(day) = last {
-        take_out_before(cache, reset_end(day)?)?;
-    }
-    Ok(())
-}
-
-/// `take_out_unnoted`, for the words `cache.db` carried over into the one being built.
-pub(crate) fn take_out_reset_aside(conn: &Connection, data: &Path) -> anyhow::Result<()> {
-    take_out_unnoted(conn, &earlier_resets(data, &mut Vec::new())?)
-}
-
-/// Run by the fold, which `brain` is the transaction of. In a folder already `upgraded`, where an
-/// earlier release ran again and only this one was started, takes from `cache.db` what a reset
-/// there moved aside. In one not yet upgraded `take_out_reset_aside` answers, in the `cache.db`
-/// built next. A damaged store is said, as not known to be one. Where the fold made no
-/// copy of `transcripts.db`, the newest there is may be from before a reset, which is fenced.
-pub(crate) fn honour_earlier_resets(
-    brain: &Connection,
-    data: &Path,
-    upgraded: bool,
-    older_copy: bool,
-) -> anyhow::Result<()> {
-    let mut unread = Vec::new();
-    let resets = earlier_resets(data, &mut unread)?;
-    for name in unread {
-        let key = format!("reset_unread:{name}");
-        if meta(brain, &key)?.is_none() {
-            set_meta(brain, &key, "1")?;
-            let said = not_taken_for_a_reset(&name);
-            fold::say(brain, "main", store::LEGACY_UNREADABLE, &said)?;
-        }
-    }
-    if older_copy && let Some(day) = resets.iter().map(|reset| reset.day).max() {
-        let end = reset_end(day)?;
-        set_meta(brain, &format!("reset:{end}"), &end.to_string())?;
-    }
-    if !upgraded || resets.is_empty() {
-        return Ok(());
-    }
-    let cache = data.join(files::CACHE);
-    // One that is no database holds no words, and is made again.
-    if copies::unreadable(&cache) {
-        db::clear(&cache)?;
-    }
-    // Made where there is none, so the note is there for a later start all the same.
-    let mut conn = db::open(&cache, CACHE_SESSIONS_MIGRATIONS, db::Durability::Normal)?;
-    let tx = write(&mut conn)?;
-    take_out_unnoted(&tx, &resets)?;
-    tx.commit()?;
-    forget_wal(&conn, "main")?;
-    Ok(())
-}
-
-/// The day in the name of a store a reset moved the words to.
-fn set_aside_day(name: &str) -> Option<Date> {
-    let name = name.strip_prefix("transcripts-set-aside-")?;
-    let (day, rest) = name.strip_suffix(".db")?.split_at_checked(10)?;
-    let numbered = rest.is_empty()
-        || rest
-            .strip_prefix('-')
-            .is_some_and(|n| n.parse::<u32>().is_ok());
-    day.parse().ok().filter(|_| numbered)
-}
-
 /// Adds to `records` those of every exchange a kept store saw under `session`. It only reads,
 /// past every index.
 fn kept_records(data: &Path, session: &str, records: &mut BTreeSet<String>) -> anyhow::Result<()> {
@@ -1186,14 +978,78 @@ pub(crate) fn carry(new: &Connection, old: &Path) -> anyhow::Result<()> {
             [],
         )?;
     }
-    // What `take_out_unnoted` noted goes with the words.
-    tx.execute(
-        "INSERT INTO main.session_resets SELECT * FROM old.session_resets",
-        [],
-    )?;
     tx.commit()?;
     new.execute("DETACH DATABASE old", [])?;
     Ok(())
+}
+
+/// Keeps every word said up to `now` in a copy of an earlier release's words from coming back.
+pub(crate) fn fence_reset(conn: &Connection, now: Timestamp) -> anyhow::Result<()> {
+    let now = now.as_millisecond();
+    set_meta(conn, &format!("reset:{now}"), &now.to_string())
+}
+
+/// Copies the words of the cache `conn` into the store at `aside`, over what it already has. Two
+/// files are not committed as one, so the copy is kept before any word is taken.
+fn copy_words(conn: &Connection, aside: &Path) -> anyhow::Result<()> {
+    db::attach(conn, aside, "aside", CACHE_SESSIONS_MIGRATIONS)?;
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    for table in WORDS {
+        tx.execute(
+            &format!("INSERT OR IGNORE INTO aside.{table} SELECT * FROM main.{table}"),
+            [],
+        )?;
+    }
+    tx.commit()?;
+    conn.execute("DETACH DATABASE aside", [])?;
+    Ok(())
+}
+
+/// Takes every word out of the cache `conn`, so each session file is read again.
+pub(crate) fn drop_words(conn: &Connection) -> anyhow::Result<()> {
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    for table in WORDS.iter().rev() {
+        tx.execute(&format!("DELETE FROM main.{table}"), [])?;
+    }
+    tx.commit()?;
+    forget_wal(conn, "main")?;
+    Ok(())
+}
+
+/// Run by the fold where an earlier release's `transcripts.db` is taken over the words `cache.db`
+/// holds: some may have been reset there, which nothing records. Copies them all to a store of
+/// their own, which a delete and a scrub reach and no search reads, and gives it with the cache
+/// for `drop_words`. None where there is no word to move.
+pub(crate) fn copy_words_aside(
+    data: &Path,
+    now: Timestamp,
+) -> anyhow::Result<Option<(Connection, PathBuf)>> {
+    let cache = data.join(files::CACHE);
+    // One SQLite cannot read is cleared and made again, as at any start.
+    if !cache.is_file() || copies::unreadable(&cache) {
+        return Ok(None);
+    }
+    let conn = db::open(&cache, CACHE_SESSIONS_MIGRATIONS, db::Durability::Full)?;
+    let held = "SELECT EXISTS (SELECT 1 FROM session_exchanges)";
+    if !conn.query_row(held, [], |r| r.get(0))? {
+        return Ok(None);
+    }
+    let day = now.to_zoned(TimeZone::system()).date();
+    let name = format!("transcripts-set-aside-{day}.db");
+    let aside = data.join(fs::archive_name(
+        data,
+        Path::new(&name),
+        Path::new(""),
+        |_| false,
+    ));
+    drop(db::open(
+        &aside,
+        CACHE_SESSIONS_MIGRATIONS,
+        db::Durability::Full,
+    )?);
+    copy_words(&conn, &aside)?;
+    abort_at("set-aside-copied");
+    Ok(Some((conn, aside)))
 }
 
 const BUSY: Duration = Duration::from_millis(db::BUSY_MS);
