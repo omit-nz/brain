@@ -448,6 +448,7 @@ dependencies = [
  "getrandom 0.3.4",
  "globset",
  "jiff",
+ "libc",
  "ll-core",
  "memmap2",
  "notify",

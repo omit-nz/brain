@@ -164,12 +164,13 @@ fn end_when_gone(
     std::thread::Builder::new()
         .name("parent".into())
         .spawn(move || {
+            // Held except while it waits, and until the exit, so a drop of the watch waits for an
+            // end begun.
+            let mut stopped = watching
+                .stopped
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
             loop {
-                // Held until the exit, so a drop of the watch waits for this end.
-                let stopped = watching
-                    .stopped
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner);
                 if *stopped {
                     return;
                 }
@@ -179,13 +180,11 @@ fn end_when_gone(
                 }
                 // Woken by a drop, so the thread, and on Windows the parent it holds open, goes
                 // with the watch.
-                let (stopped, _) = watching
+                stopped = watching
                     .changed
                     .wait_timeout_while(stopped, every, |stopped| !*stopped)
-                    .unwrap_or_else(PoisonError::into_inner);
-                if *stopped {
-                    return;
-                }
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .0;
             }
         })?;
     Ok(Watch(stop))
@@ -391,6 +390,9 @@ mod sys {
             // SAFETY: plain calls; this process is there to be opened.
             let me = unsafe { GetCurrentProcessId() };
             let parent = parent_of(me).expect("this process has a parent");
+            // Watched, so the child's start is all that keeps it from being watched below.
+            // SAFETY: the pseudo handle of this process needs no closing.
+            assert!(hold(parent, unsafe { GetCurrentProcess() }).is_some());
             // SAFETY: as above; the handle, opened to wait on alone, cannot be asked its times.
             let raw = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, me) };
             assert!(!raw.is_null());

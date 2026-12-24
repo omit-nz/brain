@@ -254,10 +254,11 @@ fn kill(pid: u32) {
 
 /// `cmd` runs `command` as its child, which inherits its input. Its output is the test's to read
 /// only with `Shape::Speaking`, and thrown away otherwise. With `Shape::Launched` the first `cmd`
-/// starts a second one, which runs the helper, and exits at once. The line is quoted by hand, for `cmd /s /c` keeps it as given: each word
-/// in quotes, so a space is kept. Where a line is quoted again, as `Shape::Launched` quotes it, the
-/// first `cmd` sees the words outside quotes, so every character `cmd` acts on outside them is
-/// refused, as are `%` and `"`, which it acts on inside them too.
+/// starts a second one, which runs the helper, and exits at once. The line is quoted by hand, for
+/// `cmd /s /c` keeps it as given: each word in quotes, so a space is kept. Where a line is quoted
+/// again, as `Shape::Launched` quotes it, the first `cmd` sees the words outside quotes, so every
+/// character `cmd` acts on outside them is refused, as are `%` and `"`, which it acts on inside
+/// them too.
 #[cfg(windows)]
 fn shell(command: &Command, shape: Shape) -> Command {
     use std::os::windows::process::CommandExt;
@@ -545,7 +546,8 @@ fn an_idle_server_says_it_is_closing_before_it_exits() {
 #[test]
 fn calls_arriving_once_closing_take_no_thread() {
     let h = indexed(&[]);
-    let (mut orphan, mut m, err) = pausing(&h, "6000");
+    // The save runs on well past the threads being counted: they are counted about 4 s into it.
+    let (mut orphan, mut m, err) = pausing(&h, "15000");
     m.send_call(
         "capture",
         json!({"text": "The van goes to the garage on Friday."}),
@@ -907,7 +909,8 @@ const UNWRITTEN: usize = 10;
 /// How many threads the process `pid` runs.
 #[cfg(target_os = "linux")]
 fn threads_of(pid: u32) -> usize {
-    let status = fs::read_to_string(format!("/proc/{pid}/status")).unwrap();
+    let status = fs::read_to_string(format!("/proc/{pid}/status"))
+        .unwrap_or_else(|e| panic!("process {pid} ended before its threads were counted: {e}"));
     status
         .lines()
         .find_map(|l| l.strip_prefix("Threads:"))
@@ -952,12 +955,14 @@ fn lines_held_by_a_full_stderr_are_dropped_until_it_drains() {
         std::thread::sleep(Duration::from_millis(20));
     }
     let held = said(&read);
-    m.text("room_list", json!({}));
+    // The held line can be read before the thread has said it is free, so a call's line can
+    // still be dropped just after: calls go on until one is said.
     let end = Instant::now() + BOUND;
     while said(&read) == held {
         assert!(Instant::now() < end, "no line was said once stderr drained");
+        m.text("room_list", json!({}));
+        std::thread::sleep(Duration::from_millis(100));
         read.push_str(&err.drain());
-        std::thread::sleep(Duration::from_millis(20));
     }
 }
 
@@ -991,25 +996,10 @@ impl FullErr {
     /// An open of the FIFO that does not wait, to write to it when `write`.
     fn open(fifo: &Path, write: bool) -> fs::File {
         use std::os::unix::fs::OpenOptionsExt;
-        // O_NONBLOCK differs between architectures: these are the ones its value is known for, and
-        // elsewhere the test does not build.
-        #[cfg(all(
-            target_os = "linux",
-            any(
-                target_arch = "x86_64",
-                target_arch = "x86",
-                target_arch = "aarch64",
-                target_arch = "arm",
-                target_arch = "riscv64"
-            )
-        ))]
-        const NONBLOCK: i32 = 0o4000;
-        #[cfg(target_os = "macos")]
-        const NONBLOCK: i32 = 0x0004;
         fs::OpenOptions::new()
             .read(!write)
             .write(write)
-            .custom_flags(NONBLOCK)
+            .custom_flags(libc::O_NONBLOCK)
             .open(fifo)
             .unwrap()
     }
