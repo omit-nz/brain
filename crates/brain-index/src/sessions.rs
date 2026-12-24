@@ -1054,11 +1054,17 @@ fn is_store(path: &Path) -> anyhow::Result<bool> {
     let through = db::open_plain_to_read(path).and_then(|target| match target {
         PlainTarget::Open(conn) => has_words(conn),
         // A log lies beside what is no database: `read_store` says so.
-        _ => Ok(true),
+        PlainTarget::InvalidHeader => Ok(true),
+        PlainTarget::Skip => Ok(false),
     });
-    // One another program holds is what its file shows, and the scrub's to fail on.
-    through.or_else(|e| match held(&e) {
-        true => alone,
+    let has_a_table = || -> anyhow::Result<bool> {
+        let sql = "SELECT count(*) > 0 FROM sqlite_master WHERE type = 'table'";
+        Ok(db::open_as_it_lies(path)?.query_row(sql, [], |r| r.get(0))?)
+    };
+    // One another program holds is passed over only when its file shows tables, none a store's:
+    // with no table there, a store may be all in its log. The scrub fails on one passed over.
+    through.or_else(|e| match held(&e) && has_a_table()? {
+        true => Ok(false),
         false => Err(e),
     })
 }

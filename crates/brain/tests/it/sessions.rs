@@ -898,6 +898,7 @@ fn a_pass_says_what_its_burying_could_not_scrub() {
     let out = h.brain().args(["transcripts", "run"]).output().unwrap();
 
     let said = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{said}");
     assert_eq!(said.matches("tries again").count(), 1, "{said}");
 }
 

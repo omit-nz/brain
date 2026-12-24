@@ -1928,19 +1928,23 @@ fn a_delete_waits_only_on_files_that_may_hold_sessions() {
             return;
         }
 
-        let deleted = delete_s1(&mut t.s);
+        let deleted =
+            t.s.delete(&Which::Session("s1".into()), &Default::default(), at(28));
 
         assert!(
             spoiled.exists(),
             "a delete of a session cleared a copy of another record"
         );
         assert_eq!(deleted.is_err(), may_hold, "{place}: {deleted:?}");
-        if let Err(why) = deleted {
-            let why = format!("{why:#}");
-            assert!(why.contains("nothing was deleted"), "{why}");
-            assert!(why.contains(place), "{why}");
-            assert!(why.contains("readable and writable"), "{why}");
-            assert!(t.s.deleted_sessions().unwrap().is_empty(), "{place}");
+        match deleted {
+            Ok(deleted) => assert_eq!(deleted.unscrubbed, None, "{place}"),
+            Err(why) => {
+                let why = format!("{why:#}");
+                assert!(why.contains("nothing was deleted"), "{why}");
+                assert!(why.contains(place), "{why}");
+                assert!(why.contains("readable and writable"), "{why}");
+                assert!(t.s.deleted_sessions().unwrap().is_empty(), "{place}");
+            }
         }
     }
 }
@@ -2210,15 +2214,16 @@ fn a_delete_is_refused_while_a_store_under_another_name_is_write_protected() {
 
 #[test]
 fn a_delete_is_not_refused_for_another_database_that_another_program_holds() {
-    // Either way the holder keeps a log beside it.
+    // Either way the holder keeps a log beside it, and the table is in the file itself.
     for mode in ["DELETE", "WAL"] {
         let mut t = split_between_stores();
         let other = t.path().join("legacy-pre-brain-db/other.db");
         fs::create_dir_all(other.parent().unwrap()).unwrap();
         let held = Connection::open(&other).unwrap();
         held.execute_batch(&format!(
-            "PRAGMA locking_mode = EXCLUSIVE; PRAGMA journal_mode = {mode};
-             CREATE TABLE shelf(name TEXT); INSERT INTO shelf VALUES ('ash');"
+            "CREATE TABLE shelf(name TEXT);
+             PRAGMA locking_mode = EXCLUSIVE; PRAGMA journal_mode = {mode};
+             INSERT INTO shelf VALUES ('ash');"
         ))
         .unwrap();
 
@@ -2287,6 +2292,29 @@ fn a_delete_reads_a_store_under_another_name_that_is_still_all_in_its_log() {
 
     // `u1` set aside, `u2` held and the one in the log.
     assert_eq!(preview.exchanges, 3);
+}
+
+/// A file with no table of its own says nothing of what a held log has, so it is not passed over.
+#[test]
+fn a_delete_is_refused_while_another_program_holds_a_store_that_is_still_all_in_its_log() {
+    let mut t = split_between_stores();
+    let kept = t.path().join("legacy-pre-brain-db/old-sessions.db");
+    store_all_in_its_log(&kept);
+    let held = Connection::open(&kept).unwrap();
+    held.execute_batch(
+        "PRAGMA locking_mode = EXCLUSIVE; PRAGMA wal_autocheckpoint = 0;
+         SELECT count(*) FROM exchanges;",
+    )
+    .unwrap();
+
+    let refused = delete_s1(&mut t.s);
+
+    drop(held);
+    let refused = format!("{:#}", refused.expect_err("deleted past the held store"));
+    assert!(refused.contains("nothing was deleted"), "{refused}");
+    assert!(t.s.deleted_sessions().unwrap().is_empty());
+    delete_s1(&mut t.s).unwrap();
+    assert_refused_elsewhere(&mut t, "u9");
 }
 
 /// Its file alone shows no store, so a log that cannot be read through leaves it unknown.

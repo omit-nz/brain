@@ -15,7 +15,7 @@ use uuid::Uuid;
 use crate::db::{self, LOGS, PlainTarget};
 use crate::files;
 
-/// A scrub that could not change every target: the first failure, after the rest were done.
+/// A scrub that could not change every target: every failure, after the rest were done.
 #[derive(Debug)]
 pub struct ScrubError(pub anyhow::Error);
 
@@ -301,7 +301,8 @@ pub fn in_every_target(
 
 /// `in_every_target` over only what may hold what `record`'s stores do, so what is kept for
 /// another record never keeps this one from being done.
-/// `record` is how its files' names begin: one file's whole name would leave out the others.
+/// `record` is one of `RECORDS` exactly as written there, the stem for past sessions and a
+/// `files` constant for the others: any other string leaves out the record's own targets.
 pub fn in_targets_of(
     data: &Path,
     record: &str,

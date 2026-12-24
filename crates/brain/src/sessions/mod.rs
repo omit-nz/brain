@@ -899,7 +899,11 @@ fn switch_agents(store: &mut Sessions, switch: cli::Switch) -> anyhow::Result<Re
             let fenced = store.set_agents(false)?;
             let dropped = store.drop_agents()?;
             Ok(Removed {
-                log_kept: fenced.log_kept || dropped.log_kept,
+                // Dropping anything clears the log again, after the fence did.
+                log_kept: match dropped.exchanges {
+                    0 => fenced.log_kept,
+                    _ => dropped.log_kept,
+                },
                 unscrubbed: fenced.unscrubbed,
                 ..dropped
             })
