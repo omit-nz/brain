@@ -1366,6 +1366,9 @@ fn a_second_daemon_waits_while_the_first_tries_its_start_again() {
     );
     let status = h.run(&["status"]);
     assert!(status.contains("daemon: not started yet"), "{status}");
+    let status = h.json(&["status", "--json"]);
+    assert_eq!(status["daemon"], false);
+    assert_eq!(status["daemon_retrying"], true);
 
     let second = Daemon::start_with(&h, &[("BRAIN_TEST_START_RETRY_MS", "60000")]);
     until(

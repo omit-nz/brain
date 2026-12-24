@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use anyhow::Context as _;
 use brain_note::holds_secret;
 use brain_platform::fs::{self, Privacy, wait_at_gate, write_atomic};
 use jiff::civil::Date;
@@ -729,10 +730,10 @@ impl Sessions {
         }
         drop(held);
         // A copy held only in a kept store is refused and scrubbed by its records too.
-        if let Which::Session(session) = which
-            && let Err(e) = kept_records(&self.data, session, &mut records)
-        {
-            eprintln!("brain: {e:#}");
+        if let Which::Session(session) = which {
+            // Once the scrub has run there is nothing left to learn them from.
+            kept_records(&self.data, session, &mut records)
+                .context("nothing was deleted; run it again")?;
         }
         let made = now.as_millisecond();
         let removed = self.fence(|tx| {

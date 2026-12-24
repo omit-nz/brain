@@ -3864,7 +3864,10 @@ fn an_unreadable_cache_is_said_before_it_is_moved() {
     assert!(copies::set_aside(f.data.path(), "verdicts.db").is_empty());
     brain_db(&f).execute_batch("DROP TRIGGER no").unwrap();
     upgrade_all(&f);
-    assert_eq!(notice(&f, store::LEGACY_UNREADABLE).len(), 1);
+    let said = notice(&f, store::LEGACY_UNREADABLE);
+    assert_eq!(said.len(), 1);
+    // The upgrade's scrub reaches that file too, and the person is told it is changed.
+    assert!(said[0].contains("taken out of that file"), "{said:?}");
 }
 
 /// A file half built holds the words and can be large, so a failed Stage B takes it away.
