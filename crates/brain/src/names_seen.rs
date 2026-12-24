@@ -112,12 +112,8 @@ pub fn memory_line(data: &Path, sources: &[Source]) -> Option<(String, bool)> {
 /// `source 1`, or `sources 1, 2`.
 fn numbered(sources: &BTreeSet<usize>) -> String {
     let numbers: Vec<String> = sources.iter().map(usize::to_string).collect();
-    let source = if numbers.len() == 1 {
-        "source"
-    } else {
-        "sources"
-    };
-    format!("{source} {}", numbers.join(", "))
+    let plural = if numbers.len() == 1 { "" } else { "s" };
+    format!("source{plural} {}", numbers.join(", "))
 }
 
 /// The lines of `brain names status`, and whether there is nothing to say.
@@ -288,7 +284,13 @@ fn window(waiting: &Waiting) -> (&'static str, String, &'static str) {
 
 #[cfg(test)]
 mod tests {
+    use brain_platform::fs::create_dir_private;
+
     use super::*;
+
+    fn put(dir: &Path, name: &str, text: &str) {
+        write_atomic(dir, Path::new(name), text.as_bytes(), Privacy::Private).unwrap();
+    }
 
     /// A home with a name gone since it was remembered, and what then waits. The name is made up.
     fn one_gone() -> (tempfile::TempDir, Dirs, Waiting) {
@@ -296,11 +298,11 @@ mod tests {
         let dirs = Dirs::from_home(home.path());
         let list = home.path().join("list");
         let sources = format!("[[source]]\nfiles = '{}'\n", list.display());
-        std::fs::create_dir_all(&dirs.config).unwrap();
-        std::fs::write(dirs.config.join(SOURCES_FILE), sources).unwrap();
-        std::fs::write(&list, "Zorblat Widgets\nQuill Vantor\n").unwrap();
+        create_dir_private(&dirs.config).unwrap();
+        put(&dirs.config, SOURCES_FILE, &sources);
+        put(home.path(), "list", "Zorblat Widgets\nQuill Vantor\n");
         remember(&dirs.data, &usable(&dirs.config, &dirs.data).unwrap());
-        std::fs::write(&list, "Quill Vantor\n").unwrap();
+        put(home.path(), "list", "Quill Vantor\n");
         let waiting = compare(&dirs.data, &usable(&dirs.config, &dirs.data).unwrap()).unwrap();
         (home, dirs, waiting)
     }
