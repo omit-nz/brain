@@ -123,6 +123,40 @@ fn a_channel_is_asked_by_its_own_id() {
 }
 
 #[test]
+fn an_answer_another_instance_could_give_is_none() {
+    let dir = tempfile::tempdir().unwrap();
+    let other = dir.path().join("other");
+    let chrome = app("com.google.Chrome");
+    // The other instance runs throughout, ends during the ask, or starts during it; with none,
+    // the answers count.
+    for (case, before, during, counts) in [
+        ("alone", false, ":", true),
+        ("throughout", true, ":", false),
+        ("ends", true, "rm", false),
+        ("starts", false, "touch", false),
+    ] {
+        let read = |said: &str| {
+            let _ = fs::remove_file(&other);
+            if before {
+                fs::write(&other, "").unwrap();
+            }
+            let body = format!("{during} '{}'\necho '{said}'", other.display());
+            let script = stub(dir.path(), &format!("{case}-{}", said.len()), &body);
+            let mac = FakeMac {
+                other: Some(other.clone()),
+                ..FakeMac::default()
+            };
+            MacProbe::with(mac, Osascript::at(script)).unwrap()
+        };
+        let mode = read("normal").privacy(&chrome);
+        assert_eq!(mode == Privacy::Normal, counts, "{case}");
+        assert_eq!(mode == Privacy::Unknown, !counts, "{case}");
+        let address = read("https://example.com/a").browser_url(&chrome);
+        assert_eq!(address.is_some(), counts, "{case}");
+    }
+}
+
+#[test]
 fn a_hung_applescript_is_killed_and_gates() {
     let dir = tempfile::tempdir().unwrap();
     let pid_file = dir.path().join("child");

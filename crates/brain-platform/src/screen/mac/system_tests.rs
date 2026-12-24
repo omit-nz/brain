@@ -108,3 +108,8 @@ fn an_app_that_cannot_be_found_has_an_unread_engine() {
     // No process has this pid, so there is no app and no bundle to look in.
     assert_eq!(System.embedded_web(i32::MAX), Err(Unread));
 }
+
+#[test]
+fn an_app_that_cannot_be_found_is_not_known_to_run_alone() {
+    assert!(!System.alone(i32::MAX));
+}

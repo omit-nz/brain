@@ -67,6 +67,9 @@ pub trait Mac: Send {
     fn idle_secs(&self) -> Option<u64>;
     /// Whether the screen is locked or the session is off the console; `None` when unread.
     fn locked(&self) -> Option<bool>;
+    /// Whether app `pid` is the one running instance of its bundle; `false` when that cannot
+    /// be told.
+    fn alone(&self, pid: i32) -> bool;
     fn focused_window(&self, pid: i32) -> Option<Self::Element>;
     /// The web engine the bundle of app `pid` carries, if any.
     fn embedded_web(&self, pid: i32) -> Result<Option<Embedded>, Unread>;
@@ -156,6 +159,16 @@ fn kind(app: &Frontmost) -> Option<AppKind> {
 }
 
 impl<M: Mac> MacProbe<M> {
+    /// What `ask` says of browser `app` by AppleScript, which names an app by its bundle and
+    /// not by its process: an answer counts only while no other instance could have given it,
+    /// before the ask and after.
+    fn asked_alone<T>(&self, app: &Frontmost, ask: impl Fn(&Osascript, &str) -> T) -> Option<T> {
+        let alone = || self.mac.alone(app.pid);
+        alone()
+            .then(|| ask(&self.script, &app.bundle_id))
+            .filter(|_| alone())
+    }
+
     /// Whether `app` builds its windows' trees only once asked: a catalogued Chromium browser,
     /// an app that carries a web engine, or one whose bundle could not be read.
     fn web_host(&self, app: &Frontmost) -> bool {
@@ -226,7 +239,9 @@ impl<M: Mac> Probe for MacProbe<M> {
     /// macOS is known yet to say whether a window is private.
     fn privacy(&mut self, app: &Frontmost) -> Privacy {
         match kind(app) {
-            Some(AppKind::Browser(Engine::Chromium)) => self.script.mode(&app.bundle_id),
+            Some(AppKind::Browser(Engine::Chromium)) => self
+                .asked_alone(app, Osascript::mode)
+                .unwrap_or(Privacy::Unknown),
             Some(AppKind::Browser(Engine::Other)) => Privacy::Unknown,
             _ => Privacy::Normal,
         }
@@ -246,7 +261,9 @@ impl<M: Mac> Probe for MacProbe<M> {
     /// its window; an app that is no browser has none.
     fn browser_url(&mut self, app: &Frontmost) -> Option<String> {
         match kind(app)? {
-            AppKind::Browser(Engine::Chromium) => self.script.address(&app.bundle_id),
+            AppKind::Browser(Engine::Chromium) => {
+                self.asked_alone(app, Osascript::address).flatten()
+            }
             AppKind::Browser(Engine::Other) => {
                 let (window, _) = self.window(app)?;
                 ax::address(&self.mac, &window, Instant::now() + WALK)

@@ -50,6 +50,10 @@ impl Mac for System {
         input::locked()
     }
 
+    fn alone(&self, pid: i32) -> bool {
+        alone(pid).unwrap_or(false)
+    }
+
     fn focused_window(&self, pid: i32) -> Option<Self::Element> {
         ax::focused_window(pid).map(Element)
     }
@@ -92,6 +96,18 @@ fn about(app: &NSRunningApplication, pid: i32) -> Option<Frontmost> {
             .map(|n| n.to_string())
             .unwrap_or_default(),
         pid,
+    })
+}
+
+/// Whether app `pid` is the one running instance of its bundle; `None` when it has gone or has
+/// no bundle id.
+fn alone(pid: i32) -> Option<bool> {
+    autoreleasepool(|_| {
+        let app = NSRunningApplication::runningApplicationWithProcessIdentifier(pid)?;
+        let all = NSRunningApplication::runningApplicationsWithBundleIdentifier(
+            &*app.bundleIdentifier()?,
+        );
+        Some(all.count() == 1 && all.objectAtIndex(0).processIdentifier() == pid)
     })
 }
 

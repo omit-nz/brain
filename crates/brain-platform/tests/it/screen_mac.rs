@@ -48,6 +48,9 @@ struct FakeMac {
     asks: Arc<AtomicUsize>,
     /// How long reading the window's own children takes, to run a walk past its deadline.
     slow: Duration,
+    /// Another instance of the app runs while there is a file here, so a stand-in script can
+    /// start or end one.
+    other: Option<PathBuf>,
 }
 
 impl Default for FakeMac {
@@ -63,6 +66,7 @@ impl Default for FakeMac {
             web: Ok(None),
             asks: Arc::new(AtomicUsize::new(0)),
             slow: Duration::ZERO,
+            other: None,
         }
     }
 }
@@ -84,6 +88,9 @@ impl Mac for FakeMac {
     }
     fn locked(&self) -> Option<bool> {
         self.locked
+    }
+    fn alone(&self, _pid: i32) -> bool {
+        !self.other.as_ref().is_some_and(|o| o.exists())
     }
     fn focused_window(&self, _pid: i32) -> Option<usize> {
         (!self.nodes.is_empty()).then(|| self.focused.load(Ordering::SeqCst))
