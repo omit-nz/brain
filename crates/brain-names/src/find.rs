@@ -227,6 +227,8 @@ pub(crate) mod tests {
                     "q=cr%2525E8me%2520brillo",
                     "q=zorb%00lat%20widgets",
                     "q=zorb%2500lat%2520widgets",
+                    "q=a%2500zorblat%2520widgets",
+                    "q=a%252500zorblat%252520widgets",
                 ],
                 &[
                     "q=zorblat%20and%20widgets",

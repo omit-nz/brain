@@ -16,8 +16,15 @@ pub static UNSEEN: LazyLock<Regex> =
 static ACCENTED: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"[\p{Latin}\p{Greek}\p{Cyrillic}]").expect("a fixed pattern"));
 
+/// One byte as a percent escape. A macro, so `BYTE` can be built from it.
+macro_rules! percent {
+    () => {
+        "%([0-9a-fA-F]{2})"
+    };
+}
+
 /// One byte written as an escape: hex, octal or percent.
-const BYTE: &str = r"\\x([0-9a-fA-F]{2})|\\([0-3][0-7]{2})|%([0-9a-fA-F]{2})";
+const BYTE: &str = concat!(r"\\x([0-9a-fA-F]{2})|\\([0-3][0-7]{2})|", percent!());
 
 static BYTES: LazyLock<Regex> = LazyLock::new(|| Regex::new(BYTE).expect("a fixed pattern"));
 
@@ -45,7 +52,7 @@ static ESCAPE: LazyLock<Regex> = LazyLock::new(|| {
 
 /// A run of percent escapes, as a web address writes its bytes.
 static PERCENT: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new("(?:%[0-9a-fA-F]{2})+").expect("a fixed pattern"));
+    LazyLock::new(|| Regex::new(concat!("(?:", percent!(), ")+")).expect("a fixed pattern"));
 
 /// `ESCAPE`, with two backslashes read as the one they write. It reads `\\u006f` as text, so it is a
 /// reading beside the other, not in its place.
@@ -231,15 +238,17 @@ fn percent_rounds(lines: &[String], rounds: usize, apart: bool) -> Vec<Vec<Strin
         }
     };
     let mut out: Vec<Vec<String>> = Vec::new();
+    let mut from = lines.to_vec();
     for _ in 0..rounds {
-        let from = out.last().map_or(lines, Vec::as_slice);
         if !from.iter().any(|line| PERCENT.is_match(line)) {
             break;
         }
-        let next = from
-            .iter()
-            .map(|line| PERCENT.replace_all(line, read).into_owned());
-        out.push(without_nul(next.collect()));
+        for line in &mut from {
+            *line = PERCENT.replace_all(line, read).into_owned();
+        }
+        // A NUL read here parts two words in one reading and is gone from the other.
+        out.push(from.clone());
+        out.push(without_nul(from.clone()));
     }
     out
 }
