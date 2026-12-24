@@ -107,7 +107,7 @@ fn aside_prefix(file: &str) -> String {
     format!("{file}{}", files::UNREADABLE)
 }
 
-/// Renames a database SQLite cannot read whole, with its `-wal` and `-shm`, to a name of its own,
+/// Renames a database SQLite cannot read whole, with its logs, to a name of its own,
 /// so a copy can take its place and nothing of it is lost.
 pub fn move_unreadable_aside(data: &Path, file: &str, now: Timestamp) -> anyhow::Result<()> {
     if unreadable(&data.join(file)) {
@@ -116,15 +116,15 @@ pub fn move_unreadable_aside(data: &Path, file: &str, now: Timestamp) -> anyhow:
     Ok(())
 }
 
-/// Renames `file` in `data`, with its `-wal` and `-shm`, to a set-aside name of its own, whatever
-/// it holds. Where it went, or `None` when none of the three was there.
+/// Renames `file` in `data`, with its `-wal`, `-shm` and `-journal`, to a set-aside name of its
+/// own, whatever it holds. Where it went, or `None` when none of them was there.
 pub fn move_aside_existing(
     data: &Path,
     file: &str,
     now: Timestamp,
 ) -> anyhow::Result<Option<PathBuf>> {
     // The logs go first: a log left beside a missing database is deleted when another takes its place.
-    const ENDS: [&str; 3] = ["-wal", "-shm", ""];
+    const ENDS: [&str; 4] = ["-wal", "-shm", "-journal", ""];
     let prefix = aside_prefix(file);
     let mut second = now.as_second();
     let name = loop {
