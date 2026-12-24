@@ -59,6 +59,27 @@ mod tests {
     use super::super::*;
 
     #[test]
+    fn the_read_only_door_wants_a_made_store_and_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join(crate::files::BRAIN_MADE);
+        let steps = crate::store::MIGRATIONS;
+        let busy = Duration::from_secs(1);
+        let door = || open_made_read_only(dir.path(), "t.db", steps, busy);
+        let not_made = |what: &str| {
+            let error = door().expect_err(what);
+            assert!(error.is::<crate::store::Updating>(), "{what}: {error:#}");
+        };
+        std::fs::write(&marker, "").unwrap();
+        not_made("no store");
+        std::fs::remove_file(&marker).unwrap();
+        drop(open(&dir.path().join("t.db"), steps, Durability::Full).unwrap());
+        not_made("no made marker");
+        std::fs::write(&marker, "").unwrap();
+        let wrote = door().unwrap().execute_batch("CREATE TABLE zorblat(x)");
+        assert!(wrote.is_err());
+    }
+
+    #[test]
     fn every_writable_opener_keeps_the_wal_empty() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("t.db");

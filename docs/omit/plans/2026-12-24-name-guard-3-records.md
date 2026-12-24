@@ -2,6 +2,8 @@
 
 > **For agentic workers:** Execute this plan task by task with the skill chosen at handoff. Steps use checkbox (`- [ ]`) syntax for tracking.
 
+**Lost scratch (2026-12-24):** The scratch folder was deleted by mistake during Task 2. The plan review was restored and the task ledger rebuilt: its lines for Tasks 1 and 2 are a summary, not the originals.
+
 **Goal:** `records = true` and `except` in `names.toml`, and `brain names check` over many files or records with an allow file.
 
 **Architecture:** `brain-names` turns raw record values into entries; the values come from a reader the caller passes in, since `brain-names` sits below `brain-hours`. `brain` reads the hours client directory read only for the command and for the room guard. `--allow` matches the text twice: without the allowed entry, and for that entry alone with its allowed copies blanked.

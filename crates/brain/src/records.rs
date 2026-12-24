@@ -32,3 +32,44 @@ pub fn records(data: &Path) -> Result<Vec<Record>, &'static str> {
         })
         .collect())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_record_holds_its_own_projects_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(brain_index::files::BRAIN_MADE), "").unwrap();
+        let store = dir.path().join(brain_index::files::BRAIN);
+        let steps = brain_hours::BRAIN_HOURS_MIGRATIONS;
+        drop(brain_index::db::open(&store, steps, brain_index::db::Durability::Full).unwrap());
+        let hours = brain_hours::Hours::open(dir.path()).unwrap();
+        for (id, name, project) in [
+            ("quillon", "Quillon", "Bluefin"),
+            ("zorblat", "Zorblat", "Larkspur"),
+        ] {
+            hours
+                .client_add(&brain_hours::Client {
+                    id: id.into(),
+                    name: name.into(),
+                    active: true,
+                })
+                .unwrap();
+            hours.project_add(project, id, project).unwrap();
+        }
+        drop(hours);
+        let read = records(dir.path()).unwrap();
+        let held: Vec<_> = read
+            .iter()
+            .map(|r| (r.name.as_str(), r.projects.join(",")))
+            .collect();
+        assert_eq!(
+            held,
+            [
+                ("Quillon", "Bluefin".into()),
+                ("Zorblat", "Larkspur".into())
+            ]
+        );
+    }
+}

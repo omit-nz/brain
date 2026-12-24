@@ -260,9 +260,27 @@ fn no_output_names_an_entry_or_a_folder() {
     let ran = check(&h, &[], "zorblat widgets");
     assert_eq!(ran.code, 3, "{}", ran.err);
     said.push(ran.out + &ran.err);
+    // A client record, by itself and in `brain status` under a room guard.
+    add_client(&h, "ysolde", "Ysolde Partners");
+    let records = "[[source]]\nrecords = true\n";
+    toml(&h, records);
+    let ran = check(&h, &[], "the ysolde partners job");
+    answers(&ran, 1, "1\n");
+    said.push(ran.out + &ran.err);
+    put(
+        &h.home.path().join("config/rooms-guard.toml"),
+        "guarded = [\"bot-*\"]\n",
+    );
+    let status = h.run(&["status"]);
+    assert!(status.contains("brain refuses listed names"), "{status}");
+    said.push(status);
+    toml(&h, &format!("{records}{listed}"));
+    let status = h.run(&["status"]);
+    assert!(status.contains("no post goes into them"), "{status}");
+    said.push(status);
     for said in said {
         let low = said.to_lowercase();
-        for secret in ["zorblat", "quillon", "vantablue"] {
+        for secret in ["zorblat", "quillon", "vantablue", "ysolde"] {
             assert!(!low.contains(secret), "{said}");
         }
     }
