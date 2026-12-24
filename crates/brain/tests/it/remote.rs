@@ -789,6 +789,28 @@ fn tailscale_funnel_runs_as_a_child_for_as_long_as_it_serves() {
     assert!(!s.rest().contains("still serves"));
 }
 
+/// On the PATH, a `tailscale` without an execute bit is passed over for the one after it. Linux
+/// only: on a Mac the app's own comes first, and may be the real one.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_tailscale_on_the_path_that_cannot_run_is_passed_over() {
+    let h = gardened();
+    let ts = Tailscale::fake(&h, "exit 1", "{}");
+    let first = ts.dir.join("first");
+    std::fs::create_dir(&first).unwrap();
+    std::fs::write(first.join("tailscale"), "").unwrap();
+    let path = format!("{}:{}:/usr/bin:/bin", first.display(), ts.dir.display());
+    let out = h
+        .command()
+        .args(["remote", "on", "--tailscale", "--port", "0"])
+        .env_remove("BRAIN_TAILSCALE")
+        .env("PATH", path)
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("tailscale funnel ended"), "{err}");
+}
+
 /// A name is used in lower case, as a browser sends it.
 #[cfg(unix)]
 #[test]
@@ -1364,13 +1386,17 @@ fn a_sign_in_path_says_which_methods_it_takes() {
     let s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
     for (path, allow) in [
         ("/register", "POST"),
-        ("/authorize", "GET, POST"),
+        ("/authorize", "GET, HEAD, POST"),
         ("/token", "POST"),
     ] {
         let r = s.http.put(format!("{}{path}", s.local)).send().unwrap();
         assert_eq!(r.status(), 405, "{path}");
         assert_eq!(r.headers()["allow"], allow, "{path}");
     }
+    // Answered as a GET of it is, here the page that refuses a request naming no app.
+    let url = format!("{}/authorize", s.local);
+    let got = s.http.get(&url).send().unwrap().status();
+    assert_eq!(s.http.head(&url).send().unwrap().status(), got);
 }
 
 /// Each sign-in step takes twenty a minute, in all, and then says how long to wait.
