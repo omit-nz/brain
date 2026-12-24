@@ -268,6 +268,13 @@ fn on_record(
         .vault_id(&vault.root)?
         .context("brain has no record of this vault")?;
     let folder = share::resolve(vault, &store.save_folder(&id)?, &request.folder)?;
+    // A floor may have been set since it was asked, or since this index was opened. How the window
+    // ended is told to any caller, so this names no folder and no floor.
+    idx.load_floored()?;
+    ensure!(
+        !idx.is_floored(&folder),
+        "a share request for a folder that is never shared was dropped"
+    );
     let window = share::window(idx.shared_count(&folder)?, &folder);
     store.set_meta(share::OPEN, "yes")?;
     Ok(Opened {
@@ -367,7 +374,7 @@ pub fn writer_index(dirs: &Dirs, vault: &Vault, now: jiff::Timestamp) -> anyhow:
             u.records, u.ids_kept, u.vectors_kept
         );
     }
-    Index::open(&dirs.data)
+    Index::open_as_owner(&dirs.data)
 }
 
 /// `Index::reindex`, held back while `missed` is recent. Events wait in the channel meanwhile.
@@ -408,11 +415,19 @@ fn follow_memory(
     };
     let vault = Vault::open(&config.vault)?;
     let w = Written::for_memory(&config.me, &vault);
-    let done = import::sync(dirs, &vault, followed, &w, clock.today(), |vault| {
-        let r = pass(idx, vault, clock, missed)?;
-        forget(dirs, &r, clock.now());
-        Ok(())
-    })?;
+    let done = import::sync(
+        dirs,
+        &vault,
+        followed,
+        &w,
+        clock.today(),
+        |line| eprintln!("{line}"),
+        |vault| {
+            let r = pass(idx, vault, clock, missed)?;
+            forget(dirs, &r, clock.now());
+            Ok(())
+        },
+    )?;
     Ok(Some(done))
 }
 
@@ -1305,7 +1320,7 @@ fn recheck(
         // across one, so a recheck that panics loses the memory and no more.
         let mut told = scores.lock().unwrap().take();
         let before = told.pairs_scored();
-        let filled = Index::open(&data).and_then(|idx| {
+        let filled = Index::open_as_owner(&data).and_then(|idx| {
             let activity = Activity::open(&data)?;
             let interactive = || {
                 waiting

@@ -835,12 +835,12 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
     let asking = asking.as_deref();
     match cli.command {
         Command::Init { me, vault } => init(dirs, me, vault),
-        Command::Index => reindex(dirs, &*clock),
+        Command::Index => reindex(dirs, &*clock, asking),
         Command::Hook { .. } => anyhow::bail!("`brain hook` takes no option before it"),
         Command::Daemon { from_dir } => daemon::run(dirs, clock.into(), from_dir.as_deref()),
         Command::Search { text, s } => search(dirs, &*clock, &text.join(" "), s, asking),
         Command::Gaps { json } => list_gaps(dirs, &*clock, json),
-        Command::Calls { last, json } => list_calls(dirs, last, json),
+        Command::Calls { last, json } => list_calls(dirs, last, json, asking),
         Command::Misses { json, action } => misses_cmd(dirs, &*clock, json, action, asking),
         Command::Meetings { action } => {
             let config = Config::load(dirs)?;
@@ -936,11 +936,17 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             Some(UsageAction::On) => usage::set(dirs, &*clock, true),
             Some(UsageAction::Off) => usage::set(dirs, &*clock, false),
             Some(UsageAction::Send) => {
-                println!("{}", usage::send_due(dirs, &index(dirs)?, &*clock)?.line());
+                println!(
+                    "{}",
+                    usage::send_due(dirs, &Index::open_as_owner(&dirs.data)?, &*clock)?.line()
+                );
                 Ok(())
             }
         },
-        Command::Memory { action } => memory_cmd(dirs, &*clock, action),
+        Command::Memory { action } => {
+            let asker = callers::resolve(&dirs.data, asking, callers::at_terminal());
+            memory_cmd(dirs, &*clock, action, &asker)
+        }
         Command::Transcripts { action } => sessions::command(dirs, clock.now(), action),
         Command::Due { all, within, json } => due(dirs, &*clock, within, all, json, asking),
         Command::Mcp {
@@ -1006,7 +1012,7 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             Ok(())
         }
         Command::Show { target } => show(dirs, &*clock, &target, asking),
-        Command::Share { folder } => share_folder(dirs, &folder, clock.now()),
+        Command::Share { folder } => share_folder(dirs, &folder, clock.now(), asking),
         Command::Status { json } => status(dirs, clock.now(), json, asking),
         Command::Update { check, from_dir } => match from_dir {
             Some(dir) => update(dirs, check, update::LocalDir(dir)),
@@ -1067,7 +1073,12 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
     }
 }
 
-fn memory_cmd(dirs: &Dirs, clock: &dyn Clock, action: MemoryAction) -> anyhow::Result<()> {
+fn memory_cmd(
+    dirs: &Dirs,
+    clock: &dyn Clock,
+    action: MemoryAction,
+    asker: &callers::Asker,
+) -> anyhow::Result<()> {
     let config = match action {
         MemoryAction::Unfollow => {
             Config::edit(dirs, |config| config.memory.off())?;
@@ -1098,7 +1109,12 @@ fn memory_cmd(dirs: &Dirs, clock: &dyn Clock, action: MemoryAction) -> anyhow::R
     let _held = Lock::acquire(&dirs.data.join(import::LOCK))?;
     let writer = Lock::try_acquire(&writer_lock(dirs))?;
     let w = Written::for_memory(&config.me, &vault);
-    let done = import::sync(dirs, &vault, followed, &w, clock.today(), |vault| {
+    let dating = |line: &str| {
+        if asker.is_person() {
+            println!("{line}");
+        }
+    };
+    let done = import::sync(dirs, &vault, followed, &w, clock.today(), dating, |vault| {
         if writer.is_some() {
             let r = daemon::writer_index(dirs, vault, clock.now())?.reindex(vault, clock.now())?;
             daemon::forget(dirs, &r, clock.now());
@@ -1117,6 +1133,13 @@ fn memory_cmd(dirs: &Dirs, clock: &dyn Clock, action: MemoryAction) -> anyhow::R
             .iter()
             .map(|(k, why)| format!("skipped: {k}: {why}")),
     );
+    // Each line names a project, and a count says how much is in one.
+    if !asker.is_person() {
+        lines = vec![
+            "brain made a pass over your auto-memory; what it did is said only at your terminal"
+                .to_string(),
+        ];
+    }
     println!("{}", terminal(&lines.join("\n")));
     if let Some(why) = done.lost {
         anyhow::bail!("{why}");
@@ -1204,7 +1227,7 @@ fn init(dirs: &Dirs, me: String, vault: Option<PathBuf>) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn reindex(dirs: &Dirs, clock: &dyn Clock) -> anyhow::Result<()> {
+fn reindex(dirs: &Dirs, clock: &dyn Clock, asking: Option<&str>) -> anyhow::Result<()> {
     let config = Config::load(dirs)?;
     let vault = Vault::open(&config.vault)?;
     let Some(_lock) = Lock::try_acquire(&writer_lock(dirs))? else {
@@ -1213,30 +1236,34 @@ fn reindex(dirs: &Dirs, clock: &dyn Clock) -> anyhow::Result<()> {
         );
         return Ok(());
     };
+    // What a pass counts takes in notes under every floor, so only the person is told.
+    let person = callers::resolve(&dirs.data, asking, callers::at_terminal()).is_person();
+    let tell = |line: String| {
+        if person {
+            println!("{line}");
+        }
+    };
     let mut idx = daemon::writer_index(dirs, &vault, clock.now())?;
     let r = idx.reindex(&vault, clock.now())?;
     daemon::forget(dirs, &r, clock.now());
     import::rekey_if_free(dirs, &vault);
-    println!("{}", daemon::summary(&r));
+    tell(daemon::summary(&r));
     let provider = match embed::load() {
         Ok(provider) => {
             let e = idx.embed_pending(&*provider, 32, clock.today())?;
-            println!(
+            tell(format!(
                 "{} embedded, {} failed, {} pending",
                 e.done, e.failed, e.pending
-            );
+            ));
             if let Some(why) = e.stopped {
-                println!("{}", terminal(&format!("embedding stopped: {why}")));
+                tell(terminal(&format!("embedding stopped: {why}")));
             }
             Some(provider)
         }
         Err(e) => {
-            println!(
-                "{}",
-                terminal(&format!(
-                    "embeddings skipped, search uses words and links: {e:#}"
-                ))
-            );
+            tell(terminal(&format!(
+                "embeddings skipped, search uses words and links: {e:#}"
+            )));
             None
         }
     };
@@ -1255,8 +1282,12 @@ fn reindex(dirs: &Dirs, clock: &dyn Clock) -> anyhow::Result<()> {
             &|| false,
         )?;
         if filled > 0 {
-            println!("{}", plural(filled, "gap") + " filled");
+            tell(plural(filled, "gap") + " filled");
         }
+    }
+    // Not "up to date": embedding may have stopped, and why is the person's to read.
+    if !person {
+        println!("the index pass ran");
     }
     Ok(())
 }
@@ -1974,7 +2005,12 @@ fn list_scheduled(
     Ok(())
 }
 
-fn list_calls(dirs: &Dirs, last: u32, as_json: bool) -> anyhow::Result<()> {
+fn list_calls(dirs: &Dirs, last: u32, as_json: bool, asking: Option<&str>) -> anyhow::Result<()> {
+    // It holds what every tool asked, and says of a note under any floor whether it is there.
+    anyhow::ensure!(
+        callers::resolve(&dirs.data, asking, callers::at_terminal()).is_person(),
+        "the calls your tools made are listed only at your terminal"
+    );
     let calls = calls::last(dirs, usize::try_from(last)?)?;
     if as_json {
         println!("{}", serde_json::to_string_pretty(&calls)?);
@@ -2278,19 +2314,30 @@ fn lost_rows(lost: &[brain_index::store::Lost]) -> Vec<serde_json::Value> {
         .collect()
 }
 
-fn share_folder(dirs: &Dirs, folder: &str, now: jiff::Timestamp) -> anyhow::Result<()> {
+fn share_folder(
+    dirs: &Dirs,
+    folder: &str,
+    now: jiff::Timestamp,
+    asking: Option<&str>,
+) -> anyhow::Result<()> {
     let config = Config::load(dirs)?;
     if folder == "off" {
         share::off(dirs)?;
         println!("{}", share::OFF);
         return Ok(());
     }
-    if let Some(failed) = share::last_failure(dirs)? {
+    let asker = callers::resolve(&dirs.data, asking, callers::at_terminal());
+    if let Some(failed) = share::last_failure(dirs, &asker)? {
         println!("{}", terminal(&failed));
     }
-    share::ask(dirs, &Vault::open(&config.vault)?, folder, now, || {
-        "brain is not running; start it with `brain start`, then ask again".into()
-    })?;
+    share::ask(
+        dirs,
+        &Vault::open(&config.vault)?,
+        folder,
+        now,
+        &asker,
+        || "brain is not running; start it with `brain start`, then ask again".into(),
+    )?;
     println!("{}", share::ASKED);
     Ok(())
 }
@@ -2340,6 +2387,8 @@ fn status(
     let idx = index(dirs)?;
     // Another vault's counts are not this one's.
     let other = idx.check(&config.vault).err().map(|e| e.to_string());
+    let asker = callers::resolve(&dirs.data, asking, callers::at_terminal());
+    asker.apply(&idx)?;
     let s = idx.stats()?;
     let lost = idx.lost_told(now)?;
     let mark = idx.mark_problem(&config.vault)?;
@@ -2380,7 +2429,10 @@ fn status(
     let models = infer::status(&dirs.data);
     // `None` for a count its records cannot say.
     let (mut behind, mut archived, mut unread) = (Some(0), Some(0), Vec::new());
-    if let Ok(vault) = Vault::open(&config.vault) {
+    // These counts take in copies under every floor, so only the person is told them.
+    if !asker.is_person() {
+        (behind, archived) = (None, None);
+    } else if let Ok(vault) = Vault::open(&config.vault) {
         match VaultId::of(dirs, &vault) {
             Ok(of) => {
                 match Ledger::load(dirs) {
@@ -2435,11 +2487,13 @@ fn status(
         said();
         return Ok(());
     }
-    let person = matches!(
-        callers::resolve(&dirs.data, asking, callers::at_terminal()),
-        callers::Asker::Person
-    );
-    let floors = floor_cmd::status_lines(&idx, person)?;
+    let floors = floor_cmd::status_lines(
+        &idx,
+        &dirs.data,
+        &config.vault,
+        &config.session.indexes,
+        asker.is_person(),
+    )?;
     if as_json {
         let mut v = json!({
             "daemon": daemon,
@@ -2507,7 +2561,7 @@ fn status(
     lines.extend(notices.iter().map(|n| n.to_string()));
     lines.extend(aside_store_lines);
     // A store that cannot be read is named further down.
-    lines.extend(share::last_failure(dirs).ok().flatten());
+    lines.extend(share::last_failure(dirs, &asker).ok().flatten());
     lines.extend(mark);
     for (reason, n) in &s.skipped {
         lines.push(format!("skipped, {reason}: {n}"));
@@ -2579,7 +2633,8 @@ fn status(
     lines.extend(floors);
     lines.extend(connect::unpinned(dirs));
     lines.extend(aside_lines);
-    if s.notes == 0 {
+    // A caller's count leaves out what it may not read, so only the person's says it is empty.
+    if s.notes == 0 && asker.is_person() {
         lines.push("the index is empty; run `brain index`".into());
     }
     println!("{}", terminal(&lines.join("\n")));

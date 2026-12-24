@@ -34,6 +34,7 @@ impl Home {
 
     pub fn env(&self) -> Env {
         Env {
+            caller: None,
             data: self.dir.path().join("data"),
             vault: self.dir.path().join("vault"),
             me: "riley".into(),

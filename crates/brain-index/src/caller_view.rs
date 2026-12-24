@@ -1,9 +1,10 @@
 //! What a caller sees of the notes. Every reader selects from the TEMP view `visible_notes`; it
 //! hides a note by one scalar, `hidden(path, note)`, whose state is the caller's: the folders it
-//! does not meet the floor of, the notes stamped above its tier. A fresh index hides nothing, so
-//! the pass that writes it and the person at a terminal read every note; a door that answers a
-//! model calls `Index::as_caller` first. Paths are compared by `brain_note::norm`, never by SQL
-//! `LIKE`, which fails open on case, Unicode forms and the vault root.
+//! does not meet the floor of, the notes stamped above its tier. A writer's index hides nothing,
+//! so its pass reads every note; one opened to read hides all a floor holds until a door says who
+//! asks, a caller with `Index::as_caller` or the person with `Index::as_person`. Paths are compared
+//! by `brain_note::norm`, never by SQL `LIKE`, which fails open on case, Unicode forms and the
+//! vault root.
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -11,12 +12,13 @@ use std::sync::{Arc, RwLock};
 
 use brain_note::floor::{Caller, Tier, caller_satisfies};
 use brain_note::norm::{normalise, within};
-use rusqlite::Connection;
 use rusqlite::functions::FunctionFlags;
+use rusqlite::{Connection, OptionalExtension};
 
 use crate::Index;
+use crate::floors::InForce;
 
-/// What the registered scalars judge by, replaced whole by `as_caller`.
+/// What the registered scalars judge by, replaced by `as_caller` and `as_person`.
 #[derive(Default)]
 pub(crate) struct Hidden {
     /// Normalised folders the caller does not meet the floor of; `""` is the whole vault.
@@ -29,6 +31,13 @@ pub(crate) struct Hidden {
 }
 
 pub(crate) type Shared = Arc<RwLock<Hidden>>;
+
+impl Hidden {
+    /// Whether the note with record id `note` at `path` is kept from the caller.
+    fn hides(&self, path: &str, note: &str) -> bool {
+        self.stamped_notes.contains(note) || held(&self.folders, &self.stamped_paths, path)
+    }
+}
 
 /// Whether `path` is under one of `folders` or is one of `paths`, both held in normal form.
 fn held(folders: &[String], paths: &HashSet<String>, path: &str) -> bool {
@@ -48,7 +57,7 @@ pub(crate) fn attach(conn: &Connection, state: &Shared) -> rusqlite::Result<()> 
     conn.create_scalar_function("hidden", 2, FunctionFlags::SQLITE_UTF8, move |ctx| {
         let h = s.read().unwrap_or_else(|e| e.into_inner());
         let (path, note): (String, String) = (ctx.get(0)?, ctx.get(1)?);
-        Ok(h.stamped_notes.contains(&note) || held(&h.folders, &h.stamped_paths, &path))
+        Ok(h.hides(&path, &note))
     })?;
     let s = Arc::clone(state);
     conn.create_scalar_function("floored", 1, FunctionFlags::SQLITE_UTF8, move |ctx| {
@@ -82,33 +91,93 @@ impl Index {
         Ok(false)
     }
 
-    /// Every folder with a floor in force, for `floored`; read at open, so a share never meets a
-    /// floored note whoever asks.
-    pub(crate) fn load_floored(&self) -> anyhow::Result<()> {
-        let folders = self
-            .floors_in_force()?
-            .into_iter()
-            .map(|f| f.folder)
-            .collect();
+    /// Reads every folder with a floor in force, for `floored`: at open, so a share never meets a
+    /// floored note whoever asks, and again by a process that keeps its index open.
+    pub fn load_floored(&self) -> anyhow::Result<()> {
+        self.keep_floored(&self.floors_in_force()?);
+        Ok(())
+    }
+
+    /// `load_floored` from floors already read.
+    pub(crate) fn keep_floored(&self, force: &[InForce]) {
         self.hidden
             .write()
             .unwrap_or_else(|e| e.into_inner())
-            .floored = folders;
-        Ok(())
+            .floored = force.iter().map(|f| f.folder.clone()).collect();
+    }
+
+    pub(crate) fn hides(&self, path: &str, note: &str) -> bool {
+        let h = self.hidden.read().unwrap_or_else(|e| e.into_inner());
+        h.hides(path, note)
+    }
+
+    /// From now on this index answers the person at their own terminal, who reads every note.
+    pub fn as_person(&self) {
+        let mut h = self.hidden.write().unwrap_or_else(|e| e.into_inner());
+        let floored = std::mem::take(&mut h.floored);
+        *h = Hidden {
+            floored,
+            ..Hidden::default()
+        };
+    }
+
+    /// Whether the caller reads what is at the vault path `rel`, a note indexed or not, or a
+    /// folder. An index that cannot say is one that does not.
+    pub fn sees(&self, rel: &str) -> bool {
+        let note = self
+            .conn
+            .query_row("SELECT note FROM main.notes WHERE path = ?1", [rel], |r| {
+                r.get::<_, String>(0)
+            })
+            .optional();
+        note.is_ok_and(|note| !self.hides(rel, &note.unwrap_or_default()))
+            && self.stamped(rel).is_ok_and(|stamped| !stamped)
+    }
+
+    /// Whether a note stamped above the caller by its record is at `rel`, spelled another way.
+    fn stamped(&self, rel: &str) -> anyhow::Result<bool> {
+        let notes = {
+            let h = self.hidden.read().unwrap_or_else(|e| e.into_inner());
+            h.stamped_notes.clone()
+        };
+        let here = normalise(Path::new(rel));
+        let mut st = self
+            .conn
+            .prepare("SELECT path FROM main.notes WHERE note = ?1")?;
+        for note in &notes {
+            for path in st.query_map([note], |r| r.get::<_, String>(0))? {
+                // A path no normal form can be made of may be any note's.
+                if here.is_none() || normalise(Path::new(&path?)) == here {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    /// Whether the vault folder `rel` is under a floor, whoever asks.
+    pub fn is_floored(&self, rel: &str) -> bool {
+        let h = self.hidden.read().unwrap_or_else(|e| e.into_inner());
+        held(&h.floored, &HashSet::new(), rel)
     }
 
     /// From now on this index answers as `caller`: `None` is a caller brain cannot place, which
     /// meets only the open floor. Read afresh at each call, so a revoke or a tightened floor
     /// holds on the next one. With floors off it hides nothing from anyone.
     pub fn as_caller(&self, caller: Option<&Caller>) -> anyhow::Result<()> {
+        self.judge(caller, &self.floors_in_force()?)
+    }
+
+    /// `as_caller` by the floors `force`, already read.
+    pub(crate) fn judge(&self, caller: Option<&Caller>, force: &[InForce]) -> anyhow::Result<()> {
         if !self.floors {
+            self.as_person();
             return Ok(());
         }
-        let folders = self
-            .floors_in_force()?
-            .into_iter()
+        let folders = force
+            .iter()
             .filter(|f| !caller_satisfies(&f.floor, caller))
-            .map(|f| f.folder)
+            .map(|f| f.folder.clone())
             .collect();
         let rank = |tier: &str| Tier::parse(tier).map(|t| t as i32).unwrap_or(i32::MAX);
         let mine = caller.map_or(-1, |c| c.tier as i32);

@@ -34,9 +34,9 @@ pub struct InForce {
 
 /// What a floor file says as it stands on disk; no floor for one brain cannot read, which is
 /// owner only.
-struct File {
+pub(crate) struct File {
     hash: Vec<u8>,
-    floor: Option<Floor>,
+    pub(crate) floor: Option<Floor>,
 }
 
 /// How a folder's floor file has come apart from what the person accepted for it.
@@ -55,18 +55,25 @@ pub enum Drift {
     Gone,
 }
 
-fn read_file(folder: &Path) -> Option<File> {
+/// The floor file of `folder`; none only where nothing is there.
+pub(crate) fn read_file(folder: &Path) -> Option<File> {
     let file = folder.join(FILE);
-    let meta = fs::symlink_metadata(&file).ok()?;
+    let unreadable = || File {
+        hash: Sha256::digest(b"unreadable").to_vec(),
+        floor: None,
+    };
+    let meta = match fs::symlink_metadata(&file) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return None,
+        // Whether one is there cannot be told.
+        Err(_) => return Some(unreadable()),
+    };
     if meta.file_type().is_symlink() || meta.len() > MAX_FILE {
         let hash = Sha256::digest(format!("unreadable:{}", meta.len()).as_bytes()).to_vec();
         return Some(File { hash, floor: None });
     }
     let Ok(bytes) = fs::read(&file) else {
-        return Some(File {
-            hash: Sha256::digest(b"unreadable").to_vec(),
-            floor: None,
-        });
+        return Some(unreadable());
     };
     let floor = std::str::from_utf8(&bytes)
         .ok()
@@ -75,6 +82,14 @@ fn read_file(folder: &Path) -> Option<File> {
         hash: Sha256::digest(&bytes).to_vec(),
         floor,
     })
+}
+
+/// The floor `file` asks for, as brain reads it: one it cannot read is none to accept.
+pub(crate) fn asked(file: File) -> anyhow::Result<Floor> {
+    file.floor.context(
+        "brain cannot read the floor file there (a link, over 64 KB, or not a floor file); \
+         `brain floor set` writes a new one",
+    )
 }
 
 /// The floor file of one key. A case sensitive disk may hold several folders of one key; files
@@ -121,7 +136,7 @@ fn unlist(text: Option<String>) -> Option<Vec<String>> {
     text.and_then(|t| serde_json::from_str(&t).ok())
 }
 
-fn floor_of(
+pub(crate) fn floor_of(
     tier: Option<String>,
     providers: Option<String>,
     people: Option<String>,
@@ -147,8 +162,19 @@ struct Found {
     unread: BTreeSet<String>,
 }
 
-/// The floor files under `root`. The walk skips what the vault walk skips: dot folders and
-/// underscore folders.
+#[cfg(test)]
+thread_local! {
+    /// The walks this thread made of a vault for its floors.
+    pub(crate) static WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Whether the walk for floor files passes over a folder named `name`, as the vault walk does: a
+/// dot folder or an underscore folder.
+pub fn passed_over(name: &str) -> bool {
+    name.starts_with('.') || name.starts_with('_')
+}
+
+/// The floor files under `root`, but in the folders `passed_over`.
 fn find_floors(root: &Path) -> Found {
     fn walk(dir: &Path, rel: &str, out: &mut Found) {
         match fs::symlink_metadata(dir.join(FILE)) {
@@ -180,7 +206,7 @@ fn find_floors(root: &Path) -> Found {
             }
         };
         for (name, is_dir, path) in entries {
-            if !is_dir || name.starts_with('.') || name.starts_with('_') {
+            if !is_dir || passed_over(&name) {
                 continue;
             }
             let rel = if rel.is_empty() {
@@ -191,9 +217,44 @@ fn find_floors(root: &Path) -> Found {
             walk(&path, &rel, out);
         }
     }
+    #[cfg(test)]
+    WALKS.with(|n| n.set(n.get() + 1));
     let mut out = Found::default();
     walk(root, "", &mut out);
     out
+}
+
+/// Records `floor` as what the person accepted for the folder `key` of `vault`, in the place of
+/// what was accepted for it before.
+pub(crate) fn record(
+    conn: &Connection,
+    vault: &str,
+    key: &str,
+    floor: &Floor,
+) -> anyhow::Result<()> {
+    let id = floor.id.as_deref().context("the floor holds no id")?;
+    let tier = floor.tier.context("the floor holds no tier")?;
+    conn.execute(
+        "INSERT INTO store.floors_accepted(id, tier, providers, people)
+         VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(id) DO UPDATE SET tier = excluded.tier, providers = excluded.providers,
+                                       people = excluded.people",
+        params![
+            id,
+            tier.as_str(),
+            list(&floor.providers),
+            list(&floor.people)
+        ],
+    )?;
+    conn.execute(
+        "DELETE FROM store.floor_paths WHERE vault = ?1 AND folder = ?2 AND id != ?3",
+        params![vault, key, id],
+    )?;
+    conn.execute(
+        "INSERT OR IGNORE INTO store.floor_paths(vault, id, folder) VALUES (?1, ?2, ?3)",
+        params![vault, id, key],
+    )?;
+    Ok(())
 }
 
 /// Writes down `file` as the floor file of the folder `key`, as a pass does.
@@ -320,27 +381,34 @@ impl Index {
     /// accept it. Folders of one name whose files differ ask for no one floor.
     pub fn floor_file(&self, vault: &Vault, folder: &str) -> anyhow::Result<Floor> {
         let found = find_floors(&vault.root);
-        let mut texts = found
+        let mut files = found
             .folders
             .get(&key(folder))
             .into_iter()
             .flatten()
-            .map(|f| fs::read_to_string(f.join(FILE)));
-        let text = texts
-            .next()
-            .context("no floor file there")?
-            .context("no floor file there")?;
+            .filter_map(|f| read_file(f));
+        let first = files.next().context("no floor file there")?;
         anyhow::ensure!(
-            texts.all(|t| t.is_ok_and(|t| t == text)),
+            files.all(|f| f.hash == first.hash),
             "{folder} names folders whose floor files differ"
         );
-        Ok(floor::parse(&text)?)
+        asked(first)
     }
 
     /// The folders other than `folder` that hold `floor`'s id at another floor. The record of an
     /// id is one floor, so writing this one from `folder` would change theirs.
     pub fn held_elsewhere(&self, folder: &str, floor: &Floor) -> anyhow::Result<Vec<String>> {
         let (vault, _) = self.here()?;
+        self.held_by_others(&vault, &key(folder), floor)
+    }
+
+    /// `held_elsewhere` for the folder `key` of `vault`.
+    pub(crate) fn held_by_others(
+        &self,
+        vault: &str,
+        key: &str,
+        floor: &Floor,
+    ) -> anyhow::Result<Vec<String>> {
         let Some(id) = &floor.id else {
             return Ok(Vec::new());
         };
@@ -365,18 +433,29 @@ impl Index {
             "SELECT DISTINCT folder FROM store.floor_paths
              WHERE id = ?1 AND NOT (vault = ?2 AND folder = ?3) ORDER BY folder",
         )?;
-        let rows = st.query_map(params![id, vault, key(folder)], |r| r.get(0))?;
+        let rows = st.query_map(params![id, vault, key], |r| r.get(0))?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// Refuses a floor for `folder` with no id, or whose record other folders hold at another
     /// floor: what the person says of one folder changes no other.
     pub fn refuse_shared_id(&self, folder: &str, floor: &Floor) -> anyhow::Result<()> {
+        let (vault, _) = self.here()?;
+        self.refuse_others(&vault, &key(folder), floor)
+    }
+
+    /// `refuse_shared_id` for the folder `key` of `vault`.
+    pub(crate) fn refuse_others(
+        &self,
+        vault: &str,
+        key: &str,
+        floor: &Floor,
+    ) -> anyhow::Result<()> {
         anyhow::ensure!(
             floor.id.is_some(),
             "the floor file holds no id; use brain floor set"
         );
-        let others = self.held_elsewhere(folder, floor)?;
+        let others = self.held_by_others(vault, key, floor)?;
         let named = |f: &String| match f.as_str() {
             "" => ".".to_string(),
             f => f.replace(char::is_control, " "),
@@ -413,17 +492,18 @@ impl Index {
         Ok(tx.commit()?)
     }
 
-    /// Whether `accept` would take the floor file `folder` holds: it has an id, and no other
-    /// folder holds that id at another floor.
-    pub fn accept_takes(&self, folder: &str) -> anyhow::Result<bool> {
+    /// The floor `accept` would take from the file `folder` holds, if any: it has an id, and no
+    /// other folder holds that id at another floor.
+    pub fn accept_takes(&self, folder: &str) -> anyhow::Result<Option<Floor>> {
         let (_, root) = self.here()?;
         let found = find_floors(&root);
         let file = found.folders.get(&key(folder)).and_then(|at| read_key(at));
         match file.and_then(|file| file.floor) {
-            Some(floor) if floor.id.is_some() => {
-                Ok(self.held_elsewhere(folder, &floor)?.is_empty())
-            }
-            _ => Ok(false),
+            Some(floor) if floor.id.is_some() => Ok(self
+                .held_elsewhere(folder, &floor)?
+                .is_empty()
+                .then_some(floor)),
+            _ => Ok(None),
         }
     }
 
@@ -480,31 +560,10 @@ impl Index {
             self.see_copies(vault, id)?;
         }
         self.refuse_shared_id(folder, shown)?;
-        let id = shown.id.as_deref().context("the floor holds no id")?;
-        let tier = shown.tier.context("the floor holds no tier")?;
         let (vault_id, _) = self.here()?;
         let key = key(folder);
         let tx = self.conn.unchecked_transaction()?;
-        tx.execute(
-            "INSERT INTO store.floors_accepted(id, tier, providers, people)
-             VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT(id) DO UPDATE SET tier = excluded.tier, providers = excluded.providers,
-                                           people = excluded.people",
-            params![
-                id,
-                tier.as_str(),
-                list(&shown.providers),
-                list(&shown.people)
-            ],
-        )?;
-        tx.execute(
-            "DELETE FROM store.floor_paths WHERE vault = ?1 AND folder = ?2 AND id != ?3",
-            params![vault_id, key, id],
-        )?;
-        tx.execute(
-            "INSERT OR IGNORE INTO store.floor_paths(vault, id, folder) VALUES (?1, ?2, ?3)",
-            params![vault_id, id, key],
-        )?;
+        record(&tx, &vault_id, &key, shown)?;
         // What the person accepts is read afresh, whatever id the folder was held under. Only
         // this folder is: a pass over the others would forget what the index may still hold.
         tx.execute(

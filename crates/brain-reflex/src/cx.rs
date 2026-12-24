@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::anyhow;
+use brain_note::floor::Caller;
 use brain_platform::clock::Clock;
 use omit_agent_trace::{Begun, Call, Kind, Reply, Run, scrub};
 use serde::Serialize;
@@ -17,6 +18,8 @@ pub struct Env {
     pub data: PathBuf,
     pub vault: PathBuf,
     pub me: String,
+    /// The connected tool the session is, whose floors bound what it starts with.
+    pub caller: Option<Caller>,
     /// The memory folders whose indexes a session starts with.
     pub indexes: Vec<PathBuf>,
     pub clock: Arc<dyn Clock>,

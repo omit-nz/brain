@@ -6,6 +6,7 @@ use std::fs;
 use serde_json::Value;
 
 use super::{Projects, copy, copy_path, follow};
+use crate::daemon::{Daemon, until};
 use crate::{Home, changed_at, digest, set_changed};
 
 const LINE: &str = "modified: 2026-03-04\n";
@@ -417,4 +418,29 @@ fn clearing_after_a_cut_dating_still_follows() {
     stamped(&p, "one", "egret moved");
     let out = run_pass(&h);
     assert!(out.contains("1 updated") && out.contains("0 kept"), "{out}");
+}
+
+/// How many copies a pass dated says how many the followed projects hold.
+#[test]
+fn a_pass_that_dates_copies_tells_a_caller_below_no_count() {
+    let (mut h, _p) = copied_before(&["one", "two", "three"]);
+    h.floors = true;
+    let out = run_pass(&h);
+    assert!(
+        !out.contains("dating") && out.contains("at your terminal"),
+        "{out}"
+    );
+    assert!(copy(&h, "one").unwrap().contains(LINE));
+}
+
+/// The daemon's log is the person's, so it says how many it dates.
+#[test]
+fn the_daemon_logs_how_many_copies_it_dates() {
+    let (h, _p) = copied_before(&["one"]);
+    let d = Daemon::start_with(&h, &[("BRAIN_TEST_FOLLOW_EVERY_MS", "100")]);
+    until(
+        "the dating said",
+        || d.stderr().contains("dating 1 copy"),
+        || d.stderr(),
+    );
 }

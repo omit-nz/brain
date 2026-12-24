@@ -17,6 +17,8 @@ pub mod identity;
 pub mod infer;
 mod links;
 mod matrix;
+mod outside;
+pub use outside::outside_floor_file;
 pub mod people;
 pub mod profiles;
 mod recent;
@@ -70,11 +72,13 @@ impl std::error::Error for OtherVault {}
 
 pub struct Index {
     conn: Connection,
-    /// What `visible_notes` hides: nothing until a door calls `as_caller`.
+    /// What `visible_notes` hides: what the one asking may not read, nothing for a writer.
     hidden: caller_view::Shared,
     /// Whether floors count at all: `brain_note::floor::floors_enabled` at open. Off, every path is
     /// the open floor and nothing is recorded.
     floors: bool,
+    /// Opened by `open`, so it answers as no one in particular until a door says who asks.
+    reader: bool,
     /// The data folder, whose copies a pass scrubs of what it forgets.
     data: PathBuf,
 }
@@ -99,9 +103,20 @@ fn views(conn: &Connection, floors: bool) -> rusqlite::Result<()> {
 }
 
 impl Index {
-    /// The index and the store in the data folder `data`. Neither is made here: until a writer
-    /// has made the store here and a pass has filled the index, the answer is `Updating`.
+    /// The index and the store in the data folder `data`, to read from. Neither is made here:
+    /// until a writer has made the store here and a pass has filled the index, the answer is
+    /// `Updating`. Until a door calls `as_caller` or `as_person` it answers as a caller brain
+    /// cannot place, so one that forgets to ask hides too much and never too little.
     pub fn open(data: &Path) -> anyhow::Result<Index> {
+        Index::opened(data, true)
+    }
+
+    /// `open` hiding nothing: for a writer, and for brain's own work that no model hears.
+    pub fn open_as_owner(data: &Path) -> anyhow::Result<Index> {
+        Index::opened(data, false)
+    }
+
+    fn opened(data: &Path, reader: bool) -> anyhow::Result<Index> {
         if !data.join(files::BRAIN_MADE).exists() {
             return Err(store::Updating.into());
         }
@@ -114,7 +129,7 @@ impl Index {
         if !index_ready(&conn)? {
             return Err(store::Updating.into());
         }
-        Index::with_store(conn, data)
+        Index::with_store(conn, data, reader)
     }
 
     /// A new index beside the store, built under a temporary name that the upgrade renames into
@@ -131,10 +146,10 @@ impl Index {
             drop(db::open(&built, migrations, db::Durability::Normal)?);
         }
         let conn = db::open(&built, db::INDEX_MIGRATIONS, db::Durability::Normal)?;
-        Index::with_store(conn, data)
+        Index::with_store(conn, data, false)
     }
 
-    fn with_store(conn: Connection, data: &Path) -> anyhow::Result<Index> {
+    fn with_store(conn: Connection, data: &Path, reader: bool) -> anyhow::Result<Index> {
         db::attach(&conn, &data.join(files::BRAIN), "store", store::MIGRATIONS)?;
         let hidden = caller_view::Shared::default();
         caller_view::attach(&conn, &hidden)?;
@@ -145,10 +160,21 @@ impl Index {
             conn,
             hidden,
             floors,
+            reader,
             data: data.to_path_buf(),
         };
-        index.load_floored()?;
+        index.floor()?;
         Ok(index)
+    }
+
+    /// Reads what is floored, and for a reader hides it until a door says who asks.
+    fn floor(&self) -> anyhow::Result<()> {
+        let force = self.floors_in_force()?;
+        self.keep_floored(&force);
+        if self.reader {
+            self.judge(None, &force)?;
+        }
+        Ok(())
     }
 
     /// Floors on or off whatever the build and the environment say, for tests in a debug build.
@@ -156,7 +182,7 @@ impl Index {
     pub fn with_floors(mut self, on: bool) -> anyhow::Result<Index> {
         self.floors = on;
         views(&self.conn, on)?;
-        self.load_floored()?;
+        self.floor()?;
         Ok(self)
     }
 
@@ -281,6 +307,11 @@ impl Index {
         let credential = brain_note::Skip::Credential.describe();
         for row in st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
             let (path, why) = row?;
+            // Nothing of a file under a floor, or whose note is stamped, is counted or named to a
+            // caller below it.
+            if !self.sees(&path) {
+                continue;
+            }
             let reason = why.split(':').next().unwrap_or_default().to_string();
             *skipped.entry(reason).or_insert(0) += 1;
             if why == credential {
@@ -357,6 +388,7 @@ impl Index {
             .into_iter()
             .filter(|g| g.named(now))
             .map(|g| g.lost)
+            .filter(|l| !self.hides(&l.path, &l.id.to_string()))
             .collect())
     }
 
@@ -604,6 +636,23 @@ mod tests {
         .map(Result::unwrap)
         .collect::<Vec<_>>()
         .join("\n")
+    }
+
+    /// Every hook opens a reader, so opening one reads the vault's folders once.
+    #[cfg(debug_assertions)]
+    #[test]
+    fn opening_a_reader_walks_the_vault_for_floors_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let (vault, data) = (dir.path().join("vault"), dir.path().join("data"));
+        create_dir_private(&vault).unwrap();
+        create_dir_private(&data).unwrap();
+        let vault = Vault::open(&vault).unwrap();
+        upgrade::ready(&data, &vault, SystemClock.now()).unwrap();
+        let idx = Index::open(&data).unwrap().with_floors(true).unwrap();
+        let walks = || crate::floors::WALKS.with(|n| n.replace(0));
+        walks();
+        idx.floor().unwrap();
+        assert_eq!(walks(), 1);
     }
 
     #[test]

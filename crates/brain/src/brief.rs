@@ -5,8 +5,11 @@
 use std::path::{Path, PathBuf};
 
 use brain_index::Index;
+use brain_index::floors::passed_over;
 use brain_index::sessions::project_name;
-use brain_index::store::{Door, Updating};
+use brain_index::store::{Door, Store, Updating};
+use brain_note::floor::{Caller, Floor, caller_satisfies, floors_enabled};
+use brain_note::rel_key;
 use brain_platform::fs::is_link;
 use brain_reflex::{Cx, Point, Standing};
 use jiff::civil::Date;
@@ -48,9 +51,11 @@ enum Opened {
 }
 
 impl Opened {
-    fn get(&mut self, data: &Path) -> anyhow::Result<Option<&Index>> {
+    /// The index, answering as `caller` from the moment it is open.
+    fn get(&mut self, data: &Path, caller: Option<&Caller>) -> anyhow::Result<Option<&Index>> {
         if matches!(self, Opened::No) {
-            *self = match open_index(data) {
+            let applied = |index: Index| index.as_caller(caller).map(|()| index);
+            *self = match open_index(data).and_then(applied) {
                 Ok(index) => Opened::Ready(index),
                 Err(e) if e.is::<Updating>() => Opened::Updating,
                 Err(e) => return Err(e),
@@ -83,7 +88,9 @@ fn say(cx: &mut Cx<'_>) -> anyhow::Result<Option<String>> {
     })?;
     let mut opened = Opened::No;
     let due: Due = cx.read("due", &json!({ "by": today }), |env| {
-        let due = due_notes(&mut opened, &env.data, &env.vault, &env.me, today.parse()?)?;
+        let caller = env.caller.as_ref();
+        let by = today.parse()?;
+        let due = due_notes(&mut opened, &env.data, &env.vault, &env.me, by, caller)?;
         let sources = due.shown.iter().map(|d| format!("note:{}", d.id)).collect();
         Ok((due, sources))
     })?;
@@ -104,8 +111,11 @@ fn say(cx: &mut Cx<'_>) -> anyhow::Result<Option<String>> {
             "transcript": hook["transcript_path"],
         });
         let file = Path::new(&folder).join("MEMORY.md");
-        let text: Option<String> = cx.read("index", &request, |_| {
-            let text = index_of(Path::new(&folder), hook);
+        let text: Option<String> = cx.read("index", &request, |env| {
+            let folder = Path::new(&folder);
+            let caller = env.caller.as_ref();
+            let met = meets(&mut opened, &env.data, &env.vault, folder, caller);
+            let text = met.then(|| index_of(folder, hook)).flatten();
             let sources = text
                 .iter()
                 .map(|_| format!("file:{}", file.display()))
@@ -116,7 +126,9 @@ fn say(cx: &mut Cx<'_>) -> anyhow::Result<Option<String>> {
     }
     // Read last, so nothing after it can fail the brief once it is marked as said.
     let notice: Option<String> = cx.read("notice", &Value::Null, |env| {
-        Ok((unsaid_notice(&mut opened, &env.data)?, Vec::new()))
+        let caller = env.caller.as_ref();
+        let said = unsaid_notice(&mut opened, &env.data, caller)?;
+        Ok((said, Vec::new()))
     })?;
     Ok(compose(notice, &due, &indexes))
 }
@@ -129,17 +141,23 @@ pub fn first_call(
     me: &str,
     today: Date,
     indexes: &[PathBuf],
+    caller: Option<&Caller>,
 ) -> anyhow::Result<Option<String>> {
     let mut opened = Opened::No;
-    let due = due_notes(&mut opened, data, vault, me, today)?;
+    let due = due_notes(&mut opened, data, vault, me, today, caller)?;
     let indexes: Vec<(String, String)> = indexes
         .iter()
+        .filter(|folder| meets(&mut opened, data, vault, folder, caller))
         .filter_map(|folder| {
             let text = index_of(folder, &Value::Null)?;
             Some((folder.join("MEMORY.md").display().to_string(), text))
         })
         .collect();
-    Ok(compose(unsaid_notice(&mut opened, data)?, &due, &indexes))
+    Ok(compose(
+        unsaid_notice(&mut opened, data, caller)?,
+        &due,
+        &indexes,
+    ))
 }
 
 fn due_notes(
@@ -148,9 +166,10 @@ fn due_notes(
     vault: &Path,
     me: &str,
     by: Date,
+    caller: Option<&Caller>,
 ) -> anyhow::Result<Due> {
     // Until a writer has made brain's record there is nothing due, and a hook makes none.
-    let Some(index) = opened.get(data)? else {
+    let Some(index) = opened.get(data, caller)? else {
         return Ok(Due::default());
     };
     // Another vault's due notes are nothing to show; the indexes still are.
@@ -174,8 +193,12 @@ fn due_notes(
 }
 
 /// What brain has to tell a session that it has not told one, marked as told.
-fn unsaid_notice(opened: &mut Opened, data: &Path) -> anyhow::Result<Option<String>> {
-    let Some(index) = opened.get(data)? else {
+fn unsaid_notice(
+    opened: &mut Opened,
+    data: &Path,
+    caller: Option<&Caller>,
+) -> anyhow::Result<Option<String>> {
+    let Some(index) = opened.get(data, caller)? else {
         return Ok(None);
     };
     let unsaid = index.notices(Door::Session)?;
@@ -194,6 +217,61 @@ fn compose(notice: Option<String>, due: &Due, indexes: &[(String, String)]) -> O
         return notice;
     }
     Some(assemble(notice.as_deref(), due, indexes))
+}
+
+/// Where `folder` sits in the vault at `vault`, however either is spelled; none outside it. The
+/// one answer to whether a memory index is held by the vault's floors or by its own.
+pub fn in_vault(vault: &Path, folder: &Path) -> Option<PathBuf> {
+    let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    real(folder)
+        .strip_prefix(real(vault))
+        .ok()
+        .map(Path::to_path_buf)
+}
+
+/// `in_vault` for a folder whose floor file the vault's floors read: none for one in a folder their
+/// walk passes over, which has a floor of its own, as one outside the vault has.
+pub fn floored_in_vault(vault: &Path, folder: &Path) -> Option<PathBuf> {
+    in_vault(vault, folder).filter(|rel| {
+        !rel.components()
+            .any(|part| passed_over(&part.as_os_str().to_string_lossy()))
+    })
+}
+
+/// Whether `caller` meets the floors of the memory index folder `folder`: the vault's where the
+/// folder is in it, and the one recorded for it where the vault's walk does not reach it. What
+/// cannot be told is not met.
+fn meets(
+    opened: &mut Opened,
+    data: &Path,
+    vault: &Path,
+    folder: &Path,
+    caller: Option<&Caller>,
+) -> bool {
+    if !floors_enabled() {
+        return true;
+    }
+    let vaults = in_vault(vault, folder).is_none_or(|rel| {
+        // The index the due notes were read from.
+        opened
+            .get(data, caller)
+            .ok()
+            .flatten()
+            .is_some_and(|index| {
+                index.check(vault).is_ok() && index.sees(&rel_key(&rel.join("MEMORY.md")))
+            })
+    });
+    vaults
+        && (floored_in_vault(vault, folder).is_some()
+            || caller_satisfies(&memory_floor(data, folder), caller))
+}
+
+/// The floor of a memory index folder outside the vault. With no record to read, what was
+/// accepted for it cannot be told, so it is the person's alone.
+fn memory_floor(data: &Path, folder: &Path) -> Floor {
+    Store::open(data)
+        .and_then(|store| store.outside_floor(folder))
+        .map_or_else(|_| Floor::owner_only(), |(floor, _)| floor)
 }
 
 /// The `MEMORY.md` of `folder`, unless Claude Code loads it itself for this session or it cannot
@@ -370,7 +448,7 @@ mod tests {
         // Not yet made: the open says it is updating, and asking for the notice does not open it again.
         assert_eq!(
             opens(|| assert!(
-                first_call(&data, &vault, "riley", today, &[])
+                first_call(&data, &vault, "riley", today, &[], None)
                     .unwrap()
                     .is_none()
             )),
@@ -385,13 +463,13 @@ mod tests {
             .unwrap();
         assert_eq!(
             opens(|| {
-                let said = first_call(&data, &other, "riley", today, &[]).unwrap();
+                let said = first_call(&data, &other, "riley", today, &[], None).unwrap();
                 assert_eq!(said.as_deref(), Some("doubt notice"));
             }),
             1
         );
         assert!(
-            first_call(&data, &other, "riley", today, &[])
+            first_call(&data, &other, "riley", today, &[], None)
                 .unwrap()
                 .is_none()
         );

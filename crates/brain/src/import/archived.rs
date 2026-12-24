@@ -275,7 +275,7 @@ impl Archive {
         if !deleted.is_empty() {
             // A file the person moved into their notes is a note there: its traces stay. An id
             // the index cannot answer for is not purged.
-            let index = Index::open(&dirs.data)?;
+            let index = Index::open_as_owner(&dirs.data)?;
             let nowhere = |id: &String| {
                 uuid::Uuid::parse_str(id).is_ok_and(|id| matches!(index.path_of(&id), Ok(None)))
             };

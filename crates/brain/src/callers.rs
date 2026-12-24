@@ -13,6 +13,7 @@ use brain_index::callers::{CallerRow, NewCaller};
 use brain_index::store::{Store, Updating};
 use brain_note::floor::{Caller, Tier, floors_enabled};
 use brain_note::norm::{normalise, within};
+use brain_note::rel_key;
 use brain_platform::dirs::Dirs;
 use sha2::{Digest, Sha256};
 
@@ -30,13 +31,66 @@ pub enum Asker {
 }
 
 impl Asker {
+    pub fn is_person(&self) -> bool {
+        matches!(self, Asker::Person)
+    }
+
+    /// The connected tool asking; none for the person, or for one brain cannot place.
+    pub fn caller(&self) -> Option<&Caller> {
+        match self {
+            Asker::Tool(caller) => Some(caller),
+            _ => None,
+        }
+    }
+
     /// Has `index` answer as this asker: the one call every door makes before it reads.
     pub fn apply(&self, index: &Index) -> anyhow::Result<()> {
         match self {
-            Asker::Person => Ok(()),
+            Asker::Person => {
+                index.as_person();
+                Ok(())
+            }
             Asker::Tool(caller) => index.as_caller(Some(caller)),
             Asker::Unknown => index.as_caller(None),
         }
+    }
+}
+
+/// What a hook may quote of the vault: all of it, none of it while brain cannot say what is
+/// floored, or what the index applied to its asker sees.
+pub enum Sight {
+    All,
+    Nothing,
+    Index(Box<Index>),
+}
+
+impl Sight {
+    /// What `asker` may be quoted of the vault at `vault`.
+    pub fn of(data: &Path, asker: &Asker, vault: &Path) -> Sight {
+        if asker.is_person() {
+            return Sight::All;
+        }
+        let open = || -> anyhow::Result<Index> {
+            let index = Index::open(data)?;
+            index.check(vault)?;
+            asker.apply(&index)?;
+            Ok(index)
+        };
+        open().map_or(Sight::Nothing, |index| Sight::Index(Box::new(index)))
+    }
+
+    /// Whether the note at `rel` may be quoted.
+    pub fn sees(&self, rel: &Path) -> bool {
+        match self {
+            Sight::All => true,
+            Sight::Nothing => false,
+            Sight::Index(index) => index.sees(&rel_key(rel)),
+        }
+    }
+
+    /// Whether brain can say the note at `rel` is kept from the asker.
+    pub fn hides(&self, rel: &Path) -> bool {
+        matches!(self, Sight::Index(index) if !index.sees(&rel_key(rel)))
     }
 }
 

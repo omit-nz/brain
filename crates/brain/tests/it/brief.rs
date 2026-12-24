@@ -345,6 +345,7 @@ fn a_recorded_session_start_replays_after_the_notes_are_gone() {
     fs::remove_file(h.index_db()).unwrap();
 
     let env = Env {
+        caller: None,
         data: h.home.path().join("data"),
         vault: h.vault.path().into(),
         me: "someone else".into(),
