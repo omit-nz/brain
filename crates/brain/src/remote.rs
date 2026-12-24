@@ -151,6 +151,9 @@ pub fn on(dirs: &Dirs, clock: Box<dyn Clock>, on: On) -> anyhow::Result<()> {
         (None, Some(ts)) => ts.host()?,
         (None, None) => unreachable!("one of the two is checked above"),
     };
+    if asked_off(dirs)? {
+        return Ok(());
+    }
     let base = format!("https://{host}");
     let mut origins: Vec<String> = redirects.iter().filter_map(|r| origin_of(r)).collect();
     origins.push(base.clone());
@@ -193,10 +196,7 @@ pub fn on(dirs: &Dirs, clock: Box<dyn Clock>, on: On) -> anyhow::Result<()> {
     } else {
         "your tunnel"
     };
-    // An `off` since the lock was taken, while Tailscale was asked: there is no child to end yet.
-    if dirs.data.join(STOP).is_file() {
-        brain_platform::fs::remove(&dirs.data.join(STOP))?;
-        let _ = writeln!(std::io::stdout(), "brain is no longer reachable remotely.");
+    if asked_off(dirs)? {
         return Ok(());
     }
     let mut funnel = tailscale.map(|ts| ts.start(port)).transpose()?;
@@ -252,6 +252,18 @@ pub fn on(dirs: &Dirs, clock: Box<dyn Clock>, on: On) -> anyhow::Result<()> {
         let _ = writeln!(out, "{left}");
     }
     served.and(removed.map_err(Into::into))
+}
+
+/// Whether an `off` has come since the lock was taken, while there is no child to end; said, and
+/// its file taken away.
+fn asked_off(dirs: &Dirs) -> anyhow::Result<bool> {
+    let stop = dirs.data.join(STOP);
+    if !stop.is_file() {
+        return Ok(false);
+    }
+    let _ = writeln!(std::io::stdout(), "brain is no longer reachable remotely.");
+    brain_platform::fs::remove(&stop)?;
+    Ok(true)
 }
 
 /// Asks the serving process to stop and waits for it.
@@ -361,16 +373,14 @@ impl Tailscale {
                 .map_err(|_| late())
         };
         let (out, err) = (said(out)?, said(err)?);
-        let why = if err.trim().is_empty() { &out } else { &err };
-        let why = match why.trim() {
-            "" => status.to_string(),
-            said => said.to_string(),
-        };
-        anyhow::ensure!(
-            status.success(),
-            "tailscale {} failed: {why}",
-            args.join(" ")
-        );
+        if !status.success() {
+            let why = if err.trim().is_empty() { &out } else { &err };
+            let why = match why.trim() {
+                "" => status.to_string(),
+                said => said.to_string(),
+            };
+            anyhow::bail!("tailscale {} failed: {why}", args.join(" "));
+        }
         Ok(out)
     }
 
@@ -795,32 +805,37 @@ impl App {
             Ok(body) => body,
             Err((status, said)) => return closing(status, said),
         };
-        match (&parts.method, parts.uri.path()) {
-            (&Method::GET, "/.well-known/oauth-protected-resource")
-            | (&Method::GET, "/.well-known/oauth-protected-resource/mcp") => {
-                json_reply(StatusCode::OK, &self.metadata_resource())
+        let metadata = match parts.uri.path() {
+            "/register" => {
+                return match parts.method {
+                    Method::POST => self.register(&body),
+                    _ => not_allowed("POST"),
+                };
             }
-            (&Method::GET, "/.well-known/oauth-authorization-server")
-            | (&Method::GET, "/.well-known/openid-configuration") => {
-                json_reply(StatusCode::OK, &self.metadata_server())
+            "/authorize" => {
+                return match parts.method {
+                    Method::GET => self.authorize_page(parts.uri.query().unwrap_or_default()),
+                    Method::POST => self.authorize(&body),
+                    _ => not_allowed("GET, POST"),
+                };
             }
-            (&Method::POST, "/register") => self.register(&body),
-            (&Method::GET, "/authorize") => {
-                self.authorize_page(parts.uri.query().unwrap_or_default())
+            "/token" => {
+                return match parts.method {
+                    Method::POST => self.token(&body),
+                    _ => not_allowed("POST"),
+                };
             }
-            (&Method::POST, "/authorize") => self.authorize(&body),
-            (&Method::POST, "/token") => self.token(&body),
-            (
-                _,
-                "/.well-known/oauth-protected-resource"
-                | "/.well-known/oauth-protected-resource/mcp"
-                | "/.well-known/oauth-authorization-server"
-                | "/.well-known/openid-configuration",
-            ) => not_allowed("GET"),
-            (_, "/register") => not_allowed("POST"),
-            (_, "/authorize") => not_allowed("GET, POST"),
-            (_, "/token") => not_allowed("POST"),
-            _ => reply(StatusCode::NOT_FOUND, "text/plain", "not found"),
+            "/.well-known/oauth-protected-resource"
+            | "/.well-known/oauth-protected-resource/mcp" => self.metadata_resource(),
+            "/.well-known/oauth-authorization-server" | "/.well-known/openid-configuration" => {
+                self.metadata_server()
+            }
+            _ => return reply(StatusCode::NOT_FOUND, "text/plain", "not found"),
+        };
+        // hyper sends a HEAD the headers alone.
+        match parts.method {
+            Method::GET | Method::HEAD => json_reply(StatusCode::OK, &metadata),
+            _ => not_allowed("GET, HEAD"),
         }
     }
 

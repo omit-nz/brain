@@ -523,7 +523,7 @@ fn a_target_that_names_another_host_is_refused() {
 }
 
 #[test]
-fn a_metadata_path_says_it_takes_get_alone() {
+fn a_metadata_path_takes_get_and_head_alone() {
     let h = gardened();
     let s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
     for path in [
@@ -534,7 +534,9 @@ fn a_metadata_path_says_it_takes_get_alone() {
     ] {
         let r = s.http.post(format!("{}{path}", s.local)).send().unwrap();
         assert_eq!(r.status(), 405, "{path}");
-        assert_eq!(r.headers()["allow"], "GET", "{path}");
+        assert_eq!(r.headers()["allow"], "GET, HEAD", "{path}");
+        let r = s.http.head(format!("{}{path}", s.local)).send().unwrap();
+        assert_eq!(r.status(), 200, "{path}");
     }
 }
 
@@ -718,7 +720,8 @@ fn fail_an_accept(s: &mut Serving) {
     limit(&free.to_string());
     let waiting = TcpStream::connect(("127.0.0.1", s.port)).unwrap();
     std::thread::sleep(Duration::from_millis(500));
-    assert!(s.child.try_wait().unwrap().is_none(), "{}", s.stderr());
+    let ended = s.child.try_wait().unwrap();
+    assert!(ended.is_none(), "{ended:?}: {}", s.stderr());
     limit("1024");
     drop(waiting);
     let r = s.get("/.well-known/oauth-protected-resource");
@@ -765,17 +768,22 @@ impl Tailscale {
         let script = r#"#!/bin/sh
 cd 'DIR'
 echo "$*" >> asked
+# While the file is there, for 3 s at most, the answer waits.
+held() {
+  if [ -f "$1" ]; then
+    : > holding
+    n=0
+    while [ -f "$1" ] && [ $n -lt 60 ]; do sleep 0.05; n=$((n + 1)); done
+  fi
+}
+[ "$*" != 'status --json' ] || held hold-name
 case "$*" in
   'status --json') echo '{"BackendState":"Running","Self":{"DNSName":"desk.tail1.ts.net."}}' ;;
   'funnel status --json')
     if [ -f client ] && kill -0 "$(cat client)" 2>/dev/null; then
       echo '{"Foreground":{"s":{"Web":{"desk.tail1.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:'"$(cat port)"'"}}}}}}}'
     else
-      if [ -f hold ]; then
-        : > holding
-        n=0
-        while [ -f hold ] && [ $n -lt 60 ]; do sleep 0.05; n=$((n + 1)); done
-      fi
+      held hold
       echo 'HELD'
     fi ;;
   'funnel '*)
@@ -903,23 +911,38 @@ fn a_tailscale_name_is_lowercased() {
         "{:?}",
         s.said
     );
+    ts.client();
+    h.run(&["remote", "off"]);
 }
 
-/// An `off` while Tailscale is still being asked is seen before there is a child to start.
+/// Killed when dropped, so a test that fails leaves no `brain` running.
 #[cfg(unix)]
-#[test]
-fn an_off_before_the_funnel_starts_none() {
+struct Reaped(std::process::Child);
+
+#[cfg(unix)]
+impl Drop for Reaped {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// `remote off` while `on` waits for the Tailscale call that the file `hold` holds: what
+/// Tailscale was asked in all.
+#[cfg(unix)]
+fn asked_when_off_while_held(hold: &str) -> String {
     let h = gardened();
     let ts = Tailscale::fake(&h, ITSELF, "{}");
-    let hold = ts.dir.join("hold");
+    let hold = ts.dir.join(hold);
     std::fs::write(&hold, "").unwrap();
-    let brain = h
-        .command()
-        .args(["remote", "on", "--tailscale", "--port", "0"])
-        .env("BRAIN_TAILSCALE", &ts.bin)
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
+    let mut brain = Reaped(
+        h.command()
+            .args(["remote", "on", "--tailscale", "--port", "0"])
+            .env("BRAIN_TAILSCALE", &ts.bin)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
     let within = |file: std::path::PathBuf| {
         let until = Instant::now() + Duration::from_secs(10);
         while !file.is_file() {
@@ -928,18 +951,29 @@ fn an_off_before_the_funnel_starts_none() {
         }
     };
     within(ts.dir.join("holding"));
-    let mut off = h.command().args(["remote", "off"]).spawn().unwrap();
+    let mut off = Reaped(h.command().args(["remote", "off"]).spawn().unwrap());
     within(h.home.path().join("data").join("remote.stop"));
     std::fs::remove_file(&hold).unwrap();
-    let out = brain.wait_with_output().unwrap();
-    assert!(off.wait().unwrap().success());
-    assert!(out.status.success(), "{out:?}");
-    let said = String::from_utf8_lossy(&out.stdout);
+    let mut said = String::new();
+    let mut out = brain.0.stdout.take().unwrap();
+    out.read_to_string(&mut said).unwrap();
+    assert!(off.0.wait().unwrap().success());
+    let ended = brain.0.wait().unwrap();
+    assert!(ended.success(), "{ended}");
+    assert!(said.contains("no longer reachable remotely"), "{said}");
     assert!(!said.contains("brain's address"), "{said}");
-    let asked = ts.asked();
-    assert!(
-        asked.lines().all(|l| l.ends_with("status --json")),
-        "{asked}"
+    ts.asked()
+}
+
+/// An `off` while Tailscale is still being asked is seen before there is a child to start, and
+/// nothing more is asked of Tailscale than the call it came in.
+#[cfg(unix)]
+#[test]
+fn an_off_before_the_funnel_starts_none() {
+    assert_eq!(asked_when_off_while_held("hold-name"), "status --json\n");
+    assert_eq!(
+        asked_when_off_while_held("hold"),
+        "status --json\nfunnel status --json\n"
     );
 }
 
