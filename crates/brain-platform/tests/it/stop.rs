@@ -5,7 +5,7 @@ use std::time::Duration;
 #[test]
 fn asked_listens_and_waits_until_something_asks() {
     let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_io()
+        .enable_all()
         .enable_time()
         .build()
         .unwrap();

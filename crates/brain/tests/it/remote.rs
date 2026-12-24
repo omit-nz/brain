@@ -76,6 +76,29 @@ impl Serving {
         s
     }
 
+    /// A new app, signed in: its id and its refresh token.
+    fn signed_in(&mut self) -> (String, String) {
+        let client = self.client(CALLBACK);
+        let code = self.code();
+        let code = self.allow(&client, &code);
+        let r = self.post_form(
+            "/token",
+            &[
+                ("grant_type", "authorization_code"),
+                ("code", &code),
+                ("redirect_uri", CALLBACK),
+                ("client_id", &client),
+                ("code_verifier", VERIFIER),
+                ("resource", &format!("{PUBLIC}/mcp")),
+            ],
+        );
+        let tokens: Value = r.json().unwrap();
+        (
+            client,
+            tokens["refresh_token"].as_str().unwrap().to_string(),
+        )
+    }
+
     /// The first line printed from now on that starts with `start`, without it.
     pub(crate) fn wait_for(&mut self, start: &str) -> String {
         let until = Instant::now() + Duration::from_secs(30);
@@ -217,31 +240,6 @@ impl Serving {
             std::thread::sleep(Duration::from_millis(50));
         }
         false
-    }
-}
-
-impl Serving {
-    /// A new app, signed in: its id and its refresh token.
-    fn signed_in(&mut self) -> (String, String) {
-        let client = self.client(CALLBACK);
-        let code = self.code();
-        let code = self.allow(&client, &code);
-        let r = self.post_form(
-            "/token",
-            &[
-                ("grant_type", "authorization_code"),
-                ("code", &code),
-                ("redirect_uri", CALLBACK),
-                ("client_id", &client),
-                ("code_verifier", VERIFIER),
-                ("resource", &format!("{PUBLIC}/mcp")),
-            ],
-        );
-        let tokens: Value = r.json().unwrap();
-        (
-            client,
-            tokens["refresh_token"].as_str().unwrap().to_string(),
-        )
     }
 }
 
@@ -395,6 +393,24 @@ fn another_host_or_origin_is_refused_on_every_path() {
         .send()
         .unwrap();
     assert_eq!(r.status(), 200);
+}
+
+/// A header named twice is not judged by its first value alone.
+#[test]
+fn a_second_host_or_origin_is_not_passed_over() {
+    let h = gardened();
+    let s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
+    for twice in [
+        "host: 127.0.0.1\r\nhost: rebound.example\r\n",
+        "host: 127.0.0.1\r\norigin: https://brain.example\r\norigin: https://elsewhere.example\r\n",
+        "host: 127.0.0.1:99999\r\n",
+    ] {
+        let raw = format!(
+            "GET /.well-known/oauth-protected-resource HTTP/1.1\r\n{twice}connection: close\r\n\r\n"
+        );
+        let back = s.raw(&raw, Duration::from_secs(10));
+        assert!(back.starts_with("HTTP/1.1 403"), "{twice}: {back}");
+    }
 }
 
 /// The 33rd connection is closed unanswered, and a body that stalls is cut off in time, so the
@@ -753,6 +769,48 @@ fn a_tailscale_that_is_not_running_is_said_before_any_address() {
     assert_eq!(ts.asked(), "status --json\n");
 }
 
+/// Each of these is refused before an address is printed, with what was wrong.
+#[cfg(unix)]
+#[test]
+fn a_tailscale_that_answers_badly_is_named() {
+    let h = gardened();
+    let ts = Tailscale::fake(&h, "exit 1", "{}");
+    let script = std::fs::read_to_string(&ts.bin).unwrap();
+    let status = r#"'status --json') echo '{"BackendState":"Running","Self":{"DNSName":"desk.tail1.ts.net."}}' ;;"#;
+    let cases = [
+        (
+            status.replace("desk.tail1.ts.net.", "desk."),
+            "gave this computer no name",
+        ),
+        (
+            status.replace("desk.tail1.ts.net.", "desk..ts.net."),
+            "gave this computer no name",
+        ),
+        (
+            "'status --json') echo 'logged out'; exit 1 ;;".to_string(),
+            "failed: logged out",
+        ),
+    ];
+    let refused = |bin: &str, said: &str| {
+        let out = h
+            .brain()
+            .args(["remote", "on", "--tailscale"])
+            .env("BRAIN_TAILSCALE", bin)
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && err.contains(said), "{said}: {err}");
+        assert!(out.stdout.is_empty(), "no address is announced");
+    };
+    for (answer, said) in cases {
+        std::fs::write(&ts.bin, script.replace(status, &answer)).unwrap();
+        refused(&ts.bin, said);
+    }
+    std::fs::write(&ts.bin, script.replace("echo '{}'", "echo '[1]'")).unwrap();
+    refused(&ts.bin, "did not answer in JSON");
+    refused("", "not on this computer");
+}
+
 /// A `tailscale` that does not answer is given up on, whether it hangs or leaves something it
 /// started holding its output, so brain never waits on it while the stop signals are its own.
 #[cfg(unix)]
@@ -1091,7 +1149,12 @@ fn each_sign_in_step_takes_twenty_a_minute() {
     for _ in 0..20 {
         assert_eq!(s.post_form("/authorize", &denied).status(), 303);
     }
-    assert_eq!(s.post_form("/authorize", &denied).status(), 429);
+    let r = s.post_form("/authorize", &denied);
+    assert_eq!(r.status(), 429);
+    assert!(r.headers().contains_key("retry-after"));
+    assert_eq!(r.headers()["x-frame-options"], "DENY");
+    let kind = r.headers()["content-type"].to_str().unwrap();
+    assert!(kind.starts_with("text/html"), "{kind}");
 }
 
 /// brain takes public clients alone: an app that means to send a secret is told so.
@@ -1200,6 +1263,48 @@ fn an_app_trades_its_code_for_tokens_and_refreshes_them() {
     );
 }
 
+/// A live code is traded only by its own app, to its own address, with its own verifier, and a
+/// wrong try uses it up. Another resource is refused before the code is looked at.
+#[test]
+fn a_live_code_is_not_traded_for_another_app_redirect_verifier_or_resource() {
+    let h = gardened();
+    let mut s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
+    let client = s.client(CALLBACK);
+    let other = s.client(CALLBACK);
+    let resource = format!("{PUBLIC}/mcp");
+    let other_verifier = VERIFIER.replace('a', "b");
+    let elsewhere = "https://elsewhere.example/mcp";
+    for (field, wrong) in [
+        ("code_verifier", other_verifier.as_str()),
+        ("client_id", other.as_str()),
+        ("redirect_uri", "https://elsewhere.example/callback"),
+        ("resource", elsewhere),
+    ] {
+        let code = s.code();
+        let code = s.allow(&client, &code);
+        let right = [
+            ("grant_type", "authorization_code"),
+            ("code", code.as_str()),
+            ("redirect_uri", CALLBACK),
+            ("client_id", client.as_str()),
+            ("code_verifier", VERIFIER),
+            ("resource", resource.as_str()),
+        ];
+        let asked = right.map(|(k, v)| (k, if k == field { wrong } else { v }));
+        let r = s.post_form("/token", &asked);
+        assert_eq!(r.status(), 400, "{field}");
+        let used_up = field != "resource";
+        let error = if used_up {
+            "invalid_grant"
+        } else {
+            "invalid_target"
+        };
+        assert_eq!(r.json::<Value>().unwrap()["error"], error, "{field}");
+        let status = s.post_form("/token", &right).status();
+        assert_eq!(status, if used_up { 400 } else { 200 }, "{field}");
+    }
+}
+
 /// Junk at /token cannot use up a signed-in app's refresh, which has twenty a minute of its own.
 #[test]
 fn a_live_refresh_token_is_served_past_the_token_limit_and_has_its_own() {
@@ -1251,13 +1356,20 @@ fn an_apps_name_shows_only_what_can_be_read() {
         "\u{3164}",
         "\u{e0041}",
         "\u{e007f}",
+        "\u{17b4}",
+        "\u{180b}",
+        "\u{180f}",
+        "\u{fe0f}",
+        "\u{e0100}",
     ];
+    let padded = format!("{}Claude", " ".repeat(60));
     for (given, shown) in alone.map(|c| (c.to_string(), "an app")).into_iter().chain([
         (format!("Cl{unseen}aude"), "Claude"),
         (String::new(), "an app"),
         ("   ".into(), "an app"),
         (unseen.to_string(), "an app"),
         ("  Claude ".into(), "Claude"),
+        (padded, "Claude"),
     ]) {
         let app = json!({"client_name": given, "redirect_uris": [CALLBACK]});
         let r = (s.http.post(format!("{}/register", s.local)))
@@ -1370,6 +1482,26 @@ fn a_registration_is_json_and_its_name_is_cut() {
         r.json::<Value>().unwrap()["error"],
         "invalid_client_metadata"
     );
+    for body in ["[]", "5", "null"] {
+        let r = s.http.post(&at).body(body).send().unwrap();
+        assert_eq!(r.status(), 400, "{body}");
+        assert_eq!(
+            r.json::<Value>().unwrap()["error"],
+            "invalid_client_metadata",
+            "{body}"
+        );
+    }
+    let twice = json!({"redirect_uris": [CALLBACK, CALLBACK]});
+    let said: Value = (s.http.post(&at).json(&twice).send().unwrap())
+        .json()
+        .unwrap();
+    assert_eq!(said["redirect_uris"], json!([CALLBACK]));
+    assert_eq!(
+        said["grant_types"],
+        json!(["authorization_code", "refresh_token"])
+    );
+    assert_eq!(said["response_types"], json!(["code"]));
+    assert_eq!(said["token_endpoint_auth_method"], "none");
     let name = format!("\u{7}{}b", "a".repeat(60));
     let app = json!({"client_name": name, "redirect_uris": [CALLBACK]});
     let r = s.http.post(&at).json(&app).send().unwrap();
@@ -1591,6 +1723,10 @@ fn off_asks_again_where_its_stop_was_removed() {
         stop.is_file()
     };
     assert!(written());
+    // Written once: a stop that is there is left alone.
+    let first = std::fs::metadata(&stop).unwrap().modified().unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(std::fs::metadata(&stop).unwrap().modified().unwrap(), first);
     std::fs::remove_file(&stop).unwrap();
     assert!(written(), "not asked again");
     drop(held);

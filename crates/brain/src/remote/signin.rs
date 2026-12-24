@@ -13,7 +13,7 @@ use hyper::{Response, StatusCode};
 use serde_json::{Value, json};
 
 use super::auth::{Redeem, Time};
-use super::{App, Body, json_reply, oauth_error, origin_of, reply, too_many};
+use super::{App, Body, json_reply, oauth_error, origin_of, reply, retry_after, too_many};
 
 /// Calls a minute for each sign-in step, in all, and for the refreshes of each sign-in.
 const SIGN_IN_PER_MINUTE: u32 = 20;
@@ -31,7 +31,7 @@ fn canonical(resource: &str) -> String {
     format!(
         "{}://{host}{}",
         scheme.to_ascii_lowercase(),
-        path.trim_end_matches('/')
+        path.strip_suffix('/').unwrap_or(path)
     )
 }
 
@@ -68,7 +68,8 @@ fn unseen(c: char) -> bool {
     c.is_control()
         || matches!(c, '\u{ad}' | '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'
             | '\u{34f}' | '\u{115f}' | '\u{1160}' | '\u{180e}' | '\u{2800}' | '\u{3164}' | '\u{ffa0}'
-            | '\u{e0000}'..='\u{e007f}')
+            | '\u{17b4}' | '\u{17b5}' | '\u{180b}'..='\u{180d}' | '\u{180f}' | '\u{fe00}'..='\u{fe0f}'
+            | '\u{e0000}'..='\u{e007f}' | '\u{e0100}'..='\u{e01ef}')
 }
 
 /// A sign-in page, which no other page can frame. Its form posts to this server, which answers
@@ -145,14 +146,14 @@ impl App {
         if let Some(r) = self.refused("register") {
             return r;
         }
-        let Ok(asked) = serde_json::from_slice::<Value>(body) else {
+        let Ok(asked @ Value::Object(_)) = serde_json::from_slice::<Value>(body) else {
             return oauth_error(
                 StatusCode::BAD_REQUEST,
                 "invalid_client_metadata",
-                "the registration is not JSON",
+                "the registration is not a JSON object",
             );
         };
-        let redirects: Vec<String> =
+        let mut redirects: Vec<String> =
             serde_json::from_value(asked["redirect_uris"].clone()).unwrap_or_default();
         if redirects.is_empty() || !redirects.iter().all(|r| self.redirects.contains(r)) {
             return oauth_error(
@@ -161,6 +162,8 @@ impl App {
                 "brain sends a sign-in back only to an app the person allowed with brain remote on",
             );
         }
+        redirects.sort();
+        redirects.dedup();
         let method = &asked["token_endpoint_auth_method"];
         if !method.is_null() && method != "none" {
             return oauth_error(
@@ -170,7 +173,10 @@ impl App {
             );
         }
         let given = asked["client_name"].as_str().unwrap_or_default();
-        let name: String = given.chars().filter(|c| !unseen(*c)).take(60).collect();
+        let name: String = (given.chars().filter(|c| !unseen(*c)))
+            .skip_while(|c| c.is_whitespace())
+            .take(60)
+            .collect();
         let name = match name.trim() {
             "" => "an app",
             name => name,
@@ -179,8 +185,8 @@ impl App {
         let registered = (self.auth()).register(name.clone(), redirects.clone(), Instant::now());
         let Some(id) = registered else {
             return oauth_error(
-                StatusCode::BAD_REQUEST,
-                "invalid_client_metadata",
+                StatusCode::SERVICE_UNAVAILABLE,
+                "temporarily_unavailable",
                 "too many apps registered; restart brain remote to clear them",
             );
         };
@@ -318,7 +324,16 @@ impl App {
     }
 
     pub(super) fn authorize(&self, body: &[u8]) -> Response<Body> {
-        if let Some(r) = self.refused("authorize") {
+        let taken = (self.auth().limits).take("authorize", SIGN_IN_PER_MINUTE, Instant::now());
+        if let Err(wait) = taken {
+            // A person's browser shows this one, so it is a page.
+            let mut r = page(
+                StatusCode::TOO_MANY_REQUESTS,
+                "<p>Too many sign-ins; wait a minute and try again.</p>",
+                &[],
+            );
+            r.headers_mut()
+                .insert(header::RETRY_AFTER, retry_after(wait));
             return r;
         }
         let Some(f) = &form(body) else {
@@ -354,7 +369,9 @@ impl App {
                 .unwrap_or_else(|| oauth_error(StatusCode::BAD_REQUEST, "invalid_request", TWICE));
         };
         let get = |k: &str| f.get(k).map(String::as_str).unwrap_or_default();
-        self.auth().replayed(get("code"));
+        if !get("code").is_empty() {
+            self.auth().replayed(get("code"));
+        }
         // A live refresh token is counted by its sign-in alone and a live code by itself, so
         // nothing sent by those who hold neither can use up an app's.
         let own = match get("grant_type") {
@@ -428,6 +445,10 @@ impl App {
 mod tests {
     use std::sync::Mutex;
 
+    use base64::Engine as _;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use sha2::{Digest as _, Sha256};
+
     use super::super::auth::{Auth, Time};
     use super::*;
     use crate::remote::CLAUDE_CALLBACK;
@@ -440,6 +461,10 @@ mod tests {
         );
         assert_ne!(
             canonical("https://brain.example/other"),
+            canonical("https://brain.example/mcp")
+        );
+        assert_ne!(
+            canonical("https://brain.example/mcp//"),
             canonical("https://brain.example/mcp")
         );
     }
@@ -480,6 +505,49 @@ mod tests {
         let asked = app.asked(&q).ok().unwrap();
         app.auth().clients.clear();
         assert_eq!(app.pairing_page(&q, &asked, None).status(), StatusCode::OK);
+    }
+
+    /// Where every place is held by an app that signed in, the next is told so as a full server,
+    /// not as bad metadata.
+    #[test]
+    fn a_registration_past_a_full_table_of_signed_in_apps_is_unavailable() {
+        let app = App {
+            base: "https://brain.example".into(),
+            resource: "https://brain.example/mcp".into(),
+            hosts: Vec::new(),
+            origins: Vec::new(),
+            redirects: vec![CLAUDE_CALLBACK.into()],
+            auth: Mutex::new(Auth::new(Time::now())),
+        };
+        let body = json!({"redirect_uris": [CLAUDE_CALLBACK]}).to_string();
+        let verifier = "v".repeat(43);
+        let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+        let mut auth = app.auth();
+        while let Some(client) = auth.register("a".into(), app.redirects.clone(), Instant::now()) {
+            let asked = Asked {
+                name: "a".into(),
+                client: client.clone(),
+                redirect: CLAUDE_CALLBACK.into(),
+                challenge: challenge.clone(),
+                resource: None,
+                state: None,
+            };
+            let code = auth.issue(&asked, Time::now());
+            let traded = auth.redeem(
+                &Redeem {
+                    code: &code,
+                    client: &client,
+                    redirect: CLAUDE_CALLBACK,
+                    verifier: &verifier,
+                    resource: None,
+                },
+                Time::now(),
+            );
+            assert!(traded.is_some());
+        }
+        drop(auth);
+        let r = app.register(body.as_bytes());
+        assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE);
     }
 
     #[test]

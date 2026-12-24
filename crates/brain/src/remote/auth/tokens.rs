@@ -143,14 +143,21 @@ impl Auth {
     }
 
     fn end(&mut self, family: &str) {
-        self.grants.remove(family);
-        self.access.retain(|_, a| a.family != family);
+        if self.grants.remove(family).is_some() {
+            self.access.retain(|_, a| a.family != family);
+        }
     }
 
     fn tokens(&mut self, client: &str, family: &str, now: Time) -> Value {
         let access = new_token();
         let refresh = format!("{family}.{}", new_token());
-        self.access.retain(|_, a| !now.reached(a.until));
+        let newest = (self.access.iter())
+            .filter(|(_, a)| a.family == family)
+            .max_by_key(|(_, a)| a.until.mono)
+            .map(|(k, _)| k.clone());
+        self.access.retain(|k, a| {
+            !now.reached(a.until) && (a.family != family || Some(k) == newest.as_ref())
+        });
         self.access.insert(
             digest(&access),
             Access {
@@ -364,6 +371,7 @@ mod tests {
             let next = auth.rotate(&newest, "c", at).unwrap();
             newest = next["refresh_token"].as_str().unwrap().to_string();
         }
+        assert_eq!(auth.access.len(), 2, "the newest and the one before it");
         assert!(auth.rotate(&stolen, "c", now).is_none());
         assert!(auth.rotate(&newest, "c", now).is_none());
         assert!(auth.access.is_empty());
