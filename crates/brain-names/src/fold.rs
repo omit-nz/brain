@@ -98,7 +98,8 @@ fn fold_as(text: &str, form: fn(&str) -> String, keep_accents: bool) -> String {
         .collect();
     let mut out = String::with_capacity(lower.len());
     for c in lower.chars() {
-        match plain_letter(c) {
+        // With accents kept, a letter is only the same as itself in another case or form.
+        match plain_letter(c).filter(|_| !keep_accents) {
             Some(plain) => out.push_str(plain),
             None => out.push(c),
         }

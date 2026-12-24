@@ -1,6 +1,7 @@
 //! `--allow`: one name cleared for one input. An allow line never clears a label, and clears an
 //! entry only where the content holds the name as the line writes it, standing alone.
 
+use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
@@ -82,10 +83,18 @@ struct Cleared<'a> {
     each: Vec<(Names, &'a [Line])>,
 }
 
+/// One label of the allow file. A file may name far more labels than one call has.
+struct Label<'a> {
+    allowed: &'a [Entry],
+    built: OnceCell<Cleared<'a>>,
+}
+
 /// The matchers of the sources and of an allow file, built once for every input of a call.
 pub struct Judge<'a> {
     sources: Vec<&'a Names>,
-    labels: HashMap<&'a [u8], Cleared<'a>>,
+    /// Every entry of every source, under the key an allow line names it by.
+    entries: Vec<(Vec<String>, &'a str)>,
+    labels: HashMap<&'a [u8], Label<'a>>,
     edge: Edge,
 }
 
@@ -100,40 +109,48 @@ impl<'a> Judge<'a> {
             .iter()
             .map(|source| source.names.as_ref().map_err(|why| *why))
             .collect::<Result<_, _>>()?;
-        let entries: Vec<(Vec<String>, &str)> = sources
+        let entries = sources
             .iter()
             .flat_map(|names| &names.entries)
             .map(|entry| (key(entry), entry.as_str()))
             .collect();
-        let matcher = |keep: &dyn Fn(&Vec<String>) -> bool| {
-            let mut names = Names::empty();
-            for (_, entry) in entries.iter().filter(|(key, _)| keep(key)) {
-                names.add_entry(entry);
-            }
-            names
-        };
         let labels = allow
             .labels
             .iter()
             .map(|(label, allowed)| {
-                let rest = matcher(&|key| allowed.iter().all(|entry| entry.key != *key));
-                let each = allowed
-                    .iter()
-                    .map(|entry| (matcher(&|key| entry.key == *key), &entry.lines[..]))
-                    .collect();
-                (&label[..], Cleared { rest, each })
+                let built = OnceCell::new();
+                (&label[..], Label { allowed, built })
             })
             .collect();
         Ok(Judge {
             sources,
+            entries,
             labels,
             edge,
         })
     }
 
+    /// A matcher of the entries whose key `keep` takes.
+    fn matcher(&self, keep: impl Fn(&Vec<String>) -> bool) -> Names {
+        let mut names = Names::empty();
+        for (_, entry) in self.entries.iter().filter(|(key, _)| keep(key)) {
+            names.add_entry(entry);
+        }
+        names
+    }
+
+    fn cleared(&self, allowed: &'a [Entry]) -> Cleared<'a> {
+        let rest = self.matcher(|key| allowed.iter().all(|entry| entry.key != *key));
+        let each = allowed
+            .iter()
+            .map(|entry| (self.matcher(|key| entry.key == *key), &entry.lines[..]))
+            .collect();
+        Cleared { rest, each }
+    }
+
     /// Whether an input names an entry, in its label or its content.
     pub fn named(&self, label: &[u8], content: &[u8]) -> bool {
-        let cleared = self.labels.get(label);
+        let listed = self.labels.get(label);
         let any = |text: &[u8]| {
             let readings = variants(text);
             self.sources
@@ -141,12 +158,13 @@ impl<'a> Judge<'a> {
                 .any(|names| names.is_in_any(&readings, self.edge))
         };
         // The label is matched against every entry: no allow line clears it.
-        let Some(cleared) = cleared else {
+        let Some(listed) = listed else {
             return any(label) || any(content);
         };
         if any(label) {
             return true;
         }
+        let cleared = listed.built.get_or_init(|| self.cleared(listed.allowed));
         let readings = variants(content);
         cleared.rest.is_in_any(&readings, self.edge)
             || cleared.each.iter().any(|(names, lines)| {
@@ -196,7 +214,9 @@ fn blank(content: &[u8], lines: &[Line]) -> Vec<u8> {
 fn alone(before: &[u8], after: &[u8]) -> bool {
     let shows = |c: &char| *c != '\0' && !UNSEEN.is_match(c.encode_utf8(&mut [0; 4]));
     let free = |c: Option<char>| c.is_none_or(|c| !TOUCHES.is_match(c.encode_utf8(&mut [0; 4])));
-    free(last_first(before).find(shows)) && free(first_first(after).find(shows))
+    // `;` and `}` end an escape, so before a copy they may be the letter it runs on from.
+    let before = last_first(before).find(shows);
+    !matches!(before, Some(';' | '}')) && free(before) && free(first_first(after).find(shows))
 }
 
 /// What a byte that is not UTF-8 reads as here. It may be any sign of another encoding, so it is a
@@ -329,10 +349,17 @@ mod tests {
             ".Zorb",
             "Zorb_x",
             "\\Zorb",
+            "my&#115;Zorb",
+            "www&#46;Zorb",
+            "www&#x2e;Zorb",
+            "my\\u{73}Zorb",
+            "a&amp;Zorb",
         ];
         for content in touched {
             assert_named("Zorb", "a\tZorb\n", &[("a", content, true)]);
         }
+        // Before a copy these end an escape. After one they only punctuate.
+        assert_named("Zorb", "a\tZorb\n", &[("a", "Zorb; {Zorb}", false)]);
         let sources = sources("Zorb");
         let allow = Allow::parse("a\tZorb\n").expect("a usable allow file");
         let judge = Judge::new(&sources, &allow, Edge::Inside).expect("usable sources");
@@ -356,5 +383,23 @@ mod tests {
             Judge::new(&sources, &allow, Edge::Inside).err(),
             Some("holds no name")
         );
+    }
+
+    #[test]
+    fn a_label_is_built_only_when_an_input_has_it() {
+        let sources = sources("Zorb");
+        let allow = Allow::parse("a\tZorb\nb\tZorb\n").expect("a usable allow file");
+        let judge = Judge::new(&sources, &allow, Edge::Inside).expect("usable sources");
+        let built = || {
+            judge
+                .labels
+                .values()
+                .filter(|l| l.built.get().is_some())
+                .count()
+        };
+        assert_eq!(built(), 0);
+        assert!(!judge.named(b"a", b"Zorb"));
+        assert!(!judge.named(b"c", b"a job"));
+        assert_eq!(built(), 1);
     }
 }
