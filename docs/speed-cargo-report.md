@@ -75,10 +75,12 @@ A 15 core MacBook with sccache, one heavy slot for each step, other sessions run
 | `target/`, GB | 4.4 | 4.3 | 6.7 |
 
 - **The gain after an edit needs incremental builds.** Without them there is no gain to claim: the columns ran under different load.
-- **`-p` still compiled OpenSSL again.** The feature fix was not enough on macOS: `libc` was built once more for build scripts under `--workspace`, with other debug info. `[profile.dev.build-override] debug = false` fixes it, checked once by comparing cargo's unit graph for each of the 15 crates with the workspace's. The test that holds it counts a build script's runs in a small workspace, so a new split in the real graph would pass it. The times in the table are from before that line. With it, `-p brain-index` after a workspace build took 14 s in one run (incremental off, load not recorded) and ran no C build script; cargo still rebuilt the two `-sys` bindings. A library a build script and a program both use is now built once for each. What that adds to a cold build was not measured.
+- **`-p` still compiled OpenSSL again.** The feature fix was not enough on macOS: `libc` was built once more for build scripts under `--workspace`, with other debug info. `[profile.dev.build-override] debug = false` fixes it, checked once by comparing cargo's unit graph for each of the 15 crates with the workspace's. The test that holds it counts a build script's runs in a small workspace, so a new split in the real graph would pass it. The times in the table are from before that line. With it, `-p brain-index` after a workspace build took 14 s in one hand run (incremental off, load not recorded, not part of the timing data) and ran no C build script; cargo still rebuilt the two `-sys` bindings. A library a build script and a program both use is now built once for each. What that adds to a cold build was not measured.
 - **Cold builds are not compared.** sccache was warmer for each column than the one before.
 
 ## Checks run
+
+The list below ran on the Linux machine, before the build script change. On the Mac only the timings, the graph comparison and, with that change in, the repo rules and model tests (107 and 9) ran.
 
 - The whole suite: 3,474 passed. `brain` with `team-sync`: 1,836 passed.
 - Clippy with warnings refused: the workspace, the workspace with `team-sync`, and `brain-usage` for wasm32.
@@ -95,7 +97,7 @@ The normal dependencies of the shipped `brain` differ by one feature: `limits` o
 - **Linking and debug info.** macOS has another linker and keeps debug info another way.
 - **SHA-2.** The gain on Apple's processors may be larger or smaller.
 
-The features cargo resolves for macOS and Windows were checked from here and matched. That check does not see debug info, and on macOS it differed (see "On the Mac"). Windows has had no other check.
+The features cargo resolves for macOS and Windows were checked from the Linux machine: no crate built a C library differently alone and in the workspace. The committed test rechecks only the machine it runs on. That check does not see debug info, and on macOS it differed (see "On the Mac"). Windows has had no other check.
 
 ## What to know before merging
 
