@@ -1714,10 +1714,21 @@ fn ci_checks_the_runtime_of_every_dll_the_windows_release_ships() {
 
 const FETCH_ORT_TEST: &str = "bash scripts/fetch-ort.test.sh";
 
+/// Whether a `pull_request` mapping only lists `types`, with each one that brings new commits.
+fn takes_every_push(filter: &Yaml) -> bool {
+    let (Some(keys), Some(types)) = (filter.as_hash(), filter["types"].as_vec()) else {
+        return false;
+    };
+    keys.len() == 1
+        && ["opened", "synchronize", "reopened"]
+            .iter()
+            .all(|wanted| types.iter().any(|t| t.as_str() == Some(wanted)))
+}
+
 /// What lib/ stages, and that NOTICE names it, is judged by running fetch-ort.sh, in
 /// scripts/fetch-ort.test.sh. CI runs it on every pull request and in the merge queue whatever
-/// files changed: ci.yml runs on pull_request and merge_group with no filter, the scripts job has
-/// no condition, needs no other job and cannot pass when it fails, and its step cannot be passed
+/// files changed: ci.yml runs on pull_request and merge_group with no filter (pull_request may
+/// list `types`, if every opening and push is among them), the scripts job has no condition, needs no other job and cannot pass when it fails, and its step cannot be passed
 /// over.
 fn runs_the_fetch_ort_test(ci: &str) -> Result<(), String> {
     let docs = YamlLoader::load_from_str(ci).map_err(|e| e.to_string())?;
@@ -1725,6 +1736,7 @@ fn runs_the_fetch_ort_test(ci: &str) -> Result<(), String> {
     for event in ["pull_request", "merge_group"] {
         match &on[event] {
             Yaml::Null => {}
+            filter if event == "pull_request" && takes_every_push(filter) => {}
             Yaml::BadValue => return Err(format!("ci.yml does not run on {event}")),
             _ => return Err(format!("ci.yml runs on {event} only for some changes")),
         }
@@ -1782,6 +1794,10 @@ fn ci_that_skips_the_fetch_ort_test_is_found() {
         (
             "  pull_request:\n",
             "  pull_request:\n    paths: ['crates/**']\n".to_string(),
+        ),
+        (
+            "[opened, synchronize, reopened, ready_for_review]",
+            "[opened, reopened, ready_for_review]".to_string(),
         ),
         ("  merge_group:\n", String::new()),
     ] {

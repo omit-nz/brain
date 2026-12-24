@@ -637,7 +637,7 @@ mod bge_tests {
     /// different lengths, one past the model's window.
     #[test]
     fn a_session_of_our_own_makes_the_vectors_ll_cores_does() {
-        runtime().expect("set ORT_DYLIB_PATH (scripts/fetch-ort.sh); CI does");
+        crate::embed::runtime().expect("set ORT_DYLIB_PATH (scripts/fetch-ort.sh); CI does");
         let (model, tokenizer) = ensure_model().unwrap();
         let ours = BgeSession::new(Session::builder().unwrap(), &model, &tokenizer).unwrap();
         let theirs = BgeSmallProvider::from_files(&model, &tokenizer).unwrap();
@@ -667,7 +667,7 @@ mod bge_tests {
     /// is what `brain status` then names, with no batch size as the reranker's label has.
     #[test]
     fn the_session_the_daemon_loads_is_swapped_in_and_named_for_directml() {
-        runtime().expect("set ORT_DYLIB_PATH (scripts/fetch-ort.sh); CI does");
+        crate::embed::runtime().expect("set ORT_DYLIB_PATH (scripts/fetch-ort.sh); CI does");
         let (model, tokenizer) = ensure_model().unwrap();
         let slot = SwappableEmbedder::new(Arc::from(load().unwrap()));
         let root = tempfile::tempdir().unwrap();
