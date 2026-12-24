@@ -1753,11 +1753,17 @@ fn words_set_aside_are_read_again_from_the_files_still_there() {
         super::stage_a::words_store(&words);
         if reading {
             let daemon = Daemon::start_with(&h, &[]);
+            // A search finds both until the daemon's start sets the words aside, so only the
+            // daemon's own line says the file was read again.
             until(
                 "the file still there is read again",
-                || found(&h, "celadon glaze").contains("where is the celadon"),
+                || {
+                    let read = "sessions: read 1 session file: 1 exchange";
+                    daemon.stderr().contains(read)
+                },
                 || daemon.stderr(),
             );
+            assert!(found(&h, "celadon glaze").contains("where is the celadon"));
             assert!(!found(&h, "tenmoku glaze").contains("where is the tenmoku"));
         } else {
             h.run(&["index"]);
