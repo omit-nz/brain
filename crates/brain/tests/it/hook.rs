@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use brain_reflex::{Point, REGISTRY, TRACES, decide};
 use omit_agent_trace::{Run, Store};
+use rusqlite::config::DbConfig;
 
 use super::Home;
 use super::mcp::Mcp;
@@ -53,6 +54,46 @@ fn a_hook_drops_runs_past_their_age() {
         })
         .unwrap();
     assert_eq!(aged, 0);
+}
+
+/// A hook opens the trace file before any database of brain's, and not through `db::open`, so only
+/// what `main` does first is in place for it. Windows can leave a killed writer's shared memory
+/// mapped for a moment after its locks have gone, and only there is anything needed.
+#[test]
+fn a_hook_is_traced_while_the_trace_files_shared_memory_is_mapped() {
+    let h = Home::new();
+    h.init();
+    let said = || {
+        quiet(&hook(
+            &h,
+            &["prompt"],
+            r#"{"session_id":"s-1","prompt":"hi"}"#,
+        ))
+    };
+    said();
+    let path = h.home.path().join("data").join(TRACES);
+    // Closed as a kill leaves it: the log and the shared memory stay.
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)
+        .unwrap();
+    db.query_row("SELECT count(*) FROM runs", [], |_| Ok(()))
+        .unwrap();
+    db.close().unwrap();
+    let mut shared = path.into_os_string();
+    shared.push("-shm");
+    let file = fs::File::options()
+        .read(true)
+        .write(true)
+        .open(shared)
+        .unwrap();
+    // SAFETY: the bytes are never read or written through the mapping.
+    let mapped = unsafe { memmap2::MmapMut::map_mut(&file) }.unwrap();
+
+    said();
+    // This test's own SQLite makes brain's calls only once a test in the same process has opened a
+    // database through `db`, so it looks once the mapping has gone.
+    drop(mapped);
+    assert_eq!(traces(&h).runs().unwrap().len(), 2);
 }
 
 /// Codex's hooks take the door Claude Code's do: the same words, the same run, under its own name.

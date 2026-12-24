@@ -54,22 +54,22 @@ jobs:
       - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2
         with:
           tool: cargo-nextest
-      - id: models
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: .model-cache
-          key: ll-core-models-0.2.3-bge-small
+          # A saved cache is never saved again under its key, so a new key when what it holds changes.
+          key: ll-core-models-0.2.3-bge-small-2
+      # Once and with retries, whatever the cache held: a test that finds no model fetches its own.
+      - name: Models
+        run: scripts/fetch-models.sh "$LL_MODELS_DIR"
       # main moves to the commit the queue tested, so a push asks what the queue's run said of this job
-      # and leaves out what passed there. It is still what saves the caches: with no models cached it
-      # runs the tests, which fetch them. A pull request and the queue never ask, and test everything.
+      # and leaves out the tests that passed there. It is still what saves the caches. A pull request
+      # and the queue never ask, and test everything.
       - id: queue
         if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          proved=$(sh scripts/queue-proved.sh "$GITHUB_SHA" "test (${{ matrix.os }})")
-          [ "${{ steps.models.outputs.cache-hit }}" = true ] || proved=false
-          echo "proved=$proved" >>"$GITHUB_OUTPUT"
+        run: echo "proved=$(sh scripts/queue-proved.sh "$GITHUB_SHA" "test (${{ matrix.os }})")" >>"$GITHUB_OUTPUT"
       - name: ONNX Runtime
         run: |
           case "${{ matrix.os }}" in
@@ -168,26 +168,13 @@ jobs:
           cp target/debug/brain.exe "$dir/"
           cp "$ORT_DYLIB_PATH" "$dir/lib/"
           python3 -I scripts/windows-runtime.py "$dir"
-
-  # brain.pkg, unsigned, built from pkg/ and installed the way a person installs it: into the
-  # runner's own home, with no admin password.
-  # A required check, so it skips on a pull request alone: the queue's run always builds it, which is
-  # also where a change to brain's own code that breaks the install shows. A draft's skip reads as
-  # passed, and the test matrix's missing checks are what keep that draft out.
-  pkg:
-    needs: changes
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'pull_request' || needs.changes.outputs.pkg != 'false') }}
-    runs-on: macos-15
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-      - name: Toolchain
-        run: rustup show active-toolchain || rustup toolchain install
-      # Only main saves: a branch's copy would evict the one every pull request and the queue read.
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo build --locked -p brain
-      - name: Build, check and install
+      # brain.pkg, unsigned, built from pkg/ and installed the way a person installs it: into the
+      # runner's own home, with no admin password. Last, so the install is in no test's way, and
+      # built again because team sync's tests left their own brain in target/.
+      - if: matrix.os == 'macos-15'
+        run: cargo build --locked -p brain
+      - if: matrix.os == 'macos-15'
+        name: Build, check and install brain.pkg
         run: |
           set -euo pipefail
           release="$RUNNER_TEMP/brain-0.0.1"
@@ -204,15 +191,25 @@ jobs:
           "$HOME/.local/bin/brain" --version
           test "$("$HOME/.local/bin/brain" install-dir)" = "$HOME/Library/Application Support/nz.omit.brain/bin/brain-current"
       # The release's signing script, against stub Apple tools; it needs macOS's packaging tools.
-      - run: bash scripts/sign-macos.test.sh
+      - if: matrix.os == 'macos-15'
+        run: bash scripts/sign-macos.test.sh
 
-  # Whether the meet and pkg jobs have anything to do. GitHub's macOS runners are scarce, and a pull
-  # request that leaves those alone should not wait for one.
+  # The required check "pkg". The macOS test entry builds, installs and checks brain.pkg, so a run asks
+  # for one Mac, not two; this reports how the test matrix ended. It runs however the matrix ended, cancelled
+  # too, so it never passes by being skipped.
+  pkg:
+    needs: test
+    if: ${{ always() && !github.event.pull_request.draft }}
+    runs-on: ubuntu-24.04
+    steps:
+      - run: test "${{ needs.test.result }}" = success
+
+  # Whether the meet job has anything to do. GitHub's macOS runners are scarce, and a pull request
+  # that leaves it alone should not wait for one.
   changes:
     runs-on: ubuntu-24.04
     outputs:
       meet: ${{ steps.diff.outputs.meet }}
-      pkg: ${{ steps.diff.outputs.pkg }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -223,7 +220,6 @@ jobs:
         run: |
           {
             echo "meet=$(sh scripts/changed.sh "$BASE" meet)"
-            echo "pkg=$(sh scripts/changed.sh "$BASE" pkg)"
           } >>"$GITHUB_OUTPUT"
 
   # brain-meet, the Swift extension. This builds it and tests its logic only: the microphone, the
@@ -310,6 +306,7 @@ jobs:
       - run: bash scripts/install.test.sh
       - run: sh scripts/postinstall.test.sh
       - run: bash scripts/fetch-ort.test.sh
+      - run: bash scripts/fetch-models.test.sh
       - run: python3 -I scripts/windows-runtime.test.py
       - run: bash scripts/ci-queue.test.sh
       - run: sh scripts/changed.test.sh
