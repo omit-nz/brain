@@ -115,6 +115,11 @@ impl Guard {
         Guard(State::Rules(rules.into()))
     }
 
+    /// Whether the guard file gave rules, so that `status` speaks of the names for them.
+    pub fn has_rules(&self) -> bool {
+        matches!(self.0, State::Rules(_))
+    }
+
     /// What `brain status` says of the guard: which rooms it holds, each list it cannot use, as
     /// the guard file writes it, or why it holds every room. Nothing without a guard file.
     pub fn status(&self) -> Vec<String> {
@@ -148,26 +153,21 @@ impl Guard {
                 }
             }
         }
-        let unusable: Vec<String> = match there.then(|| rules.sources()) {
-            None => Vec::new(),
-            Some(Err(e)) => vec![e.to_string()],
-            Some(Ok(sources)) => sources
-                .iter()
-                .filter_map(|s| Some(format!("{} {}", s.shown, s.names.as_ref().err()?)))
-                .collect(),
-        };
-        let mut unusable = unusable;
-        if !there && names_seen::remembered(&rules.data) {
-            unusable.push(format!("{SOURCES_FILE} is missing"));
-        }
-        if there
-            && unusable.is_empty()
-            && let Ok(sources) = rules.sources()
-        {
-            unusable.extend(names_seen::waiting_line(&rules.data, &sources));
+        let mut stops = Vec::new();
+        if there {
+            match names_seen::usable(&rules.config, &rules.data) {
+                Ok(sources) => match names_seen::memory_line(&rules.data, &sources) {
+                    Some((line, true)) => stops.push(line),
+                    Some((line, false)) => lines.push(line),
+                    None => {}
+                },
+                Err(unusable) => stops = unusable,
+            }
+        } else if names_seen::remembered(&rules.data) {
+            stops.push(format!("{SOURCES_FILE} is missing"));
         }
         lines.extend(
-            unusable
+            stops
                 .iter()
                 .map(|why| format!("no post goes into them: {why}")),
         );

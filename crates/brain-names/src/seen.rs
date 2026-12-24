@@ -196,6 +196,15 @@ pub fn compare(data: &Path, sources: &[Source]) -> io::Result<Waiting> {
     })
 }
 
+/// Whether every value of `sources` is in the memory, so that one that goes is noticed.
+pub fn holds_all(data: &Path, sources: &[Source]) -> io::Result<bool> {
+    let Read::Memory(memory) = read(data)? else {
+        return Ok(false);
+    };
+    let current = current(sources, &memory.key)?;
+    Ok(current.keys().all(|print| memory.seen.contains_key(print)))
+}
+
 fn locked(data: &Path) -> io::Result<Lock> {
     Lock::acquire(&data.join(LOCK))
 }

@@ -712,6 +712,98 @@ fn brain_status_says_nothing_of_names_with_no_sources() {
     assert!(!status.contains("names"), "{status}");
 }
 
+/// Guards a room by the sources alone, so `brain status` speaks of names through the guard.
+fn guard_a_room(h: &Home) {
+    put(
+        &h.home.path().join("config/rooms-guard.toml"),
+        "guarded = ['bot-inbox']\n",
+    );
+}
+
+#[test]
+fn status_says_what_it_cannot_remember() {
+    let h = home();
+    fs::create_dir_all(h.home.path().join("data/names-seen.lock")).unwrap();
+    answers(&check(&h, &[], "a job"), 0, "clean\n");
+    let ran = run(h.command(), &["status"], "");
+    assert_eq!(ran.code, 3, "{}", ran.err);
+    assert!(ran.out.contains("cannot be remembered"), "{}", ran.out);
+    for guarded in [false, true] {
+        if guarded {
+            guard_a_room(&h);
+        }
+        let status = h.run(&["status"]);
+        assert!(status.contains("cannot be remembered"), "{status}");
+    }
+}
+
+#[test]
+fn brain_status_says_what_waits_beside_a_broken_guard() {
+    let h = one_gone();
+    put(&h.home.path().join("config/rooms-guard.toml"), "nonsense");
+    let status = h.run(&["status"]);
+    assert!(status.contains("brain posts in no room"), "{status}");
+    assert!(status.contains("waits for your answer"), "{status}");
+}
+
+/// Each load of a `git` source runs git, so the runs count the loads.
+#[cfg(unix)]
+#[test]
+fn brain_status_loads_the_sources_once_for_a_guard() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = Home::new();
+    h.init();
+    let repo = h.home.path().join("repo");
+    put(&repo.join("names.txt"), "Zorblat Widgets\n");
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &["add", "."],
+        &["commit", "-q", "-m", "c"],
+    ] {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+    }
+    toml(
+        &h,
+        &format!(
+            "[[source]]\ngit = '{}'\nref = \"main\"\nfiles = \"names.txt\"\n",
+            repo.display()
+        ),
+    );
+    guard_a_room(&h);
+    let (stubs, log) = (h.home.path().join("stubs"), h.home.path().join("runs"));
+    let real = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .map(|dir| dir.join("git"))
+        .find(|git| git.is_file())
+        .unwrap();
+    put(
+        &stubs.join("git"),
+        &format!(
+            "#!/bin/sh\necho run >> '{}'\nexec '{}' \"$@\"\n",
+            log.display(),
+            real.display()
+        ),
+    );
+    fs::set_permissions(stubs.join("git"), fs::Permissions::from_mode(0o755)).unwrap();
+    let runs = |args: &[&str]| {
+        let _ = fs::remove_file(&log);
+        let mut command = h.command();
+        let path = std::env::var("PATH").unwrap();
+        command.env("PATH", format!("{}:{path}", stubs.display()));
+        let out = command.args(args).output().unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        fs::read_to_string(&log).unwrap().lines().count()
+    };
+    assert_eq!(runs(&["status"]), runs(&["names", "status"]));
+}
+
 /// macOS can always open one, so only the other systems reach this.
 #[cfg(not(target_os = "macos"))]
 #[test]

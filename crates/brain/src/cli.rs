@@ -2539,11 +2539,10 @@ fn status(
         Err(e) => lines.push(sessions::unreadable(e)),
     }
     lines.extend(config.out_of_bounds());
-    let guard = config.guard.status();
-    if guard.is_empty() {
+    if !config.guard.has_rules() {
         lines.extend(names_seen::status_lines(&dirs.config, &dirs.data));
     }
-    lines.extend(guard);
+    lines.extend(config.guard.status());
     // Only what `connect` wrote can be seen, not whether Claude Code still runs it.
     if !plugin::any_written(dirs) {
         lines.push(

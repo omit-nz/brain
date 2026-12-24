@@ -3,6 +3,7 @@
 //! holds a name, names the memory file or says how to forget: its reader may be the very session
 //! the guard stops.
 
+use std::collections::BTreeSet;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
@@ -10,8 +11,8 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use anyhow::Context;
 use brain::out;
 use brain_names::{
-    SEEN_FILE, SOURCES_FILE, Source, Waiting, Wanted, accept, compare, hold, load, release,
-    remember,
+    SEEN_FILE, SOURCES_FILE, Source, Waiting, Wanted, accept, compare, hold, holds_all, load,
+    release, remember,
 };
 use brain_platform::dialog::{self, Answer, Ask};
 use brain_platform::dirs::Dirs;
@@ -25,6 +26,7 @@ use crate::share::REQUESTS;
 pub const REQUEST: &str = "names";
 const GONE: &str = "a name listed before is gone, so nothing is checked until the person answers";
 const UNREAD: &str = "what brain remembers of the names cannot be read, so nothing is checked";
+const UNKEPT: &str = "a listed name cannot be remembered, so one that goes may not be noticed";
 
 fn request(data: &Path) -> PathBuf {
     data.join(REQUESTS).join(REQUEST)
@@ -80,35 +82,51 @@ pub fn usable(config: &Path, data: &Path) -> Result<Vec<Source>, Vec<String>> {
     }
 }
 
-/// What waits, as one line, for a person to read.
-pub fn waiting_line(data: &Path, sources: &[Source]) -> Option<String> {
+/// What a person reads of the memory, once it has remembered what `sources` hold: what waits,
+/// which stops every check, or else that a name cannot be remembered, which stops none. The flag
+/// says which.
+pub fn memory_line(data: &Path, sources: &[Source]) -> Option<(String, bool)> {
+    // A check that could not write leaves it to a later one, and there may be none that can.
+    remember(data, sources);
     let gone = match compare(data, sources) {
-        Ok(Waiting::Nothing) => return None,
+        Ok(Waiting::Nothing) => {
+            let kept = matches!(holds_all(data, sources), Ok(true));
+            return (!kept).then(|| (UNKEPT.into(), false));
+        }
         Ok(Waiting::Gone(gone)) => gone,
-        Ok(Waiting::Damaged(_)) | Err(_) => return Some(UNREAD.into()),
+        Ok(Waiting::Damaged(_)) | Err(_) => return Some((UNREAD.into(), true)),
     };
-    let numbers: Vec<String> = gone.sources.iter().map(usize::to_string).collect();
     let (names, are, wait) = if gone.count == 1 {
         ("name", "is", "waits")
     } else {
         ("names", "are", "wait")
     };
+    let line = format!(
+        "{} {names} listed before {are} gone and {wait} for your answer ({})",
+        gone.count,
+        numbered(&gone.sources)
+    );
+    Some((line, true))
+}
+
+/// `source 1`, or `sources 1, 2`.
+fn numbered(sources: &BTreeSet<usize>) -> String {
+    let numbers: Vec<String> = sources.iter().map(usize::to_string).collect();
     let source = if numbers.len() == 1 {
         "source"
     } else {
         "sources"
     };
-    Some(format!(
-        "{} {names} listed before {are} gone and {wait} for your answer ({source} {})",
-        gone.count,
-        numbers.join(", ")
-    ))
+    format!("{source} {}", numbers.join(", "))
 }
 
 /// The lines of `brain names status`, and whether there is nothing to say.
 pub fn state(config: &Path, data: &Path) -> (Vec<String>, bool) {
     let lines = match usable(config, data) {
-        Ok(sources) => waiting_line(data, &sources).into_iter().collect(),
+        Ok(sources) => memory_line(data, &sources)
+            .map(|(line, _)| line)
+            .into_iter()
+            .collect(),
         Err(unusable) => unusable,
     };
     let ready = lines.is_empty();
@@ -227,22 +245,16 @@ fn window(waiting: &Waiting) -> (&'static str, String, &'static str) {
             "Start again",
         );
     };
-    let numbers: Vec<String> = gone.sources.iter().map(usize::to_string).collect();
     let (names, are, them) = if gone.count == 1 {
         ("name", "is", "it")
     } else {
         ("names", "are", "them")
     };
-    let source = if numbers.len() == 1 {
-        "source"
-    } else {
-        "sources"
-    };
     let text = format!(
-        "{} {names} that brain checked for before {are} gone from {source} {} of {SOURCES_FILE}. \
-         brain cannot say which. Forget {them}? Until you answer yes, nothing is checked.",
+        "{} {names} that brain checked for before {are} gone from {} of {SOURCES_FILE}. brain \
+         cannot say which. Forget {them}? Until you answer yes, nothing is checked.",
         gone.count,
-        numbers.join(", ")
+        numbered(&gone.sources)
     );
     let yes = if gone.count == 1 {
         "Forget it"
