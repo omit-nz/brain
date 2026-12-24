@@ -44,12 +44,24 @@ pub struct Names {
 impl Names {
     /// The entries of `text`, one a line.
     pub fn from_list(text: &str) -> Result<Names, Unusable> {
-        let mut names = Names {
+        let mut names = Names::empty();
+        names.add_list(text)?;
+        Ok(names)
+    }
+
+    /// No entry yet.
+    pub(crate) fn empty() -> Names {
+        Names {
             nodes: vec![Node::default()],
-        };
+        }
+    }
+
+    /// Adds the entries of `text`, which must give one, new or held already.
+    pub(crate) fn add_list(&mut self, text: &str) -> Result<(), Unusable> {
         if text.contains('\0') {
             return Err(Unusable::Nul);
         }
+        let mut any = false;
         for line in text.split(['\n', '\r']) {
             let written = line.trim_start_matches(|c: char| c == '\u{feff}' || c.is_whitespace());
             if written.starts_with('#') {
@@ -57,14 +69,12 @@ impl Names {
             }
             for form in fold_str(line) {
                 if !RULE.is_match(&form) {
-                    names.add(&parts(&form));
+                    self.add(&parts(&form));
+                    any = true;
                 }
             }
         }
-        if names.nodes.len() == 1 {
-            return Err(Unusable::NoEntry);
-        }
-        Ok(names)
+        any.then_some(()).ok_or(Unusable::NoEntry)
     }
 
     fn add(&mut self, parts: &[&str]) {
