@@ -352,10 +352,6 @@ fn fold(
     }
     written.clear();
     abort_at("fold-committed");
-    // What they marked is in `brain.db` now.
-    for l in legacy {
-        remove(&data.join(files::lost(l.file)))?;
-    }
     for l in unreadable {
         copies::move_aside_existing(data, l.file, now)?;
     }
