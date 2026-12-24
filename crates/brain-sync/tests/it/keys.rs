@@ -1,7 +1,11 @@
 //! What a computer keeps of its team in the system's secret store: one item, in one encoding.
 
 use brain_seal::{DeviceSeed, Folder, Team};
-use brain_sync::Keys;
+use brain_sync::{
+    Keys, Secrets,
+    keys::{KEYS_ITEM, TICKET_ITEM},
+    testing::MemorySecrets,
+};
 use brain_wire::Id;
 
 fn keys(relay: &str) -> Keys {
@@ -101,4 +105,84 @@ fn bytes_that_are_not_keys_are_refused() {
     lying[147] = 9;
     assert!(Keys::decode(&lying).is_err(), "a length past the bytes");
     assert!(Keys::decode(&expected(&[0xff, 0xfe])).is_err(), "not UTF-8");
+}
+
+/// Keys as a join on this computer writes them.
+fn keys_of_this_computer() -> Keys {
+    Keys {
+        machine: brain_platform::secret::machine_hash(),
+        ..keys("https://relay.example")
+    }
+}
+
+#[test]
+fn saved_keys_come_back_and_are_forgotten_with_the_ticket() {
+    let secrets = MemorySecrets::default();
+    assert!(Keys::load(&secrets).unwrap().is_none());
+    let mine = keys_of_this_computer();
+    mine.save(&secrets).unwrap();
+    secrets.store(TICKET_ITEM, b"a ticket").unwrap();
+    let held = Keys::load(&secrets).unwrap().expect("what was saved");
+    assert_eq!(*held.encode().unwrap(), *mine.encode().unwrap());
+
+    Keys::forget(&secrets).unwrap();
+    assert!(secrets.load(KEYS_ITEM).unwrap().is_none());
+    assert!(secrets.load(TICKET_ITEM).unwrap().is_none());
+    Keys::forget(&secrets).unwrap();
+}
+
+#[test]
+fn a_copied_seed_pauses_sync() {
+    let secrets = MemorySecrets::default();
+    keys("https://relay.example").save(&secrets).unwrap();
+    let err = Keys::load(&secrets)
+        .err()
+        .expect("keys of another computer");
+    assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+    assert!(err.to_string().contains("join again"), "{err}");
+    assert!(
+        secrets.load(KEYS_ITEM).unwrap().is_some(),
+        "nothing is lost"
+    );
+}
+
+/// A test binary has no keychain entitlement, so what shows `SystemSecrets` reaches the keychain
+/// is that all three are refused.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_system_secrets_of_an_unentitled_binary_are_refused() {
+    let home = tempfile::tempdir().unwrap();
+    let dirs = brain_platform::dirs::Dirs::from_home(home.path());
+    let secrets = brain_sync::keys::SystemSecrets(&dirs);
+    assert!(secrets.store(KEYS_ITEM, b"not kept").is_err());
+    assert!(secrets.load(KEYS_ITEM).is_err());
+    assert!(secrets.forget(KEYS_ITEM).is_err());
+}
+
+/// A store that will not forget the ticket.
+struct TicketStays(MemorySecrets);
+
+impl Secrets for TicketStays {
+    fn store(&self, name: &str, secret: &[u8]) -> std::io::Result<()> {
+        self.0.store(name, secret)
+    }
+
+    fn load(&self, name: &str) -> std::io::Result<Option<zeroize::Zeroizing<Vec<u8>>>> {
+        self.0.load(name)
+    }
+
+    fn forget(&self, name: &str) -> std::io::Result<()> {
+        if name == TICKET_ITEM {
+            return Err(std::io::Error::other("the ticket stays"));
+        }
+        self.0.forget(name)
+    }
+}
+
+#[test]
+fn a_forget_that_cannot_drop_the_ticket_keeps_the_seed() {
+    let secrets = TicketStays(MemorySecrets::default());
+    keys_of_this_computer().save(&secrets).unwrap();
+    assert!(Keys::forget(&secrets).is_err());
+    assert!(secrets.load(KEYS_ITEM).unwrap().is_some());
 }
