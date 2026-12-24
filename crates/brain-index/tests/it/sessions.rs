@@ -2331,21 +2331,24 @@ fn a_delete_is_refused_while_a_log_lies_beside_no_database_under_another_name() 
     }
 }
 
-/// The scrub takes titles out too, so a store that lost them is refused before anything goes.
+/// Either of the two tells a store of past sessions from another database with exchanges, so one
+/// that lost the other is refused before anything goes.
 #[test]
-fn a_delete_is_refused_while_a_store_under_another_name_has_lost_its_titles() {
-    let mut t = split_between_stores();
-    let place = "legacy-pre-brain-db/old-sessions.db";
-    old_store(&t.path().join(place));
-    sql(&t.path(), place)
-        .execute_batch("DROP TABLE titles")
-        .unwrap();
+fn a_delete_is_refused_while_a_store_under_another_name_has_lost_a_table() {
+    for lost in ["titles", "seen"] {
+        let mut t = split_between_stores();
+        let place = "legacy-pre-brain-db/old-sessions.db";
+        old_store(&t.path().join(place));
+        sql(&t.path(), place)
+            .execute_batch(&format!("DROP TABLE {lost}"))
+            .unwrap();
 
-    let refused = format!("{:#}", delete_s1(&mut t.s).expect_err("deleted past it"));
+        let refused = format!("{:#}", delete_s1(&mut t.s).expect_err(lost));
 
-    assert!(refused.contains("nothing was deleted"), "{refused}");
-    assert!(refused.contains("Remove that file"), "{refused}");
-    assert_eq!(t.texts("firing"), ["firing log"]);
+        assert!(refused.contains("nothing was deleted"), "{refused}");
+        assert!(refused.contains("Remove that file"), "{refused}");
+        assert_eq!(t.texts("firing"), ["firing log"], "{lost}");
+    }
 }
 
 /// With no log beside it a file is all there is of it, so another database is not opened to
