@@ -127,8 +127,10 @@ pub struct Imported {
     pub pending: usize,
     /// The file's line numbers of rows that could not be read.
     pub refused: Vec<u64>,
-    /// How many of `refused` hold a negative figure in the debit or the credit column of a
-    /// layout read by both, which brain does not guess the meaning of.
+    /// How many of `refused` were refused for a negative figure in the debit or the credit
+    /// column of a layout read by both, which brain does not guess the meaning of, and for
+    /// nothing else: a row refused for its shape, currency or another side that does not read
+    /// is not counted, whatever it holds.
     pub negative_side: usize,
     /// A day first layout whose every date in this file would also read month first, which the
     /// file cannot tell: the person checks one against their bank. Said once for a layout, with
@@ -252,8 +254,8 @@ enum Read {
     NegativeSide,
 }
 
-/// What the person is told of the refused rows that hold a negative figure in the debit or the
-/// credit column, `None` when there are none: never a figure or a description.
+/// What the person is told of the rows refused for a negative figure in the debit or the credit
+/// column and nothing else, `None` when there are none: never a figure or a description.
 pub fn negative_sides(count: usize) -> Option<String> {
     (count > 0).then(|| {
         format!(
