@@ -643,6 +643,48 @@ fn a_tailscale_that_is_not_running_is_said_before_any_address() {
     assert_eq!(ts.asked(), "status --json\n");
 }
 
+/// Each of these is refused before an address is printed, with what was wrong.
+#[cfg(unix)]
+#[test]
+fn a_tailscale_that_answers_badly_is_named() {
+    let h = gardened();
+    let ts = Tailscale::fake(&h, "exit 1", "{}");
+    let script = std::fs::read_to_string(&ts.bin).unwrap();
+    let status = r#"'status --json') echo '{"BackendState":"Running","Self":{"DNSName":"desk.tail1.ts.net."}}' ;;"#;
+    let cases = [
+        (
+            status.replace("desk.tail1.ts.net.", "desk."),
+            "gave this computer no name",
+        ),
+        (
+            status.replace("desk.tail1.ts.net.", "desk..ts.net."),
+            "gave this computer no name",
+        ),
+        (
+            "'status --json') echo 'logged out'; exit 1 ;;".to_string(),
+            "failed: logged out",
+        ),
+    ];
+    let refused = |bin: &str, said: &str| {
+        let out = h
+            .brain()
+            .args(["remote", "on", "--tailscale"])
+            .env("BRAIN_TAILSCALE", bin)
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && err.contains(said), "{said}: {err}");
+        assert!(out.stdout.is_empty(), "no address is announced");
+    };
+    for (answer, said) in cases {
+        std::fs::write(&ts.bin, script.replace(status, &answer)).unwrap();
+        refused(&ts.bin, said);
+    }
+    std::fs::write(&ts.bin, script.replace("echo '{}'", "echo '[1]'")).unwrap();
+    refused(&ts.bin, "did not answer in JSON");
+    refused("", "not on this computer");
+}
+
 /// A `tailscale` that does not answer is given up on, whether it hangs or leaves something it
 /// started holding its output, so brain never waits on it while the stop signals are its own.
 #[cfg(unix)]

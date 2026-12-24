@@ -125,21 +125,32 @@ pub fn on(dirs: &Dirs, on: On) -> anyhow::Result<()> {
             port,
         ))))
         .with_context(|| format!("listening on 127.0.0.1:{port}"))?;
+    if let Some(ts) = &tailscale {
+        ts.idle()?;
+    }
     // Listened for before there is a child, so no signal ends brain and leaves it.
     let stop = {
         let _in_runtime = runtime.enter();
         brain_platform::stop::asked()?
     };
     let port = listener.local_addr()?.port();
+    let forwards = if tailscale.is_some() {
+        "Tailscale Funnel"
+    } else {
+        "your tunnel"
+    };
     let mut funnel = tailscale.map(|ts| ts.start(port)).transpose()?;
     // No claim that it answers there: whether the tunnel carries it is not known here.
-    println!("brain's address is {}", app.resource);
-    println!(
-        "It listens on http://{}, where your tunnel forwards.",
+    // Written, never printed: a closed standard output must not panic with a Funnel up.
+    let mut out = std::io::stdout();
+    let _ = writeln!(out, "brain's address is {}", app.resource);
+    let _ = writeln!(
+        out,
+        "It listens on http://{}, where {forwards} forwards.",
         listener.local_addr()?
     );
-    println!("Stop with Ctrl-C or brain remote off.");
-    let _ = std::io::stdout().flush();
+    let _ = writeln!(out, "Stop with Ctrl-C or brain remote off.");
+    let _ = out.flush();
     let served = runtime.block_on(serve(&listener, app, &dirs.data, stop, funnel.as_mut()));
     // Before a word is printed: the terminal may be what closed.
     let left = funnel.and_then(Funnel::end);
@@ -199,7 +210,13 @@ struct Tailscale(PathBuf);
 impl Tailscale {
     fn find() -> anyhow::Result<Tailscale> {
         if let Some(named) = std::env::var_os("BRAIN_TAILSCALE") {
-            return Ok(Tailscale(PathBuf::from(named)));
+            let named = PathBuf::from(named);
+            anyhow::ensure!(
+                named.is_file(),
+                "Tailscale is not on this computer where BRAIN_TAILSCALE says: {}",
+                named.display()
+            );
+            return Ok(Tailscale(named));
         }
         let path = std::env::var_os("PATH").unwrap_or_default();
         Self::installed(Path::new(TAILSCALE_APP), &path)
@@ -208,7 +225,7 @@ impl Tailscale {
 
     fn installed(app: &Path, path: &OsStr) -> Option<Tailscale> {
         let on_path = std::env::split_paths(path)
-            .flat_map(|dir| [dir.join("tailscale"), dir.join("tailscale.exe")]);
+            .flat_map(|dir| [dir.join("tailscale.exe"), dir.join("tailscale")]);
         std::iter::once(app.to_path_buf())
             .chain(on_path)
             .find(|p| p.is_file())
@@ -251,11 +268,12 @@ impl Tailscale {
                 .map_err(|_| late())
         };
         let (out, err) = (said(out)?, said(err)?);
+        let why = if err.trim().is_empty() { &out } else { &err };
         anyhow::ensure!(
             status.success(),
             "tailscale {} failed: {}",
             args.join(" "),
-            err.trim()
+            why.trim()
         );
         Ok(out)
     }
@@ -274,10 +292,7 @@ impl Tailscale {
             .trim_end_matches('.')
             .to_ascii_lowercase();
         anyhow::ensure!(
-            !name.is_empty()
-                && name
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b".-".contains(&b)),
+            name.contains('.') && host_ok(&name),
             "Tailscale gave this computer no name; sign in to Tailscale and turn on MagicDNS and HTTPS"
         );
         Ok(name)
@@ -285,15 +300,18 @@ impl Tailscale {
 
     /// What Serve and Funnel hold on this computer, foreground sessions included.
     fn serving(&self) -> anyhow::Result<Value> {
-        serde_json::from_str(&self.run(&["funnel", "status", "--json"])?)
-            .context("tailscale funnel status --json did not answer in JSON")
+        let said = self.run(&["funnel", "status", "--json"])?;
+        match serde_json::from_str(&said) {
+            Ok(held @ (Value::Object(_) | Value::Null)) => Ok(held),
+            _ => anyhow::bail!("tailscale funnel status --json did not answer in JSON"),
+        }
     }
 
     /// Funnel on 443, to brain's `port`, in the foreground: a child in brain's own process group,
     /// so Ctrl-C and a closed terminal reach it too, and no reboot brings it back. Its standard
     /// input is closed, so no prompt holds it; what it says is the person's to read. A Serve or
     /// Funnel already there is left alone.
-    fn start(self, port: u16) -> anyhow::Result<Funnel> {
+    fn idle(&self) -> anyhow::Result<()> {
         let held = self.serving()?;
         let busy = held.as_object().is_some_and(|o| {
             o.values().any(|v| {
@@ -305,6 +323,10 @@ impl Tailscale {
             !busy,
             "Tailscale already serves something on this computer, which brain leaves alone. If it is not yours, a tailscale funnel <port> process an earlier brain remote on left may hold it: end that process. Or name a tunnel of your own with --url"
         );
+        Ok(())
+    }
+
+    fn start(self, port: u16) -> anyhow::Result<Funnel> {
         let child = Command::new(&self.0)
             .args(["funnel", &port.to_string()])
             .stdin(Stdio::null())
