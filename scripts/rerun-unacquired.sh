@@ -130,6 +130,8 @@ while read -r run attempt event branch from _; do
     ! gh run rerun "$run" --failed -R "$GITHUB_REPOSITORY" || exit "$failed"
   done
   failed=1
+  # The last try may still land: the next run must see it before it takes the Mac.
+  sleep 60
 done <<OF
 $dropped
 OF

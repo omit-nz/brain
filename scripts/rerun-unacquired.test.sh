@@ -71,9 +71,12 @@ case $path in
 esac
 jq -r "$filter" "$reply"
 STUB
+# What "late" holds appears after the fifth sleep: a rerun that lands after the last try.
 cat >"$work/sleep" <<'STUB'
 #!/bin/sh
-echo "$1" >>"$(dirname "$0")/slept"
+here=$(dirname "$0")
+echo "$1" >>"$here/slept"
+[ ! -f "$here/late" ] || [ "$(wc -l <"$here/slept")" -lt 5 ] || mv "$here/late" "$here/runs.json"
 STUB
 chmod +x "$work/gh" "$work/sleep"
 
@@ -88,7 +91,7 @@ printf '[{"message":"%s"}]' "$lost" >"$work/said.7"
 printf '[{"message":"%s"}]' "$lost" >"$work/said.12"
 printf '[{"message":"%s"}]' "$lost" >"$work/said.13"
 
-# 1, 2, 6 and 7 lost their runner, 3 failed, 4 was cancelled unexplained, 5 ran and quotes the lost words.
+# 1, 2, 6, 7, 12 and 13 lost their runner, 3 failed, 4 was cancelled unexplained, 5 ran and quotes the lost words.
 job() {
   case $1 in
     1 | 2) echo "{\"id\":$1,\"status\":\"completed\",\"conclusion\":\"cancelled\",\"runner_name\":\"\"}" ;;
@@ -348,6 +351,8 @@ rm "$work/refusals"
 listed "$(ci_run 77)" "$(ci_run 66 completed cancelled 1 c)"
 echo 66 >"$work/stuck"
 reruns "a run GitHub always refuses does not block the next" "66 66 66 66 66 77" 1
+printf '%s\n' "$(ci_run 77)" "$(ci_run 66 queued '' 2 c)" | jq -s '{workflow_runs: .}' >"$work/late"
+reruns "a rerun that lands after the last try holds the next" "66 66 66 66 66" 1
 
 [ "$failed" = 0 ] || exit 1
 echo ok
