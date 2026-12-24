@@ -261,6 +261,24 @@ fn another_host_or_origin_is_refused_on_every_path() {
     assert_eq!(r.status(), 200);
 }
 
+/// A header named twice is not judged by its first value alone.
+#[test]
+fn a_second_host_or_origin_is_not_passed_over() {
+    let h = gardened();
+    let s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
+    for twice in [
+        "host: 127.0.0.1\r\nhost: rebound.example\r\n",
+        "host: 127.0.0.1\r\norigin: https://brain.example\r\norigin: https://elsewhere.example\r\n",
+        "host: 127.0.0.1:99999\r\n",
+    ] {
+        let raw = format!(
+            "GET /.well-known/oauth-protected-resource HTTP/1.1\r\n{twice}connection: close\r\n\r\n"
+        );
+        let back = s.raw(&raw, Duration::from_secs(10));
+        assert!(back.starts_with("HTTP/1.1 403"), "{twice}: {back}");
+    }
+}
+
 /// The 33rd connection is closed unanswered, and a body that stalls is cut off in time, so the
 /// connections it held come back.
 #[test]
@@ -528,6 +546,10 @@ fn off_asks_again_where_its_stop_was_removed() {
         stop.is_file()
     };
     assert!(written());
+    // Written once: a stop that is there is left alone.
+    let first = std::fs::metadata(&stop).unwrap().modified().unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(std::fs::metadata(&stop).unwrap().modified().unwrap(), first);
     std::fs::remove_file(&stop).unwrap();
     assert!(written(), "not asked again");
     drop(held);

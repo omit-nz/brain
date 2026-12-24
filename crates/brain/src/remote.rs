@@ -114,8 +114,10 @@ pub fn off(dirs: &Dirs) -> anyhow::Result<String> {
                 Instant::now() < until,
                 "brain remote did not stop within 10 seconds; stop it where it runs"
             );
-            // Each time round: an `on` that has just taken the lock removes what it finds.
-            write_atomic(&dirs.data, Path::new(STOP), b"stop\n", Privacy::Private)?;
+            // Looked at each time round: an `on` that has just taken the lock removes what it finds.
+            if !dirs.data.join(STOP).is_file() {
+                write_atomic(&dirs.data, Path::new(STOP), b"stop\n", Privacy::Private)?;
+            }
             std::thread::sleep(Duration::from_millis(50));
         }
         "brain is no longer reachable remotely."
@@ -143,19 +145,28 @@ fn origin_host(url: &str) -> anyhow::Result<String> {
     let host = rest.strip_suffix('/').unwrap_or(rest).to_ascii_lowercase();
     let host = host.strip_suffix(":443").unwrap_or(&host).to_string();
     anyhow::ensure!(
-        !host.is_empty()
-            && host
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b".-".contains(&b)),
+        host_ok(&host),
         "the address must be https:// and a host name only, with no port, path or query (claude.ai reaches port 443 alone)"
     );
     Ok(host)
 }
 
+/// A host name: labels of letters, digits and `-`, none empty and none led or ended by `-`.
+fn host_ok(name: &str) -> bool {
+    name.split('.').all(|label| {
+        !label.is_empty()
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    })
+}
+
 /// The name a `Host` header gives, without its port.
 fn host_name(host: &str) -> &str {
     match host.rsplit_once(':') {
-        Some((name, port)) if port.bytes().all(|b| b.is_ascii_digit()) => name,
+        Some((name, port)) if port.parse::<u16>().is_ok() => name,
         _ => host,
     }
 }
@@ -170,6 +181,17 @@ struct App {
 }
 
 type Body = BoxBody<Bytes, Infallible>;
+
+/// The one value of a header: `Some(None)` where it is not sent, and `None` where it is sent twice
+/// or is not text, since judging the first of two would let the second pass unread.
+fn only<B>(req: &Request<B>, name: header::HeaderName) -> Option<Option<&str>> {
+    let mut all = req.headers().get_all(name).iter();
+    match (all.next(), all.next()) {
+        (None, _) => Some(None),
+        (Some(one), None) => one.to_str().ok().map(Some),
+        _ => None,
+    }
+}
 
 fn reply(status: StatusCode, content_type: &str, body: impl Into<Bytes>) -> Response<Body> {
     let mut r = Response::new(Full::new(body.into()).boxed());
@@ -243,11 +265,7 @@ impl App {
     /// The request names the public host or this computer, so a page that rebinds a name of its
     /// own to `127.0.0.1` reaches nothing.
     fn host_allowed<B>(&self, req: &Request<B>) -> bool {
-        let named = req
-            .headers()
-            .get(header::HOST)
-            .and_then(|h| h.to_str().ok());
-        named.is_some_and(|h| {
+        only(req, header::HOST).flatten().is_some_and(|h| {
             let name = host_name(h);
             self.hosts.iter().any(|a| a.eq_ignore_ascii_case(name))
         })
@@ -255,12 +273,9 @@ impl App {
 
     /// A browser's Origin, when one is sent, is one this server allows.
     fn origin_allowed<B>(&self, req: &Request<B>) -> bool {
-        match req.headers().get(header::ORIGIN) {
-            None => true,
-            Some(o) => o
-                .to_str()
-                .is_ok_and(|o| self.origins.iter().any(|a| a.eq_ignore_ascii_case(o))),
-        }
+        only(req, header::ORIGIN).is_some_and(|sent| {
+            sent.is_none_or(|o| self.origins.iter().any(|a| a.eq_ignore_ascii_case(o)))
+        })
     }
 
     async fn route(self: Arc<Self>, req: Request<Incoming>) -> Response<Body> {
@@ -456,6 +471,12 @@ mod tests {
             "https://a.example/?k=v",
             "https://user@a.example",
             "https://",
+            "https://.",
+            "https://..",
+            "https://a..b",
+            "https://a.example.",
+            "https://-a.example",
+            "https://a-.example",
         ] {
             assert!(origin_host(bad).is_err(), "{bad}");
         }
