@@ -342,6 +342,28 @@ impl SwappableEmbedder {
     }
 }
 
+/// `gpu`'s vectors for `texts`, or why they are not to be used.
+fn answer(
+    gpu: &dyn EmbeddingProvider,
+    texts: &[String],
+    dim: usize,
+) -> anyhow::Result<Vec<Vec<f32>>> {
+    // A panic on the daemon's loop would end it, and the next start would bind the same GPU.
+    let vectors = panic::catch_unwind(AssertUnwindSafe(|| gpu.embed_batch(texts)))
+        .map_err(|_| anyhow!("it panicked"))??;
+    let usable = vectors.iter().all(|v| {
+        let norm: f32 = v.iter().map(|x| x * x).sum();
+        v.len() == dim && norm.is_finite() && norm > 0.0
+    });
+    anyhow::ensure!(
+        usable && vectors.len() == texts.len(),
+        "its {} vectors for {} texts have the wrong count, width or length",
+        vectors.len(),
+        texts.len()
+    );
+    Ok(vectors)
+}
+
 impl EmbeddingProvider for SwappableEmbedder {
     /// A call the GPU fails or panics on, or answers with what is no vector, is the CPU's to
     /// answer, and takes the GPU out if the CPU can: texts neither takes say nothing against the
@@ -351,20 +373,16 @@ impl EmbeddingProvider for SwappableEmbedder {
         let Some((gpu, backend)) = self.current() else {
             return self.cpu.embed_batch(texts);
         };
-        // A panic on the daemon's loop would end it, and the next start would bind the same GPU.
-        if let Ok(Ok(vectors)) = panic::catch_unwind(AssertUnwindSafe(|| gpu.embed_batch(texts)))
-            && vectors.len() == texts.len()
-            && vectors.iter().all(|v| {
-                let norm: f32 = v.iter().map(|x| x * x).sum();
-                v.len() == self.cpu.config().dim && norm.is_finite() && norm > 0.0
-            })
-        {
-            return Ok(vectors);
-        }
+        let why = match answer(&*gpu, texts, self.cpu.config().dim) {
+            Ok(vectors) => return Ok(vectors),
+            Err(why) => why,
+        };
         let vectors = self.cpu.embed_batch(texts)?;
         let mut slot = self.gpu.write().unwrap_or_else(PoisonError::into_inner);
         if slot.take_if(|(held, _)| Arc::ptr_eq(held, &gpu)).is_some() {
-            eprintln!("embedding is back on the CPU: the {backend} embedder failed a call");
+            eprintln!(
+                "embedding is back on the CPU: the {backend} embedder failed a call: {why:#}"
+            );
         }
         Ok(vectors)
     }
@@ -671,6 +689,19 @@ mod embedder_tests {
         let slot = with_gpu(&cpu, &gpu);
         assert!(ask(&slot).is_err());
         assert_eq!(slot.backend(), "gpu");
+    }
+
+    /// The line that says the GPU was given up is all there is to tell a lost device from a bad
+    /// vector on a computer we do not have.
+    #[test]
+    fn a_gpu_embedder_that_is_given_up_says_what_it_did() {
+        let texts = ["a".to_string()];
+        let why = |vector: Option<&[f32]>| {
+            format!("{:#}", answer(&*says(vector), &texts, 2).unwrap_err())
+        };
+        assert!(why(None).contains("made to fail"), "{}", why(None));
+        let empty = why(Some(&[0.0, 0.0]));
+        assert!(empty.contains("1 vectors for 1 texts"), "{empty}");
     }
 
     #[test]
