@@ -1630,8 +1630,8 @@ fn search(
     Ok(())
 }
 
-/// A page's posts as lines: time, author and title, what overtook it, then the body indented. A
-/// post that overtook another on the page shows its id, or its path with none, before its title.
+/// A page's posts as lines: time, author, id and title, what overtook it, then the body indented.
+/// A post with no id shows its path when it overtook another on the page.
 fn post_lines(page: &room::Page) -> Vec<String> {
     let marks = room::overtaken(&page.posts.iter().collect::<Vec<_>>());
     let named: HashSet<&str> = marks.values().map(String::as_str).collect();
@@ -1642,7 +1642,7 @@ fn post_lines(page: &room::Page) -> Vec<String> {
                 let kind = m
                     .kind
                     .map_or(String::new(), |k| format!("[{}]  ", k.name()));
-                let id = if named.contains(m.id.as_str()) {
+                let id = if !m.id.is_empty() {
                     format!("[id {}]  ", m.id)
                 } else if named.contains(p.rel.as_str()) {
                     format!("[path {}]  ", p.rel)

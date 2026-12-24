@@ -261,24 +261,21 @@ fn titles(out: &str) -> Vec<String> {
 #[test]
 fn read_shows_the_last_posts_newest_last_and_marks_none_seen() {
     let h = home();
-    for (i, t) in ["A", "B", "C"].iter().enumerate() {
-        room(
+    let ids = ["A", "B", "C"].iter().enumerate().map(|(i, t)| {
+        post_id(
             &h,
             &format!("2026-11-26T08:00:0{i}Z"),
-            &[
-                "post",
-                &format!("{t} body"),
-                "--title",
-                t,
-                "--as",
-                "manager",
-            ],
-        );
-    }
+            &[&format!("{t} body"), "--title", t, "--as", "manager"],
+        )
+    });
+    let ids: Vec<String> = ids.collect();
     let out = room(&h, T, &["read", "--last", "2"]);
     assert_eq!(titles(&out), ["B", "C"], "{out}");
     assert!(
-        out.contains("2026-11-26T08:00:01Z  manager [unstamped]  B\n    B body\n"),
+        out.contains(&format!(
+            "2026-11-26T08:00:01Z  manager [unstamped]  [id {}]  B\n    B body\n",
+            ids[1]
+        )),
         "{out}"
     );
     assert!(out.contains("1 older not shown"), "{out}");
@@ -298,24 +295,20 @@ fn read_shows_the_last_posts_newest_last_and_marks_none_seen() {
 #[test]
 fn new_shows_each_post_once_per_reader() {
     let h = home();
-    room(
-        &h,
-        T,
-        &["post", "a body", "--title", "A", "--as", "manager"],
-    );
-    room(
-        &h,
-        "2026-11-26T08:00:01Z",
-        &["post", "b body", "--title", "B"],
-    );
+    let a = post_id(&h, T, &["a body", "--title", "A", "--as", "manager"]);
+    let b = post_id(&h, "2026-11-26T08:00:01Z", &["b body", "--title", "B"]);
     let out = room(&h, T, &["new", "--as", "manager"]);
     assert_eq!(titles(&out), ["A", "B"], "{out}");
     assert!(
-        out.contains("2026-11-26T08:00:00Z  manager [unstamped]  A\n    a body\n"),
+        out.contains(&format!(
+            "2026-11-26T08:00:00Z  manager [unstamped]  [id {a}]  A\n    a body\n"
+        )),
         "{out}"
     );
     assert!(
-        out.contains("2026-11-26T08:00:01Z  riley [unstamped]  B\n"),
+        out.contains(&format!(
+            "2026-11-26T08:00:01Z  riley [unstamped]  [id {b}]  B\n"
+        )),
         "{out}"
     );
     assert_eq!(
@@ -1035,7 +1028,7 @@ fn an_unknown_kind_is_refused_at_post_and_read_as_an_ask() {
     )
     .unwrap();
     let shown = room(&h, T, &["read"]);
-    assert!(shown.contains("  w [unstamped]  Odd"), "{shown}");
+    assert!(shown.contains("  w [unstamped]  [id a]  Odd"), "{shown}");
 }
 
 #[test]
@@ -1462,10 +1455,13 @@ fn a_name_with_an_invisible_character_is_refused() {
 #[test]
 fn read_shows_the_session_beside_the_author_and_unstamped_where_there_is_none() {
     let h = home();
-    room_in(&h, SESSION, T, &["post", "signed", "--as", "manager"]);
+    let signed = room_in(&h, SESSION, T, &["post", "signed", "--as", "manager"]);
+    let signed = String::from_utf8(signed.stdout).unwrap();
+    let id = signed.lines().next().unwrap();
     put_post(&h, "20261126T080001Z-old.md", "written before stamps");
     let out = room(&h, T, &["read"]);
-    assert!(out.contains("manager [0a1b2c3d]  signed"), "{out}");
+    let line = format!("manager [0a1b2c3d]  [id {id}]  signed");
+    assert!(out.contains(&line), "{out}");
     assert!(out.contains("[unstamped]"), "{out}");
 }
 
@@ -1485,8 +1481,11 @@ fn room_post_stdin_reads_the_text() {
         "Release go\nship it tonight\n",
     );
     assert!(out.status.success(), "{out:?}");
+    let id = String::from_utf8(out.stdout).unwrap();
+    let id = id.lines().next().unwrap();
     let shown = room(&h, T, &["read", "--room", "lane-bo"]);
-    assert!(shown.contains("bo [unstamped]  Release go"), "{shown}");
+    let line = format!("bo [unstamped]  [id {id}]  Release go");
+    assert!(shown.contains(&line), "{shown}");
     assert!(shown.contains("ship it tonight"), "{shown}");
 }
 
@@ -1641,7 +1640,7 @@ fn replaced_plan_is_shown_overtaken_in_room_read() {
     assert_eq!(
         room(&h, T1, &["read"]),
         format!(
-            "2026-11-26T08:00:00Z  ana [unstamped]  plan one\n  overtaken by {b}\n    plan one\n\
+            "2026-11-26T08:00:00Z  ana [unstamped]  [id {a}]  plan one\n  overtaken by {b}\n    plan one\n\
              2026-11-26T08:01:00Z  ana [unstamped]  [id {b}]  plan two\n    plan two\n"
         )
     );
@@ -1881,26 +1880,25 @@ fn a_post_and_its_replacement_new_together_are_marked_as_read_marks_them() {
 }
 
 #[test]
-fn the_post_a_mark_names_shows_that_id() {
+fn room_read_and_new_print_each_post_id() {
     let h = home();
     let a = post_id(&h, T, &["plan one", "--as", "ana"]);
     let ask = ["plan two", "--as", "ana", "--kind", "ask", "--replaces", &a];
     let b = post_id(&h, T1, &ask);
-    room(&h, T2, &["post", "lunch", "--as", "ana"]);
-    for args in [&["read"][..], &["new", "--as", "bo"]] {
-        let shown = room(&h, T2, args);
-        assert!(
-            shown.contains(&format!("\n  overtaken by {b}\n")),
-            "{shown}"
-        );
-        let own = format!("  ana [unstamped]  [id {b}]  [ask]  plan two\n");
-        assert!(shown.contains(&own), "{args:?}: {shown}");
-        // No mark names the other two, so neither shows an id.
-        assert_eq!(shown.matches("[id ").count(), 1, "{args:?}: {shown}");
-    }
-    // Without the post it replaces beside it, no mark names it.
+    let c = post_id(&h, T2, &["lunch", "--as", "ana"]);
+    let last_two = format!(
+        "2026-11-26T08:01:00Z  ana [unstamped]  [id {b}]  [ask]  plan two\n    plan two\n\
+         2026-11-26T08:02:00Z  ana [unstamped]  [id {c}]  lunch\n    lunch\n"
+    );
+    let all = format!(
+        "2026-11-26T08:00:00Z  ana [unstamped]  [id {a}]  plan one\n  overtaken by {b}\n    plan one\n\
+         {last_two}"
+    );
+    assert_eq!(room(&h, T2, &["read"]), all);
+    assert_eq!(room(&h, T2, &["new", "--as", "bo"]), all);
+    // A post shows its id with no mark to name it.
     let last = room(&h, T2, &["read", "--last", "2"]);
-    assert!(last.contains("plan two") && !last.contains(&b), "{last}");
+    assert_eq!(last, format!("{last_two}1 older not shown\n"));
 }
 
 #[test]
@@ -2039,7 +2037,7 @@ fn a_post_with_no_id_is_named_by_its_path() {
     assert_eq!(shown.matches("[path ").count(), 1, "{shown}");
 }
 
-/// Ordinary posts, one written by hand, as `room read` and `room_read` have always given them.
+/// Ordinary posts, one written by hand with no id, as `room read` and `room_read` give them.
 #[test]
 fn room_read_without_supersedes_is_unchanged() {
     let h = home();
@@ -2054,9 +2052,9 @@ fn room_read_without_supersedes_is_unchanged() {
     );
     assert_eq!(
         room(&h, T2, &["read"]),
-        "2026-11-26T08:00:00Z  ana [unstamped]  [status]  Plan one\n    first\n    \n    second\n\
+        "2026-11-26T08:00:00Z  ana [unstamped]  [id 0195f2e0-0000-7000-8000-000000000001]  [status]  Plan one\n    first\n    \n    second\n\
          2026-11-26T08:01:00Z   [unstamped]  by hand\n    by hand\n\
-         2026-11-26T08:02:00Z  bo [0a1b2c3d]  Plan three\n    words\n"
+         2026-11-26T08:02:00Z  bo [0a1b2c3d]  [id 0195f2e0-0000-7000-8000-000000000003]  Plan three\n    words\n"
     );
     let (text, _) = super::mcp::Mcp::start(&h).text("room_read", serde_json::json!({}));
     assert_eq!(
