@@ -312,7 +312,7 @@ impl App {
         if let Err((status, said)) = read(body, BODY).await {
             return closing(status, said);
         }
-        // Built only for a method that is sent it.
+        // Not built for a refused method.
         let metadata: fn(&App) -> Value = match parts.uri.path() {
             "/.well-known/oauth-protected-resource"
             | "/.well-known/oauth-protected-resource/mcp" => App::metadata_resource,

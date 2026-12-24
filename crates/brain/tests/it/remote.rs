@@ -3,7 +3,7 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::process::{Child, Stdio};
+use std::process::{Child, ChildStdout, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -523,6 +523,28 @@ impl Drop for Reaped {
     }
 }
 
+/// What `brain` printed up to the ready line, and the rest of its output; 30 s at most.
+fn until_ready(brain: &mut Reaped) -> (String, BufReader<ChildStdout>) {
+    let mut out = BufReader::new(brain.0.stdout.take().unwrap());
+    let (to, from) = mpsc::channel();
+    std::thread::spawn(move || {
+        let (mut line, mut said) = (String::new(), String::new());
+        while !line.starts_with(READY) {
+            line.clear();
+            if out.read_line(&mut line).unwrap_or(0) == 0 {
+                break;
+            }
+            said.push_str(&line);
+        }
+        let _ = to.send((line.starts_with(READY), said, out));
+    });
+    let (ready, said, out) = from
+        .recv_timeout(Duration::from_secs(30))
+        .expect("no ready line in 30 s");
+    assert!(ready, "{said}");
+    (said, out)
+}
+
 /// What the tunnel forwards to is said, a port the system picked included.
 #[test]
 fn the_port_brain_listens_on_is_said() {
@@ -534,13 +556,7 @@ fn the_port_brain_listens_on_is_said() {
             .spawn()
             .unwrap(),
     );
-    let mut out = BufReader::new(brain.0.stdout.take().unwrap());
-    let (mut line, mut said) = (String::new(), String::new());
-    while !line.starts_with(READY) {
-        line.clear();
-        assert!(out.read_line(&mut line).unwrap() > 0, "{said}");
-        said.push_str(&line);
-    }
+    let (said, _out) = until_ready(&mut brain);
     let at = said
         .lines()
         .find_map(|l| l.strip_prefix("It listens on http://127.0.0.1:"));
@@ -566,12 +582,7 @@ fn an_output_closed_while_it_serves_does_not_fail_the_stop() {
             .spawn()
             .unwrap(),
     );
-    let mut out = BufReader::new(brain.0.stdout.take().unwrap());
-    let mut line = String::new();
-    while !line.starts_with(READY) {
-        line.clear();
-        assert!(out.read_line(&mut line).unwrap() > 0);
-    }
+    let (_, out) = until_ready(&mut brain);
     drop(out);
     h.run(&["remote", "off"]);
     let ended = brain.0.wait().unwrap();
@@ -657,7 +668,7 @@ fn off_asks_again_where_its_stop_was_removed() {
     let held = brain_platform::fs::Lock::try_acquire(&data.join("remote.lock"))
         .unwrap()
         .unwrap();
-    let mut off = h.command().args(["remote", "off"]).spawn().unwrap();
+    let mut off = Reaped(h.command().args(["remote", "off"]).spawn().unwrap());
     let stop = data.join("remote.stop");
     let written = || {
         let until = Instant::now() + Duration::from_secs(5);
@@ -674,7 +685,7 @@ fn off_asks_again_where_its_stop_was_removed() {
     std::fs::remove_file(&stop).unwrap();
     assert!(written(), "not asked again");
     drop(held);
-    assert!(off.wait().unwrap().success());
+    assert!(off.0.wait().unwrap().success());
 }
 
 #[test]
