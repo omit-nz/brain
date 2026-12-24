@@ -307,10 +307,7 @@ impl Tailscale {
         }
     }
 
-    /// Funnel on 443, to brain's `port`, in the foreground: a child in brain's own process group,
-    /// so Ctrl-C and a closed terminal reach it too, and no reboot brings it back. Its standard
-    /// input is closed, so no prompt holds it; what it says is the person's to read. A Serve or
-    /// Funnel already there is left alone.
+    /// A Serve or Funnel already there is left alone.
     fn idle(&self) -> anyhow::Result<()> {
         let held = self.serving()?;
         let busy = held.as_object().is_some_and(|o| {
@@ -326,6 +323,9 @@ impl Tailscale {
         Ok(())
     }
 
+    /// Funnel on 443, to brain's `port`, in the foreground: a child in brain's own process group,
+    /// so Ctrl-C and a closed terminal reach it too, and no reboot brings it back. Its standard
+    /// input is closed, so no prompt holds it; what it says is the person's to read.
     fn start(self, port: u16) -> anyhow::Result<Funnel> {
         let child = Command::new(&self.0)
             .args(["funnel", &port.to_string()])
