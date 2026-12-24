@@ -1694,6 +1694,31 @@ fn replaced_twice_marks_both_older() {
     assert!(shown.contains("plan three"), "{shown}");
 }
 
+/// A post from no known session may be an agent's, so the person's own name replaces no more.
+#[test]
+fn only_a_post_by_the_same_author_marks_the_one_it_replaces() {
+    let h = home();
+    let a = post_id(&h, T, &["plan one", "--as", "ana"]);
+    let b = post_id(
+        &h,
+        T1,
+        &["plan two", "--as", "Ana [c4e2a9]", "--replaces", &a],
+    );
+    // Later, so either would be the one named if it counted.
+    post_id(&h, T2, &["not hers", "--as", "bo", "--replaces", &a]);
+    post_id(&h, T2, &["nor this", "--replaces", &a]);
+    let shown = room(&h, T2, &["read"]);
+    let mark = format!("  plan one\n  overtaken by {b}\n");
+    assert!(shown.contains(&mark), "{shown}");
+    assert_eq!(shown.matches("overtaken by").count(), 1, "{shown}");
+    let mut m = super::mcp::Mcp::start(&h);
+    let (text, err) = m.text("room_read", serde_json::json!({}));
+    assert!(!err, "{text}");
+    let mark = format!(" title=\"plan one\" overtaken_by=\"{b}\">");
+    assert!(text.contains(&mark), "{text}");
+    assert_eq!(text.matches("overtaken_by").count(), 1, "{text}");
+}
+
 #[test]
 fn addressee_copies_carry_supersedes() {
     let h = home();
@@ -1828,7 +1853,7 @@ fn replaces_takes_only_an_id_the_mark_will_match() {
     let b = post_id(
         &h,
         "2026-11-26T12:01:00Z",
-        &["plan two", "--replaces", &bare],
+        &["plan two", "--as", "ana", "--replaces", &bare],
     );
     let shown = room(&h, T, &["read"]);
     assert!(
@@ -1906,7 +1931,8 @@ fn the_post_a_mark_names_shows_that_id() {
 #[test]
 fn a_watch_marks_a_post_only_beside_the_one_that_replaced_it() {
     let h = home();
-    let a = post_id(&h, T, &["plan one", "--as", "ana", "--kind", "ask"]);
+    let one = ["plan one", "--as", "bo [c4e2a9]", "--kind", "ask"];
+    let a = post_id(&h, T, &one);
     let two = ["plan two", "--as", "bo", "--kind", "status", "--replaces"];
     let b = post_id(&h, T1, &[&two[..], &[&a]].concat());
     let heard = |args: &[&str]| {
@@ -2071,11 +2097,16 @@ fn room_read_without_supersedes_is_unchanged() {
 /// A vault of two notes and two posts about one subject, the second post with `extra` in its
 /// frontmatter, searched with rooms: each hit's path, snippet and marks, in order.
 fn searched(extra: &str) -> Vec<String> {
+    found_in(&quinces("ana", extra))
+}
+
+/// The vault `searched` searches, its second post by `author`.
+fn quinces(author: &str, extra: &str) -> Home {
     let h = home();
-    let post = |n: u32, extra: &str, text: &str| {
+    let post = |n: u32, author: &str, extra: &str, text: &str| {
         h.put(
             &format!("rooms/squads/20261126T080{n}00Z-plan.md"),
-            &format!("---\nid: 0195f2e0-0000-7000-8000-00000000000{n}\nauthor: ana\nposted: 2026-11-26T08:0{n}:00Z\ntitle: Plan {n}\n{extra}---\n{text}\n"),
+            &format!("---\nid: 0195f2e0-0000-7000-8000-00000000000{n}\nauthor: {author}\nposted: 2026-11-26T08:0{n}:00Z\ntitle: Plan {n}\n{extra}---\n{text}\n"),
         );
     };
     h.put(
@@ -2083,9 +2114,13 @@ fn searched(extra: &str) -> Vec<String> {
         "---\ndate: 2026-11-20\n---\nthe quince orchard is pruned\n",
     );
     h.put("kiln.md", "---\ndate: 2026-11-21\n---\nthe kiln is hot\n");
-    post(1, "", "prune the quince on Monday");
-    post(2, extra, "prune the quince on Friday");
+    post(1, "ana", "", "prune the quince on Monday");
+    post(2, author, extra, "prune the quince on Friday");
     h.run(&["--now", T2, "index"]);
+    h
+}
+
+fn found_in(h: &Home) -> Vec<String> {
     let found = h.json(&["--now", T2, "search", "--json", "--rooms", "quince"]);
     ["hits", "near"]
         .iter()
@@ -2110,6 +2145,23 @@ fn search_with_rooms_shows_overtaken_post() {
         old.contains(" \"rooms/squads/20261126T080200Z-plan.md\" "),
         "{hits:?}"
     );
+}
+
+#[test]
+fn search_with_rooms_does_not_mark_another_authors_post() {
+    let h = quinces("bo", "supersedes: 0195f2e0-0000-7000-8000-000000000001\n");
+    let hits = found_in(&h);
+    assert!(
+        hits.iter().any(|x| x.contains("080200Z-plan.md")),
+        "{hits:?}"
+    );
+    for hit in &hits {
+        assert!(hit.contains(" null "), "{hits:?}");
+    }
+    let args = serde_json::json!({"query": "quince", "include_rooms": true});
+    let (text, err) = super::mcp::Mcp::start(&h).text("search_my_brain", args);
+    assert!(!err && text.contains("080200Z-plan.md"), "{text}");
+    assert!(!text.contains("overtaken_by"), "{text}");
 }
 
 #[test]

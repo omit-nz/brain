@@ -841,8 +841,8 @@ struct RoomPostArgs {
     /// Open a reminder to yourself with "For <your name>".
     #[serde(skip_serializing_if = "Option::is_none")]
     at: Option<String>,
-    /// The id of an earlier post in this room that this one replaces: room_read and room_new
-    /// then show that post with overtaken_by.
+    /// The id of an earlier post in this room, by the same author, that this one replaces:
+    /// room_read and room_new then show that post with overtaken_by.
     #[serde(
         skip_serializing_if = "Option::is_none",
         serialize_with = "calls::counted_if_given"
@@ -1049,7 +1049,7 @@ impl Call<'_> {
         let started = std::time::Instant::now();
         let (vault, _) = self.current()?;
         // Notes that are not private never have a session's words beside them.
-        let (found, past) = {
+        let (mut found, past) = {
             let index = self.index_of(&vault)?;
             if matches!(scope, Scope::SharedOnly) && index.shared_folder()?.is_none() {
                 return Ok(NOTHING_SHARED.into());
@@ -1061,6 +1061,7 @@ impl Call<'_> {
                 || state.past(query),
             )?
         };
+        room::unmark_other_authors(&vault, &mut found);
         let ms = started.elapsed().as_millis();
         let gap = usage::searched(&self.activity, &*self.clock, self.door, query, &found, ms);
         // A save lands in the inbox, which a shared-only search may never read.

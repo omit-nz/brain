@@ -1088,7 +1088,7 @@ fn held_post_keeps_replaces_and_old_held_file_still_parses() {
     let h = home();
     let out = ok(&h, &["room", "post", "plan one", "--as", "ana"]);
     let old = out.lines().next().unwrap();
-    let id = hold(&h, "plan two", T1, &["--replaces", old]);
+    let id = hold(&h, "plan two", T1, &["--as", "ana", "--replaces", old]);
     let name = format!("{id}.json");
     assert_eq!(held_json(&h, &name)["replaces"], old);
     // As a brain from before `replaces` wrote it.
@@ -1117,7 +1117,7 @@ fn a_held_post_overtakes_a_replacement_posted_while_it_waited() {
     let h = home();
     let out = ok(&h, &["room", "post", "plan one", "--as", "ana"]);
     let old = out.lines().next().unwrap();
-    let id = hold(&h, "plan three", T1, &["--replaces", old]);
+    let id = hold(&h, "plan three", T1, &["--as", "ana", "--replaces", old]);
     let two = ["room", "post", "plan two", "--as", "ana", "--replaces", old];
     ok_in(&h, UTC, "2026-11-26T08:30:00Z", &two);
     let mut d = daemon_at(&h, DUE, &[]);
