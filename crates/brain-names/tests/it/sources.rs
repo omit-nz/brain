@@ -424,6 +424,10 @@ fn a_folder_inside_a_repo_is_not_that_repo() {
     fs::create_dir_all(repo.join("inner")).unwrap();
     h.toml(&from_git(&repo.join("inner"), "main", "names.txt"));
     assert_eq!(failures(h.load(&[], None)).len(), 1);
+    for inside in [".git/objects", ".git/refs"] {
+        h.toml(&from_git(&repo.join(inside), "main", "names.txt"));
+        assert_eq!(failures(h.load(&[], None)).len(), 1, "{inside}");
+    }
 }
 
 #[test]

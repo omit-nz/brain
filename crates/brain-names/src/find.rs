@@ -42,7 +42,7 @@ impl Gap {
         match self {
             Gap::Signs => (!breaks).then_some(Gap::Signs),
             _ if breaks => Some(Gap::Break),
-            Gap::Break if matches!(c, '+' | '-') => Some(Gap::Break),
+            Gap::Break | Gap::LineStart if matches!(c, '+' | '-') => Some(Gap::Break),
             Gap::Break | Gap::LineStart if quotes => Some(Gap::LineStart),
             Gap::Break | Gap::LineStart | Gap::Wrapped => joins.then_some(Gap::Wrapped),
             Gap::Open if joins => Some(Gap::Open),
@@ -205,6 +205,9 @@ pub(crate) mod tests {
                 "Zorblat\n-> Widgets",
                 "++# Zorblat\n++# Widgets",
                 "Zorblat\n--> Widgets",
+                " +# Zorblat\n +# Widgets",
+                "Zorblat\n -> Widgets",
+                "> +# Zorblat\n> +# Widgets",
             ],
             &[
                 "\"Zorblat\",\n\"Widgets\"",

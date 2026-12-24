@@ -7,6 +7,7 @@ use unicode_normalization::UnicodeNormalization;
 use crate::find::Edge;
 use crate::fold::{Folded, UNSEEN, variants};
 use crate::list::{Names, Unusable};
+use crate::sources::not_a_stand_in;
 use crate::{SEPARATOR, SEPARATORS};
 
 /// What may stand against either end of a name: nothing that carries a word on.
@@ -51,6 +52,7 @@ pub struct Listed {
 
 impl Listed {
     pub fn from_list(text: &str) -> Result<Listed, &'static str> {
+        not_a_stand_in(text)?;
         let old = matcher(text)?;
         let new = match Names::from_list(text) {
             Ok(names) => Some(names),
@@ -223,6 +225,11 @@ mod tests {
     }
 
     /// The newer rule has no limit, and its answer does not clear the older one's error.
+    #[test]
+    fn a_stored_form_is_no_names_list() {
+        assert!(unusable("$ANSIBLE_VAULT;1.1;AES256\n00\n").is_some());
+    }
+
     #[test]
     fn a_list_0_13_0_could_not_compile_is_still_an_error() {
         let long = "ab ".repeat(200_000);

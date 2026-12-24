@@ -59,8 +59,19 @@ pub(crate) enum NoCommit {
 /// The commit `rev` names in `repo`.
 pub(crate) fn commit(repo: &Path, rev: &str) -> Result<String, NoCommit> {
     // git looks above a folder that is no repo, and would read the one it finds there.
-    let top = git(repo, &["rev-parse", "--show-prefix"])
-        .is_some_and(|prefix| prefix.trim_ascii().is_empty());
+    // Inside its git folder the prefix is empty too: a bare repo is read from its own top alone.
+    let asked = [
+        "rev-parse",
+        "--is-inside-work-tree",
+        "--git-dir",
+        "--show-prefix",
+    ];
+    let top = git(repo, &asked).is_some_and(|out| {
+        let out = String::from_utf8_lossy(&out);
+        let mut lines = out.lines();
+        let (tree, dir) = (lines.next(), lines.next());
+        (tree == Some("true") || dir == Some(".")) && lines.all(str::is_empty)
+    });
     if rev.starts_with('-') || !top {
         return Err(NoCommit::Missing);
     }

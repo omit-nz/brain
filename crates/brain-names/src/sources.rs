@@ -174,13 +174,19 @@ pub fn load(wanted: &Wanted) -> anyhow::Result<Vec<Source>> {
 fn add(names: &mut Names, bytes: Vec<u8>) -> Result<(), &'static str> {
     let text = String::from_utf8(bytes).map_err(|_| UNREADABLE)?;
     // Its own three lines would be read as names, and none of the list's.
-    if STAND_INS.iter().any(|start| text.starts_with(start)) {
-        return Err(STAND_IN);
-    }
+    not_a_stand_in(&text)?;
     names.add_list(&text).map_err(|why| match why {
         Unusable::NoEntry => NO_ENTRY,
         Unusable::Nul => NUL,
     })
+}
+
+/// Refuses a stored form that stands in for a list.
+pub(crate) fn not_a_stand_in(text: &str) -> Result<(), &'static str> {
+    if STAND_INS.iter().any(|start| text.starts_with(start)) {
+        return Err(STAND_IN);
+    }
+    Ok(())
 }
 
 /// Where the `*` part of `parts` is, if it has one.
