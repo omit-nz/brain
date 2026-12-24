@@ -115,7 +115,7 @@ pub fn on(dirs: &Dirs, on: On) -> anyhow::Result<()> {
     for r in &on.redirects {
         anyhow::ensure!(
             redirect_allowed(r),
-            "{r} is not an https address an app can be sent back to: it needs a host name, and only the characters a URI path takes, with no user name, query, #, ;, comma or single quote"
+            "{r} is not an https address an app can be sent back to: it needs a host name, a port from 1 to 65535 if it names one, and only the characters a URI path takes, with no user name, query, #, ;, comma or single quote"
         );
         if !redirects.contains(r) {
             redirects.push(r.clone());
@@ -483,21 +483,34 @@ fn redirect_allowed(url: &str) -> bool {
     origin_of(url).is_some()
         && host_ok(name.strip_suffix('.').unwrap_or(name))
         && at.is_none_or(port)
+        // A `%` leads two hex digits, or the policy takes no source from it.
+        && url.split('%').skip(1).all(|after| {
+            after
+                .get(..2)
+                .is_some_and(|two| two.bytes().all(|b| b.is_ascii_hexdigit()))
+        })
         && url
             .bytes()
             .all(|b| b.is_ascii_graphic() && !b"?#;,'\"<>\\^`{|}[]".contains(&b))
 }
 
 /// A host name: labels of letters, digits and `-`, none empty and none led or ended by `-`.
+/// One that ends in a number is read by a browser as an IPv4 address, so it must be one in full.
 fn host_ok(name: &str) -> bool {
-    name.split('.').all(|label| {
-        !label.is_empty()
-            && !label.starts_with('-')
-            && !label.ends_with('-')
-            && label
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-    })
+    let last = name.rsplit('.').next().unwrap_or(name);
+    let number = match last.strip_prefix("0x").or_else(|| last.strip_prefix("0X")) {
+        Some(hex) => hex.bytes().all(|b| b.is_ascii_hexdigit()),
+        None => !last.is_empty() && last.bytes().all(|b| b.is_ascii_digit()),
+    };
+    (!number || name.parse::<Ipv4Addr>().is_ok())
+        && name.split('.').all(|label| {
+            !label.is_empty()
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
 }
 
 /// The name a `Host` header gives, without its port.
@@ -919,10 +932,20 @@ mod tests {
         assert!(redirect_allowed("https://app.example:8443/oauth/callback"));
         assert!(redirect_allowed("https://app.example:65535/cb"));
         assert!(redirect_allowed("https://app.example.:443/cb"));
+        assert!(redirect_allowed("https://127.0.0.1:8443/cb"));
+        assert!(redirect_allowed("https://1.app.example/c%20d%2Fe"));
         let refused = [
             "http://app.example/cb",
             "https:///cb",
             "https://:443/cb",
+            "https://127.1/cb",
+            "https://2130706433/cb",
+            "https://0x7f.0.0.1/cb",
+            "https://app.0x1f/cb",
+            "https://127.0.0.1../cb",
+            "https://app.example/c%zz",
+            "https://app.example/c%2",
+            "https://app.example/c%",
             "https://*.example/cb",
             "https://[::1]:8443/cb",
             "https://[foo]/cb",

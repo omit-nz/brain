@@ -1143,7 +1143,9 @@ fn another_apps_redirect_is_allowed_only_once_named() {
         .output()
         .unwrap();
     assert!(!out.status.success());
-    assert!(String::from_utf8_lossy(&out.stderr).contains("not an https address"));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("not an https address"), "{err}");
+    assert!(err.contains("a port from 1 to 65535"), "{err}");
 }
 
 /// Each sign-in step takes twenty a minute, in all, and then says how long to wait.
@@ -1220,7 +1222,7 @@ fn an_apps_name_is_shown_as_text() {
 fn an_apps_name_shows_only_what_can_be_read() {
     let h = gardened();
     let s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
-    let unseen = "\u{ad}\u{61c}\u{200b}\u{200f}\u{202a}\u{202e}\u{2060}\u{2066}\u{2069}\u{206f}\u{feff}\u{34f}\u{115f}\u{1160}\u{180e}\u{2800}\u{3164}\u{ffa0}\u{e0000}\u{e0041}\u{e007f}";
+    let unseen = "\u{ad}\u{61c}\u{200b}\u{200f}\u{202a}\u{202e}\u{2060}\u{2066}\u{2069}\u{206f}\u{feff}\u{34f}\u{115f}\u{1160}\u{180e}\u{2800}\u{3164}\u{ffa0}\u{e0000}\u{e0041}\u{e007f}\u{fff0}\u{fff8}\u{1bca0}\u{1bca3}\u{1d173}\u{1d17a}\u{e0080}\u{e00ff}\u{e01f0}\u{e0fff}";
     let alone = [
         "\u{34f}",
         "\u{180e}",
@@ -1233,6 +1235,7 @@ fn an_apps_name_shows_only_what_can_be_read() {
         "\u{180f}",
         "\u{fe0f}",
         "\u{e0100}",
+        "\u{1d173}",
     ];
     let padded = format!("{}Claude", " ".repeat(60));
     for (given, shown) in alone.map(|c| (c.to_string(), "an app")).into_iter().chain([
