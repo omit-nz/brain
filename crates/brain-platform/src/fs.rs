@@ -957,6 +957,14 @@ mod tests {
     }
 
     /// A rename Windows denies for a moment (see `persist_new`) is waited out and lands.
+    /// Everywhere but Windows, where a refusal may pass, and of no other error.
+    #[test]
+    fn only_a_refusal_off_windows_is_for_good() {
+        let denied = ErrorKind::PermissionDenied.into();
+        assert_eq!(denied_for_good(&denied), !cfg!(windows));
+        assert!(!denied_for_good(&ErrorKind::NotFound.into()));
+    }
+
     #[test]
     fn a_rename_denied_for_a_moment_is_tried_again() {
         let root = tempfile::tempdir().unwrap();

@@ -207,12 +207,16 @@ fn open<T>(
 fn lasts(e: &Error) -> bool {
     match e {
         Error::Link(_) | Error::Newer(_) => true,
-        // No folder to hold it, no plain file in its place, or a disk that takes no writes.
+        // No folder to hold it or a file in the folder's place, no plain file in its own place, or
+        // a disk that takes no writes.
         Error::Io(e) => {
             denied_for_good(e)
                 || matches!(
                     e.kind(),
-                    ErrorKind::NotFound | ErrorKind::InvalidInput | ErrorKind::ReadOnlyFilesystem
+                    ErrorKind::NotFound
+                        | ErrorKind::NotADirectory
+                        | ErrorKind::InvalidInput
+                        | ErrorKind::ReadOnlyFilesystem
                 )
         }
         Error::Sqlite(e) => matches!(
@@ -309,7 +313,7 @@ mod tests {
 
     use serde_json::json;
 
-    use super::{AGAIN, Error, PAUSE, Records, denied_for_good, lasts, open};
+    use super::{AGAIN, Error, PAUSE, Records, Store, TRACES, denied_for_good, lasts, open};
 
     /// An error that waiting may cure.
     fn passing() -> Error {
@@ -373,6 +377,7 @@ mod tests {
             Error::Link("traces.db".into()),
             Error::Newer(99),
             io(ErrorKind::NotFound),
+            io(ErrorKind::NotADirectory),
             io(ErrorKind::InvalidInput),
             io(ErrorKind::ReadOnlyFilesystem),
             sqlite(rusqlite::ffi::SQLITE_NOTADB),
@@ -390,14 +395,40 @@ mod tests {
         ] {
             assert!(!lasts(&e), "{e}");
         }
+        // Which way that goes on each system is held in `brain-platform`.
         let denied = ErrorKind::PermissionDenied;
         assert_eq!(lasts(&io(denied)), denied_for_good(&denied.into()));
     }
 
+    /// A plain file in the data folder's place stays one, so its store is tried once.
+    #[test]
+    fn a_file_in_the_data_folders_place_is_not_tried_again() {
+        // A plain file every run has.
+        let file = std::env::current_exe().unwrap();
+        let mut tries = 0;
+        let shut = open(&file.join(TRACES), &mut false, |path| {
+            tries += 1;
+            Store::open(path)
+        });
+        assert!(shut.is_err());
+        assert_eq!(tries, 1);
+    }
+
+    /// Set for the child by the test that starts it. Without it the child does nothing, so a run
+    /// of every ignored test keeps its panic hook and its process.
+    const CHILD: &str = "BRAIN_TEST_CLOSED_STDERR";
+
+    /// How the child exits when no record panicked: no code a test run ends with by itself, so a
+    /// child that ran no test is not taken for one.
+    const NO_PANIC: i32 = 42;
+
     /// The server a quit client leaves: exits 3 if a record that cannot be written panicked.
     #[test]
-    #[ignore]
+    #[ignore = "run by a_record_that_fails_with_stderr_closed_does_not_panic"]
     fn a_closed_stderr_child() {
+        if std::env::var_os(CHILD).is_none() {
+            return;
+        }
         static PANICKED: AtomicBool = AtomicBool::new(false);
         // Until the other end of stderr is closed.
         io::stdin().read_to_end(&mut Vec::new()).unwrap();
@@ -410,7 +441,7 @@ mod tests {
         std::process::exit(if PANICKED.load(Ordering::SeqCst) {
             3
         } else {
-            0
+            NO_PANIC
         });
     }
 
@@ -419,6 +450,7 @@ mod tests {
         let mut child = Command::new(std::env::current_exe().unwrap())
             .args(["calls::tests::a_closed_stderr_child", "--exact"])
             .args(["--ignored", "--nocapture"])
+            .env(CHILD, "1")
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
@@ -426,6 +458,6 @@ mod tests {
             .unwrap();
         drop(child.stderr.take());
         drop(child.stdin.take());
-        assert_eq!(child.wait().unwrap().code(), Some(0));
+        assert_eq!(child.wait().unwrap().code(), Some(NO_PANIC));
     }
 }
