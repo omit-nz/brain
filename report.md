@@ -1,10 +1,10 @@
-# Report: draft spec for folding notes
+# Report: fold notes spec, narrowed
 
-- Wrote `docs/omit/specs/2026-12-24-fold-notes-design.md`, with the settled leans written in. Smallest first version: 24 hours, a guess.
-- Checked on a debug build of `3e94022`, word search only, made-up notes: three sources are marked, an edited source stays marked, one with no id loses its mark when renamed, a correction leaves the fold unmarked, undo clears the marks, `due` still lists folded notes.
-- Differs from the earlier report: `visibility: private` is always written, even when every source is shared; sources must match on what they disclose and on floor, not on folder place.
-- Added: a `fold: true` line, so undo and the `no-ai` rule know a fold; undo refuses a fold that a later fold took in; a source tagged `no-ai` later holds back every fold built on it.
-- Not settled: when `due` stops asking about the old notes, how a fold is kept from chat, and whether `fold: true` or a row in `brain.db` marks a fold. Each has a lean in the spec.
-- Not checked: search with the models (they could not be fetched here), the seven-day lost notice (read in the code, not run), the length of the server instructions, and the parked sweep's results.
-- Pull request 379 is still an open draft. I read its description and part of its diff, and did not run it.
-- The `brain-repo-rules` rules tests pass. The full test suite was not run, since no code changed.
+- Rewrote `docs/omit/specs/2026-12-24-fold-notes-design.md` to one group, one and the same fact, only on request. New total: 13 hours, a guess, down from 24.
+- brain takes no new text: the fold carries the newest note's words, and the preview shows every other note whole. So the number and date check, the drafted text and folds of folds went to the later list, with the offer, the sweep and the line in `correct`.
+- The AI tool proposes that notes say one fact, the person decides, and brain checks only what a program can.
+- Kept: every privacy rule, preview and yes, old files untouched, undo. The one later change that needs code is a source gaining `no-ai`.
+- Added: the shared floor must be the save folder's too; the `no-ai` rule follows a source that was moved or removed; undo refuses a corrected fold; the fold takes its newest source's date, and no `owner` or `review`.
+- Checked by hand-writing folds on a debug build of this branch, word search only: all sources marked, undo clears the marks with no lost notice, and undoing a corrected fold put the old notes above the correction. The `brain-repo-rules` tests pass; the full suite was not run, since no code changed.
+- To confirm: I read "one fact" strictly, so a value that changed is two facts and goes to `correct`.
+- Not settled: when `due` stops asking about old notes, keeping a fold from chat, `fold: true` or a store row. Pull request 379 is still open and was not run.
