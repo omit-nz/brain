@@ -427,7 +427,12 @@ fn host_ok(name: &str) -> bool {
 /// The name a `Host` header gives, without its port.
 fn host_name(host: &str) -> &str {
     match host.rsplit_once(':') {
-        Some((name, port)) if port.parse::<u16>().is_ok() => name,
+        Some((name, port))
+            if port.bytes().all(|b| b.is_ascii_digit())
+                && (port.is_empty() || port.parse::<u16>().is_ok()) =>
+        {
+            name
+        }
         _ => host,
     }
 }
