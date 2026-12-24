@@ -2687,6 +2687,49 @@ fn a_set_aside_file_that_cannot_be_read_is_taken_for_no_reset() {
     start(&f);
 
     assert!(words(&f).contains(&"the wombat said since".to_string()));
+    // The person is told, and once.
+    let said = format!(
+        "SELECT value FROM meta WHERE key = 'notice.{}'",
+        store::LEGACY_UNREADABLE
+    );
+    let told = brain_column(&f, &said);
+    assert!(
+        told.len() == 1 && told[0].contains("run `brain transcripts reset` again"),
+        "{told:?}"
+    );
+    f.store()
+        .execute("DELETE FROM meta WHERE key LIKE 'notice.%'", [])
+        .unwrap();
+    go_back(&f);
+    start(&f);
+    let told = brain_column(&f, &said);
+    assert!(told.iter().all(|t| !t.contains("set-aside")), "{told:?}");
+}
+
+/// One that brain cannot open may be any release's: the start stops until it can tell.
+#[cfg(unix)]
+#[test]
+fn a_set_aside_file_that_cannot_be_opened_stops_the_start() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = upgraded_and_read_since();
+    go_back(&f);
+    reset_on_the_earlier_release(&f, crate::today());
+    let name = format!("transcripts-set-aside-{}-1.db", crate::today());
+    let aside = data_file(&f, &name);
+    fs::set_permissions(&aside, fs::Permissions::from_mode(0o000)).unwrap();
+
+    let done = start_at(f.data.path(), &f.vault());
+    fs::set_permissions(&aside, fs::Permissions::from_mode(0o600)).unwrap();
+
+    let Err(e) = done else {
+        panic!("started without telling");
+    };
+    let said = format!("{e:#}");
+    assert!(said.contains(&name), "{said}");
+    assert!(
+        said.contains("move it out of the data folder and keep it"),
+        "{said}"
+    );
 }
 
 /// Starting this release again, with no coming forward, honours a reset made on the earlier one,
@@ -2724,6 +2767,53 @@ fn starting_again_after_going_back_leaves_a_reset_from_before_the_upgrade() {
     start(&f);
 
     assert_eq!(words(&f), ["the after said since"]);
+}
+
+/// A reset already honoured takes nothing more when the person later goes back and comes
+/// forward, though the record that comes forward is new.
+#[test]
+fn coming_forward_takes_nothing_more_for_a_reset_already_honoured() {
+    for before_the_upgrade in [false, true] {
+        let f = if before_the_upgrade {
+            let f = Fixture::new();
+            released(&f, "0.9.0");
+            reset_on_the_earlier_release(&f, crate::today());
+            start(&f);
+            f
+        } else {
+            let f = upgraded_and_read_since();
+            go_back(&f);
+            reset_on_the_earlier_release(&f, crate::today());
+            start(&f);
+            f
+        };
+        say_since(&f, "after", 3);
+        go_back(&f);
+        come_forward(&f);
+
+        start(&f);
+
+        assert!(
+            words(&f).contains(&"the after said since".to_string()),
+            "reset before the upgrade: {before_the_upgrade}"
+        );
+    }
+}
+
+/// With no `transcripts.db` left, the newest copy of it is from before the reset too.
+#[test]
+fn coming_forward_with_no_store_brings_back_nothing_reset() {
+    let f = upgraded_and_read_since();
+    go_back(&f);
+    reset_on_the_earlier_release(&f, crate::today());
+    for end in ["", "-wal", "-shm"] {
+        let _ = fs::remove_file(data_file(&f, &format!("{}{end}", files::TRANSCRIPTS)));
+    }
+    come_forward(&f);
+
+    start(&f);
+
+    assert_eq!(words(&f), [""; 0]);
 }
 
 /// The newest copy left of a `transcripts.db` that cannot be read is from before the reset.

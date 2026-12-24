@@ -306,8 +306,13 @@ fn fold(
     if !all_read {
         shut(&tx)?;
     }
-    let store_unreadable = unreadable.iter().any(|l| l.file == files::TRANSCRIPTS);
-    sessions::honour_earlier_resets(&tx, data, upgraded, store_unreadable)?;
+    // Unreadable, or gone from a record that is new: the copy taken next is an older one.
+    let older_copy = unreadable.iter().any(|l| l.file == files::TRANSCRIPTS)
+        || (new
+            && !sources
+                .iter()
+                .any(|(l, lock)| l.file == files::TRANSCRIPTS && lock.is_some()));
+    sessions::honour_earlier_resets(&tx, data, upgraded, older_copy)?;
     let today = now.to_zoned(TimeZone::system()).date();
     let lost = gone
         || (upgraded && new)
