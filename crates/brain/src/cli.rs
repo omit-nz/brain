@@ -2302,6 +2302,7 @@ fn status_with_no_record(
     config: &Config,
     as_json: bool,
     retrying: bool,
+    (aside, aside_lines): (&[String], &[String]),
 ) -> anyhow::Result<()> {
     let why = if retrying {
         "brain has not finished updating its record of your notes".into()
@@ -2310,19 +2311,24 @@ fn status_with_no_record(
     };
     let version = env!("CARGO_PKG_VERSION");
     if as_json {
+        let daemon = daemon::running(dirs);
         let v = json!({
-            "daemon": !retrying && daemon::running(dirs),
-            "daemon_retrying": retrying,
+            "daemon": daemon,
+            "daemon_retrying": !daemon && daemon::alive(dirs),
             "index": why,
+            "setup_unreadable": aside,
             "vault": config.vault,
             "version": version,
         });
         println!("{}", serde_json::to_string_pretty(&v)?);
     } else {
-        let text = format!(
+        let mut text = format!(
             "brain {version}, vault {}\n{why}\n{DAEMON_RETRYING}",
             config.vault.display()
         );
+        for line in aside_lines {
+            text = format!("{text}\n{line}");
+        }
         println!("{}", terminal(&text));
     }
     Ok(())
@@ -2358,7 +2364,8 @@ fn status(
             if !retrying && !as_json {
                 return Err(e);
             }
-            return status_with_no_record(dirs, &config, as_json, retrying);
+            let aside = (&aside[..], &aside_lines[..]);
+            return status_with_no_record(dirs, &config, as_json, retrying, aside);
         }
         idx => idx?,
     };

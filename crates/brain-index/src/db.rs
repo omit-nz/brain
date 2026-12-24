@@ -436,13 +436,22 @@ fn check(path: &Path, pragma: &str) -> rusqlite::Result<String> {
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let conn = open_file(path, flags)?;
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
-    conn.query_row(pragma, [], |r| r.get(0))
+    conn.query_row(pragma, [], first_text)
+}
+
+/// The first column as text, whatever bytes a damaged name in it holds.
+pub(crate) fn first_text(row: &rusqlite::Row<'_>) -> rusqlite::Result<String> {
+    Ok(String::from_utf8_lossy(row.get_ref(0)?.as_bytes()?).into_owned())
 }
 
 /// A database another release wrote, opened to read only: `None` when it is not there.
 pub fn open_read_only(path: &Path) -> anyhow::Result<Option<Connection>> {
-    if !path.is_file() {
-        return Ok(None);
+    match std::fs::metadata(path) {
+        Ok(found) if found.is_file() => {}
+        Ok(_) => return Ok(None),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        // It may hold anything.
+        Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
     }
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     opened(open_file(path, flags), path).map(Some)
@@ -580,12 +589,16 @@ fn beside(to: &Path, write: impl FnOnce(&Path) -> anyhow::Result<()>) -> anyhow:
     let (dir, name) = (tmp.parent().unwrap_or(Path::new(".")), tmp.file_name());
     remove(&tmp)?;
     ensure_private_file(dir, Path::new(name.context("a database path has a name")?))?;
-    if let Err(e) = write(&tmp) {
-        let _ = remove(&tmp);
-        return Err(e);
+    let placed = write(&tmp).and_then(|()| Ok(replace_file(&tmp, to)?));
+    if placed.is_err() {
+        // The failure is the one to say.
+        for end in ["", "-wal", "-shm", "-journal"] {
+            let mut left = tmp.as_os_str().to_owned();
+            left.push(end);
+            let _ = remove(Path::new(&left));
+        }
     }
-    replace_file(&tmp, to)?;
-    Ok(())
+    placed
 }
 
 /// Removes the migration copies of `path` written before this process started, half ones too:
@@ -928,6 +941,31 @@ mod tests {
 
         let left: Vec<_> = std::fs::read_dir(dir.path()).unwrap().collect();
         assert!(left.is_empty(), "{left:?}");
+    }
+
+    /// Nor one that cannot be put in place, nor what SQLite left beside one half written.
+    #[test]
+    fn a_copy_that_cannot_be_placed_leaves_no_file_beside() {
+        let dir = tempfile::tempdir().unwrap();
+        // A folder with something in it, which no rename replaces.
+        let to = dir.path().join("copy.db");
+        brain_platform::fs::create_dir_private(&to).unwrap();
+        ensure_private_file(&to, Path::new("kept")).unwrap();
+
+        assert!(beside(&to, |_| Ok(())).is_err());
+        let half = beside(&dir.path().join("other.db"), |tmp| {
+            let mut log = tmp.file_name().context("a name")?.to_owned();
+            log.push("-journal");
+            ensure_private_file(dir.path(), Path::new(&log))?;
+            anyhow::bail!("cut short")
+        });
+        assert!(half.is_err());
+
+        let left: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(left, ["copy.db"]);
     }
 
     #[test]

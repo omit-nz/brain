@@ -91,7 +91,7 @@ pub fn ready_with(
     // read would otherwise refuse every start. SQLite makes a log in its file's mode, so a look
     // at a read-only file would leave one no later start could write.
     for name in [files::BRAIN, files::CACHE].into_iter().chain(fold::NAMES) {
-        for end in ["", "-wal", "-shm"] {
+        for end in ["", "-wal", "-shm", "-journal"] {
             let path = at(&format!("{name}{end}"));
             tighten_private_file(&path)
                 .with_context(|| format!("making {} owner-only", path.display()))?;
