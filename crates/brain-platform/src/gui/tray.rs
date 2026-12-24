@@ -2,7 +2,7 @@
 //! and none on Linux, where the StatusNotifierItem backend has its own thread.
 
 use std::io;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use global_hotkey::GlobalHotKeyManager;
 use tray_icon::menu::{
@@ -54,7 +54,7 @@ fn turn(
     hotkey::press(hotkey::states(), app);
     let step = app.tick();
     act(
-        follow(key, app, step, hotkey::grab),
+        follow(key, app, step, Instant::now(), hotkey::grab),
         |menu| {
             icon.set_menu(Some(Box::new(build(&menu)?)));
             Ok(())
@@ -63,15 +63,20 @@ fn turn(
     )
 }
 
-/// Has `key` follow what `app` wants after `step`, taking it by `grab`. When the key was asked for,
-/// the step becomes the menu that says how that went.
+/// Has `key` follow what `app` wants after `step`, taking it by `grab`. When asking gave a new
+/// answer, the step becomes the menu that says it. A step that quits or shows a face is left as it
+/// is, and the key waits for the next turn.
 pub fn follow<M>(
     key: &mut Key<M>,
     app: &mut dyn App,
     step: Step,
+    now: Instant,
     grab: impl FnOnce() -> (Shortcut, Option<M>),
 ) -> Step {
-    let Some(shortcut) = key.follow(app.wants_shortcut(), grab) else {
+    if matches!(step, Step::Quit | Step::Face(_)) {
+        return step;
+    }
+    let Some(shortcut) = key.follow(app.wants_shortcut(), now, grab) else {
         return step;
     };
     app.shortcut(shortcut);

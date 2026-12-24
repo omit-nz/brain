@@ -2,6 +2,7 @@ mod binary;
 mod clicks;
 mod installed;
 mod repeats;
+mod retry;
 mod shortcut;
 
 use std::cell::RefCell;

@@ -1,6 +1,7 @@
 //! The one shortcut that works from any app, to mark this moment.
 
 use std::ffi::OsString;
+use std::time::{Duration, Instant};
 
 use global_hotkey::hotkey::{Code, HotKey, Modifiers};
 use global_hotkey::{Error, GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
@@ -18,6 +19,9 @@ pub enum Shortcut {
     /// This session cannot deliver it, so it was not asked for.
     Skipped,
 }
+
+/// How long until a key that another app holds is asked for again.
+const RETRY: Duration = Duration::from_secs(10);
 
 /// The key, as a person reads it.
 pub const KEYS: &str = if cfg!(target_os = "macos") {
@@ -57,8 +61,12 @@ pub fn claim<M>(
     match make().and_then(|made| register(&made, key()).map(|()| made)) {
         Ok(made) => (Shortcut::Held, Some(made)),
         Err(e) => {
-            eprintln!("{KEYS}: {e}");
-            (refusal(&e), None)
+            let refused = refusal(&e);
+            // A taken key is tried again and again, and the menu already says all there is.
+            if refused != Shortcut::Taken {
+                eprintln!("{KEYS}: {e}");
+            }
+            (refused, None)
         }
     }
 }
@@ -73,7 +81,8 @@ pub fn refusal(error: &Error) -> Shortcut {
 
 /// The key while it is wanted. `M` holds it, and dropping that gives it back to the system.
 pub struct Key<M> {
-    wanted: bool,
+    /// How the last ask went and when, while the key is wanted.
+    asked: Option<(Shortcut, Instant)>,
     _held: Option<M>,
 }
 
@@ -81,29 +90,33 @@ impl<M> Key<M> {
     #[allow(clippy::new_without_default)] // the derive would ask it of `M` too
     pub fn new() -> Key<M> {
         Key {
-            wanted: false,
+            asked: None,
             _held: None,
         }
     }
 
-    /// Takes the key by `grab` once it is wanted, and lets it go once it is not. Says how asking
-    /// went, when it asked.
+    /// Takes the key by `grab` once it is wanted, and lets it go once it is not. A key another app
+    /// holds is asked for again every `RETRY`. Says how asking went when the answer is a new one.
     pub fn follow(
         &mut self,
         wanted: bool,
+        now: Instant,
         grab: impl FnOnce() -> (Shortcut, Option<M>),
     ) -> Option<Shortcut> {
-        if wanted == self.wanted {
-            return None;
-        }
-        self.wanted = wanted;
-        self._held = None;
         if !wanted {
+            *self = Key::new();
             return None;
         }
+        if let Some((last, at)) = self.asked
+            && (last != Shortcut::Taken || now.duration_since(at) < RETRY)
+        {
+            return None;
+        }
+        let last = self.asked.map(|(last, _)| last);
         let (shortcut, held) = grab();
+        self.asked = Some((shortcut, now));
         self._held = held;
-        Some(shortcut)
+        (last != Some(shortcut)).then_some(shortcut)
     }
 }
 

@@ -76,6 +76,9 @@ pub struct Tray {
     updates: Receiver<Update>,
     /// Dropped with the tray, which ends the host's thread.
     _watching: Sender<()>,
+    /// The last menu taken, with no word of the shortcut.
+    read: Vec<Entry>,
+    /// What the host was last given, or nothing once a click may have changed what it draws.
     shown: Vec<Entry>,
     /// The last menu read, until a tick has room to show it.
     unshown: Option<Vec<Entry>>,
@@ -148,6 +151,7 @@ impl Tray {
             finished: Vec::new(),
             updates,
             _watching: watching,
+            read: shown.clone(),
             shown,
             unshown: None,
             can_mark: false,
@@ -209,11 +213,8 @@ impl App for Tray {
     }
 
     fn shortcut(&mut self, shortcut: Shortcut) {
-        if self.shortcut.is_none() {
-            self.shortcut = Some(shortcut);
-            let shown = std::mem::take(&mut self.shown);
-            self.shown = self.noted(shown);
-        }
+        self.shortcut = Some(shortcut);
+        self.shown = self.noted(self.read.clone());
     }
 
     fn pressed(&mut self) {
@@ -267,7 +268,8 @@ impl App for Tray {
         if !self.can_mark {
             self.shortcut = None;
         }
-        let menu = self.noted(menu);
+        self.read = menu;
+        let menu = self.noted(self.read.clone());
         if menu == self.shown {
             return Step::Stay;
         }

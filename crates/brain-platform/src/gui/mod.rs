@@ -50,7 +50,8 @@ pub trait App {
     fn menu(&self) -> &[Entry];
     /// Whether the shortcut should be held now. Changes only in a `tick` that shows a menu.
     fn wants_shortcut(&self) -> bool;
-    /// Told how asking for the shortcut went, each time it comes to be wanted.
+    /// Told how asking for the shortcut went, each time it comes to be wanted, and again when a
+    /// later try answers otherwise.
     fn shortcut(&mut self, shortcut: Shortcut);
     /// A person pressed the shortcut; must not block.
     fn pressed(&mut self);

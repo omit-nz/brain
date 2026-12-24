@@ -262,7 +262,7 @@ fn the_shortcut_is_wanted_only_while_screen_context_is_on() {
 fn next_menu(tray: &mut Tray, key: &mut Key<()>, asked: &mut usize) -> String {
     wait(tray, "no menu was shown", |tray| {
         let step = tray.tick();
-        let step = follow(key, tray, step, || {
+        let step = follow(key, tray, step, Instant::now(), || {
             *asked += 1;
             (Shortcut::Taken, None)
         });
@@ -324,9 +324,13 @@ fn a_key_newly_wanted_does_not_hold_back_quitting() {
     let (brain, mut tray, _held) = unshown(stub("on\n"));
     click_and_wait(brain, &mut tray, "tray off");
     let step = tray.tick();
-    let step = follow(&mut Key::<()>::new(), &mut tray, step, || {
-        (Shortcut::Taken, None)
-    });
+    let step = follow(
+        &mut Key::<()>::new(),
+        &mut tray,
+        step,
+        Instant::now(),
+        || (Shortcut::Taken, None),
+    );
     assert!(matches!(step, Step::Quit));
 }
 
