@@ -14,8 +14,11 @@ profile="$HOME/.zprofile"
 path_line='export PATH="$HOME/.local/bin:$PATH" # added by brain.pkg'
 # A PATH line with an entry that is the person's own ~/.local/bin, as a profile spells it: ~ outside
 # quotes, $HOME or ${HOME} outside single ones, or the home's own path. Not a longer name, another
-# folder's .local/bin, a comment or a later command.
-sets='^[[:space:]]*(export[[:space:]]+)?PATH='
+# folder's .local/bin, a comment or a later command. Not an indented line either: it may be inside an
+# `if` that is not true here, and a folder on the PATH twice does no harm, where one left off does.
+sets='^(export[[:space:]]+)?PATH='
+# A PATH set for one command only: PATH=, its value to the end of the word, then another word.
+once='^PATH=([^\"'"'"'[:space:];&|]|\\.|"[^"]*"|'"'[^']*'"')*[[:space:]]+[^[:space:]#;&|]'
 # The entry ends at a closing quote or not, then a colon, a semicolon, a space or the line's end.
 ends='/\.local/bin/?["'"'"']?([:;[:space:]]|$)'
 home=$(printf '%s' "${HOME%/}" | LC_ALL=C sed 's/[][\.*^$+?(){}|]/\\&/g')
@@ -30,7 +33,7 @@ if ! (
   fi
   if [ -f "$profile" ] && {
     grep -Fq '# added by brain.pkg' "$profile" ||
-      grep -Eq -e "$tilde" -e "$named" -e "$whole" "$profile"
+      LC_ALL=C grep -Ev "$once" "$profile" | grep -Eq -e "$tilde" -e "$named" -e "$whole"
   }; then
     exit 0
   fi

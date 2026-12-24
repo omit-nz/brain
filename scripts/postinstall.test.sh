@@ -136,6 +136,42 @@ for line in 'export PATH="$PATH:$HOME/.local/binaries"' 'export PATH="$PATH:$HOM
   rm -rf "$home"
 done
 
+# A line that sets the PATH only sometimes: inside an `if`, or for one command.
+# shellcheck disable=SC2016
+for line in '  export PATH="$HOME/.local/bin:$PATH"' '	PATH=~/.local/bin:$PATH' "  export PATH=\"@HOME@/.local/bin:\$PATH\""; do
+  home=$(mktemp -d)
+  line=$(printf '%s' "$line" | sed "s|@HOME@|$home|")
+  printf 'if [ "$(uname)" = none ]; then\n%s\nfi\n' "$line" >"$home/.zprofile"
+  run
+  check "in an if, $line: the PATH line is added" "$(count "$home/.zprofile")" 1
+  rm -rf "$home"
+done
+# shellcheck disable=SC2016
+for line in 'PATH="$HOME/.local/bin:$PATH" some-command' 'PATH=~/.local/bin:$PATH some-command "a;b"' \
+  'PATH="$PATH:$HOME/.local/bin" some-command "a b"' 'PATH=$PATH:"$HOME/.local/bin" ./run; ls' \
+  'PATH="/Applications/My App/bin:$HOME/.local/bin" some-command' "PATH='@HOME@/.local/bin' some-command" \
+  'PATH=/My\ App:~/.local/bin some-command'; do
+  home=$(mktemp -d)
+  line=$(printf '%s' "$line" | sed "s|@HOME@|$home|")
+  printf '%s\n' "$line" >"$home/.zprofile"
+  run
+  check "$line: the PATH line is added" "$(count "$home/.zprofile")" 1
+  rm -rf "$home"
+done
+
+# One command with a PATH of its own does not hide a line that sets it, nor does a space in a value.
+# shellcheck disable=SC2016
+for line in 'PATH="$HOME/.local/bin:$PATH" some-command\nexport PATH="$HOME/.local/bin:$PATH"' \
+  'PATH="$HOME/.local/bin:/Applications/My App/bin:$PATH"' 'PATH=/My\\ App:~/.local/bin:$PATH' \
+  'PATH="$HOME/.local/bin:$PATH" # mine' 'PATH="$HOME/.local/bin:$PATH" && export PATH'; do
+  home=$(mktemp -d)
+  # shellcheck disable=SC2059
+  printf "$line\n" >"$home/.zprofile"
+  run
+  check "$line: nothing is added" "$(count "$home/.zprofile")" 0
+  rm -rf "$home"
+done
+
 home=$(mktemp -d)
 printf 'export FOO=1\n' >"$home/.zprofile"
 chmod 444 "$home/.zprofile"
