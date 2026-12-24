@@ -726,8 +726,10 @@ impl Sessions {
         // A copy held only in a kept store is refused and scrubbed by its records too.
         if let Which::Session(session) = which {
             // Once the scrub has run there is nothing left to learn them from.
-            kept_records(&self.data, session, &mut records)
-                .context("nothing was deleted; run it again")?;
+            kept_records(&self.data, session, &mut records).context(
+                "nothing was deleted, because brain could not read a file it keeps: make it \
+                     readable or remove it, then run this again",
+            )?;
         }
         let made = now.as_millisecond();
         let removed = self.fence(|tx| {
