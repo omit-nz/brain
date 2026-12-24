@@ -2,7 +2,7 @@
 //! until the room's folder changes, so it starts nothing on a timer; a re-read every minute
 //! catches an event the operating system dropped.
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::io::{self, Write};
@@ -130,6 +130,22 @@ fn holds_mark(data: &Path, f: &Follow) -> bool {
     })
 }
 
+/// Whether brain knows a name. The readers are listed only when a verdict asks, and once a pass.
+/// A lookup that fails knows nobody, which wakes the reader and holds nothing back.
+fn lookup<'a>(vault: &'a Vault, data: &'a Path) -> impl Fn(&str) -> bool + 'a {
+    let readers = OnceCell::new();
+    let seen = RefCell::new(HashMap::new());
+    move |name| {
+        *seen
+            .borrow_mut()
+            .entry(name.to_string())
+            .or_insert_with(|| {
+                let loaded = readers.get_or_init(|| asks::Readers::load(vault, data).ok());
+                loaded.as_ref().is_some_and(|r| r.knows(data, name))
+            })
+    }
+}
+
 /// When each post a batched follow would print now is due, and when to look again at one still
 /// being written: the pass that prints may find it written.
 fn dues(
@@ -139,6 +155,7 @@ fn dues(
     pass: Pass,
     peeked: &std::collections::HashSet<PathBuf>,
     now: Timestamp,
+    known: &dyn Fn(&str) -> bool,
 ) -> Vec<Timestamp> {
     let Some(batch) = f.batch.as_ref().filter(|_| holds_mark(data, f)) else {
         return Vec::new();
@@ -162,20 +179,11 @@ fn dues(
     let Ok(page) = page else {
         return Vec::new();
     };
-    // A lookup that fails knows nobody, which wakes the reader and holds nothing back.
-    let readers = asks::Readers::load(vault, data).ok();
-    let seen = RefCell::new(HashMap::new());
-    let known = |n: &str| {
-        *seen
-            .borrow_mut()
-            .entry(n.to_string())
-            .or_insert_with(|| readers.as_ref().is_some_and(|r| r.knows(data, n)))
-    };
     let again = writing.get().then(|| now + SETTLE);
     page.posts
         .iter()
         .filter(|p| !ignored(p, pass) && !own(p, &f.reader))
-        .filter_map(|p| wake::due_at(p, &f.room, &f.reader, batch, &known))
+        .filter_map(|p| wake::due_at(p, &f.room, &f.reader, batch, known))
         .chain(again)
         .collect()
 }
@@ -653,10 +661,11 @@ pub(crate) fn hear(
         indices.sort_unstable();
         indices.dedup();
         // One gate for every batched follow: a due post in any prints what all of them hold.
+        let known = lookup(vault, data);
         let opens = wake::opens_in(
             current
                 .iter()
-                .flat_map(|f| dues(vault, data, f, pass, &peeked, clock.now())),
+                .flat_map(|f| dues(vault, data, f, pass, &peeked, clock.now(), &known)),
             clock.now(),
         );
         let shut = opens != Some(Duration::ZERO);
@@ -1143,13 +1152,15 @@ mod tests {
     use super::*;
     use brain_platform::clock::SystemClock;
 
-    #[test]
-    fn a_post_still_being_written_is_looked_at_again_once_it_settles() {
+    /// The dues of `bo`, batched at five minutes, over one post in `squads`.
+    fn dues_of(post: &[u8], prepare: impl FnOnce(&Path)) -> (Vec<Timestamp>, Timestamp) {
         let home = tempfile::tempdir().unwrap();
         let folder = home.path().join("vault/rooms/squads");
         fs::create_dir_all(&folder).unwrap();
-        fs::write(folder.join("20261126T080000Z-half.md"), [0xff, 0xfe]).unwrap();
+        fs::write(folder.join("20261126T080000Z-x.md"), post).unwrap();
+        prepare(home.path());
         let vault = Vault::open(&home.path().join("vault")).unwrap();
+        let data = home.path().join("data");
         let follow = Follow {
             room: "squads".into(),
             reader: "bo".into(),
@@ -1161,15 +1172,50 @@ mod tests {
             }),
         };
         let now = SystemClock.now();
+        let known = lookup(&vault, &data);
         let due = dues(
             &vault,
-            &home.path().join("data"),
+            &data,
             &follow,
             Pass::default(),
             &Default::default(),
             now,
+            &known,
         );
+        (due, now)
+    }
+
+    #[test]
+    fn a_post_still_being_written_is_looked_at_again_once_it_settles() {
+        let (due, now) = dues_of(&[0xff, 0xfe], |_| {});
         assert_eq!(due, [now + SETTLE]);
+    }
+
+    #[test]
+    fn a_readers_list_that_does_not_read_knows_nobody() {
+        let (due, _) = dues_of(b"For carol: x\n", |home| {
+            fs::create_dir_all(home.join("vault/rooms/lane-carol")).unwrap();
+            fs::create_dir_all(home.join("data")).unwrap();
+            fs::write(home.join("data").join(room::READERS), b"not a folder").unwrap();
+        });
+        let window: Timestamp = "2026-11-26T08:05:00Z".parse().unwrap();
+        assert_eq!(due, [window]);
+    }
+
+    #[test]
+    fn a_verdict_that_needs_no_name_lists_no_reader() {
+        asks::STAMP_READS.with(|n| n.set(0));
+        let (due, _) = dues_of(b"For bo: x\n", |home| {
+            let readers = home.join("data").join(room::READERS);
+            fs::create_dir_all(&readers).unwrap();
+            fs::write(
+                readers.join("a.read"),
+                b"2026-11-26T08:00:00Z\nsquads\ncarol",
+            )
+            .unwrap();
+        });
+        assert_eq!(due.len(), 1);
+        assert_eq!(asks::STAMP_READS.with(|n| n.get()), 0);
     }
 
     #[test]

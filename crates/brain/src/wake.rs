@@ -226,6 +226,7 @@ mod tests {
             assert_eq!(due(None, body), window(), "{body}");
         }
         assert_eq!(due(None, "For carol and dave: x"), NEVER);
+        assert_eq!(due(None, "For cc carol: x"), NEVER);
     }
 
     #[test]
