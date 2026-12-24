@@ -229,6 +229,9 @@ expect("an original beside an address that is no proxy", "hide",
        p('<img src="https://example.com/ad.png" data-canonical-src="http://localhost/a.png">'))
 expect("an original from another host with no proxy", "hide",
        p('<video src="http://localhost/a.mp4" data-canonical-src="https://example.com/a.mp4"></video>'))
+for scheme in ("ftp", "javascript", "http"):
+    expect(f"an original excuses no {scheme} address on the proxy's host", "hide",
+           image("http://localhost/a.png", proxy=scheme + camo.removeprefix("https")))
 
 # 4: a comment that cannot be read stays visible, whoever wrote it, and the run fails.
 unreadable = (
@@ -361,6 +364,12 @@ hide("the other scheme's port", "https://github.com:80/ana/brain/issues/1")
 hide("another repository with the scheme's port", "https://github.com:443/cy/brain/issues/1")
 expect("a file on a default branch of another name", "keep", p(a(f"{repo}/blob/trunk/x")), BRANCH="trunk")
 expect("a file on a main that is not the default branch", "hide", p(a(f"{repo}/blob/main/x")), BRANCH="trunk")
+expect("a file on a default branch with a slash", "keep", p(a(f"{repo}/blob/Release/main/x")), BRANCH="release/Main")
+expect("a default branch with a slash and no file", "hide", p(a(f"{repo}/blob/release/main")), BRANCH="release/main")
+expect("another branch under the default branch's first word", "hide", p(a(f"{repo}/blob/release/x/y")),
+       BRANCH="release/main")
+for page in ("/blob", "/blob/", "/blob//x"):
+    expect(f"no default branch name, {page}", "hide", p(a(repo + page)), BRANCH="")
 hide("a tag with a digit that is not ASCII", f"{repo}/blob/v\u0663/x")
 hide("a tag with a letter that is not ASCII", f"{repo}/blob/v1\u00e9/x")
 hide("a port with a digit that is not ASCII", "http://localhost:\u0663")

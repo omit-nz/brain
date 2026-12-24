@@ -108,8 +108,12 @@ def ours(path, repo, branch):
         return False
     kind, rest = lower[2], lower[3:]
     if kind == "blob":
+        # The default branch may hold a slash, and so be more than one segment.
+        named = branch.lower().split("/")
+        if all(named) and len(rest) > len(named) and rest[:len(named)] == named:
+            return True
         tag = rest[0] if len(rest) > 1 else ""
-        return tag == branch.lower() or (tag.isascii() and tag[:1] == "v" and tag[1:2].isdecimal()
+        return (tag.isascii() and tag[:1] == "v" and tag[1:2].isdecimal()
                                          and all(c.isalnum() or c in ".+-" for c in tag))
     if kind == "commit":
         return len(rest) == 1 and 7 <= len(rest[0]) <= 40 and not rest[0].strip("0123456789abcdef")
@@ -157,7 +161,8 @@ class Addresses(HTMLParser):
 
     def is_proxy(self, address):
         try:
-            return read(address, self.page).netloc == PROXY
+            url = read(address, self.page)
+            return url.scheme == "https" and url.netloc == PROXY
         except ValueError:
             return False
 
