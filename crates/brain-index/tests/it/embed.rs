@@ -325,6 +325,9 @@ fn a_runtime_the_ort_crate_cannot_take_is_named_not_waited_on() {
     for (reported, said) in [
         (Some("1.20.0"), "version \"1.20.0\""),
         (Some("2.0.0"), "version \"2.0.0\""),
+        // Newer than 1.28 sends telemetry before brain can ask it not to.
+        (Some("1.29.0"), "version \"1.29.0\""),
+        (Some("2.25.0"), "version \"2.25.0\""),
         (Some(""), "version \"\""),
         (None, "not ONNX Runtime"),
     ] {
