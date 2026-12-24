@@ -276,6 +276,7 @@ fn a_gone_name_refuses_guarded_rooms_only() {
     fs::write(list, "Ysolde\n").unwrap();
     let said = refused_again(&h, "bot-inbox");
     assert!(said.contains("is gone"), "{said}");
+    assert!(!said.contains("names-seen"), "{said}");
     assert!(h.home.path().join("data/requests/names").is_file());
     let (ok, told) = post(&h, "squads", &["a job"]);
     assert!(ok, "{told}");
@@ -291,6 +292,7 @@ fn a_memory_with_no_names_toml_refuses() {
     fs::remove_file(h.home.path().join("config/names.toml")).unwrap();
     let said = refused_again(&h, "bot-inbox");
     assert!(said.contains("names.toml is missing"), "{said}");
+    assert!(!said.contains("names-seen"), "{said}");
     let (ok, told) = post(&h, "squads", &["a job"]);
     assert!(ok, "{told}");
     let status = h.run(&["status"]);
