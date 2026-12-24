@@ -384,26 +384,10 @@ fn env(dirs: &Dirs, config: &Config) -> Env {
 mod tests {
     use std::ffi::OsString;
 
-    use super::{Format, parse, whole_escapes};
+    use super::{Format, parse};
 
     fn args(words: &[&str]) -> Vec<OsString> {
         words.iter().map(OsString::from).collect()
-    }
-
-    #[test]
-    fn only_half_a_surrogate_pair_is_replaced() {
-        for (from, to) in [
-            (r"\ud83d\ude00", r"\ud83d\ude00"),
-            (r"\ud83d", r"\ufffd"),
-            (r"\ude00", r"\ufffd"),
-            (r"\ud83d\ud83d\ude00", r"\ufffd\ud83d\ude00"),
-            (r"\\ud83d", r"\\ud83d"),
-            (r"\\\ud83d \u00e9 é\n", r"\\\ufffd \u00e9 é\n"),
-            (r"\é \u12", r"\é \u12"),
-            ("end\\", "end\\"),
-        ] {
-            assert_eq!(whole_escapes(from), to, "{from}");
-        }
     }
 
     #[test]

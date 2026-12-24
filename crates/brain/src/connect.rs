@@ -790,17 +790,18 @@ fn antigravity_says(hooks: &Value) -> Found {
 }
 
 fn gemini_says(settings: &Value) -> Found {
-    settings["mcpServers"]["brain"]["args"]
-        .as_array()
-        .map_or(Found::Nothing, |args| {
-            carries(
-                &args
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .collect::<Vec<_>>()
-                    .join(" "),
-            )
-        })
+    let servers = &settings["mcpServers"];
+    match servers["brain"]["args"].as_array() {
+        Some(args) => carries(
+            &args
+                .iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(" "),
+        ),
+        // A server with no arguments carries no caller.
+        None => server_says(servers),
+    }
 }
 
 /// Where a connected app stands on a pasted secret.

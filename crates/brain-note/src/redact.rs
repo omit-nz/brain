@@ -531,16 +531,17 @@ fn width(text: &str, end: usize) -> Option<usize> {
 }
 
 /// The width of the line above the one that holds `at`, where that line holds some of the secret
-/// that starts at `since`.
+/// that starts at `since`. A blank line or a bare quote mark between them is no line of it, and
+/// blanks at a line's end are no part of its width.
 fn width_above(text: &str, since: usize, at: usize) -> Option<usize> {
     let from = at.saturating_sub(WIDEST);
-    let line = from
-        + text.as_bytes()[from..at]
-            .iter()
-            .rposition(|&b| b == b'\n')?;
-    (line > since)
-        .then(|| width(text, line - usize::from(text[..line].ends_with('\r'))))
-        .flatten()
+    let before = &text.as_bytes()[from..at];
+    let above = &before[..before.iter().rposition(|&b| b == b'\n')?];
+    let last = above
+        .iter()
+        .rposition(|&b| !(b.is_ascii_whitespace() || b == b'>'))?;
+    let end = from + last + 1;
+    (end > since).then(|| width(text, end)).flatten()
 }
 
 /// Where the invite or ticket starting at `at` ends.
@@ -563,7 +564,7 @@ fn read_on(text: &str, since: usize, from: usize, mut taken: usize) -> usize {
         let held = alphanumerics(line);
         // As for a kit: a long run under lines too short to be a secret is its rest.
         let rest = taken < PAYLOAD && len >= PAYLOAD && held >= PAYLOAD / 2;
-        let alone = len >= 8 && ends_line(text, start + len);
+        let alone = len >= 8 && held > 0 && ends_line(text, start + len);
         // Two lines of one width, both the secret's, show a hard wrap, and a token under them is
         // its end: alone on its line, or with a remark in brackets after it. Other words make it
         // a sentence's.

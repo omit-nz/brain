@@ -1811,7 +1811,15 @@ fn the_last_line_under_two_of_one_width_goes_with_a_marked_secret() {
         let first = cat(&[marker, &run("a1", 20)[marker.len()..]]);
         let second = run("b2", 20);
         for tail in ["7", "x7Q", "aB3_x9z"] {
-            for (lead, sep) in [("", "\n"), ("", "\r\n"), ("> ", "\n> ")] {
+            for (lead, sep) in [
+                ("", "\n"),
+                ("", "\r\n"),
+                ("> ", "\n> "),
+                ("", "\n\n"),
+                ("", "\r\n\r\n"),
+                ("> ", "\n>\n> "),
+                ("", "  \n"),
+            ] {
                 for after in ["", " (expires Friday)"] {
                     let text = cat(&[lead, &first, sep, &second, sep, tail, after]);
                     let got = found(&text);
@@ -1844,8 +1852,8 @@ fn a_marked_invite_wrapped_narrower_than_a_token_keeps_its_marker() {
             assert_eq!(got.clean, format!("{GONE} (soon)"), "{width} {text:?}");
         }
     }
-    // Cut short as well, with no ticket to count out.
-    for sep in ["\n", "\r\n"] {
+    // Cut short as well, with no ticket to count out, and whatever parts the lines.
+    for sep in ["\n", "\r\n", "\n\n", "\r\n\r\n", "\n>\n> ", " \n", "\t\r\n"] {
         let cut = chunked(&invite[7..250], 7, sep);
         let got = found(&cat(&["brain-invite1:brain1-", sep, &cut, " (soon)"]));
         assert!(!got.may_send, "{sep:?}");
@@ -1903,6 +1911,11 @@ fn a_short_first_line_takes_only_until_it_holds_a_secret() {
     for marker in ["brain-ticket1:", "brain-invite1:"] {
         let text = cat(&[marker, "aB3_\n", &run("cD4_", 10), "\n", prose]);
         assert_eq!(found(&text).clean, format!("{GONE}\n{prose}"), "{text}");
+    }
+    // A rule of punctuation alone on its line is no line of a secret.
+    for rule in ["--------", "________", "........"] {
+        let text = cat(&["brain-invite1:", &run("a1", 7), "\n", rule, "\nv2.1-beta"]);
+        assert_eq!(redact(&text), None, "{text}");
     }
     // A rule of punctuation is no rest of a secret, nor is a short word with more after it.
     for under in ["----------------v2.1 of it", "version-12 of it"] {
