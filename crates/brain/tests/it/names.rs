@@ -819,20 +819,27 @@ fn accept_where_no_window_opens_says_so() {
 #[cfg(unix)]
 mod window {
     use std::fs;
+    use std::time::Duration;
 
     use super::{Home, answers, check, home, listed, one_gone, request_left, run};
     use crate::daemon::{Daemon, until};
+    use crate::memory_trim::Claude;
 
     const YES: i32 = 0;
     const NO: i32 = 1;
     const BROKEN: i32 = 2;
 
     fn daemon(h: &Home, answer: i32) -> Daemon {
+        daemon_doing(h, &format!("exit {answer}"))
+    }
+
+    /// A daemon whose windows each note their words and then run `then`.
+    fn daemon_doing(h: &Home, then: &str) -> Daemon {
         use std::os::unix::fs::PermissionsExt;
         let stub = h.home.path().join("window");
         let shown = h.home.path().join("shown");
         let script = format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$2\" >> '{}'\nexit {answer}\n",
+            "#!/bin/sh\nwords=$(printf '%s' \"$2\" | tr '\\n' ' ')\necho \"$words\" >> '{}'\n{then}\n",
             shown.display()
         );
         fs::write(&stub, script).unwrap();
@@ -842,8 +849,40 @@ mod window {
             &[
                 ("BRAIN_TEST_DIALOG", stub.to_str().unwrap()),
                 ("BRAIN_TEST_REQUEST_EVERY_MS", "50"),
+                ("BRAIN_TEST_FOLLOW_EVERY_MS", "100"),
             ],
         )
+    }
+
+    /// Windows that stay open while the gate file is there, then answer no.
+    fn daemon_waiting(h: &Home) -> (std::path::PathBuf, Daemon) {
+        let gate = h.home.path().join("gate");
+        fs::write(&gate, "").unwrap();
+        let d = daemon_doing(
+            h,
+            &format!(
+                "n=0; while [ -f '{}' ] && [ $n -lt 600 ]; do sleep 0.05; n=$((n+1)); done; exit 1",
+                gate.display()
+            ),
+        );
+        (gate, d)
+    }
+
+    /// Several looks of a daemon, for what must not happen in them.
+    fn a_while() {
+        std::thread::sleep(Duration::from_secs(2));
+    }
+
+    /// Asks for a yes and waits for the window of its own, which a set still held never gets.
+    fn asked_again(h: &Home, d: &Daemon) {
+        until(
+            "asked again",
+            || {
+                check(h, &[], "a job");
+                shown(h).len() >= 2
+            },
+            || d.stderr(),
+        );
     }
 
     fn shown(h: &Home) -> Vec<String> {
@@ -951,6 +990,168 @@ mod window {
         answers(&check(&h, &[], "a job"), 3, "");
         taken(&h, &d);
         assert_eq!(shown(&h).len(), 1, "{:?}", shown(&h));
+    }
+
+    #[test]
+    fn a_yes_keeps_a_name_put_back_while_the_window_was_open() {
+        let h = one_gone();
+        let list = h.home.path().join("clients/quillon/names.txt");
+        let back = format!(
+            "printf 'Zorblat Widgets\\nQuill Vantor\\n' > '{}'; exit {YES}",
+            list.display()
+        );
+        let d = daemon_doing(&h, &back);
+        answers(&check(&h, &[], "a job"), 3, "");
+        windows(&h, &d, 1);
+        // Nothing but the yes writes the memory now.
+        let memory = h.home.path().join("data/names-seen");
+        until(
+            "the yes taken",
+            || !fs::read_to_string(&memory).unwrap().contains("\nheld "),
+            || d.stderr(),
+        );
+        listed(&h, "Quill Vantor\n");
+        answers(&check(&h, &[], "a job"), 3, "");
+    }
+
+    #[test]
+    fn a_yes_with_a_list_missing_is_asked_again() {
+        let h = one_gone();
+        fs::write(h.home.path().join("data/names-seen"), "other").unwrap();
+        let list = h.home.path().join("clients/quillon/names.txt");
+        let d = daemon_doing(&h, &format!("rm -f '{}'; exit {YES}", list.display()));
+        answers(&check(&h, &[], "a job"), 3, "");
+        until(
+            "the yes refused",
+            || d.stderr().contains("names: "),
+            || d.stderr(),
+        );
+        listed(&h, "Quill Vantor\n");
+        asked_again(&h, &d);
+    }
+
+    #[test]
+    fn a_yes_that_cannot_be_written_is_asked_again() {
+        use std::os::unix::fs::PermissionsExt;
+        let h = one_gone();
+        let data = h.home.path().join("data");
+        let once = h.home.path().join("once");
+        let shut = format!(
+            "[ -e '{once}' ] || {{ touch '{once}'; chmod 500 '{data}'; }}; exit {YES}",
+            once = once.display(),
+            data = data.display()
+        );
+        let d = daemon_doing(&h, &shut);
+        let mode = fs::metadata(&data).unwrap().permissions();
+        answers(&check(&h, &[], "a job"), 3, "");
+        until(
+            "the yes refused",
+            || d.stderr().contains("names: "),
+            || d.stderr(),
+        );
+        // Looks go by with nothing written, then the folder takes writes again.
+        a_while();
+        assert_eq!(
+            fs::metadata(&data).unwrap().permissions().mode() & 0o777,
+            0o500
+        );
+        fs::set_permissions(&data, mode).unwrap();
+        asked_again(&h, &d);
+        clean(&h, &d);
+    }
+
+    /// Leaves the names request while another window is open, and sees it wait.
+    fn waits_for(h: &Home, gate: &std::path::Path, d: &Daemon) {
+        windows(h, d, 1);
+        answers(&check(h, &[], "a job"), 3, "");
+        a_while();
+        assert_eq!(shown(h).len(), 1, "{:?}", shown(h));
+        assert!(request_left(h), "the request waits its turn");
+        fs::remove_file(gate).unwrap();
+        windows(h, d, 2);
+        assert!(shown(h)[1].starts_with("1 name that"), "{:?}", shown(h));
+    }
+
+    #[test]
+    fn the_window_waits_for_a_share_window() {
+        let h = one_gone();
+        h.put("work/a.md", "quokka\n");
+        let (gate, d) = daemon_waiting(&h);
+        let mut share = h.command();
+        share.env("BRAIN_TEST_DIALOG", h.home.path().join("window"));
+        let out = share.args(["share", "work"]).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        waits_for(&h, &gate, &d);
+    }
+
+    fn follow(h: &Home, claude: &Claude) {
+        h.run(&["memory", "follow", claude.projects.path().to_str().unwrap()]);
+    }
+
+    /// Anything to count from, which is when the daemon asks to turn hours on.
+    fn capture(h: &Home) {
+        let old = h.home.path().join("old.db");
+        fs::write(&old, "").unwrap();
+        let at = h.home.path().join("config/config.toml");
+        let config = fs::read_to_string(&at).unwrap();
+        fs::write(
+            &at,
+            format!("{config}\n[hours]\nold_capture = '{}'\n", old.display()),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn the_window_waits_for_a_trim_window() {
+        let h = one_gone();
+        let claude = Claude::new(200);
+        follow(&h, &claude);
+        let (gate, d) = daemon_waiting(&h);
+        waits_for(&h, &gate, &d);
+    }
+
+    #[test]
+    fn the_window_waits_for_an_hours_window() {
+        let h = one_gone();
+        capture(&h);
+        let (gate, d) = daemon_waiting(&h);
+        waits_for(&h, &gate, &d);
+    }
+
+    /// The names window is open when `due` gives the daemon another question to ask.
+    fn another_waits_for_it(due: impl Fn(&Home)) {
+        let h = one_gone();
+        let (gate, d) = daemon_waiting(&h);
+        answers(&check(&h, &[], "a job"), 3, "");
+        windows(&h, &d, 1);
+        due(&h);
+        a_while();
+        assert_eq!(shown(&h).len(), 1, "{:?}", shown(&h));
+        fs::remove_file(gate).unwrap();
+        windows(&h, &d, 2);
+    }
+
+    #[test]
+    fn a_trim_window_waits_for_the_names_window() {
+        let claude = Claude::new(200);
+        another_waits_for_it(|h| follow(h, &claude));
+    }
+
+    #[test]
+    fn an_hours_window_waits_for_the_names_window() {
+        another_waits_for_it(capture);
+    }
+
+    /// macOS can always open one, so only the other systems reach this.
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn no_window_is_tried_where_none_opens() {
+        let h = one_gone();
+        let d = Daemon::start_with(&h, &[("BRAIN_TEST_REQUEST_EVERY_MS", "50")]);
+        answers(&check(&h, &[], "a job"), 3, "");
+        taken(&h, &d);
+        a_while();
+        assert!(!d.stderr().contains("names: "), "{}", d.stderr());
     }
 
     #[test]

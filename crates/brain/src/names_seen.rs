@@ -38,7 +38,7 @@ pub fn leave_request(data: &Path) -> io::Result<()> {
 }
 
 /// Whether a request waits for the daemon.
-pub fn requested(data: &Path) -> bool {
+fn requested(data: &Path) -> bool {
     std::fs::symlink_metadata(request(data)).is_ok()
 }
 
@@ -167,57 +167,80 @@ pub fn ask_again(dirs: &Dirs) -> Result<bool, String> {
 }
 
 /// The window open about what waits.
-pub struct Asking {
+struct Asking {
     waiting: Waiting,
     answer: Receiver<io::Result<Answer>>,
 }
 
-/// One look, which never waits: the open window's answer, or else the request left for one.
-pub fn turn(dirs: &Dirs, open: &mut Option<Asking>) {
-    let did = match open.take() {
-        Some(asking) => match asking.answer.try_recv() {
-            Err(TryRecvError::Empty) => {
-                *open = Some(asking);
-                Ok(())
+/// The daemon's side of the question.
+#[derive(Default)]
+pub struct Turn {
+    asking: Option<Asking>,
+    /// A yes not carried out, or a window that did not work, left the set held: it is released at
+    /// this turn or, while that cannot be written, a later one.
+    owed: bool,
+}
+
+impl Turn {
+    pub fn is_asking(&self) -> bool {
+        self.asking.is_some()
+    }
+
+    /// One look: the open window's answer, or else the request left for one. It does not wait for
+    /// that answer, though it loads every source. No window opens while `another_window` is open.
+    pub fn turn(&mut self, dirs: &Dirs, another_window: bool) {
+        if let Err(e) = self.step(dirs, another_window, dialog::can_ask()) {
+            eprintln!("{}", out::terminal(&format!("names: {e:#}")));
+        }
+    }
+
+    fn step(&mut self, dirs: &Dirs, another_window: bool, can_ask: bool) -> anyhow::Result<()> {
+        let mut did = Ok(());
+        if let Some(asking) = self.asking.take() {
+            match asking.answer.try_recv() {
+                Err(TryRecvError::Empty) => self.asking = Some(asking),
+                got => {
+                    did = got
+                        .context("the window's thread stopped")
+                        .and_then(|answer| answered(dirs, &asking.waiting, answer?));
+                    self.owed = did.is_err();
+                }
             }
-            got => got
-                .context("the window's thread stopped")
-                .and_then(|answer| answered(dirs, &asking.waiting, answer)),
-        },
-        None => look(dirs).map(|window| *open = window),
-    };
-    if let Err(e) = did {
-        eprintln!("{}", out::terminal(&format!("names: {e:#}")));
+        }
+        if self.owed {
+            self.owed = release(&dirs.data).is_err();
+        }
+        // While one is owed its set cannot be held, so no window could open.
+        if self.asking.is_none() && !self.owed && !another_window {
+            self.asking = look(dirs, can_ask)?;
+        }
+        did
     }
 }
 
-/// Acts on a window's answer. A no leaves the set held; a window that did not work holds nothing.
-fn answered(dirs: &Dirs, waiting: &Waiting, answer: io::Result<Answer>) -> anyhow::Result<()> {
-    match answer {
-        Ok(Answer::No) => Ok(()),
-        Ok(Answer::Yes) => {
-            // Only a damaged file is started again from what the sources hold now.
-            let sources = match waiting {
-                Waiting::Damaged(_) => usable(&dirs.config, &dirs.data)
-                    .map_err(|why| anyhow::anyhow!(why.join("; ")))?,
-                _ => Vec::new(),
-            };
-            Ok(accept(&dirs.data, waiting, &sources)?)
-        }
-        Err(e) => {
-            release(&dirs.data)?;
-            Err(e.into())
-        }
+/// Acts on a window's answer. A no leaves the set held. An error is a yes that was not carried
+/// out, after which nothing may stay held.
+fn answered(dirs: &Dirs, waiting: &Waiting, answer: Answer) -> anyhow::Result<()> {
+    if answer == Answer::No {
+        return Ok(());
     }
+    // As the sources are now: a name put back since is not forgotten.
+    let sources =
+        usable(&dirs.config, &dirs.data).map_err(|why| anyhow::anyhow!(why.join("; ")))?;
+    Ok(accept(&dirs.data, waiting, &sources)?)
 }
 
 /// The window for a request, once what it asks about is held: a daemon that stops with it open
 /// leaves it unanswered. None with nothing new to ask, or while a source cannot be used.
-fn look(dirs: &Dirs) -> anyhow::Result<Option<Asking>> {
+fn look(dirs: &Dirs, can_ask: bool) -> anyhow::Result<Option<Asking>> {
     if !requested(&dirs.data) {
         return Ok(None);
     }
     remove(&request(&dirs.data))?;
+    // Where no window opens, to hold and release would only write, at every check.
+    if !can_ask {
+        return Ok(None);
+    }
     let Ok(sources) = usable(&dirs.config, &dirs.data) else {
         return Ok(None);
     };
@@ -262,4 +285,50 @@ fn window(waiting: &Waiting) -> (&'static str, String, &'static str) {
         "Forget them"
     };
     ("Forget removed names?", text, yes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A home with a name gone since it was remembered, and what then waits. The name is made up.
+    fn one_gone() -> (tempfile::TempDir, Dirs, Waiting) {
+        let home = tempfile::tempdir().unwrap();
+        let dirs = Dirs::from_home(home.path());
+        let list = home.path().join("list");
+        let sources = format!("[[source]]\nfiles = '{}'\n", list.display());
+        std::fs::create_dir_all(&dirs.config).unwrap();
+        std::fs::write(dirs.config.join(SOURCES_FILE), sources).unwrap();
+        std::fs::write(&list, "Zorblat Widgets\nQuill Vantor\n").unwrap();
+        remember(&dirs.data, &usable(&dirs.config, &dirs.data).unwrap());
+        std::fs::write(&list, "Quill Vantor\n").unwrap();
+        let waiting = compare(&dirs.data, &usable(&dirs.config, &dirs.data).unwrap()).unwrap();
+        (home, dirs, waiting)
+    }
+
+    /// Only a panic ends the window's thread with no answer, which no window can be made to do.
+    #[test]
+    fn a_lost_window_thread_holds_nothing() {
+        let (_home, dirs, waiting) = one_gone();
+        assert!(hold(&dirs.data, &waiting).unwrap());
+        let (lost, answer) = mpsc::channel();
+        drop(lost);
+        let mut daemon = Turn {
+            asking: Some(Asking { waiting, answer }),
+            owed: false,
+        };
+        daemon.turn(&dirs, false);
+        let again = compare(&dirs.data, &usable(&dirs.config, &dirs.data).unwrap()).unwrap();
+        assert!(hold(&dirs.data, &again).unwrap(), "asked again");
+    }
+
+    /// Only Linux and Windows open no window, and a test there runs the daemon itself.
+    #[test]
+    fn where_no_window_opens_the_request_is_taken_and_nothing_is_held() {
+        let (_home, dirs, waiting) = one_gone();
+        leave_request(&dirs.data).unwrap();
+        Turn::default().step(&dirs, false, false).unwrap();
+        assert!(!requested(&dirs.data));
+        assert!(hold(&dirs.data, &waiting).unwrap(), "nothing was held");
+    }
 }
