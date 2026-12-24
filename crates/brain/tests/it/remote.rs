@@ -498,6 +498,10 @@ fn another_host_or_origin_is_refused_on_every_path() {
         .send()
         .unwrap();
     assert_eq!(r.status(), 200);
+    // HTTP lets the port be empty.
+    let raw = format!("GET {resource} HTTP/1.1\r\nhost: localhost:\r\nconnection: close\r\n\r\n");
+    let back = s.raw(&raw, Duration::from_secs(10));
+    assert!(back.starts_with("HTTP/1.1 200"), "{back}");
 }
 
 /// A header named twice is not judged by its first value alone.
@@ -509,6 +513,7 @@ fn a_second_host_or_origin_is_not_passed_over() {
         "host: 127.0.0.1\r\nhost: rebound.example\r\n",
         "host: 127.0.0.1\r\norigin: https://brain.example\r\norigin: https://elsewhere.example\r\n",
         "host: 127.0.0.1:99999\r\n",
+        "host: 127.0.0.1:+80\r\n",
     ] {
         let raw = format!(
             "GET /.well-known/oauth-protected-resource HTTP/1.1\r\n{twice}connection: close\r\n\r\n"
@@ -797,6 +802,13 @@ fn tailscale_funnel_runs_as_a_child_for_as_long_as_it_serves() {
         "{:?}",
         s.said
     );
+    assert!(
+        s.said
+            .iter()
+            .any(|l| l.ends_with("where Tailscale Funnel forwards.")),
+        "{:?}",
+        s.said
+    );
     let client = ts.client();
     let asked = ts.asked();
     assert!(asked.contains(&format!("funnel {}\n", s.port)), "{asked}");
@@ -807,6 +819,28 @@ fn tailscale_funnel_runs_as_a_child_for_as_long_as_it_serves() {
     s.wait_for("brain is no longer reachable remotely.");
     assert!(s.child.wait().unwrap().success());
     assert!(!s.rest().contains("still serves"));
+}
+
+/// A standard output closed before the address is printed ends nothing and leaves no client.
+#[cfg(unix)]
+#[test]
+fn an_output_closed_before_the_address_is_printed_is_no_matter() {
+    let h = gardened();
+    let ts = Tailscale::fake(&h, ITSELF, "{}");
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let mut brain = h
+        .command()
+        .args(["remote", "on", "--tailscale", "--port", "0"])
+        .env("BRAIN_TAILSCALE", &ts.bin)
+        .stdout(writer)
+        .spawn()
+        .unwrap();
+    let client = ts.client();
+    h.run(&["remote", "off"]);
+    let ended = brain.wait().unwrap();
+    assert!(ended.success(), "{ended}");
+    assert!(!runs(&client));
 }
 
 /// Each stop signal, sent to brain alone, ends the client too, and Ctrl-C, which the terminal
@@ -1237,7 +1271,9 @@ fn another_apps_redirect_is_allowed_only_once_named() {
         .output()
         .unwrap();
     assert!(!out.status.success());
-    assert!(String::from_utf8_lossy(&out.stderr).contains("not an https address"));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("not an https address"), "{err}");
+    assert!(err.contains("a port from 1 to 65535"), "{err}");
 }
 
 /// A browser's Origin names no default port, so a redirect allowed with `:443` written is the same
@@ -1984,7 +2020,7 @@ fn no_reply_names_a_tool_the_app_does_not_have() {
 fn an_apps_name_shows_only_what_can_be_read() {
     let h = gardened();
     let s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
-    let unseen = "\u{ad}\u{61c}\u{200b}\u{200f}\u{202a}\u{202e}\u{2060}\u{2066}\u{2069}\u{206f}\u{feff}\u{34f}\u{115f}\u{1160}\u{180e}\u{2800}\u{3164}\u{ffa0}\u{e0000}\u{e0041}\u{e007f}";
+    let unseen = "\u{ad}\u{61c}\u{200b}\u{200f}\u{202a}\u{202e}\u{2060}\u{2066}\u{2069}\u{206f}\u{feff}\u{34f}\u{115f}\u{1160}\u{180e}\u{2800}\u{3164}\u{ffa0}\u{e0000}\u{e0041}\u{e007f}\u{fff0}\u{fff8}\u{1bca0}\u{1bca3}\u{1d173}\u{1d17a}\u{e0080}\u{e00ff}\u{e01f0}\u{e0fff}";
     let alone = [
         "\u{34f}",
         "\u{180e}",
@@ -1997,6 +2033,7 @@ fn an_apps_name_shows_only_what_can_be_read() {
         "\u{180f}",
         "\u{fe0f}",
         "\u{e0100}",
+        "\u{1d173}",
     ];
     let padded = format!("{}Claude", " ".repeat(60));
     for (given, shown) in alone.map(|c| (c.to_string(), "an app")).into_iter().chain([
