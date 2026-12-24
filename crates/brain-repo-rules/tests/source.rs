@@ -1400,6 +1400,7 @@ fn no_source_reaches_a_hyper_client() {
         "let c = hyper::client::conn::http1::handshake(io).await?;",
         "use hyper_util::client::legacy::Client;",
         "use hyper_util::r#client::legacy::Client;",
+        "use r#hyper::{client};",
         "use ::hyper ::\n    client::conn;",
         "use hyper::{\n    Method,\n    client::conn::http1,\n};",
         "use hyper_util::{rt::{TokioIo, TokioTimer}, client::legacy::Client};",
