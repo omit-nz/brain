@@ -432,7 +432,8 @@ pub(crate) fn refuse_links(vault: &Vault, name: &str) -> anyhow::Result<()> {
 
 /// Watches the vault, its rooms folder, then each room, and lets go of the vault once the rooms folder
 /// is watched. Each folder is watched before the one in it is tried, so one made just after it was
-/// found missing is still heard.
+/// found missing is still heard. A vault that cannot be watched matters only while there is no rooms
+/// folder to watch.
 fn watch_down(
     w: &mut impl Watcher,
     vault: &Path,
@@ -440,10 +441,12 @@ fn watch_down(
     roots: &[PathBuf],
 ) -> notify::Result<()> {
     let _ = w.unwatch(vault);
-    w.watch(vault, RecursiveMode::NonRecursive)?;
+    let above = w.watch(vault, RecursiveMode::NonRecursive);
     let _ = w.unwatch(rooms);
     if watch_if_there(w, rooms) {
         let _ = w.unwatch(vault);
+    } else {
+        above?;
     }
     for root in roots {
         let _ = w.unwatch(root);
@@ -480,10 +483,12 @@ mod tests {
     use super::*;
     use brain_platform::clock::SystemClock;
 
-    /// Makes `late` just after its watch finds it missing, as another process's first post may.
+    /// Makes `late` just after its watch finds it missing, as another process's first post may, and
+    /// cannot watch `refused`, as inotify cannot watch a folder it may not read.
     struct MadeLate {
         inner: notify::RecommendedWatcher,
         late: PathBuf,
+        refused: PathBuf,
     }
 
     impl Watcher for MadeLate {
@@ -491,9 +496,13 @@ mod tests {
             Ok(MadeLate {
                 inner: notify::RecommendedWatcher::new(f, config)?,
                 late: PathBuf::new(),
+                refused: PathBuf::new(),
             })
         }
         fn watch(&mut self, at: &Path, mode: RecursiveMode) -> notify::Result<()> {
+            if at == self.refused {
+                return Err(io::Error::from(io::ErrorKind::PermissionDenied).into());
+            }
             let watched = self.inner.watch(at, mode);
             if watched.is_err() && at == self.late {
                 create_dir_private(at).unwrap();
@@ -536,6 +545,22 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_vault_that_cannot_be_watched_matters_only_with_no_rooms_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let rooms = dir.path().join(room::ROOMS);
+        let root = dir.path().join(room::folder("r"));
+        let (tx, rx) = mpsc::channel();
+        let mut w = MadeLate::new(tx, notify::Config::default()).unwrap();
+        w.refused = dir.path().into();
+        assert!(watch_down(&mut w, dir.path(), &rooms, std::slice::from_ref(&root)).is_err());
+        create_dir_private(&rooms).unwrap();
+        watch_down(&mut w, dir.path(), &rooms, std::slice::from_ref(&root)).unwrap();
+        create_dir_private(&root).unwrap();
+        let event = rx.recv_timeout(Duration::from_secs(20)).unwrap().unwrap();
+        assert!(event.paths[0].ends_with(room::folder("r")), "{event:?}");
     }
 
     /// Takes one line, then fails, as a pipe whose reader left does.
