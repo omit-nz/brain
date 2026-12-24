@@ -610,30 +610,34 @@ pub(crate) const BUSY_MS: u64 = 5000;
 /// The key of `meta` that says a log still holds what was removed.
 const LOG_OWED: &str = "log_owed";
 
-/// `clear_log` of `schema`'s log, after rows were deleted with secure_delete. One another
-/// connection keeps is owed: its `meta` says so until a later call empties it.
-pub fn forget_wal(conn: &Connection, schema: &str) -> anyhow::Result<()> {
+/// `clear_log` of `schema`'s log, after rows were deleted with secure_delete; false when another
+/// connection keeps it. That log is owed: its `meta` says so until a later call empties it. A
+/// `meta` that cannot be written is only said, so what follows a removal still runs.
+pub fn forget_wal(conn: &Connection, schema: &str) -> anyhow::Result<bool> {
     let sql = format!("PRAGMA \"{schema}\".wal_checkpoint(TRUNCATE)");
-    if truncate(conn, &sql)? {
-        conn.execute(
-            &format!("DELETE FROM \"{schema}\".meta WHERE key = ?1"),
-            [LOG_OWED],
-        )?;
+    let emptied = truncate(conn, &sql)?;
+    let owed = if emptied {
+        format!("DELETE FROM \"{schema}\".meta WHERE key = ?1")
     } else {
-        conn.execute(
-            &format!("INSERT OR REPLACE INTO \"{schema}\".meta(key, value) VALUES (?1, '1')"),
-            [LOG_OWED],
-        )?;
         eprintln!(
             "brain: another connection keeps a log, so what was removed may still be in it; a \
              later pass tries again"
         );
+        format!("INSERT OR REPLACE INTO \"{schema}\".meta(key, value) VALUES (?1, '1')")
+    };
+    if let Err(e) = conn.execute(&owed, [LOG_OWED]) {
+        eprintln!("brain: could not record whether a log is owed: {e}");
     }
-    Ok(())
+    Ok(emptied)
 }
 
 /// Whether `forget_wal` left the log of `schema` holding what was removed.
 pub(crate) fn log_owed(conn: &Connection, schema: &str) -> rusqlite::Result<bool> {
+    // A file only other namespaces made has nowhere to have said it.
+    let meta = format!("SELECT count(*) FROM \"{schema}\".sqlite_master WHERE name = 'meta'");
+    if conn.query_row(&meta, [], |r| r.get::<_, i64>(0))? == 0 {
+        return Ok(false);
+    }
     conn.query_row(
         &format!("SELECT EXISTS (SELECT 1 FROM \"{schema}\".meta WHERE key = ?1)"),
         [LOG_OWED],

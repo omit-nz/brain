@@ -725,6 +725,8 @@ fn add_copies(data: &Path, idx: &mut Index, extra: &[ExtraFold<'_>]) -> anyhow::
         Durability::Full,
         std::time::Duration::from_millis(db::BUSY_MS),
     )?;
+    // Before the copies are added: only what the old `cache.db` held is in the file yet.
+    sessions::take_out_reset_aside(&idx.conn, data)?;
     let kept = once(SAID).chain(extra.iter().filter_map(|e| e.legacy));
     for (i, l) in kept.enumerate() {
         let Some((_, copy)) = newest(&archive, l.file)? else {

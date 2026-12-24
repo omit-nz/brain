@@ -48,14 +48,11 @@ fn ready() -> tempfile::TempDir {
     for migrations in [store::MIGRATIONS, BRAIN_SESSIONS_MIGRATIONS] {
         drop(db::open(&brain, migrations, Durability::Full).unwrap());
     }
-    drop(
-        db::open(
-            &dir.path().join(files::CACHE),
-            CACHE_SESSIONS_MIGRATIONS,
-            Durability::Normal,
-        )
-        .unwrap(),
-    );
+    // One file holds the index and what was said, as a writer's start makes it.
+    for migrations in [db::INDEX_MIGRATIONS, CACHE_SESSIONS_MIGRATIONS] {
+        let cache = dir.path().join(files::CACHE);
+        drop(db::open(&cache, migrations, Durability::Normal).unwrap());
+    }
     fs::write(dir.path().join(files::BRAIN_MADE), "").unwrap();
     dir
 }
@@ -2102,4 +2099,30 @@ fn a_delete_that_cannot_read_a_kept_store_deletes_nothing() {
     drop(held);
     t.s.delete(&which, &Default::default(), at(28)).unwrap();
     assert!(t.find("glaze").is_empty());
+}
+
+/// A reader of an earlier state keeps the log, and with it the words just deleted. The log is
+/// owed, and a later pass with nothing past the window empties it.
+#[test]
+fn a_log_a_reader_keeps_after_a_delete_is_emptied_by_a_later_prune() {
+    let mut t = Store::new();
+    t.take(
+        "a.jsonl",
+        vec![ex("u1", "s1", 20, "the qzvx7word is kept here")],
+    );
+    t.take("b.jsonl", vec![ex("u2", "s2", 20, "an unrelated line")]);
+    let reader = sql(t.dir.path(), files::CACHE);
+    reader
+        .execute_batch("BEGIN; SELECT count(*) FROM session_exchanges")
+        .unwrap();
+    let gone =
+        t.s.delete(&Which::Session("s1".into()), &Default::default(), at(28))
+            .unwrap();
+    assert!(gone.log_kept);
+    assert!(t.holds("qzvx7word"));
+    drop(reader);
+
+    assert_eq!(t.s.prune(at(28)).unwrap(), 0);
+
+    assert!(!t.holds("qzvx7word"));
 }

@@ -2573,6 +2573,78 @@ fn a_record_lost_after_a_reset_brings_back_nothing_that_was_reset() {
     assert_eq!(words(&f), [""; 0]);
 }
 
+/// `brain transcripts reset` on an earlier release, which records it nowhere: the store it moves
+/// the words to, named for the day, is all that says so.
+fn reset_on_the_earlier_release(f: &Fixture, day: jiff::civil::Date) {
+    let aside = data_file(f, &format!("transcripts-set-aside-{day}-1.db"));
+    fs::rename(data_file(f, files::TRANSCRIPTS), &aside).unwrap();
+    fs::copy(&aside, data_file(f, files::TRANSCRIPTS)).unwrap();
+    Connection::open(data_file(f, files::TRANSCRIPTS))
+        .unwrap()
+        .execute_batch(
+            "PRAGMA foreign_keys = ON;
+             DELETE FROM exchanges; DELETE FROM titles; DELETE FROM reads;
+             INSERT OR REPLACE INTO meta VALUES ('switch', 'off');",
+        )
+        .unwrap();
+}
+
+/// A folder upgraded and then used: words said since, and a session file read.
+fn upgraded_and_read_since() -> Fixture {
+    let f = upgraded_with_an_agents_words();
+    Connection::open(f.db())
+        .unwrap()
+        .execute_batch(
+            "INSERT INTO session_exchanges(uuid, session, at, until, agent, typed, text)
+             VALUES ('since', 's2', 2, 2, 0, 0, 'the wombat said since');
+             INSERT INTO session_reads VALUES ('/work/a/s2.jsonl', 1, 1, 0);",
+        )
+        .unwrap();
+    f
+}
+
+#[test]
+fn coming_forward_brings_back_nothing_reset_on_the_earlier_release() {
+    let f = upgraded_and_read_since();
+    go_back(&f);
+    reset_on_the_earlier_release(&f, crate::today());
+    let back = Connection::open(data_file(&f, files::TRANSCRIPTS)).unwrap();
+    fold::said(&back, "back", "s9", "/work/b", "the numbat said back");
+    drop(back);
+    come_forward(&f);
+
+    start(&f);
+
+    assert_eq!(words(&f), ["the numbat said back"]);
+    let reads = cache_column(&f, "SELECT file FROM session_reads");
+    assert!(
+        !reads.contains(&"/work/a/s2.jsonl".to_string()),
+        "{reads:?}"
+    );
+    let left = fs::read(f.db()).unwrap();
+    assert!(!left.windows(6).any(|w| w == b"wombat"));
+}
+
+/// A reset from before what was said leaves it.
+#[test]
+fn coming_forward_keeps_what_was_said_after_an_earlier_reset() {
+    let f = upgraded_and_read_since();
+    Connection::open(f.db())
+        .unwrap()
+        .execute(
+            "UPDATE session_exchanges SET at = ?1, until = ?1 WHERE uuid = 'since'",
+            [crate::now().as_millisecond()],
+        )
+        .unwrap();
+    go_back(&f);
+    reset_on_the_earlier_release(&f, crate::today() - jiff::Span::new().days(30));
+    come_forward(&f);
+
+    start(&f);
+
+    assert!(words(&f).contains(&"the wombat said since".to_string()));
+}
+
 /// A `cache.db` that is no database is cleared and made again, whatever the fold takes.
 #[test]
 fn coming_forward_over_a_cache_that_is_no_database_makes_it_again() {

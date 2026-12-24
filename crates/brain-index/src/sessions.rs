@@ -12,7 +12,7 @@ use brain_note::holds_secret;
 use brain_platform::fs::{self, Privacy, wait_at_gate, write_atomic};
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
-use jiff::{SignedDuration, Timestamp};
+use jiff::{SignedDuration, Timestamp, ToSpan as _};
 use ll_core::scoring::fts_escape_or;
 use rusqlite::types::Value;
 use rusqlite::{
@@ -21,7 +21,7 @@ use rusqlite::{
 use uuid::Uuid;
 
 pub use crate::db::Newer;
-use crate::db::clear_log;
+use crate::db::{forget_wal, log_owed};
 use crate::reindex::abort_at;
 use crate::rerank::{Reranker, best_first};
 use crate::search::passage;
@@ -341,7 +341,7 @@ impl Sessions {
         tx.commit()?;
         set_meta(&self.truth, "brain", version)?;
         if removed > 0 {
-            clear_log(&self.conn)?;
+            forget_wal(&self.conn, "main")?;
         }
         Ok(())
     }
@@ -406,7 +406,7 @@ impl Sessions {
         let exchanges = mirror(&mut self.conn, &truth, owed)?;
         let mut log_kept = false;
         if owed {
-            log_kept = !clear_log(&self.conn)?;
+            log_kept = !forget_wal(&self.conn, "main")?;
             // A note stays until the kept files are done, so the next pass is owed again.
             match scrub::tell(scrub_kept(&self.data, &truth), &truth, "main") {
                 Ok(_) => {
@@ -456,7 +456,7 @@ impl Sessions {
         }
         tx.commit()?;
         self.conn.execute("DETACH DATABASE aside", [])?;
-        clear_log(&self.conn)?;
+        forget_wal(&self.conn, "main")?;
         Ok(())
     }
 
@@ -809,13 +809,16 @@ impl Sessions {
     pub fn prune(&mut self, now: Timestamp) -> anyhow::Result<usize> {
         let oldest = oldest(now, self.settings()?.days)?.as_millisecond();
         // A removal empties the log even when it finds nothing, for a delete run again: a pass
-        // with nothing old has no such call to answer.
+        // with nothing old has only a log an earlier removal still owes.
         let any: bool = self.conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM session_exchanges WHERE at < ?1)",
             [oldest],
             |r| r.get(0),
         )?;
         if !any {
+            if log_owed(&self.conn, "main")? {
+                forget_wal(&self.conn, "main")?;
+            }
             return Ok(0);
         }
         let removed = self.removal(|tx| {
@@ -861,7 +864,7 @@ impl Sessions {
         let ids = chosen(&tx)?;
         let exchanges = remove(&tx, "session_", &ids)?;
         tx.commit()?;
-        let log_kept = !clear_log(&self.conn)?;
+        let log_kept = !forget_wal(&self.conn, "main")?;
         Ok(Removed {
             exchanges,
             log_kept,
@@ -914,6 +917,40 @@ pub(crate) fn take_out_of_copy(conn: &Connection, truth: &Connection) -> anyhow:
         conn.execute("DELETE FROM reads", [])?;
     }
     Ok(())
+}
+
+/// Takes from the words `cache.db` carried over what a `brain transcripts reset` on an earlier
+/// release moved aside. That release recorded it nowhere: the store it moved the words to, named
+/// for the day, is all that says so.
+pub(crate) fn take_out_reset_aside(conn: &Connection, data: &Path) -> anyhow::Result<()> {
+    let mut last = None;
+    for entry in std::fs::read_dir(data)? {
+        last = last.max(entry?.file_name().to_str().and_then(set_aside_day));
+    }
+    let Some(day) = last else {
+        return Ok(());
+    };
+    // The whole day, and one more for a time zone that moved since.
+    let end = day
+        .checked_add(2.days())?
+        .to_zoned(TimeZone::system())?
+        .timestamp();
+    let before = ids(
+        conn,
+        "SELECT id FROM session_exchanges WHERE at < ?1",
+        [end.as_millisecond()],
+    )?;
+    remove(conn, "session_", &before)?;
+    conn.execute("DELETE FROM session_reads", [])?;
+    Ok(())
+}
+
+/// The day in the name of a store a reset moved the words to.
+fn set_aside_day(name: &str) -> Option<Date> {
+    let name = name.strip_prefix("transcripts-set-aside-")?;
+    let (day, rest) = name.strip_suffix(".db")?.split_at_checked(10)?;
+    let numbered = rest.is_empty() || rest.starts_with('-');
+    day.parse().ok().filter(|_| numbered)
 }
 
 /// Adds to `records` those of every exchange a kept store saw under `session`. It only reads,
