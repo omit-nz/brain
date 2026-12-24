@@ -15,7 +15,9 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::Home;
+#[cfg(unix)]
 use super::callers::{config_folder, firm, seat};
+#[cfg(unix)]
 use super::mcp::install_stand_in;
 
 const PUBLIC: &str = "https://brain.example";
