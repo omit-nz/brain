@@ -34,6 +34,8 @@ static ESCAPE: LazyLock<Regex> = LazyLock::new(|| {
             r"&(shy|zwnj|zwj|nbsp|amp|apos);",
             r"\\([nrt/])",
             &format!("((?:{BYTE})+)"),
+            // A NUL as `printf` writes it, after the octal escapes, which start the same.
+            r"\\(?<nul>0)",
         ]
         .join("|"),
     )
@@ -53,8 +55,8 @@ impl Folded {
     }
 }
 
-/// `text` with look-alikes made plain, bar a sign that would become letters or digits, such as a
-/// trade mark: those would run on from a name beside it.
+/// `text` with look-alikes made plain, bar a sign that would become letters, digits or marks, such
+/// as a trade mark: those would run on from a name beside it.
 fn plain(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
@@ -127,6 +129,9 @@ fn written_out(found: &Captures) -> String {
         }
         .to_string();
     }
+    if found.name("nul").is_some() {
+        return "\0".to_string();
+    }
     if let Some(run) = found.get(10) {
         return decode(&bytes(run.as_str()));
     }
@@ -178,6 +183,18 @@ fn without_nul(mut lines: Vec<String>) -> Vec<String> {
     lines
 }
 
+/// The lines with a byte order mark that was written as escapes, decoded as Latin-1, made a space.
+fn without_marks(mut lines: Vec<String>) -> Vec<String> {
+    for line in &mut lines {
+        for mark in ["\u{ff}\u{fe}", "\u{fe}\u{ff}"] {
+            if line.contains(mark) {
+                *line = line.replace(mark, " ");
+            }
+        }
+    }
+    lines
+}
+
 /// Every way `text` is read: as written and with its escapes written out once, with and without
 /// NUL bytes, escaped ones too, in every form. Each character keeps the number of the line it was
 /// written on, so an escaped line break adds none.
@@ -191,9 +208,10 @@ pub(crate) fn variants(text: &[u8]) -> Vec<Folded> {
     let written = lines_of(text);
     let bare = without_nul(lines_of(unmarked));
     let written_out = unescaped(&written);
-    let bare_out = without_nul(unescaped(&bare));
+    let bare_out = unescaped(&bare);
+    let barer_out = without_marks(without_nul(bare_out.clone()));
     let mut distinct: Vec<Vec<String>> = Vec::new();
-    for reading in [written, written_out, bare, bare_out] {
+    for reading in [written, written_out, bare, bare_out, barer_out] {
         // Most texts read the same every way, and folding is what costs.
         if !distinct.contains(&reading) {
             distinct.push(reading);

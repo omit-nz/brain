@@ -63,10 +63,8 @@ impl Names {
             if forms.iter().any(|form| RULE.is_match(form)) {
                 continue;
             }
-            for (index, form) in forms.iter().enumerate() {
-                if !forms[..index].contains(form) {
-                    names.add(&parts(form));
-                }
+            for form in &forms {
+                names.add(&parts(form));
             }
         }
         if names.nodes.len() == 1 {

@@ -356,8 +356,25 @@ pub(crate) mod tests {
             "Zor&#0;blat",
         ];
         assert_in("Zorblat", Edge::Word, &written, &[]);
-        // Also read with it, or one that parts two words joins them.
-        assert_in("Zorb", Edge::Word, &[r"a\x00zorb"], &[]);
+        assert_in("Zorblat", Edge::Word, &[r"Zor\0blat"], &[]);
+        // Also read with it, or one that parts two words joins them, in UTF-16 too.
+        assert_in("Zorb", Edge::Word, &[r"a\x00zorb", r"a\0zorb"], &[]);
+        let wide: Vec<u8> = r"a\x00zorb".bytes().flat_map(|b| [b, 0]).collect();
+        assert!(names("Zorb").is_in(&wide, Edge::Word));
+    }
+
+    #[test]
+    fn a_byte_order_mark_written_as_escapes_runs_on_into_no_word() {
+        let written = r"b'\xff\xfeZ\x00o\x00r\x00b\x00'";
+        assert_in("Zorb", Edge::Word, &[written], &[]);
+    }
+
+    #[test]
+    fn a_line_with_several_matches_is_given_once() {
+        let names = names("Zorb");
+        let reading = &variants(b"zorb zorb\nzorb")[0];
+        let lines: Vec<u32> = names.lines_in(reading, Edge::Word).collect();
+        assert_eq!(lines, [1, 2]);
     }
 
     /// No other start reaches a place before the first gap, so a long run of letters keeps
@@ -379,7 +396,7 @@ pub(crate) mod tests {
         let lists: Vec<Names> = (0..20)
             .map(|n| names(&format!("Zorb{n}\nAcme Widgets {n}")))
             .collect();
-        let chars = vec!['-'; 1 << 18];
+        let chars = vec!['-'; 2 << 20];
         let lines = vec![1; chars.len()];
         let post = Folded { chars, lines };
         let began = Instant::now();
