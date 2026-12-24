@@ -980,6 +980,12 @@ fn earlier_resets(data: &Path, unread: &mut Vec<String>) -> anyhow::Result<Vec<R
             continue;
         }
         let path = entry.path();
+        // Owner-only before the look, as a start makes the other stores: SQLite makes a log in
+        // its file's mode. A link, or a file this user does not own, is left as it is, and a
+        // mark that then cannot be written stops below.
+        for end in ["", "-wal", "-shm", "-journal"] {
+            let _ = fs::tighten_private_file(&data.join(format!("{name}{end}")));
+        }
         let earlier = db::open_read_only(&path).and_then(|conn| match conn {
             Some(conn) => Ok(db::has_table(&conn, "exchanges")?),
             None => Ok(false),

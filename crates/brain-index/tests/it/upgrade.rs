@@ -2706,20 +2706,22 @@ fn a_set_aside_file_that_cannot_be_read_is_taken_for_no_reset() {
     assert!(told.iter().all(|t| !t.contains("set-aside")), "{told:?}");
 }
 
-/// One that brain cannot open may be any release's: the start stops until it can tell.
-#[cfg(unix)]
+/// One that brain cannot mark may be any release's: the start stops until it can tell.
 #[test]
-fn a_set_aside_file_that_cannot_be_opened_stops_the_start() {
-    use std::os::unix::fs::PermissionsExt;
+fn a_set_aside_file_that_cannot_be_marked_stops_the_start() {
     let f = upgraded_and_read_since();
     go_back(&f);
     reset_on_the_earlier_release(&f, crate::today());
     let name = format!("transcripts-set-aside-{}-1.db", crate::today());
-    let aside = data_file(&f, &name);
-    fs::set_permissions(&aside, fs::Permissions::from_mode(0o000)).unwrap();
+    Connection::open(data_file(&f, &name))
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER unwritten BEFORE INSERT ON meta
+             BEGIN SELECT RAISE(ABORT, 'no room'); END;",
+        )
+        .unwrap();
 
     let done = start_at(f.data.path(), &f.vault());
-    fs::set_permissions(&aside, fs::Permissions::from_mode(0o600)).unwrap();
 
     let Err(e) = done else {
         panic!("started without telling");
@@ -2730,6 +2732,29 @@ fn a_set_aside_file_that_cannot_be_opened_stops_the_start() {
         said.contains("move it out of the data folder and keep it"),
         "{said}"
     );
+}
+
+/// A copy or a restore can leave the user's own file read-only, or closed to them.
+#[cfg(unix)]
+#[test]
+fn a_set_aside_file_the_user_may_not_write_is_made_theirs_and_marked() {
+    use std::os::unix::fs::PermissionsExt;
+    for mode in [0o400, 0o000] {
+        let f = upgraded_and_read_since();
+        go_back(&f);
+        reset_on_the_earlier_release(&f, crate::today());
+        let aside = data_file(
+            &f,
+            &format!("transcripts-set-aside-{}-1.db", crate::today()),
+        );
+        fs::set_permissions(&aside, fs::Permissions::from_mode(mode)).unwrap();
+
+        start(&f);
+
+        assert_eq!(words(&f), [""; 0], "{mode:o}");
+        let now = fs::metadata(&aside).unwrap().permissions().mode();
+        assert_eq!(now & 0o777, 0o600, "{mode:o}");
+    }
 }
 
 /// Starting this release again, with no coming forward, honours a reset made on the earlier one,
