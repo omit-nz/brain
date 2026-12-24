@@ -539,6 +539,30 @@ fn a_store_that_stays_shut_is_waited_on_once_not_for_every_call() {
     assert!(took < Duration::from_secs(2), "said after {took:?}");
 }
 
+/// What waiting does not cure is said at once: a folder in the store's place, or a file that is no
+/// database.
+#[test]
+fn a_trace_store_that_can_never_open_is_not_tried_again() {
+    for folder in [true, false] {
+        let h = one_note();
+        let store = h.home.path().join("data").join(TRACES);
+        if folder {
+            fs::create_dir_all(&store).unwrap();
+        } else {
+            fs::create_dir_all(store.parent().unwrap()).unwrap();
+            fs::write(&store, "no database ".repeat(400)).unwrap();
+        }
+        let mut m = Mcp::start(&h);
+        let asked = Instant::now();
+        let (text, err) = m.text("room_list", json!({}));
+        assert!(!err && text.starts_with("No rooms yet"), "{text}");
+        let (said, took) = untraced(&h, 1, asked);
+        assert!(said.contains("not traced"), "{said}");
+        // The same bound as for a link below.
+        assert!(took < Duration::from_secs(2), "said after {took:?}: {said}");
+    }
+}
+
 /// A link in the trace store's place is not tried again: waiting does not change it, so the call
 /// is said as not traced at once, not after the four seconds a store that may pass is given.
 #[cfg(unix)]
