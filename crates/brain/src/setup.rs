@@ -18,6 +18,7 @@ use crate::config::{Config, REVIEW_RANGE, review_range};
 use crate::connect;
 use crate::daemon::writer_lock;
 use crate::import;
+use crate::login;
 use crate::offer;
 use crate::out::terminal;
 use crate::plugin;
@@ -270,10 +271,10 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
     let writing = Lock::is_held(&writer_lock(dirs));
     // A brain that already had a config may have a daemon the person stopped.
     let restarted = if before.is_none() {
-        cli::start_daemon(dirs);
+        login::start_daemon(dirs);
         false
     } else {
-        cli::restart_daemon(dirs)
+        login::restart_daemon(dirs)
     };
     if writing && !restarted {
         println!(

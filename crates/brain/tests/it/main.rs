@@ -104,6 +104,7 @@ pub(crate) fn confined(program: &Path, user: &Path) -> std::process::Command {
         .env("USERPROFILE", user)
         .env("BRAIN_HOME", user.join("brain-home"))
         .env("BRAIN_LAUNCHCTL", user.join("no-launchctl"))
+        .env("BRAIN_SYSTEMCTL", user.join("no-systemctl"))
         // No test opens an app of whoever runs it.
         .env("BRAIN_OPEN", user.join("no-open"))
         // Nor the `agy` of whoever runs them.
