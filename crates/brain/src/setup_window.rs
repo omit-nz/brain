@@ -426,8 +426,8 @@ fn open_page(page: &str) {
 mod tests {
     use super::*;
 
-    /// An index brain cannot use is the answer that it was not built within 30 seconds, the arm
-    /// that opens no page.
+    /// An index brain cannot use counts as not built, whatever `search_indexes_built` says: the
+    /// arm that opens no page and says, by `unbuilt`, that it holds another folder's notes.
     #[test]
     fn an_index_brain_cannot_use_is_not_built() {
         let status = serde_json::json!({

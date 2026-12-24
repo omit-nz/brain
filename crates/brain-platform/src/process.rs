@@ -7,9 +7,9 @@ use std::process::Command;
 
 /// Starts `program` with `args`, its standard streams on nothing, so it outlives the process that
 /// started it and holds no pipe of it; on Unix in a process group of its own, so a signal to the
-/// starter's group does not reach it. It keeps the user, the
-/// login session, the environment and the working folder. A thread reaps it while this process
-/// lives; once this process is gone, the system does.
+/// starter's group does not reach it. It keeps the user, the login session, the environment and
+/// the working folder. A thread reaps it while this process lives; once this process is gone, the
+/// system does.
 pub fn detach(program: &Path, args: &[&OsStr]) -> io::Result<()> {
     let mut c = Command::new(program);
     c.args(args)

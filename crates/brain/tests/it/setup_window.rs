@@ -695,6 +695,36 @@ fn the_ready_page_opens_only_when_everything_passed() {
     assert_eq!(w.opened().trim(), "https://brain.omit.nz/setup#ready");
 }
 
+/// The status read is the real one: over an index that holds another folder's notes it carries the
+/// `index` key while its search indexes stay built, so no page opens and the reply says why. The
+/// locks a daemon holds are held here, so setup and the status find one running and nothing
+/// rebuilds the index.
+#[test]
+fn an_index_of_another_folder_is_said_from_the_real_status() {
+    use brain_index::files::{DAEMON_LOCK, WRITER_LOCK};
+    use brain_platform::fs::Lock;
+    let h = crate::mcp::indexed(&[("a.md", "orchard pruning plan\n")]);
+    fs::remove_file(h.home.path().join("config/config.toml")).unwrap();
+    let data = h.home.path().join("data");
+    let _writer = Lock::acquire(&data.join(WRITER_LOCK)).unwrap();
+    let _daemon = Lock::acquire(&data.join(DAEMON_LOCK)).unwrap();
+    let w = Windows::new(0, 1, "");
+    let mut m = w.server(&h, "0");
+    m.text("setup", json!({}));
+    let said = outcome(&mut m);
+    let status = h.json(&["status", "--json"]);
+    assert_eq!(status["daemon"], true, "{status}");
+    assert_eq!(status["search_indexes_built"], true, "{status}");
+    assert!(
+        said.contains(
+            "its background updating runs, but its index still holds the notes of another folder \
+             and is being rebuilt, so answers from their notes may take a few minutes."
+        ),
+        "{said}\n{status}"
+    );
+    assert_eq!(w.opened(), "");
+}
+
 /// Claude Code's door and the default one, on a computer that can open a window: as on main.
 #[test]
 fn another_door_opens_no_window() {
@@ -748,13 +778,12 @@ fn an_offer_the_hook_took_is_quiet_where_the_window_opens() {
 /// and another door keeps its words.
 #[test]
 fn a_quiet_offer_gives_no_command_where_the_window_opens() {
-    let quiet = QUIET;
     for state in [
         r#"{"reminders_off":true}"#,
         r#"{"snoozed_until":"2999-01-01T00:00:00Z"}"#,
     ] {
         for (door, says) in [
-            ("claude-desktop", quiet),
+            ("claude-desktop", QUIET),
             ("claude-code", crate::mcp::NOT_SET_UP),
         ] {
             let h = Home::new();
@@ -914,14 +943,9 @@ fn it_asks_once_however_often_it_is_started() {
     until_free(&w, "brain-installer-window.lock-");
     // The marker was written again on the answer: the test had set it two days back.
     let asked = left(&w, "brain-installer-window-asked-");
+    let written = fs::metadata(&asked).unwrap().modified().unwrap();
     assert!(
-        fs::metadata(&asked)
-            .unwrap()
-            .modified()
-            .unwrap()
-            .elapsed()
-            .unwrap()
-            < Duration::from_secs(60 * 60),
+        written > now() - Duration::from_secs(60 * 60),
         "the marker was not written on the answer"
     );
     for _ in 0..3 {
