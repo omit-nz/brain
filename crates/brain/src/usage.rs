@@ -2,6 +2,9 @@
 //! activity store, and each closed day's counts sent to omit, signed and ledgered. Nothing here
 //! takes text. A count is never the reason an action fails.
 
+// A server's standard error may have no reader left, where `eprintln!` panics.
+#![deny(clippy::print_stderr)]
+
 use std::io::ErrorKind;
 use std::path::Path;
 use std::time::Duration;
@@ -22,7 +25,7 @@ use jiff::{SignedDuration, Timestamp, ToSpan};
 
 use crate::config::Config;
 use crate::gaps;
-use crate::out::terminal;
+use crate::out::{on_terminal, terminal};
 
 /// The install's signing key, in the data folder; its public half names the install's reports.
 const KEY: &str = "usage.key";
@@ -38,10 +41,9 @@ fn record(data: &Path, record: impl FnOnce(&Activity) -> anyhow::Result<()>) {
         if e.is::<brain_index::store::Updating>() {
             return;
         }
-        eprintln!(
-            "{}",
-            terminal(&format!("brain: a usage count was not saved: {e:#}"))
-        );
+        on_terminal(&terminal(&format!(
+            "brain: a usage count was not saved: {e:#}"
+        )));
     }
 }
 
@@ -180,7 +182,7 @@ pub fn withdraw(
                 true
             }
             Err(e) => {
-                eprintln!("{}", terminal(&format!("brain: a gap was kept: {e:#}")));
+                on_terminal(&terminal(&format!("brain: a gap was kept: {e:#}")));
                 true
             }
         }

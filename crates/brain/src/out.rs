@@ -1,6 +1,7 @@
 //! Text from notes reaches a terminal only through here. A note is written by whoever wrote it,
 //! so its escape sequences could retitle the window, rewrite earlier lines or worse.
 
+use std::io::Write as _;
 use std::iter::Peekable;
 use std::str::Chars;
 
@@ -40,6 +41,12 @@ pub fn make_the_record() -> String {
         "run `brain index`"
     };
     format!("brain needs to update its record of your notes: {how}")
+}
+
+/// A line for the terminal brain runs in, written and never printed: `eprintln!` panics where
+/// standard error's reader has gone, which would fail a call that was made.
+pub fn on_terminal(line: &str) {
+    let _ = writeln!(std::io::stderr(), "{line}");
 }
 
 /// `text` with every escape sequence and every C0 and C1 control character removed, except

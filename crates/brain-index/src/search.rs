@@ -5,6 +5,7 @@
 use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap, HashSet};
+use std::io::Write as _;
 use std::path::Path;
 use std::time::Instant;
 
@@ -437,7 +438,9 @@ impl Stages {
 
     fn print(&self) {
         if self.on {
-            eprintln!(
+            // Written, not printed: a server's standard error may have no reader left.
+            let _ = writeln!(
+                std::io::stderr(),
                 "brain.search.ms{} total={:.3}",
                 self.line.borrow(),
                 self.began.elapsed().as_secs_f64() * 1e3

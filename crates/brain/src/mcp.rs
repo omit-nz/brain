@@ -10,6 +10,9 @@
 //! `Remote` is the same server over Streamable HTTP for `brain remote`, with only the reading
 //! tools, and saving once the person chose it. Each of its calls carries the `Signed` app.
 
+// A server's standard error may have no reader left, where `eprintln!` panics.
+#![deny(clippy::print_stderr)]
+
 use std::cell::Cell;
 use std::collections::HashSet;
 use std::convert::Infallible;
@@ -72,7 +75,7 @@ use crate::import::{self, Ledger, VaultId};
 use crate::misses;
 use crate::offer;
 use crate::open::{self, Open};
-use crate::out::terminal;
+use crate::out::{on_terminal, terminal};
 use crate::plugin;
 use crate::post_write::{capped, quoted};
 use crate::room::{self, Post};
@@ -98,10 +101,14 @@ pub fn hand_over(
     }
     let exe = install.join(update::exe_name());
     if !exe.is_file() {
-        eprintln!(
-            "brain is not installed on this computer; {}, then run brain setup",
-            brain_platform::service::HOW_TO_INSTALL
-        );
+        // Before anything is served: this is the whole run.
+        #[allow(clippy::print_stderr)]
+        {
+            eprintln!(
+                "brain is not installed on this computer; {}, then run brain setup",
+                brain_platform::service::HOW_TO_INSTALL
+            );
+        }
         std::process::exit(1);
     }
     let mut args: Vec<OsString> = ["mcp", "--door", door].map(OsString::from).into();
@@ -556,7 +563,7 @@ impl State {
             )
         });
         made.unwrap_or_else(|e| {
-            eprintln!("{}", terminal(&format!("brain: brief: {e:#}")));
+            on_terminal(&terminal(&format!("brain: brief: {e:#}")));
             None
         })
     }
@@ -638,10 +645,9 @@ impl State {
     }
 
     fn failed(&self, stamp: FileStamp, e: &anyhow::Error) {
-        eprintln!(
-            "{}",
-            terminal(&format!("brain: the updated brain's server failed: {e:#}"))
-        );
+        on_terminal(&terminal(&format!(
+            "brain: the updated brain's server failed: {e:#}"
+        )));
         let mut failures = self.failures();
         let n = match *failures {
             Some((at, n)) if at == stamp => n.saturating_add(1),
@@ -692,6 +698,7 @@ impl State {
 }
 
 /// What a test reads to know a server asked the daemon for its models and loaded none.
+#[allow(clippy::print_stderr)]
 fn audit(infer: &InferClient) {
     if cfg!(debug_assertions) && std::env::var_os("BRAIN_TEST_INFER_AUDIT").is_some() {
         eprintln!(
@@ -1056,12 +1063,6 @@ impl std::ops::Deref for Call<'_> {
     fn deref(&self) -> &State {
         self.state
     }
-}
-
-/// A line for the terminal brain runs in, written and never printed: `eprintln!` panics where
-/// standard error's reader has gone, which would fail an app's call that was made.
-fn on_terminal(line: &str) {
-    let _ = writeln!(std::io::stderr(), "{line}");
 }
 
 /// What an app elsewhere is told of a failure: brain's own refusals, that brain needs a restart,
@@ -1964,7 +1965,7 @@ impl Server {
             // The error stays in the log: it names a command for a terminal, and the person
             // here is not at one.
             crate::cli::start(&s.dirs).map_err(|e| {
-                eprintln!("{}", terminal(&format!("brain: turn_updating_on failed: {e:#}")));
+                on_terminal(&terminal(&format!("brain: turn_updating_on failed: {e:#}")));
                 anyhow::anyhow!(
                     "brain could not turn its background updating on from here. Say so in plain words, give no command, and do not try again."
                 )
