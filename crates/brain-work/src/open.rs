@@ -140,6 +140,95 @@ pub fn open_for(conn: &Connection, owner: Option<&str>, now_ms: i64) -> anyhow::
     })
 }
 
+/// Who closed a node that is `done` or `dropped`, in words. No writer proves a person, so none
+/// reads as one. `None` while the node is open.
+pub fn closed_by(conn: &Connection, id: &str) -> rusqlite::Result<Option<String>> {
+    let Some(close) = close(conn, id)? else {
+        return Ok(None);
+    };
+    if close.kind == "agent" && decision(conn, id)? {
+        return Ok(Some(UNANSWERED.into()));
+    }
+    Ok(Some(match close.kind.as_str() {
+        "agent" if close.writer.is_empty() => "closed by an agent with no session".into(),
+        "agent" => "closed by an agent session".into(),
+        "person" => "closed by a terminal".into(),
+        "daemon" => match close.author {
+            Some(author) => format!("closed by a post under the name {author}"),
+            None => "closed by a room post".into(),
+        },
+        "bridge" => format!("closed by the bridge {}", close.writer),
+        _ => "closed by an import".into(),
+    }))
+}
+
+/// How a decision an agent closed reads.
+pub const UNANSWERED: &str = "closed by an agent, not answered by you";
+
+/// The decisions an agent closed that `id` was blocked on.
+pub fn unanswered(conn: &Connection, id: &str) -> rusqlite::Result<Vec<String>> {
+    let blockers = conn
+        .prepare(
+            "SELECT e.from_node FROM work_edges e
+              WHERE e.to_node = ?1 AND e.kind = 'blocks'
+                AND EXISTS (SELECT 1 FROM work_moves m
+                             WHERE m.node = e.to_node AND m.blocker_class = 'owner_decision')
+              ORDER BY e.id",
+        )?
+        .query_map([id], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut unanswered = Vec::new();
+    for blocker in blockers {
+        if close(conn, &blocker)?.is_some_and(|c| c.kind == "agent") {
+            unanswered.push(blocker);
+        }
+    }
+    Ok(unanswered)
+}
+
+/// Whether a node was ever asked of its owner as a decision.
+fn decision(conn: &Connection, id: &str) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM work_edges e
+                          JOIN work_moves m ON m.node = e.to_node
+                         WHERE e.from_node = ?1 AND e.kind = 'blocks'
+                           AND m.blocker_class = 'owner_decision')",
+        [id],
+        |r| r.get(0),
+    )
+}
+
+struct Close {
+    kind: String,
+    writer: String,
+    /// Whose post was waited on, for a close by one.
+    author: Option<String>,
+}
+
+/// The batch that closed `id`, while it is closed.
+fn close(conn: &Connection, id: &str) -> rusqlite::Result<Option<Close>> {
+    conn.query_row(
+        "SELECT b.writer_kind, b.writer,
+                (SELECT c.before ->> '$.waits_on.author' FROM changes c
+                  WHERE c.batch = b.id AND c.record = m.node)
+           FROM work_moves m
+           JOIN work_nodes n ON n.id = m.node AND n.state IN ('done', 'dropped')
+           JOIN batches b ON b.id = m.batch
+          WHERE m.node = ?1 AND m.to_state IN ('done', 'dropped')
+          ORDER BY b.seq DESC
+          LIMIT 1",
+        [id],
+        |r| {
+            Ok(Close {
+                kind: r.get(0)?,
+                writer: r.get(1)?,
+                author: r.get(2)?,
+            })
+        },
+    )
+    .optional()
+}
+
 /// One node in any state, `None` when there is none by that id. Its edges and chain are of the
 /// same moment as the node.
 pub fn show(conn: &Connection, id: &str, now_ms: i64) -> anyhow::Result<Option<NodeView>> {

@@ -36,7 +36,7 @@ use brain_platform::fs::{FileStamp, Privacy, create_dir_private, file_stamp, wri
 use brain_platform::{process, service};
 use brain_report::{Door, Event};
 use brain_work::Work;
-use brain_work::open::{NodeView, OpenList, OpenNode, open_for};
+use brain_work::open::{NodeView, OpenList, OpenNode, UNANSWERED, closed_by, open_for, unanswered};
 use jiff::ToSpan;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
@@ -473,7 +473,8 @@ fn node_tag(n: &OpenNode) -> String {
 }
 
 /// `work open`'s reply: how many are open, then as many as fit, oldest moved first.
-fn open_reply(owner: Option<&str>, open: &OpenList) -> String {
+/// `decisions` holds, for each open node, the decisions it was blocked on that an agent closed.
+fn open_reply(owner: Option<&str>, open: &OpenList, decisions: &[Vec<String>]) -> String {
     let with = owner
         .map(|o| format!(" with {}", short(o)))
         .unwrap_or_default();
@@ -483,8 +484,11 @@ fn open_reply(owner: Option<&str>, open: &OpenList) -> String {
     let all = open.nodes.len();
     let mut out = format!("{all} open, oldest last moved {}:", second(oldest));
     let mut shown = 0;
-    for n in &open.nodes {
-        let node = format!("\n{}{}</node>", node_tag(n), short(&n.title));
+    for (n, decided) in open.nodes.iter().zip(decisions) {
+        let decided: String = (decided.iter())
+            .map(|d| format!("\n{}: {UNANSWERED}", short(d)))
+            .collect();
+        let node = format!("\n{}{}{decided}</node>", node_tag(n), short(&n.title));
         if out.len() + node.len() > REPLY_BYTES - MORE_BYTES {
             break;
         }
@@ -498,7 +502,7 @@ fn open_reply(owner: Option<&str>, open: &OpenList) -> String {
 }
 
 /// `work show`'s reply: the node, then its edges and what it is part of, as many as fit.
-fn show_reply(view: &NodeView) -> String {
+fn show_reply(view: &NodeView, closed: &[String]) -> String {
     let n = &view.node;
     let mut out = node_tag(n) + &short(&n.title);
     let mut line = |name: &str, value: &str| {
@@ -514,6 +518,9 @@ fn show_reply(view: &NodeView) -> String {
     );
     line("due", &view.due.map(second).unwrap_or_default());
     line("done when", &view.done_check);
+    for said in closed {
+        line("closed", said);
+    }
     let edges = view.edges.iter().map(|e| {
         let (how, other) = match (e.from == n.id, e.kind.as_str()) {
             (true, kind) => (kind, &e.to),
@@ -2014,13 +2021,22 @@ impl Server {
             match a.action.as_str() {
                 "open" => {
                     let owner = a.owner.as_deref();
-                    Ok(open_reply(owner, &open_for(work.conn(), owner, now_ms)?))
+                    let open = open_for(work.conn(), owner, now_ms)?;
+                    let decisions = (open.nodes.iter())
+                        .map(|n| unanswered(work.conn(), &n.id))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    Ok(open_reply(owner, &open, &decisions))
                 }
                 "show" => {
                     let id = a.node.context("show needs node")?;
                     let view = brain_work::open::show(work.conn(), &id, now_ms)?;
                     let view = view.with_context(|| format!("there is no node {id}"))?;
-                    Ok(show_reply(&view))
+                    let mut closed: Vec<String> =
+                        closed_by(work.conn(), &id)?.into_iter().collect();
+                    for decision in unanswered(work.conn(), &id)? {
+                        closed.push(format!("{decision} {UNANSWERED}"));
+                    }
+                    Ok(show_reply(&view, &closed))
                 }
                 other => anyhow::bail!("{other} is not an action: open or show"),
             }

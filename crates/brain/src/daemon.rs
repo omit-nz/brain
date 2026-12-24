@@ -360,7 +360,10 @@ pub fn writer_index(dirs: &Dirs, vault: &Vault, now: jiff::Timestamp) -> anyhow:
         &dirs.data,
         vault,
         now,
-        &[namespace(brain_hours::BRAIN_HOURS_MIGRATIONS, None)],
+        &[
+            namespace(brain_hours::BRAIN_HOURS_MIGRATIONS, None),
+            namespace(brain_work::BRAIN_WORK_MIGRATIONS, None),
+        ],
         &[namespace(
             brain_reflex::CACHE_VERDICTS_MIGRATIONS,
             Some(verdicts),

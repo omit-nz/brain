@@ -50,6 +50,7 @@ use crate::setup::{self, SetupArgs};
 use crate::share;
 use crate::slips;
 use crate::usage;
+use crate::work_cmd;
 
 #[derive(Parser)]
 #[command(
@@ -159,6 +160,11 @@ enum Command {
     Room {
         #[command(subcommand)]
         action: RoomAction,
+    },
+    /// The work graph: what is owed, who owns it and what it waits on.
+    Work {
+        #[command(subcommand)]
+        action: work_cmd::Action,
     },
     /// The clients your hours are placed on: who they are, and how their work is told apart.
     Clients {
@@ -894,6 +900,7 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             Ok(())
         }
         Command::Room { action } => room_cmd(dirs, &*clock, action),
+        Command::Work { action } => work_cmd::run(dirs, clock.now(), action),
         Command::Listen => crate::push::listen(
             dirs,
             &*clock,
@@ -1633,8 +1640,8 @@ fn search(
     Ok(())
 }
 
-/// A page's posts as lines: time, author and title, what overtook it, then the body indented. A
-/// post that overtook another on the page shows its id, or its path with none, before its title.
+/// A page's posts as lines: time, author, id and title, what overtook it, then the body indented.
+/// A post with no id that overtook another on the page shows its path instead.
 fn post_lines(page: &room::Page) -> Vec<String> {
     let marks = room::overtaken(&page.posts.iter().collect::<Vec<_>>());
     let named: HashSet<&str> = marks.values().map(String::as_str).collect();
@@ -1645,7 +1652,7 @@ fn post_lines(page: &room::Page) -> Vec<String> {
                 let kind = m
                     .kind
                     .map_or(String::new(), |k| format!("[{}]  ", k.name()));
-                let id = if named.contains(m.id.as_str()) {
+                let id = if !m.id.is_empty() {
                     format!("[id {}]  ", m.id)
                 } else if named.contains(p.rel.as_str()) {
                     format!("[path {}]  ", p.rel)
