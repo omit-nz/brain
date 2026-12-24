@@ -1158,6 +1158,8 @@ fn falls_back_to_the_saved_models(workflow: &str) -> Result<(), String> {
         })
         .map(|s| &s["with"])
         .filter(|with| with["path"].as_str() == Some(".model-cache"))
+        // A step that only looks says whether a cache is there and restores none of it.
+        .filter(|with| with["lookup-only"].is_badvalue())
         .filter_map(|with| with["restore-keys"].as_str())
         .any(|keys| keys.lines().any(|k| k.trim() == SAVED_MODELS));
     if falls_back {
@@ -1186,7 +1188,11 @@ fn the_test_job_falls_back_to_the_models_main_saved() {
         .rfind("      - uses: actions/cache@")
         .unwrap();
     let step = &workflow[start..end];
-    for passed_over in ["if: false", "continue-on-error: true"] {
+    for passed_over in [
+        "if: false",
+        "continue-on-error: true",
+        "  lookup-only: true",
+    ] {
         let planted = workflow.replace(step, &format!("{step}        {passed_over}\n"));
         assert!(
             falls_back_to_the_saved_models(&planted).is_err(),
