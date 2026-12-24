@@ -8,13 +8,34 @@ use crate::Brain;
 
 const UNKNOWN: &str = "Screen context: unknown";
 
+/// The command a mark runs, from the menu or the shortcut.
+pub(crate) const MARK: &str = "screen mark";
+
+/// Whether a command opens a window and waits for the person's answer.
+pub(crate) fn asks(args: &[String]) -> bool {
+    ["screen on", "screen off", "uninstall"].contains(&args.join(" ").as_str())
+}
+
+/// Whether a command records a mark, with a tag or without.
+pub(crate) fn marks(args: &[String]) -> bool {
+    args.starts_with(&words(MARK))
+}
+
+/// What came of a clicked line.
+pub enum Clicked {
+    Quit,
+    /// A mark, and whether it was recorded.
+    Marked(bool),
+    Done,
+}
+
 pub struct Controller<B> {
     brain: B,
     /// The tray starts with brain, so the box begins ticked.
     login: AtomicBool,
 }
 
-fn words(command: &str) -> Vec<String> {
+pub(crate) fn words(command: &str) -> Vec<String> {
     command.split(' ').map(str::to_string).collect()
 }
 
@@ -60,18 +81,22 @@ impl<B: Brain> Controller<B> {
         Controller { brain, login }
     }
 
-    /// Runs a clicked line. True when the tray should quit.
-    pub fn click(&self, args: &[String]) -> bool {
-        if self.brain.run(args).is_none() {
-            return false;
+    /// Runs a clicked line.
+    pub fn click(&self, args: &[String]) -> Clicked {
+        let ran = self.brain.run(args).is_some();
+        if marks(args) {
+            return Clicked::Marked(ran);
+        }
+        if !ran {
+            return Clicked::Done;
         }
         match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
             ["start"] => self.login.store(true, Ordering::Relaxed),
             ["stop"] => self.login.store(false, Ordering::Relaxed),
-            ["tray", "off"] | ["uninstall"] => return true,
+            ["tray", "off"] | ["uninstall"] => return Clicked::Quit,
             _ => {}
         }
-        false
+        Clicked::Done
     }
 
     pub fn menu(&self) -> Vec<Entry> {
@@ -123,12 +148,12 @@ impl<B: Brain> Controller<B> {
                 item("Resume", "screen resume"),
             ],
         };
-        menu.push(item("Mark this moment", "screen mark"));
+        menu.push(item("Mark this moment", MARK));
         let tags: Vec<Entry> = self
             .lines("screen tags")
             .iter()
             .take(5)
-            .map(|tag| valued(tag, "screen mark --tag"))
+            .map(|tag| valued(tag, &format!("{MARK} --tag")))
             .collect();
         menu.extend(sub("Mark with tag", tags));
         if paused.is_none() {

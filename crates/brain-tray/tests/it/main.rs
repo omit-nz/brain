@@ -1,6 +1,9 @@
 mod binary;
 mod clicks;
 mod installed;
+mod repeats;
+mod retry;
+mod shortcut;
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -10,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use brain_platform::fs::Lock;
 use brain_platform::gui::{App, Entry, Step};
-use brain_tray::{Brain, Controller, Ended, LIMIT, Tray, start};
+use brain_tray::{Brain, Controller, Ended, FLASH, LIMIT, Tray, start};
 
 /// A `brain` that answers from made-up lines and records what it was asked to run.
 #[derive(Default)]
@@ -20,6 +23,8 @@ struct Stub {
     turned: Mutex<Option<&'static str>>,
     tags: &'static str,
     never: &'static str,
+    /// `brain screen mark` fails, as it does on a gated window.
+    gated: bool,
     /// The one command that fails.
     fails: &'static str,
     /// How long each answer takes.
@@ -27,6 +32,8 @@ struct Stub {
     /// The one command that does not return while a test holds `held`.
     holds: &'static str,
     held: Mutex<()>,
+    /// How many times `holds` got past `held`.
+    let_go: AtomicUsize,
     ran: Mutex<Vec<String>>,
     /// How many times the menu has begun to be read.
     reads: AtomicUsize,
@@ -49,6 +56,9 @@ thread_local! {
 impl Brain for &Stub {
     fn run(&self, args: &[String]) -> Option<String> {
         let line = args.join(" ");
+        if self.gated && line.starts_with("screen mark") {
+            return None;
+        }
         let out = match line.as_str() {
             "screen state" => {
                 self.reads.fetch_add(1, Ordering::Relaxed);
@@ -64,6 +74,7 @@ impl Brain for &Stub {
         };
         if line == self.holds {
             drop(self.held.lock().unwrap());
+            self.let_go.fetch_add(1, Ordering::Relaxed);
         }
         std::thread::sleep(self.slow);
         (line != self.fails).then(|| out.to_string())
@@ -102,13 +113,13 @@ fn said(menu: &[(String, Vec<String>)]) -> Vec<String> {
         .collect()
 }
 
-fn click(controller: &Controller<&Stub>, words: &str) -> bool {
+fn click(controller: &Controller<&Stub>, words: &str) {
     let menu = lines(&controller.menu(), "");
     let (_, args) = menu
         .iter()
         .find(|(w, _)| w == words)
         .unwrap_or_else(|| panic!("no line {words}"));
-    controller.click(args)
+    controller.click(args);
 }
 
 #[test]
@@ -304,7 +315,7 @@ fn quitting_the_tray_frees_the_lock() {
         || true,
         || {
             let brain: &'static Stub = Box::leak(Box::new(stub("on\n")));
-            let mut tray = Tray::new(Controller::new(brain), || true, Duration::ZERO);
+            let mut tray = Tray::new(Controller::new(brain), || true, Duration::ZERO, FLASH);
             drive(&mut tray, Some(&words("tray off")), &lock);
             Ok(tray.ended())
         },
@@ -325,7 +336,7 @@ fn no_tray_host_frees_the_lock() {
         || true,
         || {
             let brain: &'static Stub = Box::leak(Box::new(stub("on\n")));
-            let mut tray = Tray::new(Controller::new(brain), || false, Duration::ZERO);
+            let mut tray = Tray::new(Controller::new(brain), || false, Duration::ZERO, FLASH);
             drive(&mut tray, None, &lock);
             Ok(tray.ended())
         },
@@ -386,7 +397,7 @@ fn leaked(slow: Duration) -> Controller<&'static Stub> {
 #[test]
 fn a_slow_brain_does_not_delay_the_icon() {
     let asked = Instant::now();
-    let tray = Tray::new(leaked(Duration::from_secs(3)), || true, LIMIT);
+    let tray = Tray::new(leaked(Duration::from_secs(3)), || true, LIMIT, FLASH);
     assert!(asked.elapsed() < Duration::from_secs(1));
     assert_eq!(
         tray.menu()[0],
@@ -401,7 +412,12 @@ fn a_slow_host_probe_does_not_stall_the_icon() {
         std::thread::sleep(Duration::from_secs(3));
         true
     };
-    let mut tray = Tray::new(leaked(Duration::ZERO), slow, Duration::from_millis(1));
+    let mut tray = Tray::new(
+        leaked(Duration::ZERO),
+        slow,
+        Duration::from_millis(1),
+        FLASH,
+    );
     std::thread::sleep(Duration::from_millis(50));
     let ticked = Instant::now();
     tray.tick();
@@ -430,7 +446,7 @@ fn a_failed_stop_shows_the_menu_again() {
     let mut brain = stub("on\n");
     brain.fails = "stop";
     let brain: &'static Stub = Box::leak(Box::new(brain));
-    let mut tray = Tray::new(Controller::new(brain), || true, LIMIT);
+    let mut tray = Tray::new(Controller::new(brain), || true, LIMIT, FLASH);
     let before = next_shown(&mut tray);
     tray.clicked(&words("stop"));
     assert_eq!(next_shown(&mut tray), before);

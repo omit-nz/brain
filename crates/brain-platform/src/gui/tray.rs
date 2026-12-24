@@ -2,50 +2,102 @@
 //! and none on Linux, where the StatusNotifierItem backend has its own thread.
 
 use std::io;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use global_hotkey::GlobalHotKeyManager;
 use tray_icon::menu::{
     CheckMenuItem, IsMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu,
 };
-use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
+use tray_icon::{TrayIcon, TrayIconBuilder};
 
-use super::{App, Entry, Step};
+use super::{App, Entry, Face, Key, Shortcut, Step, hotkey, icons};
 
 const TICK: Duration = Duration::from_millis(100);
 #[cfg(target_os = "linux")]
 const PROBE: Duration = Duration::from_secs(3);
 
-/// Shows the icon with `menu` until `app` says to quit. Call it on the main thread.
-pub fn run(menu: &[Entry], app: &mut dyn App) -> io::Result<()> {
+/// Shows the icon until `app` says to quit, and holds the shortcut while it is wanted. Call it on
+/// the main thread.
+pub fn run(app: &mut dyn App) -> io::Result<()> {
     // The loop comes first: macOS wants it running before the icon is made.
     let mut events = Events::start()?;
     events.wait(TICK);
-    let native = build(menu)?;
+    let mut key = Key::new();
+    let native = build(app.menu())?;
     let builder = TrayIconBuilder::new();
     #[cfg(target_os = "macos")]
-    let builder = builder.with_icon_templated(ring()?);
+    let builder = builder.with_icon_templated(icons::draw(Face::Ring)?);
     #[cfg(not(target_os = "macos"))]
-    let builder = builder.with_icon(ring()?);
+    let builder = builder.with_icon(icons::draw(Face::Ring)?);
     let icon = builder
         .with_menu(Box::new(native))
         .with_tooltip("brain")
         .build()
         .map_err(io::Error::other)?;
-    while pooled(|| turn(&mut events, &icon, app))? {}
+    while pooled(|| turn(&mut events, &mut key, &icon, app))? {}
     Ok(())
 }
 
 /// One turn of the loop. False when `app` says to quit.
-fn turn(events: &mut Events, icon: &TrayIcon, app: &mut dyn App) -> io::Result<bool> {
+fn turn(
+    events: &mut Events,
+    key: &mut Key<GlobalHotKeyManager>,
+    icon: &TrayIcon,
+    app: &mut dyn App,
+) -> io::Result<bool> {
     events.wait(TICK);
     while let Ok(event) = MenuEvent::receiver().try_recv() {
         if let Some(args) = args_from_id(&event.id.0) {
             app.clicked(&args);
         }
     }
-    match app.tick() {
+    hotkey::press(hotkey::states(), app);
+    let step = app.tick();
+    act(
+        follow(key, app, step, Instant::now(), hotkey::grab),
+        |menu| {
+            icon.set_menu(Some(Box::new(build(&menu)?)));
+            Ok(())
+        },
+        |face| show(icon, face),
+    )
+}
+
+/// Has `key` follow what `app` wants after `step`, taking it by `grab`. When asking gave a new
+/// answer, the step becomes the menu that says it. A step that quits or shows a face is left as it
+/// is, and the key waits for the next turn.
+pub fn follow<M>(
+    key: &mut Key<M>,
+    app: &mut dyn App,
+    step: Step,
+    now: Instant,
+    grab: impl FnOnce() -> (Shortcut, Option<M>),
+) -> Step {
+    if matches!(step, Step::Quit | Step::Face(_)) {
+        return step;
+    }
+    let Some(shortcut) = key.follow(app.wants_shortcut(), now, grab) else {
+        return step;
+    };
+    app.shortcut(shortcut);
+    Step::Show(app.menu().to_vec())
+}
+
+/// Does what `app` said, by the two setters. False when it said to quit.
+pub fn act(
+    step: Step,
+    set_menu: impl FnOnce(Vec<Entry>) -> io::Result<()>,
+    set_face: impl FnOnce(Face) -> io::Result<()>,
+) -> io::Result<bool> {
+    match step {
         Step::Stay => {}
-        Step::Show(menu) => icon.set_menu(Some(Box::new(build(&menu)?))),
+        Step::Show(menu) => set_menu(menu)?,
+        // The icon is only a sign: a face that cannot be drawn is no reason to stop recording.
+        Step::Face(face) => {
+            if let Err(e) = set_face(face) {
+                eprintln!("the tray's icon: {e}");
+            }
+        }
         Step::Quit => return Ok(false),
     }
     Ok(true)
@@ -116,18 +168,14 @@ fn item(entry: &Entry) -> io::Result<Box<dyn IsMenuItem>> {
     })
 }
 
-/// A grey ring, drawn here so no image file ships; macOS tints it as a template.
-fn ring() -> io::Result<Icon> {
-    const SIDE: u32 = 32;
-    let middle = (SIDE as f32 - 1.0) / 2.0;
-    let pixels = (0..SIDE * SIDE)
-        .flat_map(|i| {
-            let (x, y) = ((i % SIDE) as f32 - middle, (i / SIDE) as f32 - middle);
-            let inside = (7.0..=13.0).contains(&x.hypot(y));
-            [128, 128, 128, if inside { 255 } else { 0 }]
-        })
-        .collect();
-    Icon::from_rgba(pixels, SIDE, SIDE).map_err(io::Error::other)
+/// macOS tints the ring as a template; a tick and a cross keep their colour.
+fn show(icon: &TrayIcon, face: Face) -> io::Result<()> {
+    let drawn = Some(icons::draw(face)?);
+    #[cfg(target_os = "macos")]
+    if face == Face::Ring {
+        return icon.set_icon_templated(drawn).map_err(io::Error::other);
+    }
+    icon.set_icon(drawn).map_err(io::Error::other)
 }
 
 /// Whether there is somewhere to show the icon. Linux desktops can have no tray host, and the

@@ -8,6 +8,7 @@ mod screen_probe;
 #[cfg(target_os = "linux")]
 mod screen_wayland;
 mod secret;
+mod shortcut;
 
 use std::cell::RefCell;
 use std::fs;
@@ -66,6 +67,9 @@ fn a_label_is_shown_as_it_was_written() {
     let item = item.split_once("\n}").unwrap().0;
     assert_eq!(item.matches("::with_id(").count(), 4);
     assert_eq!(item.matches("menu_label(").count(), 4);
+    // Every line is boxed where it is made, so one made another way is seen too.
+    let made = item.matches("::new(").count();
+    assert_eq!(made, item.matches("Box::new(").count());
 }
 
 #[test]

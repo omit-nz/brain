@@ -5,7 +5,6 @@
 
 mod atspi;
 mod logind;
-pub mod session;
 mod wayland;
 
 use std::ffi::OsString;
@@ -21,10 +20,10 @@ pub use self::atspi::{
     Atspi, Found, Node, Remote, TIMEOUT, WALK, Window, find, holds, holds_password,
 };
 pub use self::logind::Logind;
-pub use self::session::Session;
 pub use self::wayland::Wayland;
 pub use ::atspi::{Role, State, StateSet};
 
+pub use super::session::{self, Session};
 use super::{AppKind, Frontmost, Os, Privacy, Probe, app_kind};
 
 /// Why capture cannot run in this session, as `brain status` says it.

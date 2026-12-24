@@ -8,16 +8,20 @@ mod menu;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use brain_platform::fs::Lock;
-use brain_platform::gui::{App, Entry, Step};
+use brain_platform::gui::{App, Entry, Face, KEYS, Shortcut, Step};
+
+use menu::{MARK, marks, words};
 
 pub use installed::{Installed, LIMIT, pass_on, trailing};
-pub use menu::Controller;
+pub use menu::{Clicked, Controller};
 
 /// How often the menu is read again when nobody clicked.
 const REFRESH: Duration = Duration::from_secs(10);
+/// How long a tick or a cross stays on the icon.
+pub const FLASH: Duration = Duration::from_secs(1);
 
 /// The `brain` the menu runs.
 pub trait Brain: Send + Sync {
@@ -57,6 +61,7 @@ pub fn start(
 enum Update {
     /// The menu, and the clicks that ran before it was read.
     Menu(Vec<Entry>, Vec<Arc<[String]>>),
+    Marked(bool),
     Quit(Ended),
 }
 
@@ -64,12 +69,28 @@ enum Update {
 /// menu and the host are asked for on others, so none holds up the icon or another click.
 pub struct Tray {
     run: Box<dyn Fn(Arc<[String]>) + Send>,
-    /// The clicks whose own menu has not been taken, and whose line every menu since offers.
+    /// The clicks whose own menu has not been taken, and whose line every menu taken since offers.
     running: Vec<Arc<[String]>>,
+    /// The clicks that ran before the menus read since the last one taken.
+    finished: Vec<Arc<[String]>>,
     updates: Receiver<Update>,
     /// Dropped with the tray, which ends the host's thread.
     _watching: Sender<()>,
+    /// The last menu taken, with no word of the shortcut.
+    read: Vec<Entry>,
+    /// What the host was last given, or nothing once a click may have changed what it draws.
     shown: Vec<Entry>,
+    /// The last menu read, until a tick has room to show it.
+    unshown: Option<Vec<Entry>>,
+    /// Whether the last menu read can mark, so the shortcut has something to do.
+    can_mark: bool,
+    /// How asking for the shortcut went, which the menu says.
+    shortcut: Option<Shortcut>,
+    /// The answer to a mark that the icon has yet to say: whether it was recorded.
+    marked: Option<bool>,
+    flash: Duration,
+    /// When the icon began to say an answer, and which.
+    flashed: Option<(Instant, bool)>,
     ended: Ended,
 }
 
@@ -78,6 +99,7 @@ impl Tray {
         controller: Controller<B>,
         host: impl Fn() -> bool + Send + 'static,
         host_every: Duration,
+        flash: Duration,
     ) -> Tray {
         // The icon shows at once: the lock is already held, and a command may be slow.
         let shown = controller.unread();
@@ -94,7 +116,7 @@ impl Tray {
         });
         let controller = Arc::new(controller);
         let (done, finished) = mpsc::channel();
-        let (reader, quit) = (controller.clone(), send.clone());
+        let (reader, say) = (controller.clone(), send.clone());
         std::thread::spawn(move || {
             let mut ran = Vec::new();
             loop {
@@ -108,11 +130,17 @@ impl Tray {
             }
         });
         let run = move |args: Arc<[String]>| {
-            let (controller, done, quit) = (controller.clone(), done.clone(), quit.clone());
+            let (controller, done, say) = (controller.clone(), done.clone(), say.clone());
             std::thread::spawn(move || {
-                if controller.click(&args) {
-                    let _ = quit.send(Update::Quit(Ended::Quit));
-                    return;
+                match controller.click(&args) {
+                    Clicked::Quit => {
+                        let _ = say.send(Update::Quit(Ended::Quit));
+                        return;
+                    }
+                    Clicked::Marked(recorded) => {
+                        let _ = say.send(Update::Marked(recorded));
+                    }
+                    Clicked::Done => {}
                 }
                 let _ = done.send(args);
             });
@@ -120,15 +148,53 @@ impl Tray {
         Tray {
             run: Box::new(run),
             running: Vec::new(),
+            finished: Vec::new(),
             updates,
             _watching: watching,
+            read: shown.clone(),
             shown,
+            unshown: None,
+            can_mark: false,
+            shortcut: None,
+            flash,
+            marked: None,
+            flashed: None,
             ended: Ended::Quit,
         }
     }
 
-    pub fn menu(&self) -> &[Entry] {
-        &self.shown
+    /// `menu` with the shortcut named on the line it runs, or why there is none under the first.
+    fn noted(&self, mut menu: Vec<Entry>) -> Vec<Entry> {
+        let note = match self.shortcut {
+            None => return menu,
+            Some(Shortcut::Held) => {
+                for entry in &mut menu {
+                    if let Entry::Item { label, args } = entry
+                        && marks(args)
+                    {
+                        *label = format!("{label} ({KEYS})");
+                    }
+                }
+                return menu;
+            }
+            Some(Shortcut::Taken) => format!("Another app holds {KEYS}"),
+            Some(Shortcut::Failed) => format!("{KEYS} could not be set up"),
+            Some(Shortcut::Skipped) => format!("{KEYS} does not work in this session"),
+        };
+        menu.insert(1.min(menu.len()), Entry::Text(note));
+        menu
+    }
+
+    /// Has `args` run, unless they already are and once is enough.
+    fn send(&mut self, args: &[String]) {
+        // A line offered ever since it was clicked is impatience when clicked again, not a second
+        // wish. A delete again covers the time since the first, and each mark is of its own moment.
+        let again = marks(args) || args.iter().any(|a| a == "forget");
+        if again || !self.running.iter().any(|line| **line == *args) {
+            let line: Arc<[String]> = args.into();
+            self.running.push(line.clone());
+            (self.run)(line);
+        }
     }
 
     /// Why the last tick said to quit.
@@ -138,15 +204,35 @@ impl Tray {
 }
 
 impl App for Tray {
+    fn menu(&self) -> &[Entry] {
+        &self.shown
+    }
+
+    fn wants_shortcut(&self) -> bool {
+        self.can_mark
+    }
+
+    fn shortcut(&mut self, shortcut: Shortcut) {
+        self.shortcut = Some(shortcut);
+        self.shown = self.noted(self.read.clone());
+    }
+
+    fn pressed(&mut self) {
+        if self.can_mark {
+            self.send(&words(MARK));
+        }
+    }
+
     fn tick(&mut self) -> Step {
-        let mut last = None;
         while let Ok(update) = self.updates.try_recv() {
             match update {
                 Update::Menu(menu, ran) => {
-                    let done = |line: &Arc<_>| ran.iter().any(|click| Arc::ptr_eq(click, line));
-                    self.running
-                        .retain(|line| !done(line) && menu::offers(&menu, line));
-                    last = Some(menu);
+                    self.finished.extend(ran);
+                    self.unshown = Some(menu);
+                }
+                // One cross among them is what the icon says.
+                Update::Marked(recorded) => {
+                    self.marked = Some(recorded && self.marked != Some(false));
                 }
                 Update::Quit(ended) => {
                     self.ended = ended;
@@ -154,24 +240,46 @@ impl App for Tray {
                 }
             }
         }
-        match last {
-            Some(menu) if menu != self.shown => {
-                self.shown = menu.clone();
-                Step::Show(menu)
-            }
-            _ => Step::Stay,
+        let over = self
+            .flashed
+            .is_some_and(|(at, _)| at.elapsed() >= self.flash);
+        // A cross stays its full time, so a tick waits until it is over.
+        let waits = self.marked == Some(true) && matches!(self.flashed, Some((_, false))) && !over;
+        if !waits && let Some(recorded) = self.marked.take() {
+            self.flashed = Some((Instant::now(), recorded));
+            return Step::Face(if recorded { Face::Tick } else { Face::Cross });
         }
+        if over {
+            self.flashed = None;
+            return Step::Face(Face::Ring);
+        }
+        let Some(menu) = self.unshown.take() else {
+            return Step::Stay;
+        };
+        // Only now: until this menu is taken a person has the old one, and a click there of a
+        // line that has run is the same wish.
+        let finished = std::mem::take(&mut self.finished);
+        let done = |line: &Arc<_>| finished.iter().any(|click| Arc::ptr_eq(click, line));
+        self.running
+            .retain(|line| !done(line) && menu::offers(&menu, line));
+        // Only now: a shortcut newly wanted turns this step into a menu, and would lose a Quit.
+        let mark = |e: &Entry| matches!(e, Entry::Item { args, .. } if marks(args));
+        self.can_mark = menu.iter().any(mark);
+        if !self.can_mark {
+            self.shortcut = None;
+        }
+        self.read = menu;
+        let menu = self.noted(self.read.clone());
+        if menu == self.shown {
+            return Step::Stay;
+        }
+        self.shown = menu.clone();
+        Step::Show(menu)
     }
 
     fn clicked(&mut self, args: &[String]) {
         // The system flips a check mark on the click, whether or not the command then works.
         self.shown.clear();
-        // A line offered ever since it was clicked is impatience when clicked again, not a second
-        // wish. A delete again covers the time since the first.
-        if args.iter().any(|a| a == "forget") || !self.running.iter().any(|line| **line == *args) {
-            let line: Arc<[String]> = args.into();
-            self.running.push(line.clone());
-            (self.run)(line);
-        }
+        self.send(args);
     }
 }
