@@ -28,6 +28,7 @@ mod sharing;
 mod stems;
 mod store;
 mod upgrade;
+mod upgrade_deletes;
 mod vaults;
 
 use std::fs;
