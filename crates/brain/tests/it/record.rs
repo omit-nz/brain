@@ -66,9 +66,17 @@ fn a_reader_before_the_migration_creates_no_store() {
         search.contains("brain needs to update its record"),
         "{search}"
     );
-    for args in [&["status"][..], &["due"]] {
-        h.brain().args(args).output().unwrap();
-    }
+    // With no daemon there is none to say is retrying, and `--json` is still JSON.
+    let status = h.run(&["status"]);
+    assert!(
+        status.contains("brain needs to update its record"),
+        "{status}"
+    );
+    assert!(!status.contains("not started yet"), "{status}");
+    let status = h.json(&["status", "--json"]);
+    assert_eq!(status["daemon"], false, "{status}");
+    assert_eq!(status["daemon_retrying"], false, "{status}");
+    h.brain().args(["due"]).output().unwrap();
     let mut m = Mcp::start(&h);
     let (text, _) = m.text("search_my_brain", json!({"query": "x"}));
     assert!(text.contains("brain needs to update its record"), "{text}");
