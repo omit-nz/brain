@@ -56,8 +56,11 @@ pub struct Config {
     pub guard: Guard,
 }
 
-/// Where the cross-encoder runs: `auto` moves it onto the GPU when it can, `cpu` keeps it on
-/// the processor.
+/// Where the search models run. `auto` moves them onto the GPU on a Mac with Apple silicon and
+/// keeps them on the processor elsewhere; `cpu` keeps them on the processor; `directml` moves
+/// them onto the graphics card on Windows. Using the graphics card loads Microsoft's DirectML,
+/// which reports technical usage data to Microsoft through Windows diagnostic data; your notes are
+/// not part of what we saw it report, and brain cannot turn that reporting off.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RerankConfig {

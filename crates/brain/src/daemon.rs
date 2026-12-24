@@ -1069,8 +1069,8 @@ impl Drop for StopOnDrop {
     }
 }
 
-/// The GPU to try and where its files go, or nothing when this build has no way to one or a
-/// setting keeps the CPU pool. A debug build with the test embedder never has one, so no test
+/// The GPU to try and where its files go, or nothing when this build has no way to one or the
+/// setting does not allow it. A debug build with the test embedder never has one, so no test
 /// downloads a model.
 fn gpu_root(
     dirs: &Dirs,
@@ -1079,7 +1079,7 @@ fn gpu_root(
     test_build: bool,
     gpu: Option<Gpu>,
 ) -> Option<(Gpu, PathBuf)> {
-    let gpu = gpu.filter(|_| gpu::enabled(!test_build, env, config))?;
+    let gpu = gpu.filter(|&g| !test_build && gpu::enabled(g, env, config))?;
     let folder = match gpu {
         Gpu::CoreMl => "coreml",
         Gpu::DirectMl => "directml",
@@ -1687,21 +1687,24 @@ mod tests {
         assert!(flag.load(Ordering::SeqCst));
     }
 
-    /// A GPU's folder is named only where the build has a way to it and nothing keeps the pool:
-    /// not under a test build, not on `cpu` from the environment or the config.
+    /// A GPU's folder is named only where the build has a way to it and the setting allows it:
+    /// never under a test build, and DirectML only when the environment or the config names it.
     #[test]
-    fn a_gpu_is_tried_only_where_there_is_a_way_to_one_and_nothing_switches_it_off() {
+    fn a_gpu_is_tried_only_where_there_is_a_way_to_one_and_the_setting_allows_it() {
         let home = tempfile::tempdir().unwrap();
         let dirs = Dirs::from_home(home.path());
         let at = |env, config, test_build, gpu| gpu_root(&dirs, env, config, test_build, gpu);
-        for (gpu, folder) in [(Gpu::CoreMl, "coreml"), (Gpu::DirectMl, "directml")] {
-            let there = Some((gpu, dirs.models.join(folder)));
-            assert_eq!(at(None, None, false, Some(gpu)), there);
-            assert_eq!(at(Some("auto"), Some("cpu"), false, Some(gpu)), there);
-            assert_eq!(at(Some("cpu"), None, false, Some(gpu)), None);
-            assert_eq!(at(None, Some("cpu"), false, Some(gpu)), None);
-            assert_eq!(at(None, None, true, Some(gpu)), None);
-        }
+        let core_ml = Some((Gpu::CoreMl, dirs.models.join("coreml")));
+        assert_eq!(at(None, None, false, Some(Gpu::CoreMl)), core_ml);
+        assert_eq!(at(None, Some("cpu"), false, Some(Gpu::CoreMl)), None);
+        assert_eq!(at(None, None, true, Some(Gpu::CoreMl)), None);
+        let directml = Some((Gpu::DirectMl, dirs.models.join("directml")));
+        assert_eq!(at(None, None, false, Some(Gpu::DirectMl)), None);
+        assert_eq!(
+            at(None, Some("directml"), false, Some(Gpu::DirectMl)),
+            directml
+        );
+        assert_eq!(at(None, Some("directml"), true, Some(Gpu::DirectMl)), None);
         assert_eq!(at(None, None, false, None), None);
     }
 

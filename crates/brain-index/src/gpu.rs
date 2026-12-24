@@ -28,12 +28,19 @@ use crate::search::{RERANK_FLOOR, RERANK_TOP};
 const MODEL_URL: &str = "https://huggingface.co/Xenova/ms-marco-MiniLM-L-6-v2/resolve/a09144355adeed5f58c8ed011d209bf8ee5a1fec/onnx/model.onnx";
 const MODEL_SHA256: &str = "c623d0bcb99f4622beb413eaef00cfbe5db20df9f1dd982da4b4f26022881870";
 
-/// Whether to put the models on the GPU: the computer supports it and nothing switches it off.
-/// `BRAIN_RERANK_BACKEND` outranks the config's `[rerank] backend`; `cpu` in either keeps both
-/// models on the CPU.
-pub fn enabled(supported: bool, env: Option<&str>, config: Option<&str>) -> bool {
-    let named = env.filter(|e| !e.trim().is_empty()).or(config);
-    supported && !named.is_some_and(|n| n.trim().eq_ignore_ascii_case("cpu"))
+/// Whether to put the models on `gpu`. `BRAIN_RERANK_BACKEND` outranks the config's
+/// `[rerank] backend`. Core ML is on unless that says `cpu`. DirectML is off unless it says
+/// `directml`: it may report usage to Microsoft, so only the person's own yes loads it.
+pub fn enabled(gpu: Gpu, env: Option<&str>, config: Option<&str>) -> bool {
+    let named = env
+        .filter(|e| !e.trim().is_empty())
+        .or(config)
+        .map(str::trim);
+    let is = |backend: &str| named.is_some_and(|n| n.eq_ignore_ascii_case(backend));
+    match gpu {
+        Gpu::CoreMl => !is("cpu"),
+        Gpu::DirectMl => is("directml"),
+    }
 }
 
 /// Where the compiled model is kept under `root`: a folder per file and shape, so a cache written
@@ -1224,18 +1231,35 @@ mod tests {
     }
 
     #[test]
-    fn it_is_off_where_it_is_not_supported_or_switched_off() {
-        assert!(enabled(true, None, None));
-        assert!(enabled(true, None, Some("auto")));
-        assert!(!enabled(false, None, None));
-        assert!(!enabled(true, Some("cpu"), None));
-        assert!(!enabled(true, None, Some("cpu")));
+    fn core_ml_is_on_unless_a_setting_says_cpu() {
+        let on = |env, config| enabled(Gpu::CoreMl, env, config);
+        assert!(on(None, None));
+        assert!(on(None, Some("auto")));
+        assert!(!on(Some("cpu"), None));
+        assert!(!on(None, Some("cpu")));
         // The environment outranks the config in both directions.
-        assert!(enabled(true, Some("auto"), Some("cpu")));
+        assert!(on(Some("auto"), Some("cpu")));
+        assert!(!on(Some("cpu"), Some("auto")));
         // An empty variable names nothing, and the word is not case sensitive.
-        assert!(!enabled(true, Some(""), Some("cpu")));
-        assert!(!enabled(true, Some(" CPU "), None));
-        assert!(!enabled(true, Some("cpu"), Some("auto")));
+        assert!(!on(Some(""), Some("cpu")));
+        assert!(!on(Some(" CPU "), None));
+    }
+
+    /// DirectML may report usage to Microsoft, so nothing but its own name is a yes to it.
+    #[test]
+    fn directml_is_off_until_a_setting_names_it() {
+        let on = |env, config| enabled(Gpu::DirectMl, env, config);
+        for unasked in [None, Some("auto"), Some("cpu"), Some("gpu"), Some("")] {
+            assert!(!on(None, unasked), "{unasked:?}");
+            assert!(!on(unasked, None), "{unasked:?}");
+        }
+        assert!(on(None, Some("directml")));
+        assert!(on(Some(" DirectML "), None));
+        assert!(on(Some(""), Some("directml")));
+        // The environment outranks the config in both directions.
+        assert!(on(Some("directml"), Some("cpu")));
+        assert!(!on(Some("cpu"), Some("directml")));
+        assert!(!on(Some("auto"), Some("directml")));
     }
 
     #[test]

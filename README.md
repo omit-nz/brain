@@ -53,6 +53,7 @@ Your notes, the search and the index.
 - omit looks at usage, never at notes. brain sends one report a day of counts of its own use, and never note text, titles, questions or paths. [docs/usage.md](docs/usage.md) lists every field and how to stop it. Sending is on by default.
 - brain downloads the model that runs its search from Hugging Face on first use, and checks GitHub for updates.
 - From the next release, brain asks Microsoft's ONNX Runtime, which runs its search models, not to report; on Windows this is a request: a start event may still be logged, and Windows tracing can switch the reporting back on, which Windows may then send under its own settings.
+- On Windows the search models run on the processor. `backend = "directml"` under `[rerank]` in `config.toml` moves them to the graphics card. Using the graphics card loads Microsoft's DirectML, which reports technical usage data to Microsoft through Windows diagnostic data; your notes are not part of what we saw it report, and brain cannot turn that reporting off.
 
 ## What works today
 
