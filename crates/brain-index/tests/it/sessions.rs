@@ -1928,18 +1928,19 @@ fn a_delete_waits_only_on_files_that_may_hold_sessions() {
             return;
         }
 
-        let which = Which::Session("s1".into());
-        let deleted = t.s.delete(&which, &Default::default(), at(28)).unwrap();
+        let deleted = delete_s1(&mut t.s);
 
-        let why = deleted.unscrubbed;
         assert!(
             spoiled.exists(),
             "a delete of a session cleared a copy of another record"
         );
-        assert_eq!(why.is_some(), may_hold, "{place}: {why:?}");
-        if let Some(why) = why {
+        assert_eq!(deleted.is_err(), may_hold, "{place}: {deleted:?}");
+        if let Err(why) = deleted {
+            let why = format!("{why:#}");
+            assert!(why.contains("nothing was deleted"), "{why}");
             assert!(why.contains(place), "{why}");
             assert!(why.contains("readable and writable"), "{why}");
+            assert!(t.s.deleted_sessions().unwrap().is_empty(), "{place}");
         }
     }
 }
@@ -2247,10 +2248,8 @@ fn a_delete_is_not_refused_for_another_database_where_no_log_can_be_made() {
     assert!(t.find("firing").is_empty());
 }
 
-/// A store whose tables are still only in its log is one all the same.
-#[test]
-fn a_delete_reads_a_store_under_another_name_that_is_still_all_in_its_log() {
-    let t = split_between_stores();
+/// Puts at `kept` a store whose tables are still only in its log, holding `u9` of `s1`.
+fn store_all_in_its_log(kept: &Path) {
     let outside = tempfile::tempdir().unwrap();
     let source = outside.path().join("store.db");
     let writer = Connection::open(&source).unwrap();
@@ -2268,20 +2267,138 @@ fn a_delete_reads_a_store_under_another_name_that_is_still_all_in_its_log() {
              INSERT INTO records VALUES (1, 'u9');"
         ))
         .unwrap();
-    let kept = t.path().join("legacy-pre-brain-db/old-sessions.db");
     fs::create_dir_all(kept.parent().unwrap()).unwrap();
-    fs::copy(&source, &kept).unwrap();
+    fs::copy(&source, kept).unwrap();
     fs::copy(
         outside.path().join("store.db-wal"),
         format!("{}-wal", kept.display()),
     )
     .unwrap();
+}
+
+/// A store whose tables are still only in its log is one all the same.
+#[test]
+fn a_delete_reads_a_store_under_another_name_that_is_still_all_in_its_log() {
+    let t = split_between_stores();
+    store_all_in_its_log(&t.path().join("legacy-pre-brain-db/old-sessions.db"));
 
     let which = Which::Session("s1".into());
     let preview = t.s.preview(&which, &Default::default()).unwrap();
 
     // `u1` set aside, `u2` held and the one in the log.
     assert_eq!(preview.exchanges, 3);
+}
+
+/// Its file alone shows no store, so a log that cannot be read through leaves it unknown.
+#[cfg(unix)]
+#[test]
+fn a_delete_is_refused_while_a_log_under_another_name_cannot_be_read_through() {
+    let mut t = split_between_stores();
+    let shut = t.path().join("legacy-pre-brain-db/shut");
+    store_all_in_its_log(&shut.join("old-sessions.db"));
+    let _shut = Shut::new(&shut, 0o500);
+    if fs::write(shut.join("probe"), "").is_ok() {
+        println!("skipped: run as root, so every folder takes a new file");
+        return;
+    }
+
+    let refused = delete_s1(&mut t.s);
+
+    drop(_shut);
+    let refused = format!("{:#}", refused.expect_err("deleted past the log"));
+    assert!(refused.contains("nothing was deleted"), "{refused}");
+    assert!(t.s.deleted_sessions().unwrap().is_empty());
+    delete_s1(&mut t.s).unwrap();
+    assert_refused_elsewhere(&mut t, "u9");
+}
+
+/// A damaged or emptied file says nothing of what its log holds.
+#[test]
+fn a_delete_is_refused_while_a_log_lies_beside_no_database_under_another_name() {
+    for main in ["not a database, whatever it was", ""] {
+        let mut t = split_between_stores();
+        let archive = t.path().join(files::LEGACY_ARCHIVE);
+        fs::create_dir_all(&archive).unwrap();
+        fs::write(archive.join("old-sessions.db"), main).unwrap();
+        fs::write(archive.join("old-sessions.db-wal"), "ash glaze").unwrap();
+
+        let refused = delete_s1(&mut t.s).expect_err(main);
+
+        let refused = format!("{refused:#}");
+        assert!(refused.contains("nothing was deleted"), "{refused}");
+        assert!(refused.contains("Remove that file"), "{refused}");
+        assert_eq!(t.texts("firing"), ["firing log"], "{main}");
+    }
+}
+
+/// The scrub takes titles out too, so a store that lost them is refused before anything goes.
+#[test]
+fn a_delete_is_refused_while_a_store_under_another_name_has_lost_its_titles() {
+    let mut t = split_between_stores();
+    let place = "legacy-pre-brain-db/old-sessions.db";
+    old_store(&t.path().join(place));
+    sql(&t.path(), place)
+        .execute_batch("DROP TABLE titles")
+        .unwrap();
+
+    let refused = format!("{:#}", delete_s1(&mut t.s).expect_err("deleted past it"));
+
+    assert!(refused.contains("nothing was deleted"), "{refused}");
+    assert!(refused.contains("Remove that file"), "{refused}");
+    assert_eq!(t.texts("firing"), ["firing log"]);
+}
+
+/// With no log beside it a file is all there is of it, so another database is not opened to
+/// write, which would make files beside it.
+#[test]
+fn a_preview_makes_nothing_beside_another_database_with_no_log() {
+    let t = split_between_stores();
+    let archive = t.path().join(files::LEGACY_ARCHIVE);
+    fs::create_dir_all(&archive).unwrap();
+    Connection::open(archive.join("other.db"))
+        .unwrap()
+        .execute_batch("PRAGMA journal_mode = WAL; CREATE TABLE shelf(name TEXT)")
+        .unwrap();
+    let beside = || ["other.db-wal", "other.db-shm"].map(|name| archive.join(name).exists());
+    assert_eq!(beside(), [false, false], "it was left open");
+
+    t.s.preview(&Which::Session("s1".into()), &Default::default())
+        .unwrap();
+
+    assert_eq!(beside(), [false, false]);
+}
+
+/// The warning goes to a terminal, and a folder's name is whatever someone called it.
+#[cfg(unix)]
+#[test]
+fn a_damaged_copy_is_warned_of_with_no_control_character_of_its_path() {
+    let t = Store::new();
+    let odd = t.path().join(files::LEGACY_ARCHIVE).join("a\u{1b}[31mb");
+    fs::create_dir_all(&odd).unwrap();
+    fs::write(odd.join("store.db.1"), "junk").unwrap();
+
+    let done = brain_index::scrub::in_every_target(&t.path(), &["clients"], |_| Ok(0)).unwrap();
+
+    let [warning] = &done.warnings[..] else {
+        panic!("{:?}", done.warnings)
+    };
+    assert!(!warning.contains(char::is_control), "{warning:?}");
+}
+
+/// The scrub of any record meets a link, so it says nothing of which record lies behind it.
+#[cfg(unix)]
+#[test]
+fn a_link_met_by_another_records_scrub_is_not_said_to_be_about_sessions() {
+    let t = Store::new();
+    let archive = t.path().join(files::LEGACY_ARCHIVE);
+    fs::create_dir_all(&archive).unwrap();
+    std::os::unix::fs::symlink(t.path(), archive.join("hours.db.1")).unwrap();
+
+    let why = brain_index::scrub::in_every_target(&t.path(), &["clients"], |_| Ok(0)).unwrap_err();
+
+    let why = why.to_string();
+    assert!(why.contains("hours.db.1 is a link"), "{why}");
+    assert!(!why.contains("session"), "{why}");
 }
 
 /// A cut write that was dropping a store's tables leaves a file that does not show them, and a

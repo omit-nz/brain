@@ -104,15 +104,27 @@ pub(crate) fn kept_sessions(data: &Path) -> anyhow::Result<Vec<PathBuf>> {
 }
 
 /// Whether the file at `path`, which SQLite may not be able to read, may hold words said in past
-/// sessions: a database, or one named for them, with something in it or in a log of it.
+/// sessions: a database, one that cannot be read, one named for them with something in it, or one
+/// with a log beside it.
 pub(crate) fn may_hold_words(path: &Path) -> bool {
-    let empty = |end| match fs::metadata(beside(path, end)) {
-        Ok(found) => found.len() == 0,
-        Err(e) => e.kind() == io::ErrorKind::NotFound,
-    };
-    // `-shm` holds no page.
-    !["", "-wal", "-journal"].into_iter().all(empty)
-        && (named_for_sessions(path) || is_database(path))
+    let mut head = Vec::new();
+    let read = fs::File::open(path).and_then(|file| file.take(16).read_to_end(&mut head));
+    logged(path)
+        || match read {
+            Ok(_) => head == b"SQLite format 3\0" || !head.is_empty() && named_for_sessions(path),
+            Err(e) => e.kind() != io::ErrorKind::NotFound,
+        }
+}
+
+/// Whether a log with something in it, or one that cannot be looked at, lies beside `path`:
+/// `-shm` holds no page.
+pub(crate) fn logged(path: &Path) -> bool {
+    ["-wal", "-journal"]
+        .into_iter()
+        .any(|end| match fs::metadata(beside(path, end)) {
+            Ok(found) => found.len() > 0,
+            Err(e) => e.kind() != io::ErrorKind::NotFound,
+        })
 }
 
 pub(crate) fn named_for_sessions(path: &Path) -> bool {
@@ -198,7 +210,7 @@ fn beside(path: &Path, end: &str) -> PathBuf {
 fn not_followed(path: PathBuf) -> Missed {
     let why = anyhow!(
         "{} is a link, which brain does not follow (move what it points to into its place, or \
-         remove the link if that holds no past sessions)",
+         remove the link if what it points to holds nothing to be taken out)",
         path.display()
     );
     (path, why)
@@ -289,6 +301,7 @@ pub fn in_every_target(
 
 /// `in_every_target` over only what may hold what `record`'s stores do, so what is kept for
 /// another record never keeps this one from being done.
+/// `record` is how its files' names begin: one file's whole name would leave out the others.
 pub fn in_targets_of(
     data: &Path,
     record: &str,
@@ -320,7 +333,7 @@ fn in_targets(
                 Err(e) => e,
             },
             Ok(None) => {
-                let shown = path.display().to_string().replace(['\r', '\n'], "");
+                let shown = path.display().to_string().replace(char::is_control, "");
                 let warning = format!(
                     "brain: could not scrub unreadable archived file {shown}; delete it once you no longer need it"
                 );
@@ -420,13 +433,6 @@ fn written_back(
         }
     }
     Ok((0, false))
-}
-
-/// Whether the file at `path` starts as a database does: one SQLite then cannot read is damaged.
-fn is_database(path: &Path) -> bool {
-    let mut head = [0; 16];
-    let read = fs::File::open(path).and_then(|mut file| file.read_exact(&mut head));
-    read.is_ok() && head == *b"SQLite format 3\0"
 }
 
 /// Deletes the confirmed words of `note_ids` from every target in `data`.

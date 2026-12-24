@@ -1034,30 +1034,43 @@ fn fixable(error: &anyhow::Error) -> bool {
     })
 }
 
-/// Whether the database at `path` is a store of past sessions: it has words and their titles.
-/// One its file alone shows to be a store is not opened here, so that no file is made beside it
-/// before the write check.
+/// Whether the database at `path` is a store of past sessions: it has words, and their titles or
+/// where they were seen. One its file alone shows to be a store is not opened here, so that no
+/// file is made beside it before the write check, and one with no log is all in its file.
 fn is_store(path: &Path) -> anyhow::Result<bool> {
     let has_words = |conn: Connection| -> anyhow::Result<bool> {
         for prefix in PREFIXES {
-            if db::has_table(&conn, &format!("{prefix}exchanges"))?
-                && db::has_table(&conn, &format!("{prefix}titles"))?
-            {
+            let has = |table| db::has_table(&conn, &format!("{prefix}{table}"));
+            if has("exchanges")? && (has("titles")? || has("seen")?) {
                 return Ok(true);
             }
         }
         Ok(false)
     };
     let alone = db::open_as_it_lies(path).and_then(has_words);
-    if matches!(alone, Ok(true)) {
+    if matches!(alone, Ok(true)) || !scrub::logged(path) {
         return alone;
     }
     let through = db::open_plain_to_read(path).and_then(|target| match target {
         PlainTarget::Open(conn) => has_words(conn),
-        _ => Ok(false),
+        // A log lies beside what is no database: `read_store` says so.
+        _ => Ok(true),
     });
-    // One that cannot be opened is what its file shows, and the scrub's to fail on.
-    through.or_else(|e| alone.map_err(|_| e))
+    // One another program holds is what its file shows, and the scrub's to fail on.
+    through.or_else(|e| match held(&e) {
+        true => alone,
+        false => Err(e),
+    })
+}
+
+/// Whether another program's lock is what `error` came of.
+fn held(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        cause
+            .downcast_ref::<rusqlite::Error>()
+            .and_then(rusqlite::Error::sqlite_error_code)
+            .is_some_and(|code| matches!(code, ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked))
+    })
 }
 
 /// `kept_said` of the one file at `path`.
