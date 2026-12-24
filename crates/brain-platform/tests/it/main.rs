@@ -1201,3 +1201,28 @@ fn a_mapped_shared_memory_file_cut_past_its_start_is_refused() {
     assert_eq!((answer, error), (0, Some(ERROR_USER_MAPPED_FILE as i32)));
     assert_eq!(left, [7u8; 16]);
 }
+
+#[test]
+fn a_pipe_and_a_link_are_refused_at_once() {
+    use brain_platform::input::read_regular;
+
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("file");
+    fs::write(&file, "zorblat").unwrap();
+    assert_eq!(read_regular(&file).unwrap(), b"zorblat");
+    assert!(read_regular(dir.path()).is_err());
+    #[cfg(unix)]
+    {
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        let pipe = dir.path().join("pipe");
+        let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+        assert!(made.unwrap().success());
+        for refused in [&link, &pipe] {
+            assert!(read_regular(refused).is_err(), "{refused:?}");
+        }
+    }
+    // A link takes a right the runner may not hold, and Windows has no pipe among its files.
+    #[cfg(windows)]
+    assert!(read_regular(Path::new("NUL")).is_err());
+}

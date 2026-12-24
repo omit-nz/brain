@@ -56,7 +56,14 @@ pub fn open_made_read_only(
 
 #[cfg(test)]
 mod tests {
+    use brain_platform::fs::{Privacy, write_atomic};
+
     use super::super::*;
+
+    fn make_marker(data: &Path) {
+        let marker = Path::new(crate::files::BRAIN_MADE);
+        write_atomic(data, marker, b"", Privacy::Private).unwrap();
+    }
 
     #[test]
     fn the_read_only_door_wants_a_made_store_and_writes_nothing() {
@@ -69,12 +76,12 @@ mod tests {
             let error = door().expect_err(what);
             assert!(error.is::<crate::store::Updating>(), "{what}: {error:#}");
         };
-        std::fs::write(&marker, "").unwrap();
+        make_marker(dir.path());
         not_made("no store");
-        std::fs::remove_file(&marker).unwrap();
+        brain_platform::fs::remove(&marker).unwrap();
         drop(open(&dir.path().join("t.db"), steps, Durability::Full).unwrap());
         not_made("no made marker");
-        std::fs::write(&marker, "").unwrap();
+        make_marker(dir.path());
         let wrote = door().unwrap().execute_batch("CREATE TABLE zorblat(x)");
         assert!(wrote.is_err());
     }
@@ -84,7 +91,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("t.db");
         let steps = crate::store::MIGRATIONS;
-        std::fs::write(dir.path().join(crate::files::BRAIN_MADE), "").unwrap();
+        make_marker(dir.path());
         let kept = |by: &str| {
             let size = |end| std::fs::metadata(dir.path().join(format!("t.db{end}")));
             assert!(size("-shm").is_ok(), "{by}");
