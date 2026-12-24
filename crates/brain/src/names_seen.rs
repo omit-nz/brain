@@ -4,14 +4,18 @@
 //! the guard stops.
 
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 
+use anyhow::Context;
+use brain::out;
 use brain_names::{
-    SEEN_FILE, SOURCES_FILE, Source, Waiting, Wanted, compare, load, release, remember,
+    SEEN_FILE, SOURCES_FILE, Source, Waiting, Wanted, accept, compare, hold, load, release,
+    remember,
 };
-use brain_platform::dialog;
+use brain_platform::dialog::{self, Answer, Ask};
 use brain_platform::dirs::Dirs;
-use brain_platform::fs::{Privacy, write_atomic};
+use brain_platform::fs::{Privacy, remove, write_atomic};
 
 use crate::daemon;
 use crate::records::records;
@@ -22,9 +26,18 @@ pub const REQUEST: &str = "names";
 const GONE: &str = "a name listed before is gone, so nothing is checked until the person answers";
 const UNREAD: &str = "what brain remembers of the names cannot be read, so nothing is checked";
 
+fn request(data: &Path) -> PathBuf {
+    data.join(REQUESTS).join(REQUEST)
+}
+
 pub fn leave_request(data: &Path) -> io::Result<()> {
     let rel = Path::new(REQUESTS).join(REQUEST);
     write_atomic(data, &rel, b"", Privacy::Private)
+}
+
+/// Whether a request waits for the daemon.
+pub fn requested(data: &Path) -> bool {
+    std::fs::symlink_metadata(request(data)).is_ok()
 }
 
 /// Whether anything was ever remembered, so that a `names.toml` there is none of has gone.
@@ -133,4 +146,108 @@ pub fn ask_again(dirs: &Dirs) -> Result<bool, String> {
         .and_then(|()| leave_request(&dirs.data))
         .map_err(|_| "the question cannot be left for brain".to_string())?;
     Ok(true)
+}
+
+/// The window open about what waits.
+pub struct Asking {
+    waiting: Waiting,
+    answer: Receiver<io::Result<Answer>>,
+}
+
+/// One look, which never waits: the open window's answer, or else the request left for one.
+pub fn turn(dirs: &Dirs, open: &mut Option<Asking>) {
+    let did = match open.take() {
+        Some(asking) => match asking.answer.try_recv() {
+            Err(TryRecvError::Empty) => {
+                *open = Some(asking);
+                Ok(())
+            }
+            got => got
+                .context("the window's thread stopped")
+                .and_then(|answer| answered(dirs, &asking.waiting, answer)),
+        },
+        None => look(dirs).map(|window| *open = window),
+    };
+    if let Err(e) = did {
+        eprintln!("{}", out::terminal(&format!("names: {e:#}")));
+    }
+}
+
+/// Acts on a window's answer. A no leaves the set held; a window that did not work holds nothing.
+fn answered(dirs: &Dirs, waiting: &Waiting, answer: io::Result<Answer>) -> anyhow::Result<()> {
+    match answer {
+        Ok(Answer::No) => Ok(()),
+        Ok(Answer::Yes) => {
+            // Only a damaged file is started again from what the sources hold now.
+            let sources = match waiting {
+                Waiting::Damaged(_) => usable(&dirs.config, &dirs.data)
+                    .map_err(|why| anyhow::anyhow!(why.join("; ")))?,
+                _ => Vec::new(),
+            };
+            Ok(accept(&dirs.data, waiting, &sources)?)
+        }
+        Err(e) => {
+            release(&dirs.data)?;
+            Err(e.into())
+        }
+    }
+}
+
+/// The window for a request, once what it asks about is held: a daemon that stops with it open
+/// leaves it unanswered. None with nothing new to ask, or while a source cannot be used.
+fn look(dirs: &Dirs) -> anyhow::Result<Option<Asking>> {
+    if !requested(&dirs.data) {
+        return Ok(None);
+    }
+    remove(&request(&dirs.data))?;
+    let Ok(sources) = usable(&dirs.config, &dirs.data) else {
+        return Ok(None);
+    };
+    let waiting = compare(&dirs.data, &sources)?;
+    if !hold(&dirs.data, &waiting)? {
+        return Ok(None);
+    }
+    let (title, text, yes) = window(&waiting);
+    let (tx, answer) = mpsc::channel();
+    std::thread::spawn(move || {
+        let text = &text;
+        let _ = tx.send(dialog::ask(&Ask::Confirm { title, text, yes }));
+    });
+    Ok(Some(Asking { waiting, answer }))
+}
+
+/// The title, text and button of the window.
+fn window(waiting: &Waiting) -> (&'static str, String, &'static str) {
+    let Waiting::Gone(gone) = waiting else {
+        return (
+            "Start the memory of names again?",
+            "What brain remembers of the names it checks for cannot be read. Start again from the \
+             lists as they are now?"
+                .into(),
+            "Start again",
+        );
+    };
+    let numbers: Vec<String> = gone.sources.iter().map(usize::to_string).collect();
+    let (names, are, them) = if gone.count == 1 {
+        ("name", "is", "it")
+    } else {
+        ("names", "are", "them")
+    };
+    let source = if numbers.len() == 1 {
+        "source"
+    } else {
+        "sources"
+    };
+    let text = format!(
+        "{} {names} that brain checked for before {are} gone from {source} {} of {SOURCES_FILE}. \
+         brain cannot say which. Forget {them}? Until you answer yes, nothing is checked.",
+        gone.count,
+        numbers.join(", ")
+    );
+    let yes = if gone.count == 1 {
+        "Forget it"
+    } else {
+        "Forget them"
+    };
+    ("Forget removed names?", text, yes)
 }

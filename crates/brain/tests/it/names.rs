@@ -722,3 +722,158 @@ fn accept_where_no_window_opens_says_so() {
     assert!(ran.err.contains("no window can open"), "{}", ran.err);
     assert!(!request_left(&h));
 }
+
+/// The daemon's window, stood in for by a script that notes its words and answers by status.
+#[cfg(unix)]
+mod window {
+    use std::fs;
+
+    use super::{Home, answers, check, home, listed, one_gone, request_left, run};
+    use crate::daemon::{Daemon, until};
+
+    const YES: i32 = 0;
+    const NO: i32 = 1;
+    const BROKEN: i32 = 2;
+
+    fn daemon(h: &Home, answer: i32) -> Daemon {
+        use std::os::unix::fs::PermissionsExt;
+        let stub = h.home.path().join("window");
+        let shown = h.home.path().join("shown");
+        let script = format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$2\" >> '{}'\nexit {answer}\n",
+            shown.display()
+        );
+        fs::write(&stub, script).unwrap();
+        fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
+        Daemon::start_with(
+            h,
+            &[
+                ("BRAIN_TEST_DIALOG", stub.to_str().unwrap()),
+                ("BRAIN_TEST_REQUEST_EVERY_MS", "50"),
+            ],
+        )
+    }
+
+    fn shown(h: &Home) -> Vec<String> {
+        fs::read_to_string(h.home.path().join("shown"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
+    fn windows(h: &Home, d: &Daemon, count: usize) {
+        until("the window", || shown(h).len() >= count, || d.stderr());
+    }
+
+    fn taken(h: &Home, d: &Daemon) {
+        until("the request taken", || !request_left(h), || d.stderr());
+    }
+
+    fn clean(h: &Home, d: &Daemon) {
+        until(
+            "a clean check",
+            || check(h, &[], "a job").code == 0,
+            || d.stderr(),
+        );
+    }
+
+    #[test]
+    fn a_yes_lets_checks_through_again() {
+        let h = one_gone();
+        let d = daemon(&h, YES);
+        answers(&check(&h, &[], "a job"), 3, "");
+        clean(&h, &d);
+        assert_eq!(
+            shown(&h),
+            [
+                "1 name that brain checked for before is gone from source 1 of names.toml. brain \
+              cannot say which. Forget it? Until you answer yes, nothing is checked."
+            ]
+        );
+    }
+
+    #[test]
+    fn a_no_is_not_asked_again_until_accept() {
+        let h = one_gone();
+        let d = daemon(&h, NO);
+        answers(&check(&h, &[], "a job"), 3, "");
+        windows(&h, &d, 1);
+        answers(&check(&h, &[], "a job"), 3, "");
+        taken(&h, &d);
+        let mut command = h.command();
+        command.env("BRAIN_TEST_DIALOG", h.home.path().join("window"));
+        answers(
+            &run(command, &["accept"], ""),
+            0,
+            "brain is asking in a window on your screen\n",
+        );
+        windows(&h, &d, 2);
+        answers(&check(&h, &[], "a job"), 3, "");
+        taken(&h, &d);
+        assert_eq!(shown(&h).len(), 2, "{:?}", shown(&h));
+    }
+
+    #[test]
+    fn a_second_removal_is_asked_about_as_two() {
+        let h = home();
+        listed(&h, "Zorblat Widgets\nQuill Vantor\nYsolde Fennimore\n");
+        answers(&check(&h, &[], "a job"), 0, "clean\n");
+        listed(&h, "Quill Vantor\nYsolde Fennimore\n");
+        let d = daemon(&h, NO);
+        answers(&check(&h, &[], "a job"), 3, "");
+        windows(&h, &d, 1);
+        listed(&h, "Ysolde Fennimore\n");
+        answers(&check(&h, &[], "a job"), 3, "");
+        windows(&h, &d, 2);
+        assert!(shown(&h)[1].starts_with("2 names that"), "{:?}", shown(&h));
+    }
+
+    #[test]
+    fn a_window_that_fails_holds_nothing() {
+        let h = one_gone();
+        let d = daemon(&h, BROKEN);
+        answers(&check(&h, &[], "a job"), 3, "");
+        windows(&h, &d, 1);
+        until(
+            "asked again",
+            || {
+                check(&h, &[], "a job");
+                shown(&h).len() >= 2
+            },
+            || d.stderr(),
+        );
+    }
+
+    #[test]
+    fn no_window_while_a_source_is_unusable() {
+        let h = one_gone();
+        answers(&check(&h, &[], "a job"), 3, "");
+        let list = h.home.path().join("clients/quillon/names.txt");
+        fs::remove_file(&list).unwrap();
+        let d = daemon(&h, NO);
+        taken(&h, &d);
+        listed(&h, "Quill Vantor\n");
+        answers(&check(&h, &[], "a job"), 3, "");
+        windows(&h, &d, 1);
+        answers(&check(&h, &[], "a job"), 3, "");
+        taken(&h, &d);
+        assert_eq!(shown(&h).len(), 1, "{:?}", shown(&h));
+    }
+
+    #[test]
+    fn a_damaged_memory_is_asked_and_yes_starts_again() {
+        let h = one_gone();
+        fs::write(h.home.path().join("data/names-seen"), "other").unwrap();
+        let d = daemon(&h, YES);
+        answers(&check(&h, &[], "a job"), 3, "");
+        clean(&h, &d);
+        assert_eq!(
+            shown(&h),
+            [
+                "What brain remembers of the names it checks for cannot be read. Start again from \
+              the lists as they are now?"
+            ]
+        );
+    }
+}

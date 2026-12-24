@@ -39,6 +39,7 @@ use crate::held_watch::Held;
 use crate::import::wait_at_gate;
 use crate::import::{self, Archive, Followed, Written};
 use crate::memory_trim::Trimmer;
+use crate::names_seen;
 use crate::out::terminal;
 use crate::sessions;
 use crate::setup::resolved;
@@ -656,6 +657,7 @@ fn serve(
     let mut last_request: Option<Instant> = None;
     let mut asking = None;
     say_unanswered(dirs, clock.now());
+    let mut naming = None;
     // The next pass is the routine one, and nothing has asked for it sooner.
     let mut routine = false;
     let mut took_before = Duration::ZERO;
@@ -898,6 +900,9 @@ fn serve(
             // A request left since the look above waits for the next poll, and its pass.
             if request || asking.is_some() {
                 share_turn(dirs, &vault, &idx, clock.now(), &mut asking);
+            }
+            if naming.is_some() || names_seen::requested(&dirs.data) {
+                names_seen::turn(dirs, &mut naming);
             }
         }
         if Instant::now() >= next_sessions {

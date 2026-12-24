@@ -1,6 +1,6 @@
 # One name guard: any script asks brain whether a text names a client
 
-Status: step one built in pull requests, not released. 23 December 2026. Written against brain `origin/main` (`d836533af`). `brain names status`, `brain names accept` and the memory of names seen are not built.
+Status: step one built in pull requests, not released. 23 December 2026. Written against brain `origin/main` (`d836533af`). The memory of names seen, the window, `brain names status` and `brain names accept` are built in pull requests too.
 
 ## What stays out of this repo
 

@@ -74,3 +74,11 @@ To check many things in one call, give `--paths` the paths of files, each ended 
 `--allow <file>` clears a name that is right where it is. Each line of the file is a label (the path or label as you pass it), a tab and the name, and may add a tab and one line of the content, so that only that line is cleared. A blank line and a line starting `#` are skipped. It clears content, never a path or label, and only the name exactly as you write it, standing alone: not inside a longer word or escape, nor beside a dot, dash or underscore. An `@`, `/` or `:` beside it does not count, so it is cleared inside an address or a path written in the content. It clears that name alone, so a longer listed name that holds it is still named.
 
 Rooms in `rooms-guard.toml` check these sources too, as whole words, and then `names_lists` may be left out. Keep `names_lists` while any brain 0.13 process runs on the computer: without it such a release refuses every post in every room, and with it, it does not read `names.toml`.
+
+### A name that goes
+
+A list can shrink by mistake, so brain remembers what it has checked for, as keyed fingerprints and never as names, in the file `names-seen` in its data folder. `--list`, `--ref` and `names_lists` values are not remembered. When a value from `names.toml` is gone, every check that reads `names.toml` exits 3, and guarded rooms refuse, until you say yes. A name rewritten in another case counts as gone. Moving a name between sources asks nothing.
+
+brain asks in a window: how many names went and from which source, counting from 1 in the order of `names.toml`. It cannot say which names. After a no, or a window left unanswered, the same names are not asked about again until you run `brain names accept`. `brain names status` exits 0 when every source can be used and nothing waits, and 3 otherwise, saying why; `brain status` shows the same.
+
+Where no window can open (Linux and Windows for now), delete `names-seen` from brain's data folder to start again from the lists as they are. Delete it too if you stop using `names.toml`: while it is there and `names.toml` is not, guarded rooms refuse.
