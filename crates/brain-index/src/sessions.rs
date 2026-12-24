@@ -225,6 +225,8 @@ pub struct Removed {
 }
 
 pub struct Sessions {
+    /// Why the latest scrub did not finish.
+    unscrubbed: Option<String>,
     /// `brain.db`: the switch, and what keeps a session from being read.
     truth: Connection,
     /// `cache.db`: the words.
@@ -296,6 +298,7 @@ impl Sessions {
     /// first drops what now looks like holding one.
     pub fn open(data: &Path, now: Timestamp, version: &str) -> anyhow::Result<Sessions> {
         let mut sessions = Sessions {
+            unscrubbed: None,
             truth: truth(data)?,
             conn: cache(data)?,
             data: data.to_path_buf(),
@@ -451,11 +454,17 @@ impl Sessions {
                 }
             }
         }
+        self.unscrubbed.clone_from(&unscrubbed);
         Ok(Removed {
             exchanges,
             log_kept,
             unscrubbed,
         })
+    }
+
+    /// Why a kept file may still hold what was taken, after whichever change last looked.
+    pub fn unscrubbed(&self) -> Option<&str> {
+        self.unscrubbed.as_deref()
     }
 
     /// Moves the words to a store of their own at `aside` and switches reading off; what was
@@ -766,8 +775,12 @@ impl Sessions {
         let made = now.as_millisecond();
         let removed = self.fence(|tx| {
             refuse_records(tx, &records, made)?;
+            for session in &deleted.sessions {
+                owe_purge(tx, session)?;
+            }
             match which {
                 Which::Session(session) => {
+                    owe_purge(tx, session)?;
                     tx.execute(
                         "INSERT OR IGNORE INTO session_tombstones(kind, value, made)
                          VALUES ('session', ?1, ?2)",
@@ -793,6 +806,26 @@ impl Sessions {
         deleted.log_kept = removed.log_kept;
         deleted.unscrubbed = removed.unscrubbed;
         Ok(deleted)
+    }
+
+    /// The sessions whose calls a delete has yet to purge from what brain recorded.
+    pub fn purge_owed(&self) -> anyhow::Result<BTreeSet<String>> {
+        let mut st = self.truth.prepare(
+            "SELECT substr(key, length(?1) + 1) FROM session_meta WHERE key GLOB ?1 || '*'",
+        )?;
+        let owed = st.query_map([PURGE], |r| r.get(0))?;
+        Ok(owed.collect::<Result<_, _>>()?)
+    }
+
+    /// Their calls are purged.
+    pub fn purged(&self, sessions: &BTreeSet<String>) -> anyhow::Result<()> {
+        for session in sessions {
+            self.truth.execute(
+                "DELETE FROM session_meta WHERE key = ?1",
+                [format!("{PURGE}{session}")],
+            )?;
+        }
+        Ok(())
     }
 
     /// The sessions a person deleted.
@@ -892,6 +925,13 @@ impl Sessions {
             unscrubbed: None,
         })
     }
+}
+
+/// The start of the key kept for each session whose calls are yet to be purged.
+const PURGE: &str = "purge:";
+
+fn owe_purge(truth: &Connection, session: &str) -> anyhow::Result<()> {
+    set_meta(truth, &format!("{PURGE}{session}"), "")
 }
 
 /// The names the word tables of a kept store have had.
@@ -994,11 +1034,30 @@ fn fixable(error: &anyhow::Error) -> bool {
     })
 }
 
-/// `kept_said` of the one store at `path`.
+/// Whether the database at `path` is a store of past sessions: it has words and their titles.
+fn is_store(path: &Path) -> anyhow::Result<bool> {
+    let PlainTarget::Open(conn) = db::open_plain_to_read(path)? else {
+        return Ok(false);
+    };
+    for prefix in PREFIXES {
+        if db::has_table(&conn, &format!("{prefix}exchanges"))?
+            && db::has_table(&conn, &format!("{prefix}titles"))?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// `kept_said` of the one file at `path`.
 fn read_store(path: &Path, said: &mut Vec<Said>) -> anyhow::Result<()> {
+    // Under another name it is read only when it is one; what else it holds is the scrub's.
+    if !scrub::may_hold_words(path) || !scrub::named_for_sessions(path) && !is_store(path)? {
+        return Ok(());
+    }
     // The scrub writes to the store and its logs. Tried before SQLite sees them: it gives the
     // files it makes to read a store that store's own mode, and they outlast a change of it.
-    for end in [""].into_iter().chain(scrub::LOGS) {
+    for end in [""].into_iter().chain(db::LOGS) {
         let mut file = path.as_os_str().to_owned();
         file.push(end);
         let file = Path::new(&file);
@@ -1960,6 +2019,7 @@ mod folder_search_tests {
             .unwrap();
         }
         let sessions = Sessions {
+            unscrubbed: None,
             truth: crate::db::open_memory().unwrap(),
             conn,
             data: dir.path().to_path_buf(),

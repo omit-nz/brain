@@ -524,15 +524,18 @@ pub fn seal(conn: Connection, built: &Path, to: &Path) -> anyhow::Result<()> {
     replace_file(built, to).with_context(|| format!("putting {} in place", to.display()))
 }
 
-/// Removes the database at `path` and the `-wal` and `-shm` beside it.
+/// How the names of a database's logs end.
+pub(crate) const LOGS: [&str; 3] = ["-wal", "-shm", "-journal"];
+
+/// Removes the database at `path` and its logs.
 pub fn clear(path: &Path) -> anyhow::Result<()> {
     remove(path)?;
     remove_logs(path)
 }
 
-/// Removes the `-wal` and `-shm` beside `path`.
+/// Removes the logs beside `path`.
 pub(crate) fn remove_logs(path: &Path) -> anyhow::Result<()> {
-    for end in ["-wal", "-shm"] {
+    for end in LOGS {
         let mut name = path.as_os_str().to_owned();
         name.push(end);
         remove(Path::new(&name))?;

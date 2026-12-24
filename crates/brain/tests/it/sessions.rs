@@ -832,6 +832,49 @@ fn a_skip_or_an_unticking_that_cannot_scrub_a_kept_file_fails_and_says_which() {
     assert!(out.status.success(), "{said}");
     assert!(said.contains("may still hold the words"), "{said}");
     assert_eq!(kept.held(), 1);
+
+    // Ticking what agents said comes after, and does not unsay it.
+    kept.allow(false);
+    let args = [
+        "--me",
+        "Ann Example",
+        "--leave-out",
+        &kiln,
+        "--agent-sessions",
+        "on",
+    ];
+    let out = super::setup::setup(&h, &args, "");
+    kept.allow(true);
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(said.contains("may still hold the words"), "{said}");
+}
+
+/// A command that drops nothing does not fail, and still says what a kept file holds.
+#[cfg(unix)]
+#[test]
+fn a_command_that_drops_nothing_says_a_kept_file_could_not_be_scrubbed() {
+    let h = ready();
+    let Some(kept) = Kept::new(&h) else { return };
+    kept.fails(&h, &["transcripts", "skip", &work("kiln")]);
+    let kiln = work("kiln");
+
+    for args in [
+        &["transcripts", "pause"][..],
+        &["transcripts", "resume"],
+        &["transcripts", "status"],
+        &["transcripts", "unskip", &kiln],
+    ] {
+        // A skip is what there is to scrub for, and unskip takes the last one away.
+        if args[1] != "unskip" {
+            kept.allow(false);
+        }
+        let out = h.brain().args(args).output().unwrap();
+        kept.allow(true);
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{args:?} {said}");
+        let owed = usize::from(args[1] != "unskip");
+        assert_eq!(said.matches("tries again").count(), owed, "{args:?} {said}");
+    }
 }
 
 /// What can never hold a session's words is not waited on, by the scrub or the purge after it.
@@ -1009,6 +1052,92 @@ fn a_delete_purges_the_calls_that_named_it() {
     assert_eq!(named(), 1);
     h.run(&["transcripts", "delete", "--session", "s1", "--apply"]);
     assert_eq!(named(), 0);
+}
+
+/// A purge that failed is owed until it is done: by the delete run again, though it now takes
+/// nothing, or by the next pass.
+#[test]
+fn a_purge_that_failed_is_done_by_what_runs_next() {
+    let (from, to) = (today(1), today(0));
+    let days: &[&str] = &[
+        "transcripts",
+        "delete",
+        "--from",
+        &from,
+        "--to",
+        &to,
+        "--apply",
+    ];
+    for again in [days, &["transcripts", "run"]] {
+        let h = ready();
+        h.run(&["index"]);
+        let said = turn(
+            "s1",
+            "u1",
+            "/work/kiln",
+            ago(HOUR),
+            "where is the celadon glaze kept",
+            "The celadon glaze is kept on the top shelf of the kiln shed.",
+        );
+        session(&h, "-work-kiln", "s1", &said);
+        h.run(&["transcripts", "run"]);
+        let ort = std::env::var("ORT_DYLIB_PATH")
+            .expect("set ORT_DYLIB_PATH (scripts/fetch-ort.sh); CI does");
+        let mut m = super::mcp::Mcp::start_with(&h, &[("ORT_DYLIB_PATH", &ort)]);
+        m.text(
+            "search_my_brain",
+            json!({"query": "where is the celadon glaze kept"}),
+        );
+        drop(m);
+        let data = h.home.path().join("data");
+        let named = || -> i64 {
+            rusqlite::Connection::open(data.join("traces.db"))
+                .unwrap()
+                .query_row(
+                    "SELECT count(*) FROM span_sources WHERE source = 'session:s1'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap()
+        };
+        assert_eq!(named(), 1);
+        let aside = tempfile::tempdir().unwrap();
+        let block = |blocked: bool| {
+            let (from, to) = match blocked {
+                true => (data.as_path(), aside.path()),
+                false => (aside.path(), data.as_path()),
+            };
+            if !blocked {
+                fs::remove_dir(data.join("traces.db")).unwrap();
+            }
+            for end in ["", "-wal", "-shm"] {
+                let name = format!("traces.db{end}");
+                if from.join(&name).exists() {
+                    fs::rename(from.join(&name), to.join(&name)).unwrap();
+                }
+            }
+            if blocked {
+                fs::create_dir(data.join("traces.db")).unwrap();
+            }
+        };
+        block(true);
+        let out = h.brain().args(days).output().unwrap();
+        assert!(!out.status.success());
+        let still = h.brain().args(["transcripts", "run"]).output().unwrap();
+        let said = String::from_utf8_lossy(&still.stderr);
+        assert_eq!(said.matches("could not be purged").count(), 1, "{said}");
+        block(false);
+        assert_eq!(named(), 1);
+
+        h.run(again);
+
+        assert_eq!(named(), 0, "{again:?}");
+        // Paid, so nothing is tried again.
+        block(true);
+        let after = h.brain().args(["transcripts", "run"]).output().unwrap();
+        let said = String::from_utf8_lossy(&after.stderr);
+        assert!(!said.contains("could not be purged"), "{again:?} {said}");
+    }
 }
 
 /// A session asking brain is not shown what it said itself, and is shown another session's work.

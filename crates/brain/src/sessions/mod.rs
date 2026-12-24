@@ -224,6 +224,9 @@ pub fn pass(
     if let Some(why) = store.reconcile()?.unscrubbed {
         eprintln!("{}", terminal(&format!("brain: {}", unfinished(&why))));
     }
+    if let Err(e) = settle_deleted(dirs, &store) {
+        eprintln!("{}", terminal(&format!("brain: {}", unpurged(&e))));
+    }
     let settings = store.settings()?;
     let mut out = Passed::default();
     // Whether or not reading is on: the file may be gone by the time it is.
@@ -476,6 +479,10 @@ pub fn command(dirs: &Dirs, now: Timestamp, action: TranscriptsAction) -> anyhow
         TranscriptsAction::Reset => unreachable!("taken above, before the store is opened"),
     };
     println!("{}", terminal(&said));
+    // A change that drops words says this itself, and has failed by here.
+    if let Some(why) = store.unscrubbed() {
+        eprintln!("{}", terminal(&format!("brain: {}", unfinished(why))));
+    }
     Ok(())
 }
 
@@ -638,21 +645,7 @@ fn delete(
         }
         return Ok(said);
     }
-    // The calls that were answered from it go too, named as a reply named them.
-    let named: BTreeSet<String> = all
-        .sessions
-        .iter()
-        .chain(&args.session)
-        .map(|id| {
-            let id: String = id.chars().take(TITLE_CHARS).collect();
-            format!("session:{}", escape(&id))
-        })
-        .collect();
-    let purged = brain_reflex::purge(&dirs.data, &named.into_iter().collect::<Vec<_>>());
-    // What a hook kept for a session that is gone: that it runs, what it follows, what it staged.
-    for id in all.sessions.iter().chain(&args.session) {
-        crate::push::remove_session_files(&dirs.data, id);
-    }
+    let purged = settle_deleted(dirs, store);
     // The list a preview left names what is now gone.
     if dirs.data.join(PREVIEW).exists() {
         write_atomic(&dirs.data, Path::new(PREVIEW), b"", Privacy::Private)?;
@@ -666,15 +659,37 @@ fn delete(
     };
     let mut lines = vec![done];
     if let Err(e) = &purged {
-        lines.push(format!(
-            "the calls that named it could not be purged from the traces ({e:#})."
-        ));
+        lines.push(unpurged(e));
     }
     lines.push(STAYS.into());
     lines.extend(notes);
     let said = with_log_kept(lines.join("\n"), all.log_kept);
     ensure!(all.unscrubbed.is_none() && purged.is_ok(), said);
     Ok(said)
+}
+
+/// Clears what a hook kept for each session a delete took, and purges the calls that were
+/// answered from it. A session stays owed until its purge is done, for a later delete or pass.
+fn settle_deleted(dirs: &Dirs, store: &Sessions) -> anyhow::Result<()> {
+    let owed = store.purge_owed()?;
+    // That the session runs, what it follows, what it staged.
+    for id in &owed {
+        crate::push::remove_session_files(&dirs.data, id);
+    }
+    // Named as a reply named them.
+    let named = owed.iter().map(|id| {
+        let id: String = id.chars().take(TITLE_CHARS).collect();
+        format!("session:{}", escape(&id))
+    });
+    brain_reflex::purge(&dirs.data, &named.collect::<Vec<_>>())?;
+    store.purged(&owed)
+}
+
+fn unpurged(why: &anyhow::Error) -> String {
+    format!(
+        "the calls that named what was deleted could not be purged from the traces, and brain \
+         tries again at its next pass ({why:#})."
+    )
 }
 
 /// What a delete reaches beyond what was named, and what it cannot reach.
@@ -812,6 +827,7 @@ pub fn choose(
         Some(cli::Switch::Off) => store.set_switch(Switch::Off)?,
         None => {}
     }
+    dropped.unscrubbed = store.unscrubbed().map(str::to_owned);
     let settings = store.settings()?;
     if settings.switch != Some(Switch::On) {
         let said = "Past sessions: not read; `brain transcripts on` reads them.";

@@ -1296,10 +1296,9 @@ fn a_delete_is_refused_while_a_kept_store_is_damaged() {
     // Each takes the store's bytes and where the page of its titles begins, which reading
     // records never reaches.
     type Damage = fn(&mut Vec<u8>, usize);
-    let damages: [(&str, Damage); 5] = [
+    let damages: [(&str, Damage); 4] = [
         ("not a database", |b, _| b.fill(b'x')),
         ("cut short", |b, _| b.truncate(b.len() / 2)),
-        ("emptied", |b, _| b.clear()),
         ("every page torn", |b, _| b[4096..].fill(0xff)),
         ("a page of titles torn", |b, at| b[at..at + 4096].fill(0xff)),
     ];
@@ -2126,7 +2125,7 @@ fn a_delete_names_a_kept_exchange_by_its_own_session() {
 #[test]
 fn a_scrub_stopped_by_the_machine_does_not_ask_for_permissions() {
     let t = Store::new();
-    old_store(&t.path().join("legacy-pre-brain-db/transcripts.db.1"));
+    old_store(&t.path().join("legacy-pre-brain-db/old-sessions.db"));
     let full = |_: &Connection| {
         let full = rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_FULL);
         Err(rusqlite::Error::SqliteFailure(full, None))
@@ -2137,6 +2136,128 @@ fn a_scrub_stopped_by_the_machine_does_not_ask_for_permissions() {
     let why = format!("{:#}", failed.expect_err("a failed scrub passed"));
     assert!(why.contains("clear what stopped it"), "{why}");
     assert!(!why.contains("writable"), "{why}");
+}
+
+/// The read before a delete opens what the scrub after it changes, by whatever name.
+#[test]
+fn a_delete_counts_a_store_kept_under_another_name() {
+    let mut t = Store::new();
+    let mut fork = ex("f1", "s2", 21, "ash glaze again");
+    fork.records = vec!["f1".into(), "u9".into()];
+    t.take("fork.jsonl", vec![fork]);
+    old_store(&t.path().join("legacy-pre-brain-db/old-sessions.db"));
+    let which = Which::Session("s1".into());
+
+    let preview = t.s.preview(&which, &Default::default()).unwrap();
+    let deleted = t.s.delete(&which, &Default::default(), at(28)).unwrap();
+
+    assert_eq!(preview.exchanges, 2);
+    assert_eq!(deleted.exchanges, 2);
+    assert_eq!(deleted.sessions, ["s1", "s2"]);
+}
+
+#[test]
+fn a_delete_is_refused_while_a_store_under_another_name_is_damaged() {
+    let mut t = split_between_stores();
+    let path = t.path().join("legacy-pre-brain-db/old-sessions.db");
+    old_store(&path);
+    let mut bytes = fs::read(&path).unwrap();
+    bytes[100..].fill(0xff);
+    fs::write(&path, bytes).unwrap();
+
+    let refused = format!("{:#}", delete_s1(&mut t.s).expect_err("deleted past it"));
+
+    assert!(refused.contains("nothing was deleted"), "{refused}");
+    assert!(refused.contains("Remove that file"), "{refused}");
+    assert_eq!(t.texts("firing"), ["firing log"]);
+}
+
+/// What is no store of past sessions is not asked to be one, however it stands.
+#[test]
+fn a_delete_is_not_refused_for_a_file_that_is_no_store_of_past_sessions() {
+    let mut t = split_between_stores();
+    let archive = t.path().join("legacy-pre-brain-db");
+    fs::create_dir_all(&archive).unwrap();
+    fs::write(archive.join(".DS_Store"), "x").unwrap();
+    let other = archive.join("other.db");
+    Connection::open(&other)
+        .unwrap()
+        .execute_batch("CREATE TABLE shelf(name TEXT)")
+        .unwrap();
+    let allow = |readonly| {
+        for name in [".DS_Store", "other.db"] {
+            let path = archive.join(name);
+            let mut permissions = fs::metadata(&path).unwrap().permissions();
+            permissions.set_readonly(readonly);
+            fs::set_permissions(&path, permissions).unwrap();
+        }
+    };
+    allow(true);
+
+    let deleted = delete_s1(&mut t.s);
+    allow(false);
+
+    deleted.unwrap();
+    assert!(mirror_complete(&t.path()));
+}
+
+/// An empty file with nothing in a log beside it holds no word.
+#[test]
+fn a_delete_does_not_wait_on_an_empty_file() {
+    for (log, holds) in [
+        (None, false),
+        (Some("-wal"), true),
+        (Some("-journal"), true),
+    ] {
+        let mut t = split_between_stores();
+        let path = t.path().join("transcripts-set-aside-2026-11-21.db");
+        fs::write(&path, "").unwrap();
+        if let Some(end) = log {
+            let mut name = path.clone().into_os_string();
+            name.push(end);
+            fs::write(name, "words").unwrap();
+        }
+
+        let deleted = delete_s1(&mut t.s);
+
+        assert_eq!(deleted.is_err(), holds, "{log:?}: {deleted:?}");
+        let removed = t.s.skip(Path::new("/work/shed")).unwrap();
+        assert_eq!(removed.unscrubbed.is_some(), holds, "{log:?}");
+    }
+}
+
+/// A journal left beside a copy holds its old pages, and goes with it.
+#[test]
+fn a_damaged_copy_is_deleted_with_its_journal() {
+    let t = Store::new();
+    let copy = t.path().join("brain.db.v1");
+    let journal = t.path().join("brain.db.v1-journal");
+    fs::write(&copy, "junk").unwrap();
+    fs::write(&journal, "old pages").unwrap();
+
+    brain_index::scrub::confirmed_words(&t.path(), &[Default::default()]).unwrap();
+
+    assert!(!copy.exists());
+    assert!(!journal.exists());
+}
+
+/// Confirmed words are in no store of past sessions, so none keeps them from being taken back.
+#[cfg(unix)]
+#[test]
+fn a_scrub_of_confirmed_words_waits_on_no_store_of_past_sessions() {
+    let t = Store::new();
+    let archive = t.path().join("legacy-pre-brain-db");
+    fs::create_dir_all(&archive).unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    old_store(&outside.path().join("store.db"));
+    for name in ["transcripts.db", "verdicts.db"] {
+        std::os::unix::fs::symlink(outside.path().join("store.db"), archive.join(name)).unwrap();
+    }
+    let unopened = archive.join("transcripts.db.1");
+    fs::write(&unopened, "x").unwrap();
+    let _shut = Shut::new(&unopened, 0o000);
+
+    brain_index::scrub::confirmed_words(&t.path(), &[Default::default()]).unwrap();
 }
 
 /// A verdict purge leaves past sessions' stores alone, however they stand.

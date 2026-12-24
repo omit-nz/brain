@@ -12,7 +12,7 @@ use brain_platform::fs::is_link;
 use rusqlite::{Connection, ErrorCode};
 use uuid::Uuid;
 
-use crate::db::{self, PlainTarget};
+use crate::db::{self, LOGS, PlainTarget};
 use crate::files;
 
 /// A scrub that could not change every target: the first failure, after the rest were done.
@@ -36,12 +36,9 @@ pub struct ScrubOutcome {
     pub skipped_unreadable: usize,
     /// What the person is told of each, one line apiece.
     pub warnings: Vec<String>,
-    /// Those of them that may hold words: databases, and files named for past sessions.
+    /// Those of them that may hold words said in past sessions.
     pub unread: Vec<PathBuf>,
 }
-
-/// How the names of a database's logs end.
-pub(crate) const LOGS: [&str; 3] = ["-wal", "-shm", "-journal"];
 
 /// How the names of past sessions' stores begin: `transcripts.db`, and those `reset` set aside.
 pub(crate) const SESSIONS: &str = "transcripts";
@@ -75,35 +72,50 @@ pub fn walk_sqlite_targets(data: &Path) -> Vec<(PathBuf, bool)> {
 /// `walk_sqlite_targets` over what may hold what `record`'s stores do: not a file, or in a
 /// folder, that brain names for another record.
 fn walk_of(data: &Path, record: &str, missed: &mut Vec<Missed>) -> Vec<(PathBuf, bool)> {
-    let may_hold = |path: &Path| {
-        path.strip_prefix(data).unwrap_or(path).iter().all(|part| {
-            let part = part.to_string_lossy();
-            let mut others = RECORDS.iter().filter(|other| **other != record);
-            !others.any(|other| part.starts_with(other))
-        })
-    };
+    let others: Vec<&str> = RECORDS
+        .into_iter()
+        .filter(|other| *other != record)
+        .collect();
+    let may_hold = |path: &Path| named_for_none(data, path, &others);
     let mut found = walk(data, missed);
     found.retain(|(path, _)| may_hold(path));
     missed.retain(|(path, _)| may_hold(path));
     found
 }
 
-/// The targets that may hold what was said in past sessions, all of them named for
-/// `transcripts.db`. A place that was not looked into is the error, since one may be in it.
+/// Whether `path`, in `data`, is neither a file nor in a folder that brain names for one of
+/// `records`.
+fn named_for_none(data: &Path, path: &Path, records: &[&str]) -> bool {
+    path.strip_prefix(data).unwrap_or(path).iter().all(|part| {
+        let part = part.to_string_lossy();
+        !records.iter().any(|record| part.starts_with(record))
+    })
+}
+
+/// The targets a scrub of past sessions changes, by whatever name. A place that was not looked
+/// into is the error, since a store may be in it.
 pub(crate) fn kept_sessions(data: &Path) -> anyhow::Result<Vec<PathBuf>> {
     let mut missed = Vec::new();
     let found = walk_of(data, SESSIONS, &mut missed);
     if !missed.is_empty() {
         return Err(all_of(missed.into_iter().map(|(_, why)| why)));
     }
-    Ok(found
-        .into_iter()
-        .map(|(path, _)| path)
-        .filter(|path| named_for_sessions(path))
-        .collect())
+    Ok(found.into_iter().map(|(path, _)| path).collect())
 }
 
-fn named_for_sessions(path: &Path) -> bool {
+/// Whether the file at `path`, which SQLite may not be able to read, may hold words said in past
+/// sessions: a database, or one named for them, with something in it or in a log of it.
+pub(crate) fn may_hold_words(path: &Path) -> bool {
+    let empty = |end| match fs::metadata(beside(path, end)) {
+        Ok(found) => found.len() == 0,
+        Err(e) => e.kind() == io::ErrorKind::NotFound,
+    };
+    // `-shm` holds no page.
+    !["", "-wal", "-journal"].into_iter().all(empty)
+        && (named_for_sessions(path) || is_database(path))
+}
+
+pub(crate) fn named_for_sessions(path: &Path) -> bool {
     path.file_name()
         .is_some_and(|name| name.to_string_lossy().starts_with(SESSIONS))
 }
@@ -164,16 +176,23 @@ fn target(
     found: &mut Vec<(PathBuf, bool)>,
     missed: &mut Vec<Missed>,
 ) {
-    let log = LOGS.iter().map(|end| {
-        let mut log = path.clone().into_os_string();
-        log.push(end);
-        PathBuf::from(log)
-    });
     let linked = kind.is_symlink().then(|| path.clone());
-    match linked.or_else(|| log.into_iter().find(|log| is_link(log))) {
+    let log = || {
+        LOGS.iter()
+            .map(|end| beside(&path, end))
+            .find(|log| is_link(log))
+    };
+    match linked.or_else(log) {
         Some(link) => missed.push(not_followed(link)),
         None => found.push((path, deletable)),
     }
+}
+
+/// The name of `path` with `end` after it: where SQLite keeps a log of it.
+fn beside(path: &Path, end: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(end);
+    PathBuf::from(name)
 }
 
 fn not_followed(path: PathBuf) -> Missed {
@@ -251,17 +270,21 @@ fn stores(
 }
 
 /// Runs `work`, which says how many rows it changed, on every target in `data` that holds one of
-/// `tables`, those it removes from. A target SQLite cannot read is deleted where brain makes copies, and kept and said where it keeps them. A
-/// target that fails otherwise, locked or not writable, does not stop the rest: every such
-/// failure, and every place not looked into, is in the `ScrubError` returned once they are done.
+/// `tables`, those it removes from. A target SQLite cannot read is deleted where brain makes
+/// copies, and kept and said where it keeps them. A target that fails otherwise, locked or not
+/// writable, does not stop the rest: every such failure, and every place not looked into, is in
+/// the `ScrubError` returned once they are done. Stores of past sessions and of traces hold
+/// nothing taken back this way, so one that cannot be changed or looked into is no failure.
 pub fn in_every_target(
     data: &Path,
     tables: &[&str],
     work: impl FnMut(&Connection) -> rusqlite::Result<usize>,
 ) -> anyhow::Result<ScrubOutcome> {
+    let holds = |path: &Path| named_for_none(data, path, &[SESSIONS, files::VERDICTS]);
     let mut missed = Vec::new();
     let targets = walk(data, &mut missed);
-    in_targets(targets, missed, tables, work)
+    missed.retain(|(path, _)| holds(path));
+    in_targets(targets, missed, tables, work, holds)
 }
 
 /// `in_every_target` over only what may hold what `record`'s stores do, so what is kept for
@@ -274,7 +297,7 @@ pub fn in_targets_of(
 ) -> anyhow::Result<ScrubOutcome> {
     let mut missed = Vec::new();
     let targets = walk_of(data, record, &mut missed);
-    in_targets(targets, missed, tables, work)
+    in_targets(targets, missed, tables, work, |_| true)
 }
 
 fn in_targets(
@@ -282,6 +305,7 @@ fn in_targets(
     missed: Vec<Missed>,
     tables: &[&str],
     mut work: impl FnMut(&Connection) -> rusqlite::Result<usize>,
+    counts: impl Fn(&Path) -> bool,
 ) -> anyhow::Result<ScrubOutcome> {
     let mut outcome = ScrubOutcome::default();
     let mut failed: Vec<anyhow::Error> = missed.into_iter().map(|(_, why)| why).collect();
@@ -301,7 +325,7 @@ fn in_targets(
                     "brain: could not scrub unreadable archived file {shown}; delete it once you no longer need it"
                 );
                 eprintln!("{warning}");
-                if named_for_sessions(&path) || is_database(&path) {
+                if may_hold_words(&path) {
                     outcome.unread.push(path.clone());
                 }
                 outcome.skipped_unreadable += 1;
@@ -310,6 +334,9 @@ fn in_targets(
             }
             Err(e) => e,
         };
+        if !counts(&path) {
+            continue;
+        }
         let step = if passing(&failure) {
             "clear what stopped it, named here"
         } else {
