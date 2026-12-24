@@ -44,7 +44,7 @@ From Anthropic's connector pages and the MCP specification. Every line names its
 
 `brain remote on` serves Streamable HTTP and a small OAuth 2.1 authorization server on `127.0.0.1`. The person's tunnel, Tailscale Funnel or one of their own, gives it a public HTTPS name. claude.ai registers itself (DCR), opens the sign-in page, and the person types the pairing code `brain remote on` printed on their own screen. brain sends a one-time code back to claude.ai's callback, and claude.ai trades it, with its PKCE verifier, for an access token (an hour at most) and a refresh token (used once).
 
-- Works with any app that speaks the connector spec and registers itself (DCR) as a public client and signs in through an `https` callback, not only Claude. An app that holds a client secret, registers only by CIMD, or has a loopback `http` or custom-scheme callback cannot sign in.
+- Works with any app that speaks the connector spec and registers itself (DCR) as a public client and signs in through an `https` callback, not only Claude; a callback other than claude.ai's has to be named with `--allow-redirect`. An app that holds a client secret, registers only by CIMD, or has a loopback `http` or custom-scheme callback cannot sign in.
 - An app calls brain from its own servers. brain answers no CORS preflight, so one that runs only in a browser cannot.
 - No long-lived secret is ever in a URL, and no token is stored outside the serving process.
 - Funnel keeps TLS on the person's computer, so no relay reads a note.
