@@ -2419,6 +2419,37 @@ fn a_no_ai_note_left_open_is_not_named_in_due() {
     assert!(!said.to_lowercase().contains("kelp"), "{said}");
 }
 
+/// An app is told an inbox note by its id alone, and `due` has none to tell: it lists kept notes
+/// only, whether for review or as left open. A change that lists one must drop its path for an app.
+#[test]
+fn due_lists_no_inbox_note_so_no_app_is_given_its_path() {
+    let h = gardened();
+    let today = SystemClock.today();
+    let review =
+        |what: &str| format!("---\nowner: riley\nreview: 2020-01-01\n---\n# {what}\n\nCheck it.\n");
+    let open = |what: &str| {
+        format!("---\nowner: riley\ndate: {today}\n---\n# {what}\n\n## Open\n\n- order one\n")
+    };
+    h.put("0-inbox/seed-order-2.md", &review("Seeds"));
+    h.put("0-inbox/hose-order-3.md", &open("Hose"));
+    h.put("shed.md", &review("Shed"));
+    h.put("fence.md", &open("Fence"));
+    h.run(&["index"]);
+    let (local, _) = super::mcp::Mcp::start(&h).text("due", json!({}));
+    let mut s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
+    let token = s.sign_in();
+    let remote = s.call(&token, "due", json!({}));
+    for said in [local, remote] {
+        assert!(
+            said.contains("shed.md") && said.contains("fence.md"),
+            "{said}"
+        );
+        for held in ["-order-", "Seeds", "Hose"] {
+            assert!(!said.contains(held), "{held}: {said}");
+        }
+    }
+}
+
 #[test]
 fn a_tagged_note_is_not_named_as_what_overtook_one_shown() {
     let h = gardened();
