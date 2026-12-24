@@ -7,15 +7,17 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 use brain_index::sessions::{Exchange, Parsed, Sessions, Taken, day_of};
-use brain_index::{Index, Query, Scope, db, files, fold, store, upgrade};
+use brain_index::{Index, Query, Scope, db, files, fold, scrub, store, upgrade};
 use brain_note::mark::{self, Mark};
 use brain_note::{Note, Place};
 use jiff::{Timestamp, ToSpan};
 use rusqlite::config::DbConfig;
 use rusqlite::{Connection, params};
 use sha2::{Digest, Sha256};
+use uuid::Uuid;
 
 use crate::fold::{column, holding, said};
 use crate::upgrade::cut;
@@ -69,8 +71,10 @@ const SAID: [(&str, &str, &str, &str); 4] = [
     ("u-cy", "s-cy", "/work/shed", "cy left the wombat crate"),
 ];
 
+/// Counted from one reading of the clock, so a run over midnight names the same days twice.
 fn days_ago(days: i64) -> Timestamp {
-    now() - (days * 24).hours()
+    static NOW: LazyLock<Timestamp> = LazyLock::new(now);
+    *NOW - (days * 24).hours()
 }
 
 /// `file` with the first `steps` of `list`, as v0.13.2 opened and counted it.
@@ -564,4 +568,57 @@ fn an_upgrade_names_the_kept_copy_it_cannot_take_words_out_of_and_goes_on() {
         said[0].contains("store-copies") && said[0].contains(name),
         "{said:?}"
     );
+}
+
+/// A folder brain cannot list, or a folder in one it cannot look into, may hold what is to go.
+#[cfg(unix)]
+#[test]
+fn a_removal_names_a_folder_it_cannot_look_into() {
+    use std::os::unix::fs::PermissionsExt;
+    let archived = format!("{}/older", files::LEGACY_ARCHIVE);
+    for (made, closed, mode) in [
+        (
+            files::BRAIN_COPIES.to_string(),
+            files::BRAIN_COPIES.to_string(),
+            0o000,
+        ),
+        (format!("{archived}/inner"), archived.clone(), 0o400),
+    ] {
+        let data = tempfile::tempdir().unwrap();
+        fs::create_dir_all(data.path().join(made)).unwrap();
+        let closed = data.path().join(closed);
+        fs::set_permissions(&closed, fs::Permissions::from_mode(mode)).unwrap();
+
+        let done = scrub::confirmed_words(data.path(), &[Uuid::now_v7()]);
+
+        fs::set_permissions(&closed, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(done.is_err(), "{}: {done:?}", closed.display());
+    }
+}
+
+/// The notice is the only word of a copy that kept what it should not, so the words stage waits
+/// for it.
+#[test]
+fn an_upgrade_whose_notice_cannot_be_left_takes_the_words_out_again() {
+    let f = Fixture::new();
+    old_notes(&f);
+    f.put("bo-move.md", NOTES[4].2);
+    let copy = copy_at(&f, 1, 3);
+    let mut kept = fs::metadata(&copy).unwrap().permissions();
+    kept.set_readonly(true);
+    fs::set_permissions(&copy, kept).unwrap();
+    cut(&f, "cache-sealed");
+    let c = Connection::open(f.store_db()).unwrap();
+    c.execute_batch(
+        "CREATE TRIGGER no_notice BEFORE INSERT ON meta WHEN new.key = 'notice.unscrubbed'
+         BEGIN SELECT RAISE(ABORT, 'no room'); END",
+    )
+    .unwrap();
+
+    assert!(upgrade::ready(f.data.path(), &f.vault(), now()).is_err());
+    c.execute_batch("DROP TRIGGER no_notice").unwrap();
+    upgrade::ready(f.data.path(), &f.vault(), now()).unwrap();
+
+    let said = column(&c, "SELECT value FROM meta WHERE key = 'notice.unscrubbed'");
+    assert_eq!(said.len(), 1, "{said:?}");
 }

@@ -769,6 +769,26 @@ fn a_choice_about_agents_made_under_a_read_holds() {
     }
 }
 
+/// A caller's exchange of an agent is refused once agents are unticked, as the next look over the
+/// words would drop it.
+#[test]
+fn an_agents_words_are_refused_once_agents_are_unticked() {
+    let mut t = Store::new();
+    t.s.set_agents(false).unwrap();
+    let mut said = ex("a1", "s1", 20, "glaze briefing for an agent");
+    said.agent = true;
+
+    let taken = t.take("s1/agent.jsonl", vec![said]);
+
+    assert_eq!(
+        taken,
+        Taken::Read {
+            stored: 0,
+            refused: 1
+        }
+    );
+}
+
 /// A file read again as it was leaves the full text index as it was.
 #[test]
 fn reading_the_same_words_again_rewrites_no_index() {
@@ -2085,6 +2105,10 @@ fn a_delete_that_cannot_read_a_kept_store_deletes_nothing() {
     let advice = "move it and any -wal, -shm or -journal beside it out of brain's data folder \
                   and keep them";
     assert!(said.contains(advice), "{said}");
+    assert!(
+        said.contains("may still hold what was said in this session"),
+        "{said}"
+    );
     assert!(!said.contains("remove it"), "{said}");
     assert!(said.contains(&kept.display().to_string()), "{said}");
     assert_eq!(t.find("glaze").len(), 1);

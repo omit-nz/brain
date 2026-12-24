@@ -2428,6 +2428,8 @@ fn a_lost_record_is_said_with_what_brought_it_back() {
         );
         let said = said.first().cloned().unwrap_or_default();
         assert!(said.contains(files::HOURS), "{copied}: {said:?}");
+        // Nothing was left of it, so no file is said to be kept.
+        assert!(!said.contains(".unreadable-"), "{copied}: {said:?}");
         match day {
             Some(day) => assert!(said.contains(&day), "{said}"),
             None => assert!(said.contains("no copy"), "{said}"),
@@ -3717,4 +3719,35 @@ fn a_releases_file_that_cannot_be_made_ones_own_is_not_looked_at() {
     assert!(said.contains("store.db owner-only"), "{said}");
     start(&f);
     upgraded_whole(&f, "0.9.0", files::STORE);
+}
+
+/// A write cut short outside WAL leaves a journal that the next open has to remove, and one left
+/// read-only stops that.
+#[cfg(unix)]
+#[test]
+fn a_read_only_journal_of_a_cut_write_does_not_stop_the_upgrade() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    released(&f, "0.9.0");
+    let path = data_file(&f, files::STORE);
+    let journal = data_file(&f, &format!("{}-journal", files::STORE));
+    let c = Connection::open(&path).unwrap();
+    c.execute_batch(
+        "PRAGMA journal_mode = DELETE; PRAGMA cache_size = 1;
+         CREATE TABLE filler(x); BEGIN;
+         INSERT INTO filler
+         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 200)
+         SELECT randomblob(2000) FROM n",
+    )
+    .unwrap();
+    // The files as a process killed here leaves them.
+    let cut = [&path, &journal].map(|p| fs::read(p).unwrap());
+    drop(c);
+    fs::write(&path, &cut[0]).unwrap();
+    fs::write(&journal, &cut[1]).unwrap();
+    fs::set_permissions(&journal, fs::Permissions::from_mode(0o400)).unwrap();
+
+    start(&f);
+
+    finished(&f, "0.9.0");
 }

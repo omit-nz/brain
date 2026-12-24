@@ -731,7 +731,7 @@ impl Sessions {
                      whatever has it open, or let your account read it, then run this again. If it \
                      still cannot be read, move it and any -wal, -shm or -journal beside it out of \
                      brain's data folder and keep them; brain then deletes from the rest and leaves \
-                     those as they are",
+                     those as they are, so they may still hold what was said in this session",
             )?;
         }
         let made = now.as_millisecond();
@@ -1417,6 +1417,7 @@ impl Refusals {
     fn refuse(&self, truth: &Connection, exchange: &Exchange) -> anyhow::Result<bool> {
         let records = exchange.records.iter().chain([&exchange.uuid]);
         Ok(exchange.at < self.oldest
+            || (self.unticked && exchange.agent)
             || self.fenced(
                 truth,
                 exchange.cwd.as_deref().unwrap_or_default(),

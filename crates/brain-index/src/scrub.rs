@@ -4,6 +4,7 @@
 
 use std::fmt;
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, ensure};
@@ -73,7 +74,7 @@ pub fn tell_in(data: &Path, done: anyhow::Result<ScrubOutcome>) -> anyhow::Resul
     after_telling(done, told)
 }
 
-fn say(conn: &Connection, schema: &str, warnings: &[String]) -> anyhow::Result<()> {
+pub(crate) fn say(conn: &Connection, schema: &str, warnings: &[String]) -> anyhow::Result<()> {
     for warning in warnings {
         fold::say(conn, schema, store::UNSCRUBBED, warning)?;
     }
@@ -99,7 +100,9 @@ fn after_telling(
 /// temporary files are not targets.
 pub fn walk_sqlite_targets(data: &Path) -> Vec<(PathBuf, bool)> {
     let mut found = Vec::new();
-    for (path, name) in files_in(&data.join(files::BRAIN_COPIES)) {
+    let copies = data.join(files::BRAIN_COPIES);
+    unlisted(&copies, &mut found);
+    for (path, name) in files_in(&copies) {
         if name.ends_with(".db") {
             found.push((path, true));
         }
@@ -126,20 +129,32 @@ pub fn walk_sqlite_targets(data: &Path) -> Vec<(PathBuf, bool)> {
 }
 
 /// Every file under the archive `dir`, however deep: it holds stores by any name. A link, at
-/// any depth, is not a folder to go into. A folder that cannot be listed is a target itself, so
-/// opening it fails and it is named rather than taken for empty.
+/// any depth, is not a folder to go into.
 fn archived(dir: &Path, found: &mut Vec<(PathBuf, bool)>) {
+    unlisted(dir, found);
     if !is_folder(dir) {
         return;
     }
-    let Ok(entries) = fs::read_dir(dir) else {
-        found.push((dir.to_path_buf(), false));
-        return;
-    };
-    for entry in entries.flatten() {
-        archived(&entry.path(), found);
+    // By what the listing says of each, which needs no leave to look into `dir`.
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        if entry.file_type().is_ok_and(|t| t.is_dir()) {
+            archived(&entry.path(), found);
+        }
     }
     found.extend(files_in(dir).into_iter().map(|(path, _)| (path, false)));
+}
+
+/// A folder that cannot be listed, or looked at, is a target itself, so opening it fails and it
+/// is named rather than taken for empty.
+fn unlisted(dir: &Path, found: &mut Vec<(PathBuf, bool)>) {
+    let lost = if is_folder(dir) {
+        fs::read_dir(dir).is_err()
+    } else {
+        fs::symlink_metadata(dir).is_err_and(|e| e.kind() != io::ErrorKind::NotFound)
+    };
+    if lost {
+        found.push((dir.to_path_buf(), false));
+    }
 }
 
 /// The plain files in the folder `dir` that could be a store, with their names; none when `dir`
@@ -165,8 +180,13 @@ fn files_in(dir: &Path) -> Vec<(PathBuf, String)> {
         .collect()
 }
 
-/// Fails for a folder among the targets, which is one that could not be listed.
+/// Fails for a folder among the targets, which is one that could not be listed or looked at.
 fn listed(path: &Path) -> anyhow::Result<()> {
+    if let Err(e) = fs::symlink_metadata(path)
+        && e.kind() != io::ErrorKind::NotFound
+    {
+        return Err(e.into());
+    }
     if is_folder(path) {
         fs::read_dir(path)?;
     }
@@ -304,7 +324,7 @@ fn change_rebuilt(
     let Some(changed) = readable(work(&tx))? else {
         return Ok(None);
     };
-    let check = tx.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0));
+    let check = tx.query_row("PRAGMA integrity_check", [], db::first_text);
     let whole = unless_faulted(check.map(|said| said == "ok").map_err(Into::into))?;
     if changed > 0 {
         tx.commit()?;
