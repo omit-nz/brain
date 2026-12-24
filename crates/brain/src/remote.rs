@@ -285,7 +285,9 @@ impl Tailscale {
 
     fn installed(app: &Path, path: &OsStr, runs: impl Fn(&Path) -> bool) -> Option<Tailscale> {
         let name = format!("tailscale{}", std::env::consts::EXE_SUFFIX);
-        let on_path = std::env::split_paths(path).map(|dir| dir.join(&name));
+        let on_path = std::env::split_paths(path)
+            .filter(|dir| !dir.as_os_str().is_empty())
+            .map(|dir| dir.join(&name));
         std::iter::once(app.to_path_buf())
             .chain(on_path)
             .find(|p| runs(p))
@@ -728,7 +730,8 @@ impl App {
             Ok(body) => body,
             Err((status, said)) => return closing(status, said),
         };
-        let metadata = match parts.uri.path() {
+        // Built only for a method that is sent it.
+        let metadata: fn(&App) -> Value = match parts.uri.path() {
             "/register" => {
                 return match parts.method {
                     Method::POST => self.register(&body),
@@ -745,15 +748,15 @@ impl App {
                 };
             }
             "/.well-known/oauth-protected-resource"
-            | "/.well-known/oauth-protected-resource/mcp" => self.metadata_resource(),
+            | "/.well-known/oauth-protected-resource/mcp" => App::metadata_resource,
             "/.well-known/oauth-authorization-server" | "/.well-known/openid-configuration" => {
-                self.metadata_server()
+                App::metadata_server
             }
             _ => return reply(StatusCode::NOT_FOUND, "text/plain", "not found"),
         };
         // hyper sends a HEAD the headers alone.
         match parts.method {
-            Method::GET | Method::HEAD => json_reply(StatusCode::OK, &metadata),
+            Method::GET | Method::HEAD => json_reply(StatusCode::OK, &metadata(&self)),
             _ => not_allowed("GET, HEAD"),
         }
     }
@@ -983,6 +986,17 @@ mod tests {
         assert_eq!(found(), Some(on_path));
         put("Tailscale-app");
         assert_eq!(found(), Some(app.clone()));
+    }
+
+    /// `PATH` unset or with nothing between two separators names no folder, so the current one
+    /// is not searched.
+    #[test]
+    fn an_empty_path_entry_is_not_searched() {
+        let app = Path::new("no-such-app");
+        for path in [OsStr::new(""), &std::env::join_paths(["", ""]).unwrap()] {
+            let found = Tailscale::installed(app, path, |p| p != app).map(|t| t.0);
+            assert_eq!(found, None, "{path:?}");
+        }
     }
 
     #[test]
