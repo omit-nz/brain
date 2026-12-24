@@ -857,6 +857,59 @@ fn a_delete_is_done_beside_another_record_that_cannot_be_opened() {
     assert!(said.contains("deleted 1 exchange"), "{said}");
 }
 
+/// A path is said with its control characters gone, and once.
+#[cfg(unix)]
+#[test]
+fn a_scrub_failure_is_said_once_with_no_control_character_of_a_path() {
+    let h = ready();
+    let Some(kept) = Kept::new(&h) else { return };
+    let odd = kept.folder.join("a\u{1b}[31mb");
+    fs::create_dir(&odd).unwrap();
+    fs::rename(&kept.file, odd.join("transcripts.db.1")).unwrap();
+    let kept = Kept {
+        file: odd.join("transcripts.db.1"),
+        folder: odd,
+    };
+
+    kept.allow(false);
+    let args = ["transcripts", "skip", &work("kiln")];
+    let out = h.brain().args(args).output().unwrap();
+    // A pass has nobody to hand it to, so it says it itself.
+    let pass = h.brain().args(["transcripts", "run"]).output().unwrap();
+    kept.allow(true);
+
+    assert!(!out.status.success());
+    for out in [out, pass] {
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(!said.contains('\u{1b}'), "{said:?}");
+        assert_eq!(said.matches("scrubbing ").count(), 1, "{said}");
+    }
+}
+
+#[test]
+fn a_delete_whose_purge_fails_does_the_rest_and_fails() {
+    let h = ready();
+    session(&h, "-work-kiln", "s1", &glaze("s1", "celadon"));
+    h.run(&["transcripts", "run"]);
+    let traces = h.home.path().join("data/traces.db");
+    for end in ["", "-wal", "-shm"] {
+        let _ = fs::remove_file(format!("{}{end}", traces.display()));
+    }
+    fs::create_dir(&traces).unwrap();
+    let pushed = h.home.path().join("data/push/s1.live");
+    fs::create_dir_all(pushed.parent().unwrap()).unwrap();
+    fs::write(&pushed, "").unwrap();
+
+    let args = ["transcripts", "delete", "--session", "s1", "--apply"];
+    let out = h.brain().args(args).output().unwrap();
+
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{said}");
+    assert!(said.contains("deleted 1 exchange from 1 session"), "{said}");
+    assert!(said.contains("could not be purged"), "{said}");
+    assert!(!pushed.exists(), "the session's files were left");
+}
+
 /// A purge that fails never says the delete was done while a kept file holds the words.
 #[cfg(unix)]
 #[test]
@@ -868,6 +921,9 @@ fn a_delete_that_can_neither_scrub_nor_purge_is_not_called_deleted() {
         let _ = fs::remove_file(format!("{}{end}", traces.display()));
     }
     fs::create_dir(&traces).unwrap();
+    let pushed = h.home.path().join("data/push/s1.live");
+    fs::create_dir_all(pushed.parent().unwrap()).unwrap();
+    fs::write(&pushed, "").unwrap();
 
     kept.allow(false);
     let args = ["transcripts", "delete", "--session", "s1", "--apply"];
@@ -877,8 +933,10 @@ fn a_delete_that_can_neither_scrub_nor_purge_is_not_called_deleted() {
     let said = String::from_utf8_lossy(&out.stderr);
     assert!(!out.status.success(), "{said}");
     assert!(said.contains("could not be purged"), "{said}");
-    assert!(said.contains("the delete is not finished"), "{said}");
+    let done = "the delete of 1 exchange from 1 session is not finished";
+    assert!(said.contains(done), "{said}");
     assert!(!said.contains("deleted, but"), "{said}");
+    assert!(!pushed.exists(), "the session's files were left");
 }
 
 #[test]

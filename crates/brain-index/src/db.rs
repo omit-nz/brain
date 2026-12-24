@@ -471,12 +471,16 @@ pub fn open_plain_for_scrub(path: &Path) -> anyhow::Result<PlainTarget> {
     Ok(target)
 }
 
-/// Opens a kept store at `path` to read only, so nothing in it is changed.
+/// Opens a kept store at `path` to read it. It may write, to play back a journal a cut write left,
+/// and leaves a log beside it where it is.
 pub(crate) fn open_plain_to_read(path: &Path) -> anyhow::Result<PlainTarget> {
-    open_plain(
-        path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
+    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let target = open_plain(path, flags)?;
+    if let PlainTarget::Open(conn) = &target {
+        let set = conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true);
+        named(conn, path, "setting up", set.map(drop))?;
+    }
+    Ok(target)
 }
 
 fn open_plain(path: &Path, flags: OpenFlags) -> anyhow::Result<PlainTarget> {

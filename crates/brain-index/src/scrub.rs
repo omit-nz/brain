@@ -4,7 +4,7 @@
 
 use std::fmt;
 use std::fs;
-use std::io;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, ensure};
@@ -36,7 +36,12 @@ pub struct ScrubOutcome {
     pub skipped_unreadable: usize,
     /// What the person is told of each, one line apiece.
     pub warnings: Vec<String>,
+    /// Those of them that may hold words: databases, and files named for past sessions.
+    pub unread: Vec<PathBuf>,
 }
+
+/// How the names of a database's logs end.
+pub(crate) const LOGS: [&str; 3] = ["-wal", "-shm", "-journal"];
 
 /// How the names of past sessions' stores begin: `transcripts.db`, and those `reset` set aside.
 pub(crate) const SESSIONS: &str = "transcripts";
@@ -94,11 +99,13 @@ pub(crate) fn kept_sessions(data: &Path) -> anyhow::Result<Vec<PathBuf>> {
     Ok(found
         .into_iter()
         .map(|(path, _)| path)
-        .filter(|path| {
-            path.file_name()
-                .is_some_and(|name| name.to_string_lossy().starts_with(SESSIONS))
-        })
+        .filter(|path| named_for_sessions(path))
         .collect())
+}
+
+fn named_for_sessions(path: &Path) -> bool {
+    path.file_name()
+        .is_some_and(|name| name.to_string_lossy().starts_with(SESSIONS))
 }
 
 /// Every one of `failed`, each with its cause.
@@ -149,7 +156,7 @@ fn archived(dir: &Path, found: &mut Vec<(PathBuf, bool)>, missed: &mut Vec<Misse
     }
 }
 
-/// Puts the store at `path` in `found`, or in `missed` when it is a link.
+/// Puts the store at `path` in `found`, or in `missed` when it or a log of it is a link.
 fn target(
     path: PathBuf,
     kind: fs::FileType,
@@ -157,20 +164,25 @@ fn target(
     found: &mut Vec<(PathBuf, bool)>,
     missed: &mut Vec<Missed>,
 ) {
-    if kind.is_symlink() {
-        not_followed(path, missed);
-    } else {
-        found.push((path, deletable));
+    let log = LOGS.iter().map(|end| {
+        let mut log = path.clone().into_os_string();
+        log.push(end);
+        PathBuf::from(log)
+    });
+    let linked = kind.is_symlink().then(|| path.clone());
+    match linked.or_else(|| log.into_iter().find(|log| is_link(log))) {
+        Some(link) => missed.push(not_followed(link)),
+        None => found.push((path, deletable)),
     }
 }
 
-fn not_followed(path: PathBuf, missed: &mut Vec<Missed>) {
+fn not_followed(path: PathBuf) -> Missed {
     let why = anyhow!(
         "{} is a link, which brain does not follow (move what it points to into its place, or \
          remove the link if that holds no past sessions)",
         path.display()
     );
-    missed.push((path, why));
+    (path, why)
 }
 
 /// What the folder `dir` holds. A link, or a failure to look, is put in `missed`, beside what was
@@ -178,7 +190,7 @@ fn not_followed(path: PathBuf, missed: &mut Vec<Missed>) {
 fn entries(dir: &Path, missed: &mut Vec<Missed>) -> Vec<(PathBuf, fs::FileType)> {
     let mut found = Vec::new();
     if is_link(dir) {
-        not_followed(dir.to_path_buf(), missed);
+        missed.push(not_followed(dir.to_path_buf()));
     } else if let Err(e) = list(dir, &mut found) {
         let said = format!("listing {} (make it readable)", dir.display());
         missed.push((dir.to_path_buf(), anyhow::Error::new(e).context(said)));
@@ -196,11 +208,27 @@ fn list(dir: &Path, found: &mut Vec<(PathBuf, fs::FileType)>) -> io::Result<()> 
             }
         }
     }
-    for entry in fs::read_dir(dir)? {
+    let entries = fs::read_dir(dir)?.map(|entry| {
         let entry = entry?;
-        found.push((entry.path(), entry.file_type()?));
+        Ok((entry.path(), entry.file_type()?))
+    });
+    gather(entries, found)
+}
+
+fn gather(
+    entries: impl Iterator<Item = io::Result<(PathBuf, fs::FileType)>>,
+    found: &mut Vec<(PathBuf, fs::FileType)>,
+) -> io::Result<()> {
+    let mut failed = Ok(());
+    for entry in entries {
+        match entry {
+            Ok(entry) => found.push(entry),
+            // It went between its naming and the look at it.
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => failed = Err(e),
+        }
     }
-    Ok(())
+    failed
 }
 
 /// The files and links among `entries` that could be a store, with their names.
@@ -215,9 +243,7 @@ fn stores(
             Some((path.clone(), name, *kind))
         })
         .filter(|(_, name, _)| {
-            let log = ["-wal", "-shm", "-journal"]
-                .iter()
-                .any(|end| name.ends_with(end));
+            let log = LOGS.iter().any(|end| name.ends_with(end));
             // An archived marker may be numbered.
             let marker = name.ends_with(".made") || name.contains(".made.");
             !(log || marker || name.contains(".tmp."))
@@ -275,23 +301,46 @@ fn in_targets(
                     "brain: could not scrub unreadable archived file {shown}; delete it once you no longer need it"
                 );
                 eprintln!("{warning}");
+                if named_for_sessions(&path) || is_database(&path) {
+                    outcome.unread.push(path.clone());
+                }
                 outcome.skipped_unreadable += 1;
                 outcome.warnings.push(warning);
                 continue;
             }
             Err(e) => e,
         };
-        failed.push(failure.context(format!(
-            "scrubbing {} (make it and its folder readable and writable, with nothing else \
-             holding it open)",
-            path.display()
-        )));
+        let step = if passing(&failure) {
+            "clear what stopped it, named here"
+        } else {
+            "make it and its folder readable and writable, with nothing else holding it open"
+        };
+        let said = format!("scrubbing {} ({step})", path.display());
+        failed.push(failure.context(said));
     }
     if failed.is_empty() {
         Ok(outcome)
     } else {
         Err(ScrubError(all_of(failed.into_iter())).into())
     }
+}
+
+/// Whether `error` came of the machine, not of the file or of who may change it.
+pub(crate) fn passing(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        cause
+            .downcast_ref::<rusqlite::Error>()
+            .and_then(rusqlite::Error::sqlite_error_code)
+            .is_some_and(|code| {
+                matches!(
+                    code,
+                    ErrorCode::DiskFull
+                        | ErrorCode::SystemIoFailure
+                        | ErrorCode::OutOfMemory
+                        | ErrorCode::OperationInterrupted
+                )
+            })
+    })
 }
 
 /// The rows `work` changed in the target at `path`, or `None` when SQLite cannot read it.
@@ -346,6 +395,13 @@ fn written_back(
     Ok((0, false))
 }
 
+/// Whether the file at `path` starts as a database does: one SQLite then cannot read is damaged.
+fn is_database(path: &Path) -> bool {
+    let mut head = [0; 16];
+    let read = fs::File::open(path).and_then(|mut file| file.read_exact(&mut head));
+    read.is_ok() && head == *b"SQLite format 3\0"
+}
+
 /// Deletes the confirmed words of `note_ids` from every target in `data`.
 pub fn confirmed_words(data: &Path, note_ids: &[Uuid]) -> anyhow::Result<ScrubOutcome> {
     in_every_target(data, &["confirmed_words"], |conn| {
@@ -355,4 +411,32 @@ pub fn confirmed_words(data: &Path, note_ids: &[Uuid]) -> anyhow::Result<ScrubOu
             .map(|id| delete.execute([id.to_string()]))
             .sum()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A file may go between its naming and the look at it, in a folder brain writes to.
+    #[test]
+    fn an_entry_that_does_not_read_hides_no_other() {
+        let kind = fs::metadata(".").unwrap().file_type();
+        let entry = |name: &str| Ok((PathBuf::from(name), kind));
+        let failed = |what| Err(io::Error::from(what));
+        let names = |found: &[(PathBuf, fs::FileType)]| {
+            let names = found.iter().map(|(path, _)| path.display().to_string());
+            names.collect::<Vec<_>>()
+        };
+
+        let mut found = Vec::new();
+        let gone = [failed(io::ErrorKind::NotFound), entry("a")];
+        gather(gone.into_iter(), &mut found).unwrap();
+        assert_eq!(names(&found), ["a"]);
+
+        let mut found = Vec::new();
+        let shut = [failed(io::ErrorKind::PermissionDenied), entry("b")];
+        let why = gather(shut.into_iter(), &mut found).unwrap_err();
+        assert_eq!(why.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(names(&found), ["b"]);
+    }
 }

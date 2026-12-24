@@ -221,7 +221,9 @@ pub fn pass(
     let mut store = open(dirs, now)?;
     store.prune(now)?;
     // Each pass writes the copy of the fences again, for a change that could not reach it.
-    store.reconcile()?;
+    if let Some(why) = store.reconcile()?.unscrubbed {
+        eprintln!("{}", terminal(&format!("brain: {}", unfinished(&why))));
+    }
     let settings = store.settings()?;
     let mut out = Passed::default();
     // Whether or not reading is on: the file may be gone by the time it is.
@@ -646,15 +648,7 @@ fn delete(
             format!("session:{}", escape(&id))
         })
         .collect();
-    brain_reflex::purge(&dirs.data, &named.into_iter().collect::<Vec<_>>()).with_context(|| {
-        let done = match &all.unscrubbed {
-            None => "deleted".into(),
-            Some(why) => {
-                format!("the delete is not finished: a kept file may still hold the words ({why})")
-            }
-        };
-        format!("{done}, but the calls that named it could not be purged from the traces")
-    })?;
+    let purged = brain_reflex::purge(&dirs.data, &named.into_iter().collect::<Vec<_>>());
     // What a hook kept for a session that is gone: that it runs, what it follows, what it staged.
     for id in all.sessions.iter().chain(&args.session) {
         crate::push::remove_session_files(&dirs.data, id);
@@ -670,10 +664,16 @@ fn delete(
             unfinished(why)
         ),
     };
-    let mut lines = vec![done, STAYS.into()];
+    let mut lines = vec![done];
+    if let Err(e) = &purged {
+        lines.push(format!(
+            "the calls that named it could not be purged from the traces ({e:#})."
+        ));
+    }
+    lines.push(STAYS.into());
     lines.extend(notes);
     let said = with_log_kept(lines.join("\n"), all.log_kept);
-    ensure!(all.unscrubbed.is_none(), said);
+    ensure!(all.unscrubbed.is_none() && purged.is_ok(), said);
     Ok(said)
 }
 

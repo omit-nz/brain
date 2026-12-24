@@ -429,7 +429,7 @@ impl Sessions {
 
     /// Brings `cache.db` to what `brain.db` says: its copy of the fences and, when that copy is
     /// marked incomplete, nothing they keep out, here or in a store set aside or archived. A kept
-    /// file that cannot be scrubbed is said, handed back and leaves the mark off, so it is tried
+    /// file that cannot be scrubbed is handed back and leaves the mark off, so it is tried
     /// again.
     pub fn reconcile(&mut self) -> anyhow::Result<Removed> {
         // Held throughout, so what is mirrored is what stands when it is marked.
@@ -447,9 +447,7 @@ impl Sessions {
                     mirror_written(&self.data);
                 }
                 Err(e) => {
-                    let why = format!("{e:#}");
-                    eprintln!("brain: {why}; it tries again at its next pass");
-                    unscrubbed = Some(why);
+                    unscrubbed = Some(format!("{e:#}"));
                 }
             }
         }
@@ -907,7 +905,7 @@ fn scrub_kept(data: &Path, truth: &Connection) -> anyhow::Result<()> {
     }
     let words = PREFIXES.map(|prefix| format!("{prefix}exchanges"));
     let words = words.each_ref().map(String::as_str);
-    scrub::in_targets_of(data, scrub::SESSIONS, &words, |conn| {
+    let done = scrub::in_targets_of(data, scrub::SESSIONS, &words, |conn| {
         let mut removed = 0;
         for prefix in PREFIXES {
             if db::has_table(conn, &format!("{prefix}exchanges"))? {
@@ -916,6 +914,13 @@ fn scrub_kept(data: &Path, truth: &Connection) -> anyhow::Result<()> {
         }
         Ok(removed)
     })?;
+    if !done.unread.is_empty() {
+        let unread = done.unread.iter().map(|path| {
+            let path = path.display();
+            format!("brain cannot read {path}, which may still hold the words. {REMOVE}")
+        });
+        bail!(unread.collect::<Vec<_>>().join("; "));
+    }
     Ok(())
 }
 
@@ -938,11 +943,7 @@ fn kept_said(data: &Path, said: &mut Vec<Said>) -> anyhow::Result<()> {
     )?;
     for path in paths {
         read_store(&path, said).map_err(|e| {
-            let step = if fixable(&e) {
-                "Make it readable and writable"
-            } else {
-                "Remove that file, and any beside it named the same with -wal, -shm or -journal"
-            };
+            let step = step(&e);
             let why = format!(
                 "nothing was deleted: {} may still hold the words, and brain cannot take them \
                  out of it. {step}, then run this again",
@@ -952,6 +953,20 @@ fn kept_said(data: &Path, said: &mut Vec<Said>) -> anyhow::Result<()> {
         })?;
     }
     Ok(())
+}
+
+const REMOVE: &str =
+    "Remove that file, and any beside it named the same with -wal, -shm or -journal";
+
+/// What a person does about a kept store `error` kept brain from reading.
+fn step(error: &anyhow::Error) -> &'static str {
+    if !fixable(error) {
+        REMOVE
+    } else if scrub::passing(error) {
+        "Clear what stopped it, named below"
+    } else {
+        "Make it readable and writable, its folder too, with nothing else holding it open"
+    }
 }
 
 /// Whether a kept store failed for something outside it, so that it may yet be read whole.
@@ -983,7 +998,7 @@ fn fixable(error: &anyhow::Error) -> bool {
 fn read_store(path: &Path, said: &mut Vec<Said>) -> anyhow::Result<()> {
     // The scrub writes to the store and its logs. Tried before SQLite sees them: it gives the
     // files it makes to read a store that store's own mode, and they outlast a change of it.
-    for end in ["", "-wal", "-shm"] {
+    for end in [""].into_iter().chain(scrub::LOGS) {
         let mut file = path.as_os_str().to_owned();
         file.push(end);
         let file = Path::new(&file);
@@ -1003,6 +1018,7 @@ fn read_store(path: &Path, said: &mut Vec<Said>) -> anyhow::Result<()> {
             continue;
         }
         conn.prepare(&format!("SELECT session FROM {prefix}titles"))?;
+        conn.prepare(&format!("DELETE FROM {prefix}exchanges"))?;
         said_in(&conn, prefix, said)?;
     }
     Ok(())
@@ -1065,7 +1081,9 @@ fn taking(
         let before = said.len();
         let mut left = Vec::new();
         for one in said {
-            let seen = one.seen.iter().any(|s| s == which.session());
+            let seen = std::iter::once(&one.session)
+                .chain(&one.seen)
+                .any(|s| s == which.session());
             if !which.names(one.cwd.as_deref(), one.at, one.until, seen)?
                 && !one.records.iter().any(|r| records.contains(r))
             {
@@ -1969,6 +1987,26 @@ mod tests {
         ] {
             let failed = rusqlite::Error::SqliteFailure(ffi::Error::new(code), None);
             assert!(fixable(&failed.into()), "{code}");
+        }
+    }
+
+    #[test]
+    fn a_failure_that_is_no_lock_or_permission_asks_for_neither() {
+        for code in [
+            ffi::SQLITE_FULL,
+            ffi::SQLITE_NOMEM,
+            ffi::SQLITE_INTERRUPT,
+            ffi::SQLITE_IOERR,
+        ] {
+            let failed = rusqlite::Error::SqliteFailure(ffi::Error::new(code), None);
+            let said = step(&failed.into());
+            assert!(said.contains("what stopped it"), "{code}: {said}");
+        }
+        for code in [ffi::SQLITE_BUSY, ffi::SQLITE_PERM, ffi::SQLITE_CANTOPEN] {
+            let failed = rusqlite::Error::SqliteFailure(ffi::Error::new(code), None);
+            let said = step(&failed.into());
+            assert!(said.contains("readable and writable"), "{code}: {said}");
+            assert!(said.contains("its folder"), "{code}: {said}");
         }
     }
 }

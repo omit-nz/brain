@@ -1538,6 +1538,11 @@ fn a_delete_is_refused_while_a_kept_store_is_write_protected() {
         fs::set_permissions(&aside, permissions).unwrap();
     };
     allow(true);
+    if fs::OpenOptions::new().write(true).open(&aside).is_ok() {
+        println!("skipped: run as root, so no file is write protected");
+        allow(false);
+        return;
+    }
     let before = files_under(&t.path());
 
     let refused = delete_s1(&mut t.s);
@@ -1916,6 +1921,8 @@ fn a_delete_waits_only_on_files_that_may_hold_sessions() {
         let path = t.path().join(place);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, "x").unwrap();
+        let spoiled = t.path().join("brain.db.v1");
+        fs::write(&spoiled, "junk").unwrap();
         let _shut = Shut::new(&path, 0o000);
         if fs::read(&path).is_ok() {
             println!("skipped: run as root, so every file opens");
@@ -1926,12 +1933,210 @@ fn a_delete_waits_only_on_files_that_may_hold_sessions() {
         let deleted = t.s.delete(&which, &Default::default(), at(28)).unwrap();
 
         let why = deleted.unscrubbed;
+        assert!(
+            spoiled.exists(),
+            "a delete of a session cleared a copy of another record"
+        );
         assert_eq!(why.is_some(), may_hold, "{place}: {why:?}");
         if let Some(why) = why {
             assert!(why.contains(place), "{why}");
             assert!(why.contains("readable and writable"), "{why}");
         }
     }
+}
+
+/// A kept store SQLite cannot read keeps its words, so the pass is not complete. A file that is
+/// no database and is not named for past sessions is no store.
+#[test]
+fn a_scrub_is_not_complete_while_a_kept_store_is_damaged() {
+    for (place, torn_after_header, store) in [
+        ("legacy-pre-brain-db/old-sessions.db", true, true),
+        ("legacy-pre-brain-db/transcripts.db.1", false, true),
+        ("legacy-pre-brain-db/.DS_Store", false, false),
+    ] {
+        let mut t = Store::new();
+        let path = t.path().join(place);
+        old_store(&path);
+        let mut bytes = fs::read(&path).unwrap();
+        match torn_after_header {
+            true => bytes[100..].fill(0xff),
+            false => bytes.fill(b'x'),
+        }
+        fs::write(&path, bytes).unwrap();
+
+        let removed = t.s.skip(Path::new("/work/kiln")).unwrap();
+
+        let why = removed.unscrubbed;
+        assert_eq!(why.is_some(), store, "{place}: {why:?}");
+        if let Some(why) = why {
+            let name = path.file_name().unwrap().to_str().unwrap();
+            assert!(why.contains(name), "{why}");
+            assert!(why.contains("Remove that file"), "{why}");
+            assert!(!mirror_complete(&t.path()), "{place}: marked complete");
+            fs::remove_file(&path).unwrap();
+            assert_eq!(t.s.reconcile().unwrap().unscrubbed, None, "{place}");
+        }
+        assert!(mirror_complete(&t.path()), "{place}");
+    }
+}
+
+/// The scrub takes a row out of the word index too: a store whose index cannot take that is
+/// refused before anything is taken.
+#[test]
+fn a_delete_is_refused_while_a_kept_stores_word_index_cannot_take_a_delete() {
+    for (damage, sql_of) in [
+        ("missing", "DROP TABLE session_exchanges_fts"),
+        (
+            "torn",
+            "UPDATE session_exchanges_fts_data SET block = zeroblob(length(block)) WHERE id > 10",
+        ),
+    ] {
+        let mut t = split_between_stores();
+        sql(&t.path(), ASIDE).execute_batch(sql_of).unwrap();
+
+        let refused = format!("{:#}", delete_s1(&mut t.s).expect_err(damage));
+
+        assert!(refused.contains("nothing was deleted"), "{refused}");
+        assert!(refused.contains("Remove that file"), "{damage}: {refused}");
+        assert!(t.s.deleted_sessions().unwrap().is_empty(), "{damage}");
+        assert_eq!(t.texts("firing"), ["firing log"], "{damage}");
+    }
+}
+
+/// A journal a cut write left is played back before the store is read, which a connection that
+/// may not write cannot do.
+#[test]
+fn a_delete_reads_a_kept_store_a_cut_write_left_a_journal_beside() {
+    let mut t = Store::new();
+    let place = "legacy-pre-brain-db/transcripts.db.1";
+    let kept = t.path().join(place);
+    let journal = t.path().join(format!("{place}-journal"));
+    fs::create_dir_all(kept.parent().unwrap()).unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let source = outside.path().join("store.db");
+    old_store(&source);
+    let writer = Connection::open(&source).unwrap();
+    writer
+        .execute_batch(
+            "PRAGMA journal_mode = DELETE; PRAGMA cache_size = 1; BEGIN;
+             WITH RECURSIVE n(i) AS (SELECT 2 UNION ALL SELECT i + 1 FROM n WHERE i < 2000)
+             INSERT INTO exchanges(id, uuid, session, at, until, agent, text)
+             SELECT i, 'w' || i, 's9', 0, 0, 0, hex(zeroblob(200)) FROM n;",
+        )
+        .unwrap();
+    // Copied mid write: what a stopped process leaves, and no lock on it.
+    fs::copy(&source, &kept).unwrap();
+    fs::copy(outside.path().join("store.db-journal"), &journal).unwrap();
+    writer.execute_batch("ROLLBACK").unwrap();
+
+    delete_s1(&mut t.s).unwrap();
+
+    assert_eq!(count(&t.path(), place, "SELECT count(*) FROM exchanges"), 0);
+    assert_refused_elsewhere(&mut t, "u9");
+}
+
+/// The scrub writes a journal: one left beside a store that cannot be written stops it.
+#[test]
+fn a_delete_is_refused_while_a_kept_stores_journal_is_write_protected() {
+    let mut t = Store::new();
+    t.take("c.jsonl", vec![ex("u2", "s1", 21, "firing log")]);
+    let place = "legacy-pre-brain-db/transcripts.db.1";
+    old_store(&t.path().join(place));
+    let journal = t.path().join(format!("{place}-journal"));
+    fs::write(&journal, "").unwrap();
+    let allow = |readonly| {
+        let mut permissions = fs::metadata(&journal).unwrap().permissions();
+        permissions.set_readonly(readonly);
+        fs::set_permissions(&journal, permissions).unwrap();
+    };
+    allow(true);
+    if fs::OpenOptions::new().write(true).open(&journal).is_ok() {
+        println!("skipped: run as root, so no file is write protected");
+        allow(false);
+        return;
+    }
+
+    let refused = delete_s1(&mut t.s);
+    allow(false);
+    let refused = format!("{:#}", refused.expect_err("deleted past the journal"));
+
+    assert!(refused.contains("cannot be written"), "{refused}");
+    assert_eq!(t.texts("firing"), ["firing log"]);
+}
+
+/// SQLite follows a link at a log's name as at the store's, and brain follows none.
+#[cfg(unix)]
+#[test]
+fn a_delete_is_refused_while_a_kept_stores_log_is_a_link() {
+    for end in ["-wal", "-shm", "-journal"] {
+        let mut t = Store::new();
+        t.take("c.jsonl", vec![ex("u2", "s1", 21, "firing log")]);
+        let place = "legacy-pre-brain-db/transcripts.db.1";
+        old_store(&t.path().join(place));
+        let outside = tempfile::tempdir().unwrap();
+        let elsewhere = outside.path().join("log");
+        fs::write(&elsewhere, "").unwrap();
+        let link = t.path().join(format!("{place}{end}"));
+        std::os::unix::fs::symlink(&elsewhere, &link).unwrap();
+
+        let refused = format!("{:#}", delete_s1(&mut t.s).expect_err(end));
+
+        assert!(refused.contains(&format!("{end} is a link")), "{refused}");
+        assert!(t.s.deleted_sessions().unwrap().is_empty(), "{end}");
+        let removed = t.s.skip(Path::new("/work/shed")).unwrap();
+        assert!(removed.unscrubbed.is_some(), "{end}: the scrub followed it");
+        assert_eq!(fs::read(&elsewhere).unwrap(), b"", "{end}");
+    }
+}
+
+/// A live copy of what only a kept store holds goes with it, so it is counted and named.
+#[test]
+fn a_delete_counts_a_live_fork_of_what_only_a_kept_store_holds() {
+    let mut t = Store::new();
+    t.take("a.jsonl", vec![ex("u1", "s1", 20, "glaze shelf")]);
+    t.s.set_aside(&t.path().join(ASIDE)).unwrap();
+    t.s.set_switch(Switch::On).unwrap();
+    let mut fork = ex("f1", "s2", 21, "glaze shelf again");
+    fork.records = vec!["f1".into(), "u1".into()];
+    t.take("fork.jsonl", vec![fork]);
+    let which = Which::Session("s1".into());
+
+    let deleted = t.s.delete(&which, &Default::default(), at(28)).unwrap();
+
+    assert_eq!(deleted.exchanges, 2);
+    assert_eq!(deleted.sessions, ["s1", "s2"]);
+}
+
+/// The scrub goes by an exchange's own session too, so the delete names it by that.
+#[test]
+fn a_delete_names_a_kept_exchange_by_its_own_session() {
+    let mut t = split_between_stores();
+    sql(&t.path(), ASIDE)
+        .execute_batch("DELETE FROM session_seen")
+        .unwrap();
+    let which = Which::Session("s1".into());
+
+    let deleted = t.s.delete(&which, &Default::default(), at(28)).unwrap();
+
+    assert_eq!(deleted.exchanges, 2);
+    assert_refused_elsewhere(&mut t, "u1");
+}
+
+/// A full disk is no matter of who may change the file.
+#[test]
+fn a_scrub_stopped_by_the_machine_does_not_ask_for_permissions() {
+    let t = Store::new();
+    old_store(&t.path().join("legacy-pre-brain-db/transcripts.db.1"));
+    let full = |_: &Connection| {
+        let full = rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_FULL);
+        Err(rusqlite::Error::SqliteFailure(full, None))
+    };
+
+    let failed = brain_index::scrub::in_every_target(&t.path(), &["exchanges"], full);
+
+    let why = format!("{:#}", failed.expect_err("a failed scrub passed"));
+    assert!(why.contains("clear what stopped it"), "{why}");
+    assert!(!why.contains("writable"), "{why}");
 }
 
 /// A verdict purge leaves past sessions' stores alone, however they stand.
