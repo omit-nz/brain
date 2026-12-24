@@ -826,10 +826,7 @@ fn switch_agents(store: &mut Sessions, switch: cli::Switch) -> anyhow::Result<Re
             store.forget_reads()?;
             Ok(Removed::default())
         }
-        cli::Switch::Off => {
-            store.set_agents(false)?;
-            store.drop_agents()
-        }
+        cli::Switch::Off => store.set_agents(false),
     }
 }
 

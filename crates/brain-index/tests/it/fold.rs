@@ -2445,7 +2445,7 @@ fn newest_copy(f: &Fixture, file: &str) -> Option<PathBuf> {
 }
 
 /// Every file under `dir`, logs too, that holds `needle`.
-fn holding(dir: &Path, needle: &str) -> Vec<PathBuf> {
+pub(crate) fn holding(dir: &Path, needle: &str) -> Vec<PathBuf> {
     let mut out = Vec::new();
     for entry in fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();

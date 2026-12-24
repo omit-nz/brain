@@ -2435,6 +2435,31 @@ fn a_lost_record_is_said_with_what_brought_it_back() {
     }
 }
 
+/// A start cut once the restored copy is in place has no other word of the loss than its mark.
+#[test]
+fn a_restore_cut_once_the_copy_is_in_place_still_says_what_came_back() {
+    let f = Fixture::new();
+    released(&f, "0.9.0");
+    let day = daily_copy(&f, files::HOURS, files::HOURS_COPIES, 3);
+    fs::write(data_file(&f, files::HOURS_MADE), "").unwrap();
+    lose(&f, files::HOURS);
+
+    cut_in(&f, "upgrade::start_child", "legacy-sealed");
+    assert!(data_file(&f, files::HOURS).exists(), "cut too early");
+    start(&f);
+
+    let said = brain_column(
+        &f,
+        &format!(
+            "SELECT value FROM meta WHERE key = 'notice.{}'",
+            store::HOURS_RESTORED
+        ),
+    );
+    let said = said.first().cloned().unwrap_or_default();
+    assert!(said.contains(files::HOURS), "{said:?}");
+    assert!(said.contains(&day), "{said:?}");
+}
+
 /// The copy is in place and nothing has read it: the next start still knows it was one.
 #[test]
 fn a_restore_cut_before_the_fold_still_fails_closed() {
@@ -3562,6 +3587,8 @@ fn an_upgrade_from_0_6_cut_after_its_store_says_how_many_vectors_it_kept() {
     let up = start(&f).expect("the vectors kept are said");
 
     assert_eq!(up.vectors_kept, 2);
+    // It counted no notes in this run, and does not say none were kept.
+    assert_eq!(up.to_string(), "2 vectors kept");
 }
 
 #[test]
@@ -3572,6 +3599,7 @@ fn an_upgrade_from_0_6_says_how_many_vectors_it_kept() {
     let up = start(&f).unwrap();
 
     assert_eq!(up.vectors_kept, 2);
+    assert_eq!(up.to_string(), "2 notes, 2 ids kept, 2 vectors kept");
 }
 
 /// A set aside cut between the log and the file leaves one that reads and lacks what the log
