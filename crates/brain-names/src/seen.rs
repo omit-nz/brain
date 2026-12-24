@@ -1,13 +1,13 @@
-//! What was seen of the names, so that one that goes is asked about. The file holds a random key
-//! and a keyed fingerprint of each value, never a value. Readers take no lock: every write
-//! replaces the file whole.
+//! What was seen of the names, so that one that goes is asked about. The file holds a random key,
+//! a keyed fingerprint of each value, never a value, and a keyed hash of all that. Readers take no
+//! lock: every write replaces the file whole.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, ErrorKind};
 use std::path::Path;
 
-use brain_platform::fs::{Lock, Privacy, create_dir_private, remove, write_atomic};
+use brain_platform::fs::{Lock, Privacy, create_dir_private, is_link, remove, write_atomic};
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::{Digest, Sha256};
 
@@ -81,11 +81,16 @@ fn keyed(key: &Print, value: &[u8]) -> Print {
 impl Memory {
     fn parse(bytes: &[u8]) -> Option<Memory> {
         let text = std::str::from_utf8(bytes).ok()?.strip_suffix('\n')?;
-        let mut lines = text.split('\n');
+        // The last line is a hash of those before it, so a file cut short is not read as whole.
+        let (body, sum) = text.rsplit_once("\nsum ")?;
+        let mut lines = body.split('\n');
         if lines.next()? != HEADER {
             return None;
         }
         let key = unhex(lines.next()?.strip_prefix("key ")?)?;
+        if unhex(sum)? != keyed(&key, body.as_bytes()) {
+            return None;
+        }
         let mut memory = Memory {
             key,
             held: None,
@@ -111,6 +116,8 @@ impl Memory {
         for (print, source) in &self.seen {
             text += &format!("{source} {}\n", hex(print));
         }
+        let sum = keyed(&self.key, text.trim_end().as_bytes());
+        text += &format!("sum {}\n", hex(&sum));
         write_atomic(
             data,
             Path::new(SEEN_FILE),
@@ -132,7 +139,12 @@ impl Memory {
 }
 
 fn read(data: &Path) -> io::Result<Read> {
-    let bytes = match fs::read(data.join(SEEN_FILE)) {
+    let at = data.join(SEEN_FILE);
+    // A read follows a link, so a dangling one would be no memory, and no write goes through one.
+    if is_link(&at) {
+        return Err(io::Error::other("the memory is a link"));
+    }
+    let bytes = match fs::read(at) {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Read::Nothing),
         read => read?,
     };
@@ -201,9 +213,18 @@ pub fn remember(data: &Path, sources: &[Source]) {
         let (mut memory, mut changed) = match read(data)? {
             Read::Nothing => (Memory::new()?, true),
             Read::Damaged(_) => return Ok(()),
-            Read::Memory(memory) => (memory, false),
+            Read::Memory(memory) => {
+                // The file reads again, so a no about a damaged one is answered.
+                remove(&data.join(HELD))?;
+                (memory, false)
+            }
         };
-        for (print, source) in current(sources, &memory.key)? {
+        let current = current(sources, &memory.key)?;
+        // With every value back the set that was said no to is gone, and a later one is asked.
+        if memory.seen.keys().all(|print| current.contains_key(print)) {
+            changed |= memory.held.take().is_some();
+        }
+        for (print, source) in current {
             changed |= memory.seen.insert(print, source) != Some(source);
         }
         if changed {
@@ -254,13 +275,14 @@ pub fn release(data: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// A person's yes: forgets what `waiting` counted and nothing else, or starts a damaged file
-/// again with the values there are now.
+/// A person's yes: forgets what `waiting` counted and no source holds now, and nothing else, or
+/// starts a damaged file again with the values there are now.
 pub fn accept(data: &Path, waiting: &Waiting, sources: &[Source]) -> io::Result<()> {
     let _lock = locked(data)?;
     match (waiting, read(data)?) {
         (Waiting::Gone(gone), Read::Memory(mut memory)) => {
-            for print in &gone.prints {
+            let current = current(sources, &memory.key)?;
+            for print in gone.prints.iter().filter(|p| !current.contains_key(*p)) {
                 memory.seen.remove(print);
             }
             memory.held = None;

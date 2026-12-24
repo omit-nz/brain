@@ -221,6 +221,39 @@ fn a_damaged_file_is_said_and_accept_starts_again() {
 }
 
 #[test]
+fn a_file_cut_short_is_damaged() {
+    let h = Home::new();
+    let list = h.list("a", "Zorblat Widgets\nQuill Vantor\n");
+    h.sources_are(&[&list]);
+    h.remember();
+    let whole = fs::read_to_string(h.data().join(SEEN_FILE)).unwrap();
+    let lines: Vec<&str> = whole.split_inclusive('\n').collect();
+    // One fingerprint gone, and every line after the key gone.
+    let one_less: String = [&lines[..2], &lines[3..]].concat().concat();
+    for cut in [one_less, lines[..2].concat()] {
+        fs::write(h.data().join(SEEN_FILE), &cut).unwrap();
+        let waiting = h.waiting();
+        assert!(matches!(waiting, Waiting::Damaged(_)), "{cut:?}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_at_the_memory_is_an_error() {
+    let h = Home::new();
+    let list = h.list("a", "Zorblat Widgets\n");
+    h.sources_are(&[&list]);
+    h.remember();
+    let memory = h.data().join(SEEN_FILE);
+    let elsewhere = h.dir.path().join("elsewhere");
+    fs::rename(&memory, &elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &memory).unwrap();
+    assert!(compare(&h.data(), &h.load()).is_err(), "it leads to a file");
+    fs::remove_file(elsewhere).unwrap();
+    assert!(compare(&h.data(), &h.load()).is_err(), "it leads nowhere");
+}
+
+#[test]
 fn a_file_that_cannot_be_read_is_an_error() {
     let h = Home::new();
     let list = h.list("a", "Zorblat Widgets\n");
@@ -284,6 +317,43 @@ fn a_set_said_yes_to_is_asked_about_when_it_goes_again() {
         assert!(hold(&h.data(), &waiting).unwrap());
         accept(&h.data(), &waiting, &h.load()).unwrap();
         h.nothing_waits();
+    }
+}
+
+#[test]
+fn a_yes_keeps_a_name_that_is_back() {
+    let h = Home::new();
+    let list = h.list("a", "Zorblat Widgets\nQuill Vantor\n");
+    h.sources_are(&[&list]);
+    h.remember();
+    h.list("a", "Quill Vantor\n");
+    let counted = h.waiting();
+    h.list("a", "Zorblat Widgets\nQuill Vantor\n");
+    accept(&h.data(), &counted, &h.load()).unwrap();
+    h.list("a", "Quill Vantor\n");
+    assert_eq!(h.gone().count, 1);
+}
+
+#[test]
+fn a_no_is_dropped_once_every_name_is_back() {
+    let h = Home::new();
+    let list = h.list("a", "Zorblat Widgets\nQuill Vantor\n");
+    h.sources_are(&[&list]);
+    h.remember();
+    for _ in 0..2 {
+        h.list("a", "Quill Vantor\n");
+        assert!(hold(&h.data(), &h.waiting()).unwrap());
+        h.list("a", "Zorblat Widgets\nQuill Vantor\n");
+        h.remember();
+    }
+    // A damaged file, refused, then put back as it was.
+    let memory = h.data().join(SEEN_FILE);
+    let whole = fs::read(&memory).unwrap();
+    for _ in 0..2 {
+        fs::write(&memory, "").unwrap();
+        assert!(hold(&h.data(), &h.waiting()).unwrap());
+        fs::write(&memory, &whole).unwrap();
+        h.remember();
     }
 }
 
