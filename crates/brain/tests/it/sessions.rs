@@ -324,7 +324,7 @@ fn a_paused_pass_reads_nothing_and_still_prunes() {
     h.run(&["transcripts", "run"]);
     assert!(!found(&h, "celadon").contains("top shelf"), "not pruned");
     assert!(
-        !found(&h, "tenmoku").contains("where is the celadon"),
+        !found(&h, "tenmoku").contains("top shelf"),
         "read while paused"
     );
     assert_eq!(sessions_json(&h)["reading"], "paused");
