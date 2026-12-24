@@ -2095,6 +2095,9 @@ fn a_delete_that_cannot_read_a_kept_store_deletes_nothing() {
         done.expect_err("deleted over a store it could not read")
     );
     assert!(said.contains("nothing was deleted"), "{said}");
+    // What to do about it, and about which file.
+    assert!(said.contains("make it readable or remove it"), "{said}");
+    assert!(said.contains(&kept.display().to_string()), "{said}");
     assert_eq!(t.find("glaze").len(), 1);
     drop(held);
     t.s.delete(&which, &Default::default(), at(28)).unwrap();

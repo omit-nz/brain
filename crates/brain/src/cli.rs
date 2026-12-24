@@ -2294,6 +2294,31 @@ fn shared_line(root: &Path, folder: Option<&str>) -> String {
 const NOT_BUILT: &str =
     "search indexes not built; they build at the next `brain index` or when the daemon starts";
 
+const DAEMON_RETRYING: &str = "daemon: not started yet; it tries again, and its output says why";
+
+/// What status says while a daemon's first upgrade fails, with no record to count from.
+fn retrying_with_no_record(config: &Config, as_json: bool) -> anyhow::Result<()> {
+    let why = "brain has not finished updating its record of your notes";
+    let version = env!("CARGO_PKG_VERSION");
+    if as_json {
+        let v = json!({
+            "daemon": false,
+            "daemon_retrying": true,
+            "index": why,
+            "vault": config.vault,
+            "version": version,
+        });
+        println!("{}", serde_json::to_string_pretty(&v)?);
+    } else {
+        let text = format!(
+            "brain {version}, vault {}\n{why}\n{DAEMON_RETRYING}",
+            config.vault.display()
+        );
+        println!("{}", terminal(&text));
+    }
+    Ok(())
+}
+
 fn status(
     dirs: &Dirs,
     now: jiff::Timestamp,
@@ -2315,7 +2340,17 @@ fn status(
             eprintln!("{}", terminal(line));
         }
     })?;
-    let idx = index(dirs)?;
+    let idx = match index(dirs) {
+        // A first upgrade that fails leaves no record yet, and between its tries no writer.
+        Err(e)
+            if e.chain().any(|c| c.is::<Updating>())
+                && !crate::out::writer_at_work(dirs)
+                && daemon::alive(dirs) =>
+        {
+            return retrying_with_no_record(&config, as_json);
+        }
+        idx => idx?,
+    };
     // Another vault's counts are not this one's.
     let other = idx.check(&config.vault).err().map(|e| e.to_string());
     let s = idx.stats()?;
@@ -2360,7 +2395,7 @@ fn status(
     let daemon_line = if daemon {
         "daemon: running"
     } else if retrying {
-        "daemon: not started yet; it tries again, and its output says why"
+        DAEMON_RETRYING
     } else {
         "daemon: not running"
     };
