@@ -4,6 +4,8 @@
 
 use std::fs;
 
+#[cfg(unix)]
+use brain_index::activity::Activity;
 use serde_json::json;
 
 use super::mcp::Mcp;
@@ -80,6 +82,13 @@ fn slips_in(h: &Home, room: &str) -> Vec<String> {
         .collect()
 }
 
+/// Puts every posted slip back to where a crash after posting it in `room`, and before marking it,
+/// leaves it; returns how many.
+fn cut_before_marking(db: &rusqlite::Connection, room: &str) -> usize {
+    let cut = "UPDATE slips SET state = 'posting', posting = ?1, posted = NULL";
+    db.execute(cut, [room]).unwrap()
+}
+
 /// The case: ana reads lane-ana, and bo asks ana twice in lane-bo, each copied to lane-ana.
 fn two_asks(h: &Home) {
     tick(h, START);
@@ -135,7 +144,7 @@ fn a_slip_is_posted_once_across_two_ticks_and_a_crash() {
     assert_eq!(slips_in(&h, "slips-inbox").len(), 2);
     // A crash after posting and before marking leaves the rows unposted.
     let db = rusqlite::Connection::open(h.home.path().join("data/brain.db")).unwrap();
-    assert_eq!(db.execute("UPDATE slips SET posted = NULL", []).unwrap(), 2);
+    assert_eq!(cut_before_marking(&db, "slips-inbox"), 2);
     assert_eq!(
         tick(&h, "2026-12-06T07:44:36Z").trim(),
         "0 unread asks posted"
@@ -395,7 +404,7 @@ fn a_slip_posted_before_a_crash_is_not_posted_again_after_its_asker_moves() {
         "1 unread ask posted"
     );
     let db = rusqlite::Connection::open(h.home.path().join("data/brain.db")).unwrap();
-    assert_eq!(db.execute("UPDATE slips SET posted = NULL", []).unwrap(), 1);
+    assert_eq!(cut_before_marking(&db, "bo-home"), 1);
     // Bo now reads another room, which would be the slips room for a slip not yet posted.
     reads(&h, "bo-two", "bo [c4e2a9]", "2026-12-06T07:27:36Z");
     assert_eq!(
@@ -418,7 +427,10 @@ fn a_slip_posted_in_the_ask_room_before_a_crash_is_not_posted_again() {
         "1 unread ask posted"
     );
     let db = rusqlite::Connection::open(h.home.path().join("data/brain.db")).unwrap();
-    assert_eq!(db.execute("UPDATE slips SET posted = NULL", []).unwrap(), 1);
+    let asked_in: String = db
+        .query_row("SELECT room FROM slips", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(cut_before_marking(&db, &asked_in), 1);
     assert_eq!(
         tick(&h, "2026-12-06T07:34:36Z").trim(),
         "0 unread asks posted"
@@ -528,6 +540,116 @@ fn slips_that_fail_to_post_use_up_no_cap() {
         tick(&h, "2026-12-06T07:24:36Z").trim(),
         "1 unread ask posted"
     );
+}
+
+/// Each unread ask is listed with where its post stands.
+#[test]
+fn the_list_says_the_state_of_each() {
+    let h = home();
+    slips_room(&h, "slips-inbox");
+    tick(&h, START);
+    reads(&h, "lane-ana", "ana", ANA_READ);
+    let said = ask(&h, FIRST, "For ana, from bo: the export is in.");
+    let rel = said.lines().next().unwrap();
+    ask(&h, SECOND, "For ana, from bo: next job, the catalogue.");
+    let report = [
+        "unread-asks",
+        "report",
+        "--room",
+        "lane-bo",
+        "--owes",
+        "ana",
+    ];
+    at(&h, SECOND, &[&report[..], &["--post", rel]].concat());
+    tick(&h, "2026-12-06T07:24:36Z");
+    let db = rusqlite::Connection::open(h.home.path().join("data/brain.db")).unwrap();
+    for (state, posting, posted) in [
+        ("posted", None, Some(START)),
+        ("posting", Some("slips-inbox"), None),
+        ("pending", None, None),
+    ] {
+        db.execute(
+            "UPDATE slips SET state = ?1, posting = ?2, posted = ?3 WHERE kind = 'unshown'",
+            (state, posting, posted),
+        )
+        .unwrap();
+        let listed = h.run(&["unread-asks"]);
+        let said = format!("  {state}  unshown  bo [c4e2a9] asked ana");
+        assert_eq!(listed.matches(&said).count(), 2, "{listed}");
+        assert!(listed.contains("  kept  reported (cli)  bo"), "{listed}");
+        let rows = h.json(&["unread-asks", "--json"]);
+        for row in rows.as_array().unwrap() {
+            let kept = row["kind"] == "reported";
+            assert_eq!(row["state"], if kept { "kept" } else { state }, "{row}");
+        }
+    }
+}
+
+/// Two slips a crash cut while they were being posted to slips-inbox, which nothing can read now.
+#[cfg(unix)]
+fn cut_in_a_shut_room(h: &Home) -> impl Drop + use<> {
+    slips_room(h, "slips-inbox");
+    two_asks(h);
+    reads(h, "slips-inbox", "cy", SECOND);
+    let shut = shut(h, "slips-inbox");
+    // Neither can be written, so both are kept and wait.
+    assert_eq!(
+        tick(h, "2026-12-06T07:24:36Z").trim(),
+        "0 unread asks posted"
+    );
+    let activity = Activity::open(&h.home.path().join("data")).unwrap();
+    for slip in activity.unposted_slips().unwrap() {
+        (activity.mark_slip_posting(slip.id, Some("slips-inbox"))).unwrap();
+    }
+    shut
+}
+
+/// The state of each unread ask, as `brain unread-asks --json` lists them.
+#[cfg(unix)]
+fn states(h: &Home) -> Vec<String> {
+    let listed = h.json(&["unread-asks", "--json"]);
+    let rows = listed.as_array().unwrap().iter();
+    rows.map(|r| r["state"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// The hold ends with the week an ask is looked for, never with a state that ends the slip.
+#[cfg(unix)]
+#[test]
+fn a_slip_in_an_unreadable_room_is_held_not_failed() {
+    let h = home();
+    let shut = cut_in_a_shut_room(&h);
+    for n in 1..=6 {
+        tick(&h, &format!("2026-12-06T08:0{n}:00Z"));
+        assert_eq!(states(&h), ["posting", "posting"], "tick {n}");
+    }
+    let db = rusqlite::Connection::open(h.home.path().join("data/brain.db")).unwrap();
+    assert!(db.execute("UPDATE slips SET state = 'failed'", []).is_err());
+    // The room reads again, a week too late.
+    drop(shut);
+    assert_eq!(
+        tick(&h, "2026-12-13T05:15:36Z").trim(),
+        "0 unread asks posted"
+    );
+    assert!(slips_in(&h, "slips-inbox").is_empty());
+}
+
+/// A room that reads again while its asks are still looked for takes its slips.
+#[cfg(unix)]
+#[test]
+fn a_slip_whose_room_reads_again_in_time_is_posted() {
+    let h = home();
+    let shut = cut_in_a_shut_room(&h);
+    for n in 1..=6 {
+        tick(&h, &format!("2026-12-06T08:0{n}:00Z"));
+    }
+    drop(shut);
+    assert_eq!(
+        tick(&h, "2026-12-06T08:07:00Z").trim(),
+        "2 unread asks posted"
+    );
+    assert_eq!(slips_in(&h, "slips-inbox").len(), 2);
+    assert_eq!(states(&h), ["posted", "posted"]);
 }
 
 #[cfg(unix)]
@@ -642,7 +764,7 @@ fn a_slip_that_may_be_posted_already_waits_for_its_room() {
         "1 unread ask posted"
     );
     let db = rusqlite::Connection::open(h.home.path().join("data/brain.db")).unwrap();
-    assert_eq!(db.execute("UPDATE slips SET posted = NULL", []).unwrap(), 1);
+    assert_eq!(cut_before_marking(&db, "bo-home"), 1);
     reads(&h, "bo-two", "bo [c4e2a9]", "2026-12-06T07:27:36Z");
     let held = shut(&h, "bo-home");
     assert_eq!(
