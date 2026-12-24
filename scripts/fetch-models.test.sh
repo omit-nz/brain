@@ -26,6 +26,7 @@ while [ \$# -gt 0 ]; do
   url=\$1
   shift
 done
+[ ! -f "\$box/killed" ] || { rm "\$box/killed"; printf half >"\$out"; kill -9 \$PPID; exit 0; }
 [ ! -f "\$box/reset" ] || { printf half >"\$out"; exit 18; }
 if [ -f "\$box/meanwhile" ]; then
   # Another whole run, while this download is half written.
@@ -50,7 +51,7 @@ fail() {
   cat "$box/err" >&2
   exit 1
 }
-clear_all() { rm -rf "$box/models" "$box/calls" "$box/reset" "$box/wrong" "$box/meanwhile" "$box/other-failed"; }
+clear_all() { rm -rf "$box/models" "$box/calls" "$box/reset" "$box/wrong" "$box/killed" "$box/meanwhile" "$box/other-failed"; }
 both() { [ "$(cat "$dir/model_quantized.onnx")" = "$model" ] && [ "$(cat "$dir/tokenizer.json")" = "$tokens" ]; }
 
 clear_all
@@ -88,6 +89,15 @@ clear_all
 fetch 0 || fail "a fetch with no retry fails"
 [ "$(grep -cF -e '--retry 0 ' "$box/calls")" = 2 ] || fail "a download that ignores the retries it was given"
 echo "ok: the retries can be given"
+
+clear_all
+: >"$box/killed"
+! fetch || fail "a killed run passes"
+[ "$(find "$dir" -name '*.part' | wc -l | tr -d ' ')" = 1 ] || fail "a killed run leaves no download to remove"
+fetch || fail "a run after a killed one fails"
+both || fail "a run after a killed one does not place both files"
+[ "$(find "$dir" -type f | wc -l | tr -d ' ')" = 2 ] || fail "a killed run's download is never removed"
+echo "ok: a killed run's download is removed by the next"
 
 clear_all
 : >"$box/meanwhile"

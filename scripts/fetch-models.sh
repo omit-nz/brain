@@ -24,6 +24,24 @@ sha_of() {
   if command -v sha256sum >/dev/null; then sha256sum <"$1" | cut -d' ' -f1; else shasum -a 256 <"$1" | cut -d' ' -f1; fi
 }
 
+# Whether a process is running, whoever started it. Where that cannot be told, it is.
+running() {
+  kill -0 "$1" 2>/dev/null || ! command -v ps >/dev/null || ps -p "$1" >/dev/null 2>&1
+}
+
+# A killed run leaves its download behind, so remove each whose run is gone.
+sweep() {
+  local left pid
+  for left in "$dir"/*.part; do
+    pid=${left%.part}
+    pid=${pid##*.}
+    case $pid in
+      '' | *[!0-9]*) ;;
+      *) running "$pid" || rm -f "$left" ;;
+    esac
+  done
+}
+
 place() {
   local remote=$1 sha256=$2 to got
   to="$dir/$(basename "$remote")"
@@ -42,5 +60,6 @@ place() {
 }
 
 mkdir -p "$dir"
+sweep
 place onnx/model_quantized.onnx 6c9c6101a956d62dfb5e7190c538226c0c5bb9cb27b651234b6df063ee7dbfe4
 place tokenizer.json d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66
