@@ -431,6 +431,27 @@ fn a_folder_inside_a_repo_is_not_that_repo() {
 }
 
 #[test]
+fn a_bare_clone_beside_a_git_file_is_that_repo() {
+    let h = Home::new();
+    let origin = h.repo("origin", &[("names.txt", "Zorblat\n")]);
+    let project = h.path("project");
+    fs::create_dir_all(&project).unwrap();
+    git(
+        &project,
+        &[
+            "clone",
+            "-q",
+            "--bare",
+            &origin.display().to_string(),
+            ".bare",
+        ],
+    );
+    fs::write(project.join(".git"), "gitdir: ./.bare\n").unwrap();
+    h.toml(&from_git(&project, "main", "names.txt"));
+    assert!(failures(h.load(&[], None)).is_empty());
+}
+
+#[test]
 fn a_partial_clone_is_not_fetched_into() {
     let h = Home::new();
     let origin = h.repo("origin", &[("names.txt", "Zorblat\n")]);

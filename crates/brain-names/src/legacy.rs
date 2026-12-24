@@ -224,12 +224,12 @@ mod tests {
         assert_eq!(unusable("Zorb\0"), Some("is missing, empty or unreadable"));
     }
 
-    /// The newer rule has no limit, and its answer does not clear the older one's error.
     #[test]
     fn a_stored_form_is_no_names_list() {
         assert!(unusable("$ANSIBLE_VAULT;1.1;AES256\n00\n").is_some());
     }
 
+    /// The newer rule has no limit, and its answer does not clear the older one's error.
     #[test]
     fn a_list_0_13_0_could_not_compile_is_still_an_error() {
         let long = "ab ".repeat(200_000);
