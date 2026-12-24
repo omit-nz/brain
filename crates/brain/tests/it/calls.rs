@@ -350,6 +350,8 @@ fn records_written_late_keep_the_order_of_their_calls() {
     let h = one_note();
     let mut m = Mcp::start(&h);
     m.text("room_list", json!({}));
+    // Brain makes the store, not this test: a slow runner writes this record after its reply.
+    written(&h, 1);
     let held = db(&h);
     held.execute_batch("BEGIN IMMEDIATE").unwrap();
     for days in [1, 2, 3] {
@@ -379,6 +381,8 @@ fn a_locked_store_holds_the_exit_once_not_once_per_record() {
     let h = one_note();
     let mut m = Mcp::start(&h);
     m.text("room_list", json!({}));
+    // Brain makes the store, not this test: a slow runner writes this record after its reply.
+    written(&h, 1);
     let held = db(&h);
     held.execute_batch("BEGIN IMMEDIATE").unwrap();
     for _ in 0..4 {
@@ -442,6 +446,8 @@ fn a_calls_notes_are_written_with_it() {
     let h = one_note();
     let mut m = Mcp::start(&h);
     m.text("room_list", json!({}));
+    // Brain makes the store, not this test: a slow runner writes this record after its reply.
+    written(&h, 1);
     db(&h)
         .execute_batch(
             "CREATE TRIGGER no_end BEFORE UPDATE ON spans BEGIN SELECT RAISE(ABORT, 'x'); END",
@@ -459,6 +465,8 @@ fn a_client_that_quits_after_the_reply_still_leaves_the_call() {
     let h = one_note();
     let mut m = Mcp::start(&h);
     m.text("room_list", json!({}));
+    // Brain makes the store, not this test: a slow runner writes this record after its reply.
+    written(&h, 1);
     let held = db(&h);
     held.execute_batch("BEGIN IMMEDIATE").unwrap();
     m.text("room_list", json!({}));
