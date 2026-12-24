@@ -73,16 +73,29 @@ const READS: &[&str] = &[
     "screencapture",
     "kAXStringForRangeParameterizedAttribute",
     "kAXAttributedStringForRangeParameterizedAttribute",
+    // WebKit's text reads, by its own markers.
+    "AXStringForTextMarkerRange",
+    "AXAttributedStringForTextMarkerRange",
+    // The ways to send another app an Apple event, by which it hands over its text, that need
+    // no `osascript`.
+    "NSAppleScript",
+    "NSUserAppleScriptTask",
+    "SBApplication",
 ];
 
-/// What the platform's screen code, which alone may run AppleScript, must not name either:
-/// AppleScript runs a page's own script by `javascript`, and a page's script reads its text;
-/// `text of` and `source of` a document are a Safari page's text and markup.
-const PLATFORM_READS: &[&str] = &["javascript", "text of", "source of"];
+/// The one file that may run AppleScript. What it asks is pinned by
+/// `applescript_is_asked_for_an_address_and_a_mode_alone`.
+const ASKER: &str = "crates/brain-platform/src/screen/mac/browser.rs";
 
-/// What `brain-screen` must not name either: the ways to run AppleScript, which it leaves to
-/// the platform. It names `javascript:` addresses to drop them, so that word is free there.
-const SCREEN_READS: &[&str] = &["osascript", "NSAppleScript"];
+/// What no other screen code may name: the program that runs AppleScript, and a script that
+/// speaks to an app.
+const APPLESCRIPT: &[&str] = &["osascript", "tell application"];
+
+/// What the platform's screen code must not name either:
+/// AppleScript runs a page's own script by `javascript`, and a page's script reads its text;
+/// `text of` and `source of` a document are a Safari page's text and markup. `brain-screen`
+/// names `javascript:` addresses to drop them, so that word is free there.
+const PLATFORM_READS: &[&str] = &["javascript", "text of", "source of"];
 
 /// Whether `text` holds `name` as a whole identifier, not as part of a longer one.
 fn names(text: &str, name: &str) -> bool {
@@ -98,12 +111,12 @@ fn screen_reads(sources: &[Source]) -> Vec<String> {
             continue;
         }
         // The `windows` crate spells a namespace in lower case and with `::`.
-        let text = s.text.replace("::", ".").to_ascii_lowercase();
-        let own = if s.path.starts_with(DIRS[0]) {
-            PLATFORM_READS
-        } else {
-            SCREEN_READS
-        };
+        // The probe holds the asker by its type, `Osascript`, which is not the program.
+        let text = s.text.replace("::", ".").replace("Osascript", "Asker");
+        let text = text.to_ascii_lowercase();
+        let platform = s.path.starts_with(DIRS[0]).then_some(PLATFORM_READS);
+        let script = (s.path != ASKER).then_some(APPLESCRIPT);
+        let own = platform.into_iter().chain(script).flatten();
         for name in READS.iter().chain(own) {
             if names(&text, &name.to_ascii_lowercase()) {
                 out.push(format!("{}: {name}", s.path));
@@ -276,6 +289,8 @@ fn mac_reads_of_text_or_pixels_are_caught() {
         "self.ask(id, \"execute front window's active tab javascript \\\"document.title\\\"\")",
         "tell(\"com.apple.Safari\", \"get text of front document\")",
         "tell(\"com.apple.Safari\", \"get source of front document\")",
+        "copy_parameterized_attribute_value(\"AXStringForTextMarkerRange\", range, out)",
+        "copy_parameterized_attribute_value(\"AXAttributedStringForTextMarkerRange\", range, out)",
     ] {
         let planted = src(
             "brain-platform",
@@ -332,8 +347,83 @@ fn brain_screen_runs_no_applescript() {
             "NSAppleScript",
             "let script = NSAppleScript::initWithSource(NSAppleScript::alloc(), &said);",
         ),
+        (
+            "SBApplication",
+            "let app = SBApplication::applicationWithBundleIdentifier(id);",
+        ),
+        (
+            "NSUserAppleScriptTask",
+            "let task = NSUserAppleScriptTask::initWithURL_error(alloc, &url);",
+        ),
     ] {
         let planted = src("brain-screen", path, line);
         assert_eq!(screen_reads(&[planted]), [format!("{path}: {name}")]);
     }
+}
+
+#[test]
+fn only_one_file_runs_applescript() {
+    let every_app = "tell application \\\"System Events\\\" to get value of every text area";
+    for (name, line) in [
+        ("osascript", "const SYSTEM: &str = \"/usr/bin/osascript\";"),
+        ("tell application", every_app),
+        (
+            "tell application",
+            "Tell Application id \\\"com.example.Mail\\\"",
+        ),
+    ] {
+        for path in [
+            "crates/brain-platform/src/screen/mac/mod.rs",
+            "crates/brain-screen/src/capture.rs",
+        ] {
+            let planted = src("any", path, line);
+            assert_eq!(screen_reads(&[planted]), [format!("{path}: {name}")]);
+        }
+        let planted = src("brain-platform", ASKER, line);
+        assert_eq!(screen_reads(&[planted]), Vec::<String>::new());
+    }
+    // The probe names the asker's type.
+    let path = "crates/brain-platform/src/screen/mac/mod.rs";
+    let held = src("brain-platform", path, "script: Osascript,");
+    assert_eq!(screen_reads(&[held]), Vec::<String>::new());
+}
+
+/// What each call of `name` in `text` is given, up to its first closing bracket, on one line.
+fn given(text: &str, name: &str) -> Vec<String> {
+    text.split(name)
+        .skip(1)
+        .map(|rest| rest[..rest.find(')').unwrap_or(rest.len())].trim())
+        .map(|args| args.split_whitespace().collect::<Vec<_>>().join(" "))
+        .collect()
+}
+
+#[test]
+fn applescript_is_asked_for_an_address_and_a_mode_alone() {
+    let sources = repo_sources();
+    let asker = sources.iter().find(|s| s.path == ASKER).unwrap();
+    // The first is `ask` itself.
+    let asked = [
+        "&self, bundle_id: &str, what: &str",
+        "bundle_id, \"URL of active tab of front window\"",
+        "bundle_id, \"mode of front window\"",
+    ];
+    let mut found = given(&asker.text, "ask(");
+    found.sort();
+    assert_eq!(found, asked);
+    // Nothing else is run, and nothing else goes into the script.
+    assert_eq!(given(&asker.text, "Command::new("), ["&self.program"]);
+    assert_eq!(given(&asker.text, ".args("), ["[\"-e\", &script]"]);
+    assert_eq!(given(&asker.text, ".arg("), Vec::<String>::new());
+    assert_eq!(
+        given(&asker.text, "format!("),
+        [
+            "\"application id \\\"{bundle_id}\\\"\"",
+            "\"if {app} is running then tell {app} to get {what}\"",
+        ]
+    );
+
+    // A string wrapped onto its own line is still read.
+    let wrapped = "self.ask(\n    bundle_id,\n    \"properties of front document\",\n)";
+    let read = ["bundle_id, \"properties of front document\","];
+    assert_eq!(given(wrapped, "ask("), read);
 }
