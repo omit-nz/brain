@@ -852,6 +852,10 @@ struct RoomJoinArgs {
     reader: Option<String>,
     /// Only posts that name this session's name: false unless given.
     named: Option<bool>,
+    /// 1 to 60: wake only for a post that needs it, holding the rest up to this many minutes to
+    /// arrive together. Each post wakes unless given.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    batch_minutes: Option<u32>,
     /// Antigravity only: this conversation's Conversation ID, so its hooks deliver the room's
     /// posts.
     #[serde(serialize_with = "calls::counted_if_given")]
@@ -1507,7 +1511,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Join a room and hear its posts as they land: gives what is new; each new post then wakes this session, or the reply gives the command that does. Use it when this session should follow a room."
+        description = "Join a room and hear its posts as they land: gives what is new; each new post then wakes this session, or the reply gives the command that does. With batch_minutes, posts arrive in batches, not each as it lands. Use it when this session should follow a room."
     )]
     async fn room_join(&self, Parameters(a): Parameters<RoomJoinArgs>) -> Result<String, String> {
         self.blocking("room_join", a, |s, a| {
@@ -1518,6 +1522,13 @@ impl Server {
                 .as_deref()
                 .unwrap_or_else(|| s.name.as_deref().unwrap_or(&me));
             let named = a.named == Some(true);
+            let batch = a.batch_minutes;
+            if batch.is_some_and(|m| !(1..=60).contains(&m)) {
+                return Err(anyhow::anyhow!("batch_minutes is 1 to 60"));
+            }
+            let batched = batch.map_or("", |_| {
+                " Posts arrive in batches, not each as it lands."
+            });
             let keep = |p: &Post| !named || crate::room_watch::keep(p, reader, true);
             // With a listener for this session the join is all it takes: the follow and the
             // holder are written before the read, so a post landing meanwhile is in the reply or
@@ -1535,6 +1546,7 @@ impl Server {
                 room: name.to_string(),
                 reader: reader.to_string(),
                 named,
+                batch_minutes: batch,
             };
             let mut took = None;
             if let Some(id) = &listening {
@@ -1574,26 +1586,27 @@ impl Server {
                     format!("\nAnother session following {name} as {reader} no longer hears it.")
                 });
                 if hooked {
+                    let unbatched = batch.map_or("", |_| " Posts are not batched here.");
                     return Ok(format!(
-                        "{new}\n\nJoined {name} as {reader} for conversation {id}. New posts arrive automatically during active turns and before turn end via Brain's Antigravity hooks; only when going idle to wait for a future post, run one background task: {} --peek --once{lost}",
-                        watch_command(name, reader, named)?
+                        "{new}\n\nJoined {name} as {reader} for conversation {id}. New posts arrive automatically during active turns and before turn end via Brain's Antigravity hooks; only when going idle to wait for a future post, run one background task: {} --peek --once{unbatched}{lost}",
+                        watch_command(name, reader, named, None)?
                     ));
                 }
                 return Ok(format!(
-                    "{new}\n\nJoined {name} as {reader}. Each new post now wakes this session on its own; run no watcher.{lost}"
+                    "{new}\n\nJoined {name} as {reader}. Each new post now wakes this session on its own; run no watcher.{batched}{lost}"
                 ));
             }
-            let command = watch_command(name, reader, named)?;
+            let command = watch_command(name, reader, named, batch)?;
             if s.antigravity() {
                 let how = if !plugin::installed_antigravity() {
                     "Connect Antigravity hooks with `brain connect antigravity` (and keep the brain plugin enabled) to receive posts automatically during turns, or run in the background when going idle"
                 } else {
                     "Pass session (your Conversation ID) to room_join to receive posts automatically during turns via hooks, or run in the background when going idle"
                 };
-                return Ok(format!("{new}\n\n{how}: {command} --once"));
+                return Ok(format!("{new}\n\n{how}: {command} --once{batched}"));
             }
             Ok(format!(
-                "{new}\n\nHear it live: run this with your Monitor tool, and run it again when the Monitor's time runs out, but not when it says a newer watch took over:\n{command}\nWith no Monitor tool, run it in the background with --once added and run it again after each post; with neither, call room_new at the start of each turn."
+                "{new}\n\nHear it live: run this with your Monitor tool, and run it again when the Monitor's time runs out, but not when it says a newer watch took over:\n{command}\nWith no Monitor tool, run it in the background with --once added and run it again after each post; with neither, call room_new at the start of each turn.{batched}"
             ))
         })
         .await
@@ -2161,17 +2174,23 @@ fn newer_message(e: &anyhow::Error) -> Option<String> {
 }
 
 /// The command that hears a room in the background, as this server would run it.
-fn watch_command(name: &str, reader: &str, named: bool) -> anyhow::Result<String> {
+fn watch_command(
+    name: &str,
+    reader: &str,
+    named: bool,
+    batch_minutes: Option<u32>,
+) -> anyhow::Result<String> {
     let exe = undeleted(std::env::current_exe()?);
     let home = std::env::var_os("BRAIN_HOME")
         .map(|h| format!("BRAIN_HOME={} ", quote(&h.to_string_lossy())))
         .unwrap_or_default();
     Ok(format!(
-        "{home}{} room watch --room={} --as={}{}",
+        "{home}{} room watch --room={} --as={}{}{}",
         quote(&exe.to_string_lossy()),
         quote(name),
         quote(reader),
-        if named { " --named" } else { "" }
+        if named { " --named" } else { "" },
+        batch_minutes.map_or(String::new(), |m| format!(" --batch={}", m * 60))
     ))
 }
 

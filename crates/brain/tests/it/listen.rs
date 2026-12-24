@@ -7,6 +7,7 @@ use std::process::{Child, Stdio};
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
+use brain_platform::clock::{Clock, SystemClock};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
@@ -143,6 +144,67 @@ fn a_post_in_a_followed_room_reaches_the_listener() {
     assert!(line.contains("first line&#10;second line"), "{line}");
     post_in(&h, "board", "manager", "not followed");
     assert_eq!(l.next(QUIET), None);
+}
+
+/// As `follow`, for rooms whose posts are batched.
+fn follow_batched(h: &Home, session: &str, rooms: &[&str], reader: &str) {
+    let all = rooms.iter().map(
+        |room| json!({"kind": "room", "room": room, "as": reader, "named": false, "batch_minutes": 1}),
+    );
+    follows(h, session, all.collect());
+    for room in rooms {
+        hold(h, room, reader, session);
+    }
+}
+
+/// How long a test waits to be sure a batch holds.
+const HELD: Duration = Duration::from_secs(4);
+
+/// A post made now, or `back` seconds ago, so a batch still has time to run.
+fn post_aged(h: &Home, room: &str, back: i64, args: &[&str]) {
+    let at = (SystemClock.now() - jiff::SignedDuration::from_secs(back)).to_string();
+    let base = [
+        "--now", &at, "room", "post", "--room", room, "--as", "manager",
+    ];
+    h.run(&[&base[..], args].concat());
+}
+
+#[test]
+fn a_listener_holds_a_status_post_until_one_is_due() {
+    let h = home();
+    follow_batched(&h, "s1", &["squads"], "lane");
+    let l = Listener::start(&h, Some("s1"), &[]);
+    post_aged(&h, "squads", 0, &["For lane: green", "--kind", "status"]);
+    assert_eq!(l.next(HELD), None);
+    post_aged(&h, "squads", 0, &["For lane: broken", "--kind", "red"]);
+    assert!(l.next(BOUND).expect("the held post").contains("green"));
+    assert!(l.next(BOUND).expect("the due post").contains("broken"));
+}
+
+#[test]
+fn a_listener_counts_the_batch_in_minutes() {
+    let h = home();
+    follow_batched(&h, "s1", &["squads"], "lane");
+    let l = Listener::start(&h, Some("s1"), &[("BRAIN_TEST_REREAD_MS", "600000")]);
+    post_aged(&h, "squads", 45, &["For lane: a question"]);
+    assert_eq!(l.next(HELD), None);
+    assert!(
+        l.next(BOUND)
+            .expect("due a minute after it was made")
+            .contains("a question")
+    );
+}
+
+#[test]
+fn a_lost_batched_follow_opens_no_gate() {
+    let h = home();
+    follow_batched(&h, "s1", &["squads", "board"], "lane");
+    hold(&h, "squads", "lane", "s2");
+    let l = Listener::start(&h, Some("s1"), &[("BRAIN_TEST_REREAD_MS", "500")]);
+    post_aged(&h, "board", 0, &["For lane: green", "--kind", "status"]);
+    // It names nobody, so brain copies it to no room this session still holds.
+    post_aged(&h, "squads", 0, &["broken", "--kind", "red"]);
+    assert_eq!(l.next(HELD), None);
 }
 
 #[test]
@@ -447,6 +509,41 @@ fn no_takeover_line_for_a_dead_holder() {
     .unwrap();
     let (text, _) = server(&h, "s1").text("room_join", json!({"room": "squads"}));
     assert!(text.ends_with(JOINED), "{text}");
+}
+
+#[test]
+fn a_join_refuses_a_batch_of_none_or_too_long() {
+    let h = home();
+    post_in(&h, "squads", "manager", "waiting");
+    let refused = || {
+        for minutes in [0, 61] {
+            let (text, err) = server(&h, "s1").text(
+                "room_join",
+                json!({"room": "squads", "batch_minutes": minutes}),
+            );
+            assert!(err, "{minutes}: {text}");
+            assert!(text.contains("batch_minutes is 1 to 60"), "{text}");
+        }
+        assert!(!data(&h).join("push/s1.json").exists());
+        assert!(!watch_mark(&h, "squads", "lane").exists());
+    };
+    refused();
+    let _l = Listener::start(&h, Some("s1"), &[]);
+    refused();
+    let (new, _) = server(&h, "s1").text("room_new", json!({"room": "squads"}));
+    assert!(new.contains(">waiting</post>"), "{new}");
+}
+
+#[test]
+fn a_join_with_a_batch_follows_in_batches() {
+    let h = home();
+    let _l = Listener::start(&h, Some("s1"), &[]);
+    let (text, err) =
+        server(&h, "s1").text("room_join", json!({"room": "squads", "batch_minutes": 60}));
+    assert!(!err, "{text}");
+    assert!(text.contains("Posts arrive in batches"), "{text}");
+    let all = fs::read_to_string(data(&h).join("push/s1.json")).unwrap();
+    assert!(all.contains("\"batch_minutes\":60"), "{all}");
 }
 
 #[test]

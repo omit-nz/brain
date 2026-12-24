@@ -999,6 +999,7 @@ pub(crate) fn poll_follows(
         room: name,
         reader,
         named,
+        ..
     } in follows
     {
         let ours = fs::read(data.join(room::reader_file(name, reader, "watch"))).ok();

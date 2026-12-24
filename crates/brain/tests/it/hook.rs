@@ -420,6 +420,24 @@ fn room_join_asks_for_a_live_conversation_and_a_plugin_that_is_on() {
 }
 
 #[test]
+fn a_hooked_join_gives_an_unbatched_idle_command() {
+    let h = Home::new();
+    h.init();
+    plugin_on(&h);
+    let mut m = Mcp::through(&h, "antigravity", &[], &[]);
+    start(&h, "conv-a");
+    let said = m
+        .text(
+            "room_join",
+            json!({"room": "squads", "as": "agent-a", "session": "conv-a", "batch_minutes": 5}),
+        )
+        .0;
+    assert!(said.contains("Posts are not batched here"), "{said}");
+    assert!(said.contains(" --peek --once"), "{said}");
+    assert!(!said.contains("--batch"), "{said}");
+}
+
+#[test]
 fn room_leave_follows_a_conversation_whose_plugin_went_off_and_makes_no_file_for_a_slug() {
     let h = Home::new();
     h.init();

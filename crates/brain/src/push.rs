@@ -13,11 +13,13 @@ use brain_note::Vault;
 use brain_platform::clock::Clock;
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::{Lock, Privacy, create_dir_private, write_atomic};
+use jiff::SignedDuration;
 use serde::{Deserialize, Serialize};
 
 use crate::config::Config;
 use crate::daemon::test_ms;
 use crate::room_watch::{self, Lost};
+use crate::wake::Batch;
 
 pub(crate) const FOLDER: &str = "push";
 
@@ -34,6 +36,9 @@ pub(crate) enum Follow {
         #[serde(rename = "as")]
         reader: String,
         named: bool,
+        /// Its posts wait this long to arrive together.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        batch_minutes: Option<u32>,
     },
 }
 
@@ -313,12 +318,16 @@ pub fn listen(
                          room,
                          reader,
                          named,
+                         batch_minutes,
                      }| room_watch::Follow {
                         room,
                         reader,
                         named,
                         mark: Some(mark.clone()),
-                        batch: None,
+                        batch: batch_minutes.map(|m| Batch {
+                            window: SignedDuration::from_mins(m.into()),
+                            red_from: Vec::new(),
+                        }),
                     },
                 )
                 .collect()

@@ -2901,6 +2901,19 @@ fn room_join_gives_what_is_new_then_the_watch_command() {
 }
 
 #[test]
+fn the_command_a_join_gives_carries_the_batch_in_seconds() {
+    let h = indexed(&[]);
+    let mut m = Mcp::start(&h);
+    let (text, err) = m.text("room_join", json!({"as": "lane", "batch_minutes": 5}));
+    assert!(!err, "{text}");
+    assert!(
+        watch_line(&text).ends_with(" --as='lane' --batch=300"),
+        "{text}"
+    );
+    assert!(text.contains("Posts arrive in batches"), "{text}");
+}
+
+#[test]
 fn room_join_reads_as_the_server_name_by_default() {
     let h = indexed(&[]);
     let mut m = Mcp::start_as(&h, "board");
