@@ -106,7 +106,8 @@ pub fn tool(program: impl AsRef<OsStr>) -> Command {
 
 /// The first `program.<ext>` in a folder of `path`, trying `exts` in order, or `program` as given.
 fn on_path(program: &OsStr, path: &OsStr, exts: &[&str]) -> OsString {
-    for dir in std::env::split_paths(path) {
+    // An empty or relative entry would search the current folder.
+    for dir in std::env::split_paths(path).filter(|dir| dir.is_absolute()) {
         for ext in exts {
             let mut name = program.to_os_string();
             name.push(".");
@@ -158,6 +159,14 @@ mod tool_tests {
         let path = std::env::join_paths([first.path(), later.path()]).unwrap();
         let found = on_path(OsStr::new("codex"), &path, ALL);
         assert_eq!(found, first.path().join("codex.cmd").into_os_string());
+    }
+
+    /// A test runs in its crate's folder, which holds a `Cargo.toml`.
+    #[test]
+    fn an_empty_or_relative_path_entry_is_not_searched() {
+        let path = std::env::join_paths(["", "."]).unwrap();
+        let found = on_path(OsStr::new("Cargo"), &path, &["toml"]);
+        assert_eq!(found, OsString::from("Cargo"));
     }
 
     #[test]
