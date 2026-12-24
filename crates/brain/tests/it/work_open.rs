@@ -1,0 +1,922 @@
+//! Nodes closed by an answer posted in a room, and what is left open after. Every name here is
+//! made up.
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use brain_index::db::{self, Durability};
+use brain_index::files;
+use brain_index::records::{WriteError, Writer};
+use brain_work::clears::{RoomPost, RoomPosts, Sweep, sweep};
+use brain_work::open::{OpenList, open_for};
+use brain_work::verbs::{self, Blocker, Claim, FollowUp, Outcome};
+use brain_work::{BRAIN_WORK_MIGRATIONS, Work};
+use rusqlite::{Connection, OptionalExtension};
+use serde_json::json;
+use tempfile::TempDir;
+
+use super::daemon::{Daemon, until};
+use super::mcp::Mcp;
+use super::{Home, texts_in};
+
+/// The second every node starts to wait in, and a time in it.
+const SINCE: i64 = 1_767_600_000;
+const NOW: i64 = SINCE * 1000 + 999;
+/// When the sweeps look.
+const LATER: i64 = NOW + 60_000;
+const ROOM: &str = "review";
+
+struct Graph {
+    work: Work,
+    /// Held while the test runs, for a graph that is not in a `Home`.
+    data: Option<TempDir>,
+}
+
+/// A data folder a writer has made, with the work in it.
+fn graph() -> Graph {
+    let data = TempDir::new().unwrap();
+    make(data.path(), brain_index::store::MIGRATIONS);
+    make(data.path(), BRAIN_WORK_MIGRATIONS);
+    fs::write(data.path().join(files::BRAIN_MADE), "").unwrap();
+    Graph {
+        work: Work::open_in(data.path()).unwrap(),
+        data: Some(data),
+    }
+}
+
+fn make(data: &Path, migrations: &db::Migrations) {
+    drop(db::open(&data.join(files::BRAIN), migrations, Durability::Full).unwrap());
+}
+
+fn me() -> Writer {
+    Writer::Agent(Some("s1".into()))
+}
+
+fn version(conn: &Connection, id: &str) -> i64 {
+    let sql = "SELECT version FROM work_nodes WHERE id = ?1";
+    conn.query_row(sql, [id], |r| r.get(0)).unwrap()
+}
+
+/// A locked node of `owner`.
+fn step(conn: &mut Connection, owner: &str, title: &str) -> String {
+    let claim = Claim {
+        owner: Some(owner),
+        target: Some("the bakery menu"),
+        target_date: Some(NOW + 86_400_000),
+        done_check: Some("the menu is printed"),
+    };
+    let id = verbs::add(conn, me(), NOW, title, None, None, claim)
+        .unwrap()
+        .node;
+    verbs::lock(conn, me(), NOW, &id, 0, Claim::default()).unwrap();
+    id
+}
+
+fn await_in(conn: &mut Connection, id: &str, room: &str) -> Outcome {
+    let at = version(conn, id);
+    verbs::wait_for(conn, me(), NOW, id, at, room, "noor").unwrap()
+}
+
+fn block_on(conn: &mut Connection, id: &str, decision: &str) {
+    let at = version(conn, id);
+    let on = Blocker {
+        class: "owner_decision",
+        by: decision,
+    };
+    let ask_again = FollowUp {
+        at_ms: LATER + 86_400_000,
+        room: ROOM,
+    };
+    verbs::block(conn, me(), NOW, id, at, on, ask_again).unwrap();
+}
+
+fn finish(conn: &mut Connection, id: &str, evidence: &str) {
+    let at = version(conn, id);
+    verbs::done(conn, me(), NOW, id, at, evidence).unwrap();
+}
+
+impl Graph {
+    fn conn(&mut self) -> &mut Connection {
+        self.work.conn()
+    }
+
+    /// A locked node of Noor's that an answer of hers in `ROOM` closes.
+    fn waiting(&mut self, title: &str) -> String {
+        let id = step(self.conn(), "noor", title);
+        await_in(self.conn(), &id, ROOM);
+        id
+    }
+
+    fn sweep(&mut self, rooms: &dyn RoomPosts) -> Sweep {
+        sweep(self.conn(), rooms, LATER).unwrap()
+    }
+
+    fn state(&mut self, id: &str) -> String {
+        let sql = "SELECT state FROM work_nodes WHERE id = ?1";
+        self.conn().query_row(sql, [id], |r| r.get(0)).unwrap()
+    }
+
+    /// What closed `id`, and when.
+    fn closed_by(&mut self, id: &str) -> Option<(String, i64)> {
+        let sql = "SELECT evidence, at FROM work_moves WHERE node = ?1 AND to_state = 'done'";
+        self.conn()
+            .query_row(sql, [id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()
+            .unwrap()
+    }
+
+    fn batches(&mut self) -> i64 {
+        let sql = "SELECT count(*) FROM batches";
+        self.conn().query_row(sql, [], |r| r.get(0)).unwrap()
+    }
+
+    fn open(&mut self, owner: &str) -> OpenList {
+        open_for(self.conn(), Some(owner), LATER).unwrap()
+    }
+
+    /// A sweep over `posts` in `ROOM` closes nothing, tries nothing and writes nothing.
+    #[track_caller]
+    fn leaves_open(&mut self, id: &str, posts: Vec<RoomPost>) {
+        self.leaves_open_in(id, &rooms(ROOM, posts));
+    }
+
+    #[track_caller]
+    fn leaves_open_in(&mut self, id: &str, rooms: &Rooms) {
+        let batches = self.batches();
+        let swept = self.sweep(rooms);
+        assert!(swept.closes.is_empty(), "{:?}", swept.closes);
+        assert!(swept.unread.is_empty(), "{:?}", swept.unread);
+        assert_eq!(self.state(id), "locked");
+        assert_eq!(self.batches(), batches);
+    }
+}
+
+/// Rooms as a test fills them, given from a second on as the vault's are.
+#[derive(Default)]
+struct Rooms {
+    posts: HashMap<String, Vec<RoomPost>>,
+    reads: Cell<usize>,
+}
+
+impl RoomPosts for Rooms {
+    fn posts_since(&self, room: &str, since_s: i64) -> anyhow::Result<Vec<RoomPost>> {
+        self.reads.set(self.reads.get() + 1);
+        let posts = self.posts.get(room).cloned().unwrap_or_default();
+        Ok(posts.into_iter().filter(|p| p.at_s >= since_s).collect())
+    }
+}
+
+fn rooms(room: &str, posts: Vec<RoomPost>) -> Rooms {
+    Rooms {
+        posts: [(room.to_string(), posts)].into(),
+        ..Rooms::default()
+    }
+}
+
+/// Noor's answer to `id`, a second after the wait began: the control every other post here is
+/// one change away from.
+fn answer(id: &str) -> RoomPost {
+    RoomPost {
+        uuid: "p1".into(),
+        author: "noor".into(),
+        text: format!("Print it as it is.\n{}\n", verbs::answer_line(id)),
+        at_s: SINCE + 1,
+        copy_of: None,
+    }
+}
+
+#[track_caller]
+fn closed(swept: &Sweep) -> Vec<&str> {
+    assert!(swept.unread.is_empty(), "{:?}", swept.unread);
+    swept
+        .closes
+        .iter()
+        .map(|(id, close)| {
+            assert!(close.is_ok(), "{id}: {close:?}");
+            id.as_str()
+        })
+        .collect()
+}
+
+/// The one close `swept` tried on `id`, which was refused, as it says why.
+#[track_caller]
+fn refused(swept: &Sweep, id: &str) -> String {
+    let (_, close) = swept.closes.iter().find(|(node, _)| node == id).unwrap();
+    match close {
+        Err(WriteError::Refused(why)) => why.clone(),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The controls below differ from this in one thing each.
+#[test]
+fn an_answer_closes_its_node() {
+    let mut g = graph();
+    let id = g.waiting("choose the cover");
+    let swept = g.sweep(&rooms(ROOM, vec![answer(&id)]));
+    assert_eq!(closed(&swept), [id.as_str()]);
+    assert_eq!(g.state(&id), "done");
+    assert_eq!(g.closed_by(&id).unwrap().0, "room:p1");
+    let writer: String = g
+        .conn()
+        .query_row(
+            "SELECT writer_kind FROM batches ORDER BY seq DESC LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(writer, "daemon");
+}
+
+#[test]
+fn wrong_author_clears_nothing() {
+    let mut g = graph();
+    let id = g.waiting("choose the cover");
+    for author in ["sam", "Noor", "noor (scheduled)", ""] {
+        let post = RoomPost {
+            author: author.into(),
+            ..answer(&id)
+        };
+        g.leaves_open(&id, vec![post]);
+    }
+}
+
+#[test]
+fn wrong_room_clears_nothing() {
+    let mut g = graph();
+    let id = g.waiting("choose the cover");
+    g.leaves_open_in(&id, &rooms("bakery", vec![answer(&id)]));
+}
+
+#[test]
+fn a_question_naming_the_node_clears_nothing() {
+    let mut g = graph();
+    let id = g.waiting("choose the cover");
+    let post = RoomPost {
+        text: format!("have you {} yet?", verbs::answer_line(&id)),
+        ..answer(&id)
+    };
+    g.leaves_open(&id, vec![post]);
+}
+
+#[test]
+fn an_answer_to_a_longer_id_clears_nothing() {
+    let mut g = graph();
+    let id = g.waiting("choose the cover");
+    let line = verbs::answer_line(&id);
+    for longer in [format!("{line}0"), format!("{line}-2"), format!("{line}.")] {
+        let post = RoomPost {
+            text: longer,
+            ..answer(&id)
+        };
+        g.leaves_open(&id, vec![post]);
+    }
+    let post = RoomPost {
+        text: format!("{line}\tprint it"),
+        ..answer(&id)
+    };
+    assert_eq!(
+        closed(&g.sweep(&rooms(ROOM, vec![post]))),
+        [id.as_str()],
+        "white space ends the id"
+    );
+}
+
+#[test]
+fn post_at_exactly_since_clears_nothing() {
+    let mut g = graph();
+    let id = g.waiting("choose the cover");
+    let post = RoomPost {
+        at_s: SINCE,
+        ..answer(&id)
+    };
+    g.leaves_open(&id, vec![post]);
+}
+
+/// The room gives it all the same, as one read from a second further back would.
+#[test]
+fn post_before_since_clears_nothing() {
+    struct Everything(Vec<RoomPost>);
+    impl RoomPosts for Everything {
+        fn posts_since(&self, _: &str, _: i64) -> anyhow::Result<Vec<RoomPost>> {
+            Ok(self.0.clone())
+        }
+    }
+    let mut g = graph();
+    let id = g.waiting("choose the cover");
+    let post = RoomPost {
+        at_s: SINCE - 1,
+        ..answer(&id)
+    };
+    let swept = g.sweep(&Everything(vec![post]));
+    assert!(swept.closes.is_empty(), "{:?}", swept.closes);
+    assert_eq!(g.state(&id), "locked");
+}
+
+/// Two nodes wait in one room, the second from later on: each is judged by its own time.
+#[test]
+fn a_post_between_two_waits_clears_the_first_alone() {
+    let mut g = graph();
+    let first = g.waiting("choose the cover");
+    let second = step(g.conn(), "noor", "choose the paper");
+    let at = version(g.conn(), &second);
+    verbs::wait_for(g.conn(), me(), NOW + 5_000, &second, at, ROOM, "noor").unwrap();
+    let both = RoomPost {
+        text: format!(
+            "{}\n{}",
+            verbs::answer_line(&first),
+            verbs::answer_line(&second)
+        ),
+        at_s: SINCE + 3,
+        ..answer(&first)
+    };
+    let swept = g.sweep(&rooms(ROOM, vec![both]));
+    assert_eq!(closed(&swept), [first.as_str()]);
+    assert_eq!(g.state(&second), "locked");
+}
+
+#[test]
+fn post_naming_no_node_clears_nothing() {
+    let mut g = graph();
+    let id = g.waiting("choose the cover");
+    for text in ["Print it as it is.", "answered", "answered work:"] {
+        let post = RoomPost {
+            text: text.into(),
+            ..answer(&id)
+        };
+        g.leaves_open(&id, vec![post]);
+    }
+}
+
+#[test]
+fn post_naming_another_node_clears_nothing() {
+    let mut g = graph();
+    let id = g.waiting("choose the cover");
+    let other = step(g.conn(), "noor", "choose the paper");
+    g.leaves_open(&id, vec![answer(&other)]);
+    assert_eq!(g.state(&other), "locked", "it waits for no answer");
+}
+
+#[test]
+fn second_node_waiting_on_same_reviewer_stays_open() {
+    let mut g = graph();
+    let first = g.waiting("choose the cover");
+    let second = g.waiting("choose the paper");
+    let swept = g.sweep(&rooms(ROOM, vec![answer(&first)]));
+    assert_eq!(closed(&swept), [first.as_str()]);
+    assert_eq!(g.state(&second), "locked");
+    let left: Vec<String> = g.open("noor").nodes.into_iter().map(|n| n.id).collect();
+    assert_eq!(left, [second]);
+}
+
+/// Another computer's post can come after a sweep has read past its time.
+#[test]
+fn post_synced_late_with_an_old_time_is_seen() {
+    let mut g = graph();
+    let id = g.waiting("choose the cover");
+    let newer = RoomPost {
+        uuid: "p2".into(),
+        text: "Has anyone seen the paper?".into(),
+        at_s: SINCE + 40,
+        ..answer(&id)
+    };
+    g.leaves_open(&id, vec![newer.clone()]);
+    let swept = g.sweep(&rooms(ROOM, vec![answer(&id), newer]));
+    assert_eq!(closed(&swept), [id.as_str()]);
+}
+
+/// The asker watches the room an answer addressed to them is copied into.
+#[test]
+fn a_copy_is_named_by_the_post_it_copies() {
+    let mut g = graph();
+    let id = step(g.conn(), "noor", "choose the cover");
+    await_in(g.conn(), &id, "lane-sam");
+    let copy = RoomPost {
+        uuid: "p2".into(),
+        copy_of: Some("p1".into()),
+        ..answer(&id)
+    };
+    let swept = g.sweep(&rooms("lane-sam", vec![copy]));
+    assert_eq!(closed(&swept), [id.as_str()]);
+    assert_eq!(g.closed_by(&id).unwrap().0, "room:p1");
+}
+
+#[test]
+fn queued_node_with_a_clears_row_is_refused_and_the_next_node_still_closes() {
+    let mut g = graph();
+    let queued = verbs::add(
+        g.conn(),
+        me(),
+        NOW,
+        "choose the cover",
+        None,
+        None,
+        Claim::default(),
+    )
+    .unwrap()
+    .node;
+    g.conn()
+        .execute(
+            "INSERT INTO work_clears(node, room, author, since) VALUES (?1, ?2, 'noor', ?3)",
+            (&queued, ROOM, SINCE),
+        )
+        .unwrap();
+    let next = g.waiting("choose the paper");
+    let posts = vec![answer(&queued), answer(&next)];
+    let swept = g.sweep(&rooms(ROOM, posts));
+    let tried: Vec<&str> = swept.closes.iter().map(|(id, _)| id.as_str()).collect();
+    assert_eq!(
+        tried,
+        [queued.as_str(), next.as_str()],
+        "the refused one first"
+    );
+    let said = refused(&swept, &queued);
+    assert!(said.contains(&format!("{queued} is queued")), "{said}");
+    assert_eq!(g.state(&queued), "queued");
+    assert_eq!(g.state(&next), "done");
+}
+
+#[test]
+fn an_answer_for_a_node_with_an_open_blocker_closes_it_only_after_the_blocker_closes() {
+    let mut g = graph();
+    let paper = step(g.conn(), "sam", "choose the paper");
+    let cover = step(g.conn(), "noor", "choose the cover");
+    let at = version(g.conn(), &paper);
+    verbs::link(g.conn(), me(), NOW, &paper, at, "blocks", &cover).unwrap();
+    await_in(g.conn(), &cover, ROOM);
+    let posts = rooms(ROOM, vec![answer(&cover)]);
+    let said = refused(&g.sweep(&posts), &cover);
+    assert!(said.contains(&paper), "{said}");
+    assert_eq!(g.state(&cover), "locked");
+    finish(g.conn(), &paper, "adapter:shop:7");
+    assert_eq!(closed(&g.sweep(&posts)), [cover.as_str()]);
+    assert_eq!(g.state(&cover), "done");
+}
+
+#[test]
+fn sweeping_twice_closes_once() {
+    let mut g = graph();
+    let id = g.waiting("choose the cover");
+    let posts = rooms(ROOM, vec![answer(&id)]);
+    assert_eq!(closed(&g.sweep(&posts)), [id.as_str()]);
+    let (batches, reads) = (g.batches(), posts.reads.get());
+    assert!(g.sweep(&posts).closes.is_empty());
+    assert_eq!(g.batches(), batches);
+    assert_eq!(
+        posts.reads.get(),
+        reads,
+        "no room is read while nothing waits"
+    );
+}
+
+#[test]
+fn two_answers_close_with_the_earliest() {
+    let mut g = graph();
+    let id = g.waiting("choose the cover");
+    let at = |uuid: &str, at_s| RoomPost {
+        uuid: uuid.into(),
+        at_s,
+        ..answer(&id)
+    };
+    let posts = vec![
+        at("p1", SINCE + 9),
+        at("p3", SINCE + 2),
+        at("p2", SINCE + 2),
+    ];
+    assert_eq!(closed(&g.sweep(&rooms(ROOM, posts))), [id.as_str()]);
+    assert_eq!(g.closed_by(&id).unwrap().0, "room:p2");
+}
+
+#[test]
+fn a_swept_close_writes_its_move_in_milliseconds() {
+    let mut g = graph();
+    let id = g.waiting("choose the cover");
+    g.sweep(&rooms(ROOM, vec![answer(&id)]));
+    assert_eq!(g.closed_by(&id).unwrap().1, LATER);
+}
+
+/// The answer is there, and the node was blocked after the sweep had read what waits.
+#[test]
+fn a_block_made_while_the_room_is_read_is_not_closed() {
+    struct Blocks {
+        work: RefCell<Work>,
+        id: String,
+        decision: String,
+    }
+    impl RoomPosts for Blocks {
+        fn posts_since(&self, _: &str, _: i64) -> anyhow::Result<Vec<RoomPost>> {
+            block_on(self.work.borrow_mut().conn(), &self.id, &self.decision);
+            Ok(vec![answer(&self.id)])
+        }
+    }
+    let mut g = graph();
+    let id = step(g.conn(), "sam", "print the menu");
+    let decision = step(g.conn(), "noor", "choose the cover");
+    let at = version(g.conn(), &id);
+    verbs::start(g.conn(), me(), NOW, &id, at, Claim::default()).unwrap();
+    await_in(g.conn(), &id, ROOM);
+    let meanwhile = Blocks {
+        work: RefCell::new(Work::open_in(g.data.as_ref().unwrap().path()).unwrap()),
+        id: id.clone(),
+        decision,
+    };
+    let swept = g.sweep(&meanwhile);
+    let [(node, Err(WriteError::Stale { .. }))] = swept.closes.as_slice() else {
+        panic!("{:?}", swept.closes);
+    };
+    assert_eq!(*node, id);
+    assert_eq!(g.state(&id), "blocked");
+}
+
+#[test]
+fn undone_event_close_is_not_closed_again_by_the_sweep() {
+    let mut g = graph();
+    let id = g.waiting("choose the cover");
+    let posts = rooms(ROOM, vec![answer(&id)]);
+    let swept = g.sweep(&posts);
+    let batch = swept.closes[0].1.as_ref().unwrap().batch.clone();
+    verbs::undo(g.conn(), Writer::Person, LATER, &batch).unwrap();
+    g.leaves_open(&id, vec![answer(&id)]);
+    // Waited for anew, only a post made after that counts.
+    let at = version(g.conn(), &id);
+    verbs::wait_for(g.conn(), me(), LATER, &id, at, ROOM, "noor").unwrap();
+    g.leaves_open(&id, vec![answer(&id)]);
+}
+
+/// It is no room with no answer, and the nodes that wait in another still close.
+#[test]
+fn an_unreadable_room_is_reported() {
+    struct OneShut(Rooms);
+    impl RoomPosts for OneShut {
+        fn posts_since(&self, room: &str, since_s: i64) -> anyhow::Result<Vec<RoomPost>> {
+            anyhow::ensure!(room != "bakery", "the folder is shut");
+            self.0.posts_since(room, since_s)
+        }
+    }
+    let mut g = graph();
+    let shut: Vec<String> = ["choose the flour", "choose the oven"]
+        .map(|title| {
+            let id = step(g.conn(), "noor", title);
+            await_in(g.conn(), &id, "bakery");
+            id
+        })
+        .into();
+    let id = g.waiting("choose the cover");
+    let swept = g.sweep(&OneShut(rooms(ROOM, vec![answer(&id)])));
+    let [(room, why)] = swept.unread.as_slice() else {
+        panic!("{:?}", swept.unread);
+    };
+    assert_eq!(
+        (room.as_str(), why.to_string().as_str()),
+        ("bakery", "the folder is shut")
+    );
+    assert_eq!(g.state(&id), "done");
+    for id in shut {
+        assert_eq!(g.state(&id), "locked");
+    }
+}
+
+#[test]
+fn a_closed_decision_gives_back_the_nudge_it_was_waiting_with() {
+    let mut g = graph();
+    let id = step(g.conn(), "sam", "print the menu");
+    let at = version(g.conn(), &id);
+    verbs::start(g.conn(), me(), NOW, &id, at, Claim::default()).unwrap();
+    let decision = g.waiting("choose the cover");
+    block_on(g.conn(), &id, &decision);
+    let at = version(g.conn(), &id);
+    brain_work::set_follow_up_post(g.conn(), &id, at, "held-1").unwrap();
+    let swept = g.sweep(&rooms(ROOM, vec![answer(&decision)]));
+    let close = swept.closes[0].1.as_ref().unwrap();
+    assert_eq!(close.cancel_follow_ups, ["held-1"]);
+    assert_eq!(g.state(&id), "active");
+}
+
+// The daemon's own sweep, over posts in a vault. It looks every 100 ms here, and every absence
+// waits for a witness first.
+
+/// `SINCE` as brain takes it, the times posts are made after it, and the daemon's own.
+const AT: &str = "2026-01-05T08:00:00Z";
+const POSTED: &str = "2026-01-05T08:00:02Z";
+const DAEMON: &str = "2026-01-05T08:01:00Z";
+const EVERY: (&str, &str) = ("BRAIN_TEST_SCHEDULED_EVERY_MS", "100");
+
+/// brain set up and indexed once, with the work a daemon's start makes.
+fn home() -> Home {
+    let h = Home::new();
+    h.init();
+    h.run(&["index"]);
+    make(&data(&h), BRAIN_WORK_MIGRATIONS);
+    h
+}
+
+fn data(h: &Home) -> PathBuf {
+    h.home.path().join("data")
+}
+
+fn graph_of(h: &Home) -> Graph {
+    Graph {
+        work: Work::open_in(&data(h)).unwrap(),
+        data: None,
+    }
+}
+
+/// Posts `text` as `author` at `POSTED`; the post's id.
+fn post(h: &Home, room: &str, author: &str, text: &str) -> String {
+    let said = h.run(&[
+        "--now", POSTED, "room", "post", "--room", room, "--as", author, text,
+    ]);
+    said.lines().next().unwrap().to_string()
+}
+
+fn answer_in(h: &Home, room: &str, id: &str) -> String {
+    let text = format!("Print it as it is.\n{}", verbs::answer_line(id));
+    post(h, room, "noor", &text)
+}
+
+fn wait_done(g: &mut Graph, id: &str, d: &Daemon) {
+    let g = RefCell::new(g);
+    until(
+        &format!("{id} done"),
+        || g.borrow_mut().state(id) == "done",
+        || d.stderr(),
+    );
+}
+
+/// Two nodes in a room of their own are answered and closed in turn, so a sweep that began after
+/// this call is over, and what it had to say is said.
+fn witness(h: &Home, g: &mut Graph, d: &Daemon) {
+    for n in ["first", "second"] {
+        let id = step(g.conn(), "noor", n);
+        await_in(g.conn(), &id, "witness");
+        answer_in(h, "witness", &id);
+        wait_done(g, &id, d);
+    }
+}
+
+fn said(d: &Daemon, what: &str) -> usize {
+    d.stderr().lines().filter(|l| l.contains(what)).count()
+}
+
+#[test]
+fn daemon_tick_closes_node_on_matching_post() {
+    let h = home();
+    let mut g = graph_of(&h);
+    let id = g.waiting("choose the cover");
+    let d = Daemon::start_at(&h, DAEMON, &[EVERY]);
+    let answer = answer_in(&h, ROOM, &id);
+    wait_done(&mut g, &id, &d);
+    let by = (format!("room:{answer}"), (SINCE + 60) * 1000);
+    assert_eq!(g.closed_by(&id), Some(by));
+}
+
+/// Sam asked from their own lane, so the answer Noor posts where they read is copied there.
+#[test]
+fn an_answer_copied_into_the_watched_room_closes_it() {
+    let h = home();
+    post(&h, "lane-sam", "bo", "hello");
+    h.run(&[
+        "--now", POSTED, "room", "new", "--room", "lane-sam", "--as", "sam",
+    ]);
+    let mut g = graph_of(&h);
+    let id = step(g.conn(), "noor", "choose the cover");
+    await_in(g.conn(), &id, "lane-sam");
+    let text = format!("For sam: print it as it is.\n{}", verbs::answer_line(&id));
+    let answer = post(&h, "lane-noor", "noor", &text);
+    let copies = texts_in(&h.vault.path().join("rooms/lane-sam"));
+    assert!(
+        copies
+            .iter()
+            .any(|t| t.contains(&format!("copy_of: {answer}"))),
+        "{copies:?}"
+    );
+    let d = Daemon::start_at(&h, DAEMON, &[EVERY]);
+    wait_done(&mut g, &id, &d);
+    assert_eq!(g.closed_by(&id).unwrap().0, format!("room:{answer}"));
+}
+
+#[test]
+fn an_unreadable_room_is_logged_once() {
+    let h = home();
+    let mut g = graph_of(&h);
+    let id = g.waiting("choose the cover");
+    h.put("rooms/review", "a file, not a room\n");
+    let d = Daemon::start_at(&h, DAEMON, &[EVERY]);
+    let shut = || said(&d, "answers: room review: ");
+    until("the room said", || shut() > 0, || d.stderr());
+    witness(&h, &mut g, &d);
+    assert_eq!(shut(), 1, "{}", d.stderr());
+    // Read again, it is said anew when it shuts again.
+    let file = h.vault.path().join("rooms/review");
+    fs::remove_file(&file).unwrap();
+    witness(&h, &mut g, &d);
+    h.put("rooms/review", "a file, not a room\n");
+    until("the room said again", || shut() > 1, || d.stderr());
+    fs::remove_file(&file).unwrap();
+    answer_in(&h, ROOM, &id);
+    wait_done(&mut g, &id, &d);
+    assert_eq!(shut(), 2, "{}", d.stderr());
+}
+
+#[test]
+fn an_unreadable_post_is_logged_once_and_the_others_still_count() {
+    let h = home();
+    let mut g = graph_of(&h);
+    let id = g.waiting("choose the cover");
+    let bad = h.vault.path().join("rooms/review/20260105T080001Z-bad.md");
+    fs::create_dir_all(bad.parent().unwrap()).unwrap();
+    fs::write(&bad, b"\xff\xfe\xff").unwrap();
+    let d = Daemon::start_at(&h, DAEMON, &[EVERY]);
+    let shut = || said(&d, "answers: rooms/review/20260105T080001Z-bad.md: ");
+    until("the post said", || shut() > 0, || d.stderr());
+    witness(&h, &mut g, &d);
+    assert_eq!(shut(), 1, "{}", d.stderr());
+    answer_in(&h, ROOM, &id);
+    wait_done(&mut g, &id, &d);
+}
+
+#[test]
+fn a_refused_close_is_logged_once_until_its_node_changes_state() {
+    let h = home();
+    let mut g = graph_of(&h);
+    let paper = step(g.conn(), "sam", "choose the paper");
+    let cover = step(g.conn(), "noor", "choose the cover");
+    let at = version(g.conn(), &paper);
+    verbs::link(g.conn(), me(), NOW, &paper, at, "serves", &cover).unwrap();
+    await_in(g.conn(), &cover, ROOM);
+    answer_in(&h, ROOM, &cover);
+    let d = Daemon::start_at(&h, DAEMON, &[EVERY]);
+    let refusals = || said(&d, &format!("answers: {cover} stays open: "));
+    until("the refusal said", || refusals() > 0, || d.stderr());
+    // A change that leaves the state is no reason to say it again.
+    let menu = step(g.conn(), "sam", "print the menu");
+    let at = version(g.conn(), &cover);
+    verbs::link(g.conn(), me(), NOW, &cover, at, "serves", &menu).unwrap();
+    witness(&h, &mut g, &d);
+    assert_eq!(refusals(), 1, "{}", d.stderr());
+    let at = version(g.conn(), &cover);
+    verbs::start(g.conn(), me(), NOW, &cover, at, Claim::default()).unwrap();
+    until("it said again", || refusals() > 1, || d.stderr());
+    witness(&h, &mut g, &d);
+    assert_eq!(refusals(), 2, "{}", d.stderr());
+    finish(g.conn(), &paper, "adapter:shop:7");
+    wait_done(&mut g, &cover, &d);
+}
+
+/// The answer releases the step, and what would have asked again about it is taken back.
+#[test]
+fn an_answer_cancels_the_nudge_of_the_step_it_releases() {
+    let h = home();
+    let mut g = graph_of(&h);
+    let id = step(g.conn(), "sam", "print the menu");
+    let at = version(g.conn(), &id);
+    verbs::start(g.conn(), me(), NOW, &id, at, Claim::default()).unwrap();
+    let decision = g.waiting("choose the cover");
+    block_on(g.conn(), &id, &decision);
+    let held = h.run(&[
+        "--now",
+        AT,
+        "room",
+        "post",
+        "--room",
+        ROOM,
+        "--as",
+        "sam",
+        "--at",
+        "2026-01-06T08:00:00Z",
+        "ask again",
+    ]);
+    let held = held.split_whitespace().nth(1).unwrap();
+    let at = version(g.conn(), &id);
+    brain_work::set_follow_up_post(g.conn(), &id, at, held).unwrap();
+    let file = data(&h).join("room-scheduled").join(format!("{held}.json"));
+    assert!(file.exists());
+    answer_in(&h, ROOM, &decision);
+    let d = Daemon::start_at(&h, DAEMON, &[EVERY]);
+    until("the nudge gone", || !file.exists(), || d.stderr());
+    assert_eq!(g.state(&decision), "done");
+    assert_eq!(g.state(&id), "active");
+}
+
+// The read tool.
+
+/// `count` open nodes of Sam's that grow when escaped, one served by all the others; its id.
+pub(crate) fn flood_work(h: &Home, count: usize) -> String {
+    make(&data(h), BRAIN_WORK_MIGRATIONS);
+    let mut g = graph_of(h);
+    let long = "&".repeat(9_000);
+    let claim = Claim {
+        owner: Some("sam"),
+        target: Some(&long),
+        done_check: Some(&long),
+        ..Claim::default()
+    };
+    let mut add = || {
+        verbs::add(g.conn(), me(), NOW, &long, None, None, claim)
+            .unwrap()
+            .node
+    };
+    let top = add();
+    let parts: Vec<String> = (1..count).map(|_| add()).collect();
+    for part in parts {
+        let at = version(g.conn(), &part);
+        verbs::link(g.conn(), me(), NOW, &part, at, "serves", &top).unwrap();
+    }
+    top
+}
+
+#[test]
+fn work_tool_says_what_a_node_holds() {
+    let h = home();
+    let mut g = graph_of(&h);
+    let menu = verbs::add(
+        g.conn(),
+        me(),
+        NOW,
+        "the menu",
+        None,
+        Some(NOW),
+        Claim::default(),
+    )
+    .unwrap()
+    .node;
+    let id = step(g.conn(), "sam", "print <b>it</b>");
+    let at = version(g.conn(), &id);
+    verbs::link(g.conn(), me(), NOW, &id, at, "serves", &menu).unwrap();
+    let at = version(g.conn(), &id);
+    verbs::start(g.conn(), me(), NOW, &id, at, Claim::default()).unwrap();
+    let decision = g.waiting("choose the cover");
+    block_on(g.conn(), &id, &decision);
+    let (at, on) = (version(g.conn(), &id), version(g.conn(), &decision));
+
+    let mut m = Mcp::start(&h);
+    let (sams, err) = m.text("work", json!({"action": "open", "owner": "sam"}));
+    assert!(!err, "{sams}");
+    let node = format!(
+        "<node id=\"{id}\" version=\"{at}\" state=\"blocked\" owner=\"sam\" \
+         last_moved=\"2026-01-05T08:00:00Z\" past_date=\"true\" blocked_on=\"owner_decision\" \
+         blocker=\"{decision}\" blocker_state=\"locked\" \
+         follow_up=\"2026-01-06T08:01:00Z, not scheduled, past due\">\
+         print &lt;b&gt;it&lt;/b&gt;</node>"
+    );
+    assert_eq!(
+        sams,
+        format!("1 open, oldest last moved 2026-01-05T08:00:00Z:\n{node}")
+    );
+
+    let (all, _) = m.text("work", json!({"action": "open"}));
+    assert!(all.starts_with("3 open, "), "{all}");
+    let waits = format!(
+        "<node id=\"{decision}\" version=\"{on}\" state=\"locked\" owner=\"noor\" \
+         last_moved=\"2026-01-05T08:00:00Z\" past_date=\"true\" waits_on=\"noor\" in_room=\"review\">\
+         choose the cover</node>"
+    );
+    assert!(all.contains(&waits), "{all}");
+
+    let (shown, err) = m.text("work", json!({"action": "show", "node": id}));
+    assert!(!err, "{shown}");
+    assert!(
+        shown.starts_with(&node[..node.find('>').unwrap()]),
+        "{shown}"
+    );
+    let lines: Vec<&str> = shown.strip_suffix("</node>").unwrap().lines().collect();
+    for line in [
+        "tier: brief",
+        "target: the bakery menu",
+        "target date: 2026-01-06T08:00:00Z",
+        "done when: the menu is printed",
+        &format!("blocked by {decision}, locked: choose the cover"),
+        &format!("serves {menu}, queued: the menu"),
+        &format!("part of {menu}, queued: the menu"),
+    ] {
+        assert!(lines.contains(&line), "{line}: {shown}");
+    }
+
+    let (none, err) = m.text("work", json!({"action": "open", "owner": "bo"}));
+    assert_eq!((none.as_str(), err), ("Nothing is open with bo.", false));
+    let (gone, err) = m.text("work", json!({"action": "show", "node": "nobody"}));
+    assert_eq!((gone.as_str(), err), ("there is no node nobody", true));
+    let (_, err) = m.text("work", json!({"action": "show"}));
+    assert!(err);
+    let (said, err) = m.text("work", json!({"action": "drop", "node": id}));
+    assert_eq!(
+        (said.as_str(), err),
+        ("drop is not an action: open or show", true)
+    );
+}
+
+#[test]
+fn work_tool_cut_reply_still_says_how_many_are_open() {
+    let h = home();
+    flood_work(&h, 100);
+    let mut m = Mcp::start(&h);
+    let (said, err) = m.text("work", json!({"action": "open", "owner": "sam"}));
+    assert!(!err, "{said}");
+    assert!(said.starts_with("100 open, "), "{said}");
+    let shown = said.matches("</node>").count();
+    assert!(shown > 0 && shown < 100, "{shown}");
+    let last = said.lines().last().unwrap();
+    assert_eq!(last, format!("{} more not shown.", 100 - shown));
+}
