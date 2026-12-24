@@ -77,9 +77,45 @@ pub struct Flag {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Promise {
     pub id: String,
+    pub title: String,
     pub status: Status,
-    /// The root cause, a line each: none when the promise is on track and waits on no tooling.
+    /// The root cause first, then whether it waits on tooling: none when the promise is on track and waits on no tooling.
     pub cause: Vec<String>,
+}
+
+/// Promises that turned At risk for one cause, and the line to post of them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Flip {
+    pub promises: Vec<String>,
+    pub line: String,
+}
+
+/// The promises At risk in `after` and not in `before`, one post for each cause. One that
+/// `before` does not hold has turned too.
+pub fn flips(before: &Health, after: &Health) -> Vec<Flip> {
+    let at_risk = |health: &Health, id: &str| {
+        let mut promises = health.promises.iter();
+        promises.any(|p| p.id == id && p.status == Status::AtRisk)
+    };
+    let mut causes: Vec<(&str, Vec<&Promise>)> = Vec::new();
+    for promise in &after.promises {
+        if promise.status != Status::AtRisk || at_risk(before, &promise.id) {
+            continue;
+        }
+        let cause = promise.cause.first().map_or("", String::as_str);
+        match causes.iter_mut().find(|(c, _)| *c == cause) {
+            Some((_, promises)) => promises.push(promise),
+            None => causes.push((cause, vec![promise])),
+        }
+    }
+    let flip = |(cause, promises): (&str, Vec<&Promise>)| {
+        let names: Vec<String> = promises.iter().map(|p| name(&p.title, &p.id)).collect();
+        Flip {
+            promises: promises.iter().map(|p| p.id.clone()).collect(),
+            line: format!("At risk: {}. {cause}", names.join(", ")),
+        }
+    };
+    causes.into_iter().map(flip).collect()
 }
 
 /// The health of every open promise at `now_ms`.
@@ -256,13 +292,13 @@ impl<'a> Graph<'a> {
         }
     }
 
-    fn before(&self, id: &str) -> impl DoubleEndedIterator<Item = &'a Node> {
+    fn before(&self, id: &str) -> impl Iterator<Item = &'a Node> {
         let from = self.into.get(id).into_iter().flatten();
         from.filter_map(|id| self.nodes.get(id).copied())
     }
 
-    /// `promise` and all that holds it up, each node after every node that leads into it. A
-    /// dropped node is kept for what waits behind it.
+    /// `promise` and all that holds it up, each node after every node that leads into it.
+    /// Closed ones are among them, for what waits behind one that was dropped.
     fn chain(&self, promise: &'a Node) -> Vec<&'a Node> {
         let mut chain = Vec::new();
         let mut seen = BTreeSet::new();
@@ -272,8 +308,7 @@ impl<'a> Graph<'a> {
                 chain.push(node);
             } else if seen.insert(node.id.as_str()) {
                 next.push((node, true));
-                let before = self.before(&node.id).rev();
-                next.extend(before.filter(|n| n.state != "done").map(|n| (n, false)));
+                next.extend(self.before(&node.id).map(|n| (n, false)));
             }
         }
         chain
@@ -325,12 +360,13 @@ impl<'a> Graph<'a> {
         let chain = self.chain(promise);
         let (status, root) = self.judge(promise, &chain);
         let mut cause: Vec<String> = root.into_iter().collect();
-        let tooling = |n: &&Node| is_open(n) && n.blocker_class.as_deref() == Some("tooling_ci");
+        let tooling = |n: &&Node| n.blocker_class.as_deref() == Some("tooling_ci");
         if chain.iter().any(tooling) {
             cause.push("waiting on tooling".into());
         }
         Promise {
             id: promise.id.clone(),
+            title: promise.title.clone(),
             status,
             cause,
         }
@@ -358,7 +394,7 @@ impl<'a> Graph<'a> {
         if let Some((node, by)) = dropped {
             let said = format!(
                 "is blocked on {}, which was dropped, so nothing will release it",
-                name(by)
+                name(&by.title, &by.id)
             );
             return (Status::AtRisk, Some(self.line(node, &said)));
         }
@@ -402,7 +438,7 @@ impl<'a> Graph<'a> {
 
     /// What is said of `node`, with its name and the class.
     fn line(&self, node: &Node, said: &str) -> String {
-        format!("{} {said}{}", name(node), self.class(node))
+        format!("{} {said}{}", name(&node.title, &node.id), self.class(node))
     }
 
     /// The class `node` is blocked by, or that it holds another node up as.
@@ -429,7 +465,7 @@ impl<'a> Graph<'a> {
 }
 
 /// A node in a line of its own, whatever its title holds.
-fn name(node: &Node) -> String {
-    let title: Vec<&str> = node.title.split_whitespace().collect();
-    format!("{} (work:{})", title.join(" "), node.id)
+fn name(title: &str, id: &str) -> String {
+    let title: Vec<&str> = title.split_whitespace().collect();
+    format!("{} (work:{id})", title.join(" "))
 }

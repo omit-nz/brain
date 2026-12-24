@@ -1,6 +1,6 @@
 //! What health says of hand-made graphs. A promise is `fair`, unless a test needs two.
 
-use brain_work::health::{Edge, Flag, Health, Move, Node, Promise, Status, health};
+use brain_work::health::{Edge, Flag, Flip, Health, Move, Node, Promise, Status, flips, health};
 
 const NOW: i64 = 1_800_000_000_000;
 const HOUR: i64 = 3_600_000;
@@ -673,6 +673,9 @@ fn a_forecast_that_has_caught_up_does_not_hide_what_ran_over_it() {
     g.last_week(&[5 * DAY, 5 * DAY, 5 * DAY]);
     g.at("fair").due = Some(NOW + 9 * DAY);
     g.says(Status::Recalibrating, &[CAKE_DRIFTS]);
+    // In whatever order the moves are read.
+    g.moves.reverse();
+    g.says(Status::Recalibrating, &[CAKE_DRIFTS]);
 }
 
 #[test]
@@ -705,4 +708,82 @@ fn only_a_promise_with_open_work_in_the_pool_is_recalibrating() {
     g.says(Status::OnTrack, &[]);
     g.at("fair").pool = Some("kitchen".into());
     assert_eq!(g.fair().status, Status::Recalibrating);
+}
+
+fn flip(promises: &[&str], line: &str) -> Flip {
+    Flip {
+        promises: strings(promises),
+        line: line.into(),
+    }
+}
+
+#[test]
+fn a_promise_that_turns_at_risk_is_posted_once() {
+    let mut g = Graph::with_fair();
+    g.node("tent", "active", Some(NOW));
+    g.edge("tent", "fair");
+    let before = g.read();
+    g.at("tent").target_date = PAST;
+    g.block("tent", "tooling_ci", "the oven is broken");
+    let after = g.read();
+    let line = "At risk: the fair (work:fair). \
+                the tent (work:tent) is late by the owner's date: tooling";
+    assert_eq!(flips(&before, &after), [flip(&["fair"], line)]);
+    assert_eq!(flips(&after, &after), []);
+    assert_eq!(flips(&after, &before), []);
+    assert_eq!(flips(&before, &before), []);
+}
+
+#[test]
+fn only_at_risk_is_posted() {
+    let mut g = Graph::with_fair();
+    let before = g.read();
+    g.at("fair").target_date = None;
+    assert_eq!(g.fair().status, Status::NeedsDate);
+    assert_eq!(flips(&before, &g.read()), []);
+}
+
+#[test]
+fn a_promise_first_read_at_risk_is_posted() {
+    let mut g = Graph::with_fair();
+    g.at("fair").target_date = PAST;
+    let before = Graph::default().read();
+    assert_eq!(flips(&before, &g.read()).len(), 1);
+}
+
+/// However many nodes slip, and whatever they hold up, one cause is one post.
+#[test]
+fn a_burst_with_one_cause_is_one_line() {
+    let mut g = Graph::with_fair();
+    g.node("lunch", "locked", Some(NOW)).due = Some(NOW + DAY);
+    g.node("raffle", "locked", Some(NOW)).due = Some(NOW + DAY);
+    for id in ["flour", "cake", "icing"] {
+        g.node(id, "locked", Some(NOW));
+    }
+    g.edge("flour", "cake");
+    g.edge("flour", "icing");
+    g.edge("cake", "fair");
+    g.edge("icing", "fair");
+    g.edge("cake", "lunch");
+    let before = g.read();
+    for id in ["flour", "cake", "icing", "raffle"] {
+        g.at(id).target_date = PAST;
+    }
+    // Said of one of the two alone, and no part of the cause.
+    g.block("icing", "tooling_ci", "the oven is broken");
+    assert_eq!(
+        flips(&before, &g.read()),
+        [
+            flip(
+                &["fair", "lunch"],
+                "At risk: the fair (work:fair), the lunch (work:lunch). \
+                 the flour (work:flour) is late by the owner's date",
+            ),
+            flip(
+                &["raffle"],
+                "At risk: the raffle (work:raffle). \
+                 the raffle (work:raffle) is late by the owner's date",
+            ),
+        ]
+    );
 }
