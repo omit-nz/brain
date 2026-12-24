@@ -1,5 +1,6 @@
 mod activity;
 mod coreml;
+mod db_keyed;
 mod due_perf_timing;
 mod edges;
 mod embed;
@@ -13,18 +14,22 @@ mod infer;
 mod latest;
 mod migrations;
 mod newer;
+mod opening;
 mod people_consent;
 mod people_store;
 mod pool;
 mod profiles;
 mod profiles_measure;
 mod rerank;
+mod scrub;
 mod search;
 mod sessions;
 mod sharing;
 mod stems;
 mod store;
+mod telemetry;
 mod upgrade;
+mod upgrade_deletes;
 mod vaults;
 
 use std::fs;
@@ -68,7 +73,13 @@ impl Clock for Midnight {
 /// Makes the store and the index in `data`, as setup and the upgrade do; a reader never makes them.
 fn make(data: &Path) {
     let store = brain_index::store::MIGRATIONS;
-    drop(db::open(&data.join(files::BRAIN), store, Durability::Full).unwrap());
+    db::open(&data.join(files::BRAIN), store, Durability::Full)
+        .unwrap()
+        .execute(
+            "INSERT OR IGNORE INTO meta(key, value) VALUES ('legacy_folded', '1')",
+            [],
+        )
+        .unwrap();
     let index = db::open(
         &data.join(files::CACHE),
         db::INDEX_MIGRATIONS,

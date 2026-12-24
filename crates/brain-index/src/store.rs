@@ -33,25 +33,33 @@ pub const MOVED: &str = "moved";
 /// The notice that a pass cannot tell which folder is the vault, so no note is read until a
 /// person says.
 pub const DOUBT: &str = "doubt";
-/// The notice that brain lost its record of hours and brought it back from a copy or anew.
+/// The notice that brain lost a record of an earlier release, and what it brought back: a daily
+/// copy of a day it names, or nothing.
 pub const HOURS_RESTORED: &str = "hours_restored";
 /// The notice that the upgrade could not read a file of an earlier release and set it aside.
 pub const LEGACY_UNREADABLE: &str = "legacy_unreadable";
+/// The notice that the upgrade rebuilt the indexes of a damaged file of an earlier release, and
+/// where the file as it was is kept.
+pub const LEGACY_REBUILT: &str = "legacy_rebuilt";
 /// The notice that an earlier release ran again after the upgrade, and what it wrote was kept
 /// out of brain's record.
 pub const LEGACY_WRITTEN: &str = "legacy_written";
+/// The notice that a removal could not reach everything in a file brain keeps.
+pub const UNSCRUBBED: &str = "unscrubbed";
 /// The notice that not all that keeps things from being read or recorded could be had from a
 /// record brain lost or could not read. Nobody is recorded while it is there, until the person
 /// answers it.
 pub const FENCE_LOSS: &str = "fence_loss";
 /// Every notice there is, in the order a door says them.
-pub const NOTICES: [&str; 7] = [
+pub const NOTICES: [&str; 9] = [
     SILENT_SHARED,
     MOVED,
     DOUBT,
     HOURS_RESTORED,
     LEGACY_UNREADABLE,
+    LEGACY_REBUILT,
     LEGACY_WRITTEN,
+    UNSCRUBBED,
     FENCE_LOSS,
 ];
 
@@ -599,8 +607,17 @@ pub fn copy_today(data: &Path, today: Date) -> anyhow::Result<bool> {
     Ok(made)
 }
 
-/// Renames a store SQLite cannot read whole, with its `-wal` and `-shm`, to a name of its own, so
-/// a copy can take its place and nothing of it is lost.
+/// The notes whose words the record behind `conn` does not hold.
+pub(crate) fn without_words(conn: &Connection) -> anyhow::Result<Vec<Uuid>> {
+    let ids = conn
+        .prepare("SELECT id FROM notes WHERE id NOT IN (SELECT note FROM confirmed_words)")?
+        .query_map([], |r| r.get(0))?
+        .collect::<Result<Vec<String>, _>>()?;
+    Ok(ids.iter().filter_map(|id| id.parse().ok()).collect())
+}
+
+/// Renames a store SQLite cannot read whole, with its logs, to a name of its own, so a copy can
+/// take its place and nothing of it is lost.
 pub(crate) fn move_unreadable_aside(data: &Path, now: Timestamp) -> anyhow::Result<()> {
     copies::move_unreadable_aside(data, files::BRAIN, now)
 }

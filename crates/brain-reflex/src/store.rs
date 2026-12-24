@@ -4,7 +4,8 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::time::Duration;
 
-use brain_index::{db, files, fold, scrub};
+use brain_index::scrub::{self, ScrubOutcome};
+use brain_index::{db, files, fold};
 use jiff::{SignedDuration, Timestamp};
 use rusqlite::types::Value;
 use rusqlite::{Connection, params, params_from_iter};
@@ -269,7 +270,7 @@ impl Verdicts {
 
 /// Takes what holds one of `sources`' text out of every `verdicts.db` the upgrade kept a copy
 /// of, which Stage B and the way back read.
-pub(crate) fn purge_kept(data: &Path, sources: &[String]) -> anyhow::Result<()> {
+pub(crate) fn purge_kept(data: &Path, sources: &[String]) -> anyhow::Result<ScrubOutcome> {
     scrub::in_every_target(data, |conn| {
         if !db::has_table(conn, "verdict_sources")? {
             return Ok(0);
@@ -283,8 +284,7 @@ pub(crate) fn purge_kept(data: &Path, sources: &[String]) -> anyhow::Result<()> 
             )?;
         }
         Ok(gone)
-    })?;
-    Ok(())
+    })
 }
 
 #[cfg(test)]

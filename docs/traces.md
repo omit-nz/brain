@@ -38,27 +38,27 @@ Before brain is set up neither a hook nor a tool call is recorded. On a brain ma
   records name it and no note in the index holds it. Anything that gives an agent or a person text
   from a run or a verdict must say which of its sources are archived, worked out when it is read,
   as `brain calls --json` does (the plain list says how many). Nothing else reads that text back yet.
-- `verdicts.db`, beside it: one row per reflex per hook, with what it picked and any label you
-  give it. The daemon drops a row with no label after 90 days.
+- `cache.db`, beside it, holds the verdicts: one row per reflex per hook, with what it read, what it
+  picked and any label you give it. The daemon drops a row with no label after 90 days.
 
 A tool call that was answered from a past session also names it, as `session:<id>`, beside the
 notes; the session's words are not kept in the run. `brain transcripts delete` purges the calls
 that named a session it deletes.
 
 Both files can be read by you alone, and neither is ever synced or sent. The usage report holds
-counts only and reads neither. To remove everything brain has recorded, delete the two files and
-their `-wal` and `-shm` neighbours, and `activity.db`, which keeps the gaps and the misses sessions
-reported, the unread asks and which asks brain showed to whom, by the ask's id
-and the session name, written at the read and dropped by the daemon after a week
-([usage.md](usage.md)). Your clients and hours are in `hours.db`, there too: each client's name, sites,
-contacts, projects and signs, and the hours counted, with a copy from each
-of the last seven days brain ran in `hours-copies`, and any record brain
-could not read set aside as `hours.db.unreadable-` and a number. To remove
-them, delete `hours-copies` and `hours.made` first, then `hours.db`, its
-neighbours and those set aside: while the copies are there, brain brings a
-missing `hours.db` back. While `config.toml` names `[hours] old_capture`, the
-daemon makes a new, empty `hours.db` at its next hourly count, so take that
-line out first.
+counts only, and reads no run and no verdict. To remove the runs, delete `traces.db` and its `-wal` and `-shm`
+neighbours. brain has no command that empties the verdicts, and `cache.db` also holds your search
+index and what past sessions said, so deleting it removes far more than these. What an earlier
+release kept in `verdicts.db` is in `legacy-pre-brain-db` too, and the `verdicts.db` left beside
+`traces.db` holds none of it: keep that one, which stops an earlier release from writing again. The gaps and the misses sessions reported, the unread asks and which
+asks brain showed to whom (by the ask's id and the session name, written at the read and dropped by
+the daemon after a week, [usage.md](usage.md)) are kept in `brain.db`, and so are your clients and
+hours: each client's name, sites, contacts, projects and signs, and the hours counted. `brain.db`
+is also brain's record of your notes, so deleting it removes far more than these, and copies of it
+from the last seven days brain ran are in `brain-copies`. `brain clients remove` takes a client off
+the list. What an earlier release kept in `hours.db`, `activity.db` and their copies is in
+`legacy-pre-brain-db`; keep the files of those names left beside `brain.db`, as with `verdicts.db`.
+Any record brain could not read is set aside as a file whose name holds `.unreadable-`.
 
 Each `new`, `join` or `watch` read of a room writes `room-readers/<hash>.read` in the data folder:
 when the reader last read, the room and the reader's name, so a post addressed to it can tell where

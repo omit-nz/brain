@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use anyhow::Context as _;
 use brain_note::holds_secret;
 use brain_platform::fs::{self, Privacy, wait_at_gate, write_atomic};
 use jiff::civil::Date;
@@ -20,6 +21,7 @@ use rusqlite::{
 use uuid::Uuid;
 
 pub use crate::db::Newer;
+use crate::db::clear_log;
 use crate::reindex::abort_at;
 use crate::rerank::{Reranker, best_first};
 use crate::search::passage;
@@ -367,9 +369,21 @@ impl Sessions {
         set_meta(&self.truth, "days", &days.clamp(least, most).to_string())
     }
 
-    pub fn set_agents(&mut self, agents: bool) -> anyhow::Result<()> {
-        self.fence(|tx| set_meta(tx, "agents", flag(agents)))?;
-        Ok(())
+    /// Unticking drops what agents said, from the words and every kept store.
+    pub fn set_agents(&mut self, agents: bool) -> anyhow::Result<Removed> {
+        self.fence(|tx| set_meta(tx, "agents", flag(agents)))
+    }
+
+    /// Setup's no. Where what agents said was never on, here or in an earlier release, there is
+    /// nothing to drop and no off to record: the switch was never said and no store holds a word
+    /// of an agent's. Where that cannot be told, the off is recorded, as it is for a switch off.
+    pub fn refuse_agents(&mut self) -> anyhow::Result<Removed> {
+        if meta(&self.truth, "agents")?.is_none()
+            && matches!(holds_agent_words(&self.conn, &self.data), Ok(false))
+        {
+            return Ok(Removed::default());
+        }
+        self.set_agents(false)
     }
 
     /// Every change to what keeps a session from being read. `brain.db`'s write lock is had
@@ -406,14 +420,15 @@ impl Sessions {
         if owed {
             log_kept = !clear_log(&self.conn)?;
             // A note stays until the kept files are done, so the next pass is owed again.
-            match scrub_kept(&self.data, &truth) {
-                Ok(()) => {
+            match scrub::tell(scrub_kept(&self.data, &truth), &truth, "main") {
+                Ok(_) => {
                     mark(&self.conn)?;
                     mirror_written(&self.data);
                 }
                 Err(e) => eprintln!("brain: {e:#}; it tries again at its next pass"),
             }
         }
+        truth.commit()?;
         Ok(Removed {
             exchanges,
             log_kept,
@@ -721,10 +736,16 @@ impl Sessions {
         }
         drop(held);
         // A copy held only in a kept store is refused and scrubbed by its records too.
-        if let Which::Session(session) = which
-            && let Err(e) = kept_records(&self.data, session, &mut records)
-        {
-            eprintln!("brain: {e:#}");
+        if let Which::Session(session) = which {
+            // Once the scrub has run there is nothing left to learn them from.
+            kept_records(&self.data, session, &mut records).context(
+                "nothing was deleted, because brain could not read something it keeps: close \
+                     whatever has it open, or let your account read it, then run this again. If it \
+                     still cannot be read, move it and any -wal, -shm or -journal beside it out of \
+                     brain's data folder and keep them; brain then deletes from the rest and leaves \
+                     those as they are, so they may still hold what was said in this session, and \
+                     so may a copy only they tell of",
+            )?;
         }
         let made = now.as_millisecond();
         let removed = self.fence(|tx| {
@@ -833,11 +854,6 @@ impl Sessions {
         skips(&self.truth)
     }
 
-    /// Drops what agents said.
-    pub fn drop_agents(&mut self) -> anyhow::Result<Removed> {
-        self.removal(|tx| ids(tx, "SELECT id FROM session_exchanges WHERE agent = ?1", [1]))
-    }
-
     /// Takes out the exchanges `chosen` names in one transaction, leaving no bytes of them.
     fn removal(
         &mut self,
@@ -858,11 +874,29 @@ impl Sessions {
 /// The names the word tables of a kept store have had.
 const PREFIXES: [&str; 2] = ["session_", ""];
 
+/// Whether a word an agent said is held, in `cache` or in a store set aside or archived.
+fn holds_agent_words(cache: &Connection, data: &Path) -> anyhow::Result<bool> {
+    let held = |conn: &Connection| -> rusqlite::Result<bool> {
+        for prefix in PREFIXES {
+            if !db::has_table(conn, &format!("{prefix}exchanges"))? {
+                continue;
+            }
+            let sql =
+                format!("SELECT EXISTS(SELECT 1 FROM {prefix}exchanges NOT INDEXED WHERE agent)");
+            if conn.query_row(&sql, [], |r| r.get(0))? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    };
+    Ok(held(cache)? || scrub::any_target(data, held)?)
+}
+
 /// Takes what `truth` fences out of the stores set aside and archived.
-fn scrub_kept(data: &Path, truth: &Connection) -> anyhow::Result<()> {
+fn scrub_kept(data: &Path, truth: &Connection) -> anyhow::Result<scrub::ScrubOutcome> {
     let refusals = Refusals::load(truth, Timestamp::MIN)?;
     if refusals.none(truth)? {
-        return Ok(());
+        return Ok(Default::default());
     }
     scrub::in_every_target(data, |conn| {
         let mut removed = 0;
@@ -872,8 +906,7 @@ fn scrub_kept(data: &Path, truth: &Connection) -> anyhow::Result<()> {
             }
         }
         Ok(removed)
-    })?;
-    Ok(())
+    })
 }
 
 /// Takes what `truth` fences out of the word tables of `conn` whose names start `prefix`, and
@@ -886,24 +919,25 @@ pub(crate) fn take_out(
     Ok(Refusals::load(truth, Timestamp::MIN)?.take_out(conn, truth, prefix)?)
 }
 
-/// Adds to `records` those of every exchange a kept store saw under `session`.
+/// Adds to `records` those of every exchange a kept store saw under `session`. It only reads,
+/// past every index.
 fn kept_records(data: &Path, session: &str, records: &mut BTreeSet<String>) -> anyhow::Result<()> {
-    scrub::in_every_target(data, |conn| {
+    scrub::read_every_target(data, |conn| {
         for prefix in PREFIXES {
             if !db::has_table(conn, &format!("{prefix}seen"))? {
                 continue;
             }
             let mut st = conn.prepare(&format!(
-                "SELECT r.record FROM {prefix}records r
-                 JOIN {prefix}seen s ON s.exchange = r.exchange WHERE s.session = ?1"
+                "SELECT r.record FROM {prefix}records AS r NOT INDEXED
+                 JOIN {prefix}seen AS s NOT INDEXED ON s.exchange = r.exchange
+                 WHERE s.session = ?1"
             ))?;
             for record in st.query_map([session], |r| r.get(0))? {
                 records.insert(record?);
             }
         }
-        Ok(0)
-    })?;
-    Ok(())
+        Ok(())
+    })
 }
 
 /// The word tables of `cache.db`, each before those that refer to it.
@@ -1361,6 +1395,8 @@ struct Refusals {
     oldest: Timestamp,
     skips: Vec<PathBuf>,
     days: Vec<(Date, Date, String)>,
+    /// Agents were unticked. Never ticked and a record that was lost say nothing.
+    unticked: bool,
 }
 
 impl Refusals {
@@ -1384,6 +1420,7 @@ impl Refusals {
             oldest,
             skips: skips(truth)?,
             days: ranges,
+            unticked: meta(truth, "agents")?.as_deref() == Some("0"),
         })
     }
 
@@ -1405,12 +1442,13 @@ impl Refusals {
             [],
             |r| r.get(0),
         )?;
-        Ok(!tombstoned && self.skips.is_empty())
+        Ok(!tombstoned && self.skips.is_empty() && !self.unticked)
     }
 
     fn refuse(&self, truth: &Connection, exchange: &Exchange) -> anyhow::Result<bool> {
         let records = exchange.records.iter().chain([&exchange.uuid]);
         Ok(exchange.at < self.oldest
+            || (self.unticked && exchange.agent)
             || self.fenced(
                 truth,
                 exchange.cwd.as_deref().unwrap_or_default(),
@@ -1465,11 +1503,12 @@ impl Refusals {
             [],
             |r| r.get(0),
         )? && self.skips.is_empty()
+            && !self.unticked
         {
             return Ok(out);
         }
         let mut st = conn.prepare(&format!(
-            "SELECT id, ifnull(cwd, ''), at, until, session FROM {prefix}exchanges"
+            "SELECT id, ifnull(cwd, ''), at, until, session, agent FROM {prefix}exchanges"
         ))?;
         let mut held = conn.prepare(&format!(
             "SELECT record FROM {prefix}records WHERE exchange = ?1"
@@ -1492,7 +1531,9 @@ impl Refusals {
                 .query_map([id], |r| r.get(0))?
                 .collect::<Result<Vec<String>, _>>()?;
             let cwd: String = row.get(1)?;
-            if self.fenced(truth, &cwd, (time(2)?, time(3)?), &sessions, &records)? {
+            if (self.unticked && row.get(5)?)
+                || self.fenced(truth, &cwd, (time(2)?, time(3)?), &sessions, &records)?
+            {
                 out.push(id);
             }
         }
@@ -1706,12 +1747,6 @@ fn remove(conn: &Connection, prefix: &str, ids: &[i64]) -> rusqlite::Result<usiz
         st.execute([id])?;
     }
     Ok(ids.len())
-}
-
-/// Folds the log into the store and empties it; false when another connection kept it.
-fn clear_log(conn: &Connection) -> anyhow::Result<bool> {
-    let busy: i64 = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
-    Ok(busy == 0)
 }
 
 #[cfg(test)]

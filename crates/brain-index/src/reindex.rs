@@ -488,7 +488,11 @@ impl Index {
                 .chain(unworded.iter().copied())
                 .collect();
             if !scrubbed.is_empty()
-                && let Err(e) = crate::scrub::confirmed_words(&self.data, &scrubbed)
+                && let Err(e) = crate::scrub::tell(
+                    crate::scrub::confirmed_words(&self.data, &scrubbed),
+                    &self.conn,
+                    "store",
+                )
             {
                 eprintln!("brain: could not finish scrubbing daily copies: {e:#}");
             }

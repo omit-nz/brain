@@ -671,10 +671,82 @@ fn agent_rows_give_no_title_and_drop_apart() {
         vec![ex("u1", "s1", 20, "glaze question")],
         vec![("s1".into(), "Glazes".into(), 0)],
     );
-    assert_eq!(t.s.drop_agents().unwrap().exchanges, 1);
+    assert_eq!(t.s.set_agents(false).unwrap().exchanges, 1);
     let left = t.find("glaze");
     assert_eq!(left.len(), 1);
     assert_eq!(left[0].title.as_deref(), Some("Glazes"));
+}
+
+fn said_by_agent(t: &mut Store) {
+    t.s.set_agents(true).unwrap();
+    let mut said = ex("a1", "s1", 20, "glaze briefing for an agent");
+    said.agent = true;
+    let read = Parsed {
+        exchanges: vec![said],
+        agents: true,
+        ..Parsed::default()
+    };
+    t.s.take_file(Path::new("agent.jsonl"), (1, 1), &read)
+        .unwrap();
+}
+
+#[test]
+fn the_cut_untick_child() {
+    if let Ok(data) = std::env::var("BRAIN_TEST_UNTICK_CRASH") {
+        let mut s = Sessions::open(Path::new(&data), at(28), "1").unwrap();
+        s.set_agents(false).unwrap();
+    }
+}
+
+/// The untick and the words it drops are two files, so a cut between them is finished by the
+/// next open and no later command.
+#[test]
+fn an_untick_cut_once_recorded_still_drops_what_agents_said() {
+    let mut t = Store::new();
+    t.take("a.jsonl", vec![ex("u1", "s1", 20, "glaze question")]);
+    said_by_agent(&mut t);
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["sessions::the_cut_untick_child", "--exact"])
+        .env("BRAIN_TEST_UNTICK_CRASH", t.path())
+        .env("BRAIN_TEST_ABORT_AT", "fence-committed")
+        .status()
+        .unwrap();
+    assert!(!status.success(), "the child did not stop at the gate");
+    assert_eq!(t.find("glaze").len(), 2, "cut too late");
+
+    let again = Sessions::open(&t.path(), at(28), "1").unwrap();
+
+    let left = again.search("glaze", 10, None, None).unwrap();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].text, "glaze question");
+}
+
+#[test]
+fn unticking_agents_takes_their_words_out_of_a_kept_store() {
+    let mut t = Store::new();
+    said_by_agent(&mut t);
+    let aside = t.path().join(ASIDE);
+    t.s.set_aside(&aside).unwrap();
+    let held = "SELECT count(*) FROM session_exchanges";
+    assert_eq!(count(&t.path(), ASIDE, held), 1);
+
+    t.s.set_agents(false).unwrap();
+
+    assert_eq!(count(&t.path(), ASIDE, held), 0);
+    assert!(!t.holds("briefing"));
+}
+
+/// A record that was lost says nothing of agents, which is not an untick.
+#[test]
+fn what_agents_said_stays_until_they_are_unticked() {
+    let mut t = Store::new();
+    let mut said = ex("a1", "s1", 20, "glaze briefing for an agent");
+    said.agent = true;
+    t.take("s1/agent.jsonl", vec![said]);
+
+    t.s.skip(Path::new("/elsewhere")).unwrap();
+
+    assert_eq!(t.find("glaze").len(), 1);
 }
 
 /// What agents said is read under one choice and written under the same, or not at all.
@@ -695,6 +767,26 @@ fn a_choice_about_agents_made_under_a_read_holds() {
         assert_eq!(t.s.read_state(Path::new("a.jsonl")).unwrap(), None);
         assert!(t.find("glaze").is_empty());
     }
+}
+
+/// A caller's exchange of an agent is refused once agents are unticked, as the next look over the
+/// words would drop it.
+#[test]
+fn an_agents_words_are_refused_once_agents_are_unticked() {
+    let mut t = Store::new();
+    t.s.set_agents(false).unwrap();
+    let mut said = ex("a1", "s1", 20, "glaze briefing for an agent");
+    said.agent = true;
+
+    let taken = t.take("s1/agent.jsonl", vec![said]);
+
+    assert_eq!(
+        taken,
+        Taken::Read {
+            stored: 0,
+            refused: 1
+        }
+    );
 }
 
 /// A file read again as it was leaves the full text index as it was.
@@ -1166,6 +1258,59 @@ fn a_kept_file_that_cannot_be_scrubbed_does_not_stop_a_delete() {
     fs::remove_file(&odd).unwrap();
     t.s.reconcile().unwrap();
     assert!(mirror_complete(t.dir.path()));
+}
+
+/// A delete an assistant asks for has no terminal to say it on, whether or not the scrub fails
+/// on another file.
+#[test]
+fn a_delete_that_cannot_reach_a_kept_file_leaves_a_notice() {
+    for another_fails in [false, true] {
+        let mut t = Store::new();
+        t.take("a.jsonl", vec![ex("u1", "s1", 20, "the qzvx7word shelf")]);
+        let archive = t.path().join(files::LEGACY_ARCHIVE);
+        fs::create_dir(&archive).unwrap();
+        fs::write(archive.join("odd.db"), "not a database ".repeat(400)).unwrap();
+        if another_fails {
+            Connection::open(archive.join("stray.db"))
+                .unwrap()
+                .execute_batch("CREATE TABLE exchanges(x); CREATE TABLE records(x)")
+                .unwrap();
+        }
+
+        t.s.delete(&Which::Session("s1".into()), &Default::default(), at(28))
+            .unwrap();
+
+        let told = count(
+            t.dir.path(),
+            files::BRAIN,
+            "SELECT count(*) FROM meta WHERE key = 'notice.unscrubbed' AND instr(value, 'odd.db')",
+        );
+        assert_eq!(told, 1, "another fails: {another_fails}");
+    }
+}
+
+/// Every delete looks over the kept files again, and one already named is not named twice.
+#[test]
+fn a_second_delete_does_not_name_the_same_kept_file_twice() {
+    let mut t = Store::new();
+    t.take("a.jsonl", vec![ex("u1", "s1", 20, "the qzvx7word shelf")]);
+    t.take("b.jsonl", vec![ex("u2", "s2", 21, "the kvmk9word shelf")]);
+    let archive = t.path().join(files::LEGACY_ARCHIVE);
+    fs::create_dir(&archive).unwrap();
+    fs::write(archive.join("odd.db"), "not a database ".repeat(400)).unwrap();
+
+    for session in ["s1", "s2"] {
+        t.s.delete(&Which::Session(session.into()), &Default::default(), at(28))
+            .unwrap();
+    }
+
+    let named = count(
+        t.dir.path(),
+        files::BRAIN,
+        "SELECT (length(value) - length(replace(value, 'odd.db', ''))) / length('odd.db')
+         FROM meta WHERE key = 'notice.unscrubbed'",
+    );
+    assert_eq!(named, 1);
 }
 
 /// A copy owed after a held search database is tried again while a kept file cannot be scrubbed.
@@ -1861,4 +2006,114 @@ fn the_session_folder_match_follows_the_gate() {
         brain_index::sessions::under("/Work/Clients/acme", std::path::Path::new("/work/clients")),
         brain_note::floor::floors_enabled()
     );
+}
+
+/// A store kept from before a rebuild is only read to find the records a session's exchanges
+/// held, so one another is writing still gives them up, and an index of it out of step with
+/// its rows hides none.
+#[test]
+fn a_kept_store_being_written_still_gives_up_its_records() {
+    let mut t = Store::new();
+    t.take("a.jsonl", vec![ex("u1", "s1", 20, "glaze shelf")]);
+    let archive = t.path().join(files::LEGACY_ARCHIVE);
+    fs::create_dir(&archive).unwrap();
+    let kept = archive.join(format!("{}.before-rebuild-1", files::TRANSCRIPTS));
+    let c = Connection::open(&kept).unwrap();
+    c.execute_batch(
+        "CREATE TABLE seen(exchange INTEGER, session TEXT);
+         CREATE TABLE records(exchange INTEGER, record TEXT);
+         INSERT INTO seen VALUES (7, 's1');
+         INSERT INTO records VALUES (7, 'r-kept');
+         CREATE INDEX seen_by_session ON seen(session);
+         CREATE TABLE bare(x); INSERT INTO bare VALUES ('other');
+         CREATE INDEX bare_x ON bare(x);
+         PRAGMA writable_schema = ON;
+         UPDATE sqlite_master SET rootpage =
+             (SELECT sum(rootpage) FROM sqlite_master WHERE name IN ('seen_by_session', 'bare_x'))
+             - rootpage
+         WHERE name IN ('seen_by_session', 'bare_x');",
+    )
+    .unwrap();
+    drop(c);
+    let writer = Connection::open(&kept).unwrap();
+    writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+
+    t.s.delete(&Which::Session("s1".into()), &Default::default(), at(28))
+        .unwrap();
+
+    drop(writer);
+    assert_eq!(
+        count(
+            &t.path(),
+            files::BRAIN,
+            "SELECT count(*) FROM session_tombstones WHERE kind = 'record' AND value = 'r-kept'"
+        ),
+        1
+    );
+}
+
+/// What a folder that cannot be listed holds is not known, so it is not taken for nothing.
+#[cfg(unix)]
+#[test]
+fn a_delete_that_cannot_list_a_kept_folder_deletes_nothing() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut t = Store::new();
+    t.take("a.jsonl", vec![ex("u1", "s1", 20, "glaze shelf")]);
+    let shut = t.path().join(files::LEGACY_ARCHIVE).join("older");
+    fs::create_dir_all(&shut).unwrap();
+    fs::set_permissions(&shut, fs::Permissions::from_mode(0o000)).unwrap();
+
+    let done =
+        t.s.delete(&Which::Session("s1".into()), &Default::default(), at(28));
+    fs::set_permissions(&shut, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let said = format!(
+        "{:#}",
+        done.expect_err("deleted past a folder it could not list")
+    );
+    assert!(said.contains("nothing was deleted"), "{said}");
+    assert!(said.contains(&shut.display().to_string()), "{said}");
+    assert_eq!(t.find("glaze").len(), 1);
+}
+
+/// A delete learns a session's records from the kept stores too. One it cannot read may hold a
+/// copy under another id, so nothing is deleted and nothing says it was.
+#[test]
+fn a_delete_that_cannot_read_a_kept_store_deletes_nothing() {
+    let mut t = Store::new();
+    t.take("a.jsonl", vec![ex("u1", "s1", 20, "glaze shelf")]);
+    let archive = t.path().join(files::LEGACY_ARCHIVE);
+    fs::create_dir(&archive).unwrap();
+    let kept = archive.join(format!("{}.1", files::TRANSCRIPTS));
+    let held = Connection::open(&kept).unwrap();
+    held.execute_batch(
+        "CREATE TABLE seen(exchange INTEGER, session TEXT);
+         CREATE TABLE records(exchange INTEGER, record TEXT);
+         PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE; COMMIT",
+    )
+    .unwrap();
+    let which = Which::Session("s1".into());
+
+    let done = t.s.delete(&which, &Default::default(), at(28));
+
+    let said = format!(
+        "{:#}",
+        done.expect_err("deleted over a store it could not read")
+    );
+    assert!(said.contains("nothing was deleted"), "{said}");
+    // What to do about it, and about which file.
+    let advice = "move it and any -wal, -shm or -journal beside it out of brain's data folder \
+                  and keep them";
+    assert!(said.contains(advice), "{said}");
+    assert!(
+        said.contains("may still hold what was said in this session"),
+        "{said}"
+    );
+    assert!(said.contains("so may a copy only they tell of"), "{said}");
+    assert!(!said.contains("remove it"), "{said}");
+    assert!(said.contains(&kept.display().to_string()), "{said}");
+    assert_eq!(t.find("glaze").len(), 1);
+    drop(held);
+    t.s.delete(&which, &Default::default(), at(28)).unwrap();
+    assert!(t.find("glaze").is_empty());
 }

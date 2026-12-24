@@ -6,7 +6,7 @@ use brain_platform::clock::{Clock, SystemClock};
 use brain_report::Event;
 use serde_json::{Value, json};
 
-use super::Home;
+use super::{Home, modelled};
 
 fn open_gaps(h: &Home) -> Vec<Value> {
     h.json(&["gaps", "--json"])["open"]
@@ -47,12 +47,7 @@ fn search_with_the_runtime_lists_only_what_answers() {
             .args(["search", "--json", "what is the capital of France"])
             .output()
             .unwrap();
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+        serde_json::from_str::<Value>(&modelled(out)).unwrap()
     };
     let missed = search();
     assert_eq!(missed["gap"], true, "{missed}");
@@ -90,12 +85,7 @@ fn a_one_word_search_with_the_runtime_lists_the_note_holding_it() {
         .args(["search", "--json", "meeting"])
         .output()
         .unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let found: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let found: Value = serde_json::from_str(&modelled(out)).unwrap();
     assert_eq!(found["gap"], false, "{found}");
     assert_eq!(found["hits"][0]["path"], "meeting.md", "{found}");
     assert!(open_gaps(&h).is_empty());
@@ -130,10 +120,7 @@ fn a_gap_names_the_closest_notes() {
         "# Orchard pruning\n\nPrune the apple trees in July while they are dormant.\n",
     );
     h.run(&["index"]);
-    let run = |args: &[&str]| {
-        let out = h.brain_with_runtime(&ort).args(args).output();
-        String::from_utf8(out.unwrap().stdout).unwrap()
-    };
+    let run = |args: &[&str]| modelled(h.brain_with_runtime(&ort).args(args).output().unwrap());
     let words = "orchard pruning frost spray diary harvest";
     let out = run(&["search", words]);
     assert!(
@@ -260,15 +247,7 @@ fn with_the_runtime_a_gap_is_filled_only_by_an_answer() {
         .expect("set ORT_DYLIB_PATH (scripts/fetch-ort.sh); CI does");
     let h = Home::new();
     h.init();
-    let run = |args: &[&str]| {
-        let out = h.brain_with_runtime(&ort).args(args).output().unwrap();
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        String::from_utf8_lossy(&out.stdout).to_string()
-    };
+    let run = |args: &[&str]| modelled(h.brain_with_runtime(&ort).args(args).output().unwrap());
     h.put(
         "recipe.md",
         "French toast: bread soaked in eggs and milk, fried in butter, a breakfast in France.\n",

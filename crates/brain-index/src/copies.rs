@@ -2,6 +2,7 @@
 //! shared by brain's durable record files.
 
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
@@ -31,10 +32,10 @@ pub enum Restored {
 }
 
 /// A daily copy, named `<number>.<day>.db`.
-struct Daily {
+pub(crate) struct Daily {
     number: u64,
     day: Date,
-    path: PathBuf,
+    pub(crate) path: PathBuf,
 }
 
 /// Whether `dir` holds at least one entry.
@@ -80,7 +81,7 @@ pub fn copy_today(
 const GATE: &str = "BRAIN_TEST_COPY_GATE";
 
 /// The copies in `dir`, the highest number first; none when there is no such folder.
-fn list(dir: &Path) -> anyhow::Result<Vec<Daily>> {
+pub(crate) fn list(dir: &Path) -> anyhow::Result<Vec<Daily>> {
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -103,10 +104,10 @@ fn list(dir: &Path) -> anyhow::Result<Vec<Daily>> {
 }
 
 fn aside_prefix(file: &str) -> String {
-    format!("{file}.unreadable-")
+    format!("{file}{}", files::UNREADABLE)
 }
 
-/// Renames a database SQLite cannot read whole, with its `-wal` and `-shm`, to a name of its own,
+/// Renames a database SQLite cannot read whole, with its logs, to a name of its own,
 /// so a copy can take its place and nothing of it is lost.
 pub fn move_unreadable_aside(data: &Path, file: &str, now: Timestamp) -> anyhow::Result<()> {
     if unreadable(&data.join(file)) {
@@ -115,15 +116,15 @@ pub fn move_unreadable_aside(data: &Path, file: &str, now: Timestamp) -> anyhow:
     Ok(())
 }
 
-/// Renames `file` in `data`, with its `-wal` and `-shm`, to a set-aside name of its own, whatever
-/// it holds. Where it went, or `None` when none of the three was there.
+/// Renames `file` in `data`, with its `-wal`, `-shm` and `-journal`, to a set-aside name of its
+/// own, whatever it holds. Where it went, or `None` when none of them was there.
 pub fn move_aside_existing(
     data: &Path,
     file: &str,
     now: Timestamp,
 ) -> anyhow::Result<Option<PathBuf>> {
     // The logs go first: a log left beside a missing database is deleted when another takes its place.
-    const ENDS: [&str; 3] = ["-wal", "-shm", ""];
+    const ENDS: [&str; 4] = ["-wal", "-shm", "-journal", ""];
     let prefix = aside_prefix(file);
     let mut second = now.as_second();
     let name = loop {
@@ -179,6 +180,17 @@ pub fn set_aside(data: &Path, file: &str) -> Vec<String> {
     names
 }
 
+/// Whether anything of `file` is set aside in `data`, a log that had no file to go with included.
+pub fn left_aside(data: &Path, file: &str) -> io::Result<bool> {
+    let prefix = aside_prefix(file);
+    for entry in fs::read_dir(data)? {
+        if entry?.file_name().to_string_lossy().starts_with(&prefix) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Puts the highest numbered copy in `spec.dir` that reads whole in place of `spec.file`, migrated
 /// to each of `migrations` in turn beside the target and never inside `spec.dir`, running
 /// `after_migrate` before sealing. Each open is closed before the next, since Windows cannot
@@ -218,11 +230,20 @@ pub fn restore(
     Ok(Restored::Fresh)
 }
 
-/// A copy opened to read, when SQLite finds it whole.
+/// A copy opened to read, when SQLite finds it whole. One cut to nothing is not: SQLite reads an
+/// empty file as a whole database with no tables.
 pub(crate) fn whole(path: &Path) -> Option<Connection> {
+    if empty(path) {
+        return None;
+    }
     let conn = db::open_read_only(path).ok()??;
     let check: String = conn
         .query_row("PRAGMA integrity_check", [], |r| r.get(0))
         .ok()?;
     (check == "ok").then_some(conn)
+}
+
+/// Whether `path` is a file with nothing in it, as a write cut short can leave a copy.
+pub(crate) fn empty(path: &Path) -> bool {
+    fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() == 0)
 }

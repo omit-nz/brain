@@ -632,7 +632,8 @@ fn delete(
             format!("session:{}", escape(&id))
         })
         .collect();
-    brain_reflex::purge(&dirs.data, &named.into_iter().collect::<Vec<_>>())
+    let purged = brain_reflex::purge(&dirs.data, &named.into_iter().collect::<Vec<_>>());
+    brain_index::scrub::tell_in(&dirs.data, purged)
         .context("deleted, but the calls that named it could not be purged from the traces")?;
     // What a hook kept for a session that is gone: that it runs, what it follows, what it staged.
     for id in all.sessions.iter().chain(&args.session) {
@@ -777,7 +778,8 @@ pub fn choose(
     match choices.agents {
         // Ticked already: nothing new to read the files again for.
         Some(cli::Switch::On) if store.settings()?.agents => {}
-        Some(switch) => log_kept |= switch_agents(&mut store, switch)?.log_kept,
+        Some(cli::Switch::On) => log_kept |= switch_agents(&mut store, cli::Switch::On)?.log_kept,
+        Some(cli::Switch::Off) => log_kept |= store.refuse_agents()?.log_kept,
         None => {}
     }
     match choices.switch {
@@ -825,10 +827,7 @@ fn switch_agents(store: &mut Sessions, switch: cli::Switch) -> anyhow::Result<Re
             store.forget_reads()?;
             Ok(Removed::default())
         }
-        cli::Switch::Off => {
-            store.set_agents(false)?;
-            store.drop_agents()
-        }
+        cli::Switch::Off => store.set_agents(false),
     }
 }
 

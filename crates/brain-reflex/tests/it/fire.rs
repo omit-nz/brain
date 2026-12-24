@@ -609,6 +609,59 @@ fn a_verdict_store_that_cannot_be_purged_still_purges_the_traces() {
     assert_eq!(home.runs().len(), 0);
 }
 
+/// The caller tells the person what a kept copy could not give up, so it is handed back however
+/// the purge ends: whole, or failed on a kept copy or on the live verdicts.
+#[test]
+fn a_purge_hands_back_what_it_could_not_reach_whatever_else_fails() {
+    for fails in ["nothing", "a kept copy", "the live verdicts"] {
+        let home = Home::temp();
+        let env = home.env();
+        let payload = home.payload("s-1", "alpha\n");
+        fire(Point::Prompt, payload, &[], &[SHADOW], &env).unwrap();
+        let archive = env.data.join(files::LEGACY_ARCHIVE);
+        std::fs::create_dir(&archive).unwrap();
+        std::fs::write(archive.join("odd.db"), "not a database ".repeat(400)).unwrap();
+        let (path, breaks) = match fails {
+            "a kept copy" => (archive.join("stray.db"), "CREATE TABLE verdict_sources(x)"),
+            "the live verdicts" => (
+                env.data.join(files::CACHE),
+                "CREATE TRIGGER no BEFORE DELETE ON reflex_verdicts BEGIN SELECT RAISE(ABORT, 'no'); END",
+            ),
+            _ => (env.data.join(files::CACHE), ""),
+        };
+        rusqlite::Connection::open(path)
+            .unwrap()
+            .execute_batch(breaks)
+            .unwrap();
+
+        let done = brain_reflex::purge(&env.data, &["session:s-1".to_string()]);
+
+        assert_eq!(done.is_err(), fails != "nothing", "{fails}: {done:?}");
+        let warnings = brain_index::scrub::warnings(&done);
+        assert!(
+            warnings.iter().any(|w| w.contains("odd.db")),
+            "{fails}: {warnings:?}"
+        );
+    }
+}
+
+/// The first failure is the one returned: a kept copy's, not the trace store's after it.
+#[test]
+fn a_purge_that_fails_twice_returns_the_kept_copys_failure() {
+    let data = tempfile::tempdir().unwrap();
+    let archive = data.path().join(files::LEGACY_ARCHIVE);
+    std::fs::create_dir(&archive).unwrap();
+    rusqlite::Connection::open(archive.join("stray.db"))
+        .unwrap()
+        .execute_batch("CREATE TABLE verdict_sources(x)")
+        .unwrap();
+    std::fs::write(data.path().join(TRACES), "not a database ".repeat(400)).unwrap();
+
+    let e = brain_reflex::purge(data.path(), &["session:s-1".to_string()]).unwrap_err();
+
+    assert!(format!("{e:#}").contains("stray.db"), "{e:#}");
+}
+
 /// A purge runs in the daemon, which has no hook's budget to keep.
 #[test]
 fn a_purge_waits_for_a_writer() {
@@ -625,4 +678,19 @@ fn a_purge_waits_for_a_writer() {
     brain_reflex::purge(&env.data, &["session:s-1".to_string()]).unwrap();
     held.join().unwrap();
     assert_eq!(home.verdicts().rows().unwrap(), []);
+}
+
+/// A purge that waits on brain bringing its caches up to date says so in a way its callers can
+/// tell, as the store it could not open said it.
+#[test]
+fn a_purge_before_the_caches_are_made_says_brain_is_updating() {
+    let data = tempfile::tempdir().unwrap();
+    std::fs::write(data.path().join(files::BRAIN_MADE), "").unwrap();
+
+    let err = brain_reflex::purge(data.path(), &["note:n1".to_string()]).unwrap_err();
+
+    assert!(
+        err.chain().any(|c| c.is::<brain_index::store::Updating>()),
+        "{err:#}"
+    );
 }

@@ -24,6 +24,7 @@ unicode-general-category = "1"
 unicode-normalization = "0.1"
 tokenizers.workspace = true
 uuid.workspace = true
+zeroize = "1"
 
 [build-dependencies]
 sha2.workspace = true
@@ -31,7 +32,8 @@ sha2.workspace = true
 [dev-dependencies]
 cpu-time = "1"
 ll-core.workspace = true
-rusqlite.workspace = true
+memmap2.workspace = true
+rusqlite = { workspace = true, features = ["limits"] }
 tempfile.workspace = true
 
 [[test]]
