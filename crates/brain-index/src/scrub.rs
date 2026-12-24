@@ -36,8 +36,29 @@ pub struct ScrubOutcome {
     pub skipped_unreadable: usize,
     /// What the person is told of each, one line apiece.
     pub warnings: Vec<String>,
-    /// Those of them that may hold words said in past sessions.
+    /// Those of them that may hold what was to be taken out.
     pub unread: Vec<PathBuf>,
+}
+
+pub(crate) const REMOVE: &str =
+    "Remove that file, and any beside it named the same with -wal, -shm or -journal";
+
+impl ScrubOutcome {
+    /// Fails when a file that could not be read may still hold what was to be taken out: any but
+    /// one brain names for a record in `never_held`, which did not keep such a thing.
+    pub fn all_read(&self, never_held: &[&str]) -> anyhow::Result<()> {
+        let unread: Vec<String> = self
+            .unread
+            .iter()
+            .filter(|path| !named_as(path, never_held))
+            .map(|path| {
+                let path = path.display();
+                format!("{path} cannot be read and may still hold what was deleted. {REMOVE}")
+            })
+            .collect();
+        ensure!(unread.is_empty(), unread.join("; "));
+        Ok(())
+    }
 }
 
 /// How the names of past sessions' stores begin: `transcripts.db`, and those `reset` set aside.
@@ -103,8 +124,19 @@ pub(crate) fn kept_sessions(data: &Path) -> anyhow::Result<Vec<PathBuf>> {
     Ok(found.into_iter().map(|(path, _)| path).collect())
 }
 
-/// Whether the file at `path`, which SQLite may not be able to read, may hold words said in past
-/// sessions: a database, or one named for them, with something in it or in a log of it.
+/// Whether `path`, or the folder it is in, is named for one of `records`.
+fn named_as(path: &Path, records: &[&str]) -> bool {
+    [Some(path), path.parent()]
+        .into_iter()
+        .filter_map(|path| path?.file_name())
+        .any(|name| {
+            let name = name.to_string_lossy();
+            records.iter().any(|record| name.starts_with(record))
+        })
+}
+
+/// Whether the file at `path`, which SQLite may not be able to read, may hold what a record kept:
+/// a database, or one brain names for a record, with something in it or in a log of it.
 pub(crate) fn may_hold_words(path: &Path) -> bool {
     let empty = |end| match fs::metadata(beside(path, end)) {
         Ok(found) => found.len() == 0,
@@ -112,7 +144,7 @@ pub(crate) fn may_hold_words(path: &Path) -> bool {
     };
     // `-shm` holds no page.
     !["", "-wal", "-journal"].into_iter().all(empty)
-        && (named_for_sessions(path) || is_database(path))
+        && (named_as(path, &RECORDS) || is_database(path))
 }
 
 pub(crate) fn named_for_sessions(path: &Path) -> bool {
