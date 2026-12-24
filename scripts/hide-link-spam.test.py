@@ -283,7 +283,7 @@ expect("a mail address", "keep", p(a("mailto:ana@example.com", "ana@example.com"
 hide("a www. host", "http://www.example.com")
 keep("an upload at the older host", "https://user-images.githubusercontent.com/1/2-a.png")
 for attached in ("fix.zip", "Setup.EXE", "fix%2Ezip", "logs.tar.gz", "fix.%5Aip", "fix.zip/",
-                 "fix.zip%2F", "fix.zip%20", "fix.zip.", "fix.zip%00", "run.py", "run.hta"):
+                 "fix.zip%2F", "fix.zip%20", "fix.zip%09", "fix.zip%0A", "fix.zip%0d%2F", "fix.zip.", "fix.zip%00", "run.py", "run.hta"):
     hide(f"an attached {attached}", f"https://github.com/user-attachments/files/12/{attached}")
 for attached in ("run.log", "notes.txt", "shot.png", "clip.mp4"):
     keep(f"an attached {attached}", f"https://github.com/user-attachments/files/12/{attached}")
@@ -365,6 +365,7 @@ hide("another owner's upload", "https://github.com/cy/brain/assets/1/1b2c-3d")
 hide("an owner alone", "https://github.com/ana")
 hide("another user's attachments", "https://github.com/cy/user-attachments/assets/1")
 hide("the attachments' name alone", "https://github.com/user-attachments")
+hide("the attachments' name and a slash", "https://github.com/user-attachments/")
 
 for page in ("issues/../../../cy/x", "issues/%2e%2E/x", "issues/.%2E/../x", "issues/x%2f..%2fy",
              "issues/x%5c..%5cy", "issues/x\\..\\..\\..", "issues/http://localhost/../../../../../cy/x",

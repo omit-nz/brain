@@ -94,8 +94,8 @@ def ours(path, repo):
     lower = [part.lower() for part in path]
     if lower[:1] == ["user-attachments"]:
         # The name as a server may read it: decoded, and without what can trail it.
-        named = unquote("/".join(lower)).lower().replace("\\", "/").rstrip("/. \0")
-        return len(lower) > 1 and not named.endswith(PROGRAMS)
+        named = unquote("/".join(lower)).lower().replace("\\", "/").rstrip("/." + ENDS)
+        return "/" in named and not named.endswith(PROGRAMS)
     owner, name = repo.lower().split("/")
     if len(lower) < 2 or lower[0] != owner:
         return False
