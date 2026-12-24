@@ -2,7 +2,7 @@
 
 use std::sync::atomic::Ordering;
 
-use brain_platform::gui::{App, Step};
+use brain_platform::gui::{App, Face, Step};
 use brain_tray::{Controller, FLASH, LIMIT, Tray};
 
 use super::shortcut::{until, wait};
@@ -23,13 +23,7 @@ fn a_line_clicked_again_on_the_old_menu_runs_once() {
     // Once the menu after "stop" is being read, the one after "screen off" was sent. Nothing
     // ticks, so it is not taken.
     for (line, reads) in [("screen off", 2), ("stop", 3)] {
-        tray.clicked(&words(line));
-        let ran = || brain.ran.lock().unwrap().contains(&line.to_string());
-        wait(&mut tray, "the line did not run", |_| ran().then_some(()));
-        let read = || brain.reads.load(Ordering::Relaxed) == reads;
-        wait(&mut tray, "the menu was not read again", |_| {
-            read().then_some(())
-        });
+        ran_and_read(brain, &mut tray, line, reads);
     }
     tray.clicked(&words("screen off"));
     tray.clicked(&words("tray off"));
@@ -39,6 +33,53 @@ fn a_line_clicked_again_on_the_old_menu_runs_once() {
         *brain.ran.lock().unwrap(),
         ["screen off", "stop", "tray off"]
     );
+}
+
+/// Clicks `line` and waits until it ran and the menu began to be read for the `reads`th time, by
+/// which the menu before that read was sent.
+#[track_caller]
+fn ran_and_read(brain: &Stub, tray: &mut Tray, line: &str, reads: usize) {
+    tray.clicked(&words(line));
+    let ran = || brain.ran.lock().unwrap().contains(&line.to_string());
+    wait(tray, "the line did not run", |_| ran().then_some(()));
+    let read = || brain.reads.load(Ordering::Relaxed) == reads;
+    wait(tray, "the menu was not read again", |_| {
+        read().then_some(())
+    });
+}
+
+/// A mark's answer takes a tick of its own, and the menu behind it is not yet on screen.
+#[test]
+fn a_line_clicked_again_before_its_menu_is_taken_runs_once() {
+    let (brain, mut tray) = shown(stub("on\n"));
+    ran_and_read(brain, &mut tray, "screen off", 2);
+    ran_and_read(brain, &mut tray, "screen mark", 3);
+    assert!(matches!(tray.tick(), Step::Face(Face::Tick)));
+    tray.clicked(&words("screen off"));
+    tray.clicked(&words("tray off"));
+    until(&mut tray, |step| matches!(step, Step::Quit));
+    settle();
+    assert_eq!(
+        *brain.ran.lock().unwrap(),
+        ["screen off", "screen mark", "tray off"]
+    );
+}
+
+/// Several menus may arrive before one is shown, and each answers for its own clicks.
+#[test]
+fn a_click_answered_by_a_menu_never_shown_runs_again() {
+    let (brain, mut tray) = shown(stub("on\n"));
+    let pause = "screen pause --for 1h";
+    let lines = [pause, "stop", "screen never --front-app"];
+    for (line, reads) in lines.into_iter().zip(2..) {
+        ran_and_read(brain, &mut tray, line, reads);
+    }
+    tray.tick();
+    tray.clicked(&words(pause));
+    wait(&mut tray, "the pause did not run again", |_| {
+        let ran = brain.ran.lock().unwrap();
+        (ran.iter().filter(|line| *line == pause).count() == 2).then_some(())
+    });
 }
 
 #[test]

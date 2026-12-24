@@ -69,8 +69,10 @@ enum Update {
 /// menu and the host are asked for on others, so none holds up the icon or another click.
 pub struct Tray {
     run: Box<dyn Fn(Arc<[String]>) + Send>,
-    /// The clicks whose own menu has not been taken, and whose line every menu since offers.
+    /// The clicks whose own menu has not been taken, and whose line every menu taken since offers.
     running: Vec<Arc<[String]>>,
+    /// The clicks that ran before the menus read since the last one taken.
+    finished: Vec<Arc<[String]>>,
     updates: Receiver<Update>,
     /// Dropped with the tray, which ends the host's thread.
     _watching: Sender<()>,
@@ -143,6 +145,7 @@ impl Tray {
         Tray {
             run: Box::new(run),
             running: Vec::new(),
+            finished: Vec::new(),
             updates,
             _watching: watching,
             shown,
@@ -223,9 +226,7 @@ impl App for Tray {
         while let Ok(update) = self.updates.try_recv() {
             match update {
                 Update::Menu(menu, ran) => {
-                    let done = |line: &Arc<_>| ran.iter().any(|click| Arc::ptr_eq(click, line));
-                    self.running
-                        .retain(|line| !done(line) && menu::offers(&menu, line));
+                    self.finished.extend(ran);
                     self.unshown = Some(menu);
                 }
                 // One cross among them is what the icon says.
@@ -254,6 +255,12 @@ impl App for Tray {
         let Some(menu) = self.unshown.take() else {
             return Step::Stay;
         };
+        // Only now: until this menu is taken a person has the old one, and a click there of a
+        // line that has run is the same wish.
+        let finished = std::mem::take(&mut self.finished);
+        let done = |line: &Arc<_>| finished.iter().any(|click| Arc::ptr_eq(click, line));
+        self.running
+            .retain(|line| !done(line) && menu::offers(&menu, line));
         // Only now: a shortcut newly wanted turns this step into a menu, and would lose a Quit.
         let mark = |e: &Entry| matches!(e, Entry::Item { args, .. } if marks(args));
         self.can_mark = menu.iter().any(mark);
