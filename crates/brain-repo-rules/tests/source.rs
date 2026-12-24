@@ -1363,6 +1363,10 @@ fn without_comments(text: &str) -> String {
 fn hyper_clients(sources: &[Source]) -> Vec<String> {
     let reaches = |text: &str, krate: &str| {
         let grouped = text.match_indices(&format!("{krate}::{{")).any(|(at, _)| {
+            // `foo_hyper::{` is another crate's.
+            if text[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_') {
+                return false;
+            }
             let group = text[at..].split(';').next().unwrap_or_default();
             ["client", "self as", "*"].iter().any(|n| names(group, n))
         });
@@ -1380,6 +1384,8 @@ fn hyper_clients(sources: &[Source]) -> Vec<String> {
             for (spaced, tight) in [(" ::", "::"), (":: ", "::")] {
                 text = text.replace(spaced, tight);
             }
+            // A raw identifier names the same module.
+            text = text.replace("r#", "");
             reaches(&text, "hyper") || reaches(&text, "hyper_util")
         })
         .map(|s| format!("{}: reaches a hyper client", s.path))
@@ -1393,6 +1399,7 @@ fn no_source_reaches_a_hyper_client() {
     for reaching in [
         "let c = hyper::client::conn::http1::handshake(io).await?;",
         "use hyper_util::client::legacy::Client;",
+        "use hyper_util::r#client::legacy::Client;",
         "use ::hyper ::\n    client::conn;",
         "use hyper::{\n    Method,\n    client::conn::http1,\n};",
         "use hyper_util::{rt::{TokioIo, TokioTimer}, client::legacy::Client};",
@@ -1408,7 +1415,7 @@ fn no_source_reaches_a_hyper_client() {
     ] {
         assert_eq!(hyper_clients(&planted(reaching)).len(), 1, "{reaching}");
     }
-    let fine = "use hyper::{Method, body::Bytes};\nuse hyper_util::rt::{TokioIo, TokioTimer};\nhyper::server::conn::http1::Builder::new();\nlet client = other::client::new();";
+    let fine = "use hyper::{Method, body::Bytes};\nuse hyper_util::rt::{TokioIo, TokioTimer};\nhyper::server::conn::http1::Builder::new();\nlet client = other::client::new();\nuse foo_hyper::{client};";
     assert_eq!(hyper_clients(&planted(fine)), Vec::<String>::new());
     let said =
         "/// Built on hyper as a server only.\n    //! Never hyper::client.\n// Nor hyper_util::*.";

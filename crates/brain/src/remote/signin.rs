@@ -93,7 +93,7 @@ fn page(status: StatusCode, inner: &str, to: &[String]) -> Response<Body> {
     h.insert(
         header::CONTENT_SECURITY_POLICY,
         HeaderValue::from_str(&format!(
-            "default-src 'none'; style-src 'unsafe-inline'; form-action {form_action}; frame-ancestors 'none'"
+            "default-src 'none'; style-src 'unsafe-inline'; form-action {form_action}; frame-ancestors 'none'; base-uri 'none'"
         ))
         .expect("an origin is ascii"),
     );
@@ -486,7 +486,8 @@ mod tests {
         );
     }
 
-    fn app() -> App {
+    /// The folder comes back too: `App` holds paths into it.
+    fn app() -> (App, tempfile::TempDir) {
         let home = tempfile::tempdir().unwrap();
         let dirs = Dirs {
             config: home.path().join("config"),
@@ -497,7 +498,7 @@ mod tests {
         crate::usage::make(&dirs.data);
         let clock = Box::new(SystemClock);
         let mcp = mcp::Remote::new(&dirs, clock, false, Vec::new(), Vec::new()).unwrap();
-        App {
+        let app = App {
             base: "https://brain.example".into(),
             resource: "https://brain.example/mcp".into(),
             hosts: Vec::new(),
@@ -506,14 +507,15 @@ mod tests {
             writes: false,
             auth: Mutex::new(Auth::new(Time::now())),
             mcp,
-        }
+        };
+        (app, home)
     }
 
     /// The page is written from what `asked` read, so a registration that takes the app's place
     /// between the two cannot break it.
     #[test]
     fn a_page_for_an_app_pushed_out_since_it_was_checked_is_still_written() {
-        let app = app();
+        let (app, _home) = app();
         let id = (app.auth())
             .register("Claude".into(), app.redirects.clone(), Instant::now())
             .unwrap();
@@ -536,7 +538,7 @@ mod tests {
     /// not as bad metadata.
     #[test]
     fn a_registration_past_a_full_table_of_signed_in_apps_is_unavailable() {
-        let app = app();
+        let (app, _home) = app();
         let body = json!({"redirect_uris": [CLAUDE_CALLBACK]}).to_string();
         let verifier = "v".repeat(43);
         let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));

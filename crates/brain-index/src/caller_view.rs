@@ -143,7 +143,7 @@ impl Index {
         Ok(())
     }
 
-    /// Whether a note is indexed from the bytes `hash` is of, left out or not.
+    /// Whether the note at `path` is indexed from the bytes `hash` is of, left out or not.
     pub fn has_read(&self, path: &str, hash: &[u8]) -> anyhow::Result<bool> {
         let mut st = self
             .conn

@@ -47,7 +47,7 @@ If brain is killed or crashes, or your `tailscale` command is a script around th
 
 Any tunnel you run that serves `https://<your name>` on port 443 and forwards to `http://127.0.0.1:8787` works: `brain remote on --url https://<your name>`. With Cloudflare Tunnel or ngrok, that company can read what passes, your notes in the replies included; with Tailscale Funnel no one in between can. A Cloudflare rule that blocks AI bots also blocks Claude.
 
-`--port` picks another local port; with `--tailscale` the system picks one unless you do. To sign in another app, `--allow-redirect <its sign-in callback>`, an https address in plain ASCII with a host name (a full IPv4 address if it ends in a number; a browser takes no IPv6 address here), a port from 1 to 65535 with no leading zero if it names one, and only the characters a URI path takes (a `%` only before two hex digits), with no user name, query, `#`, `;`, comma or single quote.
+`--port` picks another local port; with `--tailscale` the system picks one unless you do. To sign in another app, `--allow-redirect <its sign-in callback>`, an https address in plain ASCII with a host name (a full IPv4 address if it ends in a number; a browser takes no IPv6 address here), a port from 1 to 65535 with no leading zero if it names one, and only the characters a URI path takes (a `%` only before two hex digits), with no user name, query, `#`, `;`, comma or single quote. An app calls brain from its own servers: brain answers no CORS preflight, so one that runs only in a browser cannot sign in.
 
 ## Limits
 
