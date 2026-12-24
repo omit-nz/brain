@@ -446,8 +446,12 @@ pub(crate) fn first_text(row: &rusqlite::Row<'_>) -> rusqlite::Result<String> {
 
 /// A database another release wrote, opened to read only: `None` when it is not there.
 pub fn open_read_only(path: &Path) -> anyhow::Result<Option<Connection>> {
-    if !path.is_file() {
-        return Ok(None);
+    match std::fs::metadata(path) {
+        Ok(found) if found.is_file() => {}
+        Ok(_) => return Ok(None),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        // It may hold anything.
+        Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
     }
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     opened(open_file(path, flags), path).map(Some)

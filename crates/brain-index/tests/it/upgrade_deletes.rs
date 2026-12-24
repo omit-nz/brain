@@ -570,29 +570,35 @@ fn an_upgrade_names_the_kept_copy_it_cannot_take_words_out_of_and_goes_on() {
     );
 }
 
-/// A folder brain cannot list, or a folder in one it cannot look into, may hold what is to go.
+/// A folder brain cannot list or look into, the data folder itself too, may hold what is to go.
 #[cfg(unix)]
 #[test]
 fn a_removal_names_a_folder_it_cannot_look_into() {
     use std::os::unix::fs::PermissionsExt;
-    let archived = format!("{}/older", files::LEGACY_ARCHIVE);
+    let older = format!("{}/older", files::LEGACY_ARCHIVE);
     for (made, closed, mode) in [
-        (
-            files::BRAIN_COPIES.to_string(),
-            files::BRAIN_COPIES.to_string(),
-            0o000,
-        ),
-        (format!("{archived}/inner"), archived.clone(), 0o400),
+        (files::BRAIN_COPIES.to_string(), files::BRAIN_COPIES, 0o000),
+        (format!("{older}/inner"), older.as_str(), 0o400),
+        (format!("{older}/store.db"), older.as_str(), 0o400),
+        ("inner".to_string(), "", 0o100),
     ] {
         let data = tempfile::tempdir().unwrap();
-        fs::create_dir_all(data.path().join(made)).unwrap();
+        let made = data.path().join(made);
+        if made.extension().is_some() {
+            fs::create_dir_all(made.parent().unwrap()).unwrap();
+            fs::write(&made, "").unwrap();
+        } else {
+            fs::create_dir_all(&made).unwrap();
+        }
         let closed = data.path().join(closed);
         fs::set_permissions(&closed, fs::Permissions::from_mode(mode)).unwrap();
 
         let done = scrub::confirmed_words(data.path(), &[Uuid::now_v7()]);
+        let read = scrub::read_every_target(data.path(), |_| Ok(()));
 
         fs::set_permissions(&closed, fs::Permissions::from_mode(0o700)).unwrap();
-        assert!(done.is_err(), "{}: {done:?}", closed.display());
+        assert!(done.is_err(), "{}: {done:?}", made.display());
+        assert!(read.is_err(), "{}", made.display());
     }
 }
 

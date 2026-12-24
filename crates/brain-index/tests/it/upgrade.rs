@@ -2437,6 +2437,32 @@ fn a_lost_record_is_said_with_what_brought_it_back() {
     }
 }
 
+/// What was left of a lost record is kept with its logs, so the notice speaks of files.
+#[test]
+fn a_lost_record_that_left_something_says_which_files_were_kept() {
+    let f = Fixture::new();
+    released(&f, "0.9.0");
+    daily_copy(&f, files::HOURS, files::HOURS_COPIES, 3);
+    fs::write(data_file(&f, files::HOURS_MADE), "").unwrap();
+    lose(&f, files::HOURS);
+    fs::write(data_file(&f, files::HOURS), "not a database ".repeat(400)).unwrap();
+
+    start(&f);
+
+    let said = brain_column(
+        &f,
+        &format!(
+            "SELECT value FROM meta WHERE key = 'notice.{}'",
+            store::HOURS_RESTORED
+        ),
+    );
+    let said = said.first().cloned().unwrap_or_default();
+    assert!(
+        said.contains("files whose names start hours.db.unreadable-"),
+        "{said:?}"
+    );
+}
+
 /// A start cut once the restored copy is in place has no other word of the loss than its mark.
 #[test]
 fn a_restore_cut_once_the_copy_is_in_place_still_says_what_came_back() {

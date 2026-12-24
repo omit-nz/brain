@@ -1542,7 +1542,7 @@ fn say_restored(conn: &Connection, data: &Path, file: &str) -> anyhow::Result<()
         String::new()
     } else {
         format!(
-            " Whatever was left of it brain kept in its data folder, as a file whose name starts \
+            " Whatever was left of it brain kept in its data folder, as files whose names start \
              {file}.unreadable-."
         )
     };

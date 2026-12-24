@@ -2109,6 +2109,7 @@ fn a_delete_that_cannot_read_a_kept_store_deletes_nothing() {
         said.contains("may still hold what was said in this session"),
         "{said}"
     );
+    assert!(said.contains("so may a copy only they tell of"), "{said}");
     assert!(!said.contains("remove it"), "{said}");
     assert!(said.contains(&kept.display().to_string()), "{said}");
     assert_eq!(t.find("glaze").len(), 1);

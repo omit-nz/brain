@@ -8,7 +8,6 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, ensure};
-use brain_platform::fs::is_folder;
 use rusqlite::{Connection, ErrorCode, Transaction, TransactionBehavior};
 use uuid::Uuid;
 
@@ -99,15 +98,25 @@ fn after_telling(
 /// again, while a store set aside or archived is kept. No link is followed, and logs, markers and
 /// temporary files are not targets.
 pub fn walk_sqlite_targets(data: &Path) -> Vec<(PathBuf, bool)> {
-    let mut found = Vec::new();
-    let copies = data.join(files::BRAIN_COPIES);
-    unlisted(&copies, &mut found);
-    for (path, name) in files_in(&copies) {
+    walk(data)
+        .into_iter()
+        .filter_map(|(path, found)| Some((path, found.ok()?)))
+        .collect()
+}
+
+/// What `walk_sqlite_targets` gives, and each folder that could not be looked at or listed to its
+/// end, with why: it is named rather than taken for empty.
+type Walked = Vec<(PathBuf, io::Result<bool>)>;
+
+fn walk(data: &Path) -> Walked {
+    let mut walked = Walked::new();
+    let copies = stores(listing(&data.join(files::BRAIN_COPIES), &mut walked));
+    for (path, name) in copies {
         if name.ends_with(".db") {
-            found.push((path, true));
+            walked.push((path, Ok(true)));
         }
     }
-    for (path, name) in files_in(data) {
+    for (path, name) in stores(listing(data, &mut walked)) {
         let set_aside = [files::BRAIN, files::VERDICTS]
             .iter()
             .chain(&files::TRUTH)
@@ -119,56 +128,63 @@ pub fn walk_sqlite_targets(data: &Path) -> Vec<(PathBuf, bool)> {
         let made_again = name.starts_with(&format!("{}.v", files::BRAIN))
             || name.starts_with(&files::building(files::BRAIN));
         if made_again {
-            found.push((path, true));
+            walked.push((path, Ok(true)));
         } else if kept {
-            found.push((path, false));
+            walked.push((path, Ok(false)));
         }
     }
-    archived(&data.join(files::LEGACY_ARCHIVE), &mut found);
-    found
+    archived(&data.join(files::LEGACY_ARCHIVE), &mut walked);
+    walked
 }
 
 /// Every file under the archive `dir`, however deep: it holds stores by any name. A link, at
 /// any depth, is not a folder to go into.
-fn archived(dir: &Path, found: &mut Vec<(PathBuf, bool)>) {
-    unlisted(dir, found);
-    if !is_folder(dir) {
-        return;
-    }
-    // By what the listing says of each, which needs no leave to look into `dir`.
-    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
-        if entry.file_type().is_ok_and(|t| t.is_dir()) {
-            archived(&entry.path(), found);
+fn archived(dir: &Path, walked: &mut Walked) {
+    let entries = listing(dir, walked);
+    for (path, kind) in &entries {
+        if kind.is_dir() {
+            archived(path, walked);
         }
     }
-    found.extend(files_in(dir).into_iter().map(|(path, _)| (path, false)));
+    walked.extend(stores(entries).map(|(path, _)| (path, Ok(false))));
 }
 
-/// A folder that cannot be listed, or looked at, is a target itself, so opening it fails and it
-/// is named rather than taken for empty.
-fn unlisted(dir: &Path, found: &mut Vec<(PathBuf, bool)>) {
-    let lost = if is_folder(dir) {
-        fs::read_dir(dir).is_err()
-    } else {
-        fs::symlink_metadata(dir).is_err_and(|e| e.kind() != io::ErrorKind::NotFound)
+/// The entries of the folder `dir`, each with what it is; none when there is no such folder, or
+/// it is a link. One that cannot be listed to its end is in `walked` too.
+fn listing(dir: &Path, walked: &mut Walked) -> Vec<(PathBuf, fs::FileType)> {
+    let mut entries = Vec::new();
+    let mut read = || -> io::Result<()> {
+        if !fs::symlink_metadata(dir)?.is_dir() {
+            return Ok(());
+        }
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            match entry.file_type() {
+                Ok(kind) => entries.push((entry.path(), kind)),
+                // Gone since it was listed.
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
     };
-    if lost {
-        found.push((dir.to_path_buf(), false));
+    if let Err(e) = read()
+        && e.kind() != io::ErrorKind::NotFound
+    {
+        walked.push((dir.to_path_buf(), Err(e)));
     }
+    entries
 }
 
-/// The plain files in the folder `dir` that could be a store, with their names; none when `dir`
-/// is a link.
-fn files_in(dir: &Path) -> Vec<(PathBuf, String)> {
-    if !is_folder(dir) {
-        return Vec::new();
-    }
-    fs::read_dir(dir)
+/// The plain files among `entries` that could be a store, with their names.
+fn stores(entries: Vec<(PathBuf, fs::FileType)>) -> impl Iterator<Item = (PathBuf, String)> {
+    entries
         .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
-        .filter_map(|e| Some((e.path(), e.file_name().into_string().ok()?)))
+        .filter(|(_, kind)| kind.is_file())
+        .filter_map(|(path, _)| {
+            let name = path.file_name()?.to_str()?.to_string();
+            Some((path, name))
+        })
         .filter(|(_, name)| {
             let log = ["-wal", "-shm", "-journal"]
                 .iter()
@@ -177,20 +193,6 @@ fn files_in(dir: &Path) -> Vec<(PathBuf, String)> {
             let marker = name.ends_with(".made") || name.contains(".made.");
             !(log || marker || name.contains(".tmp."))
         })
-        .collect()
-}
-
-/// Fails for a folder among the targets, which is one that could not be listed or looked at.
-fn listed(path: &Path) -> anyhow::Result<()> {
-    if let Err(e) = fs::symlink_metadata(path)
-        && e.kind() != io::ErrorKind::NotFound
-    {
-        return Err(e.into());
-    }
-    if is_folder(path) {
-        fs::read_dir(path)?;
-    }
-    Ok(())
 }
 
 /// Runs `work` on every target in `data` that SQLite can read, opened only to read: nothing is
@@ -202,9 +204,10 @@ pub fn read_every_target(
     mut work: impl FnMut(&Connection) -> rusqlite::Result<()>,
 ) -> anyhow::Result<()> {
     let mut failed = None;
-    for (path, _) in walk_sqlite_targets(data) {
-        let read = listed(&path)
-            .and_then(|()| db::open_read_only(&path))
+    for (path, found) in walk(data) {
+        let read = found
+            .map_err(anyhow::Error::from)
+            .and_then(|_| db::open_read_only(&path))
             .and_then(|conn| match conn {
                 Some(conn) => Ok(readable(work(&conn))?),
                 None => Ok(None),
@@ -227,16 +230,15 @@ pub fn in_every_target(
 ) -> anyhow::Result<ScrubOutcome> {
     let mut outcome = ScrubOutcome::default();
     let mut failed = None;
-    for (path, deletable) in walk_sqlite_targets(data) {
-        let reached = listed(&path)
-            .and_then(|()| scrub(&path, deletable, &mut work))
-            .and_then(|(changed, whole)| {
-                outcome.changed += changed;
-                if !whole && deletable {
-                    db::clear(&path)?;
-                }
-                Ok(whole || deletable)
-            });
+    for (path, found) in walk(data) {
+        let reached = found.map_err(anyhow::Error::from).and_then(|deletable| {
+            let (changed, whole) = scrub(&path, deletable, &mut work)?;
+            outcome.changed += changed;
+            if !whole && deletable {
+                db::clear(&path)?;
+            }
+            Ok(whole || deletable)
+        });
         let why = match reached {
             Ok(true) => continue,
             Ok(false) => {
@@ -252,7 +254,10 @@ pub fn in_every_target(
             }
         };
         let shown = path.strip_prefix(data).unwrap_or(&path);
-        let shown = shown.display().to_string().replace(['\r', '\n'], "");
+        let mut shown = shown.display().to_string().replace(['\r', '\n'], "");
+        if shown.is_empty() {
+            shown = ".".into();
+        }
         let warning =
             format!("brain could not take everything out of {shown} in its data folder, {why}");
         eprintln!("{warning}");
