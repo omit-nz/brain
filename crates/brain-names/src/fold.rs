@@ -43,6 +43,11 @@ static ESCAPE: LazyLock<Regex> = LazyLock::new(|| {
     .expect("a fixed pattern")
 });
 
+/// `ESCAPE`, with two backslashes read as the one they write. It reads `\\u006f` as text, so it is a
+/// reading beside the other, not in its place.
+static PAIRED: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(&format!(r"\\\\|{}", ESCAPE.as_str())).expect("a fixed pattern"));
+
 #[derive(PartialEq)]
 pub(crate) struct Folded {
     pub chars: Vec<char>,
@@ -138,6 +143,9 @@ fn decode(bytes: &[u8]) -> String {
 
 /// What one match of `ESCAPE` stands for, or the match itself when it stands for nothing.
 fn written_out(found: &Captures) -> String {
+    if &found[0] == r"\\" {
+        return r"\".to_string();
+    }
     let number = |group: usize, radix| {
         let digits = found.get(group)?;
         u32::from_str_radix(digits.as_str(), radix).ok()
@@ -206,9 +214,9 @@ fn lines_of(bytes: &[u8]) -> Vec<String> {
     bytes.split(|&b| b == b'\n').map(decode).collect()
 }
 
-/// The lines with their escapes written out once.
-fn unescaped(lines: &[String]) -> Vec<String> {
-    let write_out = |line: &String| ESCAPE.replace_all(line, written_out).into_owned();
+/// The lines with their escapes written out once, as `escape` finds them.
+fn unescaped(lines: &[String], escape: &Regex) -> Vec<String> {
+    let write_out = |line: &String| escape.replace_all(line, written_out).into_owned();
     lines.iter().map(write_out).collect()
 }
 
@@ -247,10 +255,15 @@ pub(crate) fn variants(text: &[u8]) -> Vec<Folded> {
     // With no NUL byte and no mark, the bare reading is the written one.
     let differs = unmarked.len() < text.len() || text.contains(&0);
     let bare = differs.then(|| without_nul(lines_of(unmarked)));
-    let written_out = unescaped(&written);
-    let bare_out = bare.as_deref().map(unescaped);
+    let written_out = unescaped(&written, &ESCAPE);
+    let bare_out = bare.as_deref().map(|lines| unescaped(lines, &ESCAPE));
     let of_nul = bare_out.clone().unwrap_or_else(|| written_out.clone());
     let barer_out = without_marks(without_nul(of_nul));
+    let plainest = bare.as_ref().unwrap_or(&written);
+    let paired = plainest
+        .iter()
+        .any(|line| line.contains(r"\\"))
+        .then(|| without_marks(without_nul(unescaped(plainest, &PAIRED))));
     let mut distinct: Vec<Vec<String>> = Vec::new();
     let readings = [
         Some(written),
@@ -258,6 +271,7 @@ pub(crate) fn variants(text: &[u8]) -> Vec<Folded> {
         bare,
         bare_out,
         Some(barer_out),
+        paired,
     ];
     for reading in readings.into_iter().flatten() {
         // Most texts read the same every way, and folding is what costs.
@@ -383,6 +397,15 @@ mod tests {
         assert_variant(br"%C3\251", "e");
         // Half a pair is no character.
         assert_eq!(texts(br"\ud835 \udc33"), [r"\ud835 \udc33"]);
+    }
+
+    /// As a JSON encoder writes a Windows path: the second backslash starts no escape of its own.
+    #[test]
+    fn a_doubled_backslash_is_also_read_as_one() {
+        let written = r"C:\\lists\\tr\u00e9blat";
+        assert_variant(written.as_bytes(), "c:\\lists\\treblat");
+        let wide: Vec<u8> = written.bytes().flat_map(|b| [b, 0]).collect();
+        assert_variant(&wide, "c:\\lists\\treblat");
     }
 
     #[test]
