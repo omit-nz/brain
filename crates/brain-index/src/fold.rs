@@ -24,7 +24,6 @@ use rusqlite::{
     Connection, ErrorCode, OptionalExtension, TransactionBehavior, params, params_from_iter,
 };
 use sha2::{Digest, Sha256};
-use uuid::Uuid;
 
 use crate::db::{self, Durability};
 use crate::reindex::abort_at;
@@ -667,11 +666,7 @@ pub fn cache(
     // A release took words out of its live store alone, and its daily copies are in the archive
     // now: what `brain.db` holds no words of leaves every kept copy. One that cannot be changed
     // is named, and holds up no start.
-    let unworded = brain
-        .prepare("SELECT id FROM notes WHERE id NOT IN (SELECT note FROM confirmed_words)")?
-        .query_map([], |r| r.get(0))?
-        .collect::<Result<Vec<String>, _>>()?;
-    let unworded: Vec<Uuid> = unworded.iter().filter_map(|id| id.parse().ok()).collect();
+    let unworded = store::without_words(&brain)?;
     if let Err(e) = scrub::tell(scrub::confirmed_words(data, &unworded), &brain, "main") {
         eprintln!("brain: could not finish scrubbing daily copies: {e:#}");
     }

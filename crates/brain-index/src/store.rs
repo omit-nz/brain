@@ -607,6 +607,15 @@ pub fn copy_today(data: &Path, today: Date) -> anyhow::Result<bool> {
     Ok(made)
 }
 
+/// The notes whose words the record behind `conn` does not hold.
+pub(crate) fn without_words(conn: &Connection) -> anyhow::Result<Vec<Uuid>> {
+    let ids = conn
+        .prepare("SELECT id FROM notes WHERE id NOT IN (SELECT note FROM confirmed_words)")?
+        .query_map([], |r| r.get(0))?
+        .collect::<Result<Vec<String>, _>>()?;
+    Ok(ids.iter().filter_map(|id| id.parse().ok()).collect())
+}
+
 /// Renames a store SQLite cannot read whole, with its `-wal` and `-shm`, to a name of its own, so
 /// a copy can take its place and nothing of it is lost.
 pub(crate) fn move_unreadable_aside(data: &Path, now: Timestamp) -> anyhow::Result<()> {
