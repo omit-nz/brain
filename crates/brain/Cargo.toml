@@ -64,6 +64,8 @@ uuid.workspace = true
 zip.workspace = true
 
 [dev-dependencies]
+# O_NONBLOCK for the FIFO the full stderr tests fill, right on every Unix target.
+libc = "0.2"
 brain-relay = { path = "../brain-relay", features = ["testing"] }
 brain-platform = { path = "../brain-platform", features = ["count-syncs"] }
 assert_cmd.workspace = true

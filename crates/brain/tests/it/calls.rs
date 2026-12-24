@@ -15,7 +15,7 @@ use super::mcp::{Mcp, indexed};
 const ID: &str = "0195f2e0-0000-7000-8000-000000000001";
 
 /// One note of riley's, due, whose body and title appear in no question asked of it.
-fn one_note() -> Home {
+pub(crate) fn one_note() -> Home {
     indexed(&[(
         "plan.md",
         &format!(
@@ -25,7 +25,7 @@ fn one_note() -> Home {
     )])
 }
 
-fn calls(h: &Home) -> Vec<Value> {
+pub(crate) fn calls(h: &Home) -> Vec<Value> {
     h.json(&["calls", "--json"]).as_array().unwrap().clone()
 }
 
@@ -74,7 +74,7 @@ fn kept(h: &Home) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
-fn db(h: &Home) -> rusqlite::Connection {
+pub(crate) fn db(h: &Home) -> rusqlite::Connection {
     rusqlite::Connection::open(h.home.path().join("data").join(TRACES)).unwrap()
 }
 

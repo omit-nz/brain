@@ -4,6 +4,8 @@ use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::Path;
 use std::process::Command;
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::time::Duration;
 
 /// Runs `program` with `args` in place of this process, so whoever started this one (an AI app
 /// speaking MCP over stdin and stdout) talks to `program` directly. On Unix the process image is
@@ -33,6 +35,32 @@ pub fn replace_with(program: &Path, args: &[OsString], envs: &[(&str, OsString)]
     }
 }
 
+/// `replace`, for a helper that ends with whoever started it. Outside Unix this process waits as
+/// `program`'s parent, so the helper would watch it in place of whoever started this one: it ends
+/// when that has gone, as `program` would, and the helper, watching it, ends then too.
+/// The watch is dropped before this process exits with `program`'s code, so a parent going as
+/// `program` ends cannot make that code 0.
+pub fn replace_ending_with_parent(program: &Path, args: &[OsString]) -> io::Error {
+    #[cfg(unix)]
+    {
+        replace(program, args)
+    }
+    #[cfg(not(unix))]
+    {
+        let watch = match end_with_parent(PARENT_EVERY, || {}) {
+            Ok(watch) => watch,
+            Err(e) => return e,
+        };
+        match Command::new(program).args(args).status() {
+            Ok(status) => {
+                drop(watch);
+                std::process::exit(status.code().unwrap_or(1))
+            }
+            Err(e) => e,
+        }
+    }
+}
+
 /// Whether the reader at the other end of `fd`, a pipe this process writes, has gone, asked
 /// without waiting and without writing.
 #[cfg(unix)]
@@ -53,28 +81,337 @@ pub fn reader_gone<T>(_: T) -> bool {
     false
 }
 
-/// The process that started this one, to hand to `orphaned` later.
+/// The process that started this one, as it was when `Parent::now` asked.
+pub struct Parent(sys::Parent);
+
+impl Parent {
+    /// The process that started this one, to ask later whether it has gone.
+    pub fn now() -> Parent {
+        Parent(sys::Parent::now(false))
+    }
+
+    /// The process that started this one and the one that started it, gone when either is. An app
+    /// that starts a helper through a shell (`sh -c`) is the helper's grandparent, and the shell,
+    /// waiting on the helper, outlives the app. On Windows the parent alone: an app's own parent
+    /// there is often a launcher that ends while the app runs, and no shell between an app and a
+    /// helper has been seen there.
+    pub fn with_grandparent() -> Parent {
+        Parent(sys::Parent::now(true))
+    }
+
+    /// Whether a process `now` found has gone. Unix hands a process its parent's children when it
+    /// dies, so the parent id changes, and the grandparent's going changes the parent's own parent
+    /// id; Windows keeps the ids, so the parent is held open and asked whether it has ended. One
+    /// already gone when `now` looked is never said gone, as on Unix, where this process was
+    /// handed on before it could look.
+    pub fn gone(&self) -> bool {
+        self.0.gone()
+    }
+}
+
+/// How often a helper looks for its parent: a syscall each time, so cheap, and seldom enough to
+/// cost nothing while it waits.
+pub const PARENT_EVERY: Duration = Duration::from_secs(2);
+
+/// Ends this process with code 0 once the process that started it has gone, looked at every
+/// `every` on a thread of its own, after running `last`, for as long as the `Watch` it gives is
+/// held. An AI app that quits or is killed does not always close what its helpers read, so a
+/// helper that waits only for its input to end can wait for ever.
+pub fn end_with_parent(every: Duration, last: impl FnOnce() + Send + 'static) -> io::Result<Watch> {
+    end_when_gone(Parent::now(), every, last)
+}
+
+/// `end_with_parent`, ending also when the parent's own parent has gone: for a helper an app
+/// starts through a shell.
+pub fn end_with_grandparent(
+    every: Duration,
+    last: impl FnOnce() + Send + 'static,
+) -> io::Result<Watch> {
+    end_when_gone(Parent::with_grandparent(), every, last)
+}
+
+/// A watch on the parent, which ends this process only while it is held. A helper drops it before
+/// it ends the usual way, so the watch cannot exit under that end: once the drop returns, it never
+/// will. One already ending the process finishes first, and the drop does not return.
+#[must_use = "the watch stops when this is dropped"]
+pub struct Watch(Arc<Stop>);
+
+/// Whether a watch has stopped, and what wakes its thread to see it at once.
+#[derive(Default)]
+struct Stop {
+    stopped: Mutex<bool>,
+    changed: Condvar,
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        *self
+            .0
+            .stopped
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = true;
+        self.0.changed.notify_all();
+    }
+}
+
+fn end_when_gone(
+    parent: Parent,
+    every: Duration,
+    last: impl FnOnce() + Send + 'static,
+) -> io::Result<Watch> {
+    let stop = Arc::new(Stop::default());
+    let watching = stop.clone();
+    std::thread::Builder::new()
+        .name("parent".into())
+        .spawn(move || {
+            // Held except while it waits, and until the exit, so a drop of the watch waits for an
+            // end begun.
+            let mut stopped = watching
+                .stopped
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            loop {
+                if *stopped {
+                    return;
+                }
+                if parent.gone() {
+                    last();
+                    std::process::exit(0)
+                }
+                // Woken by a drop, so the thread, and on Windows the parent it holds open, goes
+                // with the watch.
+                stopped = watching
+                    .changed
+                    .wait_timeout_while(stopped, every, |stopped| !*stopped)
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .0;
+            }
+        })?;
+    Ok(Watch(stop))
+}
+
 #[cfg(unix)]
-pub fn parent() -> i32 {
-    rustix::process::getppid().map_or(0, |p| p.as_raw_nonzero().get())
+mod sys {
+    pub struct Parent {
+        parent: i32,
+        /// The parent's parent when it was asked for.
+        grand: Option<i32>,
+    }
+
+    impl Parent {
+        pub fn now(grand: bool) -> Parent {
+            let parent = id();
+            let grand = if grand { parent_of(parent) } else { None };
+            Parent { parent, grand }
+        }
+
+        pub fn gone(&self) -> bool {
+            id() != self.parent
+                || self
+                    .grand
+                    .is_some_and(|g| parent_of(self.parent).is_some_and(|now| now != g))
+        }
+    }
+
+    fn id() -> i32 {
+        rustix::process::getppid().map_or(0, |p| p.as_raw_nonzero().get())
+    }
+
+    /// The parent id of another process, or None when it cannot be read.
+    #[cfg(target_os = "linux")]
+    fn parent_of(pid: i32) -> Option<i32> {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        // `pid (name) state ppid ...`, where the name may hold spaces and brackets.
+        let (_, rest) = stat.rsplit_once(')')?;
+        rest.split_whitespace().nth(1)?.parse().ok()
+    }
+
+    #[cfg(target_os = "macos")]
+    fn parent_of(pid: i32) -> Option<i32> {
+        // SAFETY: an all-zero proc_bsdinfo is a valid value of plain integers and bytes.
+        let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+        let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+        // SAFETY: `info` is a valid buffer of `size` bytes for this flavour.
+        let got = unsafe {
+            libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, (&raw mut info).cast(), size)
+        };
+        (got == size).then_some(info.pbi_ppid as i32)
+    }
+
+    /// Elsewhere the grandparent is never said gone, so only the parent ends a helper.
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    fn parent_of(_: i32) -> Option<i32> {
+        None
+    }
 }
 
-/// Whether the process that started this one, as `parent` said at the start, has gone: Unix hands
-/// a process its parent's children when it dies, so the parent id changes.
-#[cfg(unix)]
-pub fn orphaned(started_under: i32) -> bool {
-    parent() != started_under
-}
+#[cfg(windows)]
+mod sys {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 
-/// Windows leaves a child's parent id as it was, so a child never learns its parent is gone.
-#[cfg(not(unix))]
-pub fn parent() -> i32 {
-    0
-}
+    use windows_sys::Win32::Foundation::{FILETIME, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+        TH32CS_SNAPPROCESS,
+    };
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcess, GetCurrentProcessId, GetProcessTimes, OpenProcess,
+        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+    };
 
-#[cfg(not(unix))]
-pub fn orphaned(_: i32) -> bool {
-    false
+    /// The parent, held open so its id cannot pass to another process while it is asked about.
+    /// None when it could not be held, which is never said gone.
+    pub struct Parent(Option<OwnedHandle>);
+
+    impl Parent {
+        /// The grandparent is not watched here (see `Parent::with_grandparent`).
+        pub fn now(_grand: bool) -> Parent {
+            // SAFETY: plain call.
+            let me = unsafe { GetCurrentProcessId() };
+            // SAFETY: the pseudo handle of this process needs no closing.
+            Parent(parent_of(me).and_then(|id| hold(id, unsafe { GetCurrentProcess() })))
+        }
+
+        pub fn gone(&self) -> bool {
+            // SAFETY: the handle is open for as long as `self` holds it.
+            self.0.as_ref().is_some_and(|h| unsafe {
+                WaitForSingleObject(h.as_raw_handle(), 0) == WAIT_OBJECT_0
+            })
+        }
+    }
+
+    /// Holds the process `id`, the parent of the process behind `child`, or None when it has gone
+    /// already, ended or with its id taken since, or is not ours to open, as the idle process,
+    /// id 0, is not.
+    fn hold(id: u32, child: HANDLE) -> Option<OwnedHandle> {
+        // SAFETY: plain call; a null handle is a failure, checked below.
+        let raw = unsafe {
+            OpenProcess(
+                PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
+                0,
+                id,
+            )
+        };
+        if raw.is_null() {
+            return None;
+        }
+        // SAFETY: `raw` is a process handle just opened and owned by nothing else.
+        let held = unsafe { OwnedHandle::from_raw_handle(raw) };
+        // An ended process can still be opened while anything holds a handle to it, such as the
+        // process that started it.
+        // SAFETY: `raw` is open, held by `held`.
+        if unsafe { WaitForSingleObject(raw, 0) } == WAIT_OBJECT_0 {
+            return None;
+        }
+        // An id taken by a process started after the child is not its parent, which has gone.
+        // The times are the wall clock's, so one set back between the two starts can make a
+        // parent look later: that parent is not watched, which never ends a helper early. Nor is
+        // one whose start, or the child's, cannot be read.
+        match (started(raw), started(child)) {
+            (Some(theirs), Some(child)) if theirs <= child => Some(held),
+            _ => None,
+        }
+    }
+
+    /// When the process behind `h` started, in Windows' own ticks.
+    fn started(h: HANDLE) -> Option<u64> {
+        let zero = FILETIME {
+            dwLowDateTime: 0,
+            dwHighDateTime: 0,
+        };
+        let (mut made, mut ended, mut kernel, mut user) = (zero, zero, zero, zero);
+        // SAFETY: `h` is a process handle and each out pointer is a valid FILETIME.
+        let ok = unsafe { GetProcessTimes(h, &mut made, &mut ended, &mut kernel, &mut user) };
+        (ok != 0).then(|| (u64::from(made.dwHighDateTime) << 32) | u64::from(made.dwLowDateTime))
+    }
+
+    /// The parent id of the process `id`, from a list of every process. Windows keeps the id
+    /// after the parent ends, so `hold` checks it.
+    fn parent_of(id: u32) -> Option<u32> {
+        // SAFETY: plain call; failure is INVALID_HANDLE_VALUE, checked below.
+        let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+        if snapshot == INVALID_HANDLE_VALUE {
+            return None;
+        }
+        // SAFETY: `snapshot` was just opened and is owned by nothing else.
+        let snapshot = unsafe { OwnedHandle::from_raw_handle(snapshot) };
+        // SAFETY: an all-zero PROCESSENTRY32W is a valid value of plain integers.
+        let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
+        entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        // SAFETY: `snapshot` is open and `entry` is sized as the call asks.
+        let mut more = unsafe { Process32FirstW(snapshot.as_raw_handle(), &mut entry) } != 0;
+        while more {
+            if entry.th32ProcessID == id {
+                return Some(entry.th32ParentProcessID);
+            }
+            // SAFETY: as above.
+            more = unsafe { Process32NextW(snapshot.as_raw_handle(), &mut entry) } != 0;
+        }
+        None
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// A process started after the one asking cannot be its parent: its id was taken since.
+        #[test]
+        fn a_parent_that_looks_newer_than_its_child_is_not_watched() {
+            // Past the clock's tick of about 16 ms, so the two starts cannot read the same.
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            let mut newer = lasting();
+            // SAFETY: the pseudo handle of this process needs no closing.
+            let held = hold(newer.id(), unsafe { GetCurrentProcess() });
+            let _ = newer.kill();
+            let _ = newer.wait();
+            assert!(held.is_none());
+        }
+
+        /// A parent that has ended is gone already, though its id still opens while the process
+        /// that started it holds it, as this test does by keeping `ended`.
+        #[test]
+        fn an_ended_parent_still_held_is_not_watched() {
+            let mut ended = std::process::Command::new("cmd")
+                .args(["/d", "/c", "exit", "0"])
+                .spawn()
+                .unwrap();
+            ended.wait().unwrap();
+            let mut later = lasting();
+            let held = hold(ended.id(), later.as_raw_handle());
+            let _ = later.kill();
+            let _ = later.wait();
+            assert!(held.is_none());
+        }
+
+        /// A parent is not watched when the child's start cannot be read, so it cannot be told
+        /// from a process that took a gone parent's id.
+        #[test]
+        fn a_parent_is_not_watched_when_the_childs_start_cannot_be_read() {
+            // SAFETY: plain calls; this process is there to be opened.
+            let me = unsafe { GetCurrentProcessId() };
+            let parent = parent_of(me).expect("this process has a parent");
+            // Watched, so the child's start is all that keeps it from being watched below.
+            // SAFETY: the pseudo handle of this process needs no closing.
+            assert!(hold(parent, unsafe { GetCurrentProcess() }).is_some());
+            // SAFETY: as above; the handle, opened to wait on alone, cannot be asked its times.
+            let raw = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, me) };
+            assert!(!raw.is_null());
+            // SAFETY: `raw` was just opened and is owned by nothing else.
+            let child = unsafe { OwnedHandle::from_raw_handle(raw) };
+            assert!(started(child.as_raw_handle()).is_none());
+            assert!(hold(parent, child.as_raw_handle()).is_none());
+        }
+
+        /// A process that runs for up to 30 s, alone: killing it leaves nothing running.
+        fn lasting() -> std::process::Child {
+            std::process::Command::new("ping")
+                .args(["-n", "30", "127.0.0.1"])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap()
+        }
+    }
 }
 
 /// A command for an AI tool found on PATH. Rust looks for `name.exe` alone on Windows, so a tool
@@ -173,5 +510,26 @@ mod tool_tests {
             .unwrap();
         assert!(status.success());
         assert!(std::fs::read_to_string(said).unwrap().contains("mcp add"));
+    }
+}
+
+#[cfg(test)]
+mod watch_tests {
+    use super::*;
+
+    /// A watch's thread goes when the watch is dropped, not at its next look: on Windows it holds
+    /// the parent open while it runs.
+    #[test]
+    fn a_dropped_watch_ends_its_thread_at_once() {
+        let (alive, gone) = std::sync::mpsc::channel::<()>();
+        // Dropped with the thread, which owns it until it ends.
+        let watch = end_with_parent(Duration::from_secs(60), move || drop(alive)).unwrap();
+        // Into its wait.
+        std::thread::sleep(Duration::from_millis(200));
+        drop(watch);
+        assert_eq!(
+            gone.recv_timeout(Duration::from_secs(2)),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+        );
     }
 }

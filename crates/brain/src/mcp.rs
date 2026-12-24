@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::Context;
@@ -46,7 +46,7 @@ use rmcp::model::{
     ErrorData, Implementation, ListToolsResult, PaginatedRequestParams, ProtocolVersion,
     ResultType, ServerCapabilities, ServerConfig,
 };
-use rmcp::service::RequestContext;
+use rmcp::service::{RequestContext, RunningServiceCancellationToken};
 use rmcp::{RoleServer, ServerHandler, ServiceExt, tool, tool_handler, tool_router};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -100,8 +100,12 @@ pub fn hand_over(
     if let Some(name) = name {
         args.push(format!("--as={name}").into());
     }
-    Err(anyhow::Error::new(process::replace(&exe, &args))
-        .context(format!("starting {}", exe.display())))
+    // A process that stands in for the served brain, as outside Unix, ends with the app, so the
+    // served brain, which watches it in place of the app, ends too.
+    Err(
+        anyhow::Error::new(process::replace_ending_with_parent(&exe, &args))
+            .context(format!("starting {}", exe.display())),
+    )
 }
 
 pub const INSTRUCTIONS: &str = "brain holds this person's own notes, kept on this computer.
@@ -436,7 +440,103 @@ struct State {
     clock: Box<dyn Clock>,
     records: calls::Records,
     gaps: Mutex<Vec<usage::Logged>>,
+    running: Arc<Running>,
+    serving: Serving,
 }
+
+/// How long a server whose client has gone waits for the calls still running before it exits.
+const LAST_CALLS_WAIT: Duration = Duration::from_secs(30);
+
+/// The tool calls running now, so a server whose client has gone finishes them before it exits: a
+/// save writes its note and then takes back the gaps it answers, and an exit between the two would
+/// leave a gap the note answers open.
+#[derive(Default)]
+struct Running {
+    /// How many run, and whether the server is closing.
+    now: Mutex<(usize, bool)>,
+    changed: Condvar,
+}
+
+/// A call counted as running until it drops.
+struct Runs(Arc<Running>);
+
+impl Running {
+    fn now(&self) -> MutexGuard<'_, (usize, bool)> {
+        self.now.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Counts a call in, or None once the server is closing: no call starts then, so nothing is
+    /// begun that the exit could cut.
+    fn enter(running: &Arc<Running>) -> Option<Runs> {
+        let mut now = running.now();
+        if now.1 {
+            return None;
+        }
+        now.0 += 1;
+        Some(Runs(Arc::clone(running)))
+    }
+
+    /// Lets no new call start, says so on stderr, and waits at most `bound` for the running ones
+    /// to end. The line comes only once no call can start, so a test that sends a call on reading
+    /// it knows that call is held. It is written on a thread of its own: stderr can be a pipe that
+    /// another process holds and nothing drains, and a write that never returns must not keep this
+    /// server from ending.
+    fn close(&self, bound: Duration) {
+        self.now().1 = true;
+        calls::say_unheld(
+            "brain: the app that started this server has gone; no new call starts".into(),
+            calls::SAID_WAIT,
+        );
+        let now = self.now();
+        let _ = self.changed.wait_timeout_while(now, bound, |now| now.0 > 0);
+    }
+}
+
+impl Drop for Runs {
+    fn drop(&mut self) {
+        self.0.now().0 -= 1;
+        self.0.changed.notify_all();
+    }
+}
+
+/// The stdio service while it runs, so a server whose client has gone writes the replies of the
+/// calls that have ended before it exits.
+#[derive(Default)]
+struct Serving {
+    /// What stops the service, and whether it has stopped.
+    now: Mutex<(Option<RunningServiceCancellationToken>, bool)>,
+    changed: Condvar,
+}
+
+impl Serving {
+    fn now(&self) -> MutexGuard<'_, (Option<RunningServiceCancellationToken>, bool)> {
+        self.now.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn started(&self, stop: RunningServiceCancellationToken) {
+        self.now().0 = Some(stop);
+    }
+
+    fn stopped(&self) {
+        self.now().1 = true;
+        self.changed.notify_all();
+    }
+
+    /// Stops the service and waits at most `bound` for it to stop. Stopped, rmcp takes no new
+    /// request and writes the replies the calls that ended have given, for at most 2 s: it drops
+    /// those of calls the client gave up on, and gives up at a write that fails.
+    fn stop(&self, bound: Duration) {
+        let mut now = self.now();
+        if let Some(stop) = now.0.take() {
+            stop.cancel();
+            let _ = self.changed.wait_timeout_while(now, bound, |now| !now.1);
+        }
+    }
+}
+
+/// How long a server whose client has gone waits for the replies of its last calls to be written:
+/// rmcp's own 2 s, and the time to close its output.
+const LAST_REPLIES_WAIT: Duration = Duration::from_secs(5);
 
 impl State {
     fn gaps(&self) -> MutexGuard<'_, Vec<usage::Logged>> {
@@ -585,6 +685,18 @@ impl State {
             _ => 1,
         };
         *failures = Some((stamp, n));
+    }
+
+    /// Ends the newer brain calls are handed to, if there is one: an exit alone leaves one that
+    /// ignores its input closing. One a call that never ended still holds is left to end with its
+    /// own parent, this server.
+    fn let_go_upgraded(&self) {
+        let mut held = match self.upgraded.try_lock() {
+            Ok(held) => held,
+            Err(TryLockError::Poisoned(held)) => held.into_inner(),
+            Err(TryLockError::WouldBlock) => return,
+        };
+        drop(held.take());
     }
 
     /// Sends `method` to the newer brain an update installed, starting it unless it is the one
@@ -1118,7 +1230,12 @@ impl Server {
         f: impl FnOnce(&Call<'_>, A) -> anyhow::Result<String> + Send + 'static,
     ) -> Result<String, String> {
         let state = self.state.clone();
+        // Once the server is closing a call waits for the exit, on no thread.
+        let Some(runs) = Running::enter(&state.running) else {
+            return std::future::pending().await;
+        };
         tokio::task::spawn_blocking(move || {
+            let _runs = runs;
             let args = json!(&asked);
             let opened = open(&state);
             let set_up = !matches!(opened, Ok(None));
@@ -1908,7 +2025,15 @@ impl Server {
         self.state.installed_exe.as_ref()?;
         let hello = json!(context.peer.peer_info().as_deref());
         let state = self.state.clone();
-        let sent = tokio::task::spawn_blocking(move || state.send_on(hello, method, params));
+        // A call handed on is a call running: a server whose parent has gone waits for it, and
+        // hands on none once it is closing, when the call waits for the exit, on no thread.
+        let Some(runs) = Running::enter(&state.running) else {
+            return std::future::pending().await;
+        };
+        let sent = tokio::task::spawn_blocking(move || {
+            let _runs = runs;
+            state.send_on(hello, method, params)
+        });
         sent.await.unwrap_or(Some(Sent::Lost))
     }
 }
@@ -2213,31 +2338,61 @@ pub fn run(
         clock,
         records: calls::Records::start()?,
         gaps: Mutex::default(),
+        running: Arc::default(),
+        serving: Serving::default(),
     };
     let server = Server {
         state: Arc::new(state),
         tool_router: Server::tool_router(),
     };
     let state = server.state.clone();
-    // A configured server whose vault is gone is refused here, not at its first call. One whose
-    // record a writer has still to make, or a newer brain has moved on, opens it at a later call,
-    // which says so.
-    if let Err(e) = open(&state)
-        && !e.is::<Updating>()
-        && !e.is::<Newer>()
-    {
-        return Err(e);
-    }
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?
-        .block_on(async {
-            let service = server.serve(rmcp::transport::stdio()).await?;
-            service.waiting().await?;
-            anyhow::Ok(())
-        })?;
-    // The client may quit as soon as it has its reply; its record is still brain's to write.
-    state.records.flush();
+    // A client that is killed can leave this server's input open (a pipe another of its children
+    // still holds), so the end of input never comes; the client's own going ends the server too.
+    // Held weakly, so a server that ends the usual way still drops its state, and a child with it.
+    // The calls still running finish first, then their replies are written, then their records,
+    // then the newer brain calls are handed to is ended.
+    let ending = Arc::downgrade(&state);
+    let watch = brain_platform::process::end_with_parent(
+        brain_platform::process::PARENT_EVERY,
+        move || {
+            if let Some(state) = ending.upgrade() {
+                state.running.close(LAST_CALLS_WAIT);
+                state.serving.stop(LAST_REPLIES_WAIT);
+                state.records.flush_unheld();
+                state.let_go_upgraded();
+            }
+        },
+    )?;
+    let served = (|| {
+        // A configured server whose vault is gone is refused here, not at its first call. One
+        // whose record a writer has still to make, or a newer brain has moved on, opens it at a
+        // later call, which says so.
+        if let Err(e) = open(&state)
+            && !e.is::<Updating>()
+            && !e.is::<Newer>()
+        {
+            return Err(e);
+        }
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?
+            .block_on(async {
+                let service = server.serve(rmcp::transport::stdio()).await?;
+                state.serving.started(service.cancellation_token());
+                let waited = service.waiting().await;
+                state.serving.stopped();
+                waited?;
+                anyhow::Ok(())
+            })
+    })();
+    // From here the end is this thread's, with its error if it has one: the watch cannot exit
+    // under the last records, a newer brain's end, or that error. One already ending the server
+    // ends it here.
+    drop(watch);
+    served?;
+    // The client may quit as soon as it has its reply; its record is still brain's to write. No
+    // watch is left, so what is said of records left unwritten must not hold the exit either.
+    state.records.flush_unheld();
     audit(&state.infer);
     Ok(())
 }

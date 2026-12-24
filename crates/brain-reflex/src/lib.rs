@@ -189,10 +189,16 @@ pub fn purge(data: &Path, sources: &[String]) -> anyhow::Result<()> {
 /// A run recorded in `data`'s trace store for a job that is not a hook, so has no budget to keep:
 /// one that records nothing when the store cannot be opened.
 pub fn record(data: &Path, name: &str) -> trace::Run {
+    record_saying(data, name, |line| eprintln!("{line}"))
+}
+
+/// `record`, giving `say` the line that says the store would not open, for a caller that must
+/// not wait on its own stderr.
+pub fn record_saying(data: &Path, name: &str, say: impl FnOnce(String)) -> trace::Run {
     match Store::open(&data.join(TRACES)) {
         Ok(store) => trace::Run::record(&store, name),
         Err(e) => {
-            eprintln!("brain: {name} is not traced: {e}");
+            say(format!("brain: {name} is not traced: {e}"));
             trace::Run::off()
         }
     }

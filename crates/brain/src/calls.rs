@@ -7,7 +7,7 @@ use std::io::Write;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::thread;
 use std::time::Duration;
 
@@ -119,7 +119,10 @@ impl Records {
             let mut call = Call::new(Kind::Tool, tool, &request);
             // Written with the request, so no row is ever without the notes a purge finds it by.
             call.sources = &sources;
-            let mut run = brain_reflex::record(&data, RUN);
+            // Each line said from a thread of its own: a full stderr must not hold the records
+            // after this one, and a closed one must not panic.
+            let say = |line: String| say_unheld(line, SAID_WAIT);
+            let mut run = brain_reflex::record_saying(&data, RUN, say);
             // A recording run answers with what it was given, so there is nothing to read back.
             let _ = run.call(call, || Ok(Reply::new(response)));
             // A store that would not open gives a run that records nothing and finishes well.
@@ -129,21 +132,138 @@ impl Records {
                     unwritten.fetch_sub(1, Ordering::SeqCst);
                 }
                 Ok(()) => {}
-                Err(e) => eprintln!("brain: this {tool} call was not traced: {e}"),
+                Err(e) => say(format!("brain: this {tool} call was not traced: {e}")),
             }
         });
         let _ = written.recv_timeout(WAIT);
     }
 
     /// Waits for the records still queued, for one bounded time in all, and says how many calls
-    /// were left unwritten.
-    pub fn flush(&self) {
+    /// were left unwritten. What it says is waited on for at most `SAID_WAIT`: the process is on
+    /// its way out, and nothing must keep it from exiting.
+    pub fn flush_unheld(&self) {
+        if let Some(line) = self.wait() {
+            say_unheld(line, SAID_WAIT);
+        }
+    }
+
+    /// Waits for the records still queued, and what to say of those left unwritten.
+    fn wait(&self) -> Option<String> {
         let _ = self.queue(|| {}).recv_timeout(LAST_WAIT);
         let left = self.unwritten.load(Ordering::SeqCst);
-        if left > 0 {
-            // A client that has quit may have closed stderr, which is no reason to panic.
-            let _ = writeln!(std::io::stderr(), "brain: call records not written: {left}");
+        (left > 0).then(|| format!("brain: call records not written: {left}"))
+    }
+}
+
+/// How long a process on its way out waits for a line it says to be written.
+pub const SAID_WAIT: Duration = Duration::from_secs(1);
+
+/// Writes `line` to stderr on the saying thread, waiting at most `wait` for it. Stderr can be a
+/// pipe that another process holds and nothing drains, and a write that never returns must not
+/// keep a process from ending. One thread says every line, so a stderr that never drains holds
+/// that one alone, and while a line it was given has outlasted its wait nothing more is given it:
+/// it is said nothing, at once.
+pub fn say_unheld(line: String, wait: Duration) {
+    if let Some(sayer) = sayer() {
+        sayer.say(line, wait, || {});
+    }
+}
+
+/// The thread that writes what `say_unheld` is given, and what it owes.
+struct Sayer {
+    lines: mpsc::Sender<(String, mpsc::Sender<()>)>,
+    owes: Arc<Mutex<Owed>>,
+}
+
+/// What the saying thread has been given and not written, and whether a line it was given has
+/// outlasted its wait. Only the thread says it is no longer stuck, once it owes nothing: a line
+/// written while another is still held does not free it.
+#[derive(Default)]
+struct Owed {
+    lines: usize,
+    stuck: bool,
+}
+
+impl Sayer {
+    /// Starts the thread, which writes each line to `out`, after `pause` when there is one.
+    fn start(mut out: impl Write + Send + 'static, pause: Option<Duration>) -> Option<Sayer> {
+        let (lines, given) = mpsc::channel::<(String, mpsc::Sender<()>)>();
+        let owes = Arc::new(Mutex::new(Owed::default()));
+        let paid = Arc::clone(&owes);
+        thread::Builder::new()
+            .name("saying".into())
+            .spawn(move || {
+                for (line, said) in given {
+                    if let Some(pause) = pause {
+                        thread::sleep(pause);
+                    }
+                    let _ = writeln!(out, "{line}");
+                    let mut owed = paid.lock().unwrap_or_else(PoisonError::into_inner);
+                    owed.lines -= 1;
+                    if owed.lines == 0 {
+                        owed.stuck = false;
+                    }
+                    let _ = said.send(());
+                    drop(owed);
+                }
+            })
+            .ok()?;
+        Some(Sayer { lines, owes })
+    }
+
+    fn owed(&self) -> std::sync::MutexGuard<'_, Owed> {
+        self.owes.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Gives the thread `line` and waits at most `wait` for it, running `timed_out` once that wait
+    /// has run out.
+    fn say(&self, line: String, wait: Duration, timed_out: impl FnOnce()) {
+        let mut owed = self.owed();
+        if owed.stuck {
+            return;
         }
+        let (said, written) = mpsc::channel();
+        if self.lines.send((line, said)).is_err() {
+            return;
+        }
+        owed.lines += 1;
+        drop(owed);
+        if written.recv_timeout(wait).is_err() {
+            timed_out();
+            let mut owed = self.owed();
+            // Written in the meantime, as the thread says under the lock, it was not held.
+            if written.try_recv().is_err() {
+                owed.stuck = true;
+            }
+        }
+    }
+}
+
+/// The saying thread, started at the first line said. One that would not start is tried again
+/// at the next line, so a process briefly at its thread limit still says what comes later.
+fn sayer() -> Option<&'static Sayer> {
+    static SAYER: Started<Sayer> = Started::new();
+    SAYER.get_or_try(|| {
+        let pause = crate::daemon::test_ms("BRAIN_TEST_SAYING_PAUSE_MS");
+        Sayer::start(std::io::stderr(), pause)
+    })
+}
+
+/// A value made once it can be: unlike `OnceLock`, a make that fails is not kept, and the next
+/// ask makes it again.
+struct Started<T: 'static>(Mutex<Option<&'static T>>);
+
+impl<T> Started<T> {
+    const fn new() -> Self {
+        Started(Mutex::new(None))
+    }
+
+    fn get_or_try(&self, make: impl FnOnce() -> Option<T>) -> Option<&'static T> {
+        let mut made = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if made.is_none() {
+            *made = make().map(|value| &*Box::leak(Box::new(value)));
+        }
+        *made
     }
 }
 
@@ -225,7 +345,109 @@ pub fn last(dirs: &Dirs, n: usize) -> anyhow::Result<Vec<Value>> {
 
 #[cfg(test)]
 mod tests {
-    use super::Records;
+    use std::sync::{Arc, Mutex, mpsc};
+    use std::thread;
+    use std::time::Duration;
+
+    use super::{Records, Sayer, Started};
+
+    /// A stderr that holds each line until the test lets it go, saying which line it holds.
+    struct Gate {
+        holds: mpsc::Sender<String>,
+        let_go: Arc<Mutex<mpsc::Receiver<()>>>,
+        line_start: bool,
+    }
+
+    impl std::io::Write for Gate {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            if self.line_start {
+                let _ = self.holds.send(String::from_utf8_lossy(buf).into_owned());
+                let _ = self.let_go.lock().unwrap().recv();
+            }
+            self.line_start = buf.ends_with(b"\n");
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// A sayer writing to a `Gate`, what the gate says it holds, and what lets a line go.
+    fn gated() -> (
+        Arc<Sayer>,
+        Arc<Mutex<mpsc::Receiver<String>>>,
+        mpsc::Sender<()>,
+    ) {
+        let (holds, held) = mpsc::channel();
+        let (go, let_go) = mpsc::channel();
+        let gate = Gate {
+            holds,
+            let_go: Arc::new(Mutex::new(let_go)),
+            line_start: true,
+        };
+        let sayer = Arc::new(Sayer::start(gate, None).unwrap());
+        (sayer, Arc::new(Mutex::new(held)), go)
+    }
+
+    const WAIT: Duration = Duration::from_millis(50);
+
+    /// A line written while a later one is still held leaves the sayer stuck: the later one has
+    /// outlasted its wait too.
+    #[test]
+    fn a_line_written_while_another_is_held_leaves_the_sayer_stuck() {
+        let (sayer, held, go) = gated();
+        let (two_gave_up, one_waits) = mpsc::channel();
+        let one = {
+            let sayer = Arc::clone(&sayer);
+            // Both lines are given before either gives up.
+            thread::spawn(move || {
+                sayer.say("one".into(), WAIT, move || one_waits.recv().unwrap());
+            })
+        };
+        assert_eq!(held.lock().unwrap().recv().unwrap(), "one");
+        sayer.say("two".into(), WAIT, move || two_gave_up.send(()).unwrap());
+        one.join().unwrap();
+        assert!(sayer.owed().stuck);
+        go.send(()).unwrap();
+        assert_eq!(held.lock().unwrap().recv().unwrap(), "two");
+        assert!(sayer.owed().stuck, "freed with a line still held");
+    }
+
+    /// A caller whose line was written after its wait ran out does not free a sayer that a later
+    /// line holds.
+    #[test]
+    fn a_line_written_late_does_not_free_a_sayer_held_by_the_next() {
+        let (sayer, held, go) = gated();
+        let (two_gave_up, one_waits) = mpsc::channel();
+        let one = {
+            let (sayer, held, go) = (Arc::clone(&sayer), Arc::clone(&held), go.clone());
+            thread::spawn(move || {
+                sayer.say("one".into(), WAIT, move || {
+                    one_waits.recv().unwrap();
+                    // Line one is written, and the thread is held by line two.
+                    go.send(()).unwrap();
+                    assert_eq!(held.lock().unwrap().recv().unwrap(), "two");
+                });
+            })
+        };
+        assert_eq!(held.lock().unwrap().recv().unwrap(), "one");
+        sayer.say("two".into(), WAIT, || {});
+        assert!(sayer.owed().stuck);
+        two_gave_up.send(()).unwrap();
+        one.join().unwrap();
+        assert!(sayer.owed().stuck, "freed by a line written late");
+        drop(go);
+    }
+
+    /// A make that failed is tried again at the next ask, and one that worked is kept.
+    #[test]
+    fn a_failed_start_is_tried_again() {
+        let started: Started<u8> = Started::new();
+        assert_eq!(started.get_or_try(|| None), None);
+        assert_eq!(started.get_or_try(|| Some(1)), Some(&1));
+        assert_eq!(started.get_or_try(|| Some(2)), Some(&1));
+    }
 
     #[test]
     fn a_record_that_panics_leaves_the_writer_for_the_next() {

@@ -28,7 +28,8 @@ A tool whose reply is only how to set brain up has no result until brain is set 
 pub(crate) struct Mcp {
     child: Child,
     stdin: Option<ChildStdin>,
-    stdout: BufReader<ChildStdout>,
+    /// None once the test has stopped reading.
+    stdout: Option<BufReader<ChildStdout>>,
     next: u64,
     init: Value,
     /// The server's stderr, when it was given the runtime and so must load the models.
@@ -85,6 +86,28 @@ impl Mcp {
         extra: &[&str],
         err: &str,
     ) -> Mcp {
+        let (mut command, err, modelled) = Mcp::command(exe, h, door, env, extra, err);
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(fs::File::create(err).unwrap())
+            .spawn()
+            .unwrap();
+        let stdin = child.stdin.take().unwrap();
+        let stdout = BufReader::new(child.stdout.take().unwrap());
+        Mcp::attach(child, stdin, stdout, modelled)
+    }
+
+    /// The server `launch` starts, not yet started: the command, the file its stderr goes to, and
+    /// that file again when it was given the runtime.
+    pub(crate) fn command(
+        exe: &Path,
+        h: &Home,
+        door: &str,
+        env: &[(&str, &str)],
+        extra: &[&str],
+        err: &str,
+    ) -> (std::process::Command, PathBuf, Option<PathBuf>) {
         crate::seed_models_for_runtime(h.home.path(), env);
         let runtime = env.iter().any(|(k, _)| *k == "ORT_DYLIB_PATH");
         // A file of its own, so no other server in this home writes what this one is judged by.
@@ -94,28 +117,34 @@ impl Mcp {
         } else {
             err.to_string()
         };
-        let mut child = crate::confined(exe, h.user.path())
+        let mut command = crate::confined(exe, h.user.path());
+        command
             .args(["mcp", "--door", door])
             .args(extra)
             .env("BRAIN_HOME", h.home.path())
             .env_remove("ORT_DYLIB_PATH")
             .env_remove("LL_MODELS_DIR")
             .envs(env.iter().copied())
-            .envs(h.floors.then_some(("BRAIN_FLOORS_ON", "1")))
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(fs::File::create(h.home.path().join(&err)).unwrap())
-            .spawn()
-            .unwrap();
-        let stdin = child.stdin.take().unwrap();
-        let stdout = BufReader::new(child.stdout.take().unwrap());
+            .envs(h.floors.then_some(("BRAIN_FLOORS_ON", "1")));
+        let err = h.home.path().join(&err);
+        let modelled = runtime.then(|| err.clone());
+        (command, err, modelled)
+    }
+
+    /// Speaks to a server on `stdin` and `stdout`, which `child` started, and opens the session.
+    pub(crate) fn attach(
+        child: Child,
+        stdin: ChildStdin,
+        stdout: BufReader<ChildStdout>,
+        modelled: Option<PathBuf>,
+    ) -> Mcp {
         let mut m = Mcp {
             child,
             stdin: Some(stdin),
-            stdout,
+            stdout: Some(stdout),
             next: 1,
             init: Value::Null,
-            modelled: runtime.then(|| h.home.path().join(&err)),
+            modelled,
         };
         m.init = m.request(
             "initialize",
@@ -127,6 +156,68 @@ impl Mcp {
         );
         m.send(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
         m
+    }
+
+    fn out(&mut self) -> &mut BufReader<ChildStdout> {
+        self.stdout.as_mut().expect("the test stopped reading")
+    }
+
+    /// Closes the end the server's replies are read from, so its writes fail, as with a client
+    /// that has been killed.
+    #[cfg(unix)]
+    pub(crate) fn stop_reading(&mut self) {
+        self.stdout = None;
+    }
+
+    /// Tells the server the client gave up on request `id`.
+    #[cfg(unix)]
+    pub(crate) fn cancel(&mut self, id: u64) {
+        let params = json!({"requestId": id, "reason": "given up"});
+        self.send(json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": params}));
+    }
+
+    /// Asks for the tools and does not wait for the answer.
+    #[cfg(unix)]
+    pub(crate) fn send_list(&mut self) {
+        let id = self.next;
+        self.next += 1;
+        self.send(json!({"jsonrpc": "2.0", "id": id, "method": "tools/list", "params": {}}));
+    }
+
+    /// The id the next request will be sent with.
+    #[cfg(unix)]
+    pub(crate) fn next_id(&self) -> u64 {
+        self.next
+    }
+
+    /// Every line the server writes from here until its output closes.
+    #[cfg(unix)]
+    pub(crate) fn read_until_closed(&mut self) -> Vec<Value> {
+        let mut said = Vec::new();
+        let mut line = String::new();
+        while self.out().read_line(&mut line).unwrap_or(0) > 0 {
+            said.push(serde_json::from_str(&line).unwrap_or_else(|_| json!(line)));
+            line.clear();
+        }
+        said
+    }
+
+    /// `send_call`, to a server that may already have exited: a call it cannot take is not sent.
+    pub(crate) fn send_call_if_open(&mut self, tool: &str, args: Value) {
+        let id = self.next;
+        self.next += 1;
+        let params = json!({"name": tool, "arguments": args});
+        let call = json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": params});
+        let stdin = self.stdin.as_mut().expect("the client hung up");
+        let _ = writeln!(stdin, "{call}").and_then(|()| stdin.flush());
+    }
+
+    /// Sends a call of `tool` and does not wait for its reply.
+    pub(crate) fn send_call(&mut self, tool: &str, args: Value) {
+        let id = self.next;
+        self.next += 1;
+        let params = json!({"name": tool, "arguments": args});
+        self.send(json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": params}));
     }
 
     /// Closes the client's side, as an AI app quitting does.
@@ -165,7 +256,7 @@ impl Mcp {
         loop {
             let mut line = String::new();
             assert_ne!(
-                self.stdout.read_line(&mut line).unwrap(),
+                self.out().read_line(&mut line).unwrap(),
                 0,
                 "the server closed"
             );
@@ -201,7 +292,7 @@ impl Mcp {
         while left > 0 {
             let mut line = String::new();
             assert_ne!(
-                self.stdout.read_line(&mut line).unwrap(),
+                self.out().read_line(&mut line).unwrap(),
                 0,
                 "the server closed"
             );
@@ -1416,7 +1507,7 @@ fn concurrent_captures_and_searches_succeed_without_index_mutex() {
     while left > 0 {
         let mut line = String::new();
         assert_ne!(
-            m.stdout.read_line(&mut line).unwrap(),
+            m.out().read_line(&mut line).unwrap(),
             0,
             "the server closed"
         );
@@ -3302,7 +3393,8 @@ fn a_first_call_before_setup_carries_no_brief() {
 /// with "stand-in ok", writing what it was started with and asked into its own folder. Flags
 /// make it crash at start, refuse to start, exit at the lists and calls numbered in `FAIL_AT`,
 /// hang, stop reading, write a line that is not JSON or an error, ignore its stdin closing, or
-/// send a notification and a request of its own before it answers.
+/// send a notification and a request of its own before it answers, or take `SLOW_CALL` seconds
+/// over each call.
 #[cfg(unix)]
 const STAND_IN: &str = r#"echo "$$" > "$STAND_IN_DIR/child.pid"
 spawns=$(( $(cat "$STAND_IN_DIR/spawns.count" 2>/dev/null || echo 0) + 1 ))
@@ -3325,6 +3417,7 @@ while IFS= read -r line; do
     *\"tools/list\"*)
       n=$(( $(cat "$STAND_IN_DIR/calls.count" 2>/dev/null || echo 0) + 1 ))
       echo "$n" > "$STAND_IN_DIR/calls.count"
+      [ -n "${SLOW_LIST:-}" ] && sleep "$SLOW_LIST"
       case " ${FAIL_AT:-} " in *" $n "*) exit 1 ;; esac
       printf "%s\n" "$line" > "$STAND_IN_DIR/list.line"
       printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"room_own","description":"stand-in","inputSchema":{"type":"object"}}]}}\n' "$id"
@@ -3333,6 +3426,7 @@ while IFS= read -r line; do
       n=$(( $(cat "$STAND_IN_DIR/calls.count" 2>/dev/null || echo 0) + 1 ))
       echo "$n" > "$STAND_IN_DIR/calls.count"
       case " ${FAIL_AT:-} " in *" $n "*) exit 1 ;; esac
+      [ -n "${SLOW_CALL:-}" ] && sleep "$SLOW_CALL"
       [ "${HANG_CALL:-0}" = "1" ] && { trap "" TERM PIPE; exec sleep 60; }
       [ "${GARBAGE:-0}" = "1" ] && printf 'not json\n'
       if [ "${CALL_ERROR:-0}" = "1" ]; then
@@ -3345,7 +3439,10 @@ while IFS= read -r line; do
         IFS= read -r err_reply
         printf "%s\n" "$err_reply" > "$STAND_IN_DIR/server_req.reply"
       fi
-      printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"stand-in ok"}],"isError":false}}\n' "$id"
+      text="stand-in ok"
+      [ -n "${BIG_REPLY:-}" ] && text=$(head -c "$BIG_REPLY" /dev/zero | tr '\0' 'o')
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"%s"}],"isError":false}}\n' "$id" "$text"
+      echo "$id" > "$STAND_IN_DIR/replied"
       ;;
   esac
 done
@@ -3357,7 +3454,7 @@ exit 0
 /// Puts the stand-in in place of the installed brain the way an update does, renamed over it
 /// whole, with its folder and flags written into it so each version keeps its own.
 #[cfg(unix)]
-fn install_stand_in(bin: &Path, state: &Path, flags: &[(&str, &str)]) {
+pub(crate) fn install_stand_in(bin: &Path, state: &Path, flags: &[(&str, &str)]) {
     use std::os::unix::fs::PermissionsExt;
     fs::create_dir_all(state).unwrap();
     let mut script = format!("#!/bin/sh\nSTAND_IN_DIR='{}'\n", state.display());
@@ -3376,16 +3473,22 @@ fn install_stand_in(bin: &Path, state: &Path, flags: &[(&str, &str)]) {
 /// `bin` folder.
 #[cfg(unix)]
 fn installed_server(h: &Home, env: &[(&str, &str)], extra: &[&str]) -> (Mcp, PathBuf) {
+    let (exe, bin) = installed_brain(h);
+    (Mcp::from_exe(&exe, h, "other", env, extra), bin)
+}
+
+/// This build, put where a managed install keeps brain, and that install's `bin` folder.
+pub(crate) fn installed_brain(h: &Home) -> (PathBuf, PathBuf) {
     let bin = h.home.path().join("data/bin");
     let current = bin.join("brain-current");
     fs::create_dir_all(&current).unwrap();
     let exe = current.join(brain::update::exe_name());
     fs::copy(crate::built(), &exe).unwrap();
-    (Mcp::from_exe(&exe, h, "other", env, extra), bin)
+    (exe, bin)
 }
 
 #[cfg(unix)]
-fn read(dir: &Path, file: &str) -> String {
+pub(crate) fn read(dir: &Path, file: &str) -> String {
     fs::read_to_string(dir.join(file))
         .unwrap_or_default()
         .trim()
@@ -3393,7 +3496,7 @@ fn read(dir: &Path, file: &str) -> String {
 }
 
 #[cfg(unix)]
-fn alive(dir: &Path) -> bool {
+pub(crate) fn alive(dir: &Path) -> bool {
     std::process::Command::new("kill")
         .args(["-0", &read(dir, "child.pid")])
         .stderr(Stdio::null())
@@ -3534,7 +3637,7 @@ fn upgraded_child_hang_times_out_kills_child_and_unblocks_server() {
     let mut next_reply = || {
         let mut line = String::new();
         assert_ne!(
-            m.stdout.read_line(&mut line).unwrap(),
+            m.out().read_line(&mut line).unwrap(),
             0,
             "the server closed"
         );
@@ -3561,6 +3664,8 @@ fn upgraded_child_hang_times_out_kills_child_and_unblocks_server() {
     assert_eq!(m.text("room_own", json!({})).0, "stand-in ok");
 }
 
+/// Also holds the server's watch on its parent to a weak hold of its state: a strong one keeps the
+/// state, and the child with it, past the end of input, and the clean child is left running.
 #[cfg(unix)]
 #[test]
 fn dropping_upgraded_child_lets_a_clean_child_finish_and_kills_a_hung_one() {
@@ -3723,7 +3828,7 @@ fn calls_queued_behind_a_failing_newer_brain_start_it_no_more_than_twice() {
     for _ in &ids {
         let mut line = String::new();
         assert_ne!(
-            m.stdout.read_line(&mut line).unwrap(),
+            m.out().read_line(&mut line).unwrap(),
             0,
             "the server closed"
         );
