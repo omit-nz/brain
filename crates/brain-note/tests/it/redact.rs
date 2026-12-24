@@ -585,6 +585,8 @@ fn a_large_paste_is_read_in_one_pass() {
     for unit in ["ABCD ", "ABCD\n", "ABCDEFGH\n"] {
         redact(&cat(&["brain-kit1: ", &unit.repeat(200_000 / unit.len())]));
     }
+    // Nor is the rest of a line read again at each group of it.
+    redact(&cat(&["brain-kit1:\nAAAA\n", &"AAAA-".repeat(40_000)]));
     // A shape's next match is looked for from near the end of the last one, never from each byte
     // of one that runs the whole paste, and never at the same byte again.
     let address = cat(&[&run("a", 200_000), "://u:", "hunter22x", "@db"]);
@@ -670,6 +672,17 @@ fn a_marked_kit_typed_with_spaces_or_no_dashes_is_removed_whole() {
         cat(&["brain-kit1: ", &spaced(6), "\n", &kit(6)]),
         // A first group alone, a dash on the next line, then groups parted by blanks.
         cat(&["brain-kit1:\n", &kit(1), "\n", &kit(2), "\n", &spaced(11)]),
+        // The same with only two groups on the line after the dashed one.
+        cat(&[
+            "brain-kit1:\n",
+            &kit(1),
+            "\n",
+            &kit(2),
+            "\n",
+            &spaced(2),
+            "\n",
+            &spaced(11),
+        ]),
         cat(&["brain-kit1: ", &spaced(6), "-", &kit(2), "\n", &spaced(6)]),
         cat(&["brain-kit1: ", &spaced(6), "\n", &groups(6).join("\t")]),
         // What is taken today: a long run after a dash.
@@ -678,6 +691,12 @@ fn a_marked_kit_typed_with_spaces_or_no_dashes_is_removed_whole() {
         let got = found(&format!("{secret}{AFTER}"));
         assert_eq!(got.clean, format!("{GONE}{AFTER}"), "{secret}");
         assert!(!got.may_send, "{secret}");
+    }
+    // Nor does what ends the line after the dashed one hide the kit.
+    let start = cat(&["brain-kit1:\n", &kit(1), "\n", &kit(2), "\n", &spaced(11)]);
+    for end in [".", ")", "\"", " again"] {
+        let got = found(&cat(&[&start, end]));
+        assert_eq!(got.clean, format!("{GONE}{end}"), "{end:?}");
     }
     // With no dash to say the kit goes on, its last line stays when words follow on it.
     let dashless = groups(20).concat();

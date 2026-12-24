@@ -399,11 +399,16 @@ fn spaced_kit(text: &str, at: usize) -> usize {
     loop {
         let (start, broken) =
             next_group(text, end).unwrap_or_else(|| (end + blanks(text, end), false));
-        // Dashes say where a kit typed with them goes on, unless a dashless break came first and
-        // the next line is plainly more of it: groups alone, and more than a sentence ends in.
-        let ended = dashed && !blank && !(spaced && groups_alone(text, start) > 2);
-        if broken && (ended || (groups >= SPACED && groups_alone(text, start) == 0)) {
-            break;
+        // Looked for at a line break alone: it reads the rest of the line.
+        if broken {
+            let alone = groups_alone(text, start);
+            // Dashes say where a kit typed with them goes on, unless a dashless break came first
+            // and the kit is still too short to be one, or the next line is plainly more of it:
+            // groups alone, and more than a sentence ends in.
+            let ended = dashed && !blank && !(spaced && (groups < SPACED || alone > 2));
+            if ended || (groups >= SPACED && alone == 0) {
+                break;
+            }
         }
         let Some(next) = four(text, start, typed) else {
             // The kit's text may end in a short group.
