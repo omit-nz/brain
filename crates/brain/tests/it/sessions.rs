@@ -555,13 +555,19 @@ fn the_daemon_reads_sessions_in_batches_and_goes_on_indexing() {
         session(&h, "-work-kiln", name, &said);
     }
     let d = Daemon::start_with(&h, &[("BRAIN_TEST_SESSIONS_EVERY_MS", "60000")]);
-    until("every session read", || exchanges(&h) == 3, || d.stderr());
-    let batches = d
-        .stderr()
-        .lines()
-        .filter(|l| l.starts_with("sessions: read"))
-        .count();
-    assert_eq!(batches, 2, "{}", d.stderr());
+    let batches = || {
+        d.stderr()
+            .lines()
+            .filter(|l| l.starts_with("sessions: read"))
+            .count()
+    };
+    // A batch is stored before its line is printed, so the line is waited for too.
+    until(
+        "every session read and said",
+        || exchanges(&h) == 3 && batches() >= 2,
+        || d.stderr(),
+    );
+    assert_eq!(batches(), 2, "{}", d.stderr());
     fs::write(h.vault.path().join("kiln.md"), "the kiln log\n").unwrap();
     until("the new note indexed", || notes(&h) == 1, || d.stderr());
 }
