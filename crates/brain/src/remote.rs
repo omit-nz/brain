@@ -107,6 +107,9 @@ pub fn on(dirs: &Dirs, on: On) -> anyhow::Result<()> {
         (None, Some(ts)) => ts.host()?,
         (None, None) => unreachable!("one of the two is checked above"),
     };
+    if asked_off(dirs)? {
+        return Ok(());
+    }
     let base = format!("https://{host}");
     let app = Arc::new(App {
         resource: format!("{base}/mcp"),
@@ -139,10 +142,7 @@ pub fn on(dirs: &Dirs, on: On) -> anyhow::Result<()> {
     } else {
         "your tunnel"
     };
-    // An `off` since the lock was taken, while Tailscale was asked: there is no child to end yet.
-    if dirs.data.join(STOP).is_file() {
-        brain_platform::fs::remove(&dirs.data.join(STOP))?;
-        let _ = writeln!(std::io::stdout(), "brain is no longer reachable remotely.");
+    if asked_off(dirs)? {
         return Ok(());
     }
     let mut funnel = tailscale.map(|ts| ts.start(port)).transpose()?;
@@ -171,6 +171,18 @@ pub fn on(dirs: &Dirs, on: On) -> anyhow::Result<()> {
         let _ = writeln!(out, "{left}");
     }
     served.and(removed.map_err(Into::into))
+}
+
+/// Whether an `off` has come since the lock was taken, while there is no child to end; said, and
+/// its file taken away.
+fn asked_off(dirs: &Dirs) -> anyhow::Result<bool> {
+    let stop = dirs.data.join(STOP);
+    if !stop.is_file() {
+        return Ok(false);
+    }
+    let _ = writeln!(std::io::stdout(), "brain is no longer reachable remotely.");
+    brain_platform::fs::remove(&stop)?;
+    Ok(true)
 }
 
 /// Asks the serving process to stop and waits for it.
@@ -279,16 +291,14 @@ impl Tailscale {
                 .map_err(|_| late())
         };
         let (out, err) = (said(out)?, said(err)?);
-        let why = if err.trim().is_empty() { &out } else { &err };
-        let why = match why.trim() {
-            "" => status.to_string(),
-            said => said.to_string(),
-        };
-        anyhow::ensure!(
-            status.success(),
-            "tailscale {} failed: {why}",
-            args.join(" ")
-        );
+        if !status.success() {
+            let why = if err.trim().is_empty() { &out } else { &err };
+            let why = match why.trim() {
+                "" => status.to_string(),
+                said => said.to_string(),
+            };
+            anyhow::bail!("tailscale {} failed: {why}", args.join(" "));
+        }
         Ok(out)
     }
 
@@ -497,6 +507,18 @@ fn json_reply(status: StatusCode, v: &Value) -> Response<Body> {
     reply(status, "application/json", v.to_string())
 }
 
+/// The path is served, by the methods `allow` names alone.
+fn not_allowed(allow: &'static str) -> Response<Body> {
+    let mut r = reply(
+        StatusCode::METHOD_NOT_ALLOWED,
+        "text/plain",
+        "method not allowed",
+    );
+    r.headers_mut()
+        .insert(header::ALLOW, HeaderValue::from_static(allow));
+    r
+}
+
 /// A refusal after which the connection is closed, since what is left of its body is unread.
 fn closing(status: StatusCode, said: &'static str) -> Response<Body> {
     let mut r = reply(status, "text/plain", said);
@@ -576,28 +598,18 @@ impl App {
         if let Err((status, said)) = read(body, BODY).await {
             return closing(status, said);
         }
-        match (&parts.method, parts.uri.path()) {
-            (&Method::GET, "/.well-known/oauth-protected-resource")
-            | (&Method::GET, "/.well-known/oauth-protected-resource/mcp") => {
-                json_reply(StatusCode::OK, &self.metadata_resource())
+        let metadata = match parts.uri.path() {
+            "/.well-known/oauth-protected-resource"
+            | "/.well-known/oauth-protected-resource/mcp" => self.metadata_resource(),
+            "/.well-known/oauth-authorization-server" | "/.well-known/openid-configuration" => {
+                self.metadata_server()
             }
-            (&Method::GET, "/.well-known/oauth-authorization-server")
-            | (&Method::GET, "/.well-known/openid-configuration") => {
-                json_reply(StatusCode::OK, &self.metadata_server())
-            }
-            (
-                _,
-                "/.well-known/oauth-protected-resource"
-                | "/.well-known/oauth-protected-resource/mcp"
-                | "/.well-known/oauth-authorization-server"
-                | "/.well-known/openid-configuration",
-            ) => {
-                let mut r = reply(StatusCode::METHOD_NOT_ALLOWED, "text/plain", "GET only");
-                r.headers_mut()
-                    .insert(header::ALLOW, HeaderValue::from_static("GET"));
-                r
-            }
-            _ => reply(StatusCode::NOT_FOUND, "text/plain", "not found"),
+            _ => return reply(StatusCode::NOT_FOUND, "text/plain", "not found"),
+        };
+        // hyper sends a HEAD the headers alone.
+        match parts.method {
+            Method::GET | Method::HEAD => json_reply(StatusCode::OK, &metadata),
+            _ => not_allowed("GET, HEAD"),
         }
     }
 }
