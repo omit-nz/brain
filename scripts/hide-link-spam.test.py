@@ -38,7 +38,7 @@ if args[:2] == ["api", "graphql"]:
     if args[2:4] != ["-f", "id=NODE1"] or "minimizeComment" not in args[5] or "classifier: SPAM" not in args[5]:
         sys.exit("unexpected mutation: " + str(args))
     count("minimized")
-    print("true")
+    print(os.environ["MINIMIZED"])
 elif args[1] == "repos/ana/brain/collaborators/bo/permission":
     if not os.environ["PERMISSION"] or count("lookups") <= int(os.environ["LOOKUP_FAILS"]):
         sys.exit('{{"message":"Not Found"}}')
@@ -109,7 +109,7 @@ class Run:
                      "SCRIPTS": str(HERE), "RUNNER_TEMP": tmp, "BRANCH": "main",
                      "GITHUB_EVENT_PATH": f"{tmp}/event.json", "GITHUB_REPOSITORY": "ana/brain",
                      "PERMISSION": permission, "GIT_FAILS": "0", "LOOKUP_FAILS": "0",
-                     "FETCH_FAILS": "0", **{k: str(v) for k, v in env.items()}})
+                     "FETCH_FAILS": "0", "MINIMIZED": "true", **{k: str(v) for k, v in env.items()}})
 
             def lines(name):
                 path = state / name
@@ -161,6 +161,13 @@ check("a link from an installed app, and nothing asked", run.judged("keep") and 
 run = Run(link, permission="")
 check("an unread permission fails the run and hides nothing",
       run.code != 0 and not run.hidden, run.said)
+for answer in (" ", "null", "owner"):
+    run = Run(link, permission=answer)
+    check(f"a permission of {answer!r} fails the run and hides nothing",
+          run.code != 0 and not run.hidden, run.said)
+for answer in ("false", "null", ""):
+    run = Run(link, MINIMIZED=answer)
+    check(f"a hide answered {answer!r} fails the run", run.code != 0 and run.hidden == 1, run.said)
 run = Run(p("thanks ana"), permission="")
 check("a comment with no link needs no permission", run.judged("keep") and len(run.calls) == 1, run.said)
 run = Run(link, event=lambda e: e["comment"]["user"].update(login="was-bo"))
@@ -395,6 +402,8 @@ check("a lookup that fails twice", run.judged("hide") and run.clones == 3, run.s
 run = Run(link, command="workflow", permission="")
 check("a lookup that keeps failing: three tries, red, nothing hidden",
       run.code != 0 and run.clones == 3 and not run.hidden, run.said)
+run = Run(link, command="workflow", MINIMIZED="false")
+check("a hide that is never confirmed: three tries, red", run.code != 0 and run.hidden == 3, run.said)
 run = Run(p("thanks"), command="workflow", FETCH_FAILS=2)
 check("a read that fails twice", run.judged("keep") and run.clones == 3, run.said)
 run = Run(link, command="workflow", FETCH_FAILS=9)

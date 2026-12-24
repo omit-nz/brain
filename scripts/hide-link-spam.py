@@ -190,8 +190,10 @@ def gh(*args):
 def minimize(node):
     query = ("mutation($id: ID!) { minimizeComment(input: {subjectId: $id, classifier: SPAM}) "
              "{ minimizedComment { isMinimized } } }")
-    print(gh("graphql", "-f", f"id={node}", "-f", f"query={query}",
-             "-q", ".data.minimizeComment.minimizedComment.isMinimized"), end="")
+    done = gh("graphql", "-f", f"id={node}", "-f", f"query={query}",
+              "-q", ".data.minimizeComment.minimizedComment.isMinimized").strip()
+    if done != "true":
+        sys.exit(f"GitHub did not confirm the comment is minimized: {done!r}")
 
 
 def main():
@@ -219,6 +221,8 @@ def main():
         # The permission, not author_association: that calls a member with private membership
         # CONTRIBUTOR, and a member or collaborator may only read. A failed lookup hides nothing.
         permission = gh(f"repos/{repo}/collaborators/{login}/permission", "--jq", ".permission").strip()
+        if permission not in ("admin", "write", "read", "none"):
+            sys.exit(f"unexpected permission for {login}: {permission!r}")
         if permission not in ("admin", "write"):
             verdict = "hide"
     print(f"{login}: {verdict}", flush=True)
