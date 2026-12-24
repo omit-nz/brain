@@ -160,22 +160,32 @@ fn contact(written: &str, into: &mut Vec<String>) {
     }
 }
 
-/// Every entry `records` give.
-pub(crate) fn entries(records: &[Record]) -> Vec<String> {
-    let mut entries = Vec::new();
+/// Each value of `records` with the entries it gives. An ignored contact gives none.
+pub(crate) fn by_value(records: &[Record]) -> Vec<(&str, Vec<String>)> {
+    let mut values = Vec::new();
     for record in records {
-        entries.push(record.name.clone());
+        let mut named = vec![record.name.clone()];
         let short = short(&record.name);
         if short != record.name.trim() {
-            entries.push(short.into());
+            named.push(short.into());
         }
-        entries.extend(record.domains.iter().cloned());
-        for written in &record.contacts {
+        values.push((record.name.as_str(), named));
+        let as_written = |value: &'_ String| vec![value.clone()];
+        values.extend(record.domains.iter().map(|d| (d.as_str(), as_written(d))));
+        values.extend(record.contacts.iter().map(|written| {
+            let mut entries = Vec::new();
             contact(written, &mut entries);
-        }
-        entries.extend(record.projects.iter().cloned());
+            (written.as_str(), entries)
+        }));
+        values.extend(record.projects.iter().map(|p| (p.as_str(), as_written(p))));
     }
-    entries
+    values
+}
+
+/// Every entry `records` give.
+#[cfg(test)]
+fn entries(records: &[Record]) -> Vec<String> {
+    by_value(records).into_iter().flat_map(|(_, e)| e).collect()
 }
 
 /// Two entries are the same name when these are equal: the parts of the entry with case,

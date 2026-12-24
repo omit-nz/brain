@@ -39,6 +39,7 @@ use crate::held_watch::Held;
 use crate::import::wait_at_gate;
 use crate::import::{self, Archive, Followed, Written};
 use crate::memory_trim::Trimmer;
+use crate::names_seen;
 use crate::out::terminal;
 use crate::sessions;
 use crate::setup::resolved;
@@ -656,6 +657,7 @@ fn serve(
     let mut last_request: Option<Instant> = None;
     let mut asking = None;
     say_unanswered(dirs, clock.now());
+    let mut naming = names_seen::Turn::default();
     // The next pass is the routine one, and nothing has asked for it sooner.
     let mut routine = false;
     let mut took_before = Duration::ZERO;
@@ -856,8 +858,9 @@ fn serve(
                 eprintln!("{}", terminal(said.as_deref().unwrap_or_default()));
             }
             follow_said = said;
+            let another = asking.is_some() || hours.is_asking() || naming.is_asking();
             let said = trimmer
-                .turn(dirs, clock.now(), asking.is_some() || hours.is_asking())
+                .turn(dirs, clock.now(), another)
                 .unwrap_or_else(|e| Some(format!("memory trim: {e:#}")));
             if said.is_some() && said != trim_said {
                 eprintln!("{}", terminal(said.as_deref().unwrap_or_default()));
@@ -883,10 +886,8 @@ fn serve(
             // Not while a pass runs: it holds the store an answer is written to, and an answer
             // taken from its window and not kept would be asked for again.
             if bridging.is_none() {
-                let said = hours
-                    .turn(dirs, asking.is_some() || trimmer.is_asking())
-                    .err()
-                    .map(|e| format!("{e:#}"));
+                let another = asking.is_some() || trimmer.is_asking() || naming.is_asking();
+                let said = hours.turn(dirs, another).err().map(|e| format!("{e:#}"));
                 if said.is_some() && said != hours_said {
                     eprintln!("{}", terminal(said.as_deref().unwrap_or_default()));
                 }
@@ -899,6 +900,8 @@ fn serve(
             if request || asking.is_some() {
                 share_turn(dirs, &vault, &idx, clock.now(), &mut asking);
             }
+            let another = asking.is_some() || trimmer.is_asking() || hours.is_asking();
+            naming.turn(dirs, another);
         }
         if Instant::now() >= next_sessions {
             next_sessions = Instant::now() + read_sessions(dirs, &**clock, &mut sessions_said);

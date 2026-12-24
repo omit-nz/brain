@@ -39,6 +39,7 @@ use crate::mcp;
 use crate::meetings;
 use crate::memory_trim;
 use crate::misses;
+use crate::names_seen;
 use crate::offer;
 use crate::open;
 use crate::out::terminal;
@@ -2538,6 +2539,9 @@ fn status(
         Err(e) => lines.push(sessions::unreadable(e)),
     }
     lines.extend(config.out_of_bounds());
+    if !config.guard.has_rules() {
+        lines.extend(names_seen::status_lines(&dirs.config, &dirs.data));
+    }
     lines.extend(config.guard.status());
     // Only what `connect` wrote can be seen, not whether Claude Code still runs it.
     if !plugin::any_written(dirs) {
@@ -2876,7 +2880,12 @@ mod tests {
 
     /// Spans that name a command clap does not know: an installed extension, and `brain names`,
     /// which `main` takes before the command line is parsed.
-    const EXTENSIONS: &[&str] = &["brain meet", "brain names check"];
+    const EXTENSIONS: &[&str] = &[
+        "brain meet",
+        "brain names accept",
+        "brain names check",
+        "brain names status",
+    ];
     /// Whether `span` runs one of them, whose own arguments clap does not know either.
     fn runs_an_extension(span: &str) -> bool {
         EXTENSIONS

@@ -521,9 +521,12 @@ version = "0.9.0"
 dependencies = [
  "anyhow",
  "brain-platform",
+ "getrandom 0.3.4",
+ "hmac",
  "regex",
  "serde",
  "serde_json",
+ "sha2 0.11.1",
  "tempfile",
  "toml",
  "unicode-normalization",

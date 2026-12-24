@@ -255,6 +255,7 @@ mod tests {
         vec![Source {
             shown: "test".into(),
             names: Names::from_list(list).map_err(|_| "holds no name"),
+            values: Vec::new(),
         }]
     }
 

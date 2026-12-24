@@ -42,6 +42,13 @@ pub(crate) struct Node {
     pub gapped: bool,
 }
 
+/// The folded forms of a line that is an entry. A rule in one form is a rule: in another it may
+/// be look-alike signs, an entry that would leave a list of rules usable and match drawn lines.
+pub(crate) fn entry_forms(line: &str) -> Option<[String; 3]> {
+    let forms = fold_str(line);
+    (!forms.iter().any(|form| RULE.is_match(form))).then_some(forms)
+}
+
 /// The entries of one list.
 pub struct Names {
     /// The trie, its root first.
@@ -84,12 +91,9 @@ impl Names {
 
     /// Adds one entry, a `#` at its start and all, and whether it is one.
     pub(crate) fn add_entry(&mut self, entry: &str) -> bool {
-        // A rule in one form is a rule: in another it may be look-alike signs, an entry that
-        // would leave a list of rules usable and match drawn lines.
-        let forms = fold_str(entry);
-        if forms.iter().any(|form| RULE.is_match(form)) {
+        let Some(forms) = entry_forms(entry) else {
             return false;
-        }
+        };
         for form in &forms {
             self.add(&parts(form));
         }

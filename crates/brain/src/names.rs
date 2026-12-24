@@ -15,6 +15,7 @@ use brain_platform::dirs::Dirs;
 use brain_platform::input;
 
 use crate::names_inputs::{from_batch, from_paths};
+use crate::names_seen;
 use crate::records::records;
 
 const NAMED: u8 = 1;
@@ -23,7 +24,8 @@ const NO_ANSWER: u8 = 3;
 
 /// Fixed, since an argument may be a folder the shell wrote out from a `*`.
 const HOW: &str = "usage: brain names check [--paths | --batch] [--word] [--list <path>]... \
-                   [--allow <file>] [--ref <rev>] [--only-lists], with the text, paths or records on stdin";
+                   [--allow <file>] [--ref <rev>] [--only-lists], with the text, paths or records on \
+                   stdin, or brain names status, or brain names accept";
 
 #[derive(Default)]
 struct Asked {
@@ -49,10 +51,49 @@ enum Failed {
 pub fn main(args: Vec<OsString>) -> ExitCode {
     // A panic's own message can quote what it was reading.
     std::panic::set_hook(Box::new(|_| {}));
-    guarded(|| {
-        let asked = asked(args).ok_or_else(|| Failed::Usage(HOW.into()))?;
-        check(&asked)
+    guarded(|| match args.first().and_then(|a| a.to_str()) {
+        Some("status") if args.len() == 1 => status(),
+        Some("accept") if args.len() == 1 => accept(),
+        _ => {
+            let asked = asked(args).ok_or_else(|| Failed::Usage(HOW.into()))?;
+            check(&asked)
+        }
     })
+}
+
+fn folders() -> Result<Dirs, Failed> {
+    Dirs::resolve().map_err(|_| Failed::Cannot("brain's folders cannot be told".into()))
+}
+
+fn print(lines: &[String]) -> Result<(), Failed> {
+    let mut out = std::io::stdout().lock();
+    lines
+        .iter()
+        .try_for_each(|line| writeln!(out, "{}", out::terminal(line)))
+        .and_then(|()| out.flush())
+        .map_err(|_| Failed::Cannot("the answer cannot be written".into()))
+}
+
+fn status() -> Result<ExitCode, Failed> {
+    let dirs = folders()?;
+    let (lines, ready) = names_seen::state(&dirs.config, &dirs.data);
+    if ready {
+        print(&["ready".into()])?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    print(&lines)?;
+    Ok(ExitCode::from(NO_ANSWER))
+}
+
+fn accept() -> Result<ExitCode, Failed> {
+    let asked = names_seen::ask_again(&folders()?).map_err(Failed::Cannot)?;
+    let said = if asked {
+        "brain is asking in a window on your screen"
+    } else {
+        "nothing waits for an answer"
+    };
+    print(&[said.into()])?;
+    Ok(ExitCode::SUCCESS)
 }
 
 fn guarded(call: impl FnOnce() -> Result<ExitCode, Failed> + UnwindSafe) -> ExitCode {
@@ -97,7 +138,7 @@ fn check(asked: &Asked) -> Result<ExitCode, Failed> {
     let dirs = if asked.only_lists {
         None
     } else {
-        Some(Dirs::resolve().map_err(|_| cannot("brain's folders cannot be told"))?)
+        Some(folders()?)
     };
     let config = dirs.as_ref().map(|dirs| dirs.config.clone());
     let read = || {
@@ -124,6 +165,9 @@ fn check(asked: &Asked) -> Result<ExitCode, Failed> {
             .as_ref()
             .map_err(|why| Failed::Cannot(format!("{} {why}", source.shown)))?;
         matchers.push(names);
+    }
+    if let Some(dirs) = &dirs {
+        names_seen::gate(&dirs.data, &sources).map_err(cannot)?;
     }
     let allow = allowed(asked.allow.as_deref()).map_err(Failed::Cannot)?;
     let mut text = Vec::new();
