@@ -531,10 +531,14 @@ fn until_ready(brain: &mut Reaped) -> (String, BufReader<ChildStdout>) {
         let (mut line, mut said) = (String::new(), String::new());
         while !line.starts_with(READY) {
             line.clear();
-            if out.read_line(&mut line).unwrap_or(0) == 0 {
-                break;
+            match out.read_line(&mut line) {
+                Ok(0) => break,
+                Ok(_) => said.push_str(&line),
+                Err(e) => {
+                    said.push_str(&format!("reading its output failed: {e}"));
+                    break;
+                }
             }
-            said.push_str(&line);
         }
         let _ = to.send((line.starts_with(READY), said, out));
     });
@@ -543,6 +547,20 @@ fn until_ready(brain: &mut Reaped) -> (String, BufReader<ChildStdout>) {
         .expect("no ready line in 30 s");
     assert!(ready, "{said}");
     (said, out)
+}
+
+#[cfg(unix)]
+#[test]
+#[should_panic(expected = "reading its output failed")]
+fn output_that_cannot_be_read_is_said() {
+    let mut brain = Reaped(
+        std::process::Command::new("printf")
+            .arg("\\377")
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    until_ready(&mut brain);
 }
 
 /// What the tunnel forwards to is said, a port the system picked included.
