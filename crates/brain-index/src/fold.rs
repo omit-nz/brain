@@ -1586,8 +1586,6 @@ pub(crate) fn say(conn: &Connection, schema: &str, kind: &str, text: &str) -> ru
 mod tests {
     use super::*;
 
-    /// By SQLite's result codes: what another holds, and what this process cannot reach or
-    /// finish, say nothing of the file, and every other failure does.
     /// The archive's names come in one order on every system, so what is told of it is too.
     #[test]
     fn the_names_in_a_folder_are_in_order() {
@@ -1608,6 +1606,8 @@ mod tests {
         assert!(!of_the_file(&rusqlite::Error::InvalidQuery));
     }
 
+    /// By SQLite's result codes: what another holds, and what this process cannot reach or
+    /// finish, say nothing of the file, and every other failure does.
     #[test]
     fn only_what_sqlite_says_of_a_file_judges_it() {
         use rusqlite::ffi::*;

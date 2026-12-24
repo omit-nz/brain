@@ -364,10 +364,7 @@ pub fn writer_index(dirs: &Dirs, vault: &Vault, now: jiff::Timestamp) -> anyhow:
             legacy: Some(brain_reflex::LEGACY),
         }],
     )? {
-        eprintln!(
-            "brain upgraded its record of your notes: {} notes, {} ids kept, {} vectors kept",
-            u.records, u.ids_kept, u.vectors_kept
-        );
+        eprintln!("brain upgraded its record of your notes: {u}");
     }
     Index::open(&dirs.data)
 }
