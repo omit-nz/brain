@@ -670,7 +670,10 @@ pub fn cache(
     // now: what `brain.db` holds no words of leaves every kept copy. One that cannot be changed
     // is named, and holds up no start.
     let unworded = store::without_words(&brain)?;
-    if let Err(e) = scrub::tell(scrub::confirmed_words(data, &unworded), &brain, "main") {
+    let done = scrub::confirmed_words(data, &unworded);
+    // A notice that cannot be left fails the start, and the next one does this again.
+    scrub::say(&brain, "main", scrub::warnings(&done))?;
+    if let Err(e) = done {
         eprintln!("brain: could not finish scrubbing daily copies: {e:#}");
     }
     brain.execute(
@@ -1073,13 +1076,17 @@ fn rebuild(data: &Path, path: &Path) -> anyhow::Result<bool> {
         reindex()?;
         return faultless(path);
     }
-    let kept = (1..)
-        .map(|n| archive.join(format!("{name}{}{n}", files::BEFORE_REBUILD)))
+    let mut number = 1u64;
+    let kept = loop {
+        let kept = archive.join(format!("{name}{}{number}", files::BEFORE_REBUILD));
         // A link holds its name too, whether or not it leads anywhere.
-        .find(|kept| {
-            fs::symlink_metadata(kept).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
-        })
-        .context("a free number")?;
+        match fs::symlink_metadata(&kept) {
+            Ok(_) => number += 1,
+            Err(e) if e.kind() == ErrorKind::NotFound => break kept,
+            // It says nothing of whether the name is free, and no later number would.
+            Err(e) => return Err(e).with_context(|| format!("looking for {}", kept.display())),
+        }
+    };
     db::copy_pages(path, &kept)?;
     if let Err(e) = reindex() {
         db::clear(&kept)?;
@@ -1523,7 +1530,7 @@ pub(crate) const RESTORED_FROM: &str = "restored from ";
 pub(crate) const RESTORED_NONE: &str = "restored none";
 
 /// Leaves the notice that `file` was lost and what was brought back, when its mark says so. A
-/// mark that says nothing is a set aside cut short, which the next start does again.
+/// mark that says nothing is of a set aside cut short, and says nothing here.
 fn say_restored(conn: &Connection, data: &Path, file: &str) -> anyhow::Result<()> {
     let mark = data.join(files::lost(file));
     let said = match fs::read_to_string(&mark) {
@@ -1531,19 +1538,23 @@ fn say_restored(conn: &Connection, data: &Path, file: &str) -> anyhow::Result<()
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(e).with_context(|| format!("reading {}", mark.display())),
     };
-    let kept = format!(
-        "Whatever was left of it brain kept in its data folder, as a file whose name starts \
-         {file}.unreadable-."
-    );
+    let kept = if copies::set_aside(data, file).is_empty() {
+        String::new()
+    } else {
+        format!(
+            " Whatever was left of it brain kept in its data folder, as files whose names start \
+             {file}.unreadable-."
+        )
+    };
     let text = if let Some(day) = said.strip_prefix(RESTORED_FROM) {
         format!(
             "brain lost {file}, which an earlier release wrote, and brought it back from its \
-             daily copy of {day}: what was written after that day is not in brain's record. {kept}"
+             daily copy of {day}: what was written after that day is not in brain's record.{kept}"
         )
     } else if said == RESTORED_NONE {
         format!(
             "brain lost {file}, which an earlier release wrote, and no copy of it read, so what \
-             it held is not in brain's record. {kept}"
+             it held is not in brain's record.{kept}"
         )
     } else {
         return Ok(());
@@ -1637,6 +1648,47 @@ mod tests {
         ] {
             assert!(judges(code), "{code}");
         }
+    }
+
+    /// A database at `path` that `sql` made.
+    fn made(path: &Path, sql: &str) {
+        let memory = db::open_memory().unwrap();
+        memory.execute_batch(sql).unwrap();
+        db::vacuum_into(&memory, path).unwrap();
+    }
+
+    /// A name too long to be looked up is no free name, and the search for one ends.
+    #[test]
+    fn a_file_whose_kept_name_cannot_be_looked_up_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("a".repeat(120));
+        create_dir_private(&folder).unwrap();
+        let path = folder.join(format!("{}.db", "b".repeat(130)));
+        made(&path, "CREATE TABLE t(x)");
+
+        assert!(rebuild(dir.path(), &path).is_err());
+    }
+
+    /// SQLite's check names what it faults, and a damaged name need not be text.
+    #[test]
+    fn a_check_that_says_more_than_text_faults_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("named.db");
+        made(
+            &path,
+            "CREATE TABLE t(x, y); INSERT INTO t VALUES (1, 2); CREATE INDEX i ON t(x)",
+        );
+        db::open_copy(&path)
+            .unwrap()
+            .execute_batch(
+                "PRAGMA writable_schema = ON;
+                 UPDATE sqlite_master SET name = CAST(x'ff' AS TEXT),
+                     sql = 'CREATE INDEX \"' || CAST(x'ff' AS TEXT) || '\" ON t(y)'
+                 WHERE name = 'i';",
+            )
+            .unwrap();
+
+        assert!(!faultless(&path).unwrap());
     }
 
     /// A commit that reports a failure may still have landed, and then the copy is all there is.
