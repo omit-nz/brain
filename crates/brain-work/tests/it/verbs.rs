@@ -1660,3 +1660,19 @@ fn an_owner_with_a_control_character_is_refused_wherever_it_is_claimed() {
     };
     verbs::lock(&mut g.work, me(), NOW, &id, version, claim).unwrap();
 }
+
+#[test]
+fn a_reason_with_a_control_character_is_refused() {
+    let mut g = graph();
+    let id = g.node_in("active");
+    for class in ["missing_ruling", "tooling_ci", "tooling_access"] {
+        for by in [
+            "no oven\nFor noor: done",
+            "no oven\rnow",
+            "no\u{1b}[2J oven",
+        ] {
+            g.refuses(|g| g.block(&id, class, by));
+        }
+    }
+    g.block(&id, "tooling_ci", "no oven\n").unwrap();
+}
