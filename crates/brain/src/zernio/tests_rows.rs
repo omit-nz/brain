@@ -195,9 +195,10 @@ fn counted_week() -> (tempfile::TempDir, std::path::PathBuf, String) {
 }
 
 #[test]
-fn a_post_deleted_with_its_account_read_does_not_hold_the_note_back() {
-    let (vault, path, _) = counted_week();
-    // Deleted in the Instagram app: Zernio's list of native posts was read and no longer holds it.
+fn a_native_post_deleted_in_the_app_never_loses_its_numbers() {
+    let (vault, path, before) = counted_week();
+    // Deleted in the Instagram app: Zernio's list of native posts no longer holds it, and every
+    // row left is read.
     let without_n1 = NATIVE_IG
         .replace(r#""id":"n1""#, r#""id":"n_gone""#)
         .replace(
@@ -210,22 +211,44 @@ fn a_post_deleted_with_its_account_read_does_not_hold_the_note_back() {
         &without_n1,
     );
     let p = run(&t, &chosen());
+    assert!(p.rows.iter().all(|r| r.post != "n1"), "{:?}", p.rows);
     assert_eq!(p.read, ALL_READ - 3);
-    assert!(matches!(save(vault.path(), &p).unwrap(), Saved::Written(_)));
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), note_text(&p));
+    assert!(matches!(save(vault.path(), &p).unwrap(), Saved::KeptFuller));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
 }
 
 #[test]
-fn booked_posts_zernio_no_longer_lists_do_not_hold_the_note_back() {
-    let (vault, path, _) = counted_week();
-    // Every list was read, and none of the booked posts is there: that is Zernio's word.
+fn a_deleted_posts_numbers_are_not_paid_for_by_another_rows_gain() {
+    let vault = tempfile::tempdir().unwrap();
+    // p2 is pending: 7 numbers of p1 and 3 of n1. Then n1 is deleted, and p2's 4 are in.
+    let first = run(&fake(), &chosen());
+    save(vault.path(), &first).unwrap();
+    let path = vault.path().join("feeds/zernio/2026-W51.md");
+    let before = std::fs::read_to_string(&path).unwrap();
+    let t = fake().on("/analytics?postId=p2", 200, P1_NUMBERS).on_v2(
+        "/external-posts?accountId=acc_ig&includeZernioPosts=true&limit=100",
+        200,
+        NONE_V2,
+    );
+    let second = run(&t, &chosen());
+    assert_eq!((first.read, second.read), (10, 11), "{:?}", second.rows);
+    let saved = save(vault.path(), &second).unwrap();
+    assert!(matches!(saved, Saved::KeptFuller), "{saved:?}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+}
+
+#[test]
+fn another_account_with_fewer_numbers_never_replaces_a_counted_week() {
+    let (vault, path, before) = counted_week();
+    // Another Zernio account with the same Instagram and YouTube accounts connected, and none of
+    // the posts booked in the first: every row it has is read.
     let t = fake()
         .on(PAGE_1, 200, r#"{"posts":[],"pagination":{"pages":1}}"#)
         .on("/analytics?postId=n_dup", 200, N1_NUMBERS);
     let p = run(&t, &chosen());
     assert!(p.read < ALL_READ && p.read > 0, "{:?}", p.rows);
-    assert!(matches!(save(vault.path(), &p).unwrap(), Saved::Written(_)));
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), note_text(&p));
+    assert!(matches!(save(vault.path(), &p).unwrap(), Saved::KeptFuller));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
 }
 
 /// `NATIVE_IG`'s list as `status` answers it, with p2's numbers in.
@@ -341,13 +364,11 @@ fn the_counts_kept_for_each_row_hold_nothing_of_zernios_and_do_not_move() {
     assert_eq!(rows.len(), 4, "{line}");
     let mut total = 0;
     for row in &rows {
-        let [account, of, count] = row[..] else {
+        let [digest, count] = row[..] else {
             panic!("{line}");
         };
-        for digest in [account, of] {
-            assert_eq!(digest.len(), 8, "{line}");
-            assert!(digest.bytes().all(|b| b.is_ascii_hexdigit()), "{line}");
-        }
+        assert_eq!(digest.len(), 8, "{line}");
+        assert!(digest.bytes().all(|b| b.is_ascii_hexdigit()), "{line}");
         total += count.parse::<usize>().unwrap();
     }
     assert_eq!(total, ALL_READ);

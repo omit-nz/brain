@@ -1,10 +1,10 @@
-//! The week's note as text, and when it may replace the one already there. A pull never replaces
-//! a note where a row would lose numbers, whatever the cause (Zernio still counting, no data, its
-//! quota, a busy or refused answer, no answer at all, a failed read, a post taken down, an
-//! account's list not read, a metric no longer given), and no other row's gain makes up for it: the
-//! frontmatter says how many numbers each row holds, each filled cell counted, so the next pull can
-//! tell. A row Zernio no longer lists, its account read, is gone by Zernio's word, and one of an
-//! account no longer ticked by the person's: neither holds the note back.
+//! The week's note as text, and when it may replace the one already there. A pull replaces a note
+//! only when every row the note counts is in the pull with at least as many numbers; a missing row
+//! has none. Whatever the cause (Zernio still counting, no data, its quota, a busy or refused
+//! answer, no answer at all, a failed read, a post taken down or deleted, an account gone or no
+//! longer ticked, another account's key, a metric no longer given), brain cannot tell it from
+//! numbers lost, so the note stays until the person takes the new pull. The frontmatter says how
+//! many numbers each row holds, each filled cell counted, so the next pull can tell.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -21,35 +21,27 @@ const EXCERPT: usize = 60;
 /// The frontmatter key that holds how many numbers the rows hold, each filled cell (a 0 among
 /// them, no data not). A note with this alone, from before `ROWS`, is judged by it.
 const READ: &str = "numbers_read";
-/// The key that holds the same for each row with any, as `account.row.count` apart by spaces, the
-/// first two as `digest` gives them.
+/// The key that holds the same for each row with any, as `digest.count` apart by spaces.
 const ROWS: &str = "numbers_by_row";
 
-/// A row's account and the row, as digests: short, the same at every pull, and nothing of Zernio's.
-type RowId = (String, String);
-
-fn digest(text: &str) -> String {
-    sha(text.as_bytes())[..8].to_string()
-}
-
-/// How many numbers each of `rows` holds.
-fn counts(rows: &[Row]) -> BTreeMap<RowId, usize> {
+/// How many numbers each of `rows` holds, by a digest of its account, platform and post: short, the
+/// same at every pull, and nothing of Zernio's.
+fn counts(rows: &[Row]) -> BTreeMap<String, usize> {
     let mut of = BTreeMap::new();
     for r in rows {
-        let row = digest(&format!("{}\n{}\n{}", r.account_id, r.platform, r.post));
-        *of.entry((digest(&r.account_id), row)).or_default() += r.got.count();
+        let row = sha(format!("{}\n{}\n{}", r.account_id, r.platform, r.post).as_bytes());
+        *of.entry(row[..8].to_string()).or_default() += r.got.count();
     }
     of
 }
 
 /// The counts a note's frontmatter holds, or `None` when it holds none brain can read.
-fn counts_in(fm: &Frontmatter) -> Option<BTreeMap<RowId, usize>> {
+fn counts_in(fm: &Frontmatter) -> Option<BTreeMap<String, usize>> {
     fm.words(ROWS)?
         .split(' ')
         .map(|entry| {
             let (row, n) = entry.rsplit_once('.')?;
-            let (account, row) = row.split_once('.')?;
-            Some(((account.into(), row.into()), n.parse().ok()?))
+            Some((row.into(), n.parse().ok()?))
         })
         .collect()
 }
@@ -272,7 +264,7 @@ pub(super) fn render(p: &Parts) -> anyhow::Result<(String, usize)> {
     let by_row: Vec<String> = counts(p.rows)
         .into_iter()
         .filter(|(_, n)| *n > 0)
-        .map(|((account, row), n)| format!("{account}.{row}.{n}"))
+        .map(|(row, n)| format!("{row}.{n}"))
         .collect();
     let by_row = by_row.join(" ");
     // The day search dates the note by: nothing else in it holds one.
@@ -420,15 +412,14 @@ pub(crate) enum Saved {
     /// Handed to the note writer, which says whether it was new, updated, unchanged, kept as the
     /// person changed it or withheld.
     Written(Outcome),
-    /// The note there holds numbers this pull did not read.
+    /// The note there holds numbers this pull does not have.
     KeptFuller,
 }
 
-/// Whether `new` may replace a note that reads `old`: only when no row `old` counts loses any
-/// number. A row not in `new` is lost only when its account is ticked and was not read; else the
-/// post is gone from the week, or the account was unticked. A note from before rows were counted
-/// goes by its total. The writer asks it of the note as it read it; a file that says nothing of its
-/// numbers goes on, and the writer keeps any file brain did not write as it is.
+/// Whether `new` may replace a note that reads `old`: only when every row `old` counts is in `new`
+/// with at least as many numbers. A note from before rows were counted goes by its total. The
+/// writer asks it of the note as it read it; a file that says nothing of its numbers goes on, and
+/// the writer keeps any file brain did not write as it is.
 fn replaces(old: &str, new: &Pulled) -> bool {
     let Some(fm) = Split::parse(old).fm.ok().flatten() else {
         return true;
@@ -438,11 +429,8 @@ fn replaces(old: &str, new: &Pulled) -> bool {
         return read.is_none_or(|n| new.read >= n);
     };
     let now = counts(&new.rows);
-    let unread: Vec<String> = new.unread.iter().map(|id| digest(id)).collect();
-    held.iter().all(|(row, n)| match now.get(row) {
-        Some(read) => read >= n,
-        None => !unread.contains(&row.0),
-    })
+    held.iter()
+        .all(|(row, n)| now.get(row).is_some_and(|read| read >= n))
 }
 
 /// Writes `rendered`, the note of `pulled`, under `root`, unless a row would lose numbers.

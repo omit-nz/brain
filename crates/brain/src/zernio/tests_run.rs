@@ -105,7 +105,7 @@ fn a_note_kept_as_it_was_is_not_indexed() {
     let ran = home.pull(&fake().on("/analytics?postId=p1", 429, QUOTA));
     assert!(
         ran.said
-            .contains("kept as it was; this pull could not read all the numbers it holds"),
+            .contains("kept as it was; this pull did not have all the numbers the note holds"),
         "{}",
         ran.said
     );
@@ -220,17 +220,26 @@ fn a_note_that_looks_like_a_secret_is_not_written_or_indexed() {
 }
 
 #[test]
-fn an_account_no_longer_ticked_does_not_hold_the_note_back() {
+fn unticking_an_account_keeps_the_counted_note() {
+    // The rows of an account no longer read are not in the pull: brain cannot tell that from
+    // numbers lost, so the counted note stays, and the way to take the new pull is said.
     let home = Home::new(true);
     home.pull(&full()).result.unwrap();
+    let before = std::fs::read_to_string(home.note()).unwrap();
     Config::edit(&home.dirs, |c| {
         c.feed.zernio.accounts = vec!["acc_ig".into()]
     })
     .unwrap();
     let ran = home.pull(&full());
-    assert!(ran.said.contains("2026-W51.md: written"), "{}", ran.said);
-    let text = std::fs::read_to_string(home.note()).unwrap();
-    assert!(!text.contains("| youtube |"), "{text}");
+    assert!(
+        ran.said.contains(
+            "2026-W51.md: kept as it was; this pull did not have all the numbers the note holds; to take \
+             this pull instead, delete the note and pull again"
+        ),
+        "{}",
+        ran.said
+    );
+    assert_eq!(std::fs::read_to_string(home.note()).unwrap(), before);
 }
 
 #[test]
@@ -246,7 +255,7 @@ fn a_note_kept_for_a_list_not_read_names_the_account_and_what_to_do() {
     for said in [
         "The native posts of instagram @garden.notes could not be read in this pull.",
         "Reconnect that account in Zernio, then pull again.",
-        "2026-W51.md: kept as it was; this pull could not read all the numbers it holds",
+        "2026-W51.md: kept as it was; this pull did not have all the numbers the note holds",
     ] {
         assert!(ran.said.contains(said), "{said:?} not in {}", ran.said);
     }

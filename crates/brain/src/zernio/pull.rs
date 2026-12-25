@@ -114,9 +114,6 @@ pub(crate) struct Pulled {
     pub rows: Vec<Row>,
     /// How many numbers the rows hold: each metric filled, a 0 among them.
     pub read: usize,
-    /// The ids of the ticked accounts whose posts were not all read: Zernio no longer shows the
-    /// account, or its list of native posts failed.
-    pub unread: Vec<String>,
 }
 
 /// One post of the week, from either list, with its targets on ticked accounts in the week.
@@ -155,7 +152,6 @@ fn stop(line: String) -> anyhow::Result<Pulled> {
         lines: vec![line],
         rows: Vec::new(),
         read: 0,
-        unread: Vec::new(),
     })
 }
 
@@ -217,13 +213,11 @@ pub(crate) fn pull(ask: &Ask) -> anyhow::Result<Pulled> {
         e => anyhow::anyhow!(hide(&e.to_string())),
     };
     let seen_accounts = ready!(ask.client.accounts().map_err(fail)?, hide);
-    let seen_ids: BTreeSet<String> = seen_accounts.iter().map(|a| a.id.clone()).collect();
-    let gone = |id: &&String| !seen_ids.contains(*id);
     // A ticked account Zernio no longer shows is named, never dropped without a word.
     let missing: Vec<String> = ask
         .chosen
         .iter()
-        .filter(gone)
+        .filter(|id| !seen_accounts.iter().any(|a| &a.id == *id))
         .map(|id| clip(id, NAME_SHOWN, key))
         .collect();
     let accounts: Vec<Account> = seen_accounts
@@ -310,7 +304,6 @@ pub(crate) fn pull(ask: &Ask) -> anyhow::Result<Pulled> {
     }
     let mut undated = 0;
     let mut unlisted = Vec::new();
-    let mut unread: Vec<String> = ask.chosen.iter().filter(gone).cloned().collect();
     for account in accounts.iter().filter(|a| read_platform(&a.platform)) {
         let listed = match ask.client.external_posts(&account.id) {
             Ok(Answer::Ready(listed)) => listed,
@@ -319,7 +312,6 @@ pub(crate) fn pull(ask: &Ask) -> anyhow::Result<Pulled> {
             Err(e @ (Error::Status { key: true, .. } | Error::Network(_))) => return Err(fail(e)),
             // Anything else is this account's: it is named, and the others go on.
             other => {
-                unread.push(account.id.clone());
                 unlisted.push(Unlisted {
                     platform: clip(&account.platform, NAME_SHOWN, key),
                     name: names[account.id.as_str()].clone(),
@@ -538,6 +530,5 @@ pub(crate) fn pull(ask: &Ask) -> anyhow::Result<Pulled> {
         lines: lines.iter().map(|l| hide(l)).collect(),
         rows,
         read,
-        unread,
     })
 }
