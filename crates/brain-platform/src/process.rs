@@ -1,9 +1,12 @@
-//! Handing this process over to another program, and whether whoever reads it is still there.
+//! Handing this process over to another program, hearing what one says within a time, and whether
+//! whoever reads this process is still there.
 
 use std::ffi::{OsStr, OsString};
-use std::io;
+use std::io::{self, Read};
 use std::path::Path;
-use std::process::Command;
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 /// Runs `program` with `args` in place of this process, so whoever started this one (an AI app
 /// speaking MCP over stdin and stdout) talks to `program` directly. On Unix the process image is
@@ -31,6 +34,87 @@ pub fn replace_with(program: &Path, args: &[OsString], envs: &[(&str, OsString)]
             Err(e) => e,
         }
     }
+}
+
+const POLL: Duration = Duration::from_millis(20);
+/// How long the output of a program that has ended may stay open.
+const DRAIN: Duration = Duration::from_secs(2);
+
+/// How `command` ended and what it wrote to its output, at most `cap` bytes. It reads nothing and
+/// its errors are dropped. One still running after `limit` is killed, an error of kind `TimedOut`.
+/// On Unix what it started is killed with it, however it ends; Windows kills the program alone.
+pub fn output_within(
+    mut command: Command,
+    limit: Duration,
+    cap: u64,
+) -> io::Result<(ExitStatus, Vec<u8>)> {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    let until = Instant::now() + limit;
+    let mut child = command.spawn()?;
+    let stdout = child.stdout.take();
+    // Read as it is written, so an answer past the pipe's buffer does not hold the program. Not
+    // joined: what left the group may hold the output open for good.
+    let (said, heard) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut out = Vec::new();
+        let read = stdout.map_or(Ok(0), |s| s.take(cap + 1).read_to_end(&mut out));
+        let _ = said.send(read.map(|_| out));
+    });
+    let ended = loop {
+        match has_ended(&mut child) {
+            Ok(false) if Instant::now() < until => std::thread::sleep(POLL),
+            ended => break ended,
+        }
+    };
+    kill(&mut child);
+    let status = child.wait()?;
+    if !ended? {
+        return Err(io::ErrorKind::TimedOut.into());
+    }
+    let out = heard
+        .recv_timeout(DRAIN)
+        .map_err(|_| io::Error::other("its output was left open"))??;
+    if out.len() as u64 > cap {
+        return Err(io::Error::other(format!("it wrote over {cap} bytes")));
+    }
+    Ok((status, out))
+}
+
+/// Asked without reaping it, so its group is still its own when that is killed.
+#[cfg(unix)]
+fn has_ended(child: &mut Child) -> io::Result<bool> {
+    use rustix::process::{WaitId, WaitIdOptions, waitid};
+    let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
+    Ok(waitid(WaitId::Pid(pid(child)?), options)?.is_some())
+}
+
+#[cfg(unix)]
+fn kill(child: &mut Child) {
+    use rustix::process::{Signal, kill_process_group};
+    // The group may be gone already, which is what this wants.
+    let _ = pid(child).map(|pid| kill_process_group(pid, Signal::KILL));
+}
+
+#[cfg(unix)]
+fn pid(child: &Child) -> io::Result<rustix::process::Pid> {
+    let raw = i32::try_from(child.id()).map_err(io::Error::other)?;
+    rustix::process::Pid::from_raw(raw).ok_or_else(|| io::ErrorKind::NotFound.into())
+}
+
+#[cfg(not(unix))]
+fn has_ended(child: &mut Child) -> io::Result<bool> {
+    Ok(child.try_wait()?.is_some())
+}
+
+#[cfg(not(unix))]
+fn kill(child: &mut Child) {
+    // One that has ended cannot be killed, which is what this wants.
+    let _ = child.kill();
 }
 
 /// Whether the reader at the other end of `fd`, a pipe this process writes, has gone, asked
@@ -173,5 +257,75 @@ mod tool_tests {
             .unwrap();
         assert!(status.success());
         assert!(std::fs::read_to_string(said).unwrap().contains("mcp add"));
+    }
+}
+
+#[cfg(test)]
+mod output_tests {
+    use super::*;
+
+    const LONG: Duration = Duration::from_secs(20);
+
+    fn run(program: &str, args: &[&str], limit: Duration) -> io::Result<(ExitStatus, Vec<u8>)> {
+        let mut command = Command::new(program);
+        command.args(args);
+        output_within(command, limit, 64)
+    }
+
+    #[test]
+    fn a_program_is_heard_with_how_it_ended() {
+        #[cfg(unix)]
+        let (said, failed) = (
+            run("/bin/echo", &["a; b $HOME"], LONG),
+            run("/bin/sh", &["-c", "exit 3"], LONG),
+        );
+        #[cfg(windows)]
+        let (said, failed) = (
+            run("where.exe", &["where.exe"], LONG),
+            run("where.exe", &["no-such-program"], LONG),
+        );
+        let (status, out) = said.unwrap();
+        assert!(status.success());
+        #[cfg(unix)]
+        assert_eq!(out, b"a; b $HOME\n");
+        #[cfg(windows)]
+        assert!(String::from_utf8_lossy(&out).contains("where.exe"));
+        let code = if cfg!(unix) { 3 } else { 1 };
+        assert_eq!(failed.unwrap().0.code(), Some(code));
+    }
+
+    #[test]
+    fn a_program_past_its_time_is_killed() {
+        let began = Instant::now();
+        let limit = Duration::from_millis(300);
+        #[cfg(unix)]
+        let late = run("/bin/sh", &["-c", "sleep 30; echo late"], limit);
+        #[cfg(windows)]
+        let late = run("waitfor.exe", &["BrainNeverSaysThis"], limit);
+        assert_eq!(late.unwrap_err().kind(), io::ErrorKind::TimedOut);
+        assert!(began.elapsed() < LONG);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn what_a_program_leaves_running_is_killed_and_holds_no_answer() {
+        let began = Instant::now();
+        let (_, out) = run("/bin/sh", &["-c", "sleep 30 & echo $!"], LONG).unwrap();
+        assert!(began.elapsed() < Duration::from_secs(10));
+        let left: i32 = String::from_utf8(out).unwrap().trim().parse().unwrap();
+        let left = rustix::process::Pid::from_raw(left).unwrap();
+        // A killed orphan is there until its new parent reaps it.
+        while rustix::process::test_kill_process(left).is_ok() {
+            assert!(began.elapsed() < LONG, "{left:?} still runs");
+            std::thread::sleep(POLL);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_answer_over_the_cap_is_an_error() {
+        let long = "x".repeat(64);
+        assert!(run("/bin/echo", &[&long], LONG).is_err());
+        assert!(run("/bin/echo", &["-n", &long], LONG).is_ok());
     }
 }
