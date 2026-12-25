@@ -137,10 +137,18 @@ impl Guard {
     /// it, never the word and never a folder a `*` stands for: the poster may be the very reader
     /// the room is kept from.
     pub fn check(&self, room: &str, said: &[&str]) -> anyhow::Result<()> {
+        match &self.0 {
+            State::Rules(rules) if !rules.guards(room) => Ok(()),
+            _ => self.check_listed(said),
+        }
+    }
+
+    /// `check` for what no room excuses: the work graph and the posts it holds never name a listed
+    /// client, wherever they are read.
+    pub fn check_listed(&self, said: &[&str]) -> anyhow::Result<()> {
         let rules = match &self.0 {
             State::Open => return Ok(()),
             State::Broken(why) => bail!("refused: {why}"),
-            State::Rules(rules) if !rules.guards(room) => return Ok(()),
             State::Rules(rules) => rules,
         };
         let said: Vec<String> = said.iter().flat_map(|s| seen(s)).collect();
