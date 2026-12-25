@@ -112,7 +112,7 @@ pub(super) fn pull(
             Step::Held => return held_back(state),
             Step::Changes(signed) => {
                 let unlisted = signed.changes.changes.iter().any(|c| match &c.act {
-                    Act::Put { blob, .. } | Act::Canary { blob, .. } => !entry.blobs.contains(blob),
+                    Act::Put { blob, .. } | Act::Probe { blob, .. } => !entry.blobs.contains(blob),
                     Act::Move { .. } | Act::Delete { .. } => false,
                 });
                 if unlisted {
@@ -124,7 +124,7 @@ pub(super) fn pull(
                 }
                 for change in signed.changes.changes {
                     match &change.act {
-                        Act::Put { file, blob, .. } | Act::Canary { file, blob } => {
+                        Act::Put { file, blob, .. } | Act::Probe { file, blob } => {
                             let (file, blob) = (Id(*file), *blob);
                             puts.entry(file).or_default().push(Put {
                                 at: applied.len(),

@@ -197,7 +197,7 @@ fn last_of_each(applied: &[Applied]) -> Vec<(Id, Last)> {
                 (Id(*file), Some(path), false)
             }
             Act::Delete { file, .. } => (Id(*file), None, true),
-            Act::Canary { .. } => continue,
+            Act::Probe { .. } => continue,
         };
         let (at, last) = found.entry(file).or_default();
         *at = order;

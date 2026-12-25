@@ -39,7 +39,7 @@ fn position() -> Position {
 fn batch(n: usize) -> SignedChanges {
     let change = Change {
         actor: ActorKind::Unrecorded,
-        act: Act::Canary {
+        act: Act::Probe {
             file: [0xf4; 16],
             blob: [0xb2; 32],
         },

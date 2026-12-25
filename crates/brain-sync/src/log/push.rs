@@ -587,7 +587,7 @@ impl Writer<'_> {
     fn mark_edited(&self, taken: &[Ready<'_>]) -> Result<(), SyncError> {
         let log = self.relay.log;
         for Ready { local, change, .. } in taken {
-            if !matches!(change.act, Act::Put { .. } | Act::Canary { .. }) {
+            if !matches!(change.act, Act::Put { .. } | Act::Probe { .. }) {
                 continue;
             }
             let (Some(row), Some(body)) = (
@@ -614,7 +614,7 @@ impl Writer<'_> {
                 let held = self.state.file(log, local.file).map_err(store)?;
                 let origin = held.as_ref().map_or(Origin::Local, |row| row.origin);
                 let body = match change.act {
-                    Act::Put { .. } | Act::Canary { .. } => local.body.clone(),
+                    Act::Put { .. } | Act::Probe { .. } => local.body.clone(),
                     Act::Move { .. } => held.as_ref().and_then(|row| row.body.clone()),
                     Act::Delete { .. } => {
                         self.state.forget_file(log, local.file).map_err(store)?;

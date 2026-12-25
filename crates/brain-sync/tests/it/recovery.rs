@@ -291,13 +291,13 @@ fn a_name_this_system_cannot_write_is_named_and_holds_nothing_back() {
 }
 
 #[test]
-fn a_canary_entry_writes_no_file() {
+fn a_probe_entry_writes_no_file() {
     let p = pass();
-    let canary = brain_seal::Act::Canary {
+    let probe = brain_seal::Act::Probe {
         file: FILE.0,
         blob: [0; 32],
     };
-    p.arrive(vec![crate::pass::applied(1, canary, Some("x"))]);
+    p.arrive(vec![crate::pass::applied(1, probe, Some("x"))]);
     assert!(p.files().is_empty());
     assert_eq!(p.state.cursor(LOG).unwrap(), 1);
 }

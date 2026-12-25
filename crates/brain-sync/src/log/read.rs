@@ -91,7 +91,7 @@ impl Chain {
     }
 }
 
-/// Every entry after `after`, page by page, as one unbroken run of this log that reaches the
+/// Every entry after `after`, page by page, as one run of this log with no gap that reaches the
 /// highest head seen with the same hash there, and the head it ends at.
 pub(super) fn entries(
     relay: &Relay<'_>,

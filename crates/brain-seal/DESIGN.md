@@ -298,7 +298,7 @@ Changes       device (16) | at_ms (u64) | changes (list of 1 to 200 Change)
 Change        actor (0 Agent, 1 Unrecorded) | act
 Act           0 Put file (16) base (option of u64) blob (32) path (string)
               1 Move file (16) base (u64) path (string)
-              2 Delete file (16) base (u64) | 3 Canary file (16) blob (32)
+              2 Delete file (16) base (u64) | 3 Probe file (16) blob (32)
 ```
 
 A signature covers the place of the entry, its clear part and then the signed body, so a body
@@ -316,8 +316,8 @@ OpenSSL before it prints it). `Position` is org `22`, log `33`, seq 5, prev
 `93` (6 bytes). The payload's sealed part is `a1` repeated 10 times. A fake signature is the suite
 byte 1, `81` 64 times and `82` 3309 times, for the encodings that are only read: `signed_op.fake`
 is a `NewEpoch` to 7 by `51`, and `sealed.op` is it under tag 0. `changes` holds a `Put` with a
-base, a `Move`, a `Delete`, a `Canary` and a `Put` with no base, by device `51` at 123456 ms, the
-`Put`s and the `Delete` as an agent, the `Move` and the `Canary` as unrecorded. `signed_changes.fake` and `sealed.changes` are it with the
+base, a `Move`, a `Delete`, a `Probe` and a `Put` with no base, by device `51` at 123456 ms, the
+`Put`s and the `Delete` as an agent, the `Move` and the `Probe` as unrecorded. `signed_changes.fake` and `sealed.changes` are it with the
 fake signature. The real signatures are made by OpenSSL 4.1: Ed25519 over the domain's length,
 the domain and the message, and ML-DSA-65 deterministic with the domain as its context string, by
 the identity of the device seed and organisation `22` above, whose Ed25519 key is
