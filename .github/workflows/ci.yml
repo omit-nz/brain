@@ -217,7 +217,8 @@ jobs:
           name: linux-tests
           path: ${{ runner.temp }}/tests
           compression-level: 0
-          retention-days: 1
+          # rerun-unacquired.sh reruns a shard of a run up to a day old, and that rerun takes this copy.
+          retention-days: 3
           if-no-files-found: error
           overwrite: true
 
@@ -231,7 +232,6 @@ jobs:
         shard: [1, 2, 3]
     runs-on: ubuntu-24.04
     env:
-      LL_MODEL_CACHE_DIR: ${{ github.workspace }}/.model-cache
       LL_MODELS_DIR: ${{ github.workspace }}/.model-cache/models
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -274,7 +274,8 @@ jobs:
             --partition "slice:$((${{ strategy.job-index }} + 1))/${{ strategy.job-total }}"
 
   # The required check. It always runs, because GitHub counts a skipped one as passed, and a shard that
-  # failed, was cancelled or was skipped is no success. rerun-unacquired.sh knows it by its step's name.
+  # failed, was cancelled or was skipped is no success. rerun-unacquired.sh knows it by its name
+  # and its step's.
   linux:
     name: test (ubuntu-24.04)
     needs: [linux-build, linux-shard]

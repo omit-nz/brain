@@ -431,12 +431,14 @@ fn not_quite_alone(config: &toml::Table) -> Vec<String> {
 }
 
 /// Whether the default profile, which every other falls back on, has an override for this one test
-/// that asks for every test thread, and no profile has one that asks for fewer.
+/// that asks for every test thread on every platform, and no profile has one that asks for fewer.
 fn takes_every_thread(config: &toml::Table, test: &str) -> bool {
     let filter = format!("test(={test})");
     let mut rules = thread_rules(config);
     rules.retain(|(_, rule)| filter_of(rule) == filter);
-    rules.iter().any(|(profile, _)| *profile == "default")
+    rules
+        .iter()
+        .any(|(profile, rule)| *profile == "default" && rule.get("platform").is_none())
         && rules.iter().all(|(_, rule)| asks_for_all(rule))
 }
 
@@ -457,6 +459,12 @@ fn the_room_removal_test_runs_alone() {
     assert!(!takes_every_thread(&elsewhere.parse().unwrap(), ROOM));
     let undone = format!("{config}\n[[profile.ci.overrides]]\n{filter}threads-required = 1\n");
     assert!(!takes_every_thread(&undone.parse().unwrap(), ROOM));
+    let on_unix = planted(
+        &config,
+        &filter,
+        &format!("platform = 'cfg(unix)'\n{filter}"),
+    );
+    assert!(!takes_every_thread(&on_unix.parse().unwrap(), ROOM));
     let unfiltered =
         format!("{config}\n[[profile.default.overrides]]\nplatform = 'cfg(unix)'\n{line}");
     assert!(takes_every_thread(&unfiltered.parse().unwrap(), ROOM));
@@ -1017,8 +1025,8 @@ fn ci_splits_the_linux_tests_and_loses_none() {
     assert_eq!(missed, Vec::<&str>::new());
 }
 
-/// `rerun-unacquired.sh` leaves the check that waits for the shards out by its step's name. Under
-/// another name that check counts as a real failure, and a lost shard is never rerun.
+/// `rerun-unacquired.sh` leaves the check that waits for the shards out by its name and its step's. With
+/// another step name that check counts as a real failure, and a lost shard is never rerun.
 fn reruns_know_the_waiting_check(workflow: &str, script: &str) -> Result<(), String> {
     let docs = YamlLoader::load_from_str(workflow).map_err(|e| e.to_string())?;
     let name = docs[0]["jobs"]["linux"]["steps"][0]["name"]
@@ -2514,29 +2522,31 @@ fn takes_the_saved_models(ci: &str, release: &str) -> Result<(), String> {
             }) {
                 return Err(format!("{file} {name} saves the models"));
             }
-            let runs = |s: &Yaml, wanted: &[&str]| {
-                s["run"].as_str().is_some_and(|run| {
-                    run.lines().any(|line| {
-                        if line.trim_start().starts_with('#') {
-                            return false;
-                        }
+            let times = |s: &Yaml, wanted: &[&str]| -> usize {
+                let run = s["run"].as_str().unwrap_or_default();
+                run.lines()
+                    .filter(|line| !line.trim_start().starts_with('#'))
+                    .map(|line| {
                         let words: Vec<&str> = line.split_whitespace().collect();
-                        words.windows(wanted.len()).any(|w| w == wanted)
+                        words.windows(wanted.len()).filter(|w| *w == wanted).count()
                     })
-                })
+                    .sum()
             };
+            let runs = |s: &Yaml, wanted: &[&str]| times(s, wanted) > 0;
+            // A run of tests another job built compiles nothing, and reads bge-small as it runs.
+            let prebuilt = ["cargo-nextest", "nextest", "run", "--archive-file"];
             // wasm builds brain-usage alone, which compiles no model in.
             let builds = steps.iter().position(|s| {
                 (file, name) != ("ci", "wasm")
                     && ["build", "test", "nextest", "run", "clippy", "check"]
                         .iter()
                         .any(|verb| runs(s, &["cargo", verb]))
-                    || runs(s, &["cargo-nextest", "nextest"])
+                    || times(s, &prebuilt[..2]) > times(s, &prebuilt)
             });
-            let upgrades = steps
+            let starts = steps
                 .iter()
-                .position(|s| runs(s, &["scripts/upgrade-check.sh"]));
-            let Some(first) = builds.into_iter().chain(upgrades).min() else {
+                .position(|s| runs(s, &["scripts/upgrade-check.sh"]) || runs(s, &prebuilt));
+            let Some(first) = builds.into_iter().chain(starts).min() else {
                 continue;
             };
             let restored = steps[..first]
@@ -2553,9 +2563,9 @@ fn takes_the_saved_models(ci: &str, release: &str) -> Result<(), String> {
                 ));
             }
             let models = format!("{cache}/models");
-            if let Some(upgrade) = upgrades
+            if let Some(start) = starts
                 && !(job["env"]["LL_MODELS_DIR"].as_str() == Some(models.as_str())
-                    && steps[restored..upgrade].iter().any(|s| {
+                    && steps[restored..start].iter().any(|s| {
                         s["run"].as_str().map(str::trim) == Some(FETCH_MODELS) && unskippable(s)
                     }))
             {
@@ -2596,7 +2606,7 @@ fn a_job_that_builds_or_runs_brain_takes_the_saved_models() {
         (restore, saves, 2, 3),
         (key, "key: another\n          restore-keys", 2, 3),
         (dir, "LL_UNRELATED: 1\n    steps:", 1, 2),
-        ("LL_MODEL_CACHE_DIR:", "LL_UNRELATED:", 3, 0),
+        ("LL_MODEL_CACHE_DIR:", "LL_UNRELATED:", 2, 0),
     ] {
         for nth in 0..in_ci {
             let planted = planted_nth(&ci, from, to, nth);
@@ -2670,6 +2680,7 @@ fn a_way_to_lose_the_saved_models_is_found() {
     let stage = format!("      - run: {FETCH_MODELS}\n");
     let upgrade = "      - run: scripts/upgrade-check.sh a b\n";
     let build = "      - run: cargo build\n";
+    let prebuilt = "      - run: cargo-nextest nextest run --archive-file a.tar.zst\n";
     let saver = |uses: &str| {
         format!(
             "      - uses: {uses}@v4\n        with:\n          path: .model-cache\n          key: short\n"
@@ -2720,6 +2731,19 @@ fn a_way_to_lose_the_saved_models_is_found() {
         (
             "upgrades before it stages",
             same(job(&[&restore, upgrade, &stage, build])),
+        ),
+        (
+            "a new shard job stages nothing",
+            same(job(&[&restore, prebuilt])),
+        ),
+        (
+            "a new shard job names no models folder",
+            same(planted_in(
+                &job(&[&restore, &stage, prebuilt]),
+                "another",
+                "LL_MODELS_DIR:",
+                "LL_UNRELATED:",
+            )),
         ),
     ]
     .into_iter()
