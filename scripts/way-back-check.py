@@ -189,7 +189,8 @@ def same(what, before, after):
             gone = [r for t in tables for r in was.get(t, []) if r not in now.get(t, [])]
             new = [r for t in tables for r in now.get(t, []) if r not in was.get(t, [])]
             fail(f"{what} changed {name}, {tables}:\n  was {gone}\n  now {new}")
-        fail(f"{what} {'changed' if was and now else 'removed' if was else 'added'} {name}")
+        did = "added" if was is None else "removed" if now is None else "changed"
+        fail(f"{what} {did} {name}")
 
 
 def node_of(said):

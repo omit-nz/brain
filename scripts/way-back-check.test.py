@@ -5,8 +5,11 @@ import contextlib
 import importlib.util
 import pathlib
 import sqlite3
+import sys
 import tempfile
 
+# Nothing is left beside the script.
+sys.dont_write_bytecode = True
 here = pathlib.Path(__file__).parent
 spec = importlib.util.spec_from_file_location("check", here / "way-back-check.py")
 check = importlib.util.module_from_spec(spec)
