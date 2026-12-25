@@ -1,6 +1,6 @@
 //! The name this computer already holds for the person using it.
 
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 /// `git config --global user.name`, else the account's full name.
 pub fn name() -> Option<String> {
@@ -18,7 +18,8 @@ fn first_name(candidates: impl IntoIterator<Item = Option<String>>) -> Option<St
 
 /// What `program` prints, when it runs and succeeds.
 fn said(program: &str, args: &[&str]) -> Option<String> {
-    let out = Command::new(program)
+    let out = crate::process::tool(program)
+        .ok()?
         .args(args)
         .stdin(Stdio::null())
         .stderr(Stdio::null())
