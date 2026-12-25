@@ -23,7 +23,7 @@ The second cause is waiting. On Linux at four threads the runner was about half 
 
 No test was changed, dropped or skipped. No assertion was changed. No shipped code was changed.
 
-Tests: `the_tests_brain_compiles_its_patterns_fast` and `a_test_that_runs_alone_runs_alone_at_any_thread_count` in `crates/brain-repo-rules/tests/rules.rs`. Both failed before the change and pass after it. `the_room_removal_test_runs_alone`, added after review, fails when the room test's override loses its `threads-required` line or gains a `platform` limit, or when the test it names is gone. `only_the_full_test_runs_set_the_thread_count`, added after a second review, fails when the thread count is set anywhere in `ci.yml` but on the two full test runs, or is anything there but eight on Linux alone.
+Tests: `the_tests_brain_compiles_its_patterns_fast` and `a_test_that_runs_alone_runs_alone_at_any_thread_count` in `crates/brain-repo-rules/tests/rules.rs`. Both failed before the change and pass after it. `the_room_removal_test_runs_alone`, added after review, fails when the room test's override loses its `threads-required` line or gains a `platform` limit, or when no test has the path it names. A rule that asks for fewer threads fails `a_test_that_runs_alone_runs_alone_at_any_thread_count`, whichever profile it is in, and so does one with no filter, which would run every test alone. `only_the_full_test_runs_set_the_thread_count`, added after a second review, fails when the thread count is set in `ci.yml` anywhere but on the two full test runs, by `NEXTEST_TEST_THREADS` or by an option on a `cargo nextest run` line, or is anything there but eight on Linux alone. `nextests_config_sets_no_thread_count` fails when `.config/nextest.toml` sets one. These rules catch a plain mistake. They do not look inside scripts or parse shell, so a count hidden on purpose gets past them.
 
 ## Numbers
 
@@ -58,7 +58,7 @@ One sample: a single run of this branch beside a single run of main. The branch'
 | `test (macos-15)` | 12.4 + 10.8 = 23.2 | 10.5 + 8.6 = 19.1 | 26:50 | 22:56 |
 | `test (windows-2025)` | 10.8 + 8.3 = 19.1 | 21.1 + 14.3 = 35.4 | 23:15 | 40:26 |
 
-One sample cannot tell the change from the runner. Five `fold` tests, which build and sync many databases, took over 30 s on Windows in the branch's run and one did in main's, and the build before the workspace tests took 95 s against 65. That looks like a slow runner, but does not prove it: the change may cost Windows time, and only more runs can say.
+This is one sample, and one sample cannot tell the change from the runner. Five `fold` tests, which build and sync many databases, took over 30 s on Windows in the branch's run and one did in main's, and the build before the workspace tests took 95 s against 65. That looks like a slow runner, but does not prove it: the change may cost Windows time, and only more runs can say. Whether to wait for them is a decision for the merge.
 
 Runs:
 

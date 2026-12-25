@@ -341,23 +341,23 @@ fn every_copied_test_vector_is_named_in_notice() {
 /// The crates that compile the secret patterns, once in each run of brain that looks for a secret.
 const PATTERN_COMPILERS: [&str; 2] = ["regex-syntax", "regex-automata"];
 
-/// Whether the dev profile optimises every one of `PATTERN_COMPILERS`. Tests build with the test
-/// profile, which takes dev's settings unless it has its own, so it may have none.
+/// Whether the tests' build optimises every one of `PATTERN_COMPILERS`. Cargo's test profile takes
+/// dev's setting for a package unless it has its own for that package or inherits another profile.
+/// Only the root manifest is read, not a Cargo config file or a `CARGO_PROFILE_*` variable.
 fn compiles_patterns_fast(manifest: &toml::Table) -> Result<(), String> {
-    if manifest
-        .get("profile")
-        .and_then(|p| p.get("test"))
-        .is_some()
-    {
-        return Err("profile.test can override profile.dev".into());
+    let profile = |name: &str| manifest.get("profile").and_then(|p| p.get(name));
+    if profile("test").and_then(|p| p.get("inherits")).is_some() {
+        return Err("profile.test does not inherit profile.dev".into());
     }
     for name in PATTERN_COMPILERS {
-        let level = manifest
-            .get("profile")
-            .and_then(|p| p.get("dev"))
-            .and_then(|p| p.get("package"))
-            .and_then(|p| p.get(name))
-            .and_then(|p| p.get("opt-level"))
+        let set = |of: &str| {
+            profile(of)
+                .and_then(|p| p.get("package"))
+                .and_then(|p| p.get(name))
+                .and_then(|p| p.get("opt-level"))
+        };
+        let level = set("test")
+            .or_else(|| set("dev"))
             .and_then(toml::Value::as_integer);
         if level != Some(3) {
             return Err(format!("{name} is built at {level:?}, not 3"));
@@ -371,9 +371,11 @@ fn compiles_patterns_fast(manifest: &toml::Table) -> Result<(), String> {
 fn the_tests_brain_compiles_its_patterns_fast() {
     let manifest = fs::read_to_string(root().join("Cargo.toml")).unwrap();
     assert_eq!(compiles_patterns_fast(&manifest.parse().unwrap()), Ok(()));
+    let unrelated = format!("{manifest}\n[profile.test]\nopt-level = 0\n");
+    assert_eq!(compiles_patterns_fast(&unrelated.parse().unwrap()), Ok(()));
     let mut faults = vec![(
-        "a test profile",
-        format!("{manifest}\n[profile.test]\nopt-level = 0\n"),
+        "a test profile that leaves dev",
+        format!("{manifest}\n[profile.test]\ninherits = \"release\"\n"),
     )];
     for name in PATTERN_COMPILERS {
         let line = format!("[profile.dev.package.{name}]\n");
@@ -384,6 +386,8 @@ fn the_tests_brain_compiles_its_patterns_fast() {
             planted(&manifest, &line, "[profile.dev.package.other]\n"),
         ));
         faults.push((name, planted(&manifest, &level, &zero)));
+        let test = format!("{manifest}\n[profile.test.package.{name}]\nopt-level = 0\n");
+        faults.push((name, test));
     }
     let missed: Vec<&str> = faults
         .iter()
@@ -420,32 +424,41 @@ fn asks_for_all(rule: &toml::Value) -> bool {
     rule["threads-required"].as_str() == Some("num-test-threads")
 }
 
-/// The rules in nextest's config that hold threads back for a test without holding all of them, by
-/// profile and filter. With more threads than processors, "num-cpus" leaves room beside it.
+/// The rules in nextest's config that do not set named tests alone, by profile and filter: one that
+/// asks for fewer threads than all, which can also undo another rule, or one with no filter, which
+/// would run every test alone. With more threads than processors, "num-cpus" leaves room beside it.
+/// A test that needs only some of the threads would need this rule changed first.
 fn not_quite_alone(config: &toml::Table) -> Vec<String> {
     thread_rules(config)
         .into_iter()
-        .filter(|(_, rule)| !asks_for_all(rule))
+        .filter(|(_, rule)| filter_of(rule).is_empty() || !asks_for_all(rule))
         .map(|(profile, rule)| format!("{profile}: {}", filter_of(rule)))
         .collect()
 }
 
 /// Whether the default profile, which every other falls back on, has an override for this one test
-/// that asks for every test thread on every platform, and no profile has one that asks for fewer.
+/// that asks for every test thread on every platform. `not_quite_alone` finds a rule that undoes it.
 fn takes_every_thread(config: &toml::Table, test: &str) -> bool {
     let filter = format!("test(={test})");
-    let mut rules = thread_rules(config);
-    rules.retain(|(_, rule)| filter_of(rule) == filter);
-    rules
-        .iter()
-        .any(|(profile, rule)| *profile == "default" && rule.get("platform").is_none())
-        && rules.iter().all(|(_, rule)| asks_for_all(rule))
+    thread_rules(config).iter().any(|(profile, rule)| {
+        *profile == "default"
+            && filter_of(rule) == filter
+            && rule.get("platform").is_none()
+            && asks_for_all(rule)
+    })
 }
 
-/// Whether a source file still has the test an override names, by the last part of its path.
-fn has_test(source: &str, test: &str) -> bool {
-    let name = test.rsplit("::").next().unwrap_or(test);
-    source.contains(&format!("#[test]\n    fn {name}() {{\n"))
+/// Whether main.rs and a module's file still hold the test an override names by its whole path,
+/// `module::tests::name`. It looks for the names where rustfmt puts them and does not parse Rust.
+fn has_test(main: &str, source: &str, test: &str) -> bool {
+    let Some((module, name)) = test.split_once("::tests::") else {
+        return false;
+    };
+    main.contains(&format!("\nmod {module};\n"))
+        && source
+            .split_once("\nmod tests {\n")
+            .and_then(|(_, rest)| rest.split_once("\n}\n"))
+            .is_some_and(|(tests, _)| tests.contains(&format!("\n    fn {name}() ")))
 }
 
 /// Eight threads making and removing a folder would turn a timing test beside it into a flake.
@@ -453,9 +466,19 @@ fn has_test(source: &str, test: &str) -> bool {
 fn the_room_removal_test_runs_alone() {
     const ROOM: &str = "room::tests::a_room_removed_while_it_is_listed_holds_no_posts";
     let source = fs::read_to_string(root().join("crates/brain/src/room.rs")).unwrap();
-    assert!(has_test(&source, ROOM), "room.rs has no test {ROOM}");
+    let main = fs::read_to_string(root().join("crates/brain/src/main.rs")).unwrap();
+    assert!(has_test(&main, &source, ROOM), "brain has no test {ROOM}");
     let renamed = planted(&source, "fn a_room_removed_while_", "fn a_room_gone_while_");
-    assert!(!has_test(&renamed, ROOM));
+    assert!(!has_test(&main, &renamed, ROOM));
+    let other_tests = planted(&source, "\nmod tests {\n", "\nmod room_tests {\n");
+    assert!(!has_test(&main, &other_tests, ROOM));
+    let below = format!("{other_tests}\nmod tests {{\n    fn other() {{}}\n}}\n");
+    assert!(!has_test(&main, &below, ROOM));
+    let moved = planted(&main, "\nmod room;\n", "\n");
+    assert!(!has_test(&moved, &source, ROOM));
+    let name = "    fn a_room_removed_while_";
+    let marked = planted(&source, name, &format!("    #[cfg(unix)]\n{name}"));
+    assert!(has_test(&main, &marked, ROOM));
     let config = fs::read_to_string(root().join(".config/nextest.toml")).unwrap();
     assert!(
         takes_every_thread(&config.parse().unwrap(), ROOM),
@@ -473,11 +496,6 @@ fn the_room_removal_test_runs_alone() {
         &format!("{filter}platform = 'cfg(windows)'\n"),
     );
     assert!(!takes_every_thread(&limited.parse().unwrap(), ROOM));
-    let undone = format!("{config}\n[[profile.ci.overrides]]\n{filter}threads-required = 1\n");
-    assert!(!takes_every_thread(&undone.parse().unwrap(), ROOM));
-    let unfiltered =
-        format!("{config}\n[[profile.default.overrides]]\nplatform = 'cfg(unix)'\n{line}");
-    assert!(takes_every_thread(&unfiltered.parse().unwrap(), ROOM));
 }
 
 #[test]
@@ -491,6 +509,7 @@ fn a_test_that_runs_alone_runs_alone_at_any_thread_count() {
     let root = "[profile.default]\n";
     let two = "threads-required = 2\n";
     let by_platform = "[[profile.ci.overrides]]\nplatform = 'cfg(unix)'\n";
+    let named = "[[profile.ci.overrides]]\nfilter = 'test(room::)'\n";
     let missed: Vec<&str> = [
         ("num-cpus", planted(&config, all, "\"num-cpus\"")),
         ("a number", planted(&config, all, "8")),
@@ -506,6 +525,18 @@ fn a_test_that_runs_alone_runs_alone_at_any_thread_count() {
             "an override with no filter",
             format!("{config}\n{by_platform}{two}"),
         ),
+        (
+            "another profile's override",
+            format!("{config}\n{named}threads-required = 1\n"),
+        ),
+        (
+            "every test alone",
+            planted(&config, root, &format!("{root}threads-required = {all}\n")),
+        ),
+        (
+            "every test alone on one platform",
+            format!("{config}\n{by_platform}threads-required = {all}\n"),
+        ),
     ]
     .into_iter()
     .filter(|(_, fault)| not_quite_alone(&fault.parse().unwrap()).len() != 1)
@@ -516,7 +547,8 @@ fn a_test_that_runs_alone_runs_alone_at_any_thread_count() {
 
 const TEST_THREADS: &str = "NEXTEST_TEST_THREADS";
 
-/// Eight on Linux alone: on Windows eight met a disk error and two timeouts, and macOS is unmeasured.
+/// Eight on Linux alone: on Windows eight met a disk error and two timeouts, and eight on
+/// macOS is unmeasured.
 const FULL_RUN_THREADS: &str = "${{ matrix.os == 'ubuntu-24.04' && '8' || 'num-cpus' }}";
 
 /// The two steps of the test job that run whole suites.
@@ -525,21 +557,30 @@ const FULL_RUNS: [&str; 2] = [
     "cargo nextest run -p brain --locked --features team-sync",
 ];
 
-/// Whether both full runs set nextest's thread count to `FULL_RUN_THREADS` and no other line of the
-/// workflow names it: not its env, a job's, a screen test step's, nor a step that writes one for the
-/// steps after it. A comment may name it only on a line of its own.
+/// Whether a line of the workflow sets nextest's thread count, by variable or by option.
+fn sets_threads(line: &str) -> bool {
+    let options = ["--test-threads", "--jobs", " -j"];
+    line.contains(TEST_THREADS)
+        || line.contains("nextest run") && options.iter().any(|o| line.contains(o))
+}
+
+/// Whether both full runs, on every system, set nextest's thread count to `FULL_RUN_THREADS` and no
+/// other line of the workflow sets it: not its env, a job's, a screen test step's, nor a step that
+/// writes one for the steps after it. A comment may name it only on a line of its own. This catches
+/// a plain mistake, not a count hidden on purpose: in a script, or on a continued line.
 fn only_full_runs_set_threads(workflow: &str) -> Result<(), String> {
     let docs = YamlLoader::load_from_str(workflow).map_err(|e| e.to_string())?;
     let steps = docs[0]["jobs"]["test"]["steps"].as_vec();
     let set = FULL_RUNS.iter().all(|run| {
         steps.into_iter().flatten().any(|s| {
             s["run"].as_str() == Some(run)
+                && s["if"].is_badvalue()
                 && s["env"][TEST_THREADS].as_str() == Some(FULL_RUN_THREADS)
         })
     });
     let named = workflow
         .lines()
-        .filter(|l| !l.trim_start().starts_with('#') && l.contains(TEST_THREADS))
+        .filter(|l| !l.trim_start().starts_with('#') && sets_threads(l))
         .count();
     if set && named == FULL_RUNS.len() {
         Ok(())
@@ -550,6 +591,31 @@ fn only_full_runs_set_threads(workflow: &str) -> Result<(), String> {
     }
 }
 
+/// The profiles in nextest's config with a thread count of their own.
+fn profiles_that_set_threads(config: &toml::Table) -> Vec<&str> {
+    let profiles = config.get("profile").and_then(toml::Value::as_table);
+    profiles
+        .into_iter()
+        .flatten()
+        .filter(|(_, profile)| profile.get("test-threads").is_some())
+        .map(|(name, _)| name.as_str())
+        .collect()
+}
+
+/// A count in nextest's config would reach the screen tests, and macOS and Windows.
+#[test]
+fn nextests_config_sets_no_thread_count() {
+    let config = fs::read_to_string(root().join(".config/nextest.toml")).unwrap();
+    let none = Vec::<&str>::new();
+    assert_eq!(profiles_that_set_threads(&config.parse().unwrap()), none);
+    let root = "[profile.default]\n";
+    let set = planted(&config, root, &format!("{root}test-threads = 8\n"));
+    assert_eq!(
+        profiles_that_set_threads(&set.parse().unwrap()),
+        ["default"]
+    );
+}
+
 /// The screen tests share one desktop, so the thread count may not reach them.
 #[test]
 fn only_the_full_test_runs_set_the_thread_count() {
@@ -558,7 +624,25 @@ fn only_the_full_test_runs_set_the_thread_count() {
     let job = "      LL_MODEL_CACHE_DIR: ${{ github.workspace }}/.model-cache\n";
     let x11 = "      - name: Screen tests under X11\n";
     let gnome = "      - name: Screen tests under headless GNOME\n";
+    let screen = "cargo nextest run --workspace --locked -E";
+    let full = format!("      - run: {}\n", FULL_RUNS[0]);
+    // A fault that is no YAML would be refused for the wrong reason.
+    let passes = |fault: &str| {
+        assert!(YamlLoader::load_from_str(fault).is_ok(), "no YAML: {fault}");
+        only_full_runs_set_threads(fault).is_ok()
+    };
     let missed: Vec<&str> = [
+        (
+            "a screen run's --test-threads",
+            screen,
+            screen.replace("-E", "--test-threads 8 -E"),
+        ),
+        ("a screen run's -j", screen, screen.replace("-E", "-j8 -E")),
+        (
+            "a full run on Linux alone",
+            &full,
+            format!("{full}        if: matrix.os == 'ubuntu-24.04'\n"),
+        ),
         (
             "the workflow",
             "env:\n",
@@ -595,7 +679,7 @@ fn only_the_full_test_runs_set_the_thread_count() {
         ),
     ]
     .into_iter()
-    .filter(|(_, from, to)| only_full_runs_set_threads(&planted(&workflow, from, to)).is_ok())
+    .filter(|(_, from, to)| passes(&planted(&workflow, from, to)))
     .map(|(name, ..)| name)
     .collect();
     assert_eq!(missed, Vec::<&str>::new());
@@ -605,7 +689,7 @@ fn only_the_full_test_runs_set_the_thread_count() {
         x11,
         &format!("{x11}        env:\n          {TEST_THREADS}: 8\n"),
     );
-    assert!(only_full_runs_set_threads(&moved).is_err());
+    assert!(!passes(&moved));
 }
 
 /// Fuzz targets are outside the workspace, so only a step of their own sees a change to the library

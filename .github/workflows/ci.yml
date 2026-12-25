@@ -85,8 +85,8 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       # Two tests to a processor on Linux, where half of what the tests do is wait: 8 assumes the 4
       # processors of ubuntu-24.04. Not on Windows: eight at once met a disk error and two timeouts
-      # there. macOS is unmeasured. The screen tests below share one desktop, so this is not the job's
-      # setting.
+      # there. Eight on macOS is unmeasured. The screen tests below share one desktop, so this is not
+      # the job's setting.
       - run: cargo nextest run --workspace --locked
         env:
           NEXTEST_TEST_THREADS: ${{ matrix.os == 'ubuntu-24.04' && '8' || 'num-cpus' }}
