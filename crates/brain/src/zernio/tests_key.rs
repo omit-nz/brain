@@ -150,7 +150,7 @@ fn no_plaintext_key_on_disk() {
     let vault = dir.path().join("vault");
     create_dir_private(&vault).unwrap();
     let p = run(&fake(), &chosen());
-    write(&vault, &[p.note.unwrap()]).unwrap();
+    write(&vault, &[p.note]).unwrap();
     let files = every_file(dir.path());
     assert!(files.iter().any(|(p, _)| p.ends_with("config.toml")));
     assert!(files.iter().any(|(p, _)| p.ends_with("2026-W51.md")));

@@ -276,9 +276,7 @@ pub(crate) fn pull_and_save(
             of(pull::Origin::Native)
         )?;
     }
-    let Some(rendered) = &pulled.note else {
-        return Ok(());
-    };
+    let rendered = &pulled.note;
     let lock = Lock::try_acquire(&writer_lock(dirs))?;
     let shown = brain_note::rel_key(&rendered.rel);
     // Only a note new or updated is announced as going to the index.
@@ -286,7 +284,7 @@ pub(crate) fn pull_and_save(
         note::Saved::KeptFuller => (
             format!(
                 "{shown}: kept as it was; this pull did not have all the numbers the note \
-                 holds; to take this pull instead, delete the note and pull again, and lines you added to it go too"
+                 holds; to take this pull instead, delete the note and pull again"
             ),
             false,
         ),

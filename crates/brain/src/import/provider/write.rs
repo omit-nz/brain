@@ -43,14 +43,17 @@ pub fn write(root: &Path, notes: &[Rendered]) -> anyhow::Result<Outcome> {
     write_keeping(root, notes, &|_| false)
 }
 
-/// `write`, where `keep` is asked of the text already at a note's path, as read here, and a note
-/// it keeps is left as it is. The bytes `keep` was asked of are the bytes the replace is pinned
-/// to, so a note that lands after the read and before the last check is never replaced: the write
-/// stops instead (`replace_unchanged` has a small window of its own between that check and the
-/// rename). A note whose own path is a link is left as the person's, without a read, and the
-/// rest go on; a linked folder on the way stops the write, as a new or grown note there always
-/// did, and so does a run whose notes are all unchanged, since brain reads nothing through the
-/// folder. A note withheld as a secret is passed over before any of this, so it stops nothing.
+/// `write`, where `keep` is asked of the text already at a note's path, as read here, and a note it
+/// keeps is left as it is. A note already as it should be is unchanged; one the person wrote, or
+/// wrote in, is theirs; and only of one that is brain's own and untouched is `keep` asked, so what
+/// is said of a note it keeps is never said of theirs. The bytes `keep` was asked of are the bytes
+/// the replace is pinned to, so a note that lands after the read and before the last check is never
+/// replaced: the write stops instead (`replace_unchanged` has a small window of its own between
+/// that check and the rename). A note whose own path is a link is left as the person's, without a
+/// read, and the rest go on; a linked folder on the way stops the write, as a new or grown note
+/// there always did, and so does a run whose notes are all unchanged, since brain reads nothing
+/// through the folder. A note withheld as a secret is passed over before any of this, so it stops
+/// nothing.
 pub fn write_keeping(
     root: &Path,
     notes: &[Rendered],
@@ -72,21 +75,21 @@ pub fn write_keeping(
         let existing = read_in(root, &n.rel).with_context(|| format!("reading {shown}"))?;
         match &existing {
             None => out.new.push(shown.clone()),
-            Some(bytes) if std::str::from_utf8(bytes).is_ok_and(keep) => {
-                out.held.push(shown);
-                continue;
-            }
             Some(bytes) if bytes == n.text.as_bytes() => {
                 out.unchanged += 1;
                 continue;
             }
-            Some(bytes) if std::str::from_utf8(bytes).is_ok_and(ours) => {
-                out.updated.push(shown.clone());
-            }
-            Some(_) => {
-                out.kept.push(shown);
-                continue;
-            }
+            Some(bytes) => match std::str::from_utf8(bytes).ok().filter(|text| ours(text)) {
+                None => {
+                    out.kept.push(shown);
+                    continue;
+                }
+                Some(text) if keep(text) => {
+                    out.held.push(shown);
+                    continue;
+                }
+                Some(_) => out.updated.push(shown.clone()),
+            },
         }
         replace_unchanged(
             root,
@@ -277,6 +280,20 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), fuller);
         // One read, one decision, made on what the writer read.
         assert_eq!(asked.into_inner(), [read]);
+    }
+
+    #[test]
+    fn a_note_the_person_wrote_in_is_theirs_before_the_caller_is_asked() {
+        let dir = tempfile::tempdir().unwrap();
+        let notes = render("hello");
+        write(dir.path(), &notes).unwrap();
+        let text = format!("{}\nMine.\n", notes[0].text);
+        write_atomic(dir.path(), &notes[0].rel, text.as_bytes(), Privacy::Normal).unwrap();
+        let out = write_keeping(dir.path(), &render("hello again"), &|_| {
+            panic!("asked of a note that is theirs")
+        })
+        .unwrap();
+        assert_eq!(out.kept.len(), 1, "{out:?}");
     }
 
     #[test]

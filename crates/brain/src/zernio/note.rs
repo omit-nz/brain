@@ -429,8 +429,7 @@ pub(crate) enum Saved {
 
 /// Whether `new` may replace a note that reads `old`: only when every row `old` counts is in `new`
 /// with at least as many numbers. A note from before rows were counted goes by its total. The
-/// writer asks it of the note as it read it; a file that says nothing of its numbers goes on, and
-/// the writer keeps any file brain did not write as it is.
+/// writer asks it of the note as it read it, and only of one nobody has written in.
 fn replaces(old: &str, new: &Pulled) -> bool {
     let Some(fm) = Split::parse(old).fm.ok().flatten() else {
         return true;

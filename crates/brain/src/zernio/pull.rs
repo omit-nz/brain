@@ -106,10 +106,10 @@ pub(crate) struct Ask<'a> {
     pub me: &'a str,
 }
 
-/// What a pull made: the note, or none when Zernio could not be read, and what to tell the person.
+/// What a pull made: the note, and what to tell the person.
 #[derive(Debug)]
 pub(crate) struct Pulled {
-    pub note: Option<Rendered>,
+    pub note: Rendered,
     pub lines: Vec<String>,
     pub rows: Vec<Row>,
     /// How many numbers the rows hold: each metric filled, a 0 among them.
@@ -145,27 +145,18 @@ pub(super) fn platforms_read() -> String {
     names.join(" or ")
 }
 
-/// A pull that stops with nothing written, saying why.
-fn stop(line: String) -> anyhow::Result<Pulled> {
-    Ok(Pulled {
-        note: None,
-        lines: vec![line],
-        rows: Vec::new(),
-        read: 0,
-    })
-}
-
-/// `$answer` as its value, or the pull stopped with the line for a quota or a sync not ready.
+/// `$answer` as its value, or the pull ended as a failure with the line for a quota or a sync not
+/// ready: nothing was read, so a pull run by a timer must not look like one that worked.
 macro_rules! ready {
     ($answer:expr, $hide:expr) => {
         match $answer {
             Answer::Ready(v) => v,
-            Answer::Quota(at) => return stop(format!("{}.", quota_says(&$hide(&at)))),
+            Answer::Quota(at) => anyhow::bail!("{}.", quota_says(&$hide(&at))),
             Answer::Pending(_) => {
-                return stop("Zernio is still getting ready; try again soon.".into())
+                anyhow::bail!("Zernio is still getting ready; try again soon.")
             }
             Answer::Failed => {
-                return stop("Zernio answered that it could not; try again later.".into())
+                anyhow::bail!("Zernio answered that it could not; try again later.")
             }
         }
     };
@@ -313,7 +304,7 @@ pub(crate) fn pull(ask: &Ask) -> anyhow::Result<Pulled> {
     for account in accounts.iter().filter(|a| read_platform(&a.platform)) {
         let listed = match ask.client.external_posts(&account.id) {
             Ok(Answer::Ready(listed)) => listed,
-            Ok(Answer::Quota(at)) => return stop(format!("{}.", quota_says(&hide(&at)))),
+            Ok(Answer::Quota(at)) => anyhow::bail!("{}.", quota_says(&hide(&at))),
             // The key refused, or Zernio not reached, is so for every account.
             Err(e @ (Error::Status { key: true, .. } | Error::Network(_))) => return Err(fail(e)),
             // Anything else is this account's: it is named, and the others go on.
@@ -559,14 +550,14 @@ pub(crate) fn pull(ask: &Ask) -> anyhow::Result<Pulled> {
         lines.push(note::left_out_line(left_out));
     }
     Ok(Pulled {
-        note: Some(Rendered {
+        note: Rendered {
             rel: PathBuf::from("feeds")
                 .join("zernio")
                 .join(format!("{label}.md")),
             // Every part from Zernio was redacted before the note was put together and hashed;
             // this is a last guard, and finds nothing.
             text: hide(&text),
-        }),
+        },
         lines: lines.iter().map(|l| hide(l)).collect(),
         rows,
         read,

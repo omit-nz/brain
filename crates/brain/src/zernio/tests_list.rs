@@ -312,7 +312,7 @@ fn a_reset_time_that_is_not_a_string_and_a_refused_body_are_one_short_line() {
 }
 
 /// Why a pull against `t` stopped.
-fn stopped(t: &Fake) -> String {
+pub(super) fn stopped(t: &Fake) -> String {
     let key = Key::parse(&test_key()).unwrap();
     super::pull::pull(&super::pull::Ask {
         client: Client::new(t, API, &key, t),

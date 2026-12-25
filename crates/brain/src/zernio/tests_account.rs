@@ -323,8 +323,8 @@ fn what_stops_every_account_stops_the_pull() {
             .contains("run brain feed zernio connect again"),
         "{e}"
     );
-    let p = at(&fake().on_v2(NATIVE, 429, quota)).unwrap();
-    assert!(p.note.is_none(), "{:?}", p.lines);
+    let e = at(&fake().on_v2(NATIVE, 429, quota)).unwrap_err();
+    assert!(e.to_string().contains("quota is used up"), "{e}");
     // No answer at all.
     let cursor = NATIVE_IG_2
         .replace("null,\"hasMore\"", "\"gone\",\"hasMore\"")
