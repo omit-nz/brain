@@ -1,8 +1,9 @@
-//! `brain mcp`: the MCP server an AI tool runs over stdio. Twenty-two tools: search my brain,
+//! `brain mcp`: the MCP server an AI tool runs over stdio. Twenty-three tools: search my brain,
 //! search the company, capture, correct, due, confirm, report_miss, report_slip, share and
 //! share_off, room_post, room_new, room_join, room_leave, room_read and room_list for the person's sessions to talk
 //! through a room, clients for the client list hours are placed on, hours for a week of them and
-//! the person's fixes, work for what is open in the work graph, turn_updating_on, tutorial and setup. With no config it writes nothing and its tools say
+//! the person's fixes, money for totals from their bank exports (listed only while money is on and they let their
+//! assistant read them), work for what is open in the work graph, turn_updating_on, tutorial and setup. With no config it writes nothing and its tools say
 //! how to set brain up. Set up, it reads the index and writes new notes into the vault; the
 //! daemon alone writes the index. Note text reaches the AI only inside `<note>` fences and room
 //! posts only inside `<post>` fences, a node's words inside `<node>` ones, escaped, with control characters stripped.
