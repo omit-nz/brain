@@ -1,10 +1,10 @@
 # CI speed: what runs twice
 
-Status: the change is on `speed/queue-reuse` and its tests pass. Measuring is not finished: one reused Linux job was timed, macOS and Windows were not. The maintainer cancelled the measuring run, with the other speed branches' runs, while pull requests waited for runners, and it was not started again.
+Status: the change is on `speed/queue-reuse`, with main merged up to 2902ac69. Its tests pass, and one reused job was timed on each platform. The slower case, a push that finds no exact compile cache, was not timed to its end.
 
 ## Verdict
 
-- The push to main repeats the queue's run in full. Its tests are now left out when the queue passed them. This takes about 20 macOS minutes off each merge.
+- The push to main repeats the queue's run in full. Its tests are now left out when the queue passed them. When the compile cache is an exact hit, that takes about 22 macOS minutes off each merge.
 - It does not take a pull request run or a merge queue run under 15 minutes. Neither run changes; both only wait a little less for a macOS runner.
 - The queue reusing a pull request's run is not worth it, and is not made.
 
@@ -12,7 +12,7 @@ Status: the change is on `speed/queue-reuse` and its tests pass. Measuring is no
 
 main moves to the very commit the queue tested. On a push, each `test` job asks `scripts/queue-proved.sh` whether the queue's own ci run of that commit passed the job of the same name. If so it leaves out the two nextest runs, the screen tests, the doc tests, the dropped-asks proof and the Windows runtime check.
 
-What the push run is still for: it alone saves the compile cache. Format, lint and the fuzz check still run. When the compile cache is not an exact hit, it also builds the test binaries without running them, so the cache is filled. When the models cache is missing, it runs every test, which fetches them. The other jobs (`pkg`, `meet`, `wasm` and so on) are as they were.
+What the push run is still for: it alone saves the compile cache. Format, lint and the fuzz check still run. When the compile cache is not an exact hit, it also builds the test binaries without running them, so the cache is filled. The macOS job still builds, checks and installs brain.pkg, so `pkg`, which reports how the test jobs ended, means what it did. The other jobs are as they were.
 
 The gate: a pull request and the queue never ask. The step that asks runs on a push alone, no answer means every test runs, and no job gained a condition, so no required check can pass by being skipped. An answer that cannot be read counts as no.
 
@@ -30,27 +30,28 @@ The tested tree was read from each run's own checkout line and merged again with
 
 ## Minutes
 
-Before is the median of the last 15 green pushes to main (run ids below). After is from [the measuring run](https://github.com/omit-nz/brain/actions/runs/50934068134).
+Before is the median of the last 15 green pushes to main, up to 25 December 2026 (run ids below). After is one job each, all with an exact compile cache hit.
 
-| `test` job on a push to main | Before | After | Kind |
-| --- | --- | --- | --- |
-| ubuntu-24.04, compile cache hit | 15.5 | 2.1 | measured, [one job](https://github.com/omit-nz/brain/actions/runs/50934068134/job/157233445989) |
-| ubuntu-24.04, no compile cache | not measured | over 6.1 | cancelled in its last steps, after the 3.2 minute build passed |
-| macos-15, compile cache hit | 22.0 | 1.7 | estimate |
-| windows-2025, compile cache hit | 22.7 | 2.3 | estimate |
+| `test` job on a push to main | Before | After | Saved | Measured in |
+| --- | --- | --- | --- | --- |
+| macos-15 | 24.5 | 2.4 | 22.1 | [job](https://github.com/omit-nz/brain/actions/runs/51697007810/job/159809051941) |
+| ubuntu-24.04 | 17.6 | 2.1 | 15.5 | [job](https://github.com/omit-nz/brain/actions/runs/50934068134/job/157233445989) |
+| windows-2025 | 22.1 | 2.2 | 19.9 | [job](https://github.com/omit-nz/brain/actions/runs/51697007810/job/159809052340) |
 
-- The estimates are the same 15 runs less the time of the steps now left out. The same sum gives 1.6 for Linux, where 2.1 was measured, so expect them to be a little low.
-- Before and after were not timed the same way as asked: the three "before" jobs in the measuring workflow were cancelled.
-- Since the compile cache arrived, 8 of 13 sampled pushes hit it exactly. The other 5 would also build.
+- The macOS and Windows jobs ran on 25 December, when no other macOS or Windows job was running or waiting. They asked about main's tip, which the queue had passed, right after main's own run saved its cache.
+- The Linux job ran on 22 December, before main was merged in, so it is the older form of the job.
+- 5 of the 15 runs before have the macOS job as it is now, with brain.pkg built in it. Their medians are 25.7 on macOS, 17.8 on Linux and 23.5 on Windows.
+- Before and after were not timed the same way as asked. The three "before" jobs in the measuring workflow were cancelled, so before comes from main's real runs.
+- Without an exact cache hit the job also builds the test binaries. On Linux that job was cancelled after 6.1 minutes, in its last steps, with its 3.2 minute build passed. On macOS and Windows it was not timed. By 22 December, 8 of 13 sampled pushes had hit the cache exactly; a changed `Cargo.lock` is a miss.
 
 | Run | Before | Saved |
 | --- | --- | --- |
 | Pull request | 31.0 | nothing in the run; about 0.8 mean less wait for each macOS job |
 | Merge queue | 32.3 | nothing in the run; about 0.5 to 0.7 mean less wait for each macOS job |
 
-The waits are from a replay, not a measurement: 1962 macOS jobs since 13 December 2026, put through 5 macOS slots in order of arrival, with the push's test job cut to 2 minutes. 5 is the most that ever ran at once. The replay waits less than the real queue did (mean 6.3 against 12.0 for the queue's macOS test job). Pushes to main were 9 percent of macOS minutes, the queue 14 and pull requests 77.
+The waits are from a replay, not a measurement: 1962 macOS jobs since 13 December 2026, put through 5 macOS slots in order of arrival, with the push's test job cut to 2 minutes (2.4 was measured later). 5 is the most that ever ran at once. The replay waits less than the real queue did (mean 6.3 against 12.0 for the queue's macOS test job). Pushes to main were 9 percent of macOS minutes, the queue 14 and pull requests 77.
 
-Before runs: 50926152031 50738803525 50735554771 50679687361 50676203413 50613128456 50612881018 50602358786 50578375222 50576449376 50556846572 50456094815 50419823361 50183531432 50178818184.
+Before runs: 51691720019 51686278746 51491798012 51466899584 51441523814 51257160872 50967642000 50926152031 50738803525 50735554771 50679687361 50676203413 50613128456 50612881018 50602358786.
 
 ## Why the queue does not reuse the pull request's run
 
@@ -61,18 +62,18 @@ Before runs: 50926152031 50738803525 50735554771 50679687361 50676203413 5061312
 ## Tests
 
 - `scripts/queue-proved.test.sh`: the script against a stand-in `gh`, with runs that are not the queue's, another commit, a fork, a failed, skipped or cancelled job, and answers that cannot be read.
-- `scripts/ci-queue.test.sh`: the workflow asks only on a push, no test step has another condition, a reused run fills the cache, and no step reads a `brain` it did not build. Twelve new planted faults are refused.
+- `scripts/ci-queue.test.sh`: the workflow asks only on a push, no test step has another condition, a reused run fills the cache, and no step reads a `brain` it did not build. Eleven new planted faults are refused.
 - Both were red before the change. The script was also asked about real commits: yes for main's tip, no for a commit the queue never saw.
 
 ## Risk
 
 - A test that fails only now and then gets one run fewer per merge, so main shows it later.
-- The first real push to main with this change is the first run of it on macOS and Windows. A fault there turns main's run red or leaves the cache unsaved. It cannot let a merge through.
+- A push without an exact cache hit is untried on macOS and Windows. A fault there turns main's run red or leaves the cache unsaved. It cannot let a merge through.
 
 ## Runners
 
-- Extra macOS or Windows jobs: none. macOS and Windows runs spent on measuring: none.
-- Left to do: time one macOS and one Windows job, or read the first two pushes to main after this lands.
+- Extra macOS or Windows jobs: none. Spent on measuring: one macOS job and one Windows job.
+- Left to do: read the first push to main that changes `Cargo.lock` after this lands, for the time without a cache hit.
 - Not possible without buying machines: more than 5 macOS jobs at once. Reuse cannot shorten a first run either; that needs the tests themselves to be split or made faster.
 
 ## Vision
