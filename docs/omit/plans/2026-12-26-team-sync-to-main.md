@@ -1,0 +1,169 @@
+# Team sync to main Implementation Plan
+
+> **For agentic workers:** Execute this plan task by task with omit:executing-plans. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** A note written on one Mac appears on a second Mac in a shared folder, end to end encrypted, shown on video, with the code on main behind the `team-sync` switch.
+
+**Architecture:** The code exists on the integration branch and passed end to end on one Mac with two brain homes. It lands as a chain of pull requests cut by what each one proves, not by who built it. Each is cut from the one tree, so what is on main after the last step is what the integration branch holds plus the fixes named here.
+
+**Tech Stack:** Rust 2024, SQLite, a Cloudflare Worker with Durable Objects and R2.
+
+**Reuse:** `feat/sync-integration-2` (all of `brain-seal`, `brain-relay`, `brain-sync` and the `team-sync` code of `brain`), `feat/sync-relay-carry` (the Worker around the relay), `feat/sync-task-9-stores` (key stores on Windows and Linux), `feat/sync-members-6` (fuzz targets), `feat/sync-owner-rules-2` (owner rules), `fix/sync-join-window` (the join window and the clipboard). Nothing is written again that one of them holds.
+
+**Spec:** the team sync plan of 18 December 2026 on branch `docs/b2-e2ee-sync-plan`. Its Design and Owner rules sections hold; this plan replaces its order of work.
+
+## Container check
+
+The spec's answer is kept: a relay that holds ciphertext, one client crate, one crate for the cryptography. No cache, IPC or storage layer is added.
+
+## Working back from the end
+
+| To see this | this must work | proven by | task |
+| --- | --- | --- | --- |
+| The note appears on the second Mac | two signed apps and a deployed relay | the video | 10 |
+| Two signed apps | keys in the Keychain from a signed bundle | a signed build that keeps its keys | 9 |
+| A deployed relay | the Worker around the relay | two homes through staging | 8 |
+| Two homes on one Mac | the daemon, the commands and the windows | test: `two_homes_share_a_folder_end_to_end` | 7b, 7a |
+| The second computer is let in | joining by two codes | test: `a_second_computer_joins_by_two_codes` | 6 |
+| The saved note is on the other side | applying a folder | test: `a_note_saved_on_one_computer_appears_on_the_other_and_so_does_its_edit` | 5 |
+| The folder has readers | a team and a share | test: `a_shared_folder_lists_the_owners_the_kit_and_every_computer_of_the_people_named` | 4 |
+| Two computers agree on one log | pull and push | test: `two_clients_converge_and_a_race_is_rebased` | 3 |
+| Only listed computers can read | the roster and its keys | the roster tests and the fuzz targets | 2 |
+| Only listed keys can fetch or write | the relay's checks | the relay's tests | 1 |
+
+Why not all of #409 at once: it is about 28,000 lines and nobody can read that in one go. Why not one thin slice through every layer: the layers are written, and thinning them would be new code with new faults. The cuts above follow the tests that exist, so every step runs something real.
+
+## Global Constraints
+
+- The `team-sync` feature stays off by default. Guard: test: `the_default_build_has_no_team_sync`
+- The relay links nothing that decrypts. Guard: test: `the_relay_never_links_a_decryptor`
+- One pull request is open at a time, and the next opens after the last is on main. No mechanical guard here: it is the lane's rule.
+- Each pull request names the older ones whose work it holds. An older one is closed only when all its work is on main, and only on the maintainer's yes.
+- No client uses team sync before the outside read of its cryptography. Guard: the feature flag above.
+- A step that changes what is stored leaves a brain without team sync as it was, with a test that shows it.
+- Two rounds of attack on our own code by readers who did not build it: the first on the code as pushed, beside the tasks; the second on the release build, before anyone runs it. Each true finding gets a test that fails on the old code.
+- What each task leaves out compiles: a function whose body lands later keeps the `todo!` it has on main, and nothing in the default build calls it.
+
+### Codebase care
+
+- Layers: `ARCHITECTURE.md`. Its entries for the sync crates move with the code of each task.
+- Platform code only in `crates/brain-platform`.
+- One rule for what is never synced: `crates/brain-sync/src/folder/exclude.rs`, used on what is sent and what arrives.
+- Migrations only add. `0002_state_machines` stays a second step, since a file made by the demo build exists.
+
+## Tasks
+
+Every task runs the same steps:
+
+- [ ] Merge main into the integration branch, resolve, and run its sync tests.
+- [ ] Cut the task's paths from that tree onto a branch from main.
+- [ ] For each fix the task names: write the test, see it fail, then fix.
+- [ ] Run `scripts/test.sh` for the crates touched, and clippy with and without `team-sync`.
+- [ ] Open the pull request, take both reads at its head, fold them in one commit, and hand it over for its label.
+- [ ] When it is on main, merge main back into the integration branch. The rest of the diff must shrink by what landed.
+
+### Task 1: The relay checks and stores
+
+**Files:** `crates/brain-relay/` without `src/join.rs`, receipts and removal; `feat/sync-relay-carry:crates/brain-repo-rules/tests/relay.rs`. About 1,300 lines of source and 2,100 of tests.
+
+**Fix:** the guard against decryptors passes while the tests link OpenSSL through `rusqlite`. The guard asks about the build that is deployed, and says so.
+
+**Proof:** a key the list does not hold can neither read nor write, and an object made by an older relay gets the tables of now.
+
+### Task 2: Who may read, and the keys
+
+**Files:** `crates/brain-seal/src/roster/`, its tests, `crates/brain-seal/fuzz/`. About 1,100 and 2,000, and the fuzz targets of #318.
+
+**Rule added:** no rotation uses up the epoch numbers later ones need. test: `an_epoch_that_leaves_no_room_to_rotate_is_refused`
+
+**Proof:** the roster tests, and each fuzz target run clean for two minutes.
+
+### Task 3: Two computers agree on one log
+
+**Files:** `crates/brain-sync/src/log/`, `src/state/`, `migrations/`, `crates/brain/tests/it/sync_log.rs`. About 2,100 and 2,100.
+
+**Proof:** test: `two_clients_converge_and_a_race_is_rebased`, run against the relay of Task 1.
+
+### Task 4: A team and a shared folder
+
+**Files:** `crates/brain-sync/src/team.rs`, `src/team/pass.rs`, `crates/brain/tests/it/sync_team.rs`. About 700 and 1,200.
+
+**Fixes:** those the reads of this code named, kept by the lane until they are mended. Each comes with its test.
+
+### Task 5: The note appears on the other side
+
+**Files:** `crates/brain-sync/src/folder/`, `src/pass.rs`, `src/merge.rs`, `crates/brain/tests/it/sync_pass.rs`. About 2,100 and 3,200. Holds #345.
+
+**Fixes:** those the reads of this code named, kept by the lane until they are mended. Each comes with its test.
+
+### Task 6: A second computer joins
+
+**Files:** `crates/brain-seal/src/codes.rs`, `src/join.rs`, `crates/brain-relay/src/join.rs`, `crates/brain-sync/src/join.rs`, `crates/brain/tests/it/sync_join.rs`. About 1,700 and 2,300.
+
+### Task 7a: Windows and the Keychain
+
+**Files:** `crates/brain-platform/src/dialog.rs`, `src/fs.rs`, `src/secret/`. About 1,000 and 1,000.
+
+**Proof:** the key is stored and read back in the Keychain, and a question whose window cannot open is an error, never a yes.
+
+### Task 7b: Two homes on one Mac
+
+**Files:** `crates/brain/src/sync.rs`, `src/sync_asks.rs`, `src/sync_run.rs`, `src/sync_http.rs`, `src/sync_actor.rs`, `crates/brain-sync/src/threads.rs`, `crates/brain/tests/it/sync.rs`. About 3,000 and 1,800. Holds #353.
+
+**Fixes:** those the reads of this code named, kept by the lane until they are mended. Each comes with its test.
+
+### Task 8: The deployed relay
+
+**Files:** `crates/brain-relay/src/shell.rs`, `src/front.rs`, `feat/sync-relay-carry:crates/brain-relay/src/edge.rs` and `carry.rs` beside it, `wrangler.toml`. About 1,500 in all. Holds #342.
+
+**Proof:** two homes share a folder through staging, and the stored objects and tables show nothing readable.
+
+### Task 9: The signed app
+
+**Files:** `pkg/`, `scripts/sign-macos.sh`, `.github/workflows/release.yml`, `crates/brain/src/update.rs`, `src/update/bundle.rs`. About 400 and 700. This one changes the default build, so it stands alone. It does not hold up Task 10, which can use an app signed from its branch.
+
+**Fixes:** the signing check starts the bundled brain, so a wrong profile fails there and not on a person's Mac; the installer package is not relocatable.
+
+### Task 10: The video
+
+- [ ] Build and sign the app from main with `team-sync` on.
+- [ ] On two Macs: create, invite, join, share, accept, then a save each way.
+- [ ] Record both screens, and the relay's stored bytes for that note.
+
+### After the video, before any release with team sync
+
+- **Task 11, removal.** `remove.rs`, `wipe.rs`, receipts; about 600 and 1,500. Holds #350. Release condition: what the docs say of a removed computer's copies is what the code does, with a test.
+- **Task 12, key stores on Windows and Linux.** #367, then #439.
+- **Task 13, owner rules.** `feat/sync-owner-rules-2`, after the five critical findings of its cold read are fixed. Cut the same way when its turn comes.
+- **Task 14, signed mandates: a client shares one folder.** Five pieces: a join on a folder's own log; a read grant with an end date chosen in the window; how that computer learns of a change; a click that takes it back and rotates the key; one test from invite to nothing new arriving. The window says that the reader sees the folder's whole history, deleted notes too.
+
+## Review Focus
+
+- A teammate's edit while this Mac was asleep: it arrives on wake, and nothing here is lost. Task 5.
+- The shared folder on a disk that is not mounted: nothing is deleted for anyone. Task 5, by the emptied folder test.
+- Two saves at once on the two Macs: both texts are kept. Task 5.
+- An invite pasted with spaces or a line break: it works. Task 7b.
+- No network while sharing: the person is told, and it finishes later. Task 7b.
+
+## Second executor
+
+none
+
+## Not Built
+
+- A new, thinner sync: the code exists and passed end to end.
+- The menu bar status and the invite link: they belong to the client path, after Task 14.
+
+## Live check
+
+- The keys are kept by a signed app and read back after a restart (Task 9).
+- A window opens on the second Mac's screen and takes an answer (Task 10).
+- [after merge: the lane] a save reaches the other Mac within a few seconds; the last run took 17 seconds and the cause is not known (Task 10).
+
+## Handoffs
+
+- To client brain: Task 14 as cut above, for its question to the maintainer.
+
+## Library contract
+
+none: the libraries and their rows are in the spec.
