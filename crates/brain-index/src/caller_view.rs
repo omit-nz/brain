@@ -1,7 +1,7 @@
 //! What a caller sees of the notes. Every reader selects from the TEMP view `visible_notes`; it
 //! hides a note by two scalars. `hidden(path, note)` judges by the caller: the folders it does not
-//! meet the floor of, the notes stamped above its tier. `kept_back` keeps a note tagged `no-ai`
-//! from a model, whether floors are on or off. A fresh index hides nothing, so the pass that
+//! meet the floor of, the notes stamped above its tier. `kept_back` keeps from a model what the
+//! filters hold from one (`brain_note::FILTERS`), whether floors are on or off. A fresh index hides nothing, so the pass that
 //! writes it and the person at a terminal read every note; a door that answers a model calls
 //! `Index::as_model` or `Index::as_caller` first. Paths are compared by `brain_note::norm`, never
 //! by SQL `LIKE`, which fails open on case, Unicode forms and the vault root.
@@ -13,7 +13,7 @@ use std::sync::{Arc, RwLock};
 
 use brain_note::floor::{Caller, Tier, caller_satisfies};
 use brain_note::norm::{normalise, within};
-use brain_note::{MAX_NOTE_BYTES, Split, kept_from_ai};
+use brain_note::{Audience, MAX_NOTE_BYTES, Split, any_held_from, held_from};
 use rusqlite::functions::FunctionFlags;
 use rusqlite::{Connection, OptionalExtension};
 
@@ -29,7 +29,7 @@ pub(crate) struct Hidden {
     stamped_paths: HashSet<String>,
     /// Every folder that has a floor, for the caller or not: a floored note is never shared.
     floored: Vec<String>,
-    /// Set while a model is asking, whom a `no-ai` note is kept from.
+    /// Set while a model is asking, which the filters hold notes from.
     model: Option<Model>,
 }
 
@@ -44,15 +44,20 @@ struct Model {
 pub(crate) type Shared = Arc<RwLock<Hidden>>;
 
 impl Hidden {
-    /// Whether `no-ai` keeps the note at `path` from the caller, by its row: `no_ai`, and the size
-    /// and time of the bytes it was made from. A tagged row does. An untagged one speaks only for
-    /// those very bytes, read under these rules, so a tag written since the last pass holds at
-    /// once; any other is judged by the file.
-    fn kept_back(&self, path: &str, no_ai: bool, made: (Option<i64>, Option<i64>)) -> bool {
+    /// Whether a filter keeps the note at `path` from the caller, by its row: the filters that
+    /// matched, and the size and time of the bytes they read. A row they hold is kept. One they do
+    /// not speaks only for those very bytes, read under these rules, so what is written since the
+    /// last pass holds at once; any other is judged by the file.
+    fn kept_back(
+        &self,
+        path: &str,
+        filters: Option<String>,
+        made: (Option<i64>, Option<i64>),
+    ) -> bool {
         let Some(model) = &self.model else {
             return false;
         };
-        if no_ai {
+        if filtered(filters) {
             return true;
         }
         let Some(root) = &model.root else {
@@ -60,7 +65,7 @@ impl Hidden {
         };
         let at = root.join(path);
         // A row whose file is gone or cannot be looked at, or is a folder or a link now, is in
-        // doubt: it may have been tagged before it went. Looked at once: every untagged row a
+        // doubt: a filter may have come to match it before it went. Looked at once: every untagged row a
         // query meets comes here.
         let now = (std::fs::symlink_metadata(&at).ok())
             .filter(|m| m.is_file())
@@ -68,15 +73,24 @@ impl Hidden {
         let Some(now) = now else {
             return true;
         };
-        !(model.rules_now && made == (Some(now.0), Some(now.1))) && file_tagged(&at)
+        !(model.rules_now && made == (Some(now.0), Some(now.1))) && file_held(&at)
     }
 }
 
-/// Whether the file at `at` says `no-ai`, or may: one that is there and cannot be read is held
-/// back, and so is one that is not UTF-8, whose tag may be spelled another way; so is a file larger
+/// Whether the filters kept with a row hold its note from a model. None are kept for a row no pass
+/// has read under them, which every filter holds, as it does a list that cannot be read.
+fn filtered(filters: Option<String>) -> bool {
+    filters.is_none_or(|names| {
+        serde_json::from_str::<Vec<String>>(&names)
+            .map_or(true, |names| any_held_from(&names, Audience::Model))
+    })
+}
+
+/// Whether a filter holds the file at `at` from a model, or may: one that is there and cannot be
+/// read is held back, and so is one that is not UTF-8, which no filter can read; so is a file larger
 /// than a note may be, and so are a link to nothing, a pipe or a device, none of which is read to
 /// find out. Nothing at `at` holds no words, so it is not, and nor is a folder.
-pub fn file_tagged(at: &Path) -> bool {
+pub fn file_held(at: &Path) -> bool {
     if std::fs::symlink_metadata(at).is_err_and(|e| e.kind() == ErrorKind::NotFound) {
         return false;
     }
@@ -95,7 +109,8 @@ pub fn file_tagged(at: &Path) -> bool {
         .and_then(|file| file.take(MAX_NOTE_BYTES + 1).read_to_end(&mut bytes));
     read.is_err()
         || bytes.len() as u64 > MAX_NOTE_BYTES
-        || std::str::from_utf8(&bytes).map_or(true, |text| kept_from_ai(&Split::parse(text)))
+        || std::str::from_utf8(&bytes)
+            .map_or(true, |text| held_from(&Split::parse(text), Audience::Model))
 }
 
 /// Whether `path` is under one of `folders` or is one of `paths`, both held in normal form.
@@ -110,7 +125,8 @@ fn held(folders: &[String], paths: &HashSet<String>, path: &str) -> bool {
     }
 }
 
-/// Registers `hidden`, `floored` and `kept_back` over `state`.
+/// Registers `hidden`, `floored` and `kept_back` over `state`, and `filtered`, which judges a row's
+/// filters alone, whoever asks.
 pub(crate) fn attach(conn: &Connection, state: &Shared) -> rusqlite::Result<()> {
     let s = Arc::clone(state);
     conn.create_scalar_function("hidden", 2, FunctionFlags::SQLITE_UTF8, move |ctx| {
@@ -126,23 +142,26 @@ pub(crate) fn attach(conn: &Connection, state: &Shared) -> rusqlite::Result<()> 
     let s = Arc::clone(state);
     conn.create_scalar_function("kept_back", 4, FunctionFlags::SQLITE_UTF8, move |ctx| {
         let h = s.read().unwrap_or_else(|e| e.into_inner());
-        let (path, no_ai): (String, bool) = (ctx.get(0)?, ctx.get(1)?);
-        Ok(h.kept_back(&path, no_ai, (ctx.get(2)?, ctx.get(3)?)))
+        let path: String = ctx.get(0)?;
+        Ok(h.kept_back(&path, ctx.get(1)?, (ctx.get(2)?, ctx.get(3)?)))
+    })?;
+    conn.create_scalar_function("filtered", 1, FunctionFlags::SQLITE_UTF8, |ctx| {
+        Ok(filtered(ctx.get(0)?))
     })?;
     Ok(())
 }
 
-/// The view every reader selects from. With floors off no row meets the floors' callback, and a
-/// tagged note is still kept from a model.
+/// The view every reader selects from. With floors off no row meets the floors' callback, and what
+/// the filters hold is still kept from a model.
 pub(crate) fn view(floors: bool) -> &'static str {
     if floors {
         "CREATE TEMP VIEW visible_notes AS
          SELECT n.* FROM main.notes n
          WHERE NOT hidden(n.path, n.note)
-           AND NOT kept_back(n.path, n.no_ai, n.size, n.mtime_ns)"
+           AND NOT kept_back(n.path, n.filters, n.size, n.mtime_ns)"
     } else {
         "CREATE TEMP VIEW visible_notes AS
-         SELECT n.* FROM main.notes n WHERE NOT kept_back(n.path, n.no_ai, n.size, n.mtime_ns)"
+         SELECT n.* FROM main.notes n WHERE NOT kept_back(n.path, n.filters, n.size, n.mtime_ns)"
     }
 }
 
@@ -174,7 +193,7 @@ impl Index {
         Ok(())
     }
 
-    /// From now on this index answers a model, which is shown no note tagged `no-ai`.
+    /// From now on this index answers a model, which is shown nothing the filters hold from one.
     pub fn as_model(&self) -> anyhow::Result<()> {
         let root: Option<String> = self
             .conn
@@ -197,9 +216,9 @@ impl Index {
         Ok(())
     }
 
-    /// Whether the gone note `id` is kept from the caller by `no-ai`: it has left the index, so
-    /// the store says what it was.
-    pub(crate) fn gone_tagged(&self, id: &str) -> anyhow::Result<bool> {
+    /// Whether a filter keeps the gone note `id` from the caller: it has left the index, so the
+    /// store says what matched it.
+    pub(crate) fn gone_filtered(&self, id: &str) -> anyhow::Result<bool> {
         let model = (self.hidden.read())
             .unwrap_or_else(|e| e.into_inner())
             .model
@@ -207,14 +226,14 @@ impl Index {
         Ok(model
             && self
                 .conn
-                .prepare_cached("SELECT 1 FROM store.notes WHERE id = ?1 AND no_ai")?
+                .prepare_cached("SELECT 1 FROM store.notes WHERE id = ?1 AND filtered(filters)")?
                 .exists([id])?)
     }
 
     /// From now on this index answers as `caller`: `None` is a caller brain cannot place, which
     /// meets only the open floor. Read afresh at each call, so a revoke or a tightened floor
-    /// holds on the next one. With floors off it hides no folder and no stamped note, and a note
-    /// tagged `no-ai` all the same.
+    /// holds on the next one. With floors off it hides no folder and no stamped note, and what the
+    /// filters hold all the same.
     pub fn as_caller(&self, caller: Option<&Caller>) -> anyhow::Result<()> {
         // Whatever the floors, a caller is a model.
         self.as_model()?;

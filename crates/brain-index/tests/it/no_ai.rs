@@ -5,7 +5,7 @@
 use std::fs;
 
 use brain_index::db::{self, Durability};
-use brain_index::{Index, Query, Scope, file_tagged};
+use brain_index::{Index, Query, Scope, file_held};
 
 use super::{Fixture, now, today};
 
@@ -45,6 +45,43 @@ fn tagged_and_not() -> (Fixture, Index) {
     let mut idx = f.index();
     f.pass(&mut idx);
     (f, idx)
+}
+
+/// What holds a note back from a model is a filter, kept by name with the note, so what one named
+/// filter keeps back is a plain query. A name this brain does not know holds as well.
+#[test]
+fn a_note_is_kept_back_because_a_named_filter_matched_it() {
+    let (f, idx) = tagged_and_not();
+    let kept_by = |conn: rusqlite::Connection, filter: &str| -> Vec<String> {
+        let mut st = conn
+            .prepare("SELECT n.path FROM notes n, json_each(n.filters) f WHERE f.value = ?1")
+            .unwrap();
+        let rows = st.query_map([filter], |r| r.get(0)).unwrap();
+        rows.collect::<Result<_, _>>().unwrap()
+    };
+    assert_eq!(kept_by(f.sql(), "no-ai"), [HELD]);
+    // The record keeps the names too, for a note the index no longer holds.
+    assert_eq!(kept_by(f.store(), "no-ai"), [HELD]);
+    idx.as_model().unwrap();
+    assert_eq!(found(&idx), [OPEN]);
+    // A filter of another brain's, which this one cannot judge.
+    f.sql()
+        .execute(
+            "UPDATE notes SET filters = '[\"another\"]' WHERE path = ?1",
+            [OPEN],
+        )
+        .unwrap();
+    assert_eq!(found(&idx), Vec::<String>::new());
+    // Nor a list that cannot be read, while a list that says none matched lets the note by.
+    for (filters, shown) in [("garbled", vec![]), ("[]", vec![OPEN])] {
+        f.sql()
+            .execute(
+                "UPDATE notes SET filters = ?1 WHERE path = ?2",
+                [filters, OPEN],
+            )
+            .unwrap();
+        assert_eq!(found(&idx), shown, "{filters}");
+    }
 }
 
 #[test]
@@ -121,15 +158,24 @@ fn a_note_read_before_the_tag_was_applied_is_marked_by_the_next_pass() {
     let before = (brain_note::RULES - 1).to_string();
     f.sql()
         .execute_batch(&format!(
-            "UPDATE notes SET no_ai = 0; UPDATE meta SET value = '{before}' WHERE key = 'rules'"
+            "UPDATE notes SET filters = '[]'; UPDATE meta SET value = '{before}' WHERE key = 'rules'"
         ))
         .unwrap();
-    f.store().execute("UPDATE notes SET no_ai = 0", []).unwrap();
+    f.store()
+        .execute("UPDATE notes SET filters = '[]'", [])
+        .unwrap();
     f.pass(&mut idx);
-    assert_eq!(f.count("SELECT count(*) FROM notes WHERE no_ai"), 1);
+    assert_eq!(
+        f.count("SELECT count(*) FROM notes WHERE filters != '[]'"),
+        1
+    );
     let kept: i64 = f
         .store()
-        .query_row("SELECT count(*) FROM notes WHERE no_ai", [], |r| r.get(0))
+        .query_row(
+            "SELECT count(*) FROM notes WHERE filters != '[]'",
+            [],
+            |r| r.get(0),
+        )
         .unwrap();
     assert_eq!(kept, 1);
 }
@@ -138,7 +184,9 @@ fn a_note_read_before_the_tag_was_applied_is_marked_by_the_next_pass() {
 fn a_door_takes_the_rows_word_only_for_bytes_read_under_these_rules() {
     let (f, idx) = tagged_and_not();
     // A row of these bytes that says nothing of a tag stands, and the file is not read again.
-    f.sql().execute("UPDATE notes SET no_ai = 0", []).unwrap();
+    f.sql()
+        .execute("UPDATE notes SET filters = '[]'", [])
+        .unwrap();
     idx.as_model().unwrap();
     assert_eq!(found(&idx), [HELD, OPEN]);
     // One an older release's rules made does not.
@@ -289,7 +337,7 @@ fn what_cannot_be_read_as_a_note_is_held_back_unread() {
     ] {
         let (tx, rx) = std::sync::mpsc::channel();
         let path = at(name);
-        std::thread::spawn(move || tx.send(file_tagged(&path)));
+        std::thread::spawn(move || tx.send(file_held(&path)));
         let told = rx.recv_timeout(std::time::Duration::from_secs(5));
         assert_eq!(told, Ok(held), "{name}");
     }

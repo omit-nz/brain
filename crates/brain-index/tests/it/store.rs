@@ -422,7 +422,7 @@ fn fresh_brain_db_and_cache_db_apply_all_namespaces_without_meta_collision() {
             ("store", "0005_floors_callers_stamps"),
             ("store", "0006_callers_tool"),
             ("store", "0007_batches"),
-            ("store", "0008_no_ai"),
+            ("store", "0008_filters"),
         ])
     );
     assert_eq!(
@@ -432,7 +432,7 @@ fn fresh_brain_db_and_cache_db_apply_all_namespaces_without_meta_collision() {
             ("index", "0002_drop_unscoped_view"),
             ("index", "0003_pending"),
             ("index", "0004_stems"),
-            ("index", "0005_no_ai"),
+            ("index", "0005_filters"),
             ("sessions_cache", "0001_sessions_cache"),
         ])
     );
@@ -4081,5 +4081,8 @@ fn a_note_gone_before_the_tag_was_kept_is_held_back_from_a_model() {
     let conn = Connection::open(&path).unwrap();
     let count = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap() };
     assert!(count("SELECT count(*) FROM notes WHERE here = 0") > 0);
-    assert_eq!(count("SELECT count(*) FROM notes WHERE no_ai = 0"), 0);
+    assert_eq!(
+        count("SELECT count(*) FROM notes WHERE filters IS NOT NULL"),
+        0
+    );
 }

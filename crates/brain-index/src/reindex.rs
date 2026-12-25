@@ -14,7 +14,9 @@ use std::time::UNIX_EPOCH;
 
 use brain_note::mark::{self, Mark};
 use brain_note::sharing::Sharing;
-use brain_note::{Disclosure, Entry, Layout, Note, Place, Skip, Vault, rel_key};
+use brain_note::{
+    Audience, Disclosure, Entry, Layout, Note, Place, Skip, Vault, any_held_from, rel_key,
+};
 use brain_platform::fs::{FileId, file_id};
 use jiff::Timestamp;
 use jiff::civil::Date;
@@ -110,10 +112,10 @@ pub(crate) fn sha256(text: &str) -> [u8; 32] {
     Sha256::digest(text.as_bytes()).into()
 }
 
-/// What the note says it discloses: one tagged `no-ai` is shared with no one, whatever else it
-/// says, as `shared_notes` has it.
+/// What the note says it discloses: one a filter holds from a model is shared with no one, whatever
+/// else it says, as `shared_notes` has it.
 fn own_disclosure(note: &Note) -> Disclosure {
-    if note.no_ai {
+    if any_held_from(&note.filters, Audience::Model) {
         Disclosure::Private
     } else {
         note.disclosure
@@ -194,7 +196,7 @@ impl Index {
         )?;
         let indexed_before: HashMap<String, Disclosure> = self
             .pairs(
-                "SELECT note, CASE WHEN no_ai THEN 'private' ELSE disclosure END FROM main.notes",
+                "SELECT note, CASE WHEN filtered(filters) THEN 'private' ELSE disclosure END FROM main.notes",
             )?
             .into_iter()
             .map(|(note, own)| (note, Disclosure::parse(&own)))
@@ -905,7 +907,7 @@ pub(crate) fn insert(
         "INSERT INTO store.notes(id, source, path, volume, file_id, birth_ns, size, mtime_ns,
                                  file_hash, words_hash, here, first_seen, said, said_from,
                                  owner, line_owner, confirmed, line_confirmed, review,
-                                 line_review, status, line_status, status_at, no_ai)
+                                 line_review, status, line_status, status_at, filters)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 1, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
                  ?18, ?19, ?20, ?21, ?22, ?23)",
         params![
@@ -931,7 +933,7 @@ pub(crate) fn insert(
             status.0.clone(),
             status.1,
             status.0.map(|_| today.to_string()),
-            n.no_ai,
+            serde_json::json!(n.filters).to_string(),
         ],
     )?;
     if let Some(day) = &confirmed.0 {
@@ -956,7 +958,7 @@ fn update(
     tx.execute(
         "UPDATE store.notes SET volume = ?1, file_id = ?2, birth_ns = ?3, size = ?4,
                 mtime_ns = ?5, file_hash = ?6, words_hash = ?7, said = ?8,
-                said_from = ?9, no_ai = ?10
+                said_from = ?9, filters = ?10
          WHERE id = ?11",
         params![
             volume,
@@ -968,7 +970,7 @@ fn update(
             &words[..],
             said,
             said_from,
-            n.no_ai,
+            serde_json::json!(n.filters).to_string(),
             id
         ],
     )?;
@@ -1095,7 +1097,7 @@ fn index_row(
     let id: i64 = tx.query_row(
         "INSERT INTO main.notes(note, frontmatter_id, path, hash, size, mtime_ns, title, tags,
                                 kind, place, disclosure, owner, review, said, corrects,
-                                supersedes, text_hash, stem, no_ai, embedded)
+                                supersedes, text_hash, stem, filters, embedded)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?20,
                  ?21,
                  EXISTS (SELECT 1 FROM main.vectors
@@ -1107,7 +1109,7 @@ fn index_row(
              place = excluded.place, disclosure = excluded.disclosure, owner = excluded.owner,
              review = excluded.review, said = excluded.said, corrects = excluded.corrects,
              supersedes = excluded.supersedes, text_hash = excluded.text_hash,
-             stem = excluded.stem, no_ai = excluded.no_ai, embedded = excluded.embedded
+             stem = excluded.stem, filters = excluded.filters, embedded = excluded.embedded
          RETURNING id",
         params![
             note.to_string(),
@@ -1130,7 +1132,7 @@ fn index_row(
             model,
             RECIPE,
             crate::recent::stem(path),
-            n.no_ai,
+            serde_json::json!(n.filters).to_string(),
         ],
         |r| r.get(0),
     )?;

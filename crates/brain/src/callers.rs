@@ -23,7 +23,8 @@ use crate::sessions::DEFAULT_ROOTS;
 pub enum Asker {
     /// The person at a terminal, who reads everything.
     Person,
-    /// Anyone else while floors are off: meets every floor, and is shown no note tagged `no-ai`.
+    /// Anyone else while floors are off: meets every floor, and is shown nothing a filter holds
+    /// from a model.
     Model,
     /// A tool the person connected.
     Tool(Caller),

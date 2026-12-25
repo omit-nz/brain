@@ -9,7 +9,7 @@ use brain_index::rerank::{self, Reranker};
 use brain_index::store::{self, Updating};
 use brain_index::{Index, NOTHING_SHARED, Query, Scope, Scores, Unresolved, embed, is_gap};
 use brain_note::floor::floors_enabled;
-use brain_note::{Kind, Split, Vault, kept_from_ai};
+use brain_note::{Audience, Kind, Split, Vault, held_from};
 use brain_platform::clock::{Clock, FixedClock, SystemClock};
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::Lock;
@@ -2121,10 +2121,13 @@ fn show(dirs: &Dirs, clock: &dyn Clock, target: &str, asking: Option<&str>) -> a
     let person = matches!(asker, callers::Asker::Person);
     // The words of the file at `path`, or none where the asker may not have them: for anyone but
     // the person that is also a file brain cannot read out, since saying why names it. The bytes
-    // read out are what is judged, so a tag the index has not seen is met here.
+    // read out are what is judged, so what the index has not seen is met here.
     let read_out = |path: &str| -> anyhow::Result<Option<String>> {
         match vault.read(Path::new(path)) {
-            Ok(text) => Ok((person || !kept_from_ai(&Split::parse(&text))).then_some(text)),
+            Ok(text) => {
+                let may = person || !held_from(&Split::parse(&text), Audience::Model);
+                Ok(may.then_some(text))
+            }
             Err(why) if person => anyhow::bail!("cannot show {path}: {why:?}"),
             Err(_) => Ok(None),
         }

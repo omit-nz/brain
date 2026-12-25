@@ -1106,7 +1106,7 @@ impl Index {
         let mut st = self
             .conn
             .prepare_cached(&format!("SELECT path FROM {items} WHERE id = ?1"))?;
-        // A note removed or tagged `no-ai` since the graph was read has no path left to give.
+        // A note removed or held by a filter since the graph was read has no path left to give.
         reached
             .into_iter()
             .filter_map(|at| st.query_row([ids[at]], |r| r.get(0)).optional().transpose())
@@ -1192,11 +1192,11 @@ mod tests {
             .execute_batch(
                 "INSERT INTO meta (key, value) VALUES ('vault', 'v');
                  INSERT INTO notes (id, note, path, hash, size, mtime_ns, title, tags, kind,
-                     place, disclosure, text_hash, stem, no_ai)
+                     place, disclosure, text_hash, stem, filters)
                  VALUES (1, 'a', 'from.md', x'00', 0, 0, '', '', 'knowledge', 'kept',
-                     'private', x'00', 'from', 0),
+                     'private', x'00', 'from', '[]'),
                         (2, 'b', 'to.md', x'00', 0, 0, '', '', 'knowledge', 'kept',
-                     'private', x'00', 'to', 0);
+                     'private', x'00', 'to', '[]');
                  CREATE TEMP TABLE held_links(source_id INTEGER, target TEXT);
                  INSERT INTO held_links VALUES (1, 'to');
                  CREATE TEMP VIEW links AS SELECT * FROM held_links WHERE mid_walk();",
@@ -1230,7 +1230,8 @@ mod tests {
 
     #[test]
     fn a_note_tagged_after_the_graph_was_read_is_left_out_of_a_models_walk() {
-        let [before, after] = walked_while("UPDATE notes SET no_ai = 1 WHERE path = 'to.md'");
+        let [before, after] =
+            walked_while("UPDATE notes SET filters = '[\"no-ai\"]' WHERE path = 'to.md'");
         assert_eq!(before, ["to.md"]);
         assert_eq!(after, Vec::<String>::new());
     }
@@ -1346,8 +1347,8 @@ mod tests {
         idx.conn
             .prepare_cached(
                 "INSERT INTO notes (id, note, path, hash, size, mtime_ns, title, tags, kind,
-                     place, disclosure, text_hash, no_ai) VALUES (?1, ?2, ?3, x'00', 0, 0, '', '',
-                     'knowledge', 'kept', ?4, ?5, 0)",
+                     place, disclosure, text_hash, filters) VALUES (?1, ?2, ?3, x'00', 0, 0, '', '',
+                     'knowledge', 'kept', ?4, ?5, '[]')",
             )
             .unwrap()
             .execute(params![i + 1, format!("note{i}"), path, disclosure, hash])
@@ -1628,8 +1629,8 @@ mod tests {
             idx.conn
                 .execute(
                     "INSERT INTO notes (id, note, path, hash, size, mtime_ns, title, tags, kind,
-                         place, disclosure, text_hash, no_ai)
-                     VALUES (?1, ?2, ?3, x'00', 0, 0, ?3, '', ?4, 'kept', ?5, x'00', 0)",
+                         place, disclosure, text_hash, filters)
+                     VALUES (?1, ?2, ?3, x'00', 0, 0, ?3, '', ?4, 'kept', ?5, x'00', '[]')",
                     params![i + 1, note, path, kind, shared],
                 )
                 .unwrap();

@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use brain_index::Index;
 use brain_index::sessions::project_name;
 use brain_index::store::{Door, Updating};
-use brain_note::{MAX_NOTE_BYTES, Split, kept_from_ai};
+use brain_note::{Audience, FILTERS, MAX_NOTE_BYTES, Split, held_from};
 use brain_platform::fs::is_link;
 use brain_reflex::{Cx, Point, Standing};
 use jiff::civil::Date;
@@ -201,9 +201,9 @@ fn compose(notice: Option<String>, due: &Due, indexes: &[(String, String)]) -> O
 }
 
 /// The `MEMORY.md` of `folder`, unless Claude Code loads it itself for this session, or it cannot
-/// be read or says `no-ai`, each said on stderr. An index speaks of the memories beside it, in
-/// words brain cannot tell apart, so where one of them says `no-ai`, or may, none of it is given,
-/// and the brief says that alone.
+/// be read or a filter holds it from a model, each said on stderr. An index speaks of the memories
+/// beside it, in words brain cannot tell apart, so where a filter holds one of them, or may, none of
+/// it is given, and the brief says that alone.
 fn index_of(folder: &Path, hook: &Value) -> Option<String> {
     if loaded_already(folder, hook) {
         return None;
@@ -225,30 +225,42 @@ fn index_of(folder: &Path, hook: &Value) -> Option<String> {
     }
     match std::fs::read_to_string(&file) {
         // The whole file is tested, so a key past what would be shown still leaves it out.
-        Ok(text) if kept_from_ai(&Split::parse(&text)) => {
-            skipped("its MEMORY.md says no-ai, or may, so it is left out")
-        }
+        Ok(text) if held_from(&Split::parse(&text), Audience::Model) => skipped(&format!(
+            "its MEMORY.md says {}, or may, so it is left out",
+            filter_names()
+        )),
         Ok(text) if brain_note::holds_secret(&text) => Some(format!(
             "{} is left out: it looks like it holds a key or password. Take it out of the file \
              to see the index again.",
             file.display()
         )),
         // One line for them all, which says nothing of which memory it is.
-        Ok(_) if may_say_no_ai(folder).unwrap_or(true) => Some(format!(
-            "{} is left out: a memory under its folder says no-ai, or may.",
-            file.display()
+        Ok(_) if may_hold_one(folder).unwrap_or(true) => Some(format!(
+            "{} is left out: a memory under its folder says {}, or may.",
+            file.display(),
+            filter_names()
         )),
         Ok(text) => Some(text),
         Err(e) => skipped(&format!("its MEMORY.md cannot be read: {e}")),
     }
 }
 
+/// The filters, as a brief names them.
+fn filter_names() -> String {
+    FILTERS
+        .iter()
+        .map(|f| f.name)
+        .collect::<Vec<_>>()
+        .join(" or ")
+}
+
 /// The most files and folders looked at under one index's folder, since a session waits for them.
 const LOOKED_AT: usize = 20_000;
 
-/// Whether a memory under `folder` says `no-ai`, or may, those in hidden folders included, or a
-/// link there leads out of it. An error is a folder that could not be looked at to its end.
-fn may_say_no_ai(folder: &Path) -> anyhow::Result<bool> {
+/// Whether a filter holds a memory under `folder` from a model, or may, those in hidden folders
+/// included, or a link there leads out of it. An error is a folder that could not be looked at to
+/// its end.
+fn may_hold_one(folder: &Path) -> anyhow::Result<bool> {
     let root = folder.canonicalize()?;
     let mut folders = vec![root.clone()];
     let mut looked = 0;
@@ -274,7 +286,7 @@ fn may_say_no_ai(folder: &Path) -> anyhow::Result<bool> {
             if path
                 .extension()
                 .is_some_and(|e| e.eq_ignore_ascii_case("md"))
-                && brain_index::file_tagged(&path)
+                && brain_index::file_held(&path)
             {
                 return Ok(true);
             }

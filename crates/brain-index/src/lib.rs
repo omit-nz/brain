@@ -40,7 +40,7 @@ use std::time::Duration;
 use brain_note::Kind;
 use rusqlite::{Connection, OptionalExtension};
 
-pub use caller_view::file_tagged;
+pub use caller_view::file_held;
 pub use embed::{Embedded, HashEmbedder, TokenCount};
 pub use recent::{Named, overtakers};
 pub use reindex::Reindexed;
@@ -362,7 +362,7 @@ impl Index {
     pub fn lost_told(&self, now: jiff::Timestamp) -> anyhow::Result<Vec<store::Lost>> {
         let mut told = Vec::new();
         for gone in store::gone(&self.conn, "store.notes")? {
-            if gone.named(now) && !self.gone_tagged(&gone.lost.id.to_string())? {
+            if gone.named(now) && !self.gone_filtered(&gone.lost.id.to_string())? {
                 told.push(gone.lost);
             }
         }

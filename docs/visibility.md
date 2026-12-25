@@ -56,7 +56,11 @@ Nothing sends a listed note yet. What builds its summary has to read the whole b
 
 What was said in past sessions is not a note. It is held apart, private to the person: `search_my_brain` may answer from it, inside `<session>` tags, and `search_company` never does. It is never shared or sent.
 
-## The `no-ai` tag
+## Filters
+
+A filter is a named rule that keeps the notes it matches back from an audience (`brain_note::FILTERS`). brain keeps, with each note it reads, the names of the filters that matched it. There is one filter so far, the `no-ai` tag, and it keeps notes back from AI models. Folder rules and sharing are not filters yet: they work as the sections above and below say.
+
+### The `no-ai` tag
 
 The `no-ai` tag is how a note's writer asks that it be kept from AI models (`brain_note::kept_from_ai`). The tag is read from the frontmatter's `tags`, or the older `tag` (a block list, an inline list, or one string parted by commas or spaces, in any case, with or without `#`), as YAML reads the whole frontmatter in one pass over its events, under a key however it is spelled; from a comment in the frontmatter that names it, with or without `#` and beside any punctuation, such as `tags: #no-ai`; and from `#no-ai` anywhere in the body, in emphasis or after a dash or a slash too. Doubt keeps the note back: frontmatter that does not close or that YAML cannot read (`tags: [#a, #b]` is one: write `tags: [a, b]` to release it); `tags` written twice or in another case; a block scalar or a mapping under the tag key; a tag key with no space after its colon as all the frontmatter holds; nesting deeper than 32 levels; an alias anywhere in the frontmatter, which is never expanded; frontmatter that opens with `---` and more on the same line, or ends a line with a return alone; and a file that is not UTF-8 text or holds a NUL.
 
@@ -68,7 +72,7 @@ Some ways in hold the tag today and others do not yet. These do, with folder flo
 - `confirm`, `correct` and the other ways of naming a note through brain's search index.
 - The due notes and the memory indexes a session start or a first tool call is given.
 
-A tagged note is also never shared, whoever asks.
+A tagged note is also never shared, whoever asks. A note brain cannot judge is kept back by every filter.
 
 A memory index is left out whole while any memory under its folder says `no-ai`, those in folders below it included, since its words about that memory cannot be told from the rest. A memory brain cannot read, a folder it cannot list, one with more than 20,000 files and folders under it, and a link in the folder that leads out of it or nowhere count as saying it. The brief says in one line that the index is left out, and not for which memory. An index that says `no-ai` itself, or is larger than a note may be, is left out too, which brain says on standard error.
 
