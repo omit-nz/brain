@@ -4,10 +4,11 @@
 # Only the queue makes a merge_group run, on a branch only it writes, so no pull request can pose as one.
 set -uf
 SHA=${1-} JOB=${2-} GITHUB_REPOSITORY=${GITHUB_REPOSITORY-}
-# Each letter by name: what a range such as a-f holds depends on the locale.
+# Each character by name: what a range such as a-f holds depends on the locale.
 case $SHA in *[!0123456789abcdef]*) SHA='' ;; esac
 case $GITHUB_REPOSITORY in
-  /* | */ | */*/* | *[!A-Za-z0-9._/-]*) GITHUB_REPOSITORY='' ;;
+  /* | */ | */*/* | ./* | ../* | */. | */..) GITHUB_REPOSITORY='' ;;
+  *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._/-]*) GITHUB_REPOSITORY='' ;;
   */*) ;;
   *) GITHUB_REPOSITORY='' ;;
 esac

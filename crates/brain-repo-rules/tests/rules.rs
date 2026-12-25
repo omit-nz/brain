@@ -1873,10 +1873,16 @@ fn stages_the_model_before_the_tests(workflow: &str) -> Result<(), String> {
         .iter()
         .position(|s| {
             // A command with --no-run builds the tests and runs none. It says so for itself alone, not
-            // for another on its line, nor from a comment.
+            // for another on its line, nor from a comment. A # opens one at the start of a line or
+            // after white space.
             s["run"].as_str().is_some_and(|r| {
                 r.lines()
-                    .flat_map(|l| l.split(['&', '|', ';', '#']))
+                    .map(|l| {
+                        l.match_indices('#')
+                            .find(|&(i, _)| i == 0 || l[..i].ends_with(char::is_whitespace))
+                            .map_or(l, |(i, _)| &l[..i])
+                    })
+                    .flat_map(|l| l.split(['&', '|', ';']))
                     .any(|c| {
                         (c.contains("cargo nextest run") || c.contains("cargo test"))
                             && !c.contains("--no-run")
@@ -1937,6 +1943,15 @@ fn the_test_job_stages_the_model_before_the_tests() {
         1,
     );
     assert_eq!(stages_the_model_before_the_tests(&built_first), Ok(()));
+    for run in ["# cargo test", "true # then cargo test"] {
+        let step = format!("      - run: |\n          {run}\n{toolchain}");
+        let commented = workflow.replacen(toolchain, &step, 1);
+        assert_eq!(
+            stages_the_model_before_the_tests(&commented),
+            Ok(()),
+            "{run} was read as a command"
+        );
+    }
     for run in [
         "cargo nextest run --no-run && cargo test --workspace",
         "cargo test --workspace; cargo nextest run --no-run",

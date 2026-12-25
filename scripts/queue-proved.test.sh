@@ -45,7 +45,8 @@ jobs() {
     {name: "test (ubuntu-24.04)", conclusion: $linux}, {name: "meet", conclusion: "failure"}]}
     | .jobs[].runner_name = "r" | .total_count = 3'
 }
-# attempts <conclusion:runner>...: every attempt at the macOS job, a runner left empty if it never got one.
+# attempts <conclusion:runner>...: every attempt at the macOS job, a runner left empty if it never got one,
+# and null with no colon either.
 attempts() {
   printf '%s\n' "$@" | jq -R 'split(":") | {name: "test (macos-15)", conclusion: .[0], runner_name: .[1]}' |
     jq -s '{total_count: length, jobs: .}' >"$work/jobs.json"
@@ -109,6 +110,8 @@ attempts cancelled:r success:r
 check "an attempt cancelled while it ran, beside a pass" false
 attempts cancelled: success:r
 check "a rerun that passed after no runner was acquired" true
+attempts cancelled success:r
+check "a rerun that passed after an attempt whose runner is null" true
 attempts failure: success:r
 check "a rerun that passed after a lost runner was called a failure" true
 attempts cancelled: cancelled:
@@ -129,7 +132,7 @@ check "no commit" false "test (macos-15)" ""
 check "a short commit id" false "test (macos-15)" 1111111
 check "a commit id that is not hex" false "test (macos-15)" "${sha%1}g"
 check "no job" false ""
-for repository in '' r o/ /r o/r/s 'o/r?x' 'o/r x'; do
+for repository in '' r o/ /r o/r/s 'o/r?x' 'o/r x' ../r o/.. ./r o/.; do
   check "a repository that is '$repository'" false "test (macos-15)" "$sha" "$repository"
 done
 [ ! -e "$work/asked" ] || { echo "FAIL: GitHub was asked about nothing in particular"; failed=1; }

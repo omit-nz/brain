@@ -232,7 +232,7 @@ ROWS
 )
 found=$(awk '
   /^$/ {first=1; next}
-  (first && !/^ => /) || /cargo (nextest|test) |\.test\.(py|sh)|scripts\/windows-runtime\.py/
+  (first && !/^ => /) || /cargo (nextest|test)( |$)|\.test\.(py|sh)|scripts\/windows-runtime\.py/
   {first=0}' <<<"$steps")
 if [ "$found" != "$expected" ]; then
   echo "a test step does not carry its own condition (< expected, > found):" >&2
@@ -345,6 +345,7 @@ if [ -z "${CI_YML:-}" ]; then
     "s/^      - run: cargo fmt --all --check\$/      - if: matrix.os == 'macos-15'\\
         run: cargo fmt --all --check/" \
     's/^        run: cargo nextest run --workspace --locked$/& --no-run/' \
+    's/^      - run: cargo fmt --all --check$/      - run: cargo test/' \
     's/^        run: bash scripts\/sign-macos.test.sh$/&\
       - run: cargo nextest run -p brain --locked --features team-sync --no-run/' \
     's/^        run: bash scripts\/sign-macos.test.sh$/&\
