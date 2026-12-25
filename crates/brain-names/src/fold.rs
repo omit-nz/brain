@@ -1,5 +1,6 @@
 use std::sync::LazyLock;
 
+use crate::percent::{self, percent};
 use regex::{Captures, Regex};
 use unicode_normalization::UnicodeNormalization;
 use unicode_normalization::char::{decompose_compatible, is_combining_mark};
@@ -17,7 +18,7 @@ static ACCENTED: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"[\p{Latin}\p{Greek}\p{Cyrillic}]").expect("a fixed pattern"));
 
 /// One byte written as an escape: hex, octal or percent.
-const BYTE: &str = r"\\x([0-9a-fA-F]{2})|\\([0-3][0-7]{2})|%([0-9a-fA-F]{2})";
+const BYTE: &str = concat!(r"\\x([0-9a-fA-F]{2})|\\([0-3][0-7]{2})|", percent!());
 
 static BYTES: LazyLock<Regex> = LazyLock::new(|| Regex::new(BYTE).expect("a fixed pattern"));
 
@@ -27,16 +28,17 @@ static ESCAPE: LazyLock<Regex> = LazyLock::new(|| {
             // A surrogate pair, then one `\u` alone.
             r"\\u([dD][89abAB][0-9a-fA-F]{2})\\u([dD][c-fC-F][0-9a-fA-F]{2})",
             r"\\u([0-9a-fA-F]{4})",
-            r"\\u\{([0-9a-fA-F]{1,6})\}",
+            r"\\u\{([0-9a-fA-F]+)\}",
             r"\\U([0-9a-fA-F]{8})",
             r"&#([0-9]+);",
             r"&#[xX]([0-9a-fA-F]+);",
             r"&(shy|zwnj|zwj|nbsp|amp|apos);",
             r"\\([nrt/])",
             &format!("((?:{BYTE})+)"),
-            // An octal escape of one or two digits as `printf` writes it, after those of three,
-            // which start the same: a NUL or a control sign.
-            r"\\(?<short>0[0-7]?)",
+            // Three octal digits over 377 write no byte, and stay as written.
+            r"\\[4-7][0-7]{2}",
+            // An octal escape of one or two digits, after those of three, which start the same.
+            r"\\(?<short>[0-7]{1,2})",
         ]
         .join("|"),
     )
@@ -47,6 +49,16 @@ static ESCAPE: LazyLock<Regex> = LazyLock::new(|| {
 /// reading beside the other, not in its place.
 static PAIRED: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(&format!(r"\\\\|{}", ESCAPE.as_str())).expect("a fixed pattern"));
+
+/// `ESCAPE` with percent escapes left as written, for `percent::deeper` to read.
+static NOT_PERCENT: LazyLock<Regex> = LazyLock::new(|| {
+    let others = ESCAPE.as_str().replace(concat!("|", percent!()), "");
+    Regex::new(&others).expect("a fixed pattern")
+});
+
+static PAIRED_NOT_PERCENT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(r"\\\\|{}", NOT_PERCENT.as_str())).expect("a fixed pattern")
+});
 
 #[derive(PartialEq)]
 pub(crate) struct Folded {
@@ -132,7 +144,7 @@ pub fn plain_letter(c: char) -> Option<&'static str> {
 }
 
 /// Valid UTF-8 as it is, and every other byte as Latin-1.
-fn decode(bytes: &[u8]) -> String {
+pub(crate) fn decode(bytes: &[u8]) -> String {
     let mut text = String::with_capacity(bytes.len());
     for chunk in bytes.utf8_chunks() {
         text.push_str(chunk.valid());
@@ -186,7 +198,7 @@ fn written_out(found: &Captures) -> String {
 }
 
 /// The bytes a run of byte escapes writes.
-fn bytes(run: &str) -> Vec<u8> {
+pub(crate) fn bytes(run: &str) -> Vec<u8> {
     BYTES
         .captures_iter(run)
         .filter_map(|byte| {
@@ -220,7 +232,7 @@ fn unescaped(lines: &[String], escape: &Regex) -> Vec<String> {
     lines.iter().map(write_out).collect()
 }
 
-fn without_nul(mut lines: Vec<String>) -> Vec<String> {
+pub(crate) fn without_nul(mut lines: Vec<String>) -> Vec<String> {
     for line in &mut lines {
         if line.contains('\0') {
             *line = line.replace('\0', "");
@@ -230,7 +242,7 @@ fn without_nul(mut lines: Vec<String>) -> Vec<String> {
 }
 
 /// The lines with a byte order mark that was written as escapes, decoded as Latin-1, made a space.
-fn without_marks(mut lines: Vec<String>) -> Vec<String> {
+pub(crate) fn without_marks(mut lines: Vec<String>) -> Vec<String> {
     for line in &mut lines {
         for mark in ["\u{ff}\u{fe}", "\u{fe}\u{ff}"] {
             if line.contains(mark) {
@@ -241,9 +253,9 @@ fn without_marks(mut lines: Vec<String>) -> Vec<String> {
     lines
 }
 
-/// Every way `text` is read: as written and with its escapes written out once, with and without
-/// NUL bytes, escaped ones too, in every form. Each character keeps the number of the line it was
-/// written on, so an escaped line break adds none.
+/// Every way `text` is read: as written and with its escapes written out once, percent escapes up
+/// to three times, with and without NUL bytes, escaped ones too, in every form. Each character
+/// keeps the number of the line it was written on, so an escaped line break adds none.
 pub(crate) fn variants(text: &[u8]) -> Vec<Folded> {
     // The reading without NUL bytes is how UTF-16 is read, so its byte order mark goes too, or the
     // mark's two bytes are letters that run on into the first word.
@@ -260,10 +272,24 @@ pub(crate) fn variants(text: &[u8]) -> Vec<Folded> {
     let of_nul = bare_out.clone().unwrap_or_else(|| written_out.clone());
     let barer_out = without_marks(without_nul(of_nul));
     let plainest = bare.as_ref().unwrap_or(&written);
-    let paired = plainest
-        .iter()
-        .any(|line| line.contains(r"\\"))
-        .then(|| without_marks(without_nul(unescaped(plainest, &PAIRED))));
+    let paired_of = |lines: &[String]| {
+        let doubled = lines.iter().any(|line| line.contains(r"\\"));
+        doubled.then(|| unescaped(lines, &PAIRED))
+    };
+    let paired = paired_of(plainest).map(|lines| without_marks(without_nul(lines)));
+    // A NUL byte as written parts two words, which the reading without it joins.
+    let paired_written = bare.as_ref().and_then(|_| paired_of(&written));
+    // From the lines as written, so a NUL byte still parts two words.
+    let doubled = written.iter().any(|line| line.contains(r"\\"));
+    let deeper = percent::deeper(
+        [
+            Some(written.clone()),
+            Some(unescaped(&written, &NOT_PERCENT)),
+            doubled.then(|| unescaped(&written, &PAIRED_NOT_PERCENT)),
+        ]
+        .into_iter()
+        .flatten(),
+    );
     let mut distinct: Vec<Vec<String>> = Vec::new();
     let readings = [
         Some(written),
@@ -272,8 +298,9 @@ pub(crate) fn variants(text: &[u8]) -> Vec<Folded> {
         bare_out,
         Some(barer_out),
         paired,
+        paired_written,
     ];
-    for reading in readings.into_iter().flatten() {
+    for reading in readings.into_iter().flatten().chain(deeper) {
         // Most texts read the same every way, and folding is what costs.
         if !distinct.contains(&reading) {
             distinct.push(reading);

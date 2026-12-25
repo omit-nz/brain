@@ -118,6 +118,14 @@ fn a_name_written_as_an_escape_is_refused() {
 }
 
 #[test]
+fn a_name_inside_a_web_address_is_refused() {
+    let (h, _) = guarded();
+    let link = "see https://example.com/?to=%2Fa%3Fq%3DZorblat%2520Widgets";
+    let said = refused(&h, "bot-inbox", &[link]);
+    assert!(said.contains("names a client in "), "{said}");
+}
+
+#[test]
 fn a_guarded_room_named_for_a_client_takes_no_post() {
     let (h, _) = guarded();
     refused(&h, "lane-bot-zorblat-widgets", &["a job"]);
