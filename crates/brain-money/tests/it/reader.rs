@@ -1239,6 +1239,36 @@ fn a_shorter_summary_line_does_not_refuse_rows_that_end_with_a_comma() {
     assert_eq!(amounts(data.path()), [-100, -200]);
 }
 
+/// One dated row says nothing by itself of how a bank ends its rows, so every row that is not
+/// blank counts: one shifted by an unquoted comma above a footer of the usual length is refused.
+#[test]
+fn a_single_shifted_row_above_a_footer_is_refused() {
+    let (data, money) = made();
+    let file =
+        b"Date,Description,Amount,Reference\n02/11/2026,RENT,1,234.00,\nClosing balance,,500.00,\n";
+    let refused = money.import(file, Some(everyday()), "everyday", NOW);
+    let said = format!("{}", refused.unwrap_err());
+    assert!(said.starts_with(NO_ROW), "{said}");
+    assert_eq!(amounts(data.path()), Vec::<i64>::new());
+}
+
+/// Rows that are all pending, with no date yet, and end with a comma: every one is left out as
+/// pending, and the file is read.
+#[test]
+fn pending_rows_with_no_date_that_end_with_a_comma_are_read() {
+    let (_data, money) = made();
+    let mapping = Mapping {
+        pending: Some(Pending {
+            column: "Status".into(),
+            word: "Pending".into(),
+        }),
+        ..everyday()
+    };
+    let file = b"Date,Description,Amount,Status\n,A,-1.00,Pending,\n,B,-2.00,Pending,\n";
+    let done = money.import(file, Some(mapping), "everyday", NOW).unwrap();
+    assert_eq!((done.pending, done.refused.len()), (2, 0));
+}
+
 /// Every row's amount is unreadable and the last line is a footer: the refusal does not say a
 /// number of cells is the cause.
 #[test]

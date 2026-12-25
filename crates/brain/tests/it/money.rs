@@ -128,7 +128,7 @@ fn no_figure_in_any_log_or_note() {
          Every date in this file would also read with the month first, which the file cannot \
          tell: check one against your bank. brain reads the day before the month, or the year \
          first, only, so a file with the month first cannot be imported yet. If this one is, \
-         brain money remove --account='everyday' takes it out, and with it everything held \
+         brain money remove --account=everyday takes it out, and with it everything held \
          for that account, so import its other files again after."
     );
     assert_eq!(holds(&said), Vec::<&str>::new());
@@ -678,7 +678,7 @@ fn the_both_ways_reply_names_only_what_exists() {
         "{said}"
     );
     assert!(
-        said.contains("brain money remove --account='everyday'"),
+        said.contains("brain money remove --account=everyday"),
         "{said}"
     );
     assert!(!said.contains("--date-format"), "{said}");
@@ -969,33 +969,39 @@ fn periods(said: &Value) -> Vec<&str> {
     periods
 }
 
-/// A label that a shell would read otherwise is quoted in the command to type, and that command,
-/// typed, takes the account out.
+/// The remove command an import names works typed, for any label; a plain one is typed as it is.
 #[cfg(unix)]
 #[test]
 fn the_undo_command_works_for_any_label() {
     let h = on();
-    let label = "-joint's \"$home\" `x`";
-    let out = h
-        .brain()
-        .args(["money", "import"])
-        .arg(fixture("mapped-everyday.csv"))
-        .arg(format!("--account={label}"))
-        .args(["--date", "Date", "--date-format", "d/m/y"])
-        .args(["--amount", "Amount", "--description", "Description"])
-        .args(["--currency", "NZD"])
-        .output()
-        .unwrap();
-    let said = String::from_utf8_lossy(&out.stdout);
-    let (_, rest) = said.split_once("brain money remove ").expect(&said);
-    let (typed, _) = rest.split_once(" takes it out").expect(&said);
-    let read = std::process::Command::new("sh")
-        .args(["-c", &format!("printf '%s\n' {typed}")])
-        .output()
-        .unwrap();
-    let arg = String::from_utf8(read.stdout).unwrap();
-    let removed = h.run(&["money", "remove", arg.trim_end()]);
-    assert!(removed.starts_with("money: 5 records removed"), "{removed}");
+    for (label, plain) in [
+        ("everyday", true),
+        ("-spare", true),
+        ("joint savings", false),
+        ("-joint's \"$home\" `x`", false),
+    ] {
+        let out = h
+            .brain()
+            .args(["money", "import"])
+            .arg(fixture("mapped-everyday.csv"))
+            .arg(format!("--account={label}"))
+            .args(["--date", "Date", "--date-format", "d/m/y"])
+            .args(["--amount", "Amount", "--description", "Description"])
+            .args(["--currency", "NZD"])
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        let (_, rest) = said.split_once("brain money remove ").expect(&said);
+        let (typed, _) = rest.split_once(" takes it out").expect(&said);
+        assert_eq!(typed == format!("--account={label}"), plain, "{typed}");
+        let read = std::process::Command::new("sh")
+            .args(["-c", &format!("printf '%s\n' {typed}")])
+            .output()
+            .unwrap();
+        let arg = String::from_utf8(read.stdout).unwrap();
+        let removed = h.run(&["money", "remove", arg.trim_end()]);
+        assert!(removed.starts_with("money: 5 records removed"), "{removed}");
+    }
 }
 
 /// The reply keeps to the limit of every tool that lists: the newest whole months that fit, and
@@ -1070,11 +1076,12 @@ fn a_from_later_than_its_to_is_refused() {
 }
 
 /// Money and the assistant turned on before the data folder was a synced one: turning either on
-/// again says so.
+/// again says so, that money is still on, and the command that takes the records out, which does.
 #[cfg(unix)]
 #[test]
 fn a_yes_already_given_says_a_folder_is_synced_now() {
     let h = on();
+    assert!(import(&h).status.success());
     let synced = h.user.path().join("Dropbox");
     fs::create_dir(&synced).unwrap();
     std::os::unix::fs::symlink(h.home.path(), synced.join("brain")).unwrap();
@@ -1087,7 +1094,22 @@ fn a_yes_already_given_says_a_folder_is_synced_now() {
             .unwrap();
         let said = String::from_utf8_lossy(&out.stderr);
         assert!(!out.status.success() && said.contains("Dropbox"), "{out:?}");
+        for words in [
+            "Money is still on",
+            "in that folder already",
+            "brain money remove --all takes them out",
+        ] {
+            assert!(said.contains(words), "{words}: {said}");
+        }
     }
+    let out = h
+        .brain()
+        .env("BRAIN_HOME", synced.join("brain"))
+        .args(["money", "remove", "--all"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(amounts(&h), Vec::<i64>::new());
 }
 
 /// brain has no command that shows transaction lines yet: neither the tool nor its reply sends
@@ -1357,7 +1379,7 @@ fn a_lost_off_is_in_the_record_brought_back() {
         ("DELETE FROM money_settings;", "on", "on"),
         ("", "on", "on"),
     ] {
-        let kept = brought_back(on(), Lost::Told(lost), true);
+        let kept = brought_back(on(), Lost::Told(lost), false);
         assert_eq!(says(&kept, "money"), [money], "{lost}");
         assert_eq!(says(&kept, "assistant"), [assistant], "{lost}");
         assert_eq!(says(&kept, "hours"), ["off"], "{lost}");
@@ -1459,7 +1481,7 @@ fn a_lost_record_from_before_money_gives_the_rest_whole() {
     let before = "DROP TABLE money_settings; DROP TABLE money_transactions;
                   DROP TABLE money_layouts; DROP TABLE money_rules;
                   DELETE FROM schema_migrations WHERE namespace = 'money';";
-    let kept = brought_back(on(), Lost::Told(before), true);
+    let kept = brought_back(on(), Lost::Told(before), false);
     assert_eq!(says(&kept, "hours"), ["off"]);
     assert_eq!(says(&kept, "skips"), ["/work/shed"]);
     assert_eq!(says(&kept, "paused"), Vec::<String>::new());

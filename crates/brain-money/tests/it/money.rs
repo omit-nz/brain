@@ -1210,6 +1210,15 @@ fn a_rule_with_no_words_places_nothing() {
     assert_eq!(placed(&money), plain);
 }
 
+/// Says a loop is done once it goes out of scope.
+struct Stop<'a>(&'a std::sync::atomic::AtomicBool);
+
+impl Drop for Stop<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 /// A month's totals, and a week's numbers with their months, are each read from one moment of the
 /// record, while another hand changes a rule and the rows it places together, over and over.
 #[test]
@@ -1232,16 +1241,18 @@ fn totals_and_numbers_are_each_of_one_moment() {
     let (one, two) = (turn("shop", 1), turn("mall", 2));
     let path = data.path().join(files::BRAIN);
     let done = std::sync::atomic::AtomicBool::new(false);
-    let stop = std::sync::atomic::Ordering::Relaxed;
+    let relaxed = std::sync::atomic::Ordering::Relaxed;
     std::thread::scope(|s| {
         s.spawn(|| {
             let hand = Connection::open(&path).unwrap();
             hand.execute_batch("PRAGMA synchronous = OFF").unwrap();
-            while !done.load(stop) {
+            while !done.load(relaxed) {
                 hand.execute_batch(&one).unwrap();
                 hand.execute_batch(&two).unwrap();
             }
         });
+        // Ends the writer however this ends, a panic too, so the scope never waits for it.
+        let _stop = Stop(&done);
         let mut torn = Vec::new();
         for _ in 0..3_000 {
             for month in money.months(None, None).unwrap() {
@@ -1255,7 +1266,6 @@ fn totals_and_numbers_are_each_of_one_moment() {
                 torn.push("numbers");
             }
         }
-        done.store(true, stop);
         torn.dedup();
         assert_eq!(torn, Vec::<&str>::new());
     });

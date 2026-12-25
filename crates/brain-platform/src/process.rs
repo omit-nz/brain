@@ -28,23 +28,32 @@ pub fn posix_word(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
 }
 
-/// `text` as one word of a command a person types on this system: for PowerShell on Windows, else
-/// for a POSIX shell.
+/// `text` as one word of a command a person types on this system. One no shell would read as more
+/// than a name is as it is, so it works in cmd too; any other is quoted for PowerShell on Windows,
+/// else for a POSIX shell.
 pub fn shell_word(text: &str) -> String {
-    if cfg!(windows) {
+    let plain = |c: char| c.is_alphanumeric() || "-_./".contains(c);
+    if !text.is_empty() && text.chars().all(plain) {
+        text.to_string()
+    } else if cfg!(windows) {
         powershell_word(text)
     } else {
         posix_word(text)
     }
 }
 
-/// `text` as one word for PowerShell, which ends a single quoted string at a typographic single
-/// quote as at the plain one, and reads any of them doubled as itself.
+/// Whether PowerShell ends a single quoted string at `c`: at a typographic single quote as at the
+/// plain one.
+pub fn powershell_quote(c: char) -> bool {
+    c == '\'' || ('\u{2018}'..='\u{201B}').contains(&c)
+}
+
+/// `text` as one word for PowerShell, which reads a quote mark that is doubled as itself.
 fn powershell_word(text: &str) -> String {
     let mut word = String::from("'");
     for c in text.chars() {
         word.push(c);
-        if c == '\'' || ('\u{2018}'..='\u{201B}').contains(&c) {
+        if powershell_quote(c) {
             word.push(c);
         }
     }
@@ -237,5 +246,15 @@ mod tests {
             posix_word(label)
         };
         assert_eq!(shell_word(label), here);
+    }
+
+    /// A plain word is typed as it is, so it is the same in every shell, cmd among them.
+    #[test]
+    fn a_plain_word_is_not_quoted() {
+        for plain in ["everyday", "-spare", "0-inbox/caf\u{e9}_2.x"] {
+            assert_eq!(shell_word(plain), plain);
+        }
+        assert_eq!(shell_word("joint savings"), "'joint savings'");
+        assert_eq!(shell_word(""), "''");
     }
 }

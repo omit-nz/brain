@@ -326,7 +326,7 @@ impl Columns {
 
     /// What the row at `line` is. A date in another format, a cell holding a line break, or an
     /// empty id where the mapping names an id column, refuses the whole file. `trailing` is the
-    /// length every dated row of the file has, where they all have one: a bank that ends each row
+    /// length the rows that count have, where they all have one: a bank that ends each row
     /// with a comma.
     fn row(
         &self,
@@ -709,11 +709,14 @@ impl Money {
             .filter(|(_, cells)| !cells.iter().all(String::is_empty))
             .collect();
         // A summary line, with no digit where its date would be, says nothing of how the bank ends
-        // its rows, here as below.
+        // its rows, here as below. One dated row alone may be shifted, so with fewer than two every
+        // row counts.
+        let dated = |c: &[String]| {
+            (c.get(columns.date)).is_some_and(|d| d.contains(|d: char| d.is_ascii_digit()))
+        };
+        let every = data.iter().filter(|(_, c)| dated(c)).count() < 2;
         let mut lengths = (data.iter())
-            .filter(|(_, c)| {
-                (c.get(columns.date)).is_some_and(|d| d.contains(|d: char| d.is_ascii_digit()))
-            })
+            .filter(|(_, c)| every || dated(c))
             .map(|(_, c)| c.len());
         let trailing = lengths.next().filter(|len| lengths.all(|l| l == *len));
         // The header's own trailing commas count only where no dated row stops short of them: a

@@ -608,18 +608,21 @@ pub fn copy_today(data: &Path, today: Date) -> anyhow::Result<bool> {
 }
 
 /// Removes the daily copies a cut run left half made: each is tried, and the error names every one
-/// that stays. A folder that cannot be listed is left to the scrub's own walk to say. They are looked for again and removed under
-/// the write lock `copy_today` holds from before it writes one until it is in place, so a
-/// running copy's is never taken.
-pub(crate) fn clear_half_made(data: &Path) -> anyhow::Result<()> {
+/// that stays. They are looked for again and removed under the write lock `copy_today` holds from
+/// before it writes one until it is in place, so a running copy's is never taken. A folder that
+/// cannot be listed is an error, unless it is `named` by the scrub's own walk already.
+pub(crate) fn clear_half_made(data: &Path, named: bool) -> anyhow::Result<()> {
     let dir = data.join(files::BRAIN_COPIES);
-    if copies::half_made(&dir).unwrap_or_default().is_empty() {
-        return Ok(());
+    let list = || copies::half_made(&dir).map_err(|e| scrub::not_scrubbed(&dir, e.into()));
+    match list() {
+        Err(_) if named => return Ok(()),
+        Ok(found) if found.is_empty() => return Ok(()),
+        found => drop(found?),
     }
     let hold = db::open_copy(&data.join(files::BRAIN))?;
     hold.execute_batch("BEGIN IMMEDIATE")?;
     let mut failed = Vec::new();
-    for half in copies::half_made(&dir)? {
+    for half in list()? {
         if let Err(e) = remove(&half) {
             failed.push(scrub::not_scrubbed(&half, e.into()));
         }

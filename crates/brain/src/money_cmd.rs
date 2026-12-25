@@ -36,11 +36,11 @@ pub fn on(dirs: &Dirs) -> anyhow::Result<String> {
             format!("money: on\n{NOT_YET}")
         })
     };
-    // Said to one that is on already too: the folder may have become a synced one since.
-    money.must_not_sync()?;
     if money.switch()? == Switch::On {
+        not_synced_since(&money)?;
         return on(&money);
     }
+    money.must_not_sync()?;
     anyhow::ensure!(
         dialog::can_ask(),
         "money turns on only with your yes in a window, and this computer cannot open one"
@@ -60,6 +60,18 @@ pub fn on(dirs: &Dirs) -> anyhow::Result<String> {
     on(&money)
 }
 
+/// Refuses, for money that is on, when the data folder has become a synced one since, and says how
+/// to take the records out of it.
+fn not_synced_since(money: &Money) -> anyhow::Result<()> {
+    money.must_not_sync().map_err(|e| {
+        anyhow::anyhow!(
+            "{e}. Money is still on, and the records you imported are in that folder already: brain money \
+             remove --all takes them out of brain's files, though the sync service may keep older \
+             versions of its own"
+        )
+    })
+}
+
 /// `brain money assistant on`: a window of its own, asked only while money is on; only a yes
 /// lets the person's assistant read money's totals.
 pub fn assistant_on(dirs: &Dirs) -> anyhow::Result<String> {
@@ -69,7 +81,7 @@ pub fn assistant_on(dirs: &Dirs) -> anyhow::Result<String> {
             "money is off: your assistant can read its totals only once money is on (brain money on)"
         );
     }
-    money.must_not_sync()?;
+    not_synced_since(&money)?;
     if money.assistant()? {
         return Ok("money: your assistant can read totals".into());
     }

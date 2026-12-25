@@ -297,9 +297,10 @@ pub fn in_every_target(
     let mut missed = Vec::new();
     let targets = walk(data, &mut missed);
     missed.retain(|(path, _)| holds(path));
-    if let Err(e) = store::clear_half_made(data) {
-        let why = e.context("clearing a half made daily copy");
-        missed.push((data.join(files::BRAIN_COPIES), why));
+    let copies = data.join(files::BRAIN_COPIES);
+    let named = missed.iter().any(|(path, _)| *path == copies);
+    if let Err(e) = store::clear_half_made(data, named) {
+        missed.push((copies, e.context("clearing a half made daily copy")));
     }
     in_targets(targets, missed, tables, work, holds)
 }
