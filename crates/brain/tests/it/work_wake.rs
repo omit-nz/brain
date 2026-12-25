@@ -232,3 +232,40 @@ fn a_room_that_cannot_be_written_is_said_once_and_tried_again() {
     witness(&h, &d);
     assert_eq!(posts(&h, &words).len(), 1);
 }
+
+/// The vault's own id, as its mark holds it.
+pub(super) fn vault_id(h: &Home) -> String {
+    let mark = fs::read_to_string(h.vault.path().join(".brain")).unwrap();
+    mark.split('"').nth(1).unwrap().to_string()
+}
+
+const ELSEWHERE: &str = "0194f000-0000-7000-8000-0000000000aa";
+
+#[test]
+fn a_wake_is_owed_in_the_vault_it_was_blocked_in_and_waits_for_it() {
+    let h = home();
+    let (step, decision) = waiting_on_decision(&h, "noor");
+    change(&h, "done", &decision, &[]);
+    let owed_in = || -> String {
+        let sql = "SELECT vault FROM work_wakes WHERE node = ?1";
+        db(&h).query_row(sql, [&step], |r| r.get(0)).unwrap()
+    };
+    assert_eq!(owed_in(), vault_id(&h));
+    let set = |vault: &str| {
+        let sql = "UPDATE work_wakes SET vault = ?1 WHERE node = ?2";
+        db(&h).execute(sql, [vault, &step]).unwrap();
+    };
+    set(ELSEWHERE);
+    let d = Daemon::start_at(&h, DAEMON, &[EVERY]);
+    let words = freed(&step, &decision);
+    let waits = format!("it waits for vault {ELSEWHERE}");
+    until(
+        "the wait said",
+        || d.stderr().contains(&waits),
+        || d.stderr(),
+    );
+    witness(&h, &d);
+    assert_eq!(posts(&h, &words), Vec::<String>::new());
+    set(&vault_id(&h));
+    wait_post(&h, &d, &words);
+}

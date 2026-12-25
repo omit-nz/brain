@@ -3,6 +3,8 @@ CREATE TABLE work_late_posts(
     -- The id the post is made with.
     id        TEXT PRIMARY KEY,
     room      TEXT NOT NULL,
+    -- The id of the vault the room is in.
+    vault     TEXT NOT NULL,
     at        INTEGER NOT NULL,
     posted_at INTEGER
 ) STRICT;

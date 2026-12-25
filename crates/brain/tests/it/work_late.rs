@@ -6,6 +6,7 @@ use std::fs;
 use super::Home;
 use super::daemon::{Daemon, until};
 use super::work_cmd::{change, db, home, step, waiting_on_decision};
+use super::work_wake::vault_id;
 
 /// Before the date every step here has, 2026-11-30, and after it.
 const BEFORE: &str = "2026-11-26T08:01:00Z";
@@ -202,4 +203,41 @@ fn a_room_that_cannot_be_read_does_not_keep_another_from_being_told() {
     );
     witness(&h, &d);
     assert_eq!(about(&posts_in(&h, "bakery"), &node).len(), 1);
+}
+
+#[test]
+fn a_late_post_is_owed_in_one_vault_and_waits_for_it() {
+    let h = home();
+    let node = step(&h, "print the menu", "sam");
+    h.put("rooms/late", "a file, not a room\n");
+    name(&h, "late_room = \"late\"\n");
+    let mut d = daemon(&h, AFTER);
+    until("the post owed", || rows(&h) == (0, 1), || d.stderr());
+    d.kill();
+    fs::remove_file(h.vault.path().join("rooms/late")).unwrap();
+    let vault: String = (db(&h))
+        .query_row("SELECT vault FROM work_late_posts", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(vault, vault_id(&h));
+    let set = |vault: &str| {
+        let sql = "UPDATE work_late_posts SET vault = ?1 WHERE posted_at IS NULL";
+        db(&h).execute(sql, [vault]).unwrap();
+    };
+    let elsewhere = "0194f000-0000-7000-8000-0000000000aa";
+    set(elsewhere);
+    let d = daemon(&h, AFTER);
+    let waits = format!("it waits for vault {elsewhere}");
+    until(
+        "the wait said",
+        || d.stderr().contains(&waits),
+        || d.stderr(),
+    );
+    witness(&h, &d);
+    assert_eq!(about(&told(&h), &node).len(), 0);
+    set(&vault);
+    until(
+        "the late post",
+        || !about(&told(&h), &node).is_empty(),
+        || d.stderr(),
+    );
 }

@@ -14,6 +14,8 @@ pub struct Wake {
     /// The id the post is made with, so one already made is known by it.
     pub id: String,
     pub room: String,
+    /// The id of the vault the room is in, '' when it was not known.
+    pub vault: String,
     /// Since when it is owed.
     pub at_ms: i64,
     /// Ids and the owner's name, and nothing else of a node.
@@ -25,6 +27,7 @@ pub(crate) struct Unwritten {
     pub node: String,
     pub blocker: String,
     pub room: String,
+    pub vault: String,
     /// `dropped` or `late`.
     pub kind: String,
     /// When the blocker was dropped, or its date that passed.
@@ -41,7 +44,7 @@ fn classes() -> String {
 /// The wakes not yet posted. `holds` is whether one still says what is so.
 fn owed_sql() -> String {
     format!(
-        "SELECT w.id, w.kind, w.room, w.at, n.id AS node, n.owner, b.id AS blocker,
+        "SELECT w.id, w.kind, w.room, w.vault, w.at, n.id AS node, n.owner, b.id AS blocker,
                 CASE w.kind
                     WHEN 'done' THEN n.state = 'active'
                     ELSE n.state = 'blocked' AND n.blocker_ref = b.id
@@ -65,7 +68,7 @@ pub fn next(work: &Work, after: &str) -> rusqlite::Result<Option<Wake>> {
     work.conn
         .query_row(
             &format!(
-                "SELECT id, kind, room, at, node, owner, blocker FROM ({})
+                "SELECT id, kind, room, vault, at, node, owner, blocker FROM ({})
               WHERE holds AND id > ?1 ORDER BY id LIMIT 1",
                 owed_sql()
             ),
@@ -90,6 +93,7 @@ fn wake(r: &Row) -> rusqlite::Result<Wake> {
     Ok(Wake {
         id: r.get("id")?,
         room: r.get("room")?,
+        vault: r.get("vault")?,
         at_ms: r.get("at")?,
         text: format!("For {}: {said}", r.get::<_, String>("owner")?),
     })
@@ -112,6 +116,7 @@ pub(crate) fn unwritten(conn: &Connection, now_ms: i64) -> rusqlite::Result<Vec<
     conn.prepare(&format!(
         "WITH waiting AS (
              SELECT n.id AS node, b.id AS blocker, n.follow_up_room AS room,
+                    n.follow_up_vault AS vault,
                     iif(b.state = 'dropped', {DROPPED}, NULL) AS dropped,
                     b.target_date, b.due,
                     (SELECT max(at) FROM work_moves
@@ -122,14 +127,14 @@ pub(crate) fn unwritten(conn: &Connection, now_ms: i64) -> rusqlite::Result<Vec<
              SELECT node, target_date AS date FROM waiting UNION ALL
              SELECT node, due FROM waiting),
          owed AS (
-             SELECT node, blocker, room, 'dropped' AS kind, dropped AS passed
+             SELECT node, blocker, room, vault, 'dropped' AS kind, dropped AS passed
                FROM waiting WHERE dropped IS NOT NULL
              UNION ALL
-             SELECT w.node, w.blocker, w.room, 'late', max(d.date)
+             SELECT w.node, w.blocker, w.room, w.vault, 'late', max(d.date)
                FROM waiting w JOIN dates d ON d.node = w.node
               WHERE w.dropped IS NULL AND d.date >= w.since AND d.date < ?1
               GROUP BY w.node)
-         SELECT node, blocker, room, kind, passed FROM owed o
+         SELECT node, blocker, room, vault, kind, passed FROM owed o
           WHERE NOT EXISTS (
                 SELECT 1 FROM work_wakes t
                  WHERE t.node = o.node AND t.blocker = o.blocker AND t.kind = o.kind
@@ -142,8 +147,9 @@ pub(crate) fn unwritten(conn: &Connection, now_ms: i64) -> rusqlite::Result<Vec<
             node: r.get(0)?,
             blocker: r.get(1)?,
             room: r.get(2)?,
-            kind: r.get(3)?,
-            passed: r.get(4)?,
+            vault: r.get(3)?,
+            kind: r.get(4)?,
+            passed: r.get(5)?,
         })
     })?
     .collect()

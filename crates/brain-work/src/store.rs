@@ -60,6 +60,8 @@ pub trait Names {
 pub struct Work {
     pub(crate) conn: Connection,
     pub(crate) names: Box<dyn Names + Send>,
+    /// The id of the vault whose rooms a write names, '' when it is not known.
+    pub(crate) vault: String,
 }
 
 impl Work {
@@ -84,7 +86,20 @@ impl Work {
     /// Never made here: until a writer has made the file, `store::Updating`.
     pub fn open_in(data: &Path, names: Box<dyn Names + Send>) -> anyhow::Result<Work> {
         let conn = db::open_current(&data.join(FILE), MIGRATIONS, BUSY)?;
-        Ok(Work { conn, names })
+        Ok(Work {
+            conn,
+            names,
+            vault: String::new(),
+        })
+    }
+
+    /// The graph, with the rooms its writes name taken to be in the vault `id`.
+    pub fn in_vault(self, id: String) -> Work {
+        Work { vault: id, ..self }
+    }
+
+    pub fn vault(&self) -> &str {
+        &self.vault
     }
 
     /// To read from. No verb takes it.

@@ -2,6 +2,9 @@
 -- '' on a node blocked before this step.
 ALTER TABLE work_nodes ADD COLUMN follow_up_room TEXT NOT NULL DEFAULT ''
     CHECK (state = 'blocked' OR follow_up_room = '');
+-- The id of the vault that room is in, '' when it was not known.
+ALTER TABLE work_nodes ADD COLUMN follow_up_vault TEXT NOT NULL DEFAULT ''
+    CHECK (state = 'blocked' OR follow_up_vault = '');
 -- What each look for a blocker that was dropped or is late reads, so nodes not blocked cost it
 -- nothing.
 CREATE INDEX work_nodes_blocked ON work_nodes(blocker_ref) WHERE state = 'blocked';
@@ -15,6 +18,7 @@ CREATE TABLE work_wakes(
     blocker   TEXT NOT NULL REFERENCES work_nodes(id),
     kind      TEXT NOT NULL CHECK (kind IN ('done', 'dropped', 'late')),
     room      TEXT NOT NULL,
+    vault     TEXT NOT NULL,
     at        INTEGER NOT NULL,
     -- When the blocker was dropped, or its date that passed.
     passed    INTEGER,

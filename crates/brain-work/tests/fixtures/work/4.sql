@@ -102,7 +102,8 @@ CREATE TABLE work_nodes(
     work_kind      TEXT NOT NULL DEFAULT '',
     version        INTEGER NOT NULL DEFAULT 0 CHECK (version >= 0),
     created_at     INTEGER NOT NULL, follow_up_room TEXT NOT NULL DEFAULT ''
-    CHECK (state = 'blocked' OR follow_up_room = ''),
+    CHECK (state = 'blocked' OR follow_up_room = ''), follow_up_vault TEXT NOT NULL DEFAULT ''
+    CHECK (state = 'blocked' OR follow_up_vault = ''),
     -- Nothing is claimed or done without an owner, a target and a date.
     CHECK (state IN ('queued', 'dropped')
            OR (trim(owner, ' ' || char(9) || char(10) || char(13)) <> ''
@@ -120,9 +121,9 @@ CREATE TABLE work_nodes(
            OR (blocker_class IS NULL AND blocker_ref = '' AND follow_up_at IS NULL
                AND follow_up_post = ''))
 ) STRICT;
-INSERT INTO "work_nodes" VALUES('0194f000-0000-7000-8000-000000000002','Which oven to buy','direct','active','0194f000-0000-7000-8000-000000000001','noor','the new oven',1800000000000,NULL,'answer recorded',NULL,'',NULL,'','','','{}',90,'the oven maker','decision',3,1790000000000,'');
-INSERT INTO "work_nodes" VALUES('0194f000-0000-7000-8000-000000000004','The bakery opens','full','queued',NULL,'sam','the bakery',NULL,1810000000000,'',NULL,'',NULL,'','checklist','opening','{"checklist":{"page":2}}',NULL,'','',1,1790000000000,'');
-INSERT INTO "work_nodes" VALUES('0194f000-0000-7000-8000-000000000003','Fit the oven','brief','blocked',NULL,'sam','the kitchen',1800000000000,NULL,'the oven heats','owner_decision','0194f000-0000-7000-8000-000000000002',1795000000000,'0194f000-0000-7000-8000-000000000009','','','{}',240,'the gas fitter','fitting',4,1790000000000,'menus');
+INSERT INTO "work_nodes" VALUES('0194f000-0000-7000-8000-000000000002','Which oven to buy','direct','active','0194f000-0000-7000-8000-000000000001','noor','the new oven',1800000000000,NULL,'answer recorded',NULL,'',NULL,'','','','{}',90,'the oven maker','decision',3,1790000000000,'','');
+INSERT INTO "work_nodes" VALUES('0194f000-0000-7000-8000-000000000004','The bakery opens','full','queued',NULL,'sam','the bakery',NULL,1810000000000,'',NULL,'',NULL,'','checklist','opening','{"checklist":{"page":2}}',NULL,'','',1,1790000000000,'','');
+INSERT INTO "work_nodes" VALUES('0194f000-0000-7000-8000-000000000003','Fit the oven','brief','blocked',NULL,'sam','the kitchen',1800000000000,NULL,'the oven heats','owner_decision','0194f000-0000-7000-8000-000000000002',1795000000000,'0194f000-0000-7000-8000-000000000009','','','{}',240,'the gas fitter','fitting',4,1790000000000,'menus','0194f000-0000-7000-8000-0000000000aa');
 CREATE TABLE work_pools(
     id   TEXT PRIMARY KEY,
     name TEXT NOT NULL
@@ -140,6 +141,7 @@ CREATE TABLE work_wakes(
     blocker   TEXT NOT NULL REFERENCES work_nodes(id),
     kind      TEXT NOT NULL CHECK (kind IN ('done', 'dropped', 'late')),
     room      TEXT NOT NULL,
+    vault     TEXT NOT NULL,
     at        INTEGER NOT NULL,
     -- When the blocker was dropped, or its date that passed.
     passed    INTEGER,
@@ -149,8 +151,8 @@ CREATE TABLE work_wakes(
     CHECK ((kind = 'done') = (passed IS NULL)),
     CHECK ((kind = 'done') = (batch IS NOT NULL))
 ) STRICT;
-INSERT INTO "work_wakes" VALUES('0194f000-0000-7000-8000-000000000010','0194f000-0000-7000-8000-000000000003','0194f000-0000-7000-8000-000000000002','done','menus',1791000000000,NULL,'0194f000-0000-7000-8000-000000000008',1791000030000);
-INSERT INTO "work_wakes" VALUES('0194f000-0000-7000-8000-000000000011','0194f000-0000-7000-8000-000000000003','0194f000-0000-7000-8000-000000000002','late','menus',1800000060000,1800000000000,NULL,NULL);
+INSERT INTO "work_wakes" VALUES('0194f000-0000-7000-8000-000000000010','0194f000-0000-7000-8000-000000000003','0194f000-0000-7000-8000-000000000002','done','menus','0194f000-0000-7000-8000-0000000000aa',1791000000000,NULL,'0194f000-0000-7000-8000-000000000008',1791000030000);
+INSERT INTO "work_wakes" VALUES('0194f000-0000-7000-8000-000000000011','0194f000-0000-7000-8000-000000000003','0194f000-0000-7000-8000-000000000002','late','menus','0194f000-0000-7000-8000-0000000000aa',1800000060000,1800000000000,NULL,NULL);
 CREATE UNIQUE INDEX batches_undoes ON batches(undoes) WHERE undoes IS NOT NULL;
 CREATE INDEX changes_by_batch ON changes(batch);
 CREATE INDEX changes_by_record ON changes(record_kind, record);

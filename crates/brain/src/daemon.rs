@@ -1183,7 +1183,7 @@ fn look_in_rooms(
         said.unposted = unposted;
         // Of a graph that cannot be opened the sweep has said why.
         if is_folder(&root)
-            && let Ok(mut work) = work_cmd::graph(&dirs)
+            && let Ok(mut work) = work_cmd::graph_of(&dirs, Some(&root))
         {
             let owed = post_wakes(&dirs, &root, &*clock, &work)
                 .unwrap_or_else(|e| [(String::new(), format!("{e:#}"))].into());
@@ -1237,7 +1237,7 @@ fn post_wakes(
             config,
             now,
             work_cmd::AUTHOR,
-            &wake.room,
+            (&wake.vault, &wake.room),
             &wake.text,
             wake.id.parse()?,
             at,
@@ -1265,7 +1265,7 @@ fn close_answered(
         vault: &vault,
         unread: RefCell::default(),
     };
-    let mut work = work_cmd::graph(dirs)?;
+    let mut work = work_cmd::graph_of(dirs, Some(root))?;
     let now_ms = clock.now().as_millisecond();
     let swept = sweep(&mut work, &rooms, now_ms)?;
     for (node, close) in swept.closes {

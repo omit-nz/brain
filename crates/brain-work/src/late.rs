@@ -13,6 +13,8 @@ pub struct Owed {
     /// The id the post is made with, so one already made is known by it.
     pub id: String,
     pub room: String,
+    /// The id of the vault the room is in.
+    pub vault: String,
     /// Since when it is owed.
     pub at_ms: i64,
 }
@@ -74,25 +76,30 @@ fn told_by(conn: &Connection, id: &str, now_ms: i64) -> rusqlite::Result<Vec<Lat
 /// The posts not known to be made, oldest first.
 pub fn owed(work: &Work) -> rusqlite::Result<Vec<Owed>> {
     work.conn
-        .prepare("SELECT id, room, at FROM work_late_posts WHERE posted_at IS NULL ORDER BY id")?
+        .prepare(
+            "SELECT id, room, vault, at FROM work_late_posts WHERE posted_at IS NULL ORDER BY id",
+        )?
         .query_map([], |r| {
             Ok(Owed {
                 id: r.get(0)?,
                 room: r.get(1)?,
-                at_ms: r.get(2)?,
+                vault: r.get(2)?,
+                at_ms: r.get(3)?,
             })
         })?
         .collect()
 }
 
 /// Writes down one post in `room` for all the dates passed by `now_ms` that none tells of. What is
-/// owed in another room, named before, is told in this one. Gives each node left out for a listed
+/// owed in another room of this vault, named before, is told in this one; what is owed in another
+/// vault waits for it. Gives each node left out for a listed
 /// name, with why. It takes no write lock when there is nothing to write.
 pub fn look(work: &mut Work, room: &str, now_ms: i64) -> anyhow::Result<Vec<(String, String)>> {
-    let Work { conn, names } = work;
+    let Work { conn, names, vault } = work;
+    let vault = vault.as_str();
     // A list that cannot be read is said once here, not once for each node.
     names.refuse(&[room])?;
-    let elsewhere = "posted_at IS NULL AND room <> ?1";
+    let elsewhere = "posted_at IS NULL AND room <> ?1 AND vault = ?2";
     let left = format!("SELECT 1 FROM work_late_posts WHERE {elsewhere}");
     let sift = |untold: Vec<LateNode>| {
         let (mut told, mut refused) = (Vec::new(), Vec::new());
@@ -106,7 +113,7 @@ pub fn look(work: &mut Work, room: &str, now_ms: i64) -> anyhow::Result<Vec<(Str
         (told, refused)
     };
     let (told, refused) = sift(untold(conn, now_ms)?);
-    if told.is_empty() && !conn.prepare(&left)?.exists([room])? {
+    if told.is_empty() && !conn.prepare(&left)?.exists([room, vault])? {
         return Ok(refused);
     }
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -115,18 +122,18 @@ pub fn look(work: &mut Work, room: &str, now_ms: i64) -> anyhow::Result<Vec<(Str
             "DELETE FROM work_late
               WHERE post IN (SELECT id FROM work_late_posts WHERE {elsewhere})"
         ),
-        [room],
+        [room, vault],
     )?;
     tx.execute(
         &format!("DELETE FROM work_late_posts WHERE {elsewhere}"),
-        [room],
+        [room, vault],
     )?;
     let (told, refused) = sift(untold(&tx, now_ms)?);
     if !told.is_empty() {
         let post = Uuid::now_v7().to_string();
         tx.execute(
-            "INSERT INTO work_late_posts(id, room, at) VALUES (?1, ?2, ?3)",
-            params![post, room, now_ms],
+            "INSERT INTO work_late_posts(id, room, vault, at) VALUES (?1, ?2, ?3, ?4)",
+            params![post, room, vault, now_ms],
         )?;
         for node in told {
             tx.execute(
@@ -143,7 +150,7 @@ pub fn look(work: &mut Work, room: &str, now_ms: i64) -> anyhow::Result<Vec<(Str
 /// listed since, is let go before this is given, so the post says all it is kept as telling; with
 /// nothing left, the post goes too. Ask just before each post.
 pub fn still(work: &mut Work, id: &str, now_ms: i64) -> anyhow::Result<Vec<LateNode>> {
-    let Work { conn, names } = work;
+    let Work { conn, names, .. } = work;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let mut nodes = told_by(&tx, id, now_ms)?;
     nodes.retain(|n| names.refuse(&[&n.owner]).is_ok());

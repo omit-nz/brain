@@ -60,7 +60,8 @@ that is one post.
 The daemon makes these posts, within about 30 seconds. With none running, each is kept and posted
 when one next starts. One that cannot be posted, such as in a room that cannot be written, is said
 once in the daemon's log and tried again at each look. A post that is no longer true when the daemon
-looks, because of an `undo` or because your node has moved on, is not made.
+looks, because of an `undo` or because your node has moved on, is not made. A post waits for the
+vault its room is in, as a held post does.
 
 `brain room scheduled` lists the held posts and why any is not posted, and `brain room cancel <id>`
 takes one back. Held posts are files in `room-scheduled` in the data folder. A release that does

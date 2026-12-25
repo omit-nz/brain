@@ -31,6 +31,8 @@ pub struct Followup {
     /// The node's version, which it is recorded at.
     pub version: i64,
     pub room: String,
+    /// The id of the vault the room is in, '' when it was not known.
+    pub vault: String,
     pub text: String,
 }
 
@@ -184,6 +186,7 @@ pub fn block(
         ..on
     };
     let by_node = NODE_CLASSES.contains(&on.class);
+    let vault = work.vault.clone();
     let given = Given {
         other: by_node.then(|| on.by.to_string()),
         ..Given::default()
@@ -196,6 +199,7 @@ pub fn block(
         after["blocker_ref"] = on.by.into();
         after["follow_up_at"] = follow_up.at_ms.into();
         after["follow_up_room"] = follow_up.room.into();
+        after["follow_up_vault"] = vault.as_str().into();
         let mut changes = Vec::new();
         if by_node && let Some((version, blocker)) = found(tx, on.by)? {
             let mut blocking = blocker.clone();
@@ -395,6 +399,7 @@ fn unasked(work: &Work, ids: &[String]) -> Result<Vec<Followup>, WriteError> {
             node: id.clone(),
             version,
             room: word("follow_up_room").to_string(),
+            vault: word("follow_up_vault").to_string(),
             text: format!(
                 "For {}: ask again about work:{id}, blocked on {} {named}{}.",
                 word("owner"),
@@ -413,7 +418,7 @@ pub fn undo(
     now_ms: i64,
     batch: &BatchId,
 ) -> Result<Outcome, WriteError> {
-    let Work { conn, names } = work;
+    let Work { conn, names, .. } = work;
     let mut applier = WorkApplier::new(&**names, now_ms, Given::default());
     let undone = records::undo(conn, &mut applier, now_ms, batch, writer)?;
     // The first change of a batch is taken back last.
@@ -449,7 +454,7 @@ fn write(
     given: Given,
     changes: impl FnOnce(&Transaction) -> Result<Vec<Change>, WriteError>,
 ) -> Result<Outcome, WriteError> {
-    let Work { conn, names } = work;
+    let Work { conn, names, .. } = work;
     let mut applier = WorkApplier::new(&**names, now_ms, given);
     let batch = records::write(conn, &mut applier, now_ms, writer, verb, changes)?;
     let first = applier.left.first().map(|(node, _)| node.clone());

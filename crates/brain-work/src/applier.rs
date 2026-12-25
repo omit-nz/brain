@@ -45,7 +45,7 @@ pub(crate) fn read(conn: &Connection, id: &str) -> rusqlite::Result<Option<Recor
                     'target', n.target, 'target_date', n.target_date, 'due', n.due,
                     'done_check', n.done_check, 'blocker_class', n.blocker_class,
                     'blocker_ref', n.blocker_ref, 'follow_up_at', n.follow_up_at,
-                    'follow_up_room', n.follow_up_room,
+                    'follow_up_room', n.follow_up_room, 'follow_up_vault', n.follow_up_vault,
                     'created_at', n.created_at, 'guess_minutes', n.guess_minutes,
                     'waits_on_text', n.waits_on, 'work_kind', n.work_kind,
                     'waits_on', json((SELECT json_object('room', c.room, 'author', c.author,
@@ -81,6 +81,7 @@ pub(crate) fn move_to(node: &mut Value, state: &str) {
         node["blocker_ref"] = "".into();
         node["follow_up_at"] = Value::Null;
         node["follow_up_room"] = "".into();
+        node["follow_up_vault"] = "".into();
     }
     // An answer can close a node from these two alone.
     if state != "locked" && state != "active" {
@@ -282,12 +283,14 @@ impl Applier for WorkApplier<'_> {
             (None, body) => tx.execute(
                 "INSERT INTO work_nodes(id, title, tier, state, owner, target, target_date, due,
                                         done_check, blocker_class, blocker_ref, follow_up_at,
-                                        follow_up_room, guess_minutes, waits_on, work_kind,
+                                        follow_up_room, follow_up_vault, guess_minutes,
+                                        waits_on, work_kind,
                                         version, created_at)
                  VALUES (?1, ?2 ->> 'title', ?2 ->> 'tier', ?2 ->> 'state', ?2 ->> 'owner',
                          ?2 ->> 'target', ?2 ->> 'target_date', ?2 ->> 'due',
                          ?2 ->> 'done_check', ?2 ->> 'blocker_class', ?2 ->> 'blocker_ref',
                          ?2 ->> 'follow_up_at', coalesce(?2 ->> 'follow_up_room', ''),
+                         coalesce(?2 ->> 'follow_up_vault', ''),
                          ?2 ->> 'guess_minutes',
                          coalesce(?2 ->> 'waits_on_text', ''), coalesce(?2 ->> 'work_kind', ''),
                          ?3, ?2 ->> 'created_at')",
@@ -302,6 +305,7 @@ impl Applier for WorkApplier<'_> {
                         blocker_ref = ?3 ->> 'blocker_ref',
                         follow_up_at = ?3 ->> 'follow_up_at',
                         follow_up_room = coalesce(?3 ->> 'follow_up_room', ''),
+                        follow_up_vault = coalesce(?3 ->> 'follow_up_vault', ''),
                         follow_up_post = iif(state = 'blocked' AND ?3 ->> 'state' = 'blocked',
                                              follow_up_post, ''),
                         version = version + 1
@@ -377,13 +381,14 @@ impl Applier for WorkApplier<'_> {
             // wake with no room is said and not posted.
             let room = self.names.refuse(&[room]).map_or("", |()| room);
             tx.execute(
-                "INSERT INTO work_wakes(id, node, blocker, kind, room, at, batch)
-                 VALUES (?1, ?2, ?3, 'done', ?4, ?5, ?6)",
+                "INSERT INTO work_wakes(id, node, blocker, kind, room, vault, at, batch)
+                 VALUES (?1, ?2, ?3, 'done', ?4, ?5, ?6, ?7)",
                 params![
                     Uuid::now_v7().to_string(),
                     id,
                     before["blocker_ref"].as_str(),
                     room,
+                    before["follow_up_vault"].as_str().unwrap_or_default(),
                     self.now_ms,
                     batch.id.0,
                 ],
@@ -512,14 +517,15 @@ pub(crate) fn owe(work: &Work, now_ms: i64) -> rusqlite::Result<Vec<(String, Str
             continue;
         }
         conn.execute(
-            "INSERT INTO work_wakes(id, node, blocker, kind, room, at, passed)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT DO NOTHING",
+            "INSERT INTO work_wakes(id, node, blocker, kind, room, vault, at, passed)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) ON CONFLICT DO NOTHING",
             params![
                 Uuid::now_v7().to_string(),
                 owed.node,
                 owed.blocker,
                 owed.kind,
                 owed.room,
+                owed.vault,
                 now_ms,
                 owed.passed,
             ],

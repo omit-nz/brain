@@ -7,7 +7,7 @@ use std::path::Path;
 use anyhow::Context;
 use brain_index::records::{BatchId, Writer};
 use brain_index::store::Updating;
-use brain_note::Vault;
+use brain_note::{Vault, mark};
 use brain_platform::dirs::Dirs;
 use brain_work::open::{
     NodeView, OpenNode, UNANSWERED, asked_by, closed_by, open_for, show, unanswered,
@@ -159,7 +159,17 @@ fn date(at: Option<&str>, tz: &TimeZone) -> anyhow::Result<Option<i64>> {
 /// is a failure, unlike brain's record while it updates: asking again would not help, and a script
 /// must not take a change as stored.
 pub(crate) fn graph(dirs: &Dirs) -> anyhow::Result<Work> {
-    Work::open_in(&dirs.data, Box::new(Guard::load(&dirs.config))).map_err(|e| {
+    // With no config or no mark the vault is not known, and the graph still reads.
+    let vault = Config::load(dirs).map(|config| config.vault);
+    graph_of(dirs, vault.as_deref().ok())
+}
+
+/// `graph`, for writes that name rooms of the vault at `root`.
+pub(crate) fn graph_of(dirs: &Dirs, root: Option<&Path>) -> anyhow::Result<Work> {
+    let mark = root.and_then(|root| mark::read(root).ok().flatten());
+    let vault = mark.map_or_else(String::new, |m| m.id.to_string());
+    let work = Work::open_in(&dirs.data, Box::new(Guard::load(&dirs.config)));
+    work.map(|work| work.in_vault(vault)).map_err(|e| {
         if e.is::<Updating>() {
             anyhow::anyhow!(
                 "there is no work graph, so nothing was read or stored: a brain daemon from before \
@@ -392,6 +402,11 @@ fn hold(
 ) -> anyhow::Result<()> {
     let config = Config::load(dirs)?;
     let vault = Vault::open(&config.vault)?;
+    // Its room is another vault's, blocked there before this one was chosen.
+    anyhow::ensure!(
+        followup.vault.is_empty() || followup.vault == work.vault(),
+        "it was blocked in another vault"
+    );
     let at = Timestamp::from_millisecond(followup.at_ms)?.to_string();
     let held = scheduled::schedule(
         &vault,

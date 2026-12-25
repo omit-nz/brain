@@ -67,9 +67,21 @@ pub(crate) fn post(
     let Some(room) = room(&dirs.config)? else {
         return Ok(HashMap::new());
     };
+    anyhow::ensure!(
+        !work.vault().is_empty(),
+        "the vault's .brain cannot be read"
+    );
     let now_ms = now.as_millisecond();
     let mut failed = HashMap::new();
     for owed in late::owed(work)? {
+        if owed.vault != work.vault() {
+            let said = format!(
+                "{} is not posted: it waits for vault {}",
+                owed.id, owed.vault
+            );
+            failed.insert(owed.id, said);
+            continue;
+        }
         match scheduled::made(root, &owed.room, owed.id.parse()?, second(owed.at_ms)?) {
             Ok(true) => set_late_posted(work, &owed.id, now_ms)?,
             Ok(false) => {}
@@ -107,7 +119,7 @@ pub(crate) fn post(
             config,
             now,
             work_cmd::AUTHOR,
-            &owed.room,
+            (&owed.vault, &owed.room),
             &text(&nodes, &TimeZone::system()),
             owed.id.parse()?,
             at,

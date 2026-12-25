@@ -277,3 +277,16 @@ fn a_listed_room_is_not_written() {
     let rows: i64 = g.work.conn().query_row(sql, [], |r| r.get(0)).unwrap();
     assert_eq!(rows, 0);
 }
+
+#[test]
+fn another_room_takes_over_only_what_is_owed_in_its_own_vault() {
+    let mut g = graph();
+    g.work = g.work.in_vault("one".into());
+    g.add("sam", Some(TARGET), None);
+    let first = g.owed(ROOM, DUE);
+    assert_eq!(first[0].owed.vault, "one");
+    g.work = crate::open(g.data.path()).unwrap().in_vault("two".into());
+    assert_eq!(g.owed("bakery", DUE), first);
+    g.work = crate::open(g.data.path()).unwrap().in_vault("one".into());
+    assert_eq!(g.owed("bakery", DUE)[0].owed.room, "bakery");
+}
