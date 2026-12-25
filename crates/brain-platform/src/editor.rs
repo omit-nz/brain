@@ -19,7 +19,7 @@ pub fn open_text(instead: Option<&Path>, file: &Path) -> io::Result<()> {
             ));
         }
     };
-    let status = Command::new(program)
+    let status = Command::new(crate::process::full(program))
         .args(["-a", "TextEdit"])
         .arg(file)
         .status()?;
