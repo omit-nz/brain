@@ -24,14 +24,13 @@ pub struct Said {
 
 impl Said {
     /// Each part is read on its own, so no name runs from one into the next.
-    pub fn new(parts: &[&str]) -> Said {
-        Said {
-            seen: parts.iter().flat_map(|part| seen(part)).collect(),
-            folded: parts
-                .iter()
-                .flat_map(|part| variants(part.as_bytes()))
-                .collect(),
+    pub fn new(parts: &[&str]) -> Result<Said, &'static str> {
+        let mut folded = Vec::new();
+        for part in parts {
+            folded.extend(variants(part.as_bytes())?);
         }
+        let seen = parts.iter().flat_map(|part| seen(part)).collect();
+        Ok(Said { seen, folded })
     }
 }
 
@@ -122,7 +121,7 @@ mod tests {
     }
 
     fn hits(list: &str, text: &str) -> bool {
-        listed(list).is_in(&Said::new(&[text]))
+        listed(list).is_in(&Said::new(&[text]).expect("a short post"))
     }
 
     fn unusable(list: &str) -> Option<&'static str> {
@@ -215,6 +214,12 @@ mod tests {
     }
 
     #[test]
+    fn a_post_too_long_to_read_is_an_error() {
+        let long = "a".repeat(crate::MOST_BYTES + 1);
+        assert_eq!(Said::new(&["a job", &long]).err(), Some(crate::TOO_LONG));
+    }
+
+    #[test]
     fn a_list_holding_a_nul_is_unreadable() {
         assert_eq!(unusable("Zorb\0"), Some("is missing, empty or unreadable"));
     }
@@ -233,8 +238,9 @@ mod tests {
     #[test]
     fn a_post_is_read_part_by_part() {
         let list = listed("Zorb Sons");
-        assert!(list.is_in(&Said::new(&["a job", "zorb\\u0020sons"])));
+        let said = |parts: &[&str]| Said::new(parts).expect("a short post");
+        assert!(list.is_in(&said(&["a job", "zorb\\u0020sons"])));
         // No name runs from one part into the next.
-        assert!(!list.is_in(&Said::new(&["zorb", "sons"])));
+        assert!(!list.is_in(&said(&["zorb", "sons"])));
     }
 }

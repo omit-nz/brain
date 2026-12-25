@@ -12,7 +12,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 pub use find::Edge;
-pub use fold::{UNSEEN, UNSEEN_CLASS};
+pub use fold::{MOST_BYTES, TOO_LONG, UNSEEN, UNSEEN_CLASS};
 pub use legacy::{Listed, Said, UNREAD};
 pub use list::{Names, Unusable};
 pub use paths::expand;

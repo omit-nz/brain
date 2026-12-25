@@ -136,7 +136,7 @@ impl Guard {
             State::Rules(rules) if !rules.guards(room) => return Ok(()),
             State::Rules(rules) => rules,
         };
-        let said = Said::new(said);
+        let said = Said::new(said).map_err(|why| anyhow::anyhow!("refused: {why}"))?;
         for pattern in &rules.names_lists {
             let shown = pattern.display();
             for list in expand(pattern)? {
