@@ -139,7 +139,7 @@ asks=$(cat <<'STEP'
         if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: echo "proved=$(sh scripts/queue-proved.sh "$GITHUB_SHA" "test (${{ matrix.os }})")" >>"$GITHUB_OUTPUT"
+        run: echo "proved=$(sh scripts/queue-proved.sh "$GITHUB_SHA" "test (${{ matrix.os }})")" | tee -a "$GITHUB_OUTPUT"
 STEP
 )
 # The next step starts straight after it, so nothing is added to the command.
@@ -151,6 +151,7 @@ if [ "$(grep -v '^ *#' "$ci" | grep -c 'proved=')" != 1 ]; then
   exit 1
 fi
 # Each line of the job's steps as "<its step's condition> => <the line>", a blank line before each step.
+# The next key of the job ends them.
 # The key may be quoted or spaced, and a condition that goes on over more lines is read whole. A step
 # whose keys are written any other way (a flow mapping, an anchor, an escape) is marked, to be refused.
 # An id below the step's own keys, an action's input or a script's line, is no step's id: marked as within.
@@ -162,6 +163,7 @@ steps=$(section jobs test | awk '
     cond = ""
   }
   /^    steps:/ {on=1; next}
+  /^    [^ -]/ {on=0}
   !on {next}
   /^ ? ? ? ? ? ?-( |$)/ {close_step(); sub(/-/, " ")}
   !match($0, /[^ ]/) {next}
@@ -329,7 +331,7 @@ if [ -z "${CI_YML:-}" ]; then
     '/id: queue$/{n;d;}' \
     's/queue-proved.sh "$GITHUB_SHA"/queue-proved.sh "${{ github.event.before }}"/' \
     's/"test (${{ matrix.os }})"/"test (ubuntu-24.04)"/' \
-    's/echo "proved=$(.*)" >>/echo "proved=true" >>/' \
+    's/echo "proved=$(.*)" |/echo "proved=true" |/' \
     "s/- if: steps.queue.outputs.proved != 'true'/- if: github.event_name != 'merge_group'/" \
     "s/- if: steps.queue.outputs.proved != 'true'/- if: github.event_name == 'push'/" \
     "s/- if: steps.queue.outputs.proved != 'true'/- if: steps.queue.outputs.proved == 'true'/" \
@@ -477,6 +479,9 @@ defaults:\
     "s/^      - if: matrix.os == 'ubuntu-24.04'\$/      - \"if\" : matrix.os == 'ubuntu-24.04'/" \
     's/^          "$HOME\/.local\/bin\/brain" --version$/&\
           target\/debug\/brain --version/' \
+    's/^        run: bash scripts\/sign-macos.test.sh$/&\
+    outputs:\
+      id: ${{ steps.queue.outputs.proved }}/' \
     's/^  wasm:$/  macos-15-lint:\
     runs-on: ubuntu-24.04\
   wasm:/'; do

@@ -1,6 +1,6 @@
 # CI speed: what runs twice
 
-Status: its tests pass, and one reused job was timed on each platform. The slower case, a push that finds no exact compile cache, has not run to its end on any platform.
+Status: its tests pass, and one reused job was timed on each platform, each with an exact compile cache hit. The whole change is not proven end to end: a push that finds no exact compile cache has not run to its end on any platform, and can only be shown on main.
 
 ## Verdict
 
@@ -10,9 +10,9 @@ Status: its tests pass, and one reused job was timed on each platform. The slowe
 
 ## The change
 
-main moves to the very commit the queue tested. On a push, each `test` job asks `scripts/queue-proved.sh` whether the queue's own ci run of that commit passed the job of the same name. If so it leaves out the two nextest runs, the screen tests, the doc tests, the dropped-asks proof and the Windows runtime check. ONNX Runtime, which only those read, is not fetched either, and cargo-nextest is not installed when the compile cache is an exact hit too.
+main moves to the very commit the queue tested. On a push, each `test` job asks `scripts/queue-proved.sh` whether the queue's own ci run of that commit passed the job of the same name, and logs the answer as `proved=true` or `proved=false`. If it passed, the push leaves out the two nextest runs, the screen tests, the doc tests, the dropped-asks proof and the Windows runtime check. ONNX Runtime, which only those read, is not fetched either, and cargo-nextest is not installed when the compile cache is an exact hit too.
 
-What the push run is still for: it alone saves the compile cache. Format, lint and the fuzz check still run. When the compile cache is not an exact hit, it also builds the test binaries without running them, so the cache is filled. The macOS job still builds, checks and installs brain.pkg, so `pkg`, which reports how the test jobs ended, means what it did. The other jobs are as they were.
+What the push run is still for: it alone saves the compile cache. Format, lint and the fuzz check still run. When the compile cache is not an exact hit, it also builds the test binaries without running them, which is meant to fill the cache (not yet shown, see Risk). The macOS job still builds, checks and installs brain.pkg, so `pkg`, which reports how the test jobs ended, means what it did. The other jobs are as they were.
 
 The gate: a pull request and the queue never ask. The step that asks runs on a push alone, no answer means every test runs, and no job gained a condition, so no required check can pass by being skipped. An answer that cannot be read counts as no, and so does a list longer than the one page that is read.
 
@@ -64,7 +64,7 @@ Before runs: 51691720019 51686278746 51491798012 51466899584 51441523814 5125716
 ## Tests
 
 - `scripts/queue-proved.test.sh`: the script against a stand-in `gh`, with runs that are not the queue's, another commit, a fork, a failed, skipped or cancelled job, a rerun after a failure and after a lost runner, a list cut short, and answers that cannot be read.
-- `scripts/ci-queue.test.sh`: the workflow asks only on a push, each test command's step carries exactly its own condition, a reused run fills the cache, and no step on any system reads a `brain` it did not build. No other step can answer as the queue or as the compile cache. 43 new planted faults are refused.
+- `scripts/ci-queue.test.sh`: the workflow asks only on a push, each test command's step carries exactly its own condition, a reused run builds what the cache lacks, and no step on any system reads a `brain` it did not build. No other step can answer as the queue or as the compile cache. 44 new planted faults are refused.
 - Both were red before the change. The script was also asked about real commits: yes for main's tip, no for a commit the queue never saw.
 
 ## Risk
@@ -72,13 +72,14 @@ Before runs: 51691720019 51686278746 51491798012 51466899584 51441523814 5125716
 - A test that fails only now and then gets one run fewer per merge, so main shows it later.
 - Running a push to main again by hand, to look into a flake or a new runner image, leaves the tests out again, because the queue's pass of that commit still stands. The whole suite on that code then takes a pull request with a new commit.
 - A push without an exact cache hit is not proved on any platform: not that `What the compile cache lacks` ends green on macOS and Windows, not how long it takes there, and not that rust-cache then saves a cache the next run hits exactly. The Linux job was cancelled in its last steps, before the save. What speaks for it is that the step's two commands are the build half of the two test commands that every full run already runs on all three systems.
-- What would prove it: one `test` job each on macOS and Windows that logs `proved=true` and no exact cache hit, ends green and saves its cache, then a later run that restores that key exactly. Only a run on main saves, so the first push to main that changes `Cargo.lock` is the whole proof.
+- Only a run on main saves, so a cache miss on a push to main can only be shown on main.
+- What makes that safe: the author of this change watches the first push to main with a changed `Cargo.lock`. They look for each `test` job logging `proved=true` with no exact cache hit, ending green and saving its cache, and for a later run restoring that key exactly. If it fails, the undo is one revert of this change.
 - A fault there turns main's run red or leaves the cache unsaved until a later push. It cannot let a merge through.
 
 ## Runners
 
 - Extra macOS or Windows jobs: none. Spent on measuring: one macOS job and one Windows job.
-- Left to do: read the first push to main that changes `Cargo.lock` after this lands, for the time without a cache hit and for the proof listed under Risk.
+- Left to do: the author watches the first push to main that changes `Cargo.lock` after this lands, for the time without a cache hit and for the proof listed under Risk.
 - Not possible without buying machines: more than 5 macOS jobs at once. Reuse cannot shorten a first run either; that needs the tests themselves to be split or made faster.
 
 ## Vision
