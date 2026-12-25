@@ -1,0 +1,231 @@
+#!/bin/sh
+# Drives requeue-unacquired.sh against a stand-in gh that answers from JSON through the script's own -q
+# filters: a pull request goes back in the merge queue only when a lost macOS runner is all that threw
+# it out, the head is the one queued, and only once. Runs of groups the queue no longer holds are
+# cancelled.
+set -eu
+
+here=$(cd "$(dirname "$0")" && pwd)
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+failed=0
+
+cat >"$work/gh" <<'STUB'
+#!/bin/sh
+here=$(dirname "$0")
+if [ "$1" = run ]; then
+  # As a gh that reads its input would.
+  cat >/dev/null
+  [ "$*" = "run cancel $3 -R o/r" ] || exit 1
+  [ ! -f "$here/refuse.$3" ] || exit 1
+  echo "$3" >>"$here/cancelled"
+  exit
+fi
+path='' filter='' query='' asked='' paged=''
+shift
+while [ $# -gt 0 ]; do
+  case $1 in
+    -q) filter=$2; shift ;;
+    -f | -F) case $2 in query=*) query=$2 ;; *) asked="$asked $2" ;; esac; shift ;;
+    -R) shift ;;
+    --paginate) paged=1 ;;
+    *) path=$1 ;;
+  esac
+  shift
+done
+case $path in
+  user) reply=$here/user.json ;;
+  graphql)
+    case $query in
+      *enqueuePullRequest*) echo "$asked" >>"$here/enqueued"; [ ! -f "$here/refuse" ]; exit ;;
+      *mergeQueue\(*) reply=$here/queue.json ;;
+      *timelineItems*) reply=$here/pr.json ;;
+      *) exit 1 ;;
+    esac ;;
+  */actions/runs\?head_sha=group*) reply=$here/group.json ;;
+  */actions/runs\?event=merge_group*) reply=$here/runs.json ;;
+  */jobs*filter=all*) reply=$here/jobs.json; [ ! -f "$here/earlier.json" ] || reply=$here/earlier.json ;;
+  */jobs*) reply=$here/jobs.json ;;
+  */annotations*) id=${path%/annotations}; reply=$here/said.${id##*/} ;;
+  *) exit 1 ;;
+esac
+jq -r "$filter" "$reply" || exit
+case $paged$path in 1*filter=all*) [ ! -f "$here/page2.json" ] || jq -r "$filter" "$here/page2.json" ;; esac
+STUB
+chmod +x "$work/gh"
+
+lost='The job was not acquired by Runner of type hosted even after multiple attempts'
+printf '[{"message":"%s"}]' "$lost" >"$work/said.1"
+printf '[{"message":"%s"}]' "$lost" >"$work/said.2"
+echo '[{"message":"Process completed with exit code 101."}]' >"$work/said.3"
+echo '[]' >"$work/said.4"
+printf '[{"message":"%s"}]' "$lost" >"$work/said.5"
+
+# job <id>: 1 and 2 lost their runner, 3 failed, 4 was cancelled unexplained, 5 ran and quotes the lost
+# words, 6 is the Linux job reporting the tests, 7 is a macOS pkg that failed, 8 still waits for a
+# runner, 9 is still running, 10 is running with no runner named yet, 11 has its runner and
+# is not yet marked as running.
+job() {
+  case $1 in
+    1 | 2) echo "{\"id\":$1,\"name\":\"test\",\"status\":\"completed\",\"conclusion\":\"cancelled\",\"runner_name\":\"\",\"labels\":[\"macos-15\"]}" ;;
+    3) echo '{"id":3,"name":"test","status":"completed","conclusion":"failure","runner_name":"r","labels":["macos-15"]}' ;;
+    4) echo '{"id":4,"name":"test","status":"completed","conclusion":"cancelled","runner_name":"","labels":["macos-15"]}' ;;
+    5) echo '{"id":5,"name":"test","status":"completed","conclusion":"failure","runner_name":"r","labels":["macos-15"]}' ;;
+    6) echo '{"id":6,"name":"pkg","status":"completed","conclusion":"failure","runner_name":"r","labels":["ubuntu-24.04"]}' ;;
+    7) echo '{"id":7,"name":"pkg","status":"completed","conclusion":"failure","runner_name":"r","labels":["macos-15"]}' ;;
+    8) echo '{"id":8,"name":"test","status":"queued","conclusion":null,"runner_name":null,"labels":["macos-15"]}' ;;
+    9) echo '{"id":9,"name":"test","status":"in_progress","conclusion":null,"runner_name":"r","labels":["ubuntu-24.04"]}' ;;
+    11) echo '{"id":11,"name":"test","status":"queued","conclusion":null,"runner_name":"r","labels":["macos-15"]}' ;;
+    10) echo '{"id":10,"name":"test","status":"in_progress","conclusion":null,"runner_name":null,"labels":["macos-15"]}' ;;
+  esac
+}
+jobs() {
+  list='{"id":20,"name":"repo","status":"completed","conclusion":"success","runner_name":"r","labels":[]},{"id":21,"name":"meet","status":"completed","conclusion":"skipped","runner_name":null,"labels":[]}'
+  for id in "$@"; do list="$list,$(job "$id")"; done
+  echo "{\"jobs\":[$list]}" >"$work/jobs.json"
+}
+
+added='{"__typename":"AddedToMergeQueueEvent","enqueuer":{"login":"me"}}'
+theirs='{"__typename":"AddedToMergeQueueEvent","enqueuer":{"login":"someone"}}'
+# removed <head> [reason] [group]
+removed() {
+  echo "{\"__typename\":\"RemovedFromMergeQueueEvent\",\"reason\":\"${2:-failed_checks}\",\"beforeCommit\":{\"oid\":\"${3:-group}\",\"parents\":{\"nodes\":[{\"oid\":\"main\"},{\"oid\":\"$1\"}]}}}"
+}
+# pr <state> <event>...: the pull request, whose head is "head", with its queue history.
+pr() {
+  state=$1
+  shift
+  nodes=''
+  for n in "$@"; do nodes="$nodes${nodes:+,}$n"; done
+  echo "{\"data\":{\"repository\":{\"pullRequest\":{\"id\":\"PR1\",\"state\":\"$state\",\"headRefOid\":\"head\",\"timelineItems\":{\"nodes\":[$nodes]}}}}}" >"$work/pr.json"
+}
+
+echo '{"login":"me"}' >"$work/user.json"
+echo '{"workflow_runs":[{"id":77}]}' >"$work/group.json"
+echo '{"data":{"repository":{"mergeQueue":{"entries":{"nodes":[]}}}}}' >"$work/queue.json"
+echo '{"workflow_runs":[]}' >"$work/runs.json"
+
+run() {
+  rm -f "$work/enqueued" "$work/cancelled"
+  status=0
+  out=$(PATH="$work:$PATH" GITHUB_REPOSITORY=o/r sh "$here/requeue-unacquired.sh" "$@" 2>&1) || status=$?
+}
+# check <name> <back|leave> [words the output must hold]
+check() {
+  run 5
+  got=leave
+  [ ! -f "$work/enqueued" ] || got=$(cat "$work/enqueued")
+  want=leave
+  [ "$2" = leave ] || want=' id=PR1 oid=head'
+  [ "$got" = "$want" ] || { echo "FAIL: $1: expected '$want', got '$got' ($out)"; failed=1; }
+  case $out in *"${3:-}"*) ;; *) echo "FAIL: $1: output lacks '$3': $out"; failed=1 ;; esac
+}
+
+pr OPEN "$added" "$(removed head)"
+jobs 1 2
+check "every lost job lost its runner" back "#5: put back"
+jobs 1 3
+check "a real failure beside a lost job" leave "ran and did not pass"
+jobs 3 1
+check "a real failure first" leave
+jobs 1 4
+check "a job cancelled with nothing said" leave
+jobs 1 5
+check "a job that ran and quotes the lost words" leave
+jobs
+check "nothing lost" leave "no job lost a runner"
+jobs 1 6
+check "a lost job and the pkg report it turned red" back
+jobs 6
+check "the pkg report alone" leave
+jobs 1 7
+check "a red macOS pkg is a real failure" leave
+jobs 1 8
+check "a job still waiting for a runner has not failed" back
+jobs 1 9
+check "a job still running may yet be red" leave "still running"
+jobs 1 10
+check "a running job with no runner named is not a waiting one" leave "still running"
+jobs 1 11
+check "a job with a runner is not a waiting one" leave "still running"
+jobs 1
+echo "{\"jobs\":[$(job 3)]}" >"$work/page2.json"
+check "a red job past the first page of jobs" leave "ran and did not pass"
+rm "$work/page2.json"
+
+jobs 1
+pr OPEN "$added" "$(removed old)"
+check "the head moved since it was queued" leave
+pr OPEN "$added" "$(removed head manual)"
+check "taken out by hand" leave
+pr OPEN "$added" "$(removed head)" "$added"
+check "already back in the queue" leave
+pr MERGED "$added" "$(removed head)"
+check "not open" leave
+pr OPEN "$theirs" "$(removed head)"
+check "queued by someone else" leave "someone"
+pr OPEN "$added" "$(removed old)" '{"__typename":"AddedToMergeQueueEvent","enqueuer":null}' "$(removed head)"
+check "the last queueing names no one, so an older one does not count" leave "queued by nobody"
+pr OPEN "$added" "$(removed head)" "$added" "$(removed head)"
+check "a second drop stops and says so" leave "#5: dropped twice"
+pr OPEN "$added" "$(removed old)" "$added" "$(removed head)"
+check "a drop of an earlier head does not count" back
+pr OPEN "$added" "$(removed head)"
+echo '{"workflow_runs":[]}' >"$work/group.json"
+check "no run for the group" leave
+echo '{"workflow_runs":[{"id":77}]}' >"$work/group.json"
+rm "$work/jobs.json"
+check "a job list that cannot be read" leave
+[ "$status" != 0 ] || { echo "FAIL: an unreadable job list must exit non-zero"; failed=1; }
+
+# A job that ran red in an earlier attempt of the group.
+pr OPEN "$added" "$(removed head)"
+jobs 1 3
+mv "$work/jobs.json" "$work/earlier.json"
+jobs 1
+check "a red job in an earlier attempt" leave "ran and did not pass"
+rm "$work/earlier.json"
+
+# A refused enqueue is said, and does not stop the others.
+touch "$work/refuse"
+jobs 1
+run 5 6
+case $out in *"#5: the queue refused it"*"#6: the queue refused it"*) ;; *) echo "FAIL: a refusal stops the rest: $out"; failed=1 ;; esac
+[ "$status" != 0 ] || { echo "FAIL: a refusal must exit non-zero"; failed=1; }
+rm "$work/refuse"
+
+# A read that fails for one pull request does not stop the next.
+rm -f "$work/jobs.json"
+run 5 6
+case $out in *"#5: could not be judged, or put back"*"#6: could not be judged, or put back"*) ;; *) echo "FAIL: a failed read stops the rest: $out"; failed=1 ;; esac
+
+# Runs of replaced groups: only those of a pull request the queue still holds, under another commit.
+entry() { echo "{\"headCommit\":$2,\"pullRequest\":{\"number\":$1}}"; }
+echo "{\"data\":{\"repository\":{\"mergeQueue\":{\"entries\":{\"nodes\":[$(entry 1 '{"oid":"live"}'),$(entry 2 null)]}}}}}" >"$work/queue.json"
+one() { echo "{\"id\":$1,\"status\":\"$2\",\"head_sha\":\"$4\",\"head_branch\":\"gh-readonly-queue/main/pr-$3-base\"}"; }
+echo "{\"workflow_runs\":[$(one 1 queued 1 live),$(one 2 in_progress 1 old),$(one 3 completed 1 old),$(one 4 queued 2 old),$(one 5 in_progress 3 dropped),$(one 6 queued 12 merged)]}" >"$work/runs.json"
+# The job list is still unreadable here: a failed read does not stop the cancel pass.
+run 5
+[ "$(tr '\n' ' ' <"$work/cancelled")" = "2 4 " ] || { echo "FAIL: replaced groups' runs: $(cat "$work/cancelled") $out"; failed=1; }
+# From here no pull request fails, so the exit status is the cancel pass's own.
+pr MERGED "$added" "$(removed head)"
+run 5
+[ "$status" = 0 ] || { echo "FAIL: nothing failed, yet exit $status: $out"; failed=1; }
+: >"$work/refuse.2"
+run 5
+[ "$(tr '\n' ' ' <"$work/cancelled")" = "4 " ] || { echo "FAIL: a refused cancel stops the rest: $out"; failed=1; }
+case $out in *"run 2 of replaced group old of #1 could not be cancelled"*) ;; *) echo "FAIL: a refused cancel is not said: $out"; failed=1 ;; esac
+[ "$status" != 0 ] || { echo "FAIL: a refused cancel must exit non-zero"; failed=1; }
+rm "$work/refuse.2"
+cp "$work/runs.json" "$work/kept.json"
+nameless='{"id":9,"status":"queued","head_sha":"old","head_branch":null}'
+echo "{\"workflow_runs\":[$nameless,$(one 2 in_progress 1 old)]}" >"$work/runs.json"
+run 5
+[ "$(cat "$work/cancelled" 2>/dev/null)" = 2 ] || { echo "FAIL: a run with no branch stops the cancel pass: $out"; failed=1; }
+mv "$work/kept.json" "$work/runs.json"
+rm "$work/queue.json"
+run 5
+[ ! -f "$work/cancelled" ] || { echo "FAIL: cancelled with an unreadable queue"; failed=1; }
+
+[ "$failed" = 0 ] || exit 1
+echo ok

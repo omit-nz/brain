@@ -1,111 +1,70 @@
 # CI speed: the slow tests
 
-Branch `speed/slow-tests`, from `ci/drafts-linux-only`. 22 December 2026.
-
-## Result
-
-- Linux: the two full test runs take 10.2 min instead of 14.7 (medians of three jobs each, in one workflow run). 4.4 min saved. Measured on 22 December 2026, before the later merges from main; not measured again since.
-- macOS: not measured. No macOS job of this work ever ran a step.
-- Windows: not measured with the settings on this branch. The one Windows job tried eight threads, which was worse, and that setting is not kept.
-- A whole pull request or queue run: no saving is shown yet. macOS and Windows finish last, and neither has a number.
+Branch `speed/slow-tests`. Measured on 22 December 2026, before the later merges from main, and on 25 December 2026.
 
 ## What was slow
 
-Every command that looks for a secret (`holds_secret`) compiles the secret patterns once per run: case-insensitive, over all of Unicode. Other commands never compile them. In a debug build the `regex-syntax` crate that does it was unoptimised. In a profile of `brain memory run` it was 99% of the instructions. The tests start brain thousands of times, so `follow` alone was 390 s of test time on Linux.
-
-The second cause is waiting. On Linux at four threads the runner was about half busy.
+Every command that looks for a secret (`holds_secret`) compiles the secret patterns once per run: case-insensitive, over all of Unicode. In a debug build the `regex-syntax` crate that does it was unoptimised, and in a profile of `brain memory run` it was 99% of the instructions. The tests start brain thousands of times, so `follow` alone was 390 s of test time on Linux.
 
 ## The change
 
-1. `Cargo.toml`: the dev profile builds `regex-syntax` and `regex-automata` at `opt-level = 3`. One `brain memory run` went from 0.43 s to 0.07 s on a four-core Linux machine. Release builds are not touched.
-2. `ci.yml`: the two full test runs use eight threads on Linux. macOS and Windows keep one per processor. The screen tests share one desktop and keep the default.
-3. `.config/nextest.toml`: the room test that must run alone asked for `num-cpus` threads, which is not alone at eight. It now asks for `num-test-threads`.
+`Cargo.toml`: the dev profile builds `regex-syntax` and `regex-automata` at `opt-level = 3`. One `brain memory run` went from 0.43 s to 0.07 s on a four-core Linux machine.
 
-No test was changed, dropped or skipped. No assertion was changed. No shipped code was changed.
-
-Tests: `the_tests_brain_compiles_its_patterns_fast` and `a_test_that_runs_alone_runs_alone_at_any_thread_count` in `crates/brain-repo-rules/tests/rules.rs`. Both failed before the change and pass after it. `the_room_removal_test_runs_alone`, added after review, fails when the room test's override loses its `threads-required` line. `only_the_full_test_runs_set_the_thread_count`, added after a second review, fails when the thread count is set anywhere in `ci.yml` but on the two full test runs.
+That is all of it. The setting applies to every dev build, the tests' build among them, and release builds are not touched. No test was changed, dropped or skipped, and CI has the same jobs, thread counts and required checks. No test holds the setting: if someone removes it, the tests get slower and nothing passes that should fail.
 
 ## Numbers
 
-The macOS and Windows medians below are of the two `cargo nextest run` steps only, not of the whole job. The macOS job has since gained the steps that build, check and install `brain.pkg`, which these medians do not count.
+Minutes are nextest's own for the two full test runs, workspace plus team sync, summed before rounding. The whole job is minutes and seconds.
 
-Linux, measured on 22 December 2026, before the later merges from main. Before and after in the same run, minutes for the workspace run plus the team-sync run:
+### macOS and Windows, 25 December 2026
 
-| Job | Before | After |
-|---|---|---|
-| a | 7.8 + 6.9 = 14.7 | 5.7 + 4.6 = 10.2 |
-| b | 6.5 + 5.7 = 12.2 | 6.1 + 5.4 = 11.4 |
-| c | 9.2 + 8.0 = 17.2 | 5.3 + 4.4 = 9.7 |
-| median | 14.7 | 10.2 |
+Two ready runs of this branch beside one run of main. The branch then set eight threads on Linux alone, so these jobs ran what this change does.
 
-The times are nextest's own, and each total was summed before rounding, so it can differ by 0.1 from the two figures beside it: job a after is 339.8 + 274.7 s, job b after 364.0 + 321.6 s. The 4.4 min saved is the difference of the two medians before rounding.
-
-Runners differ a lot, as the spread shows: the slowest after job is under a minute faster than the fastest before job.
-
-Threads on Linux with the pattern fix, both runs added, two jobs each: four threads 9.6 and 11.2 min; eight 7.8 and 7.9; twelve 7.6 and 8.8; sixteen 9.2 and 10.1. Eight is the steadiest.
-
-Windows, one job, pattern fix and eight threads: 23.6 + 15.9 min. The medians of the last 15 green runs are 11.6 + 9.3 on pull requests and 11.0 + 7.7 in the queue, and the slowest workspace run among them took 26.0. Two `fold` tests hit the 120 s limit and one daemon test failed on SQLite's disk I/O error 1546. Slow runners happen there without this change, so one job does not prove the threads did it, but it is reason enough to leave Windows at four.
-
-macOS: medians of the last 15 green runs are 12.1 + 10.5 min on pull requests and 11.6 + 9.9 in the queue. There is no number after the change. The first job was never given a runner. The second was cancelled by the maintainer's account 84 s after it was queued, while releases waited for macOS, and was not started again.
-
-Runs:
-
-- Threads and temporary folder, before the fix: https://github.com/omit-nz/brain/actions/runs/50932851998
-- Threads, with the fix: https://github.com/omit-nz/brain/actions/runs/50935851440
-- Before and after on Linux, and the Windows job: https://github.com/omit-nz/brain/actions/runs/50938821343
-- The cancelled macOS job: https://github.com/omit-nz/brain/actions/runs/50946800557
-
-## Minutes saved
-
-| | Linux test job | Whole run |
-|---|---|---|
-| Draft pull request, Linux alone | 4.4 | about 4.4, since the Linux test job is the longest |
-| Ready pull request | 4.4 | none shown |
-| Merge queue | 4.4 | none shown |
-
-The pattern fix should also shorten macOS and Windows, which start the same debug brain. That is expected, not measured. The first full `ci` run of this branch will show it: read the two `cargo nextest run` steps of `test (macos-15)` and `test (windows-2025)` against the medians above.
-
-## Slowest tests before the change
-
-Seconds in one baseline run on main, https://github.com/omit-nz/brain/actions/runs/50926152031, workspace run:
-
-| Module | Linux | Windows | Where the time goes |
+| Job | Run | Tests | Whole job |
 |---|---|---|---|
-| `brain::it follow` | 387 | 328 | the patterns, compiled in each command it starts that looks for a secret |
-| `brain::it daemon` | 194 | 209 | quiet periods and retries, real waits |
-| `brain::it mcp` | 139 | 212 | real model runs and large replies |
-| `brain-index::it fold` | 76 | 244 | many databases built and synced; some 5 s lock waits |
-| `brain::it sessions` | 66 | 77 | partly 5 s lock waits |
-| `brain::it setup` | 55 | 75 | partly 5 s lock waits |
+| `test (macos-15)` | main | 12.4 + 10.8 = 23.2 | 26:50 |
+| | first sample | 10.5 + 8.6 = 19.1 | 22:56 |
+| | second sample | 10.6 + 9.1 = 19.8 | 23:54 |
+| `test (windows-2025)` | main | 10.8 + 8.3 = 19.1 | 23:15 |
+| | first sample | 21.1 + 14.3 = 35.4 | 40:26 |
+| | second sample | 10.3 + 7.5 = 17.7 | 22:07 |
 
-| Test | Linux | Windows | Where the time goes |
-|---|---|---|---|
-| `follow::clearing::what_it_cannot_look_at_holds_nothing` | 22.7 | not run there | the patterns, over six cases |
-| `setup::setup_ticking_agents_reads_the_files_again_once_and_unticking_drops_theirs` | 20.7 | 22.2 | lock waits |
-| `fold::a_stub_that_fails_leaves_the_copy_folders_where_they_were` | 20.7 | 24.0 | lock waits |
-| `mcp::no_tool_can_flood_a_session` | 18.1 | 30.9 | 1,444 files and a real model |
-| `fold::a_fold_cut_anywhere_leaves_each_file_original_or_stub_with_its_copy` | under 7 | 38.4 | databases and syncs |
+These are few samples, two against one run of main, and runners differ a lot. macOS was shorter both times. The first Windows sample of 35.4 was not repeated; it looks like a slow runner, but nothing proves that. The two samples show no sure saving on Windows.
+
+### Linux, 22 December 2026
+
+With this change at four threads, the count CI uses, two jobs took 9.6 and 11.2 min. Without it, three jobs of another workflow run took 14.7, 12.2 and 17.2. No ready run has measured this change on Linux at four threads.
+
+### Not what this change does: Linux at eight threads
+
+The branch once ran the two full test runs on eight threads on Linux. These figures include that setting, which is not kept:
+
+- 22 December, with the pattern fix: 7.8 and 7.9 min, beside the 9.6 and 11.2 at four threads in the same workflow run. In another, a median of 10.2 against 14.7 before both changes.
+- 25 December: 4.5 + 3.9 = 8.4 and 4.5 + 4.0 = 8.5, against 7.0 + 6.0 = 13.0 in the run of main.
+
+## Why eight threads is not kept
+
+Tests with tight wall clock limits would share processors. It also needed guard rules bigger than the gain, which was about 2 to 3 min of the Linux test job on the 22 December figures. Windows was tried at eight once: two `fold` tests hit the 120 s limit and one daemon test failed on a disk I/O error.
+
+## The compile cache
+
+The compile cache key does not hash the root `Cargo.toml` (the workspace is virtual, and the cache action hashes member manifests and the lock file), so main's run for the merge finds the unchanged key and saves nothing. After the merge main's Rust caches are therefore cleared by hand when nothing is in the merge queue, and main's last run is then run again, which saves them anew.
 
 ## Tried or weighed, and left out
 
 - A temporary folder in memory on Linux: no clear gain.
 - Optimising SQLite, or dropping the regex crates' debug assertions: about a tenth or less off a run of commands.
-- A test setting for the 5 s lock wait: by estimate, a few seconds of a run at eight threads, for a new seam in the code that guards the person's store.
+- A test setting for the 5 s lock wait: a small gain, for a new seam in the code that guards the person's store.
 - Shorter quiet periods in the daemon tests: they are what those tests assert.
-- The eleven tests that run alone cost about 43 s in each of the two runs. The largest, 15 s, makes and removes a folder to catch a race; a shorter one would catch less.
 
-## Risk
+## Runs
 
-- Eight tests at once can upset a test that depends on timing. All ten full runs at eight threads with the fix passed on Linux. `mcp::no_tool_can_flood_a_session` took up to 38 s there, and nextest stops a test at 120 s.
-- The compile cache does not notice a profile change, so each job rebuilds the regex crates and what uses them until `Cargo.lock` next changes. The two builds together took about 26 s longer on Linux, which the numbers above do not include: until then the 4.4 min is nearer 4.
-- The merge gate is as it was: same jobs, same conditions, same required checks.
-
-Extra macOS or Windows jobs this asks for: none.
-
-## What this cannot do
-
-Under 15 min needs macOS and Windows to come down, not Linux. If the pattern fix is not enough there, what is left without buying machines is not running the brain tests twice in one job, which is separate work. The wait for a macOS runner cannot be fixed from the tests at all: one job here waited 49 min and never got one.
+- Second ready run, head d2c26ec8f4: https://github.com/omit-nz/brain/actions/runs/51745755829
+- First ready run, head 1531c7795288: https://github.com/omit-nz/brain/actions/runs/51732436403
+- Main, at 14dc7af3485c: https://github.com/omit-nz/brain/actions/runs/51727700856
+- Thread counts on Linux, with the fix: https://github.com/omit-nz/brain/actions/runs/50935851440
+- Before and after on Linux, and Windows at eight threads: https://github.com/omit-nz/brain/actions/runs/50938821343
 
 ## Vision
 
-Serves principle 4, make it work, then right, then fast: the features these tests prove were complete before this work, and it speeds up only the tests. The principle does not itself say that every test must keep running; that is a fact of this change, which drops and skips none. It bends no principle, and the person has nothing new to do.
+Serves principle 4, make it work, then right, then fast: the features these tests prove were complete before this work, and it applies to every dev build, not to the tests alone, while release builds are not touched. It bends no principle, and the person has nothing new to do.
