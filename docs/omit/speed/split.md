@@ -1,6 +1,6 @@
 # CI speed: build once, split the tests
 
-Branch `speed/split`, from `ci/drafts-linux-only`, with `main` and then `speed/slow-tests` merged in on 25 December 2026. The figures here are from before that merge, with four threads and the slower patterns. The figures with both are on the pull request, and were taken with eight threads on the shards.
+Branch `speed/split`, from `ci/drafts-linux-only`, with `main` and then `speed/slow-tests` merged in on 25 December 2026. The figures here are from before `speed/slow-tests` was merged in, with four threads and the slower patterns, except two: the 8 s toolchain download under The change, from a later run with eight threads, and the second table under Minutes, from the shards as they are now. The figures with both are on the pull request, and were taken with eight threads on the shards.
 
 `main` has since taken `speed/slow-tests` without its eight threads and without the rules that held its settings. This branch follows `main` on threads: nothing sets a count. It keeps one of those rules, the one in `brain-repo-rules` that holds the optimised pattern crates. Where `slow-tests.md` says that no test holds that setting, it describes `main` before this branch.
 
@@ -26,7 +26,7 @@ No test is dropped. In the measured run the three shards ran the same 3,520 and 
 
 ## Minutes
 
-The run in this table set no thread count, so its shards ran at nextest's own, but with the slower patterns. The later minutes on the pull request were taken with eight threads on the shards. The shards as they are now, at nextest's own count with the faster patterns, are not measured.
+The run in this table set no thread count, so its shards ran at nextest's own, but with the slower patterns. The later minutes on the pull request were taken with eight threads on the shards. The shards as they are now, at nextest's own count with the faster patterns, are in the second table.
 
 | Job in the run | Waited | Ran | Ended at |
 |---|---:|---:|---:|
@@ -36,6 +36,18 @@ The run in this table set no thread count, so its shards ran at nextest's own, b
 | shard 2 | 1.0 | 5.8 | 8.7 |
 | shard 3 | 0.7 | 4.7 | 7.2 |
 | waiting check | 0.0 | 0.1 | 8.8 |
+
+The shards as they are now, on a draft, in [run 51862156052](https://github.com/omit-nz/brain/actions/runs/51862156052), in minutes and seconds. One sample, with no "before" beside it:
+
+| Job in the run | Waited | Ran | Ended at |
+|---|---:|---:|---:|
+| `linux-build` | 0:02 | 3:16 | 3:19 |
+| `linux-shard (1)` | 0:03 | 3:34 | 6:56 |
+| `linux-shard (2)` | 0:02 | 6:03 | 9:24 |
+| `linux-shard (3)` | 0:02 | 4:58 | 8:19 |
+| `test (ubuntu-24.04)`, the waiting check | 0:03 | 0:04 | 9:31 |
+
+In the first table:
 
 - The "before" runner was slow: its two test steps took 17.3 min, where the median of 15 merge queue runs is 13.5. Against the whole Linux job's median, 15.8 to 16.7 min, expect 7 to 8 min saved, not 9.
 - Runner minutes for the tests: 17.9 before, 17.7 after. The `lint` entry adds a setup and a build, about 3 min by the medians of its steps. It was not timed.
@@ -49,7 +61,7 @@ Two shards of three that compiled for themselves took 5.3 and 6.8 min in the can
 
 ## Extra jobs
 
-- macOS: none. Windows: none. Linux: five more for each run, 1 to 6 min each.
+- macOS: none. Windows: none. Linux: five more for each run: the build and three shards, about 2 to 6 min each, and the waiting check, about 4 s.
 - In a sample of 100 runs on 22 December the account never had more than 20 jobs at once, 5 of them macOS, and had 15 or more for 67 percent of the time. At such times the shards wait, and the saving shrinks.
 
 ## Windows
@@ -64,9 +76,9 @@ Do not split it. Five macOS jobs run at once for the whole account, so three sha
 
 ## Risk
 
-- **The new `ci.yml` has run on GitHub on a draft only**, in [run 51733869898](https://github.com/omit-nz/brain/actions/runs/51733869898), and it passed. `test (ubuntu-24.04)` and `lint (ubuntu-24.04)` reported under those names, and `linux-build` restored the model cache. Not seen live: the macOS and Windows names from the `test` matrix's new `name`, which a draft leaves out. A wrong name would hold a pull request back, not let one through.
+- **The new `ci.yml` as it is now, with no thread count set, has run on GitHub on a draft only**, and it passed, in [run 51862156052](https://github.com/omit-nz/brain/actions/runs/51862156052). `test (ubuntu-24.04)` and `lint (ubuntu-24.04)` reported under those names, and `linux-build` restored the model cache. A draft leaves out macOS and Windows. Their names from the `test` matrix's new `name` were seen in a ready run with eight threads on the shards, [run 51855197275](https://github.com/omit-nz/brain/actions/runs/51855197275), which passed. A wrong name would hold a pull request back, not let one through.
 - On a draft, `test (ubuntu-24.04)` can be green with `lint (ubuntu-24.04)` red. A ready pull request and the queue still stop: `pkg` is required and fails with any entry of the matrix. `scripts/ci-queue.test.sh` fails if `pkg` stops asking for the whole matrix. Whoever changes that must make `lint (ubuntu-24.04)` a required check first. To show it on a draft too, the Linux lint must be a job of its own that the waiting job needs. That leaves the test matrix empty on a draft, which GitHub has not been shown to accept. The whole matrix would then have to be skipped on a draft, which the queue check and the compile cache rule both refuse today, or keep a Linux entry that does nothing.
-- `slow-tests.md` says the merge gate has the same jobs and conditions as before. That is about its own branch. This one adds `linux-build`, `linux-shard` and `linux`, which always runs, and renames the Linux matrix entry. The required checks keep their names.
+- `slow-tests.md` says CI has the "same jobs, thread counts and required checks". That is about its own branch. This one adds `linux-build`, `linux-shard` and `linux`, which always runs, and renames the Linux matrix entry. The required checks keep their names.
 - `linux-build` has a compile cache of its own, which only `main` saves. Until the first push to `main` after this lands it builds from nothing, a few minutes more.
 - The archives are kept for three days, because `rerun-unacquired.sh` still reruns a shard of a run a day old. Rerunning only a failed shard later than that fails; rerun all jobs.
 - The archives must be unpacked at the path they were built at. A test finds `brain` and its scratch folder by that path.
