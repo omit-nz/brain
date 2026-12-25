@@ -484,12 +484,44 @@ fn a_head_just_inside_the_cap_is_taken_however_it_is_split() {
     assert_eq!(status(&read_all(&mut stream)), 200);
 }
 
+/// The blank line cut at each of its four bytes, for a head and for a cookie line at the cap and
+/// one byte past it.
+#[test]
+fn a_blank_line_is_found_however_it_is_split() {
+    let (host, _) = host(fast());
+    let start = format!("GET /view HTTP/1.1\r\n{}", here(&host));
+    let head = |n: usize| format!("{start}X-Pad: {}", "a".repeat(n - start.len() - 7));
+    let jar = |n: usize| format!("{start}Cookie: a={}", "c".repeat(n - "Cookie: a=".len()));
+    for (raw, want) in [
+        (head(1024), 200),
+        (head(1025), 431),
+        (jar(4096), 200),
+        (jar(4097), 431),
+    ] {
+        for cut in 0..=4 {
+            let mut stream = connect(&host);
+            let (before, after) = b"\r\n\r\n".split_at(cut);
+            stream
+                .write_all(&[raw.as_bytes(), before].concat())
+                .unwrap();
+            thread::sleep(Duration::from_millis(50));
+            // Refused already where the head could no longer end within its cap.
+            let _ = stream.write_all(after);
+            assert_eq!(status(&read_all(&mut stream)), want, "cut at {cut}");
+        }
+    }
+}
+
 #[test]
 fn a_cookie_that_is_not_utf8_is_ignored() {
     let (host, _) = host(fast());
-    let mut raw = format!("GET /view HTTP/1.1\r\n{}Cookie: a=", here(&host)).into_bytes();
-    raw.extend_from_slice(b"\xe9\r\n\r\n");
-    assert_eq!(status(&ask_bytes(&host, &raw)), 200);
+    // A byte that is no UTF-8, and U+0085, a control character that is not ASCII.
+    for value in [&b"\xe9"[..], &b"\xc2\x85"[..]] {
+        let mut raw = format!("GET /view HTTP/1.1\r\n{}Cookie: a=", here(&host)).into_bytes();
+        raw.extend_from_slice(value);
+        raw.extend_from_slice(b"\r\n\r\n");
+        assert_eq!(status(&ask_bytes(&host, &raw)), 200, "{value:?}");
+    }
 }
 
 #[test]
@@ -774,6 +806,7 @@ fn every_answer_carries_the_security_headers() {
             "X-Frame-Options: DENY",
             "X-Content-Type-Options: nosniff",
             "Referrer-Policy: no-referrer",
+            "Cross-Origin-Resource-Policy: same-origin",
             "Cache-Control: no-store",
             "Connection: close",
         ] {
@@ -1292,6 +1325,28 @@ fn a_launch_file_that_cannot_be_written_says_why_and_no_code() {
         .split(|c: char| !c.is_ascii_hexdigit())
         .any(|run| run.len() >= 64);
     assert!(!hex_run, "{said}");
+}
+
+/// A code whose launch file could not be written is not held: with 15 codes held, sixteen such
+/// failures and one more code, 16 in all, push none out.
+#[test]
+fn a_launch_file_that_cannot_be_written_leaves_no_code() {
+    let v = viewed();
+    let code = || {
+        let answer = control(&v, r#"{"code":"status"}"#);
+        answer["code"].as_str().unwrap().to_string()
+    };
+    let good: Vec<String> = (0..15).map(|_| code()).collect();
+    std::fs::write(v.data.path().join("web"), "a file where the folder goes").unwrap();
+    for _ in 0..16 {
+        assert!(control(&v, r#"{"open":"status"}"#)["failed"].is_string());
+    }
+    let last = code();
+    assert!(
+        spend(&v, &good[0]).is_ok(),
+        "the oldest code was pushed out"
+    );
+    assert!(spend(&v, &last).is_ok());
 }
 
 /// A data folder whose path is not UTF-8 cannot be named in an answer: `open` says why, makes no

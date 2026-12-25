@@ -279,6 +279,24 @@ fn dropping_one_endpoint_leaves_the_other_in_a_deep_data_folder() {
     );
 }
 
+/// The private folder goes only with a server's own socket: a server whose socket is gone leaves
+/// it for whoever binds there next.
+#[cfg(unix)]
+#[test]
+fn a_server_without_its_socket_leaves_the_shared_folder() {
+    let root = tempfile::tempdir().unwrap();
+    let deep = root.path().join("a".repeat(60)).join("b".repeat(60));
+    std::fs::create_dir_all(&deep).unwrap();
+    let folder = private_folder(&deep);
+    let gone = Server::bind(&deep, CONTROL).unwrap();
+    std::fs::remove_file(folder.join("control.sock")).unwrap();
+    drop(gone);
+    assert!(folder.exists(), "the folder went with no socket");
+    let own = Server::bind(&deep, CONTROL).unwrap();
+    drop(own);
+    assert!(!folder.exists());
+}
+
 /// A server that takes a client and says nothing: the client's read gives up at its deadline
 /// instead of waiting for ever. The read runs on a thread so a missing deadline fails the test
 /// rather than hanging it.

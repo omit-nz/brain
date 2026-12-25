@@ -215,10 +215,13 @@ mod sys {
         fn drop(&mut self) {
             // Only while it is still the socket this server bound: a server dropped late, in an
             // old process that waits as the parent of the next release, leaves the next one's.
-            if identity(&self.socket).is_ok_and(|now| now == self.bound) {
-                let _ = files::remove(&self.socket);
+            if !identity(&self.socket).is_ok_and(|now| now == self.bound)
+                || files::remove(&self.socket).is_err()
+            {
+                return;
             }
-            // Only once empty: another endpoint of this data folder may still serve in it.
+            // Only with its own socket, as the next server may be about to bind in the folder, and
+            // only once empty: another endpoint of this data folder may still serve in it.
             if let Some(dir) = &self.made_dir {
                 let _ = files::remove_empty_dir(dir);
             }

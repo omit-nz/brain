@@ -2806,6 +2806,45 @@ fn the_daemon_serves_views_before_setup() {
     waits_for_setup(&d);
 }
 
+/// A read that a signal ends is tried again: a daemon stopped and let go on in the middle of a
+/// head, and of a body, still answers. Linux ends a socket read that has a timeout this way.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_read_a_signal_ends_is_tried_again() {
+    use std::io::Write;
+    let h = Home::new();
+    let d = Daemon::start(&h);
+    let port = port_of(&h, &d);
+    let signal = |name: &str| {
+        let sent = std::process::Command::new("sh")
+            .args(["-c", "kill -\"$0\" \"$1\"", name])
+            .arg(d.child.id().to_string())
+            .status();
+        assert!(sent.unwrap().success());
+    };
+    let whole = format!(
+        "POST /session HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: 4\r\n\r\nnone"
+    );
+    for cut in [20, whole.len() - 2] {
+        let (first, rest) = whole.split_at(cut);
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        stream.write_all(first.as_bytes()).unwrap();
+        // Long enough that the daemon waits for the rest.
+        std::thread::sleep(Duration::from_millis(200));
+        signal("STOP");
+        std::thread::sleep(Duration::from_millis(100));
+        signal("CONT");
+        std::thread::sleep(Duration::from_millis(100));
+        let _ = stream.write_all(rest.as_bytes());
+        let mut answer = String::new();
+        let _ = stream.read_to_string(&mut answer);
+        assert!(answer.starts_with("HTTP/1.1 401"), "{first:?}: {answer:?}");
+    }
+}
+
 #[test]
 fn the_daemon_opens_the_notes_once_setup_writes_the_config() {
     let h = Home::new();

@@ -62,13 +62,13 @@ The existing daemon. No new process, service or window.
 
 - 10 seconds to send the request line and headers, at most 16 KiB besides their `Cookie` lines, which have 64 KiB of their own, counted without their line breaks so a line counts the same however the head arrives: a browser sends every cookie of `127.0.0.1`, whatever port set it, with a page or a script, and none is read. One rule for every route, with no route named.
 - Everything is checked from the headers, in this order: their form, Host, Origin, then the route, its method, its session, and last the length and the route's cap. So an API route without a live token answers 401 whatever its length says. A refused request is answered from its headers and its body is never read as one; what the client still sends is read and thrown away until it closes, for at most a second, so that closing with it unread does not reset the connection before the answer arrives. Every answer from a connection's own thread ends that way; the 503 past the connection cap, sent by the accept loop, does not wait.
-- A body needs `Content-Length`, and only a `POST` may have one: a `GET` with a `Content-Length` above 0 is refused from its headers. Any `Transfer-Encoding`, two `Host`, two `Origin`, two `Content-Length` or two `Authorization` headers are refused, two equal ones too. A bare CR or LF, or any other control character, left in the request line, or in a header value other than a tab, after the split on CRLF is a 400: servers do not agree on where such a line ends.
+- A body needs `Content-Length`, and only a `POST` may have one: a `GET` with a `Content-Length` above 0 is refused from its headers. Any `Transfer-Encoding`, two `Host`, two `Origin`, two `Content-Length` or two `Authorization` headers are refused, two equal ones too. A bare CR or LF, or any other control character, left in the request line after the split on CRLF is a 400, and so is an ASCII one other than a tab in a header value: servers do not agree on where such a line ends. A value may hold U+0080 to U+009F, as a cookie another local server set can.
 - A body cap per route in the view table, 1 MiB unless the route says more; only the import upload does (4 GiB), on a route task 6 adds that is not handed its body whole. 10 seconds without a byte while a body arrives.
 - `/session` takes at most 1 KiB, all within the same 10 seconds as the headers.
 - 10 seconds without the client taking a byte while an answer is sent.
 - 16 connections at once, `Connection: close` on every answer. Dropping the host waits for a handler that is running and lets no other start, so no change runs once the host is let go of on an update. The drop wakes the accept thread by connecting to it; if that cannot end the thread within 10 seconds (no file descriptors, say), it says so on stderr and goes on, so `daemon.lock` is let go of and an update starts. Nothing the thread still holds can run, as the host is closed first. The control endpoint's drop is bound the same way, by the same helper.
 
-Another user of the computer can hold all 16 connections, each for up to 10 seconds, again and again, so the views stop answering while they do. They read and change nothing this way; noted, not closed.
+Another user of the computer can hold all 16 connections, each for up to 10 seconds, again and again, so the views stop answering while they do. They read and change nothing this way. A page whose launch code or check of the daemon is answered 503 meanwhile, or whose request gets no answer at all, ends its tab's session and is opened again from brain. Noted, not closed.
 
 ### Bind address: 127.0.0.1, a port the system picks
 
@@ -112,7 +112,7 @@ What `brain open` says, beyond the lines above: "brain's views are off: <why>"; 
 - **Host** must be exactly `127.0.0.1:<port>`, else 421 with no body. This stops DNS rebinding.
 - **Origin**, when sent, must be exactly `http://127.0.0.1:<port>`, else 403. `OPTIONS` is always 403 and no answer carries `Access-Control-Allow-*`. Untried in any browser: the real browser test that tries it in Chrome and Edge comes with task 4, and Firefox and Safari stay untried after that.
 - `/session` takes a launch code and nothing else; it is the only change without a session. `GET` never changes anything; every change is a `POST` with a session.
-- Every answer carries `Content-Security-Policy: default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store`.
+- Every answer carries `Content-Security-Policy: default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `Cross-Origin-Resource-Policy: same-origin`, `Cache-Control: no-store`.
 
 The view files (the shell page, `session.js`, each view's HTML, CSS and JavaScript) carry no data and are served without a session, so a bookmarked page can say what to do. They are built into the binary (`include_bytes!`), plain files with no build step or packages, loading nothing from off the computer.
 
@@ -122,7 +122,7 @@ A press is the user account asking, not proof of the person. It never stands in 
 
 ### The control endpoint
 
-`brain_platform::ipc` takes an endpoint name, and the launcher uses its own, `control`, beside `infer`, so a model server restart never takes the launcher down. The `infer` endpoint keeps its name and wire format, so older and newer releases still talk over it. Each endpoint's server removes only its own socket, and the private `/tmp` folder only when it is empty; `ipc::clear` takes the endpoint name.
+`brain_platform::ipc` takes an endpoint name, and the launcher uses its own, `control`, beside `infer`, so a model server restart never takes the launcher down. The `infer` endpoint keeps its name and wire format, so older and newer releases still talk over it. Each endpoint's server removes only its own socket, and with it the private `/tmp` folder once that is empty: a server whose socket is gone or is another's leaves the folder; `ipc::clear` takes the endpoint name.
 
 Messages, one JSON object each way:
 
@@ -210,7 +210,7 @@ The host writes only new names (`web/`, including `web/setup-view.json`), which 
 |---|---|
 | Listens on `127.0.0.1` alone | `the_web_host_listens_on_loopback_alone`; repo rule `no_listener_binds_anything_but_loopback` |
 | Host exact; Origin exact; no preflight or CORS | `a_request_for_another_host_is_refused`, `a_request_from_another_origin_is_refused`, `a_preflight_is_refused` |
-| No chunked body, no repeated Host, Origin or Content-Length, no control character left in a line | `a_chunked_body_is_refused`, `a_repeated_host_origin_or_length_is_refused`, `a_head_is_read_as_this_server_needs` |
+| No chunked body, no repeated Host, Origin or Content-Length, no control character left in the request line, nor an ASCII one but a tab in a header value | `a_chunked_body_is_refused`, `a_repeated_host_origin_or_length_is_refused`, `a_head_is_read_as_this_server_needs` |
 | A drop that cannot end its thread lets it go; no control endpoint, no web host; a late drop leaves the next server's pipe name or socket | `a_thread_that_does_not_end_is_let_go`, `with_no_control_endpoint_the_web_host_is_stopped_too`, `a_late_drop_leaves_the_next_servers_file` (every system) |
 | Checked from the headers, answered before the body | `a_refused_request_is_answered_before_its_body` |
 | Time and size limits, per route caps, connection cap | `a_get_with_a_body_is_refused`, `a_request_past_the_header_cap_is_refused`, `a_slow_header_is_dropped`, `a_stalled_body_is_dropped`, `a_dripped_session_body_is_dropped`, `a_body_past_its_routes_cap_is_refused`, `a_slow_reader_is_dropped`, `connections_past_the_cap_are_refused` |

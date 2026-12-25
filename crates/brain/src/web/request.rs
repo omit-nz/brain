@@ -1,7 +1,7 @@
 //! Reading one request's line and headers, and nothing a request does not need: `GET` and `POST`
 //! on a fixed path, a body only by `Content-Length`, one request a connection.
 
-use std::io::Read;
+use std::io::{ErrorKind, Read};
 use std::net::TcpStream;
 use std::time::Instant;
 
@@ -57,12 +57,15 @@ pub fn read_head(
     let (cap, cookie_cap) = (limits.header_bytes, limits.cookie_bytes);
     let mut buffer = Vec::new();
     let mut chunk = [0u8; 4096];
+    let mut sizes = Sizes::default();
     let end = loop {
-        if let Some(at) = find(&buffer, b"\r\n\r\n") {
-            break at;
+        // Only from three bytes before the new ones, where a blank line cut short can start.
+        let from = sizes.read.saturating_sub(3);
+        if let Some(at) = find(&buffer[from..], b"\r\n\r\n") {
+            break from + at;
         }
         // With no blank line in it yet, a head this long cannot end within the caps.
-        let (rest, cookies) = sizes(&buffer);
+        let (rest, cookies) = sizes.of(&buffer);
         if rest >= cap + 4 || cookies > cookie_cap {
             return Err(Refusal::Status(431));
         }
@@ -71,11 +74,12 @@ pub fn read_head(
             return Err(Refusal::Drop);
         }
         match stream.read(&mut chunk) {
+            Err(e) if e.kind() == ErrorKind::Interrupted => {}
             Ok(0) | Err(_) => return Err(Refusal::Drop),
             Ok(n) => buffer.extend_from_slice(&chunk[..n]),
         }
     };
-    let (rest, cookies) = sizes(&buffer[..end]);
+    let (rest, cookies) = Sizes::default().of(&buffer[..end]);
     if rest > cap || cookies > cookie_cap {
         return Err(Refusal::Status(431));
     }
@@ -88,27 +92,47 @@ pub fn read_head(
         .ok_or(Refusal::Status(400))
 }
 
-/// How many bytes of `head` are not in `Cookie` lines, and how many are. A cookie line is counted
-/// without its line break, which goes with the rest: so the same line counts the same whether or
-/// not its break, or the blank line after it, has arrived. A last line still arriving counts as a
-/// cookie while it could still be one.
-fn sizes(head: &[u8]) -> (usize, usize) {
-    const NAME: &[u8] = b"cookie:";
-    let mut cookies = 0;
-    let mut lines = head.split(|&b| b == b'\n').peekable();
-    while let Some(line) = lines.next() {
-        let last = lines.peek().is_none();
-        let start = &line[..line.len().min(NAME.len())];
-        let cookie = if last && line.len() < NAME.len() {
-            NAME[..start.len()].eq_ignore_ascii_case(start)
-        } else {
-            NAME.eq_ignore_ascii_case(start)
-        };
-        if cookie {
-            cookies += line.strip_suffix(b"\r").unwrap_or(line).len();
+/// What was counted of a head that is still arriving, so the next count starts at the new bytes.
+#[derive(Default)]
+struct Sizes {
+    /// The bytes counted so far.
+    read: usize,
+    /// Where the last line starts.
+    line: usize,
+    /// The bytes of the `Cookie` lines before it.
+    cookies: usize,
+}
+
+impl Sizes {
+    /// How many bytes of `head`, which starts with what was counted before, are not in `Cookie`
+    /// lines, and how many are. A cookie line is counted without its line break, which goes with
+    /// the rest: so the same line counts the same whether or not its break, or the blank line
+    /// after it, has arrived. A last line still arriving counts as a cookie while it could still
+    /// be one.
+    fn of(&mut self, head: &[u8]) -> (usize, usize) {
+        for (at, &byte) in head.iter().enumerate().skip(self.read) {
+            if byte == b'\n' {
+                self.cookies += cookie_bytes(&head[self.line..at], false);
+                self.line = at + 1;
+            }
         }
+        self.read = head.len();
+        let cookies = self.cookies + cookie_bytes(&head[self.line..], true);
+        (head.len() - cookies, cookies)
     }
-    (head.len() - cookies, cookies)
+}
+
+/// The bytes of `line` without its line break if it is a `Cookie` line, or is the last and could
+/// still be one, else 0.
+fn cookie_bytes(line: &[u8], last: bool) -> usize {
+    const NAME: &[u8] = b"cookie:";
+    let start = &line[..line.len().min(NAME.len())];
+    let name = if last { &NAME[..start.len()] } else { NAME };
+    if name.eq_ignore_ascii_case(start) {
+        line.strip_suffix(b"\r").unwrap_or(line).len()
+    } else {
+        0
+    }
 }
 
 fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
@@ -153,7 +177,9 @@ fn parse(text: &str) -> Option<Head> {
         if name.is_empty() || !name.bytes().all(|b| b.is_ascii_graphic()) {
             return None;
         }
-        if value.chars().any(|c| c.is_control() && c != '\t') {
+        // Only the ASCII ones, which can end a line or a value: another local server's cookie may
+        // hold U+0080 to U+009F, and must not refuse the request.
+        if value.chars().any(|c| c.is_ascii_control() && c != '\t') {
             return None;
         }
         let value = value.trim_matches([' ', '\t']).to_string();
@@ -173,8 +199,8 @@ fn parse(text: &str) -> Option<Head> {
     Some(head)
 }
 
-/// Reads the rest of a body of `length` bytes after `already`, each read within `idle` and, when
-/// `until` is given, all of it before then. `None` when the client stalls or leaves.
+/// Reads the rest of a body of `length` bytes after `already`, never `idle` without a byte and,
+/// when `until` is given, all of it before then. `None` when the client stalls or leaves.
 pub fn read_body(
     stream: &mut TcpStream,
     mut already: Vec<u8>,
@@ -185,18 +211,21 @@ pub fn read_body(
     let length = usize::try_from(length).ok()?;
     already.truncate(length);
     let mut chunk = [0u8; 16 * 1024];
+    let mut stalled = Instant::now() + idle;
     while already.len() < length {
-        let wait = match until {
-            Some(until) => idle.min(until.saturating_duration_since(Instant::now())),
-            None => idle,
-        };
+        let ends = until.map_or(stalled, |until| until.min(stalled));
+        let wait = ends.saturating_duration_since(Instant::now());
         if wait.is_zero() || stream.set_read_timeout(Some(wait)).is_err() {
             return None;
         }
         let want = chunk.len().min(length - already.len());
         match stream.read(&mut chunk[..want]) {
+            Err(e) if e.kind() == ErrorKind::Interrupted => {}
             Ok(0) | Err(_) => return None,
-            Ok(n) => already.extend_from_slice(&chunk[..n]),
+            Ok(n) => {
+                already.extend_from_slice(&chunk[..n]);
+                stalled = Instant::now() + idle;
+            }
         }
     }
     Some(already)
@@ -204,7 +233,33 @@ pub fn read_body(
 
 #[cfg(test)]
 mod tests {
-    use super::{Method, parse};
+    use super::{Method, Sizes, parse};
+
+    #[test]
+    fn a_head_is_counted_the_same_however_it_arrives() {
+        for (head, cookies) in [
+            (
+                "GET / HTTP/1.1\r\nCookie: a=1\r\nX-A: 1\r\ncOOKIE: b\r\n",
+                20,
+            ),
+            ("GET / HTTP/1.1\r\nCook\r\nCookie\r\nX-Cookie: a\r\n\r\n", 0),
+            // The last line may still become a cookie.
+            ("GET / HTTP/1.1\r\nCoo", 3),
+            ("GET / HTTP/1.1\r\nCookie: a=1\r", 11),
+        ] {
+            let head = head.as_bytes();
+            let want = (head.len() - cookies, cookies);
+            assert_eq!(Sizes::default().of(head), want);
+            let mut slow = Sizes::default();
+            for n in 0..head.len() {
+                slow.of(&head[..n]);
+                let mut twice = Sizes::default();
+                twice.of(&head[..n]);
+                assert_eq!(twice.of(head), want, "cut at {n}");
+            }
+            assert_eq!(slow.of(head), want, "a byte at a time");
+        }
+    }
 
     #[test]
     fn a_head_is_read_as_this_server_needs() {
@@ -226,6 +281,8 @@ mod tests {
             ["127.0.0.1:9"]
         );
         assert!(parse("GET / HTTP/1.1\r\nX-A: 1\t2").is_some());
+        // A control character that is not ASCII, as another server's cookie may hold.
+        assert!(parse("GET / HTTP/1.1\r\nCookie: a=\u{85}").is_some());
         assert_eq!(
             parse("GET / HTTP/1.1\r\nContent-Length: +1")
                 .unwrap()
@@ -243,6 +300,7 @@ mod tests {
             "GET /a?x\ny HTTP/1.1",
             "GET /a\r HTTP/1.1",
             "GET /a\t HTTP/1.1",
+            "GET /a\u{85} HTTP/1.1",
             "GET / HTTP/1.1\r\nX-A: 1\nOrigin: http://evil.example",
             "GET / HTTP/1.1\r\nX-A: 1\rOrigin: http://evil.example",
             "GET / HTTP/1.1\r\nX-A: 1\u{0}",

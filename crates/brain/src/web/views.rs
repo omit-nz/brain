@@ -120,13 +120,16 @@ fn launch(launcher: &Launcher, view: &str, file: bool) -> Value {
             launcher.store.keep_file(&id, path.clone());
             json!({ "port": port, "file": path, "id": id })
         }
-        // The views are on: this one open failed, and says where.
-        Err(e) => json!({
-            "failed": format!(
-                "its launch file could not be written in {}: {e}",
-                launcher.data.join(LAUNCH_DIR).display()
-            )
-        }),
+        // The views are on: this one open failed, and says where. Nobody has its code.
+        Err(e) => {
+            launcher.store.end(&id);
+            json!({
+                "failed": format!(
+                    "its launch file could not be written in {}: {e}",
+                    launcher.data.join(LAUNCH_DIR).display()
+                )
+            })
+        }
     }
 }
 

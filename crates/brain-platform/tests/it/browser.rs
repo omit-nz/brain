@@ -1,12 +1,11 @@
 //! Finding the default browser for `http`, with a planted data folder and `xdg-settings`, and
 //! opening a launch file through a stand-in browser.
 
-#![cfg(unix)]
+// The stand-in browser is read in a debug build only, and what a release build has left is Linux's.
+#![cfg(all(unix, any(debug_assertions, target_os = "linux")))]
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::time::{Duration, Instant};
 
 fn script(path: &Path, body: &str) -> PathBuf {
     std::fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
@@ -14,78 +13,92 @@ fn script(path: &Path, body: &str) -> PathBuf {
     path.to_path_buf()
 }
 
-/// When run by `open_in_a_child`, opens the file this variable names and says how it went.
-const CHILD_FILE: &str = "BRAIN_TEST_OPEN_FILE";
+/// A release build reads no `BRAIN_BROWSER`, so these would ask the real browser.
+#[cfg(debug_assertions)]
+mod stand_in {
+    use std::path::Path;
+    use std::process::Command;
+    use std::time::{Duration, Instant};
 
-#[test]
-fn open_as_a_child() {
-    let Some(file) = std::env::var_os(CHILD_FILE) else {
-        return;
-    };
-    match brain_platform::browser::open(Path::new(&file)) {
-        Ok(()) => println!("open: ok"),
-        Err(e) => println!("open: {e}"),
+    use super::script;
+
+    /// When run by `open_in_a_child`, opens the file this variable names and says how it went.
+    const CHILD_FILE: &str = "BRAIN_TEST_OPEN_FILE";
+
+    #[test]
+    fn open_as_a_child() {
+        let Some(file) = std::env::var_os(CHILD_FILE) else {
+            return;
+        };
+        match brain_platform::browser::open(Path::new(&file)) {
+            Ok(()) => println!("open: ok"),
+            Err(e) => println!("open: {e}"),
+        }
     }
-}
 
-/// Runs `open` in a copy of this test binary with `browser` as its `BRAIN_BROWSER`, capturing its
-/// output as an agent's shell would. Gives what `open` said and how long the copy's streams
-/// stayed open.
-fn open_in_a_child(browser: &Path, file: &Path) -> (String, Duration) {
-    let started = Instant::now();
-    let out = Command::new(std::env::current_exe().unwrap())
-        .args(["browser::open_as_a_child", "--exact", "--nocapture"])
-        .env("BRAIN_BROWSER", browser)
-        .env(CHILD_FILE, file)
-        .output()
-        .unwrap();
-    let took = started.elapsed();
-    let said = String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .find_map(|l| l.strip_prefix("open: ").map(str::to_string))
-        .unwrap_or_else(|| panic!("open said nothing: {out:?}"));
-    (said, took)
-}
+    /// Runs `open` in a copy of this test binary with `browser` as its `BRAIN_BROWSER`, capturing its
+    /// output as an agent's shell would. Gives what `open` said and how long the copy's streams
+    /// stayed open.
+    fn open_in_a_child(browser: &Path, file: &Path) -> (String, Duration) {
+        let started = Instant::now();
+        let out = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "browser::stand_in::open_as_a_child",
+                "--exact",
+                "--nocapture",
+            ])
+            .env("BRAIN_BROWSER", browser)
+            .env(CHILD_FILE, file)
+            .output()
+            .unwrap();
+        let took = started.elapsed();
+        let said = String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .find_map(|l| l.strip_prefix("open: ").map(str::to_string))
+            .unwrap_or_else(|| panic!("open said nothing: {out:?}"));
+        (said, took)
+    }
 
-#[test]
-fn the_browser_holds_none_of_the_callers_streams() {
-    let root = tempfile::tempdir().unwrap();
-    // A browser that starts and stays: the opener returns, its process lives on.
-    let browser = script(&root.path().join("browser"), "sleep 5 &");
-    let (said, took) = open_in_a_child(&browser, &root.path().join("open-x.html"));
-    assert_eq!(said, "ok");
-    assert!(took < Duration::from_secs(3), "the caller waited {took:?}");
-}
+    #[test]
+    fn the_browser_holds_none_of_the_callers_streams() {
+        let root = tempfile::tempdir().unwrap();
+        // A browser that starts and stays: the opener returns, its process lives on.
+        let browser = script(&root.path().join("browser"), "sleep 5 &");
+        let (said, took) = open_in_a_child(&browser, &root.path().join("open-x.html"));
+        assert_eq!(said, "ok");
+        assert!(took < Duration::from_secs(3), "the caller waited {took:?}");
+    }
 
-#[test]
-fn open_gives_the_browser_the_launch_file_alone() {
-    let root = tempfile::tempdir().unwrap();
-    let args = root.path().join("args");
-    let browser = script(
-        &root.path().join("browser"),
-        &format!("printf '%s\\n' \"$@\" > '{}'", args.display()),
-    );
-    let file = root.path().join("open-x.html");
-    let (said, _) = open_in_a_child(&browser, &file);
-    assert_eq!(said, "ok");
-    assert_eq!(
-        std::fs::read_to_string(&args).unwrap(),
-        format!("{}\n", file.display())
-    );
-}
+    #[test]
+    fn open_gives_the_browser_the_launch_file_alone() {
+        let root = tempfile::tempdir().unwrap();
+        let args = root.path().join("args");
+        let browser = script(
+            &root.path().join("browser"),
+            &format!("printf '%s\\n' \"$@\" > '{}'", args.display()),
+        );
+        let file = root.path().join("open-x.html");
+        let (said, _) = open_in_a_child(&browser, &file);
+        assert_eq!(said, "ok");
+        assert_eq!(
+            std::fs::read_to_string(&args).unwrap(),
+            format!("{}\n", file.display())
+        );
+    }
 
-#[test]
-fn a_browser_that_fails_is_reported() {
-    let root = tempfile::tempdir().unwrap();
-    let browser = script(&root.path().join("browser"), "exit 1");
-    let (said, _) = open_in_a_child(&browser, &root.path().join("open-x.html"));
-    let expected = format!("could not open your browser: {} failed", browser.display());
-    assert!(said.starts_with(&expected), "{said}");
-    // A browser that is not there names itself.
-    let missing = root.path().join("no-browser");
-    let (said, _) = open_in_a_child(&missing, &root.path().join("open-x.html"));
-    let expected = format!("could not open your browser: {}: ", missing.display());
-    assert!(said.starts_with(&expected), "{said}");
+    #[test]
+    fn a_browser_that_fails_is_reported() {
+        let root = tempfile::tempdir().unwrap();
+        let browser = script(&root.path().join("browser"), "exit 1");
+        let (said, _) = open_in_a_child(&browser, &root.path().join("open-x.html"));
+        let expected = format!("could not open your browser: {} failed", browser.display());
+        assert!(said.starts_with(&expected), "{said}");
+        // A browser that is not there names itself.
+        let missing = root.path().join("no-browser");
+        let (said, _) = open_in_a_child(&missing, &root.path().join("open-x.html"));
+        let expected = format!("could not open your browser: {}: ", missing.display());
+        assert!(said.starts_with(&expected), "{said}");
+    }
 }
 
 #[cfg(target_os = "linux")]

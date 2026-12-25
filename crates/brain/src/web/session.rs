@@ -167,7 +167,7 @@ impl Store {
     }
 
     /// Ends the code named `id` and removes its file, if it is unspent, whatever the clock says.
-    fn end(&self, id: &str) {
+    pub(super) fn end(&self, id: &str) {
         let mut held = self.held();
         let Some(at) = held
             .codes

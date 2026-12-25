@@ -61,7 +61,7 @@ impl Default for Limits {
 pub const BODY_CAP: u64 = 1024 * 1024;
 
 /// Sent with every answer: no page of brain's can be framed, load from elsewhere, be sniffed as
-/// another type, send its address on, or be kept.
+/// another type, send its address on, be loaded by a page from elsewhere, or be kept.
 const SECURITY: &[(&str, &str)] = &[
     (
         "Content-Security-Policy",
@@ -70,6 +70,7 @@ const SECURITY: &[(&str, &str)] = &[
     ("X-Frame-Options", "DENY"),
     ("X-Content-Type-Options", "nosniff"),
     ("Referrer-Policy", "no-referrer"),
+    ("Cross-Origin-Resource-Policy", "same-origin"),
     ("Cache-Control", "no-store"),
 ];
 
