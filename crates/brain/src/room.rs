@@ -2,7 +2,7 @@
 //! its UTC second and title so the folder lists in posting order. Each reader keeps the set of
 //! posts it has been shown in brain's data folder, never in the vault, so it never syncs.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -10,8 +10,12 @@ use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
+use brain_index::{Named, overtakers};
 pub(crate) use brain_note::SLIP_OF;
-use brain_note::{COPY_OF, Frontmatter, MAX_NOTE_BYTES, POSTED, Split, Vault, rel_key, text_of};
+use brain_note::{
+    COPY_OF, Frontmatter, MAX_NOTE_BYTES, POSTED, SUPERSEDES, Split, Vault, posted_at, posted_day,
+    rel_key, supersedes_of, text_of,
+};
 use brain_platform::fs::{
     Lock, Privacy, create_dir_private, create_new, is_folder, is_link, write_atomic,
     write_atomic_unsynced,
@@ -153,7 +157,7 @@ fn first_line(text: &str) -> String {
 /// addressee reads when that is not `room` (see `asks`). An addressee that has read nothing for
 /// `asks::LIVE` refuses the whole post before anything is written: nobody would see it. A copy
 /// that cannot be made leaves the post posted and is named in `failed`, so a retry never posts
-/// twice.
+/// twice. The post and its copies say they supersede the post `replaces` names.
 #[allow(clippy::too_many_arguments)]
 pub fn post(
     vault: &Vault,
@@ -166,10 +170,12 @@ pub fn post(
     text: &str,
     title: Option<&str>,
     kind: Option<Kind>,
+    replaces: Option<&str>,
 ) -> anyhow::Result<Posted> {
     // A post that could never be written is refused as such, before anyone is looked up.
     check_room(room)?;
     check_author(author, me)?;
+    let replaces = replaces.map(|id| replaced(vault, room, id)).transpose()?;
     let mut homes: Vec<String> = Vec::new();
     let names = asks::addressees(text, me);
     let askers = open_askers(vault, room, author, me, now);
@@ -219,7 +225,11 @@ pub fn post(
             }
         }
     }
-    let own: Vec<(&str, &str)> = kind.map(|k| (Kind::KEY, k.name())).into_iter().collect();
+    let own: Vec<(&str, &str)> = kind
+        .map(|k| (Kind::KEY, k.name()))
+        .into_iter()
+        .chain(replaces.as_deref().map(|id| (SUPERSEDES, id)))
+        .collect();
     let mut posted = write(vault, guard, room, author, now, text, title, &own)?;
     let id = posted.id.to_string();
     for home in homes {
@@ -246,6 +256,21 @@ pub fn post(
         }
     }
     Ok(posted)
+}
+
+/// The id `replaces` names, as brain writes one, which a post in `room` must have. The post's own
+/// is matched in any case but no other spelling, as `overtaken` will match it.
+pub(crate) fn replaced(vault: &Vault, room: &str, replaces: &str) -> anyhow::Result<String> {
+    let id = uuid::Uuid::parse_str(replaces)
+        .map_err(|_| anyhow::anyhow!("{replaces:?} is not a post's id"))?;
+    let id = id.to_string();
+    let held = post_names(vault, room)?
+        .iter()
+        .rev()
+        .filter_map(|file| read_post(vault, room, file).ok())
+        .any(|m| m.id.eq_ignore_ascii_case(&id));
+    anyhow::ensure!(held, "no post in {room} has the id {id}");
+    Ok(id)
 }
 
 /// Where the copy of a post in `room` goes for a reader with `readings`: the room it read last,
@@ -486,6 +511,12 @@ thread_local! {
     pub(crate) static LISTINGS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Posts read on this thread, so a test can count them.
+    static READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The post file names in `room`, in posting order: plain `.md` files not starting with `.`, so
 /// a writer's temporary file is never read half written, and holding no control character, so
 /// each is one line of a seen set. A missing room holds none.
@@ -535,6 +566,7 @@ fn order(name: &str) -> (&str, u64) {
     }
 }
 
+#[derive(Clone)]
 pub struct Message {
     pub id: String,
     pub room: String,
@@ -555,6 +587,8 @@ pub struct Message {
     pub kind: Option<Kind>,
     /// For a post that was held for a time, and its copies: the held post's id.
     pub scheduled_id: Option<String>,
+    /// What the post says it supersedes, as written, one name to a line.
+    pub supersedes: Option<String>,
 }
 
 impl Message {
@@ -573,6 +607,7 @@ impl Message {
     }
 }
 
+#[derive(Clone)]
 pub struct Post {
     pub file: String,
     pub rel: String,
@@ -593,6 +628,8 @@ pub const READ_DEFAULT: usize = 10;
 /// A post as its frontmatter says; one written without frontmatter (by hand, in a notes app) is
 /// its text, its time read from its file name and its title its first line.
 fn read_post(vault: &Vault, room: &str, file: &str) -> Result<Message, String> {
+    #[cfg(test)]
+    READS.with(|n| n.set(n.get() + 1));
     let text = vault
         .read(&folder(room).join(file))
         .map_err(|why| why.describe())?;
@@ -625,6 +662,10 @@ fn read_post(vault: &Vault, room: &str, file: &str) -> Result<Message, String> {
         slip_of: Some((get(SLIP_OF), get(OWES))).filter(|(s, _)| !s.is_empty()),
         kind: Kind::named(&get(Kind::KEY)),
         scheduled_id: Some(get(crate::scheduled::SCHEDULED_ID)).filter(|s| !s.is_empty()),
+        supersedes: match &split.fm {
+            Ok(Some(fm)) => supersedes_of(fm),
+            _ => None,
+        },
     })
 }
 
@@ -869,7 +910,7 @@ pub fn read_last(vault: &Vault, room: &str, last: usize) -> anyhow::Result<Page>
     );
     let names = post_names(vault, room)?;
     let more = names.len().saturating_sub(last);
-    let posts = names
+    let posts: Vec<Post> = names
         .iter()
         .skip(more)
         .map(|file| Post {
@@ -881,23 +922,46 @@ pub fn read_last(vault: &Vault, room: &str, last: usize) -> anyhow::Result<Page>
     Ok(Page { posts, more })
 }
 
+/// Which of `posts` another of them supersedes, as search marks notes: the path of each with the
+/// id of the one that does, or its path when it has none. Give it only the posts that are shown,
+/// so no mark names one that is not.
+pub fn overtaken<'a>(posts: &[&'a Post]) -> HashMap<&'a str, String> {
+    let named: Vec<Named> = posts
+        .iter()
+        .filter_map(|p| {
+            let m = p.read.as_ref().ok()?;
+            Some(Named {
+                path: p.rel.clone(),
+                id: Some(m.id.clone()).filter(|id| !id.is_empty()),
+                said: posted_day(&m.posted),
+                corrects: None,
+                supersedes: m.supersedes.clone(),
+                seen: true,
+                file_ns: m
+                    .posted
+                    .parse::<Timestamp>()
+                    .ok()
+                    .and_then(|t| i64::try_from(t.as_nanosecond()).ok())
+                    .unwrap_or(0),
+            })
+        })
+        .collect();
+    let marks = overtakers(&named);
+    posts
+        .iter()
+        .filter_map(|p| {
+            let over = *marks.get(p.rel.as_str())?;
+            let id = named.iter().find(|o| o.path == over)?.id.clone();
+            Some((p.rel.as_str(), id.unwrap_or_else(|| over.to_string())))
+        })
+        .collect()
+}
+
 pub struct RoomInfo {
     pub name: String,
     /// How many posts it holds and the newest one's time (RFC 3339, read from its file name),
     /// or why its folder cannot be read.
     pub posts: Result<(usize, Option<String>), String>,
-}
-
-/// When a post named `20261126T080000Z-...` was posted.
-pub(crate) fn posted_at(file: &str) -> Option<Timestamp> {
-    let t = file.get(..16)?;
-    let zoned = jiff::fmt::strtime::parse("%Y%m%dT%H%M%SZ", t)
-        .ok()?
-        .to_datetime()
-        .ok()?
-        .to_zoned(jiff::tz::TimeZone::UTC)
-        .ok()?;
-    Some(zoned.timestamp())
 }
 
 /// `20261126T080000Z-...` as `2026-11-26T08:00:00Z`.
@@ -1180,6 +1244,20 @@ mod tests {
             authors(&v, data.path(), "me", only_y),
             (vec!["y".to_string()], 0)
         );
+    }
+
+    /// What is replaced is most often recent, and a room only grows.
+    #[test]
+    fn a_replaced_post_is_looked_for_from_the_newest() {
+        let (_d, v) = vault();
+        for i in 0..5 {
+            say(&v, "x", &format!("x {i}"));
+        }
+        let newest = post_names(&v, "r").unwrap().pop().unwrap();
+        let id = read_post(&v, "r", &newest).unwrap().id;
+        let before = READS.with(|n| n.get());
+        assert_eq!(replaced(&v, "r", &id).unwrap(), id);
+        assert_eq!(READS.with(|n| n.get()) - before, 1);
     }
 
     #[test]

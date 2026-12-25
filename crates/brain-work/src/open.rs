@@ -1,0 +1,270 @@
+//! What is open, and one node with what hangs off it, read from current rows.
+
+use rusqlite::{Connection, OptionalExtension, Row, params};
+
+/// The open nodes, oldest moved first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenList {
+    pub nodes: Vec<OpenNode>,
+    pub oldest_moved: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenNode {
+    pub id: String,
+    pub version: i64,
+    pub owner: String,
+    pub title: String,
+    pub state: String,
+    pub blocker_class: Option<String>,
+    /// The blocking node's id for the three node classes, else a reason.
+    pub blocker_ref: String,
+    /// The blocking node's state, `None` when `blocker_ref` is a reason.
+    pub blocker_state: Option<String>,
+    pub waits_on: Option<WaitsOn>,
+    /// The newest move, or when the node was made if it never moved.
+    pub last_moved: i64,
+    pub past_date: bool,
+    pub follow_up_at: Option<i64>,
+    pub follow_up_scheduled: bool,
+    pub follow_up_due: bool,
+}
+
+/// Whose post in which room closes the node.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WaitsOn {
+    pub room: String,
+    pub author: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NodeView {
+    pub node: OpenNode,
+    pub tier: String,
+    pub target: String,
+    pub target_date: Option<i64>,
+    pub due: Option<i64>,
+    pub done_check: String,
+    /// Every edge into or out of the node.
+    pub edges: Vec<Edge>,
+    /// What the node serves, and what that serves, nearest first and each once.
+    pub chain: Vec<ChainNode>,
+}
+
+/// `title` and `state` are those of the other end.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Edge {
+    pub kind: String,
+    pub from: String,
+    pub to: String,
+    pub title: String,
+    pub state: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChainNode {
+    pub id: String,
+    pub title: String,
+    pub state: String,
+}
+
+/// A node as `open_node` and then `show` read it, at the time `?1`.
+const NODE: &str = "
+    SELECT n.id, n.version, n.owner, n.title, n.state, n.blocker_class, n.blocker_ref,
+           b.state AS blocker_state, c.room, c.author,
+           coalesce((SELECT max(at) FROM work_moves WHERE node = n.id), n.created_at) AS last_moved,
+           coalesce(n.target_date < ?1, 0) AS past_date,
+           n.follow_up_at, n.follow_up_post <> '' AS follow_up_scheduled,
+           coalesce(n.follow_up_at <= ?1, 0) AS follow_up_due,
+           n.tier, n.target, n.target_date, n.due, n.done_check
+      FROM work_nodes n
+      LEFT JOIN work_nodes b ON b.id = n.blocker_ref
+           AND n.blocker_class IN ('owner_decision', 'external_wait', 'dependency')
+      LEFT JOIN work_clears c ON c.node = n.id";
+
+fn open_node(r: &Row) -> rusqlite::Result<OpenNode> {
+    let room: Option<String> = r.get("room")?;
+    let waits_on = match room {
+        Some(room) => Some(WaitsOn {
+            room,
+            author: r.get("author")?,
+        }),
+        None => None,
+    };
+    Ok(OpenNode {
+        id: r.get("id")?,
+        version: r.get("version")?,
+        owner: r.get("owner")?,
+        title: r.get("title")?,
+        state: r.get("state")?,
+        blocker_class: r.get("blocker_class")?,
+        blocker_ref: r.get("blocker_ref")?,
+        blocker_state: r.get("blocker_state")?,
+        waits_on,
+        last_moved: r.get("last_moved")?,
+        past_date: r.get("past_date")?,
+        follow_up_at: r.get("follow_up_at")?,
+        follow_up_scheduled: r.get("follow_up_scheduled")?,
+        follow_up_due: r.get("follow_up_due")?,
+    })
+}
+
+/// Named so a test can ask how it is read. An owner is `?2`, compared plainly: with an `OR` for
+/// everyone's the index would be scanned and not searched.
+fn open_sql(owned: bool) -> String {
+    let owner = if owned { "AND n.owner = ?2" } else { "" };
+    format!(
+        "{NODE} WHERE n.state NOT IN ('done', 'dropped') {owner}
+         ORDER BY last_moved, n.id"
+    )
+}
+
+/// Every node of `owner`, or of everyone, that is neither done nor dropped.
+pub fn open_for(conn: &Connection, owner: Option<&str>, now_ms: i64) -> anyhow::Result<OpenList> {
+    let mut open = conn.prepare(&open_sql(owner.is_some()))?;
+    let nodes = match owner {
+        Some(owner) => open.query_map(params![now_ms, owner], open_node)?,
+        None => open.query_map([now_ms], open_node)?,
+    }
+    .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(OpenList {
+        oldest_moved: nodes.first().map(|n| n.last_moved),
+        nodes,
+    })
+}
+
+/// One node in any state, `None` when there is none by that id. Its edges and chain are of the
+/// same moment as the node.
+pub fn show(conn: &Connection, id: &str, now_ms: i64) -> anyhow::Result<Option<NodeView>> {
+    conn.execute_batch("SAVEPOINT work_show")?;
+    let view = view(conn, id, now_ms);
+    let released = conn.execute_batch("RELEASE work_show");
+    let view = view?;
+    released?;
+    Ok(view)
+}
+
+fn view(conn: &Connection, id: &str, now_ms: i64) -> rusqlite::Result<Option<NodeView>> {
+    let found = conn
+        .query_row(
+            &format!("{NODE} WHERE n.id = ?2"),
+            params![now_ms, id],
+            |r| {
+                Ok(NodeView {
+                    node: open_node(r)?,
+                    tier: r.get("tier")?,
+                    target: r.get("target")?,
+                    target_date: r.get("target_date")?,
+                    due: r.get("due")?,
+                    done_check: r.get("done_check")?,
+                    edges: Vec::new(),
+                    chain: Vec::new(),
+                })
+            },
+        )
+        .optional()?;
+    let Some(mut view) = found else {
+        return Ok(None);
+    };
+    view.edges = edges(conn, id)?;
+    view.chain = chain(conn, id)?;
+    Ok(Some(view))
+}
+
+fn edges(conn: &Connection, id: &str) -> rusqlite::Result<Vec<Edge>> {
+    conn.prepare(
+        "SELECT e.kind, e.from_node, e.to_node, o.title, o.state
+           FROM work_edges e
+           JOIN work_nodes o ON o.id = iif(e.from_node = ?1, e.to_node, e.from_node)
+          WHERE e.from_node = ?1 OR e.to_node = ?1
+          ORDER BY e.id",
+    )?
+    .query_map([id], |r| {
+        Ok(Edge {
+            kind: r.get(0)?,
+            from: r.get(1)?,
+            to: r.get(2)?,
+            title: r.get(3)?,
+            state: r.get(4)?,
+        })
+    })?
+    .collect()
+}
+
+fn chain(conn: &Connection, id: &str) -> rusqlite::Result<Vec<ChainNode>> {
+    let mut up = conn.prepare(
+        "SELECT o.id, o.title, o.state
+           FROM work_edges e JOIN work_nodes o ON o.id = e.to_node
+          WHERE e.from_node = ?1 AND e.kind = 'serves'
+          ORDER BY e.id",
+    )?;
+    let mut chain: Vec<ChainNode> = Vec::new();
+    let mut from = id.to_string();
+    // Each node found is followed in turn, so the list is in order of distance.
+    for next in 0.. {
+        let served = up.query_map([&from], |r| {
+            Ok(ChainNode {
+                id: r.get(0)?,
+                title: r.get(1)?,
+                state: r.get(2)?,
+            })
+        })?;
+        for node in served {
+            let node = node?;
+            if node.id != id && !chain.iter().any(|n| n.id == node.id) {
+                chain.push(node);
+            }
+        }
+        match chain.get(next) {
+            Some(node) => from.clone_from(&node.id),
+            None => break,
+        }
+    }
+    Ok(chain)
+}
+
+#[cfg(test)]
+mod tests {
+    use brain_index::db::{self, Durability};
+
+    use super::*;
+    use crate::BRAIN_WORK_MIGRATIONS;
+
+    fn plan(conn: &Connection, sql: &str, params: impl rusqlite::Params) -> Vec<String> {
+        conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+            .unwrap()
+            .query_map(params, |r| r.get("detail"))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    }
+
+    /// Closed nodes only grow in number, and the open list is read again and again.
+    #[test]
+    fn open_nodes_are_read_without_the_closed_ones() {
+        let data = tempfile::tempdir().unwrap();
+        let brain = data.path().join("brain.db");
+        let conn = db::open(&brain, BRAIN_WORK_MIGRATIONS, Durability::Full).unwrap();
+        let everyone = plan(&conn, &open_sql(false), [1]);
+        let one = plan(&conn, &open_sql(true), params![1, "sam"]);
+        for (plan, read) in [
+            (everyone, "SCAN n USING INDEX work_nodes_open"),
+            (one, "SEARCH n USING INDEX work_nodes_open (owner=?)"),
+        ] {
+            assert!(plan.iter().any(|step| step == read), "{read}: {plan:?}");
+        }
+    }
+
+    /// An undo takes back the moves its batch added.
+    #[test]
+    fn the_moves_of_a_batch_are_found_by_an_index() {
+        let data = tempfile::tempdir().unwrap();
+        let brain = data.path().join("brain.db");
+        let conn = db::open(&brain, BRAIN_WORK_MIGRATIONS, Durability::Full).unwrap();
+        let plan = plan(&conn, "SELECT id FROM work_moves WHERE batch = ?1", ["b"]);
+        assert_eq!(
+            plan,
+            ["SEARCH work_moves USING INDEX work_moves_batch (batch=?)"]
+        );
+    }
+}

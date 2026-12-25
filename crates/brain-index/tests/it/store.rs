@@ -237,6 +237,16 @@ fn told(path: &Path) -> Vec<Vec<Value>> {
             "SELECT id, person, scope, source, state, at, evidence_key FROM person_facts
              ORDER BY id",
         ),
+        (
+            "batches",
+            "SELECT id, seq, writer_kind, writer, at, label, request, undoes FROM batches
+             ORDER BY seq",
+        ),
+        (
+            "changes",
+            "SELECT id, batch, record_kind, record, verb, version, before, after FROM changes
+             ORDER BY id",
+        ),
     ];
     let mut out = Vec::new();
     for (table, q) in queries {
@@ -305,6 +315,13 @@ fn every_released_store_upgrades_with_what_it_was_told() {
         drop(db::open(&data.join(files::BRAIN), &losing, Durability::Full).unwrap())
     });
     assert!(!kept, "a migration that clears owners is caught");
+    let logged = fixtures.iter().find(|f| f.ends_with("7.sql")).unwrap();
+    let kept = keeps_what_it_was_told(logged, |data| {
+        let conn = Connection::open(data.join(files::BRAIN)).unwrap();
+        conn.execute("UPDATE changes SET version = NULL", [])
+            .unwrap();
+    });
+    assert!(!kept, "a migration that clears logged versions is caught");
 }
 
 /// A store the slice before this one made has a `callers` table with no `tool` in it.
@@ -404,6 +421,7 @@ fn fresh_brain_db_and_cache_db_apply_all_namespaces_without_meta_collision() {
             ("store", "0004_narrow_indexes"),
             ("store", "0005_floors_callers_stamps"),
             ("store", "0006_callers_tool"),
+            ("store", "0007_batches"),
         ])
     );
     assert_eq!(
@@ -424,7 +442,9 @@ fn fresh_brain_db_and_cache_db_apply_all_namespaces_without_meta_collision() {
             "activity_counts",
             "activity_meta",
             "activity_sends",
+            "batches",
             "callers",
+            "changes",
             "confirmed_words",
             "floor_paths",
             "floor_seen",
@@ -3095,10 +3115,9 @@ fn scrub_skips_symlinks_inside_legacy_archive_and_copies() {
 
     for data in [data.path(), linked_archive.path()] {
         assert_eq!(targets(data), Vec::<(String, bool)>::new());
-        assert_eq!(
-            scrub::confirmed_words(data, &[target]).unwrap(),
-            scrub::ScrubOutcome::default()
-        );
+        // What a link leads to is not looked at, so the scrub says it is not done.
+        let why = scrub::confirmed_words(data, &[target]).unwrap_err();
+        assert!(why.to_string().contains("is a link"), "{why}");
     }
     assert!(matches!(
         db::open_plain_for_scrub(&legacy.join("linked.db")).unwrap(),
