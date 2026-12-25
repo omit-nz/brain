@@ -241,6 +241,8 @@ if [ -z "${CI_YML:-}" ]; then
         if: matrix.os == 'ubuntu-24.04'/" \
     's/^      - run: cargo nextest run -p brain --locked --features team-sync .*/&\
           -E "test(#sync*)"/' \
+    's/^      - run: cargo nextest run -p brain --locked --features team-sync .*/&\
+      - run: cargo nextest run -p brain --locked/' \
     "s/^      - run: cargo nextest run -p brain --locked --features team-sync .*/&\\
         env:\\
           A: b\\
