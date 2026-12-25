@@ -2,9 +2,9 @@
 //! each date. Each post is the caller's to make. The caller asks first whether an owed one was
 //! made (`owed`), then looks, then posts what of each is `still` so.
 
-use rusqlite::{Connection, Row};
+use rusqlite::{Connection, Row, TransactionBehavior, params};
+use uuid::Uuid;
 
-use crate::applier;
 use crate::store::Work;
 
 /// A post not known to be made.
@@ -51,7 +51,7 @@ fn late_node(r: &Row) -> rusqlite::Result<LateNode> {
 }
 
 /// The dates passed by `now_ms` that no post tells of, longest past first.
-pub(crate) fn untold(conn: &Connection, now_ms: i64) -> rusqlite::Result<Vec<LateNode>> {
+fn untold(conn: &Connection, now_ms: i64) -> rusqlite::Result<Vec<LateNode>> {
     conn.prepare(&format!(
         "SELECT * FROM ({PASSED}) p
           WHERE NOT EXISTS (SELECT 1 FROM work_late t WHERE t.node = p.node AND t.date = p.date)
@@ -62,12 +62,12 @@ pub(crate) fn untold(conn: &Connection, now_ms: i64) -> rusqlite::Result<Vec<Lat
 }
 
 /// What the post `id` tells of that is still so at `now_ms`.
-pub(crate) fn told_by(conn: &Connection, id: &str, now_ms: i64) -> rusqlite::Result<Vec<LateNode>> {
+fn told_by(conn: &Connection, id: &str, now_ms: i64) -> rusqlite::Result<Vec<LateNode>> {
     conn.prepare(&format!(
         "SELECT p.* FROM ({PASSED}) p JOIN work_late t ON t.node = p.node AND t.date = p.date
           WHERE t.post = ?2 ORDER BY p.date, p.node"
     ))?
-    .query_map(rusqlite::params![now_ms, id], late_node)?
+    .query_map(params![now_ms, id], late_node)?
     .collect()
 }
 
@@ -87,14 +87,84 @@ pub fn owed(work: &Work) -> rusqlite::Result<Vec<Owed>> {
 
 /// Writes down one post in `room` for all the dates passed by `now_ms` that none tells of. What is
 /// owed in another room, named before, is told in this one. Gives each node left out for a listed
-/// name, with why.
+/// name, with why. It takes no write lock when there is nothing to write.
 pub fn look(work: &mut Work, room: &str, now_ms: i64) -> anyhow::Result<Vec<(String, String)>> {
-    applier::owe_late(work, room, now_ms)
+    let Work { conn, names } = work;
+    // A list that cannot be read is said once here, not once for each node.
+    names.refuse(&[room])?;
+    let elsewhere = "posted_at IS NULL AND room <> ?1";
+    let left = format!("SELECT 1 FROM work_late_posts WHERE {elsewhere}");
+    let sift = |untold: Vec<LateNode>| {
+        let (mut told, mut refused) = (Vec::new(), Vec::new());
+        for node in untold {
+            // One owner's name must not keep the others from being told.
+            match names.refuse(&[&node.owner]) {
+                Ok(()) => told.push(node),
+                Err(why) => refused.push((node.node, format!("{why:#}"))),
+            }
+        }
+        (told, refused)
+    };
+    let (told, refused) = sift(untold(conn, now_ms)?);
+    if told.is_empty() && !conn.prepare(&left)?.exists([room])? {
+        return Ok(refused);
+    }
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    tx.execute(
+        &format!(
+            "DELETE FROM work_late
+              WHERE post IN (SELECT id FROM work_late_posts WHERE {elsewhere})"
+        ),
+        [room],
+    )?;
+    tx.execute(
+        &format!("DELETE FROM work_late_posts WHERE {elsewhere}"),
+        [room],
+    )?;
+    let (told, refused) = sift(untold(&tx, now_ms)?);
+    if !told.is_empty() {
+        let post = Uuid::now_v7().to_string();
+        tx.execute(
+            "INSERT INTO work_late_posts(id, room, at) VALUES (?1, ?2, ?3)",
+            params![post, room, now_ms],
+        )?;
+        for node in told {
+            tx.execute(
+                "INSERT INTO work_late(node, date, post) VALUES (?1, ?2, ?3)",
+                params![node.node, node.date, post],
+            )?;
+        }
+    }
+    tx.commit()?;
+    Ok(refused)
 }
 
-/// What the owed post `id` tells of, longest past first. What is no longer so is let go before this
-/// is given, so the post says all it is kept as telling; with nothing left, the post goes too. Ask
-/// just before each post.
+/// What the owed post `id` tells of, longest past first. What is no longer so, or has an owner
+/// listed since, is let go before this is given, so the post says all it is kept as telling; with
+/// nothing left, the post goes too. Ask just before each post.
 pub fn still(work: &mut Work, id: &str, now_ms: i64) -> anyhow::Result<Vec<LateNode>> {
-    applier::let_go_late(work, id, now_ms)
+    let Work { conn, names } = work;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let mut nodes = told_by(&tx, id, now_ms)?;
+    nodes.retain(|n| names.refuse(&[&n.owner]).is_ok());
+    let kept = serde_json::to_string(&nodes.iter().map(|n| (&n.node, n.date)).collect::<Vec<_>>())?;
+    tx.execute(
+        "DELETE FROM work_late WHERE post = ?1
+            AND (node, date) NOT IN (SELECT value ->> 0, value ->> 1 FROM json_each(?2))",
+        [id, &kept],
+    )?;
+    if nodes.is_empty() {
+        tx.execute("DELETE FROM work_late_posts WHERE id = ?1", [id])?;
+    }
+    tx.commit()?;
+    Ok(nodes)
+}
+
+/// Records that the post `id` is made.
+pub fn set_late_posted(work: &Work, id: &str, now_ms: i64) -> rusqlite::Result<()> {
+    work.conn.execute(
+        "UPDATE work_late_posts SET posted_at = ?2 WHERE id = ?1",
+        params![id, now_ms],
+    )?;
+    Ok(())
 }
