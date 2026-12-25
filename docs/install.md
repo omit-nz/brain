@@ -39,13 +39,11 @@ On Windows (x86_64), in PowerShell:
 
 Name the version, as in the line above. It checks the archive against `SHA256SUMS` and the brain inside it checks the release signature, then the install folder goes on your user PATH. Open a new PowerShell window afterwards. It needs Windows 10 version 1803 or later on an x64 computer; close brain and any window open in its install folder before updating. Releases after 0.11.0 carry the Microsoft Visual C++ runtime brain needs; for 0.11.0 and earlier, install [the runtime](https://aka.ms/vs/17/release/vc_redist.x64.exe) first.
 
-On a Mac or Linux, if the terminal says `command not found`, type `~/.local/bin/brain` in place of `brain`.
-
 Then `brain update` moves you to each new release once its signature checks. [docs/release.md](release.md) says what is trusted and when, and [SECURITY.md](../SECURITY.md) answers the questions a security review asks.
 
 ## Connect your AI
 
-Install and set up brain first (above), then pick your app.
+Install and set up brain first (above), then pick your app. On a Mac or Linux, if the terminal says `command not found`, type `~/.local/bin/brain` in place of `brain`.
 
 ### Claude Desktop
 
