@@ -1243,6 +1243,16 @@ fn a_restored_copy_never_turns_the_assistant_on() {
         .execute("VACUUM INTO ?1", [copy.to_str().unwrap()])
         .unwrap();
     h.run(&["money", "assistant", "off"]);
+    // The record brought back is off without this too, since the lost one is gone.
+    let copied: String = rusqlite::Connection::open(&copy)
+        .unwrap()
+        .query_row(
+            "SELECT value FROM money_settings WHERE key = 'assistant'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(copied, "off");
     for end in ["", "-wal", "-shm"] {
         let _ = fs::remove_file(format!("{}{end}", store.display()));
     }
@@ -1262,59 +1272,73 @@ fn a_restored_copy_never_turns_the_assistant_on() {
     assert_eq!(money_tool(&mut m), None);
 }
 
-/// The record lost and set aside, with money and the assistant as `lost` has them there, and a
-/// daily copy that says both are on: what `brain index` brings back.
-fn brought_back(lost: &str) -> rusqlite::Connection {
+/// What is left of a lost record.
+enum Lost {
+    /// Set aside, once this was run on it.
+    Told(&'static str),
+    /// Set aside, and no database.
+    Unreadable,
+    Gone,
+}
+
+/// `h` with its record lost and brought back by `brain index` from a daily copy of it as it is
+/// here, with the copy of the fences beside the words whole or that file `cache` lost too.
+fn brought_back(h: Home, lost: Lost, cache: bool) -> Home {
     use brain_index::files;
-    let h = on();
     let data = h.home.path().join("data");
     let copies = data.join(files::BRAIN_COPIES);
     fs::create_dir_all(&copies).unwrap();
     let copy = copies.join("1.2026-11-30.db");
     sql(&h, &format!("VACUUM INTO '{}'", copy.display()));
+    let told = if let Lost::Told(sql) = lost { sql } else { "" };
     let store = rusqlite::Connection::open(h.store_db()).unwrap();
     store
         .execute_batch(&format!(
             "INSERT INTO settings(key, value) VALUES ('hours', 'off');
              INSERT INTO session_skips(folder) VALUES ('/work/shed');
-             {lost}
+             {told}
              PRAGMA wal_checkpoint(TRUNCATE);"
         ))
         .unwrap();
     drop(store);
     let aside = data.join(format!("{}.unreadable-1700000000", files::BRAIN));
-    fs::rename(h.store_db(), aside).unwrap();
-    for end in ["-wal", "-shm"] {
-        let _ = fs::remove_file(format!("{}{end}", h.store_db().display()));
+    match lost {
+        Lost::Told(_) => fs::rename(h.store_db(), aside).unwrap(),
+        Lost::Unreadable => fs::write(aside, "not a database ".repeat(400)).unwrap(),
+        Lost::Gone => {}
+    }
+    let lose = |file: &Path| {
+        for end in ["", "-wal", "-shm"] {
+            let _ = fs::remove_file(format!("{}{end}", file.display()));
+        }
+    };
+    lose(&h.store_db());
+    if !cache {
+        lose(&data.join(files::CACHE));
     }
     let out = h.brain().args(["index"]).output().unwrap();
     let said = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success() && said.contains("restored"), "{said}");
-    // Out of the home, which goes with this function.
-    let kept = rusqlite::Connection::open_in_memory().unwrap();
-    kept.execute("ATTACH ?1 AS store", [h.store_db().to_str().unwrap()])
-        .unwrap();
-    kept.execute_batch(
-        "CREATE TABLE said AS SELECT key, value FROM store.money_settings
-         UNION ALL SELECT key, value FROM store.settings
-         UNION ALL SELECT 'skips', folder FROM store.session_skips
-         UNION ALL SELECT key, value FROM store.session_meta WHERE key = 'paused';
-         DETACH store;",
-    )
-    .unwrap();
-    kept
+    h
 }
 
-/// What the record brought back says of `key`.
-fn says(kept: &rusqlite::Connection, key: &str) -> Vec<String> {
-    let mut st = kept
-        .prepare("SELECT value FROM said WHERE key = ?1")
+/// What the record of `h` says of `key`.
+fn says(h: &Home, key: &str) -> Vec<String> {
+    let conn = rusqlite::Connection::open(h.store_db()).unwrap();
+    let mut st = conn
+        .prepare(
+            "SELECT value FROM (SELECT key, value FROM money_settings
+             UNION ALL SELECT key, value FROM settings
+             UNION ALL SELECT 'skips', folder FROM session_skips
+             UNION ALL SELECT key, value FROM session_meta WHERE key = 'paused')
+             WHERE key = ?1",
+        )
         .unwrap();
     let rows = st.query_map([key], |r| r.get(0)).unwrap();
     rows.collect::<Result<_, _>>().unwrap()
 }
 
-/// An off the lost record held holds in the one brought back from a copy the off did not reach:
+/// An off in the lost record holds in the one brought back from a copy that says on:
 /// money's with the assistant's, and the assistant's alone. With no off there, a yes stays.
 #[test]
 fn a_lost_off_is_in_the_record_brought_back() {
@@ -1331,8 +1355,9 @@ fn a_lost_off_is_in_the_record_brought_back() {
             "off",
         ),
         ("DELETE FROM money_settings;", "on", "on"),
+        ("", "on", "on"),
     ] {
-        let kept = brought_back(lost);
+        let kept = brought_back(on(), Lost::Told(lost), true);
         assert_eq!(says(&kept, "money"), [money], "{lost}");
         assert_eq!(says(&kept, "assistant"), [assistant], "{lost}");
         assert_eq!(says(&kept, "hours"), ["off"], "{lost}");
@@ -1340,13 +1365,101 @@ fn a_lost_off_is_in_the_record_brought_back() {
     }
 }
 
+/// Where the lost record does not say whether money was on, money and the assistant come back off,
+/// though the copy says on and past sessions have a whole copy of their fences.
+#[test]
+fn money_comes_back_off_where_the_lost_record_does_not_say() {
+    let off = || vec!["off".to_string()];
+    let mut still_on = Vec::new();
+    for (lost, case) in [
+        (
+            Lost::Told("DROP TABLE money_settings; CREATE TABLE money_settings(other TEXT);"),
+            "its table does not read",
+        ),
+        (Lost::Unreadable, "it does not read"),
+        (Lost::Gone, "it is gone"),
+    ] {
+        let kept = brought_back(on(), lost, true);
+        // The copy of the fences beside the words was whole, so nothing is paused.
+        assert_eq!(says(&kept, "paused"), Vec::<String>::new(), "{case}");
+        if (says(&kept, "money"), says(&kept, "assistant")) != (off(), off()) {
+            still_on.push(case);
+        }
+    }
+    assert_eq!(still_on, Vec::<&str>::new());
+    let kept = brought_back(on(), Lost::Told(""), true);
+    assert_eq!(says(&kept, "money"), ["on"]);
+    assert_eq!(says(&kept, "assistant"), ["on"]);
+}
+
+/// How often status, and a session's start, say that money is off, each asked twice.
+fn told(h: &Home) -> (usize, usize) {
+    let said = |text: String| text.matches("Money is off:").count();
+    let status = (0..2).map(|_| said(h.run(&["status"]))).sum();
+    let start = || {
+        let hook = json!({"cwd": h.vault.path(), "session_id": "s", "source": "startup"});
+        let out = h
+            .brain()
+            .args(["hook", "session-start"])
+            .write_stdin(hook.to_string())
+            .output()
+            .unwrap();
+        said(String::from_utf8(out.stdout).unwrap())
+    };
+    (status, start() + start())
+}
+
+/// Money that comes back off is said once at each door.
+#[test]
+fn money_brought_back_off_is_said_once_at_each_door() {
+    let h = brought_back(on(), Lost::Gone, true);
+    assert_eq!(told(&h), (1, 1));
+}
+
+/// Nothing is said where no yes ended: money that was never on, or was off, and a lost record
+/// that reads whole.
+#[test]
+fn money_that_did_not_change_is_not_said() {
+    let never = Home::new();
+    never.init();
+    let off = on();
+    sql(&off, "UPDATE money_settings SET value = 'off'");
+    for (h, lost) in [
+        (never, Lost::Gone),
+        (off, Lost::Unreadable),
+        (on(), Lost::Told("")),
+    ] {
+        assert_eq!(told(&brought_back(h, lost, true)), (0, 0));
+    }
+}
+
+/// A yes takes the notice back at a door that has not said it, and what was imported is there.
+#[cfg(unix)]
+#[test]
+fn a_new_yes_takes_the_notice_back() {
+    use crate::clients::window::stub;
+    let h = on();
+    assert!(import(&h).status.success());
+    let h = brought_back(h, Lost::Gone, true);
+    assert_eq!(amounts(&h).len(), 5);
+    let yes = stub(&h, 0, 0);
+    let out = h
+        .brain()
+        .args(["money", "on"])
+        .env("BRAIN_TEST_DIALOG", &yes)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(told(&h), (0, 0));
+}
+
 /// A lost record from before money has no table of it, and still gives the rest whole.
 #[test]
 fn a_lost_record_from_before_money_gives_the_rest_whole() {
-    let kept = brought_back(
-        "DROP TABLE money_settings; DROP TABLE money_transactions; DROP TABLE money_layouts;
-         DROP TABLE money_rules; DELETE FROM schema_migrations WHERE namespace = 'money';",
-    );
+    let before = "DROP TABLE money_settings; DROP TABLE money_transactions;
+                  DROP TABLE money_layouts; DROP TABLE money_rules;
+                  DELETE FROM schema_migrations WHERE namespace = 'money';";
+    let kept = brought_back(on(), Lost::Told(before), true);
     assert_eq!(says(&kept, "hours"), ["off"]);
     assert_eq!(says(&kept, "skips"), ["/work/shed"]);
     assert_eq!(says(&kept, "paused"), Vec::<String>::new());

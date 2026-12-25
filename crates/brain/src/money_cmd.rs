@@ -5,6 +5,7 @@
 use std::path::Path;
 
 use anyhow::{Context, bail};
+use brain_index::store::{MONEY_RESTORED, Store};
 use brain_money::{Amount, FEWEST, Folded, Mapping, Money, Pending, Switch};
 use brain_platform::dialog::{self, Answer, Ask};
 use brain_platform::dirs::Dirs;
@@ -54,6 +55,8 @@ pub fn on(dirs: &Dirs) -> anyhow::Result<String> {
         return Ok(UNCHANGED.into());
     }
     money.set_switch(true)?;
+    // A door that has not said yet that money waits for this yes no longer needs to.
+    Store::open(&dirs.data)?.withdraw(MONEY_RESTORED)?;
     on(&money)
 }
 

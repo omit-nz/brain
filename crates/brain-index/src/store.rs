@@ -36,6 +36,8 @@ pub const MOVED: &str = "moved";
 pub const DOUBT: &str = "doubt";
 /// The notice that brain lost its record of hours and brought it back from a copy or anew.
 pub const HOURS_RESTORED: &str = "hours_restored";
+/// The notice that money is off in a record brought back, and asks for its yes again.
+pub const MONEY_RESTORED: &str = "money_restored";
 /// The notice that the upgrade could not read a file of an earlier release and set it aside.
 pub const LEGACY_UNREADABLE: &str = "legacy_unreadable";
 /// The notice that an earlier release ran again after the upgrade, and what it wrote was kept
@@ -46,11 +48,12 @@ pub const LEGACY_WRITTEN: &str = "legacy_written";
 /// answers it.
 pub const FENCE_LOSS: &str = "fence_loss";
 /// Every notice there is, in the order a door says them.
-pub const NOTICES: [&str; 7] = [
+pub const NOTICES: [&str; 8] = [
     SILENT_SHARED,
     MOVED,
     DOUBT,
     HOURS_RESTORED,
+    MONEY_RESTORED,
     LEGACY_UNREADABLE,
     LEGACY_WRITTEN,
     FENCE_LOSS,

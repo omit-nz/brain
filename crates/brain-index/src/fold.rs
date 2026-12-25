@@ -1259,7 +1259,8 @@ fn not_taken(data: &Path, brain: &Connection) -> rusqlite::Result<Vec<(String, b
 
 /// What a `brain.db` brought back from `copy_day` does before anything reads it: nothing is
 /// shared, the days it never saw are written down, and the fences a set aside `brain.db` and the
-/// copy beside the words still hold go back in. With neither of them whole, it is `shut`.
+/// copy beside the words still hold go back in. With no lost record that reads whole, money is
+/// off; with that copy not whole either, it is `shut`.
 pub(crate) fn fail_closed(
     data: &Path,
     conn: &Connection,
@@ -1310,6 +1311,25 @@ fn union_lost(data: &Path, into: &Connection) -> anyhow::Result<bool> {
         }
     }
     let mut whole = !lost.is_empty() && !lost.contains(&false);
+    // Money has no copy beside the words: with no lost record read whole, it waits for its yes.
+    if !whole && db::has_table(into, MONEY)? {
+        let ended: Vec<String> = into
+            .prepare(&format!(
+                "UPDATE {MONEY} SET value = 'off' WHERE value = 'on' RETURNING key"
+            ))?
+            .query_map([], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        if ended.iter().any(|key| key == "money") {
+            store::raise_anew(
+                into,
+                store::MONEY_RESTORED,
+                "Money is off: brain lost its record and brought back an older copy, so it asks \
+                 you again. What you had imported is kept as that copy has it; import later files \
+                 again. To turn money on, ask your AI to run `brain money on`; a window on your \
+                 screen asks you to say yes.",
+            )?;
+        }
+    }
     let cache = data.join(files::CACHE);
     let (read, all) = salvage(&cache, |f| f.mirror.map(str::to_string))?;
     put(into, read)?;
