@@ -397,6 +397,8 @@ fn a_removed_room_stays_removed() {
     assert!(!vault(&h).join("rooms/ops").exists());
     let said = d.stderr().matches("its room is gone").count();
     assert_eq!(said, 1, "{}", d.stderr());
+    let listed = ok(&h, &["room", "scheduled"]);
+    assert!(listed.contains("(its room is gone)"), "{listed}");
 }
 
 #[test]
@@ -425,6 +427,11 @@ fn another_vault_leaves_it_held() {
         || held(&h) == [format!("{first}.json")],
         || d.stderr(),
     );
+    let said = d.stderr();
+    let waits = format!("held post {first} waits for vault ");
+    assert_eq!(said.matches(&waits).count(), 1, "{said}");
+    let listed = ok(&h, &["room", "scheduled"]);
+    assert!(listed.contains("(waits for vault "), "{listed}");
 }
 
 /// `witness` for a daemon serving the vault at `root`.
@@ -601,6 +608,18 @@ fn a_held_file_that_cannot_be_read_stops_nothing() {
     fs::write(data(&h).join("room-scheduled/x.json"), "{").unwrap();
     let d = daemon_at(&h, DUE);
     wait_for_post(&h, &d, "squads", "pelicans");
+    witness(&h, &d, "a later look");
+    let said = d.stderr();
+    assert_eq!(
+        said.matches("held post x.json cannot be read").count(),
+        1,
+        "{said}"
+    );
+    let listed = ok(&h, &["room", "scheduled"]);
+    assert!(listed.contains("x.json  unreadable: "), "{listed}");
+    // Taken back by the name the list shows.
+    ok(&h, &["room", "cancel", "x.json"]);
+    assert_eq!(ok(&h, &["room", "scheduled"]), "nothing held\n");
 }
 
 #[test]
@@ -676,4 +695,31 @@ fn a_scheduled_post_answers_no_ask() {
         ],
     );
     assert_eq!(ana_owes(&h), 0);
+}
+
+#[test]
+fn held_posts_are_listed_soonest_first_and_cancelled_by_id() {
+    let h = home();
+    let later = hold(&h, "ops", "the kiln is hot", "2026-11-26T10:00:00Z");
+    let sooner = hold(&h, "squads", "the pelicans are fed", T1);
+    let listed = ok(&h, &["room", "scheduled"]);
+    let lines: Vec<&str> = listed.lines().collect();
+    assert_eq!(
+        lines,
+        [
+            format!("{sooner}  2026-11-26 09:00 +00:00  squads  ana  the pelicans are fed"),
+            format!("{later}  2026-11-26 10:00 +00:00  ops  ana  the kiln is hot"),
+        ]
+    );
+    let ops = ok(&h, &["room", "scheduled", "--room", "ops", "--json"]);
+    let ops: Value = serde_json::from_str(&ops).unwrap();
+    assert_eq!(ops.as_array().unwrap().len(), 1);
+    assert_eq!(ops[0]["id"], later.as_str());
+    assert_eq!(
+        ok(&h, &["room", "cancel", &sooner]),
+        format!("cancelled {sooner}\n")
+    );
+    assert_eq!(held(&h), [format!("{later}.json")]);
+    let again = brain_in(&h, UTC, T, &["room", "cancel", &sooner], &[]);
+    assert_eq!(again.status.code(), Some(1));
 }

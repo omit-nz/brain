@@ -170,6 +170,12 @@ impl Guard {
     }
 }
 
+impl brain_work::Names for Guard {
+    fn refuse(&self, said: &[&str]) -> anyhow::Result<()> {
+        self.check_listed(said)
+    }
+}
+
 /// The pattern of the list at `list`, or why it has none.
 fn names(list: &Path) -> Result<Regex, &'static str> {
     const UNREAD: &str = "is missing, empty or unreadable";

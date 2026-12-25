@@ -127,10 +127,10 @@ impl<'a> WorkApplier<'a> {
         }
     }
 
-    /// Refuses a listed name in anything a person or an agent worded that this write leaves on
-    /// `after`, or was given beside it. What a node held before is asked again: each write logs it
-    /// anew.
-    fn refuse_names(&self, after: &Value) -> Result<(), WriteError> {
+    /// Refuses a listed name in the words this write sets on a node, or was given beside it. Words
+    /// it leaves as they were are not asked: a name listed after they were written must not keep a
+    /// node from being finished or dropped.
+    fn refuse_names(&self, before: &Value, after: &Value) -> Result<(), WriteError> {
         let on_node = [
             "title",
             "owner",
@@ -141,17 +141,16 @@ impl<'a> WorkApplier<'a> {
             "waits_on_text",
             "work_kind",
         ]
-        .map(|k| &after[k]);
-        let waits_on = ["room", "author"].map(|k| &after["waits_on"][k]);
+        .map(|k| (&before[k], &after[k]));
+        let waits_on = ["room", "author"].map(|k| (&before["waits_on"][k], &after["waits_on"][k]));
         let said: Vec<&str> = (on_node.into_iter().chain(waits_on))
-            .filter_map(Value::as_str)
+            .filter(|(was, is)| was != is)
+            .filter_map(|(_, is)| is.as_str())
             .chain([self.given.evidence.as_str()])
             .collect();
-        self.refuse(&said)
-    }
-
-    fn refuse(&self, said: &[&str]) -> Result<(), WriteError> {
-        (self.names.refuse(said)).map_err(|why| WriteError::Refused(format!("{why:#}")))
+        self.names
+            .refuse(&said)
+            .map_err(|why| WriteError::Refused(format!("{why:#}")))
     }
 
     /// Refuses the verb on the node it was called on.
@@ -238,7 +237,7 @@ impl Applier for WorkApplier<'_> {
         let id = &change.record;
         let held = |body: &Option<String>| body.as_deref().map_or(Ok(Value::Null), parse);
         let (before, after) = (held(&change.before)?, held(&change.after)?);
-        self.refuse_names(&after)?;
+        self.refuse_names(&before, &after)?;
         if batch.undoes.is_none() && self.left.is_empty() {
             self.may(tx, change, &before)?;
         }
@@ -371,8 +370,9 @@ impl Applier for WorkApplier<'_> {
             && after["state"] == "active"
         {
             let room = before["follow_up_room"].as_str().unwrap_or_default();
-            // It may have been listed since the block, and the node as it is left does not hold it.
-            self.refuse(&[room])?;
+            // One listed since the block is not written again. The node is free all the same, and a
+            // wake with no room is said and not posted.
+            let room = self.names.refuse(&[room]).map_or("", |()| room);
             tx.execute(
                 "INSERT INTO work_wakes(id, node, blocker, kind, room, at, batch)
                  VALUES (?1, ?2, ?3, 'done', ?4, ?5, ?6)",

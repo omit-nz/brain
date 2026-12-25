@@ -140,6 +140,16 @@ pub fn open_for(conn: &Connection, owner: Option<&str>, now_ms: i64) -> anyhow::
     })
 }
 
+/// Whether a blocked node waits for the held post `post` to ask again about it.
+pub fn asked_by(conn: &Connection, post: &str) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM work_nodes
+                         WHERE state = 'blocked' AND follow_up_post = ?1)",
+        [post],
+        |r| r.get(0),
+    )
+}
+
 /// Who closed a node that is `done` or `dropped`, in words. No writer proves a person, so none
 /// reads as one. `None` while the node is open.
 pub fn closed_by(conn: &Connection, id: &str) -> rusqlite::Result<Option<String>> {
