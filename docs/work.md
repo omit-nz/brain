@@ -92,6 +92,9 @@ The daemon posts within about 30 seconds, and what it could not post it says onc
 tries again. A file it cannot use is said there too, and nothing is posted. A node whose owner is a
 name on your lists is left out.
 
+A `work.db` that comes back from a copy in `work-copies` does not know what was posted since that
+copy, by a wake or about a late node, so some of it can be posted a second time.
+
 ## Answers
 
 `await <node> --room <room> --author <name>` prints the line that answers the node:
