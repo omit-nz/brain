@@ -296,6 +296,81 @@ fn a_deleted_tagged_note_is_told_to_no_model() {
     assert_eq!(told(&idx), [OPEN]);
 }
 
+const GONE: &str = "---\nowner: riley\n---\nwords\n";
+
+/// The paths of the lost notes `idx` tells of.
+fn lost(idx: &Index) -> Vec<String> {
+    let told = idx.lost_told(now()).unwrap();
+    told.into_iter().map(|l| l.path).collect()
+}
+
+/// A file the pass sees and does not read may have come to be tagged, so what was read of it
+/// before says nothing: once its record is gone it is named to the person alone, however the file
+/// left the path it was read at.
+#[test]
+fn a_gone_note_the_pass_could_not_read_last_is_named_to_no_model() {
+    let tagged = "---\nowner: riley\n---\nwords #no-ai\n";
+    let large = format!("{tagged}{}", "words\n".repeat(400_000)).into_bytes();
+    let utf16: Vec<u8> = tagged.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let utf16 = [vec![0xff, 0xfe], utf16].concat();
+    for (name, bytes) in [("too large", large), ("not UTF-8", utf16)] {
+        // What happens to the file once its bytes are these, with a pass between or none.
+        for (renamed, seen_first) in [(true, true), (false, true), (true, false)] {
+            let case = format!("{name}, renamed {renamed}, seen first {seen_first}");
+            let f = Fixture::new();
+            f.put(HELD, GONE);
+            let mut idx = f.index();
+            f.pass(&mut idx);
+            // Written into the file that is there, so a rename of it is the same file.
+            fs::write(f.vault.path().join(HELD), &bytes).unwrap();
+            if seen_first {
+                f.pass(&mut idx);
+            }
+            let at = f.vault.path().join(HELD);
+            if renamed {
+                fs::rename(&at, f.vault.path().join("notes/renamed.md")).unwrap();
+            } else {
+                fs::remove_file(&at).unwrap();
+            }
+            f.pass(&mut idx);
+            f.pass(&mut idx);
+            assert_eq!(lost(&idx), [HELD], "{case}");
+            idx.as_model().unwrap();
+            assert_eq!(lost(&idx), Vec::<String>::new(), "{case}");
+        }
+    }
+}
+
+/// A verdict lost to a pass that could not read a note comes back with the next that can, though
+/// the file's size and time are as they were: gone after that, it is named to a model again.
+#[cfg(unix)]
+#[test]
+fn a_note_read_again_after_a_pass_could_not_is_judged_again() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    f.put(HELD, GONE);
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    let folder = f.vault.path().join("notes");
+    let mode = |bits| fs::set_permissions(&folder, fs::Permissions::from_mode(bits)).unwrap();
+    mode(0o000);
+    // Root lists any folder, so there this says nothing.
+    let shut = fs::read_dir(&folder).is_err();
+    if shut {
+        f.pass(&mut idx);
+    }
+    mode(0o755);
+    if !shut {
+        return;
+    }
+    f.pass(&mut idx);
+    fs::remove_file(f.vault.path().join(HELD)).unwrap();
+    f.pass(&mut idx);
+    f.pass(&mut idx);
+    idx.as_model().unwrap();
+    assert_eq!(lost(&idx), [HELD]);
+}
+
 /// Held back without being read where reading would not end, or would not tell.
 #[cfg(unix)]
 #[test]

@@ -70,13 +70,15 @@ struct Record {
     ids: Vec<Uuid>,
     /// The shared folder it was last shown shared under.
     shown: Option<String>,
+    /// Whether it holds what the filters matched in its bytes.
+    judged: bool,
 }
 
 /// Every record of one source, in rowid order, which `claim` breaks ties by. `NOT INDEXED`: the
 /// path index would filter nothing here and sort every record through a temporary file.
 const RECORDS_SQL: &str = "SELECT id, path, path_hashed, file_hash, words_hash, volume, file_id,
          birth_ns, here, missed, size, mtime_ns, line_owner, line_confirmed, line_review,
-         line_status, shown_under
+         line_status, shown_under, filters IS NOT NULL
      FROM store.notes NOT INDEXED WHERE source = ?1 ORDER BY rowid";
 
 /// The records of one source owed a purge. `NOT INDEXED`, as `RECORDS_SQL`.
@@ -276,6 +278,7 @@ impl Index {
             // W4.
             if let Some(i) = at
                 && rules_current
+                && records[i].judged
                 && records[i].size == size
                 && records[i].mtime_ns == mtime_ns
                 && indexed.contains(&(records[i].id.to_string(), key.clone()))
@@ -393,6 +396,20 @@ impl Index {
             .filter(|&i| !claimed.contains(&records[i].id) && records[i].here)
             .collect();
         let tx = self.conn.transaction()?;
+        // What the filters matched was read from bytes this pass did not take, so it says nothing
+        // of the file that is there now, at the record's path or, renamed, at another. The next
+        // read writes it again.
+        let unread: HashSet<FileId> = (out.skipped.iter())
+            .filter_map(|(path, _)| file_id(&vault.root.join(path)).ok().flatten())
+            .collect();
+        for (i, r) in records.iter().enumerate() {
+            if untouched.contains(&i) || r.file.is_some_and(|f| unread.contains(&f)) {
+                tx.execute(
+                    "UPDATE store.notes SET filters = NULL WHERE id = ?1 AND filters IS NOT NULL",
+                    [r.id.to_string()],
+                )?;
+            }
+        }
         for &i in &missed {
             let (rec, id) = (&records[i], records[i].id.to_string());
             if rec.missed {
@@ -766,6 +783,7 @@ impl Index {
                     lines: [r.get(12)?, r.get(13)?, r.get(14)?, r.get(15)?],
                     ids: Vec::new(),
                     shown: r.get(16)?,
+                    judged: r.get(17)?,
                 },
             ))
         })?;
