@@ -43,21 +43,22 @@ if [ -z "${GITLEAKS:-}" ]; then
   GITLEAKS=$("$(dirname "$0")/fetch-gitleaks.sh" "$stage")
 fi
 
-# scan <git log options>: --text reads a file git would call binary.
-found=0
-scan() {
-  "$GITLEAKS" git --redact --no-banner --no-color --ignore-gitleaks-allow --log-opts="$1 --text --full-history $commits" . 2>"$stage/log" || found=$?
-  cat "$stage/log" >&2
-  if grep -q ' ERR ' "$stage/log"; then
-    refuse "git could not read every commit it was asked for"
-  fi
-}
 # A merge commit is compared with git's own merge of its parents, so only what the merge itself changed is
 # read, not again what it brings in. A conflict settled by keeping one side's lines shows nothing: a leak
 # in them is reported at the commit that added it, which a range may leave out and the whole history does
-# not. git cannot do this for a merge of more than two, which is compared with its first parent.
+# not.
 # --topo-order: git log forgets the parents of a commit it has shown, and a merge shown after one of its own
 # ancestors, as dates alone can order them, would be compared without its merge base.
-scan "--max-parents=2 --diff-merges=remerge --topo-order"
-scan "--min-parents=3 --diff-merges=first-parent"
+# --text reads a file git would call binary. The top folder is named because .gitleaksignore is read there.
+found=0
+"$GITLEAKS" git --redact --no-banner --no-color --ignore-gitleaks-allow \
+  --log-opts="--diff-merges=remerge --topo-order --text --full-history $commits" \
+  "$(git rev-parse --show-toplevel)" 2>"$stage/log" || found=$?
+cat "$stage/log" >&2
+if grep -q ' ERR ' "$stage/log"; then
+  refuse "git could not read every commit it was asked for"
+fi
+# git makes no such merge of three or more, so what one of those changes itself was not read.
+[ "$(git rev-list --count --min-parents=3 "$commits")" = 0 ] \
+  || refuse "a merge of more than two parents cannot be read: merge them two at a time"
 exit "$found"

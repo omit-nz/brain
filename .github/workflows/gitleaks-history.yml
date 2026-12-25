@@ -17,7 +17,8 @@ on:
 permissions:
   contents: read
 
-# One scan at a time. A run that waits gives way to a newer one, which reads the same commits and more.
+# One scan at a time for each branch it is run on. A run that waits gives way to a newer one, which reads
+# the same commits and more.
 concurrency:
   group: gitleaks-history-${{ github.ref }}
   cancel-in-progress: false

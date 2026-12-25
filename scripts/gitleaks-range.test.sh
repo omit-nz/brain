@@ -38,8 +38,9 @@ git add readme.txt
 git commit -qm base
 base=$(git rev-parse HEAD)
 
-# check <name> <want: 0, nonzero or leak> <gitleaks.sh args...>
+# check <name> <want: 0, nonzero, leak or unread> <gitleaks.sh args...>
 # leak is a nonzero exit in the scanner's own words. A clean scan says "no leaks found", with no colon.
+# unread is a merge of three refused, with no leak laid to it.
 check() {
   local name=$1 want=$2 got=0 ok=1
   shift 2
@@ -47,6 +48,7 @@ check() {
   case $want in
     0) [ "$got" = 0 ] || ok=0 ;;
     leak) { [ "$got" != 0 ] && grep -qE 'leaks found: [1-9]' "$work/out"; } || ok=0 ;;
+    unread) { [ "$got" != 0 ] && grep -qF 'more than two parents' "$work/out" && ! grep -q 'leaks found: ' "$work/out"; } || ok=0 ;;
     *) [ "$got" != 0 ] || ok=0 ;;
   esac
   if [ "$ok" = 0 ]; then
@@ -156,7 +158,16 @@ fake_key >id.pem
 git add id.pem
 octopus=$(git commit-tree -p "$other" -p "$side" -p "$clean" -m "merge of three" "$(git write-tree)")
 git reset -q --hard
-both "a leak only a merge of three adds fails" leak "$base" "$octopus"
+both "a leak only a merge of three adds fails" unread "$base" "$octopus"
+back=$(git commit-tree -p "$leak" -p "$several" -p "$clean" -m "merge of three" "$leak^{tree}")
+check "a leak a merge of three puts back fails" unread "$several" "$back"
+# One that only brings in the leak main holds is refused as a merge of three, and main's leak is not laid to it.
+git checkout -q --detach "$clean"
+git merge -q --no-edit "$leak"
+git merge -q --no-edit "$other"
+brings=$(git commit-tree -p "$clean" -p "$leak" -p "$other" -m "merge of three" "HEAD^{tree}")
+check "a merge of three is not blamed for main's leak" unread "$leak" "$brings"
+check "a leak beside a merge of three is still found" leak "$base" "$brings"
 
 # A branch brought up to date with main: the leak main holds is not the branch's own.
 git checkout -q --detach "$clean"
@@ -170,6 +181,10 @@ git add .gitleaksignore
 git commit -qm "allow one finding"
 git merge -q --no-edit "$leak"
 both "an allowed finding stays allowed when a merge brings it in" 0 "$base" "$(git rev-parse HEAD)"
+mkdir sub
+cd sub
+check "an allowed finding stays allowed from a subfolder" 0 "$base" "$(git rev-parse HEAD)"
+cd "$repo"
 
 # A branch that parted while main held a leak, and keeps it in a merge with the main that took it out.
 git checkout -q --detach "$leak"
@@ -260,24 +275,50 @@ blob=$(git rev-parse "$several:readme.txt")
 rm -f ".git/objects/${blob:0:2}/${blob:2}"
 refuses "a commit whose file cannot be read" "git could not read" "$base" "$several"
 
-# The download is checked: another archive under the pinned address is neither unpacked nor run.
+# The download is checked: another archive under the pinned address is neither unpacked nor run, nor left
+# behind. A host the pinned release does not run on is told so before anything is fetched.
 mkdir "$work/stub" "$work/other"
 printf '#!/bin/sh\necho ran >"%s"\n' "$work/ran" >"$work/other/gitleaks"
 chmod +x "$work/other/gitleaks"
 tar -czf "$work/other.tgz" -C "$work/other" gitleaks
 cat >"$work/stub/curl" <<EOF
 #!/bin/sh
+echo "\$*" >"$work/asked"
 while [ \$# -gt 0 ]; do
   if [ "\$1" = -o ]; then cp "$work/other.tgz" "\$2"; fi
   shift
 done
 EOF
-chmod +x "$work/stub/curl"
+cat >"$work/stub/uname" <<'EOF'
+#!/bin/sh
+if [ "$1" = -s ]; then echo "${HOST% *}"; else echo "${HOST#* }"; fi
+EOF
+chmod +x "$work/stub/curl" "$work/stub/uname"
 cd "$repo"
 (
   unset GITLEAKS
+  export HOST
   PATH="$work/stub:$PATH"
+  for HOST in "Darwin arm64" "Linux aarch64"; do
+    refuses "a host the pinned release does not run on, $HOST" "set GITLEAKS" "$base" "$clean"
+  done
+  if [ -e "$work/asked" ]; then
+    echo "FAIL a release the host cannot run is fetched" >&2
+    failed=1
+  fi
+  HOST="Linux x86_64"
   refuses "an archive that is not the pinned one" "gitleaks.tgz has SHA-256" "$base" "$clean"
+  "$here/fetch-gitleaks.sh" "$work/kept" >/dev/null 2>&1 || true
+  if [ -e "$work/kept/gitleaks.tgz" ]; then
+    echo "FAIL an archive that is not the pinned one is left behind" >&2
+    failed=1
+  fi
+  for flag in '--connect-timeout 30' '--speed-limit 1000' '--speed-time 60'; do
+    if ! grep -qF -- "$flag" "$work/asked"; then
+      echo "FAIL a stalled download is not given up: no $flag" >&2
+      failed=1
+    fi
+  done
   exit "$failed"
 ) || failed=1
 if [ -e "$work/ran" ]; then

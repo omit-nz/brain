@@ -20,6 +20,11 @@ section() {
   awk -v top="$1:" -v key="  $2:" '{sub(/(^| +)#.*/, "")} /^[^ #]/{at=$0} /^ ? ?[^ #]/{on = at == top && $0 == key; next} on' "${3:-$ci}"
 }
 
+# under <top> <file>: the lines under that top-level key of the file. Comments are dropped.
+under() {
+  awk -v top="$1:" '{sub(/(^| +)#.*/, "")} /^[^ ]/{on = $0 == top; next} on' "$2"
+}
+
 # A draft runs Linux alone, and marking it ready is the event that runs the rest.
 grep -qxF '    types: [opened, synchronize, reopened, ready_for_review]' \
   <<<"$(section on pull_request)" \
@@ -145,14 +150,14 @@ scans() {
   for line in '          fetch-depth: 0' "$@"; do
     grep -qxF "$line" <<<"$body" || { echo "the gitleaks job of $file does not say: $line" >&2; exit 1; }
   done
-  if grep -vxF "$allowed" <<<"$body" | grep -E "^ +(- )?[\"']?(if|continue-on-error)[\"']? *:"; then
+  if grep -vxF "$allowed" <<<"$body" | grep -E "^ +(- )?[\"']?(if|needs|continue-on-error)[\"']? *:"; then
     echo "the gitleaks job of $file can pass without a scan" >&2
     exit 1
   fi
 }
 # shellcheck disable=SC2016
-scans "$ci" "$gitleaks_if" '          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}' \
-  '          HEAD: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}' \
+scans "$ci" "$gitleaks_if" "          BASE: \${{ github.event.merge_group.base_sha || 'HEAD^1' }}" \
+  "          HEAD: \${{ github.event.merge_group.head_sha || 'HEAD^2' }}" \
   '        run: scripts/gitleaks.sh "$BASE" "$HEAD"'
 scans "$history" '' '      - run: scripts/gitleaks.sh'
 # gitleaks.sh runs the scanner GITLEAKS names, so neither workflow names it or any setting of gitleaks's
@@ -174,11 +179,11 @@ done
   || { echo "the whole history is not scanned on every push to main" >&2; exit 1; }
 grep -qE "^    - cron: '[0-9]+ [0-9]+ \* \* \*'$" <<<"$(section on schedule "$history")" \
   || { echo "the whole history is not scanned nightly" >&2; exit 1; }
-grep -qx '  workflow_dispatch:' "$history" || { echo "the whole history cannot be scanned on demand" >&2; exit 1; }
+grep -qx '  workflow_dispatch:' <<<"$(under on "$history")" || { echo "the whole history cannot be scanned on demand" >&2; exit 1; }
 # A newer push does not stop a scan already running, or a busy main would never finish one.
 # shellcheck disable=SC2016
 for line in '  group: gitleaks-history-${{ github.ref }}' '  cancel-in-progress: false'; do
-  grep -qxF "$line" "$history" || { echo "history scans overlap, or a push stops one that is running: $line" >&2; exit 1; }
+  grep -qxF "$line" <<<"$(under concurrency "$history")" || { echo "history scans overlap, or a push stops one that is running: $line" >&2; exit 1; }
 done
 
 for job in test pkg wasm semver scripts repo gitleaks; do
@@ -194,7 +199,7 @@ grep -q "if: github.event_name == 'pull_request'" "$ci" || { echo "the title che
 grep -qx '    branches: \[main\]' <<<"$(section on push)" \
   || { echo "ci.yml runs on push to any branch, not main alone" >&2; exit 1; }
 # The rule itself: each planted way to lose a required check in the queue is refused.
-if [ -z "${CI_YML:-}" ]; then
+if [ -z "${CI_YML:-}${HISTORY_YML:-}" ]; then
   planted=$(mktemp)
   trap 'rm -f "$planted"' EXIT
   # A job's section longer than a pipe holds still passes: no check may stop reading early.
@@ -284,11 +289,12 @@ if [ -z "${CI_YML:-}" ]; then
     's/^      - name: gitleaks$/&\
         continue-on-error: true/' \
     's/^          fetch-depth: 0$/          fetch-depth: 2/' \
-    's/^          BASE: .*merge_group.base_sha }}$/          BASE: ${{ github.event.merge_group.base_sha }}/' \
-    's/^          BASE: .*merge_group.base_sha }}$/          BASE: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}/' \
-    's/^          HEAD: .*merge_group.head_sha }}$/          HEAD: ${{ github.event.pull_request.head.sha }}/' \
+    's/^          BASE: .*merge_group.base_sha .*/          BASE: ${{ github.event.merge_group.base_sha }}/' \
+    's/^          BASE: .*merge_group.base_sha .*/          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}/' \
+    's/^          BASE: .*merge_group.base_sha .*/          BASE: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}/' \
+    's/^          HEAD: .*merge_group.head_sha .*/          HEAD: ${{ github.event.pull_request.head.sha }}/' \
     's/^        run: scripts\/gitleaks.sh .*/& || true/' \
-    's/^          BASE: .*merge_group.base_sha }}$/&\
+    's/^          BASE: .*merge_group.base_sha .*/&\
           GITLEAKS: planted/' \
     's/^  gitleaks:$/&\
     env:\
@@ -325,7 +331,13 @@ if [ -z "${CI_YML:-}" ]; then
     if: false/' \
     "s/^  gitleaks:\$/&\\
     if: github.event_name != 'push'/" \
+    's/^  gitleaks:$/&\
+    needs: other/' \
     '/^  workflow_dispatch:$/d' \
+    '/^  workflow_dispatch:$/d; s/^jobs:$/env:\
+  workflow_dispatch:\
+&/' \
+    's/^concurrency:$/env:/' \
     '/^concurrency:$/,/cancel-in-progress/d' \
     's/^  cancel-in-progress: false$/  cancel-in-progress: true/' \
     's/^      - run: scripts\/gitleaks.sh$/&\
@@ -350,7 +362,7 @@ if [ -z "${CI_YML:-}" ]; then
     paths-ignore: [docs\/**]/'; do
     sed "$skips" "$history" >"$planted"
     ! cmp -s "$history" "$planted" || { echo "nothing to plant on: $skips" >&2; exit 1; }
-    if CI_YML="$ci" HISTORY_YML="$planted" bash scripts/ci-queue.test.sh >/dev/null 2>&1; then
+    if HISTORY_YML="$planted" bash scripts/ci-queue.test.sh >/dev/null 2>&1; then
       echo "a planted fault in the history scan passes: $skips" >&2
       exit 1
     fi
