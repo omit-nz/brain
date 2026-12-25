@@ -51,7 +51,18 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2
+      # main moves to the commit the queue tested, so a push asks what the queue's run said of this job
+      # and leaves out the tests that passed there. It is still what saves the caches. A pull request
+      # and the queue never ask, and test everything.
+      - id: queue
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: echo "proved=$(sh scripts/queue-proved.sh "$GITHUB_SHA" "test (${{ matrix.os }})")" >>"$GITHUB_OUTPUT"
+      # A push that has nothing to test and nothing to build does not run it.
+      - name: cargo-nextest
+        if: steps.queue.outputs.proved != 'true' || steps.rust.outputs.cache-hit != 'true'
+        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2
         with:
           tool: cargo-nextest
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -65,15 +76,9 @@ jobs:
       # Once and with retries, whatever the cache held: a test that finds no model fetches its own.
       - name: Models
         run: scripts/fetch-models.sh "$LL_MODELS_DIR"
-      # main moves to the commit the queue tested, so a push asks what the queue's run said of this job
-      # and leaves out the tests that passed there. It is still what saves the caches. A pull request
-      # and the queue never ask, and test everything.
-      - id: queue
-        if: github.event_name == 'push'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: echo "proved=$(sh scripts/queue-proved.sh "$GITHUB_SHA" "test (${{ matrix.os }})")" >>"$GITHUB_OUTPUT"
+      # The tests load it and no build reads it.
       - name: ONNX Runtime
+        if: steps.queue.outputs.proved != 'true'
         run: |
           case "${{ matrix.os }}" in
             macos-*) target=aarch64-apple-darwin ;;

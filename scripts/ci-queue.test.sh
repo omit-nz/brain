@@ -144,13 +144,16 @@ STEP
 )
 # The next step starts straight after it, so nothing is added to the command.
 [[ "$test_job" == *"$asks"$'\n      - '* ]] || { echo "the test job does not ask the queue the one way it may" >&2; exit 1; }
-if [ "$(grep -c 'proved=' "$ci")" != 1 ]; then
+# A line that is a comment and nothing else answers nothing. One after a command is still counted: whether
+# a # in a script starts a comment is not read here.
+if [ "$(grep -v '^ *#' "$ci" | grep -c 'proved=')" != 1 ]; then
   echo "something else answers for the queue" >&2
   exit 1
 fi
 # Each line of the job's steps as "<its step's condition> => <the line>", a blank line before each step.
 # The key may be quoted or spaced, and a condition that goes on over more lines is read whole. A step
 # whose keys are written any other way (a flow mapping, an anchor, an escape) is marked, to be refused.
+# An id below the step's own keys, an action's input or a script's line, is no step's id: marked as within.
 steps=$(section jobs test | awk '
   function close_step(  i) {
     if (n) print ""
@@ -168,6 +171,7 @@ steps=$(section jobs test | awk '
     sub(/ +$/, "", text)
     if (RSTART <= col) in_if = 0
     if (RSTART <= col && text !~ /^["\047]?[a-z-]+["\047]? *:( |$)/) text = "unread: " text
+    if (RSTART > col && text ~ /^["\047]?id["\047]? *:/) text = "within: " text
     if (RSTART == col && text ~ /^["\047]?if["\047]? *:/) {
       in_if = 1
       sub(/^[^:]*: */, "", text)
@@ -182,7 +186,7 @@ if grep -F ' => unread: ' <<<"$steps" >&2; then
 fi
 # An id is written plainly, and the two the conditions read are one step's each: the one that asks the
 # queue and the compile cache.
-ids=$(sed -nE "s/^.* => ([\"']?id[\"']? *:.*)$/\1/p" <<<"$steps")
+ids=$(awk '{text = substr($0, index($0, " => ") + 4)} text ~ /^["\047]?id["\047]? *:/ {print text}' <<<"$steps")
 if grep -vxE 'id: [a-z][a-z0-9_-]*' <<<"$ids" >&2 ||
   [ "$(grep -cxF 'id: queue' <<<"$ids")" != 1 ] || [ "$(grep -cxF 'id: rust' <<<"$ids")" != 1 ]; then
   echo "a step id is not plain, or queue or rust is not one step's id" >&2
@@ -202,6 +206,8 @@ unbuilt=$(awk '
 # must carry. A step that gains, loses or changes one, or a test that goes, is a difference.
 expected=$(cat <<'ROWS'
 github.event_name == 'push' => id: queue
+steps.queue.outputs.proved != 'true' || steps.rust.outputs.cache-hit != 'true' => name: cargo-nextest
+steps.queue.outputs.proved != 'true' => name: ONNX Runtime
 matrix.os == 'windows-2025' => name: Temporary files on D
 matrix.os == 'windows-2025' => name: Perl for OpenSSL
 steps.queue.outputs.proved == 'true' && steps.rust.outputs.cache-hit != 'true' => name: What the compile cache lacks
@@ -392,10 +398,21 @@ if [ -z "${CI_YML:-}" ]; then
 &/' \
     's/^        run: echo "proved=.*/&\
           ; printf "%s=true" proved >>"$GITHUB_OUTPUT"/' \
+    's/^      - run: cargo fmt --all --check$/      - if: github.actor != '"'"' => '"'"'\
+        id: queue\
+        run: |\
+          printf "%s=true" proved >>"$GITHUB_OUTPUT"\
+&/' \
+    's/^      - run: cargo fmt --all --check$/      - run: echo "proved=true" >>"$GITHUB_OUTPUT" # proved\
+&/' \
+    '/^      - name: ONNX Runtime$/{n;d;}' \
+    "/^      - name: ONNX Runtime\$/{n;s/!= 'true'/== 'true'/;}" \
+    '/^      - name: cargo-nextest$/{n;d;}' \
+    "/^      - name: cargo-nextest\$/{n;s/ || .*//;}" \
     's/^      - id: rust$/      - name: Compile cache/' \
     's/^      - id: rust$/      - id: cache/' \
-    '/^      - id: rust$/{N;s/.*\n  *uses/      - uses/;}; s/^      - uses: taiki-e/      - id: rust\
-        uses: taiki-e/' \
+    '/^      - id: rust$/{N;s/.*\n  *uses/      - uses/;}; s/^      - name: cargo-nextest$/      - id: rust\
+        name: cargo-nextest/' \
     's/^    if: .*outputs.meet != .*/  extra_2:\
 &/' \
     '/^  meet:$/{n;d;}; s/^  wasm:$/  extra_2:\
@@ -445,9 +462,17 @@ defaults:\
     # main alone/' \
     's/^jobs:$/jobs: # all/' \
     's/^  test:$/  test: # the tests/' \
-    's/^      - name: ONNX Runtime$/      # The tests load it.\
-      - id: ort\
-        name: ONNX Runtime/' \
+    's/^      - name: Models$/      # The tests load them.\
+      - id: models\
+        name: Models/' \
+    's/^          tool: cargo-nextest$/&\
+          id: The Runner/' \
+    's/^          lib=$(scripts\/fetch-ort.sh .*/&\
+          id: Not a step/' \
+    's/^      - run: cargo fmt --all --check$/&\
+      - run: echo " => id: The Runner"/' \
+    's/^      - id: queue$/      # It writes proved=true or proved=false.\
+&/' \
     "s/^      - if: matrix.os == 'ubuntu-24.04'\$/      - \"if\" : matrix.os == 'ubuntu-24.04'/" \
     's/^          "$HOME\/.local\/bin\/brain" --version$/&\
           target\/debug\/brain --version/' \

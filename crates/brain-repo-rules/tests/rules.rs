@@ -1872,12 +1872,15 @@ fn stages_the_model_before_the_tests(workflow: &str) -> Result<(), String> {
     let tested = steps
         .iter()
         .position(|s| {
-            // A --no-run line builds the tests and runs none.
+            // A command with --no-run builds the tests and runs none. It says so for itself alone, not
+            // for another on its line, nor from a comment.
             s["run"].as_str().is_some_and(|r| {
-                r.lines().any(|l| {
-                    (l.contains("cargo nextest run") || l.contains("cargo test"))
-                        && !l.contains("--no-run")
-                })
+                r.lines()
+                    .flat_map(|l| l.split(['&', '|', ';', '#']))
+                    .any(|c| {
+                        (c.contains("cargo nextest run") || c.contains("cargo test"))
+                            && !c.contains("--no-run")
+                    })
             })
         })
         .ok_or("the test job runs no tests")?;
@@ -1934,6 +1937,18 @@ fn the_test_job_stages_the_model_before_the_tests() {
         1,
     );
     assert_eq!(stages_the_model_before_the_tests(&built_first), Ok(()));
+    for run in [
+        "cargo nextest run --no-run && cargo test --workspace",
+        "cargo test --workspace; cargo nextest run --no-run",
+        "cargo test --workspace # not --no-run",
+    ] {
+        let step = format!("      - run: |\n          {run}\n{toolchain}");
+        let tested_first = workflow.replacen(toolchain, &step, 1);
+        assert!(
+            stages_the_model_before_the_tests(&tested_first).is_err(),
+            "{run} passed"
+        );
+    }
 }
 
 /// A saved cache is never saved again under its key, so the key is made from the files that pin

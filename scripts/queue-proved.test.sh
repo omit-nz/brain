@@ -13,7 +13,6 @@ cat >"$work/gh" <<'STUB'
 #!/bin/sh
 here=$(dirname "$0")
 path='' filter=''
-touch "$here/asked"
 while [ $# -gt 0 ]; do
   case $1 in
     repos/*) path=$1 ;;
@@ -21,11 +20,12 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
+echo "$path" >>"$here/asked"
 case $path in
   "repos/o/r/actions/workflows/ci.yml/runs?event=merge_group&head_sha=$ASKED_SHA&per_page=100")
     reply=$here/runs.json ;;
-  "repos/o/r/actions/runs/7/jobs?per_page=100") reply=$here/jobs.json ;;
-  "repos/o/r/actions/runs/8/jobs?per_page=100") reply=$here/jobs8.json ;;
+  "repos/o/r/actions/runs/7/jobs?filter=all&per_page=100") reply=$here/jobs.json ;;
+  "repos/o/r/actions/runs/8/jobs?filter=all&per_page=100") reply=$here/jobs8.json ;;
   *) exit 1 ;;
 esac
 jq -r "$filter" "$reply"
@@ -39,10 +39,16 @@ run() {
     path: ".github/workflows/ci.yml", head_branch: "gh-readonly-queue/main/pr-1-2",
     head_repository: {full_name: "o/r"}} | '"$2"
 }
-runs() { printf '%s\n' "$@" | jq -s '{workflow_runs: .}' >"$work/runs.json"; }
+runs() { printf '%s\n' "$@" | jq -s '{total_count: length, workflow_runs: .}' >"$work/runs.json"; }
 jobs() {
   jq -n --arg mac "$1" --arg linux "$2" '{jobs: [{name: "test (macos-15)", conclusion: $mac},
-    {name: "test (ubuntu-24.04)", conclusion: $linux}, {name: "meet", conclusion: "failure"}]}'
+    {name: "test (ubuntu-24.04)", conclusion: $linux}, {name: "meet", conclusion: "failure"}]}
+    | .jobs[].runner_name = "r" | .total_count = 3'
+}
+# attempts <conclusion:runner>...: every attempt at the macOS job, a runner left empty if it never got one.
+attempts() {
+  printf '%s\n' "$@" | jq -R 'split(":") | {name: "test (macos-15)", conclusion: .[0], runner_name: .[1]}' |
+    jq -s '{total_count: length, jobs: .}' >"$work/jobs.json"
 }
 # check <name> <true|false> [job] [sha] [repository]
 check() {
@@ -72,6 +78,13 @@ runs "$(run '"[7]"' .)"
 cd "$work/names"
 check "a run id that matches a file's name" false
 cd "$here"
+runs "$(run '"7/x"' .)"
+rm -f "$work/asked"
+check "a run id that is not a number" false
+! grep -q 7/x "$work/asked" || { echo "FAIL: GitHub was asked about a run that is no number"; failed=1; }
+runs "$(run 7 .)"
+jq '.total_count = 101' "$work/runs.json" >"$work/more" && mv "$work/more" "$work/runs.json"
+check "more queue runs than one page holds" false
 runs
 check "the queue never saw the commit" false
 for edit in '.event = "pull_request"' '.event = "push"' '.head_sha = "2"' \
@@ -88,13 +101,37 @@ for conclusion in skipped cancelled neutral ''; do
 done
 jobs '' success | jq '.jobs[0].conclusion = null' >"$work/jobs.json"
 check "a job that has not finished" false
+attempts failure:r success:r
+check "a failure that a rerun turned green" false
+attempts success:r failure:r
+check "a pass that a rerun turned red" false
+attempts cancelled:r success:r
+check "an attempt cancelled while it ran, beside a pass" false
+attempts cancelled: success:r
+check "a rerun that passed after no runner was acquired" true
+attempts failure: success:r
+check "a rerun that passed after a lost runner was called a failure" true
+attempts cancelled: cancelled:
+check "a job that never got a runner" false
+attempts success:r success:r
+check "a pass carried into a rerun of another job" true
+attempts success:r skipped:
+check "a pass beside a skipped job of the same name" false
+attempts success:r
+jq '.jobs += [.jobs[0] | .conclusion = null | .runner_name = ""] | .total_count = 2' "$work/jobs.json" >"$work/more"
+mv "$work/more" "$work/jobs.json"
+check "a pass beside an attempt still waiting" false
+jobs success success | jq '.total_count = 101' >"$work/jobs.json"
+check "more jobs than one page holds" false
 jobs success success >"$work/jobs.json"
 rm -f "$work/asked"
 check "no commit" false "test (macos-15)" ""
 check "a short commit id" false "test (macos-15)" 1111111
 check "a commit id that is not hex" false "test (macos-15)" "${sha%1}g"
 check "no job" false ""
-check "no repository" false "test (macos-15)" "$sha" ""
+for repository in '' r o/ /r o/r/s 'o/r?x' 'o/r x'; do
+  check "a repository that is '$repository'" false "test (macos-15)" "$sha" "$repository"
+done
 [ ! -e "$work/asked" ] || { echo "FAIL: GitHub was asked about nothing in particular"; failed=1; }
 rm "$work/jobs.json"
 check "a job list that cannot be read" false
