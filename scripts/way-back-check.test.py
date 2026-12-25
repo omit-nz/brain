@@ -56,6 +56,20 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as root:
     red("changed data/store.db, ['(tables)']", check.same, "an index", before, folder.files())
     sql("store.db", "DROP INDEX i")
     check.same("nothing", before, folder.files())
+    # The pipe's name is left out by its whole path; nothing like it is.
+    (folder.data / "infer.pipe").write_text("one")
+    check.same("nothing", before, folder.files())
+    (folder.data / "infer.pipe").write_text("two")
+    check.same("nothing", before, folder.files())
+    for near in ["data/infer.pipe.old", "data/infer-pipe", "data/rooms/infer.pipe", "config/infer.pipe"]:
+        path = folder.root / "brain" / near
+        path.parent.mkdir(exist_ok=True)
+        path.write_text("one")
+        held = folder.files()
+        red(f"added {near}", check.same, "it", before, held)
+        path.write_text("two")
+        red(f"changed {near}", check.same, "it", held, folder.files())
+        path.unlink()
     (folder.data / "other.json").write_text("{}")
     red("added data/other.json", check.same, "it", before, folder.files())
     (folder.data / "other.json").unlink()
