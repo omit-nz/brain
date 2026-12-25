@@ -12,6 +12,8 @@ Secrets (`secret`, behind the feature of that name) live in the system's own sto
 
 A line typed without being shown (`console::read_line_hidden`) puts the terminal back however the read ends; Ctrl-C ends it as an `Interrupted` error, not by stopping the process.
 
+`process::detach` starts a program with its standard streams on nothing, on Unix in a process group of its own.
+
 ## Outputs
 
 Its public API in `src/lib.rs`, for the crates above it; a change there is a change to each of them.

@@ -30,12 +30,28 @@ giving up after 300
     if gave up of the result then error number -128
 end run";
 
+/// `SCRIPT` with the yes button as the default, so Return says yes; the other button, a close and
+/// the give-up are still a no.
+const SCRIPT_YES_DEFAULT: &str = "on run argv
+    display dialog (item 2 of argv) with title (item 1 of argv) \
+buttons {(item 4 of argv), (item 3 of argv)} default button (item 3 of argv) \
+cancel button (item 4 of argv) giving up after 300
+    if gave up of the result then error number -128
+end run";
+
 /// What a window asks.
 pub enum Ask<'a> {
     Confirm {
         title: &'a str,
         text: &'a str,
         yes: &'a str,
+    },
+    /// A yes or no whose default button is `yes`, and whose other button is `no`.
+    ConfirmYesDefault {
+        title: &'a str,
+        text: &'a str,
+        yes: &'a str,
+        no: &'a str,
     },
     /// Words the person copies down, such as the recovery kit. `done` is the button that closes it.
     Show {
@@ -64,17 +80,28 @@ pub fn supported() -> bool {
     cfg!(target_os = "macos")
 }
 
-/// The program a debug build with `BRAIN_TEST_DIALOG=<program>` runs in the window's place.
-fn stand_in() -> Option<PathBuf> {
+/// What a debug build's `BRAIN_TEST_DIALOG` says: unset, empty (no window can open), or the
+/// program run in the window's place.
+fn test_dialog() -> Option<PathBuf> {
     cfg!(debug_assertions)
         .then(|| std::env::var_os("BRAIN_TEST_DIALOG"))
         .flatten()
         .map(PathBuf::from)
 }
 
+/// The program a debug build with `BRAIN_TEST_DIALOG=<program>` runs in the window's place.
+fn stand_in() -> Option<PathBuf> {
+    test_dialog().filter(|program| !program.as_os_str().is_empty())
+}
+
+/// A debug build with `BRAIN_TEST_DIALOG` empty, as every test of brain runs it: no real window.
+fn none_in_tests() -> bool {
+    test_dialog().is_some_and(|program| program.as_os_str().is_empty())
+}
+
 /// Whether `ask` has anything to open: a window, or the program in its place.
 pub fn can_ask() -> bool {
-    supported() || stand_in().is_some()
+    !none_in_tests() && (supported() || stand_in().is_some())
 }
 
 /// A window of words is not the file builder's: the recovery kit and a code are in no file and no
@@ -95,7 +122,7 @@ pub fn ask(ask: &Ask<'_>) -> io::Result<Answer> {
     if let Some(stub) = stand_in() {
         return run(&stub, &args[2..], true);
     }
-    if !supported() {
+    if !supported() || none_in_tests() {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "windows are macOS only at first",
@@ -141,6 +168,16 @@ pub fn osascript_args(ask: &Ask<'_>) -> Option<Vec<String>> {
     match ask {
         Ask::Confirm { title, text, yes } => Some(
             ["-e", SCRIPT, title, text, yes]
+                .map(str::to_string)
+                .to_vec(),
+        ),
+        Ask::ConfirmYesDefault {
+            title,
+            text,
+            yes,
+            no,
+        } => Some(
+            ["-e", SCRIPT_YES_DEFAULT, title, text, yes, no]
                 .map(str::to_string)
                 .to_vec(),
         ),
@@ -203,4 +240,44 @@ pub fn powershell_window(ask: &Ask<'_>) -> Window {
 pub fn zenity_window(ask: &Ask<'_>) -> Window {
     let _ = ask;
     todo!("Task 9b")
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    /// A window left unanswered gives up after 300 seconds; osascript then says -128, as for a
+    /// close, and that is a no, never a yes or an error.
+    #[test]
+    fn a_window_that_gives_up_is_a_no() {
+        for ask in [
+            Ask::Confirm {
+                title: "t",
+                text: "x",
+                yes: "y",
+            },
+            Ask::ConfirmYesDefault {
+                title: "t",
+                text: "x",
+                yes: "y",
+                no: "n",
+            },
+        ] {
+            let args = osascript_args(&ask).unwrap();
+            assert!(args[1].contains("giving up after 300"), "{}", args[1]);
+            assert!(
+                args[1].contains("if gave up of the result then error number -128"),
+                "{}",
+                args[1]
+            );
+        }
+        let gave_up = [
+            "-c".to_string(),
+            "echo 'execution error: User canceled. (-128)' >&2; exit 1".to_string(),
+        ];
+        assert!(matches!(
+            run(Path::new("/bin/sh"), &gave_up, false),
+            Ok(Answer::No)
+        ));
+    }
 }

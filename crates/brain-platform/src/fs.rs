@@ -504,6 +504,12 @@ fn rename_when_free(from: &Path, to: &Path, check: impl Fn() -> io::Result<()>) 
     }
 }
 
+/// Whether `e` refuses permission in a way that waiting does not change. Windows also refuses a file
+/// that another process is still letting go of, so there it may pass.
+pub fn denied_for_good(e: &io::Error) -> bool {
+    !cfg!(windows) && e.kind() == ErrorKind::PermissionDenied
+}
+
 /// Whether a Windows "access denied" is worth another try, waiting 100 ms before it, fifty at most.
 /// A unit test stands in for Windows.
 fn wait_if_denied(e: &io::Error, tries: &mut u32) -> bool {
@@ -981,6 +987,14 @@ mod tests {
 
     thread_local! {
         pub(super) static DENIALS: Cell<u32> = const { Cell::new(0) };
+    }
+
+    /// Everywhere but Windows, where a refusal may pass, and of no other error.
+    #[test]
+    fn only_a_refusal_off_windows_is_for_good() {
+        let denied = ErrorKind::PermissionDenied.into();
+        assert_eq!(denied_for_good(&denied), !cfg!(windows));
+        assert!(!denied_for_good(&ErrorKind::NotFound.into()));
     }
 
     /// A rename Windows denies for a moment (see `persist_new`) is waited out and lands.
