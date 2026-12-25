@@ -85,16 +85,11 @@ pub fn owed(work: &Work) -> rusqlite::Result<Vec<Owed>> {
         .collect()
 }
 
-/// Writes down a post in `room` for each date passed by `now_ms` that none tells of, or, when the
-/// room was not the one named at the last look, one post for them all. What is owed then in the
-/// room before is told in this one. Gives each node left out for a listed name, with why.
+/// Writes down one post in `room` for all the dates passed by `now_ms` that none tells of. What is
+/// owed in another room, named before, is told in this one. Gives each node left out for a listed
+/// name, with why.
 pub fn look(work: &mut Work, room: &str, now_ms: i64) -> anyhow::Result<Vec<(String, String)>> {
     applier::owe_late(work, room, now_ms)
-}
-
-/// No room is named, so the next one named is told in one post what is late by then.
-pub fn no_room(work: &Work) -> rusqlite::Result<()> {
-    applier::forget_late_room(work)
 }
 
 /// What the owed post `id` tells of, longest past first. What is no longer so is let go before this

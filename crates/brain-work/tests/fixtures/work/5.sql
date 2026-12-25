@@ -63,11 +63,6 @@ CREATE TABLE work_late_posts(
 ) STRICT;
 INSERT INTO "work_late_posts" VALUES('0194f000-0000-7000-8000-000000000012','menus',1800000060000,1800000090000);
 INSERT INTO "work_late_posts" VALUES('0194f000-0000-7000-8000-000000000013','menus',1810000060000,NULL);
-CREATE TABLE work_late_room(
-    one  INTEGER PRIMARY KEY CHECK (one = 1),
-    room TEXT NOT NULL
-) STRICT;
-INSERT INTO "work_late_room" VALUES(1,'menus');
 CREATE TABLE work_moves(
     id            TEXT PRIMARY KEY,
     node          TEXT NOT NULL REFERENCES work_nodes(id),

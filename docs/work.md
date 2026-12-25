@@ -83,8 +83,8 @@ Only that file names it: no command, post, node or tool does. With no file, noth
 A node that is neither done nor dropped is told of once for each date it passes, its target date or
 its due date: `work:<id> (owner sam) is past its target date, 2026-11-30 08:00 +13:00.` The post holds
 no title and no other words of the node. A date you move is told again only when the new one passes.
-What is late already when you first name the room, or name another, is told in one post that lists it.
-What was told in one room is not told again in the next.
+All that one look finds late is one post that lists it, as is what is late already when you first
+name the room. What was told in one room is not told again in the next.
 
 The daemon posts within about 30 seconds, and what it could not post it says once in its log and
 tries again. A file it cannot use is said there too, and nothing is posted. A node whose owner is a

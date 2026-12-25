@@ -1,11 +1,4 @@
--- The room the person's file named at the last look, one row at most. Another one, or one after
--- none, is told in one post what is late already.
-CREATE TABLE work_late_room(
-    one  INTEGER PRIMARY KEY CHECK (one = 1),
-    room TEXT NOT NULL
-) STRICT;
-
--- A post about nodes past a date. It is owed until `posted_at` says when it was made.
+-- A post about the nodes one look found past a date. It is owed until `posted_at` says when it was made.
 CREATE TABLE work_late_posts(
     -- The id the post is made with.
     id        TEXT PRIMARY KEY,

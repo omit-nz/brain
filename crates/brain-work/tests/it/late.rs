@@ -2,7 +2,7 @@
 //! made up.
 
 use brain_index::records::Writer;
-use brain_work::late::{LateNode, Owed, look, no_room, owed, still};
+use brain_work::late::{LateNode, Owed, look, owed, still};
 use brain_work::verbs::{self, Claim};
 use brain_work::{Names, Work, set_late_posted};
 use tempfile::TempDir;
@@ -144,15 +144,15 @@ fn one_date_that_is_both_is_told_once_as_both() {
 }
 
 #[test]
-fn nodes_that_pass_a_date_later_have_a_post_each() {
+fn nodes_that_pass_a_date_between_two_looks_are_one_post() {
     let mut g = graph();
-    let (one, two) = (
-        g.add("sam", Some(TARGET), None),
-        g.add("noor", Some(TARGET + 1), None),
-    );
+    let one = g.add("sam", Some(TARGET), None);
+    let two = g.add("noor", Some(TARGET + 1), None);
+    let three = g.add("noor", Some(DUE), None);
     g.named();
-    let told = g.posted(ROOM, DUE);
-    assert_eq!(told, [[(one, TARGET)], [(two, TARGET + 1)]]);
+    let both = vec![(one, TARGET), (two, TARGET + 1)];
+    assert_eq!(g.posted(ROOM, DUE), [both]);
+    assert_eq!(g.posted(ROOM, DUE + 1), [[(three, DUE)]]);
 }
 
 #[test]
@@ -165,11 +165,6 @@ fn what_is_late_when_the_room_is_named_is_one_post() {
     let all = vec![(one.clone(), TARGET), (two.clone(), TARGET + 1), (one, DUE)];
     assert_eq!(g.posted(ROOM, DUE + 1), [all]);
     assert_eq!(g.posted(ROOM, DUE + 2), NONE);
-    // From then on, a post each.
-    let three = g.add("sam", Some(DUE + 3), None);
-    let four = g.add("sam", Some(DUE + 4), None);
-    let told = g.posted(ROOM, DUE + 5);
-    assert_eq!(told, [[(three, DUE + 3)], [(four, DUE + 4)]]);
 }
 
 #[test]
@@ -180,20 +175,9 @@ fn another_room_is_told_what_the_first_was_not() {
     let two = g.add("sam", Some(TARGET + 1), None);
     let three = g.add("sam", Some(TARGET + 2), None);
     // Owed in the first, and never made there.
-    assert_eq!(g.owed(ROOM, DUE).len(), 2);
+    assert_eq!(g.owed(ROOM, DUE).len(), 1);
     let both = vec![(two, TARGET + 1), (three, TARGET + 2)];
     assert_eq!(g.posted("bakery", DUE), [both]);
-}
-
-#[test]
-fn a_room_named_again_after_none_is_told_in_one_post() {
-    let mut g = graph();
-    g.named();
-    no_room(&g.work).unwrap();
-    let one = g.add("sam", Some(TARGET), None);
-    let two = g.add("sam", Some(TARGET + 1), None);
-    let both = vec![(one, TARGET), (two, TARGET + 1)];
-    assert_eq!(g.posted(ROOM, DUE), [both]);
 }
 
 #[test]
@@ -289,8 +273,7 @@ fn a_listed_room_is_not_written() {
     g.work = Work::open_in(g.data.path(), Box::new(List)).unwrap();
     let why = look(&mut g.work, "Zorblat", DUE).unwrap_err();
     assert_eq!(why.to_string(), "refused: names a client");
-    let sql =
-        "SELECT (SELECT count(*) FROM work_late_room) + (SELECT count(*) FROM work_late_posts)";
+    let sql = "SELECT count(*) FROM work_late_posts";
     let rows: i64 = g.work.conn().query_row(sql, [], |r| r.get(0)).unwrap();
     assert_eq!(rows, 0);
 }

@@ -554,10 +554,8 @@ pub(crate) fn owe_late(
     let Work { conn, names } = work;
     // A list that cannot be read is said once here, not once for each node.
     names.refuse(&[room])?;
-    let new_room = |conn: &Connection| -> rusqlite::Result<bool> {
-        let sql = "SELECT 1 FROM work_late_room WHERE room = ?1";
-        Ok(!conn.prepare_cached(sql)?.exists([room])?)
-    };
+    let elsewhere = "posted_at IS NULL AND room <> ?1";
+    let left = format!("SELECT 1 FROM work_late_posts WHERE {elsewhere}");
     let sift = |untold: Vec<LateNode>| {
         let (mut told, mut refused) = (Vec::new(), Vec::new());
         for node in untold {
@@ -570,33 +568,29 @@ pub(crate) fn owe_late(
         (told, refused)
     };
     let (told, refused) = sift(late::untold(conn, now_ms)?);
-    if told.is_empty() && !new_room(conn)? {
+    if told.is_empty() && !conn.prepare(&left)?.exists([room])? {
         return Ok(refused);
     }
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let all_in_one = new_room(&tx)?;
-    if all_in_one {
-        tx.execute(
+    tx.execute(
+        &format!(
             "DELETE FROM work_late
-              WHERE post IN (SELECT id FROM work_late_posts WHERE posted_at IS NULL)",
-            [],
-        )?;
-        tx.execute("DELETE FROM work_late_posts WHERE posted_at IS NULL", [])?;
-        tx.execute(
-            "INSERT INTO work_late_room(one, room) VALUES (1, ?1)
-             ON CONFLICT(one) DO UPDATE SET room = excluded.room",
-            [room],
-        )?;
-    }
+              WHERE post IN (SELECT id FROM work_late_posts WHERE {elsewhere})"
+        ),
+        [room],
+    )?;
+    tx.execute(
+        &format!("DELETE FROM work_late_posts WHERE {elsewhere}"),
+        [room],
+    )?;
     let (told, refused) = sift(late::untold(&tx, now_ms)?);
-    let each = if all_in_one { told.len().max(1) } else { 1 };
-    for nodes in told.chunks(each) {
+    if !told.is_empty() {
         let post = Uuid::now_v7().to_string();
         tx.execute(
             "INSERT INTO work_late_posts(id, room, at) VALUES (?1, ?2, ?3)",
             params![post, room, now_ms],
         )?;
-        for node in nodes {
+        for node in told {
             tx.execute(
                 "INSERT INTO work_late(node, date, post) VALUES (?1, ?2, ?3)",
                 params![node.node, node.date, post],
@@ -625,13 +619,6 @@ pub(crate) fn let_go_late(work: &mut Work, id: &str, now_ms: i64) -> anyhow::Res
     }
     tx.commit()?;
     Ok(nodes)
-}
-
-pub(crate) fn forget_late_room(work: &Work) -> rusqlite::Result<()> {
-    if (work.conn.prepare("SELECT 1 FROM work_late_room")?).exists([])? {
-        work.conn.execute("DELETE FROM work_late_room", [])?;
-    }
-    Ok(())
 }
 
 /// Records that the post `id` about late nodes is made.

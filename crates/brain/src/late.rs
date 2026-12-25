@@ -65,7 +65,6 @@ pub(crate) fn post(
     work: &mut Work,
 ) -> anyhow::Result<HashMap<String, String>> {
     let Some(room) = room(&dirs.config)? else {
-        late::no_room(work)?;
         return Ok(HashMap::new());
     };
     let now_ms = now.as_millisecond();
