@@ -711,9 +711,11 @@ fn an_index_of_another_folder_is_said_from_the_real_status() {
     let w = Windows::new(0, 1, "");
     let mut m = w.server(&h, "0");
     m.text("setup", json!({}));
-    let said = outcome(&mut m);
+    let (said, failed) = outcome_marked(&mut m);
     let status = h.json(&["status", "--json"]);
+    assert!(!failed, "{said}");
     assert_eq!(status["daemon"], true, "{status}");
+    assert!(status["index"].is_string(), "{status}");
     assert_eq!(status["search_indexes_built"], true, "{status}");
     assert!(
         said.contains(

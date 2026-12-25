@@ -14,7 +14,7 @@ use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-pub const FILE: &str = "setup.json";
+const FILE: &str = "setup.json";
 
 /// Held by whoever reads the state to change it, until it is saved.
 pub const LOCK: &str = "setup.lock";
