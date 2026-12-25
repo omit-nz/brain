@@ -11,7 +11,7 @@ use brain_index::files;
 use brain_index::records::{WriteError, Writer};
 use brain_work::clears::{RoomPost, RoomPosts, Sweep, sweep};
 use brain_work::open::{OpenList, open_for};
-use brain_work::verbs::{self, Blocker, Claim, FollowUp, Outcome};
+use brain_work::verbs::{self, Blocker, Claim, FollowUp, New, Outcome};
 use brain_work::{BRAIN_WORK_MIGRATIONS, Work};
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::json;
@@ -67,9 +67,18 @@ fn step(conn: &mut Connection, owner: &str, title: &str) -> String {
         target_date: Some(NOW + 86_400_000),
         done_check: Some("the menu is printed"),
     };
-    let id = verbs::add(conn, me(), NOW, title, None, None, claim)
-        .unwrap()
-        .node;
+    let id = verbs::add(
+        conn,
+        me(),
+        NOW,
+        New {
+            title,
+            claim,
+            ..New::default()
+        },
+    )
+    .unwrap()
+    .node;
     verbs::lock(conn, me(), NOW, &id, 0, Claim::default()).unwrap();
     id
 }
@@ -410,10 +419,10 @@ fn queued_node_with_a_clears_row_is_refused_and_the_next_node_still_closes() {
         g.conn(),
         me(),
         NOW,
-        "choose the cover",
-        None,
-        None,
-        Claim::default(),
+        New {
+            title: "choose the cover",
+            ..New::default()
+        },
     )
     .unwrap()
     .node;
@@ -814,9 +823,18 @@ pub(crate) fn flood_work(h: &Home, count: usize) -> String {
         ..Claim::default()
     };
     let mut add = || {
-        verbs::add(g.conn(), me(), NOW, &long, None, None, claim)
-            .unwrap()
-            .node
+        verbs::add(
+            g.conn(),
+            me(),
+            NOW,
+            New {
+                title: &long,
+                claim,
+                ..New::default()
+            },
+        )
+        .unwrap()
+        .node
     };
     let top = add();
     let parts: Vec<String> = (1..count).map(|_| add()).collect();
@@ -835,10 +853,11 @@ fn work_tool_says_what_a_node_holds() {
         g.conn(),
         me(),
         NOW,
-        "the menu",
-        None,
-        Some(NOW),
-        Claim::default(),
+        New {
+            title: "the menu",
+            due: Some(NOW),
+            ..New::default()
+        },
     )
     .unwrap()
     .node;

@@ -4,19 +4,15 @@
 //! window and holds no sample.
 
 use std::ffi::OsString;
-use std::io::Read;
-use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant};
+use std::process::Command;
+use std::time::Duration;
 
-use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, waitid};
-
+use crate::process::output_within;
 use crate::screen::Privacy;
 
 /// How long one ask may take before it is killed and counts as unanswered.
 const TIMEOUT: Duration = Duration::from_secs(2);
-const POLL: Duration = Duration::from_millis(20);
 /// The most of an answer read; one longer is no address.
 const CAP: u64 = 4 << 20;
 const SYSTEM: &str = "/usr/bin/osascript";
@@ -70,41 +66,10 @@ impl Osascript {
         // `tell` alone starts a browser that has just quit; one not running answers nothing.
         let app = format!("application id \"{bundle_id}\"");
         let script = format!("if {app} is running then tell {app} to get {what}");
-        let child = Command::new(&self.program)
-            .args(["-e", &script])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .process_group(0)
-            .spawn()
-            .ok()?;
-        let said = finish(child, Instant::now() + TIMEOUT)?;
+        let mut command = Command::new(&self.program);
+        command.args(["-e", &script]);
+        let (status, out) = output_within(command, TIMEOUT, CAP).ok()?;
+        let said = status.success().then(|| String::from_utf8(out).ok())??;
         Some(said.trim().to_string())
     }
-}
-
-/// What `child` wrote, once it exits with success by `until`. Its output is read as it is
-/// written, up to a byte past [`CAP`], so an answer past the pipe's buffer does not hold it. The child is
-/// waited for without being reaped, so its group is killed while the group is still its own,
-/// and nothing it started outlives it or holds its output open.
-fn finish(mut child: Child, until: Instant) -> Option<String> {
-    let pid = Pid::from_raw(i32::try_from(child.id()).ok()?)?;
-    let stdout = child.stdout.take()?;
-    let reader = std::thread::spawn(move || {
-        let mut out = String::new();
-        stdout.take(CAP + 1).read_to_string(&mut out).map(|_| out)
-    });
-    let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
-    let exited = loop {
-        match waitid(WaitId::Pid(pid), options) {
-            Ok(Some(_)) => break true,
-            Ok(None) if Instant::now() < until => std::thread::sleep(POLL),
-            Ok(None) | Err(_) => break false,
-        }
-    };
-    // The group may be gone already, which is what this wants.
-    let _ = kill_process_group(pid, Signal::KILL);
-    let status = child.wait().ok()?;
-    let out = reader.join().ok()?.ok()?;
-    (exited && status.success() && out.len() as u64 <= CAP).then_some(out)
 }

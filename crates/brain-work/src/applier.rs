@@ -18,8 +18,10 @@ pub(crate) struct WorkApplier {
     pub now_ms: i64,
     /// The far end of the edge a `link` or a `block` names.
     pub other: Option<String>,
-    /// What closed the node a `done` was called on.
+    /// What closed the node a `done` was called on, or gave it up.
     pub evidence: String,
+    /// Whether that is a program's own answer, just read: all that closes a node that asks one.
+    pub asked: bool,
     /// Each node written and the version it was left at, none if it was removed, in write order.
     pub left: Vec<(String, Option<i64>)>,
     /// The held post of each node taken out of `blocked`.
@@ -27,7 +29,8 @@ pub(crate) struct WorkApplier {
 }
 
 /// A node with the edges and the wait that hang off it, as the log keeps it. What an adapter
-/// stores on a node is not in it, and neither is the held post, which is no change to a node.
+/// stores on a node is not in it, and neither are the held post and when its program was asked,
+/// which are no change to a node.
 pub(crate) fn read(conn: &Connection, id: &str) -> rusqlite::Result<Option<RecordState>> {
     conn.query_row(
         "SELECT n.version, json_object(
@@ -35,7 +38,8 @@ pub(crate) fn read(conn: &Connection, id: &str) -> rusqlite::Result<Option<Recor
                     'target', n.target, 'target_date', n.target_date, 'due', n.due,
                     'done_check', n.done_check, 'blocker_class', n.blocker_class,
                     'blocker_ref', n.blocker_ref, 'follow_up_at', n.follow_up_at,
-                    'created_at', n.created_at,
+                    'created_at', n.created_at, 'adapter_kind', n.adapter_kind,
+                    'adapter_ref', n.adapter_ref,
                     'waits_on', json((SELECT json_object('room', c.room, 'author', c.author,
                                                          'since', c.since)
                                         FROM work_clears c WHERE c.node = n.id)),
@@ -103,6 +107,44 @@ fn lacks(id: &str, node: &Value) -> String {
     }
 }
 
+/// What the program of `node` is asked, none for a node that asks none.
+fn closes_on(node: &Value) -> String {
+    let text = |key: &str| node[key].as_str().unwrap_or_default();
+    match text("adapter_ref") {
+        "" => String::new(),
+        reference => format!("{}:{reference}", text("adapter_kind")),
+    }
+}
+
+/// Why nobody closes `node`, when it is one a program is asked about.
+fn asks_a_program(id: &str, node: &Value) -> Option<String> {
+    let on = closes_on(node);
+    (!on.is_empty()).then(|| {
+        format!(
+            "{id} closes on {on}, which brain asks about itself: no hand, evidence or post does"
+        )
+    })
+}
+
+/// The other open node that closes on what `node`, itself open, does.
+fn holder(tx: &Transaction, id: &str, node: &Value) -> rusqlite::Result<Option<String>> {
+    if closes_on(node).is_empty() || node["state"] == "done" || node["state"] == "dropped" {
+        return Ok(None);
+    }
+    tx.query_row(
+        "SELECT id FROM work_nodes
+          WHERE adapter_kind = ?1 AND adapter_ref = ?2 AND adapter_ref <> ''
+            AND state NOT IN ('done', 'dropped') AND id <> ?3",
+        params![
+            node["adapter_kind"].as_str(),
+            node["adapter_ref"].as_str(),
+            id
+        ],
+        |r| r.get(0),
+    )
+    .optional()
+}
+
 impl WorkApplier {
     /// Refuses the verb on the node it was called on.
     fn may(&self, tx: &Transaction, change: &Change, node: &Value) -> Result<(), WriteError> {
@@ -134,6 +176,11 @@ impl WorkApplier {
                     _ => return Ok(()),
                 },
             };
+            return Err(WriteError::Refused(why));
+        }
+        if change.verb == "await"
+            && let Some(why) = asks_a_program(id, node)
+        {
             return Err(WriteError::Refused(why));
         }
         if change.verb == "await" && !node["waits_on"].is_null() {
@@ -191,6 +238,19 @@ impl Applier for WorkApplier {
         if batch.undoes.is_none() && self.left.is_empty() {
             self.may(tx, change, &before)?;
         }
+        // Here and not in `may`, so that no change of a batch and no undo is a way round it.
+        if after["state"] == "done"
+            && !self.asked
+            && let Some(why) = asks_a_program(id, &after)
+        {
+            return Err(WriteError::Refused(why));
+        }
+        if let Some(other) = holder(tx, id, &after)? {
+            return Err(WriteError::Refused(format!(
+                "{other} is open and already closes on {}",
+                closes_on(&after)
+            )));
+        }
         if before["state"] == "blocked" && after["state"] != "blocked" {
             let post: String = tx.query_row(
                 "SELECT follow_up_post FROM work_nodes WHERE id = ?1",
@@ -225,11 +285,12 @@ impl Applier for WorkApplier {
             (None, body) => tx.execute(
                 "INSERT INTO work_nodes(id, title, tier, state, owner, target, target_date, due,
                                         done_check, blocker_class, blocker_ref, follow_up_at,
-                                        version, created_at)
+                                        version, created_at, adapter_kind, adapter_ref)
                  VALUES (?1, ?2 ->> 'title', ?2 ->> 'tier', ?2 ->> 'state', ?2 ->> 'owner',
                          ?2 ->> 'target', ?2 ->> 'target_date', ?2 ->> 'due',
                          ?2 ->> 'done_check', ?2 ->> 'blocker_class', ?2 ->> 'blocker_ref',
-                         ?2 ->> 'follow_up_at', ?3, ?2 ->> 'created_at')",
+                         ?2 ->> 'follow_up_at', ?3, ?2 ->> 'created_at',
+                         coalesce(?2 ->> 'adapter_kind', ''), coalesce(?2 ->> 'adapter_ref', ''))",
                 params![id, body, version],
             ),
             // A held post outlives any change that leaves the node blocked, and no other.
@@ -283,7 +344,7 @@ impl Applier for WorkApplier {
             })?;
         }
         if batch.undoes.is_none() && !before.is_null() && before["state"] != after["state"] {
-            let closed = after["state"] == "done";
+            let closed = after["state"] == "done" || after["state"] == "dropped";
             tx.execute(
                 "INSERT INTO work_moves(id, node, from_state, to_state, blocker_class, at,
                                         evidence, batch)
@@ -406,6 +467,22 @@ pub fn set_follow_up_post(
             current: read(conn, id)?,
         });
     }
+    Ok(())
+}
+
+/// Records when the program of a node at `version` was asked and why that settled nothing. As a
+/// held post, it is no change to the node. A node that has moved since keeps what it had.
+pub(crate) fn record_asked(
+    conn: &Connection,
+    id: &str,
+    version: i64,
+    at_ms: i64,
+    trouble: &str,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE work_nodes SET asked_at = ?3, ask_trouble = ?4 WHERE id = ?1 AND version = ?2",
+        params![id, version, at_ms, trouble],
+    )?;
     Ok(())
 }
 
