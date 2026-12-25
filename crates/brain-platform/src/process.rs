@@ -101,9 +101,20 @@ pub fn full_path() -> OsString {
         .filter(|dir| dir.is_absolute())
         .collect();
     if folders.is_empty() {
-        folders = vec!["/usr/bin".into(), "/bin".into()];
+        folders = system_folders();
     }
     std::env::join_paths(folders).expect("split from a PATH, so no folder holds a separator")
+}
+
+#[cfg(unix)]
+fn system_folders() -> Vec<PathBuf> {
+    vec!["/usr/bin".into(), "/bin".into()]
+}
+
+#[cfg(not(unix))]
+fn system_folders() -> Vec<PathBuf> {
+    let root = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+    vec![PathBuf::from(root).join("System32")]
 }
 
 /// A command for an AI tool found on PATH. Rust looks for `name.exe` alone on Windows, so a tool
@@ -125,26 +136,33 @@ pub fn tool(program: impl AsRef<OsStr>) -> io::Result<Command> {
     };
     let mut command = Command::new(found);
     command.env("PATH", full_path());
+    // An npm shim runs a bare `node`, which `cmd.exe` looks for in the current folder first
+    // unless this is set.
+    command.env("NoDefaultCurrentDirectoryInExePath", "1");
     Ok(command)
 }
 
 /// The first `program<suffix>` that `runs` in a full-path folder of `path`, trying `suffixes` in
-/// order. A `program` that is itself a full path is looked for where it says.
+/// order. A `program` that is itself a full path is taken as given when that runs, and only a
+/// path that does not is tried with each suffix.
 fn on_path(
     program: &OsStr,
     path: &OsStr,
     suffixes: &[&str],
     runs: impl Fn(&Path) -> bool,
 ) -> Option<PathBuf> {
-    std::env::split_paths(path)
-        .flat_map(|dir| {
-            suffixes.iter().map(move |suffix| {
-                let mut name = program.to_os_string();
-                name.push(suffix);
-                dir.join(name)
+    let as_given = Some(PathBuf::from(program)).filter(|p| p.is_absolute() && runs(p));
+    as_given.or_else(|| {
+        std::env::split_paths(path)
+            .flat_map(|dir| {
+                suffixes.iter().map(move |suffix| {
+                    let mut name = program.to_os_string();
+                    name.push(suffix);
+                    dir.join(name)
+                })
             })
-        })
-        .find(|p| p.is_absolute() && runs(p))
+            .find(|p| p.is_absolute() && runs(p))
+    })
 }
 
 #[cfg(test)]
@@ -197,6 +215,20 @@ mod tool_tests {
         );
     }
 
+    #[test]
+    fn a_full_path_to_the_file_is_taken_as_given() {
+        let dir = tempfile::tempdir().unwrap();
+        put(dir.path(), "agy.exe", "");
+        let agy = dir.path().join("agy.exe");
+        let found = on_path(agy.as_os_str(), OsStr::new(""), ALL, Path::is_file);
+        assert_eq!(found, Some(agy));
+    }
+
+    #[test]
+    fn the_folders_left_when_path_has_none_are_full_paths() {
+        assert!(system_folders().iter().all(|dir| dir.is_absolute()));
+    }
+
     /// A test runs in its crate's folder, which holds a `Cargo.toml`.
     #[test]
     fn an_empty_or_relative_path_entry_is_not_searched() {
@@ -232,5 +264,24 @@ mod tool_tests {
             .unwrap();
         assert!(status.success());
         assert!(std::fs::read_to_string(said).unwrap().contains("mcp add"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn what_a_shim_runs_by_name_is_not_taken_from_the_current_folder() {
+        let (bin, cloned) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let ran = cloned.path().join("ran");
+        put(bin.path(), "codex.cmd", "@helper\r\n");
+        put(
+            cloned.path(),
+            "helper.cmd",
+            &format!("@echo ran > \"{}\"\r\n", ran.display()),
+        );
+        tool(bin.path().join("codex"))
+            .unwrap()
+            .current_dir(cloned.path())
+            .status()
+            .unwrap();
+        assert!(!ran.exists());
     }
 }

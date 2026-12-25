@@ -62,6 +62,8 @@ pub fn run(
             ("BRAIN_NOTES", notes.into()),
             ("BRAIN_WORK", work.into()),
             ("BRAIN_ME", config.me.into()),
+            // An extension that is a script finds what it runs on the PATH.
+            ("PATH", process::full_path()),
         ],
     );
     Err(anyhow::Error::new(failed).context(format!("starting {}", program.display())))

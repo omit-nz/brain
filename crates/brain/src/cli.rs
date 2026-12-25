@@ -2203,9 +2203,15 @@ fn floor(dirs: &Dirs, action: FloorAction) -> anyhow::Result<()> {
 
 /// `launchctl` as `BRAIN_LAUNCHCTL` names it, so a test can hand brain a stub.
 fn launchctl() -> anyhow::Result<Launchctl> {
+    let program = std::env::var_os("BRAIN_LAUNCHCTL")
+        .map_or_else(|| PathBuf::from("/bin/launchctl"), PathBuf::from);
+    anyhow::ensure!(
+        program.is_absolute(),
+        "BRAIN_LAUNCHCTL must be a full path: {}",
+        program.display()
+    );
     Ok(Launchctl {
-        program: std::env::var_os("BRAIN_LAUNCHCTL")
-            .map_or_else(|| PathBuf::from("/bin/launchctl"), PathBuf::from),
+        program,
         home: std::env::home_dir().context("no home folder for the launch agent")?,
         brain_home: std::env::var_os("BRAIN_HOME").map(PathBuf::from),
     })

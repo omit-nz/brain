@@ -93,6 +93,83 @@ fn a_tool_in_the_current_folder_is_not_run() {
     }
 }
 
+/// A tool that is a script finds what it runs on the PATH brain gives it.
+#[test]
+fn what_a_tool_runs_is_not_looked_for_in_the_current_folder() {
+    let h = Home::new();
+    h.init();
+    let (home, bin, cloned) = (
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+    );
+    let agy = bin.path().join("agy");
+    script(&agy, "helper");
+    let ran = cloned.path().join("ran");
+    script(
+        &cloned.path().join("helper"),
+        &format!(": > '{}'", ran.display()),
+    );
+    h.brain()
+        .current_dir(cloned.path())
+        .env("PATH", ".")
+        .env("HOME", home.path())
+        .env("BRAIN_AGY", &agy)
+        .args(["connect", "antigravity", "--remove"])
+        .output()
+        .unwrap();
+    assert!(!ran.exists());
+}
+
+/// Nor is `id` or `git`, which setup asks for the person's name.
+#[test]
+fn a_name_is_not_asked_of_a_program_in_the_current_folder() {
+    let h = Home::new();
+    let (home, cloned) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let ran = cloned.path().join("ran");
+    for program in ["id", "git", "getent"] {
+        script(
+            &cloned.path().join(program),
+            &format!(": > '{}'", ran.display()),
+        );
+    }
+    h.brain()
+        .current_dir(cloned.path())
+        .env("PATH", ".")
+        .env("HOME", home.path())
+        .env("USER", "someone")
+        .args(["setup", "--auto"])
+        .write_stdin("")
+        .output()
+        .unwrap();
+    assert!(!ran.exists());
+}
+
+/// A name `BRAIN_LAUNCHCTL` gives without its folders would be looked up on the PATH.
+#[cfg(target_os = "macos")]
+#[test]
+fn brain_launchctl_is_a_full_path() {
+    let h = Home::new();
+    h.init();
+    let (home, cloned) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let ran = cloned.path().join("ran");
+    script(
+        &cloned.path().join("launchctl"),
+        &format!(": > '{}'", ran.display()),
+    );
+    let out = h
+        .brain()
+        .current_dir(cloned.path())
+        .env("PATH", ".")
+        .env("HOME", home.path())
+        .env("BRAIN_LAUNCHCTL", "launchctl")
+        .arg("stop")
+        .output()
+        .unwrap();
+    assert!(!ran.exists(), "{out:?}");
+    assert!(stderr(&out).contains("must be a full path"), "{out:?}");
+}
+
 fn connect(h: &Home, path: &Path, home: &Path) -> std::process::Output {
     connect_to(h, path, home, "claude-code", &[])
 }

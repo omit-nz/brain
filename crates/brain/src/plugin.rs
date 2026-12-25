@@ -303,7 +303,9 @@ fn reinstall_antigravity(staged: &Path) {
     let Some(agy) = connect::find_agy(Some(&home)).filter(|_| !same) else {
         return;
     };
-    let mut list = Command::new(&agy);
+    let Ok(mut list) = brain_platform::process::tool(&agy) else {
+        return;
+    };
     list.args(["plugin", "list", "--json"]);
     let listed = bounded(list)
         .filter(|(status, _)| status.success())
@@ -311,8 +313,7 @@ fn reinstall_antigravity(staged: &Path) {
             serde_json::from_slice::<Vec<serde_json::Value>>(&out)
                 .is_ok_and(|all| all.iter().any(|p| p["name"] == "brain"))
         });
-    if listed {
-        let mut install = Command::new(&agy);
+    if listed && let Ok(mut install) = brain_platform::process::tool(&agy) {
         install.args(["plugin", "install"]).arg(staged);
         bounded(install);
     }
