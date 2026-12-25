@@ -277,11 +277,11 @@ fn pull_maps_posts_and_numbers_from_recorded_responses() {
         "{text}"
     );
     assert!(
-        text.contains("- instagram @garden.notes: followers 1520"),
+        text.contains("- instagram @garden.notes, followers 1520"),
         "{text}"
     );
     assert!(
-        text.contains("- youtube Garden Notes Video: followers no data"),
+        text.contains("- youtube Garden Notes Video, followers no data"),
         "{text}"
     );
     assert!(!text.contains("Only on another network"), "{text}");

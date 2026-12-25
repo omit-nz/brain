@@ -125,17 +125,28 @@ struct Quiet(windows_sys::Win32::Foundation::HANDLE, u32);
 #[cfg(windows)]
 impl Quiet {
     fn new(_: &io::Stdin) -> io::Result<Quiet> {
+        use windows_sys::Win32::System::Console::{GetStdHandle, STD_INPUT_HANDLE};
+        // SAFETY: asks for the standard input handle of this process.
+        Quiet::of(unsafe { GetStdHandle(STD_INPUT_HANDLE) })
+    }
+
+    /// `handle` with echo off, or a refusal: a terminal such as Git Bash's is a pipe with a
+    /// terminal's name, whose echo brain cannot turn off, so nothing is read from it.
+    fn of(handle: windows_sys::Win32::Foundation::HANDLE) -> io::Result<Quiet> {
         use windows_sys::Win32::System::Console::{
             ENABLE_ECHO_INPUT, ENABLE_LINE_INPUT, ENABLE_PROCESSED_INPUT, GetConsoleMode,
-            GetStdHandle, STD_INPUT_HANDLE, SetConsoleMode,
+            SetConsoleMode,
         };
         let off = ENABLE_ECHO_INPUT | ENABLE_LINE_INPUT | ENABLE_PROCESSED_INPUT;
-        // SAFETY: the standard input handle of this process, and a mode read into a local.
+        // SAFETY: a mode read into a local; a handle that is no console's is refused by the call.
         unsafe {
-            let handle = GetStdHandle(STD_INPUT_HANDLE);
             let mut mode = 0;
             if GetConsoleMode(handle, &mut mode) == 0 || SetConsoleMode(handle, mode & !off) == 0 {
-                return Err(io::Error::last_os_error());
+                return Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "brain cannot hide what you type in this terminal, so it reads nothing here: \
+                     use PowerShell or Windows Terminal",
+                ));
             }
             Ok(Quiet(handle, mode))
         }
@@ -167,6 +178,20 @@ impl Quiet {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A handle that is no console's, as Git Bash's terminal gives: refused, with what to do.
+    #[cfg(windows)]
+    #[test]
+    fn a_terminal_brain_cannot_quiet_is_refused_with_what_to_use() {
+        use std::os::windows::io::AsRawHandle;
+        let file = tempfile::tempfile().unwrap();
+        let e = Quiet::of(file.as_raw_handle()).err().unwrap();
+        assert_eq!(e.kind(), io::ErrorKind::Unsupported);
+        assert!(
+            e.to_string().contains("use PowerShell or Windows Terminal"),
+            "{e}"
+        );
+    }
 
     #[test]
     fn a_line_too_long_is_read_to_its_enter_before_it_is_refused() {

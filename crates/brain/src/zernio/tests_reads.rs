@@ -287,7 +287,7 @@ fn a_blank_display_name_is_no_name() {
     );
     let text = note_text(&run(&t, &chosen()));
     assert!(
-        text.contains("- youtube acc_yt: followers no data"),
+        text.contains("- youtube acc_yt, followers no data"),
         "{text}"
     );
 }

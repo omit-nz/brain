@@ -16,6 +16,8 @@ mod tests_answers;
 #[cfg(test)]
 mod tests_branches;
 #[cfg(test)]
+mod tests_cells;
+#[cfg(test)]
 mod tests_connect;
 #[cfg(test)]
 mod tests_edges;

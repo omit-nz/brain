@@ -6,7 +6,7 @@
 
 use std::path::Path;
 
-use brain_note::Split;
+use brain_note::{Split, holds_secret};
 
 use super::Key;
 use super::client::redact;
@@ -18,6 +18,74 @@ const EXCERPT: usize = 60;
 /// The frontmatter key that holds how many numbers the rows hold, each filled cell (a 0 among
 /// them, no data not): what the next pull reads back.
 const READ: &str = "numbers_read";
+
+/// What a cell says in place of a text of Zernio's that looks like it holds a key.
+const LEFT_OUT: &str = "left out, it looks like it holds a key";
+
+/// A piece of the note's body.
+enum Part {
+    /// Words or numbers of brain's own.
+    Ours(String),
+    /// A text of Zernio's, which may be left out.
+    Theirs(String),
+}
+
+fn ours(text: impl Into<String>) -> Part {
+    Part::Ours(text.into())
+}
+
+/// The one way a text of Zernio's goes into the note: as `cell` makes it, and judged by `settle`.
+fn theirs(text: &str) -> Part {
+    Part::Theirs(cell(text))
+}
+
+/// `line` as text, with the parts at `out` left out.
+fn written(line: &[Part], out: &[usize]) -> String {
+    line.iter()
+        .enumerate()
+        .map(|(i, part)| match part {
+            Part::Theirs(_) if out.contains(&i) => LEFT_OUT,
+            Part::Ours(text) | Part::Theirs(text) => text,
+        })
+        .collect()
+}
+
+/// `lines` as text, and how many texts of Zernio's were left out. `holds_secret` is asked of each
+/// line as it will stand, with the line under it, since a name at the end of one can take the
+/// start of the next for its value. Where it says yes, the texts are put back one at a time and
+/// each that brings the yes back stays out, so one text costs its own cell and two that make a
+/// pair cost the second. Read from the last line up, so the line under each is settled first.
+fn settle(lines: &[Vec<Part>]) -> (String, usize) {
+    let mut done: Vec<String> = Vec::new();
+    let mut left_out = 0;
+    for line in lines.iter().rev() {
+        let below = done.last().map_or("", String::as_str);
+        let holds = |out: &[usize]| holds_secret(&format!("{}{below}", written(line, out)));
+        let mut out = Vec::new();
+        if line.iter().any(|p| matches!(p, Part::Theirs(_))) && holds(&out) {
+            out = (0..line.len())
+                .filter(|i| matches!(line[*i], Part::Theirs(_)))
+                .collect();
+            for i in out.clone() {
+                let without: Vec<usize> = out.iter().copied().filter(|o| *o != i).collect();
+                if !holds(&without) {
+                    out = without;
+                }
+            }
+        }
+        left_out += out.len();
+        done.push(written(line, &out));
+    }
+    done.reverse();
+    (done.concat(), left_out)
+}
+
+pub(super) fn left_out_line(left_out: usize) -> String {
+    format!(
+        "Left out of this pull's note: {left_out} text(s) from Zernio that look like they hold a \
+         key. The numbers stay."
+    )
+}
 
 /// An account as the note lists it, its platform and name already redacted, on one line and cut.
 pub(super) struct Shown {
@@ -84,17 +152,23 @@ pub(super) fn shown(n: Option<f64>) -> String {
     }
 }
 
+fn missing_parts(missing: &[String]) -> Vec<Part> {
+    let mut parts = vec![ours(format!(
+        "Zernio no longer shows {} ticked account(s): ",
+        missing.len()
+    ))];
+    for (n, id) in missing.iter().enumerate() {
+        if n > 0 {
+            parts.push(ours(", "));
+        }
+        parts.push(theirs(id));
+    }
+    parts.push(ours(". Run brain feed zernio connect to choose again."));
+    parts
+}
+
 pub(super) fn missing_line(missing: &[String]) -> String {
-    format!(
-        "Zernio no longer shows {} ticked account(s): {}. Run brain feed zernio connect to choose \
-         again.",
-        missing.len(),
-        missing
-            .iter()
-            .map(|id| cell(id))
-            .collect::<Vec<_>>()
-            .join(", ")
-    )
+    written(&missing_parts(missing), &[])
 }
 
 pub(super) fn undated_line(undated: usize) -> String {
@@ -132,8 +206,8 @@ pub(super) fn refused_line(status: u16) -> String {
     )
 }
 
-/// The note, with its frontmatter.
-pub(super) fn render(p: &Parts) -> anyhow::Result<String> {
+/// The note, with its frontmatter, and how many texts of Zernio's it leaves out.
+pub(super) fn render(p: &Parts) -> anyhow::Result<(String, usize)> {
     let label = p.ask.week.label();
     let title = format!("Zernio posts, week {label}");
     let read = p.read.to_string();
@@ -146,18 +220,16 @@ pub(super) fn render(p: &Parts) -> anyhow::Result<String> {
         ("week", label.as_str()),
         (READ, read.as_str()),
     ];
-    note(
-        &id_of(&format!("zernio:{label}")),
-        &fields,
-        p.ask.me,
-        &body(p),
-    )
+    let (body, left_out) = settle(&body(p));
+    let text = note(&id_of(&format!("zernio:{label}")), &fields, p.ask.me, &body)?;
+    Ok((text, left_out))
 }
 
-fn body(p: &Parts) -> String {
+/// The lines of the note under its frontmatter, each text of Zernio's a part of its own.
+fn body(p: &Parts) -> Vec<Vec<Part>> {
     let ask = p.ask;
     let w = ask.week;
-    let mut b = format!(
+    let mut b = vec![vec![ours(format!(
         "# Zernio posts, week {}\n\n{} to {}. Read from Zernio on {}. Booked means booked through \
          Zernio, native means published in the platform's own app. Pending means Zernio was still \
          collecting the numbers; no data means it gave none.\n\n## Accounts\n\n",
@@ -165,24 +237,29 @@ fn body(p: &Parts) -> String {
         w.monday,
         w.sunday(),
         ask.now.to_zoned(ask.tz.clone()).date()
-    );
+    ))]];
     for a in p.accounts {
-        b.push_str(&format!(
-            "- {} {}: followers {}\n",
-            a.platform,
-            a.name,
-            shown(a.followers)
-        ));
+        // A comma, not a colon: `@topsecret: followers` would read as a name given a value.
+        b.push(vec![
+            ours("- "),
+            theirs(&a.platform),
+            ours(" "),
+            theirs(&a.name),
+            ours(format!(", followers {}\n", shown(a.followers))),
+        ]);
     }
     if !p.missing.is_empty() {
-        b.push_str(&format!("\n{}\n", missing_line(p.missing)));
+        let mut line = vec![ours("\n")];
+        line.extend(missing_parts(p.missing));
+        line.push(ours("\n"));
+        b.push(line);
     }
-    b.push_str("\n## Posts\n\n");
+    let mut say = |text: String| b.push(vec![ours(text)]);
+    say("\n## Posts\n\n".into());
     if p.rows.is_empty() {
-        b.push_str("No posts this week.\n");
+        say("No posts this week.\n".into());
     } else {
-        b.push_str("| Date | Platform | Origin | Account | Post | Likes | Comments | Views | Reach | Saves |\n");
-        b.push_str("|---|---|---|---|---|---|---|---|---|---|\n");
+        say("| Date | Platform | Origin | Account | Post | Likes | Comments | Views | Reach | Saves |\n|---|---|---|---|---|---|---|---|---|---|\n".into());
         for r in p.rows {
             let all = |s: &str| -> [String; 5] { std::array::from_fn(|_| s.to_string()) };
             let cells: [String; 5] = match &r.got {
@@ -194,65 +271,66 @@ fn body(p: &Parts) -> String {
                 Got::PostFailed => all("failed"),
                 Got::NotOut(word) => all(word),
             };
-            b.push_str(&format!(
-                "| {} | {} | {} | {} | {} | {} |\n",
-                r.at.to_zoned(ask.tz.clone()).date(),
-                r.platform,
-                r.origin.word(),
-                r.account,
-                r.excerpt,
-                cells.join(" | ")
-            ));
+            b.push(vec![
+                ours(format!("| {} | ", r.at.to_zoned(ask.tz.clone()).date())),
+                theirs(&r.platform),
+                ours(format!(" | {} | ", r.origin.word())),
+                theirs(&r.account),
+                ours(" | "),
+                theirs(&r.excerpt),
+                ours(format!(" | {} |\n", cells.join(" | "))),
+            ]);
         }
     }
-    let listed = |pick: &dyn Fn(&Got) -> Option<String>| -> Vec<String> {
-        p.rows
-            .iter()
-            .filter_map(|r| {
-                pick(&r.got).map(|why| {
-                    // Zernio's words and ids, on one line and never a link, as in the table.
-                    format!(
-                        "- {} {} post {}: {}",
-                        r.at.to_zoned(ask.tz.clone()).date(),
-                        r.platform,
-                        clip(&r.post, NAME_SHOWN, ask.client.key),
-                        cell(&why)
-                    )
-                })
-            })
-            .collect()
+    // The rows `pick` gives a reason for, under `heading`: `says` is brain's own lead to it.
+    let mut list = |heading: &str, says: &str, pick: &dyn Fn(&Got) -> Option<String>| {
+        let mut heading = Some(ours(format!("\n{heading}:\n\n")));
+        for r in p.rows {
+            let Some(why) = pick(&r.got) else {
+                continue;
+            };
+            b.extend(heading.take().map(|h| vec![h]));
+            b.push(vec![
+                ours(format!("- {} ", r.at.to_zoned(ask.tz.clone()).date())),
+                theirs(&r.platform),
+                ours(" post "),
+                theirs(&clip(&r.post, NAME_SHOWN, ask.client.key)),
+                ours(format!(": {says}")),
+                theirs(&why),
+                ours("\n"),
+            ]);
+        }
     };
-    let failed = listed(&|g| match g {
+    list("Not read", "", &|g| match g {
         Got::Failed(why) => Some(why.clone()),
         _ => None,
     });
-    if !failed.is_empty() {
-        b.push_str(&format!("\nNot read:\n\n{}\n", failed.join("\n")));
-    }
-    let said = listed(&|g| match g {
-        Got::NoData(Some(why)) => Some(format!("Zernio says: {why}")),
+    list("No data", "Zernio says: ", &|g| match g {
+        Got::NoData(why) => why.clone(),
         _ => None,
     });
-    if !said.is_empty() {
-        b.push_str(&format!("\nNo data:\n\n{}\n", said.join("\n")));
-    }
     if let Some(at) = &p.cut.quota {
-        b.push_str(&format!("\n{} to read the rest.\n", quota_says(&cell(at))));
+        b.push(vec![
+            ours(format!("\n{}", quota_says(""))),
+            theirs(at),
+            ours(" to read the rest.\n"),
+        ]);
     }
+    let mut say = |text: &str| b.push(vec![ours(format!("\n{text}\n"))]);
     if p.cut.busy {
-        b.push_str(&format!("\n{BUSY}\n"));
+        say(BUSY);
     }
     if p.cut.unreached {
-        b.push_str(&format!("\n{UNREACHED}\n"));
+        say(UNREACHED);
     }
     if let Some(status) = p.cut.refused {
-        b.push_str(&format!("\n{}\n", refused_line(status)));
+        say(&refused_line(status));
     }
     if p.no_slot.posts > 0 {
-        b.push_str(&format!("\n{}\n", no_slot_line(p.no_slot)));
+        say(&no_slot_line(p.no_slot));
     }
     if p.undated > 0 {
-        b.push_str(&format!("\n{}\n", undated_line(p.undated)));
+        say(&undated_line(p.undated));
     }
     b
 }

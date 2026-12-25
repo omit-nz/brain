@@ -475,7 +475,7 @@ pub(crate) fn pull(ask: &Ask) -> anyhow::Result<Pulled> {
             followers: a.followers,
         })
         .collect();
-    let text = note::render(&note::Parts {
+    let (text, left_out) = note::render(&note::Parts {
         ask,
         accounts: &shown,
         rows: &rows,
@@ -485,6 +485,9 @@ pub(crate) fn pull(ask: &Ask) -> anyhow::Result<Pulled> {
         cut: &cut,
         read,
     })?;
+    if left_out > 0 {
+        lines.push(note::left_out_line(left_out));
+    }
     Ok(Pulled {
         note: Some(Rendered {
             rel: PathBuf::from("feeds")

@@ -17,23 +17,23 @@ use crate::config::Config;
 const QUOTA: &str = r#"{"details":{"quotaExhausted":true,"resetsAt":"2026-12-22T00:00:00Z"}}"#;
 
 /// A data folder with a vault and both accounts ticked, and the secrets a pull reads the key from.
-struct Home {
+pub(super) struct Home {
     dir: tempfile::TempDir,
-    dirs: Dirs,
+    pub(super) dirs: Dirs,
     secrets: FakeSecrets,
 }
 
 /// What one run gave back, what it said, and each time it asked for the index, whether it held
 /// the lock.
-struct Ran {
-    result: anyhow::Result<()>,
-    said: String,
-    indexed: Vec<bool>,
+pub(super) struct Ran {
+    pub(super) result: anyhow::Result<()>,
+    pub(super) said: String,
+    pub(super) indexed: Vec<bool>,
 }
 
 impl Home {
     /// A home whose store holds the key, or none when `connected` is false.
-    fn new(connected: bool) -> Home {
+    pub(super) fn new(connected: bool) -> Home {
         let (dir, dirs) = home();
         create_dir_private(&dir.path().join("vault")).unwrap();
         Config::edit(&dirs, |c| {
@@ -47,7 +47,7 @@ impl Home {
         Home { dir, dirs, secrets }
     }
 
-    fn pull(&self, t: &Fake) -> Ran {
+    pub(super) fn pull(&self, t: &Fake) -> Ran {
         let indexed = RefCell::new(Vec::new());
         let mut out = Vec::new();
         let result = pull_and_save(
@@ -74,7 +74,7 @@ impl Home {
         }
     }
 
-    fn note(&self) -> PathBuf {
+    pub(super) fn note(&self) -> PathBuf {
         self.dir.path().join("vault/feeds/zernio/2026-W51.md")
     }
 }
@@ -205,11 +205,10 @@ fn a_file_brain_did_not_write_is_left_as_it_is() {
 
 #[test]
 fn a_note_that_looks_like_a_secret_is_not_written_or_indexed() {
-    let secret = format!("my key is sk-{}", "a1B2c3D4e5".repeat(4));
-    let posts = super::tests::POSTS_1.replace("Seed swap this weekend", &secret);
-    let t = fake().on("/posts?limit=100&page=1&includeHidden=true", 200, &posts);
+    // No text of Zernio's comes this far: the person's own name, in the frontmatter, does.
     let home = Home::new(true);
-    let ran = home.pull(&t);
+    Config::edit(&home.dirs, |c| c.me = "secret: patience99".into()).unwrap();
+    let ran = home.pull(&fake());
     assert!(
         ran.said
             .contains("2026-W51.md: not written, it looks like it holds a key or password"),
