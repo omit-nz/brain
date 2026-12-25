@@ -122,7 +122,8 @@ fn asked(
 /// The daemon's answer to `message`. A daemon with no endpoint is asked again for `OLDER_WAIT`
 /// first, on every system, as one between two releases or just starting has none yet. Only then,
 /// on macOS and when `may_start`, is one still down started, through the same function as
-/// `brain start`, and given `START_WAIT`.
+/// `brain start`, and given `START_WAIT`. One that listens and does not take the connection in time
+/// is asked again as long, and never started beside.
 fn reached(
     dirs: &Dirs,
     message: &Value,
@@ -132,12 +133,16 @@ fn reached(
     let mut deadline = Instant::now() + wait(OLDER_WAIT);
     let mut tried = false;
     loop {
-        match connect(dirs) {
+        let listening = match connect(dirs) {
             Ok(stream) => return talk(dirs, stream, message),
-            Err(ConnectError::NotFound | ConnectError::Refused) => {}
+            Err(ConnectError::NotFound | ConnectError::Refused) => false,
+            Err(ConnectError::Timeout) => true,
             Err(e) => bail!("brain's control endpoint: {e}"),
-        }
+        };
         if Instant::now() >= deadline {
+            if listening {
+                bail!(unanswered(dirs, true, None));
+            }
             let down = !daemon::running(dirs);
             if !(may_start && service::SUPPORTED && !tried && started.is_none() && down) {
                 bail!(unanswered(dirs, false, started.as_deref()));
@@ -160,13 +165,13 @@ fn reached(
     }
 }
 
-/// What is said of a daemon that gave no answer, from `daemon.lock`, whether it `took` the
-/// connection, and the log of one this call `started`.
-fn unanswered(dirs: &Dirs, took: bool, started: Option<&std::path::Path>) -> String {
+/// What is said of a daemon that gave no answer, from `daemon.lock`, whether it is `there`, with
+/// an endpoint that listens, and the log of one this call `started`.
+fn unanswered(dirs: &Dirs, there: bool, started: Option<&std::path::Path>) -> String {
     if !daemon::running(dirs) {
         return NOT_RUNNING.into();
     }
-    if took {
+    if there {
         return "brain is running but did not answer; ask again".into();
     }
     match started {

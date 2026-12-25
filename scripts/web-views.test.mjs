@@ -22,6 +22,7 @@ function tab(hash, answers, kept = null, throws = []) {
   const asked = [];
   const fields = [{ value: "typed" }, { value: "typed" }];
   const page = {
+    Headers,
     asked,
     fields,
     stored,
@@ -69,7 +70,8 @@ function daemon(proof) {
   };
 }
 
-const bearer = (r) => r.options.headers && r.options.headers.Authorization;
+const headers = (r) => new Headers(r.options.headers);
+const bearer = (r) => headers(r).get("Authorization");
 
 test("session_js_spends_the_code_when_the_page_loads", async () => {
   const page = tab("#c=" + CODE, daemon(PROOF));
@@ -168,7 +170,7 @@ test("session_js_sends_no_secret_without_a_fresh_answer", async () => {
   assert.notEqual(sent, null);
   assert.deepEqual(page.asked.slice(-2).map((r) => r.path), ["/alive", "/api/key"]);
   const key = page.asked.at(-1);
-  assert.equal(key.options.headers["Content-Type"], "text/plain");
+  assert.equal(headers(key).get("Content-Type"), "text/plain");
   assert.equal(bearer(key), "Bearer " + TOKEN);
   alive = false;
   const before = page.asked.length;
@@ -195,7 +197,7 @@ test("the code goes to /session alone, and every other request carries the token
   assert.equal(session.options.body, CODE);
   assert.equal(session.options.mode, undefined, "fetch in its default mode sends the true Origin");
   assert.equal(bearer(status), "Bearer " + TOKEN);
-  assert.ok(!JSON.stringify(status).includes(CODE));
+  assert.ok(!JSON.stringify([status, ...headers(status)]).includes(CODE));
 });
 
 test("session_js_keeps_nothing_that_outlives_the_tab", () => {
@@ -411,6 +413,57 @@ test("session_js_a_page_on_its_way_out_leaves_the_stored_session_alone", async (
   }
 });
 
+test("session_js_a_page_that_leaves_while_its_code_is_spent_changes_nothing", async () => {
+  // The answer to the code comes well after the page was told to reload, by a pasted code or as
+  // one brought back whole, and a newer session is in the tab by then.
+  const ways = {
+    pasted: (page) => paste(page, "#c=" + PASTED),
+    whole: (page) => page.heard.pageshow({ persisted: true }),
+  };
+  for (const [way, leave] of Object.entries(ways)) {
+    for (const end of ["a session", "401", "no connection"]) {
+      const at = `${way}, ${end}`;
+      let answer;
+      const page = tab("#c=" + CODE, () => new Promise((done, failed) => {
+        answer = {
+          "a session": () => done(json(200, { token: TOKEN, proof: PROOF })),
+          401: () => done(json(401, null)),
+          "no connection": () => failed(new TypeError("failed to fetch")),
+        }[end];
+      }));
+      const waiting = [
+        page.brainSession.request("/api/status"),
+        page.brainSession.send("/api/secret", { method: "POST", body: "key" }),
+      ];
+      await settle();
+      const newer = JSON.stringify({ token: NEWER, proof: NEWER_PROOF });
+      page.stored.set("brain-session", newer);
+      leave(page);
+      await settle();
+      answer();
+      assert.equal(await page.brainSession.ready, false, at);
+      assert.deepEqual(await Promise.all(waiting), [null, null], at);
+      assert.deepEqual([...page.stored], [["brain-session", newer]], at);
+      assert.deepEqual(page.asked.map((r) => r.path), ["/session"], at);
+      assert.deepEqual(said(page), [], at);
+      assert.deepEqual(page.fields.map((f) => f.value), ["typed", "typed"], at);
+      assert.equal(page.reloads, 1, at);
+    }
+  }
+});
+
+test("session_js_keeps_the_headers_it_is_given_in_any_form", async () => {
+  const page = tab("#c=" + CODE, daemon(PROOF));
+  const type = ["Content-Type", "text/plain"];
+  for (const given of [new Headers([type]), [type], { [type[0]]: type[1], authorization: "other" }]) {
+    await page.brainSession.request("/api/status", { headers: given });
+    assert.deepEqual([...headers(page.asked.at(-1))], [
+      ["authorization", "Bearer " + TOKEN],
+      ["content-type", "text/plain"],
+    ]);
+  }
+});
+
 test("session_js_a_secret_waiting_when_a_code_is_pasted_is_not_sent", async () => {
   // The send waits on /alive, or on the body of its answer, when the code is pasted.
   for (const held of ["the answer", "its body"]) {
@@ -456,7 +509,7 @@ test("session_js_a_code_loaded_over_an_old_session_keeps_the_new_one_alone", asy
   ]);
   const answer = await page.brainSession.request("/api/status");
   assert.ok(answer && answer.ok);
-  assert.deepEqual(page.asked.map(bearer), [undefined, "Bearer " + NEWER]);
+  assert.deepEqual(page.asked.map(bearer), [null, "Bearer " + NEWER]);
   assert.deepEqual(said(page), []);
 });
 

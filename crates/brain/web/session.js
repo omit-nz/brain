@@ -15,8 +15,11 @@ const brainSession = (() => {
   const CODE = /^#c=([0-9a-f]{64})$/;
 
   // The page's one session, its token and its proof: null until `start` has it, once `stop` has
-  // run, and once the page is on its way out to a reload, unless its code is still being spent.
+  // run, and once the page leaves.
   let session = null;
+  // Set once this page is on its way out to a reload: a code still being spent then gives it
+  // nothing, and what the tab keeps is for the next page.
+  let leaving = false;
 
   // Drops the token, clears every field and says `line`. The first line said stays: a later
   // stop adds no second one.
@@ -46,8 +49,8 @@ const brainSession = (() => {
   async function start() {
     const found = CODE.exec(location.hash);
     let line = found ? STOPPED : OPEN;
+    let got = null;
     try {
-      let got;
       if (found) {
         history.replaceState(null, "", location.pathname + location.search);
         // No cookie: those of 127.0.0.1 are shared by every port, so another local server's would
@@ -58,16 +61,23 @@ const brainSession = (() => {
       } else {
         got = JSON.parse(sessionStorage.getItem(KEY));
       }
-      if (got && typeof got.token === "string" && typeof got.proof === "string") {
-        const { token, proof } = got;
+    } catch {
+      // No answer, or one that is no session, or storage that throws. The line below says so.
+    }
+    if (leaving) {
+      return false;
+    }
+    if (got && typeof got.token === "string" && typeof got.proof === "string") {
+      const { token, proof } = got;
+      try {
         if (found) {
           sessionStorage.setItem(KEY, JSON.stringify({ token, proof }));
         }
         session = { token, proof };
         return true;
+      } catch {
+        // A session that cannot be kept: the line below says so.
       }
-    } catch {
-      // No answer, or one that is no session, or storage that throws. The line below says so.
     }
     stop(line);
     return false;
@@ -76,19 +86,23 @@ const brainSession = (() => {
   // Whether this page has a session, once the code in its address is spent.
   const ready = start();
 
+  function leave() {
+    leaving = true;
+    session = null;
+    location.reload();
+  }
+
   // A code pasted into a tab already on its page changes only the fragment, and loads nothing.
   addEventListener("hashchange", () => {
     if (CODE.test(location.hash)) {
-      session = null;
-      location.reload();
+      leave();
     }
   });
 
   // A page the browser kept whole, and brings back on Back or Forward, was not loaded either.
   addEventListener("pageshow", (event) => {
     if (event.persisted) {
-      session = null;
-      location.reload();
+      leave();
     }
   });
 
@@ -98,7 +112,8 @@ const brainSession = (() => {
     if (!session) {
       return null;
     }
-    const headers = Object.assign({}, options.headers, { Authorization: "Bearer " + session.token });
+    const headers = new Headers(options.headers);
+    headers.set("Authorization", "Bearer " + session.token);
     const sent = Object.assign({}, options, { headers, credentials: "omit" });
     const answer = await fetch(path, sent).catch(() => null);
     if (session && (!answer || answer.status === 401)) {

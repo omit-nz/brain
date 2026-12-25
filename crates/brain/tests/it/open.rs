@@ -157,19 +157,47 @@ fn fake(
             std::thread::sleep(bind_after);
             bind()
         });
-        while let Ok(mut stream) = server.accept() {
-            let Ok(message) = ipc::read_frame(&mut stream) else {
-                continue;
-            };
-            let message: Value = serde_json::from_slice(&message).unwrap();
-            let said = answer(&message);
-            kept.lock().unwrap().push(message);
-            if let Some(said) = said {
-                let _ = ipc::write_frame(&mut stream, said.to_string().as_bytes());
-            }
-        }
+        answer_all(&server, &kept, answer);
     });
     Fake { asked }
+}
+
+/// Answers each message with what `answer` gives, and keeps it in `kept`. A client that left
+/// before it sent one is passed over.
+fn answer_all(
+    server: &ipc::Server,
+    kept: &Mutex<Vec<Value>>,
+    answer: impl Fn(&Value) -> Option<Value>,
+) {
+    while let Ok(mut stream) = server.accept() {
+        let Ok(message) = ipc::read_frame(&mut stream) else {
+            continue;
+        };
+        let message: Value = serde_json::from_slice(&message).unwrap();
+        let said = answer(&message);
+        kept.lock().unwrap().push(message);
+        if let Some(said) = said {
+            let _ = ipc::write_frame(&mut stream, said.to_string().as_bytes());
+        }
+    }
+}
+
+/// A stand in daemon that takes no client yet, and whose queue is full. A client that left stays
+/// in the queue on Linux, so filling it holds no file open.
+#[cfg(target_os = "linux")]
+fn full(h: &Home) -> (brain_platform::fs::Lock, ipc::Server) {
+    let data = h.home.path().join("data");
+    brain_platform::fs::create_dir_private(&data).unwrap();
+    let lock =
+        brain_platform::fs::Lock::acquire(&data.join(brain_index::files::DAEMON_LOCK)).unwrap();
+    let server = ipc::Server::bind(&data, ipc::CONTROL).unwrap();
+    let wait = Duration::from_secs(1);
+    let refused = (0..1_000_000).find_map(|_| ipc::connect(&data, ipc::CONTROL, wait, wait).err());
+    assert!(
+        matches!(refused, Some(ipc::ConnectError::Timeout)),
+        "{refused:?}"
+    );
+    (lock, server)
 }
 
 impl Fake {
@@ -595,6 +623,37 @@ fn brain_open_says_a_daemon_did_not_answer() {
     assert!(words.contains(NO_ANSWER), "{words}");
     assert!(!words.contains("is not running"), "{words}");
     assert_eq!(daemon.kinds(), ["open"]);
+}
+
+/// A daemon whose queue is full for a moment is asked again.
+#[cfg(target_os = "linux")]
+#[test]
+fn brain_open_waits_for_a_full_queue() {
+    let h = Home::new();
+    let (lock, server) = full(&h);
+    std::thread::spawn(move || {
+        let _lock = lock;
+        std::thread::sleep(Duration::from_millis(500));
+        answer_all(&server, &Mutex::default(), |_| {
+            Some(serde_json::json!({ "unknown": "status" }))
+        });
+    });
+    let out = open(&h, &["status"], 10_000, &[]);
+    let words = said(&out);
+    assert!(words.contains("no page named status"), "{words}");
+}
+
+/// A daemon whose queue stays full is there and did not answer.
+#[cfg(target_os = "linux")]
+#[test]
+fn brain_open_says_a_daemon_whose_queue_stays_full_did_not_answer() {
+    let h = Home::new();
+    let _full = full(&h);
+    let out = open(&h, &["status"], 300, &[]);
+    let words = said(&out);
+    assert!(!out.status.success(), "{words}");
+    assert!(words.contains(NO_ANSWER), "{words}");
+    assert!(!words.contains(NO_ENDPOINT), "{words}");
 }
 
 /// On every system, a daemon between two releases, its lock free for a moment, is waited for and
