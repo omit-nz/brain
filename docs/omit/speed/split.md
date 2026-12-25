@@ -1,8 +1,8 @@
 # CI speed: build once, split the tests
 
-Branch `speed/split`, from `ci/drafts-linux-only`, with `main` and then `speed/slow-tests` merged in on 25 December 2026. The figures here are from before that merge, with four threads and the slower patterns. The figures with both are on the pull request.
+Branch `speed/split`, from `ci/drafts-linux-only`, with `main` and then `speed/slow-tests` merged in on 25 December 2026. The figures here are from before that merge, with four threads and the slower patterns. The figures with both are on the pull request, and were taken with eight threads on the shards.
 
-`main` has since taken `speed/slow-tests` without its eight threads and without the rules that held its settings. This branch keeps both: the shards run eight threads, nextest's override for the room test asks for all of them, and `brain-repo-rules` still holds those and the optimised pattern crates. Where `slow-tests.md` says four threads on Linux, or that no test holds the setting, it describes `main` before this branch.
+`main` has since taken `speed/slow-tests` without its eight threads and without the rules that held its settings. This branch follows `main` on threads: nothing sets a count. It keeps one of those rules, the one in `brain-repo-rules` that holds the optimised pattern crates. Where `slow-tests.md` says that no test holds that setting, it describes `main` before this branch.
 
 ## Result
 
@@ -15,7 +15,7 @@ Branch `speed/split`, from `ci/drafts-linux-only`, with `main` and then `speed/s
 
 - `linux-build` builds both test runs once, the default one and team sync's, with `cargo nextest archive`.
 - `linux-shard` runs a third of each on three runners. The part is counted from the matrix itself, so a longer or shorter list still covers every test.
-- Each shard runs with eight threads, which `speed/slow-tests` first set and then left out, and the archives are built with its dev profile.
+- Each shard runs at nextest's own thread count, one test to a processor, and the archives are built with the dev profile of `speed/slow-tests`.
 - `linux-build` and the shards restore the models the test job saves on main, and save none. The build compiles the reranker in and never reads the embedding model, so only the shards stage that.
 - The shards call `cargo-nextest` by its own name. Through `cargo`, rustup downloaded the whole toolchain in each of them, 8 s in shard 1 of [run 51737521140](https://github.com/omit-nz/brain/actions/runs/51737521140), to compile nothing.
 - `linux` reports the required check `test (ubuntu-24.04)`. It always runs, and passes only when the build and every shard ended in `success`.
@@ -25,6 +25,8 @@ Branch `speed/split`, from `ci/drafts-linux-only`, with `main` and then `speed/s
 No test is dropped. In the measured run the three shards ran the same 3,520 and 1,838 tests by name as the single job, each once.
 
 ## Minutes
+
+The run in this table set no thread count, so its shards ran at nextest's own, but with the slower patterns. The later minutes on the pull request were taken with eight threads on the shards. The shards as they are now, at nextest's own count with the faster patterns, are not measured.
 
 | Job in the run | Waited | Ran | Ended at |
 |---|---:|---:|---:|

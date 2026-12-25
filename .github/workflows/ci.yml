@@ -258,18 +258,10 @@ jobs:
       # unpacked over the checkout, one build after the other. cargo-nextest is called by its own name:
       # through cargo, rustup would download the whole toolchain first, and nothing here compiles.
       - run: mkdir -p target/tmp
-      # Two tests to a processor, where half of what the tests do is wait: 8 assumes the 4 processors of
-      # ubuntu-24.04. macOS and Windows keep nextest's own one to a processor: on Windows eight at once
-      # met a disk error and two timeouts, and macOS is unmeasured. Nothing else sets it: the screen
-      # tests above share one desktop.
-      - env:
-          NEXTEST_TEST_THREADS: '8'
-        run: |
+      - run: |
           cargo-nextest nextest run --archive-file "$RUNNER_TEMP/tests/default.tar.zst" --extract-to . --extract-overwrite \
             --partition "slice:$((${{ strategy.job-index }} + 1))/${{ strategy.job-total }}"
-      - env:
-          NEXTEST_TEST_THREADS: '8'
-        run: |
+      - run: |
           cargo-nextest nextest run --archive-file "$RUNNER_TEMP/tests/team-sync.tar.zst" --extract-to . --extract-overwrite \
             --partition "slice:$((${{ strategy.job-index }} + 1))/${{ strategy.job-total }}"
 
