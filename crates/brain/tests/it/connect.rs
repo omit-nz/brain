@@ -2090,30 +2090,51 @@ fn a_refresh_runs_agy_only_for_a_plugin_that_differs_and_is_listed() {
 
 /// The connect and the refresh run `agy` too, not only the remove.
 #[test]
-fn what_agy_runs_at_a_refresh_is_not_looked_for_in_the_current_folder() {
+fn what_agy_runs_at_a_connect_or_refresh_is_not_looked_for_in_the_current_folder() {
     let h = Home::new();
     install_antigravity_ready(&h);
     let (dir, cloned) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    let first = agy(dir.path(), "[]");
-    assert!(connect_agy(&h, &first, &[]).status.success());
-    let copy = installed_copy(&h);
-    fs::write(copy.join("hooks.json"), "{}").unwrap();
     let ran = cloned.path().join("ran");
     script(
         &cloned.path().join("helper"),
         &format!(": > '{}'", ran.display()),
     );
+    let calls_file = dir.path().join("calls");
+    let agy = dir.path().join("agy");
     script(
-        &first,
-        "helper\nif [ \"$2\" = list ]; then echo '[{\"name\":\"brain\"}]'; fi",
+        &agy,
+        &format!(
+            "helper\necho \"$@\" >> '{}'\nif [ \"$2\" = list ]; then echo '[{{\"name\":\"brain\"}}]'; fi",
+            calls_file.display()
+        ),
     );
-    h.brain()
-        .current_dir(cloned.path())
-        .env("PATH", ".")
-        .env("BRAIN_AGY", &first)
-        .arg("plugin-refresh")
-        .output()
-        .unwrap();
+    let brain = |args: &[&str]| {
+        h.brain()
+            .current_dir(cloned.path())
+            .env("PATH", ".")
+            .env("BRAIN_AGY", &agy)
+            .env_remove("XDG_DATA_HOME")
+            .env_remove("XDG_CONFIG_HOME")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let out = brain(&["connect", "antigravity"]);
+    assert!(out.status.success(), "{out:?}");
+    let connected = calls(dir.path());
+    assert!(
+        connected.iter().any(|c| c.starts_with("mcp add")),
+        "{connected:?}"
+    );
+    let installed = format!("plugin install {}", staged(&h).display());
+    assert_eq!(connected.last(), Some(&installed));
+
+    fs::write(installed_copy(&h).join("hooks.json"), "{}").unwrap();
+    brain(&["plugin-refresh"]);
+    assert_eq!(
+        calls(dir.path())[connected.len()..],
+        ["plugin list --json".to_string(), installed]
+    );
     assert!(!ran.exists());
 }
 
