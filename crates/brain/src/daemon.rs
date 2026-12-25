@@ -31,9 +31,9 @@ use brain_platform::fs::{DirId, Lock, is_folder};
 use brain_platform::ipc;
 use brain_platform::process;
 use brain_report::Event;
-use brain_work::Work;
 use brain_work::clears::{RoomPost, RoomPosts, sweep};
 use brain_work::open::show;
+use brain_work::{Work, set_wake_posted, wakes};
 use ll_core::embed::EmbeddingProvider;
 use notify::event::ModifyKind;
 use notify::{EventKind, EventKindMask, RecursiveMode};
@@ -48,7 +48,7 @@ use crate::out::terminal;
 use crate::sessions;
 use crate::setup::resolved;
 use crate::share;
-use crate::{gaps, hours_bridge, hours_cmd, plugin, room, scheduled, slips, usage};
+use crate::{gaps, hours_bridge, hours_cmd, plugin, room, scheduled, slips, usage, work_cmd};
 
 /// A routine full pass comes this long after the last at the latest, for whatever the watcher
 /// missed. A watch can be dead from the moment it starts, so it comes sooner where a pass is
@@ -1367,16 +1367,18 @@ fn post_scheduled(dirs: &Dirs, root: &Path, clock: &dyn Clock) -> Option<String>
     }
 }
 
-/// What the sweeps for answers have said, so what stays wrong is said once.
+/// What the sweeps for answers and wakes have said, so what stays wrong is said once.
 #[derive(Default)]
 struct Said {
     /// Each node whose close was refused, and the state it was then in.
     refused: HashMap<String, String>,
     /// What the last sweep could not read.
     unread: HashSet<String>,
+    /// Each wake that could not be posted, and why.
+    owed: HashMap<String, String>,
 }
 
-/// Closes each node whose answer is posted, beside the daemon's loop: it reads every room a node
+/// Closes each node whose answer is posted, then posts what each owner is owed, beside the daemon's loop: it reads every room a node
 /// waits in, which no save should wait on.
 fn sweep_answers(
     dirs: &Dirs,
@@ -1396,8 +1398,69 @@ fn sweep_answers(
             eprintln!("{}", terminal(&format!("answers: {why}")));
         }
         said.unread = unread;
+        let owed = match post_wakes(&dirs, &root, &*clock) {
+            Ok(owed) => owed,
+            Err(_) if !is_folder(&root) => return said,
+            Err(e) => [(String::new(), format!("{e:#}"))].into(),
+        };
+        for (wake, why) in &owed {
+            if said.owed.get(wake) != Some(why) {
+                eprintln!("{}", terminal(&format!("wakes: {why}")));
+            }
+        }
+        said.owed = owed;
         said
     })
+}
+
+/// Tells each node's owner what became of its blocker, one post for each wake owed; gives each
+/// that could not be posted, with why. That one stays owed and stops no other. This is the one
+/// place a wake is posted, so one written with no daemon running waits here, and one posted by a
+/// daemon that died before it said so is found in its room and not posted again.
+fn post_wakes(
+    dirs: &Dirs,
+    root: &Path,
+    clock: &dyn Clock,
+) -> anyhow::Result<HashMap<String, String>> {
+    let mut work = Work::open_in(&dirs.data)?;
+    let conn = work.conn();
+    let now = clock.now();
+    wakes::look(conn, now.as_millisecond())?;
+    let mut config = None;
+    let mut failed = HashMap::new();
+    let mut after = String::new();
+    while let Some(wake) = wakes::next(conn, &after)? {
+        after.clone_from(&wake.id);
+        // To the second, as a post's time is, or its room would seem not to hold it.
+        let at = jiff::Timestamp::from_second(wake.at_ms.div_euclid(1000))?;
+        // A clock set back: a post made now would be dated before it was owed, and not found.
+        if at > now {
+            continue;
+        }
+        let config = match &mut config {
+            Some(config) => config,
+            none => none.insert(Config::load(dirs)?),
+        };
+        let posted = scheduled::post_owed(
+            &dirs.data,
+            root,
+            config,
+            now,
+            work_cmd::AUTHOR,
+            &wake.room,
+            &wake.text,
+            wake.id.parse()?,
+            at,
+        );
+        match posted {
+            Ok(()) => set_wake_posted(conn, &wake.id, now.as_millisecond())?,
+            Err(why) => {
+                let said = format!("{} is not posted, and is tried again: {why}", wake.id);
+                failed.insert(wake.id, said);
+            }
+        }
+    }
+    Ok(failed)
 }
 
 /// One sweep; gives each room and post that could not be read, with why.

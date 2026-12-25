@@ -24,7 +24,7 @@ enum As {
 
 const ME: As = As::Session("s1");
 
-fn home() -> Home {
+pub(super) fn home() -> Home {
     let h = Home::new();
     h.init();
     h.run(&["index"]);
@@ -35,11 +35,11 @@ fn data(h: &Home) -> PathBuf {
     h.home.path().join("data")
 }
 
-fn db(h: &Home) -> Connection {
+pub(super) fn db(h: &Home) -> Connection {
     Connection::open(data(h).join(files::BRAIN)).unwrap()
 }
 
-fn held(h: &Home) -> usize {
+pub(super) fn held(h: &Home) -> usize {
     fs::read_dir(data(h).join("room-scheduled")).map_or(0, |dir| {
         dir.filter(|f| {
             f.as_ref()
@@ -77,7 +77,7 @@ fn work_as(h: &Home, who: As, args: &[&str]) -> String {
     String::from_utf8(out.stdout).unwrap()
 }
 
-fn work(h: &Home, args: &[&str]) -> String {
+pub(super) fn work(h: &Home, args: &[&str]) -> String {
     work_as(h, ME, args)
 }
 
@@ -92,9 +92,9 @@ fn refused(h: &Home, args: &[&str]) -> String {
 }
 
 /// The node and the batch a change printed.
-struct Wrote {
-    node: String,
-    batch: String,
+pub(super) struct Wrote {
+    pub(super) node: String,
+    pub(super) batch: String,
 }
 
 fn wrote(out: &str) -> Wrote {
@@ -119,7 +119,7 @@ fn change_as(h: &Home, who: As, verb: &str, node: &str, rest: &[&str]) -> Wrote 
     wrote(&work_as(h, who, &args))
 }
 
-fn change(h: &Home, verb: &str, node: &str, rest: &[&str]) -> Wrote {
+pub(super) fn change(h: &Home, verb: &str, node: &str, rest: &[&str]) -> Wrote {
     change_as(h, ME, verb, node, rest)
 }
 
@@ -143,7 +143,7 @@ fn add(h: &Home, title: &str, owner: &str) -> String {
 }
 
 /// A locked node of `owner`.
-fn step(h: &Home, title: &str, owner: &str) -> String {
+pub(super) fn step(h: &Home, title: &str, owner: &str) -> String {
     let node = add(h, title, owner);
     change(h, "lock", &node, &[]);
     node
@@ -172,7 +172,7 @@ fn blocked(h: &Home, title: &str, owner: &str, follow_up: &str) -> (String, Wrot
 }
 
 /// A step blocked on a decision `asked` owns, and that decision.
-fn waiting_on_decision(h: &Home, asked: &str) -> (String, String) {
+pub(super) fn waiting_on_decision(h: &Home, asked: &str) -> (String, String) {
     let decision = step(h, "which paper", asked);
     let node = step(h, "print the menu", "sam");
     change(h, "start", &node, &[]);

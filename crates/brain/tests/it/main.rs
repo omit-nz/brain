@@ -48,6 +48,7 @@ mod usage;
 mod vault;
 mod work_cmd;
 mod work_open;
+mod work_wake;
 
 use std::fs;
 use std::path::{Path, PathBuf};

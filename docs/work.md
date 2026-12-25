@@ -44,6 +44,19 @@ is the node that is waited on, and finishing that node sets yours going again. F
 node is still blocked, and `open` and `show` say `follow-up not scheduled`. `unblock` and `drop`
 take the post back.
 
+When the blocking node is finished, by `done` or by an answer, the owner of yours gets one post in
+the follow-up room: `For sam: work:<yours> is free because work:<the blocker> is done.` The follow-up
+is taken back. When the blocker is dropped, or its target date or due date passes while yours is
+still blocked on it, the owner gets one post that says so, and yours stays blocked with its
+follow-up. A date already past when you blocked is not told. If both dates pass between two looks,
+that is one post.
+
+The daemon makes these posts, within about 30 seconds. With none running, each is kept and posted
+when one next starts. One that cannot be posted, such as in a room that cannot be written, is said
+once in the daemon's log and tried again at each look. A post that is no longer true when the daemon
+looks, because of an `undo` or because your node has moved on, is not made. A node blocked by a build
+from before these posts has no room on record: `unblock` it and `block` it again.
+
 A `blocked` node is unblocked before `done`. `done` is refused while an open node leads into the
 node: finish or drop each of those, `unblock` a blocker's edge, or undo the change that added the
 edge.
