@@ -60,12 +60,12 @@ Example runs: [50907423035](https://github.com/omit-nz/brain/actions/runs/509074
 
 - In 18 of those 91, only the team sync pass failed, on a test the default pass had just passed. They are intermittent faults met on a second try, not faults shown to come from the feature. At least one is real: `a_second_daemon_waits_for_the_first`, SQLite error 1546 on Windows, which has failed in the default pass too. A pull request now gets one try at such a fault, and the queue may be the first to show it.
 - One more failed on a test of the feature itself, which the filter still runs.
-- Once the unmerged team sync work lands, the feature changes the daemon, hooks and MCP server. A fault only in that build, only on macOS or Windows, in a test not named `sync`, would show first in the queue.
+- Once the unmerged team sync work lands, the feature changes the daemon, hooks and MCP server. A fault only in that build, only on macOS or Windows, in a test outside the modules whose names start with `sync`, would show first in the queue.
 
 ## Tests
 
 - `scripts/ci-queue.test.sh` holds the exact line. It was red before the change, and refuses the faults planted on that line and on both test steps: a condition, or a line that goes on with the command.
-- `every_team_sync_test_is_named_sync` in `brain-repo-rules` refuses a feature-only test the filter would miss, and outright the feature named in `cfg!` or `cfg_attr`, a `#[cfg]` on it below another attribute, and a target that requires it. It was red on each planted shape.
+- `every_team_sync_test_is_named_sync` in `brain-repo-rules` lets `crates/brain` name the feature only inside a module whose name starts with `sync`, and in the one shape that declares such a module in `src/main.rs`: `#[cfg(feature = "team-sync")]`, at most one `#[allow(dead_code)]`, then `mod sync...;`. Any other line that names it is refused with its path and line, and so is a target that requires it.
 
 ## Vision
 

@@ -139,7 +139,7 @@ grep -q 'os: \[macos-15, ubuntu-24.04, windows-2025\]' "$ci" || { echo "the test
 # line does not name runs the whole pass too. brain-repo-rules holds the tests to the name it filters by.
 # shellcheck disable=SC2016
 team_sync='      - run: cargo nextest run -p brain --locked --features team-sync ${{ github.event_name == '"'pull_request'"' && matrix.os != '"'ubuntu-24.04'"' && '"'-E \"test(#sync*)\"'"' || '"''"' }}'
-[ "$(grep -F 'cargo nextest run -p brain ' "$ci")" = "$team_sync" ] \
+[ "$(section jobs test | grep -F 'cargo nextest run -p brain ')" = "$team_sync" ] \
   || { echo "the team sync pass is not whole on Linux, in the queue and on main" >&2; exit 1; }
 [ "$(grep -cxF '      - run: cargo nextest run --workspace --locked' "$ci")" = 1 ] \
   || { echo "the default pass does not run every test on every system" >&2; exit 1; }
@@ -297,6 +297,8 @@ defaults:\
         env:\
           NEXTEST_TEST_THREADS: 8/' \
     's/^jobs:$/jobs: # all/' \
+    's/^jobs:$/# test alone runs cargo nextest run -p brain twice\
+&/' \
     's/^  wasm:$/  macos-15-lint:\
     runs-on: ubuntu-24.04\
   wasm:/'; do
