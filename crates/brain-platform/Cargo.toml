@@ -11,7 +11,15 @@ repository.workspace = true
 # Counts the writes that flush to disk, for a test in another crate to read.
 count-syncs = []
 # The tray. Only brain-tray turns it on, so brain links no GUI library.
-gui = ["dep:tray-icon", "dep:objc2", "dep:objc2-app-kit", "dep:objc2-foundation"]
+gui = [
+    "dep:tray-icon",
+    "objc2-app-kit/NSApplication",
+    "objc2-app-kit/NSEvent",
+    "objc2-app-kit/NSResponder",
+    "objc2-foundation/NSDate",
+    "objc2-foundation/NSObjCRuntime",
+    "objc2-foundation/NSRunLoop",
+]
 # The system's own secret store, for the device seed of team sync (Task 9). Off in a build with no
 # team sync, so that build links none of the three stores.
 secret = [
@@ -34,10 +42,15 @@ zeroize = "1"
 keyring-core = { version = "1.1", optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-objc2 = { version = "0.6", optional = true }
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSEvent", "NSResponder", "NSRunningApplication"], optional = true }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSDate", "NSObjCRuntime", "NSRunLoop", "NSString"], optional = true }
 apple-native-keyring-store = { version = "1.0.3", features = ["protected"], optional = true }
+# What the screen probe asks macOS: the app in front, the accessibility tree, idle and the lock.
+# Each crate with only the features the probe calls.
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "libc", "NSRunningApplication"] }
+objc2-application-services = { version = "0.3", default-features = false, features = ["std", "libc", "AXError", "AXUIElement", "HIServices"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFArray", "CFBase", "CFDictionary", "CFNumber", "CFString", "CFURL"] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGEventSource", "CGEventTypes", "CGSession"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSURL"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus-secret-service-keyring-store = { version = "1.0.1", features = ["rt-async-io-crypto-rust"], optional = true }

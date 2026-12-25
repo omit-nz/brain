@@ -4,6 +4,8 @@ mod gui;
 mod ipc;
 #[cfg(target_os = "linux")]
 mod screen_linux;
+#[cfg(target_os = "macos")]
+mod screen_mac;
 mod screen_probe;
 #[cfg(target_os = "linux")]
 mod screen_wayland;

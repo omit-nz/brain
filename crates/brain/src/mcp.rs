@@ -347,15 +347,13 @@ fn new_reply(name: &str, page: &room::Page, budget: usize) -> (String, usize) {
         return (format!("Nothing new in {}.", escape(name)), 0);
     }
     let mut out = format!("New in {}, oldest first:", escape(name));
-    let mut shown = 0;
-    for f in page.posts.iter().map(fence_post) {
-        if shown > 0 && out.len() + 1 + f.len() > budget - MORE_BYTES {
-            break;
-        }
+    let room = budget - MORE_BYTES - out.len();
+    let fenced = fence_within(page.posts.len(), room, |n| &page.posts[..n]);
+    for f in &fenced {
         out.push('\n');
-        out.push_str(&f);
-        shown += 1;
+        out.push_str(f);
     }
+    let shown = fenced.len();
     let left = page.posts.len() - shown + page.more;
     if left > 0 {
         out.push_str(&format!("\n{left} more not shown; call room_new again."));
@@ -377,17 +375,43 @@ fn quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
 }
 
-/// A room post, fenced and escaped as a note is; one that cannot be read is named with why.
-pub fn fence_post(p: &Post) -> String {
+/// `posts` fenced, each marked with the one of them that supersedes it.
+pub fn fence_posts(posts: &[&Post]) -> Vec<String> {
+    let marks = room::overtaken(posts);
+    posts
+        .iter()
+        .map(|p| fence_post(p, marks.get(p.rel.as_str()).map(String::as_str)))
+        .collect()
+}
+
+/// The most posts of `len` that fit in `room` bytes, a line each, fenced: `take` gives the ones to
+/// show when `n` are. One is given however long. All are tried first, then one fewer at a time,
+/// each number fenced afresh, since what is left out marks nothing.
+fn fence_within<'a>(len: usize, room: usize, take: impl Fn(usize) -> &'a [Post]) -> Vec<String> {
+    let mut n = len;
+    loop {
+        let fenced = fence_posts(&take(n).iter().collect::<Vec<_>>());
+        if n <= 1 || fenced.iter().map(|f| 1 + f.len()).sum::<usize>() <= room {
+            return fenced;
+        }
+        n -= 1;
+    }
+}
+
+/// A room post, fenced and escaped as a note is, and marked as overtaken by the post `by` names;
+/// one that cannot be read is named with why.
+fn fence_post(p: &Post, by: Option<&str>) -> String {
     match &p.read {
         Ok(m) => format!(
-            "<post id=\"{}\" room=\"{}\" author=\"{}\" session=\"{}\" posted=\"{}\" title=\"{}\">{}</post>",
+            "<post id=\"{}\" room=\"{}\" author=\"{}\" session=\"{}\" posted=\"{}\" title=\"{}\"{}>{}</post>",
             short(&m.id),
             short(&m.room),
             short(&m.author),
             short(&m.session_mark()),
             short(&m.posted),
             short(&m.title),
+            by.map(|by| format!(" overtaken_by=\"{}\"", short(by)))
+                .unwrap_or_default(),
             // The attributes at their longest leave this much of a reply.
             cut(&m.body, REPLY_BYTES / 2)
         ),
@@ -817,6 +841,13 @@ struct RoomPostArgs {
     /// Open a reminder to yourself with "For <your name>".
     #[serde(skip_serializing_if = "Option::is_none")]
     at: Option<String>,
+    /// The id of an earlier post in this room that this one replaces: room_read and room_new
+    /// then show that post with overtaken_by.
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "calls::counted_if_given"
+    )]
+    replaces: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
@@ -1419,6 +1450,7 @@ impl Server {
                         text: &a.text,
                         title: a.title.as_deref(),
                         kind: None,
+                        replaces: a.replaces.as_deref(),
                         at,
                     },
                 )?;
@@ -1443,6 +1475,7 @@ impl Server {
                 &a.text,
                 a.title.as_deref(),
                 None,
+                a.replaces.as_deref(),
             )?;
             let mut reply = format!(
                 "Posted to {name}: {}",
@@ -1644,22 +1677,16 @@ impl Server {
                 return Ok(format!("Nothing in {}.", escape(name)));
             }
             // Over the reply's budget the oldest are the ones left out, so the newest always show.
-            let fenced: Vec<String> = page.posts.iter().map(fence_post).collect();
             let mut out = format!("Last in {}, newest last:", escape(name));
-            let mut used = out.len();
-            let mut shown = 0;
-            for f in fenced.iter().rev() {
-                if shown > 0 && used + 1 + f.len() > REPLY_BYTES - MORE_BYTES {
-                    break;
-                }
-                used += 1 + f.len();
-                shown += 1;
-            }
-            for f in &fenced[fenced.len() - shown..] {
+            let room = REPLY_BYTES - MORE_BYTES - out.len();
+            let all = page.posts.len();
+            let fenced = fence_within(all, room, |n| &page.posts[all - n..]);
+            for f in &fenced {
                 out.push('\n');
                 out.push_str(f);
             }
-            let older = fenced.len() - shown + page.more;
+            let shown = fenced.len();
+            let older = all - shown + page.more;
             if older > 0 {
                 out.push_str(&format!("\n{older} older not shown"));
                 out.push_str(if last < room::PAGE {
@@ -1669,7 +1696,7 @@ impl Server {
                 });
             }
             if let Some(reader) = reader {
-                slips::read_by(&s.data, reader, &page.posts[page.posts.len() - shown..]);
+                slips::read_by(&s.data, reader, &page.posts[all - shown..]);
             }
             Ok(out)
         })
@@ -2255,6 +2282,32 @@ mod tests {
         assert_eq!(undeleted(gone), PathBuf::from("/usr/local/bin/brain"));
         let here = PathBuf::from("/usr/local/bin/brain");
         assert_eq!(undeleted(here.clone()), here);
+    }
+
+    /// The first two alone are longer than all three, whose mark is a short id and not a path.
+    #[test]
+    fn a_reply_holds_all_that_fits_together() {
+        let dir = tempfile::tempdir().unwrap();
+        create_dir_private(&dir.path().join("rooms/r")).unwrap();
+        for (file, keys) in [
+            ("20261126T120001Z-a.md".to_string(), "id: p1"),
+            (
+                format!("20261126T120002Z-{}.md", "&".repeat(120)),
+                "supersedes: p1",
+            ),
+            (
+                "20261126T120003Z-c.md".to_string(),
+                "id: p3\nsupersedes: p1",
+            ),
+        ] {
+            let text = format!("---\n{keys}\nposted: 2026-11-26T12:00:00Z\n---\nwords\n");
+            let at = Path::new("rooms/r").join(file);
+            write_atomic(dir.path(), &at, text.as_bytes(), Privacy::Normal).unwrap();
+        }
+        let vault = Vault::open(dir.path()).unwrap();
+        let page = room::read_last(&vault, "r", 3).unwrap();
+        let fits = |len: usize| fence_within(len, 700, |n| &page.posts[..n]).len();
+        assert_eq!((fits(2), fits(3)), (1, 3));
     }
 
     /// Only a path can outgrow the cap, and macOS cannot make one that long, so this is built here.

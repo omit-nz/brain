@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
@@ -427,6 +427,10 @@ enum RoomAction {
         /// kind counts as an ask.
         #[arg(long, value_enum)]
         kind: Option<room::Kind>,
+        /// The id of an earlier post in the room that this one replaces, as `room post` printed
+        /// it: `room read` and `room new` then mark that post overtaken.
+        #[arg(long, value_name = "ID")]
+        replaces: Option<String>,
         /// Hold it and post it at this time instead: "YYYY-MM-DD HH:MM" in this computer's time
         /// zone, or RFC 3339 with an offset. brain's daemon posts it then. To remind yourself,
         /// open the text with "For <your name>": a `--named` watch hears only posts that name
@@ -1630,8 +1634,11 @@ fn search(
     Ok(())
 }
 
-/// A page's posts as lines: time, author and title, then the body indented.
+/// A page's posts as lines: time, author and title, what overtook it, then the body indented. A
+/// post that overtook another on the page shows its id, or its path with none, before its title.
 fn post_lines(page: &room::Page) -> Vec<String> {
+    let marks = room::overtaken(&page.posts.iter().collect::<Vec<_>>());
+    let named: HashSet<&str> = marks.values().map(String::as_str).collect();
     let mut lines = Vec::new();
     for p in &page.posts {
         match &p.read {
@@ -1639,13 +1646,24 @@ fn post_lines(page: &room::Page) -> Vec<String> {
                 let kind = m
                     .kind
                     .map_or(String::new(), |k| format!("[{}]  ", k.name()));
+                let id = if named.contains(m.id.as_str()) {
+                    format!("[id {}]  ", m.id)
+                } else if named.contains(p.rel.as_str()) {
+                    format!("[path {}]  ", p.rel)
+                } else {
+                    String::new()
+                };
                 lines.push(format!(
-                    "{}  {} [{}]  {kind}{}",
+                    "{}  {} [{}]  {id}{kind}{}",
                     m.posted,
                     m.author,
                     m.session_mark(),
                     m.title
                 ));
+                // Indented less than a body, which so cannot pass for it.
+                if let Some(by) = marks.get(p.rel.as_str()) {
+                    lines.push(format!("  overtaken by {by}"));
+                }
                 lines.extend(m.body.trim_end().lines().map(|l| format!("    {l}")));
             }
             Err(why) => lines.push(format!("{}  (cannot be read: {why})", p.file)),
@@ -1722,6 +1740,7 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
             title,
             author,
             kind,
+            replaces,
             at: Some(at),
         } => {
             let author = author.unwrap_or_else(|| config.me.clone());
@@ -1740,6 +1759,7 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
                     text: &text,
                     title: title.as_deref(),
                     kind,
+                    replaces: replaces.as_deref(),
                     at: &at,
                 },
             )?;
@@ -1755,6 +1775,7 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
             title,
             author,
             kind,
+            replaces,
             at: None,
         } => {
             let author = author.unwrap_or_else(|| config.me.clone());
@@ -1770,8 +1791,9 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
                 &text,
                 title.as_deref(),
                 kind,
+                replaces.as_deref(),
             )?;
-            println!("{}", terminal(&p.rel));
+            println!("{}", p.id);
             for to in &p.copies {
                 println!("{}", terminal(&format!("copied to {to}")));
             }
@@ -2338,8 +2360,12 @@ fn status(
             )
         })
         .collect();
-    // Marked once it is printed; if that cannot be written it is only said again.
+    // Marked once it is printed; if that cannot be written it is only said again. Each mark
+    // waits for a store another writer holds, so after one fails the rest are left to be said
+    // again rather than waited for in turn.
     let said = || {
+        // Held here, a test has another writer hold the store while status marks what it said.
+        brain_platform::fs::wait_at_gate("BRAIN_TEST_STATUS_MARK_GATE");
         for (kind, text) in &unsaid {
             // Nobody is recorded until this one is answered, so status says it each time.
             if *kind == store::FENCE_LOSS {
@@ -2347,6 +2373,7 @@ fn status(
             }
             if let Err(e) = idx.said(kind, store::Door::Status, text) {
                 eprintln!("{}", terminal(&format!("{e:#}")));
+                break;
             }
         }
     };
