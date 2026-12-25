@@ -529,6 +529,25 @@ fn a_name_that_is_none_is_kept_as_its_length() {
     }
 }
 
+/// A refused call names no note, so nothing would purge the id or the words it was given.
+#[test]
+fn what_a_refused_post_would_replace_is_kept_as_its_length() {
+    let h = one_note();
+    let mut m = Mcp::start(&h);
+    for replaces in [ID, "the plover owes money"] {
+        let (said, err) = m.text("room_post", json!({"text": "t", "replaces": replaces}));
+        assert!(err, "{said}");
+    }
+    let held = written(&h, 2);
+    drop(m);
+    assert_eq!(held[0]["args"]["replaces"], "21 characters");
+    assert_eq!(held[1]["args"]["replaces"], "36 characters");
+    let kept = kept(&h);
+    for words in [ID, "plover"] {
+        assert!(!kept.contains(words), "{words} was kept");
+    }
+}
+
 /// With no index brain cannot say what is archived, and reading makes none.
 #[test]
 fn without_an_index_the_calls_wait_for_brains_record() {

@@ -1007,6 +1007,388 @@ fn only_the_daemon_grants_a_share() {
     assert_eq!(granting(&planted).len(), 4);
 }
 
+/// The work tables, read from the migrations that make them.
+fn work_tables() -> Vec<String> {
+    let mut files = Vec::new();
+    sql_files(&root().join("crates/brain-work/migrations"), &mut files);
+    let mut tables = Vec::new();
+    for (_, text) in files {
+        let text = text.to_lowercase();
+        let words: Vec<&str> = text
+            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .filter(|w| !w.is_empty())
+            .collect();
+        for pair in words.windows(2) {
+            // The second is the name in `CREATE TABLE IF NOT EXISTS name`.
+            if matches!(pair[0], "table" | "exists") && pair[1].starts_with("work_") {
+                tables.push(pair[1].to_string());
+            }
+        }
+    }
+    tables
+}
+
+/// The files that write a `work_*` table, all but the one that may: a write anywhere else would
+/// skip the door's version check and its batch.
+fn writing_work(files: &[(PathBuf, String)]) -> Vec<String> {
+    let tables = work_tables();
+    let writes = |text: &str| {
+        // An escape in a string literal is a space in its SQL, and `{}`, `{:}` or `{:?}` stands
+        // for a name.
+        let text = text
+            .replace("\\n", " ")
+            .replace("\\t", " ")
+            .replace("\\r", " ");
+        let text = text.replace("{}", "{name}").replace("{:}", "{name}");
+        let text = text.replace("{:?}", "{name}").replace('.', " . ");
+        let text = text.to_lowercase();
+        let words: Vec<&str> = text
+            .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.'))
+            .filter(|w| !w.is_empty())
+            .collect();
+        words.iter().enumerate().any(|(i, word)| {
+            let mut before = &words[..i];
+            // The word before a dot is the schema of the table after it.
+            if let [head @ .., _, "."] = before {
+                before = head;
+            }
+            // `work_` alone is a name with its end filled in: `work_{}`.
+            (*word == "work_" || tables.iter().any(|t| t == word))
+                && matches!(
+                    before,
+                    [.., "insert" | "replace", "into"]
+                        | [.., "insert", "or", _, "into"]
+                        | [.., "update"]
+                        | [.., "update", "or", _]
+                        | [.., "delete", "from"]
+                )
+        })
+    };
+    files
+        .iter()
+        .map(|(path, text)| (path.to_string_lossy().replace('\\', "/"), text))
+        .filter(|(name, text)| !name.ends_with("crates/brain-work/src/applier.rs") && writes(text))
+        .map(|(name, _)| name)
+        .collect()
+}
+
+#[test]
+fn only_the_work_applier_writes_work_tables() {
+    let mut files = Vec::new();
+    for entry in fs::read_dir(root().join("crates")).unwrap() {
+        let src = entry.unwrap().path().join("src");
+        if src.is_dir() {
+            rust_files(&src, &mut files);
+        }
+    }
+    assert!(files.len() > 20);
+    assert_eq!(writing_work(&files), Vec::<String>::new());
+    let tables = work_tables();
+    for table in ["pools", "nodes", "edges", "moves", "clears"] {
+        assert!(tables.contains(&format!("work_{table}")), "{table}");
+    }
+    let at = |path: &str, text: &str| [(PathBuf::from(path), text.to_string())];
+    for planted in [
+        "conn.execute(\"INSERT INTO work_nodes(id) VALUES (?1)\", [id])",
+        "conn.execute(\"INSERT OR IGNORE INTO work_nodes VALUES (?1)\", [id])",
+        "conn.execute(\"REPLACE INTO work_nodes(id) VALUES (?1)\", [id])",
+        "conn.execute(\"UPDATE work_nodes SET state = 'done'\", [])",
+        "conn.execute(\"update or ignore store.work_nodes set state = 'done'\", [])",
+        "conn.execute(\"DELETE FROM work_nodes\", [])",
+        "conn.execute(\"DELETE FROM \\\n    work_clears WHERE node = ?1\", [id])",
+        "conn.execute(r#\"UPDATE \"work_nodes\" SET state = 'done'\"#, [])",
+        "conn.execute(\"UPDATE [work_nodes] SET state = 'done'\", [])",
+        "conn.execute(\"UPDATE 'work_nodes' SET state = 'done'\", [])",
+        "conn.execute(r#\"UPDATE \"store\".\"work_nodes\" SET state = 'done'\"#, [])",
+        "conn.execute(\"UPDATE \\\"main\\\".\\\"work_nodes\\\" SET state = 'done'\", [])",
+        "conn.execute_batch(\"DELETE FROM notes;UPDATE work_nodes SET state = 'done'\")",
+        "conn.execute(\"UPDATE\\nwork_nodes SET state = 'done'\", [])",
+        "conn.execute(\"UPDATE\\twork_nodes SET state = 'done'\", [])",
+        "conn.execute(\"UPDATE\\rwork_nodes SET state = 'done'\", [])",
+        "conn.execute(\"UPDATE cache.work_nodes SET state = 'done'\", [])",
+        "conn.execute(&format!(\"DELETE FROM {schema}.work_nodes\"), [])",
+        "conn.execute(&format!(\"DELETE FROM {}.work_nodes\", schema), [])",
+        "conn.execute(&format!(\"DELETE FROM {:?}.work_nodes\", schema), [])",
+        "conn.execute(&format!(\"DELETE FROM {:}.work_nodes\", schema), [])",
+        "conn.execute(\"DELETE FROM work_nodes\", []).unwrap();",
+        "let sql = \"UPDATE work_nodes\".to_owned();",
+        "conn.execute(&format!(\"DELETE FROM work_{}\", kind), [])",
+    ] {
+        assert_eq!(
+            writing_work(&at("crates/brain-work/src/open.rs", planted)).len(),
+            1,
+            "{planted}"
+        );
+        let applier = at("crates/brain-work/src/applier.rs", planted);
+        assert_eq!(writing_work(&applier), Vec::<String>::new());
+    }
+    for fine in [
+        "conn.prepare(\"SELECT id FROM work_nodes WHERE owner = ?1\")",
+        "conn.execute(\"UPDATE notes SET size = 0\", [])",
+        "hasher.update(work_id); fn update(work_dir: &Path) {}",
+    ] {
+        let read = at("crates/brain-work/src/open.rs", fine);
+        assert_eq!(writing_work(&read), Vec::<String>::new(), "{fine}");
+    }
+}
+
+/// Words of building software, one and many. The work graph is for any kind of work, so its core
+/// has none.
+const SOFTWARE_WORDS: &[&str] = &[
+    "repo", "repos", "branch", "branches", "pr", "prs", "merge", "merges", "deploy", "deploys",
+    "commit", "commits",
+];
+
+/// Each software word in `files`, comments too, as `path: word`. A name is split at `_` and where
+/// a capital starts a word, so `MergeDone`, `PRState` and `PRs` hold one and `prompt` holds none.
+fn software_words(files: &[(PathBuf, String)]) -> Vec<String> {
+    let mut found = Vec::new();
+    for (path, text) in files {
+        let chars: Vec<char> = text.chars().collect();
+        let at = |i: usize| chars.get(i).copied().unwrap_or(' ');
+        let mut split = String::new();
+        for (i, &c) in chars.iter().enumerate() {
+            let before = if i == 0 { ' ' } else { at(i - 1) };
+            // The `s` of `PRs` is the end of the word its capitals make.
+            let plural = at(i + 1) == 's' && !at(i + 2).is_lowercase();
+            let starts = before.is_uppercase() && at(i + 1).is_lowercase() && !plural;
+            if c.is_uppercase() && (before.is_lowercase() || starts) {
+                split.push(' ');
+            }
+            split.push(c);
+        }
+        for word in split.to_lowercase().split(|c: char| !c.is_alphanumeric()) {
+            if SOFTWARE_WORDS.contains(&word) {
+                found.push(format!("{}: {word}", path.display()));
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn work_core_has_no_software_vocabulary() {
+    let krate = root().join("crates/brain-work");
+    let mut files = Vec::new();
+    rust_files(&krate.join("src"), &mut files);
+    let rust = files.len();
+    sql_files(&krate.join("migrations"), &mut files);
+    assert!(rust > 0 && files.len() > rust);
+    assert_eq!(software_words(&files), Vec::<String>::new());
+    let planted = [
+        ("a.sql", "CHECK (kind IN ('serves', 'branch'))"),
+        ("b.sql", "-- Closed by a merge.\n"),
+        ("c.rs", "enum Evidence { PrClosed, Hand }"),
+        ("d.rs", "struct Node { last_commit: String, repo: String }"),
+        ("e.rs", "// Deploy"),
+        ("f.sql", "CHECK (kind IN ('branches', 'repos'))"),
+        ("g.rs", "// commits, prs, PRs, merges and deploys"),
+        ("h.rs", "enum PRState { OpenPR, HTTPDeploy }"),
+        ("i.rs", "struct PRNumber(i64);"),
+        ("fine.rs", "let prompt = \"a report, merged and emergent\";"),
+    ]
+    .map(|(p, t)| (PathBuf::from(p), t.to_string()));
+    assert_eq!(
+        software_words(&planted),
+        [
+            "a.sql: branch",
+            "b.sql: merge",
+            "c.rs: pr",
+            "d.rs: commit",
+            "d.rs: repo",
+            "e.rs: deploy",
+            "f.sql: branches",
+            "f.sql: repos",
+            "g.rs: commits",
+            "g.rs: prs",
+            "g.rs: prs",
+            "g.rs: merges",
+            "g.rs: deploys",
+            "h.rs: pr",
+            "h.rs: pr",
+            "h.rs: deploy",
+            "i.rs: pr"
+        ]
+    );
+}
+
+/// `text` with the quotes taken off each single name, so `"id", *` is `id, *`.
+fn unquoted_names(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some((before, after)) = rest.split_once('"') {
+        out.push_str(before);
+        let end = after
+            .find(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .unwrap_or(after.len());
+        if end > 0 && after[end..].starts_with('"') {
+            out.push_str(&after[..end]);
+            rest = &after[end + 1..];
+        } else {
+            out.push('"');
+            rest = after;
+        }
+    }
+    out + rest
+}
+
+/// The files of `brain-work`, and any other that names its nodes, that could read what an adapter
+/// keeps in `extensions`: by the column's name, or by taking every column.
+fn reading_extensions(files: &[(PathBuf, String)]) -> Vec<String> {
+    files
+        .iter()
+        .map(|(path, text)| (path.to_string_lossy().replace('\\', "/"), text))
+        .filter(|(path, text)| {
+            path.contains("crates/brain-work/src/") || text.to_lowercase().contains("work_nodes")
+        })
+        .filter(|(_, text)| {
+            let text = text.to_lowercase();
+            let text = text
+                .replace("\\n", " ")
+                .replace("\\t", " ")
+                .replace("\\r", " ");
+            let text = unquoted_names(&text.replace("\\\"", "\""));
+            let every_column = ["select", "returning"].iter().any(|list| {
+                let starts: Vec<usize> = names(&text, list).collect();
+                let ends = starts.iter().skip(1).copied().chain([text.len()]);
+                starts.iter().zip(ends).any(|(&start, end)| {
+                    let rest = &text[start + list.len()..end];
+                    // A list ends at `from`, but one returned ends with its statement or string.
+                    let end = |c| list == &"returning" && matches!(c, '"' | ';');
+                    let rest = rest.split(end).next().unwrap_or_default();
+                    rest.replace("*from", "* from")
+                        .split(|c: char| c.is_whitespace() || matches!(c, ',' | '"' | ';' | '\\'))
+                        .take_while(|w| *w != "from")
+                        .any(|w| w == "*" || w.ends_with(".*"))
+                })
+            });
+            every_column || names(&text, "extensions").next().is_some()
+        })
+        .map(|(path, _)| path)
+        .collect()
+}
+
+#[test]
+fn no_core_code_reads_extensions() {
+    let mut files = Vec::new();
+    for entry in fs::read_dir(root().join("crates")).unwrap() {
+        let src = entry.unwrap().path().join("src");
+        if src.is_dir() {
+            rust_files(&src, &mut files);
+        }
+    }
+    assert!(files.iter().any(|(_, text)| text.contains("work_nodes")));
+    assert_eq!(reading_extensions(&files), Vec::<String>::new());
+    let planted = [
+        ("crates/brain-work/src/a.rs", "r.get(\"extensions\")"),
+        ("crates/brain/src/b.rs", "SELECT extensions FROM work_nodes"),
+        ("crates/brain/src/c.rs", "select\n * from work_nodes"),
+        (
+            "crates/brain/src/d.rs",
+            "SELECT e.kind, n.* FROM work_edges e JOIN work_nodes n",
+        ),
+        (
+            "crates/brain/src/e.rs",
+            "\"UPDATE work_nodes SET version = 1 RETURNING *\"",
+        ),
+        (
+            "crates/brain/src/f.rs",
+            "SELECT n.*,b.state FROM work_nodes n",
+        ),
+        ("crates/brain/src/g.rs", "SELECT *,1 FROM work_nodes"),
+        ("crates/brain/src/h.rs", "SELECT*FROM work_nodes"),
+        (
+            "crates/brain/src/i.rs",
+            "DELETE FROM work_nodes RETURNING id,work_nodes.*",
+        ),
+        ("crates/brain/src/j.rs", "SELECT \"id\", * FROM work_nodes"),
+        (
+            "crates/brain/src/k.rs",
+            "concat!(\"SELECT *\", \" FROM work_nodes\")",
+        ),
+        (
+            "crates/brain/src/l.rs",
+            "r#\"DELETE FROM work_nodes RETURNING \"id\", *\"#",
+        ),
+        (
+            "crates/brain/src/m.rs",
+            "\"DELETE FROM work_nodes RETURNING \\\"id\\\", *\"",
+        ),
+        (
+            "crates/brain/src/n.rs",
+            "\"DELETE FROM work_nodes; SELECT *;\"",
+        ),
+        (
+            "crates/brain/src/o.rs",
+            "\"SELECT *\\\n     FROM work_nodes\"",
+        ),
+        (
+            "crates/brain/src/p.rs",
+            "\"SELECT id,\\n* FROM work_nodes\"",
+        ),
+        (
+            "crates/brain/src/q.rs",
+            "\"SELECT id,\\t* FROM work_nodes\"",
+        ),
+        (
+            "crates/brain/src/cr.rs",
+            "\"SELECT id,\\r* FROM work_nodes\"",
+        ),
+        ("crates/brain/src/r.rs", "SELECT * FROM WORK_NODES"),
+        (
+            "crates/brain/src/s.rs",
+            "delete from Work_Nodes returning *;",
+        ),
+        (
+            "crates/brain/src/longer_words.rs",
+            "// Of work_nodes.\nlet selected = wide * 2; let preselect = wide * 2;",
+        ),
+        (
+            "crates/brain/src/longer_returns.rs",
+            "// Of work_nodes.\nlet returnings = wide * 2; let unreturning = wide * 2;",
+        ),
+        (
+            "crates/brain/src/returns.rs",
+            "\"UPDATE work_nodes SET version = 1 RETURNING id\"; at * 1000",
+        ),
+        (
+            "crates/brain/src/returns_quoted.rs",
+            "r#\"DELETE FROM work_nodes RETURNING \"id\"\"#; at * 1000",
+        ),
+        (
+            "crates/brain-work/src/fine.rs",
+            "SELECT count(*) FROM work_nodes",
+        ),
+        ("crates/brain/src/fine.rs", "let extensions = [\"md\"];"),
+    ]
+    .map(|(p, t)| (PathBuf::from(p), t.to_string()));
+    assert_eq!(
+        reading_extensions(&planted),
+        [
+            "crates/brain-work/src/a.rs",
+            "crates/brain/src/b.rs",
+            "crates/brain/src/c.rs",
+            "crates/brain/src/d.rs",
+            "crates/brain/src/e.rs",
+            "crates/brain/src/f.rs",
+            "crates/brain/src/g.rs",
+            "crates/brain/src/h.rs",
+            "crates/brain/src/i.rs",
+            "crates/brain/src/j.rs",
+            "crates/brain/src/k.rs",
+            "crates/brain/src/l.rs",
+            "crates/brain/src/m.rs",
+            "crates/brain/src/n.rs",
+            "crates/brain/src/o.rs",
+            "crates/brain/src/p.rs",
+            "crates/brain/src/q.rs",
+            "crates/brain/src/cr.rs",
+            "crates/brain/src/r.rs",
+            "crates/brain/src/s.rs"
+        ]
+    );
+}
+
 #[test]
 fn only_the_scoped_view_names_shared() {
     let mut files = Vec::new();
@@ -1066,7 +1448,12 @@ fn confined_isolates_external_binaries() {
     let main = fs::read_to_string(root().join("crates/brain/tests/it/main.rs")).unwrap();
     let confined = main.split("fn confined").nth(1).expect("fn confined");
     let body = confined.split("\n}\n").next().unwrap();
-    for var in ["BRAIN_LAUNCHCTL", "BRAIN_OPEN", "BRAIN_AGY"] {
+    for var in [
+        "BRAIN_LAUNCHCTL",
+        "BRAIN_OPEN",
+        "BRAIN_AGY",
+        "BRAIN_OSASCRIPT",
+    ] {
         assert!(body.contains(&format!("\"{var}\"")), "{var}");
     }
 }
@@ -2036,6 +2423,13 @@ const TOLD: &[&str] = &[
     "misses",
     "slips",
     "room_shown",
+    "batches",
+    "changes",
+    "work_pools",
+    "work_nodes",
+    "work_edges",
+    "work_moves",
+    "work_clears",
 ];
 
 /// Whether a store migration does anything but add: a statement may only create, add a column,
@@ -2131,6 +2525,7 @@ const BRAIN_DB_MIGRATIONS: &[&str] = &[
     "crates/brain-index/migrations/brain_sessions",
     "crates/brain-index/migrations/brain_activity",
     "crates/brain-hours/migrations/brain_hours",
+    "crates/brain-work/migrations/brain_work",
 ];
 
 #[test]
@@ -2255,7 +2650,7 @@ fn a_migration_that_loses_what_was_told_is_caught() {
     ] {
         assert!(removes_told(planted), "{planted}");
     }
-    // What hours, sessions and activity were told, now in `brain.db` beside the store.
+    // What hours, sessions, activity and work were told, in `brain.db` beside the store.
     for table in [
         "clients",
         "client_domains",
@@ -2277,6 +2672,13 @@ fn a_migration_that_loses_what_was_told_is_caught() {
         "misses",
         "slips",
         "room_shown",
+        "batches",
+        "changes",
+        "work_pools",
+        "work_nodes",
+        "work_edges",
+        "work_moves",
+        "work_clears",
     ] {
         let planted = format!("UPDATE {table} SET x = 0;");
         assert!(removes_told(&planted), "{planted}");
@@ -2494,6 +2896,7 @@ const BRAIN_DIRS: &[&str] = &[
     "crates/brain-index/migrations/brain_sessions",
     "crates/brain-index/migrations/brain_activity",
     "crates/brain-hours/migrations/brain_hours",
+    "crates/brain-work/migrations/brain_work",
 ];
 
 const CACHE_DIRS: &[&str] = &[
