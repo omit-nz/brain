@@ -35,6 +35,14 @@ sha2 = { workspace = true, optional = true }
 # entitlement is missing). brain is signed with a Developer ID and no entitlements, so a keychain
 # item's access list trusts the signed brain that wrote it.
 apple-native-keyring-store = { version = "1.0.3", features = ["keychain"], optional = true }
+# What the screen probe asks macOS: the app in front, the accessibility tree, idle and the lock.
+# Each crate with only the features the probe calls.
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "libc", "NSRunningApplication"] }
+objc2-application-services = { version = "0.3", default-features = false, features = ["std", "libc", "AXError", "AXUIElement", "HIServices"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFArray", "CFBase", "CFDictionary", "CFNumber", "CFString", "CFURL"] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGEventSource", "CGEventTypes", "CGSession"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSURL"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus-secret-service-keyring-store = { version = "1.0.1", features = ["rt-async-io-crypto-rust"], optional = true }

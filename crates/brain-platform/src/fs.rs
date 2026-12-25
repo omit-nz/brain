@@ -31,6 +31,15 @@ pub fn is_folder(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|m| m.is_dir())
 }
 
+/// Whether the file at `path` may be written, found by opening it to write and writing nothing.
+/// One that is not there has nothing to refuse.
+pub fn can_write(path: &Path) -> io::Result<()> {
+    match fs::OpenOptions::new().write(true).open(path) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
 /// Every entry of `dir` that is not a plain file: a folder, a link whatever it leads to, or
 /// anything else. A caller that needs a file in each folder misses none this way.
 pub fn entries_but_files(dir: &Path) -> io::Result<Vec<PathBuf>> {
