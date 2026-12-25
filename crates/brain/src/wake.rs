@@ -53,7 +53,7 @@ pub fn due_at(
     }
     let (to, cc) = asks::address(&m.body);
     let everyone = |n: &String| {
-        matches!(n.as_str(), "all" | "every" | "everyone")
+        matches!(n.as_str(), "all" | "every" | "everyone" | "everybody")
             || n.starts_with("all ")
             || n.starts_with("every ")
     };
@@ -187,6 +187,7 @@ mod tests {
             "For every lane: x",
             "For all: x",
             "For everyone: x",
+            "For ana and everybody: x",
             "For all lanes: x",
         ] {
             assert_eq!(due(None, body), window(), "{body}");

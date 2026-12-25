@@ -1715,7 +1715,8 @@ impl Server {
                 room: name.to_string(),
                 reader: reader.to_string(),
                 named,
-                batch_minutes: batch,
+                // Antigravity's hooks deliver unbatched, as the reply says.
+                batch_minutes: batch.filter(|_| !hooked),
             };
             let mut took = None;
             if let Some(id) = &listening {

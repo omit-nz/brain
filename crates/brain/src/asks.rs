@@ -101,7 +101,7 @@ pub fn addressees(body: &str, me: &str) -> Vec<String> {
 /// A body's address split at its first "cc" or "copy to": who it is to, and who is copied.
 pub fn address(body: &str) -> (Vec<String>, Vec<String>) {
     fn marked(part: &str) -> Option<&str> {
-        if part == "cc" {
+        if part == "cc" || part == "copy to" {
             return Some("");
         }
         part.strip_prefix("cc ")
@@ -112,7 +112,11 @@ pub fn address(body: &str) -> (Vec<String>, Vec<String>) {
         return (to, Vec::new());
     };
     let mut cc = to.split_off(at);
-    cc[0] = marked(&cc[0]).map(name).unwrap_or_default();
+    for n in &mut cc {
+        if let Some(rest) = marked(n) {
+            *n = name(rest);
+        }
+    }
     cc.retain(|n| !n.is_empty());
     (to, cc)
 }
@@ -676,6 +680,11 @@ mod tests {
         );
         assert_eq!(addressees(body, ""), ["ana", "cc the bo", "carol"]);
         assert_eq!(address("For ana, copy to bo: x").1, ["bo"]);
+        assert_eq!(address("For ana, cc bo, cc carol: x").1, ["bo", "carol"]);
+        assert_eq!(
+            address("For ana, copy to, bo: x"),
+            (vec!["ana".into()], vec!["bo".into()])
+        );
         assert_eq!(address("For ana and cc: x").1, Vec::<String>::new());
         assert_eq!(
             address("For ana, cc, bo: x"),

@@ -36,11 +36,11 @@ Serves 2 (never in the way: a session is woken only when a post is useful to it)
   Guard: the branch names `Cargo.toml` in no task.
 
 Codebase care:
-- layering: `ARCHITECTURE.md`; rules: `CODING_STANDARDS.md`.
+- layering: `processes/rooms.md`; rules: `CODING_STANDARDS.md`.
 - patterns: address parsing only in `asks`; what a watch prints is decided once, in `room_watch::hear`; a post's time is `room::posted_at(file)`; test clocks are `--now` and `test_ms`.
 - invariants: a post is never lost, at least once delivery (T1, T2); the newest watch under a name wins (T1).
 - registry: config or state change safe under the last release (T3).
-- docs: `docs/rooms.md` (T1, T2, T3), `ARCHITECTURE.md` (T1).
+- docs: `docs/rooms.md` (T1, T2, T3), `processes/rooms.md` (T1).
 
 ## Review Focus
 
@@ -85,7 +85,7 @@ One commit: the verdict has no caller without the gate, and the pre-commit clipp
 
 **Files:**
 - Create: `crates/brain/src/wake.rs`
-- Modify: `crates/brain/src/asks.rs`, `crates/brain/src/main.rs`, `crates/brain/src/room.rs`, `crates/brain/src/room_watch.rs`, `crates/brain/src/push.rs` (the one `room_watch::Follow` it builds, `batch: None`), `crates/brain/src/cli.rs`, `docs/rooms.md`, `ARCHITECTURE.md`
+- Modify: `crates/brain/src/asks.rs`, `crates/brain/src/main.rs`, `crates/brain/src/room.rs`, `crates/brain/src/room_watch.rs`, `crates/brain/src/push.rs` (the one `room_watch::Follow` it builds, `batch: None`), `crates/brain/src/cli.rs`, `docs/rooms.md`, `processes/rooms.md`
 - Test: `crates/brain/tests/it/room_watch.rs`
 
 **Interfaces:**
@@ -135,7 +135,7 @@ The wake for a shut gate is one more timer beside `settle_at`: after the pass, `
   - `a_post_with_no_frontmatter_is_batched`: a `put` file named with the current time (with no time in its name it is due at once).
   - `red_from_refuses_a_name_that_reads_as_none`: `""`, `"the "` and `"[abc]"`.
 - [ ] **Step 2: Run** `scripts/test.sh -p brain`. Expected: FAIL to compile, `asks::address` not found.
-- [ ] **Step 3: Implement**; the gate's arithmetic (earliest due, open or shut) lives in `wake.rs`. `docs/rooms.md` gets the table in prose; `ARCHITECTURE.md`, which says a watch reads only the rooms an event names, says a batched follow is read on every pass.
+- [ ] **Step 3: Implement**; the gate's arithmetic (earliest due, open or shut) lives in `wake.rs`. `docs/rooms.md` gets the table in prose; `processes/rooms.md`, which says a watch reads only the rooms an event names, says a batched follow is read on every pass.
 - [ ] **Step 4: Run** `scripts/test.sh -p brain` and `cargo clippy --all-targets -- -D warnings`. Expected: PASS.
 - [ ] **Step 5: Commit** `feat(rooms): a batched watch wakes only for posts that need its reader`
 

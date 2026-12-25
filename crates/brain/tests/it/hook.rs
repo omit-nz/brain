@@ -441,6 +441,8 @@ fn a_hooked_join_gives_an_unbatched_idle_command() {
     assert!(said.contains("Posts are not batched here"), "{said}");
     assert!(ends_a_line(&said, " --peek --once"), "{said}");
     assert!(!said.contains("--batch"), "{said}");
+    let saved = fs::read_to_string(h.home.path().join("data/push/conv-a.json")).unwrap();
+    assert!(!saved.contains("\"batch_minutes\":5"), "{saved}");
 }
 
 #[test]

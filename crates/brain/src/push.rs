@@ -325,7 +325,8 @@ pub fn listen(
                         named,
                         mark: Some(mark.clone()),
                         batch: batch_minutes.map(|m| Batch {
-                            window: SignedDuration::from_mins(m.into()),
+                            // The file is checked like the flag that wrote it.
+                            window: SignedDuration::from_mins(m.clamp(1, 60).into()),
                             red_from: Vec::new(),
                         }),
                     },

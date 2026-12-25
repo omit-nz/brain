@@ -196,6 +196,18 @@ fn a_listener_counts_the_batch_in_minutes() {
 }
 
 #[test]
+fn a_batch_longer_than_the_flag_allows_is_held_for_an_hour_at_most() {
+    let h = home();
+    let room = json!({"kind": "room", "room": "squads", "as": "lane", "named": false,
+        "batch_minutes": 600});
+    follows(&h, "s1", vec![room].into());
+    hold(&h, "squads", "lane", "s1");
+    let l = Listener::start(&h, Some("s1"), &[]);
+    post_aged(&h, "squads", 61 * 60, &["For lane: a question"]);
+    assert!(l.next(BOUND).expect("past the hour").contains("a question"));
+}
+
+#[test]
 fn a_lost_batched_follow_opens_no_gate() {
     let h = home();
     follow_batched(&h, "s1", &["squads", "board"], "lane");

@@ -1290,6 +1290,16 @@ fn a_red_post_goes_through_at_once() {
 }
 
 #[test]
+fn red_from_holds_a_red_post_from_a_sender_it_does_not_name() {
+    let h = home();
+    let w = Watch::start(&h, &[BATCHED, &["--red-from", "chief"]].concat(), &[]);
+    post_now(&h, "squads", "theirs", "red");
+    assert_eq!(w.next(QUIET), None);
+    h.run(&["room", "post", "chiefs", "--as", "chief", "--kind", "red"]);
+    gets(&w, &["theirs", "chiefs"]);
+}
+
+#[test]
 fn a_for_line_naming_nobody_still_wakes_a_batched_watch() {
     let h = home();
     let w = Watch::start(&h, &["--as", "reader", "--batch", "1", "--once"], &[]);
