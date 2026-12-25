@@ -235,7 +235,12 @@ fn client_makes_no_write_call() {
     assert!(calls.len() > 5);
     for (url, _, _) in calls.iter() {
         let path = url.trim_start_matches(BASE2).trim_start_matches(BASE);
-        let reads = ["/accounts", "/posts?", "/analytics?postId="];
+        let reads = [
+            "/accounts",
+            "/posts?",
+            "/analytics?postId=",
+            "/external-posts?",
+        ];
         assert!(reads.iter().any(|r| path.starts_with(r)), "{url}");
         assert!(
             !path.contains("/syncs") && !path.contains("billing"),

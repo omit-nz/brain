@@ -6,7 +6,7 @@ use std::io::{self, Write};
 
 use brain_platform::dirs::Dirs;
 
-use super::client::{Account, Answer, Api, Client, Error, Pace, Transport, redact};
+use super::client::{Account, Answer, Api, Client, Error, Pace, Transport, redact, short};
 use super::note::{NAME_SHOWN, quota_says};
 use super::pull::{platforms_read, read_platform};
 use super::{Input, Key, Secrets};
@@ -35,20 +35,9 @@ fn account_line(n: usize, a: &Account, key: &Key) -> String {
     )
 }
 
-/// `text` with every run of white space, a line break among them, one space.
-fn one_line(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-/// A name of Zernio's as connect shows it: the key taken out first, then on one line and cut to
-/// `NAME_SHOWN` characters, the `...` that says so included.
+/// A name of Zernio's as connect shows it.
 fn named(text: &str, key: &Key) -> String {
-    let line = one_line(&redact(text, key));
-    if line.chars().count() <= NAME_SHOWN {
-        return line;
-    }
-    let cut: String = line.chars().take(NAME_SHOWN - 3).collect();
-    format!("{}...", cut.trim_end())
+    short(text, NAME_SHOWN, key)
 }
 
 /// The accounts `answer` ticks out of `accounts`: `all`, or their numbers apart by any white
@@ -158,7 +147,7 @@ pub(crate) fn connect(
     out.flush()?;
     let seen = match client.accounts() {
         Ok(Answer::Ready(a)) => a,
-        Ok(Answer::Pending) => {
+        Ok(Answer::Pending(_)) => {
             return Err(before.stopped("Zernio is still getting ready; try again soon"));
         }
         Ok(Answer::Failed) => {
@@ -197,7 +186,7 @@ pub(crate) fn connect(
             .map(|a| format!("{} {}", named(&a.platform, &key), named(&a.name(), &key)))
             .collect();
         let line = format!("Not read by brain, so not offered: {}.", names.join(", "));
-        writeln!(out, "{}", shown(&one_line(&line)))?;
+        writeln!(out, "{}", shown(&line))?;
     }
     writeln!(
         out,

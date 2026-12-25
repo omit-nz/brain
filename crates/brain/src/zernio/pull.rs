@@ -16,8 +16,8 @@ use std::path::PathBuf;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
-use super::client::{Account, Answer, Client, Error, Numbers, redact};
-use super::note::{self, NAME_SHOWN, Shown, clip, excerpt, quota_says};
+use super::client::{Account, Answer, Client, Error, Numbers, PlatformNumbers, redact};
+use super::note::{self, NAME_SHOWN, Shown, Unlisted, clip, excerpt, quota_says};
 use super::target::{Out, entry_for, got_from, out_of, parse, time_of};
 pub(crate) use super::week::Week;
 use crate::import::provider::Rendered;
@@ -52,7 +52,8 @@ impl Origin {
 #[derive(Debug, PartialEq)]
 pub(crate) enum Got {
     Numbers(Numbers),
-    Pending,
+    /// Still being collected, with why the account's last sync failed, if it did.
+    Pending(Option<String>),
     NoData(Option<String>),
     /// Its slot is still ahead.
     NotYet,
@@ -103,7 +104,6 @@ pub(crate) struct Pulled {
 /// One post of the week, from either list, with its targets on ticked accounts in the week.
 struct Item {
     id: String,
-    content: Option<String>,
     origin: Origin,
     targets: Vec<Slot>,
     /// Every platform the post is on, ticked or not, once for each account.
@@ -116,6 +116,8 @@ struct Slot {
     account: String,
     at: Timestamp,
     out: Out,
+    content: Option<String>,
+    story: bool,
 }
 
 pub(super) fn read_platform(p: &str) -> bool {
@@ -144,7 +146,9 @@ macro_rules! ready {
         match $answer {
             Answer::Ready(v) => v,
             Answer::Quota(at) => return stop(format!("{}.", quota_says(&$hide(&at)))),
-            Answer::Pending => return stop("Zernio is still getting ready; try again soon.".into()),
+            Answer::Pending(_) => {
+                return stop("Zernio is still getting ready; try again soon.".into())
+            }
             Answer::Failed => {
                 return stop("Zernio answered that it could not; try again later.".into())
             }
@@ -192,26 +196,6 @@ pub(crate) fn pull(ask: &Ask) -> anyhow::Result<Pulled> {
             hide(&e.to_string())
         ),
         e => anyhow::anyhow!(hide(&e.to_string())),
-    };
-    // On native posts a 401 is one social account to reconnect inside Zernio, and a 403 the
-    // platform refusing: Zernio's own words stand.
-    // The account is named, redacted as in the note.
-    let native_fail = |e: super::client::Error, a: &Account| {
-        let which = format!(
-            "{} {}",
-            clip(&a.platform, NAME_SHOWN, key),
-            clip(&a.name(), NAME_SHOWN, key)
-        );
-        match e {
-            Error::Status { status: 401, .. } => anyhow::anyhow!(
-                "{}; that account may need reconnecting in Zernio ({which})",
-                hide(&e.to_string())
-            ),
-            e => anyhow::anyhow!(
-                "{}, reading the native posts of {which}",
-                hide(&e.to_string())
-            ),
-        }
     };
     let seen_accounts = ready!(ask.client.accounts().map_err(fail)?, hide);
     // A ticked account Zernio no longer shows is named, never dropped without a word.
@@ -267,6 +251,13 @@ pub(crate) fn pull(ask: &Ask) -> anyhow::Result<Pulled> {
                         account: id.to_string(),
                         at,
                         out,
+                        // A text of the platform's own is what went out there.
+                        content: t
+                            .content
+                            .clone()
+                            .filter(|c| !c.trim().is_empty())
+                            .or_else(|| post.content.clone()),
+                        story: t.is_story(),
                     });
                 }
                 Some(_) => {}
@@ -287,7 +278,6 @@ pub(crate) fn pull(ask: &Ask) -> anyhow::Result<Pulled> {
         }
         items.push(Item {
             id: post.id.clone(),
-            content: post.content.clone(),
             origin: Origin::Booked,
             targets,
             platforms: post
@@ -298,13 +288,36 @@ pub(crate) fn pull(ask: &Ask) -> anyhow::Result<Pulled> {
         });
     }
     let mut undated = 0;
+    let mut unlisted = Vec::new();
     for account in accounts.iter().filter(|a| read_platform(&a.platform)) {
-        for post in ready!(
-            ask.client
-                .external_posts(&account.id)
-                .map_err(|e| native_fail(e, account))?,
-            hide
-        ) {
+        let listed = match ask.client.external_posts(&account.id) {
+            Ok(Answer::Ready(listed)) => listed,
+            Ok(Answer::Quota(at)) => return stop(format!("{}.", quota_says(&hide(&at)))),
+            // The key refused, or Zernio not reached, is so for every account.
+            Err(e @ (Error::Status { key: true, .. } | Error::Network(_))) => return Err(fail(e)),
+            // Anything else is this account's: it is named, and the others go on.
+            other => {
+                unlisted.push(Unlisted {
+                    platform: clip(&account.platform, NAME_SHOWN, key),
+                    name: names[account.id.as_str()].clone(),
+                    why: match &other {
+                        Err(e) => hide(&e.to_string()),
+                        Ok(_) => "Zernio did not have them ready".into(),
+                    },
+                    todo: match &other {
+                        Err(Error::Status { status: 401, .. }) => {
+                            "Reconnect that account in Zernio, then pull again"
+                        }
+                        Err(Error::Status { status: 403, .. }) => {
+                            "Look in Zernio at that account and at what your key may read"
+                        }
+                        _ => "Pull again later",
+                    },
+                });
+                continue;
+            }
+        };
+        for post in listed {
             let mine =
                 |id: &String| !id.is_empty() && booked.contains(&(account.id.clone(), id.clone()));
             let is_booked = mine(&post.id) || post.platform_post_id.as_ref().is_some_and(mine);
@@ -315,15 +328,16 @@ pub(crate) fn pull(ask: &Ask) -> anyhow::Result<Pulled> {
             {
                 continue;
             }
-            let Some(at) = parse(&post.published_at) else {
+            // A Premiere or live still to air is placed when it airs, not when it was uploaded.
+            let Some(at) = parse(&post.airs_at).or_else(|| parse(&post.published_at)) else {
                 undated += 1;
                 continue;
             };
             if ask.week.holds(at, ask.tz) {
                 let platform = post.platform.to_lowercase();
+                let story = post.is_story();
                 items.push(Item {
                     id: post.id,
-                    content: post.content,
                     origin: Origin::Native,
                     platforms: vec![platform.clone()],
                     targets: vec![Slot {
@@ -331,6 +345,8 @@ pub(crate) fn pull(ask: &Ask) -> anyhow::Result<Pulled> {
                         account: account.id.clone(),
                         at,
                         out: Out::Yes,
+                        story,
+                        content: post.content,
                     }],
                 });
             }
@@ -387,6 +403,15 @@ pub(crate) fn pull(ask: &Ask) -> anyhow::Result<Pulled> {
         };
         for t in &item.targets {
             let alone = item.platforms.iter().filter(|p| **p == t.platform).count() <= 1;
+            let got = |p: &[PlatformNumbers]| {
+                let entry = entry_for(p, &t.platform, &t.account, alone);
+                got_from(entry, &t.platform, t.story, key)
+            };
+            // Of a post still going out somewhere, only an entry that says how far it is counts.
+            let settled = |p: &[PlatformNumbers]| {
+                entry_for(p, &t.platform, &t.account, alone)
+                    .is_some_and(|e| e.sync_status.is_some())
+            };
             let got = match (t.out, &fetched) {
                 (Out::Failed, _) => Got::PostFailed,
                 (Out::Not(word), _) => Got::NotOut(word),
@@ -394,14 +419,11 @@ pub(crate) fn pull(ask: &Ask) -> anyhow::Result<Pulled> {
                 (Out::Yes, _) if !named => Got::NoData(None),
                 (Out::Yes, Err(why)) => Got::Failed(why.clone()),
                 (Out::Yes, Ok(None)) => Got::NotYet,
-                (Out::Yes, Ok(Some(Answer::Pending))) => Got::Pending,
+                (Out::Yes, Ok(Some(Answer::Pending(Some(p))))) if settled(p) => got(p),
+                (Out::Yes, Ok(Some(Answer::Pending(_)))) => Got::Pending(None),
                 (Out::Yes, Ok(Some(Answer::Failed))) => Got::PostFailed,
                 (Out::Yes, Ok(Some(Answer::Quota(_)))) => Got::NotRead,
-                (Out::Yes, Ok(Some(Answer::Ready(p)))) => got_from(
-                    entry_for(p, &t.platform, &t.account, alone),
-                    &t.platform,
-                    key,
-                ),
+                (Out::Yes, Ok(Some(Answer::Ready(p)))) => got(p),
             };
             rows.push(Row {
                 item: number,
@@ -410,7 +432,7 @@ pub(crate) fn pull(ask: &Ask) -> anyhow::Result<Pulled> {
                 platform: t.platform.clone(),
                 account: names[t.account.as_str()].clone(),
                 origin: item.origin,
-                excerpt: excerpt(item.content.as_deref(), key),
+                excerpt: excerpt(t.content.as_deref(), key),
                 got,
             });
         }
@@ -461,6 +483,7 @@ pub(crate) fn pull(ask: &Ask) -> anyhow::Result<Pulled> {
     if !missing.is_empty() {
         lines.push(note::missing_line(&missing));
     }
+    lines.extend(unlisted.iter().map(note::unlisted_line));
     if no_slot.posts > 0 {
         lines.push(note::no_slot_line(&no_slot));
     }
@@ -480,6 +503,7 @@ pub(crate) fn pull(ask: &Ask) -> anyhow::Result<Pulled> {
         accounts: &shown,
         rows: &rows,
         missing: &missing,
+        unlisted: &unlisted,
         no_slot: &no_slot,
         undated,
         cut: &cut,

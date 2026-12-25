@@ -110,9 +110,13 @@ fn a_late_sunday_post_and_its_monday_copy_are_one_row() {
                       "publishedAt":"2026-12-14T00:10:00.000Z"}]}"#;
     let native = NATIVE_IG.replace("2026-12-18T07:15:00.000Z", "2026-12-14T00:10:00.000Z");
     let t = booked(late)
-        .on_v2("/accounts/acc_ig/external-posts?limit=100", 200, &native)
         .on_v2(
-            "/accounts/acc_ig/external-posts?limit=100&cursor=c2",
+            "/external-posts?accountId=acc_ig&includeZernioPosts=true&limit=100",
+            200,
+            &native,
+        )
+        .on_v2(
+            "/external-posts?accountId=acc_ig&includeZernioPosts=true&limit=100&cursor=c2",
             200,
             NONE_V2,
         );

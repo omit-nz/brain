@@ -76,7 +76,12 @@ pub(super) fn entry_for<'p>(
     })
 }
 
-pub(super) fn got_from(entry: Option<&PlatformNumbers>, platform: &str, key: &Key) -> Got {
+pub(super) fn got_from(
+    entry: Option<&PlatformNumbers>,
+    platform: &str,
+    story: bool,
+    key: &Key,
+) -> Got {
     let Some(e) = entry else {
         return Got::NoData(None);
     };
@@ -85,10 +90,11 @@ pub(super) fn got_from(entry: Option<&PlatformNumbers>, platform: &str, key: &Ke
     if is(&e.status, "failed") {
         return Got::PostFailed;
     }
+    let said = |why: &str| clip(why, REASON_SHOWN, key);
     // A platform still syncing can answer zeros it has not counted yet: those are pending, not
-    // numbers, so the sync state is read first.
+    // numbers, so the sync state is read first. Its error is why the account's last sync failed.
     if is(&e.sync_status, "pending") {
-        return Got::Pending;
+        return Got::Pending(e.error.as_deref().map(said));
     }
     // Numbers count only once synced: a platform that could not sync can still send zeros.
     let synced = e.sync_status.is_none() || is(&e.sync_status, "synced");
@@ -97,7 +103,7 @@ pub(super) fn got_from(entry: Option<&PlatformNumbers>, platform: &str, key: &Ke
         .as_ref()
         .map(Numbers::from)
         .unwrap_or_default()
-        .reported_by(platform);
+        .reported_by(platform, story);
     if synced && !numbers.is_empty() {
         return Got::Numbers(numbers);
     }
@@ -106,5 +112,5 @@ pub(super) fn got_from(entry: Option<&PlatformNumbers>, platform: &str, key: &Ke
         .error
         .as_deref()
         .or(e.sync_status.as_deref().filter(|_| !synced));
-    Got::NoData(why.map(|w| clip(w, REASON_SHOWN, key)))
+    Got::NoData(why.map(said))
 }

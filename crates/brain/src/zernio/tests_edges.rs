@@ -145,7 +145,11 @@ pub(super) fn got_for(post_status: &str, target_status: Option<&str>) -> (Got, b
             r#"{"posts":[],"pagination":{"pages":1}}"#,
         )
         .on("/analytics?postId=q1", 200, P1_NUMBERS)
-        .on_v2("/accounts/acc_ig/external-posts?limit=100", 200, NONE_V2);
+        .on_v2(
+            "/external-posts?accountId=acc_ig&includeZernioPosts=true&limit=100",
+            200,
+            NONE_V2,
+        );
     let p = run(&t, &chosen());
     let row = p.rows.into_iter().find(|r| r.post == "q1").unwrap();
     (row.got, t.asked("/analytics?postId=q1"))

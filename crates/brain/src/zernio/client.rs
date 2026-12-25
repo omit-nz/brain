@@ -42,7 +42,10 @@ fn posts_path(page: u64) -> String {
     format!("/posts?limit={PAGE}&page={page}&includeHidden=true")
 }
 fn external_posts_path(account: &str, cursor: Option<&str>) -> String {
-    let mut p = format!("/accounts/{}/external-posts?limit={PAGE}", escaped(account));
+    let mut p = format!(
+        "/external-posts?accountId={}&includeZernioPosts=true&limit={PAGE}",
+        escaped(account)
+    );
     if let Some(c) = cursor {
         p.push_str(&format!("&cursor={}", escaped(c)));
     }
@@ -192,19 +195,36 @@ impl Pace for RealPace {
 #[derive(Debug, PartialEq)]
 pub(crate) enum Answer<T> {
     Ready(T),
-    /// Zernio is still collecting the numbers, or the post is still going out (202): not zero,
-    /// not yet.
-    Pending,
+    /// Zernio is still collecting the numbers, or the post is still going out somewhere (202): not
+    /// zero, not yet. With what the body held, when it could be read: a post's numbers can be in
+    /// for one platform while another is waited for.
+    Pending(Option<T>),
     /// The post failed to go out on every platform, so it has no numbers (424).
     Failed,
     /// The quota is used up until this time, as Zernio wrote it.
     Quota(String),
 }
 
+impl<T> Answer<T> {
+    fn map<U>(self, f: impl FnOnce(T) -> U) -> Answer<U> {
+        match self {
+            Answer::Ready(v) => Answer::Ready(f(v)),
+            Answer::Pending(v) => Answer::Pending(v.map(f)),
+            Answer::Failed => Answer::Failed,
+            Answer::Quota(at) => Answer::Quota(at),
+        }
+    }
+}
+
 #[derive(Debug, PartialEq)]
 pub(crate) enum Error {
-    /// Any other status than success, with the start of the body.
-    Status { status: u16, body: String },
+    /// Any other status than success, with the start of the body, and whether Zernio says it is
+    /// the key it refuses: a 401 can also be one social account's login.
+    Status {
+        status: u16,
+        body: String,
+        key: bool,
+    },
     /// A 429 twice in a row.
     Busy,
     /// No answer at all.
@@ -216,7 +236,7 @@ pub(crate) enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Error::Status { status, body } => write!(f, "Zernio answered {status}: {body}"),
+            Error::Status { status, body, .. } => write!(f, "Zernio answered {status}: {body}"),
             Error::Busy => write!(f, "Zernio is busy; try again later"),
             Error::Network(why) => write!(f, "Zernio could not be reached: {why}"),
             Error::Shape(why) => write!(f, "Zernio's answer could not be read: {why}"),
@@ -226,17 +246,29 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-/// Text of Zernio's own as brain shows it: the key taken out first, then put on one line and cut
-/// to `BODY_SHOWN` characters, so an answer as long as its body, or holding line breaks, never
-/// reaches the terminal or a note whole.
-fn bounded(text: &str, key: &Key) -> String {
-    redact(text, key)
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .chars()
-        .take(BODY_SHOWN)
-        .collect()
+/// `text` with the key taken out, on one line.
+pub(super) fn one_line(text: &str, key: &Key) -> String {
+    let text = redact(text, key);
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Where `line` is cut to be at most `most` characters with the `...` that says so, or `None` when
+/// it fits.
+pub(super) fn cut_at(line: &str, most: usize) -> Option<usize> {
+    line.char_indices().nth(most)?;
+    let (at, _) = line.char_indices().nth(most.saturating_sub(3))?;
+    Some(at)
+}
+
+/// Text of Zernio's own as brain shows it: the key taken out first, then put on one line, then cut
+/// to `most` characters. In this order alone no part of the key is left at the cut, and an answer
+/// as long as its body, or holding line breaks, never reaches the terminal or a note whole.
+pub(super) fn short(text: &str, most: usize, key: &Key) -> String {
+    let line = one_line(text, key);
+    match cut_at(&line, most) {
+        Some(at) => format!("{}...", line[..at].trim_end()),
+        None => line,
+    }
 }
 
 /// `text` with every copy of the key taken out.
@@ -327,7 +359,7 @@ impl<'a> Client<'a> {
     /// An answer brain could not read, bounded where the text is built: serde quotes the value it
     /// could not read, and that value can be anything Zernio sent, the key or a whole body.
     fn shape(&self, why: &str) -> Error {
-        Error::Shape(bounded(why, self.key))
+        Error::Shape(short(why, BODY_SHOWN, self.key))
     }
 
     /// The body at `base` + `path`, read as JSON, or why there is none.
@@ -349,11 +381,13 @@ impl<'a> Client<'a> {
                 d.get("quotaExhausted")?
                     .as_bool()?
                     .then(|| match d.get("resetsAt") {
-                        Some(Value::String(s)) if !s.trim().is_empty() => bounded(s, self.key),
+                        Some(Value::String(s)) if !s.trim().is_empty() => {
+                            short(s, BODY_SHOWN, self.key)
+                        }
                         Some(Value::String(_) | Value::Null) | None => {
                             "an unknown time".to_string()
                         }
-                        Some(other) => bounded(&other.to_string(), self.key),
+                        Some(other) => short(&other.to_string(), BODY_SHOWN, self.key),
                     })
             });
             if let Some(at) = quota {
@@ -370,7 +404,7 @@ impl<'a> Client<'a> {
                     self.pace.wait_ms(wait * 1000);
                 }
                 429 => return Err(Error::Busy),
-                202 => return Ok(Answer::Pending),
+                202 => return Ok(Answer::Pending(json)),
                 424 => return Ok(Answer::Failed),
                 200..=299 => {
                     return json
@@ -378,9 +412,14 @@ impl<'a> Client<'a> {
                         .ok_or_else(|| self.shape(&format!("{path} did not answer JSON")));
                 }
                 status => {
+                    let code = json.as_ref().and_then(|j| {
+                        // Beside the message (v1), or under `error` with it (v2).
+                        j.get("code").or_else(|| j.get("error")?.get("code"))
+                    });
                     return Err(Error::Status {
                         status,
-                        body: bounded(&reply.body, self.key),
+                        key: code.is_some_and(|c| c == "invalid_credentials"),
+                        body: short(&reply.body, BODY_SHOWN, self.key),
                     });
                 }
             }
@@ -392,21 +431,15 @@ impl<'a> Client<'a> {
             Answer::Ready(v) => Answer::Ready(
                 serde_json::from_value(v).map_err(|e| self.shape(&format!("{path}: {e}")))?,
             ),
-            Answer::Pending => Answer::Pending,
+            Answer::Pending(v) => Answer::Pending(v.and_then(|v| serde_json::from_value(v).ok())),
             Answer::Failed => Answer::Failed,
             Answer::Quota(at) => Answer::Quota(at),
         })
     }
 
     pub(crate) fn accounts(&self) -> Result<Answer<Vec<Account>>, Error> {
-        Ok(
-            match self.read::<Accounts>(self.api.v1, &accounts_path())? {
-                Answer::Ready(a) => Answer::Ready(a.accounts),
-                Answer::Pending => Answer::Pending,
-                Answer::Failed => Answer::Failed,
-                Answer::Quota(at) => Answer::Quota(at),
-            },
-        )
+        let got = self.read::<Accounts>(self.api.v1, &accounts_path())?;
+        Ok(got.map(|a| a.accounts))
     }
 
     /// Every post booked through Zernio, hidden ones too, page by page until Zernio says there
@@ -417,7 +450,7 @@ impl<'a> Client<'a> {
         for page in 1..=MOST_PAGES {
             let got = match self.read::<Posts>(self.api.v1, &posts_path(page))? {
                 Answer::Ready(p) => p,
-                Answer::Pending => return Ok(Answer::Pending),
+                Answer::Pending(_) => return Ok(Answer::Pending(None)),
                 Answer::Failed => return Ok(Answer::Failed),
                 Answer::Quota(at) => return Ok(Answer::Quota(at)),
             };
@@ -438,7 +471,8 @@ impl<'a> Client<'a> {
         Err(no_end("posts"))
     }
 
-    /// Every post `account` published natively that Zernio's sync holds, cursor by cursor. A
+    /// Every post of `account` that Zernio's sync holds, cursor by cursor: the native ones, and the
+    /// copies of booked ones, which `pull` leaves out by their id. A
     /// list that does not end, gives a cursor twice, or fills a page and says nothing of more is
     /// refused.
     pub(crate) fn external_posts(&self, account: &str) -> Result<Answer<Vec<ExternalPost>>, Error> {
@@ -449,7 +483,7 @@ impl<'a> Client<'a> {
             let path = external_posts_path(account, cursor.as_deref());
             let got = match self.read::<ExternalPosts>(self.api.v2, &path)? {
                 Answer::Ready(p) => p,
-                Answer::Pending => return Ok(Answer::Pending),
+                Answer::Pending(_) => return Ok(Answer::Pending(None)),
                 Answer::Failed => return Ok(Answer::Failed),
                 Answer::Quota(at) => return Ok(Answer::Quota(at)),
             };
@@ -480,13 +514,7 @@ impl<'a> Client<'a> {
 
     /// One post's numbers: a booked post's id or a native post's.
     pub(crate) fn analytics(&self, post: &str) -> Result<Answer<Vec<PlatformNumbers>>, Error> {
-        Ok(
-            match self.read::<Analytics>(self.api.v1, &analytics_path(post))? {
-                Answer::Ready(a) => Answer::Ready(a.platforms),
-                Answer::Pending => Answer::Pending,
-                Answer::Failed => Answer::Failed,
-                Answer::Quota(at) => Answer::Quota(at),
-            },
-        )
+        let got = self.read::<Analytics>(self.api.v1, &analytics_path(post))?;
+        Ok(got.map(|a| a.platforms))
     }
 }

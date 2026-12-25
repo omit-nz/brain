@@ -25,7 +25,11 @@ fn only(posts: &str) -> Fake {
             200,
             &format!(r#"{{"posts":[{posts}],"pagination":{{"pages":1}}}}"#),
         )
-        .on_v2("/accounts/acc_ig/external-posts?limit=100", 200, NONE_V2)
+        .on_v2(
+            "/external-posts?accountId=acc_ig&includeZernioPosts=true&limit=100",
+            200,
+            NONE_V2,
+        )
 }
 
 /// A pull of week 2026-W51 as if it ran at `now`.
@@ -202,7 +206,7 @@ fn a_native_post_deleted_in_the_app_never_loses_its_numbers() {
             r#""publishedAt":"2026-11-18T07:15:00.000Z""#,
         );
     let t = fake().on("/analytics?postId=p2", 200, P1_NUMBERS).on_v2(
-        "/accounts/acc_ig/external-posts?limit=100",
+        "/external-posts?accountId=acc_ig&includeZernioPosts=true&limit=100",
         200,
         &without_n1,
     );

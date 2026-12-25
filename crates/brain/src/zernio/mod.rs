@@ -12,6 +12,8 @@ mod target;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod tests_account;
+#[cfg(test)]
 mod tests_answers;
 #[cfg(test)]
 mod tests_branches;

@@ -112,7 +112,7 @@ fn an_empty_platform_post_id_hides_no_native_post() {
         r#"{"_id":"q1","content":"Booked","status":"published","scheduledFor":"2026-12-16T09:00:00.000Z",
             "platforms":[{"platform":"instagram","status":"published","accountId":"acc_ig","platformPostId":""}]}"#,
     )
-    .on_v2("/accounts/acc_ig/external-posts?limit=100", 200, &native(""));
+    .on_v2("/external-posts?accountId=acc_ig&includeZernioPosts=true&limit=100", 200, &native(""));
     assert_eq!(native_rows(&t), ["n7"]);
 }
 
@@ -123,7 +123,7 @@ fn a_booked_post_hides_only_its_own_accounts_native_copy() {
         r#"{"_id":"q1","content":"Booked","status":"published","scheduledFor":"2026-12-16T09:00:00.000Z",
             "platforms":[{"platform":"instagram","status":"published","accountId":"acc_other","platformPostId":"ig7"}]}"#,
     )
-    .on_v2("/accounts/acc_ig/external-posts?limit=100", 200, &native("ig7"));
+    .on_v2("/external-posts?accountId=acc_ig&includeZernioPosts=true&limit=100", 200, &native("ig7"));
     assert_eq!(native_rows(&t), ["n7"]);
 }
 
@@ -159,9 +159,13 @@ fn a_post_out_after_midnight_with_no_times_of_its_own_is_in_the_week_it_went_out
     let native = NATIVE_IG.replace("2026-12-18T07:15:00.000Z", "2026-12-14T00:10:00.000Z");
     let t = booked(late)
         .on("/analytics?postId=q1", 200, P1_NUMBERS)
-        .on_v2("/accounts/acc_ig/external-posts?limit=100", 200, &native)
         .on_v2(
-            "/accounts/acc_ig/external-posts?limit=100&cursor=c2",
+            "/external-posts?accountId=acc_ig&includeZernioPosts=true&limit=100",
+            200,
+            &native,
+        )
+        .on_v2(
+            "/external-posts?accountId=acc_ig&includeZernioPosts=true&limit=100&cursor=c2",
             200,
             NONE_V2,
         );
@@ -195,13 +199,18 @@ fn a_native_list_that_fails_names_its_account_without_the_key() {
     let key = test_key();
     let accounts = ACCOUNTS.replace("@garden.notes", &format!("@garden{key}"));
     let t = fake().on("/accounts", 200, &accounts).on_v2(
-        "/accounts/acc_ig/external-posts?limit=100",
+        "/external-posts?accountId=acc_ig&includeZernioPosts=true&limit=100",
         500,
         "{}",
     );
-    let e = pull_in(&t, &TimeZone::UTC).unwrap_err().to_string();
-    assert!(e.contains("instagram @garden(key)"), "{e}");
-    assert!(!e.contains(&key), "{e}");
+    let p = pull_in(&t, &TimeZone::UTC).unwrap();
+    for said in [p.lines.join("\n"), note_text(&p)] {
+        assert!(
+            said.contains("The native posts of instagram @garden(key) could not be read"),
+            "{said}"
+        );
+        assert!(!said.contains(&key), "{said}");
+    }
 }
 
 #[test]
@@ -333,7 +342,7 @@ fn a_booked_posts_id_hides_only_its_own_accounts_native_post() {
             r#"{{"_id":"q1","content":"Booked","status":"published","scheduledFor":"2026-12-16T09:00:00.000Z",
                 "platforms":[{{"platform":"instagram","status":"published","accountId":"{account}"}}]}}"#
         ))
-        .on_v2("/accounts/acc_ig/external-posts?limit=100", 200, native)
+        .on_v2("/external-posts?accountId=acc_ig&includeZernioPosts=true&limit=100", 200, native)
     };
     assert_eq!(native_rows(&on("acc_ig")), Vec::<String>::new());
     assert_eq!(native_rows(&on("acc_other")), ["q1"]);
@@ -386,7 +395,7 @@ fn an_empty_post_id_hides_no_native_post() {
         r#"{"_id":"","content":"Booked","status":"published","scheduledFor":"2026-12-16T09:00:00.000Z",
             "platforms":[{"platform":"instagram","status":"published","accountId":"acc_ig"}]}"#,
     )
-    .on_v2("/accounts/acc_ig/external-posts?limit=100", 200, &native(""));
+    .on_v2("/external-posts?accountId=acc_ig&includeZernioPosts=true&limit=100", 200, &native(""));
     assert_eq!(native_rows(&t), ["n7"]);
 }
 
@@ -435,7 +444,7 @@ fn two_posts_with_an_empty_id_are_both_shown() {
         native("Out again", "2026-12-18T12:00:00.000Z")
     );
     let t = booked("").on_v2(
-        "/accounts/acc_ig/external-posts?limit=100",
+        "/external-posts?accountId=acc_ig&includeZernioPosts=true&limit=100",
         200,
         &two_native,
     );
@@ -541,8 +550,11 @@ fn the_first_post_zernio_cannot_be_reached_for_ends_the_numbers() {
     };
     let posts: Vec<String> = (1..=5).map(post).collect();
     // The third post has no answer: the stand-in fails to connect.
-    let mut t =
-        booked(&posts.join(",")).on_v2("/accounts/acc_ig/external-posts?limit=100", 200, NONE_V2);
+    let mut t = booked(&posts.join(",")).on_v2(
+        "/external-posts?accountId=acc_ig&includeZernioPosts=true&limit=100",
+        200,
+        NONE_V2,
+    );
     for n in [1, 2, 4, 5] {
         t = t.on(&format!("/analytics?postId=p{n}"), 200, &numbers(n));
     }
@@ -658,7 +670,11 @@ fn long_names_and_ids_of_zernios_give_short_lines_and_the_numbers_are_still_read
         .on("/accounts", 200, &accounts)
         .on(PAGE_1, 200, &post)
         .on(&format!("/analytics?postId={id}"), 200, &numbers)
-        .on_v2("/accounts/acc_ig/external-posts?limit=100", 200, NONE_V2);
+        .on_v2(
+            "/external-posts?accountId=acc_ig&includeZernioPosts=true&limit=100",
+            200,
+            NONE_V2,
+        );
 
     let (_dir, dirs) = home();
     let s = FakeSecrets::default();
@@ -729,7 +745,11 @@ fn a_key_at_the_cut_of_a_name_or_id_leaves_no_part_of_itself() {
         .on("/accounts", 200, &accounts)
         .on(PAGE_1, 200, &post)
         .on(&format!("/analytics?postId={id}"), 200, &numbers)
-        .on_v2("/accounts/acc_ig/external-posts?limit=100", 200, NONE_V2);
+        .on_v2(
+            "/external-posts?accountId=acc_ig&includeZernioPosts=true&limit=100",
+            200,
+            NONE_V2,
+        );
 
     let (_dir, dirs) = home();
     let s = FakeSecrets::default();
@@ -757,14 +777,13 @@ fn a_key_at_the_cut_of_a_name_or_id_leaves_no_part_of_itself() {
 fn a_native_list_that_fails_names_a_long_account_on_one_short_line() {
     let accounts = ACCOUNTS.replace("@garden.notes", &"n".repeat(10_000));
     let t = fake().on("/accounts", 200, &accounts).on_v2(
-        "/accounts/acc_ig/external-posts?limit=100",
+        "/external-posts?accountId=acc_ig&includeZernioPosts=true&limit=100",
         500,
         "{}",
     );
-    let Err(e) = pull_in(&t, &TimeZone::UTC) else {
-        panic!("the pull went on");
-    };
-    let said = format!("{e:#}");
+    let p = pull_in(&t, &TimeZone::UTC).unwrap();
+    let said = p.lines.iter().find(|l| l.contains("could not be read"));
+    let said = said.unwrap_or_else(|| panic!("{:?}", p.lines));
     assert!(!said.contains('\n'), "a line break in it");
     let n = said.chars().count();
     assert!(n <= 500, "a line of {n} characters");

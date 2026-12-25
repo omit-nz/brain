@@ -105,7 +105,11 @@ fn a_slot_still_ahead_says_not_out_yet() {
         "platforms":[{"platform":"instagram","accountId":"acc_ig"}]}],"pagination":{"pages":1}}"#;
     let t = fake()
         .on("/posts?limit=100&page=1&includeHidden=true", 200, posts)
-        .on_v2("/accounts/acc_ig/external-posts?limit=100", 200, NONE_V2);
+        .on_v2(
+            "/external-posts?accountId=acc_ig&includeZernioPosts=true&limit=100",
+            200,
+            NONE_V2,
+        );
     let key = Key::parse(&test_key()).unwrap();
     let p = pull(&Ask {
         client: Client::new(&t, API, &key, &t),

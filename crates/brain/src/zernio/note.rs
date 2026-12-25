@@ -9,7 +9,7 @@ use std::path::Path;
 use brain_note::{Split, holds_secret};
 
 use super::Key;
-use super::client::redact;
+use super::client::{cut_at, one_line, short};
 use super::pull::{Ask, BUSY, Cut, Got, Pulled, Row, UNREACHED};
 use crate::import::provider::{Outcome, Rendered, id_of, note, write_keeping};
 
@@ -62,7 +62,7 @@ fn settle(lines: &[Vec<Part>]) -> (String, usize) {
         let below = done.last().map_or("", String::as_str);
         let holds = |out: &[usize]| holds_secret(&format!("{}{below}", written(line, out)));
         let mut out = Vec::new();
-        if line.iter().any(|p| matches!(p, Part::Theirs(_))) && holds(&out) {
+        if holds(&out) {
             out = (0..line.len())
                 .filter(|i| matches!(line[*i], Part::Theirs(_)))
                 .collect();
@@ -73,7 +73,13 @@ fn settle(lines: &[Vec<Part>]) -> (String, usize) {
                 }
             }
         }
-        left_out += out.len();
+        // `clip` leaves out a text whose cut would hide what it looks like.
+        left_out += (0..line.len())
+            .filter(|i| match &line[*i] {
+                Part::Theirs(text) => out.contains(i) || text == LEFT_OUT,
+                Part::Ours(_) => false,
+            })
+            .count();
         done.push(written(line, &out));
     }
     done.reverse();
@@ -100,6 +106,7 @@ pub(super) struct Parts<'a> {
     pub rows: &'a [Row],
     /// Ticked account ids Zernio no longer shows, already redacted.
     pub missing: &'a [String],
+    pub unlisted: &'a [Unlisted],
     pub no_slot: &'a NoSlot,
     pub undated: usize,
     pub cut: &'a Cut,
@@ -125,15 +132,18 @@ pub(super) fn cell(text: &str) -> String {
 /// show: the id used to ask Zernio or to match is never cut.
 pub(super) const NAME_SHOWN: usize = 100;
 
-/// Text from Zernio as brain keeps it: the key taken out, on one line as `cell` makes it, and cut
-/// to at most `most` characters, the `...` that says so included.
+/// Text from Zernio as brain keeps it: `short`, then as `cell` makes it. The text as Zernio wrote
+/// it, up to the end of the word the cut falls in, is asked first whether it looks like it holds a
+/// key: a part of one, or one `cell` has changed, may no longer.
 pub(super) fn clip(text: &str, most: usize, key: &Key) -> String {
-    let line = cell(&redact(text, key));
-    if line.chars().count() <= most {
-        return line;
+    let line = one_line(text, key);
+    let end = cut_at(&line, most).map_or(line.len(), |at| {
+        line[at..].find(' ').map_or(line.len(), |more| at + more)
+    });
+    if holds_secret(&line[..end]) {
+        return LEFT_OUT.into();
     }
-    let cut: String = line.chars().take(most.saturating_sub(3)).collect();
-    format!("{}...", cut.trim_end())
+    cell(&short(text, most, key))
 }
 
 pub(super) fn excerpt(text: Option<&str>, key: &Key) -> String {
@@ -150,6 +160,31 @@ pub(super) fn shown(n: Option<f64>) -> String {
         Some(n) if n.fract() == 0.0 => format!("{n:.0}"),
         Some(n) => format!("{n:.1}"),
     }
+}
+
+/// A ticked account whose list of native posts was not read, its texts already redacted.
+pub(super) struct Unlisted {
+    pub platform: String,
+    pub name: String,
+    pub why: String,
+    /// What the person can do about it.
+    pub todo: &'static str,
+}
+
+fn unlisted_parts(u: &Unlisted) -> Vec<Part> {
+    vec![
+        ours("The native posts of "),
+        theirs(&u.platform),
+        ours(" "),
+        theirs(&u.name),
+        ours(" could not be read, so they are not in this note. "),
+        theirs(&u.why),
+        ours(format!(". {}.", u.todo)),
+    ]
+}
+
+pub(super) fn unlisted_line(unlisted: &Unlisted) -> String {
+    written(&unlisted_parts(unlisted), &[])
 }
 
 fn missing_parts(missing: &[String]) -> Vec<Part> {
@@ -248,23 +283,31 @@ fn body(p: &Parts) -> Vec<Vec<Part>> {
             ours(format!(", followers {}\n", shown(a.followers))),
         ]);
     }
+    let mut said = Vec::new();
     if !p.missing.is_empty() {
-        let mut line = vec![ours("\n")];
-        line.extend(missing_parts(p.missing));
-        line.push(ours("\n"));
-        b.push(line);
+        said.push(missing_parts(p.missing));
+    }
+    said.extend(p.unlisted.iter().map(unlisted_parts));
+    for parts in said {
+        b.push(vec![ours("\n")]);
+        b.push(parts.into_iter().chain([ours("\n")]).collect());
     }
     let mut say = |text: String| b.push(vec![ours(text)]);
     say("\n## Posts\n\n".into());
     if p.rows.is_empty() {
-        say("No posts this week.\n".into());
+        let none = if p.unlisted.is_empty() {
+            "No posts this week.\n"
+        } else {
+            "No posts this week in what was read.\n"
+        };
+        say(none.into());
     } else {
         say("| Date | Platform | Origin | Account | Post | Likes | Comments | Views | Reach | Saves |\n|---|---|---|---|---|---|---|---|---|---|\n".into());
         for r in p.rows {
             let all = |s: &str| -> [String; 5] { std::array::from_fn(|_| s.to_string()) };
             let cells: [String; 5] = match &r.got {
                 Got::Numbers(n) => [n.likes, n.comments, n.views, n.reach, n.saves].map(shown),
-                Got::Pending => all("pending"),
+                Got::Pending(_) => all("pending"),
                 Got::NoData(_) => all("no data"),
                 Got::NotYet => all("not out yet"),
                 Got::NotRead | Got::Failed(_) => all("not read"),
@@ -303,6 +346,10 @@ fn body(p: &Parts) -> Vec<Vec<Part>> {
     };
     list("Not read", "", &|g| match g {
         Got::Failed(why) => Some(why.clone()),
+        _ => None,
+    });
+    list("Pending", "Zernio says: ", &|g| match g {
+        Got::Pending(why) => why.clone(),
         _ => None,
     });
     list("No data", "Zernio says: ", &|g| match g {

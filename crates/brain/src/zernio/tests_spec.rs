@@ -76,7 +76,7 @@ fn one_platform_synced_and_one_pending_each_say_so() {
             .got
     };
     assert!(matches!(of("instagram"), Got::Numbers(n) if n.likes == Some(42.0)));
-    assert_eq!(of("youtube"), &Got::Pending);
+    assert_eq!(of("youtube"), &Got::Pending(None));
 }
 
 #[test]
@@ -202,9 +202,13 @@ fn names_and_text_cannot_break_the_table_or_make_a_link() {
 fn native_post_with_no_readable_time_is_counted() {
     let undated = NATIVE_IG.replace("2026-12-18T07:15:00.000Z", "sometime");
     let t = fake()
-        .on_v2("/accounts/acc_ig/external-posts?limit=100", 200, &undated)
         .on_v2(
-            "/accounts/acc_ig/external-posts?limit=100&cursor=c2",
+            "/external-posts?accountId=acc_ig&includeZernioPosts=true&limit=100",
+            200,
+            &undated,
+        )
+        .on_v2(
+            "/external-posts?accountId=acc_ig&includeZernioPosts=true&limit=100&cursor=c2",
             200,
             NONE_V2,
         );

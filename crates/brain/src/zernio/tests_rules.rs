@@ -127,25 +127,32 @@ fn an_answer_without_its_list_is_refused() {
             200,
             r#"{"pagination":{"pages":1}}"#,
         ),
-        fake().on_v2(
-            "/accounts/acc_ig/external-posts?limit=100",
-            200,
-            r#"{"pagination":{"nextCursor":null,"hasMore":false}}"#,
-        ),
         fake().on("/accounts", 200, r#"{"accounts":null}"#),
         fake().on(
             "/posts?limit=100&page=1&includeHidden=true",
             200,
             r#"{"posts":null,"pagination":{"pages":1}}"#,
         ),
-        fake().on_v2(
-            "/accounts/acc_ig/external-posts?limit=100",
-            200,
-            r#"{"data":null,"pagination":{"nextCursor":null,"hasMore":false}}"#,
-        ),
     ] {
         let e = pulled(&t).expect_err("an answer without its list was read as an empty week");
         assert!(e.to_string().contains("could not be read"), "{e}");
+    }
+    // One account's list of native posts is said to be missing, and the others are read.
+    for list in [
+        r#"{"pagination":{"nextCursor":null,"hasMore":false}}"#,
+        r#"{"data":null,"pagination":{"nextCursor":null,"hasMore":false}}"#,
+    ] {
+        let p = pulled(&fake().on_v2(
+            "/external-posts?accountId=acc_ig&includeZernioPosts=true&limit=100",
+            200,
+            list,
+        ))
+        .unwrap();
+        let said = p.lines.join("\n");
+        assert!(
+            said.contains("The native posts of instagram @garden.notes could not be read"),
+            "{said}"
+        );
     }
 }
 
@@ -219,7 +226,7 @@ fn an_entry_with_no_account_is_not_shared_by_two() {
         .on("/posts?limit=100&page=1&includeHidden=true", 200, posts)
         .on("/analytics?postId=p1", 200, one)
         .on_v2(
-            "/accounts/acc_ig2/external-posts?limit=100",
+            "/external-posts?accountId=acc_ig2&includeZernioPosts=true&limit=100",
             200,
             super::tests::NONE_V2,
         );

@@ -68,7 +68,9 @@ fn a_list_that_never_ends_is_not_taken_as_whole() {
             n + 1
         );
         t = t.at(
-            &format!("{BASE2}/accounts/acc_ig/external-posts?limit=100{after}"),
+            &format!(
+                "{BASE2}/external-posts?accountId=acc_ig&includeZernioPosts=true&limit=100{after}"
+            ),
             vec![(200, body)],
         );
     }
@@ -81,9 +83,13 @@ fn a_repeated_cursor_stops() {
     let first = r#"{"data":[],"pagination":{"nextCursor":"c1","hasMore":true}}"#;
     let again = r#"{"data":[],"pagination":{"nextCursor":"c1","hasMore":true}}"#;
     let t = Fake::default()
-        .on_v2("/accounts/acc_ig/external-posts?limit=100", 200, first)
         .on_v2(
-            "/accounts/acc_ig/external-posts?limit=100&cursor=c1",
+            "/external-posts?accountId=acc_ig&includeZernioPosts=true&limit=100",
+            200,
+            first,
+        )
+        .on_v2(
+            "/external-posts?accountId=acc_ig&includeZernioPosts=true&limit=100&cursor=c1",
             200,
             again,
         );
@@ -124,7 +130,7 @@ fn a_full_page_with_no_word_of_more_is_refused() {
         .collect();
     let native = |items: &[String]| {
         Fake::default().on_v2(
-            "/accounts/acc_ig/external-posts?limit=100",
+            "/external-posts?accountId=acc_ig&includeZernioPosts=true&limit=100",
             200,
             &format!(r#"{{"data":[{}]}}"#, items.join(",")),
         )
@@ -137,7 +143,7 @@ fn a_full_page_with_no_word_of_more_is_refused() {
     assert_eq!(few.unwrap(), 3);
     // A full page whose pagination says nothing is refused as well.
     let t = Fake::default().on_v2(
-        "/accounts/acc_ig/external-posts?limit=100",
+        "/external-posts?accountId=acc_ig&includeZernioPosts=true&limit=100",
         200,
         &format!(r#"{{"data":[{}],"pagination":{{}}}}"#, natives.join(",")),
     );
@@ -345,21 +351,26 @@ fn a_refused_key_says_to_connect_again() {
 
 #[test]
 fn an_account_to_reconnect_is_not_called_a_refused_key() {
+    let said = |status: u16, body: &str| {
+        let t = fake().on_v2(
+            "/external-posts?accountId=acc_ig&includeZernioPosts=true&limit=100",
+            status,
+            body,
+        );
+        let lines = run(&t, &chosen()).lines;
+        let line = lines.iter().find(|l| l.contains("could not be read"));
+        line.unwrap_or_else(|| panic!("{lines:?}")).clone()
+    };
     let reconnect = r#"{"error":{"code":"reconnect_required","message":"Reconnect the account"}}"#;
-    let t = fake().on_v2("/accounts/acc_ig/external-posts?limit=100", 401, reconnect);
-    let e = stopped(&t);
-    assert!(e.contains("Reconnect the account"), "{e}");
-    assert!(
-        e.contains("that account may need reconnecting in Zernio (instagram @garden.notes)"),
-        "{e}"
-    );
-    assert!(!e.contains("brain feed zernio connect"), "{e}");
-    // A 403 there is the platform refusing: Zernio's words alone.
-    let refused = r#"{"error":"The platform refused"}"#;
-    let t = fake().on_v2("/accounts/acc_ig/external-posts?limit=100", 403, refused);
-    let e = stopped(&t);
-    assert!(e.contains("The platform refused"), "{e}");
-    assert!(!e.contains("brain feed zernio connect"), "{e}");
+    let line = said(401, reconnect);
+    assert!(line.contains("instagram @garden.notes"), "{line}");
+    assert!(line.contains("Reconnect that account in Zernio"), "{line}");
+    assert!(!line.contains("brain feed zernio connect"), "{line}");
+    // A 403 there is the platform refusing, or a right the key lacks: Zernio's words say which.
+    let line = said(403, r#"{"error":"The platform refused"}"#);
+    assert!(line.contains("The platform refused"), "{line}");
+    assert!(line.contains("what your key may read"), "{line}");
+    assert!(!line.contains("brain feed zernio connect"), "{line}");
 }
 
 /// A transport whose answer came back and could not be read.
@@ -420,7 +431,7 @@ fn native_pages_brain_cannot_follow_are_refused() {
         r#"{"has_more":true,"next_cursor":"c2"}"#,
     ] {
         let t = Fake::default().on_v2(
-            "/accounts/acc_ig/external-posts?limit=100",
+            "/external-posts?accountId=acc_ig&includeZernioPosts=true&limit=100",
             200,
             &format!(r#"{{"data":[],"pagination":{pagination}}}"#),
         );

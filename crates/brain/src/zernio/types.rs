@@ -77,6 +77,18 @@ pub(crate) struct Target {
     /// This platform's own slot, when it is not the post's.
     #[serde(rename = "scheduledFor")]
     pub scheduled_for: Option<String>,
+    /// The text published here in place of the post's.
+    #[serde(rename = "customContent")]
+    pub content: Option<String>,
+    #[serde(rename = "platformSpecificData")]
+    options: Option<Value>,
+}
+
+impl Target {
+    pub(crate) fn is_story(&self) -> bool {
+        let kind = self.options.as_ref().and_then(|o| o.get("contentType"));
+        kind.is_some_and(|k| k == "story")
+    }
 }
 
 /// A post booked through Zernio.
@@ -112,6 +124,18 @@ pub(crate) struct ExternalPost {
     pub content: Option<String>,
     #[serde(rename = "publishedAt")]
     pub published_at: Option<String>,
+    /// When a YouTube Premiere or live airs, null once it has: `publishedAt` is then its upload.
+    #[serde(rename = "upcomingStartAt")]
+    pub airs_at: Option<String>,
+    /// Instagram's own word: FEED, REELS, STORY and such.
+    #[serde(rename = "mediaProductType")]
+    kind: Option<String>,
+}
+
+impl ExternalPost {
+    pub(crate) fn is_story(&self) -> bool {
+        self.kind.as_deref() == Some("STORY")
+    }
 }
 
 /// One platform's numbers for a post, the metrics as Zernio named them.
@@ -212,11 +236,19 @@ impl Numbers {
     /// Only what `platform` reports. Zernio writes 0 for a metric a platform does not report, so
     /// those are no data. Zernio's platform pages list YouTube's metrics as likes, comments,
     /// shares and views; Instagram's as impressions, reach, likes, comments, shares, saves and
-    /// views, all five read here.
-    pub(crate) fn reported_by(self, platform: &str) -> Numbers {
+    /// views, all five read here. Of a story, Zernio's description of its insights gives views,
+    /// reach, replies, shares and follows, and no likes or saves.
+    pub(crate) fn reported_by(self, platform: &str, story: bool) -> Numbers {
         if platform.eq_ignore_ascii_case("youtube") {
             return Numbers {
                 reach: None,
+                saves: None,
+                ..self
+            };
+        }
+        if story {
+            return Numbers {
+                likes: None,
                 saves: None,
                 ..self
             };

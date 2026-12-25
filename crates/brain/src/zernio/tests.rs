@@ -220,14 +220,26 @@ pub(super) fn fake() -> Fake {
         .on("/analytics?postId=p1", 200, P1_NUMBERS)
         .on("/analytics?postId=p2", 202, P2_SYNCING)
         .on("/analytics?postId=n1", 200, N1_NUMBERS)
-        .on_v2("/accounts/acc_ig/external-posts?limit=100", 200, NATIVE_IG)
         .on_v2(
-            "/accounts/acc_ig/external-posts?limit=100&cursor=c2",
+            "/external-posts?accountId=acc_ig&includeZernioPosts=true&limit=100",
+            200,
+            NATIVE_IG,
+        )
+        .on_v2(
+            "/external-posts?accountId=acc_ig&includeZernioPosts=true&limit=100&cursor=c2",
             200,
             NATIVE_IG_2,
         )
-        .on_v2("/accounts/acc_yt/external-posts?limit=100", 200, NONE_V2)
-        .on_v2("/accounts/acc_other/external-posts?limit=100", 200, NONE_V2)
+        .on_v2(
+            "/external-posts?accountId=acc_yt&includeZernioPosts=true&limit=100",
+            200,
+            NONE_V2,
+        )
+        .on_v2(
+            "/external-posts?accountId=acc_other&includeZernioPosts=true&limit=100",
+            200,
+            NONE_V2,
+        )
 }
 
 pub(super) fn chosen() -> Vec<String> {
@@ -301,7 +313,7 @@ fn unsynced_analytics_say_pending_not_zero() {
         p.rows
             .iter()
             .filter(|r| r.post != "n1")
-            .all(|r| r.got == Got::Pending),
+            .all(|r| r.got == Got::Pending(None)),
         "{:?}",
         p.rows
     );

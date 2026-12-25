@@ -18,7 +18,7 @@ fn status_pending_with_zeroed_numbers_renders_pending() {
         .iter()
         .find(|r| r.post == "p1" && r.platform == "instagram")
         .unwrap();
-    assert_eq!(ig.got, Got::Pending, "{:?}", p.rows);
+    assert_eq!(ig.got, Got::Pending(None), "{:?}", p.rows);
     let text = note_text(&p);
     let line = text
         .lines()
@@ -144,7 +144,7 @@ fn status_pending_renders_pending() {
         .iter()
         .find(|r| r.post == "p1" && r.platform == "instagram")
         .unwrap();
-    assert_eq!(ig.got, Got::Pending, "{:?}", p.rows);
+    assert_eq!(ig.got, Got::Pending(None), "{:?}", p.rows);
     let text = note_text(&p);
     let line = text
         .lines()

@@ -183,7 +183,11 @@ fn no_mix_of_zernios_texts_withholds_the_week() {
                 .on("/posts?limit=100&page=1&includeHidden=true", 200, &posts)
                 .on("/analytics?postId=p1", 200, &numbers)
                 .on("/analytics?postId=p2", 429, &quota)
-                .on_v2("/accounts/acc_ig/external-posts?limit=100", 200, &native);
+                .on_v2(
+                    "/external-posts?accountId=acc_ig&includeZernioPosts=true&limit=100",
+                    200,
+                    &native,
+                );
             let mut ticked = chosen();
             ticked.extend([text.to_string(), other.to_string()]);
             let note = note_text(&run(&t, &ticked));
