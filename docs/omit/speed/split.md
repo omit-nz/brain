@@ -14,9 +14,10 @@ Branch `speed/split`, from `ci/drafts-linux-only`, with `main` and then `speed/s
 - `linux-build` builds both test runs once, the default one and team sync's, with `cargo nextest archive`.
 - `linux-shard` runs a third of each on three runners. The part is counted from the matrix itself, so a longer or shorter list still covers every test.
 - Each shard runs with the eight threads `speed/slow-tests` gives the full runs on Linux, and the archives are built with its dev profile.
-- `linux-build` and the shards restore the models the test job saves on main, and save none.
+- `linux-build` and the shards restore the models the test job saves on main, and save none. The build compiles the reranker in and never reads the embedding model, so only the shards stage that.
+- The shards call `cargo-nextest` by its own name. Through `cargo`, rustup downloaded the whole toolchain in each of them, 8 s in shard 1 of [run 51737521140](https://github.com/omit-nz/brain/actions/runs/51737521140), to compile nothing.
 - `linux` reports the required check `test (ubuntu-24.04)`. It always runs, and passes only when the build and every shard ended in `success`.
-- The `test` matrix keeps macOS and Windows whole. Its Linux entry keeps lint, the screen tests, the doc tests, the fuzz build and the slips replay, under the name `lint (ubuntu-24.04)`.
+- The `test` matrix keeps macOS and Windows whole. Its Linux entry keeps lint, the screen tests, the doc tests, the fuzz build and the slips replay, under the name `lint (ubuntu-24.04)`. It builds only what those need: the screen tests' own crate, and the `brain` the replay runs.
 - `rerun-unacquired.sh` leaves the waiting check out when it asks whether a job really failed. Without that, a shard that never got a runner would not be rerun.
 
 No test is dropped. In the measured run the three shards ran the same 3,520 and 1,838 tests by name as the single job, each once.
@@ -60,7 +61,8 @@ Do not split it. Five macOS jobs run at once for the whole account, so three sha
 ## Risk
 
 - **The new `ci.yml` has run on GitHub on a draft only**, in [run 51733869898](https://github.com/omit-nz/brain/actions/runs/51733869898), and it passed. `test (ubuntu-24.04)` and `lint (ubuntu-24.04)` reported under those names, and `linux-build` restored the model cache. Not seen live: the macOS and Windows names from the `test` matrix's new `name`, which a draft leaves out. A wrong name would hold a pull request back, not let one through.
-- On a draft, `test (ubuntu-24.04)` can be green with `lint (ubuntu-24.04)` red. A ready pull request and the queue still stop: `pkg` is required and fails with any entry of the matrix.
+- On a draft, `test (ubuntu-24.04)` can be green with `lint (ubuntu-24.04)` red. A ready pull request and the queue still stop: `pkg` is required and fails with any entry of the matrix. `scripts/ci-queue.test.sh` fails if `pkg` stops asking for the whole matrix. Whoever changes that must make `lint (ubuntu-24.04)` a required check first.
+- `slow-tests.md` says the merge gate has the same jobs and conditions as before. That is about its own branch. This one adds `linux-build`, `linux-shard` and `linux`, which always runs, and renames the Linux matrix entry. The required checks keep their names.
 - `linux-build` has a compile cache of its own, which only `main` saves. Until the first push to `main` after this lands it builds from nothing, a few minutes more.
 - The archives are kept for one day. Rerunning only a failed shard later than that fails; rerun all jobs.
 - The archives must be unpacked at the path they were built at. A test finds `brain` and its scratch folder by that path.

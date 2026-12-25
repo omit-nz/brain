@@ -48,9 +48,9 @@ lost_job() {
 
 # The jobs that did not end well, each as its attempt and its id, or "ran" if it had a runner. The Linux
 # pkg is left out: it only reports how the test matrix ended, and is rerun with it. So is the check that
-# waits for the Linux shards.
+# waits for the Linux shards, known by its step: a job that never got a runner lists none.
 unwell='.jobs[] | select(.conclusion != "success" and .conclusion != "skipped" and (.name != "pkg" or (.runner_name // "") == "" or .labels != ["ubuntu-24.04"])
-    and ((.runner_name // "") == "" or ([.steps[]?.name] | index("Every Linux shard passed") | not)))
+    and ([.steps[]?.name] | index("Every Linux shard passed") | not))
   | "\(.run_attempt) \(if (.runner_name // "") == "" then .id else "ran" end)"'
 
 # 0: there are such jobs, and every one lost its runner. 1: not so. 2: could not be read.

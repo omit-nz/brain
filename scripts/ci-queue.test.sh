@@ -112,7 +112,7 @@ if ! awk '/run: cargo build --locked -p brain$/{b=1} /scripts\/build-pkg.sh "\$r
   echo "brain.pkg is packaged before brain is built again" >&2
   exit 1
 fi
-if ! awk '/nextest .*--features team-sync( |$)/{if (!/ --no-run/) t=1; late=late||b} /run: cargo build --locked -p brain$/{b=1} END{exit !(t && b && !late)}' <<<"$(section jobs test)"; then
+if ! awk '/nextest .*--features team-sync( |$)/{t=1; late=late||b} /run: cargo build --locked -p brain$/{b=1} END{exit !(t && b && !late)}' <<<"$(section jobs test)"; then
   echo "brain is built for the package before team sync's tests replace it" >&2
   exit 1
 fi

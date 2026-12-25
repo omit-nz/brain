@@ -113,7 +113,7 @@ jobs:
             dbus-send --session --print-reply --dest=org.a11y.Bus /org/a11y/bus \
               org.freedesktop.DBus.Properties.Set \
               string:org.a11y.Status string:IsEnabled variant:boolean:true >/dev/null
-            cargo nextest run --workspace --locked -E "package(brain-platform) & test(/^screen_/)"
+            cargo nextest run -p brain-platform --locked -E "test(/^screen_/)"
           '
       - name: Screen tests under headless GNOME
         if: matrix.os == 'ubuntu-24.04'
@@ -129,7 +129,7 @@ jobs:
             for _ in $(seq 60); do [ -S "$XDG_RUNTIME_DIR/wayland-0" ] && break; sleep 0.5; done
             [ -S "$XDG_RUNTIME_DIR/wayland-0" ] || { cat "$RUNNER_TEMP/gnome-shell.log"; exit 1; }
             export WAYLAND_DISPLAY=wayland-0 XDG_SESSION_TYPE=wayland BRAIN_SCREEN_DESKTOP=wayland
-            cargo nextest run --workspace --locked -E "package(brain-platform) & test(/^screen_/)"
+            cargo nextest run -p brain-platform --locked -E "test(/^screen_/)"
           '
       # Team sync is off by default until its review is recorded, so the feature is its own lint and
       # test, and the default build above is the one that ships.
@@ -138,8 +138,8 @@ jobs:
         run: cargo nextest run -p brain --locked --features team-sync
       # What the replay below reads, where the shards run the tests.
       - if: matrix.os == 'ubuntu-24.04'
-        run: cargo nextest run -p brain --locked --features team-sync --no-run
-      # The dropped-asks proof needs the brain nextest just built, so it runs here, not in scripts.
+        run: cargo build -p brain --locked --features team-sync
+      # The dropped-asks proof needs the brain just built, so it runs here, not in scripts.
       - if: matrix.os != 'windows-2025'
         run: python3 -I scripts/slips-replay.test.py target/debug/brain
       # Dev dependencies can turn a feature on for the tests alone, so ask what the shipped build has.
@@ -191,7 +191,6 @@ jobs:
     runs-on: ubuntu-24.04
     env:
       LL_MODEL_CACHE_DIR: ${{ github.workspace }}/.model-cache
-      LL_MODELS_DIR: ${{ github.workspace }}/.model-cache/models
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - name: Toolchain
@@ -203,14 +202,12 @@ jobs:
       - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2
         with:
           tool: cargo-nextest
-      # The copy the test job saves on main.
+      # The copy the test job saves on main, for the reranker the build compiles in.
       - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: .model-cache
           key: ll-core-models-0.2.3-bge-small-${{ hashFiles('scripts/fetch-models.sh', 'crates/brain-index/build.rs') }}
           restore-keys: ll-core-models-0.2.3-bge-small
-      - name: Models
-        run: scripts/fetch-models.sh "$LL_MODELS_DIR"
       - run: mkdir -p "$RUNNER_TEMP/tests"
       - run: cargo nextest archive --workspace --locked --archive-file "$RUNNER_TEMP/tests/default.tar.zst"
       - run: cargo nextest archive -p brain --locked --features team-sync --archive-file "$RUNNER_TEMP/tests/team-sync.tar.zst"
@@ -258,7 +255,8 @@ jobs:
           name: linux-tests
           path: ${{ runner.temp }}/tests
       # A test finds brain and its scratch folder at the path they were built at, so the archives are
-      # unpacked over the checkout, one build after the other.
+      # unpacked over the checkout, one build after the other. cargo-nextest is called by its own name:
+      # through cargo, rustup would download the whole toolchain first, and nothing here compiles.
       - run: mkdir -p target/tmp
       # Two tests to a processor, where half of what the tests do is wait: 8 assumes the 4 processors of
       # ubuntu-24.04. macOS and Windows keep nextest's own one to a processor: on Windows eight at once
@@ -267,12 +265,12 @@ jobs:
       - env:
           NEXTEST_TEST_THREADS: '8'
         run: |
-          cargo nextest run --archive-file "$RUNNER_TEMP/tests/default.tar.zst" --extract-to . --extract-overwrite \
+          cargo-nextest nextest run --archive-file "$RUNNER_TEMP/tests/default.tar.zst" --extract-to . --extract-overwrite \
             --partition "slice:$((${{ strategy.job-index }} + 1))/${{ strategy.job-total }}"
       - env:
           NEXTEST_TEST_THREADS: '8'
         run: |
-          cargo nextest run --archive-file "$RUNNER_TEMP/tests/team-sync.tar.zst" --extract-to . --extract-overwrite \
+          cargo-nextest nextest run --archive-file "$RUNNER_TEMP/tests/team-sync.tar.zst" --extract-to . --extract-overwrite \
             --partition "slice:$((${{ strategy.job-index }} + 1))/${{ strategy.job-total }}"
 
   # The required check. It always runs, because GitHub counts a skipped one as passed, and a shard that

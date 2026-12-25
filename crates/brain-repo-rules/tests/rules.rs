@@ -500,8 +500,8 @@ const TEST_THREADS: &str = "NEXTEST_TEST_THREADS";
 
 /// The two steps that run whole suites on Linux: each shard runs its part of both.
 const FULL_RUNS: [&str; 2] = [
-    "cargo nextest run --archive-file \"$RUNNER_TEMP/tests/default.tar.zst\" ",
-    "cargo nextest run --archive-file \"$RUNNER_TEMP/tests/team-sync.tar.zst\" ",
+    "cargo-nextest nextest run --archive-file \"$RUNNER_TEMP/tests/default.tar.zst\" ",
+    "cargo-nextest nextest run --archive-file \"$RUNNER_TEMP/tests/team-sync.tar.zst\" ",
 ];
 
 /// Whether both full runs on Linux set nextest's thread count to eight and nothing else in the
@@ -710,11 +710,9 @@ fn compiles_from_the_cache(workflow: &str) -> Result<(), String> {
                 }
                 cached = true;
             }
-            // Running an archive another job built compiles nothing.
-            let compiles = |r: &str| {
-                r.replace("cargo nextest run --archive-file", "")
-                    .contains("cargo ")
-            };
+            // cargo-nextest by its own name runs an archive another job built, which compiles nothing.
+            // A build started that way on purpose would pass here, and review catches that.
+            let compiles = |r: &str| r.contains("cargo ");
             if !cached && step["run"].as_str().is_some_and(compiles) {
                 return Err(format!("{name} compiles without restoring the cache"));
             }
@@ -762,6 +760,13 @@ fn planted(workflow: &str, from: &str, to: &str) -> String {
     workflow.replacen(from, to, 1)
 }
 
+/// `planted` on the first `from` in one job.
+fn planted_in(workflow: &str, job: &str, from: &str, to: &str) -> String {
+    let job = format!("\n  {job}:\n");
+    let (before, after) = workflow.split_once(&job).expect("no such job");
+    format!("{before}{job}{}", planted(after, from, to))
+}
+
 #[test]
 fn ci_compiles_from_a_cache_only_main_writes() {
     let workflow = fs::read_to_string(root().join(".github/workflows/ci.yml")).unwrap();
@@ -787,6 +792,21 @@ fn ci_compiles_from_a_cache_only_main_writes() {
     .map(|(name, ..)| name)
     .collect();
     assert_eq!(missed, Vec::<&str>::new());
+    let run = "cargo-nextest nextest run --archive-file";
+    let builds_too = format!("cargo build && {run}");
+    for (job, from, to) in [
+        (
+            "linux-build",
+            "uses: Swatinem/rust-cache@",
+            "uses: someone/else@",
+        ),
+        ("linux-shard", run, builds_too.as_str()),
+    ] {
+        assert_eq!(
+            compiles_from_the_cache(&planted_in(&workflow, job, from, to)),
+            Err(format!("{job} compiles without restoring the cache"))
+        );
+    }
 }
 
 const LINUX_SHARD: &str =
@@ -813,8 +833,11 @@ fn linux_tests_are_split_whole(workflow: &str) -> Result<(), String> {
         if job["runs-on"].as_str() != Some("ubuntu-24.04") {
             return Err(format!("{name} does not run on Linux"));
         }
-        let condition = job["if"].as_str();
-        if condition != (name == "linux").then_some("${{ always() }}") {
+        let runs_always = match name {
+            "linux" => job["if"].as_str() == Some("${{ always() }}"),
+            _ => job["if"].is_badvalue(),
+        };
+        if !runs_always {
             return Err(format!("{name} may be skipped"));
         }
         if [job]
@@ -832,8 +855,9 @@ fn linux_tests_are_split_whole(workflow: &str) -> Result<(), String> {
     ] {
         let file = format!("--archive-file \"$RUNNER_TEMP/tests/{lot}.tar.zst\"");
         let archive = format!("cargo nextest archive {build} {file}");
-        let run =
-            format!("cargo nextest run {file} --extract-to . --extract-overwrite {LINUX_SHARD}");
+        let run = format!(
+            "cargo-nextest nextest run {file} --extract-to . --extract-overwrite {LINUX_SHARD}"
+        );
         for (job, command) in [("linux-build", archive), ("linux-shard", run)] {
             if !runs(job).contains(&command) {
                 return Err(format!("{job} does not run `{command}`"));
@@ -944,6 +968,16 @@ fn ci_splits_the_linux_tests_and_loses_none() {
             "shards on drafts alone",
             "    needs: linux-build\n",
             "    needs: linux-build\n    if: github.event.pull_request.draft\n",
+        ),
+        (
+            "no shard ever",
+            "    needs: linux-build\n",
+            "    needs: linux-build\n    if: false\n",
+        ),
+        (
+            "no build ever",
+            "  linux-build:\n",
+            "  linux-build:\n    if: false\n",
         ),
         (
             "a shard let fail",
@@ -2350,7 +2384,7 @@ fn stages_the_model_before_the_tests(workflow: &str, job: &str) -> Result<(), St
         .position(|s| {
             s["run"]
                 .as_str()
-                .is_some_and(|r| r.contains("cargo nextest run") || r.contains("cargo test"))
+                .is_some_and(|r| r.contains("nextest run") || r.contains("cargo test"))
         })
         .ok_or("the test job runs no tests")?;
     if restored < staged && staged < tested {
@@ -2387,29 +2421,20 @@ fn the_test_jobs_stage_the_model_before_the_tests() {
             );
         }
     }
-    let late = workflow.replace(&step, "        run: true\n").replace(
-        "      - run: cargo test --doc --workspace --locked\n",
-        &format!("      - run: {FETCH_MODELS}\n"),
-    );
-    assert!(late.contains(FETCH_MODELS), "nothing to plant on");
-    for job in ["test", "linux-shard"] {
-        assert!(
-            stages_the_model_before_the_tests(&late, job).is_err(),
-            "{job}"
-        );
-    }
-    let toolchain = "      - name: Toolchain\n";
-    let early = workflow.replace(&step, "        run: true\n").replacen(
-        toolchain,
-        &format!("      - run: {FETCH_MODELS}\n{toolchain}"),
-        1,
-    );
-    assert!(early.contains(FETCH_MODELS), "nothing to plant on");
-    for job in ["test", "linux-shard"] {
-        assert!(
-            stages_the_model_before_the_tests(&early, job).is_err(),
-            "{job}"
-        );
+    let stage = format!("      - run: {FETCH_MODELS}\n");
+    let install = "      - uses: taiki-e/install-action@";
+    for (job, next) in [("test", "linux-build"), ("linux-shard", "linux")] {
+        let unstaged = planted_in(&workflow, job, &step, "        run: true\n");
+        let early = planted_in(&unstaged, job, install, &format!("{stage}{install}"));
+        let last = format!("\n{stage}  {next}:\n");
+        let late = planted(&unstaged, &format!("\n  {next}:\n"), &last);
+        for planted in [early, late] {
+            assert_eq!(
+                stages_the_model_before_the_tests(&planted, job),
+                Err("the model is not staged between the cache and the tests".into()),
+                "{job}"
+            );
+        }
     }
     for (job, uses) in [
         ("test", "actions/cache"),
@@ -2505,6 +2530,7 @@ fn takes_the_saved_models(ci: &str, release: &str) -> Result<(), String> {
                     && ["build", "test", "nextest", "run", "clippy", "check"]
                         .iter()
                         .any(|verb| runs(s, &["cargo", verb]))
+                    || runs(s, &["cargo-nextest", "nextest"])
             });
             let upgrades = steps
                 .iter()
@@ -2568,7 +2594,7 @@ fn a_job_that_builds_or_runs_brain_takes_the_saved_models() {
     for (from, to, in_ci, in_release) in [
         (restore, saves, 2, 3),
         (key, "key: another\n          restore-keys", 2, 3),
-        (dir, "LL_UNRELATED: 1\n    steps:", 0, 2),
+        (dir, "LL_UNRELATED: 1\n    steps:", 1, 2),
         ("LL_MODEL_CACHE_DIR:", "LL_UNRELATED:", 3, 0),
     ] {
         for nth in 0..in_ci {

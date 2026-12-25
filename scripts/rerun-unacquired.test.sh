@@ -90,8 +90,10 @@ printf '[{"message":"%s"}]' "$lost" >"$work/said.6"
 printf '[{"message":"%s"}]' "$lost" >"$work/said.7"
 printf '[{"message":"%s"}]' "$lost" >"$work/said.12"
 printf '[{"message":"%s"}]' "$lost" >"$work/said.13"
+printf '[{"message":"%s"}]' "$lost" >"$work/said.16"
+printf '[{"message":"%s"}]' "$lost" >"$work/said.17"
 
-# 1, 2, 6, 7, 12 and 13 lost their runner, 3 failed, 4 was cancelled unexplained, 5 ran and quotes the lost words.
+# 1, 2, 6, 7, 12, 13, 16 and 17 lost their runner, 3 failed, 4 was cancelled unexplained, 5 ran and quotes the lost words.
 job() {
   case $1 in
     1 | 2) echo "{\"id\":$1,\"status\":\"completed\",\"conclusion\":\"cancelled\",\"runner_name\":\"\"}" ;;
@@ -106,6 +108,8 @@ job() {
     11) echo '{"id":11,"status":"completed","name":"pkg","conclusion":"failure","runner_name":"r","labels":["ubuntu-24.04"]}' ;;
     14) echo '{"id":14,"status":"completed","name":"test (ubuntu-24.04)","conclusion":"failure","runner_name":"r","steps":[{"name":"Set up job"},{"name":"Every Linux shard passed"}]}' ;;
     15) echo '{"id":15,"status":"completed","name":"test (ubuntu-24.04)","conclusion":"failure","runner_name":"r","steps":[{"name":"Set up job"},{"name":"Toolchain"}]}' ;;
+    16) echo '{"id":16,"status":"completed","name":"test (ubuntu-24.04)","conclusion":"cancelled","runner_name":"","steps":[]}' ;;
+    17) echo '{"id":17,"status":"completed","name":"test (ubuntu-24.04)","conclusion":"cancelled","runner_name":null,"steps":[]}' ;;
   esac
 }
 # jobs <run> <job id...>: those beside one green and one skipped.
@@ -226,6 +230,10 @@ jobs 77 14 3
 reruns "a failed shard and the check that waits for it" none
 jobs 77 14
 reruns "the waiting check alone" none
+jobs 77 16
+reruns "a waiting check that never got a runner itself" 77
+jobs 77 17
+reruns "a lost waiting check with a null runner name" 77
 jobs 77 1 15
 reruns "an older branch's Linux tests that failed beside a lost job" none
 
