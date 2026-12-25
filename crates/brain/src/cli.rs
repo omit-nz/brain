@@ -29,6 +29,7 @@ use crate::clients_cmd;
 use crate::config::Config;
 use crate::connect;
 use crate::daemon::{self, writer_lock};
+use crate::filters_cmd;
 use crate::floor_cmd;
 use crate::gaps;
 use crate::hours_bridge;
@@ -290,6 +291,12 @@ enum Command {
     Share {
         /// A folder in your notes (`.` for all of them), or `off`.
         folder: String,
+    },
+    /// What each filter keeps back from AI models, and what brain could not judge. Told only to
+    /// you at a terminal.
+    Filters {
+        #[arg(long)]
+        json: bool,
     },
     /// What the index holds.
     Status {
@@ -1030,6 +1037,7 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
         Command::Show { target } => show(dirs, &*clock, &target, asking),
         Command::Share { folder } => share_folder(dirs, &folder, clock.now()),
         Command::Status { json } => status(dirs, clock.now(), json, asking),
+        Command::Filters { json } => filters_cmd::run(dirs, json, asking),
         Command::Update { check, from_dir } => match from_dir {
             Some(dir) => update(dirs, check, update::LocalDir(dir)),
             None => update(dirs, check, update::GitHub),

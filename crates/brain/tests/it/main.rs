@@ -13,6 +13,7 @@ mod due;
 // Extensions in the tests are shell scripts.
 #[cfg(unix)]
 mod extension;
+mod filters;
 mod follow;
 mod gaps;
 mod hook;

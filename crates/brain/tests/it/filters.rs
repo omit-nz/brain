@@ -1,0 +1,291 @@
+//! `brain filters`: what each filter keeps back from a model, told to the person at a terminal and
+//! to no one else.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Output;
+
+use serde_json::{Value, json};
+
+use super::Home;
+
+const DIARY: &str = "retainers/diary.md";
+const LATE: &str = "retainers/late.md";
+const BIG: &str = "retainers/big.md";
+const OPEN: &str = "retainers/open.md";
+
+/// Has the config name `vault` as the notes folder.
+fn point_at(h: &Home, vault: &Path) {
+    let at = h.home.path().join("config/config.toml");
+    let mut config: toml::Table = fs::read_to_string(&at).unwrap().parse().unwrap();
+    config.insert("vault".into(), vault.to_str().unwrap().into());
+    fs::write(&at, toml::to_string(&config).unwrap()).unwrap();
+}
+
+/// A tagged note and one too large to be a note, indexed, then a note tagged after the pass.
+fn noted() -> Home {
+    let h = Home::new();
+    h.init();
+    h.put(DIARY, "quokka diary #no-ai\n");
+    h.put(OPEN, "quokka open\n");
+    h.put(BIG, &"quokka\n".repeat(400_000));
+    h.run(&["index"]);
+    h.put(LATE, "---\ntags: [no-ai]\n---\nquokka late\n");
+    h
+}
+
+/// `brain args` with no terminal: a tool's shell.
+fn piped(h: &Home, args: &[&str]) -> Output {
+    h.command().args(args).output().unwrap()
+}
+
+/// `brain args` run by the person at a terminal.
+fn at_terminal(h: &Home, args: &[&str]) -> Output {
+    let mut c = h.command();
+    c.args(args).env("BRAIN_TEST_TERMINAL", "1");
+    c.output().unwrap()
+}
+
+fn printed(out: &Output) -> (bool, String, String) {
+    (
+        out.status.success(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+#[test]
+fn the_person_is_told_each_filter_and_what_brain_could_not_judge() {
+    let h = noted();
+    let (ok, out, err) = printed(&at_terminal(&h, &["filters"]));
+    assert!(ok, "{err}");
+    assert_eq!(
+        out,
+        "no-ai\n  \
+         holds from: AI models (not every way in reads it yet)\n  \
+         new notes: a new note passes unless tagged\n  \
+         kept back: 2\n    \
+         retainers/diary.md\n    \
+         retainers/late.md\n\
+         could not be judged, so kept back: 1\n    \
+         retainers/big.md  (larger than a note may be)\n"
+    );
+    let (ok, out, err) = printed(&at_terminal(&h, &["filters", "--json"]));
+    assert!(ok, "{err}");
+    assert_eq!(
+        serde_json::from_str::<Value>(&out).unwrap(),
+        json!({
+            "filters": [{
+                "name": "no-ai",
+                "holds_from": "AI models",
+                "new_note": "a new note passes unless tagged",
+                "count": 2,
+                "paths": [DIARY, LATE],
+            }],
+            "unjudged": {
+                "count": 1,
+                "files": [{"path": BIG, "why": "larger than a note may be"}],
+            },
+        })
+    );
+}
+
+/// What the listing says agrees with the doors: a listed note is refused to a piped caller, and an
+/// unlisted one is answered.
+#[test]
+fn a_listed_note_is_refused_to_a_piped_caller_and_an_unlisted_one_is_answered() {
+    let h = noted();
+    let (ok, out, err) = printed(&at_terminal(&h, &["filters", "--json"]));
+    assert!(ok, "{err}");
+    let told: Value = serde_json::from_str(&out).unwrap();
+    let listed: Vec<&str> = (told["filters"].as_array().unwrap().iter())
+        .flat_map(|filter| filter["paths"].as_array().unwrap())
+        .chain((told["unjudged"]["files"].as_array().unwrap().iter()).map(|file| &file["path"]))
+        .map(|path| path.as_str().unwrap())
+        .collect();
+    let mut unlisted = Vec::new();
+    for path in [DIARY, LATE, BIG, OPEN] {
+        let (ok, out, err) = printed(&piped(&h, &["show", path]));
+        if listed.contains(&path) {
+            assert!(!ok && !out.contains("quokka"), "{path}: {out}");
+        } else {
+            assert!(ok && out.contains("quokka"), "{path}: {out}{err}");
+            unlisted.push(path);
+        }
+    }
+    assert_eq!(unlisted, [OPEN]);
+    let (ok, out, err) = printed(&piped(&h, &["search", "quokka", "--json"]));
+    assert!(ok, "{err}");
+    let found: Value = serde_json::from_str(&out).unwrap();
+    let paths: Vec<&str> = (found["hits"].as_array().unwrap().iter())
+        .map(|hit| hit["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(paths, unlisted);
+}
+
+/// A pipe, a caller id and a launcher's variable are refused alike, set up or not, and told no
+/// path, no count and no filter's match.
+#[test]
+fn anyone_but_the_person_at_a_terminal_is_told_nothing() {
+    let refusal = "brain: only you at a terminal are told what your filters keep back: run \
+                   `brain filters` in one yourself\n";
+    let refused = (false, String::new(), refusal.to_string());
+    for h in [noted(), Home::new()] {
+        for json in [&["filters"][..], &["filters", "--json"]] {
+            assert_eq!(printed(&piped(&h, json)), refused, "{json:?}");
+            let with_id = [json, &["--caller", "x"]].concat();
+            assert_eq!(printed(&at_terminal(&h, &with_id)), refused, "{with_id:?}");
+            let mut c = h.command();
+            c.args(json)
+                .env("BRAIN_TEST_TERMINAL", "1")
+                .env("BRAIN_CALLER", "x");
+            assert_eq!(
+                printed(&c.output().unwrap()),
+                refused,
+                "BRAIN_CALLER {json:?}"
+            );
+        }
+    }
+}
+
+/// A listing of nothing would read as nothing kept back, so none is printed.
+#[test]
+fn with_no_index_or_a_moved_vault_it_says_so_and_prints_no_count() {
+    let h = noted();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let moved = elsewhere.path().join("vault");
+    fs::rename(h.vault.path(), &moved).unwrap();
+    let asked = || {
+        let mut c = h.command();
+        c.args(["filters"])
+            .env("BRAIN_TEST_TERMINAL", "1")
+            .current_dir(elsewhere.path());
+        printed(&c.output().unwrap())
+    };
+    // The config still names the old place.
+    let (ok, out, err) = asked();
+    assert!(
+        !ok && out.is_empty() && err.contains("no vault at"),
+        "{out}{err}"
+    );
+    // The config names the new one, and no pass has read it there.
+    point_at(&h, &moved.canonicalize().unwrap());
+    let (ok, out, err) = asked();
+    assert!(
+        !ok && out.is_empty() && err.contains("has not read it there"),
+        "{out}{err}"
+    );
+    // And with no index at all.
+    fs::remove_file(h.index_db()).unwrap();
+    let (ok, out, err) = asked();
+    assert!(
+        ok && out.contains("brain needs to update its record"),
+        "{out}{err}"
+    );
+    assert!(!out.contains("kept back"), "{out}");
+}
+
+/// Each way brain could not judge a file is said in words of its own.
+#[cfg(unix)]
+#[test]
+fn each_file_brain_could_not_judge_is_listed_with_why() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = Home::new();
+    h.init();
+    for name in ["garbled", "none", "other", "open", "shut"] {
+        h.put(&format!("suppliers/{name}.md"), "quokka\n");
+    }
+    fs::write(h.vault.path().join("suppliers/bytes.md"), b"\xff\n").unwrap();
+    h.run(&["index"]);
+    let at = |rel: &str| h.vault.path().join(rel);
+    std::os::unix::fs::symlink(at("suppliers/open.md"), at("suppliers/link.md")).unwrap();
+    let index = rusqlite::Connection::open(h.index_db()).unwrap();
+    for (name, filters) in [
+        ("garbled", Some("nonsense")),
+        ("none", None),
+        ("other", Some("[\"another\"]")),
+    ] {
+        let rows = index.execute(
+            "UPDATE notes SET filters = ?1 WHERE path = ?2",
+            rusqlite::params![filters, format!("suppliers/{name}.md")],
+        );
+        assert_eq!(rows.unwrap(), 1, "{name}");
+    }
+    drop(index);
+    // Changed since the pass, so its row no longer speaks for it, and not to be read now.
+    h.put("suppliers/shut.md", "quokka, and more\n");
+    let shut = at("suppliers/shut.md");
+    fs::set_permissions(&shut, fs::Permissions::from_mode(0o000)).unwrap();
+    // Root reads anything.
+    let root = fs::File::open(&shut).is_ok();
+    let (ok, out, err) = printed(&at_terminal(&h, &["filters", "--json"]));
+    assert!(ok, "{err}");
+    let mut expected = vec![
+        ("bytes", "not UTF-8 text"),
+        ("garbled", "the record of what matched it cannot be read"),
+        ("link", "a link, which brain does not follow"),
+        ("none", "no pass has judged it yet"),
+        ("other", "a filter this brain does not know matched it"),
+        ("shut", "cannot be read"),
+    ];
+    if root {
+        expected.pop();
+    }
+    let expected: Vec<Value> = (expected.into_iter())
+        .map(|(name, why)| json!({"path": format!("suppliers/{name}.md"), "why": why}))
+        .collect();
+    let told: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(told["unjudged"]["files"], Value::from(expected));
+}
+
+/// A file name is printed as one line with no escape in it, so it cannot pass for a line of
+/// brain's own.
+#[cfg(unix)]
+#[test]
+fn a_file_name_cannot_write_lines_of_its_own() {
+    let h = Home::new();
+    h.init();
+    h.put("suppliers/a\nkept back: 0\u{1b}[8m.md", "quokka #no-ai\n");
+    h.run(&["index"]);
+    let (ok, out, err) = printed(&at_terminal(&h, &["filters"]));
+    assert!(ok, "{err}");
+    let listed = "  kept back: 1\n    suppliers/a kept back: 0.md\n";
+    assert!(out.contains(listed), "{out:?}");
+}
+
+/// Every file of the folder `dir` and its bytes, but for the two SQLite keeps beside a database
+/// while it is open.
+fn held_in(dir: &Path, into: &mut BTreeMap<PathBuf, Vec<u8>>) {
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.to_string_lossy();
+        if path.is_dir() {
+            held_in(&path, into);
+        } else if !name.ends_with("-wal") && !name.ends_with("-shm") {
+            into.insert(path.clone(), fs::read(&path).unwrap());
+        }
+    }
+}
+
+#[test]
+fn it_writes_nothing() {
+    let h = noted();
+    let all = || {
+        let mut files = BTreeMap::new();
+        for dir in [h.home.path(), h.vault.path(), h.user.path()] {
+            held_in(dir, &mut files);
+        }
+        files
+    };
+    let before = all();
+    for args in [&["filters"][..], &["filters", "--json"]] {
+        let (ok, _, err) = printed(&at_terminal(&h, args));
+        assert!(ok, "{err}");
+    }
+    let after = all();
+    let changed: Vec<&PathBuf> = (after.keys().chain(before.keys()))
+        .filter(|path| before.get(*path) != after.get(*path))
+        .collect();
+    assert_eq!(changed, Vec::<&PathBuf>::new());
+}
