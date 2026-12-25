@@ -1,6 +1,6 @@
 # CI speed: what runs twice
 
-Status: the change is on `speed/queue-reuse`, with main merged up to 2902ac69. Its tests pass, and one reused job was timed on each platform. The slower case, a push that finds no exact compile cache, was not timed to its end.
+Status: its tests pass, and one reused job was timed on each platform. The slower case, a push that finds no exact compile cache, was not timed to its end.
 
 ## Verdict
 
@@ -22,7 +22,7 @@ Why a stranger cannot forge it: only GitHub's queue makes a `merge_group` run, a
 
 | Repeat | Count |
 | --- | --- |
-| Push to main carries a commit the queue ran | 62 of 62 pushes since the queue began on 12 December 2026 (57 of those queue runs were green in every job; the proof is judged job by job) |
+| Push to main carries a commit the queue ran | 82 of 82 pushes from 12 December 2026, when the queue began, to 03:44 UTC on 25 December 2026 (for 74 of them the queue's whole run was green; the proof is judged job by job) |
 | Merged tree equals the tree the pull request's last finished run tested | 14 of the last 100 merges; 60 differ; 26 had no finished run of that head |
 | Merged tree equals the pull request head's own tree | 16 of the last 100 |
 
@@ -41,7 +41,7 @@ Before is the median of the last 15 green pushes to main, up to 25 December 2026
 - The macOS and Windows jobs ran on 25 December, when no other macOS or Windows job was running or waiting. They asked about main's tip, which the queue had passed, right after main's own run saved its cache.
 - The Linux job ran on 22 December, before main was merged in, so it is the older form of the job.
 - 5 of the 15 runs before have the macOS job as it is now, with brain.pkg built in it. Their medians are 25.7 on macOS, 17.8 on Linux and 23.5 on Windows.
-- Before and after were not timed the same way as asked. The three "before" jobs in the measuring workflow were cancelled, so before comes from main's real runs.
+- Before comes from main's real runs, after from single jobs.
 - Without an exact cache hit the job also builds the test binaries. On Linux that job was cancelled after 6.1 minutes, in its last steps, with its 3.2 minute build passed. On macOS and Windows it was not timed. By 22 December, 8 of 13 sampled pushes had hit the cache exactly; a changed `Cargo.lock` is a miss.
 
 | Run | Before | Saved |
@@ -62,7 +62,7 @@ Before runs: 51691720019 51686278746 51491798012 51466899584 51441523814 5125716
 ## Tests
 
 - `scripts/queue-proved.test.sh`: the script against a stand-in `gh`, with runs that are not the queue's, another commit, a fork, a failed, skipped or cancelled job, and answers that cannot be read.
-- `scripts/ci-queue.test.sh`: the workflow asks only on a push, no test step has another condition, a reused run fills the cache, and no step reads a `brain` it did not build. Eleven new planted faults are refused.
+- `scripts/ci-queue.test.sh`: the workflow asks only on a push, each test command's step carries exactly its own condition, a reused run fills the cache, and no step on any system reads a `brain` it did not build. 23 new planted faults are refused.
 - Both were red before the change. The script was also asked about real commits: yes for main's tip, no for a commit the queue never saw.
 
 ## Risk

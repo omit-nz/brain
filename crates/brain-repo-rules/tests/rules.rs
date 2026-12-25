@@ -1870,9 +1870,13 @@ fn stages_the_model_before_the_tests(workflow: &str) -> Result<(), String> {
     let tested = steps
         .iter()
         .position(|s| {
-            s["run"]
-                .as_str()
-                .is_some_and(|r| r.contains("cargo nextest run") || r.contains("cargo test"))
+            // A --no-run line builds the tests and runs none.
+            s["run"].as_str().is_some_and(|r| {
+                r.lines().any(|l| {
+                    (l.contains("cargo nextest run") || l.contains("cargo test"))
+                        && !l.contains("--no-run")
+                })
+            })
         })
         .ok_or("the test job runs no tests")?;
     if restored < staged && staged < tested {
@@ -1922,6 +1926,12 @@ fn the_test_job_stages_the_model_before_the_tests() {
         1,
     );
     assert!(stages_the_model_before_the_tests(&tested_first).is_err());
+    let built_first = workflow.replacen(
+        toolchain,
+        &format!("      - run: cargo nextest run --locked --no-run\n{toolchain}"),
+        1,
+    );
+    assert_eq!(stages_the_model_before_the_tests(&built_first), Ok(()));
 }
 
 /// A saved cache is never saved again under its key, so the key is made from the files that pin
