@@ -54,6 +54,7 @@ mod sync_verify;
 mod tutorial;
 mod usage;
 mod wake;
+mod work_cmd;
 
 use std::process::ExitCode;
 

@@ -30,7 +30,7 @@ pub fn due_at(
     batch: &Batch,
     known: &dyn Fn(&str) -> bool,
 ) -> Option<Timestamp> {
-    let (Some(posted), Ok(m)) = (room::posted_at(&p.file), &p.read) else {
+    let (Some(posted), Ok(m)) = (brain_note::posted_at(&p.file), &p.read) else {
         return Some(Timestamp::MIN);
     };
     let after = |d| Some(posted.checked_add(d).unwrap_or(Timestamp::MAX));
@@ -102,6 +102,7 @@ mod tests {
                 slip_of: None,
                 kind,
                 scheduled_id: None,
+                supersedes: None,
             }),
         }
     }

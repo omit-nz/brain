@@ -17,6 +17,7 @@ const LAYERS: &[&str] = &[
     "brain-note",
     "brain-index",
     "brain-hours",
+    "brain-work",
     "brain-release",
     "brain-serve",
     "brain-reflex",
@@ -1427,6 +1428,7 @@ const RELEASED: &[(&str, &[&str])] = &[
     ("sessions", &[]),
     ("activity", &[]),
     ("hours", &[]),
+    ("work", &[]),
     ("sessions_cache", &[]),
     ("verdicts", &[]),
 ];

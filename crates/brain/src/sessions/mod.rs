@@ -10,7 +10,7 @@ use std::fs;
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, bail};
+use anyhow::{Context, bail, ensure};
 use brain::brief::project_root;
 use brain::fence::{TITLE_CHARS, escape};
 use brain_index::infer::InferClient;
@@ -151,6 +151,8 @@ pub struct Passed {
     /// Files due and not tried: what the next pass has to do.
     pub left: usize,
     pub failed: Vec<(PathBuf, String)>,
+    /// What is said of a purge an earlier delete still owes and this pass could not do.
+    pub unpurged: Option<String>,
 }
 
 impl Passed {
@@ -168,6 +170,7 @@ impl Passed {
         self.failed
             .iter()
             .map(|(path, why)| format!("could not read {}: {why}", path.display()))
+            .chain(self.unpurged.clone())
     }
 
     /// The daemon's line, when it read something.
@@ -223,9 +226,14 @@ pub fn pass(
     // Each pass writes the copy of the fences again, for a change that could not reach it.
     store.reconcile()?;
     let settings = store.settings()?;
-    let mut out = Passed::default();
+    let mut out = Passed {
+        unpurged: settle_deleted(dirs, &store).err().map(|e| unpurged(&e)),
+        ..Passed::default()
+    };
     // Whether or not reading is on: the file may be gone by the time it is.
     bury(&mut store, sources, now, &mut out.failed)?;
+    // Burying scrubs again, so what stands is said after it.
+    say_unscrubbed(&store);
     if reading(&settings) != "on" {
         return Ok(out);
     }
@@ -442,7 +450,7 @@ pub fn command(dirs: &Dirs, now: Timestamp, action: TranscriptsAction) -> anyhow
                 plural(removed.exchanges, "exchange"),
                 memory_said(dirs, &folder, &store.skipped()?)?
             );
-            with_log_kept(said, removed.log_kept)
+            finished(said, &removed)?
         }
         TranscriptsAction::Unskip { folder } => {
             for folder in spellings(&folder)? {
@@ -461,7 +469,7 @@ pub fn command(dirs: &Dirs, now: Timestamp, action: TranscriptsAction) -> anyhow
                         "what agents said is no longer read; {} dropped.",
                         plural(removed.exchanges, "exchange")
                     );
-                    with_log_kept(said, removed.log_kept)
+                    finished(said, &removed)?
                 }
             }
         }
@@ -474,6 +482,8 @@ pub fn command(dirs: &Dirs, now: Timestamp, action: TranscriptsAction) -> anyhow
         TranscriptsAction::Reset => unreachable!("taken above, before the store is opened"),
     };
     println!("{}", terminal(&said));
+    // A change that drops words says this itself, and has failed by here.
+    say_unscrubbed(&store);
     Ok(())
 }
 
@@ -574,6 +584,27 @@ fn with_log_kept(said: String, log_kept: bool) -> String {
     }
 }
 
+/// What is said of a change after which a kept file may still hold what it took.
+fn unfinished(why: &str) -> String {
+    format!("a kept file may still hold the words, and brain tries again at its next pass ({why}).")
+}
+
+/// Says why a kept file may still hold what was taken, where the run goes on.
+fn say_unscrubbed(store: &Sessions) {
+    if let Some(why) = store.unscrubbed() {
+        eprintln!("{}", terminal(&format!("brain: {}", unfinished(why))));
+    }
+}
+
+/// `said` of a change that dropped words, an error when a kept file could not be scrubbed.
+fn finished(said: String, removed: &Removed) -> anyhow::Result<String> {
+    let said = with_log_kept(said, removed.log_kept);
+    if let Some(why) = &removed.unscrubbed {
+        bail!("{said}\nnot finished: {}", unfinished(why));
+    }
+    Ok(said)
+}
+
 fn delete(
     dirs: &Dirs,
     store: &mut Sessions,
@@ -599,7 +630,14 @@ fn delete(
     };
     let gone = gone(&sources()?, &which)?;
     let all = match args.apply {
-        true => store.delete(&which, &gone.records, now)?,
+        true => store
+            .delete(&which, &gone.records, now)
+            // A refused delete still tries what an earlier one owes.
+            .inspect_err(|_| {
+                if let Err(e) = settle_deleted(dirs, store) {
+                    eprintln!("{}", terminal(&format!("brain: {}", unpurged(&e))));
+                }
+            })?,
         false => store.preview(&which, &gone.records)?,
     };
     let size = format!(
@@ -622,32 +660,52 @@ fn delete(
         }
         return Ok(said);
     }
-    // The calls that were answered from it go too, named as a reply named them.
-    let named: BTreeSet<String> = all
-        .sessions
-        .iter()
-        .chain(&args.session)
-        .map(|id| {
-            let id: String = id.chars().take(TITLE_CHARS).collect();
-            format!("session:{}", escape(&id))
-        })
-        .collect();
-    brain_reflex::purge(&dirs.data, &named.into_iter().collect::<Vec<_>>())
-        .context("deleted, but the calls that named it could not be purged from the traces")?;
-    // What a hook kept for a session that is gone: that it runs, what it follows, what it staged.
+    // That a session runs, what it follows, what it staged. Cleared by the delete only: one still
+    // running writes them again.
     for id in all.sessions.iter().chain(&args.session) {
         crate::push::remove_session_files(&dirs.data, id);
     }
+    let purged = settle_deleted(dirs, store);
     // The list a preview left names what is now gone.
     if dirs.data.join(PREVIEW).exists() {
         write_atomic(&dirs.data, Path::new(PREVIEW), b"", Privacy::Private)?;
     }
-    let mut lines = vec![
-        format!("deleted {size}; it is not read again."),
-        STAYS.into(),
-    ];
+    let done = match &all.unscrubbed {
+        None => format!("deleted {size}; it is not read again."),
+        Some(why) => format!(
+            "the delete of {size} is not finished: {} What was named is not read again.",
+            unfinished(why)
+        ),
+    };
+    let mut lines = vec![done];
+    if let Err(e) = &purged {
+        lines.push(unpurged(e));
+    }
+    lines.push(STAYS.into());
     lines.extend(notes);
-    Ok(with_log_kept(lines.join("\n"), all.log_kept))
+    let said = with_log_kept(lines.join("\n"), all.log_kept);
+    ensure!(all.unscrubbed.is_none() && purged.is_ok(), said);
+    Ok(said)
+}
+
+/// Purges the calls that were answered from each session a delete took. A session stays owed
+/// until its purge is done, for a later delete or pass.
+fn settle_deleted(dirs: &Dirs, store: &Sessions) -> anyhow::Result<()> {
+    let owed = store.purge_owed()?;
+    // Named as a reply named them.
+    let named = owed.iter().map(|id| {
+        let id: String = id.chars().take(TITLE_CHARS).collect();
+        format!("session:{}", escape(&id))
+    });
+    brain_reflex::purge(&dirs.data, &named.collect::<Vec<_>>())?;
+    store.purged(&owed)
+}
+
+fn unpurged(why: &anyhow::Error) -> String {
+    format!(
+        "the calls that named what was deleted could not be purged from the traces, and brain \
+         tries again at its next pass ({why:#})."
+    )
 }
 
 /// What a delete reaches beyond what was named, and what it cannot reach.
@@ -764,10 +822,10 @@ pub fn choose(
     if let Some(days) = choices.days {
         store.set_days(days)?;
     }
-    let mut log_kept = false;
+    let mut dropped = Removed::default();
     let mut named = Vec::new();
     for folder in &choices.leave_out {
-        log_kept |= leave_out(&mut store, folder)?.log_kept;
+        add_dropped(&mut dropped, leave_out(&mut store, folder)?);
         named.extend(spellings(folder)?);
     }
     let taken = followed
@@ -777,7 +835,7 @@ pub fn choose(
     match choices.agents {
         // Ticked already: nothing new to read the files again for.
         Some(cli::Switch::On) if store.settings()?.agents => {}
-        Some(switch) => log_kept |= switch_agents(&mut store, switch)?.log_kept,
+        Some(switch) => add_dropped(&mut dropped, switch_agents(&mut store, switch)?),
         None => {}
     }
     match choices.switch {
@@ -785,10 +843,11 @@ pub fn choose(
         Some(cli::Switch::Off) => store.set_switch(Switch::Off)?,
         None => {}
     }
+    dropped.unscrubbed = store.unscrubbed().map(str::to_owned);
     let settings = store.settings()?;
     if settings.switch != Some(Switch::On) {
         let said = "Past sessions: not read; `brain transcripts on` reads them.";
-        return Ok(with_log_kept(format!("{said}{taken}"), log_kept));
+        return Ok(noted(format!("{said}{taken}"), &dropped));
     }
     let mut line = format!(
         "Past sessions: the last {} days are read, newest first, while brain's daemon runs. \
@@ -802,16 +861,27 @@ pub fn choose(
         ));
     }
     line.push_str(&taken);
-    Ok(with_log_kept(line, log_kept))
+    Ok(noted(line, &dropped))
+}
+
+/// `finished` for a run that goes on to other things: it is said, not failed.
+fn noted(said: String, removed: &Removed) -> String {
+    finished(said, removed).unwrap_or_else(|e| e.to_string())
+}
+
+/// Adds what a later change dropped to what earlier ones did. Each scrubs every kept file again,
+/// so the latest says what is left undone.
+fn add_dropped(all: &mut Removed, later: Removed) {
+    all.exchanges += later.exchanges;
+    all.log_kept |= later.log_kept;
+    all.unscrubbed = later.unscrubbed;
 }
 
 /// Leaves `folder` out under each of its spellings, and says what that dropped.
 fn leave_out(store: &mut Sessions, folder: &Path) -> anyhow::Result<Removed> {
     let mut all = Removed::default();
     for folder in spellings(folder)? {
-        let removed = store.skip(&folder)?;
-        all.exchanges += removed.exchanges;
-        all.log_kept |= removed.log_kept;
+        add_dropped(&mut all, store.skip(&folder)?);
     }
     Ok(all)
 }
@@ -826,8 +896,17 @@ fn switch_agents(store: &mut Sessions, switch: cli::Switch) -> anyhow::Result<Re
             Ok(Removed::default())
         }
         cli::Switch::Off => {
-            store.set_agents(false)?;
-            store.drop_agents()
+            let fenced = store.set_agents(false)?;
+            let dropped = store.drop_agents()?;
+            Ok(Removed {
+                // Dropping anything clears the log again, after the fence did.
+                log_kept: match dropped.exchanges {
+                    0 => fenced.log_kept,
+                    _ => dropped.log_kept,
+                },
+                unscrubbed: fenced.unscrubbed,
+                ..dropped
+            })
         }
     }
 }
@@ -900,6 +979,7 @@ fn run(dirs: &Dirs, now: Timestamp) -> anyhow::Result<()> {
         total.withheld += passed.withheld;
         total.files += passed.files;
         total.left = passed.left;
+        total.unpurged = passed.unpurged;
         // A file that cannot be read is tried again by each pass, and said once.
         for failed in passed.failed {
             if !total.failed.iter().any(|(path, _)| *path == failed.0) {
@@ -959,6 +1039,7 @@ fn reset(dirs: &Dirs, now: Timestamp) -> anyhow::Result<()> {
     store
         .set_aside(&aside)
         .with_context(|| format!("setting aside {}", aside.display()))?;
+    say_unscrubbed(&store);
     println!(
         "{}",
         terminal(&format!(
@@ -1021,6 +1102,25 @@ mod tests {
             let store = open(&self.dirs, self.now).unwrap();
             !store.search(word, 5, None, None).unwrap().is_empty()
         }
+    }
+
+    /// The unticking itself finds the log kept, and the drop after it has nothing to take.
+    #[test]
+    fn an_unticking_says_a_reader_kept_the_log_when_no_agent_exchange_was_left() {
+        let h = Home::new();
+        h.session("s1", "celadon", 60);
+        h.pass(u64::MAX);
+        let mut store = open(&h.dirs, h.now).unwrap();
+        let cache = h.dirs.data.join(brain_index::files::CACHE);
+        let reader = brain_index::db::open_read_only(&cache).unwrap().unwrap();
+        reader.execute_batch("BEGIN").unwrap();
+        let held = "SELECT count(*) FROM session_exchanges";
+        let exchanges: i64 = reader.query_row(held, [], |r| r.get(0)).unwrap();
+        assert_eq!(exchanges, 1);
+
+        let removed = switch_agents(&mut store, cli::Switch::Off).unwrap();
+
+        assert_eq!((removed.exchanges, removed.log_kept), (0, true));
     }
 
     /// A reset records the no, so nothing later takes it for never asked.
