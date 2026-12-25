@@ -296,9 +296,7 @@ impl Tailscale {
 
     /// The command may be a wrapper script, which finds what it runs on the PATH.
     fn command(&self) -> Command {
-        let mut command = Command::new(&self.0);
-        command.env("PATH", brain_platform::process::full_path());
-        command
+        brain_platform::process::command(&self.0)
     }
 
     fn run(&self, args: &[&str]) -> anyhow::Result<String> {
@@ -1013,6 +1011,15 @@ mod tests {
             let found = Tailscale::installed(app, path, |p| p != app).map(|t| t.0);
             assert_eq!(found, None, "{path:?}");
         }
+    }
+
+    #[test]
+    fn a_tailscale_wrapper_is_kept_out_of_the_current_folder() {
+        let command = Tailscale(PathBuf::from("/t/tailscale")).command();
+        let set = command
+            .get_envs()
+            .any(|(name, value)| name == "NoDefaultCurrentDirectoryInExePath" && value.is_some());
+        assert!(set);
     }
 
     #[test]

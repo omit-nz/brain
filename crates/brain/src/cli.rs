@@ -2187,15 +2187,22 @@ fn floor(dirs: &Dirs, action: FloorAction) -> anyhow::Result<()> {
     }
 }
 
+/// The system's `launchctl`, or the one named, which must be a full path.
+fn launchctl_program(named: Option<std::ffi::OsString>) -> anyhow::Result<PathBuf> {
+    let Some(named) = named.map(PathBuf::from) else {
+        return Ok(PathBuf::from("/bin/launchctl"));
+    };
+    anyhow::ensure!(
+        named.is_absolute(),
+        "BRAIN_LAUNCHCTL must be a full path: {}",
+        named.display()
+    );
+    Ok(named)
+}
+
 /// `launchctl` as `BRAIN_LAUNCHCTL` names it, so a test can hand brain a stub.
 fn launchctl() -> anyhow::Result<Launchctl> {
-    let program = std::env::var_os("BRAIN_LAUNCHCTL")
-        .map_or_else(|| PathBuf::from("/bin/launchctl"), PathBuf::from);
-    anyhow::ensure!(
-        program.is_absolute(),
-        "BRAIN_LAUNCHCTL must be a full path: {}",
-        program.display()
-    );
+    let program = launchctl_program(std::env::var_os("BRAIN_LAUNCHCTL"))?;
     Ok(Launchctl {
         program,
         home: std::env::home_dir().context("no home folder for the launch agent")?,
@@ -2913,6 +2920,13 @@ fn clear_review_dates(
 
 #[cfg(test)]
 mod tests {
+    /// On Windows the default is not a full path, and was refused as one.
+    #[test]
+    fn the_default_launchctl_is_not_held_to_a_full_path() {
+        assert!(super::launchctl_program(None).is_ok());
+        assert!(super::launchctl_program(Some("launchctl".into())).is_err());
+    }
+
     use clap::CommandFactory;
 
     use super::*;
