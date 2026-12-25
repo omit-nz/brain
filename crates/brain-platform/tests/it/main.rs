@@ -63,7 +63,7 @@ fn create_new_never_replaces_a_file() {
     assert!(create_new(root.path(), Path::new("linked/n.md"), b"x", Privacy::Normal).is_err());
     assert_eq!(fs::read_dir(elsewhere.path()).unwrap().count(), 0);
 }
-use brain_platform::service::plist;
+use brain_platform::service::{loaded_from, plist};
 
 #[test]
 fn a_replace_refuses_a_file_changed_since_it_was_read() {
@@ -574,6 +574,25 @@ fn plist_value<'a>(plist: &'a str, key: &str) -> &'a str {
         .min()
         .unwrap_or(rest.len());
     rest[..end].trim()
+}
+
+#[test]
+fn the_loaded_agents_file_is_read_from_what_launchctl_prints() {
+    let answer = |path: &str| {
+        format!(
+            "gui/501/nz.omit.brain = {{\n\tactive count = 1\n{path}\ttype = LaunchAgent\n\tstate = running\n\n\tprogram = /Users/sam/brain\n\targuments = {{\n\t\t/Users/sam/brain\n\t\tdaemon\n\t}}\n\n\tstdout path = /Users/sam/out.log\n\tstderr path = /Users/sam/err.log\n\tdefault environment = {{\n\t\tPATH => /usr/bin:/bin\n\t}}\n}}\n"
+        )
+    };
+    let item = "/Users/sam/Library/LaunchAgents/nz.omit.brain.plist";
+    let spaced = "/Volumes/My Disk/sam/Library/LaunchAgents/nz.omit.brain.plist";
+    for path in [item, spaced] {
+        let printed = answer(&format!("\tpath = {path}\n"));
+        assert_eq!(loaded_from(&printed).as_deref(), Some(Path::new(path)));
+    }
+    let logs_first = format!("\tstdout path = /l\n\tstderr path = /l\n\tpath = {item}\n");
+    assert_eq!(loaded_from(&logs_first).as_deref(), Some(Path::new(item)));
+    assert_eq!(loaded_from(&answer("")), None);
+    assert_eq!(loaded_from(""), None);
 }
 
 #[test]

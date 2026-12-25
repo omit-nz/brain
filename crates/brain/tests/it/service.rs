@@ -10,7 +10,8 @@ use super::update::archive_of;
 use super::update::{archive, key, public};
 
 /// A `launchctl` stub in its own folder: appends each call's arguments as one line to `calls`,
-/// and answers `print` as loaded until a `bootout` with no `bootstrap` after it.
+/// and answers `print` as loaded until a `bootout` with no `bootstrap` after it. The answer names
+/// the file loaded, as launchd's does, once a `bootstrap` or `loaded_from` gave one.
 pub(crate) struct Stub {
     dir: tempfile::TempDir,
 }
@@ -24,11 +25,13 @@ impl Stub {
             format!(
                 "#!/bin/sh\necho \"$*\" >> '{calls}'\ncase \"$1\" in\n\
                  bootout) : > '{out}' ;;\n\
-                 bootstrap) rm -f '{out}' ;;\n\
-                 print) [ ! -e '{out}' ] || exit 1 ;;\n\
+                 bootstrap) rm -f '{out}'; printf '%s' \"$3\" > '{from}' ;;\n\
+                 print) [ ! -e '{out}' ] || exit 1\n\
+                 [ ! -e '{from}' ] || printf '%s = {{\\n\\tactive count = 1\\n\\tpath = %s\\n\\ttype = LaunchAgent\\n\\tstdout path = /dev/null\\n\\tstderr path = /dev/null\\n}}\\n' \"$2\" \"$(cat '{from}')\" ;;\n\
                  esac\nexit 0\n",
                 calls = dir.path().join("calls").display(),
-                out = dir.path().join("booted-out").display()
+                out = dir.path().join("booted-out").display(),
+                from = dir.path().join("loaded-from").display()
             ),
         )
         .unwrap();
@@ -42,6 +45,12 @@ impl Stub {
 
     pub(crate) fn path(&self) -> PathBuf {
         self.dir.path().join("launchctl")
+    }
+
+    /// Answers `print` as loaded from `path`.
+    #[cfg(target_os = "macos")]
+    fn loaded_from(&self, path: &Path) {
+        fs::write(self.dir.path().join("loaded-from"), path.to_str().unwrap()).unwrap();
     }
 
     pub(crate) fn calls(&self) -> Vec<String> {
@@ -119,6 +128,7 @@ fn start_writes_the_agent_and_bootstraps_it() {
     assert_eq!(
         s.stub.calls(),
         vec![
+            format!("print gui/{uid}/nz.omit.brain"),
             format!("enable gui/{uid}/nz.omit.brain"),
             format!("bootout gui/{uid}/nz.omit.brain"),
             format!("bootstrap gui/{uid} {}", agent.display()),
@@ -149,6 +159,7 @@ fn stop_boots_out_and_disables() {
     assert_eq!(
         s.stub.calls(),
         vec![
+            format!("print gui/{uid}/nz.omit.brain"),
             format!("bootout gui/{uid}/nz.omit.brain"),
             format!("disable gui/{uid}/nz.omit.brain"),
         ]
@@ -205,7 +216,14 @@ fn the_plist_is_not_written_through_a_link() {
     let out = s.brain(&["start"]);
     assert_eq!(out.status.code(), Some(1));
     assert_eq!(fs::read_dir(elsewhere.path()).unwrap().count(), 0);
-    assert!(s.stub.calls().is_empty());
+    assert_only_looked(&s.stub.calls(), "start");
+}
+
+/// Nothing but `print` was asked of launchd.
+#[cfg(target_os = "macos")]
+fn assert_only_looked(calls: &[String], case: &str) {
+    let uid = uid();
+    assert_eq!(calls, [format!("print gui/{uid}/nz.omit.brain")], "{case}");
 }
 
 /// The login item of the brain under test, the one run with its `BRAIN_HOME`.
@@ -437,6 +455,249 @@ fn a_refused_bootstrap_says_where_to_run_it_from() {
     assert_eq!(out.status.code(), Some(1), "{said}");
     assert!(said.contains("Input/output error"), "{said}");
     assert!(said.contains("new Terminal window"), "{said}");
+}
+
+/// An installed brain in a home of its own, run under `BRAIN_HOME` or by its `HOME` alone, while
+/// launchd holds the daemon that another home, `theirs`, loaded.
+#[cfg(target_os = "macos")]
+struct Beside {
+    s: Setup,
+    theirs: tempfile::TempDir,
+    brain_home: bool,
+    exe: PathBuf,
+}
+
+#[cfg(target_os = "macos")]
+impl Beside {
+    fn new(brain_home: bool) -> Beside {
+        let mut b = Beside {
+            s: Setup::new(false),
+            theirs: tempfile::tempdir().unwrap(),
+            brain_home,
+            exe: PathBuf::new(),
+        };
+        let dir = b.run(&crate::built(), &["install-dir"]);
+        let dir = PathBuf::from(String::from_utf8(dir.stdout).unwrap().trim());
+        assert!(dir.starts_with(if brain_home {
+            b.s.h.home.path()
+        } else {
+            b.s.user.path()
+        }));
+        fs::create_dir_all(dir.join("lib")).unwrap();
+        b.exe = dir.join(brain::update::exe_name());
+        fs::write(&b.exe, "binary old").unwrap();
+        fs::create_dir_all(b.their_item().parent().unwrap()).unwrap();
+        fs::write(b.their_item(), "theirs").unwrap();
+        b.s.stub.loaded_from(&b.their_item());
+        b
+    }
+
+    fn init(&self, program: &Path) -> std::process::Output {
+        let vault = self.s.h.vault.path().to_str().unwrap();
+        let out = self.run(program, &["init", "--me", "riley", "--vault", vault]);
+        assert!(out.status.success(), "{}", said(&out));
+        out
+    }
+
+    /// Set up by a build outside the install, which asks launchd for nothing.
+    fn set_up(&self) {
+        self.init(&crate::built());
+        assert!(self.s.stub.calls().is_empty());
+    }
+
+    fn their_item(&self) -> PathBuf {
+        self.theirs
+            .path()
+            .join("Library/LaunchAgents/nz.omit.brain.plist")
+    }
+
+    fn command(&self, program: &Path) -> std::process::Command {
+        let mut c = crate::confined(program, self.s.user.path());
+        c.env("BRAIN_LAUNCHCTL", self.s.stub.path())
+            .env_remove("ORT_DYLIB_PATH")
+            .env_remove("LL_MODELS_DIR");
+        if self.brain_home {
+            c.env("BRAIN_HOME", self.s.h.home.path());
+        } else {
+            c.env_remove("BRAIN_HOME");
+        }
+        c
+    }
+
+    fn run(&self, program: &Path, args: &[&str]) -> std::process::Output {
+        self.command(program).args(args).output().unwrap()
+    }
+
+    /// This home's own login item, as this brain writes it.
+    fn write_own_item(&self) {
+        if self.brain_home {
+            scratch_agent(&self.s);
+        } else {
+            own_agent(&self.s);
+        }
+    }
+
+    fn own_item(&self) -> Option<Vec<u8>> {
+        fs::read(
+            self.s
+                .user
+                .path()
+                .join("Library/LaunchAgents/nz.omit.brain.plist"),
+        )
+        .ok()
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn said(out: &std::process::Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+}
+
+/// Runs `act` with and without `BRAIN_HOME` and with and without a login item of this home's own,
+/// each beside a daemon another home loaded, and checks that it only looked, wrote no login item
+/// and said whose daemon it left.
+#[cfg(target_os = "macos")]
+fn leaves_their_daemon(act: impl Fn(&Beside) -> std::process::Output) {
+    for (brain_home, own) in [(true, false), (false, false), (true, true), (false, true)] {
+        let case = format!("BRAIN_HOME {brain_home}, own login item {own}");
+        let b = Beside::new(brain_home);
+        if own {
+            b.write_own_item();
+        }
+        let before = b.own_item();
+        let said = said(&act(&b));
+        assert_only_looked(&b.s.stub.calls(), &format!("{case}: {said}"));
+        assert!(
+            said.contains(&b.their_item().display().to_string()),
+            "{case}: {said}"
+        );
+        assert!(said.contains("left as it is"), "{case}: {said}");
+        assert!(
+            said.contains("`brain daemon` in a terminal"),
+            "{case}: {said}"
+        );
+        assert!(said.contains("to the Trash"), "{case}: {said}");
+        assert_eq!(b.own_item(), before, "{case}");
+        assert!(!b.s.user.path().join("Library/Logs").exists(), "{case}");
+        assert_eq!(fs::read(b.their_item()).unwrap(), b"theirs", "{case}");
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn start_leaves_a_daemon_another_home_loaded() {
+    leaves_their_daemon(|b| {
+        b.set_up();
+        let out = b.run(&crate::built(), &["start"]);
+        assert_eq!(out.status.code(), Some(1), "{}", said(&out));
+        out
+    });
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn stop_leaves_a_daemon_another_home_loaded() {
+    leaves_their_daemon(|b| {
+        b.set_up();
+        let out = b.run(&crate::built(), &["stop"]);
+        assert_eq!(out.status.code(), Some(1), "{}", said(&out));
+        out
+    });
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn init_from_an_installed_brain_leaves_a_daemon_another_home_loaded() {
+    leaves_their_daemon(|b| {
+        fs::copy(crate::built(), &b.exe).unwrap();
+        b.init(&b.exe)
+    });
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn an_update_leaves_a_daemon_another_home_loaded() {
+    for brain_home in [true, false] {
+        let b = Beside::new(brain_home);
+        b.write_own_item();
+        let releases = tempfile::tempdir().unwrap();
+        let hex = newer_release(releases.path());
+        let out = b
+            .command(&crate::built())
+            .env("BRAIN_TEST_RELEASE_KEY", hex)
+            .args(["update", "--from-dir", releases.path().to_str().unwrap()])
+            .output()
+            .unwrap();
+        let said = said(&out);
+        assert!(out.status.success(), "{said}");
+        assert!(said.contains("9.9.9 installed"), "{said}");
+        assert!(!said.contains("restarted the daemon"), "{said}");
+        assert!(said.contains("did not restart"), "{said}");
+        assert!(
+            said.contains(&b.their_item().display().to_string()),
+            "{said}"
+        );
+        assert_only_looked(&b.s.stub.calls(), &said);
+    }
+}
+
+/// What the refusal tells a person to do for their own brain does bring it back.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_loaded_item_whose_file_is_gone_is_replaced() {
+    for brain_home in [true, false] {
+        let b = Beside::new(brain_home);
+        b.set_up();
+        let refused = b.run(&crate::built(), &["start"]);
+        assert_eq!(refused.status.code(), Some(1), "{}", said(&refused));
+        fs::remove_file(b.their_item()).unwrap();
+        let out = b.run(&crate::built(), &["start"]);
+        assert!(out.status.success(), "{}", said(&out));
+        assert!(b.own_item().is_some());
+        let calls = b.s.stub.calls();
+        assert!(calls.last().unwrap().starts_with("bootstrap "), "{calls:?}");
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_login_item_spelled_another_way_is_still_its_own() {
+    let s = Setup::new(true);
+    s.h.init();
+    assert!(s.brain(&["start"]).status.success());
+    let links = tempfile::tempdir().unwrap();
+    let link = links.path().join("home");
+    std::os::unix::fs::symlink(s.user.path(), &link).unwrap();
+    for home in [
+        format!("{}/./", s.user.path().display()),
+        link.display().to_string(),
+    ] {
+        for command in ["start", "stop", "start"] {
+            s.stub.loaded_from(Path::new(&format!(
+                "{home}/Library/LaunchAgents/nz.omit.brain.plist"
+            )));
+            let out = s.brain(&[command]);
+            assert!(out.status.success(), "{home} {command}: {}", said(&out));
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn start_loads_the_agent_when_none_is_loaded() {
+    let s = Setup::new(true);
+    s.h.init();
+    assert!(s.brain(&["stop"]).status.success());
+    let before = s.stub.calls().len();
+    let out = s.brain(&["start"]);
+    assert!(out.status.success(), "{}", said(&out));
+    let calls = s.stub.calls().split_off(before);
+    let verbs: Vec<_> = calls.iter().filter_map(|c| c.split(' ').next()).collect();
+    assert_eq!(verbs, ["print", "enable", "bootout", "bootstrap"]);
 }
 
 /// A newer release, signed with a test key the debug build is told to trust.

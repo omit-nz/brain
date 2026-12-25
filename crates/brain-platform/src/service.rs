@@ -28,7 +28,7 @@ pub const HOW_TO_START: &str = if SUPPORTED {
 };
 
 /// What precedes `BRAIN_HOME` in the property list, written by `plist` and read back by
-/// `Launchctl::check_owner`.
+/// `Launchctl::check_login_item`.
 const HOME_KEY: &str = "<key>BRAIN_HOME</key>\n    <string>";
 
 fn xml(s: &str) -> String {
@@ -81,6 +81,16 @@ pub fn plist(exe: &Path, log: &Path, brain_home: Option<&Path>) -> String {
     )
 }
 
+/// The file launchd loaded the agent from, as `launchctl print` answers it: its `path =` line, not
+/// the `stdout path =` or `stderr path =` ones. None when no line says, since the answer's form is
+/// not promised.
+pub fn loaded_from(printed: &str) -> Option<PathBuf> {
+    printed
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("path = "))
+        .map(PathBuf::from)
+}
+
 fn agent() -> PathBuf {
     Path::new("Library/LaunchAgents").join(format!("{LABEL}.plist"))
 }
@@ -95,10 +105,38 @@ pub struct Launchctl {
 }
 
 impl Launchctl {
+    /// Whether an agent is loaded, once neither this home's login item nor the loaded agent is
+    /// another brain's. launchd knows the agent by its label alone, so without this a brain in a
+    /// throwaway home would stop the daemon the person's own home loaded. A loaded file that is
+    /// gone belongs to nobody, and an answer that names no file stops nothing.
+    fn check_owner(&self) -> io::Result<bool> {
+        self.check_login_item()?;
+        let Ok(printed) = self.run(&["print", &format!("{}/{LABEL}", domain()?)]) else {
+            return Ok(false);
+        };
+        let Some(loaded) = loaded_from(&printed) else {
+            return Ok(true);
+        };
+        // As real paths. One that cannot be looked at may still be there, so it is left alone.
+        let theirs = match loaded.canonicalize() {
+            Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+                return Ok(true);
+            }
+            theirs => theirs.ok(),
+        };
+        if theirs.is_some() && theirs == self.home.join(agent()).canonicalize().ok() {
+            return Ok(true);
+        }
+        Err(io::Error::other(format!(
+            "the loaded daemon came from {}, the login item of another home folder, so it is left as it is; run `brain daemon` in a terminal for this one. Only if that file is a leftover and this brain is the one you want at every login, move that file to the Trash and run `brain start`",
+            loaded.display()
+        )))
+    }
+
     /// Refuses a brain run under `BRAIN_HOME` the login item of another: there is one per person,
     /// so a scratch brain would otherwise become what starts at their next login. Their own brain,
     /// with no `BRAIN_HOME`, may always take it back.
-    fn check_owner(&self) -> io::Result<()> {
+    fn check_login_item(&self) -> io::Result<()> {
         let Some(brain_home) = &self.brain_home else {
             return Ok(());
         };
@@ -137,6 +175,7 @@ impl Launchctl {
         self.run(&["enable", &service])?;
         let _ = self.run(&["bootout", &service]);
         self.run(&["bootstrap", &domain, &self.home.join(&rel).to_string_lossy()])
+            .map(drop)
             .map_err(|e| {
                 io::Error::other(format!(
                     "{e}. If this ran outside your desktop login (a background or SSH session, or one started before you last logged in), run `brain start` in a new Terminal window"
@@ -150,7 +189,7 @@ impl Launchctl {
         self.check_owner()?;
         let service = format!("{}/{LABEL}", domain()?);
         self.run(&["bootout", &service])?;
-        self.run(&["disable", &service])
+        self.run(&["disable", &service]).map(drop)
     }
 
     /// Restarts the agent when this home has a login item and one is loaded; `Ok(false)` when
@@ -161,20 +200,20 @@ impl Launchctl {
         if !SUPPORTED || !self.home.join(agent()).try_exists()? {
             return Ok(false);
         }
-        self.check_owner()?;
-        let service = format!("{}/{LABEL}", domain()?);
-        if self.run(&["print", &service]).is_err() {
+        if !self.check_owner()? {
             return Ok(false);
         }
+        let service = format!("{}/{LABEL}", domain()?);
         self.run(&["kickstart", "-k", &service])
             .map_err(|e| io::Error::other(format!("{e}; `brain start` tries again")))?;
         Ok(true)
     }
 
-    fn run(&self, args: &[&str]) -> io::Result<()> {
+    /// What `launchctl` printed.
+    fn run(&self, args: &[&str]) -> io::Result<String> {
         let out = Command::new(&self.program).args(args).output()?;
         if out.status.success() {
-            Ok(())
+            Ok(String::from_utf8_lossy(&out.stdout).into_owned())
         } else {
             Err(io::Error::other(format!(
                 "launchctl {}: {}",
