@@ -40,13 +40,6 @@ impl Ring<'_> {
         let room = self.shape.replace("{owner}", &owner);
         (!owner.is_empty() && (self.open)(&room)).then_some(room)
     }
-
-    /// Whether `room` is some owner's, whoever owns its nodes by now.
-    fn shaped(&self, room: &str) -> bool {
-        self.shape.split_once("{owner}").is_some_and(|(a, b)| {
-            room.len() > a.len() + b.len() && room.starts_with(a) && room.ends_with(b)
-        })
-    }
 }
 
 /// An open node and one date it has passed. It holds no title and no other words of the node.
@@ -120,50 +113,44 @@ pub fn owed(work: &Work) -> rusqlite::Result<Vec<Owed>> {
         .collect()
 }
 
-/// The posts of this vault not known to be made, but for those in an owner's room: each id with
-/// its room.
+/// The `meta` key that marks a post as made to an owner: what it tells of is owed to the named
+/// room too. The mark, not the room's name, says so, whatever `work.toml` says by then.
+const RUNG: &str = "late-rung:";
+
+/// The posts of this vault not known to be made that the named room is to take over: all but those
+/// for an owner whose room is still there.
 fn owed_to_named(
     conn: &Connection,
     vault: &str,
     ring: Option<&Ring>,
 ) -> rusqlite::Result<Vec<(String, String)>> {
-    let mut posts = conn
-        .prepare("SELECT id, room FROM work_late_posts WHERE posted_at IS NULL AND vault = ?1")?
-        .query_map([vault], |r| Ok((r.get(0)?, r.get(1)?)))?
-        .collect::<rusqlite::Result<Vec<(String, String)>>>()?;
-    posts.retain(|(_, at)| !ring.is_some_and(|ring| ring.shaped(at)));
-    Ok(posts)
+    let posts = conn
+        .prepare(&format!(
+            "SELECT id, room, EXISTS(SELECT 1 FROM meta WHERE key = '{RUNG}' || id)
+               FROM work_late_posts WHERE posted_at IS NULL AND vault = ?1"
+        ))?
+        .query_map([vault], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<rusqlite::Result<Vec<(String, String, bool)>>>()?;
+    Ok(posts
+        .into_iter()
+        .filter(|(_, at, rung)| !(*rung && ring.is_some_and(|ring| (ring.open)(at))))
+        .map(|(id, at, _)| (id, at))
+        .collect())
 }
 
-/// The dates an owner's room was owed or told [`RING_MS`] ago and that `room` has not been, that
+/// The dates an owner was owed or told [`RING_MS`] ago and that the named room has not been, that
 /// are passed still.
-fn unheeded(
-    conn: &Connection,
-    room: &str,
-    vault: &str,
-    ring: Option<&Ring>,
-    now_ms: i64,
-) -> rusqlite::Result<Vec<LateNode>> {
-    let Some(ring) = ring else {
-        return Ok(Vec::new());
-    };
-    let found = conn
-        .prepare(&format!(
-            "SELECT p.*, l.room FROM ({PASSED}) p
-               JOIN work_late t ON t.node = p.node AND t.date = p.date
-               JOIN work_late_posts l ON l.id = t.post
-              WHERE l.room <> ?2 AND l.vault = ?3 AND l.at <= ?1 - {RING_MS}
-              ORDER BY p.date, p.node"
-        ))?
-        .query_map(params![now_ms, room, vault], |r| {
-            Ok((late_node(r)?, r.get::<_, String>("room")?))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(found
-        .into_iter()
-        .filter(|(_, at)| ring.shaped(at))
-        .map(|(node, _)| node)
-        .collect())
+fn unheeded(conn: &Connection, vault: &str, now_ms: i64) -> rusqlite::Result<Vec<LateNode>> {
+    conn.prepare(&format!(
+        "SELECT p.* FROM ({PASSED}) p
+           JOIN work_late t ON t.node = p.node AND t.date = p.date
+           JOIN work_late_posts l ON l.id = t.post
+           JOIN meta m ON m.key = '{RUNG}' || l.id
+          WHERE l.vault = ?2 AND l.at <= ?1 - {RING_MS}
+          ORDER BY p.date, p.node"
+    ))?
+    .query_map(params![now_ms, vault], late_node)?
+    .collect()
 }
 
 /// Writes down the posts owed for the dates passed by `now_ms`: one in each owner's room `ring`
@@ -194,20 +181,20 @@ pub fn look(
         }
         (told, refused)
     };
-    let (new, refused) = sift(untold(conn, now_ms)?);
+    let (new, mut refused) = sift(untold(conn, now_ms)?);
     if new.is_empty()
-        && sift(unheeded(conn, room, vault, ring, now_ms)?)
-            .0
-            .is_empty()
+        && sift(unheeded(conn, vault, now_ms)?).0.is_empty()
         && owed_to_named(conn, vault, ring)?
             .iter()
             .all(|(_, at)| at == room)
     {
+        refused.extend(sift(unheeded(conn, vault, now_ms)?).1);
         return Ok(refused);
     }
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let (new, refused) = sift(untold(&tx, now_ms)?);
-    let (again, _) = sift(unheeded(&tx, room, vault, ring, now_ms)?);
+    let (new, mut refused) = sift(untold(&tx, now_ms)?);
+    let (again, unsaid) = sift(unheeded(&tx, vault, now_ms)?);
+    refused.extend(unsaid);
     let mut folded = owed_to_named(&tx, vault, ring)?;
     folded.retain(|(id, at)| at != room || !unsure.contains(id));
     // Each room's post, with the dates it is to tell of.
@@ -234,6 +221,12 @@ pub fn look(
             "INSERT INTO work_late_posts(id, room, vault, at) VALUES (?1, ?2, ?3, ?4)",
             params![post, at, vault, now_ms],
         )?;
+        if at != room {
+            tx.execute(
+                "INSERT INTO meta(key, value) VALUES (?1, '')",
+                [format!("{RUNG}{post}")],
+            )?;
+        }
         for (node, date) in dates {
             tx.execute(
                 "INSERT INTO work_late(node, date, post) VALUES (?1, ?2, ?3)
@@ -243,10 +236,16 @@ pub fn look(
         }
     }
     for (id, _) in folded {
-        tx.execute("DELETE FROM work_late_posts WHERE id = ?1", [id])?;
+        forget(&tx, &id)?;
     }
     tx.commit()?;
     Ok(refused)
+}
+
+fn forget(conn: &Connection, id: &str) -> rusqlite::Result<()> {
+    conn.execute("DELETE FROM work_late_posts WHERE id = ?1", [id])?;
+    conn.execute("DELETE FROM meta WHERE key = ?1", [format!("{RUNG}{id}")])?;
+    Ok(())
 }
 
 /// What the owed post `id` tells of, longest past first. What is no longer so, or has an owner
@@ -264,7 +263,7 @@ pub fn still(work: &mut Work, id: &str, now_ms: i64) -> anyhow::Result<Vec<LateN
         [id, &kept],
     )?;
     if nodes.is_empty() {
-        tx.execute("DELETE FROM work_late_posts WHERE id = ?1", [id])?;
+        forget(&tx, id)?;
     }
     tx.commit()?;
     Ok(nodes)

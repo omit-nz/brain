@@ -46,11 +46,16 @@ fn named(config_dir: &Path) -> anyhow::Result<File> {
     let named = toml::from_str::<File>(&text)
         .ok()
         .filter(|f| f.late_room.as_deref().is_none_or(|r| check_room(r).is_ok()))
-        .filter(|f| f.late_owner_room.as_deref().is_none_or(is_shape));
+        // Alone it would post nothing and say nothing.
+        .filter(|f| {
+            f.late_owner_room
+                .as_deref()
+                .is_none_or(|shape| f.late_room.is_some() && is_shape(shape))
+        });
     named.with_context(|| {
         format!(
-            "{} cannot be used: it holds late_room, a room name in quotes, late_owner_room, one \
-             with {{owner}} in it, and nothing else",
+            "{} cannot be used: it holds late_room, a room name in quotes, with it late_owner_room, \
+             one with {{owner}} in it, and nothing else",
             path.display()
         )
     })
@@ -102,7 +107,8 @@ pub(crate) fn post(
         }
     }
     let unsure: Vec<String> = failed.keys().cloned().collect();
-    let open = |room: &str| check_room(room).is_ok() && root.join("rooms").join(room).is_dir();
+    let open =
+        |room: &str| check_room(room).is_ok() && root.join(crate::room::folder(room)).is_dir();
     let ring = late_owner_room
         .as_deref()
         .map(|shape| Ring { shape, open: &open });
@@ -237,9 +243,10 @@ mod tests {
             "late_room = [\"a\", \"b\"]",
             "lateroom = \"late\"",
             "late_room = late",
-            "late_owner_room = \"lane-sam\"",
-            "late_owner_room = \"Lane {owner}\"",
-            "late_owner_room = \"{owner}-{owner}\"",
+            "late_owner_room = \"lane-{owner}\"",
+            "late_room = \"late\"\nlate_owner_room = \"lane-sam\"",
+            "late_room = \"late\"\nlate_owner_room = \"Lane {owner}\"",
+            "late_room = \"late\"\nlate_owner_room = \"{owner}-{owner}\"",
         ] {
             let why = room(bad).unwrap_err().to_string();
             assert!(why.contains("cannot be used"), "{bad}: {why}");

@@ -324,15 +324,19 @@ fn a_post_that_may_be_made_already_is_left_as_it_is() {
 
 const HOUR: i64 = 3_600_000;
 
-/// Looks with each owner's room open but those of `sam gone` and `lane-late`, and posts all that
-/// is owed: of each post, its room and its nodes.
-fn rung(g: &mut Graph, at: i64) -> Vec<(String, Vec<String>)> {
-    let open = |room: &str| room.is_ascii() && room != "lane-sam-gone";
-    let ring = Ring {
-        shape: "lane-{owner}",
-        open: &open,
-    };
-    assert_eq!(look(&mut g.work, ROOM, Some(&ring), &[], at).unwrap(), []);
+/// Every room is open but `lane-sam-gone` and one that is no room name.
+fn open(room: &str) -> bool {
+    room.is_ascii() && room != "lane-sam-gone"
+}
+
+const RING: Ring = Ring {
+    shape: "lane-{owner}",
+    open: &open,
+};
+
+/// Looks, and posts all that is owed: of each post, its room and its nodes.
+fn told(g: &mut Graph, named: &str, ring: Option<&Ring>, at: i64) -> Vec<(String, Vec<String>)> {
+    assert_eq!(look(&mut g.work, named, ring, &[], at).unwrap(), []);
     let mut posts = Vec::new();
     for post in g.unposted(at) {
         set_late_posted(&g.work, &post.owed.id, at).unwrap();
@@ -341,6 +345,10 @@ fn rung(g: &mut Graph, at: i64) -> Vec<(String, Vec<String>)> {
     }
     posts.sort();
     posts
+}
+
+fn rung(g: &mut Graph, at: i64) -> Vec<(String, Vec<String>)> {
+    told(g, ROOM, Some(&RING), at)
 }
 
 fn post(room: &str, nodes: &[&String]) -> (String, Vec<String>) {
@@ -397,4 +405,57 @@ fn a_post_still_owed_to_the_named_room_does_not_ring_the_owner_again() {
         rung(&mut g, TARGET + 2 + HOUR),
         [post(ROOM, &[&one, &none])]
     );
+}
+
+#[test]
+fn an_owner_rung_is_followed_up_when_the_shape_is_changed_or_taken_out() {
+    let other = Ring {
+        shape: "desk-{owner}",
+        open: &open,
+    };
+    for ring in [None, Some(&other)] {
+        let mut g = graph();
+        let one = g.add("sam", Some(TARGET), None);
+        assert_eq!(rung(&mut g, TARGET + 1), [post("lane-sam", &[&one])]);
+        assert_eq!(
+            told(&mut g, ROOM, ring, TARGET + 1 + HOUR),
+            [post(ROOM, &[&one])]
+        );
+    }
+}
+
+#[test]
+fn what_the_named_room_was_told_is_not_told_again_in_a_room_shaped_like_an_owners() {
+    let mut g = graph();
+    g.add(" ", Some(TARGET), None);
+    assert_eq!(
+        told(&mut g, "lane-chiefs", Some(&RING), TARGET + 1).len(),
+        1
+    );
+    assert_eq!(told(&mut g, "bakery", Some(&RING), TARGET + 1 + HOUR), []);
+}
+
+#[test]
+fn a_post_owed_to_a_room_since_removed_goes_to_the_named_one() {
+    let mut g = graph();
+    let one = g.add("sam", Some(TARGET), None);
+    look(&mut g.work, ROOM, Some(&RING), &[], TARGET + 1).unwrap();
+    let gone = Ring {
+        shape: "lane-{owner}",
+        open: &|_| false,
+    };
+    assert_eq!(
+        told(&mut g, ROOM, Some(&gone), TARGET + 2),
+        [post(ROOM, &[&one])]
+    );
+}
+
+#[test]
+fn an_owner_listed_after_being_rung_is_said_to_be_left_out() {
+    let mut g = graph();
+    let listed = g.add("Zorblat", Some(TARGET), None);
+    assert_eq!(rung(&mut g, TARGET + 1).len(), 1);
+    g.work = Work::open_in(g.data.path(), Box::new(List)).unwrap();
+    let refused = look(&mut g.work, ROOM, Some(&RING), &[], TARGET + 1 + HOUR).unwrap();
+    assert_eq!(refused, [(listed, "refused: names a client".to_string())]);
 }

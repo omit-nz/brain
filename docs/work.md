@@ -99,7 +99,8 @@ late_owner_room = "lane-{owner}"
 of in that room, and in `late_room` only if it is still past that date an hour later. An owner with
 no such room, or a node with no owner, is told of in `late_room` at once. brain does not make the
 room. A release that does not know `late_owner_room` cannot use the file at all and posts nothing,
-so take the line out before you go back to one.
+so take the line out before you go back to one. An owner told by then is still followed up in
+`late_room` by a release that knows the line, but not by an older one.
 
 The daemon posts within about 30 seconds, and what it could not post it says once in its log and
 tries again. A file it cannot use is said there too, and nothing is posted. A node whose owner is a
