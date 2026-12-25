@@ -43,6 +43,7 @@ mod tutorial;
 mod update;
 mod usage;
 mod vault;
+mod work_cmd;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -79,7 +80,9 @@ pub(crate) fn confined(program: &Path, user: &Path) -> std::process::Command {
         .env("BRAIN_LAUNCHCTL", user.join("no-launchctl"))
         .env("LL_ORT_DIR", built().join("no-runtime"))
         // No test opens an app of whoever runs it.
-        .env("BRAIN_OPEN", user.join("no-open"));
+        .env("BRAIN_OPEN", user.join("no-open"))
+        // Nor the session of a Claude Code that is running the tests.
+        .env_remove("CLAUDE_CODE_SESSION_ID");
     c
 }
 

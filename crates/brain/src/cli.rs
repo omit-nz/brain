@@ -45,6 +45,7 @@ use crate::setup::{self, SetupArgs};
 use crate::share;
 use crate::slips;
 use crate::usage;
+use crate::work_cmd;
 use crate::zernio;
 
 #[derive(Parser)]
@@ -139,6 +140,11 @@ enum Command {
     Room {
         #[command(subcommand)]
         action: RoomAction,
+    },
+    /// The work graph: what is owed, who owns it and what it waits on.
+    Work {
+        #[command(subcommand)]
+        action: work_cmd::Action,
     },
     /// The clients your hours are placed on: who they are, and how their work is told apart.
     Clients {
@@ -730,6 +736,7 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             Ok(())
         }
         Command::Room { action } => room_cmd(dirs, &*clock, action),
+        Command::Work { action } => work_cmd::run(dirs, clock.now(), action),
         Command::Listen => crate::push::listen(dirs, &*clock, &mut std::io::stdout().lock()),
         Command::Slips { json, action } => slips_cmd(dirs, &*clock, json, action),
         Command::Clients { action } => {

@@ -3,9 +3,6 @@
 //! vault a sync tool shares cannot make two machines post it. The daemon posts it once it is due,
 //! through the writer every post uses. An older brain does not look in the folder.
 
-// Until `brain work` holds and cancels.
-#![cfg_attr(not(test), allow(dead_code))]
-
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};

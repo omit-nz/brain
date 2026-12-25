@@ -28,6 +28,7 @@ use brain_platform::fs::{DirId, Lock, is_folder};
 use brain_platform::ipc;
 use brain_platform::process;
 use brain_report::Event;
+use brain_work::Work;
 use ll_core::embed::EmbeddingProvider;
 use notify::event::ModifyKind;
 use notify::{EventKind, EventKindMask, RecursiveMode};
@@ -342,13 +343,17 @@ fn deaf_watch() -> bool {
 }
 
 /// The index, for the holder of `writer.lock`: the store and the index are made, or upgraded from
-/// an older release's, before it opens.
+/// an older release's, before it opens. The work graph's own file is made beside them.
 pub fn writer_index(dirs: &Dirs, vault: &Vault, now: jiff::Timestamp) -> anyhow::Result<Index> {
     if let Some(u) = brain_index::upgrade::ready(&dirs.data, vault, now)? {
         eprintln!(
             "brain upgraded its record of your notes: {} notes, {} ids kept, {} vectors kept",
             u.records, u.ids_kept, u.vectors_kept
         );
+    }
+    // Nothing of the notes is in it, so one that cannot be opened stops no pass.
+    if let Err(e) = Work::make_in(&dirs.data) {
+        eprintln!("{}", terminal(&format!("the work graph is off: {e:#}")));
     }
     Index::open(&dirs.data)
 }
