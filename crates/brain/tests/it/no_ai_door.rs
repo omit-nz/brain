@@ -129,6 +129,26 @@ fn put_unseen(h: &Home, rel: &str, text: &str) {
     file.set_modified(was.modified().unwrap()).unwrap();
 }
 
+/// Only a terminal with no caller id is the person: one that carries an id is a tool there too,
+/// and an empty id is none.
+#[test]
+fn at_a_terminal_a_caller_id_is_answered_as_a_model_and_an_empty_one_as_the_person() {
+    let h = released();
+    noted(&h);
+    let asked = |id: &str, word: &str| {
+        let mut c = h.command();
+        c.args(["search", word])
+            .env("BRAIN_TEST_TERMINAL", "1")
+            .env("BRAIN_CALLER", id);
+        let out = c.output().unwrap();
+        assert!(out.status.success(), "{}", said(&out));
+        said(&out)
+    };
+    assert!(asked("", SECRET).contains(DIARY));
+    assert!(asked("x", PLAIN).contains(OPEN));
+    assert!(!asked("x", SECRET).contains(DIARY));
+}
+
 /// The floors gate is off in every release build: a tagged note is kept from a model all the same,
 /// through every door here, and the untagged note beside it is told of.
 #[test]
