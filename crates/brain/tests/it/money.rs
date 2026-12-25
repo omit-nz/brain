@@ -259,7 +259,7 @@ fn money_turns_on_only_with_the_yes_in_a_window() {
         .unwrap();
     assert_eq!(
         String::from_utf8_lossy(&said.stdout).trim(),
-        "money: still off"
+        "money: nothing changed"
     );
     assert!(!import(&h).status.success());
     let yes = stub(&h, 0, 0);
@@ -277,6 +277,84 @@ fn money_turns_on_only_with_the_yes_in_a_window() {
     );
     assert!(shown(&h)[0].starts_with("Let brain keep the transactions"));
     assert!(import(&h).status.success());
+}
+
+/// The two windows: what is typed, what is on before each, and what its yes turns on.
+#[cfg(unix)]
+const WINDOWS: [(&[&str], &str, &str); 2] = [
+    (&["money", "on"], "no-such-key", "money"),
+    (&["money", "assistant", "on"], "money", "assistant"),
+];
+
+/// Turns `key` on as its yes does.
+#[cfg(unix)]
+fn turn_on(h: &Home, key: &str) {
+    sql(
+        h,
+        &format!("INSERT INTO money_settings(key, value) VALUES ('{key}', 'on')"),
+    );
+}
+
+/// A no changes nothing: what was turned on while the window was open stays on.
+#[cfg(unix)]
+#[test]
+fn a_no_leaves_a_yes_given_meanwhile() {
+    use crate::clients::window::{held, shown};
+    use crate::daemon::until;
+    for (args, before, key) in WINDOWS {
+        let h = Home::new();
+        h.init();
+        turn_on(&h, before);
+        let (no, release) = held(&h, 1);
+        let mut asking = h.brain();
+        asking.args(args).env("BRAIN_TEST_DIALOG", &no);
+        let asking = std::thread::spawn(move || asking.output().unwrap());
+        until("the window", || shown(&h).len() == 1, String::new);
+        turn_on(&h, key);
+        fs::write(&release, "").unwrap();
+        let out = asking.join().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let kept: String = rusqlite::Connection::open(h.store_db())
+            .unwrap()
+            .query_row(
+                "SELECT value FROM money_settings WHERE key = ?1",
+                [key],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(kept, "on", "{args:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout).trim(),
+            "money: nothing changed"
+        );
+    }
+}
+
+/// A no writes in no copy, so one that cannot be written does not make it fail.
+#[cfg(unix)]
+#[test]
+fn a_no_asks_nothing_of_a_copy() {
+    use crate::clients::window::stub;
+    use brain_index::files;
+    for (args, before, _) in WINDOWS {
+        let h = Home::new();
+        h.init();
+        turn_on(&h, before);
+        let copies = h.home.path().join("data").join(files::BRAIN_COPIES);
+        fs::create_dir_all(&copies).unwrap();
+        let copy = copies.join("1.2026-11-30.db");
+        sql(&h, &format!("VACUUM INTO '{}'", copy.display()));
+        let lock = rusqlite::Connection::open(&copy).unwrap();
+        lock.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        let no = stub(&h, 1, 0);
+        let out = h
+            .brain()
+            .args(args)
+            .env("BRAIN_TEST_DIALOG", &no)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+    }
 }
 
 /// `brain money import` with `args`, from a file of `text`.
@@ -844,6 +922,61 @@ fn the_undo_advice_says_it_removes_the_whole_account() {
     );
 }
 
+/// The reply keeps to the limit of every tool that lists: the newest whole months that fit, and
+/// how many older ones it left out, which `from` and `to` then ask for.
+#[test]
+fn the_reply_keeps_the_newest_months_that_fit() {
+    let h = on();
+    // 40 categories, each of 3 purchases in each month of 5 years.
+    let count = |n| {
+        format!("WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < {n} - 1)")
+    };
+    sql(
+        &h,
+        &format!(
+            "INSERT INTO money_rules(words, category)
+             {} SELECT 'shop' || i, 'category number ' || i FROM n",
+            count(40)
+        ),
+    );
+    sql(
+        &h,
+        &format!(
+            "INSERT INTO money_transactions(account, day, currency, amount, description, matched,
+             layout, imported_ms)
+             {} SELECT 'everyday', date('2021-01-05', '+' || (i / 120) || ' months'), 'NZD', -100,
+             'shop' || (i % 40), 'shop' || (i % 40), 'l', 0 FROM n",
+            count(60 * 120)
+        ),
+    );
+    let mut m = Mcp::start(&h);
+    let mut ask = |args: Value| -> (Vec<String>, Value) {
+        let (text, failed) = m.text("money", args);
+        assert!(!failed && text.len() <= 32_000, "{} bytes", text.len());
+        let said: Value = serde_json::from_str(&text).unwrap();
+        let months = said["months"].as_array().unwrap();
+        for month in months {
+            assert_eq!(month["categories"].as_array().unwrap().len(), 40);
+        }
+        let named = months.iter().map(|m| m["period"].as_str().unwrap().into());
+        (named.collect(), said["older"].clone())
+    };
+    let (months, older) = ask(json!({}));
+    assert_eq!(months.last().unwrap(), "2025-12");
+    assert!(months.len() > 3 && months.is_sorted(), "{months:?}");
+    let left = 60 - months.len();
+    let older = older.as_str().unwrap();
+    assert!(
+        older.starts_with(&format!("{left} older months")),
+        "{older}"
+    );
+    assert!(older.contains("from and to"), "{older}");
+    // A month asked for that fits says nothing of others.
+    let (months, older) = ask(json!({"from": "2021-01", "to": "2021-02"}));
+    assert_eq!(months, ["2021-01", "2021-02"]);
+    assert_eq!(older, Value::Null);
+}
+
 /// brain has no command that shows transaction lines yet: neither the tool nor its reply sends
 /// the person to one.
 #[test]
@@ -924,7 +1057,7 @@ fn the_assistant_reads_no_total_without_its_own_yes() {
         .unwrap();
     assert_eq!(
         String::from_utf8_lossy(&out.stdout).trim(),
-        "money: your assistant still cannot read totals"
+        "money: nothing changed"
     );
     closed(&mut m);
     let yes = stub(&h, 0, 0);
@@ -1032,6 +1165,25 @@ fn an_import_says_money_is_off_before_it_reads_the_file() {
     assert!(!out.status.success());
     let said = String::from_utf8_lossy(&out.stderr);
     assert!(said.contains("money is off"), "{said}");
+    assert!(!said.contains("not there"), "{said}");
+}
+
+/// In a synced folder, an import is refused before the file is read.
+#[cfg(unix)]
+#[test]
+fn an_import_in_a_synced_folder_does_not_read_the_file() {
+    let h = kept_only();
+    let synced = h.user.path().join("Dropbox");
+    fs::create_dir(&synced).unwrap();
+    std::os::unix::fs::symlink(h.home.path(), synced.join("brain")).unwrap();
+    let out = h
+        .brain()
+        .env("BRAIN_HOME", synced.join("brain"))
+        .args(["money", "import", "not there.csv", "--account", "everyday"])
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success() && said.contains("Dropbox"), "{said}");
     assert!(!said.contains("not there"), "{said}");
 }
 

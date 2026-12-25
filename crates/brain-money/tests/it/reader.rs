@@ -50,6 +50,7 @@ fn amounts_are_signed_integers_in_cents() {
         ("1.250", 3, Some(1250)),
         ("0.5", 3, Some(500)),
         ("3.10", 1, Some(31)),
+        ("1.\u{e9}", 1, None),
     ] {
         assert_eq!(minor_units(cell, decimals), want, "{cell:?} in {decimals}");
     }

@@ -43,7 +43,8 @@ pub struct Removed {
     pub log_emptied: bool,
 }
 
-/// Whether money is kept: never asked, or the person's last answer.
+/// Whether money is kept: never turned on or off, or which it was last. A no in the window that
+/// asks is not kept.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Switch {
     Unasked,

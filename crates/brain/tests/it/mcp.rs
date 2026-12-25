@@ -371,9 +371,14 @@ fn a_read_only_tool_changes_nothing_a_person_reads() {
     ]);
     h.share_all();
     super::work_open::flood_work(&h, 1);
+    super::money::sql(
+        &h,
+        "INSERT INTO money_settings(key, value) VALUES ('money', 'on'), ('assistant', 'on')",
+    );
     let mut m = Mcp::start_as(&h, "bo");
     let listed = m.request("tools/list", json!({}));
     let marked = read_only(listed["result"]["tools"].as_array().unwrap());
+    assert!(marked.contains(&"money"), "{marked:?}");
     let kept = || {
         let home = h.home.path();
         [

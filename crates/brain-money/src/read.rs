@@ -169,14 +169,15 @@ pub fn minor_units(cell: &str, decimals: u32) -> Option<i64> {
         || ((1..=3).contains(&groups[0].len())
             && !groups[0].starts_with('0')
             && groups[1..].iter().all(|g| g.len() == 3));
-    if fraction.len() > (decimals as usize).max(2) {
+    if fraction.len() > (decimals as usize).max(2) || !fraction.bytes().all(|b| b.is_ascii_digit())
+    {
         return None;
     }
     let digits: String = groups.concat();
     let (kept, past) = fraction.split_at(fraction.len().min(decimals as usize));
     if digits.is_empty()
         || !grouped
-        || !(digits.bytes().chain(kept.bytes())).all(|b| b.is_ascii_digit())
+        || !digits.bytes().all(|b| b.is_ascii_digit())
         || !past.bytes().all(|b| b == b'0')
     {
         return None;
@@ -604,15 +605,16 @@ impl Money {
         account: &str,
         now_ms: i64,
     ) -> anyhow::Result<Imported> {
-        // One change, taken at the start: the switch is looked at first and once, so money off
-        // is said before anything about the file, and then the file (already in memory) is read
-        // and the kept mapping and everything held looked up, once, so nothing it judges can
-        // change under it.
+        // The switch is looked at first, so money off is said before anything about the file, and
+        // the file is read into its rows with no lock held. Then one change looks at the switch
+        // again, looks up the kept mapping and everything held, once, and writes, so nothing it
+        // judges can change under it.
+        self.must_be_on()?;
+        let account = account_label(account)?;
+        let mapping = mapping.map(checked).transpose()?;
+        let records = records(bytes)?;
         self.transaction(|| {
             self.must_be_on()?;
-            let account = account_label(account)?;
-            let mapping = mapping.map(checked).transpose()?;
-            let records = records(bytes)?;
             self.import_in(&records, mapping, &account, now_ms)
         })
     }

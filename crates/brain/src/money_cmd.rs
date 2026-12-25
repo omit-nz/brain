@@ -5,10 +5,12 @@
 use std::path::Path;
 
 use anyhow::{Context, bail};
-use brain_money::{Amount, FEWEST, Mapping, Money, Pending, Switch};
+use brain_money::{Amount, FEWEST, Folded, Mapping, Money, Pending, Switch};
 use brain_platform::dialog::{self, Answer, Ask};
 use brain_platform::dirs::Dirs;
 use serde_json::json;
+
+use crate::mcp::REPLY_BYTES;
 
 const TITLE: &str = "brain";
 const QUESTION: &str =
@@ -16,6 +18,9 @@ const QUESTION: &str =
 const YES: &str = "Keep my money records";
 const ASSISTANT_QUESTION: &str = "Let your AI assistant read the totals of your money records: money in and out by month and category, never the lines of your bank export? What it reads goes to the company behind that assistant.";
 const ASSISTANT_YES: &str = "Let my assistant read totals";
+/// Said of any answer in a window but yes, which writes nothing: what was turned on or off
+/// meanwhile stays so.
+const UNCHANGED: &str = "money: nothing changed";
 /// Said whenever money is on and the assistant is not yet.
 const NOT_YET: &str = "Your assistant cannot read money totals until you say yes to that too (brain money assistant on); a session already open may need a restart to see the money tool.";
 
@@ -43,13 +48,11 @@ pub fn on(dirs: &Dirs) -> anyhow::Result<String> {
         yes: YES,
     })
     .context("the window did not open")?;
-    let yes = answer == Answer::Yes;
-    money.set_switch(yes)?;
-    if yes {
-        on(&money)
-    } else {
-        Ok("money: still off".into())
+    if answer != Answer::Yes {
+        return Ok(UNCHANGED.into());
     }
+    money.set_switch(true)?;
+    on(&money)
 }
 
 /// `brain money assistant on`: a window of its own, asked only while money is on; only a yes
@@ -75,14 +78,11 @@ pub fn assistant_on(dirs: &Dirs) -> anyhow::Result<String> {
         yes: ASSISTANT_YES,
     })
     .context("the window did not open")?;
-    let yes = answer == Answer::Yes;
-    money.set_assistant(yes)?;
-    Ok(if yes {
-        "money: your assistant can read totals; a session already open may need a restart to see the money tool"
-    } else {
-        "money: your assistant still cannot read totals"
+    if answer != Answer::Yes {
+        return Ok(UNCHANGED.into());
     }
-    .into())
+    money.set_assistant(true)?;
+    Ok("money: your assistant can read totals; a session already open may need a restart to see the money tool".into())
 }
 
 /// `brain money assistant off`: here and in every daily copy.
@@ -182,6 +182,7 @@ pub fn import(
     if money.switch()? != Switch::On {
         return Err(brain_money::Off.into());
     }
+    money.must_not_sync()?;
     let mapping = columns.mapping()?;
     let bytes = std::fs::read(file).with_context(|| format!("reading {}", file.display()))?;
     let done = money.import(&bytes, mapping, account, now_ms)?;
@@ -248,7 +249,7 @@ pub fn remove(dirs: &Dirs, account: Option<&str>, all: bool) -> anyhow::Result<S
 /// The `money` tool: totals and counts by whole month, currency and category, folded so a bucket
 /// or a side of fewer than `FEWEST` transactions is not shown on its own (what that does not stop
 /// is listed under the floor of 3 in the money spec); never a line, a description or an account.
-/// Nothing while money is off.
+/// It keeps to `REPLY_BYTES`, older months left out first. Nothing while money is off.
 pub fn tool(dirs: &Dirs, from: Option<&str>, to: Option<&str>) -> anyhow::Result<String> {
     let money = Money::open(&dirs.data)?;
     if money.switch()? != Switch::On {
@@ -260,19 +261,43 @@ pub fn tool(dirs: &Dirs, from: Option<&str>, to: Option<&str>) -> anyhow::Result
     if !money.assistant()? {
         return Ok("money's totals are not for an assistant: the person has not said yes to that in a window".into());
     }
-    let (mut months, mut left_out) = (Vec::new(), Vec::new());
-    for totals in money.months(from, to)? {
-        let named = format!("{} {}", totals.period, totals.currency);
-        match totals.folded() {
-            Some(folded) => months.push(folded),
-            None => left_out.push(named),
+    let reply = |months: &[Folded], left_out: &[String], older: usize| {
+        let mut said = json!({
+            "months": months,
+            "left_out": left_out,
+            "amounts": "integer minor units of each currency, in and out both positive; never summed across currencies; a transfer between the person's own accounts counts as money in and out until a rule of theirs marks it; transfers counts the marked ones; a refund nets against its category",
+            "folded": format!("a month of fewer than {FEWEST} transactions in a currency is left out and named in left_out, and categories of fewer are folded into other; where money in or out of the month or a bucket would stand for fewer than {FEWEST}, the month and every bucket give only the net (in less out) and the count"),
+            "lines": "never given to an assistant; brain shows no transaction lines yet; they are in the person's own bank export",
+        });
+        if older > 0 {
+            said["older"] = format!(
+                "{older} older months did not fit in this reply: ask for them with from and to"
+            )
+            .into();
         }
+        serde_json::to_string(&said)
+    };
+    // The newest months that fit, each whole in every currency it holds.
+    let mut room = REPLY_BYTES - reply(&[], &[], usize::MAX)?.len();
+    let (mut months, mut left_out, mut older) = (Vec::new(), Vec::new(), 0);
+    let totals = money.months(from, to)?;
+    for month in totals.chunk_by(|a, b| a.period == b.period).rev() {
+        let (mut shown, mut small) = (Vec::new(), Vec::new());
+        for t in month {
+            match t.clone().folded() {
+                Some(folded) => shown.push(folded),
+                None => small.push(format!("{} {}", t.period, t.currency)),
+            }
+        }
+        // Each list's brackets stand for the comma before it.
+        let size = serde_json::to_string(&(&shown, &small))?.len();
+        if older > 0 || size > room {
+            older += 1;
+            continue;
+        }
+        room -= size;
+        months.splice(0..0, shown);
+        left_out.splice(0..0, small);
     }
-    Ok(serde_json::to_string(&json!({
-        "months": months,
-        "left_out": left_out,
-        "amounts": "integer minor units of each currency, in and out both positive; never summed across currencies; a transfer between the person's own accounts counts as money in and out until a rule of theirs marks it; transfers counts the marked ones; a refund nets against its category",
-        "folded": format!("a month of fewer than {FEWEST} transactions in a currency is left out and named in left_out, and categories of fewer are folded into other; where money in or out of the month or a bucket would stand for fewer than {FEWEST}, the month and every bucket give only the net (in less out) and the count"),
-        "lines": "never given to an assistant; brain shows no transaction lines yet; they are in the person's own bank export",
-    }))?)
+    Ok(reply(&months, &left_out, older)?)
 }

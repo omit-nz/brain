@@ -1117,6 +1117,22 @@ fn money_off_is_said_before_anything_about_the_file() {
     assert!(refused.is::<Off>(), "{refused:#}");
 }
 
+/// A file is read into its rows before the write lock is asked for: one that does not read is
+/// refused as such while another change holds the lock.
+#[test]
+fn a_file_is_read_before_the_write_lock_is_taken() {
+    let (data, money) = made();
+    let blocker = Connection::open(data.path().join(files::BRAIN)).unwrap();
+    blocker.execute_batch("BEGIN IMMEDIATE").unwrap();
+    money
+        .set_busy(std::time::Duration::from_millis(100))
+        .unwrap();
+    let refused = money
+        .import(b"\xFF\xFEa\x00", Some(everyday()), "everyday", NOW)
+        .unwrap_err();
+    assert!(format!("{refused}").contains("UTF-16"), "{refused:#}");
+}
+
 /// Runs `work` on its own `Money` in another thread while a second connection holds the write
 /// lock with money's off written and not yet committed, then commits. A thread that looks at the
 /// switch inside its own change waits for the commit and sees the off. One that is slow to start
