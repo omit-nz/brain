@@ -49,6 +49,8 @@ mod tutorial;
 mod update;
 mod usage;
 mod vault;
+mod work_cmd;
+mod work_open;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -113,6 +115,8 @@ pub(crate) fn confined(program: &Path, user: &Path) -> std::process::Command {
         .env("BRAIN_TEST_DIALOG", "")
         // Nor the `agy` of whoever runs them.
         .env("BRAIN_AGY", user.join("no-agy"))
+        // Nor ask a browser of whoever runs them for its address.
+        .env("BRAIN_OSASCRIPT", user.join("no-osascript"))
         // Nor the session of a Claude Code that is running the tests.
         .env_remove("CLAUDE_CODE_SESSION_ID");
     c
@@ -292,6 +296,21 @@ impl Home {
 
     fn share_all(&self) {
         self.share(Some(""));
+    }
+
+    /// The path in the vault of the post whose id `room post` said on its first line.
+    fn post_path(&self, said: &str) -> String {
+        let id = format!("id: {}", said.lines().next().unwrap());
+        for room in fs::read_dir(self.vault.path().join("rooms")).unwrap() {
+            for file in fs::read_dir(room.unwrap().path()).unwrap() {
+                let at = file.unwrap().path();
+                if fs::read_to_string(&at).unwrap().lines().any(|l| l == id) {
+                    let rel = at.strip_prefix(self.vault.path()).unwrap();
+                    return rel.to_string_lossy().replace('\\', "/");
+                }
+            }
+        }
+        panic!("no post has the id in {said}");
     }
 
     fn json(&self, args: &[&str]) -> Value {

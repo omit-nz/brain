@@ -273,7 +273,7 @@ pub(crate) fn indexed(notes: &[(&str, &str)]) -> Home {
 }
 
 #[test]
-fn the_server_lists_the_twenty_one_tools() {
+fn the_server_lists_the_twenty_two_tools() {
     let h = indexed(&[]);
     let mut m = Mcp::start(&h);
     let r = m.request("tools/list", json!({}));
@@ -303,7 +303,8 @@ fn the_server_lists_the_twenty_one_tools() {
             "share",
             "share_off",
             "turn_updating_on",
-            "tutorial"
+            "tutorial",
+            "work"
         ]
     );
     for t in tools {
@@ -320,7 +321,13 @@ fn the_server_lists_the_twenty_one_tools() {
     // ChatGPT asks before every call of a tool without the read only hint.
     assert_eq!(
         read_only(tools),
-        ["due", "room_list", "search_company", "search_my_brain"]
+        [
+            "due",
+            "room_list",
+            "search_company",
+            "search_my_brain",
+            "work"
+        ]
     );
     for t in tools {
         if read_only(tools).contains(&t["name"].as_str().unwrap()) {
@@ -363,6 +370,7 @@ fn a_read_only_tool_changes_nothing_a_person_reads() {
         "For bo: the zeppelin is due",
     ]);
     h.share_all();
+    super::work_open::flood_work(&h, 1);
     let mut m = Mcp::start_as(&h, "bo");
     let listed = m.request("tools/list", json!({}));
     let marked = read_only(listed["result"]["tools"].as_array().unwrap());
@@ -1739,6 +1747,27 @@ fn room_post_with_at_holds_and_without_it_posts_now() {
 }
 
 #[test]
+fn replaces_given_to_the_tool_with_at_is_held() {
+    let h = indexed(&[]);
+    let mut m = Mcp::start(&h);
+    m.text("room_post", json!({"text": "plan one"}));
+    let post = fs::read_to_string(&posts_in(&h, "squads")[0]).unwrap();
+    let a = post.lines().find_map(|l| l.strip_prefix("id: ")).unwrap();
+    let (text, err) = m.text(
+        "room_post",
+        json!({"text": "plan two", "replaces": a, "at": "2099-01-01T09:00:00Z"}),
+    );
+    assert!(!err, "{text}");
+    let held = fs::read_dir(h.home.path().join("data/room-scheduled"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap();
+    let held: Value = serde_json::from_str(&fs::read_to_string(held.path()).unwrap()).unwrap();
+    assert_eq!(held["replaces"], a);
+}
+
+#[test]
 fn room_post_with_at_refuses_a_text_that_would_not_fit_when_late() {
     let h = indexed(&[]);
     let mut m = Mcp::start_with(&h, &[("TZ", "UTC")]);
@@ -2208,6 +2237,7 @@ fn no_tool_can_flood_a_session() {
     }
     h.run(&["transcripts", "run"]);
     h.share_all();
+    let node = super::work_open::flood_work(&h, 60);
     let mut m = reranking(&h);
     let (company, _) = m.text("search_company", json!({"query": "quokka"}));
     assert!(company.contains("<note "), "{company}");
@@ -2264,6 +2294,11 @@ fn no_tool_can_flood_a_session() {
             "report_slip",
             json!({"room": "accented", "post": huge, "owes": huge, "what": huge}),
         ),
+        ("work", json!({"action": "open"})),
+        ("work", json!({"action": "open", "owner": huge})),
+        ("work", json!({"action": "show", "node": node})),
+        ("work", json!({"action": "show", "node": huge})),
+        ("work", json!({"action": huge})),
     ];
     let listed = m.request("tools/list", json!({}));
     for tool in listed["result"]["tools"].as_array().unwrap() {
@@ -2289,6 +2324,7 @@ fn no_tool_can_flood_a_session() {
             ("<note ", "</note>"),
             ("<post ", "</post>"),
             ("<session ", "</session>"),
+            ("<node ", "</node>"),
         ] {
             let opened = text
                 .split(open)
@@ -2311,7 +2347,7 @@ pub(crate) const NOT_SET_UP: &str =
 pub(crate) const SET_UP: &str = "brain is set up. To change a choice, run `brain setup --guided`.";
 
 /// A call of each tool, with `word` wherever the tool takes words.
-fn each_tool(word: &str) -> [(&'static str, Value); 17] {
+fn each_tool(word: &str) -> [(&'static str, Value); 18] {
     [
         ("search_my_brain", json!({"query": word})),
         ("search_company", json!({"query": word})),
@@ -2336,6 +2372,7 @@ fn each_tool(word: &str) -> [(&'static str, Value); 17] {
             "report_slip",
             json!({"room": "squads", "post": word, "owes": word}),
         ),
+        ("work", json!({"action": "open", "owner": word})),
     ]
 }
 
@@ -3017,7 +3054,7 @@ fn report_slip_records_and_lists() {
         "bo",
         "For ana: the export is in.",
     ]);
-    let rel = posted.lines().next().unwrap().to_string();
+    let rel = h.post_path(&posted);
     let before = snapshot(h.vault.path());
     let mut m = Mcp::start(&h);
     let args = json!({"room": "lane-bo", "post": rel, "owes": "ana", "what": "never answered"});
@@ -3079,7 +3116,7 @@ fn report_slip_on_a_copy_keeps_the_ask_and_refuses_a_post_with_no_id() {
         "For ana: the export is in.",
     ]);
     assert!(posted.contains("copied to lane-ana"), "{posted}");
-    let ask = posted.lines().next().unwrap().to_string();
+    let ask = h.post_path(&posted);
     let copy_id = fs::read_dir(h.vault.path().join("rooms/lane-ana"))
         .unwrap()
         .map(|e| fs::read_to_string(e.unwrap().path()).unwrap())
