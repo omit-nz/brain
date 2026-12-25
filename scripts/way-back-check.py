@@ -37,6 +37,8 @@ PINNED = {
 }
 # The graph's own, which an earlier brain has never seen.
 OURS = re.compile(r"work\.db(-wal|-shm)?|room-scheduled(\.lock|/.*)?|work-copies/.*")
+# On Windows each daemon writes a new random pipe name here, and one that is killed leaves its own.
+PIPE = "data/infer.pipe"
 # Rows that say when brain last ran, or which brain did: any release writes these anew.
 RUNS = {
     "transcripts.db": {"meta": lambda row: row[0] == "brain"},
@@ -149,7 +151,7 @@ class Folder:
         out = {}
         for path in sorted(p for p in self.root.joinpath("brain").rglob("*") if p.is_file()):
             name = path.relative_to(self.root / "brain").as_posix()
-            if OURS.fullmatch(name.removeprefix("data/")) or name.endswith(("-wal", "-shm", ".lock")):
+            if name == PIPE or OURS.fullmatch(name.removeprefix("data/")) or name.endswith(("-wal", "-shm", ".lock")):
                 continue
             out[name] = rows(path) if path.suffix == ".db" else path.read_bytes()
         return out
