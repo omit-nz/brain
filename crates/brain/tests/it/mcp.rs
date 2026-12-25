@@ -1579,6 +1579,39 @@ fn a_launchctl_refusal_is_said_and_not_retried() {
     assert!(said.contains("do not offer it again"), "{said}");
 }
 
+/// Both refusals of another brain's daemon: the one launchd loaded, and the login item in this
+/// home's own folder.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_yes_refused_for_another_brain_says_why_and_how_to_go_on() {
+    let item = "Library/LaunchAgents/nz.omit.brain.plist";
+    let theirs = tempfile::tempdir().unwrap();
+    for loaded in [true, false] {
+        let (h, stub) = installed(&[("a.md", "mailbox\n")]);
+        let file = if loaded { theirs.path() } else { h.user.path() }.join(item);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, "theirs").unwrap();
+        if loaded {
+            stub.loaded_from(&file);
+        }
+        let env = with_stub(&stub);
+        let mut m = server(&h, &env);
+        let (text, err) = m.text("turn_updating_on", json!({"agreed": true}));
+        assert!(err, "{text}");
+        assert!(text.contains("belongs to another brain"), "{text}");
+        assert!(text.contains("`brain daemon` in a terminal"), "{text}");
+        assert!(!text.contains(".plist"), "{text}");
+        for home in [theirs.path(), h.user.path()] {
+            assert!(!text.contains(home.to_str().unwrap()), "{text}");
+        }
+        assert!(
+            stub.calls().iter().all(|c| c.starts_with("print ")),
+            "{:?}",
+            stub.calls()
+        );
+    }
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn turning_updating_on_answers_while_the_record_needs_updating() {

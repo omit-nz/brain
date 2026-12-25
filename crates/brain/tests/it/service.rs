@@ -49,7 +49,7 @@ impl Stub {
 
     /// Answers `print` as loaded from `path`.
     #[cfg(target_os = "macos")]
-    fn loaded_from(&self, path: &Path) {
+    pub(crate) fn loaded_from(&self, path: &Path) {
         fs::write(self.dir.path().join("loaded-from"), path.to_str().unwrap()).unwrap();
     }
 
@@ -581,6 +581,8 @@ fn leaves_their_daemon(act: impl Fn(&Beside) -> std::process::Output) {
             "{case}: {said}"
         );
         assert!(said.contains("to the Trash"), "{case}: {said}");
+        assert!(said.contains("`brain start`"), "{case}: {said}");
+        assert!(said.contains("`brain stop`"), "{case}: {said}");
         assert_eq!(b.own_item(), before, "{case}");
         assert!(!b.s.user.path().join("Library/Logs").exists(), "{case}");
         assert_eq!(fs::read(b.their_item()).unwrap(), b"theirs", "{case}");
@@ -623,6 +625,7 @@ fn init_from_an_installed_brain_leaves_a_daemon_another_home_loaded() {
 fn an_update_leaves_a_daemon_another_home_loaded() {
     for brain_home in [true, false] {
         let b = Beside::new(brain_home);
+        b.set_up();
         b.write_own_item();
         let releases = tempfile::tempdir().unwrap();
         let hex = newer_release(releases.path());
@@ -641,25 +644,87 @@ fn an_update_leaves_a_daemon_another_home_loaded() {
             said.contains(&b.their_item().display().to_string()),
             "{said}"
         );
+        assert!(said.contains("`brain start`"), "{said}");
         assert_only_looked(&b.s.stub.calls(), &said);
+        // Another update finds nothing newer and restarts nothing, so this is the way back.
+        fs::remove_file(b.their_item()).unwrap();
+        let out = b.run(&crate::built(), &["start"]);
+        assert!(out.status.success(), "{}", self::said(&out));
     }
 }
 
-/// What the refusal tells a person to do for their own brain does bring it back.
+/// Each way back the refusal names works once the file is gone.
 #[cfg(target_os = "macos")]
 #[test]
-fn a_loaded_item_whose_file_is_gone_is_replaced() {
-    for brain_home in [true, false] {
+fn a_loaded_item_whose_file_is_gone_is_replaced_or_stopped() {
+    for (brain_home, command, last) in [
+        (true, "start", "bootstrap "),
+        (false, "start", "bootstrap "),
+        (true, "stop", "disable "),
+        (false, "stop", "disable "),
+    ] {
         let b = Beside::new(brain_home);
         b.set_up();
-        let refused = b.run(&crate::built(), &["start"]);
+        let refused = b.run(&crate::built(), &[command]);
         assert_eq!(refused.status.code(), Some(1), "{}", said(&refused));
         fs::remove_file(b.their_item()).unwrap();
-        let out = b.run(&crate::built(), &["start"]);
-        assert!(out.status.success(), "{}", said(&out));
-        assert!(b.own_item().is_some());
+        let out = b.run(&crate::built(), &[command]);
+        assert!(out.status.success(), "{command}: {}", said(&out));
+        assert_eq!(b.own_item().is_some(), command == "start");
         let calls = b.s.stub.calls();
-        assert!(calls.last().unwrap().starts_with("bootstrap "), "{calls:?}");
+        assert!(calls.last().unwrap().starts_with(last), "{calls:?}");
+    }
+}
+
+/// A folder above the loaded file that is now a file leaves nothing there either.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_loaded_item_whose_folder_is_now_a_file_is_replaced() {
+    let b = Beside::new(false);
+    b.set_up();
+    let agents = b.their_item().parent().unwrap().to_path_buf();
+    fs::remove_dir_all(&agents).unwrap();
+    fs::write(&agents, "").unwrap();
+    let out = b.run(&crate::built(), &["start"]);
+    assert!(out.status.success(), "{}", said(&out));
+}
+
+/// `command` run without `BRAIN_HOME` while `agents`, a folder of login items, cannot be looked
+/// into.
+#[cfg(target_os = "macos")]
+fn run_unseen(b: &Beside, agents: &Path, command: &str) -> std::process::Output {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(agents, fs::Permissions::from_mode(0o000)).unwrap();
+    let out = b.run(&crate::built(), &[command]);
+    fs::set_permissions(agents, fs::Permissions::from_mode(0o755)).unwrap();
+    out
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn stop_knows_its_own_login_item_when_it_cannot_look_at_it() {
+    let b = Beside::new(false);
+    b.set_up();
+    let (item, _) = own_agent(&b.s);
+    b.s.stub.loaded_from(&item);
+    let out = run_unseen(&b, item.parent().unwrap(), "stop");
+    assert!(out.status.success(), "{}", said(&out));
+    let calls = b.s.stub.calls();
+    let verbs: Vec<_> = calls.iter().filter_map(|c| c.split(' ').next()).collect();
+    assert_eq!(verbs, ["print", "bootout", "disable"]);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_loaded_item_that_cannot_be_looked_at_is_left_alone() {
+    for command in ["start", "stop"] {
+        let b = Beside::new(false);
+        b.set_up();
+        let out = run_unseen(&b, b.their_item().parent().unwrap(), command);
+        let said = said(&out);
+        assert_eq!(out.status.code(), Some(1), "{command}: {said}");
+        assert!(said.contains("left as it is"), "{command}: {said}");
+        assert_only_looked(&b.s.stub.calls(), command);
     }
 }
 

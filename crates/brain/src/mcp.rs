@@ -192,6 +192,8 @@ fn left_stopped(dirs: &Dirs, what: &str) -> String {
         "{what} Do not start it yourself, and give no command. Ask the person once, in plain words, whether brain should turn it back on: on their yes call turn_updating_on with agreed true, on their no call it with agreed false, and do not ask again."
     )
 }
+/// A yes that another brain's daemon stands in the way of, with neither its files nor its home.
+const ANOTHER_BRAINS: &str = "The background updating on this computer already belongs to another brain, so it was left as it is and this brain's was not turned on. Say so in plain words, and do not try again unless they ask. If they ask how to go on: `brain daemon` in a terminal keeps this brain up to date while it runs, and `brain start` there names the file in the way.";
 const GAP: &str = "Nothing in your brain answers this yet; it is logged as a gap.";
 const MAX_QUERY: usize = 2_000;
 /// In bytes, about 8,000 tokens: the most one tool reply holds, so none can flood a session.
@@ -1928,10 +1930,13 @@ impl Server {
                 offer::updating_started(&s.dirs.data);
                 return Ok("brain's background updating is already running.".into());
             }
-            // The error stays in the log: it names a command for a terminal, and the person
-            // here is not at one.
+            // The error stays in the log: it names files and commands for a terminal, and the
+            // person here is not at one.
             crate::cli::start(&s.dirs).map_err(|e| {
                 eprintln!("{}", terminal(&format!("brain: turn_updating_on failed: {e:#}")));
+                if e.downcast_ref().is_some_and(service::is_another_brains) {
+                    return anyhow::anyhow!(ANOTHER_BRAINS);
+                }
                 anyhow::anyhow!(
                     "brain could not turn its background updating on from here. Say so in plain words, give no command, and do not try again."
                 )

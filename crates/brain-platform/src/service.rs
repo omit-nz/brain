@@ -91,6 +91,24 @@ pub fn loaded_from(printed: &str) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+/// Why the daemon is left alone: it is another brain's.
+#[derive(Debug)]
+struct AnotherBrains(String);
+
+impl std::fmt::Display for AnotherBrains {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for AnotherBrains {}
+
+/// Whether `start`, `stop` or a restart failed because the daemon is another brain's, for a caller
+/// whose reader is not to be told whose.
+pub fn is_another_brains(e: &io::Error) -> bool {
+    e.get_ref().is_some_and(|e| e.is::<AnotherBrains>())
+}
+
 fn agent() -> PathBuf {
     Path::new("Library/LaunchAgents").join(format!("{LABEL}.plist"))
 }
@@ -105,32 +123,42 @@ pub struct Launchctl {
 }
 
 impl Launchctl {
-    /// Whether an agent is loaded, once neither this home's login item nor the loaded agent is
-    /// another brain's. launchd knows the agent by its label alone, so without this a brain in a
-    /// throwaway home would stop the daemon the person's own home loaded. A loaded file that is
-    /// gone belongs to nobody, and an answer that names no file stops nothing.
-    fn check_owner(&self) -> io::Result<bool> {
+    /// Refuses when this home's login item or the loaded agent is another brain's. launchd knows
+    /// the agent by its label alone, so without this a brain in a throwaway home would stop the
+    /// daemon the person's own home loaded.
+    fn check_owner(&self) -> io::Result<()> {
+        self.is_loaded().map(drop)
+    }
+
+    /// Whether an agent is loaded, refusing as `check_owner` says. A loaded file that is gone
+    /// belongs to nobody, and an answer that names no file stops nothing.
+    fn is_loaded(&self) -> io::Result<bool> {
         self.check_login_item()?;
-        let Ok(printed) = self.run(&["print", &format!("{}/{LABEL}", domain()?)]) else {
+        let Ok(printed) = self.run(&["print", &service_target()?]) else {
             return Ok(false);
         };
         let Some(loaded) = loaded_from(&printed) else {
             return Ok(true);
         };
-        // As real paths. One that cannot be looked at may still be there, so it is left alone.
+        // As written first: this home's own item is its own even where it cannot be looked at.
+        let own = self.home.join(agent());
+        if loaded == own {
+            return Ok(true);
+        }
+        // Then as real paths. One that cannot be looked at may still be there, so it is left alone.
         let theirs = match loaded.canonicalize() {
             Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
                 return Ok(true);
             }
             theirs => theirs.ok(),
         };
-        if theirs.is_some() && theirs == self.home.join(agent()).canonicalize().ok() {
+        if theirs.is_some() && theirs == own.canonicalize().ok() {
             return Ok(true);
         }
-        Err(io::Error::other(format!(
-            "the loaded daemon came from {}, the login item of another home folder, so it is left as it is; run `brain daemon` in a terminal for this one. Only if that file is a leftover and this brain is the one you want at every login, move that file to the Trash and run `brain start`",
+        Err(io::Error::other(AnotherBrains(format!(
+            "the loaded daemon came from {}, the login item of another home folder, so it was left as it is; run `brain daemon` in a terminal for this one. Only if that file is a leftover, move it to the Trash, then run `brain start` to have this brain's daemon in its place, now and at every login, or `brain stop` to have none",
             loaded.display()
-        )))
+        ))))
     }
 
     /// Refuses a brain run under `BRAIN_HOME` the login item of another: there is one per person,
@@ -155,10 +183,10 @@ impl Launchctl {
         if theirs.is_some_and(|(theirs, _)| Path::new(theirs) == Path::new(&mine)) {
             Ok(())
         } else {
-            Err(io::Error::other(format!(
+            Err(io::Error::other(AnotherBrains(format!(
                 "the login item {} belongs to another brain, so it is left as it is; run `brain daemon` in a terminal for this one",
                 path.display()
-            )))
+            ))))
         }
     }
 
@@ -171,7 +199,7 @@ impl Launchctl {
         let rel = agent();
         write_atomic(&self.home, &rel, plist.as_bytes(), Privacy::Normal)?;
         let domain = domain()?;
-        let service = format!("{domain}/{LABEL}");
+        let service = service_target()?;
         self.run(&["enable", &service])?;
         let _ = self.run(&["bootout", &service]);
         self.run(&["bootstrap", &domain, &self.home.join(&rel).to_string_lossy()])
@@ -187,7 +215,7 @@ impl Launchctl {
     pub fn stop(&self) -> io::Result<()> {
         unsupported()?;
         self.check_owner()?;
-        let service = format!("{}/{LABEL}", domain()?);
+        let service = service_target()?;
         self.run(&["bootout", &service])?;
         self.run(&["disable", &service]).map(drop)
     }
@@ -200,10 +228,10 @@ impl Launchctl {
         if !SUPPORTED || !self.home.join(agent()).try_exists()? {
             return Ok(false);
         }
-        if !self.check_owner()? {
+        if !self.is_loaded()? {
             return Ok(false);
         }
-        let service = format!("{}/{LABEL}", domain()?);
+        let service = service_target()?;
         self.run(&["kickstart", "-k", &service])
             .map_err(|e| io::Error::other(format!("{e}; `brain start` tries again")))?;
         Ok(true)
@@ -233,6 +261,11 @@ fn unsupported() -> io::Result<()> {
             "the daemon runs as a service on macOS only in this release",
         ))
     }
+}
+
+/// The agent as `launchctl` names it.
+fn service_target() -> io::Result<String> {
+    Ok(format!("{}/{LABEL}", domain()?))
 }
 
 #[cfg(target_os = "macos")]
