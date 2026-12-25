@@ -132,7 +132,7 @@ fn a_pull_cut_short_never_replaces_a_fuller_note() {
     ));
     assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
 
-    // Every other post read, p1 failing: fewer numbers than the note holds.
+    // Every other post read, p1 failing: its rows would lose the numbers the note holds.
     let failing = run(
         &fake()
             .on("/analytics?postId=p1", 500, "{}")

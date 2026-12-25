@@ -1,26 +1,58 @@
 //! The week's note as text, and when it may replace the one already there. A pull never replaces
-//! a note that holds more numbers than it read, whatever the cause (Zernio still counting, no
-//! data, its quota, a busy or refused answer, no answer at all, a failed read, a post taken down
-//! or deleted, an account gone, another account's key, a metric no longer given): the frontmatter
-//! says how many numbers the note holds, each filled cell counted, so the next pull can tell.
+//! a note where a row would lose numbers, whatever the cause (Zernio still counting, no data, its
+//! quota, a busy or refused answer, no answer at all, a failed read, a post taken down, an
+//! account's list not read, a metric no longer given), and no other row's gain makes up for it: the
+//! frontmatter says how many numbers each row holds, each filled cell counted, so the next pull can
+//! tell. A row Zernio no longer lists, its account read, is gone by Zernio's word, and one of an
+//! account no longer ticked by the person's: neither holds the note back.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
-use brain_note::{Split, holds_secret};
+use brain_note::{Frontmatter, Split, holds_secret};
 
 use super::Key;
-use super::client::{cut_at, one_line, short};
+use super::client::{LEFT_OUT, kept};
 use super::pull::{Ask, BUSY, Cut, Got, Pulled, Row, UNREACHED};
-use crate::import::provider::{Outcome, Rendered, id_of, note, write_keeping};
+use crate::import::provider::{Outcome, Rendered, id_of, note, sha, write_keeping};
 
 /// How much of a post's text the note shows.
 const EXCERPT: usize = 60;
 /// The frontmatter key that holds how many numbers the rows hold, each filled cell (a 0 among
-/// them, no data not): what the next pull reads back.
+/// them, no data not). A note with this alone, from before `ROWS`, is judged by it.
 const READ: &str = "numbers_read";
+/// The key that holds the same for each row with any, as `account.row.count` apart by spaces, the
+/// first two as `digest` gives them.
+const ROWS: &str = "numbers_by_row";
 
-/// What a cell says in place of a text of Zernio's that looks like it holds a key.
-const LEFT_OUT: &str = "left out, it looks like it holds a key";
+/// A row's account and the row, as digests: short, the same at every pull, and nothing of Zernio's.
+type RowId = (String, String);
+
+fn digest(text: &str) -> String {
+    sha(text.as_bytes())[..8].to_string()
+}
+
+/// How many numbers each of `rows` holds.
+fn counts(rows: &[Row]) -> BTreeMap<RowId, usize> {
+    let mut of = BTreeMap::new();
+    for r in rows {
+        let row = digest(&format!("{}\n{}\n{}", r.account_id, r.platform, r.post));
+        *of.entry((digest(&r.account_id), row)).or_default() += r.got.count();
+    }
+    of
+}
+
+/// The counts a note's frontmatter holds, or `None` when it holds none brain can read.
+fn counts_in(fm: &Frontmatter) -> Option<BTreeMap<RowId, usize>> {
+    fm.words(ROWS)?
+        .split(' ')
+        .map(|entry| {
+            let (row, n) = entry.rsplit_once('.')?;
+            let (account, row) = row.split_once('.')?;
+            Some(((account.into(), row.into()), n.parse().ok()?))
+        })
+        .collect()
+}
 
 /// A piece of the note's body.
 enum Part {
@@ -73,10 +105,10 @@ fn settle(lines: &[Vec<Part>]) -> (String, usize) {
                 }
             }
         }
-        // `clip` leaves out a text whose cut would hide what it looks like.
+        // `kept` leaves out a text whose cut would hide what it looks like.
         left_out += (0..line.len())
             .filter(|i| match &line[*i] {
-                Part::Theirs(text) => out.contains(i) || text == LEFT_OUT,
+                Part::Theirs(text) => out.contains(i) || text.contains(LEFT_OUT),
                 Part::Ours(_) => false,
             })
             .count();
@@ -132,18 +164,9 @@ pub(super) fn cell(text: &str) -> String {
 /// show: the id used to ask Zernio or to match is never cut.
 pub(super) const NAME_SHOWN: usize = 100;
 
-/// Text from Zernio as brain keeps it: `short`, then as `cell` makes it. The text as Zernio wrote
-/// it, up to the end of the word the cut falls in, is asked first whether it looks like it holds a
-/// key: a part of one, or one `cell` has changed, may no longer.
+/// Text from Zernio as the note holds it: `kept`, then as `cell` makes it.
 pub(super) fn clip(text: &str, most: usize, key: &Key) -> String {
-    let line = one_line(text, key);
-    let end = cut_at(&line, most).map_or(line.len(), |at| {
-        line[at..].find(' ').map_or(line.len(), |more| at + more)
-    });
-    if holds_secret(&line[..end]) {
-        return LEFT_OUT.into();
-    }
-    cell(&short(text, most, key))
+    cell(&kept(text, most, key))
 }
 
 pub(super) fn excerpt(text: Option<&str>, key: &Key) -> String {
@@ -177,7 +200,7 @@ fn unlisted_parts(u: &Unlisted) -> Vec<Part> {
         theirs(&u.platform),
         ours(" "),
         theirs(&u.name),
-        ours(" could not be read, so they are not in this note. "),
+        ours(" could not be read in this pull. "),
         theirs(&u.why),
         ours(format!(". {}.", u.todo)),
     ]
@@ -246,6 +269,12 @@ pub(super) fn render(p: &Parts) -> anyhow::Result<(String, usize)> {
     let label = p.ask.week.label();
     let title = format!("Zernio posts, week {label}");
     let read = p.read.to_string();
+    let by_row: Vec<String> = counts(p.rows)
+        .into_iter()
+        .filter(|(_, n)| *n > 0)
+        .map(|((account, row), n)| format!("{account}.{row}.{n}"))
+        .collect();
+    let by_row = by_row.join(" ");
     // The day search dates the note by: nothing else in it holds one.
     let monday = p.ask.week.monday.to_string();
     let fields = [
@@ -254,9 +283,12 @@ pub(super) fn render(p: &Parts) -> anyhow::Result<(String, usize)> {
         ("source", "zernio"),
         ("week", label.as_str()),
         (READ, read.as_str()),
+        (ROWS, by_row.as_str()),
     ];
+    // A week with no numbers has none to keep.
+    let fields = &fields[..fields.len() - usize::from(by_row.is_empty())];
     let (body, left_out) = settle(&body(p));
-    let text = note(&id_of(&format!("zernio:{label}")), &fields, p.ask.me, &body)?;
+    let text = note(&id_of(&format!("zernio:{label}")), fields, p.ask.me, &body)?;
     Ok((text, left_out))
 }
 
@@ -388,27 +420,32 @@ pub(crate) enum Saved {
     /// Handed to the note writer, which says whether it was new, updated, unchanged, kept as the
     /// person changed it or withheld.
     Written(Outcome),
-    /// The note there holds more numbers than this pull read.
+    /// The note there holds numbers this pull did not read.
     KeptFuller,
 }
 
-/// Whether `new` may replace a note that reads `old`: only when it read at least as many numbers
-/// as the note says it holds. A row missing from Zernio's answer is not a row brain can count as
-/// unread, so no pull is taken as whole. The writer asks it of the note as it read it; a file that
-/// says nothing of its numbers goes on, and the writer keeps any file brain did not write as it
-/// is.
+/// Whether `new` may replace a note that reads `old`: only when no row `old` counts loses any
+/// number. A row not in `new` is lost only when its account is ticked and was not read; else the
+/// post is gone from the week, or the account was unticked. A note from before rows were counted
+/// goes by its total. The writer asks it of the note as it read it; a file that says nothing of its
+/// numbers goes on, and the writer keeps any file brain did not write as it is.
 fn replaces(old: &str, new: &Pulled) -> bool {
-    let split = Split::parse(old);
-    let read = split
-        .fm
-        .ok()
-        .flatten()
-        .and_then(|fm| fm.words(READ))
-        .and_then(|n| n.trim().parse::<usize>().ok());
-    read.is_none_or(|n| new.read >= n)
+    let Some(fm) = Split::parse(old).fm.ok().flatten() else {
+        return true;
+    };
+    let Some(held) = counts_in(&fm) else {
+        let read = fm.words(READ).and_then(|n| n.trim().parse::<usize>().ok());
+        return read.is_none_or(|n| new.read >= n);
+    };
+    let now = counts(&new.rows);
+    let unread: Vec<String> = new.unread.iter().map(|id| digest(id)).collect();
+    held.iter().all(|(row, n)| match now.get(row) {
+        Some(read) => read >= n,
+        None => !unread.contains(&row.0),
+    })
 }
 
-/// Writes `rendered`, the note of `pulled`, under `root`, unless it would replace a fuller one.
+/// Writes `rendered`, the note of `pulled`, under `root`, unless a row would lose numbers.
 /// The writer reads the note once and asks `replaces` of those bytes; a file that is not text is
 /// kept as the person's.
 pub(crate) fn save(root: &Path, rendered: &Rendered, pulled: &Pulled) -> anyhow::Result<Saved> {

@@ -195,10 +195,9 @@ fn counted_week() -> (tempfile::TempDir, std::path::PathBuf, String) {
 }
 
 #[test]
-fn a_native_post_deleted_in_the_app_never_loses_its_numbers() {
-    let (vault, path, before) = counted_week();
-    // Deleted in the Instagram app: Zernio's list of native posts no longer holds it, and every
-    // row left is read.
+fn a_post_deleted_with_its_account_read_does_not_hold_the_note_back() {
+    let (vault, path, _) = counted_week();
+    // Deleted in the Instagram app: Zernio's list of native posts was read and no longer holds it.
     let without_n1 = NATIVE_IG
         .replace(r#""id":"n1""#, r#""id":"n_gone""#)
         .replace(
@@ -211,24 +210,151 @@ fn a_native_post_deleted_in_the_app_never_loses_its_numbers() {
         &without_n1,
     );
     let p = run(&t, &chosen());
-    assert!(p.rows.iter().all(|r| r.post != "n1"), "{:?}", p.rows);
     assert_eq!(p.read, ALL_READ - 3);
-    assert!(matches!(save(vault.path(), &p).unwrap(), Saved::KeptFuller));
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+    assert!(matches!(save(vault.path(), &p).unwrap(), Saved::Written(_)));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), note_text(&p));
 }
 
 #[test]
-fn another_account_with_fewer_numbers_never_replaces_a_counted_week() {
-    let (vault, path, before) = counted_week();
-    // Another Zernio account with the same Instagram and YouTube accounts connected, and none of
-    // the posts booked in the first: every row it has is read.
+fn booked_posts_zernio_no_longer_lists_do_not_hold_the_note_back() {
+    let (vault, path, _) = counted_week();
+    // Every list was read, and none of the booked posts is there: that is Zernio's word.
     let t = fake()
         .on(PAGE_1, 200, r#"{"posts":[],"pagination":{"pages":1}}"#)
         .on("/analytics?postId=n_dup", 200, N1_NUMBERS);
     let p = run(&t, &chosen());
     assert!(p.read < ALL_READ && p.read > 0, "{:?}", p.rows);
-    assert!(matches!(save(vault.path(), &p).unwrap(), Saved::KeptFuller));
+    assert!(matches!(save(vault.path(), &p).unwrap(), Saved::Written(_)));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), note_text(&p));
+}
+
+/// `NATIVE_IG`'s list as `status` answers it, with p2's numbers in.
+fn list_fails(status: u16) -> Fake {
+    fake().on("/analytics?postId=p2", 200, P1_NUMBERS).on_v2(
+        "/external-posts?accountId=acc_ig&includeZernioPosts=true&limit=100",
+        status,
+        "{}",
+    )
+}
+
+#[test]
+fn a_row_of_a_list_not_read_is_not_paid_for_by_another_rows_gain() {
+    for status in [503, 429, 401] {
+        let vault = tempfile::tempdir().unwrap();
+        // p2 pending: 4 + 3 numbers of p1 and 3 of n1.
+        let first = run(&fake(), &chosen());
+        assert_eq!(first.read, 10);
+        save(vault.path(), &first).unwrap();
+        let path = vault.path().join("feeds/zernio/2026-W51.md");
+        let before = std::fs::read_to_string(&path).unwrap();
+        let second = run(&list_fails(status), &chosen());
+        assert_eq!(second.read, 11, "{status}: {:?}", second.rows);
+        let saved = save(vault.path(), &second).unwrap();
+        assert!(matches!(saved, Saved::KeptFuller), "{status}: {saved:?}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+        // The same week read whole takes its place.
+        let whole = run(
+            &fake().on("/analytics?postId=p2", 200, P1_NUMBERS),
+            &chosen(),
+        );
+        assert!(matches!(
+            save(vault.path(), &whole).unwrap(),
+            Saved::Written(_)
+        ));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), note_text(&whole));
+    }
+}
+
+#[test]
+fn a_row_that_failed_is_not_paid_for_by_another_rows_gain() {
+    let posts = r#"{"_id":"pa","content":"First","status":"published","scheduledFor":"2026-12-15T09:00:00.000Z",
+         "platforms":[{"platform":"instagram","status":"published","accountId":"acc_ig"}]},
+        {"_id":"pb","content":"Second","status":"published","scheduledFor":"2026-12-16T09:00:00.000Z",
+         "platforms":[{"platform":"instagram","status":"published","accountId":"acc_ig"}]}"#;
+    let five = |id: &str| {
+        format!(
+            r#"{{"postId":"{id}","platformAnalytics":[{{"platform":"instagram","status":"published",
+                "syncStatus":"synced","accountId":"acc_ig",
+                "analytics":{{"likes":1,"comments":2,"views":3,"reach":4,"saves":5}}}}]}}"#
+        )
+    };
+    let (a, b) = ("/analytics?postId=pa", "/analytics?postId=pb");
+    let vault = tempfile::tempdir().unwrap();
+    let first = run(
+        &only(posts).on(a, 200, &five("pa")).on(b, 202, "{}"),
+        &chosen(),
+    );
+    save(vault.path(), &first).unwrap();
+    let path = vault.path().join("feeds/zernio/2026-W51.md");
+    let before = std::fs::read_to_string(&path).unwrap();
+    let second = run(
+        &only(posts).on(a, 500, "{}").on(b, 200, &five("pb")),
+        &chosen(),
+    );
+    assert_eq!((first.read, second.read), (5, 5));
+    let saved = save(vault.path(), &second).unwrap();
+    assert!(matches!(saved, Saved::KeptFuller), "{saved:?}");
     assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+}
+
+#[test]
+fn a_note_with_a_total_alone_is_judged_by_it() {
+    // As a brain before this one wrote it: the total, and its own hash of what it wrote.
+    let old = |vault: &std::path::Path, read: usize| {
+        let me = [
+            ("title", "Zernio posts, week 2026-W51"),
+            ("numbers_read", &read.to_string()),
+        ];
+        let rel = std::path::PathBuf::from("feeds/zernio/2026-W51.md");
+        let text = crate::import::provider::note(
+            &crate::import::provider::id_of("zernio:2026-W51"),
+            &me,
+            "me",
+            "Old\n",
+        )
+        .unwrap();
+        crate::import::provider::write(vault, &[crate::import::provider::Rendered { rel, text }])
+            .unwrap();
+    };
+    let p = run(&fake(), &chosen());
+    for (read, kept) in [(p.read, false), (p.read + 1, true)] {
+        let vault = tempfile::tempdir().unwrap();
+        old(vault.path(), read);
+        let saved = save(vault.path(), &p).unwrap();
+        assert_eq!(
+            matches!(saved, Saved::KeptFuller),
+            kept,
+            "{read}: {saved:?}"
+        );
+    }
+}
+
+#[test]
+fn the_counts_kept_for_each_row_hold_nothing_of_zernios_and_do_not_move() {
+    let t = fake().on("/analytics?postId=p2", 200, P1_NUMBERS);
+    let text = note_text(&run(&t, &chosen()));
+    let line = text
+        .lines()
+        .find_map(|l| l.strip_prefix("numbers_by_row: "))
+        .unwrap_or_else(|| panic!("{text}"));
+    let rows: Vec<Vec<&str>> = line.split(' ').map(|r| r.split('.').collect()).collect();
+    assert_eq!(rows.len(), 4, "{line}");
+    let mut total = 0;
+    for row in &rows {
+        let [account, of, count] = row[..] else {
+            panic!("{line}");
+        };
+        for digest in [account, of] {
+            assert_eq!(digest.len(), 8, "{line}");
+            assert!(digest.bytes().all(|b| b.is_ascii_hexdigit()), "{line}");
+        }
+        total += count.parse::<usize>().unwrap();
+    }
+    assert_eq!(total, ALL_READ);
+    assert_eq!(note_text(&run(&t, &chosen())), text);
+    // A week with no numbers keeps none.
+    let none = run(&fake().on("/analytics?postId=p1", 402, "{}"), &chosen());
+    assert!(!note_text(&none).contains("numbers_by_row"));
 }
 
 #[test]

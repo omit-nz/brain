@@ -11,6 +11,7 @@ use std::collections::VecDeque;
 use std::fmt;
 use std::time::{Duration, Instant};
 
+use brain_note::holds_secret;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
@@ -247,14 +248,14 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {}
 
 /// `text` with the key taken out, on one line.
-pub(super) fn one_line(text: &str, key: &Key) -> String {
+fn one_line(text: &str, key: &Key) -> String {
     let text = redact(text, key);
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// Where `line` is cut to be at most `most` characters with the `...` that says so, or `None` when
 /// it fits.
-pub(super) fn cut_at(line: &str, most: usize) -> Option<usize> {
+fn cut_at(line: &str, most: usize) -> Option<usize> {
     line.char_indices().nth(most)?;
     let (at, _) = line.char_indices().nth(most.saturating_sub(3))?;
     Some(at)
@@ -269,6 +270,23 @@ pub(super) fn short(text: &str, most: usize, key: &Key) -> String {
         Some(at) => format!("{}...", line[..at].trim_end()),
         None => line,
     }
+}
+
+/// What stands in place of a text of Zernio's that looks like it holds a key.
+pub(super) const LEFT_OUT: &str = "left out, it looks like it holds a key";
+
+/// `short`, for a text that can go into the note. The text as Zernio sent it, up to the end of the
+/// word the cut falls in, is asked first whether it looks like it holds a key: a part of one, or one
+/// the note's table has changed, may no longer.
+pub(super) fn kept(text: &str, most: usize, key: &Key) -> String {
+    let line = one_line(text, key);
+    let end = cut_at(&line, most).map_or(line.len(), |at| {
+        line[at..].find(' ').map_or(line.len(), |more| at + more)
+    });
+    if holds_secret(&line[..end]) {
+        return LEFT_OUT.into();
+    }
+    short(text, most, key)
 }
 
 /// `text` with every copy of the key taken out.
@@ -359,7 +377,7 @@ impl<'a> Client<'a> {
     /// An answer brain could not read, bounded where the text is built: serde quotes the value it
     /// could not read, and that value can be anything Zernio sent, the key or a whole body.
     fn shape(&self, why: &str) -> Error {
-        Error::Shape(short(why, BODY_SHOWN, self.key))
+        Error::Shape(kept(why, BODY_SHOWN, self.key))
     }
 
     /// The body at `base` + `path`, read as JSON, or why there is none.
@@ -382,12 +400,12 @@ impl<'a> Client<'a> {
                     .as_bool()?
                     .then(|| match d.get("resetsAt") {
                         Some(Value::String(s)) if !s.trim().is_empty() => {
-                            short(s, BODY_SHOWN, self.key)
+                            kept(s, BODY_SHOWN, self.key)
                         }
                         Some(Value::String(_) | Value::Null) | None => {
                             "an unknown time".to_string()
                         }
-                        Some(other) => short(&other.to_string(), BODY_SHOWN, self.key),
+                        Some(other) => kept(&other.to_string(), BODY_SHOWN, self.key),
                     })
             });
             if let Some(at) = quota {
@@ -419,7 +437,7 @@ impl<'a> Client<'a> {
                     return Err(Error::Status {
                         status,
                         key: code.is_some_and(|c| c == "invalid_credentials"),
-                        body: short(&reply.body, BODY_SHOWN, self.key),
+                        body: kept(&reply.body, BODY_SHOWN, self.key),
                     });
                 }
             }

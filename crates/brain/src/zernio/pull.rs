@@ -68,6 +68,19 @@ pub(crate) enum Got {
     NotOut(&'static str),
 }
 
+impl Got {
+    /// How many numbers this is: every filled cell, a 0 among them, so one metric lost is seen.
+    pub(super) fn count(&self) -> usize {
+        match self {
+            Got::Numbers(n) => [n.likes, n.comments, n.views, n.reach, n.saves]
+                .iter()
+                .filter(|m| m.is_some())
+                .count(),
+            _ => 0,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct Row {
     /// The number of the item the row is of: one per post, so rows are counted by it, not by id.
@@ -75,7 +88,9 @@ pub(crate) struct Row {
     pub post: String,
     pub at: Timestamp,
     pub platform: String,
+    /// Its name, as shown.
     pub account: String,
+    pub account_id: String,
     pub origin: Origin,
     pub excerpt: String,
     pub got: Got,
@@ -99,6 +114,9 @@ pub(crate) struct Pulled {
     pub rows: Vec<Row>,
     /// How many numbers the rows hold: each metric filled, a 0 among them.
     pub read: usize,
+    /// The ids of the ticked accounts whose posts were not all read: Zernio no longer shows the
+    /// account, or its list of native posts failed.
+    pub unread: Vec<String>,
 }
 
 /// One post of the week, from either list, with its targets on ticked accounts in the week.
@@ -137,6 +155,7 @@ fn stop(line: String) -> anyhow::Result<Pulled> {
         lines: vec![line],
         rows: Vec::new(),
         read: 0,
+        unread: Vec::new(),
     })
 }
 
@@ -198,11 +217,13 @@ pub(crate) fn pull(ask: &Ask) -> anyhow::Result<Pulled> {
         e => anyhow::anyhow!(hide(&e.to_string())),
     };
     let seen_accounts = ready!(ask.client.accounts().map_err(fail)?, hide);
+    let seen_ids: BTreeSet<String> = seen_accounts.iter().map(|a| a.id.clone()).collect();
+    let gone = |id: &&String| !seen_ids.contains(*id);
     // A ticked account Zernio no longer shows is named, never dropped without a word.
     let missing: Vec<String> = ask
         .chosen
         .iter()
-        .filter(|id| !seen_accounts.iter().any(|a| &a.id == *id))
+        .filter(gone)
         .map(|id| clip(id, NAME_SHOWN, key))
         .collect();
     let accounts: Vec<Account> = seen_accounts
@@ -289,6 +310,7 @@ pub(crate) fn pull(ask: &Ask) -> anyhow::Result<Pulled> {
     }
     let mut undated = 0;
     let mut unlisted = Vec::new();
+    let mut unread: Vec<String> = ask.chosen.iter().filter(gone).cloned().collect();
     for account in accounts.iter().filter(|a| read_platform(&a.platform)) {
         let listed = match ask.client.external_posts(&account.id) {
             Ok(Answer::Ready(listed)) => listed,
@@ -297,6 +319,7 @@ pub(crate) fn pull(ask: &Ask) -> anyhow::Result<Pulled> {
             Err(e @ (Error::Status { key: true, .. } | Error::Network(_))) => return Err(fail(e)),
             // Anything else is this account's: it is named, and the others go on.
             other => {
+                unread.push(account.id.clone());
                 unlisted.push(Unlisted {
                     platform: clip(&account.platform, NAME_SHOWN, key),
                     name: names[account.id.as_str()].clone(),
@@ -431,6 +454,7 @@ pub(crate) fn pull(ask: &Ask) -> anyhow::Result<Pulled> {
                 at: t.at,
                 platform: t.platform.clone(),
                 account: names[t.account.as_str()].clone(),
+                account_id: t.account.clone(),
                 origin: item.origin,
                 excerpt: excerpt(t.content.as_deref(), key),
                 got,
@@ -452,17 +476,7 @@ pub(crate) fn pull(ask: &Ask) -> anyhow::Result<Pulled> {
         .iter()
         .filter(|r| matches!(r.got, Got::Numbers(_)))
         .count();
-    // Every filled cell, a 0 among them: a row that lost one metric holds fewer numbers.
-    let read: usize = rows
-        .iter()
-        .map(|r| match &r.got {
-            Got::Numbers(n) => [n.likes, n.comments, n.views, n.reach, n.saves]
-                .iter()
-                .filter(|m| m.is_some())
-                .count(),
-            _ => 0,
-        })
-        .sum();
+    let read: usize = rows.iter().map(|r| r.got.count()).sum();
     let label = ask.week.label();
     let mut lines = vec![format!(
         "Zernio, week {label}: {} posts this week, numbers for {numbered} rows.",
@@ -524,5 +538,6 @@ pub(crate) fn pull(ask: &Ask) -> anyhow::Result<Pulled> {
         lines: lines.iter().map(|l| hide(l)).collect(),
         rows,
         read,
+        unread,
     })
 }

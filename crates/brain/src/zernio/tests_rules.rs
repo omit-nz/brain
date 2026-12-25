@@ -88,8 +88,8 @@ fn an_unavailable_post_never_replaces_numbers() {
 #[test]
 fn an_equal_pull_refreshes_the_note() {
     let (vault, path, before) = vault_with_full_note();
-    // The same four numbers, and one more post Zernio is still counting: as many
-    // numbers as the note holds, so it replaces it.
+    // The same numbers in every row, and one more post Zernio is still counting: no row loses
+    // any, so it replaces the note.
     let more = POSTS_1.replace(
         r#"{"_id":"p3""#,
         r#"{"_id":"p9","content":"One more","status":"published","scheduledFor":"2026-12-19T10:00:00.000Z",
@@ -202,7 +202,7 @@ fn refused_once(status: u16) {
         "{}",
         note_text(&p)
     );
-    // A refused pull reads fewer numbers than a full one, and keeps the full note.
+    // A refused pull reads no numbers of rows the note counts, and keeps the full note.
     let vault = tempfile::tempdir().unwrap();
     assert!(matches!(
         save(vault.path(), &run(&full(), &chosen())).unwrap(),

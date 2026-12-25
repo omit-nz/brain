@@ -195,3 +195,36 @@ fn no_mix_of_zernios_texts_withholds_the_week() {
         }
     }
 }
+
+/// A refusal and a quota's time that both read `text` are left out of the note, and of what is
+/// said, as Zernio sent them.
+fn left_out_of_a_refusal_and_a_quotas_time(text: &str, part: &str) {
+    let refused = format!(r#"{{"error":"{text}"}}"#);
+    let quota = format!(r#"{{"details":{{"quotaExhausted":true,"resetsAt":"{text}"}}}}"#);
+    for (status, body, line) in [
+        (500, &refused, format!("p1: Zernio answered 500: {OUT}\n")),
+        (
+            429,
+            &quota,
+            format!("try again after {OUT} to read the rest."),
+        ),
+    ] {
+        let (note, said) = written(&fake().on("/analytics?postId=p1", status, body));
+        assert!(!note.contains(part) && !said.contains(part), "{note}{said}");
+        assert!(note.contains(&line), "{line:?} not in {note}");
+        assert!(said.contains("Left out of this pull's note: "), "{said}");
+    }
+}
+
+#[test]
+fn a_refusal_or_a_quotas_time_is_asked_before_the_tables_marks_change_it() {
+    left_out_of_a_refusal_and_a_quotas_time("the password: Kx9v[7Qz2] was refused", "Kx9v");
+}
+
+#[test]
+fn a_refusal_or_a_quotas_time_is_asked_before_the_cut_goes_through_a_key() {
+    // 300 characters are shown: the cut falls in the made up key.
+    let key = format!("ghp_{}", "a1B2c3D4e5F6".repeat(3));
+    let text = format!("{} {key} was refused", "word ".repeat(53).trim_end());
+    left_out_of_a_refusal_and_a_quotas_time(&text, "ghp_");
+}

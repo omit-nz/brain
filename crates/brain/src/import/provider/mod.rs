@@ -15,7 +15,7 @@ use std::fmt;
 use anyhow::Context;
 
 pub use render::{Rendered, conversation, memory};
-pub(crate) use render::{id_of, note};
+pub(crate) use render::{id_of, note, sha};
 pub use run::run;
 pub use write::Outcome;
 pub(crate) use write::{write, write_keeping};
