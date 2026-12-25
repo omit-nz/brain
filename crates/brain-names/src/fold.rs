@@ -49,6 +49,16 @@ static ESCAPE: LazyLock<Regex> = LazyLock::new(|| {
 static PAIRED: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(&format!(r"\\\\|{}", ESCAPE.as_str())).expect("a fixed pattern"));
 
+/// `ESCAPE` with percent escapes left as written, for `percent::deeper` to read.
+static NOT_PERCENT: LazyLock<Regex> = LazyLock::new(|| {
+    let others = ESCAPE.as_str().replace(concat!("|", percent!()), "");
+    Regex::new(&others).expect("a fixed pattern")
+});
+
+static PAIRED_NOT_PERCENT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(r"\\\\|{}", NOT_PERCENT.as_str())).expect("a fixed pattern")
+});
+
 #[derive(PartialEq)]
 pub(crate) struct Folded {
     pub chars: Vec<char>,
@@ -243,8 +253,8 @@ pub(crate) fn without_marks(mut lines: Vec<String>) -> Vec<String> {
 }
 
 /// Every way `text` is read: as written and with its escapes written out once, percent escapes up
-/// to three times, with and without NUL bytes, escaped ones too, in every form. Each character keeps the number of the line it was
-/// written on, so an escaped line break adds none.
+/// to three times, with and without NUL bytes, escaped ones too, in every form. Each character
+/// keeps the number of the line it was written on, so an escaped line break adds none.
 pub(crate) fn variants(text: &[u8]) -> Vec<Folded> {
     // The reading without NUL bytes is how UTF-16 is read, so its byte order mark goes too, or the
     // mark's two bytes are letters that run on into the first word.
@@ -259,13 +269,23 @@ pub(crate) fn variants(text: &[u8]) -> Vec<Folded> {
     let written_out = unescaped(&written, &ESCAPE);
     let bare_out = bare.as_deref().map(|lines| unescaped(lines, &ESCAPE));
     let of_nul = bare_out.clone().unwrap_or_else(|| written_out.clone());
-    let barer_out = without_marks(without_nul(of_nul.clone()));
+    let barer_out = without_marks(without_nul(of_nul));
     let plainest = bare.as_ref().unwrap_or(&written);
     let paired = plainest
         .iter()
         .any(|line| line.contains(r"\\"))
         .then(|| without_marks(without_nul(unescaped(plainest, &PAIRED))));
-    let deeper = percent::deeper(&of_nul, plainest);
+    // From the lines as written, so a NUL byte still parts two words.
+    let doubled = written.iter().any(|line| line.contains(r"\\"));
+    let deeper = percent::deeper(
+        [
+            Some(written.clone()),
+            Some(unescaped(&written, &NOT_PERCENT)),
+            doubled.then(|| unescaped(&written, &PAIRED_NOT_PERCENT)),
+        ]
+        .into_iter()
+        .flatten(),
+    );
     let mut distinct: Vec<Vec<String>> = Vec::new();
     let readings = [
         Some(written),
