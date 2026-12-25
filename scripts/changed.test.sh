@@ -47,6 +47,31 @@ git checkout -q main
 git merge -q --no-ff -m merge pr
 got=$(sh "$here/changed.sh" 'HEAD^1' meet)
 [ "$got" = false ] || { echo "FAIL: HEAD^1 of a merge commit that leaves meet alone says false, got $got"; failed=1; }
+# The merge commit of a pull request whose earlier commit touched meet, not only its last one.
+git checkout -qb early
+check meet false early/file
+mkdir -p plugins/meet
+echo early >>plugins/meet/early
+git add -f plugins/meet/early
+git commit -qm early
+git commit -qm later --allow-empty
+git checkout -q main
+git merge -q --no-ff -m merge early
+got=$(sh "$here/changed.sh" 'HEAD^1' meet)
+[ "$got" = true ] || { echo "FAIL: a pull request that touched meet before its last commit says run, got $got"; failed=1; }
+# main moves on in meet while the pull request edits something else: that change is main's own, and only the base the
+# event was opened on would count it as the pull request's.
+old=$(git rev-parse HEAD)
+git checkout -qb late
+check meet false late/file
+git checkout -q main
+echo main >>plugins/meet/early
+git commit -qam "main moves"
+git merge -q --no-ff -m merge late
+got=$(sh "$here/changed.sh" 'HEAD^1' meet)
+[ "$got" = false ] || { echo "FAIL: main's own change to meet is not the pull request's, got $got"; failed=1; }
+got=$(sh "$here/changed.sh" "$old" meet)
+[ "$got" = true ] || { echo "FAIL: the old base counts main's change to meet, got $got"; failed=1; }
 got=$(sh "$here/changed.sh" HEAD nothing)
 [ "$got" = true ] || { echo "FAIL: a job with no list says run, got $got"; failed=1; }
 
