@@ -411,7 +411,7 @@ impl Sessions {
                     mark(&self.conn)?;
                     mirror_written(&self.data);
                 }
-                Err(e) => eprintln!("brain: {e:#}; it tries again at its next pass"),
+                Err(e) => say!("brain: {e:#}; it tries again at its next pass"),
             }
         }
         Ok(Removed {
@@ -724,7 +724,7 @@ impl Sessions {
         if let Which::Session(session) = which
             && let Err(e) = kept_records(&self.data, session, &mut records)
         {
-            eprintln!("brain: {e:#}");
+            say!("brain: {e:#}");
         }
         let made = now.as_millisecond();
         let removed = self.fence(|tx| {
@@ -1025,7 +1025,7 @@ pub(crate) fn fenced<T>(
                 Ok(())
             });
         if let Err(e) = copied {
-            eprintln!("brain: {e:#}; the next pass copies it beside the words");
+            say!("brain: {e:#}; the next pass copies it beside the words");
         }
     }
     Ok(out)
@@ -1038,7 +1038,7 @@ pub(crate) fn fenced<T>(
 pub(crate) fn owe_mirror(data: &Path) {
     let owed = Path::new(files::MIRROR_OWED);
     if let Err(e) = write_atomic(data, owed, b"", Privacy::Private) {
-        eprintln!("brain: could not note that the copy beside the words is owed: {e}");
+        say!("brain: could not note that the copy beside the words is owed: {e}");
     }
 }
 

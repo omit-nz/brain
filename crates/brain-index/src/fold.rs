@@ -534,7 +534,7 @@ fn set_aside(data: &Path, file: &str, now: Timestamp) -> anyhow::Result<()> {
         say_unreadable(&brain, file)?;
     }
     copies::move_aside_existing(data, file, now)?;
-    eprintln!("brain: {file} cannot be read; it is kept beside the other files");
+    say!("brain: {file} cannot be read; it is kept beside the other files");
     Ok(())
 }
 

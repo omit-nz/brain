@@ -484,7 +484,7 @@ impl Index {
             if !scrubbed.is_empty()
                 && let Err(e) = crate::scrub::confirmed_words(&self.data, &scrubbed)
             {
-                eprintln!("brain: could not finish scrubbing daily copies: {e:#}");
+                say!("brain: could not finish scrubbing daily copies: {e:#}");
             }
         }
 

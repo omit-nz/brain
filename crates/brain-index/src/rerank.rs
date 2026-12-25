@@ -102,7 +102,7 @@ impl Swappable {
         if !Arc::ptr_eq(&now, failed) {
             return Ok(now);
         }
-        eprintln!(
+        say!(
             "reranking is back on the CPU: the {} reranker failed a search",
             failed.backend()
         );
