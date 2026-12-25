@@ -2,6 +2,9 @@
 //! Claude Code is given it by its session start hook; a tool with no such hook, by the first call
 //! it makes of brain's MCP server. It judges nothing, so it is not a reflex and is not shadowed.
 
+// Reached from the MCP server, whose standard error may have no reader left.
+#![deny(clippy::print_stderr)]
+
 use std::path::{Path, PathBuf};
 
 use brain_index::Index;
@@ -155,7 +158,7 @@ fn due_notes(
     };
     // Another vault's due notes are nothing to show; the indexes still are.
     if let Err(e) = index.check(vault) {
-        eprintln!("{}", crate::out::terminal(&format!("brain: {e}")));
+        crate::out::on_terminal(&crate::out::terminal(&format!("brain: {e}")));
         return Ok(Due::default());
     }
     let due = index.due(me, by)?;
@@ -181,7 +184,7 @@ fn unsaid_notice(opened: &mut Opened, data: &Path) -> anyhow::Result<Option<Stri
     let unsaid = index.notices(Door::Session)?;
     for (kind, text) in &unsaid {
         if let Err(e) = index.said(kind, Door::Session, text) {
-            eprintln!("{}", crate::out::terminal(&format!("brain: {e:#}")));
+            crate::out::on_terminal(&crate::out::terminal(&format!("brain: {e:#}")));
         }
     }
     let texts: Vec<String> = unsaid.into_iter().map(|(_, text)| text).collect();
@@ -203,10 +206,10 @@ fn index_of(folder: &Path, hook: &Value) -> Option<String> {
         return None;
     }
     let skipped = |why: &str| {
-        eprintln!(
-            "{}",
-            crate::out::terminal(&format!("brain: {}: {why}", folder.display()))
-        );
+        crate::out::on_terminal(&crate::out::terminal(&format!(
+            "brain: {}: {why}",
+            folder.display()
+        )));
         None
     };
     if is_link(folder) || is_link(&folder.join("MEMORY.md")) {
