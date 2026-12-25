@@ -1133,6 +1133,76 @@ fn a_file_is_read_before_the_write_lock_is_taken() {
     assert!(format!("{refused}").contains("UTF-16"), "{refused:#}");
 }
 
+/// A rule with no words, which only another hand could have written, places nothing.
+#[test]
+fn a_rule_with_no_words_places_nothing() {
+    let (data, money) = made();
+    let file = fixture("mapped-everyday.csv");
+    money
+        .import(&file, Some(everyday()), "everyday", NOW)
+        .unwrap();
+    let plain = placed(&money);
+    Connection::open(data.path().join(files::BRAIN))
+        .unwrap()
+        .execute(
+            "INSERT INTO money_rules(words, category) VALUES (' - ', 'none')",
+            [],
+        )
+        .unwrap();
+    assert_eq!(placed(&money), plain);
+}
+
+/// A month's totals, and a week's numbers with their months, are each read from one moment of the
+/// record, while another hand changes a rule and the rows it places together, over and over.
+#[test]
+fn totals_and_numbers_are_each_of_one_moment() {
+    let (data, money) = made();
+    let row = |words: &str| {
+        format!(
+            "INSERT INTO money_transactions(account, day, currency, amount, description, matched,
+             layout, imported_ms) VALUES ('a', '2026-12-21', 'NZD', -100, '{words}', '{words}',
+             'l', 0);"
+        )
+    };
+    let clear = "BEGIN IMMEDIATE; DELETE FROM money_rules; DELETE FROM money_transactions;";
+    let turn = |words: &str, rows: usize| {
+        format!(
+            "{clear} INSERT INTO money_rules(words, category) VALUES ('{words}', 'c'); {} COMMIT;",
+            row(words).repeat(rows)
+        )
+    };
+    let (one, two) = (turn("shop", 1), turn("mall", 2));
+    let path = data.path().join(files::BRAIN);
+    let done = std::sync::atomic::AtomicBool::new(false);
+    let stop = std::sync::atomic::Ordering::Relaxed;
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            let hand = Connection::open(&path).unwrap();
+            hand.execute_batch("PRAGMA synchronous = OFF").unwrap();
+            while !done.load(stop) {
+                hand.execute_batch(&one).unwrap();
+                hand.execute_batch(&two).unwrap();
+            }
+        });
+        let mut torn = Vec::new();
+        for _ in 0..3_000 {
+            for month in money.months(None, None).unwrap() {
+                if month.categories.iter().any(|c| c.category.is_none()) {
+                    torn.push("months");
+                }
+            }
+            let numbers = money.numbers(date(2026, 12, 21)).unwrap();
+            let count = |t: &[Totals]| t.iter().map(|t| t.flow.count).sum::<i64>();
+            if count(&numbers.totals) != count(&numbers.months) {
+                torn.push("numbers");
+            }
+        }
+        done.store(true, stop);
+        torn.dedup();
+        assert_eq!(torn, Vec::<&str>::new());
+    });
+}
+
 /// Runs `work` on its own `Money` in another thread while a second connection holds the write
 /// lock with money's off written and not yet committed, then commits. A thread that looks at the
 /// switch inside its own change waits for the commit and sees the off. One that is slow to start

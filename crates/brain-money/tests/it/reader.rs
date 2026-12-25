@@ -51,6 +51,7 @@ fn amounts_are_signed_integers_in_cents() {
         ("0.5", 3, Some(500)),
         ("3.10", 1, Some(31)),
         ("1.\u{e9}", 1, None),
+        ("1", u32::MAX, None),
     ] {
         assert_eq!(minor_units(cell, decimals), want, "{cell:?} in {decimals}");
     }
@@ -1192,6 +1193,50 @@ fn a_row_of_values_is_no_header() {
         let done = money.import(file.as_bytes(), Some(mapping), &format!("named {n}"), NOW);
         assert_eq!(done.unwrap().added, 1, "{day}");
     }
+}
+
+/// A figure in any cell of the row in the header's place refuses it, not only in the date's or
+/// the amount's: an opening balance whose amount is a dash. A real header with a bare year for a
+/// name reads the same, and the refusal says so.
+#[test]
+fn a_figure_in_any_cell_is_no_header() {
+    let (data, money) = made();
+    let opening = Mapping {
+        date: "Opening balance".into(),
+        amount: Amount::Signed("-".into()),
+        description: vec!["BALANCE".into()],
+        ..everyday()
+    };
+    for (file, mapping) in [
+        (&b"Opening balance,BALANCE,-,1500.00\n"[..], opening),
+        (
+            b"Date,Description,Amount,2026\n02/11/2026,A,-1.00,x\n",
+            everyday(),
+        ),
+    ] {
+        let refused = money.import(file, Some(mapping), "everyday", NOW);
+        let said = format!("{:#}", refused.unwrap_err());
+        assert!(
+            said.contains("needs a first row with the names of its columns")
+                && said.contains("a year or a number alone"),
+            "{said}"
+        );
+        assert!(!said.contains("1500") && !said.contains("2026"), "{said}");
+    }
+    assert_eq!(count(data.path(), "SELECT count(*) FROM money_layouts"), 0);
+}
+
+/// Rows that end with a comma under a header that does not, and one shorter summary line: the
+/// line has no date, so it says nothing of how the bank ends its rows, and it alone is refused.
+#[test]
+fn a_shorter_summary_line_does_not_refuse_rows_that_end_with_a_comma() {
+    let (data, money) = made();
+    let file = b"Date,Description,Amount\n02/11/2026,A,-1.00,\n03/11/2026,B,-2.00,\nClosing balance,,100.00\n";
+    let done = money
+        .import(file, Some(everyday()), "everyday", NOW)
+        .unwrap();
+    assert_eq!((done.added, done.refused.clone()), (2, vec![4]));
+    assert_eq!(amounts(data.path()), [-100, -200]);
 }
 
 /// Every row's amount is unreadable and the last line is a footer: the refusal does not say a

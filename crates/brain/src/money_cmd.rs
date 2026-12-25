@@ -8,6 +8,7 @@ use anyhow::{Context, bail};
 use brain_money::{Amount, FEWEST, Folded, Mapping, Money, Pending, Switch};
 use brain_platform::dialog::{self, Answer, Ask};
 use brain_platform::dirs::Dirs;
+use brain_platform::process::shell_word;
 use serde_json::json;
 
 use crate::mcp::REPLY_BYTES;
@@ -34,10 +35,11 @@ pub fn on(dirs: &Dirs) -> anyhow::Result<String> {
             format!("money: on\n{NOT_YET}")
         })
     };
+    // Said to one that is on already too: the folder may have become a synced one since.
+    money.must_not_sync()?;
     if money.switch()? == Switch::On {
         return on(&money);
     }
-    money.must_not_sync()?;
     anyhow::ensure!(
         dialog::can_ask(),
         "money turns on only with your yes in a window, and this computer cannot open one"
@@ -64,10 +66,10 @@ pub fn assistant_on(dirs: &Dirs) -> anyhow::Result<String> {
             "money is off: your assistant can read its totals only once money is on (brain money on)"
         );
     }
+    money.must_not_sync()?;
     if money.assistant()? {
         return Ok("money: your assistant can read totals".into());
     }
-    money.must_not_sync()?;
     anyhow::ensure!(
         dialog::can_ask(),
         "your assistant reads money totals only with your yes in a window, and this computer cannot open one"
@@ -208,9 +210,9 @@ pub fn import(
             "\nEvery date in this file would also read with the month first, which the file \
              cannot tell: check one against your bank. brain reads the day before the month, \
              or the year first, only, so a file with the month first cannot be imported yet. \
-             If this one is, brain money remove --account \"{}\" takes it out, and with it \
+             If this one is, brain money remove --account={} takes it out, and with it \
              everything held for that account, so import its other files again after.",
-            done.account
+            shell_word(&done.account)
         ));
     }
     Ok(said)
@@ -261,7 +263,7 @@ pub fn tool(dirs: &Dirs, from: Option<&str>, to: Option<&str>) -> anyhow::Result
     if !money.assistant()? {
         return Ok("money's totals are not for an assistant: the person has not said yes to that in a window".into());
     }
-    let reply = |months: &[Folded], left_out: &[String], older: usize| {
+    let reply = |months: &[Folded], left_out: &[String], too_long: &[&str], older: usize| {
         let mut said = json!({
             "months": months,
             "left_out": left_out,
@@ -270,16 +272,26 @@ pub fn tool(dirs: &Dirs, from: Option<&str>, to: Option<&str>) -> anyhow::Result
             "lines": "never given to an assistant; brain shows no transaction lines yet; they are in the person's own bank export",
         });
         if older > 0 {
+            let (months, them) = if older == 1 {
+                ("month", "it")
+            } else {
+                ("months", "them")
+            };
             said["older"] = format!(
-                "{older} older months did not fit in this reply: ask for them with from and to"
+                "{older} older {months} did not fit in this reply: ask for {them} with from and to"
             )
             .into();
+        }
+        if !too_long.is_empty() {
+            let named = too_long.join(", ");
+            said["too_long"] = format!("too long for one reply, so not given: {named}; ask for other months with from and to").into();
         }
         serde_json::to_string(&said)
     };
     // The newest months that fit, each whole in every currency it holds.
-    let mut room = REPLY_BYTES - reply(&[], &[], usize::MAX)?.len();
-    let (mut months, mut left_out, mut older) = (Vec::new(), Vec::new(), 0);
+    let empty = REPLY_BYTES - reply(&[], &[], &[""], usize::MAX)?.len();
+    let mut room = empty;
+    let (mut months, mut left_out, mut too_long, mut older) = (vec![], vec![], vec![], 0);
     let totals = money.months(from, to)?;
     for month in totals.chunk_by(|a, b| a.period == b.period).rev() {
         let (mut shown, mut small) = (Vec::new(), Vec::new());
@@ -291,13 +303,21 @@ pub fn tool(dirs: &Dirs, from: Option<&str>, to: Option<&str>) -> anyhow::Result
         }
         // Each list's brackets stand for the comma before it.
         let size = serde_json::to_string(&(&shown, &small))?.len();
+        // One that no reply has room for is named instead, and takes the room of its name.
+        let name = month[0].period.as_str();
+        let too_big = size > empty;
+        let size = if too_big { name.len() + 2 } else { size };
         if older > 0 || size > room {
             older += 1;
             continue;
         }
         room -= size;
+        if too_big {
+            too_long.push(name);
+            continue;
+        }
         months.splice(0..0, shown);
         left_out.splice(0..0, small);
     }
-    Ok(reply(&months, &left_out, older)?)
+    Ok(reply(&months, &left_out, &too_long, older)?)
 }

@@ -128,7 +128,7 @@ fn no_figure_in_any_log_or_note() {
          Every date in this file would also read with the month first, which the file cannot \
          tell: check one against your bank. brain reads the day before the month, or the year \
          first, only, so a file with the month first cannot be imported yet. If this one is, \
-         brain money remove --account \"everyday\" takes it out, and with it everything held \
+         brain money remove --account='everyday' takes it out, and with it everything held \
          for that account, so import its other files again after."
     );
     assert_eq!(holds(&said), Vec::<&str>::new());
@@ -678,7 +678,7 @@ fn the_both_ways_reply_names_only_what_exists() {
         "{said}"
     );
     assert!(
-        said.contains("brain money remove --account \"everyday\""),
+        said.contains("brain money remove --account='everyday'"),
         "{said}"
     );
     assert!(!said.contains("--date-format"), "{said}");
@@ -886,7 +886,7 @@ fn the_undo_advice_says_it_removes_the_whole_account() {
     let said = String::from_utf8_lossy(&out.stdout);
     assert!(
         said.contains(
-            "brain money remove --account \"joint savings\" takes it out, and with it \
+            "brain money remove --account='joint savings' takes it out, and with it \
              everything held for that account"
         ),
         "{said}"
@@ -901,7 +901,7 @@ fn the_undo_advice_says_it_removes_the_whole_account() {
         .unwrap();
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(
-        err.contains("--account \"joint savings\"), which removes everything it holds"),
+        err.contains("--account='joint savings'), which removes everything it holds"),
         "{err}"
     );
     let file = h.home.path().join("other.csv");
@@ -917,64 +917,177 @@ fn the_undo_advice_says_it_removes_the_whole_account() {
         .unwrap();
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(
-        err.contains("(brain money remove --account \"joint savings\")"),
+        err.contains("(brain money remove --account='joint savings')"),
         "{err}"
     );
 }
 
-/// The reply keeps to the limit of every tool that lists: the newest whole months that fit, and
-/// how many older ones it left out, which `from` and `to` then ask for.
-#[test]
-fn the_reply_keeps_the_newest_months_that_fit() {
-    let h = on();
-    // 40 categories, each of 3 purchases in each month of 5 years.
-    let count = |n| {
-        format!("WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < {n} - 1)")
-    };
+/// `n` rows of a table `n`, their column `i` from 0.
+fn counted(n: u32) -> String {
+    format!("WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < {n} - 1)")
+}
+
+/// `each` rules, a category to each, and 3 purchases of each in each of `months` months from
+/// `first`, in each of `currencies`.
+fn fill(h: &Home, first: &str, months: u32, each: u32, currencies: &[&str]) {
+    sql(h, "DELETE FROM money_rules");
     sql(
-        &h,
+        h,
         &format!(
             "INSERT INTO money_rules(words, category)
              {} SELECT 'shop' || i, 'category number ' || i FROM n",
-            count(40)
+            counted(each)
         ),
     );
-    sql(
-        &h,
-        &format!(
-            "INSERT INTO money_transactions(account, day, currency, amount, description, matched,
-             layout, imported_ms)
-             {} SELECT 'everyday', date('2021-01-05', '+' || (i / 120) || ' months'), 'NZD', -100,
-             'shop' || (i % 40), 'shop' || (i % 40), 'l', 0 FROM n",
-            count(60 * 120)
-        ),
-    );
-    let mut m = Mcp::start(&h);
-    let mut ask = |args: Value| -> (Vec<String>, Value) {
-        let (text, failed) = m.text("money", args);
-        assert!(!failed && text.len() <= 32_000, "{} bytes", text.len());
-        let said: Value = serde_json::from_str(&text).unwrap();
-        let months = said["months"].as_array().unwrap();
-        for month in months {
-            assert_eq!(month["categories"].as_array().unwrap().len(), 40);
-        }
-        let named = months.iter().map(|m| m["period"].as_str().unwrap().into());
-        (named.collect(), said["older"].clone())
-    };
-    let (months, older) = ask(json!({}));
-    assert_eq!(months.last().unwrap(), "2025-12");
+    for currency in currencies {
+        sql(
+            h,
+            &format!(
+                "INSERT INTO money_transactions(account, day, currency, amount, description,
+                 matched, layout, imported_ms)
+                 {} SELECT 'everyday', date('{first}', '+' || (i / {each} / 3) || ' months'),
+                 '{currency}', -100, 'shop' || (i % {each}), 'shop' || (i % {each}), 'l', 0 FROM n",
+                counted(months * each * 3)
+            ),
+        );
+    }
+}
+
+/// The money tool's reply to `args`, inside the limit of every tool that lists.
+fn totals(h: &Home, args: Value) -> Value {
+    let (text, failed) = Mcp::start(h).text("money", args);
+    assert!(!failed && text.len() <= 32_000, "{} bytes", text.len());
+    serde_json::from_str(&text).unwrap()
+}
+
+/// The months of a reply, each once whatever currencies it is in.
+fn periods(said: &Value) -> Vec<&str> {
+    let mut periods: Vec<&str> = (said["months"].as_array().unwrap().iter())
+        .map(|m| m["period"].as_str().unwrap())
+        .collect();
+    periods.dedup();
+    periods
+}
+
+/// A label that a shell would read otherwise is quoted in the command to type, and that command,
+/// typed, takes the account out.
+#[cfg(unix)]
+#[test]
+fn the_undo_command_works_for_any_label() {
+    let h = on();
+    let label = "-joint's \"$home\" `x`";
+    let out = h
+        .brain()
+        .args(["money", "import"])
+        .arg(fixture("mapped-everyday.csv"))
+        .arg(format!("--account={label}"))
+        .args(["--date", "Date", "--date-format", "d/m/y"])
+        .args(["--amount", "Amount", "--description", "Description"])
+        .args(["--currency", "NZD"])
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    let (_, rest) = said.split_once("brain money remove ").expect(&said);
+    let (typed, _) = rest.split_once(" takes it out").expect(&said);
+    let read = std::process::Command::new("sh")
+        .args(["-c", &format!("printf '%s\n' {typed}")])
+        .output()
+        .unwrap();
+    let arg = String::from_utf8(read.stdout).unwrap();
+    let removed = h.run(&["money", "remove", arg.trim_end()]);
+    assert!(removed.starts_with("money: 5 records removed"), "{removed}");
+}
+
+/// The reply keeps to the limit of every tool that lists: the newest whole months that fit, and
+/// how many older ones it left out, which `from` and `to` then ask for. A month is whole in every
+/// currency it holds, and counts once.
+#[test]
+fn the_reply_keeps_the_newest_months_that_fit() {
+    let h = on();
+    fill(&h, "2021-01-05", 60, 40, &["AUD", "NZD"]);
+    let said = totals(&h, json!({}));
+    let months = periods(&said);
+    assert_eq!(months.last().unwrap(), &"2025-12");
     assert!(months.len() > 3 && months.is_sorted(), "{months:?}");
+    let all = said["months"].as_array().unwrap();
+    assert_eq!(all.len(), 2 * months.len(), "a month in one currency only");
+    for month in all {
+        assert_eq!(month["categories"].as_array().unwrap().len(), 40);
+    }
     let left = 60 - months.len();
-    let older = older.as_str().unwrap();
-    assert!(
-        older.starts_with(&format!("{left} older months")),
-        "{older}"
+    assert_eq!(
+        said["older"],
+        format!("{left} older months did not fit in this reply: ask for them with from and to")
     );
-    assert!(older.contains("from and to"), "{older}");
     // A month asked for that fits says nothing of others.
-    let (months, older) = ask(json!({"from": "2021-01", "to": "2021-02"}));
-    assert_eq!(months, ["2021-01", "2021-02"]);
-    assert_eq!(older, Value::Null);
+    let said = totals(&h, json!({"from": "2021-01", "to": "2021-02"}));
+    assert_eq!(periods(&said), ["2021-01", "2021-02"]);
+    assert_eq!(said["older"], Value::Null);
+}
+
+/// One month left out is said in the singular.
+#[test]
+fn one_older_month_is_one_month() {
+    let h = on();
+    fill(&h, "2025-11-05", 2, 220, &["NZD"]);
+    let said = totals(&h, json!({}));
+    assert_eq!(periods(&said), ["2025-12"]);
+    assert_eq!(
+        said["older"],
+        "1 older month did not fit in this reply: ask for it with from and to"
+    );
+}
+
+/// A month too long for any one reply is named as that, and keeps no other from being given.
+#[test]
+fn a_month_too_long_for_one_reply_is_named() {
+    let h = on();
+    fill(&h, "2025-12-05", 1, 500, &["NZD"]);
+    let few = "INSERT INTO money_transactions(account, day, currency, amount, description, matched,
+               layout, imported_ms) VALUES ('everyday', '2025-11-05', 'NZD', -100, 'x', 'x', 'l', 0)";
+    (0..3).for_each(|_| sql(&h, few));
+    let said = totals(&h, json!({}));
+    assert_eq!(periods(&said), ["2025-11"]);
+    assert_eq!(said["older"], Value::Null);
+    let long =
+        "too long for one reply, so not given: 2025-12; ask for other months with from and to";
+    assert_eq!(said["too_long"], long);
+    let said = totals(&h, json!({"from": "2025-12"}));
+    assert_eq!(said["too_long"], long);
+}
+
+/// A window that ends before it starts is refused with both months, not answered as empty.
+#[test]
+fn a_from_later_than_its_to_is_refused() {
+    let h = on();
+    let args = json!({"from": "2026-05", "to": "2026-03"});
+    let (said, failed) = Mcp::start(&h).text("money", args);
+    assert!(failed, "{said}");
+    assert!(
+        said.contains("2026-05") && said.contains("2026-03"),
+        "{said}"
+    );
+}
+
+/// Money and the assistant turned on before the data folder was a synced one: turning either on
+/// again says so.
+#[cfg(unix)]
+#[test]
+fn a_yes_already_given_says_a_folder_is_synced_now() {
+    let h = on();
+    let synced = h.user.path().join("Dropbox");
+    fs::create_dir(&synced).unwrap();
+    std::os::unix::fs::symlink(h.home.path(), synced.join("brain")).unwrap();
+    for args in [&["money", "on"][..], &["money", "assistant", "on"]] {
+        let out = h
+            .brain()
+            .env("BRAIN_HOME", synced.join("brain"))
+            .args(args)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && said.contains("Dropbox"), "{out:?}");
+    }
 }
 
 /// brain has no command that shows transaction lines yet: neither the tool nor its reply sends

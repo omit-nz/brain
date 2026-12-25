@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::fmt;
 
 use anyhow::{Context, bail};
+use brain_platform::process::shell_word;
 use jiff::civil::Date;
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -182,12 +183,14 @@ pub fn minor_units(cell: &str, decimals: u32) -> Option<i64> {
     {
         return None;
     }
+    // Before the padding, which is as wide as the scale.
+    let scale = 10_i64.checked_pow(decimals)?;
     let width = decimals as usize;
     let fraction: i64 = format!("0{kept:0<width$}").parse().ok()?;
     let value = digits
         .parse::<i64>()
         .ok()?
-        .checked_mul(10_i64.checked_pow(decimals)?)?
+        .checked_mul(scale)?
         .checked_add(fraction)?;
     if value > MOST_MINOR_UNITS {
         return None;
@@ -322,7 +325,7 @@ impl Columns {
 
     /// What the row at `line` is. A date in another format, a cell holding a line break, or an
     /// empty id where the mapping names an id column, refuses the whole file. `trailing` is the
-    /// length every data row of the file has, where they all have one: a bank that ends each row
+    /// length every dated row of the file has, where they all have one: a bank that ends each row
     /// with a comma.
     fn row(
         &self,
@@ -648,19 +651,15 @@ impl Money {
             return Err(Unknown.into());
         };
         let (header_line, header_cells) = &records[at];
-        // A date or an amount cell with a digit and no letter, of any script, holds a value, not a
-        // name: refused, since a kept header outlives its records.
+        // A cell with a digit and no letter, of any script, holds a value, not a name: the row is
+        // refused, since a kept header outlives its records.
         let value = |c: &String| c.contains(char::is_numeric) && !c.contains(char::is_alphabetic);
-        if value(&kept.date)
-            || match &kept.amount {
-                Amount::Signed(c) | Amount::SpendPositive(c) => value(c),
-                Amount::Split { debit, credit } => value(debit) || value(credit),
-            }
-        {
+        if header_cells.iter().any(value) {
             bail!(
-                "line {header_line}: the row holding the columns named is a row of values, not of \
-                 names; the file needs a first row with the names of its columns; nothing was \
-                 kept, the mapping neither"
+                "line {header_line}: the row holding the columns named has a cell of figures and \
+                 no letters, so it reads as a row of values, not of names (a column named by a \
+                 year or a number alone reads so too); the file needs a first row with the names \
+                 of its columns; nothing was kept, the mapping neither"
             );
         }
         // A quote left open in the header joins the rows after it into the header.
@@ -708,10 +707,14 @@ impl Money {
             .iter()
             .filter(|(_, cells)| !cells.iter().all(String::is_empty))
             .collect();
-        let trailing = data
-            .first()
-            .map(|(_, c)| c.len())
-            .filter(|len| data.iter().all(|(_, c)| c.len() == *len));
+        // A summary line, with no digit where its date would be, says nothing of how the bank ends
+        // its rows, here as below.
+        let mut lengths = (data.iter())
+            .filter(|(_, c)| {
+                (c.get(columns.date)).is_some_and(|d| d.contains(|d: char| d.is_ascii_digit()))
+            })
+            .map(|(_, c)| c.len());
+        let trailing = lengths.next().filter(|len| lengths.all(|l| l == *len));
         // The header's own trailing commas count only where no dated row stops short of them: a
         // row that does is from a bank that does not end its rows so, and a longer one is shifted.
         if data.iter().any(|(_, c)| {
@@ -786,7 +789,7 @@ impl Money {
             rows.iter().all(|r| other(r).is_some()) && rows.iter().any(|r| other(r) != Some(r.day))
         };
         let key = |r: &Row| (r.day, r.amount, matched(&r.description));
-        let quoted = format!("\"{account}\"");
+        let (quoted, typed) = (format!("\"{account}\""), shell_word(account));
         if let Some(before) = &before
             && *before != kept
             && self.holds(account, &header)?
@@ -794,7 +797,7 @@ impl Money {
             bail!(
                 "{quoted} already holds records read by another mapping of this layout, so these \
                  would sit beside them; nothing was kept. To read them again another way, remove \
-                 that account first (brain money remove --account {quoted}), which removes \
+                 that account first (brain money remove --account={typed}), which removes \
                  everything it holds, and import its files again"
             );
         }
@@ -816,7 +819,7 @@ impl Money {
                  so its rows would be counted twice; nothing was kept. Import only files whose \
                  days do not overlap the days held from another layout; a day held in part needs \
                  a look against the bank. To start over in one layout, remove the account (brain \
-                 money remove --account {quoted}) and import the new layout's files first, then \
+                 money remove --account={typed}) and import the new layout's files first, then \
                  older files whose days do not overlap them"
             );
         }

@@ -23,6 +23,34 @@ pub fn detach(program: &Path, args: &[&OsStr]) -> io::Result<()> {
     Ok(())
 }
 
+/// `text` as one word for a POSIX shell: in single quotes, each `'` closed, escaped and reopened.
+pub fn posix_word(text: &str) -> String {
+    format!("'{}'", text.replace('\'', r"'\''"))
+}
+
+/// `text` as one word of a command a person types on this system: for PowerShell on Windows, else
+/// for a POSIX shell.
+pub fn shell_word(text: &str) -> String {
+    if cfg!(windows) {
+        powershell_word(text)
+    } else {
+        posix_word(text)
+    }
+}
+
+/// `text` as one word for PowerShell, which ends a single quoted string at a typographic single
+/// quote as at the plain one, and reads any of them doubled as itself.
+fn powershell_word(text: &str) -> String {
+    let mut word = String::from("'");
+    for c in text.chars() {
+        word.push(c);
+        if c == '\'' || ('\u{2018}'..='\u{201B}').contains(&c) {
+            word.push(c);
+        }
+    }
+    word + "'"
+}
+
 /// Runs `program` with `args` in place of this process, so whoever started this one (an AI app
 /// speaking MCP over stdin and stdout) talks to `program` directly. On Unix the process image is
 /// replaced; elsewhere `program` runs as a child and this process exits with its code. Returns
@@ -191,5 +219,23 @@ mod tool_tests {
             .unwrap();
         assert!(status.success());
         assert!(std::fs::read_to_string(said).unwrap().contains("mcp add"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_word_is_quoted_for_each_shell() {
+        let label = "ana\u{2019}s $home 'x'";
+        assert_eq!(posix_word(label), "'ana\u{2019}s $home '\\''x'\\'''");
+        assert_eq!(powershell_word(label), "'ana\u{2019}\u{2019}s $home ''x'''");
+        let here = if cfg!(windows) {
+            powershell_word(label)
+        } else {
+            posix_word(label)
+        };
+        assert_eq!(shell_word(label), here);
     }
 }

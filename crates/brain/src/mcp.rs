@@ -34,7 +34,8 @@ use brain_note::{Kind, Vault};
 use brain_platform::clock::Clock;
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::{FileStamp, Privacy, create_dir_private, file_stamp, write_atomic};
-use brain_platform::{process, service};
+use brain_platform::process::{self, posix_word};
+use brain_platform::service;
 use brain_report::{Door, Event};
 use brain_work::Work;
 use brain_work::open::{NodeView, OpenList, OpenNode, UNANSWERED, closed_by, open_for, unanswered};
@@ -397,11 +398,6 @@ fn undeleted(exe: PathBuf) -> PathBuf {
         Some(p) => PathBuf::from(p),
         None => exe,
     }
-}
-
-/// `text` as one word for a POSIX shell: in single quotes, each `'` closed, escaped and reopened.
-fn quote(text: &str) -> String {
-    format!("'{}'", text.replace('\'', r"'\''"))
 }
 
 /// `posts` fenced, each marked with the one of them that supersedes it.
@@ -2056,7 +2052,7 @@ impl Server {
     }
 
     #[tool(
-        description = "This person's money, from the bank exports they imported on this computer: per whole calendar month and currency, money in, money out and how many transactions, each by category, in integer minor units of the currency. Call it when they ask what came in, what went out, or where it went. It answers whole months only, never a window of days or weeks. It gives totals and counts only, never a transaction line or a description: brain shows no transaction lines yet; they are in the person's own bank export. A month of fewer than 3 transactions is left out, named in left_out, and categories of fewer are folded into other; a month or category may give only the net and the count, where money in or out alone would stand for fewer than 3. A long answer keeps the newest months that fit and says in older how many it left out: ask for those with from and to. Uncategorised is what no rule of theirs placed. A transfer between the person's own accounts counts as money in and out until a rule of theirs marks it; transfers counts the marked ones. Listed only while the person has turned money on and said yes to their assistant reading its totals.",
+        description = "This person's money, from the bank exports they imported on this computer: per whole calendar month and currency, money in, money out and how many transactions, each by category, in integer minor units of the currency. Call it when they ask what came in, what went out, or where it went. It answers whole months only, never a window of days or weeks. It gives totals and counts only, never a transaction line or a description: brain shows no transaction lines yet; they are in the person's own bank export. A month of fewer than 3 transactions is left out, named in left_out, and categories of fewer are folded into other; a month or category may give only the net and the count, where money in or out alone would stand for fewer than 3. A long answer keeps the newest months that fit and says in older how many it left out: ask for those with from and to. A month too long for any one answer is named in too_long. Uncategorised is what no rule of theirs placed. A transfer between the person's own accounts counts as money in and out until a rule of theirs marks it; transfers counts the marked ones. Listed only while the person has turned money on and said yes to their assistant reading its totals.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -2448,13 +2444,13 @@ fn newer_message(e: &anyhow::Error) -> Option<String> {
 fn watch_command(name: &str, reader: &str, named: bool) -> anyhow::Result<String> {
     let exe = undeleted(std::env::current_exe()?);
     let home = std::env::var_os("BRAIN_HOME")
-        .map(|h| format!("BRAIN_HOME={} ", quote(&h.to_string_lossy())))
+        .map(|h| format!("BRAIN_HOME={} ", posix_word(&h.to_string_lossy())))
         .unwrap_or_default();
     Ok(format!(
         "{home}{} room watch --room={} --as={}{}",
-        quote(&exe.to_string_lossy()),
-        quote(name),
-        quote(reader),
+        posix_word(&exe.to_string_lossy()),
+        posix_word(name),
+        posix_word(reader),
         if named { " --named" } else { "" }
     ))
 }
