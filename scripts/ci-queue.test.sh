@@ -4,6 +4,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ci=${CI_YML:-.github/workflows/ci.yml}
+history=${HISTORY_YML:-.github/workflows/gitleaks-history.yml}
 
 grep -qx '  pull_request:' "$ci" || { echo "ci.yml does not run on pull_request" >&2; exit 1; }
 grep -qx '  merge_group:' "$ci" || { echo "ci.yml does not run on merge_group" >&2; exit 1; }
@@ -12,10 +13,11 @@ grep -qx '  merge_group:' "$ci" || { echo "ci.yml does not run on merge_group" >
 # shellcheck disable=SC2016  # the ${{ }} is the workflow's, not the shell's
 grep -qF 'group: ci-${{ github.event_name }}-${{ github.ref }}' "$ci" || { echo "the ci concurrency group does not name the event" >&2; exit 1; }
 
-# section <top> <key>: the lines under that key of that top-level mapping. A key at two spaces or fewer
+# section <top> <key> [<file>]: the lines under that key of that top-level mapping, of ci.yml unless another
+# file is named. A key at two spaces or fewer
 # ends them, however its line goes on. Comments are dropped.
 section() {
-  awk -v top="$1:" -v key="  $2:" '{sub(/(^| +)#.*/, "")} /^[^ #]/{at=$0} /^ ? ?[^ #]/{on = at == top && $0 == key; next} on' "$ci"
+  awk -v top="$1:" -v key="  $2:" '{sub(/(^| +)#.*/, "")} /^[^ #]/{at=$0} /^ ? ?[^ #]/{on = at == top && $0 == key; next} on' "${3:-$ci}"
 }
 
 # A draft runs Linux alone, and marking it ready is the event that runs the rest.
@@ -133,6 +135,30 @@ if [ "$(grep -cE "^    [\"']?if[\"']? *:" "$ci")" != 4 ]; then
   exit 1
 fi
 
+# scans <file> <line>...: that workflow's gitleaks job carries each line, and no step of it can be skipped or
+# fail unseen. Both workflows scan through gitleaks.sh, which fetches the one pinned release.
+scans() {
+  local file=$1 body line
+  shift
+  body=$(section jobs gitleaks "$file")
+  for line in '          fetch-depth: 0' "$@"; do
+    grep -qxF "$line" <<<"$body" || { echo "the gitleaks job of $file does not say: $line" >&2; exit 1; }
+  done
+  if grep -vxF "$gitleaks_if" <<<"$body" | grep -E "^ +(- )?[\"']?(if|continue-on-error)[\"']? *:"; then
+    echo "the gitleaks job of $file can pass without a scan" >&2
+    exit 1
+  fi
+}
+# shellcheck disable=SC2016
+scans "$ci" '          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}' \
+  '          HEAD: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}' \
+  '        run: scripts/gitleaks.sh "$BASE" "$HEAD"'
+scans "$history" '      - run: scripts/gitleaks.sh'
+grep -qxF '    branches: [main]' <<<"$(section on push "$history")" \
+  || { echo "the whole history is not scanned on a push to main" >&2; exit 1; }
+grep -qE "^    - cron: '[0-9]+ [0-9]+ \* \* \*'$" <<<"$(section on schedule "$history")" \
+  || { echo "the whole history is not scanned nightly" >&2; exit 1; }
+
 for job in test pkg wasm semver scripts repo gitleaks; do
   grep -qx "  $job:" "$ci" || { echo "ci.yml has no job $job" >&2; exit 1; }
 done
@@ -230,11 +256,40 @@ if [ -z "${CI_YML:-}" ]; then
     's/^    branches: \[main\]$/    branches: ["**"]/; s/^  wasm:$/  push:\
     branches: [main]\
   wasm:/' \
-    "s/^    if: github.event_name != 'push'$/    if: github.event_name == 'pull_request'/"; do
+    "s/^    if: github.event_name != 'push'$/    if: github.event_name == 'pull_request'/" \
+    's/^      - name: gitleaks$/&\
+        if: false/' \
+    's/^      - name: gitleaks$/&\
+        continue-on-error: true/' \
+    's/^          fetch-depth: 0$/          fetch-depth: 2/' \
+    's/^          BASE: .*merge_group.base_sha }}$/          BASE: ${{ github.event.merge_group.base_sha }}/' \
+    's/^          BASE: .*merge_group.base_sha }}$/          BASE: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}/' \
+    's/^          HEAD: .*merge_group.head_sha }}$/          HEAD: ${{ github.event.pull_request.head.sha }}/' \
+    's/^        run: scripts\/gitleaks.sh .*/& || true/'; do
     sed "$skips" "$ci" >"$planted"
     ! cmp -s "$ci" "$planted" || { echo "nothing to plant on: $skips" >&2; exit 1; }
     if CI_YML="$planted" bash scripts/ci-queue.test.sh >/dev/null 2>&1; then
       echo "a planted fault passes: $skips" >&2
+      exit 1
+    fi
+  done
+  # The same for the workflow that scans the whole history.
+  # shellcheck disable=SC2016  # sed programs
+  for skips in 's/^    branches: \[main\]$/    branches: [release]/' \
+    '/^  push:$/,/branches/d' \
+    '/^  schedule:$/,/cron/d' \
+    's/^          fetch-depth: 0$/          fetch-depth: 50/' \
+    's/^      - run: scripts\/gitleaks.sh$/& HEAD~1 HEAD/' \
+    's/^      - run: scripts\/gitleaks.sh$/&\
+        if: false/' \
+    's/^      - run: scripts\/gitleaks.sh$/&\
+        continue-on-error: true/' \
+    's/^  gitleaks:$/&\
+    if: false/'; do
+    sed "$skips" "$history" >"$planted"
+    ! cmp -s "$history" "$planted" || { echo "nothing to plant on: $skips" >&2; exit 1; }
+    if CI_YML="$ci" HISTORY_YML="$planted" bash scripts/ci-queue.test.sh >/dev/null 2>&1; then
+      echo "a planted fault in the history scan passes: $skips" >&2
       exit 1
     fi
   done
