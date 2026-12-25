@@ -16,27 +16,26 @@ refuse() {
   exit 1
 }
 
-# What git log shows of each commit. A merge commit is compared with its first parent, so what the merge
-# itself changed is read, however many parents it has. --text reads a file git would call binary.
-shown="--diff-merges=first-parent --text"
-commits="--full-history --all"
-if [ $# -gt 0 ]; then
-  if [ $# != 2 ] || [ -z "$1" ] || [ -z "$2" ]; then
-    echo "usage: gitleaks.sh [<base> <head>]" >&2
-    exit 2
-  fi
-  commits="$1..$2"
+if [ $# -gt 0 ] && { [ $# != 2 ] || [ -z "$1" ] || [ -z "$2" ]; }; then
+  echo "usage: gitleaks.sh [<base> <head>]" >&2
+  exit 2
 fi
+shallow=$(git rev-parse --is-shallow-repository) || refuse "not a git repository here"
+[ "$shallow" = false ] || refuse "the checkout is shallow, so commits are missing from it"
 
-[ "$(git rev-parse --is-shallow-repository)" = false ] || refuse "the checkout is shallow, so commits are missing from it"
+# commit <revision>: its full id, since gitleaks splits what git log is asked for at each space. A base
+# that was force pushed away is on no branch, so the checkout does not bring it.
+commit() {
+  git rev-parse --verify -q --end-of-options "$1^{commit}" || refuse "the checkout holds no commit $1"
+}
+commits=--all
 if [ $# -gt 0 ]; then
-  # A base that was force pushed away is on no branch, so the checkout does not bring it.
-  for commit in "$1" "$2"; do
-    git cat-file -e "$commit^{commit}" 2>/dev/null || refuse "the checkout holds no commit $commit"
-  done
-  count=$(git rev-list --count "$1..$2")
-  [ "$count" != 0 ] || refuse "nothing to scan in $1..$2"
+  base=$(commit "$1")
+  head=$(commit "$2")
+  commits="$base..$head"
 fi
+count=$(git rev-list --count "$commits")
+[ "$count" != 0 ] || refuse "nothing to scan in $commits"
 
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
@@ -44,10 +43,19 @@ if [ -z "${GITLEAKS:-}" ]; then
   GITLEAKS=$("$(dirname "$0")/fetch-gitleaks.sh" "$stage")
 fi
 
+# scan <git log options>: --text reads a file git would call binary.
 found=0
-"$GITLEAKS" git --redact --no-banner --no-color --ignore-gitleaks-allow --log-opts="$shown $commits" . 2>"$stage/log" || found=$?
-cat "$stage/log" >&2
-if grep -q ' ERR ' "$stage/log"; then
-  refuse "git could not read every commit it was asked for"
-fi
+scan() {
+  "$GITLEAKS" git --redact --no-banner --no-color --ignore-gitleaks-allow --log-opts="$1 --text --full-history $commits" . 2>"$stage/log" || found=$?
+  cat "$stage/log" >&2
+  if grep -q ' ERR ' "$stage/log"; then
+    refuse "git could not read every commit it was asked for"
+  fi
+}
+# A merge commit is compared with git's own merge of its parents, so only what the merge itself changed is
+# read, not again what it brings in. A conflict settled by keeping one side's lines shows nothing: a leak
+# in them is reported at the commit that added it, which a range may leave out and the whole history does
+# not. git cannot do this for a merge of more than two, which is compared with its first parent.
+scan "--max-parents=2 --diff-merges=remerge"
+scan "--min-parents=3 --diff-merges=first-parent"
 exit "$found"

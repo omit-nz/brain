@@ -135,25 +135,26 @@ if [ "$(grep -cE "^    [\"']?if[\"']? *:" "$ci")" != 4 ]; then
   exit 1
 fi
 
-# scans <file> <line>...: that workflow's gitleaks job carries each line, and no step of it can be skipped or
-# fail unseen. Both workflows scan through gitleaks.sh, which fetches the one pinned release.
+# scans <file> <condition> <line>...: that workflow's gitleaks job carries each line, and neither it nor a
+# step of it can be skipped, but by that one condition line (empty for none), or fail unseen. Both
+# workflows scan through gitleaks.sh, which fetches the one pinned release.
 scans() {
-  local file=$1 body line
-  shift
+  local file=$1 allowed=$2 body line
+  shift 2
   body=$(section jobs gitleaks "$file")
   for line in '          fetch-depth: 0' "$@"; do
     grep -qxF "$line" <<<"$body" || { echo "the gitleaks job of $file does not say: $line" >&2; exit 1; }
   done
-  if grep -vxF "$gitleaks_if" <<<"$body" | grep -E "^ +(- )?[\"']?(if|continue-on-error)[\"']? *:"; then
+  if grep -vxF "$allowed" <<<"$body" | grep -E "^ +(- )?[\"']?(if|continue-on-error)[\"']? *:"; then
     echo "the gitleaks job of $file can pass without a scan" >&2
     exit 1
   fi
 }
 # shellcheck disable=SC2016
-scans "$ci" '          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}' \
+scans "$ci" "$gitleaks_if" '          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}' \
   '          HEAD: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}' \
   '        run: scripts/gitleaks.sh "$BASE" "$HEAD"'
-scans "$history" '      - run: scripts/gitleaks.sh'
+scans "$history" '' '      - run: scripts/gitleaks.sh'
 # gitleaks.sh runs the scanner GITLEAKS names, so neither workflow names it or any setting of gitleaks's
 # own, at any level, and no step of the gitleaks job sets the environment of the next. Whole lines are
 # read, comments too.
@@ -173,6 +174,12 @@ done
   || { echo "the whole history is not scanned on every push to main" >&2; exit 1; }
 grep -qE "^    - cron: '[0-9]+ [0-9]+ \* \* \*'$" <<<"$(section on schedule "$history")" \
   || { echo "the whole history is not scanned nightly" >&2; exit 1; }
+grep -qx '  workflow_dispatch:' "$history" || { echo "the whole history cannot be scanned on demand" >&2; exit 1; }
+# A newer push does not stop a scan already running, or a busy main would never finish one.
+# shellcheck disable=SC2016
+for line in '  group: gitleaks-history-${{ github.ref }}' '  cancel-in-progress: false'; do
+  grep -qxF "$line" "$history" || { echo "history scans overlap, or a push stops one that is running: $line" >&2; exit 1; }
+done
 
 for job in test pkg wasm semver scripts repo gitleaks; do
   grep -qx "  $job:" "$ci" || { echo "ci.yml has no job $job" >&2; exit 1; }
@@ -316,6 +323,11 @@ if [ -z "${CI_YML:-}" ]; then
         continue-on-error: true/' \
     's/^  gitleaks:$/&\
     if: false/' \
+    "s/^  gitleaks:\$/&\\
+    if: github.event_name != 'push'/" \
+    '/^  workflow_dispatch:$/d' \
+    '/^concurrency:$/,/cancel-in-progress/d' \
+    's/^  cancel-in-progress: false$/  cancel-in-progress: true/' \
     's/^      - run: scripts\/gitleaks.sh$/&\
         env:\
           GITLEAKS: planted/' \

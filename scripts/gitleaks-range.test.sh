@@ -112,6 +112,7 @@ refuses "a base the checkout does not hold" "no commit $gone" "$gone" "$leak"
 refuses "a head the checkout does not hold" "no commit $gone" "$base" "$gone"
 refuses "a base of zeros" "no commit 0000" "${gone//1/0}" "$leak"
 refuses "a git option for a base" "no commit --max-count=0" "--max-count=0 $base" "$leak"
+refuses "a base git reads as an option" "no commit --all" "--all" "$leak"
 refuses "an empty base" usage "" "$leak"
 refuses "an empty head" usage "$base" ""
 refuses "an empty base and head" usage "" ""
@@ -157,6 +158,24 @@ octopus=$(git commit-tree -p "$other" -p "$side" -p "$clean" -m "merge of three"
 git reset -q --hard
 both "a leak only a merge of three adds fails" leak "$base" "$octopus"
 
+# A branch brought up to date with main: the leak main holds is not the branch's own.
+git checkout -q --detach "$clean"
+git merge -q --no-edit "$leak"
+check "a leak main brought in by a clean merge is outside the range" 0 "$leak" "$(git rev-parse HEAD)"
+
+# A finding in .gitleaksignore is named by its own commit, and a merge does not report it again.
+git checkout -q --detach "$clean"
+echo "$leak:id.pem:private-key:1" >.gitleaksignore
+git add .gitleaksignore
+git commit -qm "allow one finding"
+git merge -q --no-edit "$leak"
+both "an allowed finding stays allowed when a merge brings it in" 0 "$base" "$(git rev-parse HEAD)"
+
+# A branch that parted while main held a leak, and keeps it in a merge with the main that took it out.
+git checkout -q --detach "$leak"
+git merge -q -s ours --no-edit "$several"
+check "a leak a merge puts back fails" leak "$several" "$(git rev-parse HEAD)"
+
 # A file git shows no diff of, by its attributes or by its bytes, is read all the same.
 git checkout -q --detach "$base"
 echo '*.pem -diff' >.gitattributes
@@ -198,11 +217,15 @@ git checkout -q --orphan rewritten "$base"
 git commit -qm "base, rewritten"
 check "a leak on a head that parted from the base fails" leak "$(git rev-parse HEAD)" "$leak"
 
+# A revision git takes as one commit reaches git log as that commit, never as a commit and an option.
+check "a head with an option in its name is scanned" leak "$base" "$leak^{/leak|leak} --grep=none}"
+
 # A fork's head is on no branch: checkout brings it as a parent of the pull request's merge commit.
 git checkout -q --detach "$base"
 git merge -q --no-ff --no-edit "$leak"
 git update-ref refs/pull/1/merge HEAD
 git checkout -q main
+cp -R "$repo" "$work/broken"
 git branch -qD leaky
 git clone -q "file://$repo" "$work/fork"
 cd "$work/fork"
@@ -215,8 +238,15 @@ cd "$work/shallow"
 refuses "a shallow checkout, for the whole history" shallow
 refuses "a shallow checkout, for a range" shallow "$clean" "$clean"
 
+# Nor is a folder with no repository, or a repository with no commit.
+mkdir "$work/plain"
+cd "$work/plain"
+refuses "a folder that is no repository" "not a git repository here"
+git init -q "$work/empty"
+cd "$work/empty"
+refuses "a repository with no commits" "nothing to scan"
+
 # git failing part way, whatever the reason, is not a pass.
-cp -R "$repo" "$work/broken"
 cd "$work/broken"
 blob=$(git rev-parse "$several:readme.txt")
 rm -f ".git/objects/${blob:0:2}/${blob:2}"
@@ -239,7 +269,7 @@ cd "$repo"
 (
   unset GITLEAKS
   PATH="$work/stub:$PATH"
-  refuses "an archive that is not the pinned one" "did NOT match" "$base" "$clean"
+  refuses "an archive that is not the pinned one" "gitleaks.tgz has SHA-256" "$base" "$clean"
   exit "$failed"
 ) || failed=1
 if [ -e "$work/ran" ]; then

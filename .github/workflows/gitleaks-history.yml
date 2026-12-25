@@ -1,7 +1,8 @@
 name: gitleaks-history
 
 # Every commit on every branch the checkout fetches. ci.yml's gitleaks job scans a pull request's own
-# commits; this keeps the whole history covered, on each push to main and nightly.
+# commits; this keeps the whole history covered, on each push to
+# main, nightly and on demand.
 #
 # Nothing in this repository watches for a red run: it blocks no merge and opens no issue. A push run
 # belongs to the merge queue's bot, so GitHub tells no person of it; of a nightly run it tells at most
@@ -11,9 +12,15 @@ on:
     branches: [main]
   schedule:
     - cron: '37 14 * * *'
+  workflow_dispatch:
 
 permissions:
   contents: read
+
+# One scan at a time. A run that waits gives way to a newer one, which reads the same commits and more.
+concurrency:
+  group: gitleaks-history-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   gitleaks:
