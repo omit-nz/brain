@@ -73,8 +73,8 @@ impl Hidden {
 }
 
 /// Whether the file at `at` says `no-ai`, or may: one that is there and cannot be read is held
-/// back, and so is one that is not UTF-8, whose tag may be spelled another way; so are a link to
-/// nothing, a pipe or a device, and a file larger than a note may be, none of which is read to
+/// back, and so is one that is not UTF-8, whose tag may be spelled another way; so is a file larger
+/// than a note may be, and so are a link to nothing, a pipe or a device, none of which is read to
 /// find out. Nothing at `at` holds no words, so it is not, and nor is a folder.
 pub fn file_tagged(at: &Path) -> bool {
     if std::fs::symlink_metadata(at).is_err_and(|e| e.kind() == ErrorKind::NotFound) {
@@ -86,11 +86,11 @@ pub fn file_tagged(at: &Path) -> bool {
     if meta.is_dir() {
         return false;
     }
-    if !meta.is_file() || meta.len() > MAX_NOTE_BYTES {
+    if !meta.is_file() {
         return true;
     }
     let mut bytes = Vec::new();
-    // Bounded, since a file may grow once its size is read.
+    // One byte past the most a note may hold, which tells a larger file without reading it all.
     let read = std::fs::File::open(at)
         .and_then(|file| file.take(MAX_NOTE_BYTES + 1).read_to_end(&mut bytes));
     read.is_err()

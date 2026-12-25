@@ -268,7 +268,12 @@ fn what_cannot_be_read_as_a_note_is_held_back_unread() {
     fs::write(at("bytes.md"), [0xff, 0xfe, b'a', 0]).unwrap();
     symlink(at("plain.md"), at("to-plain.md")).unwrap();
     fs::create_dir(at("folder")).unwrap();
+    // A file that cannot be opened; root opens any, so there it says nothing.
+    fs::write(at("locked.md"), "words\n").unwrap();
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o000);
+    fs::set_permissions(at("locked.md"), mode).unwrap();
     for (name, held) in [
+        ("locked.md", fs::File::open(at("locked.md")).is_err()),
         ("to-nothing.md", true),
         ("loop.md", true),
         ("pipe.md", true),
