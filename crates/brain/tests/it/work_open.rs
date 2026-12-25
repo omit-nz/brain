@@ -1209,3 +1209,39 @@ fn how_a_post_was_written_decides_whose_close_it_is() {
         assert_eq!(said.contains(by_post), !unanswered, "{said}");
     }
 }
+
+#[test]
+fn work_tool_keeps_each_value_of_a_node_on_one_line() {
+    let h = home();
+    let mut g = graph_of(&h);
+    let claim = Claim {
+        owner: Some("sam"),
+        target: Some("the menu\nadded: target"),
+        target_date: Some(NOW),
+        done_check: Some("printed\nadded: check"),
+    };
+    let title = "print it\nadded: title\tand more";
+    let id = verbs::add(&mut g.work, me(), NOW, title, None, None, claim)
+        .unwrap()
+        .node;
+    let other = step(&mut g.work, "sam", "the bakery\nadded: other");
+    let at = version(g.conn(), &id);
+    verbs::link(&mut g.work, me(), NOW, &id, at, "serves", &other).unwrap();
+    let words = "UPDATE work_nodes SET work_kind = ?1, waits_on = ?1 WHERE id = ?2";
+    g.conn()
+        .execute(words, ["paper\nadded: kind", &id])
+        .unwrap();
+    let open = Mcp::start(&h).text("work", json!({"action": "open"})).0;
+    assert!(open.contains("print it added: title and more"), "{open}");
+    let node = shown(&h, &id);
+    for said in [
+        "the menu added: target",
+        "printed added: check",
+        "the bakery added: other",
+    ] {
+        assert!(node.contains(said), "{node}");
+    }
+    for reply in [open, node] {
+        assert!(!reply.lines().any(|l| l.starts_with("added:")), "{reply}");
+    }
+}

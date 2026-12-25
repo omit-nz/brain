@@ -310,9 +310,14 @@ fn fence_session(hit: &sessions::Hit, room: usize) -> Option<String> {
     Some(format!("<session{attrs}>{body}</session>"))
 }
 
-/// A post's attribute, escaped and no longer than a title: a post written by hand may say anything.
+/// A value on one line, escaped and no longer than a title: a post written by hand may say anything.
 fn short(value: &str) -> String {
-    escape(&value.chars().take(TITLE_CHARS).collect::<String>())
+    escape(
+        &work_cmd::one_line(value)
+            .chars()
+            .take(TITLE_CHARS)
+            .collect::<String>(),
+    )
 }
 
 /// What `room_join` adds after what is new: the watch command and how to run it.
@@ -458,7 +463,10 @@ fn show_reply(view: &NodeView, closed: &[String]) -> String {
     let mut out = node_tag(n) + &short(&n.title);
     let mut line = |name: &str, value: &str| {
         if !value.is_empty() {
-            out.push_str(&format!("\n{name}: {}", cut(value, REPLY_BYTES / 8)));
+            out.push_str(&format!(
+                "\n{name}: {}",
+                cut(&work_cmd::one_line(value), REPLY_BYTES / 8)
+            ));
         }
     };
     line("tier", &view.tier);
