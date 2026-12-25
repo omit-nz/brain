@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # Scans the git history of the checkout in the current directory for secrets.
 #
-# Usage: gitleaks.sh [<base> <head>]
-# With no range, every commit the checkout holds, on every branch it fetched. With one, only the
+# Usage: gitleaks.sh [<base> <head> [<pushed>]]
+# With no range, every commit the checkout holds, on every branch it fetched, but not a stash: it is on no
+# branch, and one with untracked files is a commit of three parents. With one, only the
 # commits base..head: a pull request's own, so a leak pushed on another branch does not fail it.
+# <pushed> is the full id head must be: a merge checked out late can lack the newest commits.
 #
 # gitleaks exits 0 when git cannot read what it was asked for, and when there was nothing to scan. Here
 # both fail, as does a checkout without its whole history.
@@ -16,8 +18,8 @@ refuse() {
   exit 1
 }
 
-if [ $# -gt 0 ] && { [ $# != 2 ] || [ -z "$1" ] || [ -z "$2" ]; }; then
-  echo "usage: gitleaks.sh [<base> <head>]" >&2
+if [ $# -gt 0 ] && { [ $# -lt 2 ] || [ $# -gt 3 ] || [ -z "$1" ] || [ -z "$2" ] || [ -z "${3-unset}" ]; }; then
+  echo "usage: gitleaks.sh [<base> <head> [<pushed>]]" >&2
   exit 2
 fi
 shallow=$(git rev-parse --is-shallow-repository) || refuse "not a git repository here"
@@ -28,14 +30,15 @@ shallow=$(git rev-parse --is-shallow-repository) || refuse "not a git repository
 commit() {
   git rev-parse --verify -q --end-of-options "$1^{commit}" || refuse "the checkout holds no commit $1"
 }
-commits=--all
+commits=(--exclude=refs/stash --all)
 if [ $# -gt 0 ]; then
   base=$(commit "$1")
   head=$(commit "$2")
-  commits="$base..$head"
+  [ "${3:-$head}" = "$head" ] || refuse "the head checked out is $head, not $3 as pushed"
+  commits=("$base..$head")
 fi
-count=$(git rev-list --count "$commits")
-[ "$count" != 0 ] || refuse "nothing to scan in $commits"
+count=$(git rev-list --count "${commits[@]}")
+[ "$count" != 0 ] || refuse "nothing to scan in ${commits[*]}"
 
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
@@ -52,13 +55,13 @@ fi
 # --text reads a file git would call binary. The top folder is named because .gitleaksignore is read there.
 found=0
 "$GITLEAKS" git --redact --no-banner --no-color --ignore-gitleaks-allow \
-  --log-opts="--diff-merges=remerge --topo-order --text --full-history $commits" \
+  --log-opts="--diff-merges=remerge --topo-order --text --full-history ${commits[*]}" \
   "$(git rev-parse --show-toplevel)" 2>"$stage/log" || found=$?
 cat "$stage/log" >&2
 if grep -q ' ERR ' "$stage/log"; then
   refuse "git could not read every commit it was asked for"
 fi
 # git makes no such merge of three or more, so what one of those changes itself was not read.
-[ "$(git rev-list --count --min-parents=3 "$commits")" = 0 ] \
+[ "$(git rev-list --count --min-parents=3 "${commits[@]}")" = 0 ] \
   || refuse "a merge of more than two parents cannot be read: merge them two at a time"
 exit "$found"

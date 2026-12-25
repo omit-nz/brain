@@ -158,7 +158,8 @@ scans() {
 # shellcheck disable=SC2016
 scans "$ci" "$gitleaks_if" "          BASE: \${{ github.event.merge_group.base_sha || 'HEAD^1' }}" \
   "          HEAD: \${{ github.event.merge_group.head_sha || 'HEAD^2' }}" \
-  '        run: scripts/gitleaks.sh "$BASE" "$HEAD"'
+  "          PUSHED: \${{ github.event.merge_group.head_sha || github.event.pull_request.head.sha }}" \
+  '        run: scripts/gitleaks.sh "$BASE" "$HEAD" "$PUSHED"'
 scans "$history" '' '      - run: scripts/gitleaks.sh'
 # gitleaks.sh runs the scanner GITLEAKS names, so neither workflow names it or any setting of gitleaks's
 # own, at any level, and no step of the gitleaks job sets the environment of the next. Whole lines are
@@ -293,6 +294,8 @@ if [ -z "${CI_YML:-}${HISTORY_YML:-}" ]; then
     's/^          BASE: .*merge_group.base_sha .*/          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}/' \
     's/^          BASE: .*merge_group.base_sha .*/          BASE: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}/' \
     's/^          HEAD: .*merge_group.head_sha .*/          HEAD: ${{ github.event.pull_request.head.sha }}/' \
+    's/^          PUSHED: .*/          PUSHED: HEAD^2/' \
+    's/^\(        run: scripts\/gitleaks.sh .*\) "$PUSHED"$/\1/' \
     's/^        run: scripts\/gitleaks.sh .*/& || true/' \
     's/^          BASE: .*merge_group.base_sha .*/&\
           GITLEAKS: planted/' \

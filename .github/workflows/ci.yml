@@ -314,8 +314,10 @@ jobs:
           fetch-depth: 0
       - name: gitleaks
         # A pull request is checked out merged into its base, so the two are that merge's parents. The base
-        # its event names can be older, and main's own commits would then be in the range.
+        # its event names can be older, and main's own commits would then be in the range. The merge can be
+        # older than the push, so its head must be the one the event names.
         env:
           BASE: ${{ github.event.merge_group.base_sha || 'HEAD^1' }}
           HEAD: ${{ github.event.merge_group.head_sha || 'HEAD^2' }}
-        run: scripts/gitleaks.sh "$BASE" "$HEAD"
+          PUSHED: ${{ github.event.merge_group.head_sha || github.event.pull_request.head.sha }}
+        run: scripts/gitleaks.sh "$BASE" "$HEAD" "$PUSHED"

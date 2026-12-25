@@ -255,6 +255,19 @@ cd "$work/fork"
 git fetch -q origin +refs/pull/1/merge:refs/remotes/pull/1/merge
 check "a leak in a fork's pull request fails" leak "$base" "$leak"
 
+# The merge checked out can be older than the push it is scanned for: the head it holds must be the one named.
+check "the head the event names passes" 0 "$base" "$clean" "$clean"
+refuses "a merge older than the head pushed" "not $several" "$base" "$leak" "$several"
+refuses "an empty head to compare with" usage "$base" "$clean" ""
+
+# A stash is on no branch. One with untracked files is a commit of three parents.
+git clone -q --single-branch --branch clean "file://$repo" "$work/stashed"
+cd "$work/stashed"
+echo edit >>readme.txt
+fake_key >id.pem
+git -c user.name=test -c user.email=test@example.invalid stash push -q --include-untracked
+check "a stash is outside the whole history" 0
+
 # A checkout without its history is not the whole of it.
 git clone -q --depth 1 --branch clean "file://$repo" "$work/shallow"
 cd "$work/shallow"
