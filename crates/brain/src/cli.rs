@@ -2190,6 +2190,7 @@ fn launchctl() -> anyhow::Result<Launchctl> {
         program: std::env::var_os("BRAIN_LAUNCHCTL")
             .map_or_else(|| PathBuf::from("/bin/launchctl"), PathBuf::from),
         home: std::env::home_dir().context("no home folder for the launch agent")?,
+        account_home: service::account_home(),
         brain_home: std::env::var_os("BRAIN_HOME").map(PathBuf::from),
     })
 }

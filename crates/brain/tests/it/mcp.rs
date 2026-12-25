@@ -1579,36 +1579,36 @@ fn a_launchctl_refusal_is_said_and_not_retried() {
     assert!(said.contains("do not offer it again"), "{said}");
 }
 
-/// Both refusals of another brain's daemon: the one launchd loaded, and the login item in this
-/// home's own folder.
+/// Both refusals: a home folder that is not the account's own, and a login item that is another
+/// brain's.
 #[cfg(target_os = "macos")]
 #[test]
-fn a_yes_refused_for_another_brain_says_why_and_how_to_go_on() {
-    let item = "Library/LaunchAgents/nz.omit.brain.plist";
-    let theirs = tempfile::tempdir().unwrap();
-    for loaded in [true, false] {
+fn a_yes_for_a_daemon_that_is_not_this_brains_says_so_and_no_more() {
+    let account = tempfile::tempdir().unwrap();
+    for throwaway in [true, false] {
         let (h, stub) = installed(&[("a.md", "mailbox\n")]);
-        let file = if loaded { theirs.path() } else { h.user.path() }.join(item);
-        fs::create_dir_all(file.parent().unwrap()).unwrap();
-        fs::write(&file, "theirs").unwrap();
-        if loaded {
-            stub.loaded_from(&file);
+        let mut env = with_stub(&stub);
+        if throwaway {
+            env.push((
+                "BRAIN_TEST_ACCOUNT_HOME",
+                account.path().display().to_string(),
+            ));
+        } else {
+            let agents = h.user.path().join("Library/LaunchAgents");
+            fs::create_dir_all(&agents).unwrap();
+            fs::write(agents.join("nz.omit.brain.plist"), "theirs").unwrap();
         }
-        let env = with_stub(&stub);
         let mut m = server(&h, &env);
         let (text, err) = m.text("turn_updating_on", json!({"agreed": true}));
         assert!(err, "{text}");
-        assert!(text.contains("belongs to another brain"), "{text}");
-        assert!(text.contains("`brain daemon` in a terminal"), "{text}");
-        assert!(!text.contains(".plist"), "{text}");
-        for home in [theirs.path(), h.user.path()] {
-            assert!(!text.contains(home.to_str().unwrap()), "{text}");
-        }
+        assert!(text.contains("not this brain's to turn on"), "{text}");
         assert!(
-            stub.calls().iter().all(|c| c.starts_with("print ")),
-            "{:?}",
-            stub.calls()
+            text.ends_with("do not try again unless they ask."),
+            "{text}"
         );
+        // No command, which would be false in a new terminal, and no path.
+        assert!(!text.contains('`') && !text.contains('/'), "{text}");
+        assert!(stub.calls().is_empty(), "{:?}", stub.calls());
     }
 }
 
