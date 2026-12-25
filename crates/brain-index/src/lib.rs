@@ -40,6 +40,7 @@ use std::time::Duration;
 use brain_note::Kind;
 use rusqlite::{Connection, OptionalExtension};
 
+pub use caller_view::file_tagged;
 pub use embed::{Embedded, HashEmbedder, TokenCount};
 pub use recent::{Named, overtakers};
 pub use reindex::Reindexed;
@@ -70,7 +71,7 @@ impl std::error::Error for OtherVault {}
 
 pub struct Index {
     conn: Connection,
-    /// What `visible_notes` hides: nothing until a door calls `as_caller`.
+    /// What `visible_notes` hides: nothing until a door calls `as_model` or `as_caller`.
     hidden: caller_view::Shared,
     /// Whether floors count at all: `brain_note::floor::floors_enabled` at open. Off, every path is
     /// the open floor and nothing is recorded.
@@ -359,11 +360,13 @@ impl Index {
     /// The gone notes that held what the person told brain, until their seven days have passed,
     /// so what was told is never lost unsaid.
     pub fn lost_told(&self, now: jiff::Timestamp) -> anyhow::Result<Vec<store::Lost>> {
-        Ok(store::gone(&self.conn, "store.notes")?
-            .into_iter()
-            .filter(|g| g.named(now))
-            .map(|g| g.lost)
-            .collect())
+        let mut told = Vec::new();
+        for gone in store::gone(&self.conn, "store.notes")? {
+            if gone.named(now) && !self.gone_tagged(&gone.lost.id.to_string())? {
+                told.push(gone.lost);
+            }
+        }
+        Ok(told)
     }
 
     /// `owner`'s kept notes whose review falls on or before `by`, oldest review first.

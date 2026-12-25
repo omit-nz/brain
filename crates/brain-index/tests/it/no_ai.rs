@@ -1,0 +1,291 @@
+//! A note tagged `no-ai` is in nothing an index answers a model with: a door says a model is asking
+//! with `as_model` or `as_caller`, and the tag holds by the row, or by the file where the row
+//! cannot speak for it.
+
+use std::fs;
+
+use brain_index::db::{self, Durability};
+use brain_index::{Index, Query, Scope, file_tagged};
+
+use super::{Fixture, now, today};
+
+const OPEN: &str = "notes/open.md";
+const HELD: &str = "notes/held.md";
+
+fn paths(idx: &Index, word: &str, scope: Scope) -> Vec<String> {
+    let q = Query {
+        text: word,
+        limit: 10,
+        kinds: None,
+        scope,
+        rerank: false,
+        include_rooms: false,
+        today: today(),
+    };
+    let mut found: Vec<String> = idx
+        .search(&q, None, None)
+        .unwrap()
+        .hits
+        .into_iter()
+        .map(|h| h.path)
+        .collect();
+    found.sort();
+    found
+}
+
+fn found(idx: &Index) -> Vec<String> {
+    paths(idx, "quokka", Scope::Mine)
+}
+
+/// One untagged note and one tagged `no-ai`, read by a pass.
+fn tagged_and_not() -> (Fixture, Index) {
+    let f = Fixture::new();
+    f.put(OPEN, "quokka open\n");
+    f.put(HELD, "quokka held #no-ai\n");
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    (f, idx)
+}
+
+#[test]
+fn a_no_ai_note_is_hidden_from_a_model_and_read_by_the_person() {
+    let (_f, idx) = tagged_and_not();
+    assert_eq!(found(&idx), [HELD, OPEN], "the person reads every note");
+    assert!(idx.lookup(HELD).unwrap().is_some());
+    for as_caller in [false, true] {
+        if as_caller {
+            idx.as_caller(None).unwrap();
+        } else {
+            idx.as_model().unwrap();
+        }
+        assert_eq!(found(&idx), [OPEN], "{as_caller}");
+        assert!(idx.lookup(HELD).unwrap().is_none(), "{as_caller}");
+        assert_eq!(idx.note_count().unwrap(), 1, "{as_caller}");
+    }
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn the_tag_holds_with_floors_on() {
+    let (_f, idx) = tagged_and_not();
+    let idx = idx.with_floors(true).unwrap();
+    idx.as_caller(None).unwrap();
+    assert_eq!(found(&idx), [OPEN]);
+}
+
+#[test]
+fn a_note_tagged_no_ai_is_shared_with_no_one() {
+    let (f, _) = tagged_and_not();
+    f.share(Some(""));
+    let idx = f.index();
+    assert_eq!(paths(&idx, "quokka", Scope::SharedOnly), [OPEN]);
+    assert_eq!(idx.shared_count("").unwrap(), 1);
+}
+
+/// It leaves sharing as a note made private does: no record says it was shown shared, and what was
+/// traced of it while it was is owed a purge.
+#[test]
+fn a_note_tagged_since_it_was_shared_leaves_sharing_and_owes_the_purge() {
+    let f = Fixture::new();
+    f.put("suppliers/later.md", "quokka later\n");
+    f.put("suppliers/open.md", "quokka open\n");
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    f.share(Some("suppliers"));
+    f.pass(&mut idx);
+    let listed = |sql: &str| -> Vec<String> {
+        let store = f.store();
+        let mut st = store.prepare(sql).unwrap();
+        st.query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    };
+    let shown = "SELECT path FROM notes WHERE shown_under IS NOT NULL ORDER BY path";
+    let owed = "SELECT path FROM notes WHERE purge_owed_at IS NOT NULL ORDER BY path";
+    assert_eq!(listed(shown), ["suppliers/later.md", "suppliers/open.md"]);
+    f.put("suppliers/later.md", "quokka later #no-ai\n");
+    f.put("suppliers/new.md", "quokka new #no-ai\n");
+    f.pass(&mut idx);
+    assert_eq!(listed(shown), ["suppliers/open.md"]);
+    assert_eq!(listed(owed), ["suppliers/later.md"]);
+    // A pass that reads nothing again still takes the tagged row for private.
+    f.pass(&mut idx);
+    assert_eq!(listed(shown), ["suppliers/open.md"]);
+}
+
+#[test]
+fn a_note_read_before_the_tag_was_applied_is_marked_by_the_next_pass() {
+    let (f, mut idx) = tagged_and_not();
+    // As the release before left it: read under its rules, nothing marked.
+    let before = (brain_note::RULES - 1).to_string();
+    f.sql()
+        .execute_batch(&format!(
+            "UPDATE notes SET no_ai = 0; UPDATE meta SET value = '{before}' WHERE key = 'rules'"
+        ))
+        .unwrap();
+    f.store().execute("UPDATE notes SET no_ai = 0", []).unwrap();
+    f.pass(&mut idx);
+    assert_eq!(f.count("SELECT count(*) FROM notes WHERE no_ai"), 1);
+    let kept: i64 = f
+        .store()
+        .query_row("SELECT count(*) FROM notes WHERE no_ai", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(kept, 1);
+}
+
+#[test]
+fn a_door_takes_the_rows_word_only_for_bytes_read_under_these_rules() {
+    let (f, idx) = tagged_and_not();
+    // A row of these bytes that says nothing of a tag stands, and the file is not read again.
+    f.sql().execute("UPDATE notes SET no_ai = 0", []).unwrap();
+    idx.as_model().unwrap();
+    assert_eq!(found(&idx), [HELD, OPEN]);
+    // One an older release's rules made does not.
+    let before = (brain_note::RULES - 1).to_string();
+    f.sql()
+        .execute("UPDATE meta SET value = ?1 WHERE key = 'rules'", [before])
+        .unwrap();
+    idx.as_model().unwrap();
+    assert_eq!(found(&idx), [OPEN]);
+}
+
+#[test]
+fn a_tag_written_after_the_last_pass_keeps_the_note_back_before_the_next() {
+    let (f, mut idx) = tagged_and_not();
+    idx.as_model().unwrap();
+    f.put(OPEN, "quokka open, now #no-ai\n");
+    assert!(found(&idx).is_empty());
+    assert!(idx.lookup(OPEN).unwrap().is_none());
+    // A change with no tag leaves the note found by its last row.
+    f.put(OPEN, "quokka open, and changed\n");
+    assert_eq!(found(&idx), [OPEN]);
+    f.put(OPEN, "quokka open, now #no-ai\n");
+    f.pass(&mut idx);
+    assert!(found(&idx).is_empty());
+}
+
+#[test]
+fn an_untagged_note_taken_away_since_the_last_pass_is_held_back_from_a_model() {
+    let (f, idx) = tagged_and_not();
+    fs::remove_file(f.vault.path().join(OPEN)).unwrap();
+    assert_eq!(found(&idx), [HELD, OPEN]);
+    idx.as_model().unwrap();
+    assert!(found(&idx).is_empty());
+}
+
+/// What the note said by the time it was replaced is not known.
+#[cfg(unix)]
+#[test]
+fn a_note_replaced_by_a_folder_or_a_link_is_held_back_from_a_model() {
+    for link in [false, true] {
+        let (f, idx) = tagged_and_not();
+        f.put("notes/other.md", "words\n");
+        let at = f.vault.path().join(OPEN);
+        fs::remove_file(&at).unwrap();
+        if link {
+            std::os::unix::fs::symlink(f.vault.path().join("notes/other.md"), &at).unwrap();
+        } else {
+            fs::create_dir(&at).unwrap();
+        }
+        idx.as_model().unwrap();
+        assert!(found(&idx).is_empty(), "{link}");
+    }
+}
+
+#[test]
+fn an_index_from_before_the_tag_holds_every_note_back_until_a_pass_reads_it() {
+    let f = Fixture::new();
+    let before = &db::INDEX_MIGRATIONS.first(4);
+    let conn = db::open(&f.db(), before, Durability::Normal).unwrap();
+    for (n, path) in [HELD, OPEN].into_iter().enumerate() {
+        conn.execute(
+            "INSERT INTO notes(note, path, hash, size, mtime_ns, title, tags, kind, place,
+                               disclosure, text_hash)
+             VALUES (?1, ?2, x'00', 1, 1, 't', '[]', 'knowledge', 'kept', 'private', x'00')",
+            rusqlite::params![format!("n{n}"), path],
+        )
+        .unwrap();
+    }
+    drop(conn);
+    let idx = f.index();
+    assert_eq!(idx.note_count().unwrap(), 2);
+    idx.as_model().unwrap();
+    assert_eq!(idx.note_count().unwrap(), 0);
+}
+
+/// Deleted notes are named for a week. A tagged one is named to the person alone, whether it was
+/// tagged when first read or since.
+#[test]
+fn a_deleted_tagged_note_is_told_to_no_model() {
+    let due = "---\nowner: riley\nconfirmed: 2026-01-01\nreview: 2026-01-02\n---\n";
+    let f = Fixture::new();
+    for rel in [OPEN, HELD, "notes/late.md"] {
+        f.put(rel, &format!("{due}words of {rel}\n"));
+    }
+    f.put(HELD, &format!("{due}words #no-ai\n"));
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    f.put("notes/late.md", &format!("{due}other words #no-ai\n"));
+    f.pass(&mut idx);
+    for rel in [OPEN, HELD, "notes/late.md"] {
+        fs::remove_file(f.vault.path().join(rel)).unwrap();
+    }
+    f.pass(&mut idx);
+    f.pass(&mut idx);
+    let told = |idx: &Index| -> Vec<String> {
+        let mut told: Vec<String> = idx
+            .lost_told(now())
+            .unwrap()
+            .into_iter()
+            .map(|l| l.path)
+            .collect();
+        told.sort();
+        told
+    };
+    assert_eq!(told(&idx), [HELD, "notes/late.md", OPEN]);
+    idx.as_model().unwrap();
+    assert_eq!(told(&idx), [OPEN]);
+}
+
+/// Held back without being read where reading would not end, or would not tell.
+#[cfg(unix)]
+#[test]
+fn what_cannot_be_read_as_a_note_is_held_back_unread() {
+    use std::os::unix::fs::symlink;
+    let dir = tempfile::tempdir().unwrap();
+    let at = |name: &str| dir.path().join(name);
+    let pipe = at("pipe.md");
+    let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+    assert!(made.unwrap().success());
+    symlink(&pipe, at("to-pipe.md")).unwrap();
+    symlink("/dev/zero", at("to-zero.md")).unwrap();
+    symlink(at("nowhere.md"), at("to-nothing.md")).unwrap();
+    symlink(at("loop.md"), at("loop.md")).unwrap();
+    fs::write(at("plain.md"), "words\n").unwrap();
+    fs::write(at("tagged.md"), "words #no-ai\n").unwrap();
+    fs::write(at("large.md"), "words\n".repeat(400_000)).unwrap();
+    fs::write(at("bytes.md"), [0xff, 0xfe, b'a', 0]).unwrap();
+    symlink(at("plain.md"), at("to-plain.md")).unwrap();
+    fs::create_dir(at("folder")).unwrap();
+    for (name, held) in [
+        ("to-nothing.md", true),
+        ("loop.md", true),
+        ("pipe.md", true),
+        ("to-pipe.md", true),
+        ("to-zero.md", true),
+        ("large.md", true),
+        ("bytes.md", true),
+        ("tagged.md", true),
+        ("plain.md", false),
+        ("to-plain.md", false),
+        ("folder", false),
+        ("missing.md", false),
+    ] {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let path = at(name);
+        std::thread::spawn(move || tx.send(file_tagged(&path)));
+        let told = rx.recv_timeout(std::time::Duration::from_secs(5));
+        assert_eq!(told, Ok(held), "{name}");
+    }
+}
