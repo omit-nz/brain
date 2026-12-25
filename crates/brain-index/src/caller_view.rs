@@ -6,14 +6,18 @@
 //! `Index::as_model` or `Index::as_caller` first. Paths are compared by `brain_note::norm`, never
 //! by SQL `LIKE`, which fails open on case, Unicode forms and the vault root.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
+use anyhow::Context;
 use brain_note::floor::{Caller, Tier, caller_satisfies};
 use brain_note::norm::{normalise, within};
-use brain_note::{Audience, MAX_NOTE_BYTES, Split, any_held_from, held_from};
+use brain_note::{
+    Audience, Entry, FILTERS, Filter, MAX_NOTE_BYTES, Skip, Split, Vault, any_held_from, matching,
+    rel_key,
+};
 use rusqlite::functions::FunctionFlags;
 use rusqlite::{Connection, OptionalExtension};
 
@@ -46,25 +50,51 @@ struct Model {
 
 pub(crate) type Shared = Arc<RwLock<Hidden>>;
 
+/// Why a note is kept from a model.
+enum Held {
+    /// The filters that matched it.
+    By(Vec<&'static Filter>),
+    /// brain could not judge it.
+    Unjudged(Unjudged),
+}
+
+/// Why brain could not judge what it keeps back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unjudged {
+    NoVerdict,
+    BadList,
+    UnknownFilter,
+    TooLarge,
+    NotUtf8,
+    Unreadable,
+    Link,
+}
+
+/// What the filters keep from a model.
+pub struct KeptBack {
+    /// Each filter in `FILTERS`' order, with the paths it keeps back.
+    pub by_filter: Vec<(&'static Filter, Vec<String>)>,
+    /// What is kept back because brain could not judge it.
+    pub unjudged: Vec<(String, Unjudged)>,
+}
+
 impl Hidden {
-    /// Whether a filter keeps the note at `path` from the caller, by its row: the filters that
+    /// Why the note at `path` is kept from the caller, by its row: the filters that
     /// matched, and the size and time of the bytes they read. A row they hold is kept. One they do
     /// not speaks only for those very bytes, read under these rules, so what is written since the
     /// last pass holds at once; any other is judged by the file.
-    fn kept_back(
+    fn kept(
         &self,
         path: &str,
         filters: Option<String>,
         made: (Option<i64>, Option<i64>),
-    ) -> bool {
-        let Some(model) = &self.model else {
-            return false;
-        };
-        if filtered(filters) {
-            return true;
+    ) -> Option<Held> {
+        let model = self.model.as_ref()?;
+        if let held @ Some(_) = row_held(filters) {
+            return held;
         }
         let Some(root) = self.asked.as_ref().or(model.root.as_ref()) else {
-            return true;
+            return Some(Held::Unjudged(Unjudged::Unreadable));
         };
         let at = root.join(path);
         // A row whose file is gone or cannot be looked at, or is a folder or a link now, is in
@@ -74,19 +104,39 @@ impl Hidden {
             .filter(|m| m.is_file())
             .and_then(|m| crate::reindex::stat_of(&m).ok());
         let Some(now) = now else {
-            return true;
+            return Some(Held::Unjudged(Unjudged::Unreadable));
         };
-        !(model.rules_now && made == (Some(now.0), Some(now.1))) && file_held(&at)
+        if model.rules_now && made == (Some(now.0), Some(now.1)) {
+            return None;
+        }
+        judge_file(&at)
     }
 }
 
-/// Whether the filters kept with a row hold its note from a model. None are kept for a row no pass
+/// Why the filters kept with a row hold its note from a model. None are kept for a row no pass
 /// has read under them, which every filter holds, as it does a list that cannot be read.
-fn filtered(filters: Option<String>) -> bool {
-    filters.is_none_or(|names| {
-        serde_json::from_str::<Vec<String>>(&names)
-            .map_or(true, |names| any_held_from(&names, Audience::Model))
+fn row_held(filters: Option<String>) -> Option<Held> {
+    let Some(names) = filters else {
+        return Some(Held::Unjudged(Unjudged::NoVerdict));
+    };
+    let Ok(names) = serde_json::from_str::<Vec<String>>(&names) else {
+        return Some(Held::Unjudged(Unjudged::BadList));
+    };
+    any_held_from(&names, Audience::Model).then(|| {
+        let by: Vec<_> = (FILTERS.iter())
+            .filter(|f| f.from == Audience::Model && names.iter().any(|n| n == f.name))
+            .collect();
+        if by.is_empty() {
+            Held::Unjudged(Unjudged::UnknownFilter)
+        } else {
+            Held::By(by)
+        }
     })
+}
+
+/// Whether the filters kept with a row hold its note from a model.
+fn filtered(filters: Option<String>) -> bool {
+    row_held(filters).is_some()
 }
 
 /// Whether a filter holds the file at `at` from a model, or may: one that is there and cannot be
@@ -94,26 +144,58 @@ fn filtered(filters: Option<String>) -> bool {
 /// than a note may be, and so are a link to nothing, a pipe or a device, none of which is read to
 /// find out. Nothing at `at` holds no words, so it is not, and nor is a folder.
 pub fn file_held(at: &Path) -> bool {
+    judge_file(at).is_some()
+}
+
+/// Why `file_held` holds the file at `at`.
+fn judge_file(at: &Path) -> Option<Held> {
+    let unjudged = |why| Some(Held::Unjudged(why));
     if std::fs::symlink_metadata(at).is_err_and(|e| e.kind() == ErrorKind::NotFound) {
-        return false;
+        return None;
     }
     let Ok(meta) = std::fs::metadata(at) else {
-        return true;
+        return unjudged(Unjudged::Unreadable);
     };
     if meta.is_dir() {
-        return false;
+        return None;
     }
     if !meta.is_file() {
-        return true;
+        return unjudged(Unjudged::Unreadable);
     }
     let mut bytes = Vec::new();
     // One byte past the most a note may hold, which tells a larger file without reading it all.
     let read = std::fs::File::open(at)
         .and_then(|file| file.take(MAX_NOTE_BYTES + 1).read_to_end(&mut bytes));
-    read.is_err()
-        || bytes.len() as u64 > MAX_NOTE_BYTES
-        || std::str::from_utf8(&bytes)
-            .map_or(true, |text| held_from(&Split::parse(text), Audience::Model))
+    if read.is_err() {
+        return unjudged(Unjudged::Unreadable);
+    }
+    if bytes.len() as u64 > MAX_NOTE_BYTES {
+        return unjudged(Unjudged::TooLarge);
+    }
+    let Ok(text) = std::str::from_utf8(&bytes) else {
+        return unjudged(Unjudged::NotUtf8);
+    };
+    let split = Split::parse(text);
+    let by: Vec<_> = matching(&split)
+        .filter(|f| f.from == Audience::Model)
+        .collect();
+    (!by.is_empty()).then_some(Held::By(by))
+}
+
+impl KeptBack {
+    fn add(&mut self, path: String, held: Option<Held>) {
+        match held {
+            None => {}
+            Some(Held::Unjudged(why)) => self.unjudged.push((path, why)),
+            Some(Held::By(by)) => {
+                for (filter, paths) in &mut self.by_filter {
+                    if by.iter().any(|f| f.name == filter.name) {
+                        paths.push(path.clone());
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// Whether `path` is under one of `folders` or is one of `paths`, both held in normal form.
@@ -146,7 +228,8 @@ pub(crate) fn attach(conn: &Connection, state: &Shared) -> rusqlite::Result<()> 
     conn.create_scalar_function("kept_back", 4, FunctionFlags::SQLITE_UTF8, move |ctx| {
         let h = s.read().unwrap_or_else(|e| e.into_inner());
         let path: String = ctx.get(0)?;
-        Ok(h.kept_back(&path, ctx.get(1)?, (ctx.get(2)?, ctx.get(3)?)))
+        let made = (ctx.get(2)?, ctx.get(3)?);
+        Ok(h.kept(&path, ctx.get(1)?, made).is_some())
     })?;
     conn.create_scalar_function("filtered", 1, FunctionFlags::SQLITE_UTF8, |ctx| {
         Ok(filtered(ctx.get(0)?))
@@ -196,8 +279,88 @@ impl Index {
         Ok(())
     }
 
+    /// What the filters keep from a model, judged as the doors that answer one judge. Nothing is
+    /// written, and what this index answers stays as it was. Refused until a pass has read the
+    /// vault where it is, since a listing of nothing would read as nothing kept back.
+    pub fn kept_back(&self, vault: &Vault) -> anyhow::Result<KeptBack> {
+        let read: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT v.path FROM main.meta m JOIN store.vaults v ON v.id = m.value
+                 WHERE m.key = 'vault'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let read = read.context("brain has not read your notes yet: run `brain index`")?;
+        anyhow::ensure!(
+            read == vault.root.to_string_lossy(),
+            "your notes folder is at {} now and brain has not read it there: run `brain index`, \
+             then ask again",
+            vault.root.display()
+        );
+        std::fs::read_dir(&vault.root).with_context(|| {
+            format!(
+                "brain cannot list your notes folder {}",
+                vault.root.display()
+            )
+        })?;
+        let judge = Hidden {
+            model: Some(self.model()?),
+            asked: Some(vault.root.clone()),
+            ..Hidden::default()
+        };
+        let mut kept = KeptBack {
+            by_filter: FILTERS.iter().map(|f| (f, Vec::new())).collect(),
+            unjudged: Vec::new(),
+        };
+        let mut st = self
+            .conn
+            .prepare("SELECT path, filters, size, mtime_ns FROM main.notes")?;
+        let rows = st
+            .query_map([], |r| {
+                let made: (Option<i64>, Option<i64>) = (r.get(2)?, r.get(3)?);
+                Ok((
+                    r.get::<_, String>(0)?,
+                    (r.get::<_, Option<String>>(1)?, made),
+                ))
+            })?
+            .collect::<Result<HashMap<_, _>, _>>()?;
+        for entry in vault.walk() {
+            // What the walk skips is judged like any note, but for what it never opens: a link,
+            // and a folder it cannot list, under which nothing is named.
+            let (rel, closed) = match entry {
+                Entry::Note { rel, .. } => (rel, None),
+                Entry::Skipped {
+                    rel,
+                    why: Skip::Link,
+                } => (rel, Some(Unjudged::Link)),
+                Entry::Skipped { rel, .. } => {
+                    let folder = vault.root.join(&rel).is_dir();
+                    (rel, folder.then_some(Unjudged::Unreadable))
+                }
+            };
+            let path = rel_key(&rel);
+            let held = match (closed, rows.get(&path)) {
+                (Some(why), _) => Some(Held::Unjudged(why)),
+                (None, Some((filters, made))) => judge.kept(&path, filters.clone(), *made),
+                // No row speaks for this path, so the file is all there is.
+                (None, None) => judge_file(&vault.root.join(&rel)),
+            };
+            kept.add(path, held);
+        }
+        Ok(kept)
+    }
+
     /// From now on this index answers a model, which is shown nothing the filters hold from one.
     pub fn as_model(&self) -> anyhow::Result<()> {
+        let model = self.model()?;
+        self.hidden.write().unwrap_or_else(|e| e.into_inner()).model = Some(model);
+        Ok(())
+    }
+
+    /// What a row of this index is judged against for a model.
+    fn model(&self) -> anyhow::Result<Model> {
         let root: Option<String> = self
             .conn
             .query_row(
@@ -211,12 +374,10 @@ impl Index {
             .conn
             .prepare("SELECT 1 FROM main.meta WHERE key = 'rules' AND value = ?1")?
             .exists([brain_note::RULES.to_string()])?;
-        let model = Model {
+        Ok(Model {
             root: root.map(PathBuf::from),
             rules_now,
-        };
-        self.hidden.write().unwrap_or_else(|e| e.into_inner()).model = Some(model);
-        Ok(())
+        })
     }
 
     /// Whether a filter keeps the gone note `id` from the caller: it has left the index, so the
