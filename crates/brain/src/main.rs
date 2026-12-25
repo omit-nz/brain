@@ -53,6 +53,7 @@ mod sync_http;
 mod sync_verify;
 mod tutorial;
 mod usage;
+mod work_asks;
 mod work_cmd;
 
 use std::process::ExitCode;

@@ -54,32 +54,53 @@ pub struct FollowUp<'a> {
     pub room: &'a str,
 }
 
+/// A node to add.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct New<'a> {
+    pub title: &'a str,
+    pub tier: Option<&'a str>,
+    pub due: Option<i64>,
+    pub closes_on: Option<ClosesOn<'a>>,
+    pub claim: Claim<'a>,
+}
+
+/// What brain asks to know that a node is done: the program a person named for `kind`, about
+/// `reference`. A node has it from the start or never, so no change and no undo takes it off.
+#[derive(Debug, Clone, Copy)]
+pub struct ClosesOn<'a> {
+    pub kind: &'a str,
+    pub reference: &'a str,
+}
+
 pub fn add(
     conn: &mut Connection,
     writer: Writer,
     now_ms: i64,
-    title: &str,
-    tier: Option<&str>,
-    due: Option<i64>,
-    claim: Claim,
+    new: New,
 ) -> Result<Outcome, WriteError> {
-    let title = title.trim();
+    let title = new.title.trim();
     if title.is_empty() {
         return Err(WriteError::Refused("a node has a title".into()));
     }
+    let (kind, reference) = match new.closes_on {
+        Some(on) => on.checked()?,
+        None => ("", ""),
+    };
     let mut node = json!({
         "title": title,
-        "tier": tier.unwrap_or("brief"),
-        "due": due,
+        "tier": new.tier.unwrap_or("brief"),
+        "due": new.due,
         "owner": "",
         "target": "",
         "target_date": null,
         "done_check": "",
         "created_at": now_ms,
+        "adapter_kind": kind,
+        "adapter_ref": reference,
         "edges": [],
     });
     move_to(&mut node, "queued");
-    claim.put(&mut node);
+    new.claim.put(&mut node);
     let id = Uuid::now_v7().to_string();
     write(conn, writer, "add", at(now_ms), |_| {
         Ok(vec![change("add", &id, None, &node)])
@@ -311,8 +332,30 @@ pub fn done(
             "evidence is room:<post id>, adapter:<name>:<ref> or hand:<session id>, not {evidence:?}"
         )));
     }
+    finish(
+        conn,
+        writer,
+        now_ms,
+        id,
+        expect_version,
+        evidence.into(),
+        false,
+    )
+}
+
+/// `done`, with evidence already whole. `asked` when it is what the node's program just said.
+pub(crate) fn finish(
+    conn: &mut Connection,
+    writer: Writer,
+    now_ms: i64,
+    id: &str,
+    expect_version: i64,
+    evidence: String,
+    asked: bool,
+) -> Result<Outcome, WriteError> {
     let applier = WorkApplier {
-        evidence: evidence.to_string(),
+        evidence,
+        asked,
         ..at(now_ms)
     };
     write(conn, writer, "done", applier, |tx| {
@@ -346,7 +389,23 @@ pub fn drop_node(
     id: &str,
     expect_version: i64,
 ) -> Result<Outcome, WriteError> {
-    set(conn, writer, now_ms, "drop", id, expect_version, |node| {
+    give_up(conn, writer, now_ms, id, expect_version, String::new())
+}
+
+/// `drop_node`, with what says the node will never be done.
+pub(crate) fn give_up(
+    conn: &mut Connection,
+    writer: Writer,
+    now_ms: i64,
+    id: &str,
+    expect_version: i64,
+    evidence: String,
+) -> Result<Outcome, WriteError> {
+    let applier = WorkApplier {
+        evidence,
+        ..at(now_ms)
+    };
+    set_by(conn, writer, applier, "drop", id, expect_version, |node| {
         move_to(node, "dropped")
     })
 }
@@ -393,6 +452,25 @@ pub fn undo(
     // The first change of a batch is taken back last.
     let first = applier.left.last().map(|(node, _)| node.clone());
     outcome(undone, applier, first)
+}
+
+impl<'a> ClosesOn<'a> {
+    /// The two, trimmed. The reference is an argument of a program, so it is one line and never
+    /// reads as an option.
+    fn checked(&self) -> Result<(&'a str, &'a str), WriteError> {
+        let (kind, reference) = (self.kind.trim(), self.reference.trim());
+        let bad = |c: char| c == ':' || c.is_whitespace() || c.is_control();
+        let why = if kind.is_empty() || kind.contains(bad) {
+            "a kind is one word with no colon"
+        } else if reference.is_empty() || reference.starts_with('-') {
+            "a reference is not empty and does not start with -"
+        } else if reference.contains(char::is_control) {
+            "a reference is one line"
+        } else {
+            return Ok((kind, reference));
+        };
+        Err(WriteError::Refused(why.into()))
+    }
 }
 
 impl Claim<'_> {
@@ -442,7 +520,19 @@ fn set(
     expect_version: i64,
     edit: impl FnOnce(&mut Value),
 ) -> Result<Outcome, WriteError> {
-    write(conn, writer, verb, at(now_ms), |tx| {
+    set_by(conn, writer, at(now_ms), verb, id, expect_version, edit)
+}
+
+fn set_by(
+    conn: &mut Connection,
+    writer: Writer,
+    applier: WorkApplier,
+    verb: &str,
+    id: &str,
+    expect_version: i64,
+    edit: impl FnOnce(&mut Value),
+) -> Result<Outcome, WriteError> {
+    write(conn, writer, verb, applier, |tx| {
         let (_, before) = node(tx, id)?;
         let mut after = before.clone();
         edit(&mut after);

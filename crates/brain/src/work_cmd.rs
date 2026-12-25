@@ -6,7 +6,7 @@ use brain_index::records::{BatchId, Writer};
 use brain_note::Vault;
 use brain_platform::dirs::Dirs;
 use brain_work::open::{NodeView, OpenNode, UNANSWERED, closed_by, open_for, show, unanswered};
-use brain_work::verbs::{self, Blocker, Claim, FollowUp, Followup, Outcome};
+use brain_work::verbs::{self, Blocker, Claim, ClosesOn, FollowUp, Followup, New, Outcome};
 use brain_work::{Work, set_follow_up_post};
 use clap::{ArgGroup, Args, Subcommand};
 use jiff::Timestamp;
@@ -15,7 +15,7 @@ use rusqlite::Connection;
 
 use crate::config::Config;
 use crate::out::terminal;
-use crate::{callers, push, room, scheduled};
+use crate::{callers, push, room, scheduled, work_asks};
 
 /// The author of the posts that nudge.
 const AUTHOR: &str = "brain work";
@@ -30,6 +30,10 @@ pub(crate) enum Action {
         /// A hard date owed: a node with one is a promise.
         #[arg(long)]
         due: Option<String>,
+        /// `<kind>:<reference>`: brain asks the program named for the kind in work-programs.toml,
+        /// and only that closes the node.
+        #[arg(long)]
+        closes_on: Option<String>,
         #[command(flatten)]
         claim: ClaimArgs,
     },
@@ -182,16 +186,23 @@ pub(crate) fn run(dirs: &Dirs, now: Timestamp, action: Action) -> anyhow::Result
             title,
             tier,
             due,
+            closes_on,
             claim,
-        } => verbs::add(
-            conn,
-            writer(),
-            now_ms,
-            &title,
-            tier.as_deref(),
-            date(due.as_deref(), &tz)?,
-            claim.claim(&tz)?,
-        )?,
+        } => {
+            let closes_on = closes_on.as_deref().map(|on| {
+                let on = on.split_once(':');
+                let (kind, reference) = on.context("--closes-on takes <kind>:<reference>")?;
+                anyhow::Ok(ClosesOn { kind, reference })
+            });
+            let new = New {
+                title: &title,
+                tier: tier.as_deref(),
+                due: date(due.as_deref(), &tz)?,
+                closes_on: closes_on.transpose()?,
+                claim: claim.claim(&tz)?,
+            };
+            verbs::add(conn, writer(), now_ms, new)?
+        }
         Action::Lock { on, claim } => verbs::lock(
             conn,
             writer(),
@@ -360,7 +371,7 @@ fn when(ms: i64, tz: &TimeZone) -> String {
 }
 
 /// What is wrong or waiting on an open node, each in brackets.
-fn marks(n: &OpenNode) -> String {
+fn marks(n: &OpenNode, tz: &TimeZone) -> String {
     let mut marks = Vec::new();
     if n.past_date {
         marks.push("past its date".to_string());
@@ -387,10 +398,13 @@ fn marks(n: &OpenNode) -> String {
             one_line(&waits.room)
         ));
     }
+    if let Some((on, last)) = work_asks::standing(n, |at| when(at, tz)) {
+        marks.push(one_line(&format!("closes on {on}, {last}")));
+    }
     marks.iter().map(|m| format!("  [{m}]")).collect()
 }
 
-fn node_line(n: &OpenNode) -> String {
+fn node_line(n: &OpenNode, tz: &TimeZone) -> String {
     let owner = match one_line(&n.owner) {
         owner if owner.is_empty() => "no owner".to_string(),
         owner => owner,
@@ -401,7 +415,7 @@ fn node_line(n: &OpenNode) -> String {
         n.version,
         n.state,
         one_line(&n.title),
-        marks(n)
+        marks(n, tz)
     )
 }
 
@@ -422,7 +436,7 @@ fn print_open(
         when(oldest, tz)
     );
     for n in &open.nodes {
-        println!("{}  [moved {}]", node_line(n), when(n.last_moved, tz));
+        println!("{}  [moved {}]", node_line(n, tz), when(n.last_moved, tz));
         for decision in unanswered(conn, &n.id)? {
             println!("    {decision}: {UNANSWERED}");
         }
@@ -432,7 +446,7 @@ fn print_open(
 
 fn print_node(conn: &Connection, view: &NodeView, tz: &TimeZone) -> anyhow::Result<()> {
     let n = &view.node;
-    println!("{}", node_line(n));
+    println!("{}", node_line(n, tz));
     let line = |name: &str, value: &str| {
         if !value.is_empty() {
             println!("{name}: {}", one_line(value));

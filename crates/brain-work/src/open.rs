@@ -24,6 +24,7 @@ pub struct OpenNode {
     /// The blocking node's state, `None` when `blocker_ref` is a reason.
     pub blocker_state: Option<String>,
     pub waits_on: Option<WaitsOn>,
+    pub asks: Option<Asks>,
     /// The newest move, or when the node was made if it never moved.
     pub last_moved: i64,
     pub past_date: bool,
@@ -37,6 +38,16 @@ pub struct OpenNode {
 pub struct WaitsOn {
     pub room: String,
     pub author: String,
+}
+
+/// What brain asks to close the node, and how the last asking went.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Asks {
+    pub kind: String,
+    pub reference: String,
+    pub asked_at: Option<i64>,
+    /// Why it settled nothing, empty when the answer was not yet.
+    pub trouble: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -80,7 +91,8 @@ fn select_node() -> String {
            coalesce(n.target_date < ?1, 0) AS past_date,
            n.follow_up_at, n.follow_up_post <> '' AS follow_up_scheduled,
            coalesce(n.follow_up_at <= ?1, 0) AS follow_up_due,
-           n.tier, n.target, n.target_date, n.due, n.done_check
+           n.tier, n.target, n.target_date, n.due, n.done_check,
+           n.adapter_kind, n.adapter_ref, n.asked_at, n.ask_trouble
       FROM work_nodes n
       LEFT JOIN work_nodes b ON b.id = n.blocker_ref
            AND n.blocker_class IN ({classes})
@@ -97,6 +109,16 @@ fn open_node(r: &Row) -> rusqlite::Result<OpenNode> {
         }),
         None => None,
     };
+    let reference: String = r.get("adapter_ref")?;
+    let asks = match reference.is_empty() {
+        true => None,
+        false => Some(Asks {
+            kind: r.get("adapter_kind")?,
+            reference,
+            asked_at: r.get("asked_at")?,
+            trouble: r.get("ask_trouble")?,
+        }),
+    };
     Ok(OpenNode {
         id: r.get("id")?,
         version: r.get("version")?,
@@ -107,6 +129,7 @@ fn open_node(r: &Row) -> rusqlite::Result<OpenNode> {
         blocker_ref: r.get("blocker_ref")?,
         blocker_state: r.get("blocker_state")?,
         waits_on,
+        asks,
         last_moved: r.get("last_moved")?,
         past_date: r.get("past_date")?,
         follow_up_at: r.get("follow_up_at")?,
@@ -153,9 +176,11 @@ pub fn closed_by(conn: &Connection, id: &str) -> rusqlite::Result<Option<String>
         "agent" if close.writer.is_empty() => "closed by an agent with no session".into(),
         "agent" => "closed by an agent session".into(),
         "person" => "closed by a terminal".into(),
-        "daemon" => match close.author {
-            Some(author) => format!("closed by a post under the name {author}"),
-            None => "closed by a room post".into(),
+        // The daemon alone writes one that starts so, from what a program just told it.
+        "daemon" => match (close.evidence.strip_prefix("adapter:"), close.author) {
+            (Some(said), _) => format!("closed when brain asked: {said}"),
+            (None, Some(author)) => format!("closed by a post under the name {author}"),
+            (None, None) => "closed by a room post".into(),
         },
         "bridge" => format!("closed by the bridge {}", close.writer),
         _ => "closed by an import".into(),
@@ -203,6 +228,7 @@ struct Close {
     writer: String,
     /// Whose post was waited on, for a close by one.
     author: Option<String>,
+    evidence: String,
 }
 
 /// The batch that closed `id`, while it is closed.
@@ -210,7 +236,8 @@ fn close(conn: &Connection, id: &str) -> rusqlite::Result<Option<Close>> {
     conn.query_row(
         "SELECT b.writer_kind, b.writer,
                 (SELECT c.before ->> '$.waits_on.author' FROM changes c
-                  WHERE c.batch = b.id AND c.record_kind = 'work' AND c.record = m.node)
+                  WHERE c.batch = b.id AND c.record_kind = 'work' AND c.record = m.node),
+                m.evidence
            FROM work_moves m
            JOIN work_nodes n ON n.id = m.node AND n.state IN ('done', 'dropped')
            JOIN batches b ON b.id = m.batch
@@ -223,6 +250,7 @@ fn close(conn: &Connection, id: &str) -> rusqlite::Result<Option<Close>> {
                 kind: r.get(0)?,
                 writer: r.get(1)?,
                 author: r.get(2)?,
+                evidence: r.get(3)?,
             })
         },
     )

@@ -48,7 +48,7 @@ use crate::out::terminal;
 use crate::sessions;
 use crate::setup::resolved;
 use crate::share;
-use crate::{gaps, hours_bridge, hours_cmd, plugin, room, scheduled, slips, usage};
+use crate::{gaps, hours_bridge, hours_cmd, plugin, room, scheduled, slips, usage, work_asks};
 
 /// A routine full pass comes this long after the last at the latest, for whatever the watcher
 /// missed. A watch can be dead from the moment it starts, so it comes sooner where a pass is
@@ -661,6 +661,8 @@ fn serve(
     let mut next_scheduled = Instant::now();
     let mut scheduled_said = None;
     let mut sweeping: Option<JoinHandle<Said>> = None;
+    let mut asking_programs: Option<JoinHandle<Option<String>>> = None;
+    let mut programs_said = None;
     let mut next = Instant::now();
     let mut last_request: Option<Instant> = None;
     let mut asking = None;
@@ -966,6 +968,18 @@ fn serve(
                 let said = sweeping.take().and_then(|s| s.join().ok());
                 let said = said.unwrap_or_default();
                 sweeping = Some(sweep_answers(dirs, &vault.root, clock.clone(), said));
+            }
+            if !away && asking_programs.as_ref().is_none_or(JoinHandle::is_finished) {
+                let said = asking_programs.take().and_then(|asked| {
+                    asked
+                        .join()
+                        .unwrap_or_else(|_| Some("programs: the pass stopped part-way".into()))
+                });
+                if said.is_some() && said != programs_said {
+                    eprintln!("{}", terminal(said.as_deref().unwrap_or_default()));
+                }
+                programs_said = said;
+                asking_programs = Some(ask_programs(dirs, &vault.root, clock.clone()));
             }
         }
         if last_slips.is_none_or(|t: Instant| t.elapsed() >= slips_every)
@@ -1367,6 +1381,26 @@ fn post_scheduled(dirs: &Dirs, root: &Path, clock: &dyn Clock) -> Option<String>
     }
 }
 
+/// Asks about each node a program can answer for, beside the daemon's loop and apart from the
+/// answers in rooms: a program may take its whole time. Gives back what failed as a whole.
+fn ask_programs(dirs: &Dirs, root: &Path, clock: Arc<dyn Clock>) -> JoinHandle<Option<String>> {
+    let (dirs, root) = (dirs.clone(), root.to_path_buf());
+    std::thread::spawn(move || {
+        let asked = work_asks::sweep(&dirs, &root, &*clock);
+        asked.err().map(|e| format!("programs: {e:#}"))
+    })
+}
+
+/// Takes back the held posts of nodes a close set going again; one that stays is said, by `what`.
+pub(crate) fn cancel_posts(dirs: &Dirs, root: &Path, what: &str, posts: Vec<String>) {
+    for post in posts {
+        if let Err(e) = scheduled::cancel(&dirs.data, root, &post) {
+            let said = format!("{what}: the follow-up {post} is not cancelled: {e:#}");
+            eprintln!("{}", terminal(&said));
+        }
+    }
+}
+
 /// What the sweeps for answers have said, so what stays wrong is said once.
 #[derive(Default)]
 struct Said {
@@ -1419,12 +1453,7 @@ fn close_answered(
         match close {
             Ok(done) => {
                 refused.remove(&node);
-                for post in done.cancel_follow_ups {
-                    if let Err(e) = scheduled::cancel(&dirs.data, root, &post) {
-                        let said = format!("answers: the follow-up {post} is not cancelled: {e:#}");
-                        eprintln!("{}", terminal(&said));
-                    }
-                }
+                cancel_posts(dirs, root, "answers", done.cancel_follow_ups);
             }
             // Someone else changed the node while its room was read; the next sweep reads anew.
             Err(WriteError::Stale { .. }) => {}

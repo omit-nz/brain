@@ -6,9 +6,11 @@ use std::path::PathBuf;
 use brain_index::files;
 use brain_platform::clock::{Clock, SystemClock};
 use rusqlite::Connection;
+use serde_json::json;
 
 use super::Home;
 use super::daemon::{Daemon, until};
+use super::mcp::Mcp;
 
 const NOW: &str = "2026-11-26T08:00:00Z";
 const SOON: &str = "2026-11-27T08:00:00Z";
@@ -710,5 +712,204 @@ fn sam_sees_only_the_two_steps_still_open() {
     );
     for closed in [&answered, &printed, &ordered] {
         assert!(!left.contains(closed.as_str()), "{left}");
+    }
+}
+
+/// A locked node of Sam's that closes on `on`.
+fn asks(h: &Home, title: &str, on: &str) -> String {
+    let node = wrote(&work(h, &add_asking(title, on))).node;
+    change(h, "lock", &node, &[]);
+    node
+}
+
+fn add_asking<'a>(title: &'a str, on: &'a str) -> [&'a str; 12] {
+    [
+        "add",
+        title,
+        "--closes-on",
+        on,
+        "--owner",
+        "sam",
+        "--target",
+        "the flour order",
+        "--target-date",
+        DATE,
+        "--done-check",
+        "the flour is in the store room",
+    ]
+}
+
+/// A daemon that asks at every tick, giving a program `limit` milliseconds.
+fn asking(h: &Home, limit: &str) -> Daemon {
+    Daemon::start_at(
+        h,
+        "2026-11-26T08:01:00Z",
+        &[
+            ("BRAIN_TEST_SCHEDULED_EVERY_MS", "100"),
+            ("BRAIN_TEST_ASK_EVERY_MS", "0"),
+            ("BRAIN_TEST_ASK_LIMIT_MS", limit),
+        ],
+    )
+}
+
+fn until_shown(h: &Home, d: &Daemon, node: &str, said: &str) {
+    until(
+        said,
+        || work(h, &["show", node]).contains(said),
+        || format!("{}{}", work(h, &["show", node]), d.stderr()),
+    );
+}
+
+#[test]
+fn a_claimed_close_of_a_node_that_asks_is_refused_to_everyone() {
+    let h = home();
+    let node = asks(&h, "the flour arrives", "shop:17");
+    let v = version(&h, &node);
+    for who in [ME, As::Person, As::Nobody] {
+        for evidence in [&[][..], &["--evidence", "adapter:shop:17"]] {
+            let args = [&["done", &node, "--version", &v], evidence].concat();
+            let said = refused_as(&h, who, &args);
+            assert!(said.contains("closes on shop:17"), "{said}");
+        }
+        let wait = ["await", &node, "--version", &v, "--room", "review"];
+        let said = refused_as(&h, who, &[&wait[..], &["--author", "noor"]].concat());
+        assert!(said.contains("closes on shop:17"), "{said}");
+    }
+    assert_eq!(version(&h, &node), v);
+    let open = work(&h, &["open", "--all"]);
+    assert!(
+        open.contains("[closes on shop:17, not asked yet]"),
+        "{open}"
+    );
+}
+
+#[test]
+fn the_same_reference_added_twice_names_the_node_that_holds_it() {
+    let h = home();
+    let node = asks(&h, "the flour arrives", "shop:17");
+    let said = refused(&h, &add_asking("the flour, again", "shop:17"));
+    assert!(said.contains(&node), "{said}");
+    assert!(work(&h, &["open", "--all"]).starts_with("1 open"));
+    refused(&h, &add_asking("no kind", "17"));
+}
+
+#[test]
+fn a_kind_no_program_is_named_for_could_not_tell() {
+    let h = home();
+    let node = asks(&h, "the flour arrives", "shop:17");
+    let answer = format!("answered work:{node}");
+    h.run(&["room", "post", "--room", "review", "--as", "noor", &answer]);
+    let d = asking(&h, "30000");
+    let why = "could not tell: work-programs.toml names no program for shop";
+    until_shown(&h, &d, &node, why);
+    let open = work(&h, &["open", "--owner", "sam"]);
+    assert!(open.starts_with("1 open") && open.contains(why), "{open}");
+    until("it is said", || d.stderr().contains(why), || d.stderr());
+    let mut m = Mcp::start(&h);
+    for ask in [
+        json!({"action": "open"}),
+        json!({"action": "show", "node": node}),
+    ] {
+        let (said, err) = m.text("work", ask);
+        assert!(!err, "{said}");
+        assert!(said.contains(r#"closes_on="shop:17""#), "{said}");
+        assert!(said.contains(&format!("asked=\"{why}")), "{said}");
+    }
+}
+
+#[cfg(unix)]
+mod programs {
+    use super::super::connect::script;
+    use super::*;
+
+    /// A home whose shop is a program that says, of a reference, what the file by its name in
+    /// `answers` holds, and writes down what it was given.
+    fn shop() -> Home {
+        let h = home();
+        let at = h.home.path();
+        fs::create_dir(at.join("answers")).unwrap();
+        let program = at.join("brain-shop");
+        let body = format!(
+            "printf '%s|' \"$#\" \"$@\" >> '{0}/given'\nexec cat \"{0}/answers/$1\"",
+            at.display()
+        );
+        script(&program, &body);
+        name_program(&h, &program);
+        h
+    }
+
+    fn name_program(h: &Home, program: &std::path::Path) {
+        let file = h.home.path().join("config/work-programs.toml");
+        fs::write(file, format!("shop = '{}'\n", program.display())).unwrap();
+    }
+
+    fn says(h: &Home, reference: &str, answer: &str) {
+        let part = h.home.path().join("part");
+        fs::write(&part, answer).unwrap();
+        fs::rename(part, h.home.path().join("answers").join(reference)).unwrap();
+    }
+
+    #[test]
+    fn only_the_programs_own_answer_closes_or_drops_a_node() {
+        let h = shop();
+        let flour = asks(&h, "the flour arrives", "shop:17");
+        let sugar = asks(&h, "the sugar arrives", "shop:18");
+        says(&h, "17", "not yet\n");
+        says(&h, "18", "not yet\n");
+        let bake = step(&h, "bake", "noor");
+        change(&h, "start", &bake, &[]);
+        let block = ["--class", "dependency", "--by", &sugar, "--follow-up"];
+        let ask_again = [SOON, "--follow-up-room", "review"];
+        change(&h, "block", &bake, &[&block[..], &ask_again].concat());
+
+        let d = asking(&h, "30000");
+        until_shown(&h, &d, &flour, "said not yet");
+        let v = version(&h, &flour);
+        for evidence in [&[][..], &["--evidence", "adapter:shop:17"]] {
+            refused(&h, &[&["done", &flour, "--version", &v], evidence].concat());
+        }
+        assert!(work(&h, &["show", &flour]).contains("locked"));
+
+        says(&h, "17", "done: signed for at 9\n");
+        let read = "closed when brain asked: shop:17 said done: signed for at 9";
+        until_shown(&h, &d, &flour, read);
+        says(&h, "18", "never: sold out\n");
+        until_shown(&h, &d, &sugar, "said never: sold out");
+        let open = work(&h, &["open", "--all"]);
+        assert!(open.starts_with("1 open"), "{open}");
+        let waits = format!("blocked on dependency {sugar} (dropped)");
+        assert!(open.contains(&waits), "{open}");
+    }
+
+    #[test]
+    fn a_reference_is_one_argument_and_meets_no_shell() {
+        let h = shop();
+        let on = "$(touch gone); 17 *";
+        let node = asks(&h, "the flour arrives", &format!("shop:{on}"));
+        says(&h, on, "done: signed for\n");
+        let d = asking(&h, "30000");
+        until_shown(&h, &d, &node, "said done: signed for");
+        let given = fs::read_to_string(h.home.path().join("given")).unwrap();
+        assert_eq!(given, format!("1|{on}|"));
+    }
+
+    #[test]
+    fn a_program_that_fails_or_hangs_closes_nothing_and_is_asked_again() {
+        let h = shop();
+        let node = asks(&h, "the flour arrives", "shop:17");
+        // With no answer to read the shop's program fails.
+        let d = asking(&h, "1500");
+        until_shown(&h, &d, &node, "could not tell: its program failed");
+        says(&h, "17", "done\n");
+        until_shown(&h, &d, &node, "could not tell: its program said neither");
+        let slow = h.home.path().join("slow");
+        script(&slow, "echo 'done: too late'\nsleep 60");
+        name_program(&h, &slow);
+        until_shown(&h, &d, &node, "could not tell: its program took over");
+        assert!(work(&h, &["open", "--all"]).starts_with("1 open"));
+
+        name_program(&h, &h.home.path().join("brain-shop"));
+        says(&h, "17", "done: signed for\n");
+        until_shown(&h, &d, &node, "said done: signed for");
     }
 }

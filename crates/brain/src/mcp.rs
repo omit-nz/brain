@@ -72,6 +72,7 @@ use crate::share;
 use crate::slips;
 use crate::tutorial;
 use crate::usage;
+use crate::work_asks;
 
 /// `brain mcp --hand-over`, the Claude Desktop extension's door: the extension's bundled copy hands
 /// the connection to the installed brain, so every door runs the one brain updates replace. The
@@ -467,6 +468,10 @@ fn node_tag(n: &OpenNode) -> String {
     if let Some(on) = &n.waits_on {
         add("waits_on", &on.author);
         add("in_room", &on.room);
+    }
+    if let Some((on, last)) = work_asks::standing(n, second) {
+        add("closes_on", &on);
+        add("asked", &last);
     }
     a.push('>');
     a

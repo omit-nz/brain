@@ -2,7 +2,7 @@
 
 use brain_index::records::{BatchId, WriteError, Writer};
 use brain_work::open::{open_for, show};
-use brain_work::verbs::{self, Blocker, Claim, FollowUp, Outcome};
+use brain_work::verbs::{self, Blocker, Claim, FollowUp, New, Outcome};
 use brain_work::{Work, set_follow_up_post};
 use rusqlite::{Connection, OptionalExtension};
 use tempfile::TempDir;
@@ -28,6 +28,14 @@ const KEPT: Claim = Claim {
 const HAND: &str = "hand:s1";
 const STATES: [&str; 6] = ["queued", "locked", "active", "blocked", "done", "dropped"];
 
+fn new<'a>(title: &'a str, claim: Claim<'a>) -> New<'a> {
+    New {
+        title,
+        claim,
+        ..New::default()
+    }
+}
+
 type Written = Result<Outcome, WriteError>;
 
 struct Graph {
@@ -50,7 +58,7 @@ impl Graph {
     }
 
     fn add(&mut self, title: &str) -> String {
-        verbs::add(self.conn(), me(), NOW, title, None, None, WHOLE)
+        verbs::add(self.conn(), me(), NOW, new(title, WHOLE))
             .unwrap()
             .node
     }
@@ -489,7 +497,7 @@ fn lock_without_a_done_check_is_refused() {
             ..WHOLE
         },
     ] {
-        let id = verbs::add(g.conn(), me(), NOW, "a node", None, None, lacks)
+        let id = verbs::add(g.conn(), me(), NOW, new("a node", lacks))
             .unwrap()
             .node;
         let said = g.refuses(|g| g.lock(&id));
@@ -1181,10 +1189,11 @@ fn add_stores_tier_due_and_claim_fields() {
         g.conn(),
         me(),
         NOW,
-        "print the menu",
-        Some("full"),
-        Some(DATE + 5),
-        claim,
+        New {
+            tier: Some("full"),
+            due: Some(DATE + 5),
+            ..new("print the menu", claim)
+        },
     )
     .unwrap();
     assert_eq!(added.version, Some(g.version(&added.node)));
@@ -1199,12 +1208,22 @@ fn add_stores_tier_due_and_claim_fields() {
     assert_eq!(view.target_date, Some(DATE));
     assert_eq!(view.done_check, "the menu is printed");
 
-    let bare = verbs::add(g.conn(), me(), NOW, "bare", None, None, KEPT).unwrap();
+    let bare = verbs::add(g.conn(), me(), NOW, new("bare", KEPT)).unwrap();
     let view = show(g.conn(), &bare.node, NOW).unwrap().unwrap();
     assert_eq!((view.tier.as_str(), view.due), ("brief", None));
     assert_eq!((view.node.owner.as_str(), view.target_date), ("", None));
 
-    let said = g.refuses(|g| verbs::add(g.conn(), me(), NOW, "x", Some("huge"), None, KEPT));
+    let said = g.refuses(|g| {
+        verbs::add(
+            g.conn(),
+            me(),
+            NOW,
+            New {
+                tier: Some("huge"),
+                ..new("x", KEPT)
+            },
+        )
+    });
     assert!(said.contains("tier"), "{said}");
 }
 
@@ -1216,7 +1235,7 @@ fn what_a_verb_stores_is_trimmed() {
         target: Some("\n the bakery menu "),
         ..WHOLE
     };
-    let id = verbs::add(g.conn(), me(), NOW, " print the menu\n", None, None, claim)
+    let id = verbs::add(g.conn(), me(), NOW, new(" print the menu\n", claim))
         .unwrap()
         .node;
     assert_eq!(g.text(&id, "title").as_deref(), Some("print the menu"));
@@ -1241,7 +1260,7 @@ const BLANK: [&str; 4] = ["", "  ", " \t\r\n", "\u{a0}"];
 fn a_blank_title_is_refused() {
     let mut g = graph();
     for blank in BLANK {
-        let said = g.refuses(|g| verbs::add(g.conn(), me(), NOW, blank, None, None, WHOLE));
+        let said = g.refuses(|g| verbs::add(g.conn(), me(), NOW, new(blank, WHOLE)));
         assert!(said.contains("title"), "{blank:?}: {said}");
     }
 }
@@ -1285,7 +1304,7 @@ fn a_wait_on_a_blank_room_or_author_is_refused() {
 #[test]
 fn undo_of_add_removes_the_node() {
     let mut g = graph();
-    let added = verbs::add(g.conn(), me(), NOW, "print the menu", None, None, WHOLE).unwrap();
+    let added = verbs::add(g.conn(), me(), NOW, new("print the menu", WHOLE)).unwrap();
     let undone = g.undo(&added).unwrap();
     assert_eq!((undone.node, undone.version), (added.node.clone(), None));
     assert_ne!(undone.batch, added.batch);
