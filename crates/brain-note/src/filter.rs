@@ -15,6 +15,8 @@ pub struct Filter {
     /// What the index and the record keep of a note it matches.
     pub name: &'static str,
     pub from: Audience,
+    /// What it does with a note nobody has said anything of, as a person is told it.
+    pub new_note: &'static str,
     /// Whether the note matches, or may: what cannot be told matches.
     matches: fn(&Split<'_>) -> bool,
 }
@@ -22,6 +24,7 @@ pub struct Filter {
 pub const FILTERS: &[Filter] = &[Filter {
     name: "no-ai",
     from: Audience::Model,
+    new_note: "a new note passes unless tagged",
     matches: kept_from_ai,
 }];
 

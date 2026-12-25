@@ -338,3 +338,14 @@ fn a_tag_in_a_tag_value_is_read_among_any_marks() {
     ];
     assert_eq!(kept_of(&open), [""; 0]);
 }
+
+/// The default a person is told for a new note is the filter's own, and what it does with one.
+#[test]
+fn the_filter_says_a_new_note_passes_unless_tagged() {
+    let says: Vec<(&str, &str)> = brain_note::FILTERS
+        .iter()
+        .map(|f| (f.name, f.new_note))
+        .collect();
+    assert_eq!(says, [("no-ai", "a new note passes unless tagged")]);
+    assert!(!kept("A note nobody tagged.\n"));
+}
