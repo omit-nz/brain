@@ -435,11 +435,11 @@ fn print_wrote(outcome: &Outcome) {
 }
 
 /// Text from a node on one line, so none can pass for another line of the reply.
-fn one_line(text: &str) -> String {
+pub(crate) fn one_line(text: &str) -> String {
     terminal(text).replace(['\n', '\t'], " ")
 }
 
-fn when(ms: i64, tz: &TimeZone) -> String {
+pub(crate) fn when(ms: i64, tz: &TimeZone) -> String {
     Timestamp::from_millisecond(ms).map_or_else(|_| ms.to_string(), |at| scheduled::local(at, tz))
 }
 

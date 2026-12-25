@@ -47,7 +47,7 @@ use crate::out::terminal;
 use crate::sessions;
 use crate::setup::resolved;
 use crate::share;
-use crate::{gaps, hours_bridge, hours_cmd, plugin, room, scheduled, slips, usage, work_cmd};
+use crate::{gaps, hours_bridge, hours_cmd, late, plugin, room, scheduled, slips, usage, work_cmd};
 
 /// A routine full pass comes this long after the last at the latest, for whatever the watcher
 /// missed. A watch can be dead from the moment it starts, so it comes sooner where a pass is
@@ -1147,10 +1147,12 @@ struct Said {
     unposted: Option<String>,
     /// Each wake that could not be posted, or written down, and why.
     owed: HashMap<String, String>,
+    /// The same of nodes past a date.
+    late: HashMap<String, String>,
 }
 
 /// Closes each node whose answer is posted, then posts the held posts that are due and what each
-/// owner is owed, beside the daemon's loop: it reads every room a node waits in, which no save
+/// owner is owed, then what is past a date, beside the daemon's loop: it reads every room a node waits in, which no save
 /// should wait on. In that order, so nothing is asked again that was answered while no daemon ran.
 fn look_in_rooms(
     dirs: &Dirs,
@@ -1179,13 +1181,11 @@ fn look_in_rooms(
             eprintln!("{}", terminal(why));
         }
         said.unposted = unposted;
-        if is_folder(&root) {
-            // Of a graph that cannot be opened the sweep has said why.
-            let owed = work_cmd::graph(&dirs)
-                .map_or_else(
-                    |_| Ok(HashMap::new()),
-                    |work| post_wakes(&dirs, &root, &*clock, &work),
-                )
+        // Of a graph that cannot be opened the sweep has said why.
+        if is_folder(&root)
+            && let Ok(mut work) = work_cmd::graph(&dirs)
+        {
+            let owed = post_wakes(&dirs, &root, &*clock, &work)
                 .unwrap_or_else(|e| [(String::new(), format!("{e:#}"))].into());
             for (wake, why) in &owed {
                 if said.owed.get(wake) != Some(why) {
@@ -1193,6 +1193,7 @@ fn look_in_rooms(
                 }
             }
             said.owed = owed;
+            said.late = late::look(&dirs, &root, clock.now(), &mut work, &said.late);
         }
         said
     })

@@ -753,7 +753,7 @@ fn the_work_store_is_never_made_by_opening_it() {
     assert!(!data.path().join(FILE).exists());
 }
 
-const TABLES: [&str; 8] = [
+const TABLES: [&str; 11] = [
     "batches",
     "changes",
     "work_pools",
@@ -762,6 +762,9 @@ const TABLES: [&str; 8] = [
     "work_moves",
     "work_clears",
     "work_wakes",
+    "work_late_room",
+    "work_late_posts",
+    "work_late",
 ];
 
 /// The columns of each table as `conn` holds them now, less a table no step has made yet.

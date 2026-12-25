@@ -350,10 +350,18 @@ fn say_once(line: String, before: &HashSet<String>, now: &mut HashSet<String>) {
     now.insert(line);
 }
 
-/// Whether `room` holds, dated since `held` was due, its original, or with `copy` a copy of it.
-fn made_in(vault: &Vault, room: &str, held: &Held, copy: bool) -> anyhow::Result<bool> {
-    let id = held.id.to_string();
-    Ok(room::posts_since(vault, room, held.at)?
+/// Whether `room` of the vault at `vault_root` holds the post `post_owed` makes with `id`, owed since
+/// `at`. A vault that is away is an error, never no post.
+pub(crate) fn made(vault_root: &Path, room: &str, id: Uuid, at: Timestamp) -> anyhow::Result<bool> {
+    anyhow::ensure!(is_folder(vault_root), "the vault is missing");
+    made_in(&Vault::open(vault_root)?, room, id, at, false)
+}
+
+/// Whether `room` holds, dated since `at`, the original of the held post `id`, or with `copy` a copy
+/// of it.
+fn made_in(vault: &Vault, room: &str, id: Uuid, at: Timestamp, copy: bool) -> anyhow::Result<bool> {
+    let id = id.to_string();
+    Ok(room::posts_since(vault, room, at)?
         .into_iter()
         .filter_map(|p| p.read.ok())
         .any(|m| {
@@ -392,7 +400,7 @@ fn post_one(
         return Err("its room is gone".to_string());
     }
     let file = data.join(held_file(&held.id.to_string()));
-    if made_in(&vault, &held.room, held, false).map_err(|e| format!("{e:#}"))? {
+    if made_in(&vault, &held.room, held.id, held.at, false).map_err(|e| format!("{e:#}"))? {
         // A kill or a failed remove after the post was made: it is not made again.
         brain_platform::fs::remove(&file).map_err(|e| format!("removing its file: {e}"))?;
         return Ok(Look::Cleared);
@@ -436,7 +444,7 @@ fn post_one(
             // A room someone removed stays removed.
             Err("its room is gone".to_string())
         } else {
-            match made_in(&vault, home, held, true) {
+            match made_in(&vault, home, held.id, held.at, true) {
                 Ok(true) => continue,
                 Ok(false) => {
                     let extra: Vec<(&str, &str)> = own

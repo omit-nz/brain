@@ -1,0 +1,289 @@
+//! Open nodes past a date, told once for each date in the room the person names. Every name here is
+//! made up.
+
+use brain_index::records::Writer;
+use brain_work::late::{LatePost, look, next, no_room, owed};
+use brain_work::verbs::{self, Claim};
+use brain_work::{Names, Work, set_late_posted};
+use tempfile::TempDir;
+
+const NOW: i64 = 1_800_000_000_000;
+const DAY: i64 = 86_400_000;
+const TARGET: i64 = NOW + DAY;
+const DUE: i64 = NOW + 2 * DAY;
+const ROOM: &str = "late";
+
+struct Graph {
+    work: Work,
+    data: TempDir,
+}
+
+fn me() -> Writer {
+    Writer::Agent(Some("s1".into()))
+}
+
+fn graph() -> Graph {
+    let data = crate::data();
+    Graph {
+        work: crate::open(data.path()).unwrap(),
+        data,
+    }
+}
+
+impl Graph {
+    fn add(&mut self, owner: &str, target_date: Option<i64>, due: Option<i64>) -> String {
+        let claim = Claim {
+            owner: Some(owner),
+            target: Some("the bakery menu"),
+            target_date,
+            done_check: Some("the menu is printed"),
+        };
+        verbs::add(&mut self.work, me(), NOW, "a node", None, due, claim)
+            .unwrap()
+            .node
+    }
+
+    fn version(&self, id: &str) -> i64 {
+        let sql = "SELECT version FROM work_nodes WHERE id = ?1";
+        (self.work.conn())
+            .query_row(sql, [id], |r| r.get(0))
+            .unwrap()
+    }
+
+    fn drop_it(&mut self, id: &str) -> verbs::Outcome {
+        let v = self.version(id);
+        verbs::drop_node(&mut self.work, me(), NOW, id, v).unwrap()
+    }
+
+    /// Claims it for another date, then gives it back.
+    fn move_to(&mut self, id: &str, date: i64) {
+        let v = self.version(id);
+        let claim = Claim {
+            target_date: Some(date),
+            ..Claim::default()
+        };
+        verbs::lock(&mut self.work, me(), NOW, id, v, claim).unwrap();
+        verbs::release(&mut self.work, me(), NOW, id, v + 1).unwrap();
+    }
+
+    fn owed(&mut self, room: &str, at: i64) -> Vec<LatePost> {
+        assert_eq!(look(&mut self.work, room, at).unwrap(), []);
+        self.unposted(at)
+    }
+
+    fn unposted(&mut self, at: i64) -> Vec<LatePost> {
+        let mut all: Vec<LatePost> = Vec::new();
+        while let Some(post) = {
+            let after = all.last().map_or("", |p| p.owed.id.as_str());
+            next(&mut self.work, after, at).unwrap()
+        } {
+            all.push(post);
+        }
+        all
+    }
+
+    /// Posts what is owed in `room` at `at`: of each post, each node with its date.
+    fn posted(&mut self, room: &str, at: i64) -> Vec<Vec<(String, i64)>> {
+        let owed = self.owed(room, at);
+        for post in &owed {
+            assert_eq!(post.owed.room, room);
+            set_late_posted(&self.work, &post.owed.id, at).unwrap();
+        }
+        owed.into_iter()
+            .map(|p| p.nodes.into_iter().map(|n| (n.node, n.date)).collect())
+            .collect()
+    }
+
+    /// The room is named while nothing is late.
+    fn named(&mut self) {
+        assert_eq!(self.posted(ROOM, NOW), NONE);
+    }
+}
+
+const NONE: [Vec<(String, i64)>; 0] = [];
+
+#[test]
+fn each_date_a_node_passes_is_told_once() {
+    let mut g = graph();
+    let id = g.add("sam", Some(TARGET), Some(DUE));
+    g.named();
+    assert_eq!(g.posted(ROOM, TARGET), NONE);
+    let first = g.owed(ROOM, TARGET + 1);
+    let node = &first[0].nodes[0];
+    assert_eq!(node.owner, "sam");
+    assert_eq!((node.is_target, node.is_due), (true, false));
+    assert_eq!(g.posted(ROOM, TARGET + 1), [[(id.clone(), TARGET)]]);
+    assert_eq!(g.posted(ROOM, TARGET + 2), NONE);
+    let second = g.owed(ROOM, DUE + 1);
+    let node = &second[0].nodes[0];
+    assert_eq!((node.is_target, node.is_due), (false, true));
+    assert_eq!(g.posted(ROOM, DUE + 1), [[(id, DUE)]]);
+    assert_eq!(g.posted(ROOM, DUE + 9 * DAY), NONE);
+}
+
+#[test]
+fn one_date_that_is_both_is_told_once_as_both() {
+    let mut g = graph();
+    g.add(" ", Some(DUE), Some(DUE));
+    g.named();
+    let owed = g.owed(ROOM, DUE + 1);
+    assert_eq!(owed.len(), 1);
+    let node = &owed[0].nodes[0];
+    assert_eq!(owed[0].nodes.len(), 1);
+    assert_eq!(
+        (node.is_target, node.is_due, node.owner.as_str()),
+        (true, true, "")
+    );
+}
+
+#[test]
+fn nodes_that_pass_a_date_later_have_a_post_each() {
+    let mut g = graph();
+    let (one, two) = (
+        g.add("sam", Some(TARGET), None),
+        g.add("noor", Some(TARGET + 1), None),
+    );
+    g.named();
+    let told = g.posted(ROOM, DUE);
+    assert_eq!(told, [[(one, TARGET)], [(two, TARGET + 1)]]);
+}
+
+#[test]
+fn what_is_late_when_the_room_is_named_is_one_post() {
+    let mut g = graph();
+    let one = g.add("sam", Some(TARGET), Some(DUE));
+    let two = g.add("noor", Some(TARGET + 1), None);
+    let dropped = g.add("noor", Some(TARGET), None);
+    g.drop_it(&dropped);
+    let all = vec![(one.clone(), TARGET), (two.clone(), TARGET + 1), (one, DUE)];
+    assert_eq!(g.posted(ROOM, DUE + 1), [all]);
+    assert_eq!(g.posted(ROOM, DUE + 2), NONE);
+    // From then on, a post each.
+    let three = g.add("sam", Some(DUE + 3), None);
+    let four = g.add("sam", Some(DUE + 4), None);
+    let told = g.posted(ROOM, DUE + 5);
+    assert_eq!(told, [[(three, DUE + 3)], [(four, DUE + 4)]]);
+}
+
+#[test]
+fn another_room_is_told_what_the_first_was_not() {
+    let mut g = graph();
+    let one = g.add("sam", Some(TARGET), None);
+    assert_eq!(g.posted(ROOM, TARGET + 1), [[(one, TARGET)]]);
+    let two = g.add("sam", Some(TARGET + 1), None);
+    let three = g.add("sam", Some(TARGET + 2), None);
+    // Owed in the first, and never made there.
+    assert_eq!(g.owed(ROOM, DUE).len(), 2);
+    let both = vec![(two, TARGET + 1), (three, TARGET + 2)];
+    assert_eq!(g.posted("bakery", DUE), [both]);
+}
+
+#[test]
+fn a_room_named_again_after_none_is_told_in_one_post() {
+    let mut g = graph();
+    g.named();
+    no_room(&g.work).unwrap();
+    let one = g.add("sam", Some(TARGET), None);
+    let two = g.add("sam", Some(TARGET + 1), None);
+    let both = vec![(one, TARGET), (two, TARGET + 1)];
+    assert_eq!(g.posted(ROOM, DUE), [both]);
+}
+
+#[test]
+fn a_date_that_moves_is_told_when_the_new_one_passes() {
+    let mut g = graph();
+    let id = g.add("sam", Some(TARGET), None);
+    g.named();
+    assert_eq!(g.posted(ROOM, TARGET + 1), [[(id.clone(), TARGET)]]);
+    g.move_to(&id, DUE);
+    assert_eq!(g.posted(ROOM, DUE), NONE);
+    assert_eq!(g.posted(ROOM, DUE + 1), [[(id.clone(), DUE)]]);
+    // Back to a date it was told of.
+    g.move_to(&id, TARGET);
+    assert_eq!(g.posted(ROOM, DUE + 2), NONE);
+}
+
+#[test]
+fn a_post_owed_keeps_its_id_until_it_is_made() {
+    let mut g = graph();
+    g.add("sam", Some(TARGET), None);
+    g.named();
+    let first = g.owed(ROOM, TARGET + 1);
+    g.work = crate::open(g.data.path()).unwrap();
+    assert_eq!(owed(&g.work).unwrap(), [first[0].owed.clone()]);
+    assert_eq!(g.owed(ROOM, TARGET + 9), first);
+}
+
+#[test]
+fn what_is_no_longer_late_is_let_go_and_told_if_it_is_again() {
+    let mut g = graph();
+    let (one, two) = (
+        g.add("sam", Some(TARGET), None),
+        g.add("noor", Some(TARGET), None),
+    );
+    assert_eq!(g.owed(ROOM, DUE)[0].nodes.len(), 2);
+    let dropped = g.drop_it(&one);
+    // Not even by a caller that has not looked again.
+    let left = g.unposted(DUE);
+    assert_eq!(left[0].nodes.len(), 1);
+    assert_eq!(left[0].nodes[0].node, two);
+    g.move_to(&two, NOW + 9 * DAY);
+    assert_eq!(g.unposted(DUE), []);
+    assert_eq!(owed(&g.work).unwrap(), []);
+    verbs::undo(&mut g.work, me(), NOW, &dropped.batch).unwrap();
+    assert_eq!(g.posted(ROOM, DUE), [[(one, TARGET)]]);
+}
+
+#[test]
+fn a_node_told_of_can_still_be_undone() {
+    let mut g = graph();
+    let claim = Claim {
+        target_date: Some(TARGET),
+        ..Claim::default()
+    };
+    let added = verbs::add(&mut g.work, me(), NOW, "a node", None, None, claim).unwrap();
+    assert_eq!(g.posted(ROOM, DUE).len(), 1);
+    verbs::undo(&mut g.work, me(), NOW, &added.batch).unwrap();
+    assert_eq!(g.posted(ROOM, DUE), NONE);
+}
+
+struct List;
+
+impl Names for List {
+    fn refuse(&self, said: &[&str]) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            !said.iter().any(|s| s.contains("Zorblat")),
+            "refused: names a client"
+        );
+        Ok(())
+    }
+}
+
+#[test]
+fn an_owner_listed_since_is_left_out_and_the_others_are_told() {
+    let mut g = graph();
+    let listed = g.add("Zorblat", Some(TARGET), None);
+    let other = g.add("noor", Some(TARGET), None);
+    // Owed before the name was listed.
+    assert_eq!(g.owed(ROOM, DUE)[0].nodes.len(), 2);
+    g.work = Work::open_in(g.data.path(), Box::new(List)).unwrap();
+    let left = g.unposted(DUE);
+    assert_eq!(left[0].nodes.len(), 1);
+    assert_eq!(left[0].nodes[0].node, other);
+    let refused = look(&mut g.work, ROOM, DUE).unwrap();
+    assert_eq!(refused, [(listed, "refused: names a client".to_string())]);
+    assert_eq!(g.unposted(DUE), left);
+}
+
+#[test]
+fn a_listed_room_is_not_written() {
+    let mut g = graph();
+    g.add("sam", Some(TARGET), None);
+    g.work = Work::open_in(g.data.path(), Box::new(List)).unwrap();
+    let why = look(&mut g.work, "Zorblat", DUE).unwrap_err();
+    assert_eq!(why.to_string(), "refused: names a client");
+    let sql =
+        "SELECT (SELECT count(*) FROM work_late_room) + (SELECT count(*) FROM work_late_posts)";
+    let rows: i64 = g.work.conn().query_row(sql, [], |r| r.get(0)).unwrap();
+    assert_eq!(rows, 0);
+}

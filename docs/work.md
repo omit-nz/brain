@@ -69,6 +69,27 @@ A `blocked` node is unblocked before `done`. `done` is refused while an open nod
 node: finish or drop each of those, `unblock` a blocker's edge, or undo the change that added the
 edge.
 
+## What is late
+
+Name one room in `work.toml`, beside `config.toml` in brain's config folder, and brain says there what is
+late:
+
+```toml
+late_room = "late"
+```
+
+Only that file names it: no command, post, node or tool does. With no file, nothing is posted.
+
+A node that is neither done nor dropped is told of once for each date it passes, its target date or
+its due date: `work:<id> (owner sam) is past its target date, 2026-11-30 08:00 +13:00.` The post holds
+no title and no other words of the node. A date you move is told again only when the new one passes.
+What is late already when you first name the room, or name another, is told in one post that lists it.
+What was told in one room is not told again in the next.
+
+The daemon posts within about 30 seconds, and what it could not post it says once in its log and
+tries again. A file it cannot use is said there too, and nothing is posted. A node whose owner is a
+name on your lists is left out.
+
 ## Answers
 
 `await <node> --room <room> --author <name>` prints the line that answers the node:

@@ -2,10 +2,13 @@
 //! a node made, and what it may not leave behind.
 
 use brain_index::records::{Applier, Batch, BatchId, Change, RecordState, WriteError};
-use rusqlite::{Connection, ErrorCode, OptionalExtension, Transaction, params};
+use rusqlite::{
+    Connection, ErrorCode, OptionalExtension, Transaction, TransactionBehavior, params,
+};
 use serde_json::Value;
 use uuid::Uuid;
 
+use crate::late::{self, LateNode};
 use crate::store::{Names, Work};
 use crate::wakes;
 
@@ -261,6 +264,9 @@ impl Applier for WorkApplier<'_> {
                 "DELETE FROM work_edges WHERE id = ?1",
                 [edge["id"].as_str()],
             )?;
+        }
+        if change.after.is_none() {
+            tx.execute("DELETE FROM work_late WHERE node = ?1", [id])?;
         }
         if let Some(BatchId(undone)) = &batch.undoes {
             tx.execute(
@@ -534,6 +540,104 @@ pub(crate) fn owe(work: &Work, now_ms: i64) -> rusqlite::Result<Vec<(String, Str
 pub fn set_wake_posted(work: &Work, id: &str, now_ms: i64) -> rusqlite::Result<()> {
     work.conn.execute(
         "UPDATE work_wakes SET posted_at = ?2 WHERE id = ?1",
+        params![id, now_ms],
+    )?;
+    Ok(())
+}
+
+/// Writes down the posts `late::look` owes. It takes no write lock when there is nothing to write.
+pub(crate) fn owe_late(
+    work: &mut Work,
+    room: &str,
+    now_ms: i64,
+) -> anyhow::Result<Vec<(String, String)>> {
+    let Work { conn, names } = work;
+    // A list that cannot be read is said once here, not once for each node.
+    names.refuse(&[room])?;
+    let new_room = |conn: &Connection| -> rusqlite::Result<bool> {
+        let sql = "SELECT 1 FROM work_late_room WHERE room = ?1";
+        Ok(!conn.prepare_cached(sql)?.exists([room])?)
+    };
+    let sift = |untold: Vec<LateNode>| {
+        let (mut told, mut refused) = (Vec::new(), Vec::new());
+        for node in untold {
+            // One owner's name must not keep the others from being told.
+            match names.refuse(&[&node.owner]) {
+                Ok(()) => told.push(node),
+                Err(why) => refused.push((node.node, format!("{why:#}"))),
+            }
+        }
+        (told, refused)
+    };
+    let (told, refused) = sift(late::untold(conn, now_ms)?);
+    if told.is_empty() && !new_room(conn)? {
+        return Ok(refused);
+    }
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let all_in_one = new_room(&tx)?;
+    if all_in_one {
+        tx.execute(
+            "DELETE FROM work_late
+              WHERE post IN (SELECT id FROM work_late_posts WHERE posted_at IS NULL)",
+            [],
+        )?;
+        tx.execute("DELETE FROM work_late_posts WHERE posted_at IS NULL", [])?;
+        tx.execute(
+            "INSERT INTO work_late_room(one, room) VALUES (1, ?1)
+             ON CONFLICT(one) DO UPDATE SET room = excluded.room",
+            [room],
+        )?;
+    }
+    let (told, refused) = sift(late::untold(&tx, now_ms)?);
+    let each = if all_in_one { told.len().max(1) } else { 1 };
+    for nodes in told.chunks(each) {
+        let post = Uuid::now_v7().to_string();
+        tx.execute(
+            "INSERT INTO work_late_posts(id, room, at) VALUES (?1, ?2, ?3)",
+            params![post, room, now_ms],
+        )?;
+        for node in nodes {
+            tx.execute(
+                "INSERT INTO work_late(node, date, post) VALUES (?1, ?2, ?3)",
+                params![node.node, node.date, post],
+            )?;
+        }
+    }
+    tx.commit()?;
+    Ok(refused)
+}
+
+/// Lets go of what the owed post `id` would say that is no longer so, or names an owner listed
+/// since, and of the post when nothing is left; gives what is left.
+pub(crate) fn let_go_late(work: &mut Work, id: &str, now_ms: i64) -> anyhow::Result<Vec<LateNode>> {
+    let Work { conn, names } = work;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let mut nodes = late::told_by(&tx, id, now_ms)?;
+    nodes.retain(|n| names.refuse(&[&n.owner]).is_ok());
+    let kept = serde_json::to_string(&nodes.iter().map(|n| (&n.node, n.date)).collect::<Vec<_>>())?;
+    tx.execute(
+        "DELETE FROM work_late WHERE post = ?1
+            AND (node, date) NOT IN (SELECT value ->> 0, value ->> 1 FROM json_each(?2))",
+        [id, &kept],
+    )?;
+    if nodes.is_empty() {
+        tx.execute("DELETE FROM work_late_posts WHERE id = ?1", [id])?;
+    }
+    tx.commit()?;
+    Ok(nodes)
+}
+
+pub(crate) fn forget_late_room(work: &Work) -> rusqlite::Result<()> {
+    if (work.conn.prepare("SELECT 1 FROM work_late_room")?).exists([])? {
+        work.conn.execute("DELETE FROM work_late_room", [])?;
+    }
+    Ok(())
+}
+
+/// Records that the post `id` about late nodes is made.
+pub fn set_late_posted(work: &Work, id: &str, now_ms: i64) -> rusqlite::Result<()> {
+    work.conn.execute(
+        "UPDATE work_late_posts SET posted_at = ?2 WHERE id = ?1",
         params![id, now_ms],
     )?;
     Ok(())
