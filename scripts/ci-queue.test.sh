@@ -154,8 +154,23 @@ scans "$ci" '          BASE: ${{ github.event.pull_request.base.sha || github.ev
   '          HEAD: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}' \
   '        run: scripts/gitleaks.sh "$BASE" "$HEAD"'
 scans "$history" '      - run: scripts/gitleaks.sh'
-grep -qxF '    branches: [main]' <<<"$(section on push "$history")" \
-  || { echo "the whole history is not scanned on a push to main" >&2; exit 1; }
+# gitleaks.sh runs the scanner GITLEAKS names, so neither workflow names it or any setting of gitleaks's
+# own, at any level, and no step of the gitleaks job sets the environment of the next. Whole lines are
+# read, comments too.
+for file in "$ci" "$history"; do
+  if grep -n 'GITLEAKS' "$file"; then
+    echo "$file sets the scanner's environment" >&2
+    exit 1
+  fi
+  if awk '/^ ? ?[^ #]/{on = /^  ["\047]?gitleaks["\047]? *:/} on' "$file" |
+    grep -iE 'github_(env|path)|github\.(env|path)([^a-z_]|$)'; then
+    echo "a step of the gitleaks job of $file sets the environment of the next" >&2
+    exit 1
+  fi
+done
+# Every push to main, whatever it changes: the branch is the one filter.
+[ "$(section on push "$history" | grep -v '^ *$')" = '    branches: [main]' ] \
+  || { echo "the whole history is not scanned on every push to main" >&2; exit 1; }
 grep -qE "^    - cron: '[0-9]+ [0-9]+ \* \* \*'$" <<<"$(section on schedule "$history")" \
   || { echo "the whole history is not scanned nightly" >&2; exit 1; }
 
@@ -265,7 +280,22 @@ if [ -z "${CI_YML:-}" ]; then
     's/^          BASE: .*merge_group.base_sha }}$/          BASE: ${{ github.event.merge_group.base_sha }}/' \
     's/^          BASE: .*merge_group.base_sha }}$/          BASE: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}/' \
     's/^          HEAD: .*merge_group.head_sha }}$/          HEAD: ${{ github.event.pull_request.head.sha }}/' \
-    's/^        run: scripts\/gitleaks.sh .*/& || true/'; do
+    's/^        run: scripts\/gitleaks.sh .*/& || true/' \
+    's/^          BASE: .*merge_group.base_sha }}$/&\
+          GITLEAKS: planted/' \
+    's/^  gitleaks:$/&\
+    env:\
+      GITLEAKS: planted/' \
+    's/^  gitleaks:$/&\
+    env: {"GITLEAKS": planted}/' \
+    's/^env:$/&\
+  GITLEAKS: planted/' \
+    's/^      - name: gitleaks$/      - run: echo GITLEAKS=planted >>"$GITHUB_ENV"\
+&/' \
+    's/^      - name: gitleaks$/      - run: cat planted >>"$GITHUB_ENV"\
+&/' \
+    's/^      - name: gitleaks$/      - run: cat planted >>"${{ github.env }}"\
+&/'; do
     sed "$skips" "$ci" >"$planted"
     ! cmp -s "$ci" "$planted" || { echo "nothing to plant on: $skips" >&2; exit 1; }
     if CI_YML="$planted" bash scripts/ci-queue.test.sh >/dev/null 2>&1; then
@@ -285,7 +315,27 @@ if [ -z "${CI_YML:-}" ]; then
     's/^      - run: scripts\/gitleaks.sh$/&\
         continue-on-error: true/' \
     's/^  gitleaks:$/&\
-    if: false/'; do
+    if: false/' \
+    's/^      - run: scripts\/gitleaks.sh$/&\
+        env:\
+          GITLEAKS: planted/' \
+    's/^  gitleaks:$/&\
+    env:\
+      GITLEAKS: planted/' \
+    's/^jobs:$/env:\
+  GITLEAKS: planted\
+&/' \
+    's/^      - run: scripts\/gitleaks.sh$/      - run: echo GITLEAKS=planted >>"$GITHUB_ENV"\
+&/' \
+    's/^      - run: scripts\/gitleaks.sh$/      - run: cat planted >>"$GITHUB_ENV"\
+&/' \
+    's/^  push:$/&\
+    paths: [crates\/**]/' \
+    's/^  push:$/&\
+    paths-ignore:\
+      - docs\/**/' \
+    's/^    branches: \[main\]$/&\
+    paths-ignore: [docs\/**]/'; do
     sed "$skips" "$history" >"$planted"
     ! cmp -s "$history" "$planted" || { echo "nothing to plant on: $skips" >&2; exit 1; }
     if CI_YML="$ci" HISTORY_YML="$planted" bash scripts/ci-queue.test.sh >/dev/null 2>&1; then

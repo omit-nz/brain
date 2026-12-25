@@ -16,13 +16,16 @@ refuse() {
   exit 1
 }
 
-range=()
+# What git log shows of each commit. A merge commit is compared with its first parent, so what the merge
+# itself changed is read, however many parents it has. --text reads a file git would call binary.
+shown="--diff-merges=first-parent --text"
+commits="--full-history --all"
 if [ $# -gt 0 ]; then
   if [ $# != 2 ] || [ -z "$1" ] || [ -z "$2" ]; then
     echo "usage: gitleaks.sh [<base> <head>]" >&2
     exit 2
   fi
-  range=("--log-opts=$1..$2")
+  commits="$1..$2"
 fi
 
 [ "$(git rev-parse --is-shallow-repository)" = false ] || refuse "the checkout is shallow, so commits are missing from it"
@@ -31,8 +34,7 @@ if [ $# -gt 0 ]; then
   for commit in "$1" "$2"; do
     git cat-file -e "$commit^{commit}" 2>/dev/null || refuse "the checkout holds no commit $commit"
   done
-  # gitleaks reads no merge commit's own diff, so merges alone are nothing to scan.
-  count=$(git rev-list --count --no-merges "$1..$2")
+  count=$(git rev-list --count "$1..$2")
   [ "$count" != 0 ] || refuse "nothing to scan in $1..$2"
 fi
 
@@ -43,7 +45,7 @@ if [ -z "${GITLEAKS:-}" ]; then
 fi
 
 found=0
-"$GITLEAKS" git --redact --no-banner --no-color --ignore-gitleaks-allow "${range[@]}" . 2>"$stage/log" || found=$?
+"$GITLEAKS" git --redact --no-banner --no-color --ignore-gitleaks-allow --log-opts="$shown $commits" . 2>"$stage/log" || found=$?
 cat "$stage/log" >&2
 if grep -q ' ERR ' "$stage/log"; then
   refuse "git could not read every commit it was asked for"

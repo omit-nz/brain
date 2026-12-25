@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Drives gitleaks.sh over a throwaway repository: a range scan fails on a leak its own commits add,
-# passes on a clean range, and passes on a clean range while another branch holds a leak. A range git
-# cannot read, or with nothing in it to scan, fails: gitleaks itself exits 0 on both.
+# passes on a clean range, and passes on a clean range while another branch holds a leak. With no range,
+# it fails on a leak on any branch. A range git cannot read, or with nothing in it to scan, fails:
+# gitleaks itself exits 0 on both.
 #
 # GITLEAKS names a gitleaks binary to use; without it the pinned release is fetched once.
 set -euo pipefail
@@ -37,12 +38,18 @@ git add readme.txt
 git commit -qm base
 base=$(git rev-parse HEAD)
 
-# check <name> <want exit: 0 or nonzero> <gitleaks.sh args...>
+# check <name> <want: 0, nonzero or leak> <gitleaks.sh args...>
+# leak is a nonzero exit in the scanner's own words. A clean scan says "no leaks found", with no colon.
 check() {
-  local name=$1 want=$2 got=0
+  local name=$1 want=$2 got=0 ok=1
   shift 2
   bash "$here/gitleaks.sh" "$@" >"$work/out" 2>&1 || got=$?
-  if { [ "$want" = 0 ] && [ "$got" != 0 ]; } || { [ "$want" != 0 ] && [ "$got" = 0 ]; }; then
+  case $want in
+    0) [ "$got" = 0 ] || ok=0 ;;
+    leak) { [ "$got" != 0 ] && grep -qE 'leaks found: [1-9]' "$work/out"; } || ok=0 ;;
+    *) [ "$got" != 0 ] || ok=0 ;;
+  esac
+  if [ "$ok" = 0 ]; then
     echo "FAIL $name: exit $got" >&2
     cat "$work/out" >&2
     failed=1
@@ -51,20 +58,33 @@ check() {
   fi
 }
 
+# both <name> <want> <base> <head>: the range, then the whole history of a checkout that holds <head> alone.
+both() {
+  check "$1, in a range" "$2" "$3" "$4"
+  git branch -qf only "$4"
+  git clone -q --single-branch --branch only "file://$repo" "$work/only"
+  cd "$work/only"
+  check "$1, in the whole history" "$2"
+  cd "$repo"
+  rm -rf "$work/only"
+  git branch -qD only
+}
+
 git checkout -qb clean
 echo more >>readme.txt
 git commit -qam tidy
 clean=$(git rev-parse HEAD)
-check "a clean range passes" 0 "$base" "$clean"
+both "clean commits pass" 0 "$base" "$clean"
 
 git checkout -qb leaky "$base"
 fake_key >id.pem
 git add id.pem
 git commit -qm leak
 leak=$(git rev-parse HEAD)
-check "a leak in the range fails" nonzero "$base" "$leak"
+check "a leak in the range fails" leak "$base" "$leak"
 # The leaky branch is still in the repository, outside base..clean.
 check "a leak on another branch is outside the range" 0 "$base" "$clean"
+check "a leak on another branch is in the whole history" leak
 
 # A pull request or a queue group of several commits: a leak a later commit takes out is still in the range.
 git rm -q id.pem
@@ -72,7 +92,7 @@ git commit -qm "take the leak out"
 echo last >>readme.txt
 git commit -qam last
 several=$(git rev-parse HEAD)
-check "a leak in the first of several commits fails" nonzero "$base" "$several"
+check "a leak in the first of several commits fails" leak "$base" "$several"
 
 # refuses <name> <words> <gitleaks.sh args...>: fails, and for the reason those words name.
 refuses() {
@@ -98,17 +118,85 @@ refuses "an empty base and head" usage "" ""
 refuses "a range with no commits" "nothing to scan" "$leak" "$leak"
 refuses "a range the wrong way round" "nothing to scan" "$leak" "$base"
 
-# gitleaks reads no merge commit's own diff, so a range of merges alone is a scan of nothing.
+# A merge that changes nothing is still a scan: git reads it, and finds no leak.
 git checkout -q --detach "$clean"
 git merge -q --no-edit "$leak"
 merged=$(git rev-parse HEAD)
 again=$(git commit-tree -p "$merged" -p "$leak" -m "merge again" "$merged^{tree}")
-refuses "a range of merges alone" "nothing to scan" "$merged" "$again"
+check "a range of merges alone passes when they change nothing" 0 "$merged" "$again"
+
+# What a merge commit changes itself, in none of the commits it merges.
+git checkout -q -b side "$base"
+echo side >>readme.txt
+git commit -qam side
+side=$(git rev-parse HEAD)
+git checkout -q -b other "$base"
+echo other >other.txt
+git add other.txt
+git commit -qm other
+other=$(git rev-parse HEAD)
+git merge -q --no-commit "$side"
+fake_key >id.pem
+git add id.pem
+git commit -qm "merge, with a file of its own"
+both "a leak only a merge commit adds fails" leak "$base" "$(git rev-parse HEAD)"
+
+git checkout -q --detach "$clean"
+if git merge -q "$side" >/dev/null 2>&1; then
+  echo "FAIL the two sides do not conflict" >&2
+  failed=1
+fi
+fake_key >readme.txt
+git commit -qam "merge, with a conflict resolved"
+both "a leak in a resolved conflict fails" leak "$base" "$(git rev-parse HEAD)"
+
+git checkout -q --detach "$other"
+fake_key >id.pem
+git add id.pem
+octopus=$(git commit-tree -p "$other" -p "$side" -p "$clean" -m "merge of three" "$(git write-tree)")
+git reset -q --hard
+both "a leak only a merge of three adds fails" leak "$base" "$octopus"
+
+# A file git shows no diff of, by its attributes or by its bytes, is read all the same.
+git checkout -q --detach "$base"
+echo '*.pem -diff' >.gitattributes
+fake_key >id.pem
+git add .gitattributes id.pem
+git commit -qm attributes
+both "a leak in a file marked -diff fails" leak "$base" "$(git rev-parse HEAD)"
+git checkout -q --detach "$base"
+{
+  printf 'a\0b\n'
+  fake_key
+} >id.dat
+git add id.dat
+git commit -qm bytes
+both "a leak in a binary file fails" leak "$base" "$(git rev-parse HEAD)"
+
+# A comment beside a leak does not excuse it.
+git checkout -q --detach "$base"
+fake_key | sed 's/$/ # gitleaks:allow/' >id.pem
+git add id.pem
+git commit -qm allowed
+both "a leak with an allow comment fails" leak "$base" "$(git rev-parse HEAD)"
+
+# What is found is never printed: a run's log on a public repository is public. The scanner says what it
+# found only when asked to, so it is asked to here.
+cat >"$work/verbose" <<EOF
+#!/bin/sh
+exec "$GITLEAKS" "\$@" --verbose
+EOF
+chmod +x "$work/verbose"
+GITLEAKS=$work/verbose check "a leak said in full fails" leak "$base" "$leak"
+if ! grep -q REDACTED "$work/out" || grep -qF "${body:0:16}" "$work/out"; then
+  echo "FAIL a leak is printed unredacted" >&2
+  failed=1
+fi
 
 # A base branch that was force pushed but is still here: the scan goes back to where the two part.
 git checkout -q --orphan rewritten "$base"
 git commit -qm "base, rewritten"
-check "a leak on a head that parted from the base fails" nonzero "$(git rev-parse HEAD)" "$leak"
+check "a leak on a head that parted from the base fails" leak "$(git rev-parse HEAD)" "$leak"
 
 # A fork's head is on no branch: checkout brings it as a parent of the pull request's merge commit.
 git checkout -q --detach "$base"
@@ -119,7 +207,7 @@ git branch -qD leaky
 git clone -q "file://$repo" "$work/fork"
 cd "$work/fork"
 git fetch -q origin +refs/pull/1/merge:refs/remotes/pull/1/merge
-check "a leak in a fork's pull request fails" nonzero "$base" "$leak"
+check "a leak in a fork's pull request fails" leak "$base" "$leak"
 
 # A checkout without its history is not the whole of it.
 git clone -q --depth 1 --branch clean "file://$repo" "$work/shallow"
