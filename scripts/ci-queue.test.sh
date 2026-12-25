@@ -150,15 +150,17 @@ if [ "$(grep -v '^ *#' "$ci" | grep -c 'proved=')" != 1 ]; then
   echo "something else answers for the queue" >&2
   exit 1
 fi
-# Each line of the job's steps as "<its step's condition> => <the line>", a blank line before each step.
+# Each line of the job's steps as its step's condition, $sep and the line, a blank line before each step.
+# $sep is a control character that no YAML line can hold, so neither side can hold it.
 # The next key of the job ends them.
 # The key may be quoted or spaced, and a condition that goes on over more lines is read whole. A step
 # whose keys are written any other way (a flow mapping, an anchor, an escape) is marked, to be refused.
 # An id below the step's own keys, an action's input or a script's line, is no step's id: marked as within.
-steps=$(section jobs test | awk '
+sep=$'\037'
+steps=$(section jobs test | awk -v sep="$sep" '
   function close_step(  i) {
     if (n) print ""
-    for (i = 1; i <= n; i++) print cond " => " lines[i]
+    for (i = 1; i <= n; i++) print cond sep lines[i]
     n = col = in_if = 0
     cond = ""
   }
@@ -182,13 +184,13 @@ steps=$(section jobs test | awk '
     else lines[++n] = text
   }
   END {close_step()}')
-if grep -F ' => unread: ' <<<"$steps" >&2; then
+if grep -F "${sep}unread: " <<<"$steps" >&2; then
   echo "a step of the test job has a key this check does not read" >&2
   exit 1
 fi
 # An id is written plainly, and the two the conditions read are one step's each: the one that asks the
 # queue and the compile cache.
-ids=$(awk '{text = substr($0, index($0, " => ") + 4)} text ~ /^["\047]?id["\047]? *:/ {print text}' <<<"$steps")
+ids=$(awk -v sep="$sep" '{text = substr($0, index($0, sep) + 1)} text ~ /^["\047]?id["\047]? *:/ {print text}' <<<"$steps")
 if grep -vxE 'id: [a-z][a-z0-9_-]*' <<<"$ids" >&2 ||
   [ "$(grep -cxF 'id: queue' <<<"$ids")" != 1 ] || [ "$(grep -cxF 'id: rust' <<<"$ids")" != 1 ]; then
   echo "a step id is not plain, or queue or rust is not one step's id" >&2
@@ -198,12 +200,12 @@ fi
   || { echo "the compile cache does not answer as rust" >&2; exit 1; }
 # A reused run may build no brain, so a step that reads one is left out with the tests or comes after a
 # build that runs wherever it does: the package's own build is for the macOS entry alone.
-unbuilt=$(awk '
-  {cond = substr($0, 1, index($0, " => ") - 1)}
-  / => run: cargo build --locked -p brain$/ {built[cond]=1}
+unbuilt=$(awk -v sep="$sep" '
+  {cond = substr($0, 1, index($0, sep) - 1); text = substr($0, index($0, sep) + 1)}
+  text == "run: cargo build --locked -p brain" {built[cond]=1}
   cond ~ /^(matrix\.os [!=]= \047[a-z0-9.-]+\047 && )?steps\.queue\.outputs\.proved != \047true\047$/ {next}
   /target[\/\\]+debug/ && !built[cond] && !built[""]' <<<"$steps")
-[ -z "$unbuilt" ] || { echo "a reused run has no brain to read: $unbuilt" >&2; exit 1; }
+[ -z "$unbuilt" ] || { echo "a reused run has no brain to read: ${unbuilt//"$sep"/ => }" >&2; exit 1; }
 # Every step with a condition, by its first line, and every test command, each with the condition it
 # must carry. A step that gains, loses or changes one, or a test that goes, is a difference.
 expected=$(cat <<'ROWS'
@@ -232,9 +234,10 @@ matrix.os == 'macos-15' => name: Build, check and install brain.pkg
 matrix.os == 'macos-15' => run: bash scripts/sign-macos.test.sh
 ROWS
 )
-found=$(awk '
+found=$(awk -v sep="$sep" '
   /^$/ {first=1; next}
-  (first && !/^ => /) || /cargo (nextest|test)( |$)|\.test\.(py|sh)|scripts\/windows-runtime\.py/
+  {conditioned = index($0, sep) > 1; sub(sep, " => ")}
+  (first && conditioned) || /cargo (nextest|test)( |$)|\.test\.(py|sh)|scripts\/windows-runtime\.py/
   {first=0}' <<<"$steps")
 if [ "$found" != "$expected" ]; then
   echo "a test step does not carry its own condition (< expected, > found):" >&2
@@ -443,6 +446,18 @@ if [ -z "${CI_YML:-}" ]; then
       exit 1
     fi
   done
+  # A condition that holds an arrow itself hides no id: the id check is what refuses this one.
+  # shellcheck disable=SC2016  # a sed program naming the workflow's own $GITHUB_OUTPUT
+  sed 's/^      - run: cargo fmt --all --check$/      - if: github.actor != '"'"' => '"'"'\
+        id: rust\
+        run: echo cache-hit=true >>"$GITHUB_OUTPUT"\
+&/' "$ci" >"$planted"
+  ! cmp -s "$ci" "$planted" || { echo "nothing to plant a hidden id on" >&2; exit 1; }
+  if refusal=$(CI_YML="$planted" bash scripts/ci-queue.test.sh 2>&1) ||
+    ! grep -qxF "a step id is not plain, or queue or rust is not one step's id" <<<"$refusal"; then
+    echo "the id check misses a second id behind an arrow in its condition: $refusal" >&2
+    exit 1
+  fi
   # And an edit that loses no check is let through.
   # shellcheck disable=SC2016  # a sed program on the last line
   for keeps in 's/^  changes:$/  extra_2:\

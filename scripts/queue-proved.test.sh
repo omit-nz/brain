@@ -45,10 +45,11 @@ jobs() {
     {name: "test (ubuntu-24.04)", conclusion: $linux}, {name: "meet", conclusion: "failure"}]}
     | .jobs[].runner_name = "r" | .total_count = 3'
 }
-# attempts <conclusion:runner>...: every attempt at the macOS job, a runner left empty if it never got one,
-# and null with no colon either.
+# attempts <conclusion:runner[:steps]>...: every attempt at the macOS job, a runner left empty if it never got
+# one, and null with no colon either. An attempt ran a step if it had a runner or its steps are named.
 attempts() {
-  printf '%s\n' "$@" | jq -R 'split(":") | {name: "test (macos-15)", conclusion: .[0], runner_name: .[1]}' |
+  printf '%s\n' "$@" | jq -R 'split(":") | {name: "test (macos-15)", conclusion: .[0], runner_name: .[1],
+    steps: [if (.[1] // "") + (.[2] // "") == "" then empty else {name: "Set up job", conclusion: .[0]} end]}' |
     jq -s '{total_count: length, jobs: .}' >"$work/jobs.json"
 }
 # check <name> <true|false> [job] [sha] [repository]
@@ -114,6 +115,8 @@ attempts cancelled success:r
 check "a rerun that passed after an attempt whose runner is null" true
 attempts failure: success:r
 check "a rerun that passed after a lost runner was called a failure" true
+attempts failure::ran success:r
+check "a failed attempt with no runner's name that ran steps, beside a pass" false
 attempts cancelled: cancelled:
 check "a job that never got a runner" false
 attempts success:r success:r

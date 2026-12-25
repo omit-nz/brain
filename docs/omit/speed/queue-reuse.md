@@ -64,14 +64,15 @@ Before runs: 51691720019 51686278746 51491798012 51466899584 51441523814 5125716
 ## Tests
 
 - `scripts/queue-proved.test.sh`: the script against a stand-in `gh`, with runs that are not the queue's, another commit, a fork, a failed, skipped or cancelled job, a rerun after a failure and after a lost runner, a list cut short, and answers that cannot be read.
-- `scripts/ci-queue.test.sh`: the workflow asks only on a push, each test command's step carries exactly its own condition, a reused run builds what the cache lacks, and no step on any system reads a `brain` it did not build. No other step can answer as the queue or as the compile cache. 44 new planted faults are refused.
+- `scripts/ci-queue.test.sh`: the workflow asks only on a push, each test command's step carries exactly its own condition, a reused run builds what the cache lacks, and no step on any system reads a `brain` it did not build. No other step can answer as the queue or as the compile cache. 45 new planted faults are refused.
 - Both were red before the change. The script was also asked about real commits: yes for main's tip, no for a commit the queue never saw.
 
 ## Risk
 
 - A test that fails only now and then gets one run fewer per merge, so main shows it later.
 - Running a push to main again by hand, to look into a flake or a new runner image, leaves the tests out again, because the queue's pass of that commit still stands. The whole suite on that code then takes a pull request with a new commit.
-- A push without an exact cache hit is not proved on any platform: not that `What the compile cache lacks` ends green on macOS and Windows, not how long it takes there, and not that rust-cache then saves a cache the next run hits exactly. The Linux job was cancelled in its last steps, before the save. What speaks for it is that the step's two commands are the build half of the two test commands that every full run already runs on all three systems.
+- A push without an exact cache hit has not run to its end on any platform: not proved are how long the whole job takes, and that rust-cache then saves a cache the next run hits exactly. The Linux job was cancelled in its last steps, before the save. What speaks for it is that the step's two commands are the build half of the two test commands that every full run already runs on all three systems.
+- [A one time run](https://github.com/omit-nz/brain/actions/runs/51860937502) of those two commands on macos-15 and windows-2025, with no compile cache found and no ONNX Runtime staged, passed on both, in 4.9 and 12.0 minutes. It shows that the test binaries build there without the runtime, and nothing about a run on main saving the cache.
 - Only a run on main saves, so a cache miss on a push to main can only be shown on main.
 - What makes that safe: the author of this change watches the first push to main with a changed `Cargo.lock`. They look for each `test` job logging `proved=true` with no exact cache hit, ending green and saving its cache, and for a later run restoring that key exactly. If it fails, the undo is one revert of this change.
 - A fault there turns main's run red or leaves the cache unsaved until a later push. It cannot let a merge through.

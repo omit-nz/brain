@@ -32,10 +32,12 @@ for run in $runs; do
   case $run in *[!0123456789]*) answer=false; break ;; esac
   # Every attempt of the job counts, so a failure that a rerun turned green is no proof. An attempt that
   # GitHub never gave a runner tested nothing: it is left out, and a rerun after it still proves the commit.
+  # Such an attempt has no runner's name and an empty list of steps. One with either counts.
   # shellcheck disable=SC2016
   said=$(gh api "$repo/actions/runs/$run/jobs?filter=all&per_page=100" \
     -q '.total_count == (.jobs | length) and ([.jobs[] | select(.name == $ENV.JOB)
-      | select(((.conclusion == "cancelled" or .conclusion == "failure") and (.runner_name // "") == "") | not)
+      | select(((.conclusion == "cancelled" or .conclusion == "failure") and (.runner_name // "") == ""
+        and .steps == []) | not)
       | .conclusion] | length > 0 and all(. == "success"))') || said=''
   [ "$said" = true ] || { answer=false; break; }
   answer=true
