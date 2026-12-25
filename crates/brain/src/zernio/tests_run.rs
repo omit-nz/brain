@@ -264,6 +264,25 @@ fn a_note_kept_for_a_list_not_read_names_the_account_and_what_to_do() {
 }
 
 #[test]
+fn a_note_kept_for_an_accounts_login_on_the_numbers_says_so() {
+    let home = Home::new(true);
+    home.pull(&full()).result.unwrap();
+    let before = std::fs::read_to_string(home.note()).unwrap();
+    let login = r#"{"error":"Reconnect the account","code":"reconnect_required"}"#;
+    let ran = home.pull(&full().on("/analytics?postId=p2", 401, login));
+    let line = ran.said.lines().find(|l| {
+        l.starts_with("The numbers of 1 post(s) of instagram @garden.notes could not be read")
+    });
+    let line = line.unwrap_or_else(|| panic!("{}", ran.said));
+    assert!(
+        line.ends_with("Reconnect that account in Zernio, then pull again."),
+        "{line}"
+    );
+    assert!(ran.said.contains("kept as it was"), "{}", ran.said);
+    assert_eq!(std::fs::read_to_string(home.note()).unwrap(), before);
+}
+
+#[test]
 fn a_pull_with_no_key_says_connect_first() {
     let ran = Home::new(false).pull(&fake());
     let e = format!("{:#}", ran.result.unwrap_err());

@@ -17,7 +17,7 @@ use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
 use super::client::{Account, Answer, Client, Error, Numbers, PlatformNumbers, redact};
-use super::note::{self, NAME_SHOWN, Shown, Unlisted, clip, excerpt, quota_says};
+use super::note::{self, NAME_SHOWN, Shown, Unread, clip, excerpt, quota_says};
 use super::target::{Out, entry_for, got_from, out_of, parse, time_of};
 pub(crate) use super::week::Week;
 use crate::import::provider::Rendered;
@@ -309,7 +309,7 @@ pub(crate) fn pull(ask: &Ask) -> anyhow::Result<Pulled> {
         });
     }
     let mut undated = 0;
-    let mut unlisted = Vec::new();
+    let mut unread: Vec<Unread> = Vec::new();
     for account in accounts.iter().filter(|a| read_platform(&a.platform)) {
         let listed = match ask.client.external_posts(&account.id) {
             Ok(Answer::Ready(listed)) => listed,
@@ -318,9 +318,13 @@ pub(crate) fn pull(ask: &Ask) -> anyhow::Result<Pulled> {
             Err(e @ (Error::Status { key: true, .. } | Error::Network(_))) => return Err(fail(e)),
             // Anything else is this account's: it is named, and the others go on.
             other => {
-                unlisted.push(Unlisted {
-                    platform: clip(&account.platform, NAME_SHOWN, key),
-                    name: names[account.id.as_str()].clone(),
+                unread.push(Unread {
+                    account: Some([
+                        account.id.clone(),
+                        clip(&account.platform, NAME_SHOWN, key),
+                        names[account.id.as_str()].clone(),
+                    ]),
+                    posts: 0,
                     why: match &other {
                         Err(e) => hide(&e.to_string()),
                         Ok(_) => "Zernio did not have them ready".into(),
@@ -417,13 +421,29 @@ pub(crate) fn pull(ask: &Ask) -> anyhow::Result<Pulled> {
                         ..
                     },
                 ) => {
+                    let why = hide(&e.to_string());
                     // Zernio does not say which account of a post it means.
-                    let which = if item.platforms.len() > 1 {
-                        "one of its accounts"
-                    } else {
-                        "that account"
-                    };
-                    Err(format!("{}. {}.", hide(&e.to_string()), reconnect(which)))
+                    let on = (item.platforms.len() == 1).then(|| &item.targets[0]);
+                    let account = on.map(|t| {
+                        let name = names[t.account.as_str()].clone();
+                        [t.account.clone(), t.platform.clone(), name]
+                    });
+                    let row = reconnect(account.as_ref().map_or("one of its accounts", |a| &a[2]));
+                    let todo =
+                        reconnect(on.map_or("one of each post's accounts", |_| "that account"));
+                    let id = |a: &Option<[String; 3]>| a.as_ref().map(|a| a[0].clone());
+                    match unread.iter_mut().find(|u| id(&u.account) == id(&account)) {
+                        // Named for its list already: what to do is this.
+                        Some(u) if u.posts == 0 => u.todo = todo,
+                        Some(u) => u.posts += 1,
+                        None => unread.push(Unread {
+                            account,
+                            posts: 1,
+                            why: why.clone(),
+                            todo,
+                        }),
+                    }
+                    Err(format!("{why}. {row}."))
                 }
                 // The key or plan has no analytics: every other post would be refused too.
                 Err(Error::Status {
@@ -509,7 +529,7 @@ pub(crate) fn pull(ask: &Ask) -> anyhow::Result<Pulled> {
     if !missing.is_empty() {
         lines.push(note::missing_line(&missing));
     }
-    lines.extend(unlisted.iter().map(note::unlisted_line));
+    lines.extend(unread.iter().map(note::unread_line));
     if no_slot.posts > 0 {
         lines.push(note::no_slot_line(&no_slot));
     }
@@ -529,7 +549,7 @@ pub(crate) fn pull(ask: &Ask) -> anyhow::Result<Pulled> {
         accounts: &shown,
         rows: &rows,
         missing: &missing,
-        unlisted: &unlisted,
+        unread: &unread,
         no_slot: &no_slot,
         undated,
         cut: &cut,

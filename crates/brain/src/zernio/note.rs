@@ -130,7 +130,7 @@ pub(super) struct Parts<'a> {
     pub rows: &'a [Row],
     /// Ticked account ids Zernio no longer shows, already redacted.
     pub missing: &'a [String],
-    pub unlisted: &'a [Unlisted],
+    pub unread: &'a [Unread],
     pub no_slot: &'a NoSlot,
     pub undated: usize,
     pub cut: &'a Cut,
@@ -177,29 +177,40 @@ pub(super) fn shown(n: Option<f64>) -> String {
     }
 }
 
-/// A ticked account whose list of native posts was not read, its texts already redacted.
-pub(super) struct Unlisted {
-    pub platform: String,
-    pub name: String,
+/// What was not read for one ticked account, its texts already redacted: its list of native posts,
+/// or the numbers of some posts.
+pub(super) struct Unread {
+    /// The account's id, platform and name; `None` for posts on several accounts, where Zernio
+    /// does not say which it means.
+    pub account: Option<[String; 3]>,
+    /// The posts whose numbers were not read; 0 when it is the list.
+    pub posts: usize,
     pub why: String,
     /// What the person can do about it.
     pub todo: String,
 }
 
-fn unlisted_parts(u: &Unlisted) -> Vec<Part> {
-    vec![
-        ours("The native posts of "),
-        theirs(&u.platform),
-        ours(" "),
-        theirs(&u.name),
+fn unread_parts(u: &Unread) -> Vec<Part> {
+    let mut parts = vec![ours(match u.posts {
+        0 => "The native posts".to_string(),
+        n => format!("The numbers of {n} post(s)"),
+    })];
+    match &u.account {
+        Some([_, platform, name]) => {
+            parts.extend([ours(" of "), theirs(platform), ours(" "), theirs(name)]);
+        }
+        None => parts.push(ours(" on several accounts")),
+    }
+    parts.extend([
         ours(" could not be read in this pull. "),
         theirs(&u.why),
         ours(format!(". {}.", u.todo)),
-    ]
+    ]);
+    parts
 }
 
-pub(super) fn unlisted_line(unlisted: &Unlisted) -> String {
-    written(&unlisted_parts(unlisted), &[])
+pub(super) fn unread_line(unread: &Unread) -> String {
+    written(&unread_parts(unread), &[])
 }
 
 fn missing_parts(missing: &[String]) -> Vec<Part> {
@@ -311,7 +322,7 @@ fn body(p: &Parts) -> Vec<Vec<Part>> {
     if !p.missing.is_empty() {
         said.push(missing_parts(p.missing));
     }
-    said.extend(p.unlisted.iter().map(unlisted_parts));
+    said.extend(p.unread.iter().map(unread_parts));
     for parts in said {
         b.push(vec![ours("\n")]);
         b.push(parts.into_iter().chain([ours("\n")]).collect());
@@ -319,7 +330,7 @@ fn body(p: &Parts) -> Vec<Vec<Part>> {
     let mut say = |text: String| b.push(vec![ours(text)]);
     say("\n## Posts\n\n".into());
     if p.rows.is_empty() {
-        let none = if p.unlisted.is_empty() {
+        let none = if p.unread.is_empty() {
             "No posts this week.\n"
         } else {
             "No posts this week in what was read.\n"

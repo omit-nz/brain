@@ -175,7 +175,7 @@ fn one_accounts_login_on_a_posts_numbers_costs_that_post_alone() {
     let line = line.unwrap_or_else(|| panic!("{text}"));
     assert!(line.contains("Zernio answered 401: "), "{line}");
     assert!(
-        line.ends_with(". Reconnect that account in Zernio, then pull again."),
+        line.ends_with(". Reconnect @garden.notes in Zernio, then pull again."),
         "{line}"
     );
     let said = p.lines.join("\n");
@@ -200,6 +200,103 @@ fn a_login_on_a_post_of_two_accounts_names_neither() {
         );
     }
     row(&text, &["instagram", "Frost", "| 30 | 2 |"]);
+}
+
+/// The lines `p` prints about posts whose numbers were not read; the note holds each too.
+fn numbers_not_read(p: &Pulled) -> Vec<String> {
+    let text = note_text(p);
+    let said: Vec<String> = p
+        .lines
+        .iter()
+        .filter(|l| l.starts_with("The numbers of "))
+        .cloned()
+        .collect();
+    for line in &said {
+        assert!(text.contains(&format!("\n{line}\n")), "{line:?}: {text}");
+    }
+    said
+}
+
+/// p2 and n1, both on Instagram alone, answering a 401 that is not the key's.
+fn two_posts_to_reconnect() -> Fake {
+    fake()
+        .on("/analytics?postId=p2", 401, LOGIN)
+        .on("/analytics?postId=n1", 401, LOGIN)
+}
+
+#[test]
+fn two_posts_of_one_account_to_reconnect_are_said_in_one_line() {
+    let said = numbers_not_read(&run(&two_posts_to_reconnect(), &chosen()));
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(
+        said[0].starts_with(
+            "The numbers of 2 post(s) of instagram @garden.notes could not be read in this pull. \
+             Zernio answered 401: "
+        ),
+        "{said:?}"
+    );
+    assert!(
+        said[0].ends_with(". Reconnect that account in Zernio, then pull again."),
+        "{said:?}"
+    );
+}
+
+#[test]
+fn posts_on_several_accounts_are_counted_in_a_line_that_names_none() {
+    // p1 on Instagram and YouTube; then on two Instagram accounts, the second not ticked, and a
+    // body with no code.
+    let unticked = POSTS_1
+        .replace("youtube", "instagram")
+        .replace("acc_yt", "acc_other");
+    for (posts, body) in [
+        (POSTS_1, LOGIN),
+        (unticked.as_str(), r#"{"error":"Not signed in"}"#),
+    ] {
+        let t = fake()
+            .on(POSTS, 200, posts)
+            .on("/analytics?postId=p1", 401, body);
+        let p = run(&t, &chosen());
+        let said = numbers_not_read(&p);
+        assert_eq!(said.len(), 1, "{:?}", p.lines);
+        assert!(
+            said[0].starts_with(
+                "The numbers of 1 post(s) on several accounts could not be read in this pull. "
+            ),
+            "{said:?}"
+        );
+        assert!(
+            said[0]
+                .ends_with(". Reconnect one of each post's accounts in Zernio, then pull again."),
+            "{said:?}"
+        );
+        assert!(!said[0].contains("garden"), "{said:?}");
+        let text = note_text(&p);
+        let line = text.lines().find(|l| l.contains("post p1: ")).unwrap();
+        assert!(
+            line.ends_with(". Reconnect one of its accounts in Zernio, then pull again."),
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn an_account_named_for_its_list_is_not_named_again_for_its_numbers() {
+    // Its list failed for another reason: what to do is what the numbers say.
+    for status in [401, 500] {
+        let t = two_posts_to_reconnect().on_v2(NATIVE, status, "{}");
+        let p = run(&t, &chosen());
+        assert_eq!(numbers_not_read(&p), Vec::<String>::new());
+        let named: Vec<&String> = p
+            .lines
+            .iter()
+            .filter(|l| l.contains("instagram @garden.notes"))
+            .collect();
+        assert_eq!(named.len(), 1, "{:?}", p.lines);
+        assert!(
+            named[0].ends_with(". Reconnect that account in Zernio, then pull again."),
+            "{status}: {named:?}"
+        );
+    }
 }
 
 /// A pull of the week of `day`, at `now`.
