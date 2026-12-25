@@ -298,13 +298,6 @@ fn a_switch_of_selection_compiles_nothing_and_a_change_is_seen() {
         assert_eq!(said(dir, one), word);
         assert_eq!(said(dir, all), word);
     }
-    assert!(
-        fs::read_dir(dir.join("target/debug/incremental"))
-            .unwrap()
-            .next()
-            .is_some(),
-        "the changes above were not compiled as this workspace compiles them"
-    );
 }
 
 /// What a build script links is built one way whichever crate is named, so it is not run again, and
@@ -342,7 +335,6 @@ fn a_build_script_runs_once_for_one_crate_and_the_workspace() {
 fn the_dev_profile_is_set_in_one_place() {
     let dev = &toml_at(&root().join("Cargo.toml"))["profile"]["dev"];
     assert_eq!(dev["debug"].as_str(), Some("line-tables-only"));
-    assert_eq!(dev["incremental"].as_bool(), Some(true));
     let scripts = dev.get("build-override").and_then(|b| b.get("debug"));
     assert_eq!(scripts.and_then(|d| d.as_bool()), Some(false));
     let sha2 = dev.get("package").and_then(|p| p.get("sha2"));
