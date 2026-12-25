@@ -7,6 +7,7 @@ pub mod clears;
 pub mod open;
 mod store;
 pub mod verbs;
+pub mod wakes;
 
-pub use applier::set_follow_up_post;
+pub use applier::{set_follow_up_post, set_wake_posted};
 pub use store::{FILE, MIGRATIONS, Names, Work};

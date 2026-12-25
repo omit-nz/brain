@@ -3,7 +3,7 @@
 
 use brain_index::records::{BatchId, WriteError, Writer};
 use brain_work::verbs::{self, Blocker, Claim, FollowUp, Outcome};
-use brain_work::{Names, Work};
+use brain_work::{Names, Work, wakes};
 use tempfile::TempDir;
 
 const NOW: i64 = 1_800_000_000_000;
@@ -60,6 +60,7 @@ fn active(work: &mut Work) -> String {
 fn rows(work: &Work) -> i64 {
     let sql = "SELECT (SELECT count(*) FROM work_nodes) + (SELECT count(*) FROM work_edges)
                     + (SELECT count(*) FROM work_moves) + (SELECT count(*) FROM work_clears)
+                    + (SELECT count(*) FROM work_wakes)
                     + (SELECT count(*) FROM batches) + (SELECT count(*) FROM changes)
                     + (SELECT total(version) FROM work_nodes)";
     work.conn()
@@ -202,6 +203,35 @@ fn a_name_listed_later_is_not_written_again_and_can_be_taken_out() {
     // Undoing that would put the name back.
     let batch = BatchId(changed.batch.0);
     refuses(&mut work, |w| verbs::undo(w, me(), NOW, &batch));
+}
+
+/// A step blocked on a node with a date, to ask again in a room listed since.
+fn waiting_in_a_room_listed_since() -> (TempDir, Work, String, String) {
+    let data = crate::data();
+    let mut before = crate::open(data.path()).unwrap();
+    let (step, by) = (active(&mut before), active(&mut before));
+    block(&mut before, &step, "dependency", &by, LISTED).unwrap();
+    let work = Work::open_in(data.path(), Box::new(List)).unwrap();
+    (data, work, step, by)
+}
+
+#[test]
+fn a_wake_of_a_done_blocker_is_not_written_to_a_listed_room() {
+    let (_data, mut work, step, by) = waiting_in_a_room_listed_since();
+    let done = |w: &mut Work, version| verbs::done(w, me(), NOW, &by, version, "hand:s1");
+    refuses(&mut work, |w| done(w, 3));
+    // The way out: the step no longer waits, so nobody is owed a post there.
+    verbs::unblock(&mut work, me(), NOW, &step, 3).unwrap();
+    done(&mut work, 4).unwrap();
+}
+
+#[test]
+fn a_wake_of_a_late_blocker_is_not_written_to_a_listed_room() {
+    let (_data, work, step, _) = waiting_in_a_room_listed_since();
+    let before = rows(&work);
+    let refused = wakes::look(&work, NOW + 2).unwrap();
+    assert_eq!(refused, [(step, WHY.to_string())]);
+    assert_eq!(rows(&work), before);
 }
 
 #[test]

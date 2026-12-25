@@ -1,6 +1,7 @@
 mod invariants;
 mod names;
 mod verbs;
+mod wakes;
 
 use std::path::Path;
 

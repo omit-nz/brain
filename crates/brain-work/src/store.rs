@@ -14,6 +14,7 @@ pub const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0001_meta.sql"),
     records::TABLES,
     include_str!("../migrations/0002_work.sql"),
+    include_str!("../migrations/0003_wakes.sql"),
 ];
 
 /// How long a change waits for another, as a writer's open does.
