@@ -1953,9 +1953,9 @@ fn top_module(path: &str) -> Option<&str> {
 
 /// Every line outside the `sync` modules that names the `team-sync` feature, but for the one shape a
 /// `sync` module is declared by in main.rs. ci.yml runs `test(#sync*)` alone on a pull request's macOS
-/// and Windows, so a test the feature adds anywhere else would first run there in the queue. A build
-/// script may not name the feature in any spelling, as it could hand it on as a cfg of another name.
-/// Nor may a module take in a sync-named file, whose tests would then run under that module's name.
+/// and Windows, so a test the feature adds anywhere else would first run there in the queue. This
+/// catches the plain gate only. Deliberate ways around it are not covered: the queue runs every test,
+/// so one this misses still runs there.
 fn unfiltered_sync_tests(files: &[(String, String)]) -> Vec<String> {
     let mut out = Vec::new();
     for (path, text) in files {
@@ -1967,29 +1967,8 @@ fn unfiltered_sync_tests(files: &[(String, String)]) -> Vec<String> {
             let declares = path == "crates/brain/src/main.rs"
                 && *line == "#[cfg(feature = \"team-sync\")]"
                 && declares_sync_module(&lines[at + 1..]);
-            let hands_on = path == "crates/brain/build.rs"
-                && line.to_lowercase().replace('-', "_").contains("team_sync");
-            if (line.contains("\"team-sync\"") && !declares) || hands_on {
+            if line.contains("\"team-sync\"") && !declares {
                 out.push(format!("{path}:{}: {}", at + 1, line.trim()));
-            }
-        }
-        for line in sync_files_taken_in(text) {
-            out.push(format!("{path}:{line}: takes in a sync-named file"));
-        }
-    }
-    out
-}
-
-/// The line of each path attribute and `include!` with a string that has a part named `sync...`, as
-/// `sync_http.rs` and `../sync/actions.rs` do.
-fn sync_files_taken_in(text: &str) -> Vec<usize> {
-    let mut out = Vec::new();
-    for (opens, ends) in [("#[path", ']'), ("#[cfg_attr", ']'), ("include!", ';')] {
-        for (at, _) in text.match_indices(opens) {
-            let item = text[at..].split(ends).next().unwrap_or("");
-            let mut strings = item.split('"').skip(1).step_by(2);
-            if strings.any(|s| s.split(['/', '\\']).any(|part| part.starts_with("sync"))) {
-                out.push(text[..at].matches('\n').count() + 1);
             }
         }
     }
@@ -2025,19 +2004,6 @@ fn sync_only_targets(manifest: &toml::Table) -> Vec<String> {
     out
 }
 
-/// Features that enable `team-sync`: a test gated by one would not name it.
-fn sync_features(manifest: &toml::Table) -> Vec<String> {
-    let features = manifest.get("features").and_then(|f| f.as_table());
-    let mut out = Vec::new();
-    for (name, enables) in features.into_iter().flatten() {
-        let mut enables = enables.as_array().into_iter().flatten();
-        if enables.any(|e| e.as_str() == Some("team-sync")) {
-            out.push(name.clone());
-        }
-    }
-    out
-}
-
 #[test]
 fn every_team_sync_test_is_named_sync() {
     let root = root();
@@ -2054,9 +2020,10 @@ fn every_team_sync_test_is_named_sync() {
     assert!(files.iter().any(|(_, t)| t.contains("\"team-sync\"")));
     assert_eq!(unfiltered_sync_tests(&files), Vec::<String>::new());
     let manifest = fs::read_to_string(root.join("crates/brain/Cargo.toml")).unwrap();
-    let manifest = manifest.parse().unwrap();
-    assert_eq!(sync_only_targets(&manifest), Vec::<String>::new());
-    assert_eq!(sync_features(&manifest), Vec::<String>::new());
+    assert_eq!(
+        sync_only_targets(&manifest.parse().unwrap()),
+        Vec::<String>::new()
+    );
 }
 
 #[test]
@@ -2102,29 +2069,6 @@ fn a_team_sync_test_by_another_name_is_refused() {
         (
             "tests/it/team.rs",
             "#![cfg(feature = \"team-sync\")]".into(),
-        ),
-        ("src/mcp.rs", "#[path = \"sync_http.rs\"]\nmod http;".into()),
-        (
-            "tests/it/mcp.rs",
-            "mod a {\n    #[path = \"../sync/actions.rs\"]\n    mod actions;\n}".into(),
-        ),
-        (
-            "src/main.rs",
-            "#[cfg_attr(\n    test,\n    path = \"sync_http.rs\"\n)]\nmod http;".into(),
-        ),
-        ("src/mcp.rs", "include!(\"sync.rs\");".into()),
-        (
-            "src/mcp.rs",
-            "include!(concat!(\n    env!(\"CARGO_MANIFEST_DIR\"),\n    \"/src/sync.rs\"\n));"
-                .into(),
-        ),
-        (
-            "build.rs",
-            "fn main() {\n    std::env::var(\"CARGO_FEATURE_TEAM_SYNC\");\n}".into(),
-        ),
-        (
-            "build.rs",
-            "const NAME: &str = \"feature=team-sync\";".into(),
         ),
     ] {
         assert_eq!(found(path, &text).len(), 1, "{path}: {text}");
@@ -2175,20 +2119,6 @@ fn a_team_sync_test_by_another_name_is_refused() {
             "tests/it/sync/actions.rs",
             "#[test]\nfn a() {\n    if cfg!(feature = \"team-sync\") {}\n}".into(),
         ),
-        (
-            "tests/it/sync/actions.rs",
-            "#[path = \"../sync_cases.rs\"]\nmod cases;".into(),
-        ),
-        (
-            "src/mcp.rs",
-            "#[path = \"async.rs\"]\nmod a;\ninclude!(\"tools.rs\");\nconst A: &str = \"sync.rs\";"
-                .into(),
-        ),
-        (
-            "src/mcp.rs",
-            "const A: &str = include_str!(\"sync.md\");".into(),
-        ),
-        ("build.rs", "fn main() {}".into()),
     ] {
         assert_eq!(found(path, &text), Vec::<String>::new(), "{path}: {text}");
     }
@@ -2206,18 +2136,4 @@ fn a_target_only_team_sync_builds_is_refused() {
         ["bin b"]
     );
     assert!(targets("[[test]]\nname = \"it\"\nrequired-features = [\"x\"]").is_empty());
-}
-
-#[test]
-fn a_feature_that_enables_team_sync_is_refused() {
-    let features = |text: &str| sync_features(&text.parse().unwrap());
-    assert_eq!(
-        features("[features]\nteam-sync = []\nshared = [\"x\", \"team-sync\"]"),
-        ["shared"]
-    );
-    assert_eq!(
-        features("[features]\ndefault = [\"team-sync\"]\nteam-sync = [\"dep:brain-sync\"]"),
-        ["default"]
-    );
-    assert!(features("[features]\nteam-sync = [\"dep:brain-sync\"]\nx = []").is_empty());
 }

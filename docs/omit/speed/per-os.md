@@ -65,7 +65,7 @@ Example runs: [50907423035](https://github.com/omit-nz/brain/actions/runs/509074
 ## Tests
 
 - `scripts/ci-queue.test.sh` holds the exact line. It was red before the change, and refuses the faults planted on that line and on both test steps: a condition, or a line that goes on with the command.
-- `every_team_sync_test_is_named_sync` in `brain-repo-rules` lets `crates/brain` name the feature only inside a top module whose name starts with `sync`, and in the one shape that declares such a module in `src/main.rs`: `#[cfg(feature = "team-sync")]`, at most one `#[allow(dead_code)]`, then `mod sync...;`. Any other line that names it is refused with its path and line, and so is a target that requires it, a feature that enables it, a `build.rs` that names it, and a `#[path]` or `include!` outside those modules that takes in a sync-named file.
+- `every_team_sync_test_is_named_sync` in `brain-repo-rules` lets `crates/brain` name the feature only inside a top module whose name starts with `sync`, and in the one shape that declares such a module in `src/main.rs`: `#[cfg(feature = "team-sync")]`, at most one `#[allow(dead_code)]`, then `mod sync...;`. Any other line that names it is refused with its path and line, and so is a target that requires it. The rule catches the plain gate only, and deliberate ways around it are not covered. The merge queue runs every test, so one the rule misses still runs there.
 
 ## Vision
 

@@ -141,7 +141,7 @@ grep -q 'os: \[macos-15, ubuntu-24.04, windows-2025\]' "$ci" || { echo "the test
 team_sync='      - run: cargo nextest run -p brain --locked --features team-sync ${{ github.event_name == '"'pull_request'"' && matrix.os != '"'ubuntu-24.04'"' && '"'-E \"test(#sync*)\"'"' || '"''"' }}'
 [ "$(section jobs test | grep -F 'cargo nextest run -p brain ')" = "$team_sync" ] \
   || { echo "the team sync pass is not whole on Linux, in the queue and on main" >&2; exit 1; }
-[ "$(grep -cxF '      - run: cargo nextest run --workspace --locked' "$ci")" = 1 ] \
+[ "$(section jobs test | grep -cxF '      - run: cargo nextest run --workspace --locked')" = 1 ] \
   || { echo "the default pass does not run every test on every system" >&2; exit 1; }
 # Each of those two steps holds its run line and an env block at most: a condition would skip it, and a
 # more indented line would go on with the command.
@@ -298,6 +298,7 @@ defaults:\
         # why\
         env:\
           NEXTEST_TEST_THREADS: 8/' \
+    's/^      - run: cargo nextest run --workspace --locked$/& # every system/' \
     's/^jobs:$/jobs: # all/' \
     's/^jobs:$/# test alone runs cargo nextest run -p brain twice\
 &/' \
