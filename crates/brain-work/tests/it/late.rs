@@ -2,7 +2,7 @@
 //! made up.
 
 use brain_index::records::Writer;
-use brain_work::late::{LatePost, look, next, no_room, owed};
+use brain_work::late::{LateNode, Owed, look, no_room, owed, still};
 use brain_work::verbs::{self, Claim};
 use brain_work::{Names, Work, set_late_posted};
 use tempfile::TempDir;
@@ -12,6 +12,13 @@ const DAY: i64 = 86_400_000;
 const TARGET: i64 = NOW + DAY;
 const DUE: i64 = NOW + 2 * DAY;
 const ROOM: &str = "late";
+
+/// A post owed, with what it tells of now.
+#[derive(Debug, Clone, PartialEq)]
+struct LatePost {
+    owed: Owed,
+    nodes: Vec<LateNode>,
+}
 
 struct Graph {
     work: Work,
@@ -72,12 +79,12 @@ impl Graph {
     }
 
     fn unposted(&mut self, at: i64) -> Vec<LatePost> {
-        let mut all: Vec<LatePost> = Vec::new();
-        while let Some(post) = {
-            let after = all.last().map_or("", |p| p.owed.id.as_str());
-            next(&mut self.work, after, at).unwrap()
-        } {
-            all.push(post);
+        let mut all = Vec::new();
+        for owed in owed(&self.work).unwrap() {
+            let nodes = still(&mut self.work, &owed.id, at).unwrap();
+            if !nodes.is_empty() {
+                all.push(LatePost { owed, nodes });
+            }
         }
         all
     }

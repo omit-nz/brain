@@ -56,7 +56,8 @@ fn room(config_dir: &Path) -> anyhow::Result<Option<String>> {
 
 /// Posts what is owed of nodes past a date; gives what could not be posted, or written down, with
 /// why. It stays owed and stops no other. A post a daemon made before it died is found in its room
-/// first, so it is not made again whatever its nodes did since.
+/// first, so it is not made again whatever its nodes did since. While its room cannot be read it
+/// is left as it is, unless another room is named: its nodes are then told of there.
 pub(crate) fn post(
     dirs: &Dirs,
     root: &Path,
@@ -68,25 +69,33 @@ pub(crate) fn post(
         return Ok(HashMap::new());
     };
     let now_ms = now.as_millisecond();
+    let mut failed = HashMap::new();
     for owed in late::owed(work)? {
-        if scheduled::made(root, &owed.room, owed.id.parse()?, second(owed.at_ms)?)? {
-            set_late_posted(work, &owed.id, now_ms)?;
+        match scheduled::made(root, &owed.room, owed.id.parse()?, second(owed.at_ms)?) {
+            Ok(true) => set_late_posted(work, &owed.id, now_ms)?,
+            Ok(false) => {}
+            Err(why) => {
+                let said = format!("{} is not posted, and is tried again: {why:#}", owed.id);
+                failed.insert(owed.id, said);
+            }
         }
     }
-    let mut failed: HashMap<_, _> = late::look(work, &room, now_ms)?
-        .into_iter()
-        .map(|(node, why)| {
-            let said = format!("{node} is past a date and is not told of: {why}");
-            (node, said)
-        })
-        .collect();
+    for (node, why) in late::look(work, &room, now_ms)? {
+        let said = format!("{node} is past a date and is not told of: {why}");
+        failed.insert(node, said);
+    }
     let mut config = None;
-    let mut after = String::new();
-    while let Some(post) = late::next(work, &after, now_ms)? {
-        after.clone_from(&post.owed.id);
-        let at = second(post.owed.at_ms)?;
+    for owed in late::owed(work)? {
+        if failed.contains_key(&owed.id) {
+            continue;
+        }
+        let at = second(owed.at_ms)?;
         // A clock set back: a post made now would be dated before it was owed, and not found.
         if at > now {
+            continue;
+        }
+        let nodes = late::still(work, &owed.id, now_ms)?;
+        if nodes.is_empty() {
             continue;
         }
         let config = match &mut config {
@@ -99,16 +108,16 @@ pub(crate) fn post(
             config,
             now,
             work_cmd::AUTHOR,
-            &post.owed.room,
-            &text(&post.nodes, &TimeZone::system()),
-            post.owed.id.parse()?,
+            &owed.room,
+            &text(&nodes, &TimeZone::system()),
+            owed.id.parse()?,
             at,
         );
         match posted {
-            Ok(()) => set_late_posted(work, &post.owed.id, now_ms)?,
+            Ok(()) => set_late_posted(work, &owed.id, now_ms)?,
             Err(why) => {
-                let said = format!("{} is not posted, and is tried again: {why}", post.owed.id);
-                failed.insert(post.owed.id, said);
+                let said = format!("{} is not posted, and is tried again: {why}", owed.id);
+                failed.insert(owed.id, said);
             }
         }
     }

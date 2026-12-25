@@ -1,20 +1,13 @@
 //! Open nodes past a date of their own, told in the one room the person names: each node once for
 //! each date. Each post is the caller's to make. The caller asks first whether an owed one was
-//! made (`owed`), then looks, then posts what `next` gives.
+//! made (`owed`), then looks, then posts what of each is `still` so.
 
 use rusqlite::{Connection, Row};
 
 use crate::applier;
 use crate::store::Work;
 
-/// A post owed, with the nodes it tells of as they are now.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LatePost {
-    pub owed: Owed,
-    /// Longest past first, never none.
-    pub nodes: Vec<LateNode>,
-}
-
+/// A post not known to be made.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Owed {
     /// The id the post is made with, so one already made is known by it.
@@ -104,18 +97,9 @@ pub fn no_room(work: &Work) -> rusqlite::Result<()> {
     applier::forget_late_room(work)
 }
 
-/// The oldest post owed after the one `after` names, '' for the first. What it would say that is no
-/// longer so is let go before it is given, so it says all it is kept as telling. Read it just
-/// before each post.
-pub fn next(work: &mut Work, after: &str, now_ms: i64) -> anyhow::Result<Option<LatePost>> {
-    for owed in owed(work)? {
-        if owed.id.as_str() <= after {
-            continue;
-        }
-        let nodes = applier::let_go_late(work, &owed.id, now_ms)?;
-        if !nodes.is_empty() {
-            return Ok(Some(LatePost { owed, nodes }));
-        }
-    }
-    Ok(None)
+/// What the owed post `id` tells of, longest past first. What is no longer so is let go before this
+/// is given, so the post says all it is kept as telling; with nothing left, the post goes too. Ask
+/// just before each post.
+pub fn still(work: &mut Work, id: &str, now_ms: i64) -> anyhow::Result<Vec<LateNode>> {
+    applier::let_go_late(work, id, now_ms)
 }

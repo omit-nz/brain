@@ -184,3 +184,22 @@ fn a_file_that_cannot_be_used_is_said_and_posts_nothing() {
     assert_eq!(said(), 1, "{}", d.stderr());
     assert_eq!(rows(&h), (0, 0));
 }
+
+#[test]
+fn a_room_that_cannot_be_read_does_not_keep_another_from_being_told() {
+    let h = home();
+    let node = step(&h, "print the menu", "sam");
+    h.put("rooms/late", "a file, not a room\n");
+    name(&h, "late_room = \"late\"\n");
+    let d = daemon(&h, AFTER);
+    let said = || d.stderr().contains("late nodes: ");
+    until("the room said", said, || d.stderr());
+    name(&h, "late_room = \"bakery\"\n");
+    until(
+        "the late post in the room named since",
+        || !about(&posts_in(&h, "bakery"), &node).is_empty(),
+        || d.stderr(),
+    );
+    witness(&h, &d);
+    assert_eq!(about(&posts_in(&h, "bakery"), &node).len(), 1);
+}
