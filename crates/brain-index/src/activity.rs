@@ -794,21 +794,25 @@ mod tests {
     }
 
     /// Every namespace of `brain.db`: its steps after those that what a fold brings in already
-    /// went through, and what a fold runs of them. The hours' steps are read from their files:
-    /// their crate is built on this one.
-    fn namespaces() -> [(Steps, &'static [&'static str]); 4] {
+    /// went through, and what a fold runs of them. The hours' and the work graph's steps are
+    /// read from their files: their crates are built on this one.
+    fn namespaces() -> [(Steps, &'static [&'static str]); 5] {
         let after = |m: &db::Migrations, carried: usize| -> Steps {
             let owned = |(n, sql): &(&str, &str)| (n.to_string(), sql.to_string());
             m.steps[carried..].iter().map(owned).collect()
         };
         let text = |path: &Path| std::fs::read_to_string(path).unwrap();
-        let hours = std::fs::read_dir("../brain-hours/migrations/brain_hours").unwrap();
-        let mut hours: Steps = hours
-            .map(|step| step.unwrap().path())
-            .filter(|path| path.extension().is_some_and(|e| e == "sql"))
-            .map(|path| (path.display().to_string(), text(&path)))
-            .collect();
-        hours.sort();
+        let folder = |path: &str| -> Steps {
+            let steps = std::fs::read_dir(path).unwrap();
+            let mut steps: Steps = steps
+                .map(|step| step.unwrap().path())
+                .filter(|path| path.extension().is_some_and(|e| e == "sql"))
+                .map(|path| (path.display().to_string(), text(&path)))
+                .collect();
+            steps.sort();
+            steps
+        };
+        let mut hours = folder("../brain-hours/migrations/brain_hours");
         hours.remove(0);
         let of_the_store = crate::store::LEGACY_STORE_MIGRATIONS.steps.len();
         [
@@ -816,6 +820,7 @@ mod tests {
             (after(crate::sessions::BRAIN_SESSIONS_MIGRATIONS, 1), &[]),
             (after(BRAIN_ACTIVITY_MIGRATIONS, 1), FILLS),
             (hours, &[]),
+            (folder("../brain-work/migrations/brain_work"), &[]),
         ]
     }
 
