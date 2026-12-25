@@ -650,6 +650,73 @@ fn unblock_after_the_nudge_fired_succeeds() {
     change(&h, "unblock", &node, &[]);
 }
 
+/// The 1a acceptance: five steps, three closed by what happened, and `open` answers what is left.
+#[test]
+fn sam_sees_only_the_two_steps_still_open() {
+    let h = home();
+    let answered = step(&h, "choose the cover", "sam");
+    change(
+        &h,
+        "await",
+        &answered,
+        &["--room", "review", "--author", "noor"],
+    );
+    let printed = step(&h, "print the leaflet", "sam");
+    let ordered = step(&h, "order the flour sacks", "sam");
+    let untouched = step(&h, "set the oven timer", "sam");
+    let (held_up, decision) = waiting_on_decision(&h, "noor");
+    change(
+        &h,
+        "await",
+        &decision,
+        &["--room", "review", "--author", "noor"],
+    );
+
+    let before = work(&h, &["open", "--owner", "sam"]);
+    assert!(before.starts_with("5 open"), "{before}");
+
+    change(&h, "done", &printed, &["--evidence", "adapter:shop:17"]);
+    change(&h, "done", &ordered, &["--evidence", "adapter:shop:18"]);
+    let answer = format!("Use the blue one.\nanswered work:{answered}");
+    h.run(&[
+        "--now",
+        "2026-11-26T08:00:02Z",
+        "room",
+        "post",
+        "--room",
+        "review",
+        "--as",
+        "noor",
+        &answer,
+    ]);
+    let d = Daemon::start_at(
+        &h,
+        "2026-11-26T08:01:00Z",
+        &[TEST_EMBEDDER, ("BRAIN_TEST_SCHEDULED_EVERY_MS", "100")],
+    );
+    until(
+        "the answered step closed",
+        || !work(&h, &["open", "--owner", "sam"]).contains(&answered),
+        || d.stderr(),
+    );
+
+    let left = work(&h, &["open", "--owner", "sam"]);
+    assert!(left.starts_with("2 open"), "{left}");
+    let still = left.lines().find(|l| l.contains(&untouched)).unwrap();
+    assert!(
+        still.contains("locked") && !still.contains("blocked"),
+        "{left}"
+    );
+    assert!(left.contains(&held_up), "{left}");
+    assert!(
+        left.contains(&format!("blocked on owner_decision {decision}")),
+        "{left}"
+    );
+    for closed in [&answered, &printed, &ordered] {
+        assert!(!left.contains(closed.as_str()), "{left}");
+    }
+}
+
 // The listed names, through the commands and the person's own list.
 
 /// Lists a made up client. No room is guarded but `elsewhere`; the list's path.
