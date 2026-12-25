@@ -56,6 +56,8 @@ scan() {
 # read, not again what it brings in. A conflict settled by keeping one side's lines shows nothing: a leak
 # in them is reported at the commit that added it, which a range may leave out and the whole history does
 # not. git cannot do this for a merge of more than two, which is compared with its first parent.
-scan "--max-parents=2 --diff-merges=remerge"
+# --topo-order: git log forgets the parents of a commit it has shown, and a merge shown after one of its own
+# ancestors, as dates alone can order them, would be compared without its merge base.
+scan "--max-parents=2 --diff-merges=remerge --topo-order"
 scan "--min-parents=3 --diff-merges=first-parent"
 exit "$found"

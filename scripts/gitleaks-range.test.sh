@@ -176,6 +176,14 @@ git checkout -q --detach "$leak"
 git merge -q -s ours --no-edit "$several"
 check "a leak a merge puts back fails" leak "$several" "$(git rev-parse HEAD)"
 
+# The same, when a clock ahead of the others puts the merge after its own parent in the order of dates.
+git checkout -q --detach "$leak"
+GIT_COMMITTER_DATE="2099-01-01T00:00:00Z" git commit -q --allow-empty -m ahead
+ahead=$(git rev-parse HEAD)
+git merge -q -s ours --no-edit "$several"
+later=$(git commit-tree -p HEAD -p "$ahead" -m "merge again" "HEAD^{tree}")
+check "a leak a merge puts back fails, whatever the dates" leak "$several" "$later"
+
 # A file git shows no diff of, by its attributes or by its bytes, is read all the same.
 git checkout -q --detach "$base"
 echo '*.pem -diff' >.gitattributes
