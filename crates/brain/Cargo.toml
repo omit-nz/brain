@@ -37,6 +37,7 @@ brain-report = { path = "../brain-report" }
 brain-seal = { path = "../brain-seal", optional = true }
 brain-sync = { path = "../brain-sync", optional = true }
 brain-wire = { path = "../brain-wire", optional = true }
+brain-work = { path = "../brain-work" }
 clap.workspace = true
 ed25519-dalek.workspace = true
 getrandom.workspace = true
@@ -68,6 +69,7 @@ brain-relay = { path = "../brain-relay", features = ["testing"] }
 brain-platform = { path = "../brain-platform", features = ["count-syncs"] }
 assert_cmd.workspace = true
 flate2.workspace = true
+memmap2.workspace = true
 omit-agent-trace.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

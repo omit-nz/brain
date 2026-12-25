@@ -422,9 +422,6 @@ fn self_hosted_labels_are_refused() {
 
 const SAVE_FROM_MAIN: &str = "${{ github.ref == 'refs/heads/main' }}";
 
-/// The one job condition a compiling job may carry: it holds on every push.
-const PKG_IF: &str = "${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.pkg != 'false') }}";
-
 /// The action a step runs, lower-cased as GitHub resolves it, and the ref it is taken at.
 fn action(step: &Yaml) -> Option<(String, &str)> {
     let (name, at) = step["uses"].as_str()?.split_once('@')?;
@@ -465,7 +462,7 @@ fn compiles_from_the_cache(workflow: &str) -> Result<(), String> {
                 if with.is_none() || step["with"]["save-if"].as_str() != Some(SAVE_FROM_MAIN) {
                     return Err(format!("{name} may set save-if to main and nothing else"));
                 }
-                if !step["if"].is_badvalue() || !matches!(job["if"].as_str(), None | Some(PKG_IF)) {
+                if !step["if"].is_badvalue() || !job["if"].is_badvalue() {
                     return Err(format!("{name} may skip its cache on main"));
                 }
                 cached = true;
@@ -496,7 +493,9 @@ fn release_is_uncached(workflow: &str) -> Result<(), String> {
                 Some((uses, _)) => match uses.as_str() {
                     "actions/checkout" | "actions/upload-artifact" => true,
                     "actions/download-artifact" | "actions/attest" => true,
-                    "actions/cache" => step["with"]["path"].as_str() == Some(".model-cache"),
+                    "actions/cache/restore" => {
+                        step["with"]["path"].as_str() == Some(".model-cache")
+                    }
                     _ => false,
                 },
                 None => false,
@@ -554,6 +553,10 @@ fn release_builds_without_a_compile_cache() {
         (step, add("swatinem/Rust-Cache@v2")),
         (step, add("actions-rust-lang/setup-rust-toolchain@v1")),
         (step, add("mozilla-actions/sccache-action@v0.0.9")),
+        (
+            step,
+            add("actions/cache@v4\n        with:\n          path: .model-cache"),
+        ),
         ("path: .model-cache\n", "path: target\n".to_string()),
     ]
     .into_iter()
@@ -1010,6 +1013,388 @@ fn only_the_daemon_grants_a_share() {
     assert_eq!(granting(&planted).len(), 4);
 }
 
+/// The work tables, read from the migrations that make them.
+fn work_tables() -> Vec<String> {
+    let mut files = Vec::new();
+    sql_files(&root().join("crates/brain-work/migrations"), &mut files);
+    let mut tables = Vec::new();
+    for (_, text) in files {
+        let text = text.to_lowercase();
+        let words: Vec<&str> = text
+            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .filter(|w| !w.is_empty())
+            .collect();
+        for pair in words.windows(2) {
+            // The second is the name in `CREATE TABLE IF NOT EXISTS name`.
+            if matches!(pair[0], "table" | "exists") && pair[1].starts_with("work_") {
+                tables.push(pair[1].to_string());
+            }
+        }
+    }
+    tables
+}
+
+/// The files that write a `work_*` table, all but the one that may: a write anywhere else would
+/// skip the door's version check and its batch.
+fn writing_work(files: &[(PathBuf, String)]) -> Vec<String> {
+    let tables = work_tables();
+    let writes = |text: &str| {
+        // An escape in a string literal is a space in its SQL, and `{}`, `{:}` or `{:?}` stands
+        // for a name.
+        let text = text
+            .replace("\\n", " ")
+            .replace("\\t", " ")
+            .replace("\\r", " ");
+        let text = text.replace("{}", "{name}").replace("{:}", "{name}");
+        let text = text.replace("{:?}", "{name}").replace('.', " . ");
+        let text = text.to_lowercase();
+        let words: Vec<&str> = text
+            .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.'))
+            .filter(|w| !w.is_empty())
+            .collect();
+        words.iter().enumerate().any(|(i, word)| {
+            let mut before = &words[..i];
+            // The word before a dot is the schema of the table after it.
+            if let [head @ .., _, "."] = before {
+                before = head;
+            }
+            // `work_` alone is a name with its end filled in: `work_{}`.
+            (*word == "work_" || tables.iter().any(|t| t == word))
+                && matches!(
+                    before,
+                    [.., "insert" | "replace", "into"]
+                        | [.., "insert", "or", _, "into"]
+                        | [.., "update"]
+                        | [.., "update", "or", _]
+                        | [.., "delete", "from"]
+                )
+        })
+    };
+    files
+        .iter()
+        .map(|(path, text)| (path.to_string_lossy().replace('\\', "/"), text))
+        .filter(|(name, text)| !name.ends_with("crates/brain-work/src/applier.rs") && writes(text))
+        .map(|(name, _)| name)
+        .collect()
+}
+
+#[test]
+fn only_the_work_applier_writes_work_tables() {
+    let mut files = Vec::new();
+    for entry in fs::read_dir(root().join("crates")).unwrap() {
+        let src = entry.unwrap().path().join("src");
+        if src.is_dir() {
+            rust_files(&src, &mut files);
+        }
+    }
+    assert!(files.len() > 20);
+    assert_eq!(writing_work(&files), Vec::<String>::new());
+    let tables = work_tables();
+    for table in ["pools", "nodes", "edges", "moves", "clears"] {
+        assert!(tables.contains(&format!("work_{table}")), "{table}");
+    }
+    let at = |path: &str, text: &str| [(PathBuf::from(path), text.to_string())];
+    for planted in [
+        "conn.execute(\"INSERT INTO work_nodes(id) VALUES (?1)\", [id])",
+        "conn.execute(\"INSERT OR IGNORE INTO work_nodes VALUES (?1)\", [id])",
+        "conn.execute(\"REPLACE INTO work_nodes(id) VALUES (?1)\", [id])",
+        "conn.execute(\"UPDATE work_nodes SET state = 'done'\", [])",
+        "conn.execute(\"update or ignore store.work_nodes set state = 'done'\", [])",
+        "conn.execute(\"DELETE FROM work_nodes\", [])",
+        "conn.execute(\"DELETE FROM \\\n    work_clears WHERE node = ?1\", [id])",
+        "conn.execute(r#\"UPDATE \"work_nodes\" SET state = 'done'\"#, [])",
+        "conn.execute(\"UPDATE [work_nodes] SET state = 'done'\", [])",
+        "conn.execute(\"UPDATE 'work_nodes' SET state = 'done'\", [])",
+        "conn.execute(r#\"UPDATE \"store\".\"work_nodes\" SET state = 'done'\"#, [])",
+        "conn.execute(\"UPDATE \\\"main\\\".\\\"work_nodes\\\" SET state = 'done'\", [])",
+        "conn.execute_batch(\"DELETE FROM notes;UPDATE work_nodes SET state = 'done'\")",
+        "conn.execute(\"UPDATE\\nwork_nodes SET state = 'done'\", [])",
+        "conn.execute(\"UPDATE\\twork_nodes SET state = 'done'\", [])",
+        "conn.execute(\"UPDATE\\rwork_nodes SET state = 'done'\", [])",
+        "conn.execute(\"UPDATE cache.work_nodes SET state = 'done'\", [])",
+        "conn.execute(&format!(\"DELETE FROM {schema}.work_nodes\"), [])",
+        "conn.execute(&format!(\"DELETE FROM {}.work_nodes\", schema), [])",
+        "conn.execute(&format!(\"DELETE FROM {:?}.work_nodes\", schema), [])",
+        "conn.execute(&format!(\"DELETE FROM {:}.work_nodes\", schema), [])",
+        "conn.execute(\"DELETE FROM work_nodes\", []).unwrap();",
+        "let sql = \"UPDATE work_nodes\".to_owned();",
+        "conn.execute(&format!(\"DELETE FROM work_{}\", kind), [])",
+    ] {
+        assert_eq!(
+            writing_work(&at("crates/brain-work/src/open.rs", planted)).len(),
+            1,
+            "{planted}"
+        );
+        let applier = at("crates/brain-work/src/applier.rs", planted);
+        assert_eq!(writing_work(&applier), Vec::<String>::new());
+    }
+    for fine in [
+        "conn.prepare(\"SELECT id FROM work_nodes WHERE owner = ?1\")",
+        "conn.execute(\"UPDATE notes SET size = 0\", [])",
+        "hasher.update(work_id); fn update(work_dir: &Path) {}",
+    ] {
+        let read = at("crates/brain-work/src/open.rs", fine);
+        assert_eq!(writing_work(&read), Vec::<String>::new(), "{fine}");
+    }
+}
+
+/// Words of building software, one and many. The work graph is for any kind of work, so its core
+/// has none.
+const SOFTWARE_WORDS: &[&str] = &[
+    "repo", "repos", "branch", "branches", "pr", "prs", "merge", "merges", "deploy", "deploys",
+    "commit", "commits",
+];
+
+/// Each software word in `files`, comments too, as `path: word`. A name is split at `_` and where
+/// a capital starts a word, so `MergeDone`, `PRState` and `PRs` hold one and `prompt` holds none.
+fn software_words(files: &[(PathBuf, String)]) -> Vec<String> {
+    let mut found = Vec::new();
+    for (path, text) in files {
+        let chars: Vec<char> = text.chars().collect();
+        let at = |i: usize| chars.get(i).copied().unwrap_or(' ');
+        let mut split = String::new();
+        for (i, &c) in chars.iter().enumerate() {
+            let before = if i == 0 { ' ' } else { at(i - 1) };
+            // The `s` of `PRs` is the end of the word its capitals make.
+            let plural = at(i + 1) == 's' && !at(i + 2).is_lowercase();
+            let starts = before.is_uppercase() && at(i + 1).is_lowercase() && !plural;
+            if c.is_uppercase() && (before.is_lowercase() || starts) {
+                split.push(' ');
+            }
+            split.push(c);
+        }
+        for word in split.to_lowercase().split(|c: char| !c.is_alphanumeric()) {
+            if SOFTWARE_WORDS.contains(&word) {
+                found.push(format!("{}: {word}", path.display()));
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn work_core_has_no_software_vocabulary() {
+    let krate = root().join("crates/brain-work");
+    let mut files = Vec::new();
+    rust_files(&krate.join("src"), &mut files);
+    let rust = files.len();
+    sql_files(&krate.join("migrations"), &mut files);
+    assert!(rust > 0 && files.len() > rust);
+    assert_eq!(software_words(&files), Vec::<String>::new());
+    let planted = [
+        ("a.sql", "CHECK (kind IN ('serves', 'branch'))"),
+        ("b.sql", "-- Closed by a merge.\n"),
+        ("c.rs", "enum Evidence { PrClosed, Hand }"),
+        ("d.rs", "struct Node { last_commit: String, repo: String }"),
+        ("e.rs", "// Deploy"),
+        ("f.sql", "CHECK (kind IN ('branches', 'repos'))"),
+        ("g.rs", "// commits, prs, PRs, merges and deploys"),
+        ("h.rs", "enum PRState { OpenPR, HTTPDeploy }"),
+        ("i.rs", "struct PRNumber(i64);"),
+        ("fine.rs", "let prompt = \"a report, merged and emergent\";"),
+    ]
+    .map(|(p, t)| (PathBuf::from(p), t.to_string()));
+    assert_eq!(
+        software_words(&planted),
+        [
+            "a.sql: branch",
+            "b.sql: merge",
+            "c.rs: pr",
+            "d.rs: commit",
+            "d.rs: repo",
+            "e.rs: deploy",
+            "f.sql: branches",
+            "f.sql: repos",
+            "g.rs: commits",
+            "g.rs: prs",
+            "g.rs: prs",
+            "g.rs: merges",
+            "g.rs: deploys",
+            "h.rs: pr",
+            "h.rs: pr",
+            "h.rs: deploy",
+            "i.rs: pr"
+        ]
+    );
+}
+
+/// `text` with the quotes taken off each single name, so `"id", *` is `id, *`.
+fn unquoted_names(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some((before, after)) = rest.split_once('"') {
+        out.push_str(before);
+        let end = after
+            .find(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .unwrap_or(after.len());
+        if end > 0 && after[end..].starts_with('"') {
+            out.push_str(&after[..end]);
+            rest = &after[end + 1..];
+        } else {
+            out.push('"');
+            rest = after;
+        }
+    }
+    out + rest
+}
+
+/// The files of `brain-work`, and any other that names its nodes, that could read what an adapter
+/// keeps in `extensions`: by the column's name, or by taking every column.
+fn reading_extensions(files: &[(PathBuf, String)]) -> Vec<String> {
+    files
+        .iter()
+        .map(|(path, text)| (path.to_string_lossy().replace('\\', "/"), text))
+        .filter(|(path, text)| {
+            path.contains("crates/brain-work/src/") || text.to_lowercase().contains("work_nodes")
+        })
+        .filter(|(_, text)| {
+            let text = text.to_lowercase();
+            let text = text
+                .replace("\\n", " ")
+                .replace("\\t", " ")
+                .replace("\\r", " ");
+            let text = unquoted_names(&text.replace("\\\"", "\""));
+            let every_column = ["select", "returning"].iter().any(|list| {
+                let starts: Vec<usize> = names(&text, list).collect();
+                let ends = starts.iter().skip(1).copied().chain([text.len()]);
+                starts.iter().zip(ends).any(|(&start, end)| {
+                    let rest = &text[start + list.len()..end];
+                    // A list ends at `from`, but one returned ends with its statement or string.
+                    let end = |c| list == &"returning" && matches!(c, '"' | ';');
+                    let rest = rest.split(end).next().unwrap_or_default();
+                    rest.replace("*from", "* from")
+                        .split(|c: char| c.is_whitespace() || matches!(c, ',' | '"' | ';' | '\\'))
+                        .take_while(|w| *w != "from")
+                        .any(|w| w == "*" || w.ends_with(".*"))
+                })
+            });
+            every_column || names(&text, "extensions").next().is_some()
+        })
+        .map(|(path, _)| path)
+        .collect()
+}
+
+#[test]
+fn no_core_code_reads_extensions() {
+    let mut files = Vec::new();
+    for entry in fs::read_dir(root().join("crates")).unwrap() {
+        let src = entry.unwrap().path().join("src");
+        if src.is_dir() {
+            rust_files(&src, &mut files);
+        }
+    }
+    assert!(files.iter().any(|(_, text)| text.contains("work_nodes")));
+    assert_eq!(reading_extensions(&files), Vec::<String>::new());
+    let planted = [
+        ("crates/brain-work/src/a.rs", "r.get(\"extensions\")"),
+        ("crates/brain/src/b.rs", "SELECT extensions FROM work_nodes"),
+        ("crates/brain/src/c.rs", "select\n * from work_nodes"),
+        (
+            "crates/brain/src/d.rs",
+            "SELECT e.kind, n.* FROM work_edges e JOIN work_nodes n",
+        ),
+        (
+            "crates/brain/src/e.rs",
+            "\"UPDATE work_nodes SET version = 1 RETURNING *\"",
+        ),
+        (
+            "crates/brain/src/f.rs",
+            "SELECT n.*,b.state FROM work_nodes n",
+        ),
+        ("crates/brain/src/g.rs", "SELECT *,1 FROM work_nodes"),
+        ("crates/brain/src/h.rs", "SELECT*FROM work_nodes"),
+        (
+            "crates/brain/src/i.rs",
+            "DELETE FROM work_nodes RETURNING id,work_nodes.*",
+        ),
+        ("crates/brain/src/j.rs", "SELECT \"id\", * FROM work_nodes"),
+        (
+            "crates/brain/src/k.rs",
+            "concat!(\"SELECT *\", \" FROM work_nodes\")",
+        ),
+        (
+            "crates/brain/src/l.rs",
+            "r#\"DELETE FROM work_nodes RETURNING \"id\", *\"#",
+        ),
+        (
+            "crates/brain/src/m.rs",
+            "\"DELETE FROM work_nodes RETURNING \\\"id\\\", *\"",
+        ),
+        (
+            "crates/brain/src/n.rs",
+            "\"DELETE FROM work_nodes; SELECT *;\"",
+        ),
+        (
+            "crates/brain/src/o.rs",
+            "\"SELECT *\\\n     FROM work_nodes\"",
+        ),
+        (
+            "crates/brain/src/p.rs",
+            "\"SELECT id,\\n* FROM work_nodes\"",
+        ),
+        (
+            "crates/brain/src/q.rs",
+            "\"SELECT id,\\t* FROM work_nodes\"",
+        ),
+        (
+            "crates/brain/src/cr.rs",
+            "\"SELECT id,\\r* FROM work_nodes\"",
+        ),
+        ("crates/brain/src/r.rs", "SELECT * FROM WORK_NODES"),
+        (
+            "crates/brain/src/s.rs",
+            "delete from Work_Nodes returning *;",
+        ),
+        (
+            "crates/brain/src/longer_words.rs",
+            "// Of work_nodes.\nlet selected = wide * 2; let preselect = wide * 2;",
+        ),
+        (
+            "crates/brain/src/longer_returns.rs",
+            "// Of work_nodes.\nlet returnings = wide * 2; let unreturning = wide * 2;",
+        ),
+        (
+            "crates/brain/src/returns.rs",
+            "\"UPDATE work_nodes SET version = 1 RETURNING id\"; at * 1000",
+        ),
+        (
+            "crates/brain/src/returns_quoted.rs",
+            "r#\"DELETE FROM work_nodes RETURNING \"id\"\"#; at * 1000",
+        ),
+        (
+            "crates/brain-work/src/fine.rs",
+            "SELECT count(*) FROM work_nodes",
+        ),
+        ("crates/brain/src/fine.rs", "let extensions = [\"md\"];"),
+    ]
+    .map(|(p, t)| (PathBuf::from(p), t.to_string()));
+    assert_eq!(
+        reading_extensions(&planted),
+        [
+            "crates/brain-work/src/a.rs",
+            "crates/brain/src/b.rs",
+            "crates/brain/src/c.rs",
+            "crates/brain/src/d.rs",
+            "crates/brain/src/e.rs",
+            "crates/brain/src/f.rs",
+            "crates/brain/src/g.rs",
+            "crates/brain/src/h.rs",
+            "crates/brain/src/i.rs",
+            "crates/brain/src/j.rs",
+            "crates/brain/src/k.rs",
+            "crates/brain/src/l.rs",
+            "crates/brain/src/m.rs",
+            "crates/brain/src/n.rs",
+            "crates/brain/src/o.rs",
+            "crates/brain/src/p.rs",
+            "crates/brain/src/q.rs",
+            "crates/brain/src/cr.rs",
+            "crates/brain/src/r.rs",
+            "crates/brain/src/s.rs"
+        ]
+    );
+}
+
 #[test]
 fn only_the_scoped_view_names_shared() {
     let mut files = Vec::new();
@@ -1069,13 +1454,19 @@ fn confined_isolates_external_binaries() {
     let main = fs::read_to_string(root().join("crates/brain/tests/it/main.rs")).unwrap();
     let confined = main.split("fn confined").nth(1).expect("fn confined");
     let body = confined.split("\n}\n").next().unwrap();
-    for var in ["BRAIN_LAUNCHCTL", "BRAIN_OPEN", "BRAIN_AGY"] {
+    for var in [
+        "BRAIN_LAUNCHCTL",
+        "BRAIN_OPEN",
+        "BRAIN_AGY",
+        "BRAIN_OSASCRIPT",
+    ] {
         assert!(body.contains(&format!("\"{var}\"")), "{var}");
     }
 }
 
 /// The pages under `root` beyond the crates' sources: every Markdown file under `docs` at any
-/// depth (specs and plans are read on review), and every file under a crate's test fixtures.
+/// depth (specs and plans are read on review), each shared file under `processes`, each crate's
+/// `CLAUDE.md` and `CONTEXT.md`, and every file under a crate's test fixtures.
 fn deep_pages(root: &Path) -> Vec<(PathBuf, String)> {
     fn walk(dir: &Path, md_only: bool, out: &mut Vec<(PathBuf, String)>) {
         let Ok(entries) = fs::read_dir(dir) else {
@@ -1093,12 +1484,15 @@ fn deep_pages(root: &Path) -> Vec<(PathBuf, String)> {
     }
     let mut out = Vec::new();
     walk(&root.join("docs"), true, &mut out);
+    walk(&root.join("processes"), true, &mut out);
     for krate in fs::read_dir(root.join("crates")).into_iter().flatten() {
-        walk(
-            &krate.unwrap().path().join("tests/fixtures"),
-            false,
-            &mut out,
-        );
+        let krate = krate.unwrap().path();
+        for page in ["CLAUDE.md", "CONTEXT.md"] {
+            if let Ok(text) = fs::read_to_string(krate.join(page)) {
+                out.push((krate.join(page), text));
+            }
+        }
+        walk(&krate.join("tests/fixtures"), false, &mut out);
     }
     out
 }
@@ -1114,13 +1508,19 @@ fn the_dash_scan_reaches_nested_docs_and_fixtures() {
     put("docs/omit/plans/a.md", "a \u{2014} b");
     put("docs/omit/plans/b.txt", "not read \u{2014}");
     put("crates/x/tests/fixtures/s/c.jsonl", "{\"t\": \"\u{2013}\"}");
+    put("crates/x/CONTEXT.md", "# x \u{2014} y");
+    put("crates/x/CLAUDE.md", "a \u{2014} b");
+    put("processes/p.md", "a \u{2013} b");
     let mut found: Vec<String> = deep_pages(dir.path())
         .into_iter()
         .filter(|(_, t)| t.contains(['\u{2013}', '\u{2014}']))
         .map(|(p, _)| p.file_name().unwrap().to_string_lossy().into_owned())
         .collect();
     found.sort();
-    assert_eq!(found, ["a.md", "c.jsonl"]);
+    assert_eq!(
+        found,
+        ["CLAUDE.md", "CONTEXT.md", "a.md", "c.jsonl", "p.md"]
+    );
 }
 
 #[test]
@@ -1144,6 +1544,9 @@ fn nothing_a_person_reads_holds_a_dash_or_an_emoji() {
         "README.md",
         "SECURITY.md",
         "ARCHITECTURE.md",
+        "CLAUDE.md",
+        "CODING_STANDARDS.md",
+        "VISION.md",
         "mcpb/manifest.json",
     ]
     .iter()
@@ -1439,6 +1842,341 @@ fn a_test_job_that_refetches_the_model_is_found() {
     assert!(caches_the_models_folder(&elsewhere).is_err());
 }
 
+const FETCH_MODELS: &str = r#"scripts/fetch-models.sh "$LL_MODELS_DIR""#;
+
+/// The test job stages bge-small after the cache is restored and before the first test runs, in a
+/// step that cannot be passed over. A restored cache is no proof it is there: one saved without it
+/// hits on every run, and then each test home downloads its own, where one reset fails the test.
+fn stages_the_model_before_the_tests(workflow: &str) -> Result<(), String> {
+    let docs = YamlLoader::load_from_str(workflow).map_err(|e| e.to_string())?;
+    let steps = docs[0]["jobs"]["test"]["steps"]
+        .as_vec()
+        .ok_or("test: no steps")?;
+    let staged = steps
+        .iter()
+        .position(|s| {
+            s["run"].as_str().map(str::trim) == Some(FETCH_MODELS)
+                && s["if"].is_badvalue()
+                && s["continue-on-error"].is_badvalue()
+        })
+        .ok_or("the test job does not stage the model")?;
+    let restored = steps
+        .iter()
+        .position(|s| {
+            action(s).is_some_and(|(uses, _)| uses == "actions/cache")
+                && s["with"]["path"].as_str() == Some(".model-cache")
+        })
+        .ok_or("the test job restores no model cache")?;
+    let tested = steps
+        .iter()
+        .position(|s| {
+            s["run"]
+                .as_str()
+                .is_some_and(|r| r.contains("cargo nextest run") || r.contains("cargo test"))
+        })
+        .ok_or("the test job runs no tests")?;
+    if restored < staged && staged < tested {
+        Ok(())
+    } else {
+        Err("the model is not staged between the cache and the tests".into())
+    }
+}
+
+#[test]
+fn the_test_job_stages_the_model_before_the_tests() {
+    let workflow = fs::read_to_string(root().join(".github/workflows/ci.yml")).unwrap();
+    assert_eq!(stages_the_model_before_the_tests(&workflow), Ok(()));
+    let step = format!("        run: {FETCH_MODELS}\n");
+    assert!(workflow.contains(&step), "nothing to plant on");
+    let skipped = format!("        if: false\n{step}");
+    let allowed_to_fail = format!("        continue-on-error: true\n{step}");
+    for planted in [
+        "        run: true\n",
+        skipped.as_str(),
+        allowed_to_fail.as_str(),
+    ] {
+        let planted = workflow.replace(&step, planted);
+        assert!(stages_the_model_before_the_tests(&planted).is_err());
+    }
+    let late = workflow.replace(&step, "        run: true\n").replace(
+        "      - run: cargo test --doc --workspace --locked\n",
+        &format!("      - run: {FETCH_MODELS}\n"),
+    );
+    assert!(late.contains(FETCH_MODELS), "nothing to plant on");
+    assert!(stages_the_model_before_the_tests(&late).is_err());
+    let toolchain = "      - name: Toolchain\n";
+    let early = workflow.replace(&step, "        run: true\n").replacen(
+        toolchain,
+        &format!("      - run: {FETCH_MODELS}\n{toolchain}"),
+        1,
+    );
+    assert!(early.contains(FETCH_MODELS), "nothing to plant on");
+    assert!(stages_the_model_before_the_tests(&early).is_err());
+    let not_a_cache = planted(&workflow, "uses: actions/cache@", "uses: actions/other@");
+    assert!(stages_the_model_before_the_tests(&not_a_cache).is_err());
+    let tested_first = workflow.replacen(
+        toolchain,
+        &format!("      - run: cargo test --locked\n{toolchain}"),
+        1,
+    );
+    assert!(stages_the_model_before_the_tests(&tested_first).is_err());
+}
+
+/// A saved cache is never saved again under its key, so the key is made from the files that pin
+/// what it holds.
+const PINNED_FILES: &str =
+    "-${{ hashFiles('scripts/fetch-models.sh', 'crates/brain-index/build.rs') }}";
+
+/// The test job builds into `.model-cache` and alone saves it. Every other job that builds brain,
+/// or runs a release of it, first restores that copy. Only a run on main saves a cache a tag or
+/// another branch can read, and release.yml never runs there; a job that saved under that key would
+/// leave bge-small out.
+fn takes_the_saved_models(ci: &str, release: &str) -> Result<(), String> {
+    let ci = YamlLoader::load_from_str(ci).map_err(|e| e.to_string())?;
+    let release = YamlLoader::load_from_str(release).map_err(|e| e.to_string())?;
+    let steps = |job: &Yaml| job["steps"].as_vec().cloned().unwrap_or_default();
+    let unskippable = |s: &Yaml| s["if"].is_badvalue() && s["continue-on-error"].is_badvalue();
+    let cache = "${{ github.workspace }}/.model-cache";
+    let test = &ci[0]["jobs"]["test"];
+    if test["env"]["LL_MODEL_CACHE_DIR"].as_str() != Some(cache) {
+        return Err("the test job does not build into the saved folder".into());
+    }
+    // Its path, key and fallback and nothing else: `lookup-only`, say, would save nothing.
+    let saved = steps(test)
+        .into_iter()
+        .find(|s| {
+            action(s).is_some_and(|(uses, _)| uses == "actions/cache")
+                && s["with"]["path"].as_str() == Some(".model-cache")
+                && s["with"].as_hash().is_some_and(|with| with.len() == 3)
+                && unskippable(s)
+        })
+        .ok_or("the test job saves no model cache")?;
+    let older = saved["with"]["restore-keys"].as_str();
+    let pinned = saved["with"]["key"]
+        .as_str()
+        .and_then(|key| key.strip_suffix(PINNED_FILES));
+    if !pinned.is_some_and(|prefix| older == Some(prefix)) {
+        return Err("the key is not the fallback and then the files that pin the models".into());
+    }
+    for (file, docs) in [("ci", &ci), ("release", &release)] {
+        for (name, job) in docs[0]["jobs"].as_hash().ok_or("no jobs")? {
+            let name = name.as_str().unwrap_or_default();
+            if (file, name) == ("ci", "test") {
+                continue;
+            }
+            let steps = steps(job);
+            if steps.iter().any(|s| {
+                action(s).is_some_and(|(uses, _)| {
+                    uses == "actions/cache" || uses == "actions/cache/save"
+                }) && s["with"]["path"]
+                    .as_str()
+                    .is_some_and(|path| path.contains(".model-cache"))
+            }) {
+                return Err(format!("{file} {name} saves the models"));
+            }
+            let runs = |s: &Yaml, wanted: &[&str]| {
+                s["run"].as_str().is_some_and(|run| {
+                    run.lines().any(|line| {
+                        if line.trim_start().starts_with('#') {
+                            return false;
+                        }
+                        let words: Vec<&str> = line.split_whitespace().collect();
+                        words.windows(wanted.len()).any(|w| w == wanted)
+                    })
+                })
+            };
+            // wasm builds brain-usage alone, which compiles no model in.
+            let builds = steps.iter().position(|s| {
+                (file, name) != ("ci", "wasm")
+                    && ["build", "test", "nextest", "run", "clippy", "check"]
+                        .iter()
+                        .any(|verb| runs(s, &["cargo", verb]))
+            });
+            let upgrades = steps
+                .iter()
+                .position(|s| runs(s, &["scripts/upgrade-check.sh"]));
+            let Some(first) = builds.into_iter().chain(upgrades).min() else {
+                continue;
+            };
+            let restored = steps[..first]
+                .iter()
+                .position(|s| {
+                    action(s).is_some_and(|(uses, _)| uses == "actions/cache/restore")
+                        && s["with"] == saved["with"]
+                        && unskippable(s)
+                })
+                .ok_or(format!("{file} {name} restores no saved models"))?;
+            if builds.is_some() && job["env"]["LL_MODEL_CACHE_DIR"].as_str() != Some(cache) {
+                return Err(format!(
+                    "{file} {name} does not build from the restored copy"
+                ));
+            }
+            let models = format!("{cache}/models");
+            if let Some(upgrade) = upgrades
+                && !(job["env"]["LL_MODELS_DIR"].as_str() == Some(models.as_str())
+                    && steps[restored..upgrade].iter().any(|s| {
+                        s["run"].as_str().map(str::trim) == Some(FETCH_MODELS) && unskippable(s)
+                    }))
+            {
+                return Err(format!("{file} {name} does not stage the model"));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_job_that_builds_or_runs_brain_takes_the_saved_models() {
+    let read =
+        |name: &str| fs::read_to_string(root().join(".github/workflows").join(name)).unwrap();
+    let (ci, release) = (read("ci.yml"), read("release.yml"));
+    assert_eq!(takes_the_saved_models(&ci, &release), Ok(()));
+    let commented = format!(
+        "{ci}\n  another:\n    steps:\n      - run: |\n          # cargo build, then scripts/upgrade-check.sh\n          true\n"
+    );
+    assert_eq!(takes_the_saved_models(&commented, &release), Ok(()));
+    let restore = "uses: actions/cache/restore@";
+    let saves = "uses: actions/cache@";
+    let key = &format!("key: ll-core-models-0.2.3-bge-small{PINNED_FILES}\n          restore-keys");
+    let fixed = |workflow: &str| workflow.replace(PINNED_FILES, "-2");
+    assert!(takes_the_saved_models(&fixed(&ci), &fixed(&release)).is_err());
+    let dir = "LL_MODEL_CACHE_DIR: ${{ github.workspace }}/.model-cache\n    steps:";
+    // Each `nth` is one job's copy of the line, so every job is planted on by itself.
+    let planted_nth = |workflow: &str, from: &str, to: &str, nth: usize| {
+        let (at, _) = workflow
+            .match_indices(from)
+            .nth(nth)
+            .unwrap_or_else(|| panic!("nothing to plant on: {from} {nth}"));
+        format!("{}{to}{}", &workflow[..at], &workflow[at + from.len()..])
+    };
+    // build, upgrade and verify in release.yml. ci.yml's one copy, the test job's, is planted on below.
+    for (from, to, in_release) in [
+        (restore, saves, 3),
+        (key, "key: another\n          restore-keys", 3),
+        (dir, "LL_UNRELATED: 1\n    steps:", 2),
+    ] {
+        for nth in 0..in_release {
+            let planted = planted_nth(&release, from, to, nth);
+            assert!(takes_the_saved_models(&ci, &planted).is_err(), "{to} {nth}");
+        }
+    }
+    let older = "\n          restore-keys: ll-core-models-0.2.3-bge-small\n";
+    let path = "path: .model-cache\n";
+    let skipped = format!("if: false\n        {restore}");
+    let looks_up = format!("{older}          lookup-only: true\n");
+    // ci.yml holds one copy, the test job's, and no job there restores it.
+    for (from, to) in [
+        (older, "\n"),
+        (path, "path: .elsewhere\n"),
+        (restore, skipped.as_str()),
+        (older, looks_up.as_str()),
+    ] {
+        if from != restore {
+            let planted = planted_nth(&ci, from, to, 0);
+            assert!(takes_the_saved_models(&planted, &release).is_err(), "{to}");
+        }
+        for nth in 0..3 {
+            let planted = planted_nth(&release, from, to, nth);
+            assert!(takes_the_saved_models(&ci, &planted).is_err(), "{to} {nth}");
+        }
+    }
+    let unrelated = |w: &str| w.replace(older, "\n          restore-keys: another\n");
+    assert!(takes_the_saved_models(&unrelated(&ci), &unrelated(&release)).is_err());
+    for command in [
+        "cargo build --locked --package brain",
+        "cargo build --workspace --locked",
+        "cargo nextest run -p brain-index --locked",
+        "scripts/upgrade-check.sh a b",
+    ] {
+        let added = format!("{ci}\n  another:\n    steps:\n      - run: {command}\n");
+        assert!(
+            takes_the_saved_models(&added, &release).is_err(),
+            "{command}"
+        );
+    }
+    let models_skipped = planted(
+        &release,
+        &format!("run: {FETCH_MODELS}\n"),
+        &format!("if: false\n        run: {FETCH_MODELS}\n"),
+    );
+    assert!(takes_the_saved_models(&ci, &models_skipped).is_err());
+    let homeless = planted(&release, "LL_MODELS_DIR:", "LL_UNRELATED:");
+    assert!(takes_the_saved_models(&ci, &homeless).is_err());
+    let unstaged = planted(&release, &format!("run: {FETCH_MODELS}\n"), "run: true\n");
+    assert!(takes_the_saved_models(&ci, &unstaged).is_err());
+}
+
+#[test]
+fn a_way_to_lose_the_saved_models_is_found() {
+    let read =
+        |name: &str| fs::read_to_string(root().join(".github/workflows").join(name)).unwrap();
+    let (ci, release) = (read("ci.yml"), read("release.yml"));
+    let older = "          restore-keys: ll-core-models-0.2.3-bge-small\n";
+    let restore = format!(
+        "      - uses: actions/cache/restore@v4\n        with:\n          path: .model-cache\n          key: ll-core-models-0.2.3-bge-small{PINNED_FILES}\n{older}"
+    );
+    let stage = format!("      - run: {FETCH_MODELS}\n");
+    let upgrade = "      - run: scripts/upgrade-check.sh a b\n";
+    let build = "      - run: cargo build\n";
+    let saver = |uses: &str| {
+        format!(
+            "      - uses: {uses}@v4\n        with:\n          path: .model-cache\n          key: short\n"
+        )
+    };
+    // A job added to ci.yml with every setting one may need, so only its steps are under test.
+    let job = |steps: &[&str]| {
+        let env = "    env:\n      LL_MODEL_CACHE_DIR: ${{ github.workspace }}/.model-cache\n      LL_MODELS_DIR: ${{ github.workspace }}/.model-cache/models\n";
+        format!("{ci}\n  another:\n{env}    steps:\n{}", steps.concat())
+    };
+    let in_order = job(&[&restore, &stage, upgrade, build]);
+    assert_eq!(takes_the_saved_models(&in_order, &release), Ok(()));
+
+    let save = "uses: actions/cache@";
+    let test_cache = |line: &str| planted(&ci, save, &format!("{line}\n        {save}"));
+    let empty = |w: &str| w.replace(older, "          restore-keys: \"\"\n");
+    let looks_up = |w: &str| w.replace(older, &format!("{older}          lookup-only: true\n"));
+    let elsewhere = |w: &str| w.replace("path: .model-cache\n", "path: .elsewhere\n");
+    let same = |ci: String| (ci, release.clone());
+    let missed: Vec<&str> = [
+        (
+            "the test job builds elsewhere",
+            same(planted(&ci, "LL_MODEL_CACHE_DIR:", "LL_UNRELATED:")),
+        ),
+        ("its cache is skipped", same(test_cache("if: false"))),
+        (
+            "its cache may fail",
+            same(test_cache("continue-on-error: true")),
+        ),
+        (
+            "every cache only looks up",
+            (looks_up(&ci), looks_up(&release)),
+        ),
+        (
+            "every cache holds another folder",
+            (elsewhere(&ci), elsewhere(&release)),
+        ),
+        ("an empty fallback", (empty(&ci), empty(&release))),
+        ("another job saves", same(job(&[&saver("actions/cache")]))),
+        (
+            "another job saves by hand",
+            same(job(&[&saver("actions/cache/save")])),
+        ),
+        (
+            "upgrades before it restores",
+            same(job(&[upgrade, &restore, &stage, build])),
+        ),
+        (
+            "upgrades before it stages",
+            same(job(&[&restore, upgrade, &stage, build])),
+        ),
+    ]
+    .into_iter()
+    .filter(|(_, (ci, release))| takes_the_saved_models(ci, release).is_ok())
+    .map(|(name, _)| name)
+    .collect();
+    assert_eq!(missed, Vec::<&str>::new());
+}
+
 const SHIPPED_CHECK: &str = "cargo test --locked -p brain-repo-rules --test source -- --ignored --exact every_shipped_step_is_released";
 
 /// The build of every target runs the ignored check that each migration step it ships is pinned,
@@ -1607,6 +2345,30 @@ fn the_release_checks_what_an_update_checks() {
             text.contains(r#"-R=identifier \"nz.omit.brain\" and $developer_id"#),
             "{file} does not ask for brain's identifier"
         );
+    }
+}
+
+/// SQLCipher's licence asks a binary release to carry its notice, so what a release packs brain
+/// into takes it: the archive, which the package is built from, and the `.mcpb`.
+fn packs_the_notice(workflow: &str) -> Result<(), String> {
+    for copy in [
+        r#"cp NOTICE LICENSE "$dir/""#,
+        r#"cp NOTICE LICENSE "$ext/""#,
+    ] {
+        if !workflow.lines().any(|l| l.trim() == copy) {
+            return Err(format!("no line reads {copy}"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_release_carries_the_notice() {
+    let workflow = fs::read_to_string(root().join(".github/workflows/release.yml")).unwrap();
+    assert_eq!(packs_the_notice(&workflow), Ok(()));
+    for into in ["$dir/", "$ext/"] {
+        let planted = workflow.replace(&format!("cp NOTICE LICENSE \"{into}\""), "true");
+        assert!(packs_the_notice(&planted).is_err(), "{into} passed");
     }
 }
 
@@ -1938,18 +2700,22 @@ const TOLD: &[&str] = &[
     "misses",
     "slips",
     "room_shown",
+    "batches",
+    "changes",
+    "work_pools",
+    "work_nodes",
+    "work_edges",
+    "work_moves",
+    "work_clears",
 ];
 
 /// Whether a store migration does anything but add: a statement may only create, add a column,
-/// insert a row that replaces none, or update columns no person told. A trigger is refused: what
-/// it does later is not a migration's to decide.
+/// insert a row that replaces none, or update columns no person told, one the file itself has
+/// just added among them. A trigger is refused: what it does later is not a migration's to decide.
 fn removes_told(sql: &str) -> bool {
-    let sql: String = sql
-        .lines()
-        .map(|l| l.split_once("--").map_or(l, |(code, _)| code))
-        .collect::<Vec<_>>()
-        .join("\n")
-        .to_lowercase();
+    let sql = without_comments(sql).to_lowercase();
+    // The tables and columns added so far.
+    let mut added = Vec::new();
     sql.split(';').any(|statement| {
         let words: Vec<&str> = statement
             .split(|c: char| !(c.is_alphanumeric() || c == '_'))
@@ -1958,7 +2724,13 @@ fn removes_told(sql: &str) -> bool {
         let adds = match words.first() {
             None | Some(&"create") => true,
             // `alter table [schema.]name add`.
-            Some(&"alter") => words.get(3..5).is_some_and(|w| w.contains(&"add")),
+            Some(&"alter") => {
+                if let Some(["table", table, "add", "column", column]) = words.get(1..6) {
+                    added.push((table.to_string(), column.to_string()));
+                }
+                words.get(3..5).is_some_and(|w| w.contains(&"add"))
+            }
+            Some(&"update") if fills_added(statement, &added) => true,
             Some(&"insert") => {
                 matches!(words.get(1..3), Some(["into", _] | ["or", "ignore"]))
                     && !words.contains(&"update")
@@ -1973,12 +2745,64 @@ fn removes_told(sql: &str) -> bool {
     })
 }
 
+/// `sql` with each comment, `--` to the end of its line or `/* */`, left out as SQLite leaves it
+/// out: one that opens inside quotes is text.
+fn without_comments(sql: &str) -> String {
+    let (mut code, mut rest, mut quote) = (String::new(), sql, None);
+    while let Some(c) = rest.chars().next() {
+        if quote.is_none() && rest.starts_with("--") {
+            rest = rest.find('\n').map_or("", |end| &rest[end..]);
+        } else if quote.is_none() && rest.starts_with("/*") {
+            rest = rest[2..].split_once("*/").map_or("", |(_, after)| after);
+            code.push(' ');
+        } else {
+            quote = match quote {
+                None => match c {
+                    '\'' | '"' | '`' => Some(c),
+                    '[' => Some(']'),
+                    _ => None,
+                },
+                Some(end) => (c != end).then_some(end),
+            };
+            code.push(c);
+            rest = &rest[c.len_utf8()..];
+        }
+    }
+    code
+}
+
+/// Whether `statement`, its comments left out, is `update t set c = ..` with `c` a column in
+/// `added` and no other column set: nobody can have told what it writes over.
+fn fills_added(statement: &str, added: &[(String, String)]) -> bool {
+    let words: Vec<&str> = statement.split_whitespace().collect();
+    let ["update", table, "set", column, "=", value @ ..] = &words[..] else {
+        return false;
+    };
+    let value = value.join(" ");
+    // Only text in single quotes is told apart below, so nothing else may hide a bracket.
+    if value.contains(['"', '`', '[']) {
+        return false;
+    }
+    // A comma outside every bracket and quote would set a second column.
+    let (mut depth, mut quoted) = (0, false);
+    let one = value.chars().all(|c| {
+        quoted ^= c == '\'';
+        if !quoted {
+            depth += i32::from(c == '(') - i32::from(c == ')');
+        }
+        c != ',' || quoted || depth > 0
+    });
+    // A quote left open was cut at a semicolon in it.
+    one && !quoted && added.iter().any(|(t, c)| t == table && c == column)
+}
+
 /// The migration directories of `brain.db`: `store`, and `brain_<namespace>` for the others.
 const BRAIN_DB_MIGRATIONS: &[&str] = &[
     "crates/brain-index/migrations/store",
     "crates/brain-index/migrations/brain_sessions",
     "crates/brain-index/migrations/brain_activity",
     "crates/brain-hours/migrations/brain_hours",
+    "crates/brain-work/migrations/brain_work",
 ];
 
 #[test]
@@ -2080,10 +2904,30 @@ fn a_migration_that_loses_what_was_told_is_caught() {
         "UPDATE activity_counts SET n = 0;",
         "UPDATE misses SET truth = '';",
         "CREATE TRIGGER t AFTER INSERT ON clients BEGIN SELECT 1; END;",
+        // A comment marker in a quoted name starts no comment, and a comment still parts two words.
+        "CREATE TABLE \"a--b\" (x TEXT); DROP TABLE notes;",
+        "CREATE TABLE `a--b` (x TEXT); DROP TABLE notes;",
+        "CREATE TABLE [a--b] (x TEXT); DROP TABLE notes;",
+        "UPDATE notes SET/**/owner = NULL;",
+        // Only a column added just before may be filled, in its own table, and nothing beside it.
+        "ALTER TABLE slips ADD COLUMN x TEXT; UPDATE slips SET posted = NULL;",
+        "ALTER TABLE slips ADD COLUMN x TEXT; UPDATE slips SET x = 1, posted = NULL;",
+        "ALTER TABLE slips ADD COLUMN x TEXT; UPDATE slips SET x = '(', posted = NULL;",
+        "ALTER TABLE slips ADD COLUMN x TEXT; UPDATE slips SET x = \"(\", posted = NULL;",
+        "ALTER TABLE slips ADD COLUMN x TEXT; UPDATE slips SET x = `(`, posted = NULL;",
+        "ALTER TABLE slips ADD COLUMN x TEXT; UPDATE slips SET x = [(], posted = NULL;",
+        "ALTER TABLE slips ADD COLUMN x TEXT; UPDATE slips SET x = 1 /* ( */, posted = NULL;",
+        "ALTER TABLE slips ADD COLUMN x TEXT; UPDATE slips SET x = 1 -- (\n, posted = NULL;",
+        "ALTER TABLE slips ADD COLUMN x TEXT; UPDATE slips SET x = '--', posted = NULL;",
+        "ALTER TABLE slips ADD COLUMN x TEXT; UPDATE slips SET x = '/*', posted = NULL, what = '*/';",
+        "ALTER TABLE slips ADD COLUMN x TEXT; UPDATE slips SET x = '; create ', posted = NULL;",
+        "ALTER TABLE slips ADD COLUMN x TEXT; UPDATE gaps SET x = 1;",
+        "UPDATE slips SET x = 1; ALTER TABLE slips ADD COLUMN x TEXT;",
+        "ALTER TABLE slips ADD COLUMN x TEXT; UPDATE OR REPLACE slips SET x = 1;",
     ] {
         assert!(removes_told(planted), "{planted}");
     }
-    // What hours, sessions and activity were told, now in `brain.db` beside the store.
+    // What hours, sessions, activity and work were told, in `brain.db` beside the store.
     for table in [
         "clients",
         "client_domains",
@@ -2105,6 +2949,13 @@ fn a_migration_that_loses_what_was_told_is_caught() {
         "misses",
         "slips",
         "room_shown",
+        "batches",
+        "changes",
+        "work_pools",
+        "work_nodes",
+        "work_edges",
+        "work_moves",
+        "work_clears",
     ] {
         let planted = format!("UPDATE {table} SET x = 0;");
         assert!(removes_told(&planted), "{planted}");
@@ -2115,6 +2966,9 @@ fn a_migration_that_loses_what_was_told_is_caught() {
         "INSERT INTO meta(key, value) VALUES ('a', 'b');",
         "INSERT OR IGNORE INTO meta(key, value) VALUES ('a', 'b');",
         "ALTER TABLE main.notes ADD COLUMN y TEXT;",
+        "ALTER TABLE slips ADD COLUMN x TEXT;
+         UPDATE slips SET x = CASE WHEN kind IN ('a', 'b') THEN 'a' ELSE 'b' END;",
+        "ALTER TABLE slips ADD COLUMN x TEXT; UPDATE slips SET x = 1 /* was (a, b; c */;",
         "UPDATE OR IGNORE notes SET size = 0;",
         "INSERT INTO meta(key, value) VALUES ('a', 'b') ON CONFLICT DO NOTHING;",
         "-- drop nothing\nCREATE INDEX a ON notes(path);",
@@ -2319,6 +3173,7 @@ const BRAIN_DIRS: &[&str] = &[
     "crates/brain-index/migrations/brain_sessions",
     "crates/brain-index/migrations/brain_activity",
     "crates/brain-hours/migrations/brain_hours",
+    "crates/brain-work/migrations/brain_work",
 ];
 
 const CACHE_DIRS: &[&str] = &[
@@ -2944,4 +3799,344 @@ fn every_daemon_test_that_waits_on_a_report_runs_alone() {
         run_alone(&read(".config/nextest.toml")),
         "the daemon group in .config/nextest.toml holds exactly the tests that wait on a report"
     );
+}
+
+/// `word` as a version's first two numbers, where it has at least those.
+fn version(word: &str) -> Option<(u64, u64)> {
+    let parts: Vec<u64> = word
+        .trim_matches('.')
+        .split('.')
+        .map(str::parse)
+        .collect::<Result<_, _>>()
+        .ok()?;
+    match parts[..] {
+        [major, minor, ..] => Some((major, minor)),
+        _ => None,
+    }
+}
+
+/// The lines of `text` that can pin or install anything, lowercased: comments cannot, and a line a
+/// `\` or a PowerShell backtick continues is one with the next.
+fn commands(text: &str) -> Vec<String> {
+    let code: String = text
+        .lines()
+        .filter(|line| !line.trim_start().starts_with('#'))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    code.replace("\\\n", " ")
+        .replace("`\n", " ")
+        .lines()
+        .map(|line| {
+            line.split(" #")
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .to_lowercase()
+        })
+        .collect()
+}
+
+/// Every version that pins ONNX Runtime in `text`: each on a line that names the runtime, and in
+/// a fetch-ort script, which is about nothing else, on every line. DirectML's own version, the first
+/// after its package's name, is not the runtime's.
+fn runtime_pins(path: &str, text: &str) -> Vec<(u64, u64)> {
+    let fetch = path.contains("fetch-ort");
+    commands(text)
+        .iter()
+        .filter(|line| {
+            fetch
+                || ["onnxruntime", "onnx runtime", "ort_ver", "ort-version"]
+                    .iter()
+                    .any(|name| line.contains(name))
+        })
+        .flat_map(|line| {
+            line.split("microsoft.ai.directml")
+                .enumerate()
+                .flat_map(|(after, part)| {
+                    part.split(|c: char| !c.is_ascii_alphanumeric() && c != '.')
+                        // `python3.12` is a name; `v1.29` and `1.29.0.nupkg` are versions.
+                        .filter_map(|word| {
+                            let word = word.trim_start_matches('v');
+                            let digits = |s: &&str| s.bytes().all(|b| b.is_ascii_digit());
+                            let named = word.split('.').take_while(|s| !digits(s));
+                            let word = word.get(named.map(|s| s.len() + 1).sum()..)?;
+                            let end = word.find(|c: char| c.is_ascii_alphabetic());
+                            version(&word[..end.unwrap_or(word.len())])
+                        })
+                        .skip(usize::from(after > 0))
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+/// Whether a command on `line` installs ONNX Runtime and names no exact version: none after `==`
+/// or `@` on the package, and none after a `-version` flag.
+fn installs_any_runtime(line: &str) -> bool {
+    line.split(['&', '|', ';']).any(|command| {
+        let quotes = ['"', '\''];
+        let mut words = command.split_whitespace().map(|w| w.trim_matches(quotes));
+        let installs = words
+            .any(|w| ["install", "reinstall", "add", "upgrade", "install-package"].contains(&w));
+        let flagged = command
+            .split_once("-version ")
+            .and_then(|(_, after)| after.split_whitespace().next())
+            .is_some_and(|word| version(word.trim_matches(quotes)).is_some());
+        // A download of whatever is newest.
+        if command.contains("onnxruntime/releases/latest") {
+            return true;
+        }
+        installs
+            && !flagged
+            && words
+                .filter(|word| {
+                    ["onnxruntime", "libonnxruntime", "microsoft.ml.onnxruntime"]
+                        .iter()
+                        .any(|package| word.starts_with(package))
+                })
+                .any(|package| {
+                    package
+                        .split_once("==")
+                        .or_else(|| package.split_once('@'))
+                        .and_then(|(_, pinned)| version(pinned))
+                        .is_none()
+                })
+    })
+}
+
+/// Each ONNX Runtime pinned above 1.28, or installed at no exact version, which brain may not ship
+/// as it stands.
+fn runtime_too_new(path: &str, text: &str) -> Vec<String> {
+    let pinned = runtime_pins(path, text)
+        .into_iter()
+        .filter(|pin| *pin > (1, 28))
+        .map(|(major, minor)| format!("pins ONNX Runtime {major}.{minor}"));
+    let unpinned = commands(text)
+        .into_iter()
+        .filter(|line| installs_any_runtime(line))
+        .map(|line| format!("installs ONNX Runtime at no exact version (`{line}`)"));
+    pinned
+        .chain(unpinned)
+        .map(|found| {
+            format!(
+                "{path} {found}: from 1.29 it sends telemetry over HTTPS itself on macOS and \
+                 Linux, through a newer SDK; handle ORT_DISABLE_TELEMETRY or build it ourselves \
+                 first"
+            )
+        })
+        .collect()
+}
+
+/// The CI, packaging and script files, where ONNX Runtime is fetched or pinned, with their paths
+/// from `root`.
+fn pin_files(root: &Path) -> Vec<(String, String)> {
+    let mut pending: Vec<PathBuf> = [".github", "pkg", "scripts"]
+        .map(|dir| root.join(dir))
+        .into();
+    let mut out = Vec::new();
+    while let Some(path) = pending.pop() {
+        if path.is_dir() {
+            if !path.ends_with("__pycache__") {
+                pending.extend(fs::read_dir(&path).unwrap().map(|e| e.unwrap().path()));
+            }
+        } else {
+            let text = String::from_utf8_lossy(&fs::read(&path).unwrap()).into_owned();
+            let from_root = path.strip_prefix(root).unwrap().display().to_string();
+            out.push((from_root.replace('\\', "/"), text));
+        }
+    }
+    out
+}
+
+#[test]
+fn an_onnx_runtime_pin_is_read_wherever_it_can_sit() {
+    let dir = tempfile::tempdir().unwrap();
+    let held = [
+        ".github/actions/ort/action.yml",
+        ".github/workflows/ci.yml",
+        "pkg/scripts/postinstall",
+        "scripts/fetch-ort.sh",
+    ];
+    for path in held.iter().chain(&["scripts/__pycache__/a.pyc"]) {
+        let path = dir.path().join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "x").unwrap();
+    }
+    let mut read: Vec<String> = pin_files(dir.path()).into_iter().map(|f| f.0).collect();
+    read.sort();
+    assert_eq!(read, held);
+}
+
+#[test]
+fn no_onnx_runtime_that_sends_telemetry_itself_is_pinned() {
+    let pinning = pin_files(&root());
+    let fetch = pinning
+        .iter()
+        .find(|(path, _)| path == "scripts/fetch-ort.sh")
+        .expect("scripts/fetch-ort.sh");
+    assert!(
+        !runtime_pins(&fetch.0, &fetch.1).is_empty(),
+        "no ONNX Runtime pin read in fetch-ort.sh, so this rule holds nothing"
+    );
+    let too_new: Vec<String> = pinning
+        .iter()
+        .flat_map(|(path, text)| runtime_too_new(path, text))
+        .collect();
+    assert_eq!(too_new, Vec::<String>::new());
+}
+
+#[test]
+fn an_onnx_runtime_that_sends_telemetry_itself_is_found() {
+    for (path, planted) in [
+        ("scripts/fetch-ort.sh", "version=1.29.0"),
+        ("scripts/fetch-ort.sh", "version=1.29"),
+        ("scripts/fetch-ort.sh", "version=1.29.0.1"),
+        // DirectML's own version is left out, and nothing else on its line.
+        (
+            "scripts/fetch-ort.sh",
+            "files=(\"microsoft.ai.directml 1.15.4 ab microsoft.ml.onnxruntime 1.29.0 cd\")",
+        ),
+        (".github/workflows/ci.yml", "      ORT_VERSION: '1.29'"),
+        ("scripts/install.sh", "pip install onnxruntime==1.29"),
+        // Installs that name no exact version, which may be any.
+        (
+            "scripts/install.sh",
+            "curl -LO https://github.com/microsoft/onnxruntime/releases/latest/download/x.tgz",
+        ),
+        ("scripts/install.sh", "brew reinstall onnxruntime"),
+        ("scripts/install.sh", "pip install onnxruntime"),
+        ("scripts/install.sh", "pip3 install 'onnxruntime>=1.24'"),
+        ("scripts/install.sh", "uv add onnxruntime-directml"),
+        ("scripts/install.sh", "brew install onnxruntime"),
+        (
+            "scripts/install.sh",
+            "apt-get install -y libonnxruntime-dev",
+        ),
+        ("scripts/install.sh", "apt install libonnxruntime"),
+        ("scripts/install.sh", "conda install onnxruntime"),
+        ("scripts/install.sh", "vcpkg install onnxruntime"),
+        ("scripts/install.ps1", "choco install onnxruntime"),
+        (
+            "scripts/install.ps1",
+            "winget install Microsoft.ML.OnnxRuntime",
+        ),
+        (
+            "scripts/install.ps1",
+            "nuget install Microsoft.ML.OnnxRuntime -OutputDirectory x",
+        ),
+        (
+            "scripts/install.ps1",
+            "dotnet add package Microsoft.ML.OnnxRuntime",
+        ),
+        (
+            ".github/workflows/ci.yml",
+            "      - run: npm install onnxruntime-node",
+        ),
+        (
+            "scripts/install.sh",
+            "pip install --upgrade \\\n  onnxruntime",
+        ),
+        (
+            "scripts/install.sh",
+            "pip install --upgrade \\\r\n  onnxruntime",
+        ),
+        // Another command on the line neither hides the install nor lends it a version.
+        (
+            "scripts/install.sh",
+            "brew install onnxruntime && pip install numpy",
+        ),
+        (
+            "scripts/install.ps1",
+            "nuget install Other -Version 1.2.3; nuget install Microsoft.ML.OnnxRuntime",
+        ),
+        (
+            "scripts/install.sh",
+            "apt-get -y install libonnxruntime-dev",
+        ),
+        (
+            "scripts/install.ps1",
+            "nuget.exe install Microsoft.ML.OnnxRuntime",
+        ),
+        (
+            "scripts/install.ps1",
+            "Install-Package Microsoft.ML.OnnxRuntime",
+        ),
+        ("scripts/install.sh", "poetry add onnxruntime"),
+        ("scripts/install.sh", "brew upgrade onnxruntime"),
+        ("scripts/install.ps1", "pip install `\n  onnxruntime"),
+        ("scripts/fetch-ort.ps1", "$version = '1.29.0'"),
+        // A version glued to a dotted name.
+        (
+            "scripts/fetch-ort.sh",
+            "f=microsoft.ml.onnxruntime.1.29.0.nupkg",
+        ),
+        ("scripts/fetch-ort.sh", "lib=libonnxruntime.so.1.29.0"),
+        (
+            "scripts/fetch-ort.sh",
+            "# staged into lib\\\nversion=1.29.0",
+        ),
+        (".github/workflows/ci.yml", "      ORT_VER: 1.29.0"),
+        // A second pin, in the table a DirectML build adds.
+        (
+            "scripts/fetch-ort.sh",
+            "cpu=\"microsoft.ml.onnxruntime 1.24.2 ab\"\n\
+             directml_ort=\"microsoft.ml.onnxruntime.directml 1.29.0 cd\"",
+        ),
+        (
+            ".github/workflows/release.yml",
+            "  curl -O https://api.nuget.org/v3-flatcontainer/Microsoft.ML.OnnxRuntime/1.30.1/x",
+        ),
+        (".github/workflows/ci.yml", "      ORT_VERSION: 2.0.0"),
+        ("scripts/install.ps1", "pip install onnxruntime==1.29.0"),
+        (
+            ".github/workflows/ci.yml",
+            "      - name: ONNX Runtime 1.29.0",
+        ),
+        (
+            ".github/workflows/ci.yml",
+            "          ort-version: '1.29.0'",
+        ),
+    ] {
+        let found = runtime_too_new(path, planted);
+        assert_eq!(found.len(), 1, "{planted}: {found:?}");
+        assert!(
+            found[0].contains("handle ORT_DISABLE_TELEMETRY or build it ourselves first"),
+            "{found:?}"
+        );
+    }
+    for (path, fine) in [
+        ("scripts/fetch-ort.sh", "version=1.28.9"),
+        ("scripts/install.sh", "pip install \"onnxruntime==1.28.0\""),
+        ("scripts/install.sh", "npm install onnxruntime-node@1.24.2"),
+        (
+            "scripts/install.ps1",
+            "nuget install Microsoft.ML.OnnxRuntime -Version 1.24.2",
+        ),
+        (
+            "scripts/install.ps1",
+            "dotnet add package Microsoft.ML.OnnxRuntime --version '1.24.2'",
+        ),
+        ("scripts/install.sh", "pip install numpy  # not onnxruntime"),
+        (
+            "scripts/eval-search.py",
+            "sys.exit(\"no ONNX Runtime: install brain or set ORT_DYLIB_PATH\")",
+        ),
+        ("scripts/fetch-ort.sh", "# 1.29.0 reports over HTTPS"),
+        ("scripts/fetch-ort.sh", "python3.12 -c 'pass'"),
+        (
+            "scripts/install.sh",
+            "gh release download v1.24.2 --repo microsoft/onnxruntime",
+        ),
+        (
+            "scripts/install.sh",
+            "install -m 755 \"$tmp/libonnxruntime.dylib\" lib/",
+        ),
+        (
+            "scripts/fetch-ort.sh",
+            "directml=\"microsoft.ai.directml 1.99.0 ab\"",
+        ),
+        (".github/workflows/ci.yml", "      TOOL_VERSION: 2.9.3"),
+    ] {
+        assert_eq!(runtime_too_new(path, fine), Vec::<String>::new(), "{fine}");
+    }
 }

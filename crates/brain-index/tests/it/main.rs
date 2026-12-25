@@ -1,5 +1,6 @@
 mod activity;
 mod coreml;
+mod db_keyed;
 mod due_perf_timing;
 mod edges;
 mod embed;
@@ -13,17 +14,20 @@ mod infer;
 mod latest;
 mod migrations;
 mod newer;
+mod opening;
 mod people_consent;
 mod people_store;
 mod pool;
 mod profiles;
 mod profiles_measure;
+mod records;
 mod rerank;
 mod search;
 mod sessions;
 mod sharing;
 mod stems;
 mod store;
+mod telemetry;
 mod upgrade;
 mod vaults;
 

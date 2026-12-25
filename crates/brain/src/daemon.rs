@@ -2,12 +2,13 @@
 //! watches the vault and brings the index up to date after any change that can matter, so a
 //! saved note is searchable seconds later. `brain index` and `brain import` defer to it.
 
-use std::collections::HashSet;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -17,11 +18,12 @@ use brain::update;
 use brain_index::activity::Activity;
 use brain_index::coreml;
 use brain_index::infer::{InferHost, Limits};
+use brain_index::records::WriteError;
 use brain_index::rerank::{self, LocalReranker, Reranker, Swappable, WordOverlap};
 use brain_index::store::{DOUBT, MOVED, Store, Updating};
 use brain_index::vaults::Doubted;
 use brain_index::{Index, Reindexed, Scores, embed};
-use brain_note::{Vault, mark};
+use brain_note::{Vault, mark, posted_at};
 use brain_platform::clock::Clock;
 use brain_platform::dialog::{self, Answer, Ask};
 use brain_platform::dirs::Dirs;
@@ -29,6 +31,9 @@ use brain_platform::fs::{DirId, Lock, is_folder};
 use brain_platform::ipc;
 use brain_platform::process;
 use brain_report::Event;
+use brain_work::Work;
+use brain_work::clears::{RoomPost, RoomPosts, sweep};
+use brain_work::open::show;
 use ll_core::embed::EmbeddingProvider;
 use notify::event::ModifyKind;
 use notify::{EventKind, EventKindMask, RecursiveMode};
@@ -43,7 +48,7 @@ use crate::out::terminal;
 use crate::sessions;
 use crate::setup::resolved;
 use crate::share;
-use crate::{gaps, hours_bridge, hours_cmd, plugin, scheduled, slips, usage};
+use crate::{gaps, hours_bridge, hours_cmd, plugin, room, scheduled, slips, usage};
 
 /// A routine full pass comes this long after the last at the latest, for whatever the watcher
 /// missed. A watch can be dead from the moment it starts, so it comes sooner where a pass is
@@ -58,6 +63,10 @@ const RETRY: Duration = Duration::from_secs(6);
 /// rename) is one pass. It counts from the first event and never waits for quiet: a longer one
 /// only delays every save. What a pass catches halfway, the event of the next step puts right.
 const DEBOUNCE: Duration = Duration::from_millis(50);
+/// How long the watcher has to report a save a pass found first, before it is judged deaf. It
+/// holds a save for `DEBOUNCE`, so a shorter wait would judge one that hears.
+const JUDGED_AFTER: Duration = Duration::from_millis(200);
+const _: () = assert!(JUDGED_AFTER.as_millis() > DEBOUNCE.as_millis());
 /// After a pass first misses a note, or fails, the next one, which would call it gone and purge
 /// it, waits this long: a sync or an editor putting it back must not lose to another file's save.
 const MISSED_HOLD: Duration = Duration::from_secs(1);
@@ -71,7 +80,7 @@ const REQUESTS_EVERY: Duration = Duration::from_secs(1);
 const BATCH_APART: Duration = Duration::from_secs(1);
 const UPDATE_EVERY: Duration = Duration::from_secs(24 * 3600);
 const BRIDGE_EVERY: Duration = Duration::from_secs(3600);
-/// How often held room posts are looked at.
+/// How often held room posts are looked at, and the rooms where a node's answer is waited for.
 const SCHEDULED_EVERY: Duration = Duration::from_secs(30);
 
 pub fn writer_lock(dirs: &Dirs) -> PathBuf {
@@ -352,7 +361,10 @@ pub fn writer_index(dirs: &Dirs, vault: &Vault, now: jiff::Timestamp) -> anyhow:
         &dirs.data,
         vault,
         now,
-        &[namespace(brain_hours::BRAIN_HOURS_MIGRATIONS, None)],
+        &[
+            namespace(brain_hours::BRAIN_HOURS_MIGRATIONS, None),
+            namespace(brain_work::BRAIN_WORK_MIGRATIONS, None),
+        ],
         &[namespace(
             brain_reflex::CACHE_VERDICTS_MIGRATIONS,
             Some(verdicts),
@@ -648,6 +660,7 @@ fn serve(
     let scheduled_every = test_ms("BRAIN_TEST_SCHEDULED_EVERY_MS").unwrap_or(SCHEDULED_EVERY);
     let mut next_scheduled = Instant::now();
     let mut scheduled_said = None;
+    let mut sweeping: Option<JoinHandle<Said>> = None;
     let mut next = Instant::now();
     let mut last_request: Option<Instant> = None;
     let mut asking = None;
@@ -757,17 +770,14 @@ fn serve(
                     // what was saved while it opened.
                     if found && !led_by_event && was_open {
                         // A save made while the pass ran is found by it before its event is read,
-                        // so what is queued says whether the watcher is deaf. The watcher holds
-                        // a save for `DEBOUNCE` first, and an error of its own says nothing.
+                        // so what comes next says whether the watcher is deaf.
                         if cfg!(debug_assertions)
                             && std::env::var_os("BRAIN_TEST_WATCH_ERROR").is_some()
                         {
                             let error = notify::Error::generic("a watcher error");
                             let _ = tx.send(Err(vec![error]));
                         }
-                        std::thread::sleep(4 * DEBOUNCE);
-                        take_queued(&rx, &mut events);
-                        if !events.iter().any(|e| e.is_ok() && matters(&vault.root, e)) {
+                        if !reports_within(JUDGED_AFTER, &vault.root, &rx, &mut events) {
                             eprintln!(
                                 "{}",
                                 terminal(
@@ -952,6 +962,11 @@ fn serve(
             }
             scheduled_said = said;
             next_scheduled = Instant::now() + scheduled_every;
+            if !away && sweeping.as_ref().is_none_or(JoinHandle::is_finished) {
+                let said = sweeping.take().and_then(|s| s.join().ok());
+                let said = said.unwrap_or_default();
+                sweeping = Some(sweep_answers(dirs, &vault.root, clock.clone(), said));
+            }
         }
         if last_slips.is_none_or(|t: Instant| t.elapsed() >= slips_every)
             && slipping.as_ref().is_none_or(JoinHandle::is_finished)
@@ -995,11 +1010,59 @@ fn serve(
     }
 }
 
-/// Every event waiting, onto `events`. A test can make the watch deaf, and then only errors come.
+/// Every event waiting, onto `events`.
 fn take_queued(rx: &Receiver<DebounceEventResult>, events: &mut Vec<DebounceEventResult>) {
-    events.extend(rx.try_iter());
+    take_at_most(usize::MAX, rx, events);
+}
+
+/// The first `most` events waiting, onto `events`. A test can make the watch deaf, and then only
+/// errors come.
+fn take_at_most(
+    most: usize,
+    rx: &Receiver<DebounceEventResult>,
+    events: &mut Vec<DebounceEventResult>,
+) {
+    events.extend(rx.try_iter().take(most));
     if deaf_watch() {
         events.retain(Result::is_err);
+    }
+}
+
+/// The most of what the watcher has sent that `reports_within` reads between two looks at the time.
+const MOST_QUEUED: usize = 1024;
+
+/// Whether the watcher reports a save under `root` within `wait`. Returns as soon as it does. What
+/// it sends goes onto `events`, and an error of its own is no report. What is queued when the time
+/// is up still counts, up to `MOST_QUEUED`.
+fn reports_within(
+    wait: Duration,
+    root: &Path,
+    rx: &Receiver<DebounceEventResult>,
+    events: &mut Vec<DebounceEventResult>,
+) -> bool {
+    let deadline = Instant::now() + wait;
+    let time_left = || deadline.saturating_duration_since(Instant::now());
+    // How many of `events` have been looked at. A deaf watch may have dropped some of them since.
+    let mut seen = 0;
+    loop {
+        // Read before the queue is, so what was queued by the deadline is always read after it.
+        let left = time_left();
+        take_at_most(MOST_QUEUED, rx, events);
+        let mut unseen = events.iter().skip(seen);
+        if unseen.any(|e| e.is_ok() && matters(root, e)) {
+            return true;
+        }
+        seen = events.len();
+        if left.is_zero() {
+            return false;
+        }
+        // Asked again, since the reading took some of it.
+        match rx.recv_timeout(time_left()) {
+            Ok(event) => events.push(event),
+            // The next turn reads the queue once more: a report may have come as time ran out.
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return false,
+        }
     }
 }
 
@@ -1158,18 +1221,9 @@ fn open_watch(
         );
     let heard = move |result: DebounceEventResult| {
         let lines = heard_lines(&result);
-        match late_report() {
-            // Said first, so a test can act while the report is still on its way to the loop.
-            Some(late) => {
-                say(&lines);
-                std::thread::sleep(late);
-                let _ = tx.send(result);
-            }
-            None => {
-                let _ = tx.send(result);
-                say(&lines);
-            }
-        }
+        // Sent first, so a test that reads the line knows the loop has the report.
+        let _ = tx.send(result);
+        say(&lines);
     };
     let mut watcher = notify_debouncer_full::new_debouncer_opt::<_, notify::RecommendedWatcher, _>(
         config, heard, NoCache,
@@ -1178,8 +1232,8 @@ fn open_watch(
     Ok(watcher)
 }
 
-// What a test asks a debug build to say of its watcher, and to delay. A release build says and
-// delays nothing, and holds none of the words.
+// What a test asks a debug build to say of its watcher. A release build says nothing, and holds
+// none of the words.
 
 /// One line for each path of each event in `result`, whether or not it matters, with how long the
 /// debouncer held it.
@@ -1218,13 +1272,6 @@ fn woken_lines(result: &DebounceEventResult) -> Vec<String> {
         .collect()
 }
 
-/// How long a test holds each report back from the loop.
-#[cfg(debug_assertions)]
-fn late_report() -> Option<Duration> {
-    let ms = std::env::var("BRAIN_TEST_LATE_REPORT_MS").ok()?;
-    ms.parse().ok().map(Duration::from_millis)
-}
-
 #[cfg(not(debug_assertions))]
 fn heard_lines(_: &DebounceEventResult) -> Vec<String> {
     Vec::new()
@@ -1233,11 +1280,6 @@ fn heard_lines(_: &DebounceEventResult) -> Vec<String> {
 #[cfg(not(debug_assertions))]
 fn woken_lines(_: &DebounceEventResult) -> Vec<String> {
     Vec::new()
-}
-
-#[cfg(not(debug_assertions))]
-fn late_report() -> Option<Duration> {
-    None
 }
 
 fn say(lines: &[String]) {
@@ -1322,6 +1364,116 @@ fn post_scheduled(dirs: &Dirs, root: &Path, clock: &dyn Clock) -> Option<String>
             None
         }
         Err(e) => Some(format!("scheduled posts: {e:#}")),
+    }
+}
+
+/// What the sweeps for answers have said, so what stays wrong is said once.
+#[derive(Default)]
+struct Said {
+    /// Each node whose close was refused, and the state it was then in.
+    refused: HashMap<String, String>,
+    /// What the last sweep could not read.
+    unread: HashSet<String>,
+}
+
+/// Closes each node whose answer is posted, beside the daemon's loop: it reads every room a node
+/// waits in, which no save should wait on.
+fn sweep_answers(
+    dirs: &Dirs,
+    root: &Path,
+    clock: Arc<dyn Clock>,
+    mut said: Said,
+) -> JoinHandle<Said> {
+    let (dirs, root) = (dirs.clone(), root.to_path_buf());
+    std::thread::spawn(move || {
+        let unread = match close_answered(&dirs, &root, &*clock, &mut said.refused) {
+            Ok(unread) => unread,
+            // A folder that is away is waited for, and said once, by the loop.
+            Err(_) if !is_folder(&root) => return said,
+            Err(e) => [format!("{e:#}")].into(),
+        };
+        for why in unread.difference(&said.unread) {
+            eprintln!("{}", terminal(&format!("answers: {why}")));
+        }
+        said.unread = unread;
+        said
+    })
+}
+
+/// One sweep; gives each room and post that could not be read, with why.
+fn close_answered(
+    dirs: &Dirs,
+    root: &Path,
+    clock: &dyn Clock,
+    refused: &mut HashMap<String, String>,
+) -> anyhow::Result<HashSet<String>> {
+    let vault = Vault::open(root)?;
+    let rooms = VaultRooms {
+        vault: &vault,
+        unread: RefCell::default(),
+    };
+    let mut work = Work::open_in(&dirs.data)?;
+    let now_ms = clock.now().as_millisecond();
+    let swept = sweep(work.conn(), &rooms, now_ms)?;
+    for (node, close) in swept.closes {
+        match close {
+            Ok(done) => {
+                refused.remove(&node);
+                for post in done.cancel_follow_ups {
+                    if let Err(e) = scheduled::cancel(&dirs.data, root, &post) {
+                        let said = format!("answers: the follow-up {post} is not cancelled: {e:#}");
+                        eprintln!("{}", terminal(&said));
+                    }
+                }
+            }
+            // Someone else changed the node while its room was read; the next sweep reads anew.
+            Err(WriteError::Stale { .. }) => {}
+            Err(why) => {
+                let now = show(work.conn(), &node, now_ms).ok().flatten();
+                let state = now.map(|view| view.node.state).unwrap_or_default();
+                if refused.get(&node) != Some(&state) {
+                    let said = format!("answers: {node} stays open: {why}");
+                    eprintln!("{}", terminal(&said));
+                    refused.insert(node, state);
+                }
+            }
+        }
+    }
+    let mut unread = rooms.unread.into_inner();
+    let shut = swept.unread.into_iter();
+    unread.extend(shut.map(|(room, why)| format!("room {room}: {why:#}")));
+    Ok(unread)
+}
+
+/// The rooms of the vault, for the sweep.
+struct VaultRooms<'a> {
+    vault: &'a Vault,
+    /// Each post that could not be read, and why.
+    unread: RefCell<HashSet<String>>,
+}
+
+impl RoomPosts for VaultRooms<'_> {
+    fn posts_since(&self, room: &str, since_s: i64) -> anyhow::Result<Vec<RoomPost>> {
+        room::check_room(room)?;
+        let from = jiff::Timestamp::from_second(since_s)?;
+        let posts = room::posts_since(self.vault, room, from)?.into_iter();
+        Ok(posts
+            .filter_map(|p| match p.read {
+                Ok(m) => Some(RoomPost {
+                    uuid: m.id,
+                    author: m.author,
+                    text: m.body,
+                    // The time the room is read by; a file with none is no post.
+                    at_s: posted_at(&p.file)?.as_second(),
+                    copy_of: m.copy_of,
+                }),
+                Err(why) => {
+                    let said = format!("{}: {why}", p.rel);
+                    self.unread.borrow_mut().insert(said);
+                    None
+                }
+            })
+            .collect())
     }
 }
 
@@ -1514,6 +1666,89 @@ mod tests {
             event,
             std::time::Instant::now(),
         )])
+    }
+
+    fn a_watcher_error() -> DebounceEventResult {
+        Err(vec![notify::Error::generic("a watcher error")])
+    }
+
+    /// The wait is a minute, so only a loop that gives up early can miss the report, and only one
+    /// that sleeps the whole of it can take half.
+    #[test]
+    fn a_report_still_on_its_way_is_waited_for_and_no_longer() {
+        // Holds nothing, so each send returns only once it is read.
+        let (tx, rx) = mpsc::sync_channel(0);
+        let sending = std::thread::spawn(move || {
+            for sent in [a_watcher_error(), saved(".git/a.md"), saved("a.md")] {
+                // Long enough for a loop that had stopped waiting to be gone.
+                std::thread::sleep(Duration::from_millis(50));
+                if tx.send(sent).is_err() {
+                    break;
+                }
+            }
+            tx
+        });
+        let mut events = Vec::new();
+        let minute = Duration::from_secs(60);
+        let started = Instant::now();
+        assert!(reports_within(minute, Path::new("/v"), &rx, &mut events));
+        assert!(started.elapsed() < minute / 2, "{:?}", started.elapsed());
+        assert_eq!(events.len(), 3, "what was read is kept for the loop");
+        drop(sending.join().unwrap());
+    }
+
+    #[test]
+    fn a_silent_watcher_or_one_with_nothing_that_matters_reports_nothing() {
+        let (tx, rx) = mpsc::channel();
+        let mut events = Vec::new();
+        let wait = Duration::from_millis(1);
+        assert!(!reports_within(wait, Path::new("/v"), &rx, &mut events));
+        tx.send(a_watcher_error()).unwrap();
+        assert!(!reports_within(wait, Path::new("/v"), &rx, &mut events));
+        tx.send(saved(".git/a.md")).unwrap();
+        assert!(!reports_within(wait, Path::new("/v"), &rx, &mut events));
+        assert_eq!(events.len(), 2);
+    }
+
+    /// The wait is a minute, so only one that goes on with nobody left to report can take half.
+    #[test]
+    fn a_watcher_that_is_gone_ends_the_wait() {
+        let (tx, rx) = mpsc::channel();
+        drop(tx);
+        let mut events = Vec::new();
+        let minute = Duration::from_secs(60);
+        let started = Instant::now();
+        assert!(!reports_within(minute, Path::new("/v"), &rx, &mut events));
+        assert!(started.elapsed() < minute / 2, "{:?}", started.elapsed());
+    }
+
+    /// With no time left, a report already queued still counts, and more than `MOST_QUEUED` of what
+    /// does not matter is not read through: a watcher that never stops sending cannot hold this wait.
+    #[test]
+    fn a_wait_that_is_over_reads_what_is_queued_and_returns() {
+        let (tx, rx) = mpsc::channel();
+        let mut events = Vec::new();
+        tx.send(saved(".git/a.md")).unwrap();
+        tx.send(saved("a.md")).unwrap();
+        assert!(reports_within(
+            Duration::ZERO,
+            Path::new("/v"),
+            &rx,
+            &mut events
+        ));
+
+        events.clear();
+        for _ in 0..=MOST_QUEUED {
+            tx.send(saved(".git/a.md")).unwrap();
+        }
+        assert!(!reports_within(
+            Duration::ZERO,
+            Path::new("/v"),
+            &rx,
+            &mut events
+        ));
+        assert_eq!(events.len(), MOST_QUEUED);
+        assert!(rx.try_recv().is_ok(), "the rest is left for the loop");
     }
 
     #[test]

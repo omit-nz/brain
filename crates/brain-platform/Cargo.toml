@@ -31,6 +31,14 @@ keyring-core = { version = "1.1", optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 apple-native-keyring-store = { version = "1.0.3", features = ["protected"], optional = true }
+# What the screen probe asks macOS: the app in front, the accessibility tree, idle and the lock.
+# Each crate with only the features the probe calls.
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "libc", "NSRunningApplication"] }
+objc2-application-services = { version = "0.3", default-features = false, features = ["std", "libc", "AXError", "AXUIElement", "HIServices"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFArray", "CFBase", "CFDictionary", "CFNumber", "CFString", "CFURL"] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGEventSource", "CGEventTypes", "CGSession"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSURL"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus-secret-service-keyring-store = { version = "1.0.1", features = ["rt-async-io-crypto-rust"], optional = true }
@@ -46,10 +54,18 @@ rustix = { version = "1.1", features = ["process", "fs", "event", "net"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-native-keyring-store = { version = "1.1", default-features = false, optional = true }
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_Security", "Win32_Security_Authorization", "Win32_System_IO", "Win32_System_Pipes"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_Storage_Packaging_Appx", "Win32_Security", "Win32_Security_Authorization", "Win32_System_IO", "Win32_System_LibraryLoader", "Win32_System_Pipes", "Win32_System_RemoteDesktop", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+# UI Automation is COM, which `windows-sys` has no interfaces for. 0.62 shares the `windows-core`
+# already in the lock.
+windows = { version = "0.62", default-features = false, features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Ole", "Win32_System_Variant", "Win32_UI_Accessibility"] }
 
 [dev-dependencies]
 brain-platform = { path = ".", features = ["secret"] }
+memmap2.workspace = true
+
+[target.'cfg(windows)'.dev-dependencies]
+# A test window registers its own class, whose struct needs `Win32_Graphics_Gdi`.
+windows-sys = { version = "0.61", features = ["Win32_Graphics_Gdi"] }
 
 # The screen tests answer as logind and the accessibility launcher do, over a socket pair.
 [target.'cfg(target_os = "linux")'.dev-dependencies]

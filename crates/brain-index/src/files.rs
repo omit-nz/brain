@@ -42,6 +42,13 @@ pub const WRITER_LOCK: &str = "writer.lock";
 /// Held by the daemon alone, for as long as it serves.
 pub const DAEMON_LOCK: &str = "daemon.lock";
 
+/// The folder of what brain records of the screen.
+pub const SCREEN_DIR: &str = "screen";
+/// The screen record, keyed: segments and stretches.
+pub const SCREEN: &str = "screen/screen.db";
+/// Held by `brain-tray` while it shows that capture is on.
+pub const TRAY_LOCK: &str = "tray.lock";
+
 /// The name `file` is built under before it is put in place whole.
 pub fn building(file: &str) -> String {
     format!("{file}.building")

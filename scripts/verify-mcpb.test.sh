@@ -21,7 +21,7 @@ setup() {
   printf 'brain binary' >"$box/brain"
   cp "$box/brain" "$box/ext/server/brain"
   chmod 755 "$box/ext/server/brain"
-  cp "$here/../mcpb/icon.png" "$box/ext/"
+  cp "$here/../mcpb/icon.png" "$here/../NOTICE" "$here/../LICENSE" "$box/ext/"
   jq --arg v "$version" '.version = $v' "$here/../mcpb/manifest.json" >"$box/ext/manifest.json"
 }
 
@@ -112,6 +112,13 @@ an_extra_file_is_refused() {
   expect_refused "${FUNCNAME[0]}"
 }
 
+a_pack_without_the_notice_is_refused() {
+  setup
+  rm "$box/ext/NOTICE"
+  pack
+  expect_refused "${FUNCNAME[0]}"
+}
+
 another_binary_is_refused() {
   setup
   printf 'other binary' >"$box/ext/server/brain"
@@ -137,7 +144,7 @@ a_server_that_cannot_run_is_refused() {
 for t in a_pack_as_the_release_makes_it_passes an_unsigned_pack_is_refused a_signature_after_the_zip_is_refused \
   a_comment_that_is_not_one_signature_block_is_refused \
   a_repointed_command_is_refused \
-  an_extra_file_is_refused another_binary_is_refused the_wrong_version_is_refused \
+  an_extra_file_is_refused a_pack_without_the_notice_is_refused another_binary_is_refused the_wrong_version_is_refused \
   a_server_that_cannot_run_is_refused; do
   "$t"
 done

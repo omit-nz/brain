@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::time::Duration;
 
+use anyhow::ensure;
 use brain_report::{Door, Event};
 use jiff::Timestamp;
 use jiff::civil::Date;
@@ -45,11 +46,48 @@ pub const LEGACY_ACTIVITY_MIGRATIONS: &db::Migrations = &db::Migrations {
 /// The activity namespace of `files::BRAIN`.
 pub const BRAIN_ACTIVITY_MIGRATIONS: &db::Migrations = &db::Migrations {
     namespace: "activity",
-    steps: &[(
-        "0001_activity_truth",
-        include_str!("../migrations/brain_activity/0001_activity_truth.sql"),
-    )],
+    steps: &[
+        (
+            "0001_activity_truth",
+            include_str!("../migrations/brain_activity/0001_activity_truth.sql"),
+        ),
+        (
+            "0002_send_states",
+            include_str!("../migrations/brain_activity/0002_send_states.sql"),
+        ),
+        (
+            "0003_slip_states",
+            include_str!("../migrations/brain_activity/0003_slip_states.sql"),
+        ),
+    ],
 };
+
+/// Reads `state` from the outcome each day kept before there were states.
+const FILL_SEND_STATES: &str = "UPDATE activity_sends SET state = CASE
+    WHEN outcome = 'sent' THEN 'sent'
+    WHEN outcome GLOB 'refused*' THEN 'refused'
+    WHEN outcome GLOB 'failed*' THEN 'failed'
+    ELSE 'pending' END;";
+
+/// Reads `state` from the columns each slip kept before there were states.
+const FILL_SLIP_STATES: &str = "UPDATE slips SET state = CASE
+    WHEN posted IS NOT NULL THEN 'posted'
+    WHEN posting IS NOT NULL THEN 'posting'
+    WHEN kind <> 'unshown' THEN 'kept'
+    ELSE 'pending' END;";
+
+/// Every statement of the steps after the first that writes rows, word for word and in order. A
+/// test holds the steps to this list.
+const FILLS: &[&str] = &[FILL_SEND_STATES, FILL_SLIP_STATES];
+
+/// Runs `FILLS` again, on rows a fold has just brought in from a release that had none of those
+/// steps: the steps themselves ran before the rows were there.
+pub(crate) fn backfill(conn: &Connection) -> rusqlite::Result<()> {
+    for fill in FILLS {
+        conn.execute(fill, [])?;
+    }
+    Ok(())
+}
 
 pub struct Activity {
     conn: Connection,
@@ -106,6 +144,44 @@ pub struct NewSlip<'a> {
     pub what: Option<&'a str>,
 }
 
+/// Where a slip stands. `Posted` and `Kept` are final.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SlipState {
+    Pending,
+    /// Its post is being written to the room `posting` names.
+    Posting,
+    Posted,
+    /// Never posted, by its kind.
+    Kept,
+}
+
+impl SlipState {
+    const ALL: [SlipState; 4] = [
+        SlipState::Pending,
+        SlipState::Posting,
+        SlipState::Posted,
+        SlipState::Kept,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SlipState::Pending => "pending",
+            SlipState::Posting => "posting",
+            SlipState::Posted => "posted",
+            SlipState::Kept => "kept",
+        }
+    }
+
+    /// The transition table: the states a slip may come to this one from.
+    fn comes_from(self) -> &'static [&'static str] {
+        match self {
+            SlipState::Pending | SlipState::Posted => &["posting"],
+            SlipState::Posting => &["pending"],
+            SlipState::Kept => &[],
+        }
+    }
+}
+
 /// A slip as kept, and when it was posted, if it was.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Slip {
@@ -121,9 +197,58 @@ pub struct Slip {
     pub title: String,
     pub rel: String,
     pub what: Option<String>,
-    /// The room its post was last being written to.
+    pub state: SlipState,
+    /// The room its post is being written to. That it is set does not mean the state is
+    /// `Posting`: a slip posted before migration `0003_slip_states` still holds its room here.
     pub posting: Option<String>,
     pub posted: Option<Timestamp>,
+}
+
+/// Where a day's report stands. `Sent` and `Refused` are final.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SendState {
+    Pending,
+    Sent,
+    Refused,
+    Failed,
+}
+
+impl SendState {
+    const ALL: [SendState; 4] = [
+        SendState::Pending,
+        SendState::Sent,
+        SendState::Refused,
+        SendState::Failed,
+    ];
+
+    fn as_str(self) -> &'static str {
+        match self {
+            SendState::Pending => "pending",
+            SendState::Sent => "sent",
+            SendState::Refused => "refused",
+            SendState::Failed => "failed",
+        }
+    }
+
+    /// The transition table: the states a day may come to this one from.
+    fn comes_from(self) -> &'static [&'static str] {
+        match self {
+            SendState::Sent | SendState::Refused | SendState::Failed => &["pending", "failed"],
+            SendState::Pending => &[],
+        }
+    }
+}
+
+/// `'a', 'b'`: the states an UPDATE may leave, as its `IN` names them.
+fn quoted(states: &[&str]) -> String {
+    let quoted: Vec<String> = states.iter().map(|s| format!("'{s}'")).collect();
+    quoted.join(", ")
+}
+
+/// The error of a row of `table` whose state, read at `index`, is none brain knows.
+fn unknown_state(index: usize, table: &str, state: &str) -> rusqlite::Error {
+    let why = format!("{table}.state holds {state:?}, which is no state brain knows");
+    rusqlite::Error::FromSqlConversionFailure(index, Type::Text, why.into())
 }
 
 /// A day's report as ledgered: the bytes sent, their signature and what came of sending them.
@@ -133,6 +258,8 @@ pub struct Send {
     pub at: Timestamp,
     pub body: Vec<u8>,
     pub signature: String,
+    pub state: SendState,
+    /// The state in more words: `failed: 503`.
     pub outcome: String,
 }
 
@@ -161,19 +288,33 @@ impl Activity {
         signature: &str,
     ) -> anyhow::Result<()> {
         self.conn.execute(
-            "INSERT INTO activity_sends(day, at, body, signature, outcome) VALUES (?1, ?2, ?3, ?4, 'pending')
+            "INSERT INTO activity_sends(day, at, body, signature, state, outcome)
+             VALUES (?1, ?2, ?3, ?4, 'pending', 'pending')
              ON CONFLICT(day) DO NOTHING",
             params![day.to_string(), at.to_string(), body, signature],
         )?;
         Ok(())
     }
 
-    pub fn outcome(&self, day: Date, outcome: &str) -> anyhow::Result<()> {
-        self.conn.execute(
-            "UPDATE activity_sends SET outcome = ?2 WHERE day = ?1",
-            params![day.to_string(), outcome],
+    /// Records that sending `day` came to `to`, and gives the outcome as kept: `detail` in it if
+    /// there is any. An error, and nothing changed, when `day` may not come to `to` from its state.
+    pub fn outcome(&self, day: Date, to: SendState, detail: &str) -> anyhow::Result<String> {
+        let outcome = match detail {
+            "" => to.as_str().into(),
+            _ => format!("{}: {detail}", to.as_str()),
+        };
+        let moved = self.conn.execute(
+            &format!(
+                "UPDATE activity_sends SET state = ?2, outcome = ?3 WHERE day = ?1 AND state IN ({})",
+                quoted(to.comes_from())
+            ),
+            params![day.to_string(), to.as_str(), outcome],
         )?;
-        Ok(())
+        ensure!(
+            moved == 1,
+            "the usage report of {day} cannot become {outcome} from where it stands"
+        );
+        Ok(outcome)
     }
 
     /// Every ledgered send, oldest day first.
@@ -188,7 +329,8 @@ impl Activity {
 
     fn sends_where(&self, filter: &str, day: Option<Date>) -> anyhow::Result<Vec<Send>> {
         let mut st = self.conn.prepare(&format!(
-            "SELECT day, at, body, signature, outcome FROM activity_sends {filter} ORDER BY day"
+            "SELECT day, at, body, signature, outcome, state FROM activity_sends {filter}
+             ORDER BY day"
         ))?;
         let args: Vec<String> = day.iter().map(Date::to_string).collect();
         let rows = st.query_map(rusqlite::params_from_iter(args), |r| {
@@ -198,16 +340,22 @@ impl Activity {
                 r.get::<_, Vec<u8>>(2)?,
                 r.get::<_, String>(3)?,
                 r.get::<_, String>(4)?,
+                {
+                    let state: String = r.get(5)?;
+                    let known = SendState::ALL.into_iter().find(|s| s.as_str() == state);
+                    known.ok_or_else(|| unknown_state(5, "activity_sends", &state))?
+                },
             ))
         })?;
         let mut out = Vec::new();
         for row in rows {
-            let (day, at, body, signature, outcome) = row?;
+            let (day, at, body, signature, outcome, state) = row?;
             out.push(Send {
                 day: day.parse()?,
                 at: at.parse()?,
                 body,
                 signature,
+                state,
                 outcome,
             });
         }
@@ -430,10 +578,14 @@ impl Activity {
 
     /// Keeps a slip, once for its ask, owner and kind: `None` when it was kept already.
     pub fn record_slip(&self, at: Timestamp, s: &NewSlip) -> anyhow::Result<Option<i64>> {
+        let state = match s.kind {
+            "unshown" => SlipState::Pending,
+            _ => SlipState::Kept,
+        };
         let n = self.conn.execute(
             "INSERT OR IGNORE INTO slips(at, source, kind, ask, room, asker, owes, asked_at, title,
-                                         rel, what)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                                         rel, what, state)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             params![
                 at.to_string(),
                 s.source,
@@ -445,7 +597,8 @@ impl Activity {
                 s.asked_at.to_string(),
                 s.title,
                 s.rel,
-                s.what
+                s.what,
+                state.as_str()
             ],
         )?;
         Ok((n > 0).then(|| self.conn.last_insert_rowid()))
@@ -458,7 +611,7 @@ impl Activity {
 
     /// The unshown slips not yet posted, oldest first.
     pub fn unposted_slips(&self) -> anyhow::Result<Vec<Slip>> {
-        let mut out = self.slips_where("kind = 'unshown' AND posted IS NULL")?;
+        let mut out = self.slips_where("kind = 'unshown' AND state IN ('pending', 'posting')")?;
         out.reverse();
         Ok(out)
     }
@@ -498,21 +651,38 @@ impl Activity {
         Ok(())
     }
 
-    /// Kept before a slip's post is written, so a later tick knows where to look for it, and
-    /// cleared when the write fails.
+    /// The room is kept before a slip's post is written, so a later tick knows where to look for
+    /// it; `None`, when nothing was written there, makes the slip pending again.
     pub fn mark_slip_posting(&self, id: i64, room: Option<&str>) -> anyhow::Result<()> {
-        self.conn.execute(
-            "UPDATE slips SET posting = ?2 WHERE id = ?1",
-            params![id, room],
-        )?;
-        Ok(())
+        let to = room.map_or(SlipState::Pending, |_| SlipState::Posting);
+        self.move_slip(id, to, room, None)
     }
 
     pub fn mark_slip_posted(&self, id: i64, at: Timestamp) -> anyhow::Result<()> {
-        self.conn.execute(
-            "UPDATE slips SET posted = ?2 WHERE id = ?1 AND posted IS NULL",
-            params![id, at.to_string()],
+        self.move_slip(id, SlipState::Posted, None, Some(at))
+    }
+
+    /// The one write of a slip's state. An error, and nothing changed, when the slip may not come
+    /// to `to` from the state it is in.
+    fn move_slip(
+        &self,
+        id: i64,
+        to: SlipState,
+        posting: Option<&str>,
+        posted: Option<Timestamp>,
+    ) -> anyhow::Result<()> {
+        let moved = self.conn.execute(
+            &format!(
+                "UPDATE slips SET state = ?2, posting = ?3, posted = ?4 WHERE id = ?1 AND state IN ({})",
+                quoted(to.comes_from())
+            ),
+            params![id, to.as_str(), posting, posted.map(|t| t.to_string())],
         )?;
+        ensure!(
+            moved == 1,
+            "unread ask {id} cannot become {} from where it stands",
+            to.as_str()
+        );
         Ok(())
     }
 
@@ -534,7 +704,7 @@ impl Activity {
     fn slips_where(&self, only: &str) -> anyhow::Result<Vec<Slip>> {
         let mut st = self.conn.prepare(&format!(
             "SELECT id, at, source, kind, ask, room, asker, owes, asked_at, title, rel, what, posted,
-                    posting
+                    posting, state
              FROM slips WHERE {only} ORDER BY at DESC, id DESC"
         ))?;
         let time = |r: &rusqlite::Row, i: usize| -> rusqlite::Result<Timestamp> {
@@ -556,6 +726,11 @@ impl Activity {
                 title: r.get(9)?,
                 rel: r.get(10)?,
                 what: r.get(11)?,
+                state: {
+                    let state: String = r.get(14)?;
+                    let known = SlipState::ALL.into_iter().find(|s| s.as_str() == state);
+                    known.ok_or_else(|| unknown_state(14, "slips", &state))?
+                },
                 posting: r.get(13)?,
                 posted: r
                     .get::<_, Option<String>>(12)?
@@ -592,5 +767,103 @@ impl Activity {
             |r| r.get(0),
         )?;
         Ok(n as usize)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Whether `sql`, once the `fills` it holds are taken out, still has a word that writes rows.
+    /// Comments count too, so nothing here has to tell a comment from a statement. No DELETE is
+    /// looked for: `store_migrations_only_add` refuses one, and a new table may say ON DELETE.
+    fn writes_beside(sql: &str, fills: &[&str]) -> bool {
+        let bare = |sql: String, fill: &&str| sql.replace(fill, "");
+        let rest = fills.iter().fold(sql.to_string(), bare);
+        rest.to_lowercase()
+            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .any(|w| matches!(w, "update" | "insert" | "replace"))
+    }
+
+    type Steps = Vec<(String, String)>;
+
+    /// The `later` steps that write rows, or say so in a comment, and are not among `fills`.
+    fn unfilled<'a>(later: &'a Steps, fills: &[&str]) -> Vec<&'a str> {
+        let beside = later.iter().filter(|(_, sql)| writes_beside(sql, fills));
+        beside.map(|(name, _)| name.as_str()).collect()
+    }
+
+    /// Every namespace of `brain.db`: its steps after those that what a fold brings in already
+    /// went through, and what a fold runs of them. The hours' and the work graph's steps are
+    /// read from their files: their crates are built on this one.
+    fn namespaces() -> [(Steps, &'static [&'static str]); 5] {
+        let after = |m: &db::Migrations, carried: usize| -> Steps {
+            let owned = |(n, sql): &(&str, &str)| (n.to_string(), sql.to_string());
+            m.steps[carried..].iter().map(owned).collect()
+        };
+        let text = |path: &Path| std::fs::read_to_string(path).unwrap();
+        let folder = |path: &str| -> Steps {
+            let steps = std::fs::read_dir(path).unwrap();
+            let mut steps: Steps = steps
+                .map(|step| step.unwrap().path())
+                .filter(|path| path.extension().is_some_and(|e| e == "sql"))
+                .map(|path| (path.display().to_string(), text(&path)))
+                .collect();
+            steps.sort();
+            steps
+        };
+        let mut hours = folder("../brain-hours/migrations/brain_hours");
+        hours.remove(0);
+        let of_the_store = crate::store::LEGACY_STORE_MIGRATIONS.steps.len();
+        [
+            (after(crate::store::MIGRATIONS, of_the_store), &[]),
+            (after(crate::sessions::BRAIN_SESSIONS_MIGRATIONS, 1), &[]),
+            (after(BRAIN_ACTIVITY_MIGRATIONS, 1), FILLS),
+            (hours, &[]),
+            (folder("../brain-work/migrations/brain_work"), &[]),
+        ]
+    }
+
+    #[test]
+    fn every_backfill_of_a_later_step_is_run_on_a_fold() {
+        // Each namespace has a folder of steps, so a new one cannot be left out of the list.
+        let folders = std::fs::read_dir("..").unwrap();
+        let folders = folders
+            .flat_map(|krate| std::fs::read_dir(krate.unwrap().path().join("migrations")))
+            .flatten()
+            .map(|folder| folder.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name == "store" || name.starts_with("brain_"));
+        assert_eq!(folders.count(), namespaces().len());
+        for (mut later, fills) in namespaces() {
+            assert_eq!(unfilled(&later, fills), Vec::<&str>::new());
+            let planted = "ALTER TABLE t ADD COLUMN x TEXT;\nUPDATE t SET x = 'a';";
+            later.push(("planted".into(), planted.into()));
+            assert_eq!(unfilled(&later, fills), ["planted"]);
+        }
+        let later = &BRAIN_ACTIVITY_MIGRATIONS.steps[1..];
+        let at = |fill: &str| (0..later.len()).find_map(|i| Some((i, later[i].1.find(fill)?)));
+        let in_order = |fills: &[&str]| {
+            let at: Vec<_> = fills.iter().map(|fill| at(fill)).collect();
+            at.iter().all(Option::is_some) && at.is_sorted_by(|a, b| a < b)
+        };
+        let across: String = later.iter().map(|(_, sql)| *sql).collect();
+        assert!(in_order(FILLS));
+        assert!(!in_order(&[FILLS[0], FILLS[0]]) && !in_order(&[&across]));
+    }
+
+    #[test]
+    fn a_backfill_left_off_the_list_is_caught_however_it_is_written() {
+        let add = "ALTER TABLE slips ADD COLUMN x TEXT;";
+        for planted in [
+            "-- why it is filled\nupdate slips set x = 'a';",
+            "UPDATE\n slips SET x = 'a';",
+            "-- one; two\nUPDATE slips SET x = 'a';",
+            "/* a; b */ Update slips SET x = ';';",
+            "INSERT INTO slips(x) VALUES ('a');",
+        ] {
+            let step = format!("{add}\n{FILL_SLIP_STATES}\n{planted}");
+            assert!(writes_beside(&step, FILLS), "{planted}");
+        }
+        assert!(!writes_beside(&format!("{add}\n{FILL_SLIP_STATES}"), FILLS));
     }
 }

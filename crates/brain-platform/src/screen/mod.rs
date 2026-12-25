@@ -4,7 +4,13 @@
 mod catalogue;
 #[cfg(target_os = "linux")]
 pub mod linux;
+#[cfg(target_os = "macos")]
+pub mod mac;
 mod probe;
+#[cfg(windows)]
+mod windows;
 
+#[cfg(windows)]
+pub use self::windows::WindowsProbe;
 pub use catalogue::*;
 pub use probe::{FakeProbe, Frontmost, Privacy, Probe};
