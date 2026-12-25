@@ -57,8 +57,11 @@ jobs:
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: .model-cache
-          # A saved cache is never saved again under its key, so a new key when what it holds changes.
-          key: ll-core-models-0.2.3-bge-small-2
+          # A saved cache is never saved again under its key, so the key follows the files that pin
+          # what it holds.
+          key: ll-core-models-0.2.3-bge-small-${{ hashFiles('scripts/fetch-models.sh', 'crates/brain-index/build.rs') }}
+          # Until main has saved under this key, the last one's copy, which holds the reranker.
+          restore-keys: ll-core-models-0.2.3-bge-small
       # Once and with retries, whatever the cache held: a test that finds no model fetches its own.
       - name: Models
         run: scripts/fetch-models.sh "$LL_MODELS_DIR"
@@ -200,10 +203,12 @@ jobs:
       - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2
         with:
           tool: cargo-nextest
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      # The copy the test job saves on main.
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: .model-cache
-          key: ll-core-models-0.2.3-bge-small-2
+          key: ll-core-models-0.2.3-bge-small-${{ hashFiles('scripts/fetch-models.sh', 'crates/brain-index/build.rs') }}
+          restore-keys: ll-core-models-0.2.3-bge-small
       - name: Models
         run: scripts/fetch-models.sh "$LL_MODELS_DIR"
       - run: mkdir -p "$RUNNER_TEMP/tests"
@@ -236,10 +241,12 @@ jobs:
       - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2
         with:
           tool: cargo-nextest
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      # The copy the test job saves on main.
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: .model-cache
-          key: ll-core-models-0.2.3-bge-small-2
+          key: ll-core-models-0.2.3-bge-small-${{ hashFiles('scripts/fetch-models.sh', 'crates/brain-index/build.rs') }}
+          restore-keys: ll-core-models-0.2.3-bge-small
       - name: Models
         run: scripts/fetch-models.sh "$LL_MODELS_DIR"
       - name: ONNX Runtime
