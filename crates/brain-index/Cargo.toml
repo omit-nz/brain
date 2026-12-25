@@ -27,8 +27,8 @@ uuid.workspace = true
 zeroize = "1"
 
 [build-dependencies]
-# With the feature the whole workspace gives it, so `-p` finds the OpenSSL that build compiled.
-cc = { version = "1", features = ["parallel"] }
+# Used by no code here: `-p` then finds the OpenSSL the whole workspace compiled.
+cc.workspace = true
 sha2.workspace = true
 
 [dev-dependencies]

@@ -10,6 +10,8 @@ license = "Apache-2.0"
 repository = "https://github.com/omit-nz/brain"
 
 [workspace.dependencies]
+# `parallel` is on in a whole-workspace build. A crate that would compile OpenSSL without it names cc.
+cc = { version = "1", features = ["parallel"] }
 ll-core = { version = "=0.2.3", features = ["bge"] }
 ort = { version = "=2.0.0-rc.12", default-features = false, features = ["load-dynamic", "api-24"] }
 # SQLCipher's SQLite in place of the plain one, for the keyed screen store. `bundled` stays named:

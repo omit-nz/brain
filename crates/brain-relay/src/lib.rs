@@ -1,7 +1,7 @@
 //! The relay of team sync: it checks a signed request against a log's access list and stores what
 //! it is given, which is only ciphertext it cannot read. It depends on `brain-wire` and no cipher.
 //! The logic is a native library over a `Sql` it is handed, so it is tested without a Worker; the
-//! Worker shell around it builds for wasm32 alone.
+//! Worker shell around it is planned as a crate of its own.
 
 pub mod front;
 pub mod handle;
@@ -9,9 +9,6 @@ pub mod join;
 pub mod recovery;
 pub mod route;
 pub mod sql;
-
-#[cfg(target_arch = "wasm32")]
-mod shell;
 
 #[cfg(feature = "testing")]
 pub mod testing;

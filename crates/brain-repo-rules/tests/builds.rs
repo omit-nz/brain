@@ -7,8 +7,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// The crates that compile a C library from source: minutes for OpenSSL, on a busy machine.
-const C_LIBRARIES: &[&str] = &["openssl-sys", "libsqlite3-sys", "aws-lc-sys"];
+/// The crates that compile a C library from source, minutes for OpenSSL on a busy machine, and
+/// `rusqlite`: a feature of its own alone has it and every crate above it compiled again.
+const COSTLY: &[&str] = &["openssl-sys", "libsqlite3-sys", "aws-lc-sys", "rusqlite"];
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -42,10 +43,12 @@ fn crates() -> Vec<(String, toml::Table)> {
 fn cargo(dir: &Path, args: &[&str]) -> std::process::Output {
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let mut command = Command::new(cargo);
-    // The profile as Cargo.toml writes it: CI's compile cache turns incremental builds off.
+    // The profile as Cargo.toml writes it: CI's compile cache turns incremental builds off. And the
+    // target folder and the lines the tests read, whatever target or quiet the shell asks for.
     for (name, _) in std::env::vars_os() {
         let text = name.to_string_lossy();
-        if text == "CARGO_INCREMENTAL" || text.starts_with("CARGO_PROFILE_") {
+        let set = ["CARGO_PROFILE_", "CARGO_BUILD_", "CARGO_TERM_"];
+        if text == "CARGO_INCREMENTAL" || set.iter().any(|s| text.starts_with(s)) {
             command.env_remove(&name);
         }
     }
@@ -72,7 +75,9 @@ fn linked_cdylibs(crates: &[(String, toml::Table)]) -> Vec<String> {
         let has = |t: &toml::Table| {
             ["dependencies", "dev-dependencies", "build-dependencies"]
                 .iter()
-                .any(|k| t.get(*k).is_some_and(|d| d.get(name).is_some()))
+                .filter_map(|k| t.get(*k)?.as_table())
+                .flatten()
+                .any(|(key, d)| d.get("package").and_then(|p| p.as_str()).unwrap_or(key) == name)
         };
         has(manifest)
             || manifest
@@ -113,6 +118,7 @@ fn a_cdylib_another_crate_links_is_found() {
         "[dependencies]\nlow = { path = \"../low\" }\n",
         "[dev-dependencies]\nlow = { path = \"../low\" }\n",
         "[target.'cfg(unix)'.dependencies]\nlow = { path = \"../low\" }\n",
+        "[dependencies]\nalias = { package = \"low\", path = \"../low\" }\n",
     ] {
         assert_eq!(
             linked_cdylibs(&[made("low", cdylib), made("top", user)]),
@@ -121,11 +127,14 @@ fn a_cdylib_another_crate_links_is_found() {
         );
     }
     assert!(linked_cdylibs(&[made("low", cdylib), made("top", "")]).is_empty());
+    // The name a manifest gives a dependency is not always the crate's.
+    let renamed = "[dependencies]\nlow = { package = \"other\", version = \"1\" }\n";
+    assert!(linked_cdylibs(&[made("low", cdylib), made("top", renamed)]).is_empty());
 }
 
-/// Each C library in the graph `selection` builds, with its features and everything its build script
-/// is made of. cargo compiles the C again only when one of those lines differs.
-fn c_builds(selection: &[&str]) -> BTreeSet<Vec<String>> {
+/// Each costly crate in the graph `selection` builds, with its features and everything its build
+/// script is made of. cargo compiles it again when one of those lines differs.
+fn costly_builds(selection: &[&str]) -> BTreeSet<Vec<String>> {
     let mut args = vec!["tree", "--locked", "--no-dedupe", "--charset", "ascii"];
     args.extend(["-e", "normal,build,dev", "-f", "{p} [{f}]"]);
     args.extend(selection);
@@ -133,8 +142,8 @@ fn c_builds(selection: &[&str]) -> BTreeSet<Vec<String>> {
     blocks(&text)
 }
 
-/// Each C library's line in a `cargo tree --charset ascii`, and what is under its own
-/// `[build-dependencies]`, a heading in the library's own column.
+/// Each costly crate's line in a `cargo tree --charset ascii`, and what is under its own
+/// `[build-dependencies]`, a heading in the crate's own column.
 fn blocks(tree: &str) -> BTreeSet<Vec<String>> {
     let lines: Vec<(usize, &str)> = tree
         .lines()
@@ -144,7 +153,7 @@ fn blocks(tree: &str) -> BTreeSet<Vec<String>> {
         .collect();
     let mut out = BTreeSet::new();
     for (i, (column, line)) in lines.iter().enumerate() {
-        if !C_LIBRARIES.contains(&line.split(' ').next().unwrap()) {
+        if !COSTLY.contains(&line.split(' ').next().unwrap()) {
             continue;
         }
         let mut block = vec![line.to_string()];
@@ -164,18 +173,29 @@ fn blocks(tree: &str) -> BTreeSet<Vec<String>> {
 }
 
 /// `-p brain-index` finds the OpenSSL a whole-workspace build compiled, and the other way round.
+/// So does `brain` with team sync, which CI tests after the workspace without it.
 #[test]
 fn testing_one_crate_compiles_no_c_library_again() {
-    let whole = c_builds(&["--workspace"]);
-    assert!(!whole.is_empty(), "the workspace builds C libraries");
-    for (name, _) in crates() {
-        let again: Vec<_> = c_builds(&["-p", &name])
-            .difference(&whole)
-            .cloned()
-            .collect();
+    let whole = costly_builds(&["--workspace"]);
+    for name in COSTLY {
+        let found = whole.iter().any(|b| b[0].split(' ').next() == Some(name));
+        assert!(found, "the workspace builds no {name}");
+    }
+    let mut selections: Vec<Vec<String>> = crates()
+        .into_iter()
+        .map(|(name, _)| vec!["-p".to_string(), name])
+        .collect();
+    selections.push(
+        ["-p", "brain", "--features", "team-sync"]
+            .map(String::from)
+            .to_vec(),
+    );
+    for selection in selections {
+        let args: Vec<&str> = selection.iter().map(String::as_str).collect();
+        let again: Vec<_> = costly_builds(&args).difference(&whole).cloned().collect();
         assert!(
             again.is_empty(),
-            "cargo test -p {name} compiles these again, with features the workspace build does \
+            "cargo test {selection:?} compiles these again, with features the workspace build does \
              not have or without some it has: {again:#?}\nthe workspace's: {whole:#?}"
         );
     }
@@ -213,7 +233,10 @@ fn small_workspace(dir: &Path) {
         "[workspace]\nresolver = \"3\"\nmembers = [\"low\", \"top\", \"side\"]\n"
             .parse()
             .unwrap();
-    whole.insert("profile".into(), real["profile"].clone());
+    let mut profile = real["profile"].clone();
+    // The crates it names are not in this workspace, and cargo warns of each on every build.
+    profile["dev"].as_table_mut().unwrap().remove("package");
+    whole.insert("profile".into(), profile);
     let relay = toml_at(&root().join("crates/brain-relay/Cargo.toml"));
     let mut low: toml::Table =
         "[package]\nname = \"low\"\nedition = \"2024\"\n[features]\nextra = []\n"
@@ -255,6 +278,7 @@ fn compiled(dir: &Path, selection: &[&str]) -> Vec<String> {
     let mut args = vec!["build", "--offline", "--target-dir", "target"];
     args.extend(selection);
     let err = String::from_utf8(cargo(dir, &args).stderr).unwrap();
+    assert!(!err.contains("did not match any packages"), "{err}");
     let mut names: Vec<String> = err
         .lines()
         .filter_map(|l| l.trim().strip_prefix("Compiling "))
@@ -298,6 +322,24 @@ fn a_switch_of_selection_compiles_nothing_and_a_change_is_seen() {
         assert_eq!(said(dir, one), word);
         assert_eq!(said(dir, all), word);
     }
+}
+
+/// A shell that names a target, a target folder or a quiet cargo changes nothing the tests here read.
+/// The test runs another of them again under such a shell.
+#[test]
+fn the_shells_own_cargo_settings_reach_no_test_build() {
+    let out = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "a_switch_of_selection_compiles_nothing_and_a_change_is_seen",
+        ])
+        .env("CARGO_BUILD_TARGET", "no-such-target")
+        .env("CARGO_TERM_QUIET", "true")
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{said}");
+    assert!(said.contains("1 passed"), "{said}");
 }
 
 /// What a build script links is built one way whichever crate is named, so it is not run again, and

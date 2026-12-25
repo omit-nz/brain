@@ -9,8 +9,8 @@ license.workspace = true
 repository.workspace = true
 
 [build-dependencies]
-# As in brain-index: `-p` finds the OpenSSL the whole workspace compiled.
-cc = { version = "1", features = ["parallel"] }
+# Used by no code here: `-p` then finds the OpenSSL the whole workspace compiled.
+cc.workspace = true
 
 [dev-dependencies]
 brain-platform = { path = "../brain-platform" }

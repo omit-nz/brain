@@ -20,8 +20,8 @@ worker = { version = "0.9", features = ["d1"] }
 futures-util = { version = "0.3", default-features = false }
 
 [build-dependencies]
-# As in brain-index: `-p` finds the OpenSSL the whole workspace compiled.
-cc = { version = "1", features = ["parallel"] }
+# Used by no code here: `-p` then finds the OpenSSL the whole workspace compiled.
+cc.workspace = true
 
 [dev-dependencies]
 rusqlite.workspace = true
