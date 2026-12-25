@@ -20,7 +20,11 @@ if [ -d "${LL_MODELS_DIR:-}" ]; then
 fi
 
 here=$(cd "$(dirname "$0")" && pwd)
-run() { python3 -I "$here/throwaway.py" "$work/brain" "$work/home" "$@"; }
+# throwaway.py drops the caller's ONNX Runtime, and a build with no lib folder beside it has no other.
+run() {
+  python3 -I "$here/throwaway.py" "$work/brain" "$work/home" \
+    ${ORT_DYLIB_PATH:+env "ORT_DYLIB_PATH=$ORT_DYLIB_PATH"} "$@"
+}
 
 fail() {
   echo "$*" >&2

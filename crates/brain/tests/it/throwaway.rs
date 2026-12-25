@@ -6,7 +6,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
-use brain_platform::throwaway::MARK;
+use brain_platform::dirs::Dirs;
+use brain_platform::throwaway::{CLIENTS, MARK, real};
 
 struct Person {
     dir: tempfile::TempDir,
@@ -41,6 +42,36 @@ impl Person {
     }
 }
 
+/// What a run of the tests by `person`, with `env` theirs, tells the brains it starts.
+fn told_by(person: &Path, env: &[(&str, &Path)]) -> String {
+    let dir = tempfile::tempdir().unwrap();
+    let told = dir.path().join("told");
+    let out = crate::confined(&std::env::current_exe().unwrap(), person)
+        .args(["throwaway::tells", "--exact", "--ignored"])
+        .env_remove(MARK)
+        .env_remove("BRAIN_HOME")
+        .envs(env.iter().copied())
+        .env("BRAIN_TEST_TOLD", &told)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    fs::read_to_string(told).unwrap()
+}
+
+#[test]
+#[ignore = "run by told_by, in the environment of a stand-in"]
+fn tells() {
+    if let Some(told) = std::env::var_os("BRAIN_TEST_TOLD") {
+        let list = real();
+        // Whatever BRAIN_HOME this run has, the store kept without one is theirs too.
+        let dirs = Dirs::of_the_account().unwrap();
+        for theirs in [&dirs.data, &dirs.config] {
+            assert!(list.lines().any(|l| Path::new(l) == theirs), "{list}");
+        }
+        fs::write(told, list).unwrap();
+    }
+}
+
 fn refused(out: &Output, says: &str) {
     let err = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(1), "{says}: {err}");
@@ -62,6 +93,7 @@ fn a_test_brain_in_the_persons_own_folders_is_refused() {
         &p.init(&[("BRAIN_HOME", &p.own("store"))]),
         "set BRAIN_HOME",
     );
+    refused(&p.init(&[("BRAIN_HOME", home)]), "set BRAIN_HOME");
     refused(
         &p.init(&[("CODEX_HOME", &p.own(".codex"))]),
         "unset CODEX_HOME",
@@ -92,17 +124,23 @@ fn a_test_hook_in_the_persons_own_home_is_refused() {
 #[test]
 fn a_brain_a_test_starts_without_the_harness_is_refused() {
     let user = tempfile::tempdir().unwrap();
-    let bare = |nextest: bool| {
+    let bare = |nextest: bool, told: Option<&str>| {
         let mut c = crate::confined(&crate::built(), user.path());
         c.env_remove(MARK).env_remove("NEXTEST").arg("--version");
         if nextest {
             c.env("NEXTEST", "1");
         }
+        if let Some(told) = told {
+            c.env(MARK, told);
+        }
         c.output().unwrap()
     };
-    refused(&bare(true), "start brain with `confined`");
-    // The person's own debug build, run by hand, is theirs to run.
-    assert!(bare(false).status.success());
+    // An empty list names nobody's folders, so it is no list.
+    for told in [None, Some("")] {
+        refused(&bare(true, told), "start brain with `confined`");
+        // The person's own debug build, run by hand, is theirs to run.
+        assert!(bare(false, told).status.success());
+    }
 }
 
 #[test]
@@ -126,4 +164,66 @@ fn a_confined_brain_is_told_whose_home_to_refuse() {
     let told = c.get_envs().find(|(k, _)| *k == MARK).unwrap().1.unwrap();
     let first = told.to_str().unwrap().lines().next().unwrap();
     assert_eq!(Path::new(first), std::env::home_dir().unwrap());
+}
+
+#[test]
+fn a_confined_brain_is_told_every_folder_to_refuse() {
+    let p = Person::new();
+    let store = p.own("store");
+    let told = told_by(p.dir.path(), &[("BRAIN_HOME", &store)]);
+    let told: Vec<_> = told.lines().map(Path::new).collect();
+    let clients = CLIENTS.map(|(_, folder)| p.own(folder));
+    for theirs in [store.join("data"), store.join("config")]
+        .iter()
+        .chain(&clients)
+    {
+        assert!(told.contains(&theirs.as_path()), "{theirs:?}: {told:?}");
+    }
+}
+
+/// A run pointed at another client folder leaves the one in the home the person's still.
+#[test]
+fn a_client_folder_is_refused_whichever_one_the_run_names() {
+    let p = Person::new();
+    let named = p.own("named");
+    for (name, folder) in CLIENTS {
+        let told = told_by(p.dir.path(), &[(name, &named)]);
+        for theirs in [&p.own(folder), &named] {
+            refused(
+                &p.init(&[(MARK, Path::new(&told)), (name, theirs)]),
+                &format!("unset {name}"),
+            );
+        }
+    }
+}
+
+#[test]
+fn an_empty_list_from_the_runner_is_made_anew() {
+    let p = Person::new();
+    let told = told_by(p.dir.path(), &[(MARK, Path::new(""))]);
+    assert_eq!(told.lines().next().map(Path::new), Some(p.dir.path()));
+}
+
+/// The config folder is refused by itself: on Linux it is nowhere near the data.
+#[test]
+fn a_store_whose_config_alone_is_the_persons_is_refused() {
+    let p = Person::new();
+    let theirs = [p.own(""), p.own("store/config")].map(|f| f.to_str().unwrap().to_string());
+    refused(
+        &p.init(&[
+            (MARK, Path::new(&theirs.join("\n"))),
+            ("BRAIN_HOME", &p.own("store")),
+        ]),
+        "set BRAIN_HOME",
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_to_the_persons_home_is_refused() {
+    let p = Person::new();
+    let link = p.user.path().join("link");
+    std::os::unix::fs::symlink(p.dir.path(), &link).unwrap();
+    refused(&p.init(&[("HOME", &link)]), "set HOME");
+    refused(&p.init(&[("BRAIN_HOME", &link)]), "set BRAIN_HOME");
 }

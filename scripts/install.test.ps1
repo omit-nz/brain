@@ -5,7 +5,7 @@
 #
 # Usage: pwsh scripts/install.test.ps1   (or powershell scripts/install.test.ps1)
 $ErrorActionPreference = 'Stop'
-if (-not $env:CI) { throw 'refusing to start: this edits your own user PATH. Run it on a CI runner, or set CI=1 on a machine you can throw away.' }
+if ($env:CI -cnotin 'true', '1') { throw 'refusing to start: this edits your own user PATH. Run it on a CI runner, or set CI=1 on a machine you can throw away.' }
 $version = '0.13.2'
 $name = "brain-$version-x86_64-pc-windows-msvc.tar.gz"
 $base = "https://github.com/omit-nz/brain/releases/download/v$version"

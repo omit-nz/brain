@@ -2,8 +2,8 @@
 # upgrade-check.sh with stub brains: it passes only when the candidate indexes, reports and finds
 # the note on the folder the release made.
 set -euo pipefail
-# The cases set it themselves; one inherited would stage a real model in every one.
-unset LL_MODELS_DIR
+# The cases set them themselves; a models folder inherited would stage a real model in every one.
+unset LL_MODELS_DIR ORT_DYLIB_PATH
 
 here=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d)
@@ -42,7 +42,7 @@ esac"
 model=data/models/bge-small-en-v1.5/tokenizer.json
 # shellcheck disable=SC2016
 brain released 'case $1 in
-index) [ -z "${NEEDS_MODEL:-}" ] || [ -f "$BRAIN_HOME/$NEEDS_MODEL" ] || exit 1; touch "$BRAIN_HOME/made"; echo "${HAD:-1 embedded, 0 failed, 0 pending}" ;;
+index) [ "${ORT_DYLIB_PATH:-}" = "${NEEDS_ORT:-}" ] || exit 1; [ -z "${NEEDS_MODEL:-}" ] || [ -f "$BRAIN_HOME/$NEEDS_MODEL" ] || exit 1; touch "$BRAIN_HOME/made"; echo "${HAD:-1 embedded, 0 failed, 0 pending}" ;;
 search) echo "  \"id\": \"a1\"," ;;
 esac'
 candidate good "echo '$ok'" true "$kept"
@@ -70,6 +70,9 @@ mkdir -p "$work/models/bge-small-en-v1.5"
 expect 1 "with nothing staged the home has no model" staged
 LL_MODELS_DIR="$work/models" NEEDS_MODEL="$model" expect 0 "a staged model is in the home before both brains run" staged
 LL_MODELS_DIR="$work/nowhere" expect 0 "a models folder that is not there yet is passed over" good
+# shellcheck disable=SC2016
+candidate no_lib '[ "${ORT_DYLIB_PATH:-}" = "$NEEDS_ORT" ] || exit 1; echo "1 embedded, 0 failed, 0 pending"' true "$kept"
+ORT_DYLIB_PATH="$work/a runtime" NEEDS_ORT="$work/a runtime" expect 0 "the runtime the caller names reaches both brains" no_lib
 
 [ "$failures" = 0 ] && echo "upgrade-check.test.sh: ok"
 exit "$failures"

@@ -18,9 +18,11 @@ import sys
 
 # The folders of whoever runs the check, one a line, their home first.
 MARK = "BRAIN_TEST_REAL"
+# Each client's variable for its config folder, and the folder in the home it uses without one.
+# crates/brain-platform/src/throwaway.rs holds the same list, and a repo rule compares the two.
+CLIENTS = {"CODEX_HOME": ".codex", "CLAUDE_CONFIG_DIR": ".claude"}
 # What a Claude Code or a Codex running the check would hand on.
-CLIENTS = ("CODEX_HOME", "CLAUDE_CONFIG_DIR")
-DROPPED = CLIENTS + ("CLAUDE_CODE_SESSION_ID", "XDG_CONFIG_HOME", "XDG_DATA_HOME")
+DROPPED = (*CLIENTS, "CLAUDE_CODE_SESSION_ID", "XDG_CONFIG_HOME", "XDG_DATA_HOME")
 
 
 def real():
@@ -43,7 +45,10 @@ def real():
     if os.environ.get("BRAIN_HOME"):
         own = pathlib.Path(os.environ["BRAIN_HOME"])
         stores += [own / "data", own / "config"]
-    return [home, *stores, named("CODEX_HOME", ".codex"), named("CLAUDE_CONFIG_DIR", ".claude")]
+    # The folder in the home is the person's whatever this run was pointed at.
+    clients = [home / folder for folder in CLIENTS.values()]
+    clients += [pathlib.Path(os.environ[name]) for name in CLIENTS if os.environ.get(name)]
+    return [home, *stores, *clients]
 
 
 def refusal(env):
@@ -58,6 +63,8 @@ def refusal(env):
         if not env.get(name) or pathlib.Path(env[name]).resolve() == home:
             return f"{name} would be your own home folder: set {name} to an empty temporary folder"
     own = env.get("BRAIN_HOME")
+    if own and pathlib.Path(own).resolve() == home:
+        return "brain would keep its store in your own home folder: set BRAIN_HOME to an empty temporary folder"
     if not own or any(inside(p) for p in (own, pathlib.Path(own, "data"), pathlib.Path(own, "config"))):
         return "brain would open your own store: set BRAIN_HOME to an empty temporary folder"
     for name in CLIENTS:

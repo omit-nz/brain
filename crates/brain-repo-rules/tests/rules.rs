@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -1465,46 +1466,170 @@ fn confined_isolates_external_binaries() {
     }
 }
 
-/// A live check's brain is confined as a test's is, by one file: whatever `confined` sets or takes
-/// away, `scripts/throwaway.py` does too, and no other script points brain at a home of its own
-/// making.
-#[test]
-fn every_live_check_starts_brain_in_the_one_throwaway_home() {
-    let main = fs::read_to_string(root().join("crates/brain/tests/it/main.rs")).unwrap();
-    let confined = main.split("fn confined").nth(1).expect("fn confined");
-    let body = confined.split("\n}\n").next().unwrap();
-    let shared = fs::read_to_string(root().join("scripts/throwaway.py")).unwrap();
-    let names: Vec<_> = body
-        .split('"')
-        .filter(|s| s.contains('_') || *s == "HOME" || *s == "USERPROFILE")
-        .filter(|s| s.chars().all(|c| c.is_ascii_uppercase() || c == '_'))
-        .collect();
-    assert!(names.len() > 10, "{names:?}");
-    for name in names {
-        let held = if name.starts_with("LL_") { "LL_" } else { name };
-        assert!(shared.contains(&format!("\"{held}\"")), "{name}");
-    }
+/// The strings in `text` between two of `quote`.
+fn quoted(text: &str, quote: char) -> impl Iterator<Item = &str> {
+    text.split(quote).skip(1).step_by(2)
+}
 
-    let own_home = |text: &str| {
-        ["\"BRAIN_HOME\":", "\"BRAIN_HOME\"] =", "BRAIN_HOME="]
-            .iter()
-            .any(|set| text.contains(set))
-    };
-    let mut starts = 0;
+/// What stands in `text` after `from`, up to `to`.
+fn between<'a>(text: &'a str, from: &str, to: &str) -> &'a str {
+    let rest = text.split_once(from).unwrap_or_else(|| panic!("{from}")).1;
+    rest.split_once(to).unwrap_or_else(|| panic!("{to}")).0
+}
+
+/// The names of environment variables `text` holds as strings, each once.
+fn variables(text: &str) -> BTreeSet<String> {
+    let name = |s: &&str| !s.is_empty() && s.chars().all(|c| c.is_ascii_uppercase() || c == '_');
+    let code: Vec<_> = text
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .collect();
+    quoted(&code.join("\n"), '"')
+        .filter(name)
+        .map(String::from)
+        .collect()
+}
+
+/// `confined`, which starts a test's brain, and `scripts/throwaway.py`, which starts a live check's,
+/// set or take away the same variables, by name. What each sets them to is not compared, nor are
+/// the prefixes the script takes away: a test's brain is handed the runtime `ORT_DYLIB_PATH` names.
+#[test]
+fn confined_and_throwaway_py_name_the_same_variables() {
+    let main = fs::read_to_string(root().join("crates/brain/tests/it/main.rs")).unwrap();
+    let shared = fs::read_to_string(root().join("scripts/throwaway.py")).unwrap();
+    let confined = between(&main, "fn confined", "\n}\n");
+    let settings = between(&shared, "\ndef settings(", "\n    }\n");
+    assert!(confined.contains("throwaway::MARK") && settings.contains(" MARK:"));
+
+    let test = variables(confined);
+    let mut live = variables(settings);
+    live.extend(variables(between(
+        &shared,
+        "\nDROPPED = (*CLIENTS, ",
+        ")\n",
+    )));
+    live.extend(brain_platform::throwaway::CLIENTS.map(|(name, _)| name.to_string()));
+    let prefixes: Vec<_> = quoted(between(&shared, "k.startswith((", "))"), '"').collect();
+    assert!(!prefixes.is_empty());
+    let dropped = |name: &String| prefixes.iter().any(|p| name.starts_with(p));
+
+    let missing: Vec<_> = test
+        .difference(&live)
+        // One of brain's own is set to something in `confined`, so taking it away is not enough.
+        .filter(|name| name.starts_with("BRAIN") || !dropped(name))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "confined names these and scripts/throwaway.py does not: {missing:?}"
+    );
+    let missing: Vec<_> = live.difference(&test).collect();
+    assert!(
+        missing.is_empty(),
+        "scripts/throwaway.py names these and confined does not: {missing:?}"
+    );
+}
+
+/// The client variables and folders `scripts/throwaway.py` holds.
+fn clients_in(script: &str) -> Vec<(&str, &str)> {
+    let list: Vec<_> = quoted(between(script, "\nCLIENTS = {", "}\n"), '"').collect();
+    list.chunks(2).map(|pair| (pair[0], pair[1])).collect()
+}
+
+/// The guard in brain and the one in `scripts/throwaway.py` protect the same client folders, and
+/// tell each other of them under one name.
+#[test]
+fn both_guards_protect_the_same_client_folders() {
+    use brain_platform::throwaway::{CLIENTS, MARK};
+    let shared = fs::read_to_string(root().join("scripts/throwaway.py")).unwrap();
+    assert_eq!(
+        clients_in(&shared),
+        CLIENTS,
+        "CLIENTS in scripts/throwaway.py is not CLIENTS in crates/brain-platform/src/throwaway.rs"
+    );
+    assert_eq!(between(&shared, "\nMARK = \"", "\"\n"), MARK);
+    let renamed = shared.replacen("\".codex\"", "\".other\"", 1);
+    assert_ne!(clients_in(&renamed), CLIENTS);
+}
+
+/// Whether `text`, a script in shell or Python, sets `HOME` or `BRAIN_HOME` by name: a shell
+/// assignment or a keyword argument (`HOME=`), a key of a dict (`"HOME":`) or an item
+/// (`["HOME"] =`), in either quote.
+fn sets_a_home(text: &str) -> bool {
+    text.match_indices("HOME").any(|(at, name)| {
+        let before = text[..at].strip_suffix("BRAIN_").unwrap_or(&text[..at]);
+        let after = &text[at + name.len()..];
+        let assigns = |rest: &str| rest.starts_with('=') && !rest.starts_with("==");
+        match before.chars().next_back() {
+            Some(quote @ ('"' | '\'')) if after.starts_with(quote) => {
+                let after = after[1..].trim_start();
+                let item = after.strip_prefix(']').map(str::trim_start);
+                after.starts_with(':') || item.is_some_and(assigns)
+            }
+            // `$HOME` is read, and `XDG_HOME` or `home.HOME` is another name.
+            Some(c) if c.is_alphanumeric() || "_$.".contains(c) => false,
+            _ => assigns(after),
+        }
+    })
+}
+
+/// No Python or shell script in `scripts/` but `throwaway.py` sets `HOME` or `BRAIN_HOME` by name,
+/// so none makes a home for brain that the guard has not checked.
+///
+/// It reads text, so it cannot see a script that starts brain with the environment it was given
+/// and sets neither, a name built at run time or held in a variable or passed to a function
+/// (`setdefault`, `putenv`), or a home set in a file another folder holds. Tests of the scripts
+/// (`*.test.*`), which start stand-ins in homes of their own, and PowerShell are not read.
+#[test]
+fn no_script_but_throwaway_py_sets_home_or_brain_home_by_name() {
+    let mut read = 0;
+    let mut found = Vec::new();
     for entry in fs::read_dir(root().join("scripts")).unwrap() {
         let path = entry.unwrap().path();
         let name = path.file_name().unwrap().to_string_lossy().to_string();
         let script = name.ends_with(".py") || name.ends_with(".sh");
-        if !script || name.contains(".test.") || name == "throwaway.py" {
+        if !script || name.contains(".test.") {
             continue;
         }
-        let text = fs::read_to_string(&path).unwrap();
-        assert!(!own_home(&text), "{name} makes its own throwaway home");
-        starts += usize::from(text.contains("throwaway."));
+        let sets = sets_a_home(&fs::read_to_string(&path).unwrap());
+        if name == "throwaway.py" {
+            assert!(sets, "throwaway.py sets both, and is not seen to");
+            continue;
+        }
+        read += 1;
+        if sets {
+            found.push(name);
+        }
     }
-    assert_eq!(starts, 6, "the scripts that start brain");
-    assert!(own_home("env[\"BRAIN_HOME\"] = str(home)"));
-    assert!(own_home("HOME=\"$work\" BRAIN_HOME=\"$work/brain\" brain"));
+    assert!(read > 0);
+    assert!(
+        found.is_empty(),
+        "set HOME or BRAIN_HOME by name, which scripts/throwaway.py does for a script: {found:?}"
+    );
+    for sets in [
+        "env[\"BRAIN_HOME\"] = str(home)",
+        "env['BRAIN_HOME'] = str(home)",
+        "env['HOME']=home",
+        "{\"HOME\": home}",
+        "{**env, 'HOME' : home}",
+        "env.update(HOME=home)",
+        "dict(env, BRAIN_HOME=home)",
+        "HOME=\"$work\" brain",
+        "HOME='/tmp/x' brain",
+        "export BRAIN_HOME=\"$work/brain\"",
+    ] {
+        assert!(sets_a_home(sets), "{sets}");
+    }
+    for reads in [
+        "installed=\"$HOME/Library\"",
+        "[ \"$HOME\" = \"$x\" ]",
+        "\"${BRAIN_HOME:-}\"",
+        "os.environ[\"HOME\"] == home",
+        "os.environ.get('BRAIN_HOME')",
+        "HOME = pathlib.Path.home()",
+        "XDG_CONFIG_HOME=x",
+    ] {
+        assert!(!sets_a_home(reads), "{reads}");
+    }
 }
 
 /// The pages under `root` beyond the crates' sources: every Markdown file under `docs` at any

@@ -12,12 +12,19 @@ pub const MARK: &str = "BRAIN_TEST_REAL";
 /// What `cargo nextest` sets on a test, which every process the test starts inherits.
 const NEXTEST: &str = "NEXTEST";
 
-const CLIENTS: [(&str, &str); 2] = [("CODEX_HOME", ".codex"), ("CLAUDE_CONFIG_DIR", ".claude")];
+/// Each client's variable for its config folder, and the folder in the home it uses without one.
+/// `scripts/throwaway.py` holds the same list, and a repo rule compares the two.
+pub const CLIENTS: [(&str, &str); 2] = [("CODEX_HOME", ".codex"), ("CLAUDE_CONFIG_DIR", ".claude")];
+
+/// The folders this process was told of. An empty list names nobody's, so it is none.
+fn told() -> Option<String> {
+    std::env::var(MARK).ok().filter(|told| !told.is_empty())
+}
 
 /// `MARK`'s value for a brain this process starts: the one it was given itself, or else its own
 /// home folder and what brain and its clients keep.
 pub fn real() -> String {
-    if let Ok(told) = std::env::var(MARK) {
+    if let Some(told) = told() {
         return told;
     }
     let home = std::env::home_dir().unwrap_or_default();
@@ -29,10 +36,13 @@ pub fn real() -> String {
         found.extend([dirs.data, dirs.config]);
     }
     for (name, folder) in CLIENTS {
-        found.push(match std::env::var_os(name) {
-            Some(set) if !set.is_empty() => PathBuf::from(set),
-            _ => home.join(folder),
-        });
+        // The folder in the home is the person's whatever this run was pointed at.
+        found.push(home.join(folder));
+        found.extend(
+            std::env::var_os(name)
+                .filter(|set| !set.is_empty())
+                .map(PathBuf::from),
+        );
     }
     let lines: Vec<_> = found.iter().map(|p| p.to_string_lossy()).collect();
     lines.join("\n")
@@ -41,7 +51,7 @@ pub fn real() -> String {
 /// Why this brain must not run, or nothing for one no test started and for one in folders of its
 /// own.
 pub fn check() -> anyhow::Result<()> {
-    let Ok(real) = std::env::var(MARK) else {
+    let Some(real) = told() else {
         anyhow::ensure!(
             std::env::var_os(NEXTEST).is_none(),
             "refusing to run in a test that did not say whose folders to keep out of: start brain \
@@ -59,6 +69,11 @@ pub fn check() -> anyhow::Result<()> {
     anyhow::ensure!(
         std::env::home_dir().map(|p| resolved(&p)) != home,
         "refusing to run in a test on your own home folder: set HOME (USERPROFILE on Windows) to a \
+         temporary folder"
+    );
+    anyhow::ensure!(
+        std::env::var_os("BRAIN_HOME").map(|p| resolved(Path::new(&p))) != home,
+        "refusing to run in a test with your own home folder as the store: set BRAIN_HOME to a \
          temporary folder"
     );
     // A `BRAIN_HOME` brain cannot use is brain's own to refuse.
@@ -79,7 +94,7 @@ pub fn check() -> anyhow::Result<()> {
 }
 
 /// `path` with every link in the part of it that is there followed.
-fn resolved(path: &Path) -> PathBuf {
+pub fn resolved(path: &Path) -> PathBuf {
     path.ancestors()
         .find_map(|there| {
             let rest = path.strip_prefix(there).ok()?;

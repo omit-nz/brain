@@ -272,6 +272,15 @@ jobs:
     runs-on: windows-2025
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      # Refused before it touches anything. Let through, it would edit the PATH of this runner alone.
+      - name: The install test refuses a machine that is not CI
+        shell: pwsh
+        run: |
+          foreach ($ci in '', 'false', '0', 'no') {
+            $env:CI = $ci
+            $said = try { & ./scripts/install.test.ps1 *>&1 | Out-String } catch { "$_" }
+            if ($said -notmatch 'refusing to start') { throw "CI='$ci' was let through: $said" }
+          }
       - run: pwsh scripts/install.test.ps1
       - run: powershell -NoProfile -File scripts/install.test.ps1
       - run: pwsh scripts/chatgpt-tunnel.test.ps1
@@ -291,6 +300,7 @@ jobs:
       - run: bash scripts/fetch-ort.test.sh
       - run: bash scripts/fetch-models.test.sh
       - run: python3 -I scripts/throwaway.test.py
+      - run: python3 -I scripts/push-wake.test.py
       - run: python3 -I scripts/windows-runtime.test.py
       - run: bash scripts/ci-queue.test.sh
       - run: sh scripts/changed.test.sh

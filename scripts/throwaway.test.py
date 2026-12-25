@@ -15,6 +15,10 @@ SCRIPT = HERE / "throwaway.py"
 # Where a brain with no BRAIN_HOME keeps its store on this system.
 STORE = {"darwin": "Library/Application Support/nz.omit.brain"}.get(sys.platform, ".local/share/brain")
 
+# Whoever runs this may have named folders of their own. The cases that need one set it.
+for name in ("CODEX_HOME", "CLAUDE_CONFIG_DIR"):
+    os.environ.pop(name, None)
+
 failed = 0
 
 
@@ -59,6 +63,8 @@ sys.exit(int(sys.argv[1]))
         ("a folder in the person's store", person / STORE / "x", root / "u", "set BRAIN_HOME", {}),
         ("the person's own BRAIN_HOME", elsewhere, root / "u", "set BRAIN_HOME",
          {"BRAIN_HOME": str(elsewhere)}),
+        ("the person's home as the store", person, root / "u", "set BRAIN_HOME", {}),
+        ("a link to the person's home as the store", link, root / "u", "set BRAIN_HOME", {}),
     ]:
         code, _, err = run(brain_home, user, **more)
         check(f"{name} is refused, saying what to set",
@@ -92,6 +98,14 @@ sys.exit(int(sys.argv[1]))
     for name, theirs in (("CODEX_HOME", ".codex"), ("CLAUDE_CONFIG_DIR", ".claude")):
         why = throwaway.refusal({**good, name: str(person / theirs)})
         check(f"the person's own {name} is refused", bool(why) and name in why, str(why))
+        os.environ[name] = str(root / "named")
+        for which, folder in (("default", person / theirs), ("named", root / "named")):
+            why = throwaway.refusal({**good, name: str(folder)})
+            check(f"with {name} naming another folder, the {which} one is refused",
+                  bool(why) and name in why, str(why))
+        del os.environ[name]
+    why = throwaway.refusal({**good, "USERPROFILE": str(person)})
+    check("the person's USERPROFILE is refused, whatever HOME is", bool(why) and "USERPROFILE" in why, str(why))
     for name in ("HOME", "BRAIN_HOME"):
         why = throwaway.refusal({k: v for k, v in good.items() if k != name})
         check(f"no {name} at all is refused", bool(why) and name in why, str(why))
