@@ -31,9 +31,10 @@ use brain_platform::fs::{DirId, Lock, is_folder};
 use brain_platform::ipc;
 use brain_platform::process;
 use brain_report::Event;
-use brain_work::Work;
 use brain_work::clears::{RoomPost, RoomPosts, sweep};
 use brain_work::open::show;
+use brain_work::verbs::Outcome;
+use brain_work::{Work, set_wake_posted, wakes};
 use ll_core::embed::EmbeddingProvider;
 use notify::event::ModifyKind;
 use notify::{EventKind, EventKindMask, RecursiveMode};
@@ -48,7 +49,7 @@ use crate::out::terminal;
 use crate::sessions;
 use crate::setup::resolved;
 use crate::share;
-use crate::{gaps, hours_bridge, hours_cmd, plugin, room, scheduled, slips, usage};
+use crate::{gaps, hours_bridge, hours_cmd, plugin, room, scheduled, slips, usage, work_cmd};
 
 /// A routine full pass comes this long after the last at the latest, for whatever the watcher
 /// missed. A watch can be dead from the moment it starts, so it comes sooner where a pass is
@@ -1367,17 +1368,68 @@ fn post_scheduled(dirs: &Dirs, root: &Path, clock: &dyn Clock) -> Option<String>
     }
 }
 
-/// What the sweeps for answers have said, so what stays wrong is said once.
+/// What the sweeps for answers and wakes have said, so what stays wrong is said once.
 #[derive(Default)]
 struct Said {
     /// Each node whose close was refused, and the state it was then in.
     refused: HashMap<String, String>,
+    /// Each node whose close could not be written, and why. It says nothing of a refusal, nor a
+    /// refusal of it.
+    failed: HashMap<String, String>,
     /// What the last sweep could not read.
     unread: HashSet<String>,
+    /// Each wake that could not be posted, and why.
+    owed: HashMap<String, String>,
 }
 
-/// Closes each node whose answer is posted, beside the daemon's loop: it reads every room a node
-/// waits in, which no save should wait on.
+impl Said {
+    /// What there is to say of the closes of one sweep. A node it did not try is forgotten, so a
+    /// later refusal of it is said again, unless it waits in a room that was `shut`, which tells
+    /// nothing of it. `state` is the state a node is in, when it can be read.
+    fn closes(
+        &mut self,
+        closes: &[(String, Result<Outcome, WriteError>)],
+        state: impl Fn(&str) -> Option<String>,
+        shut: impl Fn(&str) -> bool,
+    ) -> Vec<String> {
+        let mut lines = Vec::new();
+        let (mut refused, mut failed) = (HashMap::new(), HashMap::new());
+        for (node, close) in closes {
+            let before = self.refused.remove(node);
+            let failure = self.failed.remove(node);
+            match close {
+                Ok(_) => {}
+                // Someone else changed the node while its room was read; the next sweep reads anew.
+                Err(WriteError::Stale { .. }) => {
+                    refused.extend(before.map(|state| (node.clone(), state)));
+                    failed.extend(failure.map(|why| (node.clone(), why)));
+                }
+                Err(WriteError::Failed(why)) => {
+                    refused.extend(before.map(|state| (node.clone(), state)));
+                    let why = format!("{why:#}");
+                    if failure.as_ref() != Some(&why) {
+                        lines.push(format!("{node} is not closed, and is tried again: {why}"));
+                    }
+                    failed.insert(node.clone(), why);
+                }
+                Err(why) => {
+                    let now = state(node).or_else(|| before.clone()).unwrap_or_default();
+                    if before.as_ref() != Some(&now) {
+                        lines.push(format!("{node} stays open: {why}"));
+                    }
+                    refused.insert(node.clone(), now);
+                }
+            }
+        }
+        refused.extend(self.refused.drain().filter(|(node, _)| shut(node)));
+        failed.extend(self.failed.drain().filter(|(node, _)| shut(node)));
+        (self.refused, self.failed) = (refused, failed);
+        lines
+    }
+}
+
+/// Closes each node whose answer is posted, then posts what each owner is owed, beside the
+/// daemon's loop: it reads every room a node waits in, which no save should wait on.
 fn sweep_answers(
     dirs: &Dirs,
     root: &Path,
@@ -1386,7 +1438,7 @@ fn sweep_answers(
 ) -> JoinHandle<Said> {
     let (dirs, root) = (dirs.clone(), root.to_path_buf());
     std::thread::spawn(move || {
-        let unread = match close_answered(&dirs, &root, &*clock, &mut said.refused) {
+        let unread = match close_answered(&dirs, &root, &*clock, &mut said) {
             Ok(unread) => unread,
             // A folder that is away is waited for, and said once, by the loop.
             Err(_) if !is_folder(&root) => return said,
@@ -1396,8 +1448,69 @@ fn sweep_answers(
             eprintln!("{}", terminal(&format!("answers: {why}")));
         }
         said.unread = unread;
+        let owed = match post_wakes(&dirs, &root, &*clock) {
+            Ok(owed) => owed,
+            Err(_) if !is_folder(&root) => return said,
+            Err(e) => [(String::new(), format!("{e:#}"))].into(),
+        };
+        for (wake, why) in &owed {
+            if said.owed.get(wake) != Some(why) {
+                eprintln!("{}", terminal(&format!("wakes: {why}")));
+            }
+        }
+        said.owed = owed;
         said
     })
+}
+
+/// Tells each node's owner what became of its blocker, one post for each wake owed; gives each
+/// that could not be posted, with why. That one stays owed and stops no other. This is the one
+/// place a wake is posted, so one written with no daemon running waits here, and one posted by a
+/// daemon that died before it said so is found in its room and not posted again.
+fn post_wakes(
+    dirs: &Dirs,
+    root: &Path,
+    clock: &dyn Clock,
+) -> anyhow::Result<HashMap<String, String>> {
+    let mut work = Work::open_in(&dirs.data)?;
+    let conn = work.conn();
+    let now = clock.now();
+    wakes::look(conn, now.as_millisecond())?;
+    let mut config = None;
+    let mut failed = HashMap::new();
+    let mut after = String::new();
+    while let Some(wake) = wakes::next(conn, &after)? {
+        after.clone_from(&wake.id);
+        // To the second, as a post's time is, or its room would seem not to hold it.
+        let at = jiff::Timestamp::from_second(wake.at_ms.div_euclid(1000))?;
+        // A clock set back: a post made now would be dated before it was owed, and not found.
+        if at > now {
+            continue;
+        }
+        let config = match &mut config {
+            Some(config) => config,
+            none => none.insert(Config::load(dirs)?),
+        };
+        let posted = scheduled::post_owed(
+            &dirs.data,
+            root,
+            config,
+            now,
+            work_cmd::AUTHOR,
+            &wake.room,
+            &wake.text,
+            wake.id.parse()?,
+            at,
+        );
+        match posted {
+            Ok(()) => set_wake_posted(conn, &wake.id, now.as_millisecond())?,
+            Err(why) => {
+                let said = format!("{} is not posted, and is tried again: {why}", wake.id);
+                failed.insert(wake.id, said);
+            }
+        }
+    }
+    Ok(failed)
 }
 
 /// One sweep; gives each room and post that could not be read, with why.
@@ -1405,7 +1518,7 @@ fn close_answered(
     dirs: &Dirs,
     root: &Path,
     clock: &dyn Clock,
-    refused: &mut HashMap<String, String>,
+    said: &mut Said,
 ) -> anyhow::Result<HashSet<String>> {
     let vault = Vault::open(root)?;
     let rooms = VaultRooms {
@@ -1415,29 +1528,25 @@ fn close_answered(
     let mut work = Work::open_in(&dirs.data)?;
     let now_ms = clock.now().as_millisecond();
     let swept = sweep(work.conn(), &rooms, now_ms)?;
-    for (node, close) in swept.closes {
-        match close {
-            Ok(done) => {
-                refused.remove(&node);
-                for post in done.cancel_follow_ups {
-                    if let Err(e) = scheduled::cancel(&dirs.data, root, &post) {
-                        let said = format!("answers: the follow-up {post} is not cancelled: {e:#}");
-                        eprintln!("{}", terminal(&said));
-                    }
-                }
-            }
-            // Someone else changed the node while its room was read; the next sweep reads anew.
-            Err(WriteError::Stale { .. }) => {}
-            Err(why) => {
-                let now = show(work.conn(), &node, now_ms).ok().flatten();
-                let state = now.map(|view| view.node.state).unwrap_or_default();
-                if refused.get(&node) != Some(&state) {
-                    let said = format!("answers: {node} stays open: {why}");
-                    eprintln!("{}", terminal(&said));
-                    refused.insert(node, state);
-                }
-            }
+    for post in (swept.closes.iter())
+        .filter_map(|(_, close)| close.as_ref().ok())
+        .flat_map(|done| &done.cancel_follow_ups)
+    {
+        if let Err(e) = scheduled::cancel(&dirs.data, root, post) {
+            let said = format!("answers: the follow-up {post} is not cancelled: {e:#}");
+            eprintln!("{}", terminal(&said));
         }
+    }
+    let conn = work.conn();
+    let node = |id: &str| Some(show(conn, id, now_ms).ok()??.node);
+    let shut = |id: &str| {
+        !swept.unread.is_empty()
+            && node(id)
+                .and_then(|n| n.waits_on)
+                .is_some_and(|w| swept.unread.iter().any(|(room, _)| *room == w.room))
+    };
+    for line in said.closes(&swept.closes, |id| Some(node(id)?.state), shut) {
+        eprintln!("{}", terminal(&format!("answers: {line}")));
     }
     let mut unread = rooms.unread.into_inner();
     let shut = swept.unread.into_iter();
@@ -1454,7 +1563,6 @@ struct VaultRooms<'a> {
 
 impl RoomPosts for VaultRooms<'_> {
     fn posts_since(&self, room: &str, since_s: i64) -> anyhow::Result<Vec<RoomPost>> {
-        room::check_room(room)?;
         let from = jiff::Timestamp::from_second(since_s)?;
         let posts = room::posts_since(self.vault, room, from)?.into_iter();
         Ok(posts
@@ -1657,6 +1765,77 @@ fn matters_with(floors: bool, root: &Path, result: &DebounceEventResult) -> bool
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One close of the node `n`, and what `said` says of it while the node is `locked`.
+    fn told(said: &mut Said, close: Result<Outcome, WriteError>) -> Vec<String> {
+        said.closes(&[("n".into(), close)], |_| Some("locked".into()), |_| false)
+    }
+
+    fn refusal() -> Result<Outcome, WriteError> {
+        Err(WriteError::Refused("another is open".into()))
+    }
+
+    fn stale() -> Result<Outcome, WriteError> {
+        Err(WriteError::Stale {
+            record_kind: "work".into(),
+            record: "n".into(),
+            current: None,
+        })
+    }
+
+    const REFUSED: [&str; 1] = ["n stays open: another is open"];
+    const NOTHING: [&str; 0] = [];
+
+    #[test]
+    fn a_stale_close_says_nothing_and_forgets_nothing() {
+        let mut said = Said::default();
+        assert_eq!(told(&mut said, stale()), NOTHING);
+        assert_eq!(told(&mut said, refusal()), REFUSED);
+        assert_eq!(told(&mut said, stale()), NOTHING);
+        assert_eq!(told(&mut said, refusal()), NOTHING);
+    }
+
+    #[test]
+    fn a_failure_and_a_refusal_are_kept_apart() {
+        let failure = || Err(WriteError::Failed(anyhow::anyhow!("the disk is away")));
+        const FAILED: [&str; 1] = ["n is not closed, and is tried again: the disk is away"];
+        let mut said = Said::default();
+        assert_eq!(told(&mut said, failure()), FAILED);
+        assert_eq!(told(&mut said, failure()), NOTHING);
+        // Stale tells nothing of either.
+        assert_eq!(told(&mut said, stale()), NOTHING);
+        assert_eq!(told(&mut said, failure()), NOTHING);
+        assert_eq!(told(&mut said, refusal()), REFUSED);
+        assert_eq!(told(&mut said, failure()), FAILED);
+        assert_eq!(told(&mut said, refusal()), NOTHING);
+        // Not tried by a sweep that read its room, both are over.
+        assert_eq!(told(&mut said, failure()), FAILED);
+        let over = said.closes(&[], |_| Some("locked".into()), |_| false);
+        assert_eq!(over, NOTHING);
+        assert_eq!(told(&mut said, failure()), FAILED);
+        assert_eq!(told(&mut said, refusal()), REFUSED);
+    }
+
+    #[test]
+    fn a_refusal_is_forgotten_once_a_sweep_that_read_its_room_does_not_try_it() {
+        let mut said = Said::default();
+        let state = |_: &str| Some("locked".to_string());
+        assert_eq!(told(&mut said, refusal()), REFUSED);
+        // Its room could not be read, so nothing is known of it.
+        assert_eq!(said.closes(&[], state, |_| true), NOTHING);
+        assert_eq!(told(&mut said, refusal()), NOTHING);
+        assert_eq!(said.closes(&[], state, |_| false), NOTHING);
+        assert_eq!(told(&mut said, refusal()), REFUSED);
+    }
+
+    #[test]
+    fn a_refusal_whose_node_cannot_be_read_is_not_said_twice() {
+        let mut said = Said::default();
+        assert_eq!(told(&mut said, refusal()), REFUSED);
+        let unread = [("n".to_string(), refusal())];
+        assert_eq!(said.closes(&unread, |_| None, |_| false), NOTHING);
+        assert_eq!(told(&mut said, refusal()), NOTHING);
+    }
 
     fn saved(path: &str) -> DebounceEventResult {
         use notify::event::{DataChange, ModifyKind};

@@ -6,6 +6,8 @@ use rusqlite::{Connection, ErrorCode, OptionalExtension, Transaction, params};
 use serde_json::Value;
 use uuid::Uuid;
 
+use crate::wakes;
+
 /// The `record_kind` of a node.
 pub(crate) const KIND: &str = "work";
 
@@ -35,6 +37,7 @@ pub(crate) fn read(conn: &Connection, id: &str) -> rusqlite::Result<Option<Recor
                     'target', n.target, 'target_date', n.target_date, 'due', n.due,
                     'done_check', n.done_check, 'blocker_class', n.blocker_class,
                     'blocker_ref', n.blocker_ref, 'follow_up_at', n.follow_up_at,
+                    'follow_up_room', n.follow_up_room,
                     'created_at', n.created_at,
                     'waits_on', json((SELECT json_object('room', c.room, 'author', c.author,
                                                          'since', c.since)
@@ -68,6 +71,7 @@ pub(crate) fn move_to(node: &mut Value, state: &str) {
         node["blocker_class"] = Value::Null;
         node["blocker_ref"] = "".into();
         node["follow_up_at"] = Value::Null;
+        node["follow_up_room"] = "".into();
     }
     // An answer can close a node from these two alone.
     if state != "locked" && state != "active" {
@@ -217,6 +221,10 @@ impl Applier for WorkApplier {
                 "DELETE FROM work_moves WHERE node = ?1 AND batch = ?2",
                 [id, undone],
             )?;
+            tx.execute(
+                "DELETE FROM work_wakes WHERE node = ?1 AND batch = ?2",
+                [id, undone],
+            )?;
         }
 
         let version = change.expect_version.map_or(0, |v| v + 1);
@@ -225,11 +233,12 @@ impl Applier for WorkApplier {
             (None, body) => tx.execute(
                 "INSERT INTO work_nodes(id, title, tier, state, owner, target, target_date, due,
                                         done_check, blocker_class, blocker_ref, follow_up_at,
-                                        version, created_at)
+                                        follow_up_room, version, created_at)
                  VALUES (?1, ?2 ->> 'title', ?2 ->> 'tier', ?2 ->> 'state', ?2 ->> 'owner',
                          ?2 ->> 'target', ?2 ->> 'target_date', ?2 ->> 'due',
                          ?2 ->> 'done_check', ?2 ->> 'blocker_class', ?2 ->> 'blocker_ref',
-                         ?2 ->> 'follow_up_at', ?3, ?2 ->> 'created_at')",
+                         ?2 ->> 'follow_up_at', coalesce(?2 ->> 'follow_up_room', ''), ?3,
+                         ?2 ->> 'created_at')",
                 params![id, body, version],
             ),
             // A held post outlives any change that leaves the node blocked, and no other.
@@ -240,6 +249,7 @@ impl Applier for WorkApplier {
                         blocker_class = ?3 ->> 'blocker_class',
                         blocker_ref = ?3 ->> 'blocker_ref',
                         follow_up_at = ?3 ->> 'follow_up_at',
+                        follow_up_room = coalesce(?3 ->> 'follow_up_room', ''),
                         follow_up_post = iif(state = 'blocked' AND ?3 ->> 'state' = 'blocked',
                                              follow_up_post, ''),
                         version = version + 1
@@ -296,6 +306,25 @@ impl Applier for WorkApplier {
                     before["blocker_class"].as_str(),
                     self.now_ms,
                     if closed { self.evidence.as_str() } else { "" },
+                    batch.id.0,
+                ],
+            )?;
+        }
+        // Only a node its blocker's `done` sets free: whoever unblocks one by hand knows it is.
+        if batch.undoes.is_none()
+            && change.verb == "done"
+            && before["state"] == "blocked"
+            && after["state"] == "active"
+        {
+            tx.execute(
+                "INSERT INTO work_wakes(id, node, blocker, kind, room, at, batch)
+                 VALUES (?1, ?2, ?3, 'done', ?4, ?5, ?6)",
+                params![
+                    Uuid::now_v7().to_string(),
+                    id,
+                    before["blocker_ref"].as_str(),
+                    before["follow_up_room"].as_str(),
+                    self.now_ms,
                     batch.id.0,
                 ],
             )?;
@@ -406,6 +435,43 @@ pub fn set_follow_up_post(
             current: read(conn, id)?,
         });
     }
+    Ok(())
+}
+
+/// Writes down each wake `wakes` finds owed at `now_ms`, and lets go of each owed one that no
+/// longer holds. Neither is a change to a node. It takes no write lock when there is nothing to
+/// write. One written as its node moves on no longer holds, so it is not posted and goes at the
+/// next look.
+pub(crate) fn owe(conn: &Connection, now_ms: i64) -> rusqlite::Result<()> {
+    for owed in wakes::unwritten(conn, now_ms)? {
+        conn.execute(
+            "INSERT INTO work_wakes(id, node, blocker, kind, room, at, passed)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT DO NOTHING",
+            params![
+                Uuid::now_v7().to_string(),
+                owed.node,
+                owed.blocker,
+                owed.kind,
+                owed.room,
+                now_ms,
+                owed.passed,
+            ],
+        )?;
+    }
+    let stale = wakes::stale_sql();
+    if conn.prepare(&stale)?.exists([])? {
+        // Judged again as it is deleted: an undo may have made it hold meanwhile.
+        conn.execute(&format!("DELETE FROM work_wakes WHERE id IN ({stale})"), [])?;
+    }
+    Ok(())
+}
+
+/// Records that the post of the wake `id` is made.
+pub fn set_wake_posted(conn: &Connection, id: &str, now_ms: i64) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE work_wakes SET posted_at = ?2 WHERE id = ?1",
+        params![id, now_ms],
+    )?;
     Ok(())
 }
 

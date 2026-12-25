@@ -1090,7 +1090,7 @@ fn only_the_work_applier_writes_work_tables() {
     assert!(files.len() > 20);
     assert_eq!(writing_work(&files), Vec::<String>::new());
     let tables = work_tables();
-    for table in ["pools", "nodes", "edges", "moves", "clears"] {
+    for table in ["pools", "nodes", "edges", "moves", "clears", "wakes"] {
         assert!(tables.contains(&format!("work_{table}")), "{table}");
     }
     let at = |path: &str, text: &str| [(PathBuf::from(path), text.to_string())];

@@ -461,6 +461,46 @@ fn post_one(
     Ok(true)
 }
 
+/// Posts `text` now in `room`, as the held post `id` due at `at` is posted, with every check and
+/// copy of one, but no file: what says it is owed is the caller's, who calls again until this is
+/// no error. A post already made with `id` is not made again, and is no error.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn post_owed(
+    data: &Path,
+    vault_root: &Path,
+    config: &Config,
+    now: Timestamp,
+    author: &str,
+    room: &str,
+    text: &str,
+    id: Uuid,
+    at: Timestamp,
+) -> Result<(), String> {
+    let vault = match mark::read(vault_root) {
+        Ok(Some(m)) => m.id,
+        Ok(None) => return Err("the vault has no .brain".to_string()),
+        Err(e) => return Err(format!("the vault's .brain cannot be read: {e}")),
+    };
+    let held = Held {
+        id,
+        room: room.to_string(),
+        author: author.to_string(),
+        title: None,
+        text: text.to_string(),
+        kind: None,
+        replaces: None,
+        at,
+        session: None,
+        vault,
+        // Not known, so a room that is not there is made, as any post makes one.
+        room_existed: false,
+        error: None,
+    };
+    let _look =
+        Lock::acquire(&data.join(LOCK)).map_err(|e| format!("taking the held posts' lock: {e}"))?;
+    post_one(data, vault_root, config, now, &TimeZone::system(), &held).map(|_| ())
+}
+
 /// Takes back the held post `id` before it is posted. `id` is a held file's name, with or without
 /// `.json`, as `scheduled` shows it, so a file that cannot be read can be taken back too. A post
 /// already made, found in the rooms whether or not its file is left, is an error, and any file

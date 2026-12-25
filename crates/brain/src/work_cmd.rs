@@ -17,8 +17,8 @@ use crate::config::Config;
 use crate::out::terminal;
 use crate::{callers, push, room, scheduled};
 
-/// The author of the posts that nudge.
-const AUTHOR: &str = "brain work";
+/// The author of the posts to a node's owner.
+pub(crate) const AUTHOR: &str = "brain work";
 
 #[derive(Subcommand)]
 pub(crate) enum Action {

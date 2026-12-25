@@ -192,6 +192,7 @@ pub fn block(
         after["blocker_class"] = on.class.into();
         after["blocker_ref"] = on.by.into();
         after["follow_up_at"] = follow_up.at_ms.into();
+        after["follow_up_room"] = follow_up.room.into();
         let named = if by_node { "work:" } else { "" };
         text = format!(
             "For {}: ask again about work:{id}, blocked on {} {named}{}.",
@@ -288,8 +289,9 @@ pub fn answer_line(id: &str) -> String {
     format!("answered work:{id}")
 }
 
-/// Closes a node, and sets each node blocked on it going again. `evidence` is what closed it:
-/// `room:<post id>`, `adapter:<name>:<ref>` or `hand:<session id>`.
+/// Closes a node, and sets each node blocked on it going again, with a wake owed to its owner
+/// (`wakes`). `evidence` is what closed it: `room:<post id>`, `adapter:<name>:<ref>` or
+/// `hand:<session id>`.
 pub fn done(
     conn: &mut Connection,
     writer: Writer,
