@@ -1165,12 +1165,20 @@ mod tests {
     use super::*;
     use brain_platform::clock::SystemClock;
 
+    fn put(home: &Path, rel: impl AsRef<Path>, bytes: &[u8]) {
+        write_atomic(home, rel.as_ref(), bytes, Privacy::Private).unwrap();
+    }
+
     /// The dues of `bo`, batched at five minutes, over one post in `squads`.
     fn dues_of(post: &[u8], prepare: impl FnOnce(&Path)) -> (Vec<Timestamp>, Timestamp) {
         let home = tempfile::tempdir().unwrap();
         let folder = home.path().join("vault/rooms/squads");
-        fs::create_dir_all(&folder).unwrap();
-        fs::write(folder.join("20261126T080000Z-x.md"), post).unwrap();
+        create_dir_private(&folder).unwrap();
+        put(
+            home.path(),
+            "vault/rooms/squads/20261126T080000Z-x.md",
+            post,
+        );
         prepare(home.path());
         let vault = Vault::open(&home.path().join("vault")).unwrap();
         let data = home.path().join("data");
@@ -1207,9 +1215,8 @@ mod tests {
     #[test]
     fn a_readers_list_that_does_not_read_knows_nobody() {
         let (due, _) = dues_of(b"For carol: x\n", |home| {
-            fs::create_dir_all(home.join("vault/rooms/lane-carol")).unwrap();
-            fs::create_dir_all(home.join("data")).unwrap();
-            fs::write(home.join("data").join(room::READERS), b"not a folder").unwrap();
+            create_dir_private(&home.join("vault/rooms/lane-carol")).unwrap();
+            put(home, Path::new("data").join(room::READERS), b"not a folder");
         });
         let window: Timestamp = "2026-11-26T08:05:00Z".parse().unwrap();
         assert_eq!(due, [window]);
@@ -1219,13 +1226,11 @@ mod tests {
     fn a_verdict_that_needs_no_name_lists_no_reader() {
         asks::STAMP_READS.with(|n| n.set(0));
         let (due, _) = dues_of(b"For bo: x\n", |home| {
-            let readers = home.join("data").join(room::READERS);
-            fs::create_dir_all(&readers).unwrap();
-            fs::write(
-                readers.join("a.read"),
+            put(
+                home,
+                Path::new("data").join(room::READERS).join("a.read"),
                 b"2026-11-26T08:00:00Z\nsquads\ncarol",
-            )
-            .unwrap();
+            );
         });
         assert_eq!(due.len(), 1);
         assert_eq!(asks::STAMP_READS.with(|n| n.get()), 0);
