@@ -204,12 +204,13 @@ pub fn minor_units(cell: &str, decimals: u32) -> Option<i64> {
 pub const MOST_MINOR_UNITS: i64 = 999_999_999_999_999;
 
 /// The description as duplicates are matched by: lower case, one space between words, and a
-/// masked card number (four or more of digits, `*`, `x` and `-`, with a `*` or an `x`) left out,
-/// since banks print it differently from one export to the next.
+/// masked card number (four or more of digits, `*`, `x` and `-`, with two or more of `*` or of `x`
+/// side by side) left out, since banks print it differently from one export to the next. A size,
+/// as 6x330, has one `x` at a time and stays.
 pub(crate) fn matched(description: &str) -> String {
     let card = |w: &str| {
         w.len() >= 4
-            && w.contains(['*', 'x'])
+            && (w.contains("**") || w.contains("xx"))
             && w.chars().all(|c| c.is_ascii_digit() || "*x-".contains(c))
     };
     let words: Vec<String> = description

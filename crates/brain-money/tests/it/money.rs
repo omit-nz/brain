@@ -174,6 +174,64 @@ fn off_until_the_yes() {
     assert_eq!(done.added, 5);
 }
 
+/// One purchase of `description` on one day, imported into `account`: how many records it added.
+fn bought(money: &Money, account: &str, description: &str) -> usize {
+    let file = format!("Date,Description,Amount\n02/11/2026,{description},-10.00\n");
+    let done = money.import(file.as_bytes(), Some(everyday()), account, NOW);
+    done.unwrap().added
+}
+
+/// A size is no card number: two payees that differ only there are two, so a purchase of the
+/// second, in a later file of the same day, is added.
+#[test]
+fn a_size_in_a_description_tells_two_payees_apart() {
+    let (_data, money) = made();
+    for (first, second) in [
+        ("6x330", "4x500"),
+        ("2x40", "2X60"),
+        ("90x45x18", "90x45x36"),
+    ] {
+        let of = |size: &str| bought(&money, first, &format!("TIMBER {size} YARD"));
+        assert_eq!((of(first), of(second), of(second)), (1, 1, 0), "{second}");
+    }
+}
+
+/// A masked card number is left out wherever a bank prints it, in each form, so the same purchase
+/// printed another way is held already.
+#[test]
+fn a_masked_card_is_left_out_wherever_it_stands() {
+    let (_data, money) = made();
+    for card in [
+        "9999-****-****-0000",
+        "****0000",
+        "999999******0000",
+        "xxxx-xxxx-xxxx-0000",
+        "XXXXXXXXXXXX0000",
+        "9999 **** **** 0000",
+    ] {
+        // Printed in groups, its digits stand apart and stay, as they would beside any word.
+        let plain = if card.contains(' ') { "9999 0000" } else { "" };
+        assert_eq!(bought(&money, card, &format!("COFFEE {plain} CART")), 1);
+        assert_eq!(
+            bought(&money, card, &format!("COFFEE {card} CART")),
+            0,
+            "{card}"
+        );
+        if plain.is_empty() {
+            assert_eq!(
+                bought(&money, card, &format!("{card} COFFEE CART")),
+                0,
+                "{card}"
+            );
+            assert_eq!(
+                bought(&money, card, &format!("COFFEE CART {card}")),
+                0,
+                "{card}"
+            );
+        }
+    }
+}
+
 #[test]
 fn duplicate_import_counts_once() {
     let (data, money) = made();
