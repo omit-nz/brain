@@ -1428,8 +1428,8 @@ impl Said {
     }
 }
 
-/// Closes each node whose answer is posted, then posts what each owner is owed, beside the daemon's loop: it reads every room a node
-/// waits in, which no save should wait on.
+/// Closes each node whose answer is posted, then posts what each owner is owed, beside the
+/// daemon's loop: it reads every room a node waits in, which no save should wait on.
 fn sweep_answers(
     dirs: &Dirs,
     root: &Path,

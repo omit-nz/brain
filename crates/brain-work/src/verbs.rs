@@ -290,8 +290,8 @@ pub fn answer_line(id: &str) -> String {
 }
 
 /// Closes a node, and sets each node blocked on it going again, with a wake owed to its owner
-/// (`wakes`). `evidence` is what closed it:
-/// `room:<post id>`, `adapter:<name>:<ref>` or `hand:<session id>`.
+/// (`wakes`). `evidence` is what closed it: `room:<post id>`, `adapter:<name>:<ref>` or
+/// `hand:<session id>`.
 pub fn done(
     conn: &mut Connection,
     writer: Writer,

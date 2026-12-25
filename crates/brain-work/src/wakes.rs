@@ -63,7 +63,8 @@ fn owed_sql() -> String {
 pub fn next(conn: &Connection, after: &str) -> rusqlite::Result<Option<Wake>> {
     conn.query_row(
         &format!(
-            "SELECT id, kind, room, at, node, owner, blocker FROM ({}) WHERE holds AND id > ?1 ORDER BY id LIMIT 1",
+            "SELECT id, kind, room, at, node, owner, blocker FROM ({})
+              WHERE holds AND id > ?1 ORDER BY id LIMIT 1",
             owed_sql()
         ),
         [after],
