@@ -37,6 +37,16 @@ for base in '' 0000000000000000000000000000000000000000; do
   got=$(sh "$here/changed.sh" "$base" meet)
   [ "$got" = true ] || { echo "FAIL: a base of '$base' says run, got $got"; failed=1; }
 done
+# HEAD^1 is a pull request's base only when HEAD is its merge commit: on any other HEAD it is the branch's own last
+# commit but one, which would hide every earlier commit, so the job runs.
+got=$(sh "$here/changed.sh" 'HEAD^1' meet)
+[ "$got" = true ] || { echo "FAIL: HEAD^1 of a commit that is no merge says run, got $got"; failed=1; }
+git checkout -qb pr
+git commit -qm pr --allow-empty
+git checkout -q main
+git merge -q --no-ff -m merge pr
+got=$(sh "$here/changed.sh" 'HEAD^1' meet)
+[ "$got" = false ] || { echo "FAIL: HEAD^1 of a merge commit that leaves meet alone says false, got $got"; failed=1; }
 got=$(sh "$here/changed.sh" HEAD nothing)
 [ "$got" = true ] || { echo "FAIL: a job with no list says run, got $got"; failed=1; }
 

@@ -91,6 +91,9 @@ fi
 base_line="          BASE: \${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.merge_group.base_sha || github.event.before }}"
 grep -qxF "$base_line" <<<"$(section jobs changes)" \
   || { echo "the changes job does not diff a pull request against HEAD^1" >&2; exit 1; }
+# HEAD^1 is in the checkout only with its history: without it the diff cannot be made.
+grep -qxF '          fetch-depth: 0' <<<"$(section jobs changes)" \
+  || { echo "the changes job does not fetch the history HEAD^1 is in" >&2; exit 1; }
 
 if grep -qE "(^|[ {,])[\"']?ref[\"']? *:" <<<"$(section jobs changes)"; then
   echo "the changes job checks out a ref of its own: HEAD^1 would not be the base" >&2
@@ -191,6 +194,7 @@ if [ -z "${CI_YML:-}" ]; then
     "s/github.event_name == 'pull_request' \&\& 'HEAD^1'/github.event.pull_request.base.sha/" \
     '/^  changes:$/,/fetch-depth: 0/s/^          fetch-depth: 0$/&\
           ref: ${{ github.event.pull_request.head.sha }}/' \
+    '/^  changes:$/,/^  meet:$/{/fetch-depth: 0/d;}' \
     's/, ready_for_review\]/]/' \
     '/^        exclude: /d' \
     's/{"os":"macos-15"},//' \
