@@ -1,6 +1,7 @@
-//! `brain daemon`: the index's one writer. It holds the writer lock for as long as it runs,
-//! watches the vault and brings the index up to date after any change that can matter, so a
-//! saved note is searchable seconds later. `brain index` and `brain import` defer to it.
+//! `brain daemon`: the index's one writer. Once there is a config it holds the writer lock, also
+//! while it waits for a notes folder that is away; before setup it holds only its own. It watches
+//! the vault and brings the index up to date after any change that can matter, so a saved note is
+//! searchable seconds later. `brain index` and `brain import` defer to it.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};

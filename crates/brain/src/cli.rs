@@ -1260,7 +1260,7 @@ fn reindex(dirs: &Dirs, clock: &dyn Clock) -> anyhow::Result<()> {
     if r.added + r.changed + r.removed > 0 {
         // This process ends here, so it has no earlier scores to start from.
         let scores = &mut Scores::default();
-        // No daemon runs, which is why this holds the writer lock: the models load here.
+        // This holds the writer lock, so no daemon has the models loaded: they load here.
         let reranker = rerank::local().ok().map(|r| r as &dyn Reranker);
         let filled = gaps::recheck(
             &idx,
