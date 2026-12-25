@@ -262,9 +262,8 @@ pub(crate) enum Saved {
 
 /// Whether `new` may replace a note that reads `old`: only when it read at least as many numbers
 /// as the note says it holds. A row missing from Zernio's answer is not a row brain can count as
-/// unread, so no pull is taken as whole. The writer asks it of the note as it read it; a file that
-/// says nothing of its numbers goes on, and the writer keeps any file brain did not write as it
-/// is.
+/// unread, so no pull is taken as whole. The writer asks it of the note as it read it, and only of
+/// one nobody has written in.
 fn replaces(old: &str, new: &Pulled) -> bool {
     let split = Split::parse(old);
     let read = split
