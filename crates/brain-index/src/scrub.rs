@@ -285,8 +285,9 @@ fn stores(
 /// `tables`, those it removes from. A target SQLite cannot read is deleted where brain makes
 /// copies, and kept and said where it keeps them. A target that fails otherwise, locked or not
 /// writable, does not stop the rest: every such failure, and every place not looked into, is in
-/// the `ScrubError` returned once they are done. A daily copy left half made is deleted. Stores of past sessions and of traces hold
-/// nothing taken back this way, so one that cannot be changed or looked into is no failure.
+/// the `ScrubError` returned once they are done. A daily copy left half made is deleted. Stores of
+/// past sessions and of traces hold nothing taken back this way, so one that cannot be changed or
+/// looked into is no failure.
 pub fn in_every_target(
     data: &Path,
     tables: &[&str],
@@ -355,19 +356,23 @@ fn in_targets(
         if !counts(&path) {
             continue;
         }
-        let step = if passing(&failure) {
-            "clear what stopped it, named here"
-        } else {
-            "make it and its folder readable and writable, with nothing else holding it open"
-        };
-        let said = format!("scrubbing {} ({step})", path.display());
-        failed.push(failure.context(said));
+        failed.push(not_scrubbed(&path, failure));
     }
     if failed.is_empty() {
         Ok(outcome)
     } else {
         Err(ScrubError(all_of(failed.into_iter())).into())
     }
+}
+
+/// `failure` under the file at `path` it kept from being changed, and what to do.
+pub(crate) fn not_scrubbed(path: &Path, failure: anyhow::Error) -> anyhow::Error {
+    let step = if passing(&failure) {
+        "clear what stopped it, named here"
+    } else {
+        "make it and its folder readable and writable, with nothing else holding it open"
+    };
+    failure.context(format!("scrubbing {} ({step})", path.display()))
 }
 
 /// Whether `error` came of the machine, not of the file or of who may change it.

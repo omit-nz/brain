@@ -1134,47 +1134,63 @@ fn a_file_of_no_transactions_is_refused_with_both_causes() {
 }
 
 /// A file with no row of column names, mapped by the values of one of its rows, is refused before
-/// anything is kept, and nothing of the row is said. The date reads in the mapping's format or,
-/// in a file of that row alone, in another that brain reads.
+/// anything is kept, and nothing of the row is said: its date cell or an amount's holds a digit
+/// and no letter. A column's name that holds a digit has letters too, in whatever script.
 #[test]
 fn a_row_of_values_is_no_header() {
     let (data, money) = made();
-    let row = |day: &str, format: &str| Mapping {
-        date: day.into(),
-        date_format: format.into(),
-        amount: Amount::Signed("-5.50".into()),
-        description: vec!["COFFEE CART".into()],
-        ..everyday()
-    };
-    for (file, mapping) in [
-        (
-            &b"02/11/2026,COFFEE CART,-5.50\n03/11/2026,TEA,-4.00\n"[..],
-            row("02/11/2026", "d/m/y"),
-        ),
-        (
-            b"02/11/2026,COFFEE CART,-5.50\n",
-            row("02/11/2026", "d/m/y"),
-        ),
-        (
-            b"2026-11-02,COFFEE CART,-5.50\n",
-            row("2026-11-02", "d/m/y"),
-        ),
+    let mut let_through = Vec::new();
+    for [day, words, amount] in [
+        ["02/11/2026", "COFFEE CART", "-5.50"],
+        ["2026-11-02", "COFFEE CART", "-5.50"],
+        ["11/25/2026", "COFFEE CART", "-5.50"],
+        ["Opening balance", "BALANCE", "1500.00"],
     ] {
-        let refused = money.import(file, Some(mapping), "everyday", NOW);
-        let said = format!("{:#}", refused.unwrap_err());
-        assert!(
-            said.contains("needs a first row with the names of its columns"),
-            "{said}"
-        );
-        assert!(
-            !["2026", "COFFEE", "5.50"].iter().any(|v| said.contains(v)),
-            "{said}"
-        );
+        let mapping = Mapping {
+            date: day.into(),
+            amount: Amount::Signed(amount.into()),
+            description: vec![words.into()],
+            ..everyday()
+        };
+        for after in ["", "03/11/2026,TEA,-4.00\n"] {
+            let file = format!("{day},{words},{amount}\n{after}");
+            // An account of its own, so one let through does not stop the next.
+            let account = format!("account {}", let_through.len());
+            let Err(e) = money.import(file.as_bytes(), Some(mapping.clone()), &account, NOW) else {
+                let_through.push(file);
+                continue;
+            };
+            let said = format!("{e:#}");
+            assert!(
+                said.contains("needs a first row with the names of its columns"),
+                "{said}"
+            );
+            assert!(
+                ![day, words, amount].iter().any(|v| said.contains(v)),
+                "{said}"
+            );
+        }
     }
+    assert_eq!(let_through, Vec::<String>::new());
     assert_eq!(count(data.path(), "SELECT count(*) FROM money_layouts"), 0);
-    let file = b"Date,Description,Amount\n02/11/2026,COFFEE CART,-5.50\n";
-    let done = money.import(file, Some(everyday()), "everyday", NOW);
-    assert_eq!(done.unwrap().added, 1);
+    for (n, [day, amount, words]) in [
+        ["Date", "Amount", "Description"],
+        ["Date", "Amount 1", "Details"],
+        ["\u{65e5}\u{4ed8}1", "\u{91d1}\u{984d}2", "\u{6458}\u{8981}"],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mapping = Mapping {
+            date: day.into(),
+            amount: Amount::Signed(amount.into()),
+            description: vec![words.into()],
+            ..everyday()
+        };
+        let file = format!("{day},{amount},{words}\n02/11/2026,-5.50,COFFEE CART\n");
+        let done = money.import(file.as_bytes(), Some(mapping), &format!("named {n}"), NOW);
+        assert_eq!(done.unwrap().added, 1, "{day}");
+    }
 }
 
 /// Every row's amount is unreadable and the last line is a footer: the refusal does not say a
@@ -1244,7 +1260,7 @@ fn an_empty_column_name_is_refused() {
     assert_eq!(count(data.path(), "SELECT count(*) FROM money_layouts"), 0);
 }
 
-/// A column name is trimmed as the header's cells are, so `Payee, Reference` names two columns.
+/// A column name is trimmed as the header's cells are.
 #[test]
 fn a_column_name_is_trimmed() {
     let (data, money) = made();

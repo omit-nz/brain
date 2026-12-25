@@ -646,10 +646,15 @@ impl Money {
             return Err(Unknown.into());
         };
         let (header_line, header_cells) = &records[at];
-        // A row whose date cell is a day holds values, not names, and a kept header outlives its
-        // records: refused in any format brain reads, since a mapping may name another than its
-        // own cell's.
-        if DATE_FORMATS.iter().any(|f| day(f, &kept.date).is_some()) {
+        // A date or an amount cell with a digit and no letter, of any script, holds a value, not a
+        // name: refused, since a kept header outlives its records.
+        let value = |c: &String| c.contains(char::is_numeric) && !c.contains(char::is_alphabetic);
+        if value(&kept.date)
+            || match &kept.amount {
+                Amount::Signed(c) | Amount::SpendPositive(c) => value(c),
+                Amount::Split { debit, credit } => value(debit) || value(credit),
+            }
+        {
             bail!(
                 "line {header_line}: the row holding the columns named is a row of values, not of \
                  names; the file needs a first row with the names of its columns; nothing was \

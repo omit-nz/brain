@@ -506,6 +506,27 @@ fn a_removal_takes_a_half_made_copy_away() {
     assert!(!half.exists());
 }
 
+/// One that cannot be deleted is named, with what to do, as a copy that cannot be cleaned is.
+#[test]
+fn a_half_made_copy_that_stays_is_named() {
+    use brain_index::files;
+    let h = on();
+    let name = "1.2026-11-30.db.tmp.999";
+    let copies = h.home.path().join("data").join(files::BRAIN_COPIES);
+    fs::create_dir_all(copies.join(name)).unwrap();
+    let out = h
+        .brain()
+        .args(["money", "remove", "--all"])
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{out:?}");
+    assert!(
+        said.contains(name) && said.contains("make it and its folder readable and writable"),
+        "{said}"
+    );
+}
+
 /// Nothing public names money until the slice that makes it public: not the help.
 #[test]
 fn money_is_not_in_the_help() {

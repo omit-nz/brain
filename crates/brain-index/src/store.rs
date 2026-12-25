@@ -614,7 +614,7 @@ pub(crate) fn clear_half_made(data: &Path) -> anyhow::Result<()> {
     let hold = db::open_copy(&data.join(files::BRAIN))?;
     hold.execute_batch("BEGIN IMMEDIATE")?;
     for half in copies::half_made(&dir)? {
-        remove(&half)?;
+        remove(&half).map_err(|e| crate::scrub::not_scrubbed(&half, e.into()))?;
     }
     Ok(())
 }
