@@ -19,7 +19,7 @@ use brain_index::activity::Activity;
 use brain_index::infer::{InferHost, Limits};
 use brain_index::records::WriteError;
 use brain_index::rerank::{self, LocalReranker, Reranker, WordOverlap};
-use brain_index::store::{DOUBT, MOVED, Store, Updating};
+use brain_index::store::{DOUBT, MOVED, Restored, Store, Updating};
 use brain_index::vaults::Doubted;
 use brain_index::{Index, Reindexed, Scores, embed};
 use brain_note::{Vault, mark};
@@ -356,8 +356,17 @@ pub fn writer_index(dirs: &Dirs, vault: &Vault, now: jiff::Timestamp) -> anyhow:
         );
     }
     // Nothing of the notes is in it, so one that cannot be opened stops no pass.
-    if let Err(e) = Work::make_in(&dirs.data) {
-        eprintln!("{}", terminal(&format!("the work graph is off: {e:#}")));
+    match Work::make_in(&dirs.data, now) {
+        Ok(None) => {}
+        Ok(Some(Restored::FromCopy(day))) => {
+            eprintln!("brain restored the work graph from its copy of {day}");
+        }
+        Ok(Some(Restored::Fresh)) => {
+            eprintln!(
+                "brain could not read the work graph or a copy of it, and started a fresh one"
+            );
+        }
+        Err(e) => eprintln!("{}", terminal(&format!("the work graph is off: {e:#}"))),
     }
     Index::open(&dirs.data)
 }
@@ -628,8 +637,7 @@ fn serve(
     // late by at most one look once the machine wakes.
     let scheduled_every = test_ms("BRAIN_TEST_SCHEDULED_EVERY_MS").unwrap_or(SCHEDULED_EVERY);
     let mut next_scheduled = Instant::now();
-    let mut scheduled_said = None;
-    let mut sweeping: Option<JoinHandle<Said>> = None;
+    let mut looking: Option<JoinHandle<Said>> = None;
     let mut next = Instant::now();
     let mut last_request: Option<Instant> = None;
     let mut asking = None;
@@ -774,6 +782,9 @@ fn serve(
                 if let Err(e) = brain_index::store::copy_today(&dirs.data, clock.today()) {
                     eprintln!("{}", terminal(&format!("{e:#}")));
                 }
+                if let Err(e) = brain_work::copy_today(&dirs.data, clock.today()) {
+                    eprintln!("{}", terminal(&format!("{e:#}")));
+                }
                 match usage::send_due(dirs, &idx, &**clock) {
                     Ok(s) => eprintln!("{}", s.line()),
                     Err(e) => eprintln!("{}", terminal(&format!("usage: sending failed: {e:#}"))),
@@ -908,16 +919,11 @@ fn serve(
         }
         // While the vault is away too: a post due then is held with why.
         if Instant::now() >= next_scheduled {
-            let said = post_scheduled(dirs, &vault.root, &**clock);
-            if said.is_some() && said != scheduled_said {
-                eprintln!("{}", terminal(said.as_deref().unwrap_or_default()));
-            }
-            scheduled_said = said;
             next_scheduled = Instant::now() + scheduled_every;
-            if !away && sweeping.as_ref().is_none_or(JoinHandle::is_finished) {
-                let said = sweeping.take().and_then(|s| s.join().ok());
+            if looking.as_ref().is_none_or(JoinHandle::is_finished) {
+                let said = looking.take().and_then(|l| l.join().ok());
                 let said = said.unwrap_or_default();
-                sweeping = Some(sweep_answers(dirs, &vault.root, clock.clone(), said));
+                looking = Some(look_in_rooms(dirs, &vault.root, clock.clone(), said));
             }
         }
         if last_slips.is_none_or(|t: Instant| t.elapsed() >= slips_every)
@@ -1102,7 +1108,12 @@ fn recheck(
 
 /// One look for held room posts that are due. What failed as a whole is returned, to be said
 /// once; a post that fails is said by `scheduled::fire` itself.
-fn post_scheduled(dirs: &Dirs, root: &Path, clock: &dyn Clock) -> Option<String> {
+fn post_scheduled(
+    dirs: &Dirs,
+    root: &Path,
+    clock: &dyn Clock,
+    unsent: &mut HashSet<String>,
+) -> Option<String> {
     let fired = Config::load(dirs).and_then(|config| {
         scheduled::fire(
             &dirs.data,
@@ -1110,6 +1121,7 @@ fn post_scheduled(dirs: &Dirs, root: &Path, clock: &dyn Clock) -> Option<String>
             &config,
             clock.now(),
             &jiff::tz::TimeZone::system(),
+            unsent,
         )
     });
     match fired {
@@ -1122,18 +1134,23 @@ fn post_scheduled(dirs: &Dirs, root: &Path, clock: &dyn Clock) -> Option<String>
     }
 }
 
-/// What the sweeps for answers have said, so what stays wrong is said once.
+/// What the looks in rooms have said, so what stays wrong is said once.
 #[derive(Default)]
 struct Said {
-    /// Each node whose close was refused, and the state it was then in.
+    /// Each node whose close was refused, with the state it was then in and why.
     refused: HashMap<String, String>,
     /// What the last sweep could not read.
     unread: HashSet<String>,
+    /// What the last look said of held posts it could not read, or that wait for another vault.
+    unsent: HashSet<String>,
+    /// Why the held posts could not be looked at.
+    unposted: Option<String>,
 }
 
-/// Closes each node whose answer is posted, beside the daemon's loop: it reads every room a node
-/// waits in, which no save should wait on.
-fn sweep_answers(
+/// Closes each node whose answer is posted, then posts the held posts that are due, beside the
+/// daemon's loop: it reads every room a node waits in, which no save should wait on. In that order,
+/// so nothing is asked again that was answered while no daemon ran.
+fn look_in_rooms(
     dirs: &Dirs,
     root: &Path,
     clock: Arc<dyn Clock>,
@@ -1141,16 +1158,25 @@ fn sweep_answers(
 ) -> JoinHandle<Said> {
     let (dirs, root) = (dirs.clone(), root.to_path_buf());
     std::thread::spawn(move || {
-        let unread = match close_answered(&dirs, &root, &*clock, &mut said.refused) {
-            Ok(unread) => unread,
-            // A folder that is away is waited for, and said once, by the loop.
-            Err(_) if !is_folder(&root) => return said,
-            Err(e) => [format!("{e:#}")].into(),
-        };
-        for why in unread.difference(&said.unread) {
-            eprintln!("{}", terminal(&format!("answers: {why}")));
+        let swept =
+            is_folder(&root).then(|| close_answered(&dirs, &root, &*clock, &mut said.refused));
+        // A folder that is away, or went meanwhile, is waited for and said once by the loop.
+        if let Some(swept) = swept
+            && is_folder(&root)
+        {
+            let unread = swept.unwrap_or_else(|e| [format!("{e:#}")].into());
+            for why in unread.difference(&said.unread) {
+                eprintln!("{}", terminal(&format!("answers: {why}")));
+            }
+            said.unread = unread;
         }
-        said.unread = unread;
+        let unposted = post_scheduled(&dirs, &root, &*clock, &mut said.unsent);
+        if let Some(why) = &unposted
+            && unposted != said.unposted
+        {
+            eprintln!("{}", terminal(why));
+        }
+        said.unposted = unposted;
         said
     })
 }
@@ -1175,7 +1201,9 @@ fn close_answered(
             Ok(done) => {
                 refused.remove(&node);
                 for post in done.cancel_follow_ups {
-                    if let Err(e) = scheduled::cancel(&dirs.data, root, &post) {
+                    if let Err(e) = scheduled::cancel(&dirs.data, root, &post)
+                        && !e.is::<scheduled::AlreadyPosted>()
+                    {
                         let said = format!("answers: the follow-up {post} is not cancelled: {e:#}");
                         eprintln!("{}", terminal(&said));
                     }
@@ -1186,6 +1214,7 @@ fn close_answered(
             Err(why) => {
                 let now = show(work.conn(), &node, now_ms).ok().flatten();
                 let state = now.map(|view| view.node.state).unwrap_or_default();
+                let state = format!("{state}: {why}");
                 if refused.get(&node) != Some(&state) {
                     let said = format!("answers: {node} stays open: {why}");
                     eprintln!("{}", terminal(&said));

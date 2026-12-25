@@ -3,6 +3,7 @@
 //! vault a sync tool shares cannot make two machines post it. The daemon posts it once it is due,
 //! through the writer every post uses. An older brain does not look in the folder.
 
+use std::collections::HashSet;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -20,6 +21,7 @@ use crate::config::Config;
 use crate::out::terminal;
 use crate::room::{self, Draft, POSTED_IN};
 use crate::room_guard::Guard;
+use crate::work_cmd;
 
 /// The folder of held posts, under brain's data folder.
 pub(crate) const HELD: &str = "room-scheduled";
@@ -147,6 +149,14 @@ pub(crate) fn schedule(
     tz: &TimeZone,
     ask: &Ask,
 ) -> anyhow::Result<Held> {
+    // The words may hold a name listed since they were stored, which the write that asks for this
+    // post did not set.
+    guard.check_listed(&[
+        ask.room,
+        ask.author,
+        ask.text,
+        ask.title.unwrap_or_default(),
+    ])?;
     // Before anything is added to it.
     anyhow::ensure!(!ask.text.trim().is_empty(), "a post is empty");
     room::check_room(ask.room)?;
@@ -201,6 +211,27 @@ pub(crate) fn schedule(
     Ok(held)
 }
 
+/// A held post that was made before it could be taken back.
+#[derive(Debug)]
+pub(crate) struct AlreadyPosted(String);
+
+impl std::fmt::Display for AlreadyPosted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} was already posted", self.0)
+    }
+}
+
+impl std::error::Error for AlreadyPosted {}
+
+/// What a look did about one due post.
+enum Look {
+    Posted,
+    /// It was made before, and only its file was left.
+    Cleared,
+    /// It was held in another vault, by this id.
+    Waits(Uuid),
+}
+
 /// Every held post, soonest first; one that cannot be read comes after them all, as its file's
 /// name and why. Read without `LOCK`, so a file posted or cancelled since the listing is left out.
 pub(crate) fn list(data: &Path) -> anyhow::Result<Vec<Result<Held, (String, String)>>> {
@@ -252,24 +283,40 @@ pub(crate) fn list(data: &Path) -> anyhow::Result<Vec<Result<Held, (String, Stri
 /// Posts every held post due at `now`, oldest first, into the vault at `vault_root`, and returns
 /// how many. Holds `LOCK` for the whole look, so a cancel never meets a post half made. A post
 /// that cannot be posted stays held with why, said once while it stays the same; it never stops
-/// the others.
+/// the others. `unsent` holds what the last look said of those it could not read or
+/// that wait for another vault, so each is said once.
 pub(crate) fn fire(
     data: &Path,
     vault_root: &Path,
     config: &Config,
     now: Timestamp,
     tz: &TimeZone,
+    unsent: &mut HashSet<String>,
 ) -> anyhow::Result<usize> {
     create_dir_private(data).with_context(|| format!("making {}", data.display()))?;
     let _look = Lock::acquire(&data.join(LOCK)).context("taking the held posts' lock")?;
     let mut posted = 0;
-    for held in list(data)?.into_iter().filter_map(Result::ok) {
+    let mut waiting = HashSet::new();
+    for held in list(data)? {
+        let held = match held {
+            Ok(held) => held,
+            Err((file, why)) => {
+                let said = format!("held post {file} cannot be read, so it is not posted: {why}");
+                say_once(said, unsent, &mut waiting);
+                continue;
+            }
+        };
         if held.at > now {
             continue;
         }
         match post_one(data, vault_root, config, now, tz, &held) {
-            Ok(true) => posted += 1,
-            Ok(false) => {}
+            Ok(Look::Posted) => posted += 1,
+            Ok(Look::Cleared) => {}
+            Ok(Look::Waits(vault)) => say_once(
+                format!("held post {} waits for vault {vault}", held.id),
+                unsent,
+                &mut waiting,
+            ),
             Err(why) if held.error.as_deref() != Some(why.as_str()) => {
                 eprintln!(
                     "{}",
@@ -290,7 +337,16 @@ pub(crate) fn fire(
             Err(_) => {}
         }
     }
+    *unsent = waiting;
     Ok(posted)
+}
+
+/// Says `line` unless the last look said it, and keeps it in `now`.
+fn say_once(line: String, before: &HashSet<String>, now: &mut HashSet<String>) {
+    if !before.contains(&line) {
+        eprintln!("{}", terminal(&line));
+    }
+    now.insert(line);
 }
 
 /// Whether `room` holds, dated since `held` was due, its original, or with `copy` a copy of it.
@@ -309,8 +365,7 @@ fn made_in(vault: &Vault, room: &str, held: &Held, copy: bool) -> anyhow::Result
         }))
 }
 
-/// Posts one due post: its copies first, then the original. True when it was posted now; false
-/// when it waits for another vault, or was already posted and only its file was left.
+/// Posts one due post: its copies first, then the original.
 fn post_one(
     data: &Path,
     vault_root: &Path,
@@ -318,14 +373,14 @@ fn post_one(
     now: Timestamp,
     tz: &TimeZone,
     held: &Held,
-) -> Result<bool, String> {
+) -> Result<Look, String> {
     // Before anything is written under it: a folder moved away must stay away.
     if !is_folder(vault_root) {
         return Err("the vault is missing".to_string());
     }
     match mark::read(vault_root) {
         Ok(Some(m)) if m.id == held.vault => {}
-        Ok(Some(_)) => return Ok(false),
+        Ok(Some(_)) => return Ok(Look::Waits(held.vault)),
         Ok(None) => return Err("the vault has no .brain".to_string()),
         Err(e) => return Err(format!("the vault's .brain cannot be read: {e}")),
     }
@@ -337,7 +392,10 @@ fn post_one(
     if made_in(&vault, &held.room, held, false).map_err(|e| format!("{e:#}"))? {
         // A kill or a failed remove after the post was made: it is not made again.
         brain_platform::fs::remove(&file).map_err(|e| format!("removing its file: {e}"))?;
-        return Ok(false);
+        return Ok(Look::Cleared);
+    }
+    if held.author == work_cmd::AUTHOR && !work_cmd::still_asks(data, &held.id.to_string()) {
+        return Err("no blocked node waits for it".to_string());
     }
     // A name may have been listed since the post was held.
     let said = [&held.room, &held.author, &held.text].map(String::as_str);
@@ -435,15 +493,17 @@ fn post_one(
         let said = format!("scheduled post {}: {}", held.id, missed.join("; "));
         eprintln!("{}", terminal(&said));
     }
-    Ok(true)
+    Ok(Look::Posted)
 }
 
-/// Takes back the held post `id` before it is posted. A file that cannot be
-/// read can be taken back too. A post
+/// Takes back the held post `id` before it is posted. `id` is a held file's name, with or without
+/// `.json`, as `scheduled` shows it, so a file that cannot be read can be taken back too. A post
 /// already made, found in the rooms whether or not its file is left, is an error, and any file
-/// left is removed. While the vault is away, the file alone decides.
+/// left is removed. While the vault is away or its rooms cannot be read, the file alone decides: one
+/// that is there is not posted yet, but for the moment between a post and the end of its file.
 pub(crate) fn cancel(data: &Path, vault_root: &Path, id: &str) -> anyhow::Result<()> {
-    // It becomes a file name in the held folder, and nothing outside it.
+    // It becomes a file name in the held folder: any `list` shows, and nothing outside it.
+    let id = id.strip_suffix(".json").unwrap_or(id);
     anyhow::ensure!(
         !id.is_empty() && !id.starts_with('.') && !id.contains(['/', '\\', ':']),
         "{id:?} is not the id of a held post"
@@ -451,10 +511,18 @@ pub(crate) fn cancel(data: &Path, vault_root: &Path, id: &str) -> anyhow::Result
     create_dir_private(data).with_context(|| format!("making {}", data.display()))?;
     let _look = Lock::acquire(&data.join(LOCK)).context("taking the held posts' lock")?;
     let file = data.join(held_file(id));
-    if is_folder(vault_root) && posted(&Vault::open(vault_root)?, id, &file)? {
-        brain_platform::fs::remove(&file)
-            .with_context(|| format!("removing {}", file.display()))?;
-        anyhow::bail!("{id} was already posted");
+    if is_folder(vault_root) {
+        match Vault::open(vault_root).and_then(|vault| posted(&vault, id, &file)) {
+            Ok(false) => {}
+            Ok(true) => {
+                brain_platform::fs::remove(&file)
+                    .with_context(|| format!("removing {}", file.display()))?;
+                return Err(AlreadyPosted(id.to_string()).into());
+            }
+            // Left there it would be posted once the rooms can be read again.
+            Err(_) if fs::symlink_metadata(&file).is_ok() => {}
+            Err(e) => return Err(e),
+        }
     }
     // Looked at, then removed, under the lock: nothing else takes a file away meanwhile.
     match fs::symlink_metadata(&file) {
@@ -611,6 +679,20 @@ mod tests {
     }
 
     #[test]
+    fn a_post_is_taken_back_while_the_rooms_cannot_be_read() {
+        let (data, root, vault) = home();
+        let id = hold(&vault, data.path(), "squads", T1)
+            .unwrap()
+            .id
+            .to_string();
+        // A file where the rooms would be.
+        write_atomic(root.path(), Path::new("rooms"), b"", Privacy::Normal).unwrap();
+        cancel(data.path(), root.path(), &id).unwrap();
+        assert_eq!(held(data.path()), 0);
+        assert!(cancel(data.path(), root.path(), &id).is_err());
+    }
+
+    #[test]
     fn cancelling_after_it_was_posted_says_so_and_takes_the_file() {
         let (data, root, vault) = home();
         let id = hold(&vault, data.path(), "squads", T1)
@@ -621,11 +703,20 @@ mod tests {
         let kept = fs::read(&file).unwrap();
         let config = Config::new(root.path().to_path_buf(), "riley".into());
         let due = "2026-11-26T09:01:00Z".parse().unwrap();
-        let posted = fire(data.path(), root.path(), &config, due, &TimeZone::UTC).unwrap();
+        let posted = fire(
+            data.path(),
+            root.path(),
+            &config,
+            due,
+            &TimeZone::UTC,
+            &mut HashSet::new(),
+        )
+        .unwrap();
         assert_eq!((posted, held(data.path())), (1, 0));
         put(data.path(), &held_file(&id), &kept);
         for _ in 0..2 {
             let why = cancel(data.path(), root.path(), &id).unwrap_err();
+            assert!(why.is::<AlreadyPosted>(), "{why}");
             assert!(why.to_string().contains("already posted"), "{why}");
             assert_eq!(held(data.path()), 0);
         }

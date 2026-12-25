@@ -48,7 +48,7 @@ fn open(data: &Path) -> Work {
 /// A data folder a writer has made the work in.
 fn graph() -> Graph {
     let data = TempDir::new().unwrap();
-    Work::make_in(data.path()).unwrap();
+    Work::make_in(data.path(), jiff::Timestamp::UNIX_EPOCH).unwrap();
     Graph {
         work: open(data.path()),
         data: Some(data),
@@ -803,7 +803,7 @@ fn an_answer_cancels_the_nudge_of_the_step_it_releases() {
 
 /// `count` open nodes of Sam's that grow when escaped, one served by all the others; its id.
 pub(crate) fn flood_work(h: &Home, count: usize) -> String {
-    Work::make_in(&data(h)).unwrap();
+    Work::make_in(&data(h), jiff::Timestamp::UNIX_EPOCH).unwrap();
     let mut g = graph_of(h);
     let long = "&".repeat(9_000);
     let claim = Claim {
@@ -983,4 +983,142 @@ fn the_daemon_closes_nothing_with_a_listed_name() {
     assert_eq!(refused(), 1, "{}", d.stderr());
     assert!(!d.stderr().to_lowercase().contains("zorblat"));
     assert_eq!(g.state(&id), "locked");
+}
+
+/// The answer came and the nudge fell due while no daemon ran. The first look settles the node before
+/// it posts anything, so nothing already answered is asked again.
+#[test]
+fn an_answer_found_at_start_takes_back_a_nudge_already_due() {
+    let h = home();
+    let mut g = graph_of(&h);
+    let id = step(&mut g.work, "sam", "print the menu");
+    let v = version(g.conn(), &id);
+    verbs::start(&mut g.work, me(), NOW, &id, v, Claim::default()).unwrap();
+    let decision = g.waiting("choose the cover");
+    let v = version(g.conn(), &id).to_string();
+    // Due half a minute before the daemon starts.
+    let mut args = vec!["--now", POSTED, "work", "block", &id, "--version", &v];
+    args.extend(["--class", "owner_decision", "--by", &decision]);
+    args.extend([
+        "--follow-up",
+        "2026-01-05T08:00:30Z",
+        "--follow-up-room",
+        ROOM,
+    ]);
+    h.run(&args);
+    let held = || {
+        fs::read_dir(data(&h).join("room-scheduled"))
+            .unwrap()
+            .count()
+    };
+    assert_eq!(held(), 1);
+    answer_in(&h, ROOM, &decision);
+    let d = Daemon::start_at(&h, DAEMON, &[EVERY, TEST_EMBEDDER]);
+    wait_done(&mut g, &decision, &d);
+    until("the nudge taken back", || held() == 0, || d.stderr());
+    witness(&h, &mut g, &d);
+    assert_eq!(g.state(&id), "active");
+    let posts = fs::read_dir(h.vault.path().join("rooms").join(ROOM)).unwrap();
+    let asked = posts
+        .map(|p| fs::read_to_string(p.unwrap().path()).unwrap())
+        .filter(|p| p.contains("ask again about"))
+        .count();
+    assert_eq!(asked, 0, "{}", d.stderr());
+}
+
+/// Neither the answered node nor the one it sets going is kept from moving by a name in their words
+/// that was listed after they were written.
+#[test]
+fn the_daemon_closes_an_answered_node_whose_words_were_listed_since() {
+    let h = home();
+    let mut g = graph_of(&h);
+    let id = step(&mut g.work, "sam", "print the Zorblat Widgets menu");
+    let v = version(g.conn(), &id);
+    verbs::start(&mut g.work, me(), NOW, &id, v, Claim::default()).unwrap();
+    let decision = g.waiting("choose the Zorblat Widgets cover");
+    block_on(&mut g.work, &id, &decision);
+    let list = h.home.path().join("names.txt");
+    fs::write(&list, "Zorblat Widgets\n").unwrap();
+    let guard = format!(
+        "guarded = ['elsewhere']\nnames_lists = ['{}']\n",
+        list.display()
+    );
+    fs::write(h.home.path().join("config/rooms-guard.toml"), guard).unwrap();
+    answer_in(&h, ROOM, &decision);
+    let d = Daemon::start_at(&h, DAEMON, &[EVERY, TEST_EMBEDDER]);
+    wait_done(&mut g, &decision, &d);
+    assert_eq!(g.state(&id), "active");
+}
+
+/// brain's own record is there, so waiting would not help, and the reply must not say it would.
+#[test]
+fn work_tool_with_no_graph_says_to_start_brain_again() {
+    let h = home();
+    for end in ["", "-wal", "-shm"] {
+        let _ = fs::remove_file(data(&h).join(format!("{}{end}", brain_work::FILE)));
+    }
+    let mut m = Mcp::start(&h);
+    for args in [
+        json!({"action": "open"}),
+        json!({"action": "show", "node": "x"}),
+    ] {
+        let (said, err) = m.text("work", args);
+        assert!(err, "{said}");
+        assert!(said.contains("stop it and start it again"), "{said}");
+        assert!(!said.contains("updating"), "{said}");
+    }
+}
+
+#[test]
+fn a_close_refused_for_another_reason_is_logged_again() {
+    let h = home();
+    let mut g = graph_of(&h);
+    let cover = g.waiting("choose the cover");
+    let lead_in = |g: &mut Graph, title: &str| {
+        let id = step(&mut g.work, "sam", title);
+        let at = version(g.conn(), &id);
+        verbs::link(&mut g.work, me(), NOW, &id, at, "serves", &cover).unwrap();
+        id
+    };
+    let paper = lead_in(&mut g, "choose the paper");
+    answer_in(&h, ROOM, &cover);
+    let d = Daemon::start_at(&h, DAEMON, &[EVERY, TEST_EMBEDDER]);
+    let refusals = || said(&d, &format!("answers: {cover} stays open: "));
+    until("the refusal said", || refusals() > 0, || d.stderr());
+    let ink = lead_in(&mut g, "choose the ink");
+    until("the new reason said", || refusals() > 1, || d.stderr());
+    witness(&h, &mut g, &d);
+    assert_eq!(refusals(), 2, "{}", d.stderr());
+    assert_eq!(said(&d, &ink), 1, "{}", d.stderr());
+    assert_eq!(said(&d, &paper), 2, "{}", d.stderr());
+}
+
+/// A close or a block cut short leaves a post held that no node is waiting for.
+#[test]
+fn a_follow_up_no_node_waits_for_is_not_posted() {
+    let h = home();
+    let mut g = graph_of(&h);
+    let id = step(&mut g.work, "sam", "print the menu");
+    let v = version(g.conn(), &id);
+    verbs::start(&mut g.work, me(), NOW, &id, v, Claim::default()).unwrap();
+    let v = version(g.conn(), &id).to_string();
+    let mut args = vec!["--now", POSTED, "work", "block", &id, "--version", &v];
+    args.extend(["--class", "tooling_ci", "--by", "red"]);
+    args.extend([
+        "--follow-up",
+        "2026-01-05T08:00:30Z",
+        "--follow-up-room",
+        ROOM,
+    ]);
+    h.run(&args);
+    // As the daemon or the command leaves it when killed before it takes the post back.
+    let v = version(g.conn(), &id);
+    verbs::unblock(&mut g.work, me(), NOW, &id, v).unwrap();
+    let d = Daemon::start_at(&h, DAEMON, &[EVERY, TEST_EMBEDDER]);
+    let why = "no blocked node waits for it";
+    until("why it is held", || said(&d, why) > 0, || d.stderr());
+    witness(&h, &mut g, &d);
+    assert_eq!(said(&d, why), 1, "{}", d.stderr());
+    assert!(!h.vault.path().join("rooms").join(ROOM).exists());
+    assert!(h.run(&["room", "scheduled"]).contains(why));
 }

@@ -1,7 +1,7 @@
-//! No verb leaves a listed name in the graph, whichever field it is given in, and no refusal repeats
-//! it. Every name here is made up.
+//! No verb puts a listed name on a node, whichever field it is given in, and no refusal repeats it.
+//! Words a node already had are left alone, and the log of changes keeps what a node held before. Every name here is made up.
 
-use brain_index::records::{BatchId, WriteError, Writer};
+use brain_index::records::{WriteError, Writer};
 use brain_work::verbs::{self, Blocker, Claim, FollowUp, Outcome};
 use brain_work::{Names, Work};
 use tempfile::TempDir;
@@ -184,24 +184,73 @@ fn listed_evidence_is_refused_whoever_closes() {
     assert!(!malformed.to_string().contains(LISTED), "{malformed}");
 }
 
-/// A name listed after it was stored: no write copies it again, and one that takes it out goes in.
-#[test]
-fn a_name_listed_later_is_not_written_again_and_can_be_taken_out() {
+/// A node of every worded field, written before `LISTED` was listed, and blocked by another.
+fn listed_afterwards() -> (TempDir, Work, String, String) {
     let data = crate::data();
     let mut before = crate::open(data.path()).unwrap();
     let claim = Claim {
+        owner: Some("Zorblat"),
         target: Some("the Zorblat menu"),
+        done_check: Some("Zorblat says yes"),
         ..WHOLE
     };
-    let id = add(&mut before, "a node", claim).unwrap().node;
-    let mut work = Work::open_in(data.path(), Box::new(List)).unwrap();
+    let id = add(&mut before, "print the Zorblat menu", claim)
+        .unwrap()
+        .node;
+    verbs::start(&mut before, me(), NOW, &id, 0, Claim::default()).unwrap();
+    let blocker = add(&mut before, "Zorblat picks the paper", claim)
+        .unwrap()
+        .node;
+    verbs::lock(&mut before, me(), NOW, &blocker, 0, Claim::default()).unwrap();
+    drop(before);
+    let work = Work::open_in(data.path(), Box::new(List)).unwrap();
+    (data, work, id, blocker)
+}
+
+fn at(work: &Work, id: &str) -> (String, i64) {
+    let sql = "SELECT state, version FROM work_nodes WHERE id = ?1";
+    let row = |r: &rusqlite::Row| Ok((r.get(0)?, r.get(1)?));
+    work.conn().query_row(sql, [id], row).unwrap()
+}
+
+#[test]
+fn a_node_whose_words_were_listed_afterwards_still_moves() {
+    let (_data, mut work, id, blocker) = listed_afterwards();
+    let w = &mut work;
+    block(w, &id, "dependency", &blocker, "bakery").unwrap();
+    let v = at(w, &id).1;
+    let unblocked = verbs::unblock(w, me(), NOW, &id, v).unwrap();
+    verbs::undo(w, me(), NOW, &unblocked.batch).unwrap();
+    // The blocker's close sets it going again.
+    let v = at(w, &blocker).1;
+    verbs::done(w, me(), NOW, &blocker, v, "hand:s1").unwrap();
+    assert_eq!(at(w, &id).0, "active");
+    let v = at(w, &id).1;
+    verbs::wait_for(w, me(), NOW, &id, v, "bakery", "noor").unwrap();
+    verbs::drop_node(w, me(), NOW, &id, v + 1).unwrap();
+    assert_eq!(at(w, &id).0, "dropped");
+
+    let (_data, mut work, id, _) = listed_afterwards();
+    let v = at(&work, &id).1;
+    verbs::done(&mut work, me(), NOW, &id, v, "hand:s1").unwrap();
+    assert_eq!(at(&work, &id).0, "done");
+}
+
+/// What a write sets is asked, however the words came to the node before.
+#[test]
+fn a_listed_name_is_not_put_back_or_moved_to_another_field() {
+    let (_data, mut work, _, blocker) = listed_afterwards();
     let kept = Claim::default();
-    refuses(&mut work, |w| verbs::lock(w, me(), NOW, &id, 0, kept));
+    let v = at(&work, &blocker).1;
+    verbs::release(&mut work, me(), NOW, &blocker, v).unwrap();
+    let target = Some("Zorblat says yes");
+    refuses(&mut work, |w| {
+        verbs::lock(w, me(), NOW, &blocker, v + 1, Claim { target, ..kept })
+    });
     let target = Some("the menu");
-    let changed = verbs::lock(&mut work, me(), NOW, &id, 0, Claim { target, ..kept }).unwrap();
-    // Undoing that would put the name back.
-    let batch = BatchId(changed.batch.0);
-    refuses(&mut work, |w| verbs::undo(w, me(), NOW, &batch));
+    let clean = Claim { target, ..kept };
+    let changed = verbs::lock(&mut work, me(), NOW, &blocker, v + 1, clean).unwrap();
+    refuses(&mut work, |w| verbs::undo(w, me(), NOW, &changed.batch));
 }
 
 #[test]

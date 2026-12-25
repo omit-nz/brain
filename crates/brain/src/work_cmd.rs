@@ -2,12 +2,16 @@
 //! was typed, writes through its verbs, holds the post a block asks for and prints what happened.
 
 use std::io::IsTerminal;
+use std::path::Path;
 
 use anyhow::Context;
 use brain_index::records::{BatchId, Writer};
+use brain_index::store::Updating;
 use brain_note::Vault;
 use brain_platform::dirs::Dirs;
-use brain_work::open::{NodeView, OpenNode, UNANSWERED, closed_by, open_for, show, unanswered};
+use brain_work::open::{
+    NodeView, OpenNode, UNANSWERED, asked_by, closed_by, open_for, show, unanswered,
+};
 use brain_work::verbs::{self, Blocker, Claim, FollowUp, Followup, Outcome};
 use brain_work::{Work, set_follow_up_post};
 use clap::{ArgGroup, Args, Subcommand};
@@ -21,7 +25,7 @@ use crate::room_guard::Guard;
 use crate::{push, room, scheduled};
 
 /// The author of the posts that nudge.
-const AUTHOR: &str = "brain work";
+pub(crate) const AUTHOR: &str = "brain work";
 
 #[derive(Subcommand)]
 pub(crate) enum Action {
@@ -151,9 +155,29 @@ fn date(at: Option<&str>, tz: &TimeZone) -> anyhow::Result<Option<i64>> {
         .transpose()
 }
 
-/// The graph to write to, with the person's list of the names it must not hold.
+/// The graph to write to, with the person's list of the names it must not hold. With none made it
+/// is a failure, unlike brain's record while it updates: asking again would not help, and a script
+/// must not take a change as stored.
 pub(crate) fn graph(dirs: &Dirs) -> anyhow::Result<Work> {
-    Work::open_in(&dirs.data, Box::new(Guard::load(&dirs.config)))
+    Work::open_in(&dirs.data, Box::new(Guard::load(&dirs.config))).map_err(|e| {
+        if e.is::<Updating>() {
+            anyhow::anyhow!(
+                "there is no work graph, so nothing was read or stored: a brain daemon from before \
+                 the last update may still be running, so stop it and start it again; with no \
+                 daemon, run brain index"
+            )
+        } else {
+            e
+        }
+    })
+}
+
+/// Whether the held post `post` still has a node to ask about. A command or a daemon cut short can
+/// leave one held whose node has moved on. A graph that cannot be read holds nothing back.
+pub(crate) fn still_asks(data: &Path, post: &str) -> bool {
+    Work::open_in(data, Box::new(Guard::default()))
+        .and_then(|work| Ok(asked_by(work.conn(), post)?))
+        .unwrap_or(true)
 }
 
 /// Whether a person is at this process's terminal: stdin and stdout both. A test types into a pipe
@@ -174,19 +198,47 @@ fn check_room(room: &str) -> anyhow::Result<()> {
     })
 }
 
+/// What the tools brain connects set for the commands they run: Claude Code the first two, Codex the
+/// others.
+const AGENT_MARKERS: [&str; 5] = [
+    "CLAUDECODE",
+    "CLAUDE_CODE_SESSION_ID",
+    "CODEX_SANDBOX",
+    "CODEX_SESSION_ID",
+    "CODEX_THREAD_ID",
+];
+
+/// Who runs this command.
+enum Caller {
+    /// An agent, by its session where brain knows it.
+    Agent(Option<String>),
+    Person,
+}
+
+/// An agent when any marker is set, whatever its value; only with none is the terminal looked at.
+fn caller() -> Caller {
+    let marked = AGENT_MARKERS
+        .iter()
+        .any(|name| std::env::var_os(name).is_some());
+    if !marked && at_terminal() {
+        Caller::Person
+    } else {
+        Caller::Agent(push::session())
+    }
+}
+
 fn writer() -> Writer {
-    match push::session() {
-        Some(session) => Writer::Agent(Some(session)),
-        None if at_terminal() => Writer::Person,
-        None => Writer::Agent(None),
+    match caller() {
+        Caller::Agent(session) => Writer::Agent(session),
+        Caller::Person => Writer::Person,
     }
 }
 
 fn by_hand() -> String {
-    match push::session() {
-        Some(session) => format!("hand:{session}"),
-        None if at_terminal() => "hand:person".into(),
-        None => "hand:unknown".into(),
+    match caller() {
+        Caller::Agent(Some(session)) => format!("hand:{session}"),
+        Caller::Agent(None) => "hand:unknown".into(),
+        Caller::Person => "hand:person".into(),
     }
 }
 
@@ -194,6 +246,7 @@ pub(crate) fn run(dirs: &Dirs, now: Timestamp, action: Action) -> anyhow::Result
     let tz = TimeZone::system();
     let now_ms = now.as_millisecond();
     let work = &mut graph(dirs)?;
+    let undoing = matches!(action, Action::Undo { .. });
     let outcome = match action {
         Action::Show { node } => {
             let view = show(work.conn(), &node, now_ms)?;
@@ -296,8 +349,14 @@ pub(crate) fn run(dirs: &Dirs, now: Timestamp, action: Action) -> anyhow::Result
     };
     print_wrote(&outcome);
     // The write is in, so neither of these can fail it.
-    if let Err(why) = cancel(dirs, &outcome) {
-        warn(&format!("a follow-up post was not cancelled: {why:#}"));
+    cancel(dirs, &outcome);
+    // An undo can block a node again, and the room it asked in is kept nowhere.
+    if undoing
+        && let Some(view) = show(work.conn(), &outcome.node, now_ms)?
+        && view.node.state == "blocked"
+        && !view.node.follow_up_scheduled
+    {
+        warn("follow-up not scheduled: unblock the node and block it again to be asked");
     }
     if let (Some(followup), Some(version)) = (&outcome.followup, outcome.version)
         && let Err(why) = hold(dirs, work, now, &tz, followup, version)
@@ -311,18 +370,20 @@ fn warn(said: &str) {
     eprintln!("{}", terminal(said));
 }
 
-fn cancel(dirs: &Dirs, outcome: &Outcome) -> anyhow::Result<()> {
-    if outcome.cancel_follow_ups.is_empty() {
-        return Ok(());
-    }
-    let config = Config::load(dirs)?;
-    let mut failed = None;
+/// Takes back each held post a change made needless, and says which it could not.
+fn cancel(dirs: &Dirs, outcome: &Outcome) {
     for post in &outcome.cancel_follow_ups {
-        if let Err(why) = scheduled::cancel(&dirs.data, &config.vault, post) {
-            failed = Some(why);
+        let cancelled = Config::load(dirs)
+            .and_then(|config| scheduled::cancel(&dirs.data, &config.vault, post));
+        // The reminder came before the change did, as it was meant to.
+        if let Err(why) = cancelled
+            && !why.is::<scheduled::AlreadyPosted>()
+        {
+            warn(&format!(
+                "the follow-up post {post} was not cancelled: {why:#}"
+            ));
         }
     }
-    failed.map_or(Ok(()), Err)
 }
 
 /// Holds the post a block asks for and records it on the node, at the version the block left.
@@ -353,7 +414,8 @@ fn hold(
     )?;
     let post = held.id.to_string();
     if let Err(why) = set_follow_up_post(work, &followup.node, version, &post) {
-        scheduled::cancel(&dirs.data, &config.vault, &post)?;
+        scheduled::cancel(&dirs.data, &config.vault, &post)
+            .with_context(|| format!("the post {post} is still held"))?;
         return Err(why.into());
     }
     Ok(())

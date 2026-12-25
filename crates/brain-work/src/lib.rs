@@ -9,4 +9,4 @@ mod store;
 pub mod verbs;
 
 pub use applier::set_follow_up_post;
-pub use store::{FILE, MIGRATIONS, Names, Work};
+pub use store::{FILE, MIGRATIONS, Names, Work, copy_today, set_aside};
