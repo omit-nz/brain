@@ -431,19 +431,31 @@ fn not_quite_alone(config: &toml::Table) -> Vec<String> {
 }
 
 /// Whether the default profile, which every other falls back on, has an override for this one test
-/// that asks for every test thread, and no profile has one that asks for fewer.
+/// that asks for every test thread on every platform, and no profile has one that asks for fewer.
 fn takes_every_thread(config: &toml::Table, test: &str) -> bool {
     let filter = format!("test(={test})");
     let mut rules = thread_rules(config);
     rules.retain(|(_, rule)| filter_of(rule) == filter);
-    rules.iter().any(|(profile, _)| *profile == "default")
+    rules
+        .iter()
+        .any(|(profile, rule)| *profile == "default" && rule.get("platform").is_none())
         && rules.iter().all(|(_, rule)| asks_for_all(rule))
+}
+
+/// Whether a source file still has the test an override names, by the last part of its path.
+fn has_test(source: &str, test: &str) -> bool {
+    let name = test.rsplit("::").next().unwrap_or(test);
+    source.contains(&format!("#[test]\n    fn {name}() {{\n"))
 }
 
 /// Eight threads making and removing a folder would turn a timing test beside it into a flake.
 #[test]
 fn the_room_removal_test_runs_alone() {
     const ROOM: &str = "room::tests::a_room_removed_while_it_is_listed_holds_no_posts";
+    let source = fs::read_to_string(root().join("crates/brain/src/room.rs")).unwrap();
+    assert!(has_test(&source, ROOM), "room.rs has no test {ROOM}");
+    let renamed = planted(&source, "fn a_room_removed_while_", "fn a_room_gone_while_");
+    assert!(!has_test(&renamed, ROOM));
     let config = fs::read_to_string(root().join(".config/nextest.toml")).unwrap();
     assert!(
         takes_every_thread(&config.parse().unwrap(), ROOM),
@@ -455,6 +467,12 @@ fn the_room_removal_test_runs_alone() {
     assert!(!takes_every_thread(&without.parse().unwrap(), ROOM));
     let elsewhere = format!("{without}\n[[profile.ci.overrides]]\n{filter}{line}");
     assert!(!takes_every_thread(&elsewhere.parse().unwrap(), ROOM));
+    let limited = planted(
+        &config,
+        &filter,
+        &format!("{filter}platform = 'cfg(windows)'\n"),
+    );
+    assert!(!takes_every_thread(&limited.parse().unwrap(), ROOM));
     let undone = format!("{config}\n[[profile.ci.overrides]]\n{filter}threads-required = 1\n");
     assert!(!takes_every_thread(&undone.parse().unwrap(), ROOM));
     let unfiltered =
@@ -498,22 +516,26 @@ fn a_test_that_runs_alone_runs_alone_at_any_thread_count() {
 
 const TEST_THREADS: &str = "NEXTEST_TEST_THREADS";
 
+/// Eight on Linux alone: on Windows eight met a disk error and two timeouts, and macOS is unmeasured.
+const FULL_RUN_THREADS: &str = "${{ matrix.os == 'ubuntu-24.04' && '8' || 'num-cpus' }}";
+
 /// The two steps of the test job that run whole suites.
 const FULL_RUNS: [&str; 2] = [
     "cargo nextest run --workspace --locked",
     "cargo nextest run -p brain --locked --features team-sync",
 ];
 
-/// Whether both full runs set nextest's thread count and nothing else in the workflow names it: not
-/// its env, a job's, a screen test step's, nor a step that writes one for the steps after it.
+/// Whether both full runs set nextest's thread count to `FULL_RUN_THREADS` and no other line of the
+/// workflow names it: not its env, a job's, a screen test step's, nor a step that writes one for the
+/// steps after it. A comment may name it only on a line of its own.
 fn only_full_runs_set_threads(workflow: &str) -> Result<(), String> {
     let docs = YamlLoader::load_from_str(workflow).map_err(|e| e.to_string())?;
     let steps = docs[0]["jobs"]["test"]["steps"].as_vec();
     let set = FULL_RUNS.iter().all(|run| {
-        steps
-            .into_iter()
-            .flatten()
-            .any(|s| s["run"].as_str() == Some(run) && !s["env"][TEST_THREADS].is_badvalue())
+        steps.into_iter().flatten().any(|s| {
+            s["run"].as_str() == Some(run)
+                && s["env"][TEST_THREADS].as_str() == Some(FULL_RUN_THREADS)
+        })
     });
     let named = workflow
         .lines()
@@ -522,7 +544,9 @@ fn only_full_runs_set_threads(workflow: &str) -> Result<(), String> {
     if set && named == FULL_RUNS.len() {
         Ok(())
     } else {
-        Err(format!("{TEST_THREADS} belongs on the two full runs alone"))
+        Err(format!(
+            "{TEST_THREADS} belongs on the two full runs alone, as {FULL_RUN_THREADS}"
+        ))
     }
 }
 
@@ -551,7 +575,24 @@ fn only_the_full_test_runs_set_the_thread_count() {
             gnome,
             format!("{gnome}        env:\n          {TEST_THREADS}: 8\n"),
         ),
+        (
+            "a step that writes it for the next ones",
+            x11,
+            format!("      - run: echo \"{TEST_THREADS}=8\" >>\"$GITHUB_ENV\"\n{x11}"),
+        ),
         ("a full run without it", TEST_THREADS, "OTHER".to_string()),
+        ("eight on every system", FULL_RUN_THREADS, "8".to_string()),
+        ("an empty value", FULL_RUN_THREADS, "''".to_string()),
+        (
+            "eight on Windows",
+            "== 'ubuntu-24.04' && '8'",
+            "== 'windows-2025' && '8'".to_string(),
+        ),
+        (
+            "eight on macOS",
+            "== 'ubuntu-24.04' && '8'",
+            "!= 'windows-2025' && '8'".to_string(),
+        ),
     ]
     .into_iter()
     .filter(|(_, from, to)| only_full_runs_set_threads(&planted(&workflow, from, to)).is_ok())

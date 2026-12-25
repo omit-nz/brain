@@ -4,10 +4,10 @@ Branch `speed/slow-tests`, from `ci/drafts-linux-only`. 22 December 2026.
 
 ## Result
 
-- Linux: the two full test runs take 10.2 min instead of 14.7 (medians of three jobs each, in one workflow run). 4.4 min saved. Measured on 22 December 2026, before the later merges from main; not measured again since.
-- macOS: not measured. No macOS job of this work ever ran a step.
-- Windows: not measured with the settings on this branch. The one Windows job tried eight threads, which was worse, and that setting is not kept.
-- A whole pull request or queue run: no saving is shown yet. macOS and Windows finish last, and neither has a number.
+- Linux: the two full test runs take 10.2 min instead of 14.7 (medians of three jobs each, in one workflow run). 4.4 min saved. Measured on 22 December 2026, before the later merges from main. One sample since, on 25 December, was 8.4 against 13.0 in a run of main.
+- macOS: one sample, on 25 December 2026. The two runs took 19.1 min, against 23.2 in a run of main.
+- Windows: one sample, the same day, and slower: 35.4 min, against 19.1 in a run of main. An earlier Windows job tried eight threads, which was worse too, and that setting is not kept.
+- A whole pull request or queue run: no saving is shown. Windows finished last in that sample, after 40 min.
 
 ## What was slow
 
@@ -23,7 +23,7 @@ The second cause is waiting. On Linux at four threads the runner was about half 
 
 No test was changed, dropped or skipped. No assertion was changed. No shipped code was changed.
 
-Tests: `the_tests_brain_compiles_its_patterns_fast` and `a_test_that_runs_alone_runs_alone_at_any_thread_count` in `crates/brain-repo-rules/tests/rules.rs`. Both failed before the change and pass after it. `the_room_removal_test_runs_alone`, added after review, fails when the room test's override loses its `threads-required` line. `only_the_full_test_runs_set_the_thread_count`, added after a second review, fails when the thread count is set anywhere in `ci.yml` but on the two full test runs.
+Tests: `the_tests_brain_compiles_its_patterns_fast` and `a_test_that_runs_alone_runs_alone_at_any_thread_count` in `crates/brain-repo-rules/tests/rules.rs`. Both failed before the change and pass after it. `the_room_removal_test_runs_alone`, added after review, fails when the room test's override loses its `threads-required` line or gains a `platform` limit, or when the test it names is gone. `only_the_full_test_runs_set_the_thread_count`, added after a second review, fails when the thread count is set anywhere in `ci.yml` but on the two full test runs, or is anything there but eight on Linux alone.
 
 ## Numbers
 
@@ -46,10 +46,24 @@ Threads on Linux with the pattern fix, both runs added, two jobs each: four thre
 
 Windows, one job, pattern fix and eight threads: 23.6 + 15.9 min. The medians of the last 15 green runs are 11.6 + 9.3 on pull requests and 11.0 + 7.7 in the queue, and the slowest workspace run among them took 26.0. Two `fold` tests hit the 120 s limit and one daemon test failed on SQLite's disk I/O error 1546. Slow runners happen there without this change, so one job does not prove the threads did it, but it is reason enough to leave Windows at four.
 
-macOS: medians of the last 15 green runs are 12.1 + 10.5 min on pull requests and 11.6 + 9.9 in the queue. There is no number after the change. The first job was never given a runner. The second was cancelled by the maintainer's account 84 s after it was queued, while releases waited for macOS, and was not started again.
+macOS: medians of the last 15 green runs are 12.1 + 10.5 min on pull requests and 11.6 + 9.9 in the queue. The first number after the change is in the next section. Before it, the first job was never given a runner. The second was cancelled by the maintainer's account 84 s after it was queued, while releases waited for macOS, and was not started again.
+
+### The first ready run, 25 December 2026
+
+One sample: a single run of this branch beside a single run of main. The branch's run tested head 1531c7795288 merged into main at 14dc7af3485c, and the other is main's own run of that commit, about 40 minutes earlier. Minutes are nextest's own, workspace plus team sync; the whole job is minutes and seconds.
+
+| Job | Tests, main | Tests, branch | Whole job, main | Whole job, branch |
+|---|---|---|---|---|
+| `test (ubuntu-24.04)` | 7.0 + 6.0 = 13.0 | 4.5 + 3.9 = 8.4 | 16:00 | 12:11 |
+| `test (macos-15)` | 12.4 + 10.8 = 23.2 | 10.5 + 8.6 = 19.1 | 26:50 | 22:56 |
+| `test (windows-2025)` | 10.8 + 8.3 = 19.1 | 21.1 + 14.3 = 35.4 | 23:15 | 40:26 |
+
+One sample cannot tell the change from the runner. Five `fold` tests, which build and sync many databases, took over 30 s on Windows in the branch's run and one did in main's, and the build before the workspace tests took 95 s against 65. That looks like a slow runner, but does not prove it: the change may cost Windows time, and only more runs can say.
 
 Runs:
 
+- The first ready run of this branch: https://github.com/omit-nz/brain/actions/runs/51732436403
+- The run of main beside it: https://github.com/omit-nz/brain/actions/runs/51727700856
 - Threads and temporary folder, before the fix: https://github.com/omit-nz/brain/actions/runs/50932851998
 - Threads, with the fix: https://github.com/omit-nz/brain/actions/runs/50935851440
 - Before and after on Linux, and the Windows job: https://github.com/omit-nz/brain/actions/runs/50938821343
@@ -63,7 +77,7 @@ Runs:
 | Ready pull request | 4.4 | none shown |
 | Merge queue | 4.4 | none shown |
 
-The pattern fix should also shorten macOS and Windows, which start the same debug brain. That is expected, not measured. The first full `ci` run of this branch will show it: read the two `cargo nextest run` steps of `test (macos-15)` and `test (windows-2025)` against the medians above.
+The pattern fix was expected to shorten macOS and Windows too, which start the same debug brain. In the one sample above macOS was shorter and Windows was longer, so neither is counted here.
 
 ## Slowest tests before the change
 
@@ -100,7 +114,7 @@ Seconds in one baseline run on main, https://github.com/omit-nz/brain/actions/ru
 - The compile cache does not notice a profile change, so each job rebuilds the regex crates and what uses them until `Cargo.lock` next changes. The two builds together took about 26 s longer on Linux, which the numbers above do not include: until then the 4.4 min is nearer 4.
 - The merge gate is as it was: same jobs, same conditions, same required checks.
 
-Extra macOS or Windows jobs this asks for: none.
+Extra macOS or Windows jobs this asks for: none that stay. But `scripts/changed.sh` counts a change to `ci.yml` as a change to `meet`, so this pull request's ready run and its queue run each run the `meet` job once, on `macos-26`, and so does each later push while it is ready and the push to main when it merges. It took 4.5 min in the ready run above.
 
 ## What this cannot do
 
