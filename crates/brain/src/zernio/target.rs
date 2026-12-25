@@ -20,7 +20,8 @@ pub(super) enum Out {
 
 pub(super) fn out_of(post: &Post, t: &Target) -> Out {
     let low = |s: &Option<String>| s.as_deref().map(str::to_ascii_lowercase);
-    let not_yet = |post: Option<&str>| match post {
+    let by_post = |post: Option<&str>| match post {
+        Some("failed") => Out::Failed,
         Some("draft") => Out::Not("draft"),
         Some("pending_approval") => Out::Not("awaiting approval"),
         Some("cancelled") => Out::Not("cancelled"),
@@ -31,12 +32,11 @@ pub(super) fn out_of(post: &Post, t: &Target) -> Out {
         Some("published") => Out::Yes,
         Some("failed") => Out::Failed,
         Some("cancelled") => Out::Not("cancelled"),
-        Some(_) => not_yet(post_status.as_deref()),
+        Some(_) => by_post(post_status.as_deref()),
         // A target with no status of its own goes by the post's; with neither, as before, out.
         None => match post_status.as_deref() {
             None | Some("published" | "partial") => Out::Yes,
-            Some("failed") => Out::Failed,
-            other => not_yet(other),
+            other => by_post(other),
         },
     }
 }

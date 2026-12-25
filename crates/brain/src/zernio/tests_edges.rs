@@ -161,6 +161,13 @@ fn a_failed_post_with_no_target_status_says_failed() {
 }
 
 #[test]
+fn a_failed_post_with_a_target_still_pending_says_failed() {
+    let pending = |post: &str| got_for(post, Some("pending"));
+    assert_eq!(pending("failed"), (Got::PostFailed, false));
+    assert_eq!(pending("scheduled"), (Got::NotOut("not out yet"), false));
+}
+
+#[test]
 fn a_partial_post_with_no_target_status_is_read() {
     let (got, asked) = got_for("partial", None);
     assert!(asked, "a partly published post was not asked about");
