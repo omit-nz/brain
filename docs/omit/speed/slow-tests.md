@@ -4,7 +4,7 @@ Branch `speed/slow-tests`, from `ci/drafts-linux-only`. 22 December 2026.
 
 ## Result
 
-- Linux: the two full test runs take 10.3 min instead of 14.7 (medians of three jobs each, in one workflow run). 4.4 min saved.
+- Linux: the two full test runs take 10.3 min instead of 14.7 (medians of three jobs each, in one workflow run). 4.4 min saved. Measured on 22 December 2026, before the later merges from main; not measured again since.
 - macOS: not measured. No macOS job of this work ever ran a step.
 - Windows: not measured with the settings on this branch. The one Windows job tried eight threads, which was worse, and that setting is not kept.
 - A whole pull request or queue run: no saving is shown yet. macOS and Windows finish last, and neither has a number.
@@ -23,11 +23,13 @@ The second cause is waiting. On Linux at four threads the runner was about half 
 
 No test was changed, dropped or skipped. No assertion was changed. No shipped code was changed.
 
-Tests: `the_tests_brain_compiles_its_patterns_fast` and `a_test_that_runs_alone_runs_alone_at_any_thread_count` in `crates/brain-repo-rules/tests/rules.rs`. Both failed before the change and pass after it.
+Tests: `the_tests_brain_compiles_its_patterns_fast` and `a_test_that_runs_alone_runs_alone_at_any_thread_count` in `crates/brain-repo-rules/tests/rules.rs`. Both failed before the change and pass after it. `the_room_removal_test_runs_alone`, added after review, fails when the room test's override loses its `threads-required` line.
 
 ## Numbers
 
-Linux, before and after in the same run, minutes for the workspace run plus the team-sync run:
+The macOS and Windows medians below are of the two `cargo nextest run` steps only, not of the whole job. The macOS job has since gained the steps that build, check and install `brain.pkg`, which these medians do not count.
+
+Linux, measured on 22 December 2026, before the later merges from main. Before and after in the same run, minutes for the workspace run plus the team-sync run:
 
 | Job | Before | After |
 |---|---|---|
@@ -104,4 +106,4 @@ Under 15 min needs macOS and Windows to come down, not Linux. If the pattern fix
 
 ## Vision
 
-Serves principle 4: every test that proves a feature still runs. It bends none, and the person has nothing new to do.
+Serves principle 4, make it work, then right, then fast: the features these tests prove were complete before this work, and it speeds up only the tests. The principle does not itself say that every test must keep running; that is a fact of this change, which drops and skips none. It bends no principle, and the person has nothing new to do.

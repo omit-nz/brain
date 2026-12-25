@@ -389,6 +389,34 @@ fn not_quite_alone(config: &toml::Table) -> Vec<String> {
         .collect()
 }
 
+/// Whether nextest's config has an override for this one test that asks for every test thread.
+fn takes_every_thread(config: &toml::Table, test: &str) -> bool {
+    let filter = format!("test(={test})");
+    config["profile"]["default"]["overrides"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|o| o["filter"].as_str().unwrap().trim() == filter)
+        .any(|o| {
+            o.get("threads-required").and_then(toml::Value::as_str) == Some("num-test-threads")
+        })
+}
+
+/// Eight threads making and removing a folder would turn a timing test beside it into a flake.
+#[test]
+fn the_room_removal_test_runs_alone() {
+    const ROOM: &str = "room::tests::a_room_removed_while_it_is_listed_holds_no_posts";
+    let config = fs::read_to_string(root().join(".config/nextest.toml")).unwrap();
+    assert!(
+        takes_every_thread(&config.parse().unwrap(), ROOM),
+        "the override for {ROOM} asks for num-test-threads"
+    );
+    let filter = format!("filter = 'test(={ROOM})'\n");
+    let line = "threads-required = \"num-test-threads\"\n";
+    let without = planted(&config, &format!("{filter}{line}"), &filter);
+    assert!(!takes_every_thread(&without.parse().unwrap(), ROOM));
+}
+
 #[test]
 fn a_test_that_runs_alone_runs_alone_at_any_thread_count() {
     let config = fs::read_to_string(root().join(".config/nextest.toml")).unwrap();
