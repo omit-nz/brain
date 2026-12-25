@@ -170,11 +170,19 @@ pub(crate) fn look(
 
 #[cfg(test)]
 mod tests {
+    use brain_platform::fs::{Privacy, write_atomic};
+
     use super::*;
 
     fn named(text: &str) -> anyhow::Result<Option<String>> {
         let dir = tempfile::tempdir().unwrap();
-        fs::write(dir.path().join(FILE), text).unwrap();
+        write_atomic(
+            dir.path(),
+            Path::new(FILE),
+            text.as_bytes(),
+            Privacy::Private,
+        )
+        .unwrap();
         room(dir.path())
     }
 
