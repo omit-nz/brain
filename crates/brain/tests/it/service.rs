@@ -587,10 +587,10 @@ fn an_update_in_a_throwaway_home_with_no_login_item_says_nothing_of_the_daemon()
     assert!(s.stub.calls().is_empty(), "{:?}", s.stub.calls());
 }
 
-/// The daemon a throwaway home of an older release loaded stands in nobody's way.
+/// The ordinary case, with no `BRAIN_HOME`: launchd is asked these five things and no more.
 #[cfg(target_os = "macos")]
 #[test]
-fn the_persons_own_home_starts_and_stops_beside_a_throwaway_homes_daemon() {
+fn the_persons_own_brain_starts_and_stops_in_the_accounts_own_home() {
     let s = Setup::new(false);
     let exe = installed_by_home(&s, true);
     for command in ["start", "stop"] {

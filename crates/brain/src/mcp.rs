@@ -183,13 +183,17 @@ fn left_stopped(dirs: &Dirs, what: &str) -> String {
             "{what} Do not start it yourself, and give no command unless the person asks how to turn it back on; then they can {how}."
         );
     }
-    // Nor where `cli::start` would refuse to change the daemon.
-    if crate::cli::launchctl()
-        .and_then(|agent| Ok(agent.check_owner()?))
-        .is_err()
-    {
+    // Nor where `cli::start` would refuse to change the daemon. A yes is still worth a call there:
+    // it brings brain's record up to date before it is refused.
+    if let Err(e) = crate::cli::launchctl().and_then(|agent| Ok(agent.check_owner()?)) {
+        eprintln!(
+            "{}",
+            terminal(&format!(
+                "brain: updating cannot be turned on from here: {e:#}"
+            ))
+        );
         return format!(
-            "{what} brain cannot turn it back on from here: do not offer to, do not start it yourself, and give no command."
+            "{what} brain cannot turn it back on from here: do not offer to, do not start it yourself, and give no command. If they ask for it back, call turn_updating_on with agreed true."
         );
     }
     if offer::updating_declined(&dirs.data) {

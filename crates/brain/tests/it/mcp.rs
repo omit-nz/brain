@@ -1493,7 +1493,7 @@ const NO_DAEMON: &str = "brain's background updating is not running, so notes ad
 
 /// What a reply says in place of the offer, in a brain that may not change the daemon.
 #[cfg(target_os = "macos")]
-const NOT_FROM_HERE: &str = "brain cannot turn it back on from here: do not offer to, do not start it yourself, and give no command.";
+const NOT_FROM_HERE: &str = "brain cannot turn it back on from here: do not offer to, do not start it yourself, and give no command. If they ask for it back, call turn_updating_on with agreed true.";
 
 /// A brain home whose install is in place and whose `launchctl` is a stub, so a server can turn
 /// updating on without reaching the real launchd.
@@ -1603,10 +1603,20 @@ fn a_yes_for_a_daemon_that_is_not_this_brains_says_so_and_no_more() {
             fs::write(agents.join("nz.omit.brain.plist"), "theirs").unwrap();
         }
         let mut m = server(&h, &env);
-        // The offer is not made where the yes would be refused.
+        // The offer is not made where the yes would be refused. Why is in the log alone.
         let (text, _) = m.text("search_my_brain", json!({"query": "mailbox"}));
         assert!(text.contains(NOT_FROM_HERE), "{text}");
-        assert!(!text.contains("turn_updating_on"), "{text}");
+        assert!(!text.contains("Ask the person once"), "{text}");
+        let why = if throwaway {
+            "is not this account's own"
+        } else {
+            "belongs to another brain"
+        };
+        assert!(!text.contains(why), "{text}");
+        let user = h.user.path().display().to_string();
+        assert!(!text.contains(&user), "{text}");
+        let log = fs::read_to_string(h.home.path().join("mcp.err")).unwrap();
+        assert!(log.contains(why) && log.contains(&user), "{log}");
         let (text, err) = m.text("turn_updating_on", json!({"agreed": true}));
         assert!(err, "{text}");
         assert!(text.contains("not this brain's to turn on"), "{text}");
@@ -1636,6 +1646,32 @@ fn turning_updating_on_answers_while_the_record_needs_updating() {
     // The yes made the record, so a search answers from the notes now.
     let (said, _) = m.text("search_my_brain", json!({"query": "quince"}));
     assert!(said.contains("quince"), "{said}");
+}
+
+/// A yes that may not change the daemon is still how an old record gets updated in that brain.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_refused_yes_still_brings_an_old_record_up_to_date() {
+    let h = super::record::old_home();
+    h.install();
+    let stub = super::service::Stub::new();
+    let account = tempfile::tempdir().unwrap();
+    let mut env = with_stub(&stub);
+    env.push((
+        "BRAIN_TEST_ACCOUNT_HOME",
+        account.path().display().to_string(),
+    ));
+    let mut m = server(&h, &env);
+    let (said, _) = m.text("search_my_brain", json!({"query": "quince"}));
+    assert!(said.contains("needs to update its record"), "{said}");
+    assert!(said.contains(NOT_FROM_HERE), "{said}");
+    let (text, err) = m.text("turn_updating_on", json!({"agreed": true}));
+    assert!(err, "{text}");
+    assert!(text.contains("not this brain's to turn on"), "{text}");
+    assert!(stub.calls().is_empty(), "{:?}", stub.calls());
+    let (said, _) = m.text("search_my_brain", json!({"query": "quince"}));
+    assert!(!said.contains("needs to update its record"), "{said}");
+    assert!(said.contains("quince plan"), "{said}");
 }
 
 #[cfg(target_os = "macos")]
