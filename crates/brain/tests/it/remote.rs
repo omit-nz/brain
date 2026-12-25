@@ -4296,3 +4296,94 @@ fn a_newer_installed_brain_is_not_handed_an_apps_call() {
     assert!(!said.contains("stand-in"), "{said}");
     assert!(!newer.join("spawns.count").exists(), "the newer brain ran");
 }
+
+/// Every tool `/mcp` offers is asked about a tagged note, by words only it holds and by its
+/// path. A tool added later has to be added here.
+#[test]
+fn no_remote_answer_carries_a_tagged_notes_title_path_or_text() {
+    let h = gardened();
+    let held = "---\nowner: riley\nreview: 2020-01-01\ntags: [no-ai]\n---\n# Zebra Ledger\n\n## Open\n\nthe walrus figure is nine\n";
+    // The number in an inbox file's name must not tell that another of the name exists.
+    for name in ["zebra-ledger.md", "0-inbox/zebra-ledger-2.md"] {
+        h.put(name, held);
+    }
+    h.run(&["index"]);
+    let mut s = Serving::start(&h, &["--url", PUBLIC, "--writes"], &[], READY);
+    let token = s.sign_in();
+    let calls = [
+        ("capture", json!({"text": "The walrus moved."})),
+        (
+            "correct",
+            json!({"target": "zebra-ledger.md", "correction": "The walrus moved."}),
+        ),
+        ("due", json!({})),
+        ("search_company", json!({"query": "walrus figure"})),
+        ("search_my_brain", json!({"query": "walrus figure"})),
+    ];
+    assert_eq!(s.tools(&token), calls.each_ref().map(|(tool, _)| *tool));
+    for (tool, arguments) in calls {
+        let call = json!({"name": tool, "arguments": arguments});
+        let said = s.rpc(&token, "tools/call", call).to_string();
+        // The path an app itself named may be said back to it.
+        let said = said.replace("zebra-ledger.md", "");
+        for held in ["Zebra Ledger", "zebra-ledger", "figure is nine"] {
+            assert!(!said.contains(held), "{tool}, {held}: {said}");
+        }
+    }
+}
+
+#[test]
+fn a_newer_inbox_note_is_named_to_an_app_by_its_id_alone() {
+    let ort = std::env::var("ORT_DYLIB_PATH")
+        .expect("set ORT_DYLIB_PATH (scripts/fetch-ort.sh); CI does");
+    let h = super::mcp::indexed(&[
+        (
+            "kiln-price.md",
+            "---\ntitle: Kiln firing price\ndate: 2026-11-20\n---\nThe kiln firing price is NZ$40 a load.\n",
+        ),
+        (
+            "0-inbox/power.md",
+            "---\ntitle: Power costs\ndate: 2026-11-27\n---\nPower went up, so each kiln firing now costs NZ$55 a load: that is the price from here on.\n",
+        ),
+    ]);
+    let env = [("ORT_DYLIB_PATH", ort.as_str())];
+    let said = searched(&h, &env, "what is the kiln firing price");
+    assert!(said.contains("older_than="), "{said}");
+    assert!(!said.contains("0-inbox"), "{said}");
+}
+
+/// A used code ends its sign-in whatever else is wrong with what came with it.
+#[test]
+fn a_code_shown_again_with_a_wrong_resource_still_ends_its_sign_in() {
+    let h = gardened();
+    let mut s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
+    let client = s.client(CALLBACK);
+    let code = s.code();
+    let code = s.allow(&client, &code);
+    let resource = format!("{PUBLIC}/mcp");
+    let trade = |resource| {
+        [
+            ("grant_type", "authorization_code"),
+            ("code", code.as_str()),
+            ("redirect_uri", CALLBACK),
+            ("client_id", client.as_str()),
+            ("code_verifier", VERIFIER),
+            ("resource", resource),
+        ]
+    };
+    let first: Value = s
+        .post_form("/token", &trade(resource.as_str()))
+        .json()
+        .unwrap();
+    let refresh = first["refresh_token"].as_str().unwrap();
+    s.post_form("/token", &trade("https://other.example/mcp"));
+    let again = s.post_form(
+        "/token",
+        &[
+            ("grant_type", "refresh_token"),
+            ("refresh_token", refresh),
+            ("client_id", client.as_str()),
+        ],
+    );
+    assert_eq!(again.status(), 400);
+}

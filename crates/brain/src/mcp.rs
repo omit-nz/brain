@@ -24,6 +24,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
+use tokio::sync::Semaphore;
 
 use anyhow::Context;
 use brain::brief;
@@ -470,6 +471,9 @@ struct State {
     upgraded: Mutex<Option<(FileStamp, UpgradedChild)>>,
     clock: Box<dyn Clock>,
     records: calls::Records,
+    /// The places for the calls of remote apps running at once. A call holds its place until it
+    /// ends, since one on a blocking thread cannot be cancelled.
+    calls: Arc<Semaphore>,
     /// The saving calls of a remote app now running.
     writing: AtomicUsize,
     gaps: Mutex<Vec<usage::Logged>>,
@@ -1298,8 +1302,15 @@ impl Server {
         f: impl FnOnce(&Call<'_>, A) -> anyhow::Result<String> + Send + 'static,
     ) -> Result<String, String> {
         let state = self.state.clone();
+        let here = self.state.clone();
         let signed = self.signed.clone();
+        let place = match state.remote {
+            // Never closed, so this cannot fail.
+            true => state.calls.clone().acquire_owned().await.ok(),
+            false => None,
+        };
         tokio::task::spawn_blocking(move || {
+            let _place = place;
             let args = json!(&asked);
             // Held until the call is recorded, so a stop that cuts it off can count it.
             let _writing = (state.remote && REMOTE_WRITES.contains(&tool))
@@ -1386,7 +1397,14 @@ impl Server {
             }
         })
         .await
-        .unwrap_or_else(|e| Err(format!("brain failed: {e}")))
+        .unwrap_or_else(|e| {
+            let e = anyhow::anyhow!("brain failed: {e}");
+            Err(if here.remote {
+                said_to_an_app(&here, &e)
+            } else {
+                e.to_string()
+            })
+        })
     }
 }
 
@@ -2539,6 +2557,7 @@ fn open_state(dirs: &Dirs, clock: Box<dyn Clock>, o: Opened) -> anyhow::Result<S
         upgraded: Mutex::new(None),
         clock,
         records: calls::Records::start()?,
+        calls: Arc::new(Semaphore::new(REMOTE_CALLS)),
         writing: AtomicUsize::new(0),
         gaps: Mutex::default(),
         saved: Mutex::default(),
@@ -2552,6 +2571,9 @@ fn open_state(dirs: &Dirs, clock: Box<dyn Clock>, o: Opened) -> anyhow::Result<S
 pub const REMOTE_READS: &[&str] = &["search_my_brain", "search_company", "due"];
 /// The tools a remote connection may also save with, once the person turns saving on.
 pub const REMOTE_WRITES: &[&str] = &["capture", "correct"];
+
+/// The calls of remote apps that run at once; the next one waits.
+const REMOTE_CALLS: usize = 4;
 
 /// The gaps a server that never ends with a session holds at most.
 const REMOTE_GAPS: usize = 256;
@@ -2791,6 +2813,69 @@ mod tests {
             .block_on(server.correct(Parameters(serde_json::from_value(fix).unwrap())))
             .unwrap_err();
         assert!(!refused.contains("tagged"), "{refused}");
+    }
+
+    /// A call that panics tells an app nothing of the panic, and no more calls run at once than
+    /// there are places.
+    #[test]
+    fn a_remote_call_waits_for_a_place_and_says_nothing_of_a_panic() {
+        let home = tempfile::tempdir().unwrap();
+        let dirs = dirs(home.path());
+        let vault = home.path().join("vault");
+        create_dir_private(&vault).unwrap();
+        create_dir_private(&dirs.config).unwrap();
+        let config = format!("vault = '{}'\nme = \"riley\"\n", vault.display());
+        let name = Path::new("config.toml");
+        write_atomic(&dirs.config, name, config.as_bytes(), Privacy::Private).unwrap();
+        let clock = brain_platform::clock::SystemClock;
+        let vault = Vault::open(&vault).unwrap();
+        let mut index = daemon::writer_index(&dirs, &vault, clock.now()).unwrap();
+        index.reindex(&vault, clock.now()).unwrap();
+        drop(index);
+        let remote = Remote::new(&dirs, Box::new(clock), false, Vec::new(), Vec::new()).unwrap();
+        let server = Arc::new(Server {
+            state: remote.state.clone(),
+            tool_router: Server::tool_router(),
+            signed: None,
+        });
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let said = server.blocking("due", (), |_, ()| panic!("secret")).await;
+            assert_eq!(said, Err(FAILED_FOR_AN_APP.to_string()));
+
+            let (started, running) = std::sync::mpsc::channel();
+            let gate = Arc::new(tokio::sync::Mutex::new(()));
+            let shut = gate.lock().await;
+            let held: Vec<_> = (0..REMOTE_CALLS)
+                .map(|_| {
+                    let (server, gate, started) = (server.clone(), gate.clone(), started.clone());
+                    tokio::spawn(async move {
+                        let wait = move |_: &Call<'_>, ()| {
+                            started.send(()).unwrap();
+                            drop(gate.blocking_lock());
+                            Ok(String::new())
+                        };
+                        server.blocking("due", (), wait).await
+                    })
+                })
+                .collect();
+            tokio::task::yield_now().await;
+            for _ in 0..REMOTE_CALLS {
+                running.recv().unwrap();
+            }
+            let mut next =
+                std::pin::pin!(server.blocking("due", (), |_, ()| Ok("ran".to_string())));
+            let waited = tokio::time::timeout(Duration::from_millis(200), &mut next).await;
+            assert!(waited.is_err(), "{waited:?}");
+            drop(shut);
+            assert_eq!(next.await.as_deref(), Ok("ran"));
+            for call in held {
+                call.await.unwrap().unwrap();
+            }
+        });
     }
 
     /// A server tells the AI the instructions it was opened with, not a constant of its own.

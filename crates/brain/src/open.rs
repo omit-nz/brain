@@ -8,6 +8,7 @@ use brain_index::{Index, Written};
 use brain_note::{Split, Vault, prose};
 use jiff::ToSpan;
 use jiff::civil::Date;
+use sha2::{Digest as _, Sha256};
 
 /// How far back a note is looked at.
 const DAYS: i64 = 14;
@@ -39,7 +40,8 @@ impl Open {
 
 /// `owner`'s kept notes of the last two weeks with a section headed open or waiting that nothing
 /// overtakes, newest first. Copies of an AI tool's memory are never read.
-/// With `judged`, one that reads as tagged no-ai now is left out, however it was indexed.
+/// With `judged`, one that reads as tagged no-ai now is left out, however it was indexed, and so
+/// is one that no longer holds what was indexed; none is counted as unread.
 pub fn notes(
     index: &Index,
     vault: &Vault,
@@ -58,12 +60,17 @@ pub fn notes(
         match vault.read(path) {
             Ok(text) => {
                 let split = Split::parse(&text);
-                !(judged && brain_note::kept_from_ai(&split)) && left_open(split.body)
+                let held = judged
+                    && (brain_note::kept_from_ai(&split)
+                        || !index
+                            .has_read(&n.path, &Sha256::digest(&text))
+                            .unwrap_or(false));
+                !held && left_open(split.body)
             }
             Err(_) => {
                 // One gone since the index was made holds nothing any more.
                 let gone = matches!(vault.root.join(path).try_exists(), Ok(false));
-                unread += usize::from(!gone);
+                unread += usize::from(!gone && !judged);
                 false
             }
         }
@@ -128,5 +135,15 @@ mod tests {
         assert_eq!(listed(true), 1);
         put(&format!("{note}#no-ai\n"));
         assert_eq!((listed(true), listed(false)), (0, 1));
+        // Edited since, tagged or not: what was indexed is all an app is answered from.
+        put(&format!("{note}more\n"));
+        assert_eq!((listed(true), listed(false)), (0, 1));
+        // One that cannot be read is not counted for an app either.
+        write_atomic(&root, Path::new("feed.md"), b"\xff", Privacy::Private).unwrap();
+        let unread = |judged| {
+            let open = notes(&index, &vault, "riley", today, judged).unwrap();
+            open.unread
+        };
+        assert_eq!((unread(true), unread(false)), (0, 1));
     }
 }
