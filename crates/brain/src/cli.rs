@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
@@ -51,6 +51,7 @@ use crate::setup::{self, SetupArgs};
 use crate::share;
 use crate::slips;
 use crate::usage;
+use crate::work_cmd;
 
 #[derive(Parser)]
 #[command(
@@ -160,6 +161,11 @@ enum Command {
     Room {
         #[command(subcommand)]
         action: RoomAction,
+    },
+    /// The work graph: what is owed, who owns it and what it waits on.
+    Work {
+        #[command(subcommand)]
+        action: work_cmd::Action,
     },
     /// The clients your hours are placed on: who they are, and how their work is told apart.
     Clients {
@@ -434,6 +440,10 @@ enum RoomAction {
         /// kind counts as an ask.
         #[arg(long, value_enum)]
         kind: Option<room::Kind>,
+        /// The id of an earlier post in the room, by the same author, that this one replaces, as
+        /// `room post` printed it: `room read` and `room new` then mark that post overtaken.
+        #[arg(long, value_name = "ID")]
+        replaces: Option<String>,
         /// Hold it and post it at this time instead: "YYYY-MM-DD HH:MM" in this computer's time
         /// zone, or RFC 3339 with an offset. brain's daemon posts it then. To remind yourself,
         /// open the text with "For <your name>": a `--named` watch hears only posts that name
@@ -957,6 +967,7 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             Ok(())
         }
         Command::Room { action } => room_cmd(dirs, &*clock, action),
+        Command::Work { action } => work_cmd::run(dirs, clock.now(), action),
         Command::Listen => crate::push::listen(
             dirs,
             &*clock,
@@ -1449,8 +1460,12 @@ fn slips_cmd(
                         k => k.to_string(),
                     };
                     let mut line = format!(
-                        "{day}  {kind}  {} asked {} in {}: {}",
-                        s.asker, s.owes, s.room, s.title
+                        "{day}  {}  {kind}  {} asked {} in {}: {}",
+                        s.state.as_str(),
+                        s.asker,
+                        s.owes,
+                        s.room,
+                        s.title
                     );
                     if let Some(what) = &s.what {
                         line.push_str(&format!("  ({what})"));
@@ -1586,7 +1601,7 @@ fn search(
     };
     let started = std::time::Instant::now();
     let reranker = rerank.then_some(&infer as &dyn Reranker);
-    let found = match idx.search(&q, Some(&infer), reranker) {
+    let mut found = match idx.search(&q, Some(&infer), reranker) {
         Err(e) if e.downcast_ref::<InferBusy>().is_some() => {
             anyhow::bail!(
                 "brain search is busy with other requests right now; try again in a moment."
@@ -1604,13 +1619,16 @@ fn search(
         }
         found => found?,
     };
+    let vault = Vault::open(&config.vault).ok();
+    if let Some(vault) = &vault {
+        room::unmark_other_authors(vault, &mut found);
+    }
     let ms = started.elapsed().as_millis();
     usage::searched(&dirs.data, clock, Door::Cli, text, &found, ms);
     let gap = is_gap(&found);
     let answers = found.hits.len();
     let hits: Vec<_> = found.hits.into_iter().chain(found.near).collect();
     // An unreadable ledger flags nothing: the notes are still worth showing.
-    let vault = Vault::open(&config.vault).ok();
     let ledger = Ledger::load(dirs).ok();
     let of = vault.as_ref().and_then(|v| VaultId::of(dirs, v).ok());
     let newer: Vec<_> = hits
@@ -1698,8 +1716,11 @@ fn search(
     Ok(())
 }
 
-/// A page's posts as lines: time, author and title, then the body indented.
+/// A page's posts as lines: time, author, id and title, what overtook it, then the body indented.
+/// A post with no id that overtook another on the page shows its path instead.
 fn post_lines(page: &room::Page) -> Vec<String> {
+    let marks = room::overtaken(&page.posts.iter().collect::<Vec<_>>());
+    let named: HashSet<&str> = marks.values().map(String::as_str).collect();
     let mut lines = Vec::new();
     for p in &page.posts {
         match &p.read {
@@ -1707,13 +1728,24 @@ fn post_lines(page: &room::Page) -> Vec<String> {
                 let kind = m
                     .kind
                     .map_or(String::new(), |k| format!("[{}]  ", k.name()));
+                let id = if !m.id.is_empty() {
+                    format!("[id {}]  ", m.id)
+                } else if named.contains(p.rel.as_str()) {
+                    format!("[path {}]  ", p.rel)
+                } else {
+                    String::new()
+                };
                 lines.push(format!(
-                    "{}  {} [{}]  {kind}{}",
+                    "{}  {} [{}]  {id}{kind}{}",
                     m.posted,
                     m.author,
                     m.session_mark(),
                     m.title
                 ));
+                // Indented less than a body, which so cannot pass for it.
+                if let Some(by) = marks.get(p.rel.as_str()) {
+                    lines.push(format!("  overtaken by {by}"));
+                }
                 lines.extend(m.body.trim_end().lines().map(|l| format!("    {l}")));
             }
             Err(why) => lines.push(format!("{}  (cannot be read: {why})", p.file)),
@@ -1831,6 +1863,7 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
             title,
             author,
             kind,
+            replaces,
             at: Some(at),
         } => {
             let author = author.unwrap_or_else(|| config.me.clone());
@@ -1849,6 +1882,7 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
                     text: &text,
                     title: title.as_deref(),
                     kind,
+                    replaces: replaces.as_deref(),
                     at: &at,
                 },
             )?;
@@ -1864,6 +1898,7 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
             title,
             author,
             kind,
+            replaces,
             at: None,
         } => {
             let author = author.unwrap_or_else(|| config.me.clone());
@@ -1879,8 +1914,9 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
                 &text,
                 title.as_deref(),
                 kind,
+                replaces.as_deref(),
             )?;
-            println!("{}", terminal(&p.rel));
+            println!("{}", p.id);
             for to in &p.copies {
                 println!("{}", terminal(&format!("copied to {to}")));
             }
@@ -2447,8 +2483,12 @@ fn status(
             )
         })
         .collect();
-    // Marked once it is printed; if that cannot be written it is only said again.
+    // Marked once it is printed; if that cannot be written it is only said again. Each mark
+    // waits for a store another writer holds, so after one fails the rest are left to be said
+    // again rather than waited for in turn.
     let said = || {
+        // Held here, a test has another writer hold the store while status marks what it said.
+        brain_platform::fs::wait_at_gate("BRAIN_TEST_STATUS_MARK_GATE");
         for (kind, text) in &unsaid {
             // Nobody is recorded until this one is answered, so status says it each time.
             if *kind == store::FENCE_LOSS {
@@ -2456,6 +2496,7 @@ fn status(
             }
             if let Err(e) = idx.said(kind, store::Door::Status, text) {
                 eprintln!("{}", terminal(&format!("{e:#}")));
+                break;
             }
         }
     };
@@ -2992,12 +3033,23 @@ mod tests {
             .any(|e| span == *e || span.starts_with(&format!("{e} ")))
     }
 
-    /// Every `` `brain ...` `` in `text`, without the backticks.
+    /// Every `` `brain ...` `` in `text`, without the backticks, and without the folder the Mac
+    /// and Linux install link brain into, where a page gives the full path.
     fn spans(text: &str) -> impl Iterator<Item = &str> {
         text.split('`')
             .skip(1)
             .step_by(2)
+            .map(|s| s.strip_prefix("~/.local/bin/").unwrap_or(s))
             .filter(|s| s.starts_with("brain "))
+    }
+
+    /// Every span in `pages` that names no command brain has.
+    fn unknown<'a>(cli: &clap::Command, pages: &[&'a str]) -> Vec<&'a str> {
+        pages
+            .iter()
+            .flat_map(|page| spans(page))
+            .filter(|s| !runs_an_extension(s) && named(cli, s).is_none())
+            .collect()
     }
 
     /// The command `span` names, as its path; `None` when a word where a command goes is none.
@@ -3058,16 +3110,21 @@ mod tests {
     #[test]
     fn the_docs_name_the_commands_the_cli_has() {
         let cli = Cli::command();
-        let unknown: Vec<&str> = PAGES
-            .iter()
-            .flat_map(|page| spans(page))
-            .filter(|s| !runs_an_extension(s) && named(&cli, s).is_none())
-            .collect();
-        assert_eq!(unknown, Vec::<&str>::new(), "named, and not a command");
+        assert_eq!(
+            unknown(&cli, PAGES),
+            Vec::<&str>::new(),
+            "named, and not a command"
+        );
         let listed: Vec<String> = spans(COMMANDS).filter_map(|s| named(&cli, s)).collect();
         let mut commands = Vec::new();
         runnable(&cli, "", &mut commands);
         commands.retain(|c| !listed.contains(c));
         assert_eq!(commands, Vec::<String>::new(), "a command, and not listed");
+    }
+
+    #[test]
+    fn a_command_given_by_its_full_path_is_checked() {
+        let page = "Run `~/.local/bin/brain mend`, then `~/.local/bin/brain status`.";
+        assert_eq!(unknown(&Cli::command(), &[page]), ["brain mend"]);
     }
 }

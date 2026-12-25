@@ -2,6 +2,8 @@ mod fs_frozen;
 mod ipc;
 #[cfg(target_os = "linux")]
 mod screen_linux;
+#[cfg(target_os = "macos")]
+mod screen_mac;
 mod screen_probe;
 #[cfg(target_os = "linux")]
 mod screen_wayland;
@@ -1167,6 +1169,15 @@ fn cut_while_mapped(name: &str, at: u64) -> (i32, Option<i32>, Vec<u8>) {
 #[test]
 fn a_mapped_shared_memory_file_has_its_header_zeroed() {
     let (answer, _, left) = cut_while_mapped("brain.db-shm", 0);
+    assert_eq!(answer, 1);
+    assert_eq!(left, [[0u8; 8], [7u8; 8]].concat());
+}
+
+/// Windows names are the same file in any case, and the name it gives back is the one on disk.
+#[cfg(windows)]
+#[test]
+fn a_mapped_shared_memory_file_is_known_in_any_case() {
+    let (answer, _, left) = cut_while_mapped("BRAIN.DB-SHM", 0);
     assert_eq!(answer, 1);
     assert_eq!(left, [[0u8; 8], [7u8; 8]].concat());
 }

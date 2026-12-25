@@ -115,6 +115,21 @@ fn identity(path: &Path) -> Option<String> {
 /// `recognise` over the store's rows and the disk. `store` is the schema the store is under in
 /// `conn`.
 pub(crate) fn look(conn: &Connection, store: &str, root: &Path) -> anyhow::Result<Recognised> {
+    look_sharing(conn, store, root, &OnceCell::new())
+}
+
+/// The folder's notes as `look` reads them, kept so a second look in the same pass does not read
+/// them again.
+pub(crate) type Read = OnceCell<HashSet<Vec<u8>>>;
+
+/// `look`, reading the folder's notes into `read` at most once, or taking them from it when an
+/// earlier look of this pass read them.
+pub(crate) fn look_sharing(
+    conn: &Connection,
+    store: &str,
+    root: &Path,
+    read: &Read,
+) -> anyhow::Result<Recognised> {
     let at = root.to_string_lossy();
     let here = identity(root);
     let mut rows = rows(conn, store)?;
@@ -130,10 +145,13 @@ pub(crate) fn look(conn: &Connection, store: &str, root: &Path) -> anyhow::Resul
         );
         row.path_identity = identity(there);
     }
-    let found = OnceCell::new();
     let mark = mark::read(root).ok().flatten();
     let recognised = recognise(&at, here.as_deref(), mark.as_ref(), &rows, &|vault| {
-        let here = found.get_or_init(|| hashes(root));
+        let here = read.get_or_init(|| {
+            // Held here, a test runs other writers while a pass reads the folder.
+            brain_platform::fs::wait_at_gate("BRAIN_TEST_OVERLAP_GATE");
+            hashes(root)
+        });
         overlap(conn, store, vault, here).unwrap_or(0.0)
     });
     Ok(match recognised {
@@ -144,6 +162,36 @@ pub(crate) fn look(conn: &Connection, store: &str, root: &Path) -> anyhow::Resul
         }
         other => other,
     })
+}
+
+/// What `look` asks of a person about the folder at `root`, looked at with no write held, so another
+/// writer is not kept waiting while the folder is read. `None` when it asks nothing, and when the
+/// store's vault rows changed while it looked, as they do when the person answers meanwhile: the
+/// caller then looks again under the write.
+pub(crate) fn doubt_unheld(
+    conn: &Connection,
+    store: &str,
+    root: &Path,
+    read: &Read,
+) -> anyhow::Result<Option<Doubt>> {
+    let before = recorded(conn, store)?;
+    let Recognised::Ask(doubt) = look_sharing(conn, store, root, read)? else {
+        return Ok(None);
+    };
+    Ok((recorded(conn, store)? == before).then_some(doubt))
+}
+
+/// The store's vault rows as recorded: id, path and folder identity.
+fn recorded(
+    conn: &Connection,
+    store: &str,
+) -> anyhow::Result<Vec<(String, String, Option<String>)>> {
+    let mut rows: Vec<_> = rows(conn, store)?
+        .into_iter()
+        .map(|r| (r.id, r.path, r.identity))
+        .collect();
+    rows.sort();
+    Ok(rows)
 }
 
 /// The vault the folder at `root` is by its identity or its path, when either names one.

@@ -4,14 +4,18 @@ Get brain onto your computer, then connect your AI.
 
 ## Install
 
-On a Mac (Apple silicon): download `brain.pkg` from the [releases page](https://github.com/omit-nz/brain/releases) and open it. It installs for you alone, with no admin password, and macOS checks its Developer ID signature and notarisation before it runs ([Apple says how](https://support.apple.com/en-us/102445), and `pkgutil --check-signature brain.pkg` shows both). macOS names the signer as Robin Lange (team 5BCNYRT23U), the Apple developer account omit releases under. From the next release the installer also adds `~/.local/bin` to the PATH in `~/.zprofile`, so a new Terminal window finds brain. Then:
+On a Mac (Apple silicon): download `brain.pkg` from the [releases page](https://github.com/omit-nz/brain/releases) and open it. It installs for you alone, with no admin password, and macOS checks its Developer ID signature and notarisation before it runs ([Apple says how](https://support.apple.com/en-us/102445), and `pkgutil --check-signature brain.pkg` shows both). macOS names the signer as Robin Lange (team 5BCNYRT23U), the Apple developer account omit releases under.
 
-1. Run `brain setup`, which makes your notes folder and starts the daemon. Until a later release points brain at notes you already keep, `brain setup` and `brain init` refuse a folder, other than the one already set up, that holds notes brain did not make, or an Obsidian folder with no notes yet.
-2. For each learning-loop vault to bring in, run `brain import learning-loop --from <vault> --no-ll-config` (or `--ll-config <folder>` to keep its visibility rules). From the next release, add `--into <folder>` to give each vault its own folder, and use the same one every time; a different one copies the vault again.
+Type the Terminal lines below rather than paste them if you rarely use Terminal: a recent macOS can answer a paste from a web page with "Possible malware, Paste blocked" ([Apple says why](https://support.apple.com/en-us/127377)).
+
+The steps give brain's full path, `~/.local/bin/brain`, since not every release puts that folder on your PATH. A later release adds it for you, as one line in `~/.zprofile`, which a new Terminal window reads. Then:
+
+1. In Terminal, run `~/.local/bin/brain setup`, which makes your notes folder and starts the daemon. Until a later release points brain at notes you already keep, `brain setup` and `brain init` refuse a folder, other than the one already set up, that holds notes brain did not make, or an Obsidian folder with no notes yet.
+2. For each learning-loop vault to bring in, run `~/.local/bin/brain import learning-loop --from <vault> --no-ll-config` (or `--ll-config <folder>` to keep its visibility rules). From the next release, add `--into <folder>` to give each vault its own folder, and use the same one every time; a different one copies the vault again.
 3. Connect your AI app (below), then start a new session.
-4. Run `brain status` (daemon up, index built, plugin written, note counts) and ask your AI a question your notes answer.
+4. Run `~/.local/bin/brain status` (daemon up, index built, plugin written, note counts) and ask your AI a question your notes answer.
 
-Or run `brain connect claude-code` first and then `/brain:setup` in Claude Code.
+Or run `~/.local/bin/brain connect claude-code` first and then `/brain:setup` in Claude Code.
 
 On Linux (x86_64), and for CI and scripted installs:
 
@@ -22,7 +26,7 @@ curl --proto '=https' -fsSL https://raw.githubusercontent.com/omit-nz/brain/main
 On Windows (x86_64), in PowerShell:
 
 ```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/omit-nz/brain/main/scripts/install.ps1))) 0.11.1
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/omit-nz/brain/main/scripts/install.ps1))) 0.13.2
 ```
 
 Name the version, as in the line above. It checks the archive against `SHA256SUMS` and the brain inside it checks the release signature, then the install folder goes on your user PATH. Open a new PowerShell window afterwards. It needs Windows 10 version 1803 or later on an x64 computer; close brain and any window open in its install folder before updating. Releases after 0.11.0 carry the Microsoft Visual C++ runtime brain needs; for 0.11.0 and earlier, install [the runtime](https://aka.ms/vs/17/release/vc_redist.x64.exe) first.
@@ -31,7 +35,7 @@ Then `brain update` moves you to each new release once its signature checks. [do
 
 ## Connect your AI
 
-Install and set up brain first (above), then pick your app. On a Mac, if Terminal says `command not found`, type `~/.local/bin/brain` where a card says `brain`.
+Install and set up brain first (above), then pick your app. On a Mac or Linux, if the terminal says `command not found`, type `~/.local/bin/brain` in place of `brain`.
 
 ### Claude Desktop
 

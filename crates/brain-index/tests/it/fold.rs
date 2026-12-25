@@ -10,6 +10,7 @@ use brain_index::people::{Name, Scope, Verdict, acknowledge_loss, may_record};
 use brain_index::store::Store;
 use brain_index::{Index, activity, copies, db, files, scrub, sessions, store, upgrade};
 use rusqlite::Connection;
+use rusqlite::config::DbConfig;
 
 use crate::{Fixture, Midnight, now};
 use brain_platform::clock::{Clock, SystemClock};
@@ -542,6 +543,38 @@ fn a_row_that_differs_stops_the_fold() {
         );
         assert_eq!(legacy_bytes(&f), before, "{trigger}");
     }
+}
+
+/// The steps that add the states run before the rows are there, so a fold reads the states itself:
+/// a day already sent, or a slip already posted, must never look as if it still waits.
+#[test]
+fn what_a_fold_brings_in_is_in_the_state_its_record_says() {
+    let f = Fixture::new();
+    all_old(&f);
+    open(&f.data.path().join(files::ACTIVITY))
+        .execute_batch(
+            "INSERT INTO sends VALUES ('2026-01-02', 't', x'00', 'sig', 'refused: 400');
+             INSERT INTO sends VALUES ('2026-01-03', 't', x'00', 'sig', 'failed: 503');
+             INSERT INTO sends VALUES ('2026-01-04', 't', x'00', 'sig', 'pending');
+             INSERT INTO slips SELECT 2, at, source, kind, 'ask-2', room, asker, owes, asked_at,
+                                      title, rel, what, 'room', 't' FROM slips WHERE id = 1;
+             INSERT INTO slips SELECT 3, at, source, 'unanswered', ask, room, asker, owes,
+                                      asked_at, title, rel, what, NULL, NULL
+                               FROM slips WHERE id = 1;
+             INSERT INTO slips SELECT 4, at, source, kind, 'ask-4', room, asker, owes, asked_at,
+                                      title, rel, what, 'room', NULL FROM slips WHERE id = 1;",
+        )
+        .unwrap();
+    run(&f);
+    let states = |sql| column(&brain_db(&f), sql);
+    assert_eq!(
+        states("SELECT state FROM activity_sends ORDER BY day"),
+        ["sent", "refused", "failed", "pending"]
+    );
+    assert_eq!(
+        states("SELECT state FROM slips ORDER BY id"),
+        ["pending", "posted", "kept", "posting"]
+    );
 }
 
 #[test]
@@ -2808,12 +2841,8 @@ fn a_second_trip_forward_keeps_both_copy_folders() {
     assert!(archive(&f).join("store-copies.2").exists());
     assert!(archive(&f).join("hours.made.2").exists() && archive(&f).join("store.made.2").exists());
     // A later delete reaches both, and takes no marker for a store it cannot read.
-    let done = scrub::in_every_target(f.data.path(), |c| {
-        if db::has_table(c, "clients")? {
-            c.execute("DELETE FROM clients", [])
-        } else {
-            Ok(0)
-        }
+    let done = scrub::in_every_target(f.data.path(), &["clients"], |c| {
+        c.execute("DELETE FROM clients", [])
     })
     .unwrap();
     assert_eq!(done.skipped_unreadable, 0, "{:?}", done.warnings);
@@ -3679,6 +3708,50 @@ fn stage_b_reads_no_copy_that_is_no_record() {
     assert!(legacy_folded(&f));
 }
 
+/// A data folder as v0.13.2 leaves it after `transcripts reset`, reading switched on again and a
+/// session deleted: its delete never opened the store set aside, which still holds the words.
+#[test]
+fn an_upgrade_takes_a_deleted_session_out_of_the_store_0_13_2_set_aside() {
+    // A store whose writer was stopped keeps its last words in its log, which is renamed with it.
+    for in_log in [false, true] {
+        let f = Fixture::new();
+        old_store_here(&f);
+        drop(old(&f, "hours.db", 1));
+        drop(old(&f, "activity.db", 5));
+        drop(old_verdicts(&f));
+        let said_before = old(&f, "transcripts.db", 2);
+        said_before
+            .set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, in_log)
+            .unwrap();
+        said(&said_before, "u1", "s1", "/work/a", "the deleted quokka");
+        said(&said_before, "u2", "s2", "/work/b", "a kept wombat");
+        drop(said_before);
+        let aside = "transcripts-set-aside-2026-11-20.db";
+        let data = f.data.path();
+        for end in ["", "-wal", "-shm"] {
+            let from = data.join(format!("transcripts.db{end}"));
+            if from.exists() {
+                fs::rename(from, data.join(format!("{aside}{end}"))).unwrap();
+            }
+        }
+        assert_eq!(data.join(format!("{aside}-wal")).exists(), in_log);
+        // The new store, and what that release's delete writes to it of a session not read since.
+        old(&f, "transcripts.db", 2)
+            .execute_batch(
+                "INSERT INTO tombstones(kind, value, made) VALUES ('record', 'u1', 1);
+                 INSERT INTO tombstones(kind, value, made) VALUES ('session', 's1', 1);",
+            )
+            .unwrap();
+        assert!(!holding(data, "quokka").is_empty());
+
+        made(&f);
+        stage_b(data, &f.vault()).unwrap();
+
+        assert_eq!(holding(data, "quokka"), Vec::<PathBuf>::new(), "{in_log}");
+        assert!(holding(data, "wombat").contains(&data.join(aside)));
+    }
+}
+
 #[test]
 fn a_delete_reaches_the_copies_byte_for_byte() {
     let f = Fixture::new();
@@ -3697,12 +3770,8 @@ fn a_delete_reaches_the_copies_byte_for_byte() {
         now(),
     )
     .unwrap();
-    scrub::in_every_target(f.data.path(), |c| {
-        if db::has_table(c, "clients")? {
-            c.execute("DELETE FROM clients WHERE name = 'Removed Client'", [])
-        } else {
-            Ok(0)
-        }
+    scrub::in_every_target(f.data.path(), &["clients"], |c| {
+        c.execute("DELETE FROM clients WHERE name = 'Removed Client'", [])
     })
     .unwrap();
 

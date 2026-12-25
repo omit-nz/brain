@@ -7,7 +7,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::Context;
-use brain_index::activity::{self, Activity};
+use brain_index::activity::{self, Activity, SendState};
 use brain_index::infer::InferBusy;
 use brain_index::rerank::Reranker;
 use brain_index::{Found, Index, is_gap};
@@ -19,6 +19,7 @@ use brain_report::{Count, Door, Event, Refused, Report, SIGNATURE_HEADER, sign};
 use ed25519_dalek::SigningKey;
 use jiff::civil::Date;
 use jiff::{SignedDuration, Timestamp, ToSpan};
+use reqwest::blocking::Client;
 
 use crate::config::Config;
 use crate::gaps;
@@ -261,7 +262,7 @@ pub fn send_due(dirs: &Dirs, index: &Index, clock: &dyn Clock) -> anyhow::Result
     // Nothing counted yet leaves nothing to send: the window starts today.
     let mut day =
         (activity.send_from()?.unwrap_or(today)).max(today.checked_sub(CATCH_UP_DAYS.days())?);
-    let client = reqwest::blocking::Client::builder()
+    let client = Client::builder()
         .timeout(SEND_TIMEOUT)
         .redirect(reqwest::redirect::Policy::none())
         .build()?;
@@ -291,17 +292,17 @@ pub fn send_due(dirs: &Dirs, index: &Index, clock: &dyn Clock) -> anyhow::Result
                     .context("the usage ledger lost the row just written")?
             }
         };
-        if row.outcome == "pending" || row.outcome.starts_with("failed") {
-            let outcome = post(&client, &config.usage.endpoint, &row);
-            activity.outcome(day, &outcome)?;
-            if outcome == "sent" {
-                out.sent += 1;
-            } else if outcome.starts_with("refused") {
-                out.refused += 1;
-            } else {
-                count(&dirs.data, today, Event::ErrorSend, None);
-                out.failed = Some(outcome);
-                break;
+        if matches!(row.state, SendState::Pending | SendState::Failed) {
+            let (state, detail) = post(&client, &config.usage.endpoint, &row);
+            let outcome = activity.outcome(day, state, &detail)?;
+            match state {
+                SendState::Sent => out.sent += 1,
+                SendState::Refused => out.refused += 1,
+                SendState::Failed | SendState::Pending => {
+                    count(&dirs.data, today, Event::ErrorSend, None);
+                    out.failed = Some(outcome);
+                    break;
+                }
             }
         }
         day = day.tomorrow()?;
@@ -348,9 +349,9 @@ fn report(
     Ok(sign(&report, key))
 }
 
-/// The outcome the ledger records: `sent`, `refused: <status>` for a body the endpoint will never
-/// take, or `failed: <status or error kind>` for one worth sending again.
-fn post(client: &reqwest::blocking::Client, endpoint: &str, row: &activity::Send) -> String {
+/// What came of sending `row`, and its status or error kind: `Refused` for a body the endpoint
+/// will never take, `Failed` for one worth sending again.
+fn post(client: &Client, endpoint: &str, row: &activity::Send) -> (SendState, String) {
     let sent = client
         .post(endpoint)
         .header(SIGNATURE_HEADER, &row.signature)
@@ -361,18 +362,18 @@ fn post(client: &reqwest::blocking::Client, endpoint: &str, row: &activity::Send
         Ok(r) => {
             let status = r.status();
             if status.is_success() {
-                "sent".into()
+                (SendState::Sent, String::new())
             } else if status.as_u16() == 400
                 || Refused::ALL.iter().any(|r| r.status() == status.as_u16())
             {
                 // Only a bad request and the endpoint's own refusals settle a day; a 403 or 404
                 // from a proxy or a wrong path says nothing about the report.
-                format!("refused: {}", status.as_u16())
+                (SendState::Refused, status.as_u16().to_string())
             } else {
-                format!("failed: {}", status.as_u16())
+                (SendState::Failed, status.as_u16().to_string())
             }
         }
-        Err(e) => format!("failed: {}", error_kind(&e)),
+        Err(e) => (SendState::Failed, error_kind(&e)),
     }
 }
 
@@ -436,6 +437,7 @@ pub(crate) fn make(data: &Path) {
         BRAIN_ACTIVITY_MIGRATIONS,
         brain_hours::BRAIN_HOURS_MIGRATIONS,
         brain_money::BRAIN_MONEY_MIGRATIONS,
+        brain_work::BRAIN_WORK_MIGRATIONS,
     ] {
         drop(db::open(&brain, migrations, db::Durability::Full).unwrap());
     }

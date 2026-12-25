@@ -31,6 +31,15 @@ pub fn is_folder(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|m| m.is_dir())
 }
 
+/// Whether the file at `path` may be written, found by opening it to write and writing nothing.
+/// One that is not there has nothing to refuse.
+pub fn can_write(path: &Path) -> io::Result<()> {
+    match fs::OpenOptions::new().write(true).open(path) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
 /// Every entry of `dir` that is not a plain file: a folder, a link whatever it leads to, or
 /// anything else. A caller that needs a file in each folder misses none this way.
 pub fn entries_but_files(dir: &Path) -> io::Result<Vec<PathBuf>> {
@@ -469,6 +478,12 @@ fn rename_when_free(from: &Path, to: &Path, check: impl Fn() -> io::Result<()>) 
             r => return r,
         }
     }
+}
+
+/// Whether `e` refuses permission in a way that waiting does not change. Windows also refuses a file
+/// that another process is still letting go of, so there it may pass.
+pub fn denied_for_good(e: &io::Error) -> bool {
+    !cfg!(windows) && e.kind() == ErrorKind::PermissionDenied
 }
 
 /// Whether a Windows "access denied" is worth another try, waiting 100 ms before it, fifty at most.
@@ -948,6 +963,14 @@ mod tests {
 
     thread_local! {
         pub(super) static DENIALS: Cell<u32> = const { Cell::new(0) };
+    }
+
+    /// Everywhere but Windows, where a refusal may pass, and of no other error.
+    #[test]
+    fn only_a_refusal_off_windows_is_for_good() {
+        let denied = ErrorKind::PermissionDenied.into();
+        assert_eq!(denied_for_good(&denied), !cfg!(windows));
+        assert!(!denied_for_good(&ErrorKind::NotFound.into()));
     }
 
     /// A rename Windows denies for a moment (see `persist_new`) is waited out and lands.

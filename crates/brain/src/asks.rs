@@ -455,6 +455,7 @@ mod tests {
             "For ana and bo: x",
             None,
             None,
+            None,
         )
         .unwrap();
         assert_eq!(STAMP_READS.with(|n| n.get()), 2);
