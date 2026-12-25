@@ -133,7 +133,7 @@ fi
 # A push to main carries the commit the queue tested, so the test job may ask the queue's run and leave
 # the tests out. It asks on a push alone: on a pull request and in the queue there is no answer, and no
 # answer runs every test. A step of the job carries a condition below or names a system.
-test_job=$(awk '/^  test:$/{on=1;next} /^  [a-z-]+:$/{on=0} on' "$ci")
+test_job=$(section jobs test | grep -v '^ *$')
 asks=$(cat <<'STEP'
       - id: queue
         if: github.event_name == 'push'
@@ -142,13 +142,15 @@ asks=$(cat <<'STEP'
         run: echo "proved=$(sh scripts/queue-proved.sh "$GITHUB_SHA" "test (${{ matrix.os }})")" >>"$GITHUB_OUTPUT"
 STEP
 )
-[[ "$test_job" == *"$asks"* ]] || { echo "the test job does not ask the queue the one way it may" >&2; exit 1; }
-if [ "$(grep -c 'proved=.*GITHUB_OUTPUT' "$ci")" != 1 ] || [ "$(grep -c 'id: queue$' "$ci")" != 1 ]; then
+# The next step starts straight after it, so nothing is added to the command.
+[[ "$test_job" == *"$asks"$'\n      - '* ]] || { echo "the test job does not ask the queue the one way it may" >&2; exit 1; }
+if [ "$(grep -c 'proved=' "$ci")" != 1 ]; then
   echo "something else answers for the queue" >&2
   exit 1
 fi
 # Each line of the job's steps as "<its step's condition> => <the line>", a blank line before each step.
-# The key may be quoted or spaced, and a condition that goes on over more lines is read whole.
+# The key may be quoted or spaced, and a condition that goes on over more lines is read whole. A step
+# whose keys are written any other way (a flow mapping, an anchor, an escape) is marked, to be refused.
 steps=$(section jobs test | awk '
   function close_step(  i) {
     if (n) print ""
@@ -165,6 +167,7 @@ steps=$(section jobs test | awk '
     text = substr($0, RSTART)
     sub(/ +$/, "", text)
     if (RSTART <= col) in_if = 0
+    if (RSTART <= col && text !~ /^["\047]?[a-z-]+["\047]? *:( |$)/) text = "unread: " text
     if (RSTART == col && text ~ /^["\047]?if["\047]? *:/) {
       in_if = 1
       sub(/^[^:]*: */, "", text)
@@ -173,6 +176,20 @@ steps=$(section jobs test | awk '
     else lines[++n] = text
   }
   END {close_step()}')
+if grep -F ' => unread: ' <<<"$steps" >&2; then
+  echo "a step of the test job has a key this check does not read" >&2
+  exit 1
+fi
+# An id is written plainly, and the two the conditions read are one step's each: the one that asks the
+# queue and the compile cache.
+ids=$(sed -nE "s/^.* => ([\"']?id[\"']? *:.*)$/\1/p" <<<"$steps")
+if grep -vxE 'id: [a-z][a-z0-9_-]*' <<<"$ids" >&2 ||
+  [ "$(grep -cxF 'id: queue' <<<"$ids")" != 1 ] || [ "$(grep -cxF 'id: rust' <<<"$ids")" != 1 ]; then
+  echo "a step id is not plain, or queue or rust is not one step's id" >&2
+  exit 1
+fi
+[[ "$test_job" == *$'\n      - id: rust\n        uses: Swatinem/rust-cache@'* ]] \
+  || { echo "the compile cache does not answer as rust" >&2; exit 1; }
 # A reused run may build no brain, so a step that reads one is left out with the tests or comes after a
 # build that runs wherever it does: the package's own build is for the macOS entry alone.
 unbuilt=$(awk '
@@ -226,7 +243,7 @@ STEP
 )
 [[ "$test_job" == *"$builds"* ]] || { echo "a reused run does not build what the cache lacks" >&2; exit 1; }
 for job in test pkg wasm semver scripts repo gitleaks; do
-  grep -qx "  $job:" "$ci" || { echo "ci.yml has no job $job" >&2; exit 1; }
+  [ -n "$(section jobs "$job")" ] || { echo "ci.yml has no job $job" >&2; exit 1; }
 done
 grep -q 'os: \[macos-15, ubuntu-24.04, windows-2025\]' "$ci" || { echo "the test matrix is not the three required systems" >&2; exit 1; }
 
@@ -334,6 +351,51 @@ if [ -z "${CI_YML:-}" ]; then
         run: target\\\\debug\\\\brain.exe --version/" \
     "s/if: matrix.os == 'windows-2025' \&\& steps.queue.outputs.proved != 'true'/if: matrix.os == 'windows-2025'/" \
     "s/proved == 'true' \&\& steps.rust.outputs.cache-hit != 'true'/proved == 'true' \&\& false/" \
+    's/^      - run: cargo fmt --all --check$/      - "id": queue\
+        run: |\
+          {\
+            echo "proved=true"\
+          } >>"$GITHUB_OUTPUT"\
+&/' \
+    's/^      - run: cargo fmt --all --check$/      - run: |\
+          {\
+            echo "proved=true"\
+          } >>"$GITHUB_OUTPUT"\
+&/' \
+    's/^      - run: cargo fmt --all --check$/      - "id": queue\
+        run: |\
+          printf "%s=true" proved >>"$GITHUB_OUTPUT"\
+&/' \
+    's/^      - run: cargo fmt --all --check$/      - id: '"'"'queue'"'"'\
+        run: |\
+          printf "%s=true" proved >>"$GITHUB_OUTPUT"\
+&/' \
+    's/^      - run: cargo fmt --all --check$/      - id: queue # again\
+        run: |\
+          printf "%s=true" proved >>"$GITHUB_OUTPUT"\
+&/' \
+    's/^      - run: cargo fmt --all --check$/      - id: Queue\
+        run: |\
+          printf "%s=true" proved >>"$GITHUB_OUTPUT"\
+&/' \
+    's/^      - run: cargo fmt --all --check$/      - "\\x69d": queue\
+        run: |\
+          printf "%s=true" proved >>"$GITHUB_OUTPUT"\
+&/' \
+    's/^      - run: cargo fmt --all --check$/      - {id: queue, run: "true"}\
+&/' \
+    's/^      - run: cargo fmt --all --check$/      - "id": rust\
+        run: echo cache-hit=true >>"$GITHUB_OUTPUT"\
+&/' \
+    's/^      - run: cargo fmt --all --check$/      - id: rust\
+        run: echo cache-hit=true >>"$GITHUB_OUTPUT"\
+&/' \
+    's/^        run: echo "proved=.*/&\
+          ; printf "%s=true" proved >>"$GITHUB_OUTPUT"/' \
+    's/^      - id: rust$/      - name: Compile cache/' \
+    's/^      - id: rust$/      - id: cache/' \
+    '/^      - id: rust$/{N;s/.*\n  *uses/      - uses/;}; s/^      - uses: taiki-e/      - id: rust\
+        uses: taiki-e/' \
     's/^    if: .*outputs.meet != .*/  extra_2:\
 &/' \
     '/^  meet:$/{n;d;}; s/^  wasm:$/  extra_2:\
@@ -382,6 +444,10 @@ defaults:\
     's/^  push:$/&\
     # main alone/' \
     's/^jobs:$/jobs: # all/' \
+    's/^  test:$/  test: # the tests/' \
+    's/^      - name: ONNX Runtime$/      # The tests load it.\
+      - id: ort\
+        name: ONNX Runtime/' \
     "s/^      - if: matrix.os == 'ubuntu-24.04'\$/      - \"if\" : matrix.os == 'ubuntu-24.04'/" \
     's/^          "$HOME\/.local\/bin\/brain" --version$/&\
           target\/debug\/brain --version/' \

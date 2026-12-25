@@ -519,14 +519,16 @@ fn ci_compiles_from_a_cache_only_main_writes() {
     let workflow = fs::read_to_string(root().join(".github/workflows/ci.yml")).unwrap();
     assert_eq!(compiles_from_the_cache(&workflow), Ok(()));
     let save = "save-if: ${{ github.ref == 'refs/heads/main' }}\n";
-    let cache = "- uses: Swatinem/rust-cache@";
+    let cache = "uses: Swatinem/rust-cache@";
+    let wasm_cache = "- uses: Swatinem/rust-cache@";
     let toolchain = "run: rustup show active-toolchain || rustup toolchain install\n";
     let missed: Vec<&str> = [
         ("main never runs", "branches: [main]", "branches: [trunk]"),
-        ("no cache", "uses: Swatinem/rust-cache@", "uses: someone/else@"),
+        ("no cache", cache, "uses: someone/else@"),
         ("a branch saves", save, "save-if: true\n"),
         ("another input", save, "save-if: ${{ github.ref == 'refs/heads/main' }}\n          lookup-only: true\n"),
-        ("a skipped step", cache, "- if: false\n        uses: Swatinem/rust-cache@"),
+        ("a skipped step", cache, "if: false\n        uses: Swatinem/rust-cache@"),
+        ("a skipped step in wasm", wasm_cache, "- if: false\n        uses: Swatinem/rust-cache@"),
         ("a skipped job", "  wasm:\n", "  wasm:\n    if: github.event_name == 'pull_request'\n"),
         ("a second cache", "  scripts:\n    runs-on: ubuntu-24.04\n    steps:\n", "  scripts:\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: swatinem/Rust-Cache@v2\n"),
         ("an uncached job", "  repo:\n", "  extra:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: cargo build\n  repo:\n"),

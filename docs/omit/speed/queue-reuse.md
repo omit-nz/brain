@@ -62,12 +62,13 @@ Before runs: 51691720019 51686278746 51491798012 51466899584 51441523814 5125716
 ## Tests
 
 - `scripts/queue-proved.test.sh`: the script against a stand-in `gh`, with runs that are not the queue's, another commit, a fork, a failed, skipped or cancelled job, and answers that cannot be read.
-- `scripts/ci-queue.test.sh`: the workflow asks only on a push, each test command's step carries exactly its own condition, a reused run fills the cache, and no step on any system reads a `brain` it did not build. 23 new planted faults are refused.
+- `scripts/ci-queue.test.sh`: the workflow asks only on a push, each test command's step carries exactly its own condition, a reused run fills the cache, and no step on any system reads a `brain` it did not build. No other step can answer as the queue or as the compile cache. 37 new planted faults are refused.
 - Both were red before the change. The script was also asked about real commits: yes for main's tip, no for a commit the queue never saw.
 
 ## Risk
 
 - A test that fails only now and then gets one run fewer per merge, so main shows it later.
+- Running a push to main again by hand, to look into a flake or a new runner image, leaves the tests out again, because the queue's pass of that commit still stands. The whole suite on that code then takes a pull request with a new commit.
 - A push without an exact cache hit is untried on macOS and Windows. A fault there turns main's run red or leaves the cache unsaved. It cannot let a merge through.
 
 ## Runners
