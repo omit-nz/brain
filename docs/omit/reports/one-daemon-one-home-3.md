@@ -15,12 +15,13 @@ I found no install made by the package or by our scripts that would now be refus
 
 - **Nothing here ran on macOS.** The stand-in is under "Checks". The lookup in the user database ran on Linux only, through the same `nix` call.
 - **The embedding model could not be fetched.** The network here refuses huggingface.co. 29 tests need it and fail, the same number and groups as in the round before.
+- **My mistake:** the first commit of this report (`342c040a`) carries the machine's default author, not Robin Lange. Putting it right needs a force push, so I left it. The commit on `fix/one-daemon-one-home` has the right author.
 - The reranker the build compiles in was taken from this repository's own v0.13.2 Linux release, as before. Both files match the SHA-256s in `crates/brain-index/build.rs`.
 
 ## The points
 
 1. **Done.** `Launchctl` has `account_home`, filled in by `launchctl()` in `cli.rs` from `service::account_home()`. That asks the user database by uid with `nix` 0.32, feature `user`, for macOS alone. It was in the lockfile through `zip`, so `Cargo.lock` gains one line. `HOME` and `std::env::home_dir` are not used for it. No unsafe code of ours.
-2. **Done, and the repository rule is left as it was.** The variable is `BRAIN_TEST_ACCOUNT_HOME`, read behind `cfg!(debug_assertions)`; empty stands for no home found. A release build of `brain-platform` does not hold the variable's name at all: I looked in the built library. `confined` in `crates/brain/tests/it/main.rs` sets it to the made-up home. The rule by `BRAIN_LAUNCHCTL` lists what could reach the computer of whoever runs the tests. This variable is not one: without it a made-up home is refused and nothing is touched. So the rule does not ask for it.
+2. **Done, and the repository rule is left as it was.** The variable is `BRAIN_TEST_ACCOUNT_HOME`, read behind `cfg!(debug_assertions)`; empty stands for no home found. A release build of `brain-platform` does not hold the variable's name at all: I looked in the library built on Linux. `confined` in `crates/brain/tests/it/main.rs` sets it to the made-up home. The rule by `BRAIN_LAUNCHCTL` lists what could reach the computer of whoever runs the tests. This variable is not one: without it a made-up home is refused and nothing is touched. So the rule does not ask for it.
 3. **Done.** `loaded_from` and its test, the arms for a file that is gone or cannot be looked at, the Trash advice and `is_loaded` are out. So are `service_target` and the output `run` returned. `restart_if_loaded` runs `print` for its exit status alone, as on main.
 4. **Done.** One text for every caller:
 
