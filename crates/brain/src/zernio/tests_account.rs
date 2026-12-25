@@ -146,6 +146,62 @@ fn a_week_with_a_list_not_read_is_not_called_empty() {
     );
 }
 
+const LOGIN: &str = r#"{"error":"Reconnect the account","code":"reconnect_required"}"#;
+
+#[test]
+fn one_accounts_login_on_a_posts_numbers_costs_that_post_alone() {
+    let post = |id: &str, platform: &str, account: &str| {
+        format!(
+            r#"{{"_id":"{id}","content":"On {platform}","status":"published",
+                "scheduledFor":"2026-12-15T09:00:00.000Z","platforms":[{{"platform":"{platform}",
+                "status":"published","accountId":"{account}"}}]}}"#
+        )
+    };
+    let posts = format!(
+        r#"{{"posts":[{},{}],"pagination":{{"pages":1}}}}"#,
+        post("p1", "instagram", "acc_ig"),
+        post("p2", "youtube", "acc_yt")
+    );
+    let t = fake()
+        .on(POSTS, 200, &posts)
+        .on_v2(NATIVE, 200, NONE_V2)
+        .on("/analytics?postId=p1", 401, LOGIN)
+        .on("/analytics?postId=p2", 200, P1_NUMBERS);
+    let p = run(&t, &chosen());
+    let text = note_text(&p);
+    row(&text, &["On instagram", "| not read | not read |"]);
+    row(&text, &["On youtube", "| 9 | 0 | 233 |"]);
+    let line = text.lines().find(|l| l.contains("post p1: "));
+    let line = line.unwrap_or_else(|| panic!("{text}"));
+    assert!(line.contains("Zernio answered 401: "), "{line}");
+    assert!(
+        line.ends_with(". Reconnect that account in Zernio, then pull again."),
+        "{line}"
+    );
+    let said = p.lines.join("\n");
+    assert!(!said.contains("refused to give numbers"), "{said}");
+    assert!(!text.contains("refused to give numbers"), "{text}");
+}
+
+#[test]
+fn a_login_on_a_post_of_two_accounts_names_neither() {
+    let text = note_text(&run(
+        &fake().on("/analytics?postId=p1", 401, LOGIN),
+        &chosen(),
+    ));
+    for platform in ["instagram", "youtube"] {
+        let line = text
+            .lines()
+            .find(|l| l.contains(&format!("{platform} post p1: ")))
+            .unwrap_or_else(|| panic!("{text}"));
+        assert!(
+            line.ends_with(". Reconnect one of its accounts in Zernio, then pull again."),
+            "{line}"
+        );
+    }
+    row(&text, &["instagram", "Frost", "| 30 | 2 |"]);
+}
+
 /// A pull of the week of `day`, at `now`.
 fn pulled(t: &Fake, day: jiff::civil::Date, now: &str) -> anyhow::Result<Pulled> {
     let key = Key::parse(&test_key()).unwrap();

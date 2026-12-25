@@ -70,10 +70,17 @@ impl Key {
     pub(crate) fn parse(line: &str) -> anyhow::Result<Key> {
         let key = line.trim();
         anyhow::ensure!(!key.is_empty(), "no key was given");
+        // An old Windows console may send Ctrl+V as this character, not as a paste, while brain
+        // has its own handling of keys off. From its description: not tried on Windows.
+        let how = if key.contains('\u{16}') {
+            "; Ctrl+V did not paste it here, so paste with a right click"
+        } else {
+            ""
+        };
         anyhow::ensure!(
             key.len() <= 512 && key.bytes().all(|b| b.is_ascii_graphic()),
             "that does not look like a Zernio key: it should be one line of letters, digits and \
-             signs, with no spaces"
+             signs, with no spaces{how}"
         );
         Ok(Key(Zeroizing::new(key.to_string())))
     }

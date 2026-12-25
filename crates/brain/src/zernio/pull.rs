@@ -177,7 +177,8 @@ pub(super) struct Cut {
     pub busy: bool,
     /// Zernio could not be reached: every other post would wait out the client's limit too.
     pub unreached: bool,
-    /// Zernio refused analytics to this key (401, 402 or 403): the plan or key may not have them.
+    /// Zernio refused analytics to the key (a 401 that is the key's, a 402 or a 403): the plan or
+    /// key may not have them.
     pub refused: Option<u16>,
 }
 
@@ -193,6 +194,11 @@ pub(crate) fn posts_in<'r>(rows: impl IntoIterator<Item = &'r Row>) -> usize {
         .map(|r| r.item)
         .collect::<BTreeSet<_>>()
         .len()
+}
+
+/// What to do about a 401 that is an account's login and not the key.
+fn reconnect(which: &str) -> String {
+    format!("Reconnect {which} in Zernio, then pull again")
 }
 
 pub(crate) fn pull(ask: &Ask) -> anyhow::Result<Pulled> {
@@ -320,13 +326,11 @@ pub(crate) fn pull(ask: &Ask) -> anyhow::Result<Pulled> {
                         Ok(_) => "Zernio did not have them ready".into(),
                     },
                     todo: match &other {
-                        Err(Error::Status { status: 401, .. }) => {
-                            "Reconnect that account in Zernio, then pull again"
-                        }
+                        Err(Error::Status { status: 401, .. }) => reconnect("that account"),
                         Err(Error::Status { status: 403, .. }) => {
-                            "Look in Zernio at that account and at what your key may read"
+                            "Look in Zernio at that account and at what your key may read".into()
                         }
-                        _ => "Pull again later",
+                        _ => "Pull again later".into(),
                     },
                 });
                 continue;
@@ -405,7 +409,23 @@ pub(crate) fn pull(ask: &Ask) -> anyhow::Result<Pulled> {
                     cut.unreached = true;
                     Ok(Some(Answer::Quota(String::new())))
                 }
-                // This key or plan has no analytics: every other post would be refused too.
+                // One account's login: this post alone is not read, and the ones after it are asked.
+                Err(
+                    ref e @ Error::Status {
+                        status: 401,
+                        key: false,
+                        ..
+                    },
+                ) => {
+                    // Zernio does not say which account of a post it means.
+                    let which = if item.platforms.len() > 1 {
+                        "one of its accounts"
+                    } else {
+                        "that account"
+                    };
+                    Err(format!("{}. {}.", hide(&e.to_string()), reconnect(which)))
+                }
+                // The key or plan has no analytics: every other post would be refused too.
                 Err(Error::Status {
                     status: status @ 401..=403,
                     ..

@@ -171,13 +171,17 @@ fn the_summary_counts_posts_not_rows() {
 
 #[test]
 fn a_refused_analytics_plan_stops_asking() {
-    for status in [401, 402, 403] {
-        refused_once(status);
-    }
+    let plan = r#"{"error":"Analytics add-on required"}"#;
+    refused_once(402, plan);
+    refused_once(403, plan);
+    // Of the 401s, only the key's own is so for every post.
+    refused_once(
+        401,
+        r#"{"error":"Unknown key","code":"invalid_credentials"}"#,
+    );
 }
 
-fn refused_once(status: u16) {
-    let refused = r#"{"error":"Analytics add-on required"}"#;
+fn refused_once(status: u16, refused: &str) {
     let t = fake().on("/analytics?postId=p1", status, refused);
     let p = run(&t, &chosen());
     assert!(

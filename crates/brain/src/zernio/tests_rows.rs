@@ -321,6 +321,32 @@ fn a_row_that_failed_is_not_paid_for_by_another_rows_gain() {
 }
 
 #[test]
+fn a_post_on_two_accounts_of_one_platform_counts_a_row_for_each() {
+    let post = r#"{"_id":"q7","content":"On two","status":"published","scheduledFor":"2026-12-16T09:00:00.000Z",
+        "platforms":[{"platform":"instagram","status":"published","accountId":"acc_ig"},
+                     {"platform":"instagram","status":"published","accountId":"acc_other"}]}"#;
+    let numbers = |first: &str, second: &str| {
+        format!(
+            r#"{{"postId":"q7","platformAnalytics":[
+              {{"platform":"instagram","syncStatus":"synced","accountId":"acc_ig","analytics":{{{first}}}}},
+              {{"platform":"instagram","syncStatus":"synced","accountId":"acc_other","analytics":{{{second}}}}}]}}"#
+        )
+    };
+    let ticked: Vec<String> = vec!["acc_ig".into(), "acc_other".into()];
+    let pulled = |body: &str| run(&only(post).on("/analytics?postId=q7", 200, body), &ticked);
+    let (one, two) = (r#""likes":1"#, r#""likes":1,"views":2"#);
+    let vault = tempfile::tempdir().unwrap();
+    let first = pulled(&numbers(two, one));
+    assert_eq!(first.rows.len(), 2, "{:?}", first.rows);
+    save(vault.path(), &first).unwrap();
+    // As many in all, and one account's row has fewer.
+    let second = pulled(&numbers(one, two));
+    assert_eq!((first.read, second.read), (3, 3));
+    let saved = save(vault.path(), &second).unwrap();
+    assert!(matches!(saved, Saved::KeptFuller), "{saved:?}");
+}
+
+#[test]
 fn a_note_with_a_total_alone_is_judged_by_it() {
     // As a brain before this one wrote it: the total, and its own hash of what it wrote.
     let old = |vault: &std::path::Path, read: usize| {

@@ -183,7 +183,7 @@ pub(super) struct Unlisted {
     pub name: String,
     pub why: String,
     /// What the person can do about it.
-    pub todo: &'static str,
+    pub todo: String,
 }
 
 fn unlisted_parts(u: &Unlisted) -> Vec<Part> {

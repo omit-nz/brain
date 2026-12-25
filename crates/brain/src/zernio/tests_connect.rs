@@ -346,3 +346,17 @@ fn a_choice_that_cannot_be_read_says_what_is_kept() {
         assert_eq!(s.kept.borrow().as_deref(), Some(before.as_str()));
     }
 }
+
+#[test]
+fn a_ctrl_v_that_did_not_paste_says_how_to() {
+    // What a console that leaves Ctrl+V to brain sends: the one control character, no paste.
+    let hint = "paste with a right click";
+    for (typed, told) in [("\u{16}\n", true), ("two words\n", false)] {
+        let (_dir, dirs) = home();
+        let (r, _) = connect_with(&dirs, &fake(), &FakeSecrets::default(), typed);
+        let e = format!("{:#}", r.unwrap_err());
+        assert!(e.contains("does not look like a Zernio key"), "{e}");
+        assert_eq!(e.contains(hint), told, "{e}");
+        assert!(e.contains("Nothing was kept"), "{e}");
+    }
+}

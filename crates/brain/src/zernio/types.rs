@@ -124,7 +124,8 @@ pub(crate) struct ExternalPost {
     pub content: Option<String>,
     #[serde(rename = "publishedAt")]
     pub published_at: Option<String>,
-    /// When a YouTube Premiere or live airs, null once it has: `publishedAt` is then its upload.
+    /// When a YouTube Premiere or live airs, null once it has. Until then `publishedAt` holds when
+    /// it was uploaded, and after that when it aired.
     #[serde(rename = "upcomingStartAt")]
     pub airs_at: Option<String>,
     /// Instagram's own word: FEED, REELS, STORY and such.
