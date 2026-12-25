@@ -14,6 +14,7 @@ pub mod screen;
 pub mod secret;
 pub mod service;
 pub mod shared_memory;
+pub mod throwaway;
 
 /// Whether this computer's GPU can run the cross-encoder on Core ML: a Mac with Apple silicon.
 pub const SUPPORTS_COREML: bool = cfg!(all(target_os = "macos", target_arch = "aarch64"));

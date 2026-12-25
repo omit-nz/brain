@@ -33,6 +33,9 @@ import threading
 from datetime import datetime, timedelta, timezone
 
 HERE = pathlib.Path(__file__).resolve().parent
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(HERE))
+import throwaway  # noqa: E402
 
 ANA_READ = "2026-12-06T04:44:29Z"
 ASKS = [
@@ -80,16 +83,11 @@ class Brain:
 
     def __init__(self, binary, root, me="replay"):
         self.binary = binary
-        user = root / "user"
-        user.mkdir(parents=True)
         self.vault = root / "vault"
-        self.vault.mkdir()
+        self.vault.mkdir(parents=True)
         self.home = root / "home"
         self.data = self.home / "data"
-        keep = {k: v for k, v in os.environ.items() if not k.startswith(("BRAIN", "ORT_", "LL_"))}
-        self.env = {**keep, "HOME": str(user), "USERPROFILE": str(user),
-                    "BRAIN_HOME": str(self.home), "BRAIN_LAUNCHCTL": str(user / "no-launchctl"),
-                    "BRAIN_OPEN": str(user / "no-open")}
+        self.env = throwaway.env(self.home, root / "user")
         self.ok(None, "init", "--me", me, "--vault", str(self.vault))
         self.ok(None, "usage", "off")
 

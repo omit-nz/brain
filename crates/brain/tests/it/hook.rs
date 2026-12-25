@@ -478,7 +478,7 @@ fn the_idle_watch_a_join_names_leaves_the_hooks_hearing_the_room() {
         .unwrap()
         .to_string();
     post_as(&h, "squads", "agent-b", "woke the idle watch");
-    let woke = std::process::Command::new("sh")
+    let woke = crate::confined("sh".as_ref(), h.user.path())
         .args(["-c", &command])
         .env("BRAIN_HOME", h.home.path())
         .output()

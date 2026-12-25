@@ -17,6 +17,9 @@ import tempfile
 from datetime import datetime, timedelta, timezone
 
 HERE = pathlib.Path(__file__).resolve().parent
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(HERE))
+import throwaway  # noqa: E402
 SCRIPT = HERE / "slips-replay.py"
 BINARY = str(pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else HERE.parent / "target/debug/brain")
              .resolve())
@@ -62,8 +65,7 @@ with tempfile.TemporaryDirectory() as tmp:
     home = root / "brain-home"
     vault = root / "vault"
     vault.mkdir()
-    env = {**scratch_env(user), "BRAIN_HOME": str(home),
-           "BRAIN_LAUNCHCTL": str(user / "no-launchctl"), "BRAIN_OPEN": str(user / "no-open")}
+    env = throwaway.env(home, user)
 
     def brain(now, *args):
         clock = ["--now", stamp(now)] if now else []

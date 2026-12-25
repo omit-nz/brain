@@ -1465,6 +1465,48 @@ fn confined_isolates_external_binaries() {
     }
 }
 
+/// A live check's brain is confined as a test's is, by one file: whatever `confined` sets or takes
+/// away, `scripts/throwaway.py` does too, and no other script points brain at a home of its own
+/// making.
+#[test]
+fn every_live_check_starts_brain_in_the_one_throwaway_home() {
+    let main = fs::read_to_string(root().join("crates/brain/tests/it/main.rs")).unwrap();
+    let confined = main.split("fn confined").nth(1).expect("fn confined");
+    let body = confined.split("\n}\n").next().unwrap();
+    let shared = fs::read_to_string(root().join("scripts/throwaway.py")).unwrap();
+    let names: Vec<_> = body
+        .split('"')
+        .filter(|s| s.contains('_') || *s == "HOME" || *s == "USERPROFILE")
+        .filter(|s| s.chars().all(|c| c.is_ascii_uppercase() || c == '_'))
+        .collect();
+    assert!(names.len() > 10, "{names:?}");
+    for name in names {
+        let held = if name.starts_with("LL_") { "LL_" } else { name };
+        assert!(shared.contains(&format!("\"{held}\"")), "{name}");
+    }
+
+    let own_home = |text: &str| {
+        ["\"BRAIN_HOME\":", "\"BRAIN_HOME\"] =", "BRAIN_HOME="]
+            .iter()
+            .any(|set| text.contains(set))
+    };
+    let mut starts = 0;
+    for entry in fs::read_dir(root().join("scripts")).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_string_lossy().to_string();
+        let script = name.ends_with(".py") || name.ends_with(".sh");
+        if !script || name.contains(".test.") || name == "throwaway.py" {
+            continue;
+        }
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(!own_home(&text), "{name} makes its own throwaway home");
+        starts += usize::from(text.contains("throwaway."));
+    }
+    assert_eq!(starts, 6, "the scripts that start brain");
+    assert!(own_home("env[\"BRAIN_HOME\"] = str(home)"));
+    assert!(own_home("HOME=\"$work\" BRAIN_HOME=\"$work/brain\" brain"));
+}
+
 /// The pages under `root` beyond the crates' sources: every Markdown file under `docs` at any
 /// depth (specs and plans are read on review), each shared file under `processes`, each crate's
 /// `CLAUDE.md` and `CONTEXT.md`, and every file under a crate's test fixtures.

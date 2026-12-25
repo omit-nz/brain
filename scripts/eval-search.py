@@ -50,6 +50,10 @@ import tarfile
 import tempfile
 import urllib.request
 
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import throwaway  # noqa: E402
+
 TOP = 5
 ASKED = 10
 # As many review rows as the `due` tool's reply lists; `due --json` prints them all.
@@ -71,10 +75,9 @@ def run(binary, env, *args):
 
 
 def scratch_env(home):
-    """The environment with nothing of the installed brain in it, and `home` as its brain home."""
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("BRAIN", "ORT_"))}
-    env["BRAIN_HOME"] = str(home)
-    return env
+    """The environment with nothing of the installed brain in it, `home` as its brain home and an
+    empty home folder beside it."""
+    return throwaway.env(home, home.parent / "user")
 
 
 def release(version, candidate, into):

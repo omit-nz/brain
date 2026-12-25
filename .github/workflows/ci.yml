@@ -290,6 +290,7 @@ jobs:
       - run: sh scripts/postinstall.test.sh
       - run: bash scripts/fetch-ort.test.sh
       - run: bash scripts/fetch-models.test.sh
+      - run: python3 -I scripts/throwaway.test.py
       - run: python3 -I scripts/windows-runtime.test.py
       - run: bash scripts/ci-queue.test.sh
       - run: sh scripts/changed.test.sh

@@ -1,0 +1,105 @@
+#!/usr/bin/env python3
+"""The throwaway home every live check starts brain in, and the check that refuses the real one.
+
+    scripts/throwaway.py <brain home> <user home> <command> [<argument>...]
+
+A script in Python calls `env` for the environment to start brain with; one in shell runs brain
+through this file. Either way brain gets a home folder, store and client config of its own, no
+launchd, no window and no app of whoever runs it: what `confined` in crates/brain/tests/it/main.rs
+gives the tests. Nothing starts when a folder it is given is the person's own.
+
+The check is here, and not only in brain, because a live check may start a released brain. A debug
+build looks again for itself (crates/brain-platform/src/throwaway.rs), by the folders named in MARK.
+"""
+
+import os
+import pathlib
+import sys
+
+# The folders of whoever runs the check, one a line, their home first.
+MARK = "BRAIN_TEST_REAL"
+# What a Claude Code or a Codex running the check would hand on.
+CLIENTS = ("CODEX_HOME", "CLAUDE_CONFIG_DIR")
+DROPPED = CLIENTS + ("CLAUDE_CODE_SESSION_ID", "XDG_CONFIG_HOME", "XDG_DATA_HOME")
+
+
+def real():
+    """The home of whoever runs this, then the folders their brain and their clients keep."""
+    if os.environ.get(MARK):
+        return [pathlib.Path(p) for p in os.environ[MARK].split("\n")]
+    home = pathlib.Path.home()
+
+    def named(name, otherwise):
+        return pathlib.Path(os.environ.get(name) or home / otherwise)
+
+    if sys.platform == "darwin":
+        stores = [home / "Library/Application Support/nz.omit.brain"]
+    elif os.name == "nt":
+        stores = [named("LOCALAPPDATA", "AppData/Local") / "omit/brain",
+                  named("APPDATA", "AppData/Roaming") / "omit/brain"]
+    else:
+        stores = [named("XDG_DATA_HOME", ".local/share") / "brain",
+                  named("XDG_CONFIG_HOME", ".config") / "brain"]
+    if os.environ.get("BRAIN_HOME"):
+        own = pathlib.Path(os.environ["BRAIN_HOME"])
+        stores += [own / "data", own / "config"]
+    return [home, *stores, named("CODEX_HOME", ".codex"), named("CLAUDE_CONFIG_DIR", ".claude")]
+
+
+def refusal(env):
+    """Why brain must not start with `env`, or None."""
+    home, *kept = [p.resolve() for p in real()]
+
+    def inside(path):
+        path = pathlib.Path(path).resolve()
+        return any(path == k or k in path.parents for k in kept)
+
+    for name in ("HOME", "USERPROFILE"):
+        if not env.get(name) or pathlib.Path(env[name]).resolve() == home:
+            return f"{name} would be your own home folder: set {name} to an empty temporary folder"
+    own = env.get("BRAIN_HOME")
+    if not own or any(inside(p) for p in (own, pathlib.Path(own, "data"), pathlib.Path(own, "config"))):
+        return "brain would open your own store: set BRAIN_HOME to an empty temporary folder"
+    for name in CLIENTS:
+        if env.get(name) and inside(env[name]):
+            return f"{name} is your own client's config: unset it, or set it to an empty temporary folder"
+    return None
+
+
+def check(env):
+    """`env`, or an exit that says what to set."""
+    why = refusal(env)
+    if why:
+        sys.exit(f"refusing to start brain in a live check: {why}")
+    return env
+
+
+def settings(brain_home, user):
+    """What makes a brain a throwaway one, over any environment."""
+    user = pathlib.Path(user)
+    return {
+        MARK: "\n".join(str(p) for p in real()),
+        "HOME": str(user),
+        "USERPROFILE": str(user),
+        "BRAIN_HOME": str(brain_home),
+        "BRAIN_LAUNCHCTL": str(user / "no-launchctl"),
+        "BRAIN_OPEN": str(user / "no-open"),
+        "BRAIN_AGY": str(user / "no-agy"),
+        "BRAIN_OSASCRIPT": str(user / "no-osascript"),
+        "BRAIN_TEST_DIALOG": "",
+    }
+
+
+def env(brain_home, user):
+    """The environment to start brain with, checked. `user` is made when it is not there."""
+    kept = {k: v for k, v in os.environ.items()
+            if not k.startswith(("BRAIN", "ORT_", "LL_")) and k not in DROPPED}
+    made = check({**kept, **settings(brain_home, user)})
+    pathlib.Path(user).mkdir(parents=True, exist_ok=True)
+    return made
+
+
+if __name__ == "__main__":
+    if len(sys.argv) < 4:
+        sys.exit("usage: throwaway.py <brain home> <user home> <command> [<argument>...]")
+    os.execvpe(sys.argv[3], sys.argv[3:], env(sys.argv[1], sys.argv[2]))

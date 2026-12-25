@@ -18,7 +18,6 @@ bytes before and after.
 
 import argparse
 import hashlib
-import os
 import queue
 import random
 import resource
@@ -30,6 +29,10 @@ import tempfile
 import threading
 import time
 from pathlib import Path
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import throwaway  # noqa: E402
 
 ROOM = "wake"
 READER = "reader"
@@ -44,19 +47,9 @@ def digest(path):
 
 
 def scratch_env(root):
-    user = root / "user"
     vault = root / "vault"
-    for d in (user, vault):
-        d.mkdir(parents=True)
-    env = dict(os.environ)
-    env.update(
-        HOME=str(user),
-        BRAIN_HOME=str(root / "brain-home"),
-        BRAIN_LAUNCHCTL=str(root / "no-launchctl"),
-        BRAIN_OPEN=str(root / "no-open"),
-    )
-    env.pop("ORT_DYLIB_PATH", None)
-    return env, vault
+    vault.mkdir(parents=True)
+    return throwaway.env(root / "brain-home", root / "user"), vault
 
 
 def watcher_command(brain, mode):

@@ -739,3 +739,15 @@ fn records_come_in_rowid_order() {
 fn accept(idx: &Index, vault: &Vault, folder: &str) -> anyhow::Result<()> {
     idx.accept_floor(vault, folder, &idx.floor_file(vault, folder)?)
 }
+
+/// ll-core keeps what it downloads in the home folder when neither is set, so a test that loads a
+/// model would write there.
+#[test]
+fn a_model_a_test_loads_is_kept_out_of_the_home_folder() {
+    for name in ["LL_MODELS_DIR", "LL_ORT_DIR"] {
+        assert!(
+            std::env::var_os(name).is_some_and(|dir| !dir.is_empty()),
+            "{name} is not set: run the tests with cargo, which reads .cargo/config.toml"
+        );
+    }
+}

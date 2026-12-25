@@ -6,11 +6,13 @@ Usage: scripts/push-wake.py [--brain PATH] [--idle SECONDS] [--posts N]
 
 It sets up a throwaway brain from the given build (the debug build unless named), writes brain's
 Claude Code plugin with `brain connect claude-code` against a stub `claude`, and starts real
-interactive Claude Code sessions (haiku) in a pty it owns. Each session loads only that plugin and
-the branch build's MCP server: the installed brain plugin is turned off and no other MCP server is
-read, and the scratch BRAIN_HOME rides in each session's environment so the monitor it starts
-reads the scratch brain. The live data folder and the installed daemon are never opened; the
-LaunchAgent plist is checked unchanged before and after.
+interactive Claude Code sessions (haiku) in a pty it owns. Each session has the throwaway brain's
+home folder as its own, so it loads only that plugin and the branch build's MCP server, and neither
+it nor the monitor it starts reads or writes anything of the person's: no Claude Code setting,
+transcript, brain or daemon. The LaunchAgent plist is checked unchanged before and after.
+
+A Claude Code with an empty home is signed in to nothing, so the run needs CLAUDE_CODE_OAUTH_TOKEN,
+which `claude setup-token` prints, and starts nothing without it.
 
 Bars, each printed, any miss failing the run:
 - zero assistant records over the idle window, and the listener alive at its end;
@@ -37,6 +39,10 @@ import threading
 import time
 from pathlib import Path
 
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import throwaway  # noqa: E402
+
 ROOM = "wake"
 NAME = "tester"
 PLIST = Path.home() / "Library/LaunchAgents/nz.omit.brain.plist"
@@ -53,29 +59,23 @@ def fail(why):
 
 
 class Brain:
-    """A throwaway brain: its own HOME for brain, BRAIN_HOME and stubbed launchctl and open."""
+    """A throwaway brain, and the home folder it and each Claude Code session run in."""
 
     def __init__(self, root, build):
         self.root = root
         self.user = root / "user"
         self.vault = root / "vault"
         self.home = root / "brain-home"
-        for d in (self.user, self.vault):
-            d.mkdir(parents=True)
-        self.extra = {
-            "BRAIN_HOME": str(self.home),
-            "BRAIN_LAUNCHCTL": str(root / "no-launchctl"),
-            "BRAIN_OPEN": str(root / "no-open"),
-        }
+        self.vault.mkdir(parents=True)
+        self.base = throwaway.env(self.home, self.user)
+        # A Claude Code new to a home asks for a theme before anything else.
+        (self.user / ".claude.json").write_text(json.dumps({"hasCompletedOnboarding": True}))
         self.exe = self.home / "data/bin/brain-current/brain"
         self.exe.parent.mkdir(parents=True)
         shutil.copy2(build, self.exe)
 
     def env(self, **more):
-        env = dict(os.environ, HOME=str(self.user), **self.extra, **more)
-        env.pop("ORT_DYLIB_PATH", None)
-        env.pop("CLAUDE_CODE_SESSION_ID", None)
-        return env
+        return dict(self.base, **more)
 
     def run(self, *args, **more):
         return subprocess.run(
@@ -95,14 +95,14 @@ class Brain:
         if not (self.plugin / "monitors/monitors.json").exists():
             fail("connect wrote no monitor into the plugin")
         out = subprocess.run(["claude", "plugin", "validate", str(self.plugin)],
-                             capture_output=True, text=True)
+                             env=self.env(), capture_output=True, text=True)
         if "Validation passed" not in out.stdout + out.stderr:
             fail(f"claude plugin validate: {out.stdout}{out.stderr}")
         self.mcp = self.root / "mcp.json"
         self.mcp.write_text(json.dumps({"mcpServers": {"brain": {
             "command": str(self.exe),
             "args": ["mcp", "--door", "claude-code", "--as", NAME],
-            "env": {"HOME": str(self.user), **self.extra},
+            "env": throwaway.settings(self.home, self.user),
         }}}))
 
     def post(self, text):
@@ -119,12 +119,10 @@ class Session:
     def __init__(self, brain, work, prompt):
         self.brain = brain
         self.work = work
-        settings = json.dumps({"enabledPlugins": {"brain@brain": False}})
         argv = ["claude", "--model", "haiku", "--strict-mcp-config", "--mcp-config",
-                str(brain.mcp), "--settings", settings, "--plugin-dir", str(brain.plugin),
+                str(brain.mcp), "--plugin-dir", str(brain.plugin),
                 "--allowedTools", "Bash(sleep:*)", "--", prompt]
-        env = dict(os.environ, **brain.extra)
-        env.pop("CLAUDE_CODE_SESSION_ID", None)
+        env = brain.env()
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
             os.chdir(work)
@@ -166,12 +164,9 @@ class Session:
             pass
 
 
-def config_dir():
-    return Path(os.environ.get("CLAUDE_CONFIG_DIR", Path.home() / ".claude"))
-
-
 def transcripts(work):
-    folder = config_dir() / "projects" / str(work.resolve()).replace("/", "-").replace(".", "-")
+    # `main` makes the work folder beside the sessions' home folder.
+    folder = work.parent / "user/.claude/projects" / str(work.resolve()).replace("/", "-").replace(".", "-")
     return sorted(folder.glob("*.jsonl")) if folder.exists() else []
 
 
@@ -248,6 +243,9 @@ def main():
     ap.add_argument("--idle", type=int, default=2400)
     ap.add_argument("--posts", type=int, default=10)
     a = ap.parse_args()
+    if not os.environ.get("CLAUDE_CODE_OAUTH_TOKEN"):
+        sys.exit("refusing to start: set CLAUDE_CODE_OAUTH_TOKEN (`claude setup-token` prints one), so "
+                 "the sessions sign in from a throwaway home and not from your own")
     before = digest(PLIST)
     root = Path(tempfile.mkdtemp(prefix="push-wake-"))
     brain = Brain(root, Path(a.brain))
@@ -359,7 +357,7 @@ def main():
         idle_turns(transcript)
         first.type("Ask me, with AskUserQuestion, whether to go on. Wait for my answer.")
         state = wait_for(lambda: next((s.get("status") for s in json.loads(subprocess.run(
-            ["claude", "agents", "--json"], capture_output=True, text=True).stdout or "[]")
+            ["claude", "agents", "--json"], env=brain.env(), capture_output=True, text=True).stdout or "[]")
             if s.get("cwd") == str(work.resolve()) and s.get("status") == "waiting"), None),
             120, 3)
         print(f"waiting on the person: claude agents says {state!r}")

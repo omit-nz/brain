@@ -36,6 +36,10 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import throwaway  # noqa: E402
+
 DEFAULT_SEED = 20261211
 DEFAULT_MAX_LOAD_RATIO = 0.65
 DEFAULT_MAX_REL_REGRESSION = 0.15
@@ -261,8 +265,7 @@ def make_isolated_env(
     tmp_dir.mkdir(parents=True, exist_ok=True)
     env = {
         "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
-        "HOME": str(fake_home),
-        "BRAIN_HOME": str(brain_home),
+        **throwaway.settings(brain_home, fake_home),
         "BRAIN_LAUNCHCTL": "/usr/bin/false",
         "XDG_CONFIG_HOME": str(fake_home / ".config"),
         "XDG_DATA_HOME": str(fake_home / ".local" / "share"),
@@ -273,7 +276,7 @@ def make_isolated_env(
         env["ORT_DYLIB_PATH"] = os.environ["ORT_DYLIB_PATH"]
     if extra:
         env.update(extra)
-    return env
+    return throwaway.check(env)
 
 
 def maxrss_to_mb(ru_maxrss: int) -> float:
@@ -1421,8 +1424,9 @@ def run_benchmark(
     if is_noisy_load(load_start, max_load_ratio):
         noisy_reasons.append(f"start load_ratio={load_start['load_ratio']} > {max_load_ratio}")
 
-    ver_env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin")}
-    ver_out = subprocess.check_output([str(brain_bin), "--version"], text=True, env=ver_env).strip()
+    with tempfile.TemporaryDirectory(prefix="brain-perf-version-") as tmp:
+        ver_env = make_isolated_env(Path(tmp) / "brain_home", Path(tmp) / "home")
+        ver_out = subprocess.check_output([str(brain_bin), "--version"], text=True, env=ver_env).strip()
     meta = {
         "schema_version": SCHEMA_VERSION,
         "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S%z"),

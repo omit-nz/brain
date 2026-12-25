@@ -44,6 +44,7 @@ mod setup;
 mod setup_window;
 mod share;
 mod slips;
+mod throwaway;
 mod tls;
 mod tutorial;
 mod update;
@@ -102,6 +103,16 @@ pub(crate) fn built() -> PathBuf {
 pub(crate) fn confined(program: &Path, user: &Path) -> std::process::Command {
     let mut c = std::process::Command::new(program);
     c.env("HOME", user)
+        // Whose folders brain refuses to run in.
+        .env(
+            brain_platform::throwaway::MARK,
+            brain_platform::throwaway::real(),
+        )
+        // Where the store is on Linux when a test takes BRAIN_HOME away.
+        .env_remove("XDG_DATA_HOME")
+        .env_remove("XDG_CONFIG_HOME")
+        // The tests' own runtime folder, from .cargo/config.toml, is not one an install has.
+        .env_remove("LL_ORT_DIR")
         // Codex's own folder wins over HOME, so a developer's would take the block a connect writes.
         .env_remove("CODEX_HOME")
         // Nor the seat of a Claude Code that is running the tests: an id is tied to its folder.
