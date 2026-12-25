@@ -15,7 +15,7 @@ pub fn replace(program: &Path, args: &[OsString]) -> io::Error {
 
 /// `replace`, with `envs` added to the environment `program` inherits.
 pub fn replace_with(program: &Path, args: &[OsString], envs: &[(&str, OsString)]) -> io::Error {
-    let mut command = Command::new(program);
+    let mut command = Command::new(full(program));
     command
         .args(args)
         .envs(envs.iter().map(|(key, value)| (key, value)));
@@ -121,10 +121,21 @@ fn system_folders() -> Vec<PathBuf> {
     vec![PathBuf::from(root).join("System32")]
 }
 
+/// `program` as given, which every start here takes as a full path: the system would look a bare
+/// name up on the PATH, the current folder included where an entry says so.
+pub(crate) fn full(program: &Path) -> &Path {
+    assert!(
+        program.is_absolute(),
+        "not a full path: {}",
+        program.display()
+    );
+    program
+}
+
 /// A command for `program`, a full path, which may be a script: what it runs by name is looked
 /// for in the full-path folders of `PATH` alone.
 pub fn command(program: &Path) -> Command {
-    let mut command = Command::new(program);
+    let mut command = Command::new(full(program));
     command.envs(child_env());
     command
 }
@@ -259,6 +270,12 @@ mod tool_tests {
         let agy = dir.path().join("agy");
         let found = on_path(agy.as_os_str(), &path, ALL, Path::is_file);
         assert_eq!(found, Some(dir.path().join("agy.cmd")));
+    }
+
+    #[test]
+    #[should_panic(expected = "not a full path")]
+    fn a_bare_name_is_not_started() {
+        command(Path::new("curl"));
     }
 
     #[cfg(unix)]
