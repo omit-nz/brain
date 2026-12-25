@@ -62,15 +62,17 @@ fn owed_sql() -> String {
 /// The oldest wake owed after the one `after` names, '' for the first. Read it again just before
 /// each post, so what was undone meanwhile is not posted.
 pub fn next(work: &Work, after: &str) -> rusqlite::Result<Option<Wake>> {
-    work.conn.query_row(
-        &format!(
-            "SELECT id, kind, room, at, node, owner, blocker FROM ({}) WHERE holds AND id > ?1 ORDER BY id LIMIT 1",
-            owed_sql()
-        ),
-        [after],
-        wake,
-    )
-    .optional()
+    work.conn
+        .query_row(
+            &format!(
+                "SELECT id, kind, room, at, node, owner, blocker FROM ({})
+              WHERE holds AND id > ?1 ORDER BY id LIMIT 1",
+                owed_sql()
+            ),
+            [after],
+            wake,
+        )
+        .optional()
 }
 
 fn wake(r: &Row) -> rusqlite::Result<Wake> {

@@ -49,6 +49,18 @@ node is still blocked, and `open` and `show` say `follow-up not scheduled`. `unb
 take the post back. It opens "For" and the owner, so a copy also goes to the room that owner reads.
 When `open` says it is not scheduled, `unblock` and `block` again to be asked.
 
+When the blocking node is finished, by `done` or by an answer, the owner of yours gets one post in
+the follow-up room: `For sam: work:<yours> is free because work:<the blocker> is done.` The follow-up
+is taken back. When the blocker is dropped, or its target date or due date passes while yours is
+still blocked on it, the owner gets one post that says so, and yours stays blocked with its
+follow-up. A date already past when you blocked is not told. If both dates pass between two looks,
+that is one post.
+
+The daemon makes these posts, within about 30 seconds. With none running, each is kept and posted
+when one next starts. One that cannot be posted, such as in a room that cannot be written, is said
+once in the daemon's log and tried again at each look. A post that is no longer true when the daemon
+looks, because of an `undo` or because your node has moved on, is not made.
+
 `brain room scheduled` lists the held posts and why any is not posted, and `brain room cancel <id>`
 takes one back. Held posts are files in `room-scheduled` in the data folder. A release that does
 not know them leaves them there, and the next daemon that does posts the ones past due, marked late.

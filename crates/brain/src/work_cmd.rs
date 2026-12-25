@@ -24,7 +24,7 @@ use crate::out::terminal;
 use crate::room_guard::Guard;
 use crate::{push, room, scheduled};
 
-/// The author of the posts that nudge.
+/// The author of the posts about a node.
 pub(crate) const AUTHOR: &str = "brain work";
 
 #[derive(Subcommand)]

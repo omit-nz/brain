@@ -603,8 +603,10 @@ fn save_seen(
 }
 
 /// Every post in `room` whose file name dates it at or after `from`, in posting order, read: a
-/// window of a busy room without reading its older posts.
+/// window of a busy room without reading its older posts. The room can be a name kept on disk, so
+/// it is checked here, before anything is read by it.
 pub(crate) fn posts_since(vault: &Vault, room: &str, from: Timestamp) -> anyhow::Result<Vec<Post>> {
+    check_room(room)?;
     let from = from.strftime("%Y%m%dT%H%M%SZ").to_string();
     Ok(post_names(vault, room)?
         .into_iter()
@@ -772,6 +774,23 @@ mod tests {
     }
 
     const EIGHT: &str = "2026-11-26T08:00:00Z";
+
+    #[test]
+    fn posts_since_reads_no_folder_that_is_not_a_room() {
+        let (dir, vault) = vault();
+        for note in [
+            "inbox/20260101T000000Z-a.md",
+            "rooms/r/20260101T000000Z-a.md",
+        ] {
+            create_new(dir.path(), Path::new(note), b"hello\n", Privacy::Normal).unwrap();
+        }
+        for name in ["../inbox", "", "Review"] {
+            let why = posts_since(&vault, name, Timestamp::UNIX_EPOCH)
+                .err()
+                .unwrap_or_else(|| panic!("{name:?} was read"));
+            assert!(why.to_string().contains("is not a room name"), "{why}");
+        }
+    }
 
     #[test]
     fn all_posts_reads_every_room() {
