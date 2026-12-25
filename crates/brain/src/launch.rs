@@ -24,7 +24,7 @@ const OLDER: &str = "brain is running an older release: restart brain";
 const NO_ENDPOINT: &str = if service::SUPPORTED {
     "brain is running but cannot be asked for its page; restart brain, and if that does not help its log says why"
 } else {
-    "brain is running but cannot be asked for its page; restart brain, and if that does not help run `brain daemon` in a terminal, which prints why"
+    "brain is running but cannot be asked for its page; restart brain, and if that does not help stop it and run `brain daemon` in a terminal, which prints why"
 };
 
 /// How long a daemon not started here may go without a control endpoint, on every system: one just

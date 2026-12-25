@@ -25,7 +25,7 @@ const OLDER: &str = "brain is running an older release: restart brain";
 const NO_ENDPOINT: &str = if brain_platform::service::SUPPORTED {
     "brain is running but cannot be asked for its page; restart brain, and if that does not help its log says why"
 } else {
-    "brain is running but cannot be asked for its page; restart brain, and if that does not help run `brain daemon` in a terminal, which prints why"
+    "brain is running but cannot be asked for its page; restart brain, and if that does not help stop it and run `brain daemon` in a terminal, which prints why"
 };
 const NO_ANSWER: &str = "brain is running but did not answer; ask again";
 
@@ -560,8 +560,8 @@ fn brain_open_names_an_older_daemon() {
     );
 }
 
-/// A daemon whose endpoint could not start is no older release: a restart may not help, so its log
-/// is named.
+/// A daemon whose endpoint could not start is no older release: a restart may not help, so where
+/// to read why is said too.
 #[cfg(unix)]
 #[test]
 fn brain_open_does_not_call_a_daemon_with_no_endpoint_older() {
