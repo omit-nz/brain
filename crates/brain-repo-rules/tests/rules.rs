@@ -558,6 +558,13 @@ fn only_the_full_test_runs_set_the_thread_count() {
     .map(|(name, ..)| name)
     .collect();
     assert_eq!(missed, Vec::<&str>::new());
+    // Moved from a full run to a screen test step, it is still named twice.
+    let moved = planted(
+        &planted(&workflow, TEST_THREADS, "OTHER"),
+        x11,
+        &format!("{x11}        env:\n          {TEST_THREADS}: 8\n"),
+    );
+    assert!(only_full_runs_set_threads(&moved).is_err());
 }
 
 /// Fuzz targets are outside the workspace, so only a step of their own sees a change to the library
