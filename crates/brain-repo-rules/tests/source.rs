@@ -330,6 +330,35 @@ fn connection_openers(sources: &[Source]) -> Vec<String> {
         .collect()
 }
 
+/// A program named without its folders is looked up on the PATH, the current folder included
+/// where an entry says so. `brain_platform::process::tool` finds it instead.
+fn bare_programs(sources: &[Source]) -> Vec<String> {
+    let mut found = Vec::new();
+    for source in sources {
+        for (i, line) in source.text.lines().enumerate() {
+            let bare = line
+                .split("Command::new(\"")
+                .skip(1)
+                .any(|name| !name.starts_with('/'));
+            if bare {
+                found.push(format!("{}:{}", source.path, i + 1));
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn no_program_is_started_by_a_bare_name() {
+    let fixture = [src(
+        "brain",
+        "a.rs",
+        "Command::new(\"/bin/sh\")\nCommand::new(\"curl\")",
+    )];
+    assert_eq!(bare_programs(&fixture), ["a.rs:2"]);
+    assert_eq!(bare_programs(&repo_sources()), Vec::<String>::new());
+}
+
 #[test]
 fn one_connection_opener() {
     assert_eq!(connection_openers(&repo_sources()), Vec::<String>::new());
