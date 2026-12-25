@@ -226,7 +226,7 @@ impl InferHost {
         rerank_workers: usize,
         limits: Limits,
     ) -> anyhow::Result<InferHost> {
-        let server = Server::bind(data_dir)?;
+        let server = Server::bind(data_dir, ipc::INFER)?;
         let shared = Arc::new(Shared {
             embedder,
             reranker,
@@ -289,7 +289,7 @@ impl Drop for InferHost {
             self.shared.queued.notify_all();
         }
         // The acceptor is waiting for a client: be one, so it sees the stop.
-        let _ = ipc::connect(&self.data_dir, IO_TIMEOUT, IO_TIMEOUT);
+        let _ = ipc::connect(&self.data_dir, ipc::INFER, IO_TIMEOUT, IO_TIMEOUT);
         for thread in self.threads.drain(..) {
             let _ = thread.join();
         }
@@ -693,7 +693,7 @@ impl InferClient {
     }
 
     fn exchange(&self, bytes: &[u8]) -> Result<Response, Unreached> {
-        let mut stream = ipc::connect(&self.data_dir, CONNECT_TIMEOUT, IO_TIMEOUT)
+        let mut stream = ipc::connect(&self.data_dir, ipc::INFER, CONNECT_TIMEOUT, IO_TIMEOUT)
             .map_err(Unreached::Connect)?;
         ipc::write_frame(&mut stream, bytes).map_err(Unreached::Io)?;
         let frame = ipc::read_frame(&mut stream).map_err(Unreached::Io)?;
@@ -729,7 +729,7 @@ pub fn status(data_dir: &Path) -> Option<HostStatus> {
         proto: PROTO_VERSION,
     })
     .ok()?;
-    let mut stream = ipc::connect(data_dir, CONNECT_TIMEOUT, CONNECT_TIMEOUT).ok()?;
+    let mut stream = ipc::connect(data_dir, ipc::INFER, CONNECT_TIMEOUT, CONNECT_TIMEOUT).ok()?;
     ipc::write_frame(&mut stream, &request).ok()?;
     match serde_json::from_slice(&ipc::read_frame(&mut stream).ok()?).ok()? {
         Response::Status(status) => Some(status),
@@ -753,7 +753,7 @@ pub(crate) fn nearest(
         k,
     })
     .ok()?;
-    let mut stream = ipc::connect(data_dir, CONNECT_TIMEOUT, NEAREST_TIMEOUT).ok()?;
+    let mut stream = ipc::connect(data_dir, ipc::INFER, CONNECT_TIMEOUT, NEAREST_TIMEOUT).ok()?;
     ipc::write_frame(&mut stream, &request).ok()?;
     match serde_json::from_slice(&ipc::read_frame(&mut stream).ok()?).ok()? {
         Response::Nearest(near) => near,
@@ -876,7 +876,7 @@ mod tests {
     #[test]
     fn a_host_that_refuses_nearest_leaves_the_caller_to_scan() {
         let dir = tempfile::tempdir().unwrap();
-        let server = Server::bind(dir.path()).unwrap();
+        let server = Server::bind(dir.path(), ipc::INFER).unwrap();
         let host = thread::spawn(move || {
             let mut stream = server.accept().unwrap();
             ipc::read_frame(&mut stream).unwrap();

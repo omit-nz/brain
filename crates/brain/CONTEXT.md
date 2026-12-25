@@ -18,6 +18,8 @@ The setup window (`setup_window`): on Claude Desktop's door, before any config, 
 
 For a tool with no session start hook, `brain mcp` puts what a session starts with (`brain::brief`) ahead of the reply to the first tool call it answers once brain is set up (`Server::brief`). It gives none at door `claude_code`, nor as Antigravity's server while Antigravity's plugin is installed and not turned off (`plugin::installed_antigravity`), since those session start hooks give it; Codex is given it here, and again by its own `SessionStart` hook once the person trusts that.
 
+The daemon serves brain's pages to the person's own browser from its web host (`brain::web`). It starts the host and the control endpoint once, when it holds `daemon.lock`, so both are up before setup and while the notes folder is away. A host that cannot start leaves the daemon running with views off, and `brain status` says why in its text, not with `--json`, once the index holds the notes of the vault the config names; a control endpoint that cannot start stops the host too, since nobody could learn its port. With no session the host gives only its page files and `/session`, which spends a launch code for a session; every other route needs a live session, and sessions are in the daemon's memory alone. A launch code is good once, for a minute, and only the control endpoint gives one: `brain open` (`launch`) asks it for a launch file that holds a code and hands that file to the browser opener. On macOS `brain open` starts a daemon that is still down after two seconds.
+
 @../../processes/databases.md
 @../../processes/hours.md
 @../../processes/people.md
