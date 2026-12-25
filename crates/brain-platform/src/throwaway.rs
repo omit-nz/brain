@@ -35,6 +35,8 @@ pub fn real() -> String {
     {
         found.extend([dirs.data, dirs.config]);
     }
+    // Where Linux keeps them with no XDG folder named: theirs whatever this run was pointed at.
+    found.extend([".local/share/brain", ".config/brain"].map(|folder| home.join(folder)));
     for (name, folder) in CLIENTS {
         // The folder in the home is the person's whatever this run was pointed at.
         found.push(home.join(folder));

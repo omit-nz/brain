@@ -16,7 +16,7 @@ SCRIPT = HERE / "throwaway.py"
 STORE = {"darwin": "Library/Application Support/nz.omit.brain"}.get(sys.platform, ".local/share/brain")
 
 # Whoever runs this may have named folders of their own. The cases that need one set it.
-for name in ("CODEX_HOME", "CLAUDE_CONFIG_DIR"):
+for name in ("CODEX_HOME", "CLAUDE_CONFIG_DIR", "XDG_DATA_HOME", "XDG_CONFIG_HOME"):
     os.environ.pop(name, None)
 
 failed = 0
@@ -104,6 +104,15 @@ sys.exit(int(sys.argv[1]))
             check(f"with {name} naming another folder, the {which} one is refused",
                   bool(why) and name in why, str(why))
         del os.environ[name]
+    # macOS and Windows read no XDG folder.
+    if sys.platform != "darwin" and os.name != "nt":
+        for name, theirs in (("XDG_DATA_HOME", ".local/share"), ("XDG_CONFIG_HOME", ".config")):
+            os.environ[name] = str(root / "named")
+            for which, folder in (("default", person / theirs), ("named", root / "named")):
+                why = throwaway.refusal({**good, "BRAIN_HOME": str(folder / "brain")})
+                check(f"with {name} naming another folder, the {which} store is refused",
+                      bool(why) and "set BRAIN_HOME" in why, str(why))
+            del os.environ[name]
     why = throwaway.refusal({**good, "USERPROFILE": str(person)})
     check("the person's USERPROFILE is refused, whatever HOME is", bool(why) and "USERPROFILE" in why, str(why))
     for name in ("HOME", "BRAIN_HOME"):

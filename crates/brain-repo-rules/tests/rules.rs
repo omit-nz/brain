@@ -1551,6 +1551,56 @@ fn both_guards_protect_the_same_client_folders() {
     assert_ne!(clients_in(&renamed), CLIENTS);
 }
 
+/// The store folders `dirs` (dirs.rs) makes of its project identifiers that `script`
+/// (throwaway.py) or `guard` (throwaway.rs) does not name, each with the file it is missing from.
+fn stores_unnamed(dirs: &str, script: &str, guard: &str) -> Vec<String> {
+    let ids: Vec<_> = quoted(between(dirs, "ProjectDirs::from(", ")"), '"').collect();
+    let [qualifier, organization, application] = ids[..] else {
+        panic!("not three project identifiers: {ids:?}");
+    };
+    let linux = [".local/share/", ".config/"].map(|under| format!("{under}{application}"));
+    let windows = format!("{organization}/{application}");
+    let in_script = [
+        format!("Library/Application Support/{qualifier}.{organization}.{application}"),
+        format!("AppData/Local/{windows}"),
+        format!("AppData/Roaming/{windows}"),
+        windows,
+        application.to_string(),
+    ];
+    let listed = between(script, "if sys.platform == \"darwin\":", "stores = [");
+    let found = between(guard, "pub fn real()", "\n}\n");
+    let mut missing = Vec::new();
+    for (file, text, names) in [
+        ("throwaway.py", listed, [&in_script[..], &linux].concat()),
+        ("throwaway.rs", found, linux.to_vec()),
+    ] {
+        let there: Vec<_> = quoted(text, '"').collect();
+        missing.extend(
+            names
+                .iter()
+                .filter(|name| !there.contains(&name.as_str()))
+                .map(|name| format!("{file}: {name}")),
+        );
+    }
+    missing
+}
+
+/// Both guards spell the store's folders by hand, and brain makes them of its project identifiers,
+/// so a new identifier must reach both or a guard protects a folder brain no longer uses.
+#[test]
+fn both_guards_name_the_store_brain_keeps() {
+    let read = |path: &str| fs::read_to_string(root().join(path)).unwrap();
+    let dirs = read("crates/brain-platform/src/dirs.rs");
+    let script = read("scripts/throwaway.py");
+    let guard = read("crates/brain-platform/src/throwaway.rs");
+    assert_eq!(stores_unnamed(&dirs, &script, &guard), Vec::<String>::new());
+    for (id, names) in [("\"nz\"", 1), ("\"omit\"", 4), ("\"brain\"", 9)] {
+        let renamed = planted(&dirs, id, "\"other\"");
+        let missing = stores_unnamed(&renamed, &script, &guard);
+        assert_eq!(missing.len(), names, "{id}: {missing:?}");
+    }
+}
+
 /// Whether `text`, a script in shell or Python, sets `HOME` or `BRAIN_HOME` by name: a shell
 /// assignment or a keyword argument (`HOME=`), a key of a dict (`"HOME":`) or an item
 /// (`["HOME"] =`), in either quote.

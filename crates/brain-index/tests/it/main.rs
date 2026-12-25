@@ -754,5 +754,6 @@ fn a_model_a_test_loads_is_kept_out_of_the_home_folder() {
         }));
         assert!(!theirs(&dir), "{name} is {}", dir.display());
     }
-    assert!(theirs(&home.join(".learning-loop/models")));
+    // A folder that is not there: the models folder may be a link to somewhere else.
+    assert!(theirs(&home.join(".learning-loop/no-such-folder")));
 }

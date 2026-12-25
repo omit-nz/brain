@@ -46,6 +46,10 @@ impl Person {
 fn told_by(person: &Path, env: &[(&str, &Path)]) -> String {
     let dir = tempfile::tempdir().unwrap();
     let told = dir.path().join("told");
+    // Windows gives no app data folder that is not there.
+    for folder in ["AppData/Local", "AppData/Roaming"] {
+        fs::create_dir_all(person.join(folder)).unwrap();
+    }
     let out = crate::confined(&std::env::current_exe().unwrap(), person)
         .args(["throwaway::tells", "--exact", "--ignored"])
         .env_remove(MARK)
@@ -177,6 +181,26 @@ fn a_confined_brain_is_told_every_folder_to_refuse() {
         .iter()
         .chain(&clients)
     {
+        assert!(told.contains(&theirs.as_path()), "{theirs:?}: {told:?}");
+    }
+}
+
+/// A run pointed at other XDG folders leaves the store in the home the person's still.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_store_in_the_home_is_refused_whichever_one_the_run_names() {
+    let p = Person::new();
+    let named = p.own("named");
+    let told = told_by(
+        p.dir.path(),
+        &[("XDG_DATA_HOME", &named), ("XDG_CONFIG_HOME", &named)],
+    );
+    let told: Vec<_> = told.lines().map(Path::new).collect();
+    for theirs in [
+        p.own(".local/share/brain"),
+        p.own(".config/brain"),
+        named.join("brain"),
+    ] {
         assert!(told.contains(&theirs.as_path()), "{theirs:?}: {told:?}");
     }
 }

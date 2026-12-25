@@ -30,18 +30,17 @@ def real():
     if os.environ.get(MARK):
         return [pathlib.Path(p) for p in os.environ[MARK].split("\n")]
     home = pathlib.Path.home()
-
-    def named(name, otherwise):
-        return pathlib.Path(os.environ.get(name) or home / otherwise)
-
     if sys.platform == "darwin":
-        stores = [home / "Library/Application Support/nz.omit.brain"]
+        folders, variables, under = ["Library/Application Support/nz.omit.brain"], (), ""
     elif os.name == "nt":
-        stores = [named("LOCALAPPDATA", "AppData/Local") / "omit/brain",
-                  named("APPDATA", "AppData/Roaming") / "omit/brain"]
+        folders = ["AppData/Local/omit/brain", "AppData/Roaming/omit/brain"]
+        variables, under = ("LOCALAPPDATA", "APPDATA"), "omit/brain"
     else:
-        stores = [named("XDG_DATA_HOME", ".local/share") / "brain",
-                  named("XDG_CONFIG_HOME", ".config") / "brain"]
+        folders = [".local/share/brain", ".config/brain"]
+        variables, under = ("XDG_DATA_HOME", "XDG_CONFIG_HOME"), "brain"
+    # The folder in the home is the person's whatever this run was pointed at.
+    stores = [home / folder for folder in folders]
+    stores += [pathlib.Path(os.environ[name], under) for name in variables if os.environ.get(name)]
     if os.environ.get("BRAIN_HOME"):
         own = pathlib.Path(os.environ["BRAIN_HOME"])
         stores += [own / "data", own / "config"]
