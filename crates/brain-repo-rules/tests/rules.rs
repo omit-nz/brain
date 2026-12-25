@@ -951,6 +951,21 @@ fn ci_splits_the_linux_tests_and_loses_none() {
             "    needs: linux-build\n    continue-on-error: true\n",
         ),
         (
+            "a skipped verdict",
+            "      - name: Every Linux shard passed\n",
+            "      - name: Every Linux shard passed\n        if: false\n",
+        ),
+        (
+            "a verdict let fail",
+            "      - name: Every Linux shard passed\n",
+            "      - name: Every Linux shard passed\n        continue-on-error: true\n",
+        ),
+        (
+            "a verdict on another runner",
+            "    if: ${{ always() }}\n    runs-on: ubuntu-24.04\n",
+            "    if: ${{ always() }}\n    runs-on: macos-15\n",
+        ),
+        (
             "a second required name",
             "'lint (ubuntu-24.04)'",
             "'test (ubuntu-24.04)'",
@@ -966,6 +981,32 @@ fn ci_splits_the_linux_tests_and_loses_none() {
     .map(|(name, ..)| name)
     .collect();
     assert_eq!(missed, Vec::<&str>::new());
+}
+
+/// `rerun-unacquired.sh` leaves the check that waits for the shards out by its step's name. Under
+/// another name that check counts as a real failure, and a lost shard is never rerun.
+fn reruns_know_the_waiting_check(workflow: &str, script: &str) -> Result<(), String> {
+    let docs = YamlLoader::load_from_str(workflow).map_err(|e| e.to_string())?;
+    let name = docs[0]["jobs"]["linux"]["steps"][0]["name"]
+        .as_str()
+        .ok_or("the waiting check's step has no name")?;
+    if !script.contains(&format!("index(\"{name}\")")) {
+        return Err(format!("rerun-unacquired.sh does not look for `{name}`"));
+    }
+    Ok(())
+}
+
+#[test]
+fn reruns_find_the_waiting_check_by_its_step() {
+    let workflow = fs::read_to_string(root().join(".github/workflows/ci.yml")).unwrap();
+    let script = fs::read_to_string(root().join("scripts/rerun-unacquired.sh")).unwrap();
+    assert_eq!(reruns_know_the_waiting_check(&workflow, &script), Ok(()));
+    let from = "Every Linux shard passed";
+    let to = "All Linux shards passed";
+    let in_ci = planted(&workflow, from, to);
+    let in_script = planted(&script, from, to);
+    assert!(reruns_know_the_waiting_check(&in_ci, &script).is_err());
+    assert!(reruns_know_the_waiting_check(&workflow, &in_script).is_err());
 }
 
 /// A release is built from nothing: no cache a branch or an earlier run wrote reaches what ships.

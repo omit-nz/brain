@@ -59,7 +59,7 @@ Do not split it. Five macOS jobs run at once for the whole account, so three sha
 
 ## Risk
 
-- **The new `ci.yml` has not run on GitHub.** The build, the shards and the waiting check ran in the temporary workflow with the same commands. Not seen live: the check names from the `test` matrix's new `name`, the `lint` entry, and the model cache in `linux-build`. A wrong name would hold a pull request back, not let one through. The first draft will show it.
+- **The new `ci.yml` has run on GitHub on a draft only**, in [run 51733869898](https://github.com/omit-nz/brain/actions/runs/51733869898), and it passed. `test (ubuntu-24.04)` and `lint (ubuntu-24.04)` reported under those names, and `linux-build` restored the model cache. Not seen live: the macOS and Windows names from the `test` matrix's new `name`, which a draft leaves out. A wrong name would hold a pull request back, not let one through.
 - On a draft, `test (ubuntu-24.04)` can be green with `lint (ubuntu-24.04)` red. A ready pull request and the queue still stop: `pkg` is required and fails with any entry of the matrix.
 - `linux-build` has a compile cache of its own, which only `main` saves. Until the first push to `main` after this lands it builds from nothing, a few minutes more.
 - The archives are kept for one day. Rerunning only a failed shard later than that fails; rerun all jobs.
