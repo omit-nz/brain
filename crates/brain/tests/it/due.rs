@@ -124,20 +124,25 @@ fn a_note_gone_since_the_index_is_not_listed() {
     assert_eq!(due(&h), "Nothing of theirs is due.");
 }
 
-/// Silence would say nothing is open.
+/// Silence would say nothing is open, so the person is told. A model is not: a note brain cannot
+/// read may say `no-ai`.
 #[test]
-fn a_recent_note_that_cannot_be_read_is_counted() {
+fn a_recent_note_that_cannot_be_read_is_counted_to_the_person() {
     let h = built(&[("open.md", note(1, OPEN))]);
     std::fs::write(h.vault.path().join("open.md"), [0xff, 0xfe]).unwrap();
+    let person = |args: &[&str]| {
+        let mut c = h.command();
+        c.args(args).env("BRAIN_TEST_TERMINAL", "1");
+        String::from_utf8(c.output().unwrap().stdout).unwrap()
+    };
     assert_eq!(
-        due(&h),
-        "Nothing of theirs is due.\n1 recent note could not be read."
-    );
-    assert_eq!(
-        h.run(&["due"]),
+        person(&["due"]),
         "nothing of yours is due\n1 recent note could not be read.\n"
     );
-    assert_eq!(h.json(&["due", "--json"])["open_unread"], 1);
+    assert!(person(&["due", "--json"]).contains("\"open_unread\": 1"));
+    assert_eq!(due(&h), "Nothing of theirs is due.");
+    assert_eq!(h.run(&["due"]), "nothing of yours is due\n");
+    assert_eq!(h.json(&["due", "--json"])["open_unread"], 0);
 }
 
 #[test]

@@ -71,13 +71,24 @@ fn fold(name: &str) -> String {
 impl Index {
     /// The indexed note `target` names; an `Unresolved` error when it names none or several.
     pub fn resolve(&self, target: &str, today: jiff::civil::Date) -> anyhow::Result<Noted> {
-        if let Some(noted) = self.lookup(target)? {
+        self.resolve_without(target, today, &[])
+    }
+
+    /// `resolve` as though no note were at any path in `without`: neither taken nor listed.
+    pub fn resolve_without(
+        &self,
+        target: &str,
+        today: jiff::civil::Date,
+        without: &[String],
+    ) -> anyhow::Result<Noted> {
+        let found = self.lookup(target)?;
+        if let Some(noted) = found.filter(|noted| !without.contains(&noted.path)) {
             return Ok(noted);
         }
         let mut st = self
             .conn
             .prepare("SELECT path, title, path LIKE 'rooms/%' FROM known ORDER BY path")?;
-        let notes = st
+        let mut notes = st
             .query_map([], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
@@ -86,6 +97,7 @@ impl Index {
                 ))
             })?
             .collect::<Result<Vec<_>, _>>()?;
+        notes.retain(|(path, ..)| !without.contains(path));
         let wanted = fold(target);
         // Paths whose title is the name only once an old correction's label is off it.
         let mut labelled: HashSet<&str> = HashSet::new();

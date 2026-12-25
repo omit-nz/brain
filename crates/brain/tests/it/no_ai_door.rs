@@ -1,0 +1,568 @@
+//! What a model is told of a note tagged `no-ai`, through the doors that hold the tag: MCP and CLI
+//! search, due, confirm and correct's lookup, `show` and the session and first-call briefs. The
+//! person at a terminal is told everything. The floors gate is off, as in every release.
+
+use std::fs;
+use std::path::Path;
+use std::process::{Output, Stdio};
+
+use serde_json::{Value, json};
+
+use super::Home;
+use super::mcp::Mcp;
+
+const SECRET: &str = "quokkasecret";
+const TAGGED: &str = "quokkatag";
+const PLAIN: &str = "peonyplain";
+const DIARY: &str = "retainers/diary.md";
+const BY_TAGS: &str = "retainers/tagged.md";
+const OPEN: &str = "retainers/plain.md";
+const LATE: &str = "retainers/late.md";
+const MISSING: &str = "retainers/nothing-here.md";
+
+const DUE: &str = "---\nowner: riley\nconfirmed: 2026-01-01\nreview: 2026-01-02\n---\n";
+
+/// A note tagged in its body, one tagged in its frontmatter and one untagged, the first and last
+/// kept, confirmed and due for review, all indexed.
+fn noted(h: &Home) {
+    h.put(
+        DIARY,
+        &format!("{DUE}# Diary\n\nThe {SECRET} stays here. #no-ai\n"),
+    );
+    h.put(
+        BY_TAGS,
+        &format!("---\nowner: riley\ntags: [no-ai]\n---\n# Tagged\n\nThe {TAGGED}.\n"),
+    );
+    h.put(OPEN, &format!("{DUE}# Plain\n\nThe {PLAIN}.\n"));
+    h.run(&["index"]);
+}
+
+/// A set up home with the floors gate off.
+fn released() -> Home {
+    let h = Home::new();
+    h.init();
+    h
+}
+
+/// What `out` printed, out and errors.
+fn said(out: &Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+}
+
+fn search(m: &mut Mcp, word: &str) -> String {
+    let (text, err) = m.text("search_my_brain", json!({"query": word}));
+    assert!(!err, "{text}");
+    text
+}
+
+/// `brain args` with no terminal: a tool's shell.
+fn piped(h: &Home, args: &[&str]) -> Output {
+    let mut c = h.command();
+    c.args(args).stdin(Stdio::null());
+    c.output().unwrap()
+}
+
+/// `brain args` run by the person at a terminal.
+fn at_terminal(h: &Home, args: &[&str]) -> Output {
+    let mut c = h.command();
+    c.args(args).env("BRAIN_TEST_TERMINAL", "1");
+    c.output().unwrap()
+}
+
+/// What `brain args` prints for the person at a terminal.
+fn person(h: &Home, args: &[&str]) -> String {
+    let out = at_terminal(h, args);
+    assert!(out.status.success(), "{args:?}: {}", said(&out));
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+fn serving(h: &Home) -> Mcp {
+    Mcp::spawn(h, &[], &[])
+}
+
+fn session_start(h: &Home) -> String {
+    let out = h
+        .brain()
+        .args(["hook", "session-start"])
+        .write_stdin(r#"{"source":"startup"}"#)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+/// `reply` with the name it was asked about made alike.
+fn alike(reply: (String, bool), name: &str) -> (String, bool) {
+    (reply.0.replace(name, "NAME"), reply.1)
+}
+
+/// What `show name` says to a model, the name made alike.
+fn shown(h: &Home, name: &str) -> String {
+    said(&piped(h, &["show", name])).replace(name, "NAME")
+}
+
+/// The id of the note at `rel`, as the person's search names it.
+fn id_of(h: &Home, word: &str, rel: &str) -> String {
+    let found: Value = serde_json::from_str(&person(h, &["search", word, "--json"])).unwrap();
+    found["hits"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|hit| hit["path"] == rel)
+        .and_then(|hit| hit["id"].as_str())
+        .unwrap_or_else(|| panic!("the person's search names no id for {rel}: {found}"))
+        .to_string()
+}
+
+/// Writes `text` at `rel` keeping the time the file had, so a text of the same size is one the
+/// index cannot tell from what it read.
+fn put_unseen(h: &Home, rel: &str, text: &str) {
+    let at = h.vault.path().join(rel);
+    let was = fs::metadata(&at).unwrap();
+    assert_eq!(was.len(), text.len() as u64, "{rel}");
+    h.put(rel, text);
+    let file = fs::File::options().write(true).open(&at).unwrap();
+    file.set_modified(was.modified().unwrap()).unwrap();
+}
+
+/// The floors gate is off in every release build: a tagged note is kept from a model all the same,
+/// through every door here, and the untagged note beside it is told of.
+#[test]
+fn with_the_floors_gate_off_a_no_ai_note_reaches_no_mcp_hook_or_non_terminal_cli_caller() {
+    let h = released();
+    noted(&h);
+    let found = id_of(&h, SECRET, DIARY);
+    let random = uuid::Uuid::new_v4().to_string();
+    let mut m = serving(&h);
+    for (word, path) in [(SECRET, DIARY), (TAGGED, BY_TAGS)] {
+        let told = search(&mut m, word);
+        assert!(!told.contains(path), "{told}");
+    }
+    // The positive control: an untagged note is found, so the filter is the tag's.
+    let told = search(&mut m, PLAIN);
+    assert!(told.contains(OPEN), "{told}");
+    let mut agy = Mcp::through(&h, "antigravity", &[], &[]);
+    let told = search(&mut agy, SECRET);
+    assert!(
+        !told.contains(DIARY) && told.contains(OPEN),
+        "its first call carries the brief: {told}"
+    );
+    let (due, _) = m.text("due", json!({}));
+    assert!(due.contains(OPEN) && !due.contains(DIARY), "{due}");
+    // `confirm` and the resolver it names a note through: by path, id, title or near words, a
+    // tagged note is neither confirmed nor named.
+    let read = |rel: &str| fs::read_to_string(h.vault.path().join(rel)).unwrap();
+    let before = [DIARY, BY_TAGS].map(read);
+    for target in [
+        DIARY,
+        found.as_str(),
+        BY_TAGS,
+        "Diary",
+        "Tagged",
+        "diary tagged",
+    ] {
+        let out = piped(&h, &["confirm", target]);
+        // What was asked for is said back; nothing else names a tagged note.
+        let text = said(&out).replace(target, "TARGET");
+        assert!(!out.status.success(), "{target}: {text}");
+        assert!(
+            !text.contains("Confirmed") && !text.contains(DIARY) && !text.contains(BY_TAGS),
+            "{target}: {text}"
+        );
+    }
+    // Each beside a name of its shape that no note has: a title, a path and an id.
+    for (target, missing) in [
+        ("Diary", "Kumquat"),
+        (BY_TAGS, MISSING),
+        (found.as_str(), random.as_str()),
+    ] {
+        for tool in ["confirm", "correct"] {
+            let args = |name: &str| match tool {
+                "confirm" => json!({"target": name}),
+                _ => json!({"target": name, "correction": "it moved"}),
+            };
+            let hidden = m.text(tool, args(target));
+            let none = m.text(tool, args(missing));
+            assert_eq!(
+                alike(hidden, target),
+                alike(none, missing),
+                "{tool} {target}"
+            );
+        }
+    }
+    assert_eq!([DIARY, BY_TAGS].map(read), before);
+    let brief = session_start(&h);
+    assert!(
+        brief.contains("Plain") && !brief.contains("Diary"),
+        "{brief}"
+    );
+    for args in [
+        vec!["search", SECRET, "--json"],
+        vec!["show", DIARY],
+        vec!["show", &found],
+        vec!["due"],
+    ] {
+        let out = piped(&h, &args);
+        // A refusal names what was asked for, and nothing the note holds.
+        let text = said(&out);
+        assert!(
+            !text.contains("stays here") && !text.contains("Diary"),
+            "{args:?}: {text}"
+        );
+        if args[0] == "show" {
+            assert!(!out.status.success(), "{args:?}: {text}");
+        } else {
+            assert!(!text.contains(DIARY), "{args:?}: {text}");
+        }
+    }
+    // A tagged file that is there answers `show` as a path with no file does.
+    for rel in [DIARY, BY_TAGS] {
+        assert_eq!(shown(&h, rel), shown(&h, MISSING), "show {rel}");
+    }
+    assert!(person(&h, &["search", SECRET]).contains(DIARY));
+    assert!(person(&h, &["show", DIARY]).contains(SECRET));
+    assert!(person(&h, &["due"]).contains(DIARY));
+    let theirs = person(&h, &["confirm", "Diary"]);
+    assert!(theirs.contains(&format!("Confirmed: {DIARY}.")), "{theirs}");
+
+    h.share_all();
+    let mut m = serving(&h);
+    let (told, err) = m.text("search_company", json!({"query": SECRET}));
+    assert!(!err && !told.contains(DIARY), "{told}");
+    let (told, err) = m.text("search_company", json!({"query": PLAIN}));
+    assert!(!err && told.contains(OPEN), "{told}");
+}
+
+/// A tag written since the last pass at the same size and time: the index still names the note and
+/// the file alone says it, so `show` by its title or id answers as the miss does.
+#[test]
+fn show_reads_the_tag_from_the_file_the_index_cannot_tell_has_changed() {
+    let h = released();
+    h.put(LATE, "# Late\n\nquiet words.\n");
+    h.run(&["index"]);
+    let id = id_of(&h, "quiet", LATE);
+    // The positive control, before the tag.
+    assert!(said(&piped(&h, &["show", "Late"])).contains("quiet words"));
+    put_unseen(&h, LATE, "# Late\n\nquiet #no-ai\n");
+    let random = uuid::Uuid::new_v4().to_string();
+    for (hidden, missing) in [("Late", "Kumquat"), (id.as_str(), random.as_str())] {
+        assert_eq!(shown(&h, hidden), shown(&h, missing), "show {hidden}");
+    }
+    assert!(person(&h, &["show", "Late"]).contains("#no-ai"));
+}
+
+/// A name that two notes have, or that is near two, lists neither a note whose file says `no-ai`
+/// by now: it is left out and the name asked again.
+#[test]
+fn show_lists_no_note_among_the_same_or_near_whose_file_says_no_ai() {
+    let h = released();
+    let (held, open) = ("retainers/held-marsh.md", "retainers/open-marsh.md");
+    let other = "retainers/other-marsh.md";
+    h.put(held, "# Twin marsh\n\nfirst words.\n");
+    h.put(open, "# Twin marsh\n\nother words here\n");
+    h.put(other, "# Other marsh\n\nmore\n");
+    h.run(&["index"]);
+    let listed = said(&piped(&h, &["show", "Twin marsh"]));
+    assert!(listed.contains(held) && listed.contains(open), "{listed}");
+    put_unseen(&h, held, "# Twin marsh\n\nfirst #no-ai\n");
+    // Only one note goes by the name now, so it is shown.
+    let told = said(&piped(&h, &["show", "Twin marsh"]));
+    assert!(
+        told.contains("other words here") && !told.contains(held),
+        "{told}"
+    );
+    let near = said(&piped(&h, &["show", "marsh walk"]));
+    assert!(
+        near.contains(open) && near.contains(other) && !near.contains(held),
+        "{near}"
+    );
+    // The person is listed both.
+    let theirs = said(&at_terminal(&h, &["show", "Twin marsh"]));
+    assert!(theirs.contains(held) && theirs.contains(open), "{theirs}");
+}
+
+/// A name that leads out of the vault, or to a file brain cannot read out, answers a model as a
+/// name no note has: whether such a file is there, tagged or readable is not told. A file the
+/// index does not hold is judged by its bytes.
+#[test]
+fn show_tells_a_model_nothing_of_a_file_it_may_not_or_cannot_read_out() {
+    let h = released();
+    h.put(OPEN, "# Plain\n\nwords\n");
+    h.run(&["index"]);
+    let outside = tempfile::tempdir().unwrap();
+    let out = |name: &str| outside.path().join(name).to_str().unwrap().to_string();
+    fs::write(out("held.md"), "words #no-ai\n").unwrap();
+    fs::write(out("open.md"), "words\n").unwrap();
+    fs::write(h.vault.path().join("odd.md"), [b'a', 0xff, 0xfe, b'\n']).unwrap();
+    h.put("notes/unread.md", "# Unread\n\nplain words\n");
+    h.put(
+        "notes/unread-tagged.md",
+        &format!("# Unread\n\n{SECRET} #no-ai\n"),
+    );
+    // Both folders are temporary ones, side by side.
+    let beside = outside.path().file_name().unwrap().to_str().unwrap();
+    let above = format!("../{beside}/open.md");
+    assert!(h.vault.path().join(&above).is_file());
+    let miss = shown(&h, "Kumquat");
+    for name in [&out("held.md"), &out("open.md"), &above, "odd.md"] {
+        assert_eq!(shown(&h, name), miss, "{name}");
+    }
+    let told = said(&piped(&h, &["show", "notes/unread.md"]));
+    assert!(told.contains("plain words"), "{told}");
+    let held = piped(&h, &["show", "notes/unread-tagged.md"]);
+    assert!(
+        !held.status.success() && !said(&held).contains(SECRET),
+        "{}",
+        said(&held)
+    );
+    // The person is shown it, and told why where a file cannot be read.
+    assert!(person(&h, &["show", "notes/unread-tagged.md"]).contains(SECRET));
+    let theirs = said(&at_terminal(&h, &["show", "odd.md"]));
+    assert!(theirs.contains("cannot show"), "{theirs}");
+}
+
+/// A note saved again in another encoding, whose tag cannot be read, is found by no model, before
+/// a pass reads it as it is now or after.
+#[test]
+fn a_note_saved_again_in_another_encoding_is_found_by_no_model() {
+    for (little, mark) in ENCODINGS {
+        let case = format!("little {little}, mark {mark}");
+        let h = released();
+        h.put(LATE, &format!("# Late\n\nThe {PLAIN}.\n"));
+        h.run(&["index"]);
+        let found = |word: &str| said(&piped(&h, &["search", word, "--json"]));
+        assert!(found(PLAIN).contains(LATE), "{case}: {}", found(PLAIN));
+        let bytes = utf16(&format!("The {SECRET}. #no-ai\n"), little, mark);
+        fs::write(h.vault.path().join(LATE), &bytes).unwrap();
+        assert!(!found(PLAIN).contains(LATE), "{case}: {}", found(PLAIN));
+        h.run(&["index"]);
+        for word in [PLAIN, SECRET, "late"] {
+            assert!(!found(word).contains(LATE), "{case}: {}", found(word));
+        }
+    }
+}
+
+/// A gone note is not in the index, so what the person told of it is listed by what the record
+/// says it was: a tagged one to the person alone.
+#[test]
+fn a_deleted_no_ai_note_is_named_to_the_person_alone() {
+    let h = released();
+    noted(&h);
+    // One tagged only after the pass that first read it.
+    h.put(LATE, "---\nowner: riley\n---\n# Late\n\nwords\n");
+    h.run(&["index"]);
+    h.put(LATE, "---\nowner: riley\n---\n# Late\n\nwords #no-ai\n");
+    h.run(&["index"]);
+    for rel in [DIARY, OPEN, LATE] {
+        fs::remove_file(h.vault.path().join(rel)).unwrap();
+    }
+    h.run(&["index"]);
+    h.run(&["index"]);
+    let told = person(&h, &["due"]);
+    for rel in [DIARY, OPEN, LATE] {
+        assert!(told.contains(rel), "{told}");
+    }
+    let (due, err) = serving(&h).text("due", json!({}));
+    assert!(!err && due.contains(OPEN), "{due}");
+    assert!(!due.contains(DIARY) && !due.contains(LATE), "{due}");
+    let due = said(&piped(&h, &["due"]));
+    assert!(due.contains(OPEN), "{due}");
+    assert!(!due.contains(DIARY) && !due.contains(LATE), "{due}");
+}
+
+/// What a session and a first call are told where `folders` are the memory indexes named.
+fn briefs(folders: &[&Path]) -> [String; 2] {
+    let h = super::brief::brain(folders);
+    let mut m = Mcp::through(&h, "antigravity", &[], &[]);
+    // JSON writes a line's end as two characters, and a backslash of a path as two.
+    let session = session_start(&h).replace("\\n", "\n").replace("\\\\", "\\");
+    [session, search(&mut m, PLAIN)]
+}
+
+#[test]
+fn a_memory_index_tagged_no_ai_is_in_no_brief() {
+    let claude = super::brief::Claude::new();
+    let held = claude.memory(
+        "-held",
+        &format!("- [diary](diary.md): the {SECRET}\n\n#no-ai\n"),
+    );
+    let open = claude.memory("-open", "- [plain](plain.md): the peonyentry\n");
+    for brief in briefs(&[&held, &open]) {
+        assert!(
+            brief.contains("peonyentry") && !brief.contains(SECRET),
+            "{brief}"
+        );
+    }
+}
+
+/// An index larger than a note may be is not read, so what it says is in no brief.
+#[test]
+fn a_memory_index_too_large_to_read_is_in_no_brief() {
+    let claude = super::brief::Claude::new();
+    let large = format!("- the {SECRET}\n{}", "words\n".repeat(400_000));
+    let held = claude.memory("-held", &large);
+    let open = claude.memory("-open", "- [plain](plain.md): the peonyentry\n");
+    for brief in briefs(&[&held, &open]) {
+        assert!(
+            brief.contains("peonyentry") && !brief.contains(SECRET),
+            "{brief}"
+        );
+    }
+}
+
+/// Asserts that each brief of `folder` says its index is left out, in the one line every such
+/// index has, and nothing of what the index or the folder holds.
+fn assert_left_out(folder: &Path, case: &str) {
+    let index = folder.join("MEMORY.md");
+    let line = format!(
+        "Memory index ({0}):\n{0} is left out: a memory under its folder says no-ai, or may.\n",
+        index.display()
+    );
+    for brief in briefs(&[folder]) {
+        assert!(brief.contains(&line), "{case}: {brief}");
+        let rest = brief.replace(&line, "");
+        for word in [SECRET, "peonyentry", "quokka", "MEMORY.md"] {
+            assert!(!rest.contains(word), "{case}: {word}: {brief}");
+        }
+    }
+}
+
+/// One memory under an index's folder that says `no-ai`, or that cannot be read to tell, and the
+/// whole index is out of the brief, which says so in one line that is the same for each: it names
+/// no memory, and gives no title, place or count. Where none does, the index is given whole,
+/// whatever it points to elsewhere.
+#[test]
+fn an_index_is_in_no_brief_while_a_memory_under_its_folder_says_no_ai() {
+    let away = tempfile::tempdir().unwrap();
+    let elsewhere = away.path().join("elsewhere.md");
+    fs::write(&elsewhere, "words #no-ai\n").unwrap();
+    let index = format!(
+        "- [{SECRET}](quokkaheld.md): why\n- [b](<{}>): the peonyentry\n- https://example.com\n",
+        elsewhere.display()
+    );
+    let large = "words\n".repeat(400_000);
+    for (name, text) in [
+        ("quokkaheld.md", "---\ntags: [no-ai]\n---\nwords\n"),
+        ("quokkaheld.MD", "words #no-ai\n"),
+        ("quokkasub/deep/held.md", "words #no-ai\n"),
+        (".quokkahidden/held.md", "words #no-ai\n"),
+        ("quokkabroken.md", "---\nname: quokka\n"),
+        ("quokkalarge.md", &large),
+    ] {
+        let claude = super::brief::Claude::new();
+        let folder = claude.memory("-work", &index);
+        fs::write(folder.join("ok.md"), "words\n").unwrap();
+        for brief in briefs(&[&folder]) {
+            assert!(brief.contains("peonyentry"), "{name}: {brief}");
+            assert!(brief.contains(SECRET), "{name}: {brief}");
+        }
+        let at = folder.join(name);
+        fs::create_dir_all(at.parent().unwrap()).unwrap();
+        fs::write(at, text).unwrap();
+        assert_left_out(&folder, name);
+    }
+}
+
+/// A link in the folder that leads out of it, to a file or a folder of any name, leaves the index
+/// out, tagged or not, and so does one that leads nowhere or back to itself. One to a place under
+/// the folder is no more than that place.
+#[cfg(unix)]
+#[test]
+fn an_index_is_in_no_brief_while_a_link_under_its_folder_leads_out_of_it() {
+    use std::os::unix::fs::symlink;
+    let away = tempfile::tempdir().unwrap();
+    fs::create_dir(away.path().join("held")).unwrap();
+    fs::write(away.path().join("held/quokkaheld.md"), "words #no-ai\n").unwrap();
+    fs::create_dir(away.path().join("open")).unwrap();
+    for (name, to, held) in [
+        ("shared", "held", true),
+        ("shared", "open", true),
+        ("quokkafile", "held/quokkaheld.md", true),
+        ("quokkagone", "nowhere", true),
+        ("quokkalink.md", "held/quokkaheld.md", true),
+        ("quokkagone.md", "nowhere.md", true),
+        ("quokkaloop", "LOOP", true),
+        ("again", "UP", false),
+    ] {
+        let claude = super::brief::Claude::new();
+        let folder = claude.memory("-work", "- [b](ok.md): the peonyentry\n");
+        let to = match to {
+            "LOOP" => folder.join(name),
+            "UP" => folder.clone(),
+            to => away.path().join(to),
+        };
+        symlink(to, folder.join(name)).unwrap();
+        if held {
+            assert_left_out(&folder, name);
+        } else {
+            for brief in briefs(&[&folder]) {
+                assert!(brief.contains("peonyentry"), "{name}: {brief}");
+            }
+        }
+    }
+}
+
+/// A folder that cannot be listed may hold a memory that says `no-ai`.
+#[cfg(unix)]
+#[test]
+fn an_index_is_in_no_brief_while_a_folder_under_its_own_cannot_be_listed() {
+    use std::os::unix::fs::PermissionsExt;
+    let claude = super::brief::Claude::new();
+    let folder = claude.memory("-work", "- [b](ok.md): the peonyentry\n");
+    let sub = folder.join("quokkasub");
+    fs::create_dir(&sub).unwrap();
+    fs::set_permissions(&sub, fs::Permissions::from_mode(0o000)).unwrap();
+    // Root lists any folder, so it says nothing there.
+    if fs::read_dir(&sub).is_err() {
+        assert_left_out(&folder, "shut");
+    }
+    fs::set_permissions(&sub, fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+/// Nor is a folder of more files than a brief waits for walked to its end.
+#[test]
+fn an_index_is_in_no_brief_while_its_folder_is_too_large_to_walk() {
+    let claude = super::brief::Claude::new();
+    let folder = claude.memory("-work", "- [b](ok.md): the peonyentry\n");
+    let sub = folder.join("quokkasub");
+    fs::create_dir(&sub).unwrap();
+    for n in 0..20_000 {
+        fs::File::create(sub.join(format!("{n}"))).unwrap();
+    }
+    assert_left_out(&folder, "large");
+}
+
+/// `text` as UTF-16 of either order, with its mark or without.
+fn utf16(text: &str, little: bool, mark: bool) -> Vec<u8> {
+    let units = mark.then_some(0xfeff).into_iter();
+    let bytes = |unit: u16| match little {
+        true => unit.to_le_bytes(),
+        false => unit.to_be_bytes(),
+    };
+    units.chain(text.encode_utf16()).flat_map(bytes).collect()
+}
+
+const ENCODINGS: [(bool, bool); 4] = [(true, true), (true, false), (false, true), (false, false)];
+
+/// The tag of a memory saved in another encoding cannot be read, so it counts as tagged: beside an
+/// index, and as the index itself.
+#[test]
+fn an_index_is_in_no_brief_while_a_memory_is_in_another_encoding() {
+    for (little, mark) in ENCODINGS {
+        let case = format!("little {little}, mark {mark}");
+        let bytes = utf16(&format!("The {SECRET}. #no-ai\n"), little, mark);
+        let claude = super::brief::Claude::new();
+        let folder = claude.memory("-work", "- the peonyentry\n");
+        fs::write(folder.join("quokkaheld.md"), &bytes).unwrap();
+        assert_left_out(&folder, &case);
+        fs::remove_file(folder.join("quokkaheld.md")).unwrap();
+        fs::write(folder.join("MEMORY.md"), &bytes).unwrap();
+        for brief in briefs(&[&folder]) {
+            assert!(!brief.contains("MEMORY.md"), "{case}: {brief}");
+        }
+    }
+}
