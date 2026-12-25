@@ -6,7 +6,6 @@ use std::fs;
 use std::io::Read;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::Arc;
 
 use anyhow::{Context, anyhow, bail, ensure};
@@ -53,7 +52,8 @@ fn fetch(url: &str, to: &Path, sha256: &str) -> anyhow::Result<()> {
         return Ok(());
     }
     let part = to.with_extension(format!("part-{}", std::process::id()));
-    let status = Command::new("curl")
+    let status = brain_platform::process::tool("curl")
+        .context("running curl")?
         .args(["-fsSL", "--retry", "3", "-o"])
         .arg(&part)
         .arg(url)

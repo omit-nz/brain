@@ -25,6 +25,27 @@ pub(crate) fn install(h: &Home, name: &str, script: &str) -> PathBuf {
     program
 }
 
+/// An extension that is a script finds what it runs on the PATH brain gives it.
+#[test]
+fn what_an_extension_runs_is_not_looked_for_in_the_current_folder() {
+    let h = Home::new();
+    h.init();
+    install(&h, "echo", "#!/bin/sh\nhelper\n");
+    let cloned = tempfile::tempdir().unwrap();
+    let ran = cloned.path().join("ran");
+    super::connect::script(
+        &cloned.path().join("helper"),
+        &format!(": > '{}'", ran.display()),
+    );
+    h.brain()
+        .current_dir(cloned.path())
+        .env("PATH", ".")
+        .args(["echo"])
+        .output()
+        .unwrap();
+    assert!(!ran.exists());
+}
+
 #[test]
 fn an_installed_extension_gets_its_arguments_folders_and_name() {
     let h = Home::new();
