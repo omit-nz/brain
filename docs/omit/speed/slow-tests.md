@@ -33,7 +33,7 @@ These are few samples, two against one run of main, and runners differ a lot. ma
 
 ### Linux, 22 December 2026
 
-With this change at four threads, the count CI uses, two jobs took 9.6 and 11.2 min. Without it, three jobs of another workflow run took 14.7, 12.2 and 17.2. No ready run has measured Linux at four threads.
+With this change at four threads, the count CI uses, two jobs took 9.6 and 11.2 min. Without it, three jobs of another workflow run took 14.7, 12.2 and 17.2. No ready run has measured this change on Linux at four threads.
 
 ### Not what this change does: Linux at eight threads
 
