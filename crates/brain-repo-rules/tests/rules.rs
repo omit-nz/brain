@@ -338,65 +338,6 @@ fn every_copied_test_vector_is_named_in_notice() {
     }
 }
 
-/// The crates that compile the secret patterns, once in each run of brain that looks for a secret.
-const PATTERN_COMPILERS: [&str; 2] = ["regex-syntax", "regex-automata"];
-
-/// Whether the tests' build optimises every one of `PATTERN_COMPILERS`. Cargo's test profile takes
-/// dev's setting for a package unless it has its own for that package or inherits another profile.
-/// Only the root manifest is read, not a Cargo config file or a `CARGO_PROFILE_*` variable.
-fn compiles_patterns_fast(manifest: &toml::Table) -> Result<(), String> {
-    let profile = |name: &str| manifest.get("profile").and_then(|p| p.get(name));
-    if profile("test").and_then(|p| p.get("inherits")).is_some() {
-        return Err("profile.test does not inherit profile.dev".into());
-    }
-    for name in PATTERN_COMPILERS {
-        let set = |of: &str| {
-            profile(of)
-                .and_then(|p| p.get("package"))
-                .and_then(|p| p.get(name))
-                .and_then(|p| p.get("opt-level"))
-        };
-        let level = set("test")
-            .or_else(|| set("dev"))
-            .and_then(toml::Value::as_integer);
-        if level != Some(3) {
-            return Err(format!("{name} is built at {level:?}, not 3"));
-        }
-    }
-    Ok(())
-}
-
-/// Unoptimised, each run of brain that looks for a secret spends 0.4 s of processor time on them.
-#[test]
-fn the_tests_brain_compiles_its_patterns_fast() {
-    let manifest = fs::read_to_string(root().join("Cargo.toml")).unwrap();
-    assert_eq!(compiles_patterns_fast(&manifest.parse().unwrap()), Ok(()));
-    let unrelated = format!("{manifest}\n[profile.test]\nopt-level = 0\n");
-    assert_eq!(compiles_patterns_fast(&unrelated.parse().unwrap()), Ok(()));
-    let mut faults = vec![(
-        "a test profile that leaves dev",
-        format!("{manifest}\n[profile.test]\ninherits = \"release\"\n"),
-    )];
-    for name in PATTERN_COMPILERS {
-        let line = format!("[profile.dev.package.{name}]\n");
-        let level = format!("{line}opt-level = 3\n");
-        let zero = format!("{line}opt-level = 0\n");
-        faults.push((
-            name,
-            planted(&manifest, &line, "[profile.dev.package.other]\n"),
-        ));
-        faults.push((name, planted(&manifest, &level, &zero)));
-        let test = format!("{manifest}\n[profile.test.package.{name}]\nopt-level = 0\n");
-        faults.push((name, test));
-    }
-    let missed: Vec<&str> = faults
-        .iter()
-        .filter(|(_, fault)| compiles_patterns_fast(&fault.parse().unwrap()).is_ok())
-        .map(|(name, _)| *name)
-        .collect();
-    assert_eq!(missed, Vec::<&str>::new());
-}
-
 /// Fuzz targets are outside the workspace, so only a step of their own sees a change to the library
 /// that breaks one.
 #[test]

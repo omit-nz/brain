@@ -10,7 +10,7 @@ Every command that looks for a secret (`holds_secret`) compiles the secret patte
 
 `Cargo.toml`: the dev profile builds `regex-syntax` and `regex-automata` at `opt-level = 3`. One `brain memory run` went from 0.43 s to 0.07 s on a four-core Linux machine.
 
-That is all of it. Release builds and shipped code are not touched, no test was changed, dropped or skipped, and CI has the same jobs, thread counts and required checks. `the_tests_brain_compiles_its_patterns_fast` in `crates/brain-repo-rules/tests/rules.rs` holds the setting.
+That is all of it. The setting applies to every dev build, the tests' build among them, and release builds are not touched. No test was changed, dropped or skipped, and CI has the same jobs, thread counts and required checks. No test holds the setting: if someone removes it, the tests get slower and nothing passes that should fail.
 
 ## Numbers
 
@@ -48,7 +48,7 @@ Tests with tight wall clock limits would share processors. It also needed guard 
 
 ## The compile cache
 
-The compile cache key does not hash the root `Cargo.toml` (the workspace is virtual, and the cache action hashes member manifests and the lock file), so after the merge main's Rust caches are cleared once by hand, when nothing is in the merge queue, and the next run of main rebuilds them.
+The compile cache key does not hash the root `Cargo.toml` (the workspace is virtual, and the cache action hashes member manifests and the lock file), so main's run for the merge finds the unchanged key and saves nothing. After the merge main's Rust caches are therefore cleared by hand when nothing is in the merge queue, and main's last run is then run again, which saves them anew.
 
 ## Tried or weighed, and left out
 
@@ -67,4 +67,4 @@ The compile cache key does not hash the root `Cargo.toml` (the workspace is virt
 
 ## Vision
 
-Serves principle 4, make it work, then right, then fast: the features these tests prove were complete before this work, and it speeds up only the tests. It bends no principle, and the person has nothing new to do.
+Serves principle 4, make it work, then right, then fast: the features these tests prove were complete before this work, and it applies to every dev build, not to the tests alone, while release builds are not touched. It bends no principle, and the person has nothing new to do.
