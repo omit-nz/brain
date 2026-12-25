@@ -60,8 +60,9 @@ reqwest = { version = "0.13", default-features = false, features = ["blocking", 
 # CARGO_PROFILE_DEV_INCREMENTAL=true.
 incremental = false
 
-# A debug brain compiles the secret patterns (case-insensitive, over all of Unicode) once per run,
-# and unoptimised that is 0.4 s of processor time. The tests start brain thousands of times.
+# A command that looks for a secret (`holds_secret`) compiles the secret patterns, case-insensitive
+# and over all of Unicode, once per run. Unoptimised that is 0.4 s of processor time, and the tests
+# start such commands many times.
 [profile.dev.package.regex-syntax]
 opt-level = 3
 

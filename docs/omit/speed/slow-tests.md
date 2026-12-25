@@ -4,14 +4,14 @@ Branch `speed/slow-tests`, from `ci/drafts-linux-only`. 22 December 2026.
 
 ## Result
 
-- Linux: the two full test runs take 10.3 min instead of 14.7 (medians of three jobs each, in one workflow run). 4.4 min saved. Measured on 22 December 2026, before the later merges from main; not measured again since.
+- Linux: the two full test runs take 10.2 min instead of 14.7 (medians of three jobs each, in one workflow run). 4.4 min saved. Measured on 22 December 2026, before the later merges from main; not measured again since.
 - macOS: not measured. No macOS job of this work ever ran a step.
 - Windows: not measured with the settings on this branch. The one Windows job tried eight threads, which was worse, and that setting is not kept.
 - A whole pull request or queue run: no saving is shown yet. macOS and Windows finish last, and neither has a number.
 
 ## What was slow
 
-Every `brain` a test starts compiles the secret patterns once: case-insensitive, over all of Unicode. In a debug build the `regex-syntax` crate that does it was unoptimised. In a profile of `brain memory run` it was 99% of the instructions. The tests start brain thousands of times, so `follow` alone was 390 s of test time on Linux.
+Every command that looks for a secret (`holds_secret`) compiles the secret patterns once per run: case-insensitive, over all of Unicode. Other commands never compile them. In a debug build the `regex-syntax` crate that does it was unoptimised. In a profile of `brain memory run` it was 99% of the instructions. The tests start brain thousands of times, so `follow` alone was 390 s of test time on Linux.
 
 The second cause is waiting. On Linux at four threads the runner was about half busy.
 
@@ -23,7 +23,7 @@ The second cause is waiting. On Linux at four threads the runner was about half 
 
 No test was changed, dropped or skipped. No assertion was changed. No shipped code was changed.
 
-Tests: `the_tests_brain_compiles_its_patterns_fast` and `a_test_that_runs_alone_runs_alone_at_any_thread_count` in `crates/brain-repo-rules/tests/rules.rs`. Both failed before the change and pass after it. `the_room_removal_test_runs_alone`, added after review, fails when the room test's override loses its `threads-required` line.
+Tests: `the_tests_brain_compiles_its_patterns_fast` and `a_test_that_runs_alone_runs_alone_at_any_thread_count` in `crates/brain-repo-rules/tests/rules.rs`. Both failed before the change and pass after it. `the_room_removal_test_runs_alone`, added after review, fails when the room test's override loses its `threads-required` line. `only_the_full_test_runs_set_the_thread_count`, added after a second review, fails when the thread count is set anywhere in `ci.yml` but on the two full test runs.
 
 ## Numbers
 
@@ -33,10 +33,12 @@ Linux, measured on 22 December 2026, before the later merges from main. Before a
 
 | Job | Before | After |
 |---|---|---|
-| a | 7.8 + 6.9 = 14.7 | 5.7 + 4.6 = 10.3 |
+| a | 7.8 + 6.9 = 14.7 | 5.7 + 4.6 = 10.2 |
 | b | 6.5 + 5.7 = 12.2 | 6.1 + 5.4 = 11.4 |
 | c | 9.2 + 8.0 = 17.2 | 5.3 + 4.4 = 9.7 |
-| median | 14.7 | 10.3 |
+| median | 14.7 | 10.2 |
+
+The times are nextest's own, and each total was summed before rounding, so it can differ by 0.1 from the two figures beside it: job a after is 339.8 + 274.7 s, job b after 364.0 + 321.6 s. The 4.4 min saved is the difference of the two medians before rounding.
 
 Runners differ a lot, as the spread shows: the slowest after job is under a minute faster than the fastest before job.
 
@@ -69,7 +71,7 @@ Seconds in one baseline run on main, https://github.com/omit-nz/brain/actions/ru
 
 | Module | Linux | Windows | Where the time goes |
 |---|---|---|---|
-| `brain::it follow` | 387 | 328 | the patterns, compiled in every brain it starts |
+| `brain::it follow` | 387 | 328 | the patterns, compiled in each command it starts that looks for a secret |
 | `brain::it daemon` | 194 | 209 | quiet periods and retries, real waits |
 | `brain::it mcp` | 139 | 212 | real model runs and large replies |
 | `brain-index::it fold` | 76 | 244 | many databases built and synced; some 5 s lock waits |
