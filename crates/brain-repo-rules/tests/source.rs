@@ -330,18 +330,28 @@ fn connection_openers(sources: &[Source]) -> Vec<String> {
         .collect()
 }
 
+/// Where a program is started by a value rather than a literal full path. Each value is a full
+/// path by the time it gets there.
+const STARTS: &[(&str, &str)] = &[
+    ("crates/brain-platform/src/dialog.rs", "program"),
+    ("crates/brain-platform/src/editor.rs", "program"),
+    ("crates/brain-platform/src/process.rs", "program"),
+    ("crates/brain-platform/src/service.rs", "&self.program"),
+    ("crates/brain/src/cli.rs", "new"),
+    ("crates/brain/src/connect.rs", "&exe"),
+    ("crates/brain/src/connect.rs", "exe"),
+    ("crates/brain/src/mcp.rs", "exe"),
+];
+
 /// A program named without its folders is looked up on the PATH, the current folder included
 /// where an entry says so. `brain_platform::process::tool` finds it instead.
 fn bare_programs(sources: &[Source]) -> Vec<String> {
     let mut found = Vec::new();
     for source in sources {
-        for (i, line) in source.text.lines().enumerate() {
-            let bare = line
-                .split("Command::new(\"")
-                .skip(1)
-                .any(|name| !name.starts_with('/'));
-            if bare {
-                found.push(format!("{}:{}", source.path, i + 1));
+        for started in source.text.split("Command::new(").skip(1) {
+            let program = started.split(')').next().unwrap_or_default().trim();
+            if !program.starts_with("\"/") && !STARTS.contains(&(&source.path, program)) {
+                found.push(format!("{}: Command::new({program})", source.path));
             }
         }
     }
@@ -349,13 +359,19 @@ fn bare_programs(sources: &[Source]) -> Vec<String> {
 }
 
 #[test]
-fn no_program_is_started_by_a_bare_name() {
+fn a_program_is_started_by_a_full_path_only() {
     let fixture = [src(
         "brain",
         "a.rs",
-        "Command::new(\"/bin/sh\")\nCommand::new(\"curl\")",
+        "Command::new(\"/bin/sh\")\nCommand::new(program)\nCommand::new(\n    \"curl\")",
     )];
-    assert_eq!(bare_programs(&fixture), ["a.rs:2"]);
+    assert_eq!(
+        bare_programs(&fixture),
+        [
+            "a.rs: Command::new(program)",
+            "a.rs: Command::new(\"curl\")"
+        ]
+    );
     assert_eq!(bare_programs(&repo_sources()), Vec::<String>::new());
 }
 
