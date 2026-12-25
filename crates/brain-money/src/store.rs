@@ -187,8 +187,8 @@ impl Money {
         })
         .map_err(|e| {
             e.context(
-                "it is off here, but a daily copy still says on, and would turn it on again if \
-             restored; run this again to finish",
+                "it is off here, but a copy or kept store could not be checked or changed and may \
+                 still say on; run this again to finish",
             )
         })?;
         Ok(())
@@ -242,7 +242,10 @@ impl Money {
             Ok(true) => {}
         }
         if let Err(e) = &copies {
-            not_done.push(format!("brain could not reach its daily copies ({e:#})"));
+            not_done.push(format!(
+                "a copy or kept store could not be checked or changed and may still hold \
+                 records ({e:#})"
+            ));
         }
         if copies.is_err() || log.is_err() {
             anyhow::bail!(

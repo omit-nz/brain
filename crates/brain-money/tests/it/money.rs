@@ -1033,13 +1033,15 @@ fn copies_that_cannot_be_reached_are_said() {
         .unwrap();
     let said = format!("{}", money.remove(Some("everyday")).unwrap_err());
     assert!(said.starts_with("5 records were removed here"), "{said}");
-    assert!(said.contains("could not reach its daily copies"), "{said}");
+    assert!(said.contains(COPY_MISSED), "{said}");
     assert!(said.contains("still in its live log"), "{said}");
 }
 
-/// What an off that cannot reach every copy says: off here, a copy still on, and the way to
-/// finish. One wording for money's off and the assistant's.
-const OFF_MISSED: &str = "it is off here, but a daily copy still says on, and would turn it on again if restored; run this again to finish";
+/// What an off or a removal that cannot reach every copy says of it: what is known, no more.
+const COPY_MISSED: &str = "a copy or kept store could not be checked or changed";
+/// What such an off says: off here, one that may still be on, and the way to finish. One wording
+/// for money's off and the assistant's.
+const OFF_MISSED: &str = "it is off here, but a copy or kept store could not be checked or changed and may still say on; run this again to finish";
 
 /// The assistant's off alone, with a copy that cannot be changed, says the same.
 #[test]
@@ -1052,6 +1054,56 @@ fn an_off_that_misses_a_copy_says_so() {
     let said = format!("{:#}", money.set_assistant(false).unwrap_err());
     assert!(said.starts_with(OFF_MISSED), "{said}");
     assert!(!money.assistant().unwrap());
+}
+
+/// Puts a link among the kept stores, which a scrub does not follow, and gives its path.
+#[cfg(unix)]
+fn link_among_the_kept(data: &Path) -> std::path::PathBuf {
+    let archive = data.join(files::LEGACY_ARCHIVE);
+    fs::create_dir(&archive).unwrap();
+    let link = archive.join("hours.db.1");
+    std::os::unix::fs::symlink(data, &link).unwrap();
+    link
+}
+
+/// A link among the kept stores is all that was not looked into: the off names it, turns the
+/// daily copy off, and does not say that a daily copy is on.
+#[cfg(unix)]
+#[test]
+fn an_off_that_meets_a_link_does_not_say_a_copy_is_on() {
+    let (data, money) = made();
+    money.set_assistant(true).unwrap();
+    let good = copy(data.path());
+    let link = link_among_the_kept(data.path());
+    let said = format!("{:#}", money.set_switch(false).unwrap_err());
+    assert_eq!(setting(&good, "money").as_deref(), Some("off"));
+    assert_eq!(setting(&good, "assistant").as_deref(), Some("off"));
+    assert!(said.contains(link.to_str().unwrap()), "{said}");
+    assert!(!said.contains("daily copy"), "{said}");
+    assert!(said.starts_with(OFF_MISSED), "{said}");
+}
+
+/// The same for a removal: the daily copy is emptied, and is not said to be out of reach.
+#[cfg(unix)]
+#[test]
+fn a_removal_that_meets_a_link_does_not_blame_the_daily_copies() {
+    let (data, money) = made();
+    let file = fixture("mapped-everyday.csv");
+    money
+        .import(&file, Some(everyday()), "everyday", NOW)
+        .unwrap();
+    let good = copy(data.path());
+    let link = link_among_the_kept(data.path());
+    let said = format!("{:#}", money.remove(Some("everyday")).unwrap_err());
+    let held: i64 = Connection::open(&good)
+        .unwrap()
+        .query_row("SELECT count(*) FROM money_transactions", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(held, 0);
+    assert!(said.starts_with("5 records were removed here"), "{said}");
+    assert!(said.contains(link.to_str().unwrap()), "{said}");
+    assert!(!said.contains("daily copies"), "{said}");
+    assert!(said.contains(COPY_MISSED), "{said}");
 }
 
 /// With money off, an import says so before anything about the file.
