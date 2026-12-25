@@ -1967,15 +1967,36 @@ fn attributes(text: &str) -> (String, &str) {
     }
 }
 
+/// Whether the last line of `text` that holds code ends an outer attribute.
+fn ends_in_attribute(text: &str) -> bool {
+    text.lines()
+        .rev()
+        .map(str::trim)
+        .find(|l| !l.is_empty() && !l.starts_with("//"))
+        .is_some_and(|l| {
+            let code = l.split("//").next().unwrap_or(l).trim_end();
+            l.starts_with("#[") || !l.starts_with("#!") && code.ends_with(")]")
+        })
+}
+
 /// Tests only the `team-sync` feature builds that `test(#sync*)` would miss. ci.yml runs that filter
 /// alone on a pull request's macOS and Windows, so one named otherwise would first run there in the
-/// queue.
+/// queue. Two shapes are refused whatever they hold: the feature named outside a `#[cfg(`, and that
+/// `#[cfg(` below another attribute of its item.
 fn unfiltered_sync_tests(files: &[(String, String)]) -> Vec<String> {
     let mut out = Vec::new();
     for (path, text) in files {
         let module = top_module(path);
         if module.is_some_and(|m| m.starts_with("sync")) {
             continue;
+        }
+        for (at, _) in text.match_indices("\"team-sync\"") {
+            let named_in = text[..at].rfind("cfg");
+            if named_in.is_some_and(|k| !text[..k].ends_with('[') || !text[k..].starts_with("cfg("))
+            {
+                let line = text[..at].lines().count();
+                out.push(format!("{path}:{line}: the feature outside a #[cfg("));
+            }
         }
         for (at, _) in text.match_indices("[cfg(") {
             let Some(end) = text[at..].find(")]").map(|k| at + k) else {
@@ -1991,11 +2012,29 @@ fn unfiltered_sync_tests(files: &[(String, String)]) -> Vec<String> {
                 .trim_start_matches("pub");
             let declared = item.trim_start().strip_prefix("mod ");
             let test = after.contains("test]")
+                || after.contains("test(")
                 || text[..at].ends_with("#!")
-                || text[..at.saturating_sub(1)].trim_end().ends_with("test]");
+                || ends_in_attribute(&text[..at.saturating_sub(1)]);
             let sync = module.is_none() && declared.is_some_and(|m| m.starts_with("sync"));
             if test || declared.is_some() && !sync {
                 out.push(format!("{path}: {}", item.lines().next().unwrap_or("")));
+            }
+        }
+    }
+    out
+}
+
+/// Targets only the `team-sync` feature builds. The filter reads a test's name, not its target's, so
+/// each is refused whatever it is called.
+fn sync_only_targets(manifest: &toml::Table) -> Vec<String> {
+    let mut out = Vec::new();
+    for kind in ["bin", "test", "example", "bench"] {
+        let targets = manifest.get(kind).and_then(|t| t.as_array());
+        for target in targets.into_iter().flatten() {
+            let needs = target.get("required-features").and_then(|f| f.as_array());
+            if needs.is_some_and(|f| f.iter().any(|f| f.as_str() == Some("team-sync"))) {
+                let name = target.get("name").and_then(|n| n.as_str());
+                out.push(format!("{kind} {}", name.unwrap_or("")));
             }
         }
     }
@@ -2017,6 +2056,11 @@ fn every_team_sync_test_is_named_sync() {
         .collect();
     assert!(files.iter().any(|(_, t)| t.contains("\"team-sync\"")));
     assert_eq!(unfiltered_sync_tests(&files), Vec::<String>::new());
+    let manifest = fs::read_to_string(root.join("crates/brain/Cargo.toml")).unwrap();
+    assert_eq!(
+        sync_only_targets(&manifest.parse().unwrap()),
+        Vec::<String>::new()
+    );
 }
 
 #[test]
@@ -2047,6 +2091,17 @@ fn a_team_sync_test_by_another_name_is_refused() {
         "tests/it/team.rs",
         "#![cfg(feature = \"team-sync\")]".into()
     ));
+    for text in [
+        format!("{gate}#[tokio::test(flavor = \"multi_thread\")]\nasync fn a() {{}}"),
+        format!("#[test]\n#[ignore]\n{gate}fn a() {{}}"),
+        format!("#[test]\n// why\n{gate}fn a() {{}}"),
+        format!("#[test] // why\n\n{gate}fn a() {{}}"),
+        format!("#[tokio::test(\n    flavor = \"multi_thread\"\n)]\n{gate}async fn a() {{}}"),
+        "#[cfg_attr(not(feature = \"team-sync\"), ignore)]\n#[test]\nfn a() {}".into(),
+        "#[test]\nfn a() {\n    if cfg!(feature = \"team-sync\") {}\n}".into(),
+    ] {
+        assert!(refused("tests/it/mcp.rs", text.clone()), "{text}");
+    }
 
     assert!(!refused(
         "src/main.rs",
@@ -2064,4 +2119,26 @@ fn a_team_sync_test_by_another_name_is_refused() {
         "tests/it/mcp.rs",
         "#[cfg(not(feature = \"team-sync\"))]\n#[test]\nfn a() {}".into()
     ));
+    assert!(!refused(
+        "src/main.rs",
+        format!("#![allow(dead_code)]\n{gate}mod sync;")
+    ));
+    assert!(!refused(
+        "tests/it/sync/actions.rs",
+        "#[test]\nfn a() {\n    if cfg!(feature = \"team-sync\") {}\n}".into()
+    ));
+}
+
+#[test]
+fn a_target_only_team_sync_builds_is_refused() {
+    let targets = |text: &str| sync_only_targets(&text.parse().unwrap());
+    assert_eq!(
+        targets("[[test]]\nname = \"sync\"\nrequired-features = [\"team-sync\"]"),
+        ["test sync"]
+    );
+    assert_eq!(
+        targets("[[bin]]\nname = \"b\"\nrequired-features = [\"x\", \"team-sync\"]"),
+        ["bin b"]
+    );
+    assert!(targets("[[test]]\nname = \"it\"\nrequired-features = [\"x\"]").is_empty());
 }

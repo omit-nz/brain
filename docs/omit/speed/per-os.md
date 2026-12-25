@@ -64,12 +64,12 @@ Example runs: [50907423035](https://github.com/omit-nz/brain/actions/runs/509074
 
 ## Tests
 
-- `scripts/ci-queue.test.sh` holds the exact line. It was red before the change, and refuses the faults planted on that line.
-- `every_team_sync_test_is_named_sync` in `brain-repo-rules` refuses a feature-only test the filter would miss. It was red on a planted module.
+- `scripts/ci-queue.test.sh` holds the exact line. It was red before the change, and refuses the faults planted on that line and on both test steps: a condition, or a line that goes on with the command.
+- `every_team_sync_test_is_named_sync` in `brain-repo-rules` refuses a feature-only test the filter would miss, and outright the feature named in `cfg!` or `cfg_attr`, a `#[cfg]` on it below another attribute, and a target that requires it. It was red on each planted shape.
 
 ## Vision
 
-Serves principle 4: the work is proven whole before it merges, and only then made faster. Bends none. A person has nothing new to do.
+Principle 4: a feature is complete and proven end to end before it is sped up. This speeds up the checks, not a feature, so it serves no principle directly and bends none. Every test still runs on every system in the merge queue, so what a feature is proven by stays the same. A person has nothing new to do.
 
 ## Limits
 

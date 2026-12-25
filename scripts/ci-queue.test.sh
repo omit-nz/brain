@@ -143,6 +143,17 @@ team_sync='      - run: cargo nextest run -p brain --locked --features team-sync
   || { echo "the team sync pass is not whole on Linux, in the queue and on main" >&2; exit 1; }
 [ "$(grep -cxF '      - run: cargo nextest run --workspace --locked' "$ci")" = 1 ] \
   || { echo "the default pass does not run every test on every system" >&2; exit 1; }
+# Each of those two steps holds its run line and an env block at most: a condition would skip it, and a
+# more indented line would go on with the command.
+if ! section jobs test | awk -v sync="$team_sync" '
+  /^ ? ? ? ? ? ?[^ ]/ {on = $0 == sync || $0 == "      - run: cargo nextest run --workspace --locked"; env = 0; steps += on; next}
+  !on || /^ *$/ {next}
+  /^        [^ ]/ {env = /^        env:( |$)/}
+  !env {print; more = 1}
+  END {exit steps != 2 || more}' >&2; then
+  echo "a nextest step of the test job holds more than its run line and an env block" >&2
+  exit 1
+fi
 
 # The title check needs a pull request's title, so it is that event's alone.
 grep -q "if: github.event_name == 'pull_request'" "$ci" || { echo "the title check is not held to pull_request" >&2; exit 1; }
@@ -182,6 +193,7 @@ if [ -z "${CI_YML:-}" ]; then
         run: cargo build --locked -p brain/' \
     's/^        run: bash scripts\/sign-macos.test.sh$/&\
       - run: cargo nextest run -p brain --locked --features team-sync/' \
+    '/^      - run: .*--features team-sync /{h;d;}; /^        run: bash scripts\/sign-macos.test.sh$/{p;x;}' \
     '/^          if lsbom /d' \
     '/^          grep -q .added by brain.pkg. /d' \
     's/^      meet: .*/      meet: false/' \
@@ -221,6 +233,18 @@ if [ -z "${CI_YML:-}" ]; then
     "/team-sync /s/matrix.os != 'ubuntu-24.04' \&\& //" \
     '/team-sync /s/#sync\*/#none*/' \
     's/^      - run: cargo nextest run --workspace --locked$/& -E "test(#sync*)"/' \
+    "s/^      - run: cargo nextest run --workspace --locked\$/&\\
+        if: matrix.os == 'ubuntu-24.04'/" \
+    's/^      - run: cargo nextest run --workspace --locked$/&\
+          -E "test(#sync*)"/' \
+    "s/^      - run: cargo nextest run -p brain --locked --features team-sync .*/&\\
+        if: matrix.os == 'ubuntu-24.04'/" \
+    's/^      - run: cargo nextest run -p brain --locked --features team-sync .*/&\
+          -E "test(#sync*)"/' \
+    "s/^      - run: cargo nextest run -p brain --locked --features team-sync .*/&\\
+        env:\\
+          A: b\\
+        \"if\": github.event_name == 'pull_request'/" \
     's/^    if: .*outputs.meet != .*/  extra_2:\
 &/' \
     '/^  meet:$/{n;d;}; s/^  wasm:$/  extra_2:\
@@ -268,6 +292,10 @@ defaults:\
     working-directory: macos-15/' \
     's/^  push:$/&\
     # main alone/' \
+    's/^      - run: cargo nextest run .*/&\
+        # why\
+        env:\
+          NEXTEST_TEST_THREADS: 8/' \
     's/^jobs:$/jobs: # all/' \
     's/^  wasm:$/  macos-15-lint:\
     runs-on: ubuntu-24.04\
