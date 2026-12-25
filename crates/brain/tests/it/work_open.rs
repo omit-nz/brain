@@ -791,6 +791,46 @@ fn a_node_no_longer_refused_is_said_again_when_it_next_is() {
     assert_eq!(refusals(), 2, "{}", d.stderr());
 }
 
+/// The move of a close cannot be stored for a while, then the close is refused, then again it
+/// cannot: each is said, and neither stands in for the other.
+#[test]
+fn a_failed_close_and_a_refused_one_are_each_said() {
+    let h = home();
+    let mut g = graph_of(&h);
+    let paper = step(g.conn(), "sam", "choose the paper");
+    let cover = step(g.conn(), "noor", "choose the cover");
+    let at = version(g.conn(), &paper);
+    verbs::link(g.conn(), me(), NOW, &paper, at, "serves", &cover).unwrap();
+    await_in(g.conn(), &cover, ROOM);
+    answer_in(&h, ROOM, &cover);
+    let fail = format!(
+        "CREATE TRIGGER disk BEFORE INSERT ON work_moves WHEN NEW.node = '{cover}'
+         BEGIN SELECT RAISE(ABORT, 'the disk is away'); END"
+    );
+    g.conn().execute_batch(&fail).unwrap();
+    let d = Daemon::start_at(&h, DAEMON, &[EVERY]);
+    let failures = || said(&d, "the disk is away");
+    let refusals = || {
+        said(
+            &d,
+            &format!("answers: {cover} stays open: {cover} cannot be done"),
+        )
+    };
+    until("the failure said", || failures() > 0, || d.stderr());
+    witness(&h, &mut g, &d);
+    assert_eq!((failures(), refusals()), (1, 0), "{}", d.stderr());
+    g.conn().execute_batch("DROP TRIGGER disk").unwrap();
+    until("the refusal said", || refusals() > 0, || d.stderr());
+    g.conn().execute_batch(&fail).unwrap();
+    until("the failure said again", || failures() > 1, || d.stderr());
+    g.conn().execute_batch("DROP TRIGGER disk").unwrap();
+    witness(&h, &mut g, &d);
+    // The refusal stood all along.
+    assert_eq!((failures(), refusals()), (2, 1), "{}", d.stderr());
+    finish(g.conn(), &paper, "adapter:shop:7");
+    wait_done(&mut g, &cover, &d);
+}
+
 /// The answer releases the step, and what would have asked again about it is taken back.
 #[test]
 fn an_answer_cancels_the_nudge_of_the_step_it_releases() {

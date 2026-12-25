@@ -1373,6 +1373,9 @@ fn post_scheduled(dirs: &Dirs, root: &Path, clock: &dyn Clock) -> Option<String>
 struct Said {
     /// Each node whose close was refused, and the state it was then in.
     refused: HashMap<String, String>,
+    /// Each node whose close could not be written, and why. It says nothing of a refusal, nor a
+    /// refusal of it.
+    failed: HashMap<String, String>,
     /// What the last sweep could not read.
     unread: HashSet<String>,
     /// Each wake that could not be posted, and why.
@@ -1390,14 +1393,24 @@ impl Said {
         shut: impl Fn(&str) -> bool,
     ) -> Vec<String> {
         let mut lines = Vec::new();
-        let mut refused = HashMap::new();
+        let (mut refused, mut failed) = (HashMap::new(), HashMap::new());
         for (node, close) in closes {
             let before = self.refused.remove(node);
+            let failure = self.failed.remove(node);
             match close {
                 Ok(_) => {}
                 // Someone else changed the node while its room was read; the next sweep reads anew.
                 Err(WriteError::Stale { .. }) => {
                     refused.extend(before.map(|state| (node.clone(), state)));
+                    failed.extend(failure.map(|why| (node.clone(), why)));
+                }
+                Err(WriteError::Failed(why)) => {
+                    refused.extend(before.map(|state| (node.clone(), state)));
+                    let why = format!("{why:#}");
+                    if failure.as_ref() != Some(&why) {
+                        lines.push(format!("{node} is not closed, and is tried again: {why}"));
+                    }
+                    failed.insert(node.clone(), why);
                 }
                 Err(why) => {
                     let now = state(node).or_else(|| before.clone()).unwrap_or_default();
@@ -1409,7 +1422,8 @@ impl Said {
             }
         }
         refused.extend(self.refused.drain().filter(|(node, _)| shut(node)));
-        self.refused = refused;
+        failed.extend(self.failed.drain().filter(|(node, _)| shut(node)));
+        (self.refused, self.failed) = (refused, failed);
         lines
     }
 }
@@ -1779,6 +1793,27 @@ mod tests {
         assert_eq!(told(&mut said, refusal()), REFUSED);
         assert_eq!(told(&mut said, stale()), NOTHING);
         assert_eq!(told(&mut said, refusal()), NOTHING);
+    }
+
+    #[test]
+    fn a_failure_and_a_refusal_are_kept_apart() {
+        let failure = || Err(WriteError::Failed(anyhow::anyhow!("the disk is away")));
+        const FAILED: [&str; 1] = ["n is not closed, and is tried again: the disk is away"];
+        let mut said = Said::default();
+        assert_eq!(told(&mut said, failure()), FAILED);
+        assert_eq!(told(&mut said, failure()), NOTHING);
+        // Stale tells nothing of either.
+        assert_eq!(told(&mut said, stale()), NOTHING);
+        assert_eq!(told(&mut said, failure()), NOTHING);
+        assert_eq!(told(&mut said, refusal()), REFUSED);
+        assert_eq!(told(&mut said, failure()), FAILED);
+        assert_eq!(told(&mut said, refusal()), NOTHING);
+        // Not tried by a sweep that read its room, both are over.
+        assert_eq!(told(&mut said, failure()), FAILED);
+        let over = said.closes(&[], |_| Some("locked".into()), |_| false);
+        assert_eq!(over, NOTHING);
+        assert_eq!(told(&mut said, failure()), FAILED);
+        assert_eq!(told(&mut said, refusal()), REFUSED);
     }
 
     #[test]
