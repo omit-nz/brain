@@ -317,3 +317,19 @@ fn a_reason_that_spells_a_node_id_owes_nothing() {
     g.drop_at(&other, NOW);
     assert_eq!(g.posted(DUE + 1), NONE);
 }
+
+#[test]
+fn a_dropped_or_late_blocker_owes_its_wake_in_the_vault_of_the_block() {
+    let mut g = graph();
+    g.work = g.work.in_vault("one".into());
+    let (_, decision) = g.waiting(NOW);
+    let (_, late_one) = g.waiting(NOW);
+    g.work = g.work.in_vault("two".into());
+    g.drop_at(&decision, NOW + 1);
+    let owed = g.owed(TARGET + 1);
+    let of = |by: &str| owed.iter().find(|w| w.text.contains(by)).unwrap();
+    assert!(of(&decision).text.contains("dropped"));
+    assert!(of(&late_one).text.contains("passed its date"));
+    assert_eq!((owed.len(), &*of(&decision).vault), (2, "one"));
+    assert_eq!(of(&late_one).vault, "one");
+}

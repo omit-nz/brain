@@ -926,6 +926,24 @@ fn an_undo_past_the_time_to_ask_again_names_the_node() {
     assert_eq!(held(&h), 0);
 }
 
+#[test]
+fn an_undo_in_another_vault_holds_no_post_and_says_why() {
+    let h = home();
+    let (step, decision) = waiting_on_decision(&h, "noor");
+    let done = change(&h, "done", &decision, &[]);
+    let path = h.vault.path().join(".brain");
+    let mark = fs::read_to_string(&path).unwrap();
+    let id = mark.split('"').nth(1).unwrap();
+    let other = mark.replace(id, "0194f000-0000-7000-8000-0000000000aa");
+    fs::write(&path, other).unwrap();
+    let out = run_at(&h, ME, NOW, &["undo", &done.batch]);
+    assert!(out.status.success(), "{out:?}");
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("it was blocked in another vault"), "{said}");
+    assert!(said.contains(&step), "{said}");
+    assert_eq!(held(&h), 0);
+}
+
 /// The one held post, by its id.
 fn held_id(h: &Home) -> String {
     let file = fs::read_dir(data(h).join("room-scheduled")).unwrap().next();
