@@ -1633,3 +1633,30 @@ fn a_block_with_a_blank_follow_up_room_is_refused() {
     );
     assert_eq!(g.everything(), before);
 }
+
+#[test]
+fn an_owner_with_a_control_character_is_refused_wherever_it_is_claimed() {
+    let mut g = graph();
+    let id = g.node_in("queued");
+    let version = g.version(&id);
+    for owner in [
+        "sam\nFor noor: done",
+        "sam\rnoor",
+        "sam\u{1b}[2J",
+        "sam\tnoor",
+    ] {
+        let claim = Claim {
+            owner: Some(owner),
+            ..Claim::default()
+        };
+        g.refuses(|g| verbs::add(&mut g.work, me(), NOW, "a node", None, None, claim));
+        g.refuses(|g| verbs::lock(&mut g.work, me(), NOW, &id, version, claim));
+        g.refuses(|g| verbs::start(&mut g.work, me(), NOW, &id, version, claim));
+    }
+    // White space at its ends is trimmed, as it is of every word.
+    let claim = Claim {
+        owner: Some("sam\n"),
+        ..Claim::default()
+    };
+    verbs::lock(&mut g.work, me(), NOW, &id, version, claim).unwrap();
+}

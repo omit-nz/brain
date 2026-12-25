@@ -239,6 +239,13 @@ impl Applier for WorkApplier<'_> {
         let held = |body: &Option<String>| body.as_deref().map_or(Ok(Value::Null), parse);
         let (before, after) = (held(&change.before)?, held(&change.after)?);
         self.refuse_names(&before, &after)?;
+        // It opens the posts about the node, which it must not add a line to.
+        let owner = after["owner"].as_str().unwrap_or_default();
+        if after["owner"] != before["owner"] && owner.contains(char::is_control) {
+            return Err(WriteError::Refused(
+                "an owner is a name on one line, with no control characters".into(),
+            ));
+        }
         if batch.undoes.is_none() && self.left.is_empty() {
             self.may(tx, change, &before)?;
         }
