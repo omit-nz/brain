@@ -278,7 +278,8 @@ fn read_shows_the_last_posts_newest_last_and_marks_none_seen() {
     let out = room(&h, T, &["read", "--last", "2"]);
     assert_eq!(titles(&out), ["B", "C"], "{out}");
     assert!(
-        out.contains("2026-11-26T08:00:01Z  manager [unstamped]  B\n    B body\n"),
+        out.contains("2026-11-26T08:00:01Z  manager [unstamped]  [id ")
+            && out.contains("]  B\n    B body\n"),
         "{out}"
     );
     assert!(out.contains("1 older not shown"), "{out}");
@@ -311,11 +312,12 @@ fn new_shows_each_post_once_per_reader() {
     let out = room(&h, T, &["new", "--as", "manager"]);
     assert_eq!(titles(&out), ["A", "B"], "{out}");
     assert!(
-        out.contains("2026-11-26T08:00:00Z  manager [unstamped]  A\n    a body\n"),
+        out.contains("2026-11-26T08:00:00Z  manager [unstamped]  [id ")
+            && out.contains("]  A\n    a body\n"),
         "{out}"
     );
     assert!(
-        out.contains("2026-11-26T08:00:01Z  riley [unstamped]  B\n"),
+        out.contains("2026-11-26T08:00:01Z  riley [unstamped]  [id ") && out.contains("]  B\n"),
         "{out}"
     );
     assert_eq!(
@@ -1035,7 +1037,10 @@ fn an_unknown_kind_is_refused_at_post_and_read_as_an_ask() {
     )
     .unwrap();
     let shown = room(&h, T, &["read"]);
-    assert!(shown.contains("  w [unstamped]  Odd"), "{shown}");
+    assert!(
+        shown.contains("  w [unstamped]  ") && shown.contains("  Odd"),
+        "{shown}"
+    );
 }
 
 #[test]
@@ -1465,7 +1470,8 @@ fn read_shows_the_session_beside_the_author_and_unstamped_where_there_is_none() 
     room_in(&h, SESSION, T, &["post", "signed", "--as", "manager"]);
     put_post(&h, "20261126T080001Z-old.md", "written before stamps");
     let out = room(&h, T, &["read"]);
-    assert!(out.contains("manager [0a1b2c3d]  signed"), "{out}");
+    assert!(out.contains("manager [0a1b2c3d]  [id "), "{out}");
+    assert!(out.contains("]  signed"), "{out}");
     assert!(out.contains("[unstamped]"), "{out}");
 }
 
@@ -1486,7 +1492,8 @@ fn room_post_stdin_reads_the_text() {
     );
     assert!(out.status.success(), "{out:?}");
     let shown = room(&h, T, &["read", "--room", "lane-bo"]);
-    assert!(shown.contains("bo [unstamped]  Release go"), "{shown}");
+    assert!(shown.contains("bo [unstamped]  [id "), "{shown}");
+    assert!(shown.contains("]  Release go"), "{shown}");
     assert!(shown.contains("ship it tonight"), "{shown}");
 }
 
@@ -1641,7 +1648,7 @@ fn replaced_plan_is_shown_overtaken_in_room_read() {
     assert_eq!(
         room(&h, T1, &["read"]),
         format!(
-            "2026-11-26T08:00:00Z  ana [unstamped]  plan one\n  overtaken by {b}\n    plan one\n\
+            "2026-11-26T08:00:00Z  ana [unstamped]  [id {a}]  plan one\n  overtaken by {b}\n    plan one\n\
              2026-11-26T08:01:00Z  ana [unstamped]  [id {b}]  plan two\n    plan two\n"
         )
     );
@@ -1692,6 +1699,44 @@ fn replaced_twice_marks_both_older() {
     }
     assert_eq!(shown.matches("overtaken by").count(), 2, "{shown}");
     assert!(shown.contains("plan three"), "{shown}");
+}
+
+/// A post from no known session may be an agent's, so the person's own name replaces no more.
+#[test]
+fn only_a_post_by_the_same_author_marks_the_one_it_replaces() {
+    let h = home();
+    let a = post_id(&h, T, &["plan one", "--as", "ana"]);
+    let b = post_id(
+        &h,
+        T1,
+        &["plan two", "--as", "Ana [c4e2a9]", "--replaces", &a],
+    );
+    // Later, so either would be the one named if it counted.
+    post_id(&h, T2, &["not hers", "--as", "bo", "--replaces", &a]);
+    post_id(&h, T2, &["nor this", "--replaces", &a]);
+    let shown = room(&h, T2, &["read"]);
+    let mark = format!("  plan one\n  overtaken by {b}\n");
+    assert!(shown.contains(&mark), "{shown}");
+    assert_eq!(shown.matches("overtaken by").count(), 1, "{shown}");
+    let mut m = super::mcp::Mcp::start(&h);
+    let (text, err) = m.text("room_read", serde_json::json!({}));
+    assert!(!err, "{text}");
+    let mark = format!(" title=\"plan one\" overtaken_by=\"{b}\">");
+    assert!(text.contains(&mark), "{text}");
+    assert_eq!(text.matches("overtaken_by").count(), 1, "{text}");
+}
+
+/// Two posts written by hand name no author, and no one is the same author as no one.
+#[test]
+fn a_post_with_no_author_marks_no_other_with_none() {
+    let h = home();
+    h.put("rooms/squads/20261126T080000Z-one.md", "plan one\n");
+    h.put(
+        "rooms/squads/20261126T080100Z-two.md",
+        "---\nsupersedes: rooms/squads/20261126T080000Z-one.md\n---\nplan two\n",
+    );
+    let shown = room(&h, T2, &["read"]);
+    assert!(!shown.contains("overtaken by"), "{shown}");
 }
 
 #[test]
@@ -1828,7 +1873,7 @@ fn replaces_takes_only_an_id_the_mark_will_match() {
     let b = post_id(
         &h,
         "2026-11-26T12:01:00Z",
-        &["plan two", "--replaces", &bare],
+        &["plan two", "--as", "ana", "--replaces", &bare],
     );
     let shown = room(&h, T, &["read"]);
     assert!(
@@ -1895,18 +1940,21 @@ fn the_post_a_mark_names_shows_that_id() {
         );
         let own = format!("  ana [unstamped]  [id {b}]  [ask]  plan two\n");
         assert!(shown.contains(&own), "{args:?}: {shown}");
-        // No mark names the other two, so neither shows an id.
-        assert_eq!(shown.matches("[id ").count(), 1, "{args:?}: {shown}");
+        assert_eq!(shown.matches("[id ").count(), 3, "{args:?}: {shown}");
     }
     // Without the post it replaces beside it, no mark names it.
     let last = room(&h, T2, &["read", "--last", "2"]);
-    assert!(last.contains("plan two") && !last.contains(&b), "{last}");
+    assert!(
+        last.contains("plan two") && !last.contains("overtaken"),
+        "{last}"
+    );
 }
 
 #[test]
 fn a_watch_marks_a_post_only_beside_the_one_that_replaced_it() {
     let h = home();
-    let a = post_id(&h, T, &["plan one", "--as", "ana", "--kind", "ask"]);
+    let one = ["plan one", "--as", "bo [c4e2a9]", "--kind", "ask"];
+    let a = post_id(&h, T, &one);
     let two = ["plan two", "--as", "bo", "--kind", "status", "--replaces"];
     let b = post_id(&h, T1, &[&two[..], &[&a]].concat());
     let heard = |args: &[&str]| {
@@ -2054,9 +2102,9 @@ fn room_read_without_supersedes_is_unchanged() {
     );
     assert_eq!(
         room(&h, T2, &["read"]),
-        "2026-11-26T08:00:00Z  ana [unstamped]  [status]  Plan one\n    first\n    \n    second\n\
+        "2026-11-26T08:00:00Z  ana [unstamped]  [id 0195f2e0-0000-7000-8000-000000000001]  [status]  Plan one\n    first\n    \n    second\n\
          2026-11-26T08:01:00Z   [unstamped]  by hand\n    by hand\n\
-         2026-11-26T08:02:00Z  bo [0a1b2c3d]  Plan three\n    words\n"
+         2026-11-26T08:02:00Z  bo [0a1b2c3d]  [id 0195f2e0-0000-7000-8000-000000000003]  Plan three\n    words\n"
     );
     let (text, _) = super::mcp::Mcp::start(&h).text("room_read", serde_json::json!({}));
     assert_eq!(
@@ -2071,11 +2119,16 @@ fn room_read_without_supersedes_is_unchanged() {
 /// A vault of two notes and two posts about one subject, the second post with `extra` in its
 /// frontmatter, searched with rooms: each hit's path, snippet and marks, in order.
 fn searched(extra: &str) -> Vec<String> {
+    found_in(&quinces("ana", extra))
+}
+
+/// The vault `searched` searches, its second post by `author`.
+fn quinces(author: &str, extra: &str) -> Home {
     let h = home();
-    let post = |n: u32, extra: &str, text: &str| {
+    let post = |n: u32, author: &str, extra: &str, text: &str| {
         h.put(
             &format!("rooms/squads/20261126T080{n}00Z-plan.md"),
-            &format!("---\nid: 0195f2e0-0000-7000-8000-00000000000{n}\nauthor: ana\nposted: 2026-11-26T08:0{n}:00Z\ntitle: Plan {n}\n{extra}---\n{text}\n"),
+            &format!("---\nid: 0195f2e0-0000-7000-8000-00000000000{n}\nauthor: {author}\nposted: 2026-11-26T08:0{n}:00Z\ntitle: Plan {n}\n{extra}---\n{text}\n"),
         );
     };
     h.put(
@@ -2083,9 +2136,13 @@ fn searched(extra: &str) -> Vec<String> {
         "---\ndate: 2026-11-20\n---\nthe quince orchard is pruned\n",
     );
     h.put("kiln.md", "---\ndate: 2026-11-21\n---\nthe kiln is hot\n");
-    post(1, "", "prune the quince on Monday");
-    post(2, extra, "prune the quince on Friday");
+    post(1, "ana", "", "prune the quince on Monday");
+    post(2, author, extra, "prune the quince on Friday");
     h.run(&["--now", T2, "index"]);
+    h
+}
+
+fn found_in(h: &Home) -> Vec<String> {
     let found = h.json(&["--now", T2, "search", "--json", "--rooms", "quince"]);
     ["hits", "near"]
         .iter()
@@ -2113,6 +2170,23 @@ fn search_with_rooms_shows_overtaken_post() {
 }
 
 #[test]
+fn search_with_rooms_does_not_mark_another_authors_post() {
+    let h = quinces("bo", "supersedes: 0195f2e0-0000-7000-8000-000000000001\n");
+    let hits = found_in(&h);
+    assert!(
+        hits.iter().any(|x| x.contains("080200Z-plan.md")),
+        "{hits:?}"
+    );
+    for hit in &hits {
+        assert!(hit.contains(" null "), "{hits:?}");
+    }
+    let args = serde_json::json!({"query": "quince", "include_rooms": true});
+    let (text, err) = super::mcp::Mcp::start(&h).text("search_my_brain", args);
+    assert!(!err && text.contains("080200Z-plan.md"), "{text}");
+    assert!(!text.contains("overtaken_by"), "{text}");
+}
+
+#[test]
 fn search_without_supersedes_unchanged() {
     assert_eq!(
         searched(""),
@@ -2122,4 +2196,18 @@ fn search_without_supersedes_unchanged() {
             r#""rooms/squads/20261126T080200Z-plan.md" "prune the quince on Friday" null null"#,
         ]
     );
+}
+
+/// An id a mark names, or one to pass to `--replaces`, is on screen for every post.
+#[test]
+fn room_read_and_new_print_each_post_id() {
+    let h = home();
+    let a = post_id(&h, T, &["plan one", "--as", "ana"]);
+    let b = post_id(&h, T1, &["plan two", "--as", "bo"]);
+    for args in [&["read"][..], &["new", "--as", "noor"]] {
+        let shown = room(&h, T2, args);
+        for id in [&a, &b] {
+            assert!(shown.contains(&format!("[id {id}]  ")), "{args:?}: {shown}");
+        }
+    }
 }

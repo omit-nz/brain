@@ -10,11 +10,11 @@ use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
-use brain_index::{Named, overtakers};
+use brain_index::{Found, Named, overtakers};
 pub(crate) use brain_note::SLIP_OF;
 use brain_note::{
-    COPY_OF, Frontmatter, MAX_NOTE_BYTES, POSTED, SUPERSEDES, Split, Vault, posted_at, posted_day,
-    rel_key, supersedes_of, text_of,
+    COPY_OF, Frontmatter, MAX_NOTE_BYTES, POSTED, SUPERSEDES, Split, Vault, is_post, posted_at,
+    posted_day, rel_key, supersedes_of, text_of,
 };
 use brain_platform::fs::{
     Lock, Privacy, create_dir_private, create_new, is_folder, is_link, write_atomic,
@@ -922,39 +922,68 @@ pub fn read_last(vault: &Vault, room: &str, last: usize) -> anyhow::Result<Page>
     Ok(Page { posts, more })
 }
 
-/// Which of `posts` another of them supersedes, as search marks notes: the path of each with the
-/// id of the one that does, or its path when it has none. Give it only the posts that are shown,
-/// so no mark names one that is not.
+/// Which of `posts` another of them by the same author supersedes, as search marks notes: the path
+/// of each with the id of the one that does, or its path when it has none. Give it only the posts
+/// that are shown, so no mark names one that is not. The author must match for a person's post too:
+/// one with no session is as likely an agent's in a tool that names none.
 pub fn overtaken<'a>(posts: &[&'a Post]) -> HashMap<&'a str, String> {
-    let named: Vec<Named> = posts
-        .iter()
-        .filter_map(|p| {
-            let m = p.read.as_ref().ok()?;
-            Some(Named {
-                path: p.rel.clone(),
-                id: Some(m.id.clone()).filter(|id| !id.is_empty()),
-                said: posted_day(&m.posted),
-                corrects: None,
-                supersedes: m.supersedes.clone(),
-                seen: true,
-                file_ns: m
-                    .posted
-                    .parse::<Timestamp>()
-                    .ok()
-                    .and_then(|t| i64::try_from(t.as_nanosecond()).ok())
-                    .unwrap_or(0),
-            })
-        })
-        .collect();
-    let marks = overtakers(&named);
+    let mut by_author: HashMap<String, Vec<Named>> = HashMap::new();
+    for p in posts {
+        let Ok(m) = &p.read else {
+            continue;
+        };
+        let by = asks::name(&m.author);
+        // A post that names no author shares one with no other post.
+        if by.is_empty() {
+            continue;
+        }
+        by_author.entry(by).or_default().push(Named {
+            path: p.rel.clone(),
+            id: Some(m.id.clone()).filter(|id| !id.is_empty()),
+            said: posted_day(&m.posted),
+            corrects: None,
+            supersedes: m.supersedes.clone(),
+            seen: true,
+            file_ns: m
+                .posted
+                .parse::<Timestamp>()
+                .ok()
+                .and_then(|t| i64::try_from(t.as_nanosecond()).ok())
+                .unwrap_or(0),
+        });
+    }
+    let mut marks: HashMap<&str, String> = HashMap::new();
+    for named in by_author.values() {
+        for (old, over) in overtakers(named) {
+            let id = named
+                .iter()
+                .find(|o| o.path == over)
+                .and_then(|o| o.id.clone());
+            marks.insert(old, id.unwrap_or_else(|| over.to_string()));
+        }
+    }
     posts
         .iter()
-        .filter_map(|p| {
-            let over = *marks.get(p.rel.as_str())?;
-            let id = named.iter().find(|o| o.path == over)?.id.clone();
-            Some((p.rel.as_str(), id.unwrap_or_else(|| over.to_string())))
-        })
+        .filter_map(|p| Some((p.rel.as_str(), marks.remove(p.rel.as_str())?)))
         .collect()
+}
+
+/// Takes from what a search found each mark on a post that another author's post made, by the rule
+/// `overtaken` keeps. The index holds no author, so the two posts are read.
+pub fn unmark_other_authors(vault: &Vault, found: &mut Found) {
+    let author = |rel: &str| {
+        let (room, file) = rel.strip_prefix("rooms/")?.split_once('/')?;
+        Some(asks::name(&read_post(vault, room, file).ok()?.author)).filter(|by| !by.is_empty())
+    };
+    for hit in found.hits.iter_mut().chain(&mut found.near) {
+        if let Some(by) = &hit.overtaken_by
+            && is_post(Path::new(by))
+            && is_post(Path::new(&hit.path))
+            && author(by).is_none_or(|by| author(&hit.path) != Some(by))
+        {
+            hit.overtaken_by = None;
+        }
+    }
 }
 
 pub struct RoomInfo {

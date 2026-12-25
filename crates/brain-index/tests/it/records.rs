@@ -549,6 +549,12 @@ fn a_refused_write_says_what_stands() {
 }
 
 #[test]
+fn a_failed_write_says_what_was_tried_and_why_it_failed() {
+    let failed = WriteError::Failed(anyhow::anyhow!("inner").context("outer"));
+    assert_eq!(failed.to_string(), "outer: inner");
+}
+
+#[test]
 fn a_later_batch_on_another_kinds_record_of_the_same_id_does_not_refuse_undo() {
     let (_dir, _, mut conn) = fresh();
     let batch = write(&mut conn, vec![create("a", "one")]).unwrap();

@@ -493,7 +493,9 @@ fn release_is_uncached(workflow: &str) -> Result<(), String> {
                 Some((uses, _)) => match uses.as_str() {
                     "actions/checkout" | "actions/upload-artifact" => true,
                     "actions/download-artifact" | "actions/attest" => true,
-                    "actions/cache" => step["with"]["path"].as_str() == Some(".model-cache"),
+                    "actions/cache/restore" => {
+                        step["with"]["path"].as_str() == Some(".model-cache")
+                    }
                     _ => false,
                 },
                 None => false,
@@ -551,6 +553,10 @@ fn release_builds_without_a_compile_cache() {
         (step, add("swatinem/Rust-Cache@v2")),
         (step, add("actions-rust-lang/setup-rust-toolchain@v1")),
         (step, add("mozilla-actions/sccache-action@v0.0.9")),
+        (
+            step,
+            add("actions/cache@v4\n        with:\n          path: .model-cache"),
+        ),
         ("path: .model-cache\n", "path: target\n".to_string()),
     ]
     .into_iter()
@@ -1856,14 +1862,17 @@ fn stages_the_model_before_the_tests(workflow: &str) -> Result<(), String> {
         .ok_or("the test job does not stage the model")?;
     let restored = steps
         .iter()
-        .position(|s| s["with"]["path"].as_str() == Some(".model-cache"))
+        .position(|s| {
+            action(s).is_some_and(|(uses, _)| uses == "actions/cache")
+                && s["with"]["path"].as_str() == Some(".model-cache")
+        })
         .ok_or("the test job restores no model cache")?;
     let tested = steps
         .iter()
         .position(|s| {
             s["run"]
                 .as_str()
-                .is_some_and(|r| r.contains("cargo nextest run"))
+                .is_some_and(|r| r.contains("cargo nextest run") || r.contains("cargo test"))
         })
         .ok_or("the test job runs no tests")?;
     if restored < staged && staged < tested {
@@ -1880,7 +1889,12 @@ fn the_test_job_stages_the_model_before_the_tests() {
     let step = format!("        run: {FETCH_MODELS}\n");
     assert!(workflow.contains(&step), "nothing to plant on");
     let skipped = format!("        if: false\n{step}");
-    for planted in ["        run: true\n", skipped.as_str()] {
+    let allowed_to_fail = format!("        continue-on-error: true\n{step}");
+    for planted in [
+        "        run: true\n",
+        skipped.as_str(),
+        allowed_to_fail.as_str(),
+    ] {
         let planted = workflow.replace(&step, planted);
         assert!(stages_the_model_before_the_tests(&planted).is_err());
     }
@@ -1900,6 +1914,269 @@ fn the_test_job_stages_the_model_before_the_tests() {
     );
     assert!(early.contains(FETCH_MODELS), "nothing to plant on");
     assert!(stages_the_model_before_the_tests(&early).is_err());
+    let not_a_cache = planted(&workflow, "uses: actions/cache@", "uses: actions/other@");
+    assert!(stages_the_model_before_the_tests(&not_a_cache).is_err());
+    let tested_first = workflow.replacen(
+        toolchain,
+        &format!("      - run: cargo test --locked\n{toolchain}"),
+        1,
+    );
+    assert!(stages_the_model_before_the_tests(&tested_first).is_err());
+}
+
+/// A saved cache is never saved again under its key, so the key is made from the files that pin
+/// what it holds.
+const PINNED_FILES: &str =
+    "-${{ hashFiles('scripts/fetch-models.sh', 'crates/brain-index/build.rs') }}";
+
+/// The test job builds into `.model-cache` and alone saves it. Every other job that builds brain,
+/// or runs a release of it, first restores that copy. Only a run on main saves a cache a tag or
+/// another branch can read, and release.yml never runs there; a job that saved under that key would
+/// leave bge-small out.
+fn takes_the_saved_models(ci: &str, release: &str) -> Result<(), String> {
+    let ci = YamlLoader::load_from_str(ci).map_err(|e| e.to_string())?;
+    let release = YamlLoader::load_from_str(release).map_err(|e| e.to_string())?;
+    let steps = |job: &Yaml| job["steps"].as_vec().cloned().unwrap_or_default();
+    let unskippable = |s: &Yaml| s["if"].is_badvalue() && s["continue-on-error"].is_badvalue();
+    let cache = "${{ github.workspace }}/.model-cache";
+    let test = &ci[0]["jobs"]["test"];
+    if test["env"]["LL_MODEL_CACHE_DIR"].as_str() != Some(cache) {
+        return Err("the test job does not build into the saved folder".into());
+    }
+    // Its path, key and fallback and nothing else: `lookup-only`, say, would save nothing.
+    let saved = steps(test)
+        .into_iter()
+        .find(|s| {
+            action(s).is_some_and(|(uses, _)| uses == "actions/cache")
+                && s["with"]["path"].as_str() == Some(".model-cache")
+                && s["with"].as_hash().is_some_and(|with| with.len() == 3)
+                && unskippable(s)
+        })
+        .ok_or("the test job saves no model cache")?;
+    let older = saved["with"]["restore-keys"].as_str();
+    let pinned = saved["with"]["key"]
+        .as_str()
+        .and_then(|key| key.strip_suffix(PINNED_FILES));
+    if !pinned.is_some_and(|prefix| older == Some(prefix)) {
+        return Err("the key is not the fallback and then the files that pin the models".into());
+    }
+    for (file, docs) in [("ci", &ci), ("release", &release)] {
+        for (name, job) in docs[0]["jobs"].as_hash().ok_or("no jobs")? {
+            let name = name.as_str().unwrap_or_default();
+            if (file, name) == ("ci", "test") {
+                continue;
+            }
+            let steps = steps(job);
+            if steps.iter().any(|s| {
+                action(s).is_some_and(|(uses, _)| {
+                    uses == "actions/cache" || uses == "actions/cache/save"
+                }) && s["with"]["path"]
+                    .as_str()
+                    .is_some_and(|path| path.contains(".model-cache"))
+            }) {
+                return Err(format!("{file} {name} saves the models"));
+            }
+            let runs = |s: &Yaml, wanted: &[&str]| {
+                s["run"].as_str().is_some_and(|run| {
+                    run.lines().any(|line| {
+                        if line.trim_start().starts_with('#') {
+                            return false;
+                        }
+                        let words: Vec<&str> = line.split_whitespace().collect();
+                        words.windows(wanted.len()).any(|w| w == wanted)
+                    })
+                })
+            };
+            // wasm builds brain-usage alone, which compiles no model in.
+            let builds = steps.iter().position(|s| {
+                (file, name) != ("ci", "wasm")
+                    && ["build", "test", "nextest", "run", "clippy", "check"]
+                        .iter()
+                        .any(|verb| runs(s, &["cargo", verb]))
+            });
+            let upgrades = steps
+                .iter()
+                .position(|s| runs(s, &["scripts/upgrade-check.sh"]));
+            let Some(first) = builds.into_iter().chain(upgrades).min() else {
+                continue;
+            };
+            let restored = steps[..first]
+                .iter()
+                .position(|s| {
+                    action(s).is_some_and(|(uses, _)| uses == "actions/cache/restore")
+                        && s["with"] == saved["with"]
+                        && unskippable(s)
+                })
+                .ok_or(format!("{file} {name} restores no saved models"))?;
+            if builds.is_some() && job["env"]["LL_MODEL_CACHE_DIR"].as_str() != Some(cache) {
+                return Err(format!(
+                    "{file} {name} does not build from the restored copy"
+                ));
+            }
+            let models = format!("{cache}/models");
+            if let Some(upgrade) = upgrades
+                && !(job["env"]["LL_MODELS_DIR"].as_str() == Some(models.as_str())
+                    && steps[restored..upgrade].iter().any(|s| {
+                        s["run"].as_str().map(str::trim) == Some(FETCH_MODELS) && unskippable(s)
+                    }))
+            {
+                return Err(format!("{file} {name} does not stage the model"));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_job_that_builds_or_runs_brain_takes_the_saved_models() {
+    let read =
+        |name: &str| fs::read_to_string(root().join(".github/workflows").join(name)).unwrap();
+    let (ci, release) = (read("ci.yml"), read("release.yml"));
+    assert_eq!(takes_the_saved_models(&ci, &release), Ok(()));
+    let commented = format!(
+        "{ci}\n  another:\n    steps:\n      - run: |\n          # cargo build, then scripts/upgrade-check.sh\n          true\n"
+    );
+    assert_eq!(takes_the_saved_models(&commented, &release), Ok(()));
+    let restore = "uses: actions/cache/restore@";
+    let saves = "uses: actions/cache@";
+    let key = &format!("key: ll-core-models-0.2.3-bge-small{PINNED_FILES}\n          restore-keys");
+    let fixed = |workflow: &str| workflow.replace(PINNED_FILES, "-2");
+    assert!(takes_the_saved_models(&fixed(&ci), &fixed(&release)).is_err());
+    let dir = "LL_MODEL_CACHE_DIR: ${{ github.workspace }}/.model-cache\n    steps:";
+    // Each `nth` is one job's copy of the line, so every job is planted on by itself.
+    let planted_nth = |workflow: &str, from: &str, to: &str, nth: usize| {
+        let (at, _) = workflow
+            .match_indices(from)
+            .nth(nth)
+            .unwrap_or_else(|| panic!("nothing to plant on: {from} {nth}"));
+        format!("{}{to}{}", &workflow[..at], &workflow[at + from.len()..])
+    };
+    // build, upgrade and verify in release.yml. ci.yml's one copy, the test job's, is planted on below.
+    for (from, to, in_release) in [
+        (restore, saves, 3),
+        (key, "key: another\n          restore-keys", 3),
+        (dir, "LL_UNRELATED: 1\n    steps:", 2),
+    ] {
+        for nth in 0..in_release {
+            let planted = planted_nth(&release, from, to, nth);
+            assert!(takes_the_saved_models(&ci, &planted).is_err(), "{to} {nth}");
+        }
+    }
+    let older = "\n          restore-keys: ll-core-models-0.2.3-bge-small\n";
+    let path = "path: .model-cache\n";
+    let skipped = format!("if: false\n        {restore}");
+    let looks_up = format!("{older}          lookup-only: true\n");
+    // ci.yml holds one copy, the test job's, and no job there restores it.
+    for (from, to) in [
+        (older, "\n"),
+        (path, "path: .elsewhere\n"),
+        (restore, skipped.as_str()),
+        (older, looks_up.as_str()),
+    ] {
+        if from != restore {
+            let planted = planted_nth(&ci, from, to, 0);
+            assert!(takes_the_saved_models(&planted, &release).is_err(), "{to}");
+        }
+        for nth in 0..3 {
+            let planted = planted_nth(&release, from, to, nth);
+            assert!(takes_the_saved_models(&ci, &planted).is_err(), "{to} {nth}");
+        }
+    }
+    let unrelated = |w: &str| w.replace(older, "\n          restore-keys: another\n");
+    assert!(takes_the_saved_models(&unrelated(&ci), &unrelated(&release)).is_err());
+    for command in [
+        "cargo build --locked --package brain",
+        "cargo build --workspace --locked",
+        "cargo nextest run -p brain-index --locked",
+        "scripts/upgrade-check.sh a b",
+    ] {
+        let added = format!("{ci}\n  another:\n    steps:\n      - run: {command}\n");
+        assert!(
+            takes_the_saved_models(&added, &release).is_err(),
+            "{command}"
+        );
+    }
+    let models_skipped = planted(
+        &release,
+        &format!("run: {FETCH_MODELS}\n"),
+        &format!("if: false\n        run: {FETCH_MODELS}\n"),
+    );
+    assert!(takes_the_saved_models(&ci, &models_skipped).is_err());
+    let homeless = planted(&release, "LL_MODELS_DIR:", "LL_UNRELATED:");
+    assert!(takes_the_saved_models(&ci, &homeless).is_err());
+    let unstaged = planted(&release, &format!("run: {FETCH_MODELS}\n"), "run: true\n");
+    assert!(takes_the_saved_models(&ci, &unstaged).is_err());
+}
+
+#[test]
+fn a_way_to_lose_the_saved_models_is_found() {
+    let read =
+        |name: &str| fs::read_to_string(root().join(".github/workflows").join(name)).unwrap();
+    let (ci, release) = (read("ci.yml"), read("release.yml"));
+    let older = "          restore-keys: ll-core-models-0.2.3-bge-small\n";
+    let restore = format!(
+        "      - uses: actions/cache/restore@v4\n        with:\n          path: .model-cache\n          key: ll-core-models-0.2.3-bge-small{PINNED_FILES}\n{older}"
+    );
+    let stage = format!("      - run: {FETCH_MODELS}\n");
+    let upgrade = "      - run: scripts/upgrade-check.sh a b\n";
+    let build = "      - run: cargo build\n";
+    let saver = |uses: &str| {
+        format!(
+            "      - uses: {uses}@v4\n        with:\n          path: .model-cache\n          key: short\n"
+        )
+    };
+    // A job added to ci.yml with every setting one may need, so only its steps are under test.
+    let job = |steps: &[&str]| {
+        let env = "    env:\n      LL_MODEL_CACHE_DIR: ${{ github.workspace }}/.model-cache\n      LL_MODELS_DIR: ${{ github.workspace }}/.model-cache/models\n";
+        format!("{ci}\n  another:\n{env}    steps:\n{}", steps.concat())
+    };
+    let in_order = job(&[&restore, &stage, upgrade, build]);
+    assert_eq!(takes_the_saved_models(&in_order, &release), Ok(()));
+
+    let save = "uses: actions/cache@";
+    let test_cache = |line: &str| planted(&ci, save, &format!("{line}\n        {save}"));
+    let empty = |w: &str| w.replace(older, "          restore-keys: \"\"\n");
+    let looks_up = |w: &str| w.replace(older, &format!("{older}          lookup-only: true\n"));
+    let elsewhere = |w: &str| w.replace("path: .model-cache\n", "path: .elsewhere\n");
+    let same = |ci: String| (ci, release.clone());
+    let missed: Vec<&str> = [
+        (
+            "the test job builds elsewhere",
+            same(planted(&ci, "LL_MODEL_CACHE_DIR:", "LL_UNRELATED:")),
+        ),
+        ("its cache is skipped", same(test_cache("if: false"))),
+        (
+            "its cache may fail",
+            same(test_cache("continue-on-error: true")),
+        ),
+        (
+            "every cache only looks up",
+            (looks_up(&ci), looks_up(&release)),
+        ),
+        (
+            "every cache holds another folder",
+            (elsewhere(&ci), elsewhere(&release)),
+        ),
+        ("an empty fallback", (empty(&ci), empty(&release))),
+        ("another job saves", same(job(&[&saver("actions/cache")]))),
+        (
+            "another job saves by hand",
+            same(job(&[&saver("actions/cache/save")])),
+        ),
+        (
+            "upgrades before it restores",
+            same(job(&[upgrade, &restore, &stage, build])),
+        ),
+        (
+            "upgrades before it stages",
+            same(job(&[&restore, upgrade, &stage, build])),
+        ),
+    ]
+    .into_iter()
+    .filter(|(_, (ci, release))| takes_the_saved_models(ci, release).is_ok())
+    .map(|(name, _)| name)
+    .collect();
+    assert_eq!(missed, Vec::<&str>::new());
 }
 
 const SHIPPED_CHECK: &str = "cargo test --locked -p brain-repo-rules --test source -- --ignored --exact every_shipped_step_is_released";
