@@ -24,7 +24,11 @@ concurrency:
   cancel-in-progress: ${{ github.event_name != 'push' }}
 
 jobs:
+  # The whole of macOS and Windows. The Linux entry is what is left when the two full test runs move to
+  # the shards below, so it takes a name of its own: test (ubuntu-24.04) is the job that waits for them.
+  # If it fails, pkg does too, and nothing merges.
   test:
+    name: ${{ matrix.os == 'ubuntu-24.04' && 'lint (ubuntu-24.04)' || format('test ({0})', matrix.os) }}
     strategy:
       fail-fast: false
       matrix:
@@ -83,8 +87,9 @@ jobs:
         run: echo "OPENSSL_SRC_PERL=C:/Strawberry/perl/bin/perl.exe" >>"$GITHUB_ENV"
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - run: cargo nextest run --workspace --locked
-      # The screen probe's Linux desktops, reusing the build above: a session bus with the
+      - if: matrix.os != 'ubuntu-24.04'
+        run: cargo nextest run --workspace --locked
+      # The screen probe's Linux desktops: a session bus with the
       # accessibility bus switched on and an unlocked keyring, under Xvfb, then under a headless
       # GNOME Wayland session.
       - name: Desktop packages
@@ -126,7 +131,11 @@ jobs:
       # Team sync is off by default until its review is recorded, so the feature is its own lint and
       # test, and the default build above is the one that ships.
       - run: cargo clippy --workspace --all-targets --locked --features team-sync -- -D warnings
-      - run: cargo nextest run -p brain --locked --features team-sync
+      - if: matrix.os != 'ubuntu-24.04'
+        run: cargo nextest run -p brain --locked --features team-sync
+      # What the replay below reads, where the shards run the tests.
+      - if: matrix.os == 'ubuntu-24.04'
+        run: cargo nextest run -p brain --locked --features team-sync --no-run
       # The dropped-asks proof needs the brain nextest just built, so it runs here, not in scripts.
       - if: matrix.os != 'windows-2025'
         run: python3 -I scripts/slips-replay.test.py target/debug/brain
@@ -173,6 +182,94 @@ jobs:
       # The release's signing script, against stub Apple tools; it needs macOS's packaging tools.
       - if: matrix.os == 'macos-15'
         run: bash scripts/sign-macos.test.sh
+
+  # Linux's two full test runs, built once here and split over the shards.
+  linux-build:
+    runs-on: ubuntu-24.04
+    env:
+      LL_MODEL_CACHE_DIR: ${{ github.workspace }}/.model-cache
+      LL_MODELS_DIR: ${{ github.workspace }}/.model-cache/models
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      # Only main saves: a branch's copy would evict the one every pull request and the queue read.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2
+        with:
+          tool: cargo-nextest
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: .model-cache
+          key: ll-core-models-0.2.3-bge-small-2
+      - name: Models
+        run: scripts/fetch-models.sh "$LL_MODELS_DIR"
+      - run: mkdir -p "$RUNNER_TEMP/tests"
+      - run: cargo nextest archive --workspace --locked --archive-file "$RUNNER_TEMP/tests/default.tar.zst"
+      - run: cargo nextest archive -p brain --locked --features team-sync --archive-file "$RUNNER_TEMP/tests/team-sync.tar.zst"
+      # A rerun builds again under the same name. The archives are compressed already.
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: linux-tests
+          path: ${{ runner.temp }}/tests
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+          overwrite: true
+
+  # Each shard runs its own part of both builds, and the parts are counted from the list, so every test
+  # is in one of them.
+  linux-shard:
+    needs: linux-build
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    runs-on: ubuntu-24.04
+    env:
+      LL_MODEL_CACHE_DIR: ${{ github.workspace }}/.model-cache
+      LL_MODELS_DIR: ${{ github.workspace }}/.model-cache/models
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2
+        with:
+          tool: cargo-nextest
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: .model-cache
+          key: ll-core-models-0.2.3-bge-small-2
+      - name: Models
+        run: scripts/fetch-models.sh "$LL_MODELS_DIR"
+      - name: ONNX Runtime
+        run: |
+          lib=$(scripts/fetch-ort.sh x86_64-unknown-linux-gnu "$RUNNER_TEMP/ort")
+          echo "ORT_DYLIB_PATH=$lib" >>"$GITHUB_ENV"
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: linux-tests
+          path: ${{ runner.temp }}/tests
+      # A test finds brain and its scratch folder at the path they were built at, so the archives are
+      # unpacked over the checkout, one build after the other.
+      - run: mkdir -p target/tmp
+      - run: |
+          cargo nextest run --archive-file "$RUNNER_TEMP/tests/default.tar.zst" --extract-to . --extract-overwrite \
+            --partition "slice:$((${{ strategy.job-index }} + 1))/${{ strategy.job-total }}"
+      - run: |
+          cargo nextest run --archive-file "$RUNNER_TEMP/tests/team-sync.tar.zst" --extract-to . --extract-overwrite \
+            --partition "slice:$((${{ strategy.job-index }} + 1))/${{ strategy.job-total }}"
+
+  # The required check. It always runs, because GitHub counts a skipped one as passed, and a shard that
+  # failed, was cancelled or was skipped is no success. rerun-unacquired.sh knows it by its step's name.
+  linux:
+    name: test (ubuntu-24.04)
+    needs: [linux-build, linux-shard]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Every Linux shard passed
+        run: test "${{ needs.linux-build.result }} ${{ needs.linux-shard.result }}" = "success success"
 
   # The required check "pkg". The macOS test entry builds, installs and checks brain.pkg, so a run asks
   # for one Mac, not two; this reports how the test matrix ended. It runs however the matrix ended, cancelled

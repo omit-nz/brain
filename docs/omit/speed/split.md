@@ -1,0 +1,82 @@
+# CI speed: build once, split the tests
+
+Branch `speed/split`, from `ci/drafts-linux-only`, with `main` merged in on 24 December 2026.
+
+## Result
+
+- Linux, push to verdict: **18.0 min before, 8.8 min after**, both in one workflow run on an idle queue: [run 51691075775](https://github.com/omit-nz/brain/actions/runs/51691075775). One sample each.
+- A draft, which runs Linux alone: from a median 17.2 min to about 9 or 10. This is most pull request runs now: 13 of the last 15 green ones.
+- A ready pull request and a merge queue run: **0 min saved**. macOS finishes last.
+- Windows and macOS are not split and were not measured. The reasons are below.
+
+## The change
+
+- `linux-build` builds both test runs once, the default one and team sync's, with `cargo nextest archive`.
+- `linux-shard` runs a third of each on three runners. The part is counted from the matrix itself, so a longer or shorter list still covers every test.
+- `linux` reports the required check `test (ubuntu-24.04)`. It always runs, and passes only when the build and every shard ended in `success`.
+- The `test` matrix keeps macOS and Windows whole. Its Linux entry keeps lint, the screen tests, the doc tests, the fuzz build and the slips replay, under the name `lint (ubuntu-24.04)`.
+- `rerun-unacquired.sh` leaves the waiting check out when it asks whether a job really failed. Without that, a shard that never got a runner would not be rerun.
+
+No test is dropped. In the measured run the three shards ran the same 3,520 and 1,838 tests by name as the single job, each once.
+
+## Minutes
+
+| Job in the run | Waited | Ran | Ended at |
+|---|---:|---:|---:|
+| before: both test runs in one job | 0.0 | 17.9 | 18.0 |
+| build | 0.0 | 1.8 | 1.8 |
+| shard 1 | 1.3 | 5.3 | 8.4 |
+| shard 2 | 1.0 | 5.8 | 8.7 |
+| shard 3 | 0.7 | 4.7 | 7.2 |
+| waiting check | 0.0 | 0.1 | 8.8 |
+
+- The "before" runner was slow: its two test steps took 17.3 min, where the median of 15 merge queue runs is 13.5. Against the whole Linux job's median, 15.8 to 16.7 min, expect 7 to 8 min saved, not 9.
+- Runner minutes for the tests: 17.9 before, 17.7 after. The `lint` entry adds a setup and a build, about 3 min by the medians of its steps. It was not timed.
+- The last 15 green merge queue runs took a median 30.1 min. macOS ended last in 11 and Windows in 4. Linux was never last.
+
+An earlier run, [50933171407](https://github.com/omit-nz/brain/actions/runs/50933171407), was cancelled by hand while jobs waited for runners. The waiting check went red on the cancelled shards, as it must.
+
+## Compiling in each shard instead
+
+Two shards of three that compiled for themselves took 5.3 and 6.8 min in the cancelled run. That is about as fast, needs no artifact and no second wait for a runner, and asks for fewer jobs. The third shard and that run's "before" never started, so it is not a fair comparison. It is worth a run if the job count hurts.
+
+## Extra jobs
+
+- macOS: none. Windows: none. Linux: five more for each run, 1 to 6 min each.
+- In a sample of 100 runs on 22 December the account never had more than 20 jobs at once, 5 of them macOS, and had 15 or more for 67 percent of the time. At such times the shards wait, and the saving shrinks.
+
+## Windows
+
+Not split, and the one Windows run was not spent. A median Windows job ends before macOS. Had it been fast enough never to be last in those 15 queue runs, the median would have gone from 30.1 to 28.4 min. That is the most a Windows split can save today. Four shards would add about five jobs a run, up to 25 with a full queue of 5 entries.
+
+It becomes the next step once macOS ends well under 20 min. From the per test times of one slow run (30 min of tests), four shards would run about 9 min of tests each. That is a simulation, not a measurement.
+
+## macOS
+
+Do not split it. Five macOS jobs run at once for the whole account, so three shards for each run would make every other run wait. Take work off it instead: the changes on `speed/per-os`, `speed/slow-tests` and `speed/team-sync` aim at that. `speed/team-sync` does ask for one more macOS job.
+
+## Risk
+
+- **The new `ci.yml` has not run on GitHub.** The build, the shards and the waiting check ran in the temporary workflow with the same commands. Not seen live: the check names from the `test` matrix's new `name`, the `lint` entry, and the model cache in `linux-build`. A wrong name would hold a pull request back, not let one through. The first draft will show it.
+- On a draft, `test (ubuntu-24.04)` can be green with `lint (ubuntu-24.04)` red. A ready pull request and the queue still stop: `pkg` is required and fails with any entry of the matrix.
+- `linux-build` has a compile cache of its own, which only `main` saves. Until the first push to `main` after this lands it builds from nothing, a few minutes more.
+- The archives are kept for one day. Rerunning only a failed shard later than that fails; rerun all jobs.
+- The archives must be unpacked at the path they were built at. A test finds `brain` and its scratch folder by that path.
+- `speed/team-sync`, `speed/per-os`, `speed/slow-tests` and `ci/rerun-waits` change the same files. They need merging by hand.
+
+## What needs machines
+
+A ready pull request under 15 min needs macOS under 15 min with no wait for a runner. In the last 15 queue runs a macOS job waited a median 5.1 min and ran 24.4. The work can be cut without buying anything. The wait can only be made rarer, by asking for fewer macOS minutes.
+
+## Tests
+
+Red before the change, green after:
+
+- `ci_splits_the_linux_tests_and_loses_none` in `brain-repo-rules`, with 12 planted faults, each refused.
+- `scripts/rerun-unacquired.test.sh`: a lost shard is rerun; a failed shard, and an older branch's Linux tests, are not.
+
+`scripts/ci-queue.test.sh` holds the waiting check's name and its `always()`. The two rules on the embedding model now cover the shards too.
+
+## Vision
+
+Serves principle 4: the same tests prove the work, sooner. Bends none. Nobody has anything new to do, except to rerun all jobs when a shard failed more than a day ago.

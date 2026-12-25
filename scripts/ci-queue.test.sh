@@ -28,8 +28,8 @@ grep -qxF '    types: [opened, synchronize, reopened, ready_for_review]' \
 # shellcheck disable=SC2016
 draft_exclude='        exclude: ${{ fromJSON(github.event.pull_request.draft && '"'"'[{"os":"macos-15"},{"os":"windows-2025"}]'"'"' || '"'"'[]'"'"') }}'
 
-# Job-level conditions sit at four spaces; step-level ones (the title check) are deeper. Three jobs may
-# have one, and each skips on a draft. meet is no required check and otherwise skips on a plain "false".
+# Job-level conditions sit at four spaces; step-level ones (the title check) are deeper. Four jobs may
+# have one. linux always runs, and the other three skip on a draft. meet is no required check and otherwise skips on a plain "false".
 # pkg is one, so it skips on a draft alone: it reports how the test matrix ended, and the macOS entry is
 # what builds and installs brain.pkg. meet runs when the changes job fails or gives no answer.
 # shellcheck disable=SC2016  # the ${{ }} is the workflow's, not the shell's
@@ -47,6 +47,8 @@ holds meet "$meet_if"
 holds pkg "$pkg_if"
 holds install-windows "$windows_if"
 holds test "$draft_exclude"
+# shellcheck disable=SC2016
+holds linux '    if: ${{ always() }}'
 # Every job that names a macOS or Windows runner label, under any key but its steps, which choose no
 # runner, leaves a draft out one of those two ways. The exclude leaves out its own two labels only, from
 # a job that runs on the matrix, and an include would put one back.
@@ -78,9 +80,10 @@ waits=$(awk -v exclude="$draft_exclude" -v on_matrix='    runs-on: ${{ matrix.os
   /^ *(- )?["\047]?include["\047]? *:/ {other=1}
   END {close_job()}' "$ci" | tr -d '\n')
 [ -z "$waits" ] || { echo "a draft would wait for a macOS or Windows runner: $waits" >&2; exit 1; }
-# A job that needs another is skipped with it, so of the three that carry a condition only pkg and meet may.
+# A job that needs another is skipped with it, so only pkg, meet and linux, which carry a condition, may, and
+# the shards linux asks about.
 needing=$(awk '/^ ? ?[^ #]/{job=$1} /^    ["\047]?needs["\047]? *:/{print job}' "$ci" | tr -d '\n')
-[ "$needing" = "pkg:meet:" ] || { echo "a job other than pkg and meet needs another: $needing" >&2; exit 1; }
+[ "$needing" = "linux-shard:linux:pkg:meet:" ] || { echo "a job other than the Linux shards, linux, pkg and meet needs another: $needing" >&2; exit 1; }
 if section jobs pkg | grep -vxF "$pkg_if" | grep -E "^ {4,}(- )?[\"']?if[\"']? *:"; then
   echo "a pkg step has a condition: pkg would pass the queue without asking how the tests ended" >&2
   exit 1
@@ -124,14 +127,15 @@ if ! grep -qxF '      meet: ${{ steps.diff.outputs.meet }}' "$ci" ||
   echo "the changes job does not pass on changed.sh's answer for meet" >&2
   exit 1
 fi
-if [ "$(grep -cE "^    [\"']?if[\"']? *:" "$ci")" != 3 ]; then
+if [ "$(grep -cE "^    [\"']?if[\"']? *:" "$ci")" != 4 ]; then
   echo "a ci job has a job-level condition: skipped on merge_group, its check never reports" >&2
   exit 1
 fi
 
-for job in test pkg wasm semver scripts repo gitleaks; do
+for job in test linux pkg wasm semver scripts repo gitleaks; do
   grep -qx "  $job:" "$ci" || { echo "ci.yml has no job $job" >&2; exit 1; }
 done
+grep -qx '    name: test (ubuntu-24.04)' <<<"$(section jobs linux)" || { echo "no job reports test (ubuntu-24.04)" >&2; exit 1; }
 grep -q 'os: \[macos-15, ubuntu-24.04, windows-2025\]' "$ci" || { echo "the test matrix is not the three required systems" >&2; exit 1; }
 
 # The title check needs a pull request's title, so it is that event's alone.
@@ -160,8 +164,10 @@ if [ -z "${CI_YML:-}" ]; then
     's/^          test "$("$HOME.*install-dir.*$/          true/' \
     '/^    needs: test$/,/runs-on/s/runs-on: ubuntu-24.04/runs-on: macos-15/' \
     '/run: cargo build --locked -p brain$/d' \
-    '/^      - run: cargo nextest run -p brain --locked --features team-sync$/d' \
+    '/^        run: cargo nextest run -p brain --locked --features team-sync$/d' \
     's/= success$/!= failure/' \
+    's/^    name: test (ubuntu-24.04)$/    name: linux/' \
+    's/^    if: ${{ always() }}$/    if: ${{ !cancelled() }}/' \
     '/scripts\/build-pkg.sh/d' \
     "s/^      - if: matrix.os == 'macos-15'\$/      - if: matrix.os == 'macos-15' \&\& github.event_name == 'pull_request'/" \
     's/^  wasm:$/  wasm:\

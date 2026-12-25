@@ -66,6 +66,8 @@ job() {
     6) echo '{"id":6,"name":"pkg","conclusion":"failure","runner_name":"r","labels":["ubuntu-24.04"]}' ;;
     7) echo '{"id":7,"name":"pkg","conclusion":"cancelled","runner_name":""}' ;;
     10) echo '{"id":10,"name":"pkg","conclusion":"failure","runner_name":"r","labels":["macos-15"]}' ;;
+    11) echo '{"id":11,"name":"test (ubuntu-24.04)","conclusion":"failure","runner_name":"r","steps":[{"name":"Set up job"},{"name":"Every Linux shard passed"}]}' ;;
+    12) echo '{"id":12,"name":"test (ubuntu-24.04)","conclusion":"failure","runner_name":"r","steps":[{"name":"Set up job"},{"name":"Toolchain"}]}' ;;
   esac
 }
 echo '{"event":"pull_request","head_branch":"b","head_repository":{"full_name":"o/r"}}' >"$work/run.json"
@@ -112,6 +114,11 @@ check "the pkg report alone" 1 leave 6
 # A branch from before the report still builds the package in pkg, so there its failure is its own.
 check "a package build that failed beside a lost job" 1 leave 1 10
 check "a pkg report that never got a runner itself" 1 rerun 7
+# test (ubuntu-24.04) only waits for the Linux shards. On a branch from before them it is the tests.
+check "a lost shard and the check that waits for it" 1 rerun 11 1
+check "a failed shard and the check that waits for it" 1 leave 11 3
+check "the waiting check alone" 1 leave 11
+check "an older branch's Linux tests that failed beside a lost job" 1 leave 1 12
 newest 90 o/r 77 o/r
 check "a newer run of the branch, which a rerun would cancel" 1 leave 1
 newest 90 fork/r 77 o/r
