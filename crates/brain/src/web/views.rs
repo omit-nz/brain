@@ -8,7 +8,7 @@ use std::sync::Arc;
 use brain_platform::fs::{Privacy, create_dir_user_only, remove, write_atomic};
 use serde_json::{Value, json};
 
-use super::session::Store;
+use super::session::{Store, random_hex};
 use super::{Response, Route};
 
 /// The views, by the path each is served at: a launch code opens one by that path without its
@@ -110,26 +110,25 @@ fn launch(launcher: &Launcher, view: &str, file: bool) -> Value {
     if file && launcher.data.to_str().is_none() {
         return json!({ "failed": "the data folder's path is not UTF-8" });
     }
-    let (code, id) = launcher.store.code();
+    let code = random_hex(32);
     if !file {
+        let id = launcher.store.hold(&code, None);
         return json!({ "port": port, "code": code, "id": id });
     }
     let address = format!("http://127.0.0.1:{port}/{view}#c={code}");
+    // The code is held only once its file is written, so an open that fails changes nothing.
     match write_launch_file(&launcher.data, &address) {
         Ok(path) => {
-            launcher.store.keep_file(&id, path.clone());
+            let id = launcher.store.hold(&code, Some(path.clone()));
             json!({ "port": port, "file": path, "id": id })
         }
-        // The views are on: this one open failed, and says where. Nobody has its code.
-        Err(e) => {
-            launcher.store.end(&id);
-            json!({
-                "failed": format!(
-                    "its launch file could not be written in {}: {e}",
-                    launcher.data.join(LAUNCH_DIR).display()
-                )
-            })
-        }
+        // The views are on: this one open failed, and says where.
+        Err(e) => json!({
+            "failed": format!(
+                "its launch file could not be written in {}: {e}",
+                launcher.data.join(LAUNCH_DIR).display()
+            )
+        }),
     }
 }
 
@@ -139,7 +138,7 @@ fn launch(launcher: &Launcher, view: &str, file: bool) -> Value {
 fn write_launch_file(data: &Path, address: &str) -> io::Result<PathBuf> {
     let dir = data.join(LAUNCH_DIR);
     create_dir_user_only(&dir)?;
-    let name = format!("open-{}.html", super::session::random_hex(16));
+    let name = format!("open-{}.html", random_hex(16));
     let page =
         format!("<!doctype html><meta http-equiv=\"refresh\" content=\"0; url={address}\">\n");
     write_atomic(&dir, Path::new(&name), page.as_bytes(), Privacy::Private)?;

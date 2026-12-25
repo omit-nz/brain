@@ -21,6 +21,7 @@ use crate::daemon::{
 
 const NOT_RUNNING: &str = "brain is not running; run `brain daemon`, then ask again";
 const OLDER: &str = "brain is running an older release: restart brain";
+const NO_ENDPOINT: &str = "brain is running but cannot be asked for its page; restart brain, and if that does not help its log says why";
 const NO_ANSWER: &str = "brain is running but did not answer; ask again";
 
 /// A stand in browser that writes its arguments to `calls` beside it and says something of its
@@ -525,10 +526,11 @@ fn brain_open_names_an_older_daemon() {
     let lock =
         brain_platform::fs::Lock::acquire(&data.join(brain_index::files::DAEMON_LOCK)).unwrap();
 
-    // Older than the endpoint: it holds its lock and never binds one.
+    // Older than the endpoint, it holds its lock and never binds one: nothing says it is older.
     let out = open(&h, &["status"], 300, &[]);
     assert!(!out.status.success());
-    assert!(said(&out).contains(OLDER), "{}", said(&out));
+    assert!(said(&out).contains(NO_ENDPOINT), "{}", said(&out));
+    assert!(!said(&out).contains(OLDER), "{}", said(&out));
     assert!(!said(&out).contains("did not start"), "{}", said(&out));
     drop(lock);
 
@@ -551,6 +553,31 @@ fn brain_open_names_an_older_daemon() {
         "{}",
         said(&out)
     );
+}
+
+/// A daemon whose endpoint could not start is no older release: a restart may not help, so its log
+/// is named.
+#[cfg(unix)]
+#[test]
+fn brain_open_does_not_call_a_daemon_with_no_endpoint_older() {
+    let h = Home::new();
+    // A folder where the control socket goes, which a bind cannot replace.
+    fs::create_dir_all(h.home.path().join("data/control.sock/kept")).unwrap();
+    let d = Daemon::start(&h);
+    let started = Instant::now();
+    while !d.stderr().contains("the control endpoint did not start") {
+        assert!(
+            started.elapsed() < Duration::from_secs(30),
+            "{}",
+            d.stderr()
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let out = open(&h, &["status"], 300, &[]);
+    let words = said(&out);
+    assert!(!out.status.success(), "{words}");
+    assert!(words.contains(NO_ENDPOINT), "{words}");
+    assert!(!words.contains("older release"), "{words}");
 }
 
 #[test]
@@ -595,7 +622,7 @@ fn brain_open_waits_for_a_new_daemons_endpoint() {
     let out = open(&h, &["status"], 10_000, &[]);
     let words = said(&out);
     assert!(words.contains("no page named status"), "{words}");
-    assert!(!words.contains(OLDER), "{words}");
+    assert!(!words.contains(NO_ENDPOINT), "{words}");
 }
 
 #[test]

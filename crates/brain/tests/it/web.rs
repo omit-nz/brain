@@ -1262,15 +1262,6 @@ fn a_launch_file_that_could_not_be_removed_is_tried_again() {
 }
 
 #[test]
-fn a_file_for_no_code_is_removed() {
-    let v = viewed();
-    let file = v.data.path().join("open-stray.html");
-    std::fs::write(&file, "").unwrap();
-    v.launcher.store.keep_file("no such id", file.clone());
-    assert!(!file.exists());
-}
-
-#[test]
 fn alive_answers_nothing_once_the_host_is_dropped() {
     let (asked, release) = (
         Arc::new(AtomicBool::new(false)),
@@ -1327,26 +1318,24 @@ fn a_launch_file_that_cannot_be_written_says_why_and_no_code() {
     assert!(!hex_run, "{said}");
 }
 
-/// A code whose launch file could not be written is not held: with 15 codes held, sixteen such
-/// failures and one more code, 16 in all, push none out.
+/// An open whose launch file could not be written changes nothing: with 16 codes held, the most
+/// there can be, the oldest still gives a session.
 #[test]
-fn a_launch_file_that_cannot_be_written_leaves_no_code() {
+fn a_launch_file_that_cannot_be_written_changes_no_code() {
     let v = viewed();
-    let code = || {
-        let answer = control(&v, r#"{"code":"status"}"#);
-        answer["code"].as_str().unwrap().to_string()
-    };
-    let good: Vec<String> = (0..15).map(|_| code()).collect();
+    let good: Vec<String> = (0..16)
+        .map(|_| {
+            let answer = control(&v, r#"{"code":"status"}"#);
+            answer["code"].as_str().unwrap().to_string()
+        })
+        .collect();
     std::fs::write(v.data.path().join("web"), "a file where the folder goes").unwrap();
     for _ in 0..16 {
         assert!(control(&v, r#"{"open":"status"}"#)["failed"].is_string());
     }
-    let last = code();
-    assert!(
-        spend(&v, &good[0]).is_ok(),
-        "the oldest code was pushed out"
-    );
-    assert!(spend(&v, &last).is_ok());
+    for code in &good {
+        assert!(spend(&v, code).is_ok(), "a failed open ended a code");
+    }
 }
 
 /// A data folder whose path is not UTF-8 cannot be named in an answer: `open` says why, makes no

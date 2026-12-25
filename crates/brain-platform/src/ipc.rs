@@ -259,11 +259,15 @@ mod sys {
     pub fn clear(data_dir: &Path, name: &str) -> io::Result<()> {
         check_name(name)?;
         let (socket, made_dir) = locate(data_dir, name);
-        files::remove(&socket)?;
-        match made_dir {
-            Some(dir) => files::remove_empty_dir(&dir),
-            None => Ok(()),
+        let Some(dir) = made_dir else {
+            return files::remove(&socket);
+        };
+        match private_dir(&dir, false) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            looked => looked?,
         }
+        files::remove(&socket)?;
+        files::remove_empty_dir(&dir)
     }
 
     /// Connects to endpoint `name` of `data_dir`, waiting at most `connect_timeout` for it to
@@ -332,7 +336,8 @@ mod sys {
     fn classify(e: Errno) -> ConnectError {
         match e {
             Errno::NOENT | Errno::NOTDIR => ConnectError::NotFound,
-            Errno::CONNREFUSED => ConnectError::Refused,
+            // Something at the path that is no socket: Linux calls it refused, macOS this.
+            Errno::CONNREFUSED | Errno::NOTSOCK => ConnectError::Refused,
             e => ConnectError::Io(e.into()),
         }
     }

@@ -19,6 +19,8 @@ use crate::out::terminal;
 
 const NOT_RUNNING: &str = "brain is not running; run `brain daemon`, then ask again";
 const OLDER: &str = "brain is running an older release: restart brain";
+/// Of a daemon with no endpoint: an older release, or one whose endpoint did not start.
+const NO_ENDPOINT: &str = "brain is running but cannot be asked for its page; restart brain, and if that does not help its log says why";
 
 /// How long a daemon not started here may go without a control endpoint, on every system: one just
 /// starting, or between two releases with its lock free for a moment while the next release takes
@@ -167,7 +169,7 @@ fn unanswered(dirs: &Dirs, took: bool, started: Option<&std::path::Path>) -> Str
             "brain started but does not answer; its log is {}",
             log.display()
         ),
-        None => OLDER.into(),
+        None => NO_ENDPOINT.into(),
     }
 }
 

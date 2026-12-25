@@ -135,10 +135,10 @@ impl Store {
         held
     }
 
-    /// A fresh launch code and its id. The id names it to `spent` and gives nothing of it. A timer
-    /// ends the code once the store's wait has passed, if it is still unspent.
-    pub fn code(self: &Arc<Self>) -> (String, String) {
-        let code = random_hex(32);
+    /// Holds the fresh launch code `code` and the launch file it is in, if any, which goes with it,
+    /// and gives its id. The id names it to `spent` and gives nothing of it. A timer ends the code
+    /// once the store's wait has passed, if it is still unspent.
+    pub(super) fn hold(self: &Arc<Self>, code: &str, file: Option<PathBuf>) -> String {
         let id = random_hex(16);
         let made = self.clock.now();
         let mut held = self.held();
@@ -149,10 +149,10 @@ impl Store {
             held.remove(file);
         }
         held.codes.push(Code {
-            secret: Some(code.clone()),
+            secret: Some(code.to_string()),
             id: id.clone(),
             made,
-            file: None,
+            file,
         });
         drop(held);
         self.made.fetch_add(1, Ordering::SeqCst);
@@ -163,11 +163,11 @@ impl Store {
                 std::thread::sleep(store.wait);
                 store.end(&ending);
             });
-        (code, id)
+        id
     }
 
     /// Ends the code named `id` and removes its file, if it is unspent, whatever the clock says.
-    pub(super) fn end(&self, id: &str) {
+    fn end(&self, id: &str) {
         let mut held = self.held();
         let Some(at) = held
             .codes
@@ -178,19 +178,6 @@ impl Store {
         };
         if let Some(file) = held.codes.remove(at).file {
             held.remove(file);
-        }
-    }
-
-    /// The launch file that holds the code named `id`, removed with it.
-    pub fn keep_file(&self, id: &str, file: PathBuf) {
-        let mut held = self.held();
-        match held
-            .codes
-            .iter_mut()
-            .find(|c| c.id == id && c.secret.is_some())
-        {
-            Some(code) => code.file = Some(file),
-            None => held.remove(file),
         }
     }
 

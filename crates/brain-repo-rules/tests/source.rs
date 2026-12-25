@@ -1947,7 +1947,8 @@ fn the_migration_scan_catches_a_renamed_moved_or_mismatched_step() {
 const BINDS: &[&str] = &["TcpListener::bind", "UdpSocket::bind"];
 
 /// Ways to open a socket that the bind scan could not follow, refused in production code: an
-/// alias of a socket type, a socket built in pieces, and the crates that do it by hand.
+/// import of a socket type under another name, a socket built in pieces, and the crates that do
+/// it by hand. A type alias of one is refused beside them.
 const OTHER_SOCKETS: &[&str] = &[
     "TcpListener as",
     "UdpSocket as",
@@ -1986,6 +1987,13 @@ fn listeners_off_loopback(sources: &[Source]) -> (Vec<String>, usize) {
                 off.push(format!("{}: {}", s.path, first_line(at)));
             }
         }
+        for (at, _) in s.text.match_indices("type ") {
+            let named = s.text[at..].split(';').next().unwrap_or_default();
+            let named = named.split_once('=').map_or("", |(_, to)| to.trim());
+            if named.ends_with("TcpListener") || named.ends_with("UdpSocket") {
+                off.push(format!("{}: {}", s.path, first_line(at)));
+            }
+        }
     }
     (off, seen)
 }
@@ -2015,6 +2023,8 @@ fn the_listener_scan_catches_a_bind_off_loopback() {
         "addresses.map(TcpListener::bind)",
         "use std::net::TcpListener as L;",
         "use std::net::UdpSocket as U;",
+        "type L = std::net::TcpListener;",
+        "pub type U =\n    UdpSocket;",
         "let s = tokio::net::TcpSocket::new_v4()?;",
         "let s = socket2::Socket::new(d, t, None)?;",
         "rustix::net::bind(&fd, &address)?;",
@@ -2027,7 +2037,8 @@ fn the_listener_scan_catches_a_bind_off_loopback() {
     let fine = [src(
         "brain-platform",
         "crates/brain-platform/src/web.rs",
-        "TcpListener::bind((Ipv4Addr::LOCALHOST, 0)); TcpListener::bind( \"127.0.0.1:0\" );\n\
+        "use std::net::TcpListener;\ntype Read = Box<dyn Fn()>;\n\
+         TcpListener::bind((Ipv4Addr::LOCALHOST, 0)); TcpListener::bind( \"127.0.0.1:0\" );\n\
          let fd = socket(AddressFamily::UNIX, SocketType::STREAM, None)?;",
     )];
     assert_eq!(listeners_off_loopback(&fine), (Vec::new(), 2));

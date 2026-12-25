@@ -430,6 +430,26 @@ fn clearing_one_endpoint_leaves_the_other() {
     assert!(!private_folder(&deep).exists());
 }
 
+/// Where the private folder's path is a link to another folder, clearing refuses, and what the
+/// link points at is as it was. A folder that is not there has nothing to clear.
+#[cfg(unix)]
+#[test]
+fn clearing_refuses_a_shared_folder_that_is_a_link() {
+    let root = tempfile::tempdir().unwrap();
+    let deep = root.path().join("a".repeat(60)).join("b".repeat(60));
+    std::fs::create_dir_all(&deep).unwrap();
+    brain_platform::ipc::clear(&deep, INFER).unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let kept = elsewhere.path().join("infer.sock");
+    std::fs::write(&kept, "not a socket of this data folder's").unwrap();
+    let folder = private_folder(&deep);
+    std::os::unix::fs::symlink(elsewhere.path(), &folder).unwrap();
+    let cleared = brain_platform::ipc::clear(&deep, INFER);
+    std::fs::remove_file(&folder).unwrap();
+    assert!(cleared.is_err());
+    assert!(kept.exists(), "a file behind the link was taken away");
+}
+
 /// On Windows a client that connects and leaves before the server takes it leaves a pipe with no
 /// data. The next client must still be answered.
 #[cfg(windows)]

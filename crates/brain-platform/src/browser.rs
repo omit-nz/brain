@@ -166,8 +166,9 @@ mod sys {
             .map(PathBuf::from)
             .unwrap_or_default();
         let data_home = std::env::var_os("XDG_DATA_HOME")
-            .filter(|d| !d.is_empty())
-            .map_or_else(|| home.join(".local/share"), PathBuf::from);
+            .map(PathBuf::from)
+            .filter(|d| d.is_absolute())
+            .unwrap_or_else(|| home.join(".local/share"));
         let data_dirs: Vec<PathBuf> = std::env::var("XDG_DATA_DIRS")
             .ok()
             .filter(|d| !d.is_empty())

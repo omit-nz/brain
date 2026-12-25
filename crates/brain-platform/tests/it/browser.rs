@@ -16,6 +16,7 @@ fn script(path: &Path, body: &str) -> PathBuf {
 /// A release build reads no `BRAIN_BROWSER`, so these would ask the real browser.
 #[cfg(debug_assertions)]
 mod stand_in {
+    use std::ffi::OsStr;
     use std::path::Path;
     use std::process::Command;
     use std::time::{Duration, Instant};
@@ -40,6 +41,10 @@ mod stand_in {
     /// output as an agent's shell would. Gives what `open` said and how long the copy's streams
     /// stayed open.
     fn open_in_a_child(browser: &Path, file: &Path) -> (String, Duration) {
+        open_with(&[("BRAIN_BROWSER", browser.as_os_str())], file)
+    }
+
+    fn open_with(env: &[(&str, &OsStr)], file: &Path) -> (String, Duration) {
         let started = Instant::now();
         let out = Command::new(std::env::current_exe().unwrap())
             .args([
@@ -47,7 +52,8 @@ mod stand_in {
                 "--exact",
                 "--nocapture",
             ])
-            .env("BRAIN_BROWSER", browser)
+            .env_remove("BRAIN_BROWSER")
+            .envs(env.iter().copied())
             .env(CHILD_FILE, file)
             .output()
             .unwrap();
@@ -98,6 +104,39 @@ mod stand_in {
         let (said, _) = open_in_a_child(&missing, &root.path().join("open-x.html"));
         let expected = format!("could not open your browser: {}: ", missing.display());
         assert!(said.starts_with(&expected), "{said}");
+    }
+
+    /// An `XDG_DATA_HOME` that is not a full path counts as not set, so the person's own
+    /// `.local/share` is still looked in. Nothing but the stubs is on the path.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_data_home_that_is_not_a_full_path_is_not_set() {
+        let root = tempfile::tempdir().unwrap();
+        let bin = root.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        script(&bin.join("xdg-settings"), "echo example.desktop");
+        let args = root.path().join("args");
+        script(
+            &bin.join("gio"),
+            &format!("printf '%s\\n' \"$@\" > '{}'", args.display()),
+        );
+        let apps = root.path().join(".local/share/applications");
+        std::fs::create_dir_all(&apps).unwrap();
+        let desktop = apps.join("example.desktop");
+        std::fs::write(&desktop, "[Desktop Entry]\n").unwrap();
+        let file = root.path().join("open-x.html");
+        for data_home in ["share", ""] {
+            let env = [
+                ("PATH", bin.as_os_str()),
+                ("HOME", root.path().as_os_str()),
+                ("XDG_DATA_HOME", OsStr::new(data_home)),
+                ("XDG_DATA_DIRS", bin.as_os_str()),
+            ];
+            let (said, _) = open_with(&env, &file);
+            assert_eq!(said, "ok", "{data_home:?}");
+            let want = format!("launch\n{}\n{}\n", desktop.display(), file.display());
+            assert_eq!(std::fs::read_to_string(&args).unwrap(), want);
+        }
     }
 }
 
