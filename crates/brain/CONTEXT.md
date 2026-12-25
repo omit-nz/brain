@@ -16,6 +16,8 @@ Set up means `config.toml` exists. Before it does, `brain mcp` writes nothing, a
 
 For a tool with no session start hook, `brain mcp` puts what a session starts with (`brain::brief`) ahead of the reply to the first tool call it answers once brain is set up (`Server::brief`). It gives none at door `claude_code`, nor as Antigravity's server while Antigravity's plugin is installed and not turned off (`plugin::installed_antigravity`), since those session start hooks give it; Codex is given it here, and again by its own `SessionStart` hook once the person trusts that.
 
+`brain feed zernio` (`zernio`) reads the person's own Zernio account, only when they run it and only with GETs. `connect` reads the key from standard input, never an argument, checks it with Zernio, and keeps it in `brain_platform::secret` and the ids of the ticked accounts in `[feed.zernio]` of the config. `pull` writes one note a week under `feeds/zernio/` through the provider import's writer, so a note the person changed is left as it is, and one brain wrote is replaced only when the pull read at least as many numbers as it holds. The key is taken out of whatever Zernio sends before brain shows or keeps it.
+
 @../../processes/databases.md
 @../../processes/hours.md
 @../../processes/people.md
