@@ -266,3 +266,33 @@ fn a_post_owed_in_a_room_that_cannot_be_read_is_kept_when_more_is_late() {
     until("the later one owed", || told_of() == 1, || d.stderr());
     assert!(ids().contains(&first));
 }
+
+#[test]
+fn the_owner_is_rung_in_their_own_room_before_the_named_one() {
+    let h = home();
+    let node = step(&h, "print the menu", "sam");
+    fs::create_dir_all(h.vault.path().join("rooms/lane-sam")).unwrap();
+    name(
+        &h,
+        "late_room = \"late\"\nlate_owner_room = \"lane-{owner}\"\n",
+    );
+    {
+        let d = daemon(&h, AFTER);
+        until(
+            "the owner rung",
+            || !about(&posts_in(&h, "lane-sam"), &node).is_empty(),
+            || d.stderr(),
+        );
+        witness(&h, &d);
+        assert_eq!(about(&told(&h), &node).len(), 0);
+    }
+    let d = daemon(&h, "2026-12-01T09:00:01Z");
+    until(
+        "the named room told",
+        || !about(&told(&h), &node).is_empty(),
+        || d.stderr(),
+    );
+    witness(&h, &d);
+    assert_eq!(about(&told(&h), &node).len(), 1);
+    assert_eq!(about(&posts_in(&h, "lane-sam"), &node).len(), 1);
+}

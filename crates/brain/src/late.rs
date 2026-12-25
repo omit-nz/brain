@@ -1,5 +1,5 @@
 //! Nodes of the work graph past a date, posted in the one room the person names in `work.toml`
-//! beside the config. It is a file of its own because a release that does not know a key of
+//! beside the config, after their owner's room if they name the shape of those. It is a file of its own because a release that does not know a key of
 //! `config.toml` drops it when it saves one. Only the person writes it: no command or tool does.
 
 use std::collections::HashMap;
@@ -9,7 +9,7 @@ use std::path::Path;
 
 use anyhow::Context;
 use brain_platform::dirs::Dirs;
-use brain_work::late::{self, LateNode};
+use brain_work::late::{self, LateNode, Ring};
 use brain_work::{Work, set_late_posted};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
@@ -22,14 +22,15 @@ use crate::{scheduled, work_cmd};
 
 pub(crate) const FILE: &str = "work.toml";
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct File {
     late_room: Option<String>,
+    late_owner_room: Option<String>,
 }
 
-/// The room the person names, or none. A file that cannot be used names none and says so.
-fn room(config_dir: &Path) -> anyhow::Result<Option<String>> {
+/// What the person names, or nothing. A file that cannot be used names nothing and says so.
+fn named(config_dir: &Path) -> anyhow::Result<File> {
     let path = config_dir.join(FILE);
     let text = match fs::read_to_string(&path) {
         Err(e)
@@ -37,21 +38,26 @@ fn room(config_dir: &Path) -> anyhow::Result<Option<String>> {
                 // A link to nothing is a file that cannot be read, not no file.
                 && fs::symlink_metadata(&path).is_err() =>
         {
-            return Ok(None);
+            return Ok(File::default());
         }
         read => read.with_context(|| format!("{} cannot be read", path.display()))?,
     };
     // The parser's own words quote the file.
     let named = toml::from_str::<File>(&text)
         .ok()
-        .filter(|f| f.late_room.as_deref().is_none_or(|r| check_room(r).is_ok()));
-    let named = named.with_context(|| {
+        .filter(|f| f.late_room.as_deref().is_none_or(|r| check_room(r).is_ok()))
+        .filter(|f| f.late_owner_room.as_deref().is_none_or(is_shape));
+    named.with_context(|| {
         format!(
-            "{} cannot be used: it holds late_room, a room name in quotes, and nothing else",
+            "{} cannot be used: it holds late_room, a room name in quotes, late_owner_room, one \
+             with {{owner}} in it, and nothing else",
             path.display()
         )
-    })?;
-    Ok(named.late_room)
+    })
+}
+
+fn is_shape(shape: &str) -> bool {
+    shape.matches("{owner}").count() == 1 && check_room(&shape.replace("{owner}", "o")).is_ok()
 }
 
 /// Posts what is owed of nodes past a date; gives what could not be posted, or written down, with
@@ -64,7 +70,11 @@ pub(crate) fn post(
     now: Timestamp,
     work: &mut Work,
 ) -> anyhow::Result<HashMap<String, String>> {
-    let Some(room) = room(&dirs.config)? else {
+    let File {
+        late_room: Some(room),
+        late_owner_room,
+    } = named(&dirs.config)?
+    else {
         return Ok(HashMap::new());
     };
     anyhow::ensure!(
@@ -92,7 +102,11 @@ pub(crate) fn post(
         }
     }
     let unsure: Vec<String> = failed.keys().cloned().collect();
-    for (node, why) in late::look(work, &room, &unsure, now_ms)? {
+    let open = |room: &str| check_room(room).is_ok() && root.join("rooms").join(room).is_dir();
+    let ring = late_owner_room
+        .as_deref()
+        .map(|shape| Ring { shape, open: &open });
+    for (node, why) in late::look(work, &room, ring.as_ref(), &unsure, now_ms)? {
         let said = format!("{node} is past a date and is not told of: {why}");
         failed.insert(node, said);
     }
@@ -195,7 +209,7 @@ mod tests {
 
     use super::*;
 
-    fn named(text: &str) -> anyhow::Result<Option<String>> {
+    fn room(text: &str) -> anyhow::Result<Option<String>> {
         let dir = tempfile::tempdir().unwrap();
         write_atomic(
             dir.path(),
@@ -204,16 +218,16 @@ mod tests {
             Privacy::Private,
         )
         .unwrap();
-        room(dir.path())
+        Ok(named(dir.path())?.late_room)
     }
 
     #[test]
     fn the_file_names_one_room_or_none() {
         let none = tempfile::tempdir().unwrap();
-        assert_eq!(room(none.path()).unwrap(), None);
-        assert_eq!(named("").unwrap(), None);
+        assert_eq!(named(none.path()).unwrap().late_room, None);
+        assert_eq!(room("").unwrap(), None);
         assert_eq!(
-            named("late_room = \"late\"").unwrap().as_deref(),
+            room("late_room = \"late\"").unwrap().as_deref(),
             Some("late")
         );
         for bad in [
@@ -223,8 +237,11 @@ mod tests {
             "late_room = [\"a\", \"b\"]",
             "lateroom = \"late\"",
             "late_room = late",
+            "late_owner_room = \"lane-sam\"",
+            "late_owner_room = \"Lane {owner}\"",
+            "late_owner_room = \"{owner}-{owner}\"",
         ] {
-            let why = named(bad).unwrap_err().to_string();
+            let why = room(bad).unwrap_err().to_string();
             assert!(why.contains("cannot be used"), "{bad}: {why}");
         }
     }

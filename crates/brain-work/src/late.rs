@@ -1,6 +1,9 @@
 //! Open nodes past a date of their own, told in the one room the person names: each node once for
-//! each date. Each post is the caller's to make. The caller asks first whether an owed one was
+//! each date. With a [`Ring`], the owner's room is told first, and the named one only if the date
+//! still stands [`RING_MS`] later. Each post is the caller's to make. The caller asks first whether an owed one was
 //! made (`owed`), then looks, then posts what of each is `still` so.
+
+use std::collections::BTreeMap;
 
 use rusqlite::{Connection, Row, TransactionBehavior, params};
 use uuid::Uuid;
@@ -17,6 +20,33 @@ pub struct Owed {
     pub vault: String,
     /// Since when it is owed.
     pub at_ms: i64,
+}
+
+/// How long an owner has before the named room is told.
+pub const RING_MS: i64 = 3_600_000;
+
+/// The rooms owners are told in first.
+pub struct Ring<'a> {
+    /// A room name with `{owner}` in it.
+    pub shape: &'a str,
+    /// Whether a room of this name is there to be read.
+    pub open: &'a dyn Fn(&str) -> bool,
+}
+
+impl Ring<'_> {
+    /// `owner` in lowercase with dashes for spaces, in the shape, when that room is open.
+    fn room(&self, owner: &str) -> Option<String> {
+        let owner = owner.to_lowercase().replace(' ', "-");
+        let room = self.shape.replace("{owner}", &owner);
+        (!owner.is_empty() && (self.open)(&room)).then_some(room)
+    }
+
+    /// Whether `room` is some owner's, whoever owns its nodes by now.
+    fn shaped(&self, room: &str) -> bool {
+        self.shape.split_once("{owner}").is_some_and(|(a, b)| {
+            room.len() > a.len() + b.len() && room.starts_with(a) && room.ends_with(b)
+        })
+    }
 }
 
 /// An open node and one date it has passed. It holds no title and no other words of the node.
@@ -90,14 +120,62 @@ pub fn owed(work: &Work) -> rusqlite::Result<Vec<Owed>> {
         .collect()
 }
 
-/// Writes down one post in `room` for all the dates passed by `now_ms` that none tells of. What is
-/// owed in another room of this vault, named before, is told in this one; what is owed in another
-/// vault waits for it. What is owed in this room is told in the new post with the rest, but for the
-/// posts `unsure` names, which may be made already. Gives each node left out for a listed
-/// name, with why. It takes no write lock when there is nothing to write.
+/// The posts of this vault not known to be made, but for those in an owner's room: each id with
+/// its room.
+fn owed_to_named(
+    conn: &Connection,
+    vault: &str,
+    ring: Option<&Ring>,
+) -> rusqlite::Result<Vec<(String, String)>> {
+    let mut posts = conn
+        .prepare("SELECT id, room FROM work_late_posts WHERE posted_at IS NULL AND vault = ?1")?
+        .query_map([vault], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<Vec<(String, String)>>>()?;
+    posts.retain(|(_, at)| !ring.is_some_and(|ring| ring.shaped(at)));
+    Ok(posts)
+}
+
+/// The dates an owner's room was owed or told [`RING_MS`] ago and that `room` has not been, that
+/// are passed still.
+fn unheeded(
+    conn: &Connection,
+    room: &str,
+    vault: &str,
+    ring: Option<&Ring>,
+    now_ms: i64,
+) -> rusqlite::Result<Vec<LateNode>> {
+    let Some(ring) = ring else {
+        return Ok(Vec::new());
+    };
+    let found = conn
+        .prepare(&format!(
+            "SELECT p.*, l.room FROM ({PASSED}) p
+               JOIN work_late t ON t.node = p.node AND t.date = p.date
+               JOIN work_late_posts l ON l.id = t.post
+              WHERE l.room <> ?2 AND l.vault = ?3 AND l.at <= ?1 - {RING_MS}
+              ORDER BY p.date, p.node"
+        ))?
+        .query_map(params![now_ms, room, vault], |r| {
+            Ok((late_node(r)?, r.get::<_, String>("room")?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(found
+        .into_iter()
+        .filter(|(_, at)| ring.shaped(at))
+        .map(|(node, _)| node)
+        .collect())
+}
+
+/// Writes down the posts owed for the dates passed by `now_ms`: one in each owner's room `ring`
+/// gives for those none tells of, and one in `room` for the rest of them and for those an owner's
+/// room did not clear. What is owed in another room of this vault, named before, is told in this
+/// one; what is owed in another vault waits for it. What is owed in this room is told in the new
+/// post with the rest, but for the posts `unsure` names, which may be made already. Gives each node
+/// left out for a listed name, with why. It takes no write lock when there is nothing to write.
 pub fn look(
     work: &mut Work,
     room: &str,
+    ring: Option<&Ring>,
     unsure: &[String],
     now_ms: i64,
 ) -> anyhow::Result<Vec<(String, String)>> {
@@ -105,11 +183,9 @@ pub fn look(
     let vault = vault.as_str();
     // A list that cannot be read is said once here, not once for each node.
     names.refuse(&[room])?;
-    let elsewhere = "posted_at IS NULL AND room <> ?1 AND vault = ?2";
-    let left = format!("SELECT 1 FROM work_late_posts WHERE {elsewhere}");
-    let sift = |untold: Vec<LateNode>| {
+    let sift = |found: Vec<LateNode>| {
         let (mut told, mut refused) = (Vec::new(), Vec::new());
-        for node in untold {
+        for node in found {
             // One owner's name must not keep the others from being told.
             match names.refuse(&[&node.owner]) {
                 Ok(()) => told.push(node),
@@ -118,38 +194,56 @@ pub fn look(
         }
         (told, refused)
     };
-    let (told, refused) = sift(untold(conn, now_ms)?);
-    if told.is_empty() && !conn.prepare(&left)?.exists([room, vault])? {
+    let (new, refused) = sift(untold(conn, now_ms)?);
+    if new.is_empty()
+        && sift(unheeded(conn, room, vault, ring, now_ms)?)
+            .0
+            .is_empty()
+        && owed_to_named(conn, vault, ring)?
+            .iter()
+            .all(|(_, at)| at == room)
+    {
         return Ok(refused);
     }
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let unsure = serde_json::to_string(unsure)?;
-    let folded = "posted_at IS NULL AND vault = ?2
-                  AND (room <> ?1 OR id NOT IN (SELECT value FROM json_each(?3)))";
-    tx.execute(
-        &format!(
-            "DELETE FROM work_late
-              WHERE post IN (SELECT id FROM work_late_posts WHERE {folded})"
-        ),
-        [room, vault, &unsure],
-    )?;
-    tx.execute(
-        &format!("DELETE FROM work_late_posts WHERE {folded}"),
-        [room, vault, &unsure],
-    )?;
-    let (told, refused) = sift(untold(&tx, now_ms)?);
-    if !told.is_empty() {
+    let (new, refused) = sift(untold(&tx, now_ms)?);
+    let (again, _) = sift(unheeded(&tx, room, vault, ring, now_ms)?);
+    let mut folded = owed_to_named(&tx, vault, ring)?;
+    folded.retain(|(id, at)| at != room || !unsure.contains(id));
+    // Each room's post, with the dates it is to tell of.
+    let mut posts: BTreeMap<String, Vec<(String, i64)>> = BTreeMap::new();
+    for node in new {
+        let at = ring.and_then(|ring| ring.room(&node.owner));
+        let at = at.unwrap_or_else(|| room.to_string());
+        posts.entry(at).or_default().push((node.node, node.date));
+    }
+    let mut named: Vec<(String, i64)> = again.into_iter().map(|n| (n.node, n.date)).collect();
+    for (id, _) in &folded {
+        let dates = tx
+            .prepare("SELECT node, date FROM work_late WHERE post = ?1")?
+            .query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        named.extend(dates);
+    }
+    if !named.is_empty() {
+        posts.entry(room.to_string()).or_default().extend(named);
+    }
+    for (at, dates) in posts {
         let post = Uuid::now_v7().to_string();
         tx.execute(
             "INSERT INTO work_late_posts(id, room, vault, at) VALUES (?1, ?2, ?3, ?4)",
-            params![post, room, vault, now_ms],
+            params![post, at, vault, now_ms],
         )?;
-        for node in told {
+        for (node, date) in dates {
             tx.execute(
-                "INSERT INTO work_late(node, date, post) VALUES (?1, ?2, ?3)",
-                params![node.node, node.date, post],
+                "INSERT INTO work_late(node, date, post) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(node, date) DO UPDATE SET post = excluded.post",
+                params![node, date, post],
             )?;
         }
+    }
+    for (id, _) in folded {
+        tx.execute("DELETE FROM work_late_posts WHERE id = ?1", [id])?;
     }
     tx.commit()?;
     Ok(refused)
