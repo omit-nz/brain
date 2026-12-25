@@ -476,8 +476,6 @@ pub(crate) fn post_owed(
     id: Uuid,
     at: Timestamp,
 ) -> Result<(), String> {
-    // Before a room is looked in by it.
-    room::check_room(room).map_err(|e| format!("{e:#}"))?;
     let vault = match mark::read(vault_root) {
         Ok(Some(m)) => m.id,
         Ok(None) => return Err("the vault has no .brain".to_string()),

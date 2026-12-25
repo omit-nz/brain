@@ -1517,7 +1517,6 @@ struct VaultRooms<'a> {
 
 impl RoomPosts for VaultRooms<'_> {
     fn posts_since(&self, room: &str, since_s: i64) -> anyhow::Result<Vec<RoomPost>> {
-        room::check_room(room)?;
         let from = jiff::Timestamp::from_second(since_s)?;
         let posts = room::posts_since(self.vault, room, from)?.into_iter();
         Ok(posts
