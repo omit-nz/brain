@@ -1,6 +1,6 @@
 # CI speed: build once, split the tests
 
-Branch `speed/split`, from `ci/drafts-linux-only`, with `main` merged in on 24 December 2026.
+Branch `speed/split`, from `ci/drafts-linux-only`, with `main` and then `speed/slow-tests` merged in on 25 December 2026. The figures here are from before that merge, with four threads and the slower patterns. The figures with both are on the pull request.
 
 ## Result
 
@@ -13,6 +13,8 @@ Branch `speed/split`, from `ci/drafts-linux-only`, with `main` merged in on 24 D
 
 - `linux-build` builds both test runs once, the default one and team sync's, with `cargo nextest archive`.
 - `linux-shard` runs a third of each on three runners. The part is counted from the matrix itself, so a longer or shorter list still covers every test.
+- Each shard runs with the eight threads `speed/slow-tests` gives the full runs on Linux, and the archives are built with its dev profile.
+- `linux-build` and the shards restore the models the test job saves on main, and save none.
 - `linux` reports the required check `test (ubuntu-24.04)`. It always runs, and passes only when the build and every shard ended in `success`.
 - The `test` matrix keeps macOS and Windows whole. Its Linux entry keeps lint, the screen tests, the doc tests, the fuzz build and the slips replay, under the name `lint (ubuntu-24.04)`.
 - `rerun-unacquired.sh` leaves the waiting check out when it asks whether a job really failed. Without that, a shard that never got a runner would not be rerun.
@@ -62,7 +64,7 @@ Do not split it. Five macOS jobs run at once for the whole account, so three sha
 - `linux-build` has a compile cache of its own, which only `main` saves. Until the first push to `main` after this lands it builds from nothing, a few minutes more.
 - The archives are kept for one day. Rerunning only a failed shard later than that fails; rerun all jobs.
 - The archives must be unpacked at the path they were built at. A test finds `brain` and its scratch folder by that path.
-- `speed/team-sync`, `speed/per-os`, `speed/slow-tests` and `ci/rerun-waits` change the same files. They need merging by hand.
+- `speed/team-sync` and `speed/per-os` change the same files. They need merging by hand.
 
 ## What needs machines
 
@@ -72,7 +74,7 @@ A ready pull request under 15 min needs macOS under 15 min with no wait for a ru
 
 Red before the change, green after:
 
-- `ci_splits_the_linux_tests_and_loses_none` in `brain-repo-rules`, with 12 planted faults, each refused.
+- `ci_splits_the_linux_tests_and_loses_none` in `brain-repo-rules`, with its planted faults, each refused.
 - `scripts/rerun-unacquired.test.sh`: a lost shard is rerun; a failed shard, and an older branch's Linux tests, are not.
 
 `scripts/ci-queue.test.sh` holds the waiting check's name and its `always()`. The two rules on the embedding model now cover the shards too.
