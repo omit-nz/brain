@@ -224,8 +224,13 @@ impl Index {
                 |r| r.get(0),
             )
             .optional()?;
+        let answers = || {
+            let mut hidden = self.hidden.write().unwrap_or_else(|e| e.into_inner());
+            hidden.asked = Some(vault.clone());
+            Ok(())
+        };
         let Some(held) = held.filter(|held| Some(held) != this.as_ref()) else {
-            return Ok(());
+            return answers();
         };
         // A folder that moved, and that no pass has rebound yet, is still the vault. Only a mark
         // can say so, and with one no notes are read to find out.
@@ -233,7 +238,7 @@ impl Index {
             && vaults::look(&self.conn, "store", &vault)?
                 == vaults::Recognised::Rebind(held.clone())
         {
-            return Ok(());
+            return answers();
         }
         let path: String = self
             .conn

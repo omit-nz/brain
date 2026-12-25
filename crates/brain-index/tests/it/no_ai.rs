@@ -315,18 +315,31 @@ fn a_gone_note_the_pass_could_not_read_last_is_named_to_no_model() {
     let utf16 = [vec![0xff, 0xfe], utf16].concat();
     for (name, bytes) in [("too large", large), ("not UTF-8", utf16)] {
         // What happens to the file once its bytes are these, with a pass between or none.
-        for (renamed, seen_first) in [(true, true), (false, true), (true, false)] {
-            let case = format!("{name}, renamed {renamed}, seen first {seen_first}");
+        // `replaced` is a save by way of another file, which the path then names.
+        for (renamed, seen_first, replaced) in [
+            (true, true, false),
+            (false, true, false),
+            (true, false, false),
+            (false, true, true),
+        ] {
+            let case =
+                format!("{name}, renamed {renamed}, seen first {seen_first}, replaced {replaced}");
             let f = Fixture::new();
             f.put(HELD, GONE);
             let mut idx = f.index();
             f.pass(&mut idx);
-            // Written into the file that is there, so a rename of it is the same file.
-            fs::write(f.vault.path().join(HELD), &bytes).unwrap();
+            let at = f.vault.path().join(HELD);
+            if replaced {
+                let other = f.vault.path().join("notes/held.tmp");
+                fs::write(&other, &bytes).unwrap();
+                fs::rename(&other, &at).unwrap();
+            } else {
+                // Written into the file that is there, so a rename of it is the same file.
+                fs::write(&at, &bytes).unwrap();
+            }
             if seen_first {
                 f.pass(&mut idx);
             }
-            let at = f.vault.path().join(HELD);
             if renamed {
                 fs::rename(&at, f.vault.path().join("notes/renamed.md")).unwrap();
             } else {
@@ -369,6 +382,37 @@ fn a_note_read_again_after_a_pass_could_not_is_judged_again() {
     f.pass(&mut idx);
     idx.as_model().unwrap();
     assert_eq!(lost(&idx), [HELD]);
+}
+
+/// A folder that moved is still the vault before a pass says so, and a model's rows are judged by
+/// the files where they are now.
+#[test]
+fn a_model_is_answered_from_the_folder_the_vault_moved_to() {
+    let (f, idx) = tagged_and_not();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let moved = elsewhere.path().join("vault");
+    fs::rename(f.vault.path(), &moved).unwrap();
+    idx.check(&moved).unwrap();
+    idx.as_model().unwrap();
+    assert_eq!(found(&idx), [OPEN]);
+    fs::write(moved.join(OPEN), "quokka open, now #no-ai\n").unwrap();
+    assert_eq!(found(&idx), Vec::<String>::new());
+    // Moved back before any pass, and asked of there again.
+    fs::write(moved.join(OPEN), "quokka open\n").unwrap();
+    fs::rename(&moved, f.vault.path()).unwrap();
+    idx.check(f.vault.path()).unwrap();
+    assert_eq!(found(&idx), [OPEN]);
+}
+
+/// With no vault to look in, no row can be told from its file, so none is given to a model.
+#[test]
+fn an_index_that_names_no_vault_holds_every_note_back_from_a_model() {
+    let (f, idx) = tagged_and_not();
+    f.sql()
+        .execute("DELETE FROM meta WHERE key = 'vault'", [])
+        .unwrap();
+    idx.as_model().unwrap();
+    assert_eq!(found(&idx), Vec::<String>::new());
 }
 
 /// Held back without being read where reading would not end, or would not tell.

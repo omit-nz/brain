@@ -31,6 +31,9 @@ pub(crate) struct Hidden {
     floored: Vec<String>,
     /// Set while a model is asking, which the filters hold notes from.
     model: Option<Model>,
+    /// The folder `check` last passed, which is where the vault is whatever the record says of
+    /// where it was.
+    pub(crate) asked: Option<PathBuf>,
 }
 
 /// What a row is checked against for a model.
@@ -60,7 +63,7 @@ impl Hidden {
         if filtered(filters) {
             return true;
         }
-        let Some(root) = &model.root else {
+        let Some(root) = self.asked.as_ref().or(model.root.as_ref()) else {
             return true;
         };
         let at = root.join(path);
