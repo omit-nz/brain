@@ -2,7 +2,10 @@
 
 From the next release `brain work` keeps what is owed, who owns it, what it waits on and when it
 moved. It lives in `work.db` in brain's data folder, made by `brain index` or a daemon's start. An
-earlier release never opens that file, so going back to one leaves the work as it is.
+earlier release never opens that file, so going back to one leaves the work as it is. The daemon
+copies it each day into `work-copies` and keeps the newest seven; a lost or unreadable one comes back
+from the newest copy that reads. After an update, restart the daemon: until then there is no
+`work.db`, and `brain work` fails and says so.
 
 ```
 brain work add "print the menu" --owner sam --target "the bakery menu" \
@@ -67,7 +70,11 @@ is the node that is waited on, and finishing that node sets yours going again. F
 `missing_ruling`, `tooling_ci` and `tooling_access` it is a reason. `--follow-up` and
 `--follow-up-room` hold one room post, by `brain work`, that asks again. If it cannot be held the
 node is still blocked, and `open` and `show` say `follow-up not scheduled`. `unblock` and `drop`
-take the post back. Held posts are files in `room-scheduled` in the data folder. A release that does
+take the post back. It opens "For" and the owner, so a copy also goes to the room that owner reads.
+When `open` says it is not scheduled, `unblock` and `block` again to be asked.
+
+`brain room scheduled` lists the held posts and why any is not posted, and `brain room cancel <id>`
+takes one back. Held posts are files in `room-scheduled` in the data folder. A release that does
 not know them leaves them there, and the next daemon that does posts the ones past due, marked late.
 
 A `blocked` node is unblocked before `done`. `done` is refused while an open node leads into the
@@ -84,7 +91,7 @@ one), and then `await` again.
 
 ## Client names
 
-When `rooms-guard.toml` lists client names ([rooms](rooms.md)), no change that holds one is stored,
+When `rooms-guard.toml` lists client names ([rooms](rooms.md)), no change may put one on a node,
 whatever rooms it guards: in a title, owner, target, done check, wait, kind, reason, room, author or
 evidence.
 The refusal does not say the name. A list brain cannot read refuses every change, and reading the
@@ -92,8 +99,19 @@ graph still works. A held post is checked again when it is due, and stays held i
 been listed since.
 
 It knows only the names on your lists, as written there: not a nickname, a misspelling or a name
-split over two fields. A node written before its name was listed keeps it, and can then be changed
-only by a change that takes the name out. A program that writes `work.db` itself is not checked.
+split over two fields. A name listed after a node was written stays on that node, which can still be
+finished or dropped, and in the log of changes, which keeps each node as it was before and after every
+change and is never cleared: taking the name off the node does not take it out of the log. A program that writes `work.db` itself is not checked.
+
+Only a running daemon closes a node on its answer. It looks every 30 seconds, and at its start for
+what was answered while none ran.
+
+## Your AI
+
+The read only `work` tool gives your AI what is open, or one node with its target, done check,
+guess, wait, kind and what it joins, so those words go to the model you connected. It changes nothing.
+See
+[what leaves](other-tools.md#what-leaves-and-who-can-reach-it).
 
 ## Who closed it
 

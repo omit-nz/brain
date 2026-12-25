@@ -82,8 +82,12 @@ pub(crate) fn confined(program: &Path, user: &Path) -> std::process::Command {
         .env("LL_ORT_DIR", built().join("no-runtime"))
         // No test opens an app of whoever runs it.
         .env("BRAIN_OPEN", user.join("no-open"))
-        // Nor the session of a Claude Code that is running the tests.
-        .env_remove("CLAUDE_CODE_SESSION_ID");
+        // Nor what says an agent is running the tests.
+        .env_remove("CLAUDECODE")
+        .env_remove("CLAUDE_CODE_SESSION_ID")
+        .env_remove("CODEX_SANDBOX")
+        .env_remove("CODEX_SESSION_ID")
+        .env_remove("CODEX_THREAD_ID");
     c
 }
 

@@ -1,3 +1,4 @@
+mod copies;
 mod guesses;
 mod invariants;
 mod names;
@@ -24,6 +25,6 @@ fn open(data: &Path) -> anyhow::Result<Work> {
 /// A data folder a writer has made the work in.
 fn data() -> TempDir {
     let dir = TempDir::new().unwrap();
-    Work::make_in(dir.path()).unwrap();
+    Work::make_in(dir.path(), jiff::Timestamp::UNIX_EPOCH).unwrap();
     dir
 }

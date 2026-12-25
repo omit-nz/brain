@@ -732,7 +732,10 @@ fn unblock_after_the_nudge_fired_succeeds() {
             || daemon.stderr(),
         );
     }
-    change(&h, "unblock", &node, &[]);
+    let v = version(&h, &node);
+    let out = run_at(&h, ME, NOW, &["unblock", &node, "--version", &v]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(String::from_utf8_lossy(&out.stderr), "");
 }
 
 /// The 1a acceptance: five steps, three closed by what happened, and `open` answers what is left.
@@ -955,4 +958,153 @@ fn a_work_file_from_a_newer_brain_stops_no_pass() {
     assert!(err.contains("the work graph is off: "), "{err}");
     assert!(String::from_utf8_lossy(&out.stdout).contains("1 added"));
     assert!(refused(&h, &["open", "--all"]).contains("newer than this brain"));
+}
+
+/// After an update the old daemon still runs and makes no `work.db`: asking again never helps, and a
+/// script must not take the change as stored.
+#[test]
+fn a_change_with_no_graph_to_store_it_in_fails_and_says_what_to_do() {
+    let h = home();
+    for end in ["", "-wal", "-shm"] {
+        let _ = fs::remove_file(data(&h).join(format!("{}{end}", brain_work::FILE)));
+    }
+    for args in [&["add", "print the menu"][..], &["open", "--all"]] {
+        let out = run_at(&h, ME, NOW, args);
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "");
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(said.contains("nothing was read or stored"), "{said}");
+        assert!(said.contains("stop it and start it again"), "{said}");
+    }
+    // What it says to do with no daemon is enough.
+    h.run(&["index"]);
+    work(&h, &["add", "print the menu"]);
+}
+
+#[test]
+fn an_undo_that_blocks_a_node_again_says_nothing_will_ask() {
+    let h = home();
+    let (node, _) = blocked(&h, "print the menu", "sam", SOON);
+    let unblocked = change(&h, "unblock", &node, &[]);
+    let out = run_at(&h, ME, NOW, &["undo", &unblocked.batch]);
+    assert!(out.status.success(), "{out:?}");
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("follow-up not scheduled"), "{said}");
+    assert_eq!(held(&h), 0);
+}
+
+/// The one held post, by its id.
+fn held_id(h: &Home) -> String {
+    let file = fs::read_dir(data(h).join("room-scheduled")).unwrap().next();
+    let path = file.unwrap().unwrap().path();
+    path.file_stem().unwrap().to_str().unwrap().to_string()
+}
+
+#[test]
+fn a_follow_up_that_cannot_be_cancelled_is_named() {
+    let h = home();
+    let (node, _) = blocked(&h, "print the menu", "sam", SOON);
+    let id = held_id(&h);
+    fs::remove_file(data(&h).join("room-scheduled").join(format!("{id}.json"))).unwrap();
+    let v = version(&h, &node);
+    let out = run_at(&h, ME, NOW, &["unblock", &node, "--version", &v]);
+    assert!(out.status.success(), "{out:?}");
+    let said = String::from_utf8_lossy(&out.stderr);
+    let want = format!("the follow-up post {id} was not cancelled");
+    assert!(said.contains(&want), "{said}");
+}
+
+/// The block sets no word that is listed, so it goes in; the post would say the owner's name.
+#[test]
+fn a_follow_up_naming_an_owner_listed_since_is_not_held() {
+    let h = home();
+    let node = step(&h, "print the menu", "Zorblat Widgets");
+    change(&h, "start", &node, &[]);
+    list_a_client(&h);
+    let v = version(&h, &node);
+    let mut args = vec!["block", &node, "--version", &v, "--class", "tooling_access"];
+    args.extend([
+        "--by",
+        "no printer",
+        "--follow-up",
+        SOON,
+        "--follow-up-room",
+        "review",
+    ]);
+    let out = run_at(&h, ME, NOW, &args);
+    assert!(out.status.success(), "{out:?}");
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        said.contains("follow-up not scheduled: refused: names a client"),
+        "{said}"
+    );
+    assert!(!said.to_lowercase().contains("zorblat"), "{said}");
+    assert_eq!(held(&h), 0);
+    change(&h, "drop", &node, &[]);
+}
+
+#[test]
+fn a_running_daemon_copies_the_graph_and_a_lost_one_comes_back() {
+    let h = home();
+    let node = add(&h, "print the menu", "sam");
+    let copies = data(&h).join("work-copies");
+    {
+        let d = Daemon::start_with(&h, &[TEST_EMBEDDER]);
+        until(
+            "a copy of the graph",
+            || {
+                fs::read_dir(&copies).is_ok_and(|mut dir| {
+                    dir.any(|f| !f.unwrap().file_name().to_string_lossy().contains(".tmp."))
+                })
+            },
+            || d.stderr(),
+        );
+    }
+    fs::write(data(&h).join(brain_work::FILE), "not a database").unwrap();
+    let out = h.brain().arg("index").output().unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        said.contains("brain restored the work graph from its copy of "),
+        "{said}"
+    );
+    assert!(work(&h, &["open", "--all"]).contains(&node));
+    let status = h.run(&["status"]);
+    assert!(
+        status.contains("set it aside as work.db.unreadable-"),
+        "{status}"
+    );
+}
+
+/// Each marker of an agent is enough, whatever it holds, at a terminal too.
+#[test]
+fn a_marked_caller_is_an_agent_at_a_terminal_too() {
+    let h = home();
+    let theirs = change(&h, "lock", &add(&h, "order paper", "noor"), &[]).batch;
+    let marked = |marker: (&str, &str), args: &[&str]| {
+        let mut c = h.brain();
+        c.args(["--now", NOW, "work"]).args(args);
+        c.env("BRAIN_TEST_TERMINAL", "1").env(marker.0, marker.1);
+        c.output().unwrap()
+    };
+    for marker in [
+        ("CLAUDE_CODE_SESSION_ID", "not a session"),
+        ("CLAUDE_CODE_SESSION_ID", ""),
+        ("CLAUDECODE", "1"),
+        ("CODEX_SANDBOX", "seatbelt"),
+        ("CODEX_SESSION_ID", "s7"),
+        ("CODEX_THREAD_ID", "t7"),
+    ] {
+        let node = step(&h, "print the menu", "sam");
+        let v = version(&h, &node);
+        let done = marked(marker, &["done", &node, "--version", &v]);
+        assert!(done.status.success(), "{marker:?}: {done:?}");
+        let shown = work(&h, &["show", &node]);
+        assert!(shown.contains("closed by an agent"), "{marker:?}: {shown}");
+        let undone = marked(marker, &["undo", &theirs]);
+        assert_eq!(undone.status.code(), Some(1), "{marker:?}");
+        let said = String::from_utf8_lossy(&undone.stderr);
+        assert!(said.contains("another writer's to undo"), "{said}");
+    }
+    // Control: with none, the terminal is a person's, who may undo any.
+    work_as(&h, As::Person, &["undo", &theirs]);
 }

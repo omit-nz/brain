@@ -596,6 +596,7 @@ dependencies = [
  "anyhow",
  "brain-index",
  "brain-platform",
+ "jiff",
  "rusqlite",
  "serde_json",
  "tempfile",
