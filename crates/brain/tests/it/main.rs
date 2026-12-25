@@ -397,6 +397,45 @@ pub(crate) fn seed_models_for_runtime(home: &Path, env: &[(&str, &str)]) {
 fn a_test_run_is_given_a_shared_models_folder() {
     let named = std::env::var_os("LL_MODELS_DIR");
     assert!(named.is_some_and(|d| Path::new(&d).is_absolute()));
+    // CI names a folder of its own, so the one a developer's run is given is read from the file.
+    let config = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.cargo/config.toml");
+    let config: toml::Table = fs::read_to_string(config).unwrap().parse().unwrap();
+    let wanted: toml::Table = "value = 'target/models'\nrelative = true".parse().unwrap();
+    assert_eq!(config["env"]["LL_MODELS_DIR"].as_table(), Some(&wanted));
+}
+
+/// Seeding a home asks ll-core's own fetch for the shared model, and that fetch does not take a
+/// copy with the wrong bytes. The test runs itself again, since ll-core reads this process's
+/// environment, behind a proxy nothing listens on, so nothing is downloaded.
+#[test]
+fn seeding_a_home_has_ll_core_fetch_a_damaged_shared_model_again() {
+    const HOME: &str = "BRAIN_TEST_SEED_HOME";
+    if let Some(home) = std::env::var_os(HOME) {
+        return seed_models_from_env(Path::new(&home));
+    }
+    let (shared, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let model = shared.path().join("bge-small-en-v1.5");
+    fs::create_dir_all(&model).unwrap();
+    // Over ll-core's 20 MB floor, so only its SHA-256 can tell it from the model.
+    let damaged = fs::File::create(model.join("model_quantized.onnx")).unwrap();
+    damaged.set_len(21 * 1024 * 1024).unwrap();
+    let mut again = std::process::Command::new(std::env::current_exe().unwrap());
+    again
+        .args(["--exact", "--nocapture"])
+        .arg("seeding_a_home_has_ll_core_fetch_a_damaged_shared_model_again")
+        .env(HOME, home.path())
+        .env("LL_MODELS_DIR", shared.path());
+    for name in ["https_proxy", "HTTPS_PROXY"] {
+        again.env(name, "http://127.0.0.1:1");
+    }
+    for name in ["no_proxy", "NO_PROXY"] {
+        again.env_remove(name);
+    }
+    let out = again.output().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{err}");
+    let asked = |l: &str| l.starts_with("Downloading ") && l.contains("/model_quantized.onnx");
+    assert!(err.lines().any(asked), "ll-core was not asked: {err}");
 }
 
 /// Many tests ask at once, and one fetches. A copy that is no longer the one wanted is replaced

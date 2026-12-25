@@ -329,12 +329,15 @@ fn a_build_script_runs_once_for_one_crate_and_the_workspace() {
     assert_eq!(fs::read_to_string(dir.join("runs")).unwrap(), "x");
 }
 
-/// The debug info of a build here and in CI is one setting, so neither differs from what the other
+/// The dev profile of a build here and in CI is one setting, so neither differs from what the other
 /// measured, and a build typed by hand is not the slower one.
 #[test]
 fn the_dev_profile_is_set_in_one_place() {
     let dev = &toml_at(&root().join("Cargo.toml"))["profile"]["dev"];
     assert_eq!(dev["debug"].as_str(), Some("line-tables-only"));
+    // Its state costs disk in every worktree and keeps sccache from caching workspace crates.
+    let incremental = dev.get("incremental").and_then(|i| i.as_bool());
+    assert_eq!(incremental, Some(false));
     let scripts = dev.get("build-override").and_then(|b| b.get("debug"));
     assert_eq!(scripts.and_then(|d| d.as_bool()), Some(false));
     let sha2 = dev.get("package").and_then(|p| p.get("sha2"));

@@ -7,7 +7,7 @@ Measured on 2026-12-23 on one Linux machine: 4 cores, 15 GB of memory, Rust 1.99
 ## Result
 
 - **Naming one crate no longer compiles OpenSSL again.** `-p brain-index` after a workspace build went from 98 s to 34 s, and going back to `--workspace` from 15 s to 1 s. The cause and the fix do not depend on incremental builds; the seconds were measured with them on.
-- **A test run fetches the embedding model once**, not once for each test that loads it.
+- **The `brain` crate's tests fetch the embedding model once** and share it, not once for each test that loads it. The `brain-index` tests are not covered: they load it by ll-core's own fetch, without the lock, so one that starts on an empty `target/models` can fetch it again.
 - **A cold build is no faster.** It measured 3% slower, from one run each, with incremental builds on.
 
 No hook, guard, lint or test was removed or narrowed. The commit hook and CI run the same commands as before.
@@ -16,7 +16,7 @@ No hook, guard, lint or test was removed or narrowed. The commit hook and CI run
 
 1. **`-p <crate>` compiled OpenSSL and SQLCipher a second time.** Two features, `parallel` of `cc` and `limits` of `rusqlite`, were on only when the whole workspace was built. For eight crates cargo therefore saw a different OpenSSL. Both are now on whichever crate is named.
 2. **`-p brain` and `--workspace` undid each other.** `brain-relay` was a `cdylib`, and cargo gives such a crate's files no hash in their names, so the two builds overwrote each other's copy. Every switch compiled `brain-relay` and `brain` again. It is now a plain library. The Worker shell that needs a `cdylib` is an empty file today, and goes in a crate of its own when it is written.
-3. **Tests fetched a 33 MB model again and again.** The harness links a shared copy into each test's home, but on a developer's machine nothing ever put one there. In a 59 test sample, 19 fetched it on every run, and some failed when the host answered 429 (too many requests). The first test now fetches it, and the others wait and link it. `.cargo/config.toml` names `target/models` unless the shell or CI names a folder. CI names its own and, since the merge of main, fills it with `scripts/fetch-models.sh` before the tests.
+3. **Tests fetched a 33 MB model again and again.** The harness links a shared copy into each test's home, but on a developer's machine nothing ever put one there. In a 59 test sample, 19 fetched it on every run, and some failed when the host answered 429 (too many requests). The first `brain` test now fetches it, and the others wait and link it. `.cargo/config.toml` names `target/models` unless the shell or CI names a folder. CI names its own and, since the merge of main, fills it with `scripts/fetch-models.sh` before the tests.
 4. **A build typed by hand carried full debug info.** CI already kept line tables alone. That setting is now in the dev profile, so both build the same thing. Panics still name their line.
 5. **SHA-2 ran unoptimised.** It was about a tenth of the suite's processor time. That one crate is now optimised, with its debug assertions and overflow checks still on.
 
@@ -47,8 +47,9 @@ Each cache fix has a test that changes an input and looks for the new result. Ea
 - `a_switch_of_selection_compiles_nothing_and_a_change_is_seen` builds a small workspace with this repo's own dev profile. It checks that switching compiles nothing, then changes a source file three times, the last time back to its first text, and runs the program after each.
 - `testing_one_crate_compiles_no_c_library_again` asks cargo for the graph of each crate and of the workspace, and fails when a C library would be built differently.
 - `no_crate_another_links_is_a_cdylib` keeps the second cause from coming back.
-- `the_shared_models_folder_is_fetched_once_and_a_changed_copy_again` damages the shared model, then asks for another version, and expects the right one each time. The real fetch checks the file's SHA-256 on every use.
-- `the_dev_profile_is_set_in_one_place` holds the debug info, the build script setting and SHA-2, and fails if CI sets its own profile.
+- `the_shared_models_folder_is_fetched_once_and_a_changed_copy_again` damages the shared model, then asks for another version, and expects the right one each time. Its fetch is a stand-in written in the test, so it proves the lock and the linking, not ll-core's check of the file.
+- `seeding_a_home_has_ll_core_fetch_a_damaged_shared_model_again` runs the real fetch on a model of plausible size with the wrong bytes, and expects ll-core to refuse it and start a download. The download is blocked, so no test here sees the real file arrive.
+- `the_dev_profile_is_set_in_one_place` holds the debug info, incremental builds off, the build script setting and SHA-2, and fails if CI sets its own profile.
 
 ## On the Mac (24 Dec)
 
