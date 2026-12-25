@@ -426,14 +426,14 @@ fn a_watched_post_is_one_fenced_line() {
 #[test]
 fn a_watch_passes_over_its_own_posts() {
     let h = home();
-    let w = Watch::start(&h, &["--as", "reader"], &[]);
+    // The seen set is saved after the line is written, so only a watch that has exited is known
+    // to have saved it.
+    let mut w = Watch::start(&h, &["--as", "reader", "--once"], &[]);
     post(&h, "reader", "mine");
     post(&h, "writer", "theirs");
     let line = w.next(BOUND).unwrap();
     assert!(line.contains(">theirs</post>"), "{line}");
-    // The seen set is saved just after the line is written; a kill in between shows it again.
-    std::thread::sleep(Duration::from_secs(1));
-    drop(w);
+    assert!(w.exits_within(BOUND).expect("it kept watching").success());
     assert_eq!(new_titles(&h, "reader").trim(), "nothing new in squads");
 }
 
@@ -447,11 +447,10 @@ fn a_named_watch_prints_only_posts_naming_it() {
         "--now", T, "room", "post", "body", "--title", "ask ana", "--as", "writer",
     ]);
     post(&h, "writer", "line one\nAna, look");
-    let w = Watch::start(&h, &["--as", "Ana", "--named"], &[]);
-    assert!(w.next(BOUND).unwrap().contains("title=\"ask ana\""));
-    assert!(w.next(BOUND).unwrap().contains("Ana, look"));
-    assert_eq!(w.next(Duration::from_secs(1)), None);
-    drop(w);
+    let got = once(&h, &["--as", "Ana", "--named"]);
+    assert_eq!(got.len(), 2, "{got:?}");
+    assert!(got[0].contains("title=\"ask ana\""), "{got:?}");
+    assert!(got[1].contains("Ana, look"), "{got:?}");
     let rest = new_titles(&h, "Ana");
     assert!(rest.contains("note 0"), "{rest}");
     assert!(rest.contains("10 more not shown"), "{rest}");

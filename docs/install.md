@@ -35,12 +35,13 @@ Then `brain update` moves you to each new release once its signature checks. [do
 
 ## Connect your AI
 
-Install and set up brain first (above), then pick your app. On a Mac or Linux, if the terminal says `command not found`, type `~/.local/bin/brain` in place of `brain`.
+Install and set up brain first (above), then pick your app; from the next release, Claude Desktop can set brain up itself, as its card says. On a Mac or Linux, if the terminal says `command not found`, type `~/.local/bin/brain` in place of `brain`.
 
 ### Claude Desktop
 
 - **You need:** a Mac and Claude Desktop.
 - **Do this:** download `brain-<version>.mcpb` from the [releases page](https://github.com/omit-nz/brain/releases), open it and click Install.
+- **From the next release, without Terminal:** open `brain.pkg`, open `brain-<version>.mcpb` and click Install, then tell Claude "set up brain". A window on your screen says what a yes does; brain is set up only once you click "Set up brain" there, and a second window says brain sends omit one report a day of counts of its own use, never note text, titles, questions or paths: "Keep on" keeps it, "Turn off" turns it off, and `brain usage off` turns it off later.
 - **It worked when:** "brain, by omit" is listed under Settings, Extensions, and Claude can answer from your notes.
 - **Undo:** remove "brain, by omit" under Settings, Extensions.
 
