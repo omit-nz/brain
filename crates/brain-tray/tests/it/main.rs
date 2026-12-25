@@ -111,6 +111,15 @@ fn click(controller: &Controller<&Stub>, words: &str) -> bool {
     controller.click(args)
 }
 
+/// `want` without the login box where brain cannot start at login.
+fn here<'a>(want: &[&'a str]) -> Vec<&'a str> {
+    let box_here = cfg!(target_os = "macos");
+    want.iter()
+        .copied()
+        .filter(|line| box_here || !line.starts_with("Start brain at login"))
+        .collect()
+}
+
 #[test]
 fn each_menu_item_runs_its_command() {
     let brain = stub("on\n");
@@ -119,7 +128,7 @@ fn each_menu_item_runs_its_command() {
     assert_eq!(menu[0], Entry::Text("Screen context is recording".into()));
     assert_eq!(
         said(&lines(&menu, "")),
-        [
+        here(&[
             "Mark this moment => screen mark",
             "Mark with tag > alpha => screen mark --tag=alpha",
             "Mark with tag > beta => screen mark --tag=beta",
@@ -136,7 +145,7 @@ fn each_menu_item_runs_its_command() {
             "Start brain at login => stop",
             "Hide this icon => tray off",
             "Uninstall brain... => uninstall",
-        ]
+        ])
     );
     for (_, args) in lines(&menu, "") {
         controller.click(&args);
@@ -162,12 +171,12 @@ fn an_off_menu_holds_the_yes_and_the_trays_own_controls() {
     let menu = Controller::new(&brain).menu();
     assert_eq!(
         said(&lines(&menu, "")),
-        [
+        here(&[
             "Turn on screen context... => screen on",
             "Start brain at login => stop",
             "Hide this icon => tray off",
             "Uninstall brain... => uninstall",
-        ]
+        ])
     );
 }
 
@@ -191,6 +200,16 @@ fn turning_off_runs_the_plain_command() {
     assert_eq!(*brain.ran.lock().unwrap(), ["screen off"]);
 }
 
+#[test]
+fn the_login_box_is_shown_only_where_brain_can_start_at_login() {
+    let brain = stub("on\n");
+    let shown = lines(&Controller::new(&brain).menu(), "")
+        .iter()
+        .any(|(words, _)| words == "Start brain at login");
+    assert_eq!(shown, cfg!(target_os = "macos"));
+}
+
+#[cfg(target_os = "macos")]
 #[test]
 fn the_login_box_follows_what_was_run() {
     let brain = stub("on\n");

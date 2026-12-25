@@ -149,7 +149,12 @@ impl Launchctl {
         unsupported()?;
         self.check_owner()?;
         let service = format!("{}/{LABEL}", domain()?);
-        self.run(&["bootout", &service])?;
+        // An agent that is not loaded is already stopped: only one still loaded is a failure.
+        if let Err(e) = self.run(&["bootout", &service])
+            && self.run(&["print", &service]).is_ok()
+        {
+            return Err(e);
+        }
         self.run(&["disable", &service])
     }
 

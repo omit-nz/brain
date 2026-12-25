@@ -156,7 +156,12 @@ fn a_line_offered_anew_runs_while_its_old_question_is_open() {
 /// Another command's menu still offers the line, so it is the old wish.
 #[test]
 fn a_line_still_offered_while_it_runs_runs_once() {
-    for line in ["screen off", "screen mark --tag=alpha", "start"] {
+    let mut wishes = vec!["screen off", "screen mark --tag=alpha"];
+    // The login box is shown on macOS alone.
+    if cfg!(target_os = "macos") {
+        wishes.push("start");
+    }
+    for line in wishes {
         let mut brain = stub("on\n");
         brain.holds = line;
         let brain: &'static Stub = Box::leak(Box::new(brain));

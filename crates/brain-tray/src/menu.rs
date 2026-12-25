@@ -3,6 +3,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use brain_platform::gui::Entry;
+use brain_platform::service::SUPPORTED;
 
 use crate::Brain;
 
@@ -93,13 +94,16 @@ impl<B: Brain> Controller<B> {
     /// `menu` with the tray's own controls below it.
     fn under(&self, mut menu: Vec<Entry>) -> Vec<Entry> {
         let login = self.login.load(Ordering::Relaxed);
-        menu.extend([
-            Entry::Separator,
-            Entry::Check {
+        menu.push(Entry::Separator);
+        // Where `brain` has no `start` and `stop`, the box could never change.
+        if SUPPORTED {
+            menu.push(Entry::Check {
                 label: "Start brain at login".into(),
                 checked: login,
                 args: words(if login { "stop" } else { "start" }),
-            },
+            });
+        }
+        menu.extend([
             item("Hide this icon", "tray off"),
             item("Uninstall brain...", "uninstall"),
         ]);
