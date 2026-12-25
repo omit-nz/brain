@@ -67,7 +67,7 @@ const brainSession = (() => {
         return true;
       }
     } catch {
-      // No answer, one that is no session, or storage that throws: no session.
+      // No answer, or one that is no session, or storage that throws. The line below says so.
     }
     stop(line);
     return false;
