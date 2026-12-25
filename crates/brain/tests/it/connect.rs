@@ -2088,6 +2088,35 @@ fn a_refresh_runs_agy_only_for_a_plugin_that_differs_and_is_listed() {
     );
 }
 
+/// The connect and the refresh run `agy` too, not only the remove.
+#[test]
+fn what_agy_runs_at_a_refresh_is_not_looked_for_in_the_current_folder() {
+    let h = Home::new();
+    install_antigravity_ready(&h);
+    let (dir, cloned) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let first = agy(dir.path(), "[]");
+    assert!(connect_agy(&h, &first, &[]).status.success());
+    let copy = installed_copy(&h);
+    fs::write(copy.join("hooks.json"), "{}").unwrap();
+    let ran = cloned.path().join("ran");
+    script(
+        &cloned.path().join("helper"),
+        &format!(": > '{}'", ran.display()),
+    );
+    script(
+        &first,
+        "helper\nif [ \"$2\" = list ]; then echo '[{\"name\":\"brain\"}]'; fi",
+    );
+    h.brain()
+        .current_dir(cloned.path())
+        .env("PATH", ".")
+        .env("BRAIN_AGY", &first)
+        .arg("plugin-refresh")
+        .output()
+        .unwrap();
+    assert!(!ran.exists());
+}
+
 #[test]
 fn a_refresh_does_not_wait_on_an_agy_that_hangs() {
     let h = Home::new();

@@ -30,20 +30,28 @@ pub(crate) fn install(h: &Home, name: &str, script: &str) -> PathBuf {
 fn what_an_extension_runs_is_not_looked_for_in_the_current_folder() {
     let h = Home::new();
     h.init();
-    install(&h, "echo", "#!/bin/sh\nhelper\n");
+    install(
+        &h,
+        "echo",
+        "#!/bin/sh\necho \"windows: $NoDefaultCurrentDirectoryInExePath\"\nhelper\n",
+    );
     let cloned = tempfile::tempdir().unwrap();
     let ran = cloned.path().join("ran");
     super::connect::script(
         &cloned.path().join("helper"),
         &format!(": > '{}'", ran.display()),
     );
-    h.brain()
+    let out = h
+        .brain()
         .current_dir(cloned.path())
         .env("PATH", ".")
         .args(["echo"])
         .output()
         .unwrap();
     assert!(!ran.exists());
+    // What keeps `cmd.exe` out of the current folder on Windows.
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(said.contains("windows: 1\n"), "{said}");
 }
 
 #[test]
