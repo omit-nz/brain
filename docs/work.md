@@ -47,6 +47,7 @@ is the node that is waited on, and finishing that node sets yours going again. F
 `--follow-up-room` hold one room post, by `brain work`, that asks again. If it cannot be held the
 node is still blocked, and `open` and `show` say `follow-up not scheduled`. `unblock` and `drop`
 take the post back. It opens "For" and the owner, so a copy also goes to the room that owner reads.
+An `undo` that blocks a node again holds its post again, unless the time to ask is past, which it says.
 When `open` says it is not scheduled, `unblock` and `block` again to be asked.
 
 When the blocking node is finished, by `done` or by an answer, the owner of yours gets one post in

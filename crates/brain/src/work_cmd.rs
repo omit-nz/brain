@@ -246,7 +246,6 @@ pub(crate) fn run(dirs: &Dirs, now: Timestamp, action: Action) -> anyhow::Result
     let tz = TimeZone::system();
     let now_ms = now.as_millisecond();
     let work = &mut graph(dirs)?;
-    let undoing = matches!(action, Action::Undo { .. });
     let outcome = match action {
         Action::Show { node } => {
             let view = show(work.conn(), &node, now_ms)?;
@@ -350,18 +349,15 @@ pub(crate) fn run(dirs: &Dirs, now: Timestamp, action: Action) -> anyhow::Result
     print_wrote(&outcome);
     // The write is in, so neither of these can fail it.
     cancel(dirs, &outcome);
-    // An undo can block a node again, and the room it asked in is kept nowhere.
-    if undoing
-        && let Some(view) = show(work.conn(), &outcome.node, now_ms)?
-        && view.node.state == "blocked"
-        && !view.node.follow_up_scheduled
-    {
-        warn("follow-up not scheduled: unblock the node and block it again to be asked");
-    }
-    if let (Some(followup), Some(version)) = (&outcome.followup, outcome.version)
-        && let Err(why) = hold(dirs, work, now, &tz, followup, version)
-    {
-        warn(&format!("follow-up not scheduled: {why:#}"));
+    // An undo can block any number of nodes again.
+    for followup in &outcome.followups {
+        if let Err(why) = hold(dirs, work, now, &tz, followup) {
+            warn(&format!(
+                "follow-up not scheduled: {why:#}. To be asked about {}, unblock it and block it \
+                 again",
+                followup.node
+            ));
+        }
     }
     Ok(())
 }
@@ -386,14 +382,13 @@ fn cancel(dirs: &Dirs, outcome: &Outcome) {
     }
 }
 
-/// Holds the post a block asks for and records it on the node, at the version the block left.
+/// Holds the post a blocked node asks again with, and records it on the node.
 fn hold(
     dirs: &Dirs,
     work: &Work,
     now: Timestamp,
     tz: &TimeZone,
     followup: &Followup,
-    version: i64,
 ) -> anyhow::Result<()> {
     let config = Config::load(dirs)?;
     let vault = Vault::open(&config.vault)?;
@@ -413,7 +408,7 @@ fn hold(
         },
     )?;
     let post = held.id.to_string();
-    if let Err(why) = set_follow_up_post(work, &followup.node, version, &post) {
+    if let Err(why) = set_follow_up_post(work, &followup.node, followup.version, &post) {
         scheduled::cancel(&dirs.data, &config.vault, &post)
             .with_context(|| format!("the post {post} is still held"))?;
         return Err(why.into());

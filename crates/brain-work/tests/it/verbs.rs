@@ -904,7 +904,7 @@ fn block_with_past_follow_up_is_refused() {
 fn follow_up_text_names_the_owner_and_node() {
     let mut g = graph();
     let (step, decision, blocked) = blocked_on_a_decision(&mut g);
-    let asked = blocked.followup.unwrap();
+    let asked = blocked.followups[0].clone();
     assert_eq!(
         (asked.at_ms, asked.node.as_str(), asked.room.as_str()),
         (ASK_AGAIN.at_ms, step.as_str(), "bakery")
@@ -917,7 +917,7 @@ fn follow_up_text_names_the_owner_and_node() {
 
     let id = g.node_in("active");
     let blocked = g.block(&id, "tooling_ci", "the oven is down").unwrap();
-    let text = blocked.followup.unwrap().text;
+    let text = blocked.followups[0].clone().text;
     assert!(text.contains("the oven is down") && !text.contains("work:the"));
 }
 

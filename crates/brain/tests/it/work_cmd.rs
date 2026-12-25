@@ -891,14 +891,38 @@ fn a_change_with_no_graph_to_store_it_in_fails_and_says_what_to_do() {
 }
 
 #[test]
-fn an_undo_that_blocks_a_node_again_says_nothing_will_ask() {
+fn an_undo_that_blocks_nodes_again_holds_a_post_for_each() {
     let h = home();
     let (node, _) = blocked(&h, "print the menu", "sam", SOON);
     let unblocked = change(&h, "unblock", &node, &[]);
-    let out = run_at(&h, ME, NOW, &["undo", &unblocked.batch]);
+    assert_eq!(held(&h), 0);
+    work(&h, &["undo", &unblocked.batch]);
+    assert_eq!(held(&h), 1);
+
+    // The node the undo names is the decision: the one it blocks again is another.
+    let (step, decision) = waiting_on_decision(&h, "noor");
+    let done = change(&h, "done", &decision, &[]);
+    assert_eq!(held(&h), 1);
+    let out = run_at(&h, ME, NOW, &["undo", &done.batch]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(String::from_utf8_lossy(&out.stderr), "");
+    assert_eq!(held(&h), 2);
+    assert!(!work(&h, &["show", &step]).contains("follow-up not scheduled"));
+    // It is that node's own post: it goes when the node does.
+    change(&h, "unblock", &step, &[]);
+    assert_eq!(held(&h), 1);
+}
+
+#[test]
+fn an_undo_past_the_time_to_ask_again_names_the_node() {
+    let h = home();
+    let (step, decision) = waiting_on_decision(&h, "noor");
+    let done = change(&h, "done", &decision, &[]);
+    let out = run_at(&h, ME, "2026-11-28T08:00:00Z", &["undo", &done.batch]);
     assert!(out.status.success(), "{out:?}");
     let said = String::from_utf8_lossy(&out.stderr);
     assert!(said.contains("follow-up not scheduled"), "{said}");
+    assert!(said.contains(&step), "{said}");
     assert_eq!(held(&h), 0);
 }
 

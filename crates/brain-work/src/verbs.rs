@@ -19,14 +19,17 @@ pub struct Outcome {
     pub version: Option<i64>,
     /// The held posts that nudge for a node no longer blocked, for the caller to cancel.
     pub cancel_follow_ups: Vec<String>,
-    /// The post a block asks its caller to hold, and then to record with `set_follow_up_post`.
-    pub followup: Option<Followup>,
+    /// A post for each node a block or an undo left blocked with none held, for the caller to hold
+    /// and then to record with `set_follow_up_post`.
+    pub followups: Vec<Followup>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Followup {
     pub at_ms: i64,
     pub node: String,
+    /// The node's version, which it is recorded at.
+    pub version: i64,
     pub room: String,
     pub text: String,
 }
@@ -185,7 +188,6 @@ pub fn block(
         other: by_node.then(|| on.by.to_string()),
         ..Given::default()
     };
-    let mut text = String::new();
     let mut outcome = write(work, writer, "block", now_ms, given, |tx| {
         let (_, before) = node(tx, id)?;
         let mut after = before.clone();
@@ -194,13 +196,6 @@ pub fn block(
         after["blocker_ref"] = on.by.into();
         after["follow_up_at"] = follow_up.at_ms.into();
         after["follow_up_room"] = follow_up.room.into();
-        let named = if by_node { "work:" } else { "" };
-        text = format!(
-            "For {}: ask again about work:{id}, blocked on {} {named}{}.",
-            before["owner"].as_str().unwrap_or_default(),
-            on.class,
-            on.by,
-        );
         let mut changes = Vec::new();
         if by_node && let Some((version, blocker)) = found(tx, on.by)? {
             let mut blocking = blocker.clone();
@@ -220,12 +215,7 @@ pub fn block(
         );
         Ok(changes)
     })?;
-    outcome.followup = Some(Followup {
-        at_ms: follow_up.at_ms,
-        node: id.to_string(),
-        room: follow_up.room.to_string(),
-        text,
-    });
+    outcome.followups = unasked(work, &[id.to_string()])?;
     Ok(outcome)
 }
 
@@ -385,6 +375,37 @@ pub fn link(
     })
 }
 
+/// The post each of `ids` that is blocked with none held asks again with, in order and each once.
+fn unasked(work: &Work, ids: &[String]) -> Result<Vec<Followup>, WriteError> {
+    let mut asked = Vec::new();
+    for (at, id) in ids.iter().enumerate() {
+        let none_held = "SELECT 1 FROM work_nodes
+                          WHERE id = ?1 AND state = 'blocked' AND follow_up_post = ''";
+        if ids[..at].contains(id) || !work.conn.prepare(none_held)?.exists([id])? {
+            continue;
+        }
+        let Some(RecordState { version, body }) = read(&work.conn, id)? else {
+            continue;
+        };
+        let node = parse(&body)?;
+        let word = |key: &str| node[key].as_str().unwrap_or_default();
+        let named = if on_a_node(&node) { "work:" } else { "" };
+        asked.push(Followup {
+            at_ms: node["follow_up_at"].as_i64().unwrap_or_default(),
+            node: id.clone(),
+            version,
+            room: word("follow_up_room").to_string(),
+            text: format!(
+                "For {}: ask again about work:{id}, blocked on {} {named}{}.",
+                word("owner"),
+                word("blocker_class"),
+                word("blocker_ref"),
+            ),
+        });
+    }
+    Ok(asked)
+}
+
 /// Takes a batch back, by the door's rule of who may. The node is the one its verb was called on.
 pub fn undo(
     work: &mut Work,
@@ -397,7 +418,10 @@ pub fn undo(
     let undone = records::undo(conn, &mut applier, now_ms, batch, writer)?;
     // The first change of a batch is taken back last.
     let first = applier.left.last().map(|(node, _)| node.clone());
-    outcome(undone, applier, first)
+    let written: Vec<String> = applier.left.iter().map(|(node, _)| node.clone()).collect();
+    let mut outcome = outcome(undone, applier, first)?;
+    outcome.followups = unasked(work, &written)?;
+    Ok(outcome)
 }
 
 impl Claim<'_> {
@@ -471,7 +495,7 @@ fn outcome(
         node,
         version,
         cancel_follow_ups: applier.cancel_follow_ups,
-        followup: None,
+        followups: Vec::new(),
     })
 }
 
