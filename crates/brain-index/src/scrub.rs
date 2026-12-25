@@ -13,7 +13,7 @@ use rusqlite::{Connection, ErrorCode};
 use uuid::Uuid;
 
 use crate::db::{self, LOGS, PlainTarget};
-use crate::files;
+use crate::{files, store};
 
 /// A scrub that could not change every target: every failure, after the rest were done.
 #[derive(Debug)]
@@ -285,7 +285,7 @@ fn stores(
 /// `tables`, those it removes from. A target SQLite cannot read is deleted where brain makes
 /// copies, and kept and said where it keeps them. A target that fails otherwise, locked or not
 /// writable, does not stop the rest: every such failure, and every place not looked into, is in
-/// the `ScrubError` returned once they are done. Stores of past sessions and of traces hold
+/// the `ScrubError` returned once they are done. A daily copy left half made is deleted. Stores of past sessions and of traces hold
 /// nothing taken back this way, so one that cannot be changed or looked into is no failure.
 pub fn in_every_target(
     data: &Path,
@@ -296,6 +296,10 @@ pub fn in_every_target(
     let mut missed = Vec::new();
     let targets = walk(data, &mut missed);
     missed.retain(|(path, _)| holds(path));
+    if let Err(e) = store::clear_half_made(data) {
+        let why = e.context("clearing a half made daily copy");
+        missed.push((data.join(files::BRAIN_COPIES), why));
+    }
     in_targets(targets, missed, tables, work, holds)
 }
 

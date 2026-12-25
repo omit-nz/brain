@@ -2242,6 +2242,13 @@ fn no_tool_can_flood_a_session() {
     let (company, _) = m.text("search_company", json!({"query": "quokka"}));
     assert!(company.contains("<note "), "{company}");
     let huge = "&".repeat(100_000);
+    // The money tool reads its months only once both yeses stand; its refusal of one names it.
+    super::money::sql(
+        &h,
+        "INSERT INTO money_settings(key, value) VALUES ('money', 'on'), ('assistant', 'on')",
+    );
+    let (said, failed) = m.text("money", json!({"from": huge}));
+    assert!(failed && said.starts_with("&amp;"), "{said:.300}");
     let calls = [
         ("search_my_brain", json!({"query": "quokka", "limit": 20})),
         ("search_company", json!({"query": "quokka", "limit": 20})),

@@ -646,6 +646,16 @@ impl Money {
             return Err(Unknown.into());
         };
         let (header_line, header_cells) = &records[at];
+        // A row whose date cell is a day holds values, not names, and a kept header outlives its
+        // records: refused in any format brain reads, since a mapping may name another than its
+        // own cell's.
+        if DATE_FORMATS.iter().any(|f| day(f, &kept.date).is_some()) {
+            bail!(
+                "line {header_line}: the row holding the columns named is a row of values, not of \
+                 names; the file needs a first row with the names of its columns; nothing was \
+                 kept, the mapping neither"
+            );
+        }
         // A quote left open in the header joins the rows after it into the header.
         if header_cells.iter().any(|c| c.contains(['\n', '\r'])) {
             bail!(
@@ -737,7 +747,9 @@ impl Money {
             let negative =
                 negative_sides(done.negative_side).map_or(String::new(), |s| format!(" {s}"));
             bail!(
-                "no row could be read by this mapping; nothing was kept, the mapping neither.{because}{negative}"
+                "no row has a date and an amount this mapping reads, so either the columns or the \
+                 date format are wrong, or the file holds no transactions; nothing was kept, the \
+                 mapping neither.{because}{negative}"
             );
         }
         // One id is one transaction, so an id twice in one file is no id.

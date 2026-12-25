@@ -1105,6 +1105,78 @@ fn the_advice_on_a_corrected_row_can_be_followed() {
     assert_eq!(amounts(data.path()), [-100, -650, -100, -100]);
 }
 
+/// What a file none of whose rows reads is refused with, whichever of the two is the cause.
+const NO_ROW: &str = "no row has a date and an amount this mapping reads, so either the columns or the date format are wrong, or the file holds no transactions; nothing was kept, the mapping neither.";
+
+/// A quiet month's file, with a summary line alone or pending rows and a total, looks the same as
+/// a wrong mapping: it is refused with both said, and keeps nothing.
+#[test]
+fn a_file_of_no_transactions_is_refused_with_both_causes() {
+    let (data, money) = made();
+    let pending = Mapping {
+        pending: Some(Pending {
+            column: "Status".into(),
+            word: "Pending".into(),
+        }),
+        ..everyday()
+    };
+    for (file, mapping) in [
+        (&b"Date,Description,Amount\nTotal,,0.00\n"[..], everyday()),
+        (
+            b"Date,Description,Amount,Status\n02/11/2026,A,-1.00,Pending\nTotal,,-1.00,\n",
+            pending,
+        ),
+    ] {
+        let refused = money.import(file, Some(mapping), "everyday", NOW);
+        assert_eq!(format!("{}", refused.unwrap_err()), NO_ROW);
+    }
+    assert_eq!(count(data.path(), "SELECT count(*) FROM money_layouts"), 0);
+}
+
+/// A file with no row of column names, mapped by the values of one of its rows, is refused before
+/// anything is kept, and nothing of the row is said. The date reads in the mapping's format or,
+/// in a file of that row alone, in another that brain reads.
+#[test]
+fn a_row_of_values_is_no_header() {
+    let (data, money) = made();
+    let row = |day: &str, format: &str| Mapping {
+        date: day.into(),
+        date_format: format.into(),
+        amount: Amount::Signed("-5.50".into()),
+        description: vec!["COFFEE CART".into()],
+        ..everyday()
+    };
+    for (file, mapping) in [
+        (
+            &b"02/11/2026,COFFEE CART,-5.50\n03/11/2026,TEA,-4.00\n"[..],
+            row("02/11/2026", "d/m/y"),
+        ),
+        (
+            b"02/11/2026,COFFEE CART,-5.50\n",
+            row("02/11/2026", "d/m/y"),
+        ),
+        (
+            b"2026-11-02,COFFEE CART,-5.50\n",
+            row("2026-11-02", "d/m/y"),
+        ),
+    ] {
+        let refused = money.import(file, Some(mapping), "everyday", NOW);
+        let said = format!("{:#}", refused.unwrap_err());
+        assert!(
+            said.contains("needs a first row with the names of its columns"),
+            "{said}"
+        );
+        assert!(
+            !["2026", "COFFEE", "5.50"].iter().any(|v| said.contains(v)),
+            "{said}"
+        );
+    }
+    assert_eq!(count(data.path(), "SELECT count(*) FROM money_layouts"), 0);
+    let file = b"Date,Description,Amount\n02/11/2026,COFFEE CART,-5.50\n";
+    let done = money.import(file, Some(everyday()), "everyday", NOW);
+    assert_eq!(done.unwrap().added, 1);
+}
+
 /// Every row's amount is unreadable and the last line is a footer: the refusal does not say a
 /// number of cells is the cause.
 #[test]
@@ -1117,7 +1189,7 @@ fn a_file_of_bad_amounts_does_not_blame_its_footer() {
             .import(file, Some(everyday()), "everyday", NOW)
             .unwrap_err()
     );
-    assert!(said.starts_with("no row could be read"), "{said}");
+    assert!(said.starts_with(NO_ROW), "{said}");
     assert!(!said.contains("number of cells"), "{said}");
     // The same, with a header and rows that end with a comma: no row is longer than the header
     // with its comma, so the cells are not blamed either.

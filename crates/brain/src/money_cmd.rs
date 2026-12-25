@@ -237,13 +237,11 @@ pub fn remove(dirs: &Dirs, account: Option<&str>, all: bool) -> anyhow::Result<S
              process reads them; run this again in a minute.",
         );
     }
-    if removed.records > 0 {
-        said.push_str(
-            "\nWhat an assistant said about a total is not removed: with transcripts on, it \
-             stays in that session's record until you take it out with brain transcripts delete \
-             --from <day> --to <day>, which says what it would take until --apply.",
-        );
-    }
+    said.push_str(
+        "\nWhat an assistant said about a total is not removed: with transcripts on, it \
+         stays in that session's record until you take it out with brain transcripts delete \
+         --from <day> --to <day>, which says what it would take until --apply.",
+    );
     Ok(said)
 }
 

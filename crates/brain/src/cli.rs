@@ -603,8 +603,8 @@ struct MoneyImport {
     debit: Option<String>,
     #[arg(long)]
     credit: Option<String>,
-    /// The description's column, or several joined by commas.
-    #[arg(long, value_delimiter = ',')]
+    /// The description's column, by its header: given again for each further one.
+    #[arg(long)]
     description: Vec<String>,
     /// The column of the bank's own transaction id, where the export has one.
     #[arg(long)]

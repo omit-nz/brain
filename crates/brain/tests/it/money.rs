@@ -52,7 +52,7 @@ fn kept_only() -> Home {
     h
 }
 
-fn sql(h: &Home, sql: &str) {
+pub(crate) fn sql(h: &Home, sql: &str) {
     rusqlite::Connection::open(h.store_db())
         .unwrap()
         .execute(sql, [])
@@ -307,7 +307,7 @@ fn amounts(h: &Home) -> Vec<i64> {
 #[test]
 fn every_mapping_flag_reaches_the_record() {
     let h = on();
-    let split = "Id,Day,Payee,Ref,Debit,Credit,Status\n\
+    let split = "Id,Day,\"Payee, printed\",Ref,Debit,Credit,Status\n\
                  A1,2026-11-02,COFFEE,CART,5.50,,Posted\n\
                  A2,2026-11-03,EXAMPLE,WIDGETS,,100.00,Posted\n\
                  A3,2026-11-04,HELD,,9.00,,PENDING\n";
@@ -323,7 +323,9 @@ fn every_mapping_flag_reaches_the_record() {
         "--credit",
         "Credit",
         "--description",
-        "Payee,Ref",
+        "Payee, printed",
+        "--description",
+        "Ref",
         "--id",
         "Id",
         "--currency",
@@ -338,9 +340,10 @@ fn every_mapping_flag_reaches_the_record() {
         ("--description", "--description"),
         ("--currency", "--currency"),
     ] {
-        let at = full.iter().position(|f| *f == left_out).unwrap();
         let mut args = full.to_vec();
-        args.drain(at..at + 2);
+        while let Some(at) = args.iter().position(|f| *f == left_out) {
+            args.drain(at..at + 2);
+        }
         let out = import_text(&h, split, &args);
         let err = String::from_utf8_lossy(&out.stderr);
         assert!(
@@ -452,6 +455,55 @@ fn remove_takes_one_account_or_all() {
         .unwrap();
     assert!(out.status.success());
     assert_eq!(amounts(&h), Vec::<i64>::new());
+}
+
+/// A removal that a copy kept from being done, run again once the copy is mended, says what every
+/// removal says, though it finds no record left here.
+#[test]
+fn a_removal_run_again_says_what_it_does_not_remove() {
+    use brain_index::files;
+    let h = on();
+    assert!(import(&h).status.success());
+    let copies = h.home.path().join("data").join(files::BRAIN_COPIES);
+    fs::create_dir_all(&copies).unwrap();
+    let copy = copies.join("1.2026-11-30.db");
+    rusqlite::Connection::open(h.store_db())
+        .unwrap()
+        .execute("VACUUM INTO ?1", [copy.to_str().unwrap()])
+        .unwrap();
+    let remove = || {
+        h.brain()
+            .args(["money", "remove", "--all"])
+            .output()
+            .unwrap()
+    };
+    let lock = rusqlite::Connection::open(&copy).unwrap();
+    lock.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    let out = remove();
+    assert!(!out.status.success(), "{out:?}");
+    drop(lock);
+    let out = remove();
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{out:?}");
+    assert!(said.starts_with("money: 0 records removed"), "{said}");
+    assert!(
+        said.contains("What an assistant said about a total is not removed"),
+        "{said}"
+    );
+}
+
+/// A daily copy a cut run left half made goes with a removal.
+#[test]
+fn a_removal_takes_a_half_made_copy_away() {
+    use brain_index::files;
+    let h = on();
+    assert!(import(&h).status.success());
+    let copies = h.home.path().join("data").join(files::BRAIN_COPIES);
+    fs::create_dir_all(&copies).unwrap();
+    let half = copies.join("1.2026-11-30.db.tmp.999");
+    fs::write(&half, "half").unwrap();
+    h.run(&["money", "remove", "--all"]);
+    assert!(!half.exists());
 }
 
 /// Nothing public names money until the slice that makes it public: not the help.
@@ -1073,7 +1125,8 @@ fn a_negative_side_is_said_with_its_count() {
     assert!(!out.status.success());
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(
-        err.contains("no row could be read by this mapping") && err.contains(&said(3)),
+        err.contains("no row has a date and an amount this mapping reads")
+            && err.contains(&said(3)),
         "{err}"
     );
 }
