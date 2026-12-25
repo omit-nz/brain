@@ -256,5 +256,8 @@ mod tests {
         }
         assert_eq!(shell_word("joint savings"), "'joint savings'");
         assert_eq!(shell_word(""), "''");
+        for read in ["o'brien", "a;b", "$x", "a b"] {
+            assert_ne!(shell_word(read), read);
+        }
     }
 }

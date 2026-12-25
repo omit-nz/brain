@@ -143,7 +143,7 @@ impl Money {
             if let Some(sync) = synced {
                 anyhow::bail!(
                     "brain's data folder is inside {sync}, which is synced off this computer: \
-                     money records stay on it, so set BRAIN_HOME to a folder outside it first"
+                     money records stay on it, so set BRAIN_HOME to a folder outside it"
                 );
             }
         }

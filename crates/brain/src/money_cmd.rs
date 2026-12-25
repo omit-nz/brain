@@ -37,6 +37,7 @@ pub fn on(dirs: &Dirs) -> anyhow::Result<String> {
         })
     };
     if money.switch()? == Switch::On {
+        answered(dirs)?;
         not_synced_since(&money)?;
         return on(&money);
     }
@@ -55,9 +56,14 @@ pub fn on(dirs: &Dirs) -> anyhow::Result<String> {
         return Ok(UNCHANGED.into());
     }
     money.set_switch(true)?;
-    // A door that has not said yet that money waits for this yes no longer needs to.
-    Store::open(&dirs.data)?.withdraw(MONEY_RESTORED)?;
+    answered(dirs)?;
     on(&money)
+}
+
+/// Takes back the notice that money waits for a new yes, for a door that has not said it: the
+/// person has answered.
+fn answered(dirs: &Dirs) -> anyhow::Result<()> {
+    Store::open(&dirs.data)?.withdraw(MONEY_RESTORED)
 }
 
 /// Refuses, for money that is on, when the data folder has become a synced one since, and says how
@@ -65,9 +71,9 @@ pub fn on(dirs: &Dirs) -> anyhow::Result<String> {
 fn not_synced_since(money: &Money) -> anyhow::Result<()> {
     money.must_not_sync().map_err(|e| {
         anyhow::anyhow!(
-            "{e}. Money is still on, and the records you imported are in that folder already: brain money \
-             remove --all takes them out of brain's files, though the sync service may keep older \
-             versions of its own"
+            "Money is still on, and any records you imported are in a synced folder now. First run \
+             brain money remove --all, which takes them out of brain's files there, though the sync \
+             service may keep older versions of its own. Then move brain: {e}"
         )
     })
 }
@@ -109,7 +115,10 @@ pub fn assistant_off(dirs: &Dirs) -> anyhow::Result<String> {
 }
 
 pub fn off(dirs: &Dirs) -> anyhow::Result<String> {
-    Money::open(&dirs.data)?.set_switch(false)?;
+    // Money is off here even where a copy was missed, so the notice goes before that is said.
+    let off = Money::open(&dirs.data)?.set_switch(false);
+    let told = answered(dirs);
+    off.and(told)?;
     Ok("money: off; nothing more is imported, your assistant reads no totals, and what was imported stays until you remove it".into())
 }
 

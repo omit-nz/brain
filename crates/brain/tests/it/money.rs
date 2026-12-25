@@ -1094,13 +1094,19 @@ fn a_yes_already_given_says_a_folder_is_synced_now() {
             .unwrap();
         let said = String::from_utf8_lossy(&out.stderr);
         assert!(!out.status.success() && said.contains("Dropbox"), "{out:?}");
-        for words in [
-            "Money is still on",
-            "in that folder already",
-            "brain money remove --all takes them out",
-        ] {
-            assert!(said.contains(words), "{words}: {said}");
-        }
+        assert!(
+            said.contains("Money is still on") && said.contains("any records you imported"),
+            "{said}"
+        );
+        // Moved first, brain would look for the records in the new folder.
+        let at = |words: &str| {
+            said.find(words)
+                .unwrap_or_else(|| panic!("{words}: {said}"))
+        };
+        assert!(
+            at("brain money remove --all") < at("set BRAIN_HOME"),
+            "{said}"
+        );
     }
     let out = h
         .brain()
@@ -1473,6 +1479,17 @@ fn a_new_yes_takes_the_notice_back() {
         .unwrap();
     assert!(out.status.success(), "{out:?}");
     assert_eq!(told(&h), (0, 0));
+}
+
+/// So does money that is on already when it is turned on again, and an off, which is an answer too.
+#[test]
+fn a_later_answer_takes_the_notice_back() {
+    for (switch, answer) in [("on", "on"), ("off", "off")] {
+        let h = brought_back(on(), Lost::Gone, true);
+        sql(&h, &format!("UPDATE money_settings SET value = '{switch}'"));
+        h.run(&["money", answer]);
+        assert_eq!(told(&h), (0, 0), "{answer}");
+    }
 }
 
 /// A lost record from before money has no table of it, and still gives the rest whole.
