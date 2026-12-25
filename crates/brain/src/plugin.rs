@@ -68,6 +68,11 @@ pub fn quotable(exe: &Path) -> anyhow::Result<&str> {
     Ok(path)
 }
 
+/// The marketplace folder, written or not.
+pub fn folder(dirs: &Dirs) -> PathBuf {
+    dirs.data.join(FOLDER)
+}
+
 /// Writes the plugin whose hooks call `exe`, and returns the marketplace folder.
 pub fn write(dirs: &Dirs, exe: &Path) -> anyhow::Result<PathBuf> {
     let path = quotable(exe)?;
@@ -89,12 +94,12 @@ pub fn write(dirs: &Dirs, exe: &Path) -> anyhow::Result<PathBuf> {
         write_atomic(&dirs.data, &rel, text.as_bytes(), Privacy::Normal)
             .with_context(|| format!("writing {}", rel.display()))?;
     }
-    Ok(dirs.data.join(FOLDER))
+    Ok(folder(dirs))
 }
 
 /// Whether `brain connect claude-code` has written the plugin.
 pub fn written(dirs: &Dirs) -> bool {
-    dirs.data.join(FOLDER).is_dir()
+    folder(dirs).is_dir()
 }
 
 /// Brings a plugin written before up to this release. Writes nothing where none was written.

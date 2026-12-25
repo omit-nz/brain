@@ -28,3 +28,19 @@ Then `brain update` moves you to each new release once its signature checks. [do
 - Codex and ChatGPT: [docs/other-tools.md](other-tools.md).
 
 Each reaches your notes through the same twenty one tools: search your brain, search only the folder you chose to share, capture, correct, say a note is still true, due, six for rooms, report what a search missed, report an ask that slipped, ask to share a folder, stop sharing, turn background updating back on once you say yes, your clients, your hours, setup, and the guided first run.
+
+## Removing brain
+
+On a Mac, run `brain uninstall` in a terminal. It lists what it will remove and what it keeps, and removes nothing until you answer yes. It takes out the login item, what `brain connect` added to Claude Code and Codex, a Zernio key in your keychain, brain's program files and the call recorder (`brain-meet`), `~/.local/bin/brain` when it links to this install, and the installer's PATH line in `~/.zprofile`. The PATH line stays while `~/.local/bin` holds anything else, because another program there, such as Claude Code's own `claude`, may rely on it. Your notes, brain's records, data and settings stay. If a step fails, brain stays installed: do what it says and run it again. If you turned `brain memory trim on`, run `brain memory trim undo` first. Remove a Claude Desktop extension inside Claude Desktop.
+
+By hand, first stop brain and disconnect your AI apps:
+
+- Claude Code: `claude mcp remove --scope user brain`, `claude plugin uninstall brain@brain`, `claude plugin marketplace remove brain`.
+- Codex: `codex mcp remove brain`, and take the lines from `<!-- brain:begin -->` to `<!-- brain:end -->` out of `~/.codex/AGENTS.md` (`brain connect codex --remove` does this part).
+- A Zernio key, if you connected one: the `nz.omit.brain.feed` item in this computer's secret store (Keychain Access on a Mac, Credential Manager on Windows, your keyring on Linux).
+
+Then:
+
+- Mac: run `brain stop`, then delete `~/Library/LaunchAgents/nz.omit.brain.plist`, `~/.local/bin/brain`, and, in `~/Library/Application Support/nz.omit.brain`, the `bin` and `claude-plugin` folders and the file `plugins/meet/brain-meet`. The rest of that folder is your records, settings and downloaded models. Delete the line ending `# added by brain.pkg` in `~/.zprofile` only if nothing else is in `~/.local/bin`.
+- Linux: stop `brain daemon` where it runs, then delete `~/.local/bin/brain` and the `bin` and `claude-plugin` folders in `~/.local/share/brain` (under `XDG_DATA_HOME` if you set it). The rest of that folder is your records and downloaded models; settings are in `~/.config/brain`.
+- Windows: there is no installer yet. Stop `brain daemon` and delete the folder you unpacked the release into. Records are in `%LOCALAPPDATA%\omit\brain\data` and settings in `%APPDATA%\omit\brain\config`.

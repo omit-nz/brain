@@ -39,6 +39,7 @@ mod share;
 mod slips;
 mod tls;
 mod tutorial;
+mod uninstall;
 mod update;
 mod usage;
 mod vault;

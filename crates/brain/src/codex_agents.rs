@@ -124,6 +124,16 @@ pub fn connect() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Whether AGENTS.md holds brain's block. A file that is not there, or a link to none, holds none.
+pub fn connected() -> anyhow::Result<bool> {
+    if !home()?.join("AGENTS.md").try_exists()? {
+        return Ok(false);
+    }
+    let (_, file, _) = located()?;
+    let found = span(&read(&file)?).with_context(|| file.display().to_string())?;
+    Ok(found.is_some())
+}
+
 /// Takes the block out of Codex's AGENTS.md, and the file too when nothing else was in it (a linked file is emptied, so the link keeps its target).
 pub fn disconnect() -> anyhow::Result<()> {
     let (home, file, linked) = located()?;

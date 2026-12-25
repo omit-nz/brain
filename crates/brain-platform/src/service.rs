@@ -85,6 +85,15 @@ fn agent() -> PathBuf {
     Path::new("Library/LaunchAgents").join(format!("{LABEL}.plist"))
 }
 
+/// What `Launchctl::uninstall` found.
+pub enum LoginItem {
+    Absent,
+    Removed,
+    Anothers,
+    /// This home's was deleted, and launchd left alone: what it has loaded is this other file.
+    LoadedElsewhere(PathBuf),
+}
+
 /// The person's one login item and the `launchctl` that loads it, named by the paths the caller
 /// passes, so a test can hand it a stub.
 pub struct Launchctl {
@@ -99,12 +108,22 @@ impl Launchctl {
     /// so a scratch brain would otherwise become what starts at their next login. Their own brain,
     /// with no `BRAIN_HOME`, may always take it back.
     fn check_owner(&self) -> io::Result<()> {
+        if self.anothers()? {
+            return Err(io::Error::other(format!(
+                "the login item {} belongs to another brain, so it is left as it is; run `brain daemon` in a terminal for this one",
+                self.home.join(agent()).display()
+            )));
+        }
+        Ok(())
+    }
+
+    fn anothers(&self) -> io::Result<bool> {
         let Some(brain_home) = &self.brain_home else {
-            return Ok(());
+            return Ok(false);
         };
         let path = self.home.join(agent());
         let found = match std::fs::read_to_string(&path) {
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
             read => {
                 read.map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))?
             }
@@ -114,14 +133,7 @@ impl Launchctl {
             .split_once(HOME_KEY)
             .and_then(|(_, rest)| rest.split_once("</string>"));
         // As paths, so a trailing slash or `.` is the same brain.
-        if theirs.is_some_and(|(theirs, _)| Path::new(theirs) == Path::new(&mine)) {
-            Ok(())
-        } else {
-            Err(io::Error::other(format!(
-                "the login item {} belongs to another brain, so it is left as it is; run `brain daemon` in a terminal for this one",
-                path.display()
-            )))
-        }
+        Ok(!theirs.is_some_and(|(theirs, _)| Path::new(theirs) == Path::new(&mine)))
     }
 
     /// Writes the agent and loads it, replacing any agent loaded before, and lets it start at
@@ -151,6 +163,40 @@ impl Launchctl {
         let service = format!("{}/{LABEL}", domain()?);
         self.run(&["bootout", &service])?;
         self.run(&["disable", &service])
+    }
+
+    /// Unloads the agent if it is loaded and deletes it, unless it is another brain's.
+    pub fn uninstall(&self) -> io::Result<LoginItem> {
+        unsupported()?;
+        let path = self.home.join(agent());
+        if !path.try_exists()? {
+            return Ok(LoginItem::Absent);
+        }
+        if self.anothers()? {
+            return Ok(LoginItem::Anothers);
+        }
+        let service = format!("{}/{LABEL}", domain()?);
+        // One label a person, so what is loaded may be the login item of another home.
+        let loaded = Command::new(&self.program)
+            .args(["print", &service])
+            .output()?;
+        if loaded.status.success() {
+            let said = String::from_utf8_lossy(&loaded.stdout);
+            let other = said
+                .lines()
+                .find_map(|line| line.trim().strip_prefix("path = "))
+                .map(PathBuf::from)
+                .filter(|other| {
+                    other.exists() && other.canonicalize().ok() != path.canonicalize().ok()
+                });
+            if let Some(other) = other {
+                crate::fs::remove(&path)?;
+                return Ok(LoginItem::LoadedElsewhere(other));
+            }
+            self.run(&["bootout", &service])?;
+        }
+        crate::fs::remove(&path)?;
+        Ok(LoginItem::Removed)
     }
 
     /// Restarts the agent when this home has a login item and one is loaded; `Ok(false)` when
