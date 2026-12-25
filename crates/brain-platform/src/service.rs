@@ -151,7 +151,7 @@ impl Launchctl {
         let service = format!("{}/{LABEL}", domain()?);
         // An agent that is not loaded is already stopped: only one still loaded is a failure.
         if let Err(e) = self.run(&["bootout", &service])
-            && self.run(&["print", &service]).is_ok()
+            && self.loaded(&service)
         {
             return Err(e);
         }
@@ -168,12 +168,16 @@ impl Launchctl {
         }
         self.check_owner()?;
         let service = format!("{}/{LABEL}", domain()?);
-        if self.run(&["print", &service]).is_err() {
+        if !self.loaded(&service) {
             return Ok(false);
         }
         self.run(&["kickstart", "-k", &service])
             .map_err(|e| io::Error::other(format!("{e}; `brain start` tries again")))?;
         Ok(true)
+    }
+
+    fn loaded(&self, service: &str) -> bool {
+        self.run(&["print", service]).is_ok()
     }
 
     fn run(&self, args: &[&str]) -> io::Result<()> {

@@ -142,7 +142,9 @@ fn stopping_what_is_already_stopped_succeeds() {
     let s = Setup::new(true);
     s.h.init();
     assert!(s.brain(&["stop"]).status.success());
-    assert!(s.brain(&["stop"]).status.success());
+    let again = s.brain(&["stop"]);
+    assert!(again.status.success());
+    assert!(String::from_utf8_lossy(&again.stdout).contains("keeps running"));
     assert!(s.stub.calls().last().unwrap().starts_with("disable "));
 }
 
