@@ -155,6 +155,12 @@ if ! section jobs test | awk -v sync="$team_sync" '
   exit 1
 fi
 
+# Nor may an env block, of a step or above it, pick a narrower profile or let a run of no tests pass.
+if grep -E '^[^#]*NEXTEST_(PROFILE|NO_TESTS)' "$ci" >&2; then
+  echo "ci.yml sets a nextest variable that can leave tests out" >&2
+  exit 1
+fi
+
 # The title check needs a pull request's title, so it is that event's alone.
 grep -q "if: github.event_name == 'pull_request'" "$ci" || { echo "the title check is not held to pull_request" >&2; exit 1; }
 
@@ -247,6 +253,12 @@ if [ -z "${CI_YML:-}" ]; then
         env:\\
           A: b\\
         \"if\": github.event_name == 'pull_request'/" \
+    's/^      - run: cargo nextest run --workspace --locked$/&\
+        env:\
+          NEXTEST_PROFILE: narrow/' \
+    's/^      - run: cargo nextest run -p brain --locked --features team-sync .*/&\
+        env:\
+          NEXTEST_NO_TESTS: pass/' \
     's/^    if: .*outputs.meet != .*/  extra_2:\
 &/' \
     '/^  meet:$/{n;d;}; s/^  wasm:$/  extra_2:\
@@ -300,6 +312,8 @@ defaults:\
           NEXTEST_TEST_THREADS: 8/' \
     's/^      - run: cargo nextest run --workspace --locked$/& # every system/' \
     's/^jobs:$/jobs: # all/' \
+    's/^      - run: cargo nextest run -p brain .*/&\
+      # cargo nextest run -p brain runs once more in the queue/' \
     's/^jobs:$/# test alone runs cargo nextest run -p brain twice\
 &/' \
     's/^  wasm:$/  macos-15-lint:\

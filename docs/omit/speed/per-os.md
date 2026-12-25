@@ -60,12 +60,12 @@ Example runs: [50907423035](https://github.com/omit-nz/brain/actions/runs/509074
 
 - In 18 of those 91, only the team sync pass failed, on a test the default pass had just passed. They are intermittent faults met on a second try, not faults shown to come from the feature. At least one is real: `a_second_daemon_waits_for_the_first`, SQLite error 1546 on Windows, which has failed in the default pass too. A pull request now gets one try at such a fault, and the queue may be the first to show it.
 - One more failed on a test of the feature itself, which the filter still runs.
-- Once the unmerged team sync work lands, the feature changes the daemon, hooks and MCP server. A fault only in that build, only on macOS or Windows, in a test outside the modules whose names start with `sync`, would show first in the queue.
+- Once the unmerged team sync work lands, the feature changes the daemon, hooks and MCP server. A fault only in that build, only on macOS or Windows, in a test outside the modules whose names start with `sync`, would show first in the queue. The rule below refuses that work's gates outside `sync` modules on purpose, in the daemon, hooks and MCP server too, so it cannot land without a new look at this filter.
 
 ## Tests
 
-- `scripts/ci-queue.test.sh` holds the exact line. It was red before the change, and refuses the faults planted on that line and on both test steps: a condition, or a line that goes on with the command.
-- `every_team_sync_test_is_named_sync` in `brain-repo-rules` lets `crates/brain` name the feature only inside a top module whose name starts with `sync`, and in the one shape that declares such a module in `src/main.rs`: `#[cfg(feature = "team-sync")]`, at most one `#[allow(dead_code)]`, then `mod sync...;`. Any other line that names it is refused with its path and line, and so is a target that requires it. The rule catches the plain gate only, and deliberate ways around it are not covered. The merge queue runs every test, so one the rule misses still runs there.
+- `scripts/ci-queue.test.sh` holds the exact line. It was red before the change, and refuses the faults planted on that line and on both test steps: a condition, a line that goes on with the command, or a nextest variable that picks another profile or lets a run of no tests pass.
+- `every_team_sync_test_is_named_sync` in `brain-repo-rules` lets the code of `crates/brain` ask for the feature only inside a top module whose name starts with `sync`, and in the one shape that declares such a module in `src/main.rs` and `tests/it/main.rs`: `#[cfg(feature = "team-sync")]`, at most one `#[allow(dead_code)]`, then `mod sync...;`. Any other line of code that asks for it is refused with its path and line, and so are a `sync` module in `src/main.rs` with no gate and a target that requires the feature. The rule catches the plain gate only, and deliberate ways around it are not covered. One is a new target in `Cargo.toml` whose `path` is a `sync` file: its tests have no `sync` module in their names, so the filter passes them over. The merge queue runs every test, so one the rule misses still runs there.
 
 ## Vision
 
@@ -74,6 +74,6 @@ Principle 4: a feature is complete and proven end to end before it is sped up. T
 ## Limits
 
 - It asks for no extra macOS or Windows job.
-- Under 15 minutes is not reached by this alone: the Linux job is 16.5 and Windows varies from 20 to 35 between runners.
+- Under 15 minutes is not reached by this alone: the Linux job is 16.5, and Windows varied from 20 to 35 between runners before the cut. After it there is the one Windows sample above, 13.6.
 - Waits for a macOS runner (median 10 minutes on these pull request runs) can be eased by asking for fewer minutes, not removed without buying machines.
 - `speed/team-sync` works on the same step, so the two need merging by hand.

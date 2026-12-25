@@ -1947,15 +1947,18 @@ fn top_module(path: &str) -> Option<&str> {
     let inside = path
         .strip_prefix("crates/brain/src/")
         .or_else(|| path.strip_prefix("crates/brain/tests/it/"))?;
-    let top = inside.split('/').next()?.trim_end_matches(".rs");
+    let top = inside.split('/').next()?;
+    let top = top.strip_suffix(".rs").unwrap_or(top);
     (!matches!(top, "main" | "lib")).then_some(top)
 }
 
-/// Every line outside the `sync` modules that names the `team-sync` feature, but for the one shape a
-/// `sync` module is declared by in main.rs. ci.yml runs `test(#sync*)` alone on a pull request's macOS
-/// and Windows, so a test the feature adds anywhere else would first run there in the queue. This
-/// catches the plain gate only. Deliberate ways around it are not covered: the queue runs every test,
-/// so one this misses still runs there.
+/// Every line of code outside the `sync` modules that asks for the `team-sync` feature, a test or not,
+/// but for the one shape a `sync` module is declared by in src/main.rs and tests/it/main.rs. ci.yml
+/// runs `test(#sync*)` alone on a pull request's macOS and Windows, so a test the feature adds anywhere
+/// else would first run there in the queue. Production code is refused on purpose: work that gates the
+/// daemon, the hooks or the MCP server must look at that filter again. This catches the plain gate only.
+/// Deliberate ways around it are not covered: the queue runs every test, so one this misses still runs
+/// there.
 fn unfiltered_sync_tests(files: &[(String, String)]) -> Vec<String> {
     let mut out = Vec::new();
     for (path, text) in files {
@@ -1964,10 +1967,12 @@ fn unfiltered_sync_tests(files: &[(String, String)]) -> Vec<String> {
         }
         let lines: Vec<_> = text.lines().collect();
         for (at, line) in lines.iter().enumerate() {
-            let declares = path == "crates/brain/src/main.rs"
+            let root = ["crates/brain/src/main.rs", "crates/brain/tests/it/main.rs"];
+            let declares = root.contains(&path.as_str())
                 && *line == "#[cfg(feature = \"team-sync\")]"
                 && declares_sync_module(&lines[at + 1..]);
-            if line.contains("\"team-sync\"") && !declares {
+            let comment = line.trim_start().starts_with("//");
+            if line.contains("feature = \"team-sync\"") && !comment && !declares {
                 out.push(format!("{path}:{}: {}", at + 1, line.trim()));
             }
         }
@@ -1985,6 +1990,16 @@ fn declares_sync_module(lines: &[&str]) -> bool {
         .get(usize::from(allow))
         .and_then(|l| l.strip_prefix("mod sync")?.strip_suffix(';'))
         .is_some_and(|name| name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+}
+
+/// Whether src/main.rs declares a `sync` module, and has a gate for each. `unfiltered_sync_tests` lets a
+/// gate stand there only on such a module.
+fn gates_every_sync_module(main: &str) -> bool {
+    let modules = main.lines().filter(|l| l.starts_with("mod sync")).count();
+    let gates = main
+        .lines()
+        .filter(|l| *l == "#[cfg(feature = \"team-sync\")]");
+    modules > 0 && gates.count() == modules
 }
 
 /// Targets only the `team-sync` feature builds. The filter reads a test's name, not its target's, so
@@ -2017,7 +2032,8 @@ fn every_team_sync_test_is_named_sync() {
             (rel.join("/"), fs::read_to_string(f).unwrap())
         })
         .collect();
-    assert!(files.iter().any(|(_, t)| t.contains("\"team-sync\"")));
+    let main = files.iter().find(|(p, _)| p == "crates/brain/src/main.rs");
+    assert!(gates_every_sync_module(&main.unwrap().1));
     assert_eq!(unfiltered_sync_tests(&files), Vec::<String>::new());
     let manifest = fs::read_to_string(root.join("crates/brain/Cargo.toml")).unwrap();
     assert_eq!(
@@ -2055,7 +2071,7 @@ fn a_team_sync_test_by_another_name_is_refused() {
             "\u{e9}[cfg(feature = \"team-sync\")]\nmod sync_run;".into(),
         ),
         ("src/lib.rs", format!("{gate}mod sync_run;")),
-        ("tests/it/main.rs", format!("{gate}mod sync_run;")),
+        ("tests/it/main.rs", format!("{gate}pub mod sync_run;")),
         (
             "tests/it/main.rs",
             format!("{gate}// why\n#[allow(dead_code)]\npub(crate) mod team;"),
@@ -2111,6 +2127,12 @@ fn a_team_sync_test_by_another_name_is_refused() {
             "src/main.rs",
             format!("{gate}#[allow(dead_code)] // until it is called\nmod sync_run;"),
         ),
+        ("tests/it/main.rs", format!("{gate}mod sync_run;")),
+        (
+            "src/mcp.rs",
+            "/// Off without `feature = \"team-sync\"`.\n// feature = \"team-sync\"".into(),
+        ),
+        ("tests/it/mcp.rs", "const A: &str = \"team-sync\";".into()),
         (
             "tests/it/sync/actions.rs",
             format!("{gate}#[test]\nfn a() {{}}"),
@@ -2121,6 +2143,21 @@ fn a_team_sync_test_by_another_name_is_refused() {
         ),
     ] {
         assert_eq!(found(path, &text), Vec::<String>::new(), "{path}: {text}");
+    }
+}
+
+#[test]
+fn a_sync_module_with_no_gate_is_refused() {
+    let gate = "#[cfg(feature = \"team-sync\")]\n";
+    assert!(gates_every_sync_module(&format!(
+        "{gate}mod sync;\nmod team;\n{gate}mod sync_run;"
+    )));
+    for text in [
+        "mod sync;".into(),
+        format!("{gate}mod sync;\nmod sync_run;"),
+        "mod team;".into(),
+    ] {
+        assert!(!gates_every_sync_module(&text), "{text}");
     }
 }
 
