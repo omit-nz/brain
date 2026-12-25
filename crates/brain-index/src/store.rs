@@ -19,6 +19,7 @@ use crate::db::{self, Durability};
 use crate::files;
 use crate::identity::hashed_path;
 use crate::reindex::new_vault;
+use crate::scrub;
 use crate::vaults::{self, Recognised};
 
 /// How often sharing has been turned off.
@@ -603,20 +604,28 @@ pub fn copy_today(data: &Path, today: Date) -> anyhow::Result<bool> {
     Ok(made)
 }
 
-/// Removes the daily copies a cut run left half made. They are looked for again and removed under
+/// Removes the daily copies a cut run left half made: each is tried, and the error names every one
+/// that stays. A folder that cannot be listed is left to the scrub's own walk to say. They are looked for again and removed under
 /// the write lock `copy_today` holds from before it writes one until it is in place, so a
 /// running copy's is never taken.
 pub(crate) fn clear_half_made(data: &Path) -> anyhow::Result<()> {
     let dir = data.join(files::BRAIN_COPIES);
-    if copies::half_made(&dir)?.is_empty() {
+    if copies::half_made(&dir).unwrap_or_default().is_empty() {
         return Ok(());
     }
     let hold = db::open_copy(&data.join(files::BRAIN))?;
     hold.execute_batch("BEGIN IMMEDIATE")?;
+    let mut failed = Vec::new();
     for half in copies::half_made(&dir)? {
-        remove(&half).map_err(|e| crate::scrub::not_scrubbed(&half, e.into()))?;
+        if let Err(e) = remove(&half) {
+            failed.push(scrub::not_scrubbed(&half, e.into()));
+        }
     }
-    Ok(())
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        Err(scrub::all_of(failed.into_iter()))
+    }
 }
 
 /// Renames a store SQLite cannot read whole, with its `-wal` and `-shm`, to a name of its own, so

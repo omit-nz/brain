@@ -133,7 +133,7 @@ pub(crate) fn named_for_sessions(path: &Path) -> bool {
 }
 
 /// Every one of `failed`, each with its cause.
-fn all_of(failed: impl Iterator<Item = anyhow::Error>) -> anyhow::Error {
+pub(crate) fn all_of(failed: impl Iterator<Item = anyhow::Error>) -> anyhow::Error {
     let said: Vec<String> = failed.map(|e| format!("{e:#}")).collect();
     anyhow!(said.join("; "))
 }

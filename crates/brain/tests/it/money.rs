@@ -1149,6 +1149,97 @@ fn a_restored_copy_never_turns_the_assistant_on() {
     assert_eq!(money_tool(&mut m), None);
 }
 
+/// The record lost and set aside, with money and the assistant as `lost` has them there, and a
+/// daily copy that says both are on: what `brain index` brings back.
+fn brought_back(lost: &str) -> rusqlite::Connection {
+    use brain_index::files;
+    let h = on();
+    let data = h.home.path().join("data");
+    let copies = data.join(files::BRAIN_COPIES);
+    fs::create_dir_all(&copies).unwrap();
+    let copy = copies.join("1.2026-11-30.db");
+    sql(&h, &format!("VACUUM INTO '{}'", copy.display()));
+    let store = rusqlite::Connection::open(h.store_db()).unwrap();
+    store
+        .execute_batch(&format!(
+            "INSERT INTO settings(key, value) VALUES ('hours', 'off');
+             INSERT INTO session_skips(folder) VALUES ('/work/shed');
+             {lost}
+             PRAGMA wal_checkpoint(TRUNCATE);"
+        ))
+        .unwrap();
+    drop(store);
+    let aside = data.join(format!("{}.unreadable-1700000000", files::BRAIN));
+    fs::rename(h.store_db(), aside).unwrap();
+    for end in ["-wal", "-shm"] {
+        let _ = fs::remove_file(format!("{}{end}", h.store_db().display()));
+    }
+    let out = h.brain().args(["index"]).output().unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success() && said.contains("restored"), "{said}");
+    // Out of the home, which goes with this function.
+    let kept = rusqlite::Connection::open_in_memory().unwrap();
+    kept.execute("ATTACH ?1 AS store", [h.store_db().to_str().unwrap()])
+        .unwrap();
+    kept.execute_batch(
+        "CREATE TABLE said AS SELECT key, value FROM store.money_settings
+         UNION ALL SELECT key, value FROM store.settings
+         UNION ALL SELECT 'skips', folder FROM store.session_skips
+         UNION ALL SELECT key, value FROM store.session_meta WHERE key = 'paused';
+         DETACH store;",
+    )
+    .unwrap();
+    kept
+}
+
+/// What the record brought back says of `key`.
+fn says(kept: &rusqlite::Connection, key: &str) -> Vec<String> {
+    let mut st = kept
+        .prepare("SELECT value FROM said WHERE key = ?1")
+        .unwrap();
+    let rows = st.query_map([key], |r| r.get(0)).unwrap();
+    rows.collect::<Result<_, _>>().unwrap()
+}
+
+/// An off the lost record held holds in the one brought back from a copy the off did not reach:
+/// money's with the assistant's, and the assistant's alone. With no off there, a yes stays.
+#[test]
+fn a_lost_off_is_in_the_record_brought_back() {
+    for (lost, money, assistant) in [
+        ("UPDATE money_settings SET value = 'off';", "off", "off"),
+        (
+            "UPDATE money_settings SET value = 'off' WHERE key = 'money';",
+            "off",
+            "on",
+        ),
+        (
+            "UPDATE money_settings SET value = 'off' WHERE key = 'assistant';",
+            "on",
+            "off",
+        ),
+        ("DELETE FROM money_settings;", "on", "on"),
+    ] {
+        let kept = brought_back(lost);
+        assert_eq!(says(&kept, "money"), [money], "{lost}");
+        assert_eq!(says(&kept, "assistant"), [assistant], "{lost}");
+        assert_eq!(says(&kept, "hours"), ["off"], "{lost}");
+        assert_eq!(says(&kept, "paused"), Vec::<String>::new(), "{lost}");
+    }
+}
+
+/// A lost record from before money has no table of it, and still gives the rest whole.
+#[test]
+fn a_lost_record_from_before_money_gives_the_rest_whole() {
+    let kept = brought_back(
+        "DROP TABLE money_settings; DROP TABLE money_transactions; DROP TABLE money_layouts;
+         DROP TABLE money_rules; DELETE FROM schema_migrations WHERE namespace = 'money';",
+    );
+    assert_eq!(says(&kept, "hours"), ["off"]);
+    assert_eq!(says(&kept, "skips"), ["/work/shed"]);
+    assert_eq!(says(&kept, "paused"), Vec::<String>::new());
+    assert_eq!(says(&kept, "money"), ["on"]);
+}
+
 /// With money off, an import says so before it looks at the flags or reads the file: a bank
 /// file is never read into memory while money is off.
 #[test]

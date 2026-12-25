@@ -25,7 +25,7 @@ use sha2::{Digest, Sha256};
 
 use crate::db::{self, Durability};
 use crate::reindex::abort_at;
-use crate::sessions::{FACTS, FENCES, Fence};
+use crate::sessions::{FACTS, FENCES, Fence, MONEY};
 use crate::store;
 use crate::upgrade::{self, ExtraFold};
 use crate::{Index, activity, copies, files, sessions};
@@ -1191,7 +1191,11 @@ fn salvage(path: &Path, name: impl Fn(&Fence) -> Option<String>) -> anyhow::Resu
         Ok(Some(conn)) => conn,
         _ => db::open_memory()?,
     };
-    let (read, all) = fences(&from, |fence| Ok(name(fence)));
+    // A record from before money had none of it to give, so it is whole without that table.
+    let money = db::has_table(&from, MONEY);
+    let (read, all) = fences(&from, |fence| {
+        Ok(name(fence).filter(|table| table != MONEY || !matches!(money, Ok(false))))
+    });
     Ok((read, all.is_ok()))
 }
 

@@ -1944,6 +1944,46 @@ fn a_half_made_copy_goes_only_when_no_copy_runs() {
     assert_eq!(copy_names(&f), [copy_name(1, 0)]);
 }
 
+/// One half made copy that cannot be deleted keeps no other from being: all are tried, and the
+/// error names each that stays.
+#[test]
+fn every_half_made_copy_is_tried() {
+    let f = Fixture::new();
+    f.put("a.md", "a note\n");
+    pass(&f);
+    let copies = f.data.path().join(files::BRAIN_COPIES);
+    let half = |n: u32| copies.join(format!("{n}.2026-01-01.db.tmp.999"));
+    for n in [1, 3] {
+        fs::create_dir_all(half(n)).unwrap();
+    }
+    fs::write(half(2), "x").unwrap();
+    let scrub = || brain_index::scrub::confirmed_words(f.data.path(), &[]);
+    let said = format!("{:#}", scrub().unwrap_err());
+    assert!(!half(2).exists());
+    for n in [1, 3] {
+        assert!(said.contains(half(n).to_str().unwrap()), "{said}");
+    }
+}
+
+/// A folder of copies that cannot be listed is said once.
+#[cfg(unix)]
+#[test]
+fn a_copies_folder_that_cannot_be_listed_is_said_once() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    f.put("a.md", "a note\n");
+    pass(&f);
+    assert!(copy_on(&f, 0));
+    let copies = f.data.path().join(files::BRAIN_COPIES);
+    let mode = |mode| fs::set_permissions(&copies, fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o000);
+    let said = brain_index::scrub::confirmed_words(f.data.path(), &[]);
+    mode(0o700);
+    let said = format!("{:#}", said.unwrap_err());
+    assert_eq!(said.matches("denied").count(), 1, "{said}");
+    assert!(said.contains("listing"), "{said}");
+}
+
 /// With today's copy made, a change being written holds nothing up.
 #[test]
 fn a_copy_not_due_waits_for_nothing() {
