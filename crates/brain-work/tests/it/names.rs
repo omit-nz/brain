@@ -14,6 +14,9 @@ const WHOLE: Claim = Claim {
     target: Some("the bakery menu"),
     target_date: Some(NOW + 1),
     done_check: Some("the menu is printed"),
+    guess_minutes: Some(60),
+    waits_on: None,
+    work_kind: None,
 };
 
 struct List;
@@ -106,6 +109,31 @@ fn a_listed_done_check_is_refused() {
         ..WHOLE
     };
     refuses(&mut work, |w| add(w, "a node", claim));
+}
+
+/// In the claim of a new node and in a later one.
+#[track_caller]
+fn refuses_in_a_claim(listed: Claim) {
+    let (_data, mut work) = graph();
+    let id = add(&mut work, "a node", WHOLE).unwrap().node;
+    refuses(&mut work, |w| add(w, "another node", listed));
+    refuses(&mut work, |w| verbs::lock(w, me(), NOW, &id, 0, listed));
+    refuses(&mut work, |w| verbs::start(w, me(), NOW, &id, 0, listed));
+}
+
+#[test]
+fn a_listed_wait_is_refused() {
+    // The last is no whole wait, and is refused for the name first, so it is not repeated.
+    for waits_on in ["client:Zorblat", "person:noor at Zorblat", "Zorblat"] {
+        let waits_on = Some(waits_on);
+        refuses_in_a_claim(Claim { waits_on, ..WHOLE });
+    }
+}
+
+#[test]
+fn a_listed_kind_of_work_is_refused() {
+    let work_kind = Some("Zorblat menus");
+    refuses_in_a_claim(Claim { work_kind, ..WHOLE });
 }
 
 #[test]

@@ -31,13 +31,19 @@ pub struct Followup {
     pub text: String,
 }
 
-/// Who has the work, on what, by when, and how done is told. What is not given stays as it is.
+/// Who has the work, on what, by when, how done is told, and how long it is guessed to take. What
+/// is not given stays as it is.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Claim<'a> {
     pub owner: Option<&'a str>,
     pub target: Option<&'a str>,
     pub target_date: Option<i64>,
     pub done_check: Option<&'a str>,
+    pub guess_minutes: Option<i64>,
+    /// `person:<who>`, `lane:<who>`, `ci:<which>` or `client:<who>`, or empty to wait on nothing.
+    pub waits_on: Option<&'a str>,
+    /// What kind of work it is, in a few words.
+    pub work_kind: Option<&'a str>,
 }
 
 /// What a node is blocked on: `by` is the blocking node's id for `owner_decision`,
@@ -55,6 +61,7 @@ pub struct FollowUp<'a> {
     pub room: &'a str,
 }
 
+/// Puts work down for whoever takes it, so it asks for no guess and no wait, whatever its dates.
 pub fn add(
     work: &mut Work,
     writer: Writer,
@@ -76,6 +83,9 @@ pub fn add(
         "target": "",
         "target_date": null,
         "done_check": "",
+        "guess_minutes": null,
+        "waits_on_text": "",
+        "work_kind": "",
         "created_at": now_ms,
         "edges": [],
     });
@@ -101,7 +111,7 @@ pub fn lock(
     })
 }
 
-/// Gives a locked node back. It stays its owner's, with its target, date and done check.
+/// Gives a locked node back. It stays its owner's, with all its claim said.
 pub fn release(
     work: &mut Work,
     writer: Writer,
@@ -412,6 +422,15 @@ impl Claim<'_> {
         }
         if let Some(check) = self.done_check {
             node["done_check"] = check.trim().into();
+        }
+        if let Some(minutes) = self.guess_minutes {
+            node["guess_minutes"] = minutes.into();
+        }
+        if let Some(wait) = self.waits_on {
+            node["waits_on_text"] = wait.trim().into();
+        }
+        if let Some(kind) = self.work_kind {
+            node["work_kind"] = kind.trim().into();
         }
     }
 }

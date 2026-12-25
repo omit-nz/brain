@@ -4,6 +4,7 @@
 
 mod applier;
 pub mod clears;
+pub mod guesses;
 pub mod open;
 mod store;
 pub mod verbs;

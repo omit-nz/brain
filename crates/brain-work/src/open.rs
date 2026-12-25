@@ -47,6 +47,11 @@ pub struct NodeView {
     pub target_date: Option<i64>,
     pub due: Option<i64>,
     pub done_check: String,
+    pub guess_minutes: Option<i64>,
+    /// What it waits for as its claim said, empty for nothing. `OpenNode::waits_on` is the answer
+    /// that closes it.
+    pub waits_on_text: String,
+    pub work_kind: String,
     /// Every edge into or out of the node.
     pub edges: Vec<Edge>,
     /// What the node serves, and what that serves, nearest first and each once.
@@ -80,7 +85,8 @@ fn select_node() -> String {
            coalesce(n.target_date < ?1, 0) AS past_date,
            n.follow_up_at, n.follow_up_post <> '' AS follow_up_scheduled,
            coalesce(n.follow_up_at <= ?1, 0) AS follow_up_due,
-           n.tier, n.target, n.target_date, n.due, n.done_check
+           n.tier, n.target, n.target_date, n.due, n.done_check,
+           n.guess_minutes, n.waits_on AS waits_on_text, n.work_kind
       FROM work_nodes n
       LEFT JOIN work_nodes b ON b.id = n.blocker_ref
            AND n.blocker_class IN ({classes})
@@ -253,6 +259,9 @@ fn view(conn: &Connection, id: &str, now_ms: i64) -> rusqlite::Result<Option<Nod
                     target_date: r.get("target_date")?,
                     due: r.get("due")?,
                     done_check: r.get("done_check")?,
+                    guess_minutes: r.get("guess_minutes")?,
+                    waits_on_text: r.get("waits_on_text")?,
+                    work_kind: r.get("work_kind")?,
                     edges: Vec::new(),
                     chain: Vec::new(),
                 })

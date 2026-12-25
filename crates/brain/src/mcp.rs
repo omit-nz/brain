@@ -469,6 +469,10 @@ fn show_reply(view: &NodeView, closed: &[String]) -> String {
     );
     line("due", &view.due.map(second).unwrap_or_default());
     line("done when", &view.done_check);
+    let guess = view.guess_minutes.map(work_cmd::guessed);
+    line("guess", &guess.unwrap_or_default());
+    line("waits for", &view.waits_on_text);
+    line("kind", &view.work_kind);
     for said in closed {
         line("closed", said);
     }
