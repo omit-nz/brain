@@ -30,7 +30,12 @@ pub fn name(raw: &str) -> String {
         n = trimmed(before);
     }
     let n = n.strip_prefix("the ").unwrap_or(n);
-    n.strip_suffix(" lane").unwrap_or(n).trim().to_string()
+    // After a copy marker, "lane" is the reader of that name, not a trailing word.
+    n.strip_suffix(" lane")
+        .filter(|rest| !matches!(rest.trim_end_matches(" the"), "cc" | "copy to"))
+        .unwrap_or(n)
+        .trim()
+        .to_string()
 }
 
 fn trimmed(n: &str) -> &str {
@@ -690,6 +695,18 @@ mod tests {
             address("For ana, cc, bo: x"),
             (vec!["ana".into()], vec!["bo".into()])
         );
+        // A reader named "lane" is not the " lane" a name may trail.
+        for body in [
+            "For ana, cc lane: x",
+            "For ana, copy to lane: x",
+            "For ana, cc the lane: x",
+        ] {
+            assert_eq!(
+                address(body),
+                (vec!["ana".into()], vec!["lane".into()]),
+                "{body}"
+            );
+        }
         assert_eq!(address("For copy desk: x").0, ["copy desk"]);
         assert_eq!(address("hello"), (Vec::new(), Vec::new()));
     }

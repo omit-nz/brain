@@ -445,6 +445,26 @@ fn a_hooked_join_gives_an_unbatched_idle_command() {
     assert!(!saved.contains("\"batch_minutes\":5"), "{saved}");
 }
 
+/// A hooked app whose server runs inside a session with a listener joins through that listener, which batches.
+#[test]
+fn a_join_a_live_listener_takes_stays_batched_in_a_hooked_app() {
+    let h = Home::new();
+    h.init();
+    plugin_on(&h);
+    start(&h, "conv-a");
+    let _listener = super::listen::Listener::start(&h, Some("s1"), &[]);
+    let mut m = Mcp::through(&h, "antigravity", &[("CLAUDE_CODE_SESSION_ID", "s1")], &[]);
+    let said = m
+        .text(
+            "room_join",
+            json!({"room": "squads", "as": "agent-a", "session": "conv-a", "batch_minutes": 5}),
+        )
+        .0;
+    assert!(!said.contains("Antigravity hooks"), "{said}");
+    let saved = fs::read_to_string(h.home.path().join("data/push/s1.json")).unwrap();
+    assert!(saved.contains("\"batch_minutes\":5"), "{saved}");
+}
+
 #[test]
 fn room_leave_follows_a_conversation_whose_plugin_went_off_and_makes_no_file_for_a_slug() {
     let h = Home::new();

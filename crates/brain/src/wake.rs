@@ -63,7 +63,10 @@ pub fn due_at(
         after(ASK_HOLD)
     } else if cc.contains(&me) {
         None
-    } else if !to.iter().chain(&cc).any(|n| known(n)) {
+    } else if !if to.is_empty() { &cc } else { &to }
+        .iter()
+        .any(|n| known(n))
+    {
         after(batch.window)
     } else if room == room::lane_room(&me) {
         after(ASK_HOLD)
@@ -229,6 +232,10 @@ mod tests {
         }
         assert_eq!(due(None, "For carol and dave: x"), NEVER);
         assert_eq!(due(None, "For cc carol: x"), NEVER);
+        // A known name copied in does not make the unknown ones known: nobody would be woken.
+        for body in ["For dave, cc carol: x", "For both lanes, cc carol: x"] {
+            assert_eq!(due(None, body), window(), "{body}");
+        }
     }
 
     #[test]

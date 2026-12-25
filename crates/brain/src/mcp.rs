@@ -1703,14 +1703,14 @@ impl Server {
             // holder are written before the read, so a post landing meanwhile is in the reply or
             // pushed, never neither.
             let now: std::time::SystemTime = s.clock.now().into();
-            let hooked = s.antigravity()
+            let listener = crate::push::session().filter(|id| crate::push::alive(&s.data, id));
+            let hooked = listener.is_none()
+                && s.antigravity()
                 && plugin::installed_antigravity()
                 && a.session
                     .as_deref()
                     .is_some_and(|id| crate::push::is_live(&s.data, id, now));
-            let listening = crate::push::session()
-                .filter(|id| crate::push::alive(&s.data, id))
-                .or_else(|| a.session.clone().filter(|_| hooked));
+            let listening = listener.or_else(|| a.session.clone().filter(|_| hooked));
             let follow = crate::push::Follow::Room {
                 room: name.to_string(),
                 reader: reader.to_string(),
