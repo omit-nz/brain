@@ -365,13 +365,11 @@ impl Index {
     /// The gone notes that held what the person told brain, until their seven days have passed,
     /// so what was told is never lost unsaid.
     pub fn lost_told(&self, now: jiff::Timestamp) -> anyhow::Result<Vec<store::Lost>> {
-        let mut told = Vec::new();
-        for gone in store::gone(&self.conn, "store.notes")? {
-            if gone.named(now) && !self.gone_filtered(&gone.lost.id.to_string())? {
-                told.push(gone.lost);
-            }
-        }
-        Ok(told)
+        Ok(store::gone(&self.conn, "store.notes")?
+            .into_iter()
+            .filter(|g| g.named(now) && !self.gone_filtered(g.filters.as_deref()))
+            .map(|g| g.lost)
+            .collect())
     }
 
     /// `owner`'s kept notes whose review falls on or before `by`, oldest review first.
@@ -666,7 +664,7 @@ mod tests {
     }
 
     #[test]
-    fn with_floors_off_no_reader_runs_a_callback_per_row() {
+    fn with_floors_off_no_reader_runs_the_floors_callbacks() {
         let dir = tempfile::tempdir().unwrap();
         let (vault, data) = (dir.path().join("vault"), dir.path().join("data"));
         create_dir_private(&vault).unwrap();

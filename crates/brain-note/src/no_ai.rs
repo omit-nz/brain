@@ -41,7 +41,7 @@ fn words_name_tag(text: &str, marked: bool) -> bool {
             word.split('/').any(|part| {
                 let part = part.trim_start_matches(['-', '_']);
                 marked |= part.starts_with('#');
-                marked && names_tag(part)
+                marked && is_tag(part.trim_matches(['#', '_']))
             })
         })
 }
@@ -149,13 +149,6 @@ fn holds_tag_key(text: &str) -> bool {
         (before.split_whitespace().next_back())
             .is_some_and(|key| TAG_KEYS.iter().any(|tag| tag.eq_ignore_ascii_case(key)))
     })
-}
-
-/// Whether one frontmatter value names the tag, alone or among others parted by commas or spaces.
-fn names_tag(value: &str) -> bool {
-    value
-        .split(|c: char| matches!(c, ',' | '/') || c.is_whitespace())
-        .any(|part| is_tag(part.trim_matches(|c| matches!(c, '"' | '\'' | '#' | '[' | ']' | '_'))))
 }
 
 fn is_tag(word: &str) -> bool {

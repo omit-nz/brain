@@ -145,6 +145,29 @@ fn a_recent_note_that_cannot_be_read_is_counted_to_the_person() {
     assert_eq!(h.json(&["due", "--json"])["open_unread"], 0);
 }
 
+/// A file shut since the index was made keeps its size and time, so its row still names it.
+#[cfg(unix)]
+#[test]
+fn a_note_shut_since_the_index_is_counted_to_no_model() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = built(&[("open.md", note(1, OPEN))]);
+    let at = h.vault.path().join("open.md");
+    std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o000)).unwrap();
+    // Root reads any file, so there this says nothing.
+    if std::fs::File::open(&at).is_ok() {
+        return;
+    }
+    assert_eq!(h.run(&["due"]), "nothing of yours is due\n");
+    assert_eq!(due(&h), "Nothing of theirs is due.");
+    let mut c = h.command();
+    c.args(["due"]).env("BRAIN_TEST_TERMINAL", "1");
+    let person = String::from_utf8(c.output().unwrap().stdout).unwrap();
+    assert!(
+        person.contains("1 recent note could not be read."),
+        "{person}"
+    );
+}
+
 #[test]
 fn a_note_another_corrects_or_supersedes_is_not_listed() {
     let h = built(&[

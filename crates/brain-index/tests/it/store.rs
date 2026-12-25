@@ -4068,7 +4068,7 @@ fn the_due_indexes_leave_the_stores_schema_for_a_release_that_has_it_as_it_was()
 fn a_note_gone_before_the_tag_was_kept_is_held_back_from_a_model() {
     let fixture = fixtures()
         .into_iter()
-        .find(|f| f.ends_with("6.sql"))
+        .find(|f| f.ends_with("7.sql"))
         .unwrap();
     let data = tempfile::tempdir().unwrap();
     let path = data.path().join(files::BRAIN);

@@ -2132,36 +2132,14 @@ fn show(dirs: &Dirs, clock: &dyn Clock, target: &str, asking: Option<&str>) -> a
             Err(_) => Ok(None),
         }
     };
+    // Why the person's note cannot be read is the answer, and no other file is looked for.
     let found = reader(dirs, &config, asking).and_then(|idx| {
-        // What the index answers with and the asker may not have is left out, and the name asked
-        // again, so that no miss lists it either.
-        let mut refused = Vec::new();
-        loop {
-            let miss = match idx.resolve_without(target, clock.today(), &refused) {
-                Ok(noted) => match read_out(&noted.path)? {
-                    Some(text) => return Ok(text),
-                    None => {
-                        refused.push(noted.path);
-                        continue;
-                    }
-                },
-                Err(miss) => miss,
-            };
-            let before = refused.len();
-            if !person && let Some(unresolved) = miss.downcast_ref::<Unresolved>() {
-                for noted in unresolved.listed() {
-                    if read_out(&noted.path)?.is_none() {
-                        refused.push(noted.path.clone());
-                    }
-                }
-            }
-            if refused.len() == before {
-                return Err(miss);
-            }
-        }
+        let (_, read) =
+            idx.resolve_given(target, clock.today(), |path| read_out(path).transpose())?;
+        Ok(read)
     });
     let text = match found {
-        Ok(text) => text,
+        Ok(read) => read?,
         // Whoever meets every floor is also shown a file they name that the index does not hold,
         // or cannot yet. Anyone else reads only what the index shows them.
         Err(e) => {

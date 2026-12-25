@@ -7,13 +7,13 @@
 //! by SQL `LIKE`, which fails open on case, Unicode forms and the vault root.
 
 use std::collections::HashSet;
-use std::io::{ErrorKind, Read};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
 use brain_note::floor::{Caller, Tier, caller_satisfies};
 use brain_note::norm::{normalise, within};
-use brain_note::{Audience, MAX_NOTE_BYTES, Split, any_held_from, held_from};
+use brain_note::{Audience, Split, any_held_from, held_from, look_under, read_file};
 use rusqlite::functions::FunctionFlags;
 use rusqlite::{Connection, OptionalExtension};
 
@@ -54,7 +54,7 @@ impl Hidden {
     fn kept_back(
         &self,
         path: &str,
-        filters: Option<String>,
+        filters: Option<&str>,
         made: (Option<i64>, Option<i64>),
     ) -> bool {
         let Some(model) = &self.model else {
@@ -66,54 +66,47 @@ impl Hidden {
         let Some(root) = self.asked.as_ref().or(model.root.as_ref()) else {
             return true;
         };
-        let at = root.join(path);
-        // A row whose file is gone or cannot be looked at, or is a folder or a link now, is in
-        // doubt: a filter may have come to match it before it went. Looked at once: every untagged row a
-        // query meets comes here.
-        let now = (std::fs::symlink_metadata(&at).ok())
-            .filter(|m| m.is_file())
-            .and_then(|m| crate::reindex::stat_of(&m).ok());
-        let Some(now) = now else {
+        // A row whose file is gone or cannot be looked at, is a folder or a link now, or is behind
+        // a linked folder is in doubt: a filter may have come to match it before it went. Every row
+        // of no filter that a query meets comes here.
+        let Ok((at, meta)) = look_under(root, Path::new(path)) else {
             return true;
         };
-        !(model.rules_now && made == (Some(now.0), Some(now.1))) && file_held(&at)
+        if !meta.is_file() {
+            return true;
+        }
+        let Ok(now) = crate::reindex::stat_of(&meta) else {
+            return true;
+        };
+        !(model.rules_now && made == (Some(now.0), Some(now.1))) && words_held(&at)
     }
+}
+
+/// Whether a filter holds the words of the file at `at` from a model, or may: it does where they
+/// cannot be read as a note's, so a file gone or replaced since it was looked at holds too.
+fn words_held(at: &Path) -> bool {
+    read_file(at).map_or(true, |text| {
+        held_from(&Split::parse(&text), Audience::Model)
+    })
 }
 
 /// Whether the filters kept with a row hold its note from a model. None are kept for a row no pass
 /// has read under them, which every filter holds, as it does a list that cannot be read.
-fn filtered(filters: Option<String>) -> bool {
+fn filtered(filters: Option<&str>) -> bool {
     filters.is_none_or(|names| {
-        serde_json::from_str::<Vec<String>>(&names)
-            .map_or(true, |names| any_held_from(&names, Audience::Model))
+        // The list of nearly every row, told without parsing it.
+        names != "[]"
+            && serde_json::from_str::<Vec<String>>(names)
+                .map_or(true, |names| any_held_from(&names, Audience::Model))
     })
 }
 
 /// Whether a filter holds the file at `at` from a model, or may: one that is there and cannot be
-/// read is held back, and so is one that is not UTF-8, which no filter can read; so is a file larger
-/// than a note may be, and so are a link to nothing, a pipe or a device, none of which is read to
-/// find out. Nothing at `at` holds no words, so it is not, and nor is a folder.
+/// read as a note's words is held back (`read_file`), a link to nothing among them. Nothing at `at`
+/// holds no words, so it is not, and nor is a folder.
 pub fn file_held(at: &Path) -> bool {
-    if std::fs::symlink_metadata(at).is_err_and(|e| e.kind() == ErrorKind::NotFound) {
-        return false;
-    }
-    let Ok(meta) = std::fs::metadata(at) else {
-        return true;
-    };
-    if meta.is_dir() {
-        return false;
-    }
-    if !meta.is_file() {
-        return true;
-    }
-    let mut bytes = Vec::new();
-    // One byte past the most a note may hold, which tells a larger file without reading it all.
-    let read = std::fs::File::open(at)
-        .and_then(|file| file.take(MAX_NOTE_BYTES + 1).read_to_end(&mut bytes));
-    read.is_err()
-        || bytes.len() as u64 > MAX_NOTE_BYTES
-        || std::str::from_utf8(&bytes)
-            .map_or(true, |text| held_from(&Split::parse(text), Audience::Model))
+    let gone = std::fs::symlink_metadata(at).is_err_and(|e| e.kind() == ErrorKind::NotFound);
+    !gone && !at.is_dir() && words_held(at)
 }
 
 /// Whether `path` is under one of `folders` or is one of `paths`, both held in normal form.
@@ -145,11 +138,13 @@ pub(crate) fn attach(conn: &Connection, state: &Shared) -> rusqlite::Result<()> 
     let s = Arc::clone(state);
     conn.create_scalar_function("kept_back", 4, FunctionFlags::SQLITE_UTF8, move |ctx| {
         let h = s.read().unwrap_or_else(|e| e.into_inner());
-        let path: String = ctx.get(0)?;
-        Ok(h.kept_back(&path, ctx.get(1)?, (ctx.get(2)?, ctx.get(3)?)))
+        // Borrowed: the person's rows are let by with nothing copied.
+        let path = ctx.get_raw(0).as_str()?;
+        let filters = ctx.get_raw(1).as_str_or_null()?;
+        Ok(h.kept_back(path, filters, (ctx.get(2)?, ctx.get(3)?)))
     })?;
     conn.create_scalar_function("filtered", 1, FunctionFlags::SQLITE_UTF8, |ctx| {
-        Ok(filtered(ctx.get(0)?))
+        Ok(filtered(ctx.get_raw(0).as_str_or_null()?))
     })?;
     Ok(())
 }
@@ -179,6 +174,18 @@ impl Index {
             }
         }
         Ok(false)
+    }
+
+    /// The path and title of every indexed note, and whether it is a room post, whether or not
+    /// the caller may be shown it.
+    pub(crate) fn every_name(&self) -> anyhow::Result<Vec<(String, String, bool)>> {
+        let mut st = self
+            .conn
+            .prepare("SELECT path, title, path LIKE 'rooms/%' FROM main.notes")?;
+        let names = st
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<Result<_, _>>()?;
+        Ok(names)
     }
 
     /// Every folder with a floor in force, for `floored`; read at open, so a share never meets a
@@ -219,18 +226,27 @@ impl Index {
         Ok(())
     }
 
-    /// Whether a filter keeps the gone note `id` from the caller: it has left the index, so the
-    /// store says what matched it.
-    pub(crate) fn gone_filtered(&self, id: &str) -> anyhow::Result<bool> {
-        let model = (self.hidden.read())
+    /// Whether a model is asking.
+    fn answers_a_model(&self) -> bool {
+        (self.hidden.read())
             .unwrap_or_else(|e| e.into_inner())
             .model
-            .is_some();
-        Ok(model
-            && self
-                .conn
-                .prepare_cached("SELECT 1 FROM store.notes WHERE id = ?1 AND filtered(filters)")?
-                .exists([id])?)
+            .is_some()
+    }
+
+    /// Whether a filter keeps a gone note from the caller: it has left the index, so `filters` is
+    /// what the store says matched it.
+    pub(crate) fn gone_filtered(&self, filters: Option<&str>) -> bool {
+        self.answers_a_model() && filtered(filters)
+    }
+
+    /// What whoever this index answers is given of `read`, the text of a note's file or why there
+    /// is none: a model is given nothing of words a filter holds from one, nor of a file that could
+    /// not be read to tell.
+    pub fn given<E>(&self, read: Result<String, E>) -> Option<Result<String, E>> {
+        let held = self.answers_a_model()
+            && (read.as_ref()).map_or(true, |text| held_from(&Split::parse(text), Audience::Model));
+        (!held).then_some(read)
     }
 
     /// From now on this index answers as `caller`: `None` is a caller brain cannot place, which
