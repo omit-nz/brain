@@ -30,12 +30,7 @@ pub fn name(raw: &str) -> String {
         n = trimmed(before);
     }
     let n = n.strip_prefix("the ").unwrap_or(n);
-    // After a copy marker, "lane" is the reader of that name, not a trailing word.
-    n.strip_suffix(" lane")
-        .filter(|rest| !matches!(rest.trim_end_matches(" the"), "cc" | "copy to"))
-        .unwrap_or(n)
-        .trim()
-        .to_string()
+    n.strip_suffix(" lane").unwrap_or(n).trim().to_string()
 }
 
 fn trimmed(n: &str) -> &str {
@@ -52,6 +47,13 @@ pub fn first_line(body: &str) -> Option<&str> {
 /// sender) and is split on `,`, `&` and " and ". What a bracket holds is an aside, and names
 /// nobody. The person's own name, `me`, is never one.
 pub fn addressees(body: &str, me: &str) -> Vec<String> {
+    // The person is not a session that can be gone: asks for them travel through `due`.
+    let me = name(me);
+    distinct(parts(body).iter().map(|p| named(p)), &me)
+}
+
+/// The address's parts, lowercased, as written.
+fn parts(body: &str) -> Vec<String> {
     let Some(rest) = first_line(body).and_then(|l| {
         l.get(..4)
             .filter(|f| f.eq_ignore_ascii_case("for "))
@@ -80,50 +82,67 @@ pub fn addressees(body: &str, me: &str) -> Vec<String> {
         .flatten()
         .min()
         .unwrap_or(rest.len());
-    let mut names: Vec<String> = Vec::new();
-    // The person is not a session that can be gone: asks for them travel through `due`.
-    let me = name(me);
-    let parts = rest[..end].split([',', '&']).flat_map(|p| p.split(" and "));
-    // An aside before a name leaves its bracket there, with or without a "the" before it, which
-    // is not where the name is cut.
-    let opening = |c: char| c.is_whitespace() || "([".contains(c);
-    let named = |p: &str| {
-        let p = p.trim_start_matches(opening);
-        name(
-            p.strip_prefix("the ")
-                .unwrap_or(p)
-                .trim_start_matches(opening),
-        )
-    };
-    for n in parts.map(named) {
-        if !n.is_empty() && n != me && !names.contains(&n) {
-            names.push(n);
+    rest[..end]
+        .split([',', '&'])
+        .flat_map(|p| p.split(" and "))
+        .map(str::to_string)
+        .collect()
+}
+
+// An aside before a name leaves its bracket there, with or without a "the" before it, which
+// is not where the name is cut.
+fn opening(c: char) -> bool {
+    c.is_whitespace() || "([".contains(c)
+}
+
+fn unarticled(part: &str) -> &str {
+    let p = part.trim_start_matches(opening);
+    p.strip_prefix("the ")
+        .unwrap_or(p)
+        .trim_start_matches(opening)
+}
+
+fn named(part: &str) -> String {
+    name(unarticled(part))
+}
+
+fn distinct(names: impl Iterator<Item = String>, me: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for n in names {
+        if !n.is_empty() && n != me && !out.contains(&n) {
+            out.push(n);
         }
     }
-    names
+    out
 }
 
 /// A body's address split at its first "cc" or "copy to": who it is to, and who is copied.
 pub fn address(body: &str) -> (Vec<String>, Vec<String>) {
-    fn marked(part: &str) -> Option<&str> {
-        if part == "cc" || part == "copy to" {
-            return Some("");
+    // What follows a part's copy marker, read before the part is made a name: "lane" after one is
+    // the reader of that name, not a trailing word.
+    fn copied(part: &str) -> Option<&str> {
+        fn word<'a>(p: &'a str, w: &str) -> Option<&'a str> {
+            p.strip_prefix(w)
+                .filter(|rest| {
+                    rest.chars()
+                        .next()
+                        .is_none_or(|c| !c.is_alphanumeric() && c != '-')
+                })
+                .map(trimmed)
         }
-        part.strip_prefix("cc ")
-            .or_else(|| part.strip_prefix("copy to "))
+        let p = trimmed(unarticled(part));
+        word(p, "cc").or_else(|| word(p, "copy").and_then(|rest| word(rest, "to")))
     }
-    let mut to = addressees(body, "");
-    let Some(at) = to.iter().position(|p| marked(p).is_some()) else {
-        return (to, Vec::new());
-    };
-    let mut cc = to.split_off(at);
-    for n in &mut cc {
-        if let Some(rest) = marked(n) {
-            *n = name(rest);
-        }
-    }
-    cc.retain(|n| !n.is_empty());
-    (to, cc)
+    let parts = parts(body);
+    let at = parts
+        .iter()
+        .position(|p| copied(p).is_some())
+        .unwrap_or(parts.len());
+    let (to, cc) = parts.split_at(at);
+    (
+        distinct(to.iter().map(|p| named(p)), ""),
+        distinct(cc.iter().map(|p| named(copied(p).unwrap_or(p))), ""),
+    )
 }
 
 /// How long since its last read a reader still counts as there.
@@ -700,6 +719,11 @@ mod tests {
             "For ana, cc lane: x",
             "For ana, copy to lane: x",
             "For ana, cc the lane: x",
+            "For ana, copy to the lane: x",
+            "For ana, cc  lane: x",
+            "For ana, cc the  lane: x",
+            "For ana, cc  the lane: x",
+            "For ana, copy  to  lane: x",
         ] {
             assert_eq!(
                 address(body),
@@ -707,7 +731,11 @@ mod tests {
                 "{body}"
             );
         }
+        // "cc" is a name like any other until it marks a copy.
+        assert_eq!(name("the CC lane"), "cc");
+        assert_eq!(name("copy to lane"), "copy to");
         assert_eq!(address("For copy desk: x").0, ["copy desk"]);
+        assert_eq!(address("For cc-desk: x").0, ["cc-desk"]);
         assert_eq!(address("hello"), (Vec::new(), Vec::new()));
     }
 
