@@ -273,7 +273,7 @@ pub(crate) fn indexed(notes: &[(&str, &str)]) -> Home {
 }
 
 #[test]
-fn the_server_lists_the_twenty_one_tools() {
+fn the_server_lists_the_twenty_two_tools() {
     let h = indexed(&[]);
     let mut m = Mcp::start(&h);
     let r = m.request("tools/list", json!({}));
@@ -303,7 +303,8 @@ fn the_server_lists_the_twenty_one_tools() {
             "share",
             "share_off",
             "turn_updating_on",
-            "tutorial"
+            "tutorial",
+            "work"
         ]
     );
     for t in tools {
@@ -325,7 +326,8 @@ fn the_server_lists_the_twenty_one_tools() {
             "room_list",
             "search_company",
             "search_my_brain",
-            "setup"
+            "setup",
+            "work"
         ]
     );
     for t in tools {
@@ -369,6 +371,7 @@ fn a_read_only_tool_changes_nothing_a_person_reads() {
         "For bo: the zeppelin is due",
     ]);
     h.share_all();
+    super::work_open::flood_work(&h, 1);
     let mut m = Mcp::start_as(&h, "bo");
     let listed = m.request("tools/list", json!({}));
     let marked = read_only(listed["result"]["tools"].as_array().unwrap());
@@ -2235,6 +2238,7 @@ fn no_tool_can_flood_a_session() {
     }
     h.run(&["transcripts", "run"]);
     h.share_all();
+    let node = super::work_open::flood_work(&h, 60);
     let mut m = reranking(&h);
     let (company, _) = m.text("search_company", json!({"query": "quokka"}));
     assert!(company.contains("<note "), "{company}");
@@ -2291,6 +2295,11 @@ fn no_tool_can_flood_a_session() {
             "report_slip",
             json!({"room": "accented", "post": huge, "owes": huge, "what": huge}),
         ),
+        ("work", json!({"action": "open"})),
+        ("work", json!({"action": "open", "owner": huge})),
+        ("work", json!({"action": "show", "node": node})),
+        ("work", json!({"action": "show", "node": huge})),
+        ("work", json!({"action": huge})),
     ];
     let listed = m.request("tools/list", json!({}));
     for tool in listed["result"]["tools"].as_array().unwrap() {
@@ -2316,6 +2325,7 @@ fn no_tool_can_flood_a_session() {
             ("<note ", "</note>"),
             ("<post ", "</post>"),
             ("<session ", "</session>"),
+            ("<node ", "</node>"),
         ] {
             let opened = text
                 .split(open)
@@ -2337,7 +2347,7 @@ const NOT_SET_UP: &str = "brain is not set up yet. /brain:setup or `brain setup`
 const SET_UP: &str = "brain is set up. To change a choice, run `brain setup --guided`.";
 
 /// A call of each tool, with `word` wherever the tool takes words.
-fn each_tool(word: &str) -> [(&'static str, Value); 17] {
+fn each_tool(word: &str) -> [(&'static str, Value); 18] {
     [
         ("search_my_brain", json!({"query": word})),
         ("search_company", json!({"query": word})),
@@ -2362,6 +2372,7 @@ fn each_tool(word: &str) -> [(&'static str, Value); 17] {
             "report_slip",
             json!({"room": "squads", "post": word, "owes": word}),
         ),
+        ("work", json!({"action": "open", "owner": word})),
     ]
 }
 

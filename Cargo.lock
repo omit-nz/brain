@@ -442,6 +442,7 @@ dependencies = [
  "brain-seal",
  "brain-sync",
  "brain-wire",
+ "brain-work",
  "clap",
  "ed25519-dalek",
  "flate2",

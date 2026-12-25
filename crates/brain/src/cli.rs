@@ -50,6 +50,7 @@ use crate::setup::{self, SetupArgs};
 use crate::share;
 use crate::slips;
 use crate::usage;
+use crate::work_cmd;
 
 #[derive(Parser)]
 #[command(
@@ -159,6 +160,11 @@ enum Command {
     Room {
         #[command(subcommand)]
         action: RoomAction,
+    },
+    /// The work graph: what is owed, who owns it and what it waits on.
+    Work {
+        #[command(subcommand)]
+        action: work_cmd::Action,
     },
     /// The clients your hours are placed on: who they are, and how their work is told apart.
     Clients {
@@ -427,8 +433,8 @@ enum RoomAction {
         /// kind counts as an ask.
         #[arg(long, value_enum)]
         kind: Option<room::Kind>,
-        /// The id of an earlier post in the room that this one replaces, as `room post` printed
-        /// it: `room read` and `room new` then mark that post overtaken.
+        /// The id of an earlier post in the room, by the same author, that this one replaces, as
+        /// `room post` printed it: `room read` and `room new` then mark that post overtaken.
         #[arg(long, value_name = "ID")]
         replaces: Option<String>,
         /// Hold it and post it at this time instead: "YYYY-MM-DD HH:MM" in this computer's time
@@ -894,6 +900,7 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             Ok(())
         }
         Command::Room { action } => room_cmd(dirs, &*clock, action),
+        Command::Work { action } => work_cmd::run(dirs, clock.now(), action),
         Command::Listen => crate::push::listen(
             dirs,
             &*clock,
@@ -1522,7 +1529,7 @@ fn search(
     };
     let started = std::time::Instant::now();
     let reranker = rerank.then_some(&infer as &dyn Reranker);
-    let found = match idx.search(&q, Some(&infer), reranker) {
+    let mut found = match idx.search(&q, Some(&infer), reranker) {
         Err(e) if e.downcast_ref::<InferBusy>().is_some() => {
             anyhow::bail!(
                 "brain search is busy with other requests right now; try again in a moment."
@@ -1540,13 +1547,16 @@ fn search(
         }
         found => found?,
     };
+    let vault = Vault::open(&config.vault).ok();
+    if let Some(vault) = &vault {
+        room::unmark_other_authors(vault, &mut found);
+    }
     let ms = started.elapsed().as_millis();
     usage::searched(&dirs.data, clock, Door::Cli, text, &found, ms);
     let gap = is_gap(&found);
     let answers = found.hits.len();
     let hits: Vec<_> = found.hits.into_iter().chain(found.near).collect();
     // An unreadable ledger flags nothing: the notes are still worth showing.
-    let vault = Vault::open(&config.vault).ok();
     let ledger = Ledger::load(dirs).ok();
     let of = vault.as_ref().and_then(|v| VaultId::of(dirs, v).ok());
     let newer: Vec<_> = hits
@@ -1634,8 +1644,8 @@ fn search(
     Ok(())
 }
 
-/// A page's posts as lines: time, author and title, what overtook it, then the body indented. A
-/// post that overtook another on the page shows its id, or its path with none, before its title.
+/// A page's posts as lines: time, author, id and title, what overtook it, then the body indented.
+/// A post with no id that overtook another on the page shows its path instead.
 fn post_lines(page: &room::Page) -> Vec<String> {
     let marks = room::overtaken(&page.posts.iter().collect::<Vec<_>>());
     let named: HashSet<&str> = marks.values().map(String::as_str).collect();
@@ -1646,7 +1656,7 @@ fn post_lines(page: &room::Page) -> Vec<String> {
                 let kind = m
                     .kind
                     .map_or(String::new(), |k| format!("[{}]  ", k.name()));
-                let id = if named.contains(m.id.as_str()) {
+                let id = if !m.id.is_empty() {
                     format!("[id {}]  ", m.id)
                 } else if named.contains(p.rel.as_str()) {
                     format!("[path {}]  ", p.rel)
