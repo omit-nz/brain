@@ -4,17 +4,17 @@ Get brain onto your computer, then connect your AI.
 
 ## Install
 
-On a Mac with Apple silicon and macOS 13 or later, install Claude Desktop from [claude.com/download](https://claude.com/download), then open Terminal on the Mac (Applications, Utilities), paste this one line and press Return:
+On a Mac, if you rarely use Terminal, type the Terminal lines on this page rather than paste them: a recent macOS can answer a paste from a web page with "Possible malware, Paste blocked" ([Apple says why](https://support.apple.com/en-us/127377)).
+
+On a Mac with Apple silicon and macOS 13 or later, install Claude Desktop from [claude.com/download](https://claude.com/download), then open Terminal on the Mac (Applications, Utilities), paste or type this one line and press Return:
 
 ```bash
 curl --proto '=https' -fsSL https://raw.githubusercontent.com/omit-nz/brain/main/scripts/setup-mac.sh | bash -s -- 0.14.0
 ```
 
-If macOS answers "Possible malware, Paste blocked", type the line instead. It says each of its six steps before it starts, and how long a wait is. It downloads `brain.pkg` and checks it against `SHA256SUMS` and its signature, installs it for you alone with no admin password, asks your name once and makes a new notes folder at `~/brain` with past sessions and auto-memory off, checks that the brain extension is the release's own, then opens it in Claude Desktop. brain sends omit one report a day of counts of its own use, never note text, titles, questions or paths; to turn that off, run `~/.local/bin/brain usage off`. Click Install in the window Claude Desktop shows: that one click is yours, no script can make it. Last it checks itself and prints PASS or FAIL for each part; when every part passes, it opens [brain.omit.nz/setup#ready](https://brain.omit.nz/setup#ready) in your browser, the same address for everyone, and the part after `#` stays in the browser. Pasted again, it goes on from where it stopped; over a brain already set up at `~/brain` it runs no setup and only starts brain on the new program, so your name and what you chose since stay as they are. It changes nothing if `~/brain` is a folder brain did not make. Then ask Claude Desktop: what is in my brain?
+It says each of its six steps before it starts, and how long a wait is. It downloads `brain.pkg` and checks it against `SHA256SUMS` and its signature, installs it for you alone with no admin password, asks your name once and makes a new notes folder at `~/brain` with past sessions and auto-memory off, checks that the brain extension is the release's own, then opens it in Claude Desktop. brain sends omit one report a day of counts of its own use, never note text, titles, questions or paths; to turn that off, run `~/.local/bin/brain usage off`. Click Install in the window Claude Desktop shows: that one click is yours, no script can make it. Last it checks itself and prints PASS or FAIL for each part; when every part passes, it opens [brain.omit.nz/setup#ready](https://brain.omit.nz/setup#ready) in your browser, the same address for everyone, and the part after `#` stays in the browser. Pasted again, it goes on from where it stopped; over a brain already set up at `~/brain` it runs no setup and only starts brain on the new program, so your name and what you chose since stay as they are. It changes nothing if `~/brain` is a folder brain did not make. Then ask Claude Desktop: what is in my brain?
 
 Or, on a Mac, by hand: download `brain.pkg` from the [releases page](https://github.com/omit-nz/brain/releases) and open it. It installs for you alone, with no admin password, and macOS checks its Developer ID signature and notarisation before it runs ([Apple says how](https://support.apple.com/en-us/102445), and `pkgutil --check-signature brain.pkg` shows both). macOS names the signer as Robin Lange (team 5BCNYRT23U), the Apple developer account omit releases under.
-
-Type the Terminal lines below rather than paste them if you rarely use Terminal: a recent macOS can answer a paste from a web page with "Possible malware, Paste blocked" ([Apple says why](https://support.apple.com/en-us/127377)).
 
 The steps give brain's full path, `~/.local/bin/brain`, since not every release puts that folder on your PATH. A later release adds it for you, as one line in `~/.zprofile`, which a new Terminal window reads. Then:
 
