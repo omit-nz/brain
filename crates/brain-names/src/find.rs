@@ -373,6 +373,25 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_octal_escape_of_one_or_two_digits_needs_no_leading_zero() {
+        assert_in("Acme Widgets", Edge::Word, &[r"Acme\40Widgets"], &[]);
+        assert_in("Globex Nine", Edge::Word, &[r"Globex\55Nine"], &[]);
+        assert_in("Zorb Holdings", Edge::Word, &[r"Zorb\7Holdings"], &[]);
+        assert_in("Client1", Edge::Word, &[r"Client\61"], &[]);
+    }
+
+    #[test]
+    fn a_braced_code_point_may_have_leading_zeros() {
+        assert_in("Zorblat", Edge::Word, &[r"Zorbl\u{0000000061}t"], &[]);
+    }
+
+    #[test]
+    fn a_nul_byte_still_parts_words_beside_a_doubled_backslash() {
+        let text = "foo\0zorb\\\\tr\\u00e9blat";
+        assert_in("Zorb Treblat", Edge::Word, &[text], &[]);
+    }
+
+    #[test]
     fn a_byte_order_mark_written_as_escapes_runs_on_into_no_word() {
         let written = r"b'\xff\xfeZ\x00o\x00r\x00b\x00'";
         assert_in("Zorb", Edge::Word, &[written], &[]);

@@ -27,16 +27,17 @@ static ESCAPE: LazyLock<Regex> = LazyLock::new(|| {
             // A surrogate pair, then one `\u` alone.
             r"\\u([dD][89abAB][0-9a-fA-F]{2})\\u([dD][c-fC-F][0-9a-fA-F]{2})",
             r"\\u([0-9a-fA-F]{4})",
-            r"\\u\{([0-9a-fA-F]{1,6})\}",
+            r"\\u\{([0-9a-fA-F]+)\}",
             r"\\U([0-9a-fA-F]{8})",
             r"&#([0-9]+);",
             r"&#[xX]([0-9a-fA-F]+);",
             r"&(shy|zwnj|zwj|nbsp|amp|apos);",
             r"\\([nrt/])",
             &format!("((?:{BYTE})+)"),
-            // An octal escape of one or two digits as `printf` writes it, after those of three,
-            // which start the same: a NUL or a control sign.
-            r"\\(?<short>0[0-7]?)",
+            // Three octal digits over 377 write no byte, and stay as written.
+            r"\\[4-7][0-7]{2}",
+            // An octal escape of one or two digits, after those of three, which start the same.
+            r"\\(?<short>[0-7]{1,2})",
         ]
         .join("|"),
     )
@@ -224,10 +225,13 @@ pub(crate) fn variants(text: &[u8]) -> Vec<Folded> {
     let of_nul = bare_out.clone().unwrap_or_else(|| written_out.clone());
     let barer_out = without_marks(without_nul(of_nul));
     let plainest = bare.as_ref().unwrap_or(&written);
-    let paired = plainest
-        .iter()
-        .any(|line| line.contains(r"\\"))
-        .then(|| without_marks(without_nul(unescaped(plainest, &PAIRED))));
+    let paired_of = |lines: &[String]| {
+        let doubled = lines.iter().any(|line| line.contains(r"\\"));
+        doubled.then(|| unescaped(lines, &PAIRED))
+    };
+    let paired = paired_of(plainest).map(|lines| without_marks(without_nul(lines)));
+    // A NUL byte as written parts two words, which the reading without it joins.
+    let paired_written = bare.as_ref().and_then(|_| paired_of(&written));
     let mut distinct: Vec<Vec<String>> = Vec::new();
     let readings = [
         Some(written),
@@ -236,6 +240,7 @@ pub(crate) fn variants(text: &[u8]) -> Vec<Folded> {
         bare_out,
         Some(barer_out),
         paired,
+        paired_written,
     ];
     for reading in readings.into_iter().flatten() {
         // Most texts read the same every way, and folding is what costs.
