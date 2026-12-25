@@ -16,8 +16,8 @@ pub fn prepare(dirs: &Dirs) {
         .and_then(|exe| exe.parent().map(Path::to_path_buf))
         .map(|dir| dir.join("lib").join(runtime_name()))
         .filter(|lib| lib.is_file());
-    // SAFETY: `main` calls this first, before any thread exists, and `set_var` is unsound only
-    // while another thread reads the environment.
+    // SAFETY: `main` calls this before any thread exists, and `set_var` is unsound only while
+    // another thread reads the environment.
     unsafe {
         std::env::set_var("LL_MODELS_DIR", &dirs.models);
         if let Some(lib) = &bundled {
