@@ -765,6 +765,32 @@ fn a_refused_close_is_logged_once_until_its_node_changes_state() {
     wait_done(&mut g, &cover, &d);
 }
 
+/// Someone else gives the node back, so what was said of it is over, and it can be said anew.
+#[test]
+fn a_node_no_longer_refused_is_said_again_when_it_next_is() {
+    let h = home();
+    let mut g = graph_of(&h);
+    let paper = step(g.conn(), "sam", "choose the paper");
+    let cover = step(g.conn(), "noor", "choose the cover");
+    let at = version(g.conn(), &paper);
+    verbs::link(g.conn(), me(), NOW, &paper, at, "serves", &cover).unwrap();
+    await_in(g.conn(), &cover, ROOM);
+    answer_in(&h, ROOM, &cover);
+    let d = Daemon::start_at(&h, DAEMON, &[EVERY]);
+    let refusals = || said(&d, &format!("answers: {cover} stays open: "));
+    until("the refusal said", || refusals() > 0, || d.stderr());
+    let at = version(g.conn(), &cover);
+    verbs::release(g.conn(), me(), NOW, &cover, at).unwrap();
+    witness(&h, &mut g, &d);
+    assert_eq!(refusals(), 1, "{}", d.stderr());
+    let at = version(g.conn(), &cover);
+    verbs::lock(g.conn(), me(), NOW, &cover, at, Claim::default()).unwrap();
+    await_in(g.conn(), &cover, ROOM);
+    until("it said again", || refusals() > 1, || d.stderr());
+    witness(&h, &mut g, &d);
+    assert_eq!(refusals(), 2, "{}", d.stderr());
+}
+
 /// The answer releases the step, and what would have asked again about it is taken back.
 #[test]
 fn an_answer_cancels_the_nudge_of_the_step_it_releases() {
