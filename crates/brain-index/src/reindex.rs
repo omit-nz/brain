@@ -599,12 +599,22 @@ impl Index {
     /// The store's id of the vault at `root` and its home source, made the first time (P2). A
     /// record of another vault is never walked here, so never marked gone.
     fn vault_row(&mut self, root: &Path) -> anyhow::Result<(String, i64)> {
+        // A folder brain cannot tell is asked about before `brain.db`'s write is had: telling
+        // may read every note under it, and a pass that fails so is tried every few seconds, so
+        // each other writer would wait on it, `status` marking the question said among them. An
+        // answer given while it reads is taken by the look under the write below.
+        // Every folder this look does not ask about is looked at again under the write, which
+        // decides; that look takes the notes this one read rather than reading them again.
+        let read = vaults::Read::new();
+        if let Some(doubt) = vaults::doubt_unheld(&self.conn, "store", root, &read)? {
+            return Err(vaults::Doubted(vaults::question(root, &doubt)).into());
+        }
         let tx = self.conn.transaction()?;
         // Read and then written: `brain.db`'s write is had first, so another writer is waited
         // for. Not `cache.db`'s too, which past sessions take after `brain.db`'s.
         tx.execute("UPDATE store.vaults SET id = id WHERE 0", [])?;
         let mut remark = None;
-        let vault = match vaults::look(&tx, "store", root)? {
+        let vault = match vaults::look_sharing(&tx, "store", root, &read)? {
             Recognised::Known(id) => id,
             Recognised::Rebind(id) => {
                 vaults::move_to(&tx, "store", &id, root)?;
