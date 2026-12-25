@@ -518,6 +518,7 @@ fn a_throwaway_home_refuses(set_up: bool, item: bool, args: &[&str], code: i32) 
         assert!(said.contains(&home), "{said}");
         assert!(said.contains("left as it is"), "{said}");
         assert!(said.contains("`brain daemon` in a terminal"), "{said}");
+        assert!(!said.contains("`brain start`"), "{said}");
         assert!(s.stub.calls().is_empty(), "{:?}", s.stub.calls());
         let agent = s
             .user
@@ -547,6 +548,7 @@ fn init_in_a_throwaway_home_starts_and_restarts_nothing() {
     let vault = vault.path().to_str().unwrap();
     let init = ["init", "--me", "riley", "--vault", vault];
     a_throwaway_home_refuses(false, false, &init, 0);
+    a_throwaway_home_refuses(true, false, &init, 0);
     a_throwaway_home_refuses(true, true, &init, 0);
 }
 
@@ -554,6 +556,7 @@ fn init_in_a_throwaway_home_starts_and_restarts_nothing() {
 #[test]
 fn setup_in_a_throwaway_home_starts_and_restarts_nothing() {
     a_throwaway_home_refuses(false, false, &["setup", "--me", "riley"], 0);
+    a_throwaway_home_refuses(true, false, &["setup"], 0);
     a_throwaway_home_refuses(true, true, &["setup"], 0);
 }
 
@@ -566,31 +569,38 @@ fn an_update_in_a_throwaway_home_restarts_nothing() {
     a_throwaway_home_refuses(true, true, &update, 0);
 }
 
+/// With no login item there, an update has nothing to restart and nothing to explain.
+#[cfg(target_os = "macos")]
+#[test]
+fn an_update_in_a_throwaway_home_with_no_login_item_says_nothing_of_the_daemon() {
+    let releases = tempfile::tempdir().unwrap();
+    newer_release(releases.path());
+    let s = Setup::new(false);
+    let exe = installed_by_home(&s, true);
+    let account = tempfile::tempdir().unwrap();
+    let update = ["update", "--from-dir", releases.path().to_str().unwrap()];
+    let out = by_home(&s, &exe, s.user.path(), account.path(), &update);
+    let said = said(&out);
+    assert!(out.status.success(), "{said}");
+    assert!(said.contains("9.9.9 installed"), "{said}");
+    assert!(!said.contains("daemon"), "{said}");
+    assert!(s.stub.calls().is_empty(), "{:?}", s.stub.calls());
+}
+
 /// The daemon a throwaway home of an older release loaded stands in nobody's way.
 #[cfg(target_os = "macos")]
 #[test]
 fn the_persons_own_home_starts_and_stops_beside_a_throwaway_homes_daemon() {
     let s = Setup::new(false);
     let exe = installed_by_home(&s, true);
-    let theirs = tempfile::tempdir().unwrap();
-    let item = theirs.path().join("nz.omit.brain.plist");
-    fs::write(&item, "theirs").unwrap();
-    let calls = s.stub.dir.path().join("calls");
-    fs::write(
-        s.stub.path(),
-        format!(
-            "#!/bin/sh\necho \"$1\" >> '{}'\n[ \"$1\" != print ] || echo 'path = {}'\n",
-            calls.display(),
-            item.display()
-        ),
-    )
-    .unwrap();
     for command in ["start", "stop"] {
         let out = by_home(&s, &exe, s.user.path(), s.user.path(), &[command]);
         assert!(out.status.success(), "{command}: {}", said(&out));
     }
+    let calls = s.stub.calls();
+    let asked: Vec<_> = calls.iter().filter_map(|c| c.split(' ').next()).collect();
     assert_eq!(
-        s.stub.calls(),
+        asked,
         ["enable", "bootout", "bootstrap", "bootout", "disable"]
     );
 }
@@ -612,6 +622,25 @@ fn a_home_reached_through_a_link_is_the_same_home() {
             assert!(out.status.success(), "{home:?} {command}: {}", said(&out));
         }
     }
+}
+
+/// The account's home comes from the user database, so a made-up `HOME` is never the account's.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_made_up_home_is_refused_by_the_user_database() {
+    let s = Setup::new(true);
+    let out =
+        s.h.brain()
+            .env("HOME", s.user.path())
+            .env_remove("BRAIN_TEST_ACCOUNT_HOME")
+            .env("BRAIN_LAUNCHCTL", s.stub.path())
+            .arg("stop")
+            .output()
+            .unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{said}");
+    assert!(said.contains("is not this account's own"), "{said}");
+    assert!(s.stub.calls().is_empty(), "{:?}", s.stub.calls());
 }
 
 /// The user database names no home folder, or one that is not there.

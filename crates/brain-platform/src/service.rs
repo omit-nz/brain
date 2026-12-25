@@ -119,7 +119,7 @@ impl Launchctl {
     /// Refuses unless this brain runs with the account's own home folder and may change the login
     /// item there. launchd knows the agent by its label alone and at login loads it from that
     /// folder only, so a brain in a throwaway home would otherwise take or stop the person's own.
-    fn check_owner(&self) -> io::Result<()> {
+    pub fn check_owner(&self) -> io::Result<()> {
         let real = |home: &Path| home.canonicalize().ok();
         let Some(own) = self.account_home.as_deref().and_then(real) else {
             return Err(io::Error::new(

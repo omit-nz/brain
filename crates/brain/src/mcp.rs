@@ -183,6 +183,15 @@ fn left_stopped(dirs: &Dirs, what: &str) -> String {
             "{what} Do not start it yourself, and give no command unless the person asks how to turn it back on; then they can {how}."
         );
     }
+    // Nor where `cli::start` would refuse to change the daemon.
+    if crate::cli::launchctl()
+        .and_then(|agent| Ok(agent.check_owner()?))
+        .is_err()
+    {
+        return format!(
+            "{what} brain cannot turn it back on from here: do not offer to, do not start it yourself, and give no command."
+        );
+    }
     if offer::updating_declined(&dirs.data) {
         return format!(
             "{what} They said no to turning it back on: do not offer it again, and give no command. If they ask for it back, call turn_updating_on with agreed true."

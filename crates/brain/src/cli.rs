@@ -1169,7 +1169,11 @@ pub(crate) fn restart_daemon(dirs: &Dirs) -> bool {
         start_daemon(dirs);
         return false;
     }
-    let restarted = launchctl().and_then(|agent| Ok(agent.restart_if_loaded()?));
+    let restarted = launchctl().and_then(|agent| {
+        // Asked even with no login item here, or the reply would offer a `brain start` that refuses.
+        agent.check_owner()?;
+        Ok(agent.restart_if_loaded()?)
+    });
     match &restarted {
         Ok(true) => println!("brain's daemon restarted."),
         Ok(false) => println!(
@@ -2185,7 +2189,7 @@ fn floor(dirs: &Dirs, action: FloorAction) -> anyhow::Result<()> {
 }
 
 /// `launchctl` as `BRAIN_LAUNCHCTL` names it, so a test can hand brain a stub.
-fn launchctl() -> anyhow::Result<Launchctl> {
+pub(crate) fn launchctl() -> anyhow::Result<Launchctl> {
     Ok(Launchctl {
         program: std::env::var_os("BRAIN_LAUNCHCTL")
             .map_or_else(|| PathBuf::from("/bin/launchctl"), PathBuf::from),

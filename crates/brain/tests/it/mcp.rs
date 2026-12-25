@@ -1491,6 +1491,10 @@ const NO_DAEMON: &str = "brain's background updating is not running, so notes ad
 #[cfg(not(target_os = "macos"))]
 const NO_DAEMON: &str = "brain's background updating is not running, so notes added or changed since the last index may be missing or out of date here. Say so in plain words if it could affect your answer. Do not start it yourself, and give no command unless the person asks how to turn it back on; then they can run brain daemon in a terminal.";
 
+/// What a reply says in place of the offer, in a brain that may not change the daemon.
+#[cfg(target_os = "macos")]
+const NOT_FROM_HERE: &str = "brain cannot turn it back on from here: do not offer to, do not start it yourself, and give no command.";
+
 /// A brain home whose install is in place and whose `launchctl` is a stub, so a server can turn
 /// updating on without reaching the real launchd.
 #[cfg(target_os = "macos")]
@@ -1599,6 +1603,10 @@ fn a_yes_for_a_daemon_that_is_not_this_brains_says_so_and_no_more() {
             fs::write(agents.join("nz.omit.brain.plist"), "theirs").unwrap();
         }
         let mut m = server(&h, &env);
+        // The offer is not made where the yes would be refused.
+        let (text, _) = m.text("search_my_brain", json!({"query": "mailbox"}));
+        assert!(text.contains(NOT_FROM_HERE), "{text}");
+        assert!(!text.contains("turn_updating_on"), "{text}");
         let (text, err) = m.text("turn_updating_on", json!({"agreed": true}));
         assert!(err, "{text}");
         assert!(text.contains("not this brain's to turn on"), "{text}");
