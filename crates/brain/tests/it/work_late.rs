@@ -241,3 +241,28 @@ fn a_late_post_is_owed_in_one_vault_and_waits_for_it() {
         || d.stderr(),
     );
 }
+
+/// While the room cannot be read, the post owed there may be made already.
+#[test]
+fn a_post_owed_in_a_room_that_cannot_be_read_is_kept_when_more_is_late() {
+    let h = home();
+    step(&h, "print the menu", "sam");
+    h.put("rooms/late", "a file, not a room\n");
+    name(&h, "late_room = \"late\"\n");
+    let d = daemon(&h, AFTER);
+    until("the post owed", || rows(&h) == (0, 1), || d.stderr());
+    let ids = || -> Vec<String> {
+        let db = db(&h);
+        let mut st = db.prepare("SELECT id FROM work_late_posts").unwrap();
+        let ids = st.query_map([], |r| r.get(0)).unwrap();
+        ids.map(Result::unwrap).collect()
+    };
+    let first = ids().remove(0);
+    let later = step(&h, "choose the flour", "noor");
+    let told_of = || -> i64 {
+        let sql = "SELECT count(*) FROM work_late WHERE node = ?1";
+        db(&h).query_row(sql, [&later], |r| r.get(0)).unwrap()
+    };
+    until("the later one owed", || told_of() == 1, || d.stderr());
+    assert!(ids().contains(&first));
+}

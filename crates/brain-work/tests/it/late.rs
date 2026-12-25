@@ -74,7 +74,7 @@ impl Graph {
     }
 
     fn owed(&mut self, room: &str, at: i64) -> Vec<LatePost> {
-        assert_eq!(look(&mut self.work, room, at).unwrap(), []);
+        assert_eq!(look(&mut self.work, room, &[], at).unwrap(), []);
         self.unposted(at)
     }
 
@@ -261,7 +261,7 @@ fn an_owner_listed_since_is_left_out_and_the_others_are_told() {
     let left = g.unposted(DUE);
     assert_eq!(left[0].nodes.len(), 1);
     assert_eq!(left[0].nodes[0].node, other);
-    let refused = look(&mut g.work, ROOM, DUE).unwrap();
+    let refused = look(&mut g.work, ROOM, &[], DUE).unwrap();
     assert_eq!(refused, [(listed, "refused: names a client".to_string())]);
     assert_eq!(g.unposted(DUE), left);
 }
@@ -271,7 +271,7 @@ fn a_listed_room_is_not_written() {
     let mut g = graph();
     g.add("sam", Some(TARGET), None);
     g.work = Work::open_in(g.data.path(), Box::new(List)).unwrap();
-    let why = look(&mut g.work, "Zorblat", DUE).unwrap_err();
+    let why = look(&mut g.work, "Zorblat", &[], DUE).unwrap_err();
     assert_eq!(why.to_string(), "refused: names a client");
     let sql = "SELECT count(*) FROM work_late_posts";
     let rows: i64 = g.work.conn().query_row(sql, [], |r| r.get(0)).unwrap();
@@ -289,4 +289,34 @@ fn another_room_takes_over_only_what_is_owed_in_its_own_vault() {
     assert_eq!(g.owed("bakery", DUE), first);
     g.work = crate::open(g.data.path()).unwrap().in_vault("one".into());
     assert_eq!(g.owed("bakery", DUE)[0].owed.room, "bakery");
+}
+
+#[test]
+fn two_looks_with_no_post_between_them_owe_one_post() {
+    let mut g = graph();
+    let one = g.add("sam", Some(TARGET), None);
+    let two = g.add("noor", Some(DUE), None);
+    assert_eq!(g.owed(ROOM, TARGET + 1).len(), 1);
+    let both = vec![(one, TARGET), (two, DUE)];
+    assert_eq!(g.posted(ROOM, DUE + 1), [both]);
+}
+
+#[test]
+fn a_post_that_may_be_made_already_is_left_as_it_is() {
+    let mut g = graph();
+    g.add("sam", Some(TARGET), None);
+    let two = g.add("noor", Some(DUE), None);
+    let first = g.owed(ROOM, TARGET + 1).remove(0);
+    look(
+        &mut g.work,
+        ROOM,
+        std::slice::from_ref(&first.owed.id),
+        DUE + 1,
+    )
+    .unwrap();
+    let owed = g.unposted(DUE + 1);
+    assert_eq!(owed.len(), 2);
+    assert_eq!(owed[0], first);
+    assert_eq!(owed[1].nodes.len(), 1);
+    assert_eq!(owed[1].nodes[0].node, two);
 }

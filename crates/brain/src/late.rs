@@ -91,7 +91,8 @@ pub(crate) fn post(
             }
         }
     }
-    for (node, why) in late::look(work, &room, now_ms)? {
+    let unsure: Vec<String> = failed.keys().cloned().collect();
+    for (node, why) in late::look(work, &room, &unsure, now_ms)? {
         let said = format!("{node} is past a date and is not told of: {why}");
         failed.insert(node, said);
     }

@@ -92,9 +92,15 @@ pub fn owed(work: &Work) -> rusqlite::Result<Vec<Owed>> {
 
 /// Writes down one post in `room` for all the dates passed by `now_ms` that none tells of. What is
 /// owed in another room of this vault, named before, is told in this one; what is owed in another
-/// vault waits for it. Gives each node left out for a listed
+/// vault waits for it. What is owed in this room is told in the new post with the rest, but for the
+/// posts `unsure` names, which may be made already. Gives each node left out for a listed
 /// name, with why. It takes no write lock when there is nothing to write.
-pub fn look(work: &mut Work, room: &str, now_ms: i64) -> anyhow::Result<Vec<(String, String)>> {
+pub fn look(
+    work: &mut Work,
+    room: &str,
+    unsure: &[String],
+    now_ms: i64,
+) -> anyhow::Result<Vec<(String, String)>> {
     let Work { conn, names, vault } = work;
     let vault = vault.as_str();
     // A list that cannot be read is said once here, not once for each node.
@@ -117,16 +123,19 @@ pub fn look(work: &mut Work, room: &str, now_ms: i64) -> anyhow::Result<Vec<(Str
         return Ok(refused);
     }
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let unsure = serde_json::to_string(unsure)?;
+    let folded = "posted_at IS NULL AND vault = ?2
+                  AND (room <> ?1 OR id NOT IN (SELECT value FROM json_each(?3)))";
     tx.execute(
         &format!(
             "DELETE FROM work_late
-              WHERE post IN (SELECT id FROM work_late_posts WHERE {elsewhere})"
+              WHERE post IN (SELECT id FROM work_late_posts WHERE {folded})"
         ),
-        [room, vault],
+        [room, vault, &unsure],
     )?;
     tx.execute(
-        &format!("DELETE FROM work_late_posts WHERE {elsewhere}"),
-        [room, vault],
+        &format!("DELETE FROM work_late_posts WHERE {folded}"),
+        [room, vault, &unsure],
     )?;
     let (told, refused) = sift(untold(&tx, now_ms)?);
     if !told.is_empty() {
