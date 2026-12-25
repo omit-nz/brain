@@ -1303,6 +1303,7 @@ impl Server {
                 s.clock.now(),
                 &a.text,
                 a.title.as_deref(),
+                room::By::Agent,
             )?;
             let mut reply = format!(
                 "Posted to {name}: {}",

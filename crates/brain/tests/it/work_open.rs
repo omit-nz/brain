@@ -189,6 +189,7 @@ fn answer(id: &str) -> RoomPost {
         text: format!("Print it as it is.\n{}\n", verbs::answer_line(id)),
         at_s: SINCE + 1,
         copy_of: None,
+        at_terminal: true,
     }
 }
 
@@ -1121,4 +1122,90 @@ fn a_follow_up_no_node_waits_for_is_not_posted() {
     assert_eq!(said(&d, why), 1, "{}", d.stderr());
     assert!(!h.vault.path().join("rooms").join(ROOM).exists());
     assert!(h.run(&["room", "scheduled"]).contains(why));
+}
+
+const UNANSWERED: &str = "closed by an agent, not answered by you";
+
+/// A step of Sam's blocked on a decision that Noor's answer in `ROOM` closes; the step, then the
+/// decision.
+fn blocked_on_noor(g: &mut Graph) -> (String, String) {
+    let id = step(&mut g.work, "sam", "print the menu");
+    let at = version(g.conn(), &id);
+    verbs::start(&mut g.work, me(), NOW, &id, at, Claim::default()).unwrap();
+    let decision = g.waiting("choose the cover");
+    block_on(&mut g.work, &id, &decision);
+    (id, decision)
+}
+
+/// What the work tool shows of `id`.
+fn shown(h: &Home, id: &str) -> String {
+    let (said, err) = Mcp::start(h).text("work", json!({"action": "show", "node": id}));
+    assert!(!err, "{said}");
+    said
+}
+
+#[test]
+fn a_decision_closed_by_a_post_over_mcp_reads_as_an_agents_close() {
+    let h = home();
+    let mut g = graph_of(&h);
+    let (id, decision) = blocked_on_noor(&mut g);
+    let mut m = Mcp::spawn(&h, &[], &["--now", POSTED]);
+    let (said, err) = m.text(
+        "room_post",
+        json!({"room": ROOM, "as": "noor", "text": verbs::answer_line(&decision)}),
+    );
+    assert!(!err, "{said}");
+    let d = Daemon::start_at(&h, DAEMON, &[EVERY, TEST_EMBEDDER]);
+    wait_done(&mut g, &decision, &d);
+    assert_eq!(g.state(&id), "active");
+    for node in [&decision, &id] {
+        let said = shown(&h, node);
+        assert!(said.contains(UNANSWERED), "{said}");
+    }
+}
+
+/// Written at a terminal, by an agent's command, and with no word of how: the last two are an
+/// agent's.
+#[test]
+fn how_a_post_was_written_decides_whose_close_it_is() {
+    let h = home();
+    let mut g = graph_of(&h);
+    let mut nodes = Vec::new();
+    for (env, unanswered) in [
+        (Some(("BRAIN_TEST_TERMINAL", "1")), false),
+        (Some(("CLAUDE_CODE_SESSION_ID", "s1")), true),
+        (None, true),
+    ] {
+        let (id, decision) = blocked_on_noor(&mut g);
+        let line = verbs::answer_line(&decision);
+        match env {
+            Some((key, value)) => {
+                let out = (h.brain().env(key, value))
+                    .args(["--now", POSTED, "room", "post", "--room", ROOM])
+                    .args(["--as", "noor", &line])
+                    .output()
+                    .unwrap();
+                assert!(out.status.success(), "{out:?}");
+            }
+            None => h.put(
+                "rooms/review/20260105T080001Z-a.md",
+                &format!("---\nid: {decision}\nauthor: noor\n---\n{line}\n"),
+            ),
+        }
+        nodes.push((id, decision, unanswered));
+    }
+    // What is no decision still names the post that closed it.
+    let plain = g.waiting("order the paper");
+    answer_in(&h, ROOM, &plain);
+    let d = Daemon::start_at(&h, DAEMON, &[EVERY, TEST_EMBEDDER]);
+    wait_done(&mut g, &plain, &d);
+    let by_post = "closed by a post under the name noor";
+    assert!(shown(&h, &plain).contains(by_post));
+    for (id, decision, unanswered) in &nodes {
+        wait_done(&mut g, decision, &d);
+        assert_eq!(shown(&h, id).contains(UNANSWERED), *unanswered);
+        let said = shown(&h, decision);
+        assert_eq!(said.contains(UNANSWERED), *unanswered, "{said}");
+        assert_eq!(said.contains(by_post), !unanswered, "{said}");
+    }
 }

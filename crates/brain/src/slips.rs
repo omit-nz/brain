@@ -580,6 +580,7 @@ mod tests {
             ts(at),
             text,
             None,
+            room::By::Agent,
         )
         .unwrap();
     }

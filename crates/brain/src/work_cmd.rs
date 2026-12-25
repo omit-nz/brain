@@ -244,6 +244,14 @@ fn writer() -> Writer {
     }
 }
 
+/// How a post this command makes was written.
+pub(crate) fn written_by() -> room::By {
+    match caller() {
+        Caller::Agent(_) => room::By::Agent,
+        Caller::Person => room::By::Terminal,
+    }
+}
+
 fn by_hand() -> String {
     match caller() {
         Caller::Agent(Some(session)) => format!("hand:{session}"),
@@ -444,7 +452,7 @@ fn print_wrote(outcome: &Outcome) {
     );
 }
 
-/// Text from a node on one line, so none can pass for another line of the reply.
+/// `text` on one line, so none can pass for another line of the reply.
 pub(crate) fn one_line(text: &str) -> String {
     terminal(text).replace(['\n', '\t'], " ")
 }

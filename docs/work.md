@@ -99,7 +99,8 @@ copy, by a wake or about a late node, so some of it can be posted a second time.
 
 `await <node> --room <room> --author <name>` prints the line that answers the node:
 `answered work:<id>`. Only a post by that author in that room, made after `await`, with a line
-beginning with it, closes the node. A wrong room or author is taken back by undoing the `await`, or
+beginning with it, closes the node. A post your AI makes with `room_post` can close one too, under any
+name it posts as (see [who closed it](#who-closed-it)). A wrong room or author is taken back by undoing the `await`, or
 after a later change by `release` then `lock` (a locked node) or `block` then `unblock` (an active
 one), and then `await` again.
 
@@ -131,6 +132,11 @@ No command proves who you are, so nothing says a node was closed by you: it was 
 terminal, a post under a name, or an agent with no session. A decision an agent closed reads "closed
 by an agent, not answered by you", and so does each open node it released. A closed node is never
 consent.
+
+Each post says how it was written, as `written_by` in its frontmatter: `agent` for one made over MCP
+or by a command an agent ran, `terminal` for one typed at a terminal. Only a `terminal` post closes a
+node as a post under a name. Any other, or one that does not say, such as a post from an earlier
+release, closes it as an agent does.
 
 ## Undo
 
