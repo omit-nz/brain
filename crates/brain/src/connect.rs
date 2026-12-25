@@ -910,7 +910,8 @@ pub fn antigravity(
     });
     caller.settle(dirs, registered.is_ok())?;
     let folder = registered?;
-    let status = Command::new(&agy)
+    let status = process::tool(&agy)
+        .context("running agy")?
         .args(["plugin", "install"])
         .arg(folder)
         .status()
@@ -928,12 +929,14 @@ pub fn antigravity(
 pub fn disconnect_antigravity(dirs: &Dirs) -> anyhow::Result<()> {
     if let Some(agy) = find_agy(std::env::home_dir().as_deref()) {
         for args in [["mcp", "remove"], ["plugin", "uninstall"]] {
-            let _ = Command::new(&agy)
-                .args(args)
-                .arg("brain")
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
+            if let Ok(mut agy) = process::tool(&agy) {
+                let _ = agy
+                    .args(args)
+                    .arg("brain")
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+            }
         }
     }
     brain_platform::fs::remove_any(&dirs.data.join(plugin::AGY_FOLDER))?;
