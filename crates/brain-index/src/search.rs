@@ -1452,7 +1452,8 @@ mod tests {
     fn a_note_edited_while_the_host_answers_keeps_its_place() {
         let data = tempfile::tempdir().unwrap();
         let idx = filled(&data, 10, 1, 0);
-        let server = brain_platform::ipc::Server::bind(data.path()).unwrap();
+        let server =
+            brain_platform::ipc::Server::bind(data.path(), brain_platform::ipc::INFER).unwrap();
         let cache = data.path().join(crate::files::CACHE);
         let host = std::thread::spawn(move || {
             let mut stream = server.accept().unwrap();

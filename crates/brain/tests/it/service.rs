@@ -180,10 +180,8 @@ fn start_refuses_without_an_install() {
 
 #[cfg(target_os = "macos")]
 #[test]
-fn start_refuses_without_a_config_or_index() {
+fn start_refuses_without_an_index() {
     let s = Setup::new(true);
-    let out = s.brain(&["start"]);
-    assert_eq!(out.status.code(), Some(1), "no config");
     s.h.init();
     let index = s.h.index_db();
     fs::remove_file(&index).unwrap();
@@ -191,6 +189,26 @@ fn start_refuses_without_a_config_or_index() {
     let out = s.brain(&["start"]);
     assert_eq!(out.status.code(), Some(1), "an index that cannot be made");
     assert!(s.stub.calls().is_empty());
+}
+
+/// The daemon waits for setup, so `brain open` can load it before there is a config.
+#[cfg(target_os = "macos")]
+#[test]
+fn start_loads_the_agent_without_a_config() {
+    let s = Setup::new(true);
+    let out = s.brain(&["start"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let calls = s.stub.calls();
+    let bootstrap = format!("bootstrap gui/{}", uid());
+    assert!(calls.iter().any(|c| c.starts_with(&bootstrap)), "{calls:?}");
+    assert!(
+        !s.h.index_db().exists(),
+        "an index made with no notes folder"
+    );
 }
 
 #[cfg(target_os = "macos")]
