@@ -35,6 +35,8 @@ pub(crate) const LATE_AFTER: SignedDuration = SignedDuration::from_mins(5);
 pub(crate) const SCHEDULED_FOR: &str = "scheduled_for";
 pub(crate) const SCHEDULED_ID: &str = "scheduled_id";
 pub(crate) const LATE: &str = "late";
+/// On a post that only tells, so nobody owes it an answer: "no".
+pub(crate) const NEEDS_ANSWER: &str = "needs_answer";
 
 /// A held post, as its file holds it.
 #[derive(Serialize, Deserialize)]
@@ -310,7 +312,7 @@ pub(crate) fn fire(
             continue;
         }
         let asks = held.author == work_cmd::AUTHOR;
-        match post_one(data, vault_root, config, now, tz, &held, asks) {
+        match post_one(data, vault_root, config, now, tz, &held, Why::Held { asks }) {
             Ok(Look::Posted) => posted += 1,
             Ok(Look::Cleared) => {}
             Ok(Look::Waits(vault)) => say_once(
@@ -374,8 +376,17 @@ fn made_in(vault: &Vault, room: &str, id: Uuid, at: Timestamp, copy: bool) -> an
         }))
 }
 
-/// Posts one due post: its copies first, then the original. One that `asks` again about a blocked
-/// node is made only while the node waits for it.
+/// What a due post is made for.
+#[derive(Clone, Copy, PartialEq)]
+enum Why {
+    /// It was held for its time. One that `asks` again about a blocked node is made only while the
+    /// node waits for it.
+    Held { asks: bool },
+    /// The work graph tells of something, and asks nothing.
+    Tells,
+}
+
+/// Posts one due post: its copies first, then the original.
 fn post_one(
     data: &Path,
     vault_root: &Path,
@@ -383,7 +394,7 @@ fn post_one(
     now: Timestamp,
     tz: &TimeZone,
     held: &Held,
-    asks: bool,
+    why: Why,
 ) -> Result<Look, String> {
     // Before anything is written under it: a folder moved away must stay away.
     if !is_folder(vault_root) {
@@ -405,7 +416,7 @@ fn post_one(
         brain_platform::fs::remove(&file).map_err(|e| format!("removing its file: {e}"))?;
         return Ok(Look::Cleared);
     }
-    if asks && !work_cmd::still_asks(data, &held.id.to_string()) {
+    if why == (Why::Held { asks: true }) && !work_cmd::still_asks(data, &held.id.to_string()) {
         return Err("no blocked node waits for it".to_string());
     }
     // A name may have been listed since the post was held.
@@ -413,7 +424,10 @@ fn post_one(
     let title = held.title.as_deref().unwrap_or_default();
     (config.guard.check_listed(&[&said[..], &[title]].concat())).map_err(|e| format!("{e:#}"))?;
     let late = now.duration_since(held.at) > LATE_AFTER;
-    let (text, keys) = draft(held, late, tz);
+    let (text, mut keys) = draft(held, late, tz);
+    if why == Why::Tells {
+        keys.push((NEEDS_ANSWER, "no".to_string()));
+    }
     let author = format!("{}{SUFFIX}", held.author);
     let id = held.id.to_string();
     let own: Vec<(&str, &str)> = keys.iter().map(|(k, v)| (*k, v.as_str())).collect();
@@ -544,7 +558,7 @@ pub(crate) fn post_owed(
     let _look =
         Lock::acquire(&data.join(LOCK)).map_err(|e| format!("taking the held posts' lock: {e}"))?;
     let tz = TimeZone::system();
-    match post_one(data, vault_root, config, now, &tz, &held, false)? {
+    match post_one(data, vault_root, config, now, &tz, &held, Why::Tells)? {
         Look::Posted | Look::Cleared => Ok(()),
         Look::Waits(vault) => Err(format!("it waits for vault {vault}")),
     }

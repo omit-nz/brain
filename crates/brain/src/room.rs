@@ -402,6 +402,8 @@ pub struct Message {
     pub slip_of: Option<(String, String)>,
     /// For a post that was held for a time, and its copies: the held post's id.
     pub scheduled_id: Option<String>,
+    /// Whether it is one brain made from the work graph to tell of something, which asks nothing.
+    pub only_tells: bool,
 }
 
 pub struct Post {
@@ -454,6 +456,8 @@ fn read_post(vault: &Vault, room: &str, file: &str) -> Result<Message, String> {
         posted_in: Some(get(POSTED_IN)).filter(|r| !r.is_empty()),
         slip_of: Some((get(SLIP_OF), get(OWES))).filter(|(s, _)| !s.is_empty()),
         scheduled_id: Some(get(crate::scheduled::SCHEDULED_ID)).filter(|s| !s.is_empty()),
+        only_tells: !get(crate::scheduled::SCHEDULED_ID).is_empty()
+            && get(crate::scheduled::NEEDS_ANSWER) == "no",
     })
 }
 
