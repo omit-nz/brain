@@ -333,11 +333,12 @@ mod sys {
         Ok(fd)
     }
 
-    fn classify(e: Errno) -> ConnectError {
+    pub(super) fn classify(e: Errno) -> ConnectError {
         match e {
-            Errno::NOENT | Errno::NOTDIR => ConnectError::NotFound,
-            // Something at the path that is no socket: Linux calls it refused, macOS this.
-            Errno::CONNREFUSED | Errno::NOTSOCK => ConnectError::Refused,
+            // The last is macOS's for a path that holds no socket. A client may take a refusal
+            // for a busy server, and there is none.
+            Errno::NOENT | Errno::NOTDIR | Errno::NOTSOCK => ConnectError::NotFound,
+            Errno::CONNREFUSED => ConnectError::Refused,
             e => ConnectError::Io(e.into()),
         }
     }
@@ -761,6 +762,14 @@ mod sys {
 #[cfg(test)]
 mod tests {
     use super::owner_is_trusted;
+
+    /// What macOS says of a path that holds no socket: no server, not a busy one.
+    #[cfg(unix)]
+    #[test]
+    fn a_path_that_holds_no_socket_has_no_server() {
+        let e = super::sys::classify(rustix::io::Errno::NOTSOCK);
+        assert!(matches!(e, super::ConnectError::NotFound), "{e:?}");
+    }
 
     #[test]
     fn a_pipe_owner_is_taken_only_if_it_is_this_user_the_administrators_or_system() {

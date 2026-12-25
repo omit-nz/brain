@@ -21,7 +21,12 @@ use crate::daemon::{
 
 const NOT_RUNNING: &str = "brain is not running; run `brain daemon`, then ask again";
 const OLDER: &str = "brain is running an older release: restart brain";
-const NO_ENDPOINT: &str = "brain is running but cannot be asked for its page; restart brain, and if that does not help its log says why";
+/// The log is named only where brain runs the daemon as a service that has one.
+const NO_ENDPOINT: &str = if brain_platform::service::SUPPORTED {
+    "brain is running but cannot be asked for its page; restart brain, and if that does not help its log says why"
+} else {
+    "brain is running but cannot be asked for its page; restart brain, and if that does not help run `brain daemon` in a terminal, which prints why"
+};
 const NO_ANSWER: &str = "brain is running but did not answer; ask again";
 
 /// A stand in browser that writes its arguments to `calls` beside it and says something of its

@@ -14,8 +14,8 @@ const brainSession = (() => {
   const STOPPED = "brain stopped or restarted. Open it again from brain.";
   const CODE = /^#c=([0-9a-f]{64})$/;
 
-  // The page's one session, its token and its proof: null until `start` has it, and null for good
-  // once `stop` has run.
+  // The page's one session, its token and its proof: null until `start` has it, once `stop` has
+  // run, and once the page is on its way out to a reload, unless its code is still being spent.
   let session = null;
 
   // Drops the token, clears every field and says `line`. The first line said stays: a later
@@ -79,6 +79,7 @@ const brainSession = (() => {
   // A code pasted into a tab already on its page changes only the fragment, and loads nothing.
   addEventListener("hashchange", () => {
     if (CODE.test(location.hash)) {
+      session = null;
       location.reload();
     }
   });
@@ -86,6 +87,7 @@ const brainSession = (() => {
   // A page the browser kept whole, and brings back on Back or Forward, was not loaded either.
   addEventListener("pageshow", (event) => {
     if (event.persisted) {
+      session = null;
       location.reload();
     }
   });

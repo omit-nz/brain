@@ -430,6 +430,21 @@ fn clearing_one_endpoint_leaves_the_other() {
     assert!(!private_folder(&deep).exists());
 }
 
+/// A folder where the socket goes. macOS says it is no socket, which is no server; Linux refuses
+/// it, as it does the socket of a server that is gone.
+#[cfg(unix)]
+#[test]
+fn a_folder_at_the_sockets_path_is_no_busy_server_on_macos() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("infer.sock")).unwrap();
+    let e = connect(dir.path(), INFER, CONNECT, IO).err().unwrap();
+    if cfg!(target_os = "macos") {
+        assert!(matches!(e, ConnectError::NotFound), "{e:?}");
+    } else {
+        assert!(matches!(e, ConnectError::Refused), "{e:?}");
+    }
+}
+
 /// Where the private folder's path is a link to another folder, clearing refuses, and what the
 /// link points at is as it was. A folder that is not there has nothing to clear.
 #[cfg(unix)]

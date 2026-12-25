@@ -388,6 +388,66 @@ test("session_js_a_page_brought_back_whole_reloads", async () => {
   assert.equal(page.reloads, 1);
 });
 
+test("session_js_a_page_on_its_way_out_leaves_the_stored_session_alone", async () => {
+  // A request is out when the page is brought back whole, over a newer session in the tab; it
+  // fails, or answers, before the reload.
+  for (const end of ["no connection", "401", "200"]) {
+    let settleOld;
+    const page = tab("#c=" + CODE, twoCodes(() => new Promise((done, failed) => {
+      settleOld = () => (end === "no connection"
+        ? failed(new TypeError("failed to fetch"))
+        : done(json(Number(end), { filled: "for the old session" })));
+    })));
+    assert.equal(await page.brainSession.ready, true);
+    const old = page.brainSession.request("/api/status");
+    await settle();
+    const newer = JSON.stringify({ token: NEWER, proof: NEWER_PROOF });
+    page.stored.set("brain-session", newer);
+    page.heard.pageshow({ persisted: true });
+    settleOld();
+    assert.equal(await old, null, end);
+    assert.equal(page.stored.get("brain-session"), newer, end);
+    assert.deepEqual(said(page), [], end);
+  }
+});
+
+test("session_js_a_secret_waiting_when_a_code_is_pasted_is_not_sent", async () => {
+  // The send waits on /alive, or on the body of its answer, when the code is pasted.
+  for (const held of ["the answer", "its body"]) {
+    let give;
+    const wait = (value) => new Promise((done) => { give = () => done(value); });
+    const page = tab("#c=" + CODE, (path) => {
+      if (path !== "/alive") return daemon(PROOF)(path);
+      if (held === "the answer") return wait(json(200, { proof: PROOF }));
+      return { ok: true, status: 200, json: () => wait({ proof: PROOF }) };
+    });
+    assert.equal(await page.brainSession.ready, true);
+    const sent = page.brainSession.send("/api/secret", { method: "POST", body: "key" });
+    await settle();
+    assert.ok(give, `the send did not wait on ${held}`);
+    paste(page, "#c=" + PASTED);
+    give();
+    assert.equal(await sent, null, held);
+    assert.deepEqual(page.asked.map((r) => r.path), ["/session", "/alive"], held);
+  }
+});
+
+test("session_js_a_send_called_while_the_code_is_spent_waits_and_proves_first", async () => {
+  let spend;
+  const spent = new Promise((done) => { spend = done; });
+  const page = tab("#c=" + CODE, async (path) => {
+    if (path === "/session") await spent;
+    return daemon(PROOF)(path);
+  });
+  const sent = page.brainSession.send("/api/secret", { method: "POST", body: "key" });
+  await settle();
+  assert.deepEqual(page.asked.map((r) => r.path), ["/session"]);
+  spend();
+  const answer = await sent;
+  assert.ok(answer && answer.ok, "the send did not wait for the session");
+  assert.deepEqual(page.asked.map((r) => r.path), ["/session", "/alive", "/api/secret"]);
+});
+
 test("session_js_a_code_loaded_over_an_old_session_keeps_the_new_one_alone", async () => {
   const page = tab("#c=" + PASTED, twoCodes(() => json(401, {})), { token: TOKEN, proof: PROOF });
   assert.equal(await page.brainSession.ready, true);

@@ -19,8 +19,13 @@ use crate::out::terminal;
 
 const NOT_RUNNING: &str = "brain is not running; run `brain daemon`, then ask again";
 const OLDER: &str = "brain is running an older release: restart brain";
-/// Of a daemon with no endpoint: an older release, or one whose endpoint did not start.
-const NO_ENDPOINT: &str = "brain is running but cannot be asked for its page; restart brain, and if that does not help its log says why";
+/// Of a daemon with no endpoint: an older release, or one whose endpoint did not start. Only a
+/// daemon that runs as a service has a log.
+const NO_ENDPOINT: &str = if service::SUPPORTED {
+    "brain is running but cannot be asked for its page; restart brain, and if that does not help its log says why"
+} else {
+    "brain is running but cannot be asked for its page; restart brain, and if that does not help run `brain daemon` in a terminal, which prints why"
+};
 
 /// How long a daemon not started here may go without a control endpoint, on every system: one just
 /// starting, or between two releases with its lock free for a moment while the next release takes
