@@ -2701,6 +2701,10 @@ const TOLD: &[&str] = &[
     "misses",
     "slips",
     "room_shown",
+    "money_settings",
+    "money_transactions",
+    "money_layouts",
+    "money_rules",
     "batches",
     "changes",
     "work_pools",
@@ -2803,6 +2807,7 @@ const BRAIN_DB_MIGRATIONS: &[&str] = &[
     "crates/brain-index/migrations/brain_sessions",
     "crates/brain-index/migrations/brain_activity",
     "crates/brain-hours/migrations/brain_hours",
+    "crates/brain-money/migrations/brain_money",
     "crates/brain-work/migrations/brain_work",
 ];
 
@@ -2928,7 +2933,7 @@ fn a_migration_that_loses_what_was_told_is_caught() {
     ] {
         assert!(removes_told(planted), "{planted}");
     }
-    // What hours, sessions, activity and work were told, in `brain.db` beside the store.
+    // What hours, sessions, activity, money and work were told, in `brain.db` beside the store.
     for table in [
         "clients",
         "client_domains",
@@ -2950,6 +2955,10 @@ fn a_migration_that_loses_what_was_told_is_caught() {
         "misses",
         "slips",
         "room_shown",
+        "money_settings",
+        "money_transactions",
+        "money_layouts",
+        "money_rules",
         "batches",
         "changes",
         "work_pools",
@@ -3174,6 +3183,7 @@ const BRAIN_DIRS: &[&str] = &[
     "crates/brain-index/migrations/brain_sessions",
     "crates/brain-index/migrations/brain_activity",
     "crates/brain-hours/migrations/brain_hours",
+    "crates/brain-money/migrations/brain_money",
     "crates/brain-work/migrations/brain_work",
 ];
 

@@ -2279,6 +2279,7 @@ fn no_tool_can_flood_a_session() {
             json!({"action": "add", "client": "c1", "name": huge}),
         ),
         ("clients", json!({"action": "list"})),
+        ("money", json!({"from": huge, "to": huge})),
         ("hours", json!({"action": "week", "week": huge})),
         ("hours", json!({"action": huge})),
         (
@@ -2347,7 +2348,7 @@ pub(crate) const NOT_SET_UP: &str =
 pub(crate) const SET_UP: &str = "brain is set up. To change a choice, run `brain setup --guided`.";
 
 /// A call of each tool, with `word` wherever the tool takes words.
-fn each_tool(word: &str) -> [(&'static str, Value); 18] {
+fn each_tool(word: &str) -> [(&'static str, Value); 19] {
     [
         ("search_my_brain", json!({"query": word})),
         ("search_company", json!({"query": word})),
@@ -2357,6 +2358,7 @@ fn each_tool(word: &str) -> [(&'static str, Value); 18] {
         ("room_post", json!({"room": word, "text": word})),
         ("room_new", json!({"room": word})),
         ("room_list", json!({})),
+        ("money", json!({})),
         ("room_read", json!({"room": word, "as": "bo"})),
         ("setup", json!({})),
         ("confirm", json!({"target": "a.md"})),

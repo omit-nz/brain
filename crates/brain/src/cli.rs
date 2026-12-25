@@ -39,6 +39,7 @@ use crate::mcp;
 use crate::meetings;
 use crate::memory_trim;
 use crate::misses;
+use crate::money_cmd;
 use crate::offer;
 use crate::open;
 use crate::out::terminal;
@@ -181,6 +182,12 @@ enum Command {
         /// For another program: minutes per client per day, by source, and the accuracy counts.
         #[arg(long)]
         json: bool,
+    },
+    /// Money from your bank's CSV exports, kept on this computer: turn it on, import, remove.
+    #[command(hide = true)]
+    Money {
+        #[command(subcommand)]
+        action: MoneyAction,
     },
     /// What brain counts about its own use, and whether the day's counts go to omit.
     Usage {
@@ -548,6 +555,66 @@ enum HoursAction {
     Off,
     /// Count hours now from the capture's file the config names; the daemon does this hourly.
     Bridge,
+}
+
+#[derive(Subcommand)]
+enum MoneyAction {
+    /// Ask, in a window, whether to keep money records.
+    On,
+    /// Stop importing; your assistant reads no totals; what was imported stays until removed.
+    Off,
+    /// Read one bank CSV export; name its columns the first time brain meets its layout.
+    Import(Box<MoneyImport>),
+    /// Whether your AI assistant may read money's totals, asked in a window of its own.
+    Assistant {
+        #[arg(value_enum)]
+        state: Switch,
+    },
+    /// Remove records, here and from brain's daily copies.
+    Remove {
+        #[arg(long)]
+        account: Option<String>,
+        #[arg(long)]
+        all: bool,
+    },
+}
+
+#[derive(clap::Args)]
+struct MoneyImport {
+    file: PathBuf,
+    /// The label these records go under, as everyday: never the account number. Every import
+    /// names it, and a layout is mapped once for each account.
+    #[arg(long)]
+    account: String,
+    /// The date's column, by its header.
+    #[arg(long)]
+    date: Option<String>,
+    /// d/m/y, d/m/yy, d-m-y, y-m-d or y/m/d.
+    #[arg(long)]
+    date_format: Option<String>,
+    /// The signed amount's column, money in positive.
+    #[arg(long)]
+    amount: Option<String>,
+    /// The amount's column prints spending positive, as a card export does.
+    #[arg(long)]
+    spend_positive: bool,
+    /// The debit's column, in place of --amount, with --credit.
+    #[arg(long)]
+    debit: Option<String>,
+    #[arg(long)]
+    credit: Option<String>,
+    /// The description's column, or several joined by commas.
+    #[arg(long, value_delimiter = ',')]
+    description: Vec<String>,
+    /// The column of the bank's own transaction id, where the export has one.
+    #[arg(long)]
+    id: Option<String>,
+    /// The ISO 4217 code of the file's amounts, as NZD.
+    #[arg(long)]
+    currency: Option<String>,
+    /// The column and the word by which the bank marks a row pending, as Status=Pending.
+    #[arg(long)]
+    pending: Option<String>,
 }
 
 #[derive(Subcommand)]
@@ -940,6 +1007,11 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
                     hours_bridge::pass(dirs, &vault, clock.now())?.said()
                 }
             };
+            println!("{}", terminal(&said));
+            Ok(())
+        }
+        Command::Money { action } => {
+            let said = money(dirs, &*clock, action)?;
             println!("{}", terminal(&said));
             Ok(())
         }
@@ -1697,6 +1769,47 @@ fn post_lines(page: &room::Page) -> Vec<String> {
     // Each line alone: an escape string one post leaves open must not eat the ones after it,
     // which count as shown.
     lines.iter().map(|l| terminal(l)).collect()
+}
+
+/// `brain money` and its actions.
+fn money(dirs: &Dirs, clock: &dyn Clock, action: MoneyAction) -> anyhow::Result<String> {
+    match action {
+        MoneyAction::On => money_cmd::on(dirs),
+        MoneyAction::Off => money_cmd::off(dirs),
+        MoneyAction::Import(import) => {
+            let MoneyImport {
+                file,
+                account,
+                date,
+                date_format,
+                amount,
+                spend_positive,
+                debit,
+                credit,
+                description,
+                id,
+                currency,
+                pending,
+            } = *import;
+            let columns = money_cmd::Columns {
+                date,
+                date_format,
+                amount,
+                spend_positive,
+                debit,
+                credit,
+                description,
+                id,
+                currency,
+                pending,
+            };
+            let now = clock.now().as_millisecond();
+            money_cmd::import(dirs, now, &file, &account, columns)
+        }
+        MoneyAction::Assistant { state: Switch::On } => money_cmd::assistant_on(dirs),
+        MoneyAction::Assistant { state: Switch::Off } => money_cmd::assistant_off(dirs),
+        MoneyAction::Remove { account, all } => money_cmd::remove(dirs, account.as_deref(), all),
+    }
 }
 
 fn clients_action(action: ClientsAction) -> clients_cmd::Action {
