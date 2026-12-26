@@ -91,7 +91,7 @@ public func record(
         case .allow: break
         case .deny(let said):
             // An earlier no stands. Only the person at the terminal can say they agreed to this call.
-            // brain also denies every name once it has lost its record, so the words hold for both.
+            // brain also denies every name while a lost record is unanswered, so the words hold for both.
             guard yes(terminal.ask("brain does not clear \(said.joined(separator: ", ")) for recording without a yes: they said no before, or brain lost its record. Have they agreed to being recorded on this call? [y/N] ")) else {
                 terminal.say("Nothing was recorded.")
                 return 0
