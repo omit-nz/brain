@@ -192,6 +192,10 @@ fn a_folder_of_an_unknown_signer_is_held_and_one_behind_another_pin_refused() {
     assert_eq!(held, Err(Refused::NotYet));
     let other = served.read(99, &Anchor::Pinned([9; 32]));
     assert_eq!(other, Err(Refused::Rule("pinned")));
+    // Nor one this computer was given no key of.
+    let unread = served.read(55, &Anchor::Pinned([9; 32]));
+    assert_eq!(unread, Err(Refused::Rule("pinned")));
+    assert_eq!(served.read(55, &folder_pin()), Ok(Vec::new()));
     let other_team = team().read(1, &Anchor::Pinned([9; 32]));
     assert_eq!(other_team, Err(Refused::Rule("pinned")));
 }

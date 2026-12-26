@@ -44,8 +44,8 @@ impl Team {
         seq: u64,
     ) -> Result<usize, Refused> {
         let mut recipients = 0;
-        // Each is judged as in an entry of its own: one made before it may have taken its
-        // proposer's right, or made an owner who can say yes where the kit was to.
+        // Each is judged in its turn: one made before it may have taken its proposer's right, or
+        // made an owner who can say yes where the kit was to.
         for proposal in &self.named(hashes)? {
             if !self.stands(proposal) {
                 return rule("proposal");

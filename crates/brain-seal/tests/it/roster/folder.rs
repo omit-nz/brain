@@ -607,6 +607,20 @@ fn a_recovery_key_with_an_end_date_is_refused() {
     assert_eq!(log.send(1, grant, 0), rule("right"));
 }
 
+/// The relay takes no list that holds a later one, so no removal could reach it either.
+#[test]
+fn an_end_date_the_relay_cannot_hold_is_refused() {
+    let ends = |not_after| FolderOp::Grant {
+        member: Member {
+            not_after: Some(not_after),
+            ..member(2, Held::Write)
+        },
+    };
+    let mut log = FolderLog::new();
+    assert_eq!(log.send(1, ends(1 << 53), 0), rule("right"));
+    log.send(1, ends((1 << 53) - 1), 0).unwrap();
+}
+
 /// Or no `NewEpoch` could be made while it is listed.
 #[test]
 fn a_member_no_key_can_be_wrapped_to_is_refused() {

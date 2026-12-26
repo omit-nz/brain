@@ -13,6 +13,9 @@ const MOST_CREATED: usize = 100;
 /// a wrap, so past this the folder could no longer rotate and a `Revoke` would shut no one out.
 const MOST_LISTED: usize = 400;
 
+/// The latest end date a relay holds: a list with a later one it refuses whole.
+const MOST_END: u64 = (1 << 53) - 1;
+
 /// What a folder log's first entry is judged against.
 pub enum Anchor<'a> {
     /// The team log, whose owners' computers may make a folder. A signer it does not list yet
@@ -46,10 +49,14 @@ fn is_listed(member: &Member) -> bool {
 }
 
 /// Refuses a record no entry may list: a removal, a recovery key with an end date, which would
-/// leave the folder without one and no entry to say so, and one no key can be wrapped to.
+/// leave the folder without one and no entry to say so, an end date past `MOST_END`, and one no
+/// key can be wrapped to.
 fn listable(member: &Member) -> Result<(), Refused> {
-    let ends = member.right == Held::Recover && member.not_after.is_some();
-    if !is_listed(member) || ends {
+    let most = match member.right {
+        Held::Recover => None,
+        _ => Some(MOST_END),
+    };
+    if !is_listed(member) || member.not_after > most {
         return rule("right");
     }
     check::wrap_key(&member.wrap)

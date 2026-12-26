@@ -225,6 +225,9 @@ pub fn log_keys(
     let Some((first, rest)) = entries.split_first() else {
         return Ok(Vec::new());
     };
+    if matches!(anchor, Anchor::Pinned(pin) if *pin != first.hash) {
+        return Err(Refused::Rule("pinned"));
+    }
     // With no key for the first entry this computer was never given the log.
     let mut known = Keys::default();
     let Some((key, op)) = open(first, &known, &candidates) else {
