@@ -854,7 +854,7 @@ mod tests {
 
     #[test]
     fn a_tailscale_wrapper_is_kept_out_of_the_current_folder() {
-        let command = Tailscale(PathBuf::from("/t/tailscale")).command();
+        let command = Tailscale(std::env::temp_dir().join("tailscale")).command();
         let set = command
             .get_envs()
             .any(|(name, value)| name == "NoDefaultCurrentDirectoryInExePath" && value.is_some());
