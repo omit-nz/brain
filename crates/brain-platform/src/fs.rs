@@ -363,6 +363,15 @@ pub fn remove(path: &Path) -> io::Result<()> {
     }
 }
 
+/// Removes the folder at `path` when nothing is in it; one that holds something, or is already
+/// gone, is no error.
+pub fn remove_empty(path: &Path) -> io::Result<()> {
+    match fs::remove_dir(path) {
+        Err(e) if !matches!(e.kind(), ErrorKind::NotFound | ErrorKind::DirectoryNotEmpty) => Err(e),
+        _ => Ok(()),
+    }
+}
+
 /// Removes whatever is at `path`, a folder with all in it, and following no link.
 pub fn remove_any(path: &Path) -> io::Result<()> {
     match fs::symlink_metadata(path) {

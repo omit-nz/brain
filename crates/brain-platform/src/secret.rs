@@ -83,6 +83,15 @@ fn refused(e: Error) -> io::Error {
 /// What brain asks of an item when it writes one, on top of the store crate's defaults.
 type Modifiers = HashMap<&'static str, &'static str>;
 
+/// The account of the item `name` of this data folder, which tells it from another brain's.
+pub fn account(dirs: &Dirs, name: &str) -> String {
+    let folder: String = Sha256::digest(dirs.data.to_string_lossy().as_bytes())[..8]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    format!("{name}.{folder}")
+}
+
 /// The item `name` of this data folder under `service`, in `store`, made with `modifiers`.
 fn entry(
     store: &Arc<CredentialStore>,
@@ -91,11 +100,7 @@ fn entry(
     name: &str,
     modifiers: &Modifiers,
 ) -> io::Result<Entry> {
-    let folder: String = Sha256::digest(dirs.data.to_string_lossy().as_bytes())[..8]
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    let user = format!("{name}.{folder}");
+    let user = account(dirs, name);
     // A store that takes no modifiers, such as the tests' mock, refuses even an empty set.
     let made = if modifiers.is_empty() {
         Entry::new_in_store(store, service.name(), &user)
@@ -128,9 +133,11 @@ fn get(e: &Entry) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
     }
 }
 
-fn delete(e: &Entry) -> io::Result<()> {
+/// `true` when there was an item and it is gone now.
+fn delete(e: &Entry) -> io::Result<bool> {
     match e.delete_credential() {
-        Ok(()) | Err(Error::NoEntry) => Ok(()),
+        Ok(()) => Ok(true),
+        Err(Error::NoEntry) => Ok(false),
         Err(e) => Err(refused(e)),
     }
 }
@@ -147,7 +154,7 @@ pub fn load_in(
     get(&system_entry(service, dirs, name)?)
 }
 
-pub fn forget_in(service: Service, dirs: &Dirs, name: &str) -> io::Result<()> {
+pub fn forget_in(service: Service, dirs: &Dirs, name: &str) -> io::Result<bool> {
     delete(&system_entry(service, dirs, name)?)
 }
 
@@ -223,7 +230,8 @@ mod tests {
             get(&at(Service::Feed)).unwrap().unwrap().as_slice(),
             b"feed secret"
         );
-        delete(&at(Service::Sync)).unwrap();
+        assert!(delete(&at(Service::Sync)).unwrap());
+        assert!(!delete(&at(Service::Sync)).unwrap(), "nothing was there");
         assert_eq!(
             get(&at(Service::Feed)).unwrap().unwrap().as_slice(),
             b"feed secret"

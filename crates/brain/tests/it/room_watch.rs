@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use brain_platform::clock::{Clock, SystemClock};
 
-use super::Home;
+use super::{Home, woken};
 
 const T: &str = "2026-11-26T08:00:00Z";
 /// What a loaded CI runner may take to wake a watch.
@@ -91,12 +91,24 @@ fn new_titles(h: &Home, reader: &str) -> String {
     h.run(&["room", "new", "--as", reader])
 }
 
+/// A timed re-read would hear the post too, so a test of the event's wake names one past `BOUND`.
+const NO_REREAD: &[(&str, &str)] = &[("BRAIN_TEST_REREAD_MS", "60000")];
+
 #[test]
 fn a_watch_hears_a_post_as_it_lands() {
     let h = home();
-    let w = Watch::start(&h, &["--as", "reader"], &[]);
-    post(&h, "writer", "hello there");
-    let line = w.next(BOUND).expect("the post never arrived");
+    // The room is there before the watch: a folder made while it is armed goes unheard.
+    post(&h, "writer", "makes the room");
+    let w = Watch::start(&h, &["--as", "reader"], NO_REREAD);
+    assert!(w.next(BOUND).unwrap().contains(">makes the room</post>"));
+    let line = woken(
+        &|d| w.next(d),
+        &|t| {
+            post(&h, "writer", t);
+        },
+        "hello there",
+        ">hello there</post>",
+    );
     assert!(line.contains("author=\"writer\""), "{line}");
     assert!(line.contains(">hello there</post>"), "{line}");
 }
@@ -104,7 +116,14 @@ fn a_watch_hears_a_post_as_it_lands() {
 #[test]
 fn a_deaf_watch_hears_nothing_until_its_reread() {
     let h = home();
-    let deaf = Watch::start(&h, &["--as", "a"], &[("BRAIN_TEST_DEAF_WATCH", "1")]);
+    let deaf = Watch::start(
+        &h,
+        &["--as", "a"],
+        &[
+            ("BRAIN_TEST_DEAF_WATCH", "1"),
+            ("BRAIN_TEST_REREAD_MS", "60000"),
+        ],
+    );
     post(&h, "writer", "one");
     assert_eq!(deaf.next(Duration::from_secs(5)), None, "it polled");
     let rereads = Watch::start(
@@ -121,6 +140,18 @@ fn a_deaf_watch_hears_nothing_until_its_reread() {
         got.push(rereads.next(BOUND).expect("the re-read never came"));
     }
     assert!(got[1].contains(">two</post>"), "{got:?}");
+}
+
+/// A post made as a watch comes up, that no event wakes it for, is read soon and not a minute on.
+#[test]
+fn a_watch_with_no_event_for_a_new_post_reads_it_within_seconds() {
+    let h = home();
+    let w = Watch::start(&h, &["--as", "a"], &[("BRAIN_TEST_DEAF_WATCH", "1")]);
+    post(&h, "writer", "just after");
+    let line = w
+        .next(Duration::from_secs(10))
+        .expect("it waited for the minute");
+    assert!(line.contains(">just after</post>"), "{line}");
 }
 
 /// A post made once a watch says it is watching is never caught mid-write by the read it starts
@@ -466,24 +497,45 @@ fn a_room_removed_and_made_over_and_over_keeps_its_watch() {
 #[test]
 fn a_rooms_folder_made_again_is_still_heard() {
     let h = home();
-    let w = Watch::start(&h, &["--as", "reader"], &[]);
-    post(&h, "writer", "one");
-    assert!(w.next(BOUND).unwrap().contains(">one</post>"));
+    // The room is there before the watch: a folder made while it is armed goes unheard.
+    post(&h, "writer", "makes the room");
+    let w = Watch::start(&h, &["--as", "reader"], NO_REREAD);
+    assert!(w.next(BOUND).unwrap().contains(">makes the room</post>"));
+    woken(
+        &|d| w.next(d),
+        &|t| {
+            post(&h, "writer", t);
+        },
+        "one",
+        ">one</post>",
+    );
     fs::remove_dir_all(h.vault.path().join("rooms")).unwrap();
-    post(&h, "writer", "two");
-    assert!(w.next(BOUND).unwrap().contains(">two</post>"));
+    woken(
+        &|d| w.next(d),
+        &|t| {
+            post(&h, "writer", t);
+        },
+        "two",
+        ">two</post>",
+    );
 }
 
 #[test]
 fn a_room_moved_away_and_made_again_is_still_heard() {
     let h = home();
     post(&h, "writer", "makes the room");
-    let w = Watch::start(&h, &["--as", "reader"], &[]);
+    let w = Watch::start(&h, &["--as", "reader"], NO_REREAD);
     assert!(w.next(BOUND).unwrap().contains(">makes the room</post>"));
     let room = h.vault.path().join("rooms/squads");
     fs::rename(&room, h.vault.path().join("rooms/old")).unwrap();
-    post(&h, "writer", "after the move");
-    assert!(w.next(BOUND).unwrap().contains(">after the move</post>"));
+    woken(
+        &|d| w.next(d),
+        &|t| {
+            post(&h, "writer", t);
+        },
+        "after the move",
+        ">after the move</post>",
+    );
 }
 
 #[test]
@@ -522,12 +574,27 @@ fn a_watch_taken_over_mid_drain_stops_printing() {
 #[test]
 fn a_room_made_again_is_still_heard() {
     let h = home();
-    let w = Watch::start(&h, &["--as", "reader"], &[]);
-    post(&h, "writer", "one");
-    assert!(w.next(BOUND).unwrap().contains(">one</post>"));
+    // The room is there before the watch: a folder made while it is armed goes unheard.
+    post(&h, "writer", "makes the room");
+    let w = Watch::start(&h, &["--as", "reader"], NO_REREAD);
+    assert!(w.next(BOUND).unwrap().contains(">makes the room</post>"));
+    woken(
+        &|d| w.next(d),
+        &|t| {
+            post(&h, "writer", t);
+        },
+        "one",
+        ">one</post>",
+    );
     fs::remove_dir_all(h.vault.path().join("rooms/squads")).unwrap();
-    post(&h, "writer", "two");
-    assert!(w.next(BOUND).unwrap().contains(">two</post>"));
+    woken(
+        &|d| w.next(d),
+        &|t| {
+            post(&h, "writer", t);
+        },
+        "two",
+        ">two</post>",
+    );
 }
 
 #[test]

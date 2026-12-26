@@ -39,6 +39,7 @@ mod setup;
 mod share;
 mod slips;
 mod tutorial;
+mod uninstall;
 mod usage;
 mod work_cmd;
 mod zernio;

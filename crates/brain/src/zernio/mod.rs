@@ -54,6 +54,11 @@ const SECRET: &str = "zernio-key";
 /// The key lives under the feed's own service, never sync's, so neither reads the other's item.
 const STORED_UNDER: secret::Service = secret::Service::Feed;
 
+/// The account this brain's key is kept under.
+pub(crate) fn account(dirs: &Dirs) -> String {
+    secret::account(dirs, SECRET)
+}
+
 /// A Zernio API key. It shows as `Key(..)`, so no `{:?}` or error can print it. This one buffer
 /// is zeroed when it is dropped; copies made on the way (the terminal, standard input's buffer,
 /// the HTTP client's headers, the secret store) are not, so this narrows how long the key sits in
@@ -89,7 +94,8 @@ impl fmt::Debug for Key {
 pub(crate) trait Secrets {
     fn store(&self, key: &Key) -> io::Result<()>;
     fn load(&self) -> io::Result<Option<Key>>;
-    fn forget(&self) -> io::Result<()>;
+    /// `true` when there was a key and it is gone now.
+    fn forget(&self) -> io::Result<bool>;
 }
 
 /// A kept item that is there and cannot be used: a connect may replace it.
@@ -116,7 +122,7 @@ impl Secrets for SystemSecrets<'_> {
             .map_err(|_| unusable("the kept Zernio key is not one brain can use"))
     }
 
-    fn forget(&self) -> io::Result<()> {
+    fn forget(&self) -> io::Result<bool> {
         secret::forget_in(STORED_UNDER, self.0, SECRET)
     }
 }

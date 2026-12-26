@@ -59,12 +59,17 @@ pub fn notes_dir(
     })
 }
 
+/// Whether a person can be asked at standard input.
+pub(crate) fn at_terminal() -> bool {
+    // A test types into a pipe.
+    let faked = cfg!(debug_assertions) && std::env::var_os("BRAIN_TEST_TERMINAL").is_some();
+    faked || std::io::stdin().is_terminal()
+}
+
 /// Asks whether a client is on the call. Only a person at a terminal answers, and only a yes or a
 /// no is an answer: running out of input is neither.
 fn client(input: &mut impl BufRead) -> anyhow::Result<bool> {
-    // A test types into a pipe.
-    let faked = cfg!(debug_assertions) && std::env::var_os("BRAIN_TEST_TERMINAL").is_some();
-    if !faked && !std::io::stdin().is_terminal() {
+    if !at_terminal() {
         bail!("brain meet asks a question first, so run it in a terminal");
     }
     loop {

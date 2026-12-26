@@ -356,8 +356,16 @@ fn undeleted(exe: PathBuf) -> PathBuf {
 }
 
 /// `text` as one word for a POSIX shell: in single quotes, each `'` closed, escaped and reopened.
-fn quote(text: &str) -> String {
+pub(crate) fn quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
+}
+
+/// What goes in front of a printed command so that it acts on this brain: empty without a
+/// `BRAIN_HOME`.
+pub(crate) fn brain_home() -> String {
+    std::env::var_os("BRAIN_HOME")
+        .map(|h| format!("BRAIN_HOME={} ", quote(&h.to_string_lossy())))
+        .unwrap_or_default()
 }
 
 /// A room post, fenced and escaped as a note is; one that cannot be read is named with why.
@@ -1435,9 +1443,7 @@ impl Server {
                 ));
             }
             let exe = undeleted(std::env::current_exe()?);
-            let home = std::env::var_os("BRAIN_HOME")
-                .map(|h| format!("BRAIN_HOME={} ", quote(&h.to_string_lossy())))
-                .unwrap_or_default();
+            let home = brain_home();
             let command = format!(
                 "{home}{} room watch --room={} --as={}{}",
                 quote(&exe.to_string_lossy()),

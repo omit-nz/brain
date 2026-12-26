@@ -106,10 +106,9 @@ impl Secrets for Unreadable {
         ))
     }
 
-    fn forget(&self) -> io::Result<()> {
+    fn forget(&self) -> io::Result<bool> {
         self.forgot.set(self.forgot.get() + 1);
-        *self.kept.borrow_mut() = None;
-        Ok(())
+        Ok(self.kept.borrow_mut().take().is_some())
     }
 }
 
@@ -188,7 +187,7 @@ impl Secrets for FailsAtRead {
         ))
     }
 
-    fn forget(&self) -> io::Result<()> {
+    fn forget(&self) -> io::Result<bool> {
         panic!("a store that had failed was asked to forget");
     }
 }
@@ -224,7 +223,7 @@ impl Secrets for LoggedStore<'_> {
         self.0.borrow_mut().push("load".into());
         self.1.load()
     }
-    fn forget(&self) -> io::Result<()> {
+    fn forget(&self) -> io::Result<bool> {
         self.1.forget()
     }
 }
@@ -330,7 +329,7 @@ impl Secrets for NoStore {
         Err(io::Error::new(self.0, "the system's secret store: refused"))
     }
 
-    fn forget(&self) -> io::Result<()> {
+    fn forget(&self) -> io::Result<bool> {
         Err(io::Error::new(self.0, "the system's secret store: refused"))
     }
 }
