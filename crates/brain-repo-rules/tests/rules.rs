@@ -465,8 +465,8 @@ fn nextest_calls(step: &Yaml, cargo: &str) -> Vec<Vec<String>> {
     calls
 }
 
-/// A run of tests another job built compiles nothing, and reads bge-small as it runs. Its flags may stand
-/// in any order and take their value after a space or an equals sign.
+/// A run of tests another job built compiles no crate of brain's, and reads bge-small as it runs. Its
+/// flags may stand in any order and take their value after a space or an equals sign.
 fn runs_an_archive(call: &[String]) -> bool {
     call.iter().any(|w| w == "run")
         && call
@@ -481,6 +481,11 @@ fn runs_prebuilt(step: &Yaml) -> bool {
             .iter()
             .any(|c| runs_an_archive(c))
     })
+}
+
+/// Whether a step runs a cargo command.
+fn runs_cargo(step: &Yaml) -> bool {
+    step["run"].as_str().is_some_and(|r| r.contains("cargo "))
 }
 
 /// Whether a step calls `cargo-nextest` by its own name for anything but a run of an archive.
@@ -529,8 +534,7 @@ fn compiles_from_the_cache(workflow: &str) -> Result<(), String> {
                 }
                 cached = true;
             }
-            let compiles =
-                step["run"].as_str().is_some_and(|r| r.contains("cargo ")) || nextest_builds(step);
+            let compiles = runs_cargo(step) || nextest_builds(step);
             if !cached && compiles {
                 return Err(format!("{name} compiles without restoring the cache"));
             }
@@ -647,6 +651,8 @@ const BUILD_FILLS: &str =
 const FILL: &str = "cargo nextest run --workspace --locked --no-run\n\
                     cargo nextest run -p brain --locked --features team-sync --no-run\n";
 const SHARD_TESTS: &str = "needs.linux-build.outputs.proved != 'true'";
+/// How a job gets the toolchain `rust-toolchain.toml` pins.
+const TOOLCHAIN: &str = "rustup show active-toolchain || rustup toolchain install";
 
 /// The one condition `step` of `job` must carry, if any.
 fn linux_condition(job: &str, step: &Yaml) -> Option<&'static str> {
@@ -663,7 +669,11 @@ fn linux_condition(job: &str, step: &Yaml) -> Option<&'static str> {
         ("linux-shard", "taiki-e/install-action" | "actions/download-artifact") => {
             Some(SHARD_TESTS)
         }
-        ("linux-shard", _) if run.contains("nextest run") || run.contains("fetch-ort.sh") => {
+        ("linux-shard", _)
+            if ["nextest run", "fetch-ort.sh", "rustup"]
+                .iter()
+                .any(|word| run.contains(word)) =>
+        {
             Some(SHARD_TESTS)
         }
         _ => None,
@@ -785,6 +795,25 @@ fn linux_tests_are_split_whole(workflow: &str) -> Result<(), String> {
             .any(|s| s["with"]["path"].as_str() == Some(".model-cache"))
     {
         return Err("linux-build does not build with the cached models".into());
+    }
+    // A test may run cargo, by the path it was built with too, so a shard has linux-build's toolchain
+    // before its first test. A step with more to it, a folder or a variable, may install another.
+    let installs = |step: &Yaml| {
+        step["run"].as_str() == Some(TOOLCHAIN)
+            && step.as_hash().is_some_and(|keys| {
+                keys.keys()
+                    .all(|key| matches!(key.as_str(), Some("name" | "if" | "run")))
+            })
+    };
+    for (job, uses) in [
+        ("linux-build", runs_cargo as fn(&Yaml) -> bool),
+        ("linux-shard", runs_prebuilt),
+    ] {
+        let steps = jobs[job]["steps"].as_vec().ok_or("no steps")?;
+        let installed = steps.iter().position(installs);
+        if installed.is_none() || installed > steps.iter().position(uses) {
+            return Err(format!("{job} has no pinned toolchain before it needs one"));
+        }
     }
     let shard = &jobs["linux-shard"];
     let matrix = shard["strategy"]["matrix"].as_hash().ok_or("no shards")?;
@@ -953,6 +982,59 @@ fn ci_splits_the_linux_tests_and_loses_none() {
     .map(|(name, ..)| name)
     .collect();
     assert_eq!(missed, Vec::<&str>::new());
+}
+
+/// A test may run cargo (`env!("CARGO")`), which is there only where the toolchain is.
+#[test]
+fn a_shard_without_the_toolchain_is_refused() {
+    let workflow = fs::read_to_string(root().join(".github/workflows/ci.yml")).unwrap();
+    assert_eq!(linux_tests_are_split_whole(&workflow), Ok(()));
+    let step =
+        format!("      - name: Toolchain\n        if: {SHARD_TESTS}\n        run: {TOOLCHAIN}\n");
+    let without = planted_in(&workflow, "linux-shard", &step, "");
+    let with = |to: &str| planted_in(&workflow, "linux-shard", &step, to);
+    let command = format!("run: {TOOLCHAIN}\n");
+    let refused = Err("linux-shard has no pinned toolchain before it needs one".to_string());
+    for (name, planted) in [
+        ("no step", without.clone()),
+        (
+            "after the tests",
+            planted(&without, "\n  linux:\n", &format!("\n{step}  linux:\n")),
+        ),
+        (
+            "another toolchain",
+            with(&step.replace(&command, "run: rustup toolchain install stable\n")),
+        ),
+        (
+            "another toolchain by a variable",
+            with(&format!(
+                "{step}        env:\n          RUSTUP_TOOLCHAIN: stable\n"
+            )),
+        ),
+        (
+            "another folder's toolchain",
+            with(&format!("{step}        working-directory: /tmp\n")),
+        ),
+        (
+            "a comment that names it",
+            with(&step.replace(&command, &format!("run: \"true # {TOOLCHAIN}\"\n"))),
+        ),
+    ] {
+        assert_eq!(linux_tests_are_split_whole(&planted), refused, "{name}");
+    }
+    for (name, planted) in [
+        ("may be skipped", with(&step.replace(SHARD_TESTS, "false"))),
+        (
+            "may fail",
+            with(&format!("{step}        continue-on-error: true\n")),
+        ),
+        (
+            "is fetched for a reused push",
+            with(&step.replace(&format!("        if: {SHARD_TESTS}\n"), "")),
+        ),
+    ] {
+        assert!(linux_tests_are_split_whole(&planted).is_err(), "{name}");
+    }
 }
 
 #[test]

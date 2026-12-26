@@ -295,6 +295,12 @@ jobs:
       LL_MODELS_DIR: ${{ github.workspace }}/.model-cache/models
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      # A test may run cargo, at the path it was built with, so a shard has the toolchain linux-build has.
+      # The crate sources such a test asks for are downloaded when it asks: each compile cache that
+      # holds them carries its job's whole target folder too.
+      - name: Toolchain
+        if: needs.linux-build.outputs.proved != 'true'
+        run: rustup show active-toolchain || rustup toolchain install
       - if: needs.linux-build.outputs.proved != 'true'
         uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2
         with:
@@ -318,8 +324,9 @@ jobs:
           name: linux-tests
           path: ${{ runner.temp }}/tests
       # A test finds brain and its scratch folder at the path they were built at, so the archives are
-      # unpacked over the checkout, one build after the other. cargo-nextest is called by its own name:
-      # through cargo, rustup would download the whole toolchain first, and nothing here compiles.
+      # unpacked over the checkout, one build after the other. cargo-nextest is called by its own name,
+      # which brain-repo-rules takes for a run of an archive: it builds nothing of brain's, so a shard
+      # restores no compile cache.
       - run: mkdir -p target/tmp
       - if: needs.linux-build.outputs.proved != 'true'
         run: |
