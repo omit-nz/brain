@@ -21,6 +21,7 @@ pub const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0002_work.sql"),
     include_str!("../migrations/0003_wakes.sql"),
     include_str!("../migrations/0004_late.sql"),
+    include_str!("../migrations/0005_waits.sql"),
 ];
 
 /// It cannot be rebuilt from anything, so it is copied and comes back as the store is.
