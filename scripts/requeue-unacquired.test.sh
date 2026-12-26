@@ -1,7 +1,7 @@
 #!/bin/sh
 # Drives requeue-unacquired.sh against a stand-in gh that answers from JSON through the script's own -q
 # filters: a pull request goes back in the merge queue only when a lost runner is all that threw
-# it out, the head is the one queued, and only once. Runs of groups the queue no longer holds are
+# it out, the head is the one queued, and only twice in a day. Runs of groups the queue no longer holds are
 # cancelled.
 set -eu
 
@@ -37,9 +37,17 @@ case $path in
   user) reply=$here/user.json ;;
   graphql)
     case $query in
-      *enqueuePullRequest*) echo "$asked" >>"$here/enqueued"; [ ! -f "$here/refuse" ]; exit ;;
+      *enqueuePullRequest*)
+        echo "$asked" >>"$here/enqueued"
+        # What the pull request is once it was put back, here or by another call.
+        [ ! -f "$here/after.json" ] || mv "$here/after.json" "$here/pr.json"
+        [ ! -f "$here/refuse" ]; exit ;;
       *mergeQueue\(*) reply=$here/queue.json ;;
-      *timelineItems*) reply=$here/pr.json ;;
+      *timelineItems*)
+        # What "meanwhile" holds is the answer from the second look on.
+        jq -r "$filter" "$here/pr.json" || exit
+        [ ! -f "$here/meanwhile.json" ] || mv "$here/meanwhile.json" "$here/pr.json"
+        exit ;;
       *) exit 1 ;;
     esac ;;
   */actions/runs\?head_sha=group*) reply=$here/group.json ;;
@@ -110,9 +118,10 @@ jobs() {
 
 added='{"__typename":"AddedToMergeQueueEvent","enqueuer":{"login":"me"}}'
 theirs='{"__typename":"AddedToMergeQueueEvent","enqueuer":{"login":"someone"}}'
-# removed <head> [reason] [group]
+# removed <head> [reason] [group] [age in seconds]
 removed() {
-  echo "{\"__typename\":\"RemovedFromMergeQueueEvent\",\"reason\":\"${2:-failed_checks}\",\"beforeCommit\":{\"oid\":\"${3:-group}\",\"parents\":{\"nodes\":[{\"oid\":\"main\"},{\"oid\":\"$1\"}]}}}"
+  at=$(jq -nr --argjson age "${4:-60}" 'now - $age | floor | todate')
+  echo "{\"__typename\":\"RemovedFromMergeQueueEvent\",\"createdAt\":\"$at\",\"reason\":\"${2:-failed_checks}\",\"beforeCommit\":{\"oid\":\"${3:-group}\",\"parents\":{\"nodes\":[{\"oid\":\"main\"},{\"oid\":\"$1\"}]}}}"
 }
 # pr <state> <event>...: the pull request, whose head is "head", with its queue history.
 pr() {
@@ -120,7 +129,7 @@ pr() {
   shift
   nodes=''
   for n in "$@"; do nodes="$nodes${nodes:+,}$n"; done
-  echo "{\"data\":{\"repository\":{\"pullRequest\":{\"id\":\"PR1\",\"state\":\"$state\",\"headRefOid\":\"head\",\"timelineItems\":{\"nodes\":[$nodes]}}}}}" >"$work/pr.json"
+  echo "{\"data\":{\"repository\":{\"pullRequest\":{\"id\":\"PR1\",\"state\":\"$state\",\"isInMergeQueue\":${queued:-false},\"headRefOid\":\"head\",\"timelineItems\":{\"nodes\":[$nodes]}}}}}" >"$work/pr.json"
 }
 
 echo '{"login":"me"}' >"$work/user.json"
@@ -220,7 +229,52 @@ check "queued by someone else" leave "someone"
 pr OPEN "$added" "$(removed old)" '{"__typename":"AddedToMergeQueueEvent","enqueuer":null}' "$(removed head)"
 check "the last queueing names no one, so an older one does not count" leave "queued by nobody"
 pr OPEN "$added" "$(removed head)" "$added" "$(removed head)"
-check "a second drop stops and says so" leave "#5: dropped twice"
+check "a second drop of the day" back "#5: put back"
+pr OPEN "$added" "$(removed head)" "$added" "$(removed head)" "$added" "$(removed head)"
+check "a third drop of the day is left alone and said" leave "#5: dropped 3 times in a day at head: left alone"
+pr OPEN "$added" "$(removed head failed_checks group 86000)" "$added" "$(removed head)" "$added" "$(removed head)"
+check "a third drop just inside the day" leave "#5: dropped 3 times in a day"
+pr OPEN "$added" "$(removed head failed_checks group 86500)" "$added" "$(removed head)" "$added" "$(removed head)"
+check "a drop from over a day ago does not count" back
+pr OPEN "$added" "$(removed old)" "$added" "$(removed head)" "$added" "$(removed head)"
+check "a drop of an earlier head is not one of the three" back
+pr OPEN "$added" "$(removed head manual)" "$added" "$(removed head)" "$added" "$(removed head)"
+check "a time it was taken out by hand is not one of the three" back
+pr OPEN "$added" "$(removed head)" "$added" "$(removed head)"
+jobs 1 3
+check "a real failure at the second drop" leave "ran and did not pass"
+jobs 1
+pr OPEN "$theirs" "$(removed head)" "$theirs" "$(removed head)"
+check "a second drop of what someone else queued" leave "someone"
+pr OPEN "$added" "$(removed old)" "$added" "$(removed old)"
+check "a second drop of a head that moved" leave
+
+# Run twice for one drop, one after the other and at once.
+put_back() { pr OPEN "$added" "$(removed head)" "$added"; }
+put_back
+mv "$work/pr.json" "$work/after.json"
+pr OPEN "$added" "$(removed head)"
+check "the first of two calls" back
+check "the second of two calls for one drop" leave "#5: in the queue"
+queued=true
+pr OPEN "$added" "$(removed head)"
+queued=false
+check "in the queue, though its history does not say so yet" leave "#5: in the queue"
+put_back
+mv "$work/pr.json" "$work/meanwhile.json"
+pr OPEN "$added" "$(removed head)"
+check "put back by another call while this one read the jobs" leave "#5: changed while it was judged"
+pr OPEN "$added" "$(removed head)" "$added" "$(removed head failed_checks later)"
+mv "$work/pr.json" "$work/meanwhile.json"
+pr OPEN "$added" "$(removed head)"
+check "put back and dropped again while this one read the jobs" leave "#5: changed while it was judged"
+put_back
+mv "$work/pr.json" "$work/after.json"
+pr OPEN "$added" "$(removed head)"
+: >"$work/refuse"
+run 5
+case "$status $out" in "0 "*"#5: another call put it back first"*) ;; *) echo "FAIL: two calls at once: exit $status, $out"; failed=1 ;; esac
+rm "$work/refuse"
 pr OPEN "$added" "$(removed old)" "$added" "$(removed head)"
 check "a drop of an earlier head does not count" back
 pr OPEN "$added" "$(removed head)"

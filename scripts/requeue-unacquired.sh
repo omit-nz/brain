@@ -4,7 +4,13 @@
 # hand, under the login that queued it: the queue starts no checks for what a workflow's token queues.
 #
 # Back only if every job of the dropped group that did not pass never got a runner, the head is the one
-# that was queued, the same login queued it, and this is the head's first such drop.
+# that was queued, the same login queued it, and this is the head's first or second drop for failed checks in
+# 24 hours. The maintainer's ruling of 24 December 2026 allows it: "a pull request the maintainer queued,
+# same head, dropped for no fault of its own, is put back; three drops in a day: wait an hour and tell".
+# At the third it is left alone and that is said: whoever runs this waits the hour and tells.
+#
+# Safe to run twice for one drop, at once too: a pull request in the queue is left alone, and it is looked
+# at again just before it is put back.
 set -eu
 
 [ $# -gt 0 ] || { echo "usage: requeue-unacquired.sh <pr>..." >&2; exit 2; }
@@ -13,15 +19,15 @@ me=$(gh api user -q .login)
 
 # shellcheck disable=SC2016  # GraphQL's variables, not the shell's
 history='query=query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){
-  id state headRefOid timelineItems(last:50,itemTypes:[ADDED_TO_MERGE_QUEUE_EVENT,REMOVED_FROM_MERGE_QUEUE_EVENT]){nodes{__typename
+  id state isInMergeQueue headRefOid timelineItems(last:50,itemTypes:[ADDED_TO_MERGE_QUEUE_EVENT,REMOVED_FROM_MERGE_QUEUE_EVENT]){nodes{__typename
   ... on AddedToMergeQueueEvent{enqueuer{login}}
-  ... on RemovedFromMergeQueueEvent{reason beforeCommit{oid parents(first:3){nodes{oid}}}}}}}}}'
-# The last queue event must be a drop of the head as it is now.
+  ... on RemovedFromMergeQueueEvent{createdAt reason beforeCommit{oid parents(first:3){nodes{oid}}}}}}}}}'
+# The last queue event must be a drop of the head as it is now. Its drops of the last 24 hours are counted.
 # shellcheck disable=SC2016
 dropped='.data.repository.pullRequest | .headRefOid as $head | .timelineItems.nodes as $events
   | def of_head: .reason == "failed_checks" and any(.beforeCommit.parents.nodes[]?; .oid == $head);
-  if .state == "OPEN" and ($events | length > 0) and ($events | last | of_head) then
-    "\(.id) \($head) \($events | last | .beforeCommit.oid) \([$events[] | select(of_head)] | length) \([$events[] | select(.__typename == "AddedToMergeQueueEvent")] | last | .enqueuer.login // "nobody GitHub names")"
+  if .state == "OPEN" and (.isInMergeQueue | not) and ($events | length > 0) and ($events | last | of_head) then
+    "\(.id) \($head) \($events | last | .beforeCommit.oid) \([$events[] | select(of_head and (.createdAt | fromdate) > now - 86400)] | length) \([$events[] | select(.__typename == "AddedToMergeQueueEvent")] | last | .enqueuer.login // "nobody GitHub names")"
   else empty end'
 # One line for each job that did not pass. A pkg that ran on Linux only reports how the test jobs ended.
 # So do the checks that wait for the Linux shards and for the macOS test, known by their names and their
@@ -40,15 +46,20 @@ unpassed='[.jobs[] | select(.name == "mac-second" and .conclusion == "success") 
 
 failed=0
 
+# look <pr>: its id, head, dropped group, drops in a day and who queued it, or nothing if it is not to go back.
+look() {
+  gh api graphql -f "$history" -f owner="${repo%/*}" -f name="${repo#*/}" -F number="$1" -q "$dropped"
+}
+
 judge() {
   pr=$1
-  found=$(gh api graphql -f "$history" -f owner="${repo%/*}" -f name="${repo#*/}" -F number="$pr" -q "$dropped")
-  [ -n "$found" ] || { echo "#$pr: not dropped for failed checks at its present head: left alone"; return; }
+  found=$(look "$pr")
+  [ -n "$found" ] || { echo "#$pr: in the queue, or not dropped for failed checks at its present head: left alone"; return; }
   read -r id head group drops by <<FOUND
 $found
 FOUND
   [ "$by" = "$me" ] || { echo "#$pr: queued by $by, not $me: left alone"; return; }
-  [ "$drops" = 1 ] || { echo "#$pr: dropped twice or more at $head: stop, and tell a person"; return; }
+  [ "$drops" -lt 3 ] || { echo "#$pr: dropped $drops times in a day at $head: left alone; wait an hour, and tell a person"; return; }
 
   runs=$(gh api "repos/$repo/actions/runs?head_sha=$group&event=merge_group&per_page=100" -q '.workflow_runs[].id')
   lost=''
@@ -71,9 +82,17 @@ FOUND
     esac
   done
 
+  # Another call may have put it back, and the queue dropped it again, while this one read the jobs.
+  now=$(look "$pr")
+  [ "$now" = "$found" ] || { echo "#$pr: changed while it was judged: left alone"; return; }
   # shellcheck disable=SC2016
-  gh api graphql -f 'query=mutation($id:ID!,$oid:GitObjectID!){enqueuePullRequest(input:{pullRequestId:$id,expectedHeadOid:$oid}){mergeQueueEntry{position}}}' \
-    -f id="$id" -f oid="$head" >/dev/null || { echo "#$pr: the queue refused it"; return 1; }
+  if ! gh api graphql -f 'query=mutation($id:ID!,$oid:GitObjectID!){enqueuePullRequest(input:{pullRequestId:$id,expectedHeadOid:$oid}){mergeQueueEntry{position}}}' \
+    -f id="$id" -f oid="$head" >/dev/null; then
+    now=$(look "$pr")
+    [ "$now" = "$found" ] || { echo "#$pr: another call put it back first"; return; }
+    echo "#$pr: the queue refused it"
+    return 1
+  fi
   echo "#$pr: put back at $head; every unpassed job of group $group never got a runner"
 }
 
