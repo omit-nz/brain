@@ -29,7 +29,8 @@ enum Kind {
     Propose(Vec<Change>),
     Approve(Vec<u8>),
     Withdraw(Vec<u8>),
-    NewEpoch(u32),
+    /// The next epoch unless given.
+    NewEpoch(Option<u32>),
     Confirm(u8),
 }
 
@@ -39,8 +40,8 @@ struct Step {
     /// Whose access key sent it, its signer's unless given.
     author: Option<u8>,
     kind: Kind,
-    wraps: u8,
-    from: Option<u32>,
+    /// The clear part, the one the operation asks for unless given.
+    clear: Option<(u8, Option<u32>)>,
 }
 
 fn proposable(change: &Change) -> Proposable {
@@ -83,6 +84,8 @@ struct State {
     computers: Vec<Computer>,
     removed: Vec<Removed>,
     kit: Device,
+    retired: Vec<Device>,
+    left_in_epoch: bool,
 }
 
 fn state(team: &Team) -> State {
@@ -94,10 +97,34 @@ fn state(team: &Team) -> State {
         computers: team.computers(),
         removed: team.removed(),
         kit: team.kit().clone(),
+        retired: team.retired().to_vec(),
+        left_in_epoch: team.left_in_epoch(),
     }
 }
 
-libfuzzer_sys::fuzz_target!(|steps: Vec<Step>| {
+/// The wraps an operation asks for: one for each new recipient.
+fn wraps(team: &Team, op: &TeamOp) -> usize {
+    let new = |change: &Proposable| {
+        matches!(
+            change,
+            Proposable::AddDevice { .. } | Proposable::ReplaceRecovery { .. }
+        )
+    };
+    match op {
+        TeamOp::Change(change) => usize::from(new(change)),
+        TeamOp::NewEpoch { .. } => team.computers().len() + 1,
+        TeamOp::Approve { proposals } => {
+            let pending = team.pending();
+            let named = pending.iter().filter(|p| proposals.contains(&p.hash));
+            named.flat_map(|p| &p.ops).filter(|op| new(op)).count()
+        }
+        _ => 0,
+    }
+}
+
+// Half start from a team with a second owner, where changes wait for a second yes.
+libfuzzer_sys::fuzz_target!(|input: (bool, Vec<Step>)| {
+    let (a_second_owner, steps) = input;
     let genesis = Op::Team(TeamOp::Genesis {
         person: [0; 16],
         name: String::new(),
@@ -106,10 +133,31 @@ libfuzzer_sys::fuzz_target!(|steps: Vec<Step>| {
     });
     let (at, first) = (position(1, 1), clear(2, None));
     let signed = POOL.sign(0, genesis, &at, &first);
-    let mut team = Team::from_genesis(&signed, &at, &first, [1; 32], POOL.device(0).access).unwrap();
+    let mut team =
+        Team::from_genesis(&signed, &at, &first, [1; 32], POOL.device(0).access).unwrap();
+    let mut next = 2;
+    if a_second_owner {
+        let ops = [
+            TeamOp::Change(proposable(&Change::Add(1, 1))),
+            TeamOp::Confirm {
+                device: POOL.device(1).id,
+            },
+            TeamOp::Change(proposable(&Change::Role(1, true))),
+        ];
+        for op in ops {
+            let (at, part) = (position(next, 1), clear(wraps(&team, &op), None));
+            let signed = POOL.sign(0, Op::Team(op), &at, &part);
+            let author = POOL.device(0).access;
+            team.apply(&signed, &at, &part, [next as u8; 32], author)
+                .unwrap();
+            next += 1;
+        }
+    }
+    // Every computer and kit that was listed and is not now, by this target's own count.
+    let mut gone: Vec<Device> = Vec::new();
     // The hashes a later step can name.
     let mut asked: Vec<[u8; 32]> = Vec::new();
-    for (seq, step) in (2..).zip(steps.into_iter().take(32)) {
+    for (seq, step) in (next..).zip(steps.into_iter().take(32)) {
         let named = |picks: &[u8]| {
             let of = |pick: &u8| asked.get(usize::from(*pick) % asked.len().max(1)).copied();
             picks.iter().take(4).filter_map(of).collect::<Vec<_>>()
@@ -125,7 +173,9 @@ libfuzzer_sys::fuzz_target!(|steps: Vec<Step>| {
             Kind::Withdraw(picks) => TeamOp::Withdraw {
                 proposals: named(picks),
             },
-            Kind::NewEpoch(epoch) => TeamOp::NewEpoch { epoch: *epoch },
+            Kind::NewEpoch(epoch) => TeamOp::NewEpoch {
+                epoch: epoch.unwrap_or(team.epoch().saturating_add(1)),
+            },
             Kind::Confirm(n) => TeamOp::Confirm {
                 device: POOL.device(*n).id,
             },
@@ -134,7 +184,14 @@ libfuzzer_sys::fuzz_target!(|steps: Vec<Step>| {
             TeamOp::NewEpoch { epoch } => epoch,
             _ => team.epoch(),
         };
-        let (at, part) = (position(seq, epoch), clear(step.wraps, step.from));
+        let part = match step.clear {
+            Some((wraps, from)) => clear(usize::from(wraps % 16), from),
+            None => {
+                let from = matches!(op, TeamOp::NewEpoch { .. }).then(|| team.epoch());
+                clear(wraps(&team, &op), from)
+            }
+        };
+        let at = position(seq, epoch);
         let signed = POOL.sign(step.by, Op::Team(op), &at, &part);
         let hash = [seq as u8; 32];
         let before = state(&team);
@@ -142,14 +199,24 @@ libfuzzer_sys::fuzz_target!(|steps: Vec<Step>| {
         let taken = team.apply(&signed, &at, &part, hash, author);
         // Only an owner's computer or the kit may ever have an entry taken.
         let signer = POOL.device(step.by).access;
-        let held = before.listed.iter().find(|l| l.key == signer).map(|l| l.right);
+        let held = before
+            .listed
+            .iter()
+            .find(|l| l.key == signer)
+            .map(|l| l.right);
         assert!(taken.is_err() || matches!(held, Some(Held::Admin | Held::Recover)));
         // It is sent by its signer, but an approval of the kit's by an owner's computer.
-        let owner = |person| before.people.iter().any(|p| p.id == person && p.role == Role::Owner);
+        let owner = |person| {
+            before
+                .people
+                .iter()
+                .any(|p| p.id == person && p.role == Role::Owner)
+        };
         let sent = match (held, &step.kind) {
-            (Some(Held::Recover), Kind::Approve(_)) => {
-                before.computers.iter().any(|c| c.confirmed && c.device.access == author && owner(c.person))
-            }
+            (Some(Held::Recover), Kind::Approve(_)) => before
+                .computers
+                .iter()
+                .any(|c| c.confirmed && c.device.access == author && owner(c.person)),
             _ => author == signer,
         };
         assert!(taken.is_err() || sent);
@@ -159,7 +226,25 @@ libfuzzer_sys::fuzz_target!(|steps: Vec<Step>| {
             asked.push(hash);
         }
         assert!(team.epoch() >= before.epoch);
-        let keys: Vec<_> = team.access_list().iter().map(|l| l.key).collect();
+        let after = state(&team);
+        let keys: Vec<_> = after.listed.iter().map(|l| l.key).collect();
         assert!((1..keys.len()).all(|at| !keys[..at].contains(&keys[at])));
+        // Somebody can always write: a confirmed owner's computer, and the kit.
+        assert!(after.listed.iter().any(|l| l.right == Held::Admin));
+        let kit = after.listed.iter().find(|l| l.key == after.kit.access);
+        assert_eq!(kit.map(|l| l.right), Some(Held::Recover));
+        // Nothing removed or replaced is listed again.
+        let listed = |s: &State| -> Vec<Device> {
+            let computers = s.computers.iter().map(|c| c.device.clone());
+            computers.chain([s.kit.clone()]).collect()
+        };
+        let now = listed(&after);
+        gone.extend(listed(&before).into_iter().filter(|d| !now.contains(d)));
+        assert!(gone.iter().all(|old| now.iter().all(|d| {
+            d.id != old.id
+                && d.identity != old.identity
+                && d.wrap != old.wrap
+                && d.access != old.access
+        })));
     }
 });

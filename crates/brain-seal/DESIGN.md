@@ -349,8 +349,9 @@ signed_changes.signature = 019cfb183451d0b5b0403c5d96590c711b3ce28219438b6f516c7
 ## The rules of a log
 
 A reader replays a log in order and judges each control entry by the state the entries before it
-left. An entry it refuses changes nothing, and the log goes on; only a refused first entry ends it,
-since there is no state yet. Each refusal names its rule.
+left. An entry it refuses changes nothing, and the log goes on; a refused first entry
+ends it, since there is no state yet. Each refusal names its rule. The walk for keys below is
+stricter about places: one entry out of position stops it whole.
 
 - `position`: the entry is of this organisation and log, and later than the last one taken. The
   very next one names that entry's hash as `prev`. A genesis is entry 1 with a zero `prev`. The
@@ -392,9 +393,10 @@ Who may write:
 A second yes:
 
 - `proposal`: a `Propose` holds at least one change, each possible now, and is named by its entry's
-  hash. An `Approve` or a `Withdraw` names pending ones, each once, and takes all or none. A
-  proposal also lapses when one of its changes can no longer be made.
-  It also lapses when its proposer is no longer an owner's computer. It holds at most 32 changes,
+  hash. An `Approve` or a `Withdraw` names pending ones, each once, and takes all or none, made
+  in the order named. A proposal also lapses when one of its changes can no longer be made.
+  It also lapses when its proposer is no longer an owner's computer, and an `Approve` is
+  refused where that is so when its turn comes. It holds at most 32 changes,
   and one computer has at most 8 pending.
 - `approver`: a computer of an owner who did not propose it and whom none of its changes
   is about, or the recovery kit where the team has no such owner.
@@ -414,10 +416,12 @@ no view of the team log after its first entry.
 - `not an admin`: only an admin writes control entries, and the recovery key only a `Grant` or a
   `NewEpoch` (`recovery key`). A folder that lists a recovery key keeps one, and every folder
   has an admin with no end date from its `Create` on (`last admin`), as the relay asks of its list. The relay
-  asks one thing more: that admin is not one the team has removed, so another is granted first. A new kit is granted before the old is revoked.
+  asks one thing more: that admin is not one the team has removed. So before the team removes the
+  only one, another is granted with no end date. After the removal only an admin with an end date can
+  still do that, until that date, and nobody where there is none. A new kit is granted before the old is revoked.
 - A right in a `Create` or a `Grant` is one a computer holds (`right`), never a removal, and no two
   computers of a folder share an id or a key, a revoked one's included (`listed`).
-- The state keeps an end date and does not judge by it, since a log has no clock a reader can trust.
+- The state keeps an end date and does not judge whether it has passed, since a log has no clock a reader can trust.
   Only the relay does, by refusing the requests of a computer past its date.
 - A folder lists at most 400 computers that are not revoked (`full`), so a `NewEpoch` fits one
   entry.

@@ -60,6 +60,10 @@ impl Team {
         }
         let mut recipients = 0;
         for proposal in &proposals {
+            // One made before it in this entry may have taken its proposer's right.
+            if !self.stands(proposal) {
+                return rule("proposal");
+            }
             for op in &proposal.ops {
                 recipients += self.change(op, Some(proposal.by), seq)?;
             }
@@ -93,8 +97,7 @@ impl Team {
         let kept = pending
             .into_iter()
             .filter(|proposal| {
-                let proposer = self.person_of(proposal.by);
-                if proposer.and_then(|p| self.role(p)) != Some(Role::Owner) {
+                if !self.stands(proposal) {
                     return false;
                 }
                 let mut trial = self.clone();
@@ -120,6 +123,12 @@ impl Team {
             return rule("proposal");
         }
         Ok(named)
+    }
+
+    /// Whether its proposer is still an owner's computer.
+    fn stands(&self, proposal: &Proposal) -> bool {
+        let proposer = self.person_of(proposal.by);
+        proposer.and_then(|p| self.role(p)) == Some(Role::Owner)
     }
 
     fn may_approve(&self, person: Id, proposal: &Proposal) -> bool {

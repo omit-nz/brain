@@ -308,6 +308,24 @@ fn an_operation_sent_by_another_computer_counts_for_no_key() {
     }
 }
 
+/// An admin that seals an operation under a key of its own, in an epoch that has one, is not
+/// followed: the rest of the folder does not hold that key.
+#[test]
+fn a_second_key_of_an_epoch_opens_nothing() {
+    let mut served = folder();
+    let own = EpochKey::random();
+    let logs = std::mem::replace(&mut served.keys[0].1, own);
+    let clear = served.wraps(&[1]);
+    let grant = FolderOp::Grant {
+        member: member(3, Held::Write),
+    };
+    served.put(1, Op::Folder(grant), clear);
+    served.keys[0].1 = logs;
+    // It would need a wrap for computer 3 had the grant been taken.
+    rotate_folder(&mut served, &[1, 99]);
+    assert_eq!(served.read(1, &folder_pin()).unwrap(), served.made(2));
+}
+
 fn folder_pin() -> Anchor<'static> {
     Anchor::Pinned(hash_of(LOG, 1))
 }

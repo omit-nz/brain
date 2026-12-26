@@ -154,6 +154,56 @@ fn a_proposal_is_approved_or_withdrawn_whole_and_checked_whole() {
 }
 
 #[test]
+fn proposals_approved_together_are_made_all_or_none() {
+    let mut log = owners(false);
+    let mut ask = |op| log.ok(&pc(1), propose(&[op]), 0);
+    let four = ask(add(CY, &pc(4)));
+    let five = ask(add(CY, &pc(5)));
+    let four_again = ask(add(CY, &pc(4)));
+    let clash = [four, five, four_again];
+    assert_eq!(log.send(&pc(2), approve(&clash), 3), refused("listed"));
+    assert!(!has(&log, 4) && !has(&log, 5));
+    assert_eq!(log.team.pending().len(), 3);
+    let both = [four, five];
+    assert_eq!(log.send(&pc(2), approve(&both), 1), refused("wraps"));
+    log.ok(&pc(2), approve(&both), 2);
+    assert!(has(&log, 4) && has(&log, 5));
+    assert!(log.team.pending().is_empty(), "the third lapsed");
+}
+
+/// As it is where the two are approved in two entries.
+#[test]
+fn a_proposal_is_not_made_after_one_that_took_its_proposers_authority() {
+    for loses in [role(BO, Role::Member), remove(&pc(2))] {
+        let mut log = owners(true);
+        let first = log.ok(&pc(1), propose(&[loses]), 0);
+        let theirs = log.ok(&pc(2), propose(&[add(ADA, &pc(4))]), 0);
+        let before = log.team.pending();
+        assert_eq!(
+            log.send(&pc(3), approve(&[first, theirs]), 1),
+            refused("proposal")
+        );
+        assert!(!has(&log, 4) && has(&log, 2));
+        assert_eq!(log.team.pending(), before);
+        // Bo still had the right when theirs was made.
+        log.ok(&pc(3), approve(&[theirs, first]), 1);
+        assert!(has(&log, 4));
+    }
+}
+
+/// The kit stands in for an owner who could say yes, and one with no confirmed computer cannot.
+#[test]
+fn the_kit_approves_where_the_only_other_owner_has_no_confirmed_computer() {
+    let mut log = TeamLog::new();
+    log.join(BO, &pc(2));
+    log.ok(&pc(1), change(add(CY, &pc(3))), 1);
+    log.ok(&pc(1), change(role(CY, Role::Owner)), 0);
+    log.ok(&pc(1), change(role(BO, Role::Owner)), 0);
+    let asked = log.ok(&pc(1), propose(&[add(BO, &pc(4))]), 0);
+    log.ok(&pc(99), approve(&[asked]), 1);
+}
+
+#[test]
 fn a_proposal_is_dropped_only_when_an_op_can_no_longer_apply() {
     let mut log = owners(false);
     let asked = log.ok(&pc(1), propose(&[add(CY, &pc(4))]), 0);
@@ -199,8 +249,16 @@ fn an_adder_removes_only_an_unconfirmed_computer_alone() {
     let mut log = owners(false);
     let asked = log.ok(&pc(1), propose(&[add(BO, &pc(4))]), 0);
     log.ok(&pc(99), approve(&[asked]), 1);
-    log.ok(&pc(2), change(remove(&pc(2))), 0);
     log.ok(&pc(1), change(remove(&pc(4))), 0);
+
+    // Another owner did not add it.
+    let mut log = owners(true);
+    let asked = log.ok(&pc(1), propose(&[add(BO, &pc(4))]), 0);
+    log.ok(&pc(3), approve(&[asked]), 1);
+    assert_eq!(
+        log.send(&pc(3), change(remove(&pc(4))), 0),
+        refused("second yes")
+    );
 
     let mut log = owners(false);
     let asked = log.ok(&pc(1), propose(&[add(BO, &pc(4))]), 0);

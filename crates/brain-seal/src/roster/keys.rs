@@ -263,52 +263,91 @@ mod tests {
 
     const ORG: Id = [1; 16];
 
-    /// The payload at `position`, sealed under `key`, with `wraps` in its clear part.
-    fn payload(key: &EpochKey, wraps: Vec<Vec<u8>>, body: &[u8]) -> Payload {
-        Payload {
-            clear: Clear { wraps, back: None },
-            sealed: seal_payload(key, b"header", body),
-        }
-    }
-
-    #[test]
-    fn wraps_in_a_file_entry_are_not_opened_by_a_computer_that_holds_its_key() {
-        let position = |seq| Position {
+    fn position(seq: u64) -> Position {
+        Position {
             org: ORG,
             log: [2; 16],
             seq,
             prev: [0; 32],
-            epoch: 1,
-        };
-        let key = EpochKey::random();
-        let op = Op::Folder(FolderOp::Revoke { device: [3; 16] });
+            epoch: 2,
+        }
+    }
+
+    fn payload(key: &EpochKey, wraps: Vec<Vec<u8>>, back: Option<Vec<u8>>, body: &[u8]) -> Payload {
+        Payload {
+            clear: Clear { wraps, back },
+            sealed: seal_payload(key, b"header", body),
+        }
+    }
+
+    /// An operation sealed under `key`, whose one wrap is `[1]`.
+    fn first(key: &EpochKey) -> Payload {
+        let wraps = vec![vec![1]];
         let clear = Clear {
-            wraps: vec![vec![1]],
+            wraps: wraps.clone(),
             back: None,
         };
+        let op = Op::Folder(FolderOp::Revoke { device: [3; 16] });
         let signer = DeviceSeed::from_bytes(&[4; 32]).identity(ORG);
-        let op = Sealed::Op(SignedOp::new(op, [4; 16], &signer, &position(1), &clear));
+        let op = SignedOp::new(op, [4; 16], &signer, &position(1), &clear);
+        payload(key, wraps, None, &Sealed::Op(op).to_bytes())
+    }
+
+    fn logged(payloads: &[Payload]) -> Vec<Logged<'_>> {
+        let entry = |(seq, payload)| Logged {
+            position: position(seq),
+            hash: [0; 32],
+            author: [0; 32],
+            header: b"header",
+            payload,
+        };
+        (1..).zip(payloads).map(entry).collect()
+    }
+
+    #[test]
+    fn wraps_in_a_file_entry_are_not_opened_by_a_computer_that_holds_its_key() {
+        let key = EpochKey::random();
         let payloads = [
-            payload(&key, clear.wraps, &op.to_bytes()),
-            payload(&key, vec![vec![9]; 400], b"a file"),
-            payload(&key, vec![vec![9]; 400], b"a file"),
+            first(&key),
+            payload(&key, vec![vec![9]; 400], None, b"a file"),
+            payload(&key, vec![vec![9]; 400], None, b"a file"),
         ];
-        let entries: Vec<_> = (1..)
-            .zip(&payloads)
-            .map(|(seq, payload)| Logged {
-                position: position(seq),
-                hash: [0; 32],
-                author: [0; 32],
-                header: b"header",
-                payload,
-            })
-            .collect();
         let mut opened = 0;
-        let keys = candidates(&entries, ORG, |_, wrapped| {
+        let keys = candidates(&logged(&payloads), ORG, |_, wrapped| {
             opened += 1;
             (wrapped == [1]).then(|| EpochKey::from_bytes(&key.to_bytes()))
         });
         assert_eq!(keys.0.len(), 1);
         assert_eq!(opened, 1);
+    }
+
+    /// The walk forward refuses such a key too. Here it is refused before it costs each later entry
+    /// of its epoch a try.
+    #[test]
+    fn a_wrap_or_a_link_in_an_entry_that_is_no_operation_gives_no_candidate() {
+        let (key, junk, older) = (EpochKey::random(), EpochKey::random(), EpochKey::random());
+        let linked = Clear::new(ORG, [2; 16], 2, &key, Some((1, &older)), &[]).unwrap();
+        let payloads = [
+            first(&key),
+            payload(&junk, vec![vec![2]], None, b"a file"),
+            payload(&key, Vec::new(), linked.back, b"a file"),
+        ];
+        let keys = candidates(&logged(&payloads), ORG, |_, wrapped| {
+            let opened = if wrapped == [1] { &key } else { &junk };
+            Some(EpochKey::from_bytes(&opened.to_bytes()))
+        });
+        let held: Vec<_> = keys.0.iter().map(|(n, k)| (*n, *k.to_bytes())).collect();
+        assert_eq!(held, [(2, *key.to_bytes())]);
+    }
+
+    #[test]
+    fn each_entry_shaped_like_an_operation_brings_one_key_to_try() {
+        let own: Vec<EpochKey> = (0..5).map(|_| EpochKey::random()).collect();
+        let payloads: Vec<Payload> = own.iter().map(first).collect();
+        let mut at = own.iter();
+        let keys = candidates(&logged(&payloads), ORG, |_, _| {
+            Some(EpochKey::from_bytes(&at.next()?.to_bytes()))
+        });
+        assert_eq!(keys.0.len(), 5);
     }
 }

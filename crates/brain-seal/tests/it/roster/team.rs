@@ -128,10 +128,9 @@ fn the_kit_adds_a_computer_to_an_owner_only() {
             refused("recovery key")
         );
     }
-    assert_eq!(
-        log.send(&pc(99), change(remove(&pc(2))), 0),
-        refused("recovery key")
-    );
+    for op in [remove(&pc(2)), role(CY, Role::Owner)] {
+        assert_eq!(log.send(&pc(99), change(op), 0), refused("recovery key"));
+    }
 }
 
 /// So an owner who lost every computer comes back with the kit alone.

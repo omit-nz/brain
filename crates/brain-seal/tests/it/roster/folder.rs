@@ -602,11 +602,11 @@ fn a_folder_lists_no_more_than_it_can_rotate_for() {
         new.access[..2].copy_from_slice(&tag);
         FolderOp::Grant { member: new }
     };
-    // Four are listed already.
-    for n in 0..396 {
-        log.send(1, many(1000 + n), 1).unwrap();
-    }
-    assert_eq!(log.send(1, many(2000), 1), rule("full"));
+    let full = (1000..2000).find_map(|n| log.send(1, many(n), 1).err());
+    assert_eq!(full, Some(Refused::Rule("full")));
+    let listed = log.folder.members().len();
+    assert_eq!(listed, 400);
+    assert_a_new_epoch_fits(listed);
     // One it lists already takes no more room.
     log.send(1, grant(3, Held::Write), 0).unwrap();
     log.send(1, revoke(3), 0).unwrap();
@@ -615,16 +615,15 @@ fn a_folder_lists_no_more_than_it_can_rotate_for() {
     assert_eq!(log.send(1, grant(3, Held::Read), 1), rule("full"));
 }
 
-/// With real keys and wraps, as for a `Create`.
-#[test]
-fn a_new_epoch_for_a_full_folder_fits_one_entry() {
+/// With real keys and wraps, as for a `Create`, and room for the rest of the entry around them.
+fn assert_a_new_epoch_fits(listed: usize) {
     let (key, old) = (EpochKey::random(), EpochKey::random());
-    let to = vec![pc(5).device.wrap; 400];
+    let to = vec![pc(5).device.wrap; listed];
     let clear = Clear::new(ORG, LOG, 2, &key, Some((1, &old)), &to).unwrap();
     let op = Op::Folder(FolderOp::NewEpoch { epoch: 2 });
     let e = entry(LOG, 2, 2, &pc(1), op, clear.clone());
     let sealed = seal_payload(&key, &[0; 256], &Sealed::Op(e.op).to_bytes());
-    let bytes = Payload { clear, sealed }.to_bytes().len();
+    let bytes = Payload { clear, sealed }.to_bytes().len() + 4096;
     assert!(bytes < 524_288, "{bytes}");
 }
 

@@ -35,9 +35,9 @@ impl Pool {
 }
 
 /// A clear part of the shape `wraps` and `from` say.
-pub fn clear(wraps: u8, from: Option<u32>) -> Clear {
+pub fn clear(wraps: usize, from: Option<u32>) -> Clear {
     Clear {
-        wraps: vec![Vec::new(); usize::from(wraps % 16)],
+        wraps: vec![Vec::new(); wraps],
         back: from.map(|from| [&[1][..], &from.to_be_bytes()].concat()),
     }
 }

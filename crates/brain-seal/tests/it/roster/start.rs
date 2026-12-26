@@ -58,6 +58,11 @@ fn a_genesis_that_is_not_the_start_of_a_team_is_refused() {
     assert_eq!(take(at(ORG, 2, 1, 2)), Refused::Rule("epoch"));
     assert_eq!(take(at([9; 16], 1, 1, 2)), Refused::Rule("position"));
     assert_eq!(take(at(ORG, 1, 99, 2)), Refused::Rule("unlisted"));
+    let mut forged = good.clone();
+    forged.op.signature.ed25519[0] ^= 1;
+    assert_eq!(take(forged), Refused::Rule("signature"));
+    let linked = entry(ORG, 1, 1, &pc(1), good.op.op.clone(), clear(2, Some(0)));
+    assert_eq!(take(linked), Refused::Rule("back link"));
     let confirm = Op::Team(TeamOp::Confirm { device: [1; 16] });
     let not_one = entry(ORG, 1, 1, &pc(1), confirm, clear(0, None));
     assert_eq!(take(not_one), Refused::Rule("kind"));
@@ -185,6 +190,10 @@ fn an_operation_is_taken_only_from_the_computer_that_signed_it() {
     let yes = || TeamOp::Approve {
         proposals: vec![asked],
     };
+    let confirm = TeamOp::Confirm {
+        device: pc(2).device.id,
+    };
+    log.send(&pc(1), confirm, 0).unwrap();
     // The second of the owner's own computers has not been confirmed.
     log.send(&pc(1), change(add(ADA, &pc(3))), 1).unwrap();
     for other in [2, 3, 99] {
@@ -226,6 +235,7 @@ fn an_epoch_is_its_entrys_and_only_goes_up() {
 #[test]
 fn an_epoch_that_leaves_no_room_to_rotate_is_refused() {
     let mut log = TeamLog::new();
+    // The numbers themselves, so a change to either bound is seen.
     let most = u32::MAX / 2;
     for epoch in [0, 1, u32::MAX, most + 1] {
         assert_eq!(log.send(&pc(1), rotate(epoch), 2), refused("epoch"));
