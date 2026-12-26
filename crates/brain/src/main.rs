@@ -37,6 +37,7 @@ mod runtime;
 mod scheduled;
 mod sessions;
 mod setup;
+mod setup_window;
 mod share;
 mod slips;
 #[cfg(feature = "team-sync")]
@@ -53,6 +54,7 @@ mod sync_http;
 mod sync_verify;
 mod tutorial;
 mod usage;
+mod work_cmd;
 
 use std::process::ExitCode;
 
@@ -62,6 +64,9 @@ use brain_platform::dirs::Dirs;
 use clap::Parser;
 
 fn main() -> ExitCode {
+    // First of all, while this is the only thread and no database is open: a hook opens the trace
+    // store before any of brain's own, and not through `db`.
+    brain_index::db::install_system_calls();
     // A hook, and the call recorder's questions about people, are taken before anything that
     // could exit another way or load a model.
     let mut args = std::env::args_os().skip(1);

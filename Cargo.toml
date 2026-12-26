@@ -22,6 +22,7 @@ clap = { version = "4", features = ["derive"] }
 directories = "6"
 walkdir = "2"
 tempfile = "3"
+memmap2 = "0.9"
 anyhow = "1"
 thiserror = "2"
 serde = { version = "1", features = ["derive"] }
@@ -58,3 +59,12 @@ reqwest = { version = "0.13", default-features = false, features = ["blocking", 
 # off sccache can cache workspace crates too. Opt back in for one shell with
 # CARGO_PROFILE_DEV_INCREMENTAL=true.
 incremental = false
+
+# A command that looks for a secret (`holds_secret`) compiles the secret patterns, case-insensitive
+# and over all of Unicode, once per run. Unoptimised that is 0.4 s of processor time, and the tests
+# start such commands many times.
+[profile.dev.package.regex-syntax]
+opt-level = 3
+
+[profile.dev.package.regex-automata]
+opt-level = 3

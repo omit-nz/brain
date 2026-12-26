@@ -11,10 +11,11 @@ use brain_platform::clock::{Clock, SystemClock};
 use serde_json::{Value, json};
 
 use super::brief::{Claude, brain as brain_showing, note};
+use super::gaps::{PRUNING, UNANSWERED};
 use super::sessions::{ago, session, turn};
 use super::{Home, modelled};
 
-const INSTRUCTIONS: &str = "brain holds this person's own notes, kept on this computer.
+pub(crate) const INSTRUCTIONS: &str = "brain holds this person's own notes, kept on this computer.
 Before you answer or write about their work, their business, their clients or how something is done here, call search_my_brain (or search_company for only the folder they chose to share), answer from the notes you find, and name the note you used.
 When the conversation settles something worth keeping (a decision, a fact, how a job is done, a preference, a call, a person), search for what it replaces and offer capture; save only if they agree.
 When they tell you a note is wrong, use correct. When they say a note brain showed is still true, call confirm; never confirm on your own judgment. Ask before calling share or share_off. When they ask what needs their attention, call due. A note it lists as left open may have been settled since: look for what was said later before calling it waiting, and if it was settled, offer correct.
@@ -30,7 +31,7 @@ pub(crate) struct Mcp {
     stdin: Option<ChildStdin>,
     stdout: BufReader<ChildStdout>,
     next: u64,
-    init: Value,
+    pub(crate) init: Value,
     /// The server's stderr, when it was given the runtime and so must load the models.
     modelled: Option<std::path::PathBuf>,
 }
@@ -273,7 +274,7 @@ pub(crate) fn indexed(notes: &[(&str, &str)]) -> Home {
 }
 
 #[test]
-fn the_server_lists_the_twenty_one_tools() {
+fn the_server_lists_the_twenty_two_tools() {
     let h = indexed(&[]);
     let mut m = Mcp::start(&h);
     let r = m.request("tools/list", json!({}));
@@ -303,7 +304,8 @@ fn the_server_lists_the_twenty_one_tools() {
             "share",
             "share_off",
             "turn_updating_on",
-            "tutorial"
+            "tutorial",
+            "work"
         ]
     );
     for t in tools {
@@ -325,7 +327,7 @@ fn the_server_lists_the_twenty_one_tools() {
             "room_list",
             "search_company",
             "search_my_brain",
-            "setup"
+            "work"
         ]
     );
     for t in tools {
@@ -369,6 +371,7 @@ fn a_read_only_tool_changes_nothing_a_person_reads() {
         "For bo: the zeppelin is due",
     ]);
     h.share_all();
+    super::work_open::flood_work(&h, 1);
     let mut m = Mcp::start_as(&h, "bo");
     let listed = m.request("tools/list", json!({}));
     let marked = read_only(listed["result"]["tools"].as_array().unwrap());
@@ -695,7 +698,14 @@ fn a_search_before_a_save_leaves_no_gap_the_save_answers() {
     );
     drop(m);
     let gaps: Value = serde_json::from_str(&h.run(&["gaps", "--json"])).unwrap();
-    let gaps = gaps.to_string();
+    // The questions alone: a time of asking can hold the digits of one.
+    let gaps: Vec<&str> = gaps["open"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|g| g["query"].as_str().unwrap())
+        .collect();
+    let gaps = gaps.join("\n");
     assert!(!gaps.contains("Acme"), "{gaps}");
     assert!(!gaps.contains("4471"), "{gaps}");
     assert!(!gaps.contains("kiln"), "{gaps}");
@@ -1057,20 +1067,14 @@ fn search_with_the_runtime_offers_only_what_answers() {
 }
 
 /// With ONNX Runtime a gap lists the notes on its subject, under the line saying they may not
-/// answer.
+/// answer. `gaps::a_gap_names_the_closest_notes` holds this pair's margin from the floors.
 #[test]
 fn a_reranked_gap_lists_the_closest_notes() {
     let ort = std::env::var("ORT_DYLIB_PATH")
         .expect("set ORT_DYLIB_PATH (scripts/fetch-ort.sh); CI does");
-    let h = indexed(&[(
-        "pruning.md",
-        "# Orchard pruning\n\nPrune the apple trees in July while they are dormant.\n",
-    )]);
+    let h = indexed(&[("pruning.md", PRUNING)]);
     let mut m = Mcp::start_with(&h, &[("ORT_DYLIB_PATH", &ort)]);
-    let (text, err) = m.text(
-        "search_my_brain",
-        json!({"query": "orchard pruning frost spray diary harvest"}),
-    );
+    let (text, err) = m.text("search_my_brain", json!({"query": UNANSWERED}));
     assert!(!err, "{text}");
     let listed = "Nothing in your brain answers this yet; it is logged as a gap.\n\
                   Closest notes, which may not answer it:\n<note ";
@@ -1738,6 +1742,27 @@ fn room_post_with_at_holds_and_without_it_posts_now() {
 }
 
 #[test]
+fn replaces_given_to_the_tool_with_at_is_held() {
+    let h = indexed(&[]);
+    let mut m = Mcp::start(&h);
+    m.text("room_post", json!({"text": "plan one"}));
+    let post = fs::read_to_string(&posts_in(&h, "squads")[0]).unwrap();
+    let a = post.lines().find_map(|l| l.strip_prefix("id: ")).unwrap();
+    let (text, err) = m.text(
+        "room_post",
+        json!({"text": "plan two", "replaces": a, "at": "2099-01-01T09:00:00Z"}),
+    );
+    assert!(!err, "{text}");
+    let held = fs::read_dir(h.home.path().join("data/room-scheduled"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap();
+    let held: Value = serde_json::from_str(&fs::read_to_string(held.path()).unwrap()).unwrap();
+    assert_eq!(held["replaces"], a);
+}
+
+#[test]
 fn room_post_with_at_refuses_a_text_that_would_not_fit_when_late() {
     let h = indexed(&[]);
     let mut m = Mcp::start_with(&h, &[("TZ", "UTC")]);
@@ -2207,6 +2232,7 @@ fn no_tool_can_flood_a_session() {
     }
     h.run(&["transcripts", "run"]);
     h.share_all();
+    let node = super::work_open::flood_work(&h, 60);
     let mut m = reranking(&h);
     let (company, _) = m.text("search_company", json!({"query": "quokka"}));
     assert!(company.contains("<note "), "{company}");
@@ -2263,6 +2289,11 @@ fn no_tool_can_flood_a_session() {
             "report_slip",
             json!({"room": "accented", "post": huge, "owes": huge, "what": huge}),
         ),
+        ("work", json!({"action": "open"})),
+        ("work", json!({"action": "open", "owner": huge})),
+        ("work", json!({"action": "show", "node": node})),
+        ("work", json!({"action": "show", "node": huge})),
+        ("work", json!({"action": huge})),
     ];
     let listed = m.request("tools/list", json!({}));
     for tool in listed["result"]["tools"].as_array().unwrap() {
@@ -2288,6 +2319,7 @@ fn no_tool_can_flood_a_session() {
             ("<note ", "</note>"),
             ("<post ", "</post>"),
             ("<session ", "</session>"),
+            ("<node ", "</node>"),
         ] {
             let opened = text
                 .split(open)
@@ -2304,12 +2336,13 @@ fn no_tool_can_flood_a_session() {
     assert!(sessions_shown > 0, "no session text was flooding anything");
 }
 
-const OFFER: &str = "brain's setup has not run on this computer. Ask the person whether to run it now: auto (recommended) or guided. In Claude Code, /brain:setup starts it; elsewhere they run `brain setup` in a terminal. If they want no more reminders, run `brain setup reminders off`. If the shell does not find brain, it is in ~/.local/bin.";
-const NOT_SET_UP: &str = "brain is not set up yet. /brain:setup or `brain setup` starts it.";
-const SET_UP: &str = "brain is set up. To change a choice, run `brain setup --guided`.";
+pub(crate) const OFFER: &str = "brain's setup has not run on this computer. Ask the person whether to run it now: auto (recommended) or guided. In Claude Code, /brain:setup starts it; elsewhere they run `brain setup` in a terminal. If they want no more reminders, run `brain setup reminders off`. If the shell does not find brain, it is in ~/.local/bin.";
+pub(crate) const NOT_SET_UP: &str =
+    "brain is not set up yet. /brain:setup or `brain setup` starts it.";
+pub(crate) const SET_UP: &str = "brain is set up. To change a choice, run `brain setup --guided`.";
 
 /// A call of each tool, with `word` wherever the tool takes words.
-fn each_tool(word: &str) -> [(&'static str, Value); 17] {
+fn each_tool(word: &str) -> [(&'static str, Value); 18] {
     [
         ("search_my_brain", json!({"query": word})),
         ("search_company", json!({"query": word})),
@@ -2334,6 +2367,7 @@ fn each_tool(word: &str) -> [(&'static str, Value); 17] {
             "report_slip",
             json!({"room": "squads", "post": word, "owes": word}),
         ),
+        ("work", json!({"action": "open", "owner": word})),
     ]
 }
 
@@ -2360,7 +2394,7 @@ pub(crate) fn snapshot(root: &Path) -> Vec<(PathBuf, Option<Vec<u8>>)> {
     out
 }
 
-fn write_state(h: &Home, text: &str) {
+pub(crate) fn write_state(h: &Home, text: &str) {
     let data = h.home.path().join("data");
     brain_platform::fs::create_dir_private(&data).unwrap();
     fs::write(data.join("setup.json"), text).unwrap();
@@ -3015,7 +3049,7 @@ fn report_slip_records_and_lists() {
         "bo",
         "For ana: the export is in.",
     ]);
-    let rel = posted.lines().next().unwrap().to_string();
+    let rel = h.post_path(&posted);
     let before = snapshot(h.vault.path());
     let mut m = Mcp::start(&h);
     let args = json!({"room": "lane-bo", "post": rel, "owes": "ana", "what": "never answered"});
@@ -3077,7 +3111,7 @@ fn report_slip_on_a_copy_keeps_the_ask_and_refuses_a_post_with_no_id() {
         "For ana: the export is in.",
     ]);
     assert!(posted.contains("copied to lane-ana"), "{posted}");
-    let ask = posted.lines().next().unwrap().to_string();
+    let ask = h.post_path(&posted);
     let copy_id = fs::read_dir(h.vault.path().join("rooms/lane-ana"))
         .unwrap()
         .map(|e| fs::read_to_string(e.unwrap().path()).unwrap())

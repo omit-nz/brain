@@ -33,12 +33,8 @@ check() {
 
 check meet true plugins/meet/Sources/main.swift .github/workflows/ci.yml scripts/changed.sh
 check meet false crates/brain/src/cli.rs plugins/other/file pkg/distribution.xml Cargo.lock
-check pkg true pkg/scripts/postinstall scripts/build-pkg.sh scripts/sign-macos.sh scripts/sign-macos.test.sh \
-  crates/brain/src/keys/team_id Cargo.toml Cargo.lock crates/brain/Cargo.toml rust-toolchain.toml rust-toolchain \
-  .cargo/config.toml .gitattributes .github/workflows/ci.yml scripts/changed.sh
-check pkg false crates/brain/src/cli.rs other/pkg plugins/meet/Package.swift
 for base in '' 0000000000000000000000000000000000000000; do
-  got=$(sh "$here/changed.sh" "$base" pkg)
+  got=$(sh "$here/changed.sh" "$base" meet)
   [ "$got" = true ] || { echo "FAIL: a base of '$base' says run, got $got"; failed=1; }
 done
 got=$(sh "$here/changed.sh" HEAD nothing)
@@ -46,7 +42,7 @@ got=$(sh "$here/changed.sh" HEAD nothing)
 
 # test: which tests a pull request runs, as a nextest filterset. all() for whatever the script cannot
 # place, and otherwise the crates that build on what changed, beside the tests that read the whole tree.
-for krate in brain brain-hours brain-index brain-reflex brain-usage; do
+for krate in brain brain-hours brain-index brain-reflex brain-usage brain-work; do
   mkdir -p "crates/$krate"
   echo "$krate" >"crates/$krate/Cargo.toml"
 done
@@ -61,14 +57,15 @@ case $always in
   *'package(brain-repo-rules)'*) ;;
   *) echo "FAIL: the repo's own rules are not always run: $always"; failed=1 ;;
 esac
-check test "$always" docs/install.md docs/omit/specs/a.md README.md NOTICE pkg/distribution.xml \
+check test "$always" docs/install.md docs/omit/specs/a.md README.md NOTICE processes/hours.md pkg/distribution.xml \
   plugins/meet/Sources/main.swift scripts/install.sh scripts/install.ps1 scripts/perf-bench.py .githooks/pre-commit
 check test "$always | rdeps(brain)" crates/brain/src/cli.rs plugin/SKILL.md plugin-agy/hooks.json mcpb/manifest.json
 check test "$always | rdeps(brain-usage)" crates/brain-usage/src/lib.rs
 check test "$always | rdeps(brain-index)" crates/brain-index/src/db.rs
-# brain-index's tests read these two crates' migrations, though it does not build on them.
+# brain-index's tests read these crates' migrations, though it does not build on them.
 check test "$always | package(brain-index) | rdeps(brain-hours)" crates/brain-hours/migrations/0001_hours.sql
 check test "$always | package(brain-index) | rdeps(brain-reflex)" crates/brain-reflex/migrations/0001_verdicts.sql
+check test "$always | package(brain-index) | rdeps(brain-work)" crates/brain-work/migrations/0001_work.sql
 check test 'all()' Cargo.toml Cargo.lock crates/brain/Cargo.toml .config/nextest.toml .gitattributes .gitignore \
   clippy.toml rust-toolchain.toml .github/workflows/ci.yml .github/workflows/release.yml scripts/changed.sh \
   scripts/slips-replay.py scripts/clearing-rollback-check.py scripts/new.py \

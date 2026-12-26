@@ -233,9 +233,7 @@ class PerfBenchTests(unittest.TestCase):
         real_home = pathlib.Path.home().resolve()
         for bad in (
             real_home,
-            real_home / "omit-brain",
-            real_home / "omit-brain" / "notes",
-            real_home / "omit-brain2",
+            real_home / "notes",
             real_home / "dev",
             real_home / "Library" / "Application Support" / "nz.omit.brain",
             real_home / ".local" / "share" / "brain",

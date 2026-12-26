@@ -12,10 +12,15 @@ grep -qx '  merge_group:' "$ci" || { echo "ci.yml does not run on merge_group" >
 # shellcheck disable=SC2016  # the ${{ }} is the workflow's, not the shell's
 grep -qF 'group: ci-${{ github.event_name }}-${{ github.ref }}' "$ci" || { echo "the ci concurrency group does not name the event" >&2; exit 1; }
 
+# section <top> <key>: the lines under that key of that top-level mapping. A key at two spaces or fewer
+# ends them, however its line goes on. Comments are dropped.
+section() {
+  awk -v top="$1:" -v key="  $2:" '{sub(/(^| +)#.*/, "")} /^[^ #]/{at=$0} /^ ? ?[^ #]/{on = at == top && $0 == key; next} on' "$ci"
+}
+
 # A draft runs Linux alone, and marking it ready is the event that runs the rest.
-# shellcheck disable=SC2016
 grep -qxF '    types: [opened, synchronize, reopened, ready_for_review]' \
-  <<<"$(awk '/^  pull_request:$/{on=1;next} /^ ? ?[^ #]/{on=0} on' "$ci")" \
+  <<<"$(section on pull_request)" \
   || { echo "marking a draft ready does not run ci" >&2; exit 1; }
 # GitHub counts a job skipped by its condition as a passed required check, so the test matrix does not
 # skip on a draft: it leaves the macOS and Windows entries out. Their two required checks then never
@@ -25,12 +30,12 @@ draft_exclude='        exclude: ${{ fromJSON(github.event.pull_request.draft && 
 
 # Job-level conditions sit at four spaces; step-level ones (the title check) are deeper. Five jobs may
 # have one, and pkg, meet and install-windows skip on a draft. meet is no required check and otherwise skips on a plain "false".
-# pkg is one, so besides a draft it can skip on a pull request alone and always runs for the queue. Both
-# run when the changes job fails or gives no answer.
+# pkg is one, so it skips on a draft alone: it reports how the test matrix ended, and the macOS entry is
+# what builds and installs brain.pkg. meet runs when the changes job fails or gives no answer.
 # shellcheck disable=SC2016  # the ${{ }} is the workflow's, not the shell's
 meet_if="    if: \${{ !cancelled() && !github.event.pull_request.draft && needs.changes.outputs.meet != 'false' }}"
 # shellcheck disable=SC2016
-pkg_if="    if: \${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'pull_request' || needs.changes.outputs.pkg != 'false') }}"
+pkg_if="    if: \${{ always() && !github.event.pull_request.draft }}"
 # shellcheck disable=SC2016
 windows_if="    if: \${{ !github.event.pull_request.draft }}"
 # scope says which tests a pull request can reach, and no other event asks it: the queue would wait for
@@ -44,7 +49,7 @@ test_if="    if: \${{ !cancelled() }}"
 tests_env="      TESTS: \${{ github.event_name == 'pull_request' && needs.scope.outputs.tests || 'all()' }}"
 # holds <job> <line>: the job carries exactly that line.
 holds() {
-  grep -qxF "$2" <<<"$(awk -v job="  $1:" '$0 == job {on=1;next} /^  [a-z-]+:$/{on=0} on' "$ci")" \
+  grep -qxF "$2" <<<"$(section jobs "$1")" \
     || { echo "$1 does not hold its line: $2" >&2; exit 1; }
 }
 holds meet "$meet_if"
@@ -53,10 +58,6 @@ holds install-windows "$windows_if"
 holds test "$draft_exclude"
 holds test "$test_if"
 holds test "$tests_env"
-# shellcheck disable=SC2016
-holds test '      - run: cargo nextest run --workspace --locked -E "$TESTS"'
-# shellcheck disable=SC2016
-holds test '      - run: cargo nextest run -p brain --locked --features team-sync -E "$TESTS"'
 holds scope "$scope_if"
 # shellcheck disable=SC2016
 holds scope '      tests: ${{ steps.diff.outputs.tests }}'
@@ -65,20 +66,27 @@ holds scope '      tests: ${{ steps.diff.outputs.tests }}'
 holds scope '        run: echo "tests=$(sh scripts/changed.sh HEAD^1 test)" >>"$GITHUB_OUTPUT"'
 holds scope '          fetch-depth: 2'
 [ "$(grep -c 'TESTS:' "$ci")" = 1 ] || { echo "a step changes which tests the test job runs" >&2; exit 1; }
-# Every job that names a macOS or Windows runner label, under any key, leaves a draft out one of those
-# two ways. The exclude leaves out its own two labels only, and an include would put one back.
-waits=$(awk -v exclude="$draft_exclude" '
+# Every job that names a macOS or Windows runner label, under any key but its steps, which choose no
+# runner, leaves a draft out one of those two ways. The exclude leaves out its own two labels only, from
+# a job that runs on the matrix, and an include would put one back.
+# shellcheck disable=SC2016
+waits=$(awk -v exclude="$draft_exclude" -v on_matrix='    runs-on: ${{ matrix.os }}' '
   function close_job() {
-    if (job != "" && !skips && (excludes ? other : wants)) print job
-    wants = other = skips = excludes = 0
+    if (!skips && (excludes && matrixed ? other : wants)) print job
+    wants = other = skips = excludes = matrixed = steps = 0
   }
-  /^jobs:$/ {jobs=1; next}
-  !jobs || /^ *#/ {next}
-  /^  [^ ]/ {close_job(); job=$1}
+  {sub(/(^| +)#.*/, "")}
+  /^ ? ?[^ #]/ {close_job(); job=$1}
+  /^[^ ]/ {jobs = $0 == "jobs:"}
+  !jobs {next}
+  /^    [^ -]/ {steps = /^    steps:/}
+  steps {next}
   /^    if: .*!github\.event\.pull_request\.draft/ {skips=1}
+  $0 == on_matrix {matrixed=1}
   $0 == exclude {excludes=1; next}
   {
-    line = $0
+    line = tolower($0)
+    sub(/^ ? ?[^ :]+:/, "", line)
     while (match(line, /(macos|windows)-([0-9]+|latest)[a-z0-9-]*/)) {
       label = substr(line, RSTART, RLENGTH)
       wants = 1
@@ -86,26 +94,56 @@ waits=$(awk -v exclude="$draft_exclude" '
       line = substr(line, RSTART + RLENGTH)
     }
   }
-  /^ *(- )?include:/ {other=1}
+  /^ *(- )?["\047]?include["\047]? *:/ {other=1}
   END {close_job()}' "$ci" | tr -d '\n')
 [ -z "$waits" ] || { echo "a draft would wait for a macOS or Windows runner: $waits" >&2; exit 1; }
-# A job that needs another is skipped with it, unless its condition says !cancelled(), as these three do.
-needing=$(awk '/^  [a-z-]+:$/{job=$1} /^    needs:/{print job}' "$ci" | tr -d '\n')
+# A job that needs another is skipped with it, unless its condition says otherwise, as these three do.
+needing=$(awk '/^ ? ?[^ #]/{job=$1} /^    ["\047]?needs["\047]? *:/{print job}' "$ci" | tr -d '\n')
 [ "$needing" = "test:pkg:meet:" ] || { echo "a job other than test, pkg and meet needs another: $needing" >&2; exit 1; }
-if awk '/^  pkg:$/{on=1;next} /^  [a-z-]+:$/{on=0} on' "$ci" | grep -E '^ {6,}(- )?if:'; then
-  echo "a pkg step has a condition: pkg would pass the queue without building" >&2
+if section jobs pkg | grep -vxF "$pkg_if" | grep -E "^ {4,}(- )?[\"']?if[\"']? *:"; then
+  echo "a pkg step has a condition: pkg would pass the queue without asking how the tests ended" >&2
   exit 1
 fi
-# The answers reach the conditions unchanged.
-for job in meet pkg; do
-  # shellcheck disable=SC2016
-  if ! grep -qxF "      $job: \${{ steps.diff.outputs.$job }}" "$ci" ||
-    ! grep -qF "echo \"$job=\$(sh scripts/changed.sh \"\$BASE\" $job)\"" "$ci"; then
-    echo "the changes job does not pass on changed.sh's answer for $job" >&2
-    exit 1
-  fi
+# shellcheck disable=SC2016
+for line in '    needs: test' '    runs-on: ubuntu-24.04' '      - run: test "${{ needs.test.result }}" = success'; do
+  grep -qxF "$line" <<<"$(section jobs pkg)" || { echo "pkg does not report the test matrix: $line" >&2; exit 1; }
 done
-if [ "$(grep -c '^    if:' "$ci")" != 5 ]; then
+# The package is built and installed by the macOS test entry, on every run of it: each of these steps,
+# and nothing else about them, is conditioned on that system alone.
+# shellcheck disable=SC2016
+built=$(section jobs test | awk '/^    (  )?- /{on=0} $0 == "      - if: matrix.os == \047macos-15\047"{on=1} on')
+# shellcheck disable=SC2016
+for line in '        run: cargo build --locked -p brain' \
+  '          scripts/build-pkg.sh "$release" 0.0.1 "$RUNNER_TEMP/brain.pkg"' \
+  '          if lsbom "$RUNNER_TEMP/expanded/brain-component.pkg/Bom" | grep -q '"'"'/\._'"'"'; then' \
+  '          installer -pkg "$RUNNER_TEMP/brain.pkg" -target CurrentUserHomeDirectory' \
+  '          grep -q '"'"'added by brain.pkg'"'"' "$HOME/.zprofile"' \
+  '          "$HOME/.local/bin/brain" --version' \
+  '          test "$("$HOME/.local/bin/brain" install-dir)" = "$HOME/Library/Application Support/nz.omit.brain/bin/brain-current"' \
+  '        run: bash scripts/sign-macos.test.sh'; do
+  grep -qxF "$line" <<<"$built" || { echo "the macOS test entry does not run: $line" >&2; exit 1; }
+done
+# Team sync's tests leave their own brain in target/, so the build comes before the packaging.
+if ! awk '/run: cargo build --locked -p brain$/{b=1} /scripts\/build-pkg.sh "\$release"/{exit !b}' <<<"$built"; then
+  echo "brain.pkg is packaged before brain is built again" >&2
+  exit 1
+fi
+if ! awk '/nextest .*--features team-sync( |$)/{t=1; late=late||b} /run: cargo build --locked -p brain$/{b=1} END{exit !(t && b && !late)}' <<<"$(section jobs test)"; then
+  echo "brain is built for the package before team sync's tests replace it" >&2
+  exit 1
+fi
+if { section jobs test; section jobs pkg; } | grep -E "^ +(- )?[\"']?continue-on-error[\"']? *:"; then
+  echo "a failure in test or pkg would not turn its check red" >&2
+  exit 1
+fi
+# The answer reaches the condition unchanged.
+# shellcheck disable=SC2016
+if ! grep -qxF '      meet: ${{ steps.diff.outputs.meet }}' "$ci" ||
+  ! grep -qF 'echo "meet=$(sh scripts/changed.sh "$BASE" meet)"' "$ci"; then
+  echo "the changes job does not pass on changed.sh's answer for meet" >&2
+  exit 1
+fi
+if [ "$(grep -cE "^    [\"']?if[\"']? *:" "$ci")" != 5 ]; then
   echo "a ci job has a job-level condition: skipped on merge_group, its check never reports" >&2
   exit 1
 fi
@@ -115,43 +153,93 @@ for job in test pkg wasm semver scripts repo gitleaks; do
 done
 grep -q 'os: \[macos-15, ubuntu-24.04, windows-2025\]' "$ci" || { echo "the test matrix is not the three required systems" >&2; exit 1; }
 
+# A pull request's macOS and Windows jobs run the team sync pass on the tests the feature adds alone: the
+# rest have just run there without it. Linux, the queue and main run the whole pass, and an event this
+# line does not name runs the whole pass too. Both passes leave out what a pull request cannot reach. brain-repo-rules holds the tests to the name it filters by.
+# shellcheck disable=SC2016
+team_sync='      - run: cargo nextest run -p brain --locked --features team-sync -E "($TESTS)${{ github.event_name == '"'pull_request'"' && matrix.os != '"'ubuntu-24.04'"' && '"' & test(#sync*) | test(/^cli::tests::/)'"' || '"''"' }}"'
+[ "$(section jobs test | grep -F 'cargo nextest run -p brain ')" = "$team_sync" ] \
+  || { echo "the team sync pass is not whole on Linux, in the queue and on main" >&2; exit 1; }
+# shellcheck disable=SC2016
+default_pass='      - run: cargo nextest run --workspace --locked -E "$TESTS"'
+[ "$(section jobs test | grep -cxF "$default_pass")" = 1 ] \
+  || { echo "the default pass does not run the same tests on every system" >&2; exit 1; }
+# Each of those two steps holds its run line and an env block at most: a condition would skip it, and a
+# more indented line would go on with the command.
+if ! section jobs test | awk -v sync="$team_sync" -v pass="$default_pass" '
+  /^ ? ? ? ? ? ?[^ ]/ {on = $0 == sync || $0 == pass; env = 0; steps += on; next}
+  !on || /^ *$/ {next}
+  /^        [^ ]/ {env = /^        env:( |$)/}
+  !env {print; more = 1}
+  END {exit steps != 2 || more}' >&2; then
+  echo "a nextest step of the test job holds more than its run line and an env block" >&2
+  exit 1
+fi
+
+# Nor may an env block, of a step or above it, pick a narrower profile or let a run of no tests pass.
+if grep -E '^[^#]*NEXTEST_(PROFILE|NO_TESTS)' "$ci" >&2; then
+  echo "ci.yml sets a nextest variable that can leave tests out" >&2
+  exit 1
+fi
+
 # The title check needs a pull request's title, so it is that event's alone.
 grep -q "if: github.event_name == 'pull_request'" "$ci" || { echo "the title check is not held to pull_request" >&2; exit 1; }
 
 # A bare `push:` runs the whole matrix a second time for every commit on a pull request's branch
 # and for the queue's own branch; the pull_request and merge_group runs already cover them.
-grep -qx '    branches: \[main\]' <<<"$(awk '/^  push:$/{getline; print}' "$ci")" \
+grep -qx '    branches: \[main\]' <<<"$(section on push)" \
   || { echo "ci.yml runs on push to any branch, not main alone" >&2; exit 1; }
 # The rule itself: each planted way to lose a required check in the queue is refused.
 if [ -z "${CI_YML:-}" ]; then
   planted=$(mktemp)
   trap 'rm -f "$planted"' EXIT
   # A job's section longer than a pipe holds still passes: no check may stop reading early.
-  awk '{print} /^        exclude: /{for (i = 0; i < 3000; i++) print "        # a line that makes the section long"}' "$ci" >"$planted"
+  awk '{print} /^    steps:$/{for (i = 0; i < 3000; i++) print "      - name: a line that makes the section long"}' "$ci" >"$planted"
   CI_YML="$planted" bash scripts/ci-queue.test.sh >/dev/null || { echo "a long job section fails the check" >&2; exit 1; }
+  awk '{print} /run: bash scripts\/sign-macos.test.sh$/{for (i = 0; i < 3000; i++) print "      - name: a line that makes the section long"}' "$ci" >"$planted"
+  CI_YML="$planted" bash scripts/ci-queue.test.sh >/dev/null || { echo "a job section that goes on after the package fails the check" >&2; exit 1; }
   # shellcheck disable=SC2016  # sed programs naming the workflow's own $BASE
-  for skips in "s/(github.event_name != 'pull_request' || needs.changes.outputs.pkg != 'false')/needs.changes.outputs.pkg == 'true'/" \
-    "s/github.event_name != 'pull_request'/github.event_name == 'push'/" \
+  for skips in 's/^    needs: test$/    needs: wasm/' \
+    's/^        name: Build, check and install brain.pkg$/&\
+        continue-on-error: true/' \
+    's/^    needs: test$/&\
+    continue-on-error: true/' \
+    '/^          "$HOME\/.local\/bin\/brain" --version$/d' \
+    's/^          test "$("$HOME.*install-dir.*$/          true/' \
+    '/^    needs: test$/,/runs-on/s/runs-on: ubuntu-24.04/runs-on: macos-15/' \
+    '/run: cargo build --locked -p brain$/d' \
+    '/^      - run: cargo nextest run -p brain --locked --features team-sync /d' \
+    's/= success$/!= failure/' \
+    '/scripts\/build-pkg.sh/d' \
+    "s/^      - if: matrix.os == 'macos-15'\$/      - if: matrix.os == 'macos-15' \&\& github.event_name == 'pull_request'/" \
     's/^  wasm:$/  wasm:\
     needs: meet/' \
-    's/^      - run: cargo build --locked -p brain$/      - if: github.event_name == '"'"'pull_request'"'"'\
+    's/^        run: bash scripts\/sign-macos.test.sh$/    - if: false\
+&/' \
+    '/^        run: cargo build --locked -p brain$/d; s/^        run: bash scripts\/sign-macos.test.sh$/&\
         run: cargo build --locked -p brain/' \
-    's/^      pkg: .*/      pkg: false/' \
+    's/^        run: bash scripts\/sign-macos.test.sh$/&\
+      - run: cargo nextest run -p brain --locked --features team-sync/' \
+    '/^      - run: .*--features team-sync /{h;d;}; /^        run: bash scripts\/sign-macos.test.sh$/{p;x;}' \
+    '/^          if lsbom /d' \
+    '/^          grep -q .added by brain.pkg. /d' \
+    's/^      meet: .*/      meet: false/' \
     's/^    if: ${{ !cancelled() }}$/    if: ${{ success() }}/' \
     "s/github.event_name == 'pull_request' \&\& needs.scope/github.event_name != 'push' \&\& needs.scope/" \
     "s/|| 'all()' }}/|| 'none()' }}/" \
     's/changed.sh HEAD^1 test/changed.sh HEAD test/' \
+    's/-E "($TESTS)/-E "(none())/' \
     's/^      - run: cargo nextest run --workspace .*/&\
         env: {TESTS: none()}/' \
-    's/--features team-sync -E "$TESTS"/--features team-sync -E "none()"/' \
-    's/changed.sh "$BASE" pkg/changed.sh "$BASE" meet/' \
+    's/changed.sh "$BASE" meet/changed.sh "$BASE" pkg/' \
     's/, ready_for_review\]/]/' \
     '/^        exclude: /d' \
     's/{"os":"macos-15"},//' \
     's/{"os":"windows-2025"}/{"os":"ubuntu-24.04"}/' \
     "s/github.event.pull_request.draft \&\& '/github.event.pull_request.merged \&\& '/" \
     's/!github.event.pull_request.draft \&\& needs.changes.outputs.meet/needs.changes.outputs.meet/' \
-    's/!github.event.pull_request.draft \&\& (/(/' \
+    's/^    if: ${{ always() \&\& !github.event.pull_request.draft }}$/    if: ${{ !cancelled() \&\& !github.event.pull_request.draft }}/' \
+    's/^    if: ${{ always() \&\& !github.event.pull_request.draft }}$/    if: ${{ always() }}/' \
     '/^    if: ${{ !github.event.pull_request.draft }}$/d' \
     's/^  wasm:$/  extra:\
     runs-on: macos-15\
@@ -162,11 +250,62 @@ if [ -z "${CI_YML:-}" ]; then
     's/^        os: \[macos-15, ubuntu-24.04, windows-2025\]$/        os: [macos-15, ubuntu-24.04, windows-2025, macos-26]/' \
     's/^        exclude: .*/&\
         include: [{os: macos-15}]/' \
+    's/^        exclude: .*/&\
+        "include": [{os: macos-15}]/' \
+    's/^        exclude: .*/&\
+        '"'"'include'"'"' : [{os: macos-15}]/' \
+    's/^        exclude: .*/&\
+    container: macos-26/' \
     '/^    types: /{h;d;}; /^  merge_group:$/{p;x;}' \
     's/^  wasm:$/  extra: # a comment\
     runs-on: macos-15\
   wasm:/' \
     's/^  wasm:$/  extra: {runs-on: macos-15, steps: []}\
+  wasm:/' \
+    "/team-sync /s/event_name == 'pull_request'/event_name != 'push'/" \
+    "/team-sync /s/event_name == 'pull_request' \&\& //" \
+    "/team-sync /s/matrix.os != 'ubuntu-24.04' \&\& //" \
+    '/team-sync /s/#sync\*/#none*/' \
+    's/^      - run: cargo nextest run --workspace --locked -E "$TESTS"$/& \& test(#sync*)/' \
+    "s/^      - run: cargo nextest run --workspace --locked -E \"\$TESTS\"\$/&\\
+        if: matrix.os == 'ubuntu-24.04'/" \
+    's/^      - run: cargo nextest run --workspace --locked -E "$TESTS"$/&\
+          -E "test(#sync*)"/' \
+    "s/^      - run: cargo nextest run -p brain --locked --features team-sync .*/&\\
+        if: matrix.os == 'ubuntu-24.04'/" \
+    's/^      - run: cargo nextest run -p brain --locked --features team-sync .*/&\
+          -E "test(#sync*)"/' \
+    's/^      - run: cargo nextest run -p brain --locked --features team-sync .*/&\
+      - run: cargo nextest run -p brain --locked/' \
+    "s/^      - run: cargo nextest run -p brain --locked --features team-sync .*/&\\
+        env:\\
+          A: b\\
+        \"if\": github.event_name == 'pull_request'/" \
+    's/^      - run: cargo nextest run --workspace --locked -E "$TESTS"$/&\
+        env:\
+          NEXTEST_PROFILE: narrow/' \
+    's/^      - run: cargo nextest run -p brain --locked --features team-sync .*/&\
+        env:\
+          NEXTEST_NO_TESTS: pass/' \
+    's/^    if: .*outputs.meet != .*/  extra_2:\
+&/' \
+    '/^  meet:$/{n;d;}; s/^  wasm:$/  extra_2:\
+    needs: changes\
+  wasm:/' \
+    's/^    runs-on: ${{ matrix.os }}$/    runs-on: macos-15/' \
+    's/^      - run: test "/    - if: false\
+      run: test "/' \
+    's/^      - run: test "/      - "if": false\
+        run: test "/' \
+    's/^  wasm:$/  extra:\
+    runs-on: macOS-latest\
+  wasm:/' \
+    's/^  wasm:$/  wasm:\
+    "if": false/' \
+    's/^  wasm:$/  wasm:\
+    "needs": meet/' \
+    's/^    branches: \[main\]$/    branches: ["**"]/; s/^  wasm:$/  push:\
+    branches: [main]\
   wasm:/'; do
     sed "$skips" "$ci" >"$planted"
     ! cmp -s "$ci" "$planted" || { echo "nothing to plant on: $skips" >&2; exit 1; }
@@ -174,6 +313,43 @@ if [ -z "${CI_YML:-}" ]; then
       echo "a planted fault passes: $skips" >&2
       exit 1
     fi
+  done
+  # And an edit that loses no check is let through.
+  # shellcheck disable=SC2016  # a sed program on the last line
+  for keeps in 's/^  changes:$/  extra_2:\
+    runs-on: ubuntu-24.04\
+    steps:\
+      - if: always()\
+        run: true\
+  changes:/' \
+    's/^  wasm:$/  extra:\
+    runs-on: ubuntu-24.04\
+    steps:\
+    - run: echo macos-15\
+  wasm:/' \
+    's/^    runs-on: ubuntu-24.04$/& # not macos-15/' \
+    '$s/$/\
+defaults:\
+  run:\
+    working-directory: macos-15/' \
+    's/^  push:$/&\
+    # main alone/' \
+    's/^      - run: cargo nextest run .*/&\
+        # why\
+        env:\
+          NEXTEST_TEST_THREADS: 8/' \
+    's/^      - run: cargo nextest run --workspace --locked -E "$TESTS"$/& # every system/' \
+    's/^jobs:$/jobs: # all/' \
+    's/^      - run: cargo nextest run -p brain .*/&\
+      # cargo nextest run -p brain runs once more in the queue/' \
+    's/^jobs:$/# test alone runs cargo nextest run -p brain twice\
+&/' \
+    's/^  wasm:$/  macos-15-lint:\
+    runs-on: ubuntu-24.04\
+  wasm:/'; do
+    sed "$keeps" "$ci" >"$planted"
+    ! cmp -s "$ci" "$planted" || { echo "nothing to plant on: $keeps" >&2; exit 1; }
+    CI_YML="$planted" bash scripts/ci-queue.test.sh >/dev/null || { echo "a harmless edit fails: $keeps" >&2; exit 1; }
   done
 fi
 echo ok

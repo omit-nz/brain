@@ -97,7 +97,7 @@ pub(crate) fn newest_first(hits: &mut [Hit]) {
 }
 
 /// One note as far as a declaration can name it.
-pub(crate) struct Named {
+pub struct Named {
     pub path: String,
     pub id: Option<String>,
     pub said: Option<Date>,
@@ -111,10 +111,11 @@ pub(crate) struct Named {
 }
 
 impl Named {
-    /// When the note was written, then its v7 id for two of one millisecond. brain's id says when
-    /// it was minted, which a copy or a move leaves alone (an import mints one as it copies); a
-    /// note without one has its file's time.
-    fn written(&self) -> (i64, Option<uuid::Uuid>) {
+    /// The second the note was written, then the millisecond, then its v7 id for two of one
+    /// millisecond. brain's id says when it was minted, which a copy or a move leaves alone (an
+    /// import mints one as it copies); a note without one has its file's time. A room post's file
+    /// name gives its second instead: one held for a time has its id from when it was held.
+    fn written(&self) -> (i64, i64, Option<uuid::Uuid>) {
         let minted = self
             .id
             .as_deref()
@@ -125,7 +126,14 @@ impl Named {
                 let ms = secs as i64 * 1_000 + i64::from(nanos) / 1_000_000;
                 Some((ms, Some(id)))
             });
-        minted.unwrap_or((self.file_ns / 1_000_000, None))
+        let (ms, id) = minted.unwrap_or((self.file_ns / 1_000_000, None));
+        let path = Path::new(&self.path);
+        let posted = path
+            .file_name()
+            .filter(|_| brain_note::is_post(path))
+            .and_then(|file| brain_note::posted_at(&file.to_string_lossy()))
+            .map(|at| at.as_second());
+        (posted.unwrap_or(ms.div_euclid(1_000)), ms, id)
     }
 }
 
@@ -140,7 +148,12 @@ pub(crate) fn stem(path: &str) -> String {
 /// A name as notes are matched by it: lowercased, with the final sigma written as the plain one,
 /// since a name typed either way means the same note.
 fn fold(name: &str) -> String {
-    name.to_lowercase().replace('ς', "σ")
+    plain_sigma(&name.to_lowercase())
+}
+
+/// `lowered` with the final sigma written as the plain one.
+pub(crate) fn plain_sigma(lowered: &str) -> String {
+    lowered.replace('ς', "σ")
 }
 
 /// What a line of `supersedes` may name, the line itself first and then the link inside it: `[[x]]`,
@@ -248,14 +261,14 @@ fn declarations(notes: &[Named]) -> HashMap<(usize, usize), bool> {
 }
 
 /// Of one day's notes the later written wins, then by path.
-fn rank(n: &Named) -> (Option<Date>, (i64, Option<uuid::Uuid>), &str) {
+fn rank(n: &Named) -> (Option<Date>, (i64, i64, Option<uuid::Uuid>), &str) {
     (n.said, n.written(), &n.path)
 }
 
 /// Which note each overtaken note is overtaken by, by path: the newest of those that declare it.
 /// Names are resolved over every note, so they mean the same in each view, and a mark stands only
 /// when the view holds both its notes.
-pub(crate) fn overtakers(notes: &[Named]) -> HashMap<&str, &str> {
+pub fn overtakers(notes: &[Named]) -> HashMap<&str, &str> {
     let declared = declarations(notes);
     let mut marks: HashMap<usize, usize> = HashMap::new();
     for &(over, target) in declared.keys() {
