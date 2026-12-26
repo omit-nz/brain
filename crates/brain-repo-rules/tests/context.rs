@@ -24,7 +24,8 @@ const KEPT: [&str; 2] = [
 /// bridge in `brain`, 22 Dec; `scrub::in_every_target` in `brain-index`, `brain-hours`
 /// and `brain-reflex`, 22 Dec; `upgrade::ready` and `Index::open` in `brain-serve`, 22 Dec; the
 /// secret rules a session's turn is left out by, in `brain-note`, 23 Dec; `is_room_copy` in
-/// `brain-note`, the `room_shown` and `slips` tables in `brain-index`, 23 Dec). A session in any of
+/// `brain-note`, the `room_shown` and `slips` tables in `brain-index`, 23 Dec; `db::open_made` and
+/// `scrub::in_every_target` in `brain-money`, 25 Dec). A session in any of
 /// those crates must load the process.
 const SPANNING: [(&str, &[&str]); 8] = [
     (
@@ -33,6 +34,7 @@ const SPANNING: [(&str, &[&str]); 8] = [
             "brain-index",
             "brain",
             "brain-hours",
+            "brain-money",
             "brain-sync",
             "brain-reflex",
             "brain-serve",
@@ -40,7 +42,13 @@ const SPANNING: [(&str, &[&str]); 8] = [
     ),
     (
         "What a person takes back",
-        &["brain-index", "brain", "brain-hours", "brain-reflex"],
+        &[
+            "brain-index",
+            "brain",
+            "brain-hours",
+            "brain-money",
+            "brain-reflex",
+        ],
     ),
     (
         "`brain-hours` holds the client directory",
