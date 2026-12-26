@@ -35,6 +35,8 @@ sha2 = { workspace = true, optional = true }
 # entitlement is missing). brain is signed with a Developer ID and no entitlements, so a keychain
 # item's access list trusts the signed brain that wrote it.
 apple-native-keyring-store = { version = "1.0.3", features = ["keychain"], optional = true }
+# The account's own home folder from the user database, which `std` gives only where `HOME` is unset.
+nix = { version = "0.32", features = ["user"] }
 # What the screen probe asks macOS: the app in front, the accessibility tree, idle and the lock.
 # Each crate with only the features the probe calls.
 objc2 = "0.6"

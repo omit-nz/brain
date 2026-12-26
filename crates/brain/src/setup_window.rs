@@ -20,6 +20,7 @@ use brain_platform::dirs::Dirs;
 use brain_platform::fs::{Lock, Privacy, write_atomic};
 
 use crate::config::Config;
+use crate::mcp::updating_refused;
 
 const TITLE: &str = "brain";
 const YES: &str = "Set up brain";
@@ -106,6 +107,10 @@ fn said(dirs: &Dirs, desktop: bool) -> Option<String> {
     }
     let config = Config::find(dirs).ok()?;
     if let Some(said) = outcome_for(&outcome, config.as_ref()) {
+        // The window's process has no log, so this server asks again and keeps why in its own.
+        if config.is_some() && !crate::daemon::running(dirs) {
+            updating_refused();
+        }
         return Some(said);
     }
     if config.is_some() {
@@ -234,9 +239,13 @@ pub fn run(dirs: &Dirs) -> anyhow::Result<()> {
 
 /// What came of the windows: the notes folder it speaks of, if any, and what to say.
 fn ask_and_set_up(dirs: &Dirs, name: &str, folder: &Path, state: &Path) -> (String, String) {
+    let runs = if updating_refused().is_some() {
+        ""
+    } else {
+        ", and runs in the background from then on"
+    };
     let text = format!(
-        "brain will be set up for {name}, with its notes folder at {}, and runs in the \
-         background from then on.",
+        "brain will be set up for {name}, with its notes folder at {}{runs}.",
         folder.display()
     );
     match dialog::ask(&Ask::Confirm {
@@ -296,6 +305,14 @@ fn ask_and_set_up(dirs: &Dirs, name: &str, folder: &Path, state: &Path) -> (Stri
         }
     }
     let counted = format!("Usage counts are {usage}.");
+    // Where `brain start` is refused no daemon can come, so none is waited for or offered. One run
+    // by hand is answered as any other.
+    if !crate::daemon::running(dirs)
+        && let Some(refused) = updating_refused()
+    {
+        let said = format!("brain is set up for {name}. {counted} {refused}");
+        return (folder, said);
+    }
     let status = settled();
     let said = match running_and_built(&status) {
         (true, true) => {

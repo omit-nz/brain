@@ -608,6 +608,87 @@ fn a_daemon_that_did_not_start_names_no_command() {
     assert_eq!(w.opened(), "");
 }
 
+/// Where `brain start` would be refused no daemon can come, so `brain status` is never asked for
+/// one: its gate, which it renames as it gets there, stays as it was. The window promises none.
+/// Three refusals: a home folder that is not the account's own, a login item of another brain,
+/// and one that cannot be read, which nothing says is another brain's.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_brain_that_may_not_change_the_daemon_neither_waits_nor_offers() {
+    const NOT_OURS: &str = "The background updating on this computer is not this brain's to turn \
+                            on, so it was left as it is.";
+    const NOT_FROM_HERE: &str = "brain could not turn its background updating on from here.";
+    let account = tempfile::tempdir().unwrap();
+    for (item, why, logged) in [
+        ("none", NOT_FROM_HERE, "and this account's home folder is "),
+        ("theirs", NOT_OURS, "belongs to another brain"),
+        ("unreadable", NOT_FROM_HERE, "nz.omit.brain.plist: "),
+    ] {
+        let h = Home::new();
+        let w = Windows::new(0, 1, "");
+        let gate = w.dir.path().join("status");
+        fs::write(&gate, "").unwrap();
+        let mut more = vec![("BRAIN_TEST_STATUS_MARK_GATE", gate.to_str().unwrap())];
+        let agents = h.user.path().join("Library/LaunchAgents");
+        let agent = agents.join("nz.omit.brain.plist");
+        fs::create_dir_all(&agents).unwrap();
+        match item {
+            "none" => more.push(("BRAIN_TEST_ACCOUNT_HOME", account.path().to_str().unwrap())),
+            "theirs" => fs::write(&agent, "theirs").unwrap(),
+            _ => fs::create_dir(&agent).unwrap(),
+        }
+        let mut m = w.server_on(&h, "claude-desktop", "30000", &more);
+        m.text("setup", json!({}));
+        let started = Instant::now();
+        while w.temp("brain-setup-window.outcome").is_none() {
+            assert!(gate.exists(), "it waits for a daemon that cannot start");
+            assert!(started.elapsed() < Duration::from_secs(120));
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let (said, failed) = outcome_marked(&mut m);
+        assert!(gate.exists());
+        assert!(!failed, "{said}");
+        assert_eq!(
+            said,
+            format!(
+                "brain is set up for Test Person. Usage counts are off. {why} Say so in plain \
+                 words, do not start it yourself, give no command, and do not try again to turn \
+                 it on unless they ask for it."
+            )
+        );
+        assert_eq!(w.opened(), "");
+        assert_eq!(
+            w.shown()[0],
+            format!(
+                "brain will be set up for Test Person, with its notes folder at {}.",
+                h.user.path().join("brain").display()
+            )
+        );
+        let log = fs::read_to_string(h.home.path().join("mcp.err")).unwrap();
+        assert_eq!(log.matches(logged).count(), 1, "{log}");
+    }
+}
+
+/// A daemon run by hand in such a brain is one like any other: the index is what is left to say.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_daemon_run_by_hand_is_found_where_none_may_be_started() {
+    use brain_index::files::{DAEMON_LOCK, WRITER_LOCK};
+    use brain_platform::fs::Lock;
+    let account = tempfile::tempdir().unwrap();
+    let h = crate::mcp::indexed(&[("a.md", "orchard pruning plan\n")]);
+    fs::remove_file(h.home.path().join("config/config.toml")).unwrap();
+    let data = h.home.path().join("data");
+    let _writer = Lock::acquire(&data.join(WRITER_LOCK)).unwrap();
+    let _daemon = Lock::acquire(&data.join(DAEMON_LOCK)).unwrap();
+    let w = Windows::new(0, 1, "");
+    let more = [("BRAIN_TEST_ACCOUNT_HOME", account.path().to_str().unwrap())];
+    let mut m = w.server_on(&h, "claude-desktop", "0", &more);
+    m.text("setup", json!({}));
+    let said = outcome(&mut m);
+    assert!(said.contains("its background updating runs"), "{said}");
+}
+
 #[test]
 fn an_unusable_name_is_not_shown() {
     let bad = "Test\u{202e}Person";
@@ -1066,7 +1147,10 @@ fn a_home_behind_a_link_still_hears_the_outcome() {
         &h,
         "claude-desktop",
         "1000",
-        &[("HOME", link.to_str().unwrap())],
+        &[
+            ("HOME", link.to_str().unwrap()),
+            ("BRAIN_TEST_ACCOUNT_HOME", link.to_str().unwrap()),
+        ],
     );
     assert!(m.text("setup", json!({})).0.starts_with(OPENED));
     let said = outcome(&mut m);

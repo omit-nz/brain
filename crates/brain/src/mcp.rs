@@ -173,6 +173,19 @@ fn left_stopped(dirs: &Dirs, what: &str) -> String {
     let installed = update::install_dir(&dirs.bin)
         .join(update::exe_name())
         .is_file();
+    // Nor where `cli::start` would refuse to change the daemon, which an install would not mend.
+    // A yes is still worth a call to an installed brain there: it brings brain's record up to date
+    // before it is refused.
+    if updating_refused().is_some() {
+        let ask = if installed {
+            " If they ask for it back, call turn_updating_on with agreed true."
+        } else {
+            ""
+        };
+        return format!(
+            "{what} brain cannot turn it back on from here: do not offer to, do not start it yourself, and give no command.{ask}"
+        );
+    }
     if !service::SUPPORTED || !installed {
         let how = if service::SUPPORTED {
             service::HOW_TO_INSTALL
@@ -192,6 +205,42 @@ fn left_stopped(dirs: &Dirs, what: &str) -> String {
         "{what} Do not start it yourself, and give no command. Ask the person once, in plain words, whether brain should turn it back on: on their yes call turn_updating_on with agreed true, on their no call it with agreed false, and do not ask again."
     )
 }
+
+/// What to say where `cli::start` would refuse to change the daemon; `None` where it would not,
+/// and where no system service runs it. Why goes to the log alone, and not twice in a row.
+pub(crate) fn updating_refused() -> Option<String> {
+    static LOGGED: Mutex<String> = Mutex::new(String::new());
+    if !service::SUPPORTED {
+        return None;
+    }
+    let asked = crate::cli::launchctl().and_then(|agent| Ok(agent.check_owner()?));
+    let e = asked.err()?;
+    let why = format!("brain: updating cannot be turned on from here: {e:#}");
+    let mut logged = LOGGED.lock().unwrap_or_else(PoisonError::into_inner);
+    if *logged != why {
+        eprintln!("{}", terminal(&why));
+        *logged = why;
+    }
+    Some(not_turned_on(&e))
+}
+
+/// What to say of a daemon that `e` kept from being turned on, with no file, home folder or
+/// command.
+fn not_turned_on(e: &anyhow::Error) -> String {
+    let what = if e.downcast_ref().is_some_and(service::is_another_brains) {
+        "The background updating on this computer is not this brain's to turn on, so it was left as it is."
+    } else {
+        "brain could not turn its background updating on from here."
+    };
+    format!(
+        "{what} Say so in plain words, do not start it yourself, give no command, and do not try again to turn it on unless they ask for it."
+    )
+}
+
+/// After `not_turned_on`, where a search can answer: `cli::start` brings the record up to this
+/// release before it asks for the daemon.
+const SEARCH_AGAIN: &str =
+    " A search can be asked again: it answers from what brain last recorded of their notes.";
 const GAP: &str = "Nothing in your brain answers this yet; it is logged as a gap.";
 const MAX_QUERY: usize = 2_000;
 /// In bytes, about 8,000 tokens: the most one tool reply holds, so none can flood a session.
@@ -1956,9 +2005,13 @@ impl Server {
             // here is not at one.
             crate::cli::start(&s.dirs).map_err(|e| {
                 eprintln!("{}", terminal(&format!("brain: turn_updating_on failed: {e:#}")));
-                anyhow::anyhow!(
-                    "brain could not turn its background updating on from here. Say so in plain words, give no command, and do not try again."
-                )
+                // Not while another writer has yet to make the record, nor over an index of
+                // another folder, so what a search opens is opened.
+                let answers = Config::load(&s.dirs)
+                    .and_then(|config| s.index_of(&Vault::open(&config.vault)?))
+                    .is_ok();
+                let again = if answers { SEARCH_AGAIN } else { "" };
+                anyhow::anyhow!("{}{again}", not_turned_on(&e))
             })?;
             Ok("brain's background updating is running and starts at every login.".into())
         })
