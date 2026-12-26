@@ -49,18 +49,22 @@ const BANNED_DEPLOYED: &[&str] = &["openssl-sys", "openssl-src", "libsqlite3-sys
 /// Every crate `brain-relay` builds or tests with in the workspace at `dir`, on any target and
 /// with every feature.
 fn linked(dir: &Path, how: &str) -> Vec<String> {
-    tree(dir, &[how, "--all-features", "-e", "normal,build,dev"])
+    tree(
+        dir,
+        "brain-relay",
+        &[how, "--all-features", "-e", "normal,build,dev"],
+    )
 }
 
 /// Every crate of the relay as it is deployed: its default features and no test dependency.
 fn deployed(dir: &Path, how: &str) -> Vec<String> {
-    tree(dir, &[how, "-e", "normal,build"])
+    tree(dir, "brain-relay", &[how, "-e", "normal,build"])
 }
 
-fn tree(dir: &Path, how: &[&str]) -> Vec<String> {
+fn tree(dir: &Path, krate: &str, how: &[&str]) -> Vec<String> {
     let out = Command::new(env!("CARGO"))
         .current_dir(dir)
-        .args(["tree", "-p", "brain-relay", "--target", "all"])
+        .args(["tree", "-p", krate, "--target", "all"])
         .args(how)
         .args(["--prefix", "none", "--format", "{p}"])
         .output()
@@ -76,7 +80,7 @@ fn tree(dir: &Path, how: &[&str]) -> Vec<String> {
         .filter_map(|line| line.split_whitespace().next())
         .map(str::to_owned)
         .collect();
-    assert!(names.iter().any(|name| name == "brain-relay"), "{names:?}");
+    assert!(names.iter().any(|name| name == krate), "{names:?}");
     names
 }
 
@@ -148,6 +152,27 @@ fn the_deployed_relay_links_no_c_cipher() {
     assert_eq!(named(&names, BANNED_DEPLOYED), Vec::<&str>::new());
     // The tests do link one, so this list is not read from a tree that could never show it.
     assert!(!named(&linked(&root(), "--locked"), BANNED_DEPLOYED).is_empty());
+
+    let direct = "chacha20poly1305 = { path = \"../chacha20poly1305\" }\n";
+    for (table, found) in [
+        ("dependencies", 1),
+        ("build-dependencies", 1),
+        ("dev-dependencies", 0),
+    ] {
+        let dir = planted(&format!("[{table}]\n{direct}"));
+        let names = deployed(dir.path(), "--offline");
+        assert_eq!(banned(&names).len(), found, "{table}");
+    }
+}
+
+/// What a person installs holds no team sync until the review of its cryptography is recorded.
+#[test]
+fn the_default_build_has_no_team_sync() {
+    let sync = ["brain-seal", "brain-sync"];
+    let default = tree(&root(), "brain", &["--locked", "-e", "normal,build"]);
+    assert_eq!(named(&default, &sync), Vec::<&str>::new());
+    let on = ["--locked", "-e", "normal,build", "-F", "team-sync"];
+    assert_eq!(named(&tree(&root(), "brain", &on), &sync), sync);
 }
 
 fn rust_files(dir: &Path, out: &mut Vec<(PathBuf, String)>) {
@@ -162,15 +187,24 @@ fn rust_files(dir: &Path, out: &mut Vec<(PathBuf, String)>) {
     }
 }
 
-/// Also the names a Worker would reach the runtime's own ciphers by, which link no crate.
-const OPENING: &[&str] = &["decrypt", "crypto.subtle", "unwrapkey", "derivebits"];
+/// Also the names a Worker would reach the runtime's own ciphers by, which link no crate, in any
+/// case and with or without an underscore.
+const OPENING: &[&str] = &[
+    "decrypt",
+    "subtlecrypto",
+    "unwrapkey",
+    "derivebits",
+    "derivekey",
+];
 
 fn naming_decrypt(files: &[(PathBuf, String)]) -> Vec<String> {
     files
         .iter()
         .filter(|(_, text)| {
-            let text = text.to_lowercase();
-            OPENING.iter().any(|name| text.contains(name))
+            let text = text.to_lowercase().replace('_', "");
+            // `crypto.subtle`, `crypto()?.subtle()` and `["crypto", "subtle"]` are one name.
+            let letters: String = text.chars().filter(char::is_ascii_alphabetic).collect();
+            letters.contains("cryptosubtle") || OPENING.iter().any(|name| text.contains(name))
         })
         .map(|(path, _)| path.display().to_string())
         .collect()
@@ -186,6 +220,15 @@ fn neither_the_relay_nor_the_wire_names_a_decryption() {
     assert_eq!(naming_decrypt(&files), Vec::<String>::new());
     let planted = [(PathBuf::from("a.rs"), "fn Decrypt() {}".to_string())];
     assert_eq!(naming_decrypt(&planted).len(), 1);
-    let bound = "#[wasm_bindgen(js_namespace = crypto.subtle)]".to_string();
-    assert_eq!(naming_decrypt(&[(PathBuf::from("b.rs"), bound)]).len(), 1);
+    for bound in [
+        "#[wasm_bindgen(js_namespace = crypto.subtle)]",
+        "#[wasm_bindgen(js_namespace = [\"crypto\", \"subtle\"])]",
+        "scope.crypto()?.subtle()",
+        "use web_sys::SubtleCrypto;",
+        "subtle.unwrap_key()",
+        "subtle.derive_key()",
+    ] {
+        let file = [(PathBuf::from("b.rs"), bound.to_string())];
+        assert_eq!(naming_decrypt(&file).len(), 1, "{bound}");
+    }
 }

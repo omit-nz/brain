@@ -1,4 +1,4 @@
-//! What a removed computer reports, and the relay's own record of each removal (Task 14).
+//! What a removed computer reports, and the relay's own record of each removal.
 
 use brain_relay::What;
 use brain_wire::{MOST_RECEIPT_BYTES, Method, ReceiptBody, Receipts, Right, Wire};

@@ -36,7 +36,7 @@ Why not all of #409 at once: it is about 28,000 lines and nobody can read that i
 ## Global Constraints
 
 - The `team-sync` feature stays off by default. Guard: test: `the_default_build_has_no_team_sync`
-- The relay links nothing that decrypts. Guard: test: `the_relay_never_links_a_decryptor`
+- The relay links nothing that decrypts. Guard: tests: `the_relay_never_links_a_decryptor`, `the_deployed_relay_links_no_c_cipher`
 - One pull request is open at a time, and the next opens after the last is on main. No mechanical guard here: it is the lane's rule.
 - Each pull request names the older ones whose work it holds. An older one is closed only when all its work is on main, and only on the maintainer's yes.
 - No client uses team sync before the outside read of its cryptography. Guard: the feature flag above.
@@ -64,7 +64,7 @@ Every task runs the same steps:
 
 ### Task 1: The relay checks and stores
 
-**Files:** `crates/brain-relay/` without `src/join.rs`, receipts and removal; `feat/sync-relay-carry:crates/brain-repo-rules/tests/relay.rs`. About 1,300 lines of source and 2,100 of tests.
+**Files:** `crates/brain-relay/` without `src/join.rs`; `feat/sync-relay-carry:crates/brain-repo-rules/tests/relay.rs`. About 1,700 lines of source and 2,300 of tests.
 
 **Fix:** the guard against decryptors passes while the tests link OpenSSL through `rusqlite`. The guard asks about the build that is deployed, and says so.
 

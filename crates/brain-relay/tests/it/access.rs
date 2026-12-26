@@ -25,7 +25,7 @@ fn an_admin_reads_the_access_list_as_it_stands() {
 }
 
 #[test]
-fn an_unsigned_or_unlisted_request_reads_nothing() {
+fn the_access_list_is_read_by_an_admin_alone() {
     let log = Log::new(FOLDER);
     log.seed(&[listed(1, Right::Admin), listed(2, Right::Write)]);
     for n in [2, 9] {
@@ -50,7 +50,16 @@ fn every_route_refuses_the_unsigned_and_the_unlisted() {
         (What::GetRemoved, Method::Get, "/removed"),
         (What::Socket, Method::Get, "/socket"),
         (What::GetJoinList, Method::Get, "/join"),
+        (What::PostJoin, Method::Post, "/join"),
+        (What::PostRecovery, Method::Post, "/recovery"),
         (What::GetRecovery, Method::Get, "/recovery"),
+        (What::GetJoin(1), Method::Get, "/join/1"),
+        (What::PostChallenge(1), Method::Post, "/join/1/challenge"),
+        (What::PostReveal(1), Method::Post, "/join/1/reveal"),
+        (What::PostWelcome(1), Method::Post, "/join/1/welcome"),
+        (What::PostDone(1), Method::Post, "/join/1/done"),
+        (What::PostRefuse(1), Method::Post, "/join/1/refuse"),
+        (What::HoldJoin(1), Method::Post, "/join/1/hold"),
     ] {
         let mut req = log.request(9, method, tail, Vec::new());
         let then = log.serve(what, &req).unwrap();
@@ -71,6 +80,13 @@ fn joining_and_recovery_are_refused_to_an_admin_until_they_are_written() {
         (What::GetJoinList, Method::Get, "/join"),
         (What::PostRecovery, Method::Post, "/recovery"),
         (What::GetRecovery, Method::Get, "/recovery"),
+        (What::GetJoin(1), Method::Get, "/join/1"),
+        (What::PostChallenge(1), Method::Post, "/join/1/challenge"),
+        (What::PostReveal(1), Method::Post, "/join/1/reveal"),
+        (What::PostWelcome(1), Method::Post, "/join/1/welcome"),
+        (What::PostDone(1), Method::Post, "/join/1/done"),
+        (What::PostRefuse(1), Method::Post, "/join/1/refuse"),
+        (What::HoldJoin(1), Method::Post, "/join/1/hold"),
     ] {
         let then = log.call(1, what, method, tail, Vec::new());
         assert_eq!(status(&then), 403, "{tail}");
@@ -162,7 +178,10 @@ fn a_replayed_nonce_is_refused_and_old_ones_are_cleared() {
     log.now = NOW;
     assert_eq!(status(&log.serve(What::GetAccess, &ahead).unwrap()), 200);
     log.now = NOW + 120_000;
-    assert_eq!(status(&log.serve(What::GetAccess, &ahead).unwrap()), 401);
+    let again = log.serve(What::GetAccess, &ahead).unwrap();
+    assert_eq!(status(&again), 401);
+    // For the nonce: its time is still taken.
+    assert_eq!(Code::from_bytes(&body(again)).unwrap(), Code::Bad);
     // Past that, it is cleared.
     log.now = NOW + 120_001;
     assert_eq!(ask(&log, 1), 200);

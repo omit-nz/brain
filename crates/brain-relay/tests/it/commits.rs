@@ -1,9 +1,9 @@
 //! `POST /entries` and the access list it carries.
 
 use brain_relay::What;
-use brain_wire::{Commit, Conflicted, Listed, Method, Right, SIGNATURE_HEADER, Wire};
+use brain_wire::{Commit, Conflicted, Listed, MOST_KEYS, Method, Right, SIGNATURE_HEADER, Wire};
 
-use crate::support::{FOLDER, Log, NOW, ORG, body, key, listed, public, status, write};
+use crate::support::{FOLDER, Log, NOW, ORG, body, key, listed, status, write};
 
 #[test]
 fn the_first_commit_makes_the_log_and_its_signer_the_admin() {
@@ -30,6 +30,9 @@ fn a_first_commit_without_a_current_owners_proof_is_refused() {
     log.team_admin = false;
     let mine = Some(write(0, 1, &[listed(1, Right::Admin)]));
     assert_eq!(log.commit(1, log.entries(1, 1, 1), mine), 403);
+    // Nor does a body that does not read tell it that there is no such log.
+    let then = log.call(1, What::PostEntries, Method::Post, "/entries", vec![9]);
+    assert_eq!(status(&then), 403);
     assert_eq!(log.count("sqlite_master"), 0);
 }
 
@@ -393,7 +396,6 @@ fn an_unsigned_or_unlisted_request_writes_nothing() {
     let then = log.call(9, What::PostEntries, Method::Post, "/entries", commit);
     assert_eq!(status(&then), 403);
     assert_eq!(log.rows(), before);
-    assert_eq!(public(9).len(), 32);
 }
 
 #[test]
@@ -516,4 +518,24 @@ fn held_entries_sent_out_of_their_order_are_not_a_resend() {
     assert_eq!(log.commit(1, twice, None), 409);
     let swapped = vec![two[1].clone(), two[0].clone()];
     assert_eq!(log.commit(1, swapped, None), 409);
+}
+
+#[test]
+fn a_list_of_more_keys_than_a_log_takes_is_refused() {
+    let log = Log::new(FOLDER);
+    log.make(1, &[]);
+    let list = |count: usize| {
+        let mut keys = vec![listed(1, Right::Admin)];
+        keys.extend((1..count).map(|n| {
+            let mut key = [0; 32];
+            key[..8].copy_from_slice(&n.to_be_bytes());
+            Listed {
+                key,
+                ..listed(2, Right::Read)
+            }
+        }));
+        log.commit(1, Vec::new(), Some(write(1, 1, &keys)))
+    };
+    assert_eq!(list(MOST_KEYS + 1), 400);
+    assert_eq!(list(MOST_KEYS), 200);
 }

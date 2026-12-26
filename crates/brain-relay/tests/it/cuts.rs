@@ -250,6 +250,44 @@ fn a_log_reported_after_the_removal_is_cut_too() {
 }
 
 #[test]
+fn a_folder_that_lists_a_removed_key_later_gives_it_nothing() {
+    let all = Team::new();
+    let keys = [listed(1, Right::Admin)];
+    assert_eq!(
+        all.folder.commit(1, Vec::new(), Some(write(1, 1, &keys))),
+        200
+    );
+    all.deliver();
+    all.remove();
+    all.deliver();
+    let entries = all.folder.entries(1, 1, 5);
+    assert_eq!(all.folder.commit(1, entries, None), 200);
+    let again = [listed(1, Right::Admin), listed(2, Right::Write)];
+    assert_eq!(
+        all.folder.commit(1, Vec::new(), Some(write(2, 1, &again))),
+        200
+    );
+    // Before anything more is delivered, and after.
+    for _ in 0..2 {
+        assert_eq!(reads(&all.folder, 2), Ok(0));
+        assert_eq!(writes(&all.folder, 2), 403);
+        all.deliver();
+    }
+}
+
+#[test]
+fn a_key_the_team_list_drops_is_cut_like_one_it_lists_as_removed() {
+    let all = Team::new();
+    all.team_write(1, &[]);
+    all.deliver();
+    assert_eq!(writes(&all.folder, 2), 403);
+    // Listed again, it is uncut.
+    all.team_write(2, &[listed(2, Right::Read)]);
+    all.deliver();
+    assert_eq!(writes(&all.folder, 2), 200);
+}
+
+#[test]
 fn a_key_listed_again_on_the_team_log_is_uncut() {
     let all = Team::new();
     all.remove();
@@ -277,7 +315,11 @@ fn a_late_cut_does_not_undo_a_restore() {
 #[test]
 fn a_recover_key_is_never_cut() {
     let all = Team::new();
-    let keys = [listed(1, Right::Admin), listed(3, all.team.removed(2))];
+    let keys = [
+        listed(1, Right::Admin),
+        listed(2, Right::Read),
+        listed(3, all.team.removed(2)),
+    ];
     let entries = all.team.entries(1, 1, 1);
     assert_eq!(all.team.commit(1, entries, Some(write(1, 1, &keys))), 200);
     // Nor by any later commit, with a list or without.
@@ -288,7 +330,7 @@ fn a_recover_key_is_never_cut() {
     );
     assert!(owed(&all.team).is_empty());
     assert_eq!(all.team.count("cut"), 0);
-    // A cut that reaches a log listing it as the recovery key changes nothing there.
+    // A cut that reaches a log listing it as the recovery key takes nothing from it there.
     let order = Cut {
         key: public(3),
         restore: false,
@@ -296,14 +338,46 @@ fn a_recover_key_is_never_cut() {
     };
     all.folder.atomically(|db| cut(db, NOW, &order)).unwrap();
     assert_eq!(all.folder.count("removed"), 0);
-    let socket = all.folder.call(
+    let read = all.folder.call(
         3,
         What::GetEntries,
         Method::Get,
         "/entries?after=0",
         Vec::new(),
     );
-    assert_eq!(status(&socket), 403);
+    assert_eq!(status(&read), 403);
+    let report = Report::from_bytes(&owed(&all.folder)[0].2).unwrap();
+    assert!(report.readers.contains(&listed(3, Right::Recover)));
+}
+
+/// The team lists it to recover with, not as a member back with what it could write.
+#[test]
+fn a_removed_key_listed_to_recover_is_not_uncut() {
+    let all = Team::new();
+    all.remove();
+    all.deliver();
+    all.team_write(2, &[listed(2, Right::Recover)]);
+    all.deliver();
+    assert_eq!(writes(&all.folder, 2), 403);
+}
+
+#[test]
+fn a_folder_is_not_left_with_a_cut_key_as_its_only_admin() {
+    let all = Team::new();
+    all.remove();
+    all.deliver();
+    let theirs = write(1, 1, &[listed(2, Right::Admin)]);
+    assert_eq!(all.folder.commit(1, Vec::new(), Some(theirs)), 400);
+    let ended = Listed {
+        not_after: Some(NOW),
+        ..listed(4, Right::Admin)
+    };
+    let neither = write(1, 1, &[listed(2, Right::Admin), ended]);
+    assert_eq!(all.folder.commit(1, Vec::new(), Some(neither)), 400);
+    // On the team log the same list takes the key back, so it has an admin.
+    let entries = all.team.entries(1, 1, 1);
+    let back = write(2, 1, &[listed(2, Right::Admin)]);
+    assert_eq!(all.team.commit(1, entries, Some(back)), 200);
 }
 
 #[test]
@@ -392,6 +466,31 @@ fn a_late_cut_gives_nothing_to_a_key_the_folder_dropped() {
     all.deliver();
     assert_eq!(reads(&all.folder, 2), Err(403));
     assert_eq!(all.folder.count("removed"), 0);
+}
+
+#[test]
+fn an_ended_key_that_was_cut_reads_nothing_once_its_folder_drops_it() {
+    let mut all = Team::new();
+    let ending = Listed {
+        not_after: Some(NOW + 10),
+        ..listed(2, Right::Write)
+    };
+    let keys = [listed(1, Right::Admin), ending];
+    assert_eq!(
+        all.folder.commit(1, Vec::new(), Some(write(1, 1, &keys))),
+        200
+    );
+    all.remove();
+    all.deliver();
+    // A later list that keeps it leaves it what it had, until its end.
+    let kept = Some(write(2, 1, &keys));
+    assert_eq!(all.folder.commit(1, Vec::new(), kept), 200);
+    assert_eq!(reads(&all.folder, 2), Ok(1));
+    all.folder.now = NOW + 10;
+    assert_eq!(reads(&all.folder, 2), Err(403));
+    let without = Some(write(3, 1, &keys[..1]));
+    assert_eq!(all.folder.commit(1, Vec::new(), without), 200);
+    assert_eq!(reads(&all.folder, 2), Err(403));
 }
 
 #[test]
