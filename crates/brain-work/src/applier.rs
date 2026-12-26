@@ -83,6 +83,9 @@ pub(crate) fn move_to(node: &mut Value, state: &str) {
         node["follow_up_room"] = "".into();
         node["follow_up_vault"] = "".into();
     }
+    if state != "locked" {
+        node["waits_on_text"] = "".into();
+    }
     // An answer can close a node from these two alone.
     if state != "locked" && state != "active" {
         node["waits_on"] = Value::Null;
@@ -106,13 +109,15 @@ fn refused(err: rusqlite::Error, why: impl FnOnce() -> String) -> WriteError {
 /// What the tables ask of `node` that it does not have.
 fn lacks(id: &str, node: &Value) -> String {
     match node["state"].as_str().unwrap_or_default() {
-        "queued" => "a tier is direct, brief or full".into(),
+        "queued" => "a tier is direct, brief or full, and only a locked node names what it \
+                     waits for"
+            .into(),
         "blocked" => "a node is blocked on a class of owner_decision, external_wait, dependency, \
                       missing_ruling, tooling_ci or tooling_access, with the node or reason it \
                       waits on"
             .into(),
         state => {
-            format!("{id} is {state} only with an owner, a target, a target date and a done check")
+            format!("{id} is {state} only with an owner, a target and a done check")
         }
     }
 }
@@ -154,8 +159,14 @@ impl<'a> WorkApplier<'a> {
             .map_err(|why| WriteError::Refused(format!("{why:#}")))
     }
 
-    /// Refuses the verb on the node it was called on.
-    fn may(&self, tx: &Transaction, change: &Change, node: &Value) -> Result<(), WriteError> {
+    /// Refuses the verb on the node it was called on, `node` before the change and `after` it.
+    fn may(
+        &self,
+        tx: &Transaction,
+        change: &Change,
+        node: &Value,
+        after: &Value,
+    ) -> Result<(), WriteError> {
         let id = &change.record;
         let from: &[&str] = match change.verb.as_str() {
             "lock" => &["queued"],
@@ -173,6 +184,12 @@ impl<'a> WorkApplier<'a> {
                 "{id} is {state}, and {} takes a node that is {}",
                 change.verb,
                 from.join(" or ")
+            )));
+        }
+        // Asked here and not of the table, which holds nodes locked before a wait was.
+        if change.verb == "lock" && after["waits_on_text"] == "" {
+            return Err(WriteError::Refused(format!(
+                "name what {id} waits for to lock it"
             )));
         }
         if let Some(other) = &self.given.other {
@@ -251,7 +268,7 @@ impl Applier for WorkApplier<'_> {
             }
         }
         if batch.undoes.is_none() && self.left.is_empty() {
-            self.may(tx, change, &before)?;
+            self.may(tx, change, &before, &after)?;
         }
         if before["state"] == "blocked" && after["state"] != "blocked" {
             let post: String = tx.query_row(
@@ -312,6 +329,7 @@ impl Applier for WorkApplier<'_> {
                 "UPDATE work_nodes
                     SET state = ?3 ->> 'state', owner = ?3 ->> 'owner', target = ?3 ->> 'target',
                         target_date = ?3 ->> 'target_date', done_check = ?3 ->> 'done_check',
+                        waits_on = coalesce(?3 ->> 'waits_on_text', ''),
                         blocker_class = ?3 ->> 'blocker_class',
                         blocker_ref = ?3 ->> 'blocker_ref',
                         follow_up_at = ?3 ->> 'follow_up_at',

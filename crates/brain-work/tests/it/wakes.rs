@@ -47,12 +47,17 @@ impl Graph {
             target: Some("the bakery menu"),
             target_date: Some(TARGET),
             done_check: Some("the menu is printed"),
+            waits_on_text: None,
         };
         let title = "a secret title";
         let id = verbs::add(&mut self.work, me(), NOW, title, None, Some(DUE), claim)
             .unwrap()
             .node;
-        verbs::lock(&mut self.work, me(), NOW, &id, 0, Claim::default()).unwrap();
+        let waiting = Claim {
+            waits_on_text: Some("the oven maker"),
+            ..Claim::default()
+        };
+        verbs::lock(&mut self.work, me(), NOW, &id, 0, waiting).unwrap();
         id
     }
 

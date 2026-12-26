@@ -36,13 +36,16 @@ pub struct Followup {
     pub text: String,
 }
 
-/// Who has the work, on what, by when, and how done is told. What is not given stays as it is.
+/// Who has the work, on what, how done is told, any date it was given, and what a locked one waits
+/// for. What is not given stays as it is.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Claim<'a> {
     pub owner: Option<&'a str>,
     pub target: Option<&'a str>,
     pub target_date: Option<i64>,
     pub done_check: Option<&'a str>,
+    /// What a node being locked waits for, in words.
+    pub waits_on_text: Option<&'a str>,
 }
 
 /// What a node is blocked on: `by` is the blocking node's id for `owner_decision`,
@@ -92,6 +95,7 @@ pub fn add(
     })
 }
 
+/// Claims a queued node, which says what it waits for.
 pub fn lock(
     work: &mut Work,
     writer: Writer,
@@ -106,7 +110,7 @@ pub fn lock(
     })
 }
 
-/// Gives a locked node back. It stays its owner's, with its target, date and done check.
+/// Gives a locked node back. It stays its owner's, with its target, done check and any date.
 pub fn release(
     work: &mut Work,
     writer: Writer,
@@ -442,6 +446,9 @@ impl Claim<'_> {
         }
         if let Some(check) = self.done_check {
             node["done_check"] = check.trim().into();
+        }
+        if let Some(wait) = self.waits_on_text {
+            node["waits_on_text"] = wait.trim().into();
         }
     }
 }

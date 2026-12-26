@@ -25,6 +25,8 @@ const NOW: i64 = SINCE * 1000 + 999;
 /// When the sweeps look.
 const LATER: i64 = NOW + 60_000;
 const ROOM: &str = "review";
+/// What every locked node here waits for. It has what a reply must escape and put on one line.
+const WAIT: &str = "the <printer>\nproof";
 
 struct Graph {
     work: Work,
@@ -71,11 +73,16 @@ fn step(work: &mut Work, owner: &str, title: &str) -> String {
         target: Some("the bakery menu"),
         target_date: Some(NOW + 86_400_000),
         done_check: Some("the menu is printed"),
+        waits_on_text: None,
     };
     let id = verbs::add(work, me(), NOW, title, None, None, claim)
         .unwrap()
         .node;
-    verbs::lock(work, me(), NOW, &id, 0, Claim::default()).unwrap();
+    let waiting = Claim {
+        waits_on_text: Some(WAIT),
+        ..Claim::default()
+    };
+    verbs::lock(work, me(), NOW, &id, 0, waiting).unwrap();
     id
 }
 
@@ -870,7 +877,8 @@ fn work_tool_says_what_a_node_holds() {
     assert!(all.starts_with("3 open, "), "{all}");
     let waits = format!(
         "<node id=\"{decision}\" version=\"{on}\" state=\"locked\" owner=\"noor\" \
-         last_moved=\"2026-01-05T08:00:00Z\" past_date=\"true\" waits_on=\"noor\" in_room=\"review\">\
+         last_moved=\"2026-01-05T08:00:00Z\" past_date=\"true\" waits_for=\"the &lt;printer&gt; proof\" \
+         waits_on=\"noor\" in_room=\"review\">\
          choose the cover</node>"
     );
     assert!(all.contains(&waits), "{all}");
@@ -1219,6 +1227,7 @@ fn work_tool_keeps_each_value_of_a_node_on_one_line() {
         target: Some("the menu\nadded: target"),
         target_date: Some(NOW),
         done_check: Some("printed\nadded: check"),
+        waits_on_text: None,
     };
     let title = "print it\nadded: title\tand more";
     let id = verbs::add(&mut g.work, me(), NOW, title, None, None, claim)
@@ -1227,12 +1236,14 @@ fn work_tool_keeps_each_value_of_a_node_on_one_line() {
     let other = step(&mut g.work, "sam", "the bakery\nadded: other");
     let at = version(g.conn(), &id);
     verbs::link(&mut g.work, me(), NOW, &id, at, "serves", &other).unwrap();
-    let words = "UPDATE work_nodes SET work_kind = ?1, waits_on = ?1 WHERE id = ?2";
+    let words = "UPDATE work_nodes SET work_kind = ?1 WHERE id = ?2";
     g.conn()
         .execute(words, ["paper\nadded: kind", &id])
         .unwrap();
     let open = Mcp::start(&h).text("work", json!({"action": "open"})).0;
     assert!(open.contains("print it added: title and more"), "{open}");
+    let waits = "waits_for=\"the &lt;printer&gt; proof\"";
+    assert!(open.contains(waits), "{open}");
     let node = shown(&h, &id);
     for said in [
         "the menu added: target",

@@ -420,6 +420,9 @@ fn node_tag(n: &OpenNode) -> String {
         }
         add("follow_up", &said);
     }
+    if !n.waits_on_text.is_empty() {
+        add("waits_for", &n.waits_on_text);
+    }
     if let Some(on) = &n.waits_on {
         add("waits_on", &on.author);
         add("in_room", &on.room);

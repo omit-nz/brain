@@ -2,25 +2,31 @@
 
 From the next release `brain work` keeps what is owed, who owns it, what it waits on and when it
 moved. It lives in `work.db` in brain's data folder, made by `brain index` or a daemon's start. An
-earlier release never opens that file, so going back to one leaves the work as it is. The daemon
-copies it each day into `work-copies` and keeps the newest seven; a lost or unreadable one comes back
-from the newest copy that reads. After an update, restart the daemon: until then there is no
-`work.db`, and `brain work` fails and says so.
+earlier release never opens that file, so going back to one leaves the work as it is. A later change
+to the graph moves the file on, and a brain from before that change cannot open it: it says the file
+is newer than it is, and to update brain. The daemon copies it each day into `work-copies` and keeps
+the newest seven; a lost or unreadable one comes back from the newest copy that reads. After an
+update, restart the daemon: until then there is no `work.db`, and `brain work` fails and says so.
 
 ```
 brain work add "print the menu" --owner sam --target "the bakery menu" \
-    --target-date 2026-12-30T17:00:00+13:00 --done-check "the menu is printed"
+    --done-check "the menu is printed"
+brain work lock <node> --version 0 --waits-on "the printer to send a proof"
 brain work open --owner sam
 brain work show <node>
 ```
 
-A node goes `queued`, `locked` (claimed: it needs an owner, a target, a date and a done check),
-`active`, then `done` or `dropped`. `blocked` is an active node that waits.
+A node goes `queued`, `locked` (claimed: it needs an owner, a target and a done check, and says
+what it waits for), `active`, then `done` or `dropped`. `blocked` is an active node that waits.
+`start` takes a queued node through `locked` with nothing to wait for. Leaving `locked` clears the
+wait, and `undo` brings it back.
+
+No node needs a date. Give one only when it was set outside the graph, and never make one up.
 
 | Command | What it does |
 | --- | --- |
 | `add <title>` | a queued node; `--tier`, `--due`, `--owner`, `--target`, `--target-date`, `--done-check` |
-| `lock`, `release` | claim a queued node, or give it back |
+| `lock`, `release` | claim a queued node with `--waits-on "<words>"`, or give it back |
 | `start` | set a node going; refused behind an open blocker |
 | `block`, `unblock` | stop an active node on a blocker, with a time to ask again |
 | `await` | let an answer posted in a room close the node |
@@ -121,7 +127,8 @@ one), and then `await` again.
 ## Client names
 
 When `rooms-guard.toml` lists client names ([rooms](rooms.md)), no change may put one on a node,
-whatever rooms it guards: in a title, owner, target, done check, reason, room, author or evidence.
+whatever rooms it guards: in a title, owner, target, done check, wait, reason, room, author or
+evidence.
 The refusal does not say the name. A list brain cannot read refuses every change, and reading the
 graph still works. A held post is checked again when it is due, and stays held if a name in it has
 been listed since.
@@ -137,7 +144,8 @@ what was answered while none ran.
 ## Your AI
 
 The read only `work` tool gives your AI what is open, or one node with its target, done check and what
-it joins, so those words go to the model you connected. It changes nothing. See
+it joins, each with what it waits for, so those words go to the model you connected. It changes
+nothing. See
 [what leaves](other-tools.md#what-leaves-and-who-can-reach-it).
 
 ## Who closed it
