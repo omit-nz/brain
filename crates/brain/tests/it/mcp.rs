@@ -372,9 +372,14 @@ fn a_read_only_tool_changes_nothing_a_person_reads() {
     ]);
     h.share_all();
     super::work_open::flood_work(&h, 1);
+    super::money::sql(
+        &h,
+        "INSERT INTO money_settings(key, value) VALUES ('money', 'on'), ('assistant', 'on')",
+    );
     let mut m = Mcp::start_as(&h, "bo");
     let listed = m.request("tools/list", json!({}));
     let marked = read_only(listed["result"]["tools"].as_array().unwrap());
+    assert!(marked.contains(&"money"), "{marked:?}");
     let kept = || {
         let home = h.home.path();
         [
@@ -2237,6 +2242,13 @@ fn no_tool_can_flood_a_session() {
     let (company, _) = m.text("search_company", json!({"query": "quokka"}));
     assert!(company.contains("<note "), "{company}");
     let huge = "&".repeat(100_000);
+    // The money tool reads its months only once both yeses stand; its refusal of one names it.
+    super::money::sql(
+        &h,
+        "INSERT INTO money_settings(key, value) VALUES ('money', 'on'), ('assistant', 'on')",
+    );
+    let (said, failed) = m.text("money", json!({"from": huge}));
+    assert!(failed && said.starts_with("&amp;"), "{said:.300}");
     let calls = [
         ("search_my_brain", json!({"query": "quokka", "limit": 20})),
         ("search_company", json!({"query": "quokka", "limit": 20})),
@@ -2274,6 +2286,7 @@ fn no_tool_can_flood_a_session() {
             json!({"action": "add", "client": "c1", "name": huge}),
         ),
         ("clients", json!({"action": "list"})),
+        ("money", json!({"from": huge, "to": huge})),
         ("hours", json!({"action": "week", "week": huge})),
         ("hours", json!({"action": huge})),
         (
@@ -2342,7 +2355,7 @@ pub(crate) const NOT_SET_UP: &str =
 pub(crate) const SET_UP: &str = "brain is set up. To change a choice, run `brain setup --guided`.";
 
 /// A call of each tool, with `word` wherever the tool takes words.
-fn each_tool(word: &str) -> [(&'static str, Value); 18] {
+fn each_tool(word: &str) -> [(&'static str, Value); 19] {
     [
         ("search_my_brain", json!({"query": word})),
         ("search_company", json!({"query": word})),
@@ -2352,6 +2365,7 @@ fn each_tool(word: &str) -> [(&'static str, Value); 18] {
         ("room_post", json!({"room": word, "text": word})),
         ("room_new", json!({"room": word})),
         ("room_list", json!({})),
+        ("money", json!({})),
         ("room_read", json!({"room": word, "as": "bo"})),
         ("setup", json!({})),
         ("confirm", json!({"target": "a.md"})),
