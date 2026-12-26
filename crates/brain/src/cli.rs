@@ -9,7 +9,7 @@ use brain_index::rerank::{self, Reranker};
 use brain_index::store::{self, Updating};
 use brain_index::{Index, NOTHING_SHARED, Query, Scope, Scores, Unresolved, embed, is_gap};
 use brain_note::floor::floors_enabled;
-use brain_note::{Kind, Vault};
+use brain_note::{Audience, Kind, Split, Vault, held_from};
 use brain_platform::clock::{Clock, FixedClock, SystemClock};
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::Lock;
@@ -2117,11 +2117,31 @@ fn due(
 fn show(dirs: &Dirs, clock: &dyn Clock, target: &str, asking: Option<&str>) -> anyhow::Result<()> {
     let config = Config::load(dirs)?;
     let vault = Vault::open(&config.vault)?;
-    let resolved = reader(dirs, &config, asking).and_then(|idx| idx.resolve(target, clock.today()));
-    let path = match resolved {
-        Ok(noted) => noted.path,
-        // The person is also shown a file they name that the index does not hold, or cannot yet.
-        // Anyone else reads only what the index shows them.
+    let asker = callers::resolve(&dirs.data, asking, callers::at_terminal());
+    let person = matches!(asker, callers::Asker::Person);
+    // The words of the file at `path`, or none where the asker may not have them: for anyone but
+    // the person that is also a file brain cannot read out, since saying why names it. The bytes
+    // read out are what is judged, so what the index has not seen is met here.
+    let read_out = |path: &str| -> anyhow::Result<Option<String>> {
+        match vault.read(Path::new(path)) {
+            Ok(text) => {
+                let may = person || !held_from(&Split::parse(&text), Audience::Model);
+                Ok(may.then_some(text))
+            }
+            Err(why) if person => anyhow::bail!("cannot show {path}: {why:?}"),
+            Err(_) => Ok(None),
+        }
+    };
+    // Why the person's note cannot be read is the answer, and no other file is looked for.
+    let found = reader(dirs, &config, asking).and_then(|idx| {
+        let (_, read) =
+            idx.resolve_given(target, clock.today(), |path| read_out(path).transpose())?;
+        Ok(read)
+    });
+    let text = match found {
+        Ok(read) => read?,
+        // Whoever meets every floor is also shown a file they name that the index does not hold,
+        // or cannot yet. Anyone else reads only what the index shows them.
         Err(e) => {
             // A title two notes have is a name already taken, whatever file is called it.
             if e.downcast_ref::<Unresolved>()
@@ -2129,17 +2149,18 @@ fn show(dirs: &Dirs, clock: &dyn Clock, target: &str, asking: Option<&str>) -> a
             {
                 return Err(e);
             }
-            let asker = callers::resolve(&dirs.data, asking, callers::at_terminal());
             let file = vault.root.join(target).symlink_metadata();
-            if !matches!(asker, callers::Asker::Person) || !file.is_ok_and(|m| !m.is_dir()) {
+            let every_floor = matches!(asker, callers::Asker::Person | callers::Asker::Model);
+            if !every_floor || !file.is_ok_and(|m| !m.is_dir()) {
                 return Err(e);
             }
-            target.to_string()
+            // What the asker may not have answers as the miss does.
+            match read_out(target)? {
+                Some(text) => text,
+                None => return Err(e),
+            }
         }
     };
-    let text = vault
-        .read(Path::new(&path))
-        .map_err(|why| anyhow::anyhow!("cannot show {path}: {why:?}"))?;
     print!("{}", terminal(&text));
     Ok(())
 }

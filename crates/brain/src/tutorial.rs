@@ -153,9 +153,9 @@ fn stands(
             matches!(
                 e,
                 Entry::Note {
+                    rel,
                     place: Place::Inbox,
-                    ..
-                }
+                } if !brain_index::file_held(&vault.root.join(rel))
             )
         })
         .count();

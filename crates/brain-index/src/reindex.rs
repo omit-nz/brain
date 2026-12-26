@@ -14,7 +14,9 @@ use std::time::UNIX_EPOCH;
 
 use brain_note::mark::{self, Mark};
 use brain_note::sharing::Sharing;
-use brain_note::{Disclosure, Entry, Layout, Note, Place, Skip, Vault, rel_key};
+use brain_note::{
+    Audience, Disclosure, Entry, Layout, Note, Place, Skip, Vault, any_held_from, rel_key,
+};
 use brain_platform::fs::{FileId, file_id};
 use jiff::Timestamp;
 use jiff::civil::Date;
@@ -68,13 +70,15 @@ struct Record {
     ids: Vec<Uuid>,
     /// The shared folder it was last shown shared under.
     shown: Option<String>,
+    /// Whether it holds what the filters matched in its bytes.
+    judged: bool,
 }
 
 /// Every record of one source, in rowid order, which `claim` breaks ties by. `NOT INDEXED`: the
 /// path index would filter nothing here and sort every record through a temporary file.
 const RECORDS_SQL: &str = "SELECT id, path, path_hashed, file_hash, words_hash, volume, file_id,
          birth_ns, here, missed, size, mtime_ns, line_owner, line_confirmed, line_review,
-         line_status, shown_under
+         line_status, shown_under, filters IS NOT NULL
      FROM store.notes NOT INDEXED WHERE source = ?1 ORDER BY rowid";
 
 /// The records of one source owed a purge. `NOT INDEXED`, as `RECORDS_SQL`.
@@ -94,7 +98,11 @@ enum Found {
 }
 
 pub(crate) fn stat(path: &Path) -> std::io::Result<(i64, i64)> {
-    let m = fs::metadata(path)?;
+    stat_of(&fs::metadata(path)?)
+}
+
+/// The size and time a row holds of the file `m` is of.
+pub(crate) fn stat_of(m: &fs::Metadata) -> std::io::Result<(i64, i64)> {
     let mtime = m
         .modified()?
         .duration_since(UNIX_EPOCH)
@@ -104,6 +112,16 @@ pub(crate) fn stat(path: &Path) -> std::io::Result<(i64, i64)> {
 
 pub(crate) fn sha256(text: &str) -> [u8; 32] {
     Sha256::digest(text.as_bytes()).into()
+}
+
+/// What the note says it discloses: one a filter holds from a model is shared with no one, whatever
+/// else it says, as `shared_notes` has it.
+fn own_disclosure(note: &Note) -> Disclosure {
+    if any_held_from(&note.filters, Audience::Model) {
+        Disclosure::Private
+    } else {
+        note.disclosure
+    }
 }
 
 /// The person's words: the title the note gives itself and its body. A title taken from the file
@@ -179,7 +197,9 @@ impl Index {
             [&vault_id],
         )?;
         let indexed_before: HashMap<String, Disclosure> = self
-            .pairs("SELECT note, disclosure FROM main.notes")?
+            .pairs(
+                "SELECT note, CASE WHEN filtered(filters) THEN 'private' ELSE disclosure END FROM main.notes",
+            )?
             .into_iter()
             .map(|(note, own)| (note, Disclosure::parse(&own)))
             .collect();
@@ -258,6 +278,7 @@ impl Index {
             // W4.
             if let Some(i) = at
                 && rules_current
+                && records[i].judged
                 && records[i].size == size
                 && records[i].mtime_ns == mtime_ns
                 && indexed.contains(&(records[i].id.to_string(), key.clone()))
@@ -375,6 +396,25 @@ impl Index {
             .filter(|&i| !claimed.contains(&records[i].id) && records[i].here)
             .collect();
         let tx = self.conn.transaction()?;
+        // What the filters matched was read from bytes this pass did not take, so it says nothing
+        // of the file that is there now, at the record's path or, renamed, at another. The record
+        // and the row that stays in search both lose it; the next read writes them again.
+        let unread: HashSet<FileId> = (out.skipped.iter())
+            .filter_map(|(path, _)| file_id(&vault.root.join(path)).ok().flatten())
+            .collect();
+        for (i, r) in records.iter().enumerate() {
+            if untouched.contains(&i) || r.file.is_some_and(|f| unread.contains(&f)) {
+                let id = r.id.to_string();
+                tx.execute(
+                    "UPDATE store.notes SET filters = NULL WHERE id = ?1 AND filters IS NOT NULL",
+                    [&id],
+                )?;
+                tx.execute(
+                    "UPDATE main.notes SET filters = NULL WHERE note = ?1 AND filters IS NOT NULL",
+                    [&id],
+                )?;
+            }
+        }
         for &i in &missed {
             let (rec, id) = (&records[i], records[i].id.to_string());
             if rec.missed {
@@ -431,7 +471,7 @@ impl Index {
             let r = &records[record_of[&c.id]];
             let path = &seen[c.seen].path;
             let own = match &found[c.seen] {
-                Found::Read { note, .. } => note.disclosure,
+                Found::Read { note, .. } => own_disclosure(note),
                 Found::Unread => indexed_before
                     .get(&c.id.to_string())
                     .copied()
@@ -530,7 +570,7 @@ impl Index {
                             today,
                             &at,
                         )?;
-                        let now = shown_as(&seen[c.seen].path, note.disclosure);
+                        let now = shown_as(&seen[c.seen].path, own_disclosure(note));
                         show(&tx, &c.id, now.as_deref())?;
                         out.added += 1;
                     }
@@ -577,18 +617,13 @@ impl Index {
                 params![path, why.describe()],
             )?;
         }
-        // A note kept in search without a read was read under the old rules: until every one is
-        // read under these, the next pass reads them all again.
-        let kept_unread = untouched
-            .iter()
-            .any(|&i| !unsearched.contains(&records[i].id));
-        if rules_current || !kept_unread {
-            tx.execute(
-                "INSERT INTO main.meta(key, value) VALUES ('rules', ?1)
-                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                [brain_note::RULES.to_string()],
-            )?;
-        }
+        // Every row was read under these rules, or lost above what it was read to match, and its
+        // record is read again until it can be: one file that cannot be read holds back no other.
+        tx.execute(
+            "INSERT INTO main.meta(key, value) VALUES ('rules', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            [brain_note::RULES.to_string()],
+        )?;
         tx.commit()?;
 
         out.gone = self.gone(source)?;
@@ -748,6 +783,7 @@ impl Index {
                     lines: [r.get(12)?, r.get(13)?, r.get(14)?, r.get(15)?],
                     ids: Vec::new(),
                     shown: r.get(16)?,
+                    judged: r.get(17)?,
                 },
             ))
         })?;
@@ -889,9 +925,9 @@ pub(crate) fn insert(
         "INSERT INTO store.notes(id, source, path, volume, file_id, birth_ns, size, mtime_ns,
                                  file_hash, words_hash, here, first_seen, said, said_from,
                                  owner, line_owner, confirmed, line_confirmed, review,
-                                 line_review, status, line_status, status_at)
+                                 line_review, status, line_status, status_at, filters)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 1, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
-                 ?18, ?19, ?20, ?21, ?22)",
+                 ?18, ?19, ?20, ?21, ?22, ?23)",
         params![
             id,
             source,
@@ -915,6 +951,7 @@ pub(crate) fn insert(
             status.0.clone(),
             status.1,
             status.0.map(|_| today.to_string()),
+            serde_json::json!(n.filters).to_string(),
         ],
     )?;
     if let Some(day) = &confirmed.0 {
@@ -939,8 +976,8 @@ fn update(
     tx.execute(
         "UPDATE store.notes SET volume = ?1, file_id = ?2, birth_ns = ?3, size = ?4,
                 mtime_ns = ?5, file_hash = ?6, words_hash = ?7, said = ?8,
-                said_from = ?9
-         WHERE id = ?10",
+                said_from = ?9, filters = ?10
+         WHERE id = ?11",
         params![
             volume,
             file_id,
@@ -951,6 +988,7 @@ fn update(
             &words[..],
             said,
             said_from,
+            serde_json::json!(n.filters).to_string(),
             id
         ],
     )?;
@@ -1077,8 +1115,9 @@ fn index_row(
     let id: i64 = tx.query_row(
         "INSERT INTO main.notes(note, frontmatter_id, path, hash, size, mtime_ns, title, tags,
                                 kind, place, disclosure, owner, review, said, corrects,
-                                supersedes, text_hash, stem, embedded)
+                                supersedes, text_hash, stem, filters, embedded)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?20,
+                 ?21,
                  EXISTS (SELECT 1 FROM main.vectors
                          WHERE model = ?18 AND recipe = ?19 AND text_hash = ?17))
          ON CONFLICT(note) DO UPDATE SET
@@ -1088,7 +1127,7 @@ fn index_row(
              place = excluded.place, disclosure = excluded.disclosure, owner = excluded.owner,
              review = excluded.review, said = excluded.said, corrects = excluded.corrects,
              supersedes = excluded.supersedes, text_hash = excluded.text_hash,
-             stem = excluded.stem, embedded = excluded.embedded
+             stem = excluded.stem, filters = excluded.filters, embedded = excluded.embedded
          RETURNING id",
         params![
             note.to_string(),
@@ -1111,6 +1150,7 @@ fn index_row(
             model,
             RECIPE,
             crate::recent::stem(path),
+            serde_json::json!(n.filters).to_string(),
         ],
         |r| r.get(0),
     )?;
