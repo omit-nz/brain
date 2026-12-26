@@ -12,6 +12,7 @@ record! {
     pub struct Listed {
         pub key: [u8; 32],
         pub right: Right,
+        /// When the entry ends, in milliseconds. A folder's list may hold one, the team's never.
         pub not_after: Option<u64>,
     }
 }

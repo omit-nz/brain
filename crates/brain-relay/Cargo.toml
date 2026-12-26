@@ -25,6 +25,8 @@ cc.workspace = true
 
 [dev-dependencies]
 brain-relay = { path = ".", features = ["testing"] }
+rusqlite.workspace = true
+tempfile.workspace = true
 
 [[test]]
 name = "it"
