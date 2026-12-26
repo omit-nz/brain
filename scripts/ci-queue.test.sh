@@ -106,7 +106,9 @@ grep -qxF "$base_line" <<<"$(section jobs changes)" \
 grep -qxF '          fetch-depth: 0' <<<"$(section jobs changes)" \
   || { echo "the changes job does not fetch the history HEAD^1 is in" >&2; exit 1; }
 
-if grep -qE "(^|[ {,])[\"']?ref[\"']? *:" <<<"$(section jobs changes)"; then
+# A checkout's own ref, however the key is written.
+own_ref="(^|[ {,])[\"']?ref[\"']? *:"
+if grep -qE "$own_ref" <<<"$(section jobs changes)"; then
   echo "the changes job checks out a ref of its own: HEAD^1 would not be the base" >&2
   exit 1
 fi
@@ -156,12 +158,14 @@ if [ "$(grep -cE "^    [\"']?if[\"']? *:" "$ci")" != 4 ]; then
   exit 1
 fi
 
-# scans <file> <condition> <line>...: that workflow's gitleaks job carries each line, and neither it nor a
-# step of it can be skipped, but by that one condition line (empty for none), or fail unseen. Both
-# workflows scan through gitleaks.sh, which fetches the one pinned release.
+# scans <file> <condition> <opens> <run> <line>...: that workflow's gitleaks job carries each line, checks out
+# no ref of its own, and neither it nor a step of it can be skipped, but by that one condition line (empty
+# for none), or fail unseen. The step that <opens> begins holds the <run> line, which may be the same one,
+# and an env block at most: a more indented line would go on with the command. Both workflows scan through
+# gitleaks.sh, which fetches the one pinned release.
 scans() {
-  local file=$1 allowed=$2 body line
-  shift 2
+  local file=$1 allowed=$2 opens=$3 run=$4 body line
+  shift 4
   body=$(section jobs gitleaks "$file")
   for line in '          fetch-depth: 0' "$@"; do
     grep -qxF "$line" <<<"$body" || { echo "the gitleaks job of $file does not say: $line" >&2; exit 1; }
@@ -170,13 +174,28 @@ scans() {
     echo "the gitleaks job of $file can pass without a scan" >&2
     exit 1
   fi
+  if grep -E "$own_ref" <<<"$body" >&2; then
+    echo "the gitleaks job of $file checks out a ref of its own" >&2
+    exit 1
+  fi
+  if ! awk -v opens="$opens" -v run="$run" '
+    /^ *$/ {next}
+    /^ ? ? ? ? ? ?[^ ]/ {on = $0 == opens; env = 0; if (on && $0 == run) runs++; next}
+    !on {next}
+    $0 == run {runs++; env = 0; next}
+    /^        [^ ]/ {env = /^        env:( |$)/}
+    !env {print; more = 1}
+    END {exit runs != 1 || more}' <<<"$body" >&2; then
+    echo "the scan step of $file holds more than its name, its run line and an env block" >&2
+    exit 1
+  fi
 }
 # shellcheck disable=SC2016
-scans "$ci" "$gitleaks_if" "          BASE: \${{ github.event.merge_group.base_sha || 'HEAD^1' }}" \
+scans "$ci" "$gitleaks_if" '      - name: gitleaks' '        run: scripts/gitleaks.sh "$BASE" "$HEAD" "$PUSHED"' \
+  "          BASE: \${{ github.event.merge_group.base_sha || 'HEAD^1' }}" \
   "          HEAD: \${{ github.event.merge_group.head_sha || 'HEAD^2' }}" \
-  "          PUSHED: \${{ github.event.merge_group.head_sha || github.event.pull_request.head.sha }}" \
-  '        run: scripts/gitleaks.sh "$BASE" "$HEAD" "$PUSHED"'
-scans "$history" '' '      - run: scripts/gitleaks.sh'
+  "          PUSHED: \${{ github.event.merge_group.head_sha || github.event.pull_request.head.sha }}"
+scans "$history" '' '      - run: scripts/gitleaks.sh' '      - run: scripts/gitleaks.sh'
 # gitleaks.sh runs the scanner GITLEAKS names, so neither workflow names it or any setting of gitleaks's
 # own, at any level, and no step of the gitleaks job sets the environment of the next. Whole lines are
 # read, comments too.
@@ -605,7 +624,15 @@ if [ -z "${CI_YML:-}${HISTORY_YML:-}" ]; then
     's/^      - name: gitleaks$/      - run: cat planted >>"$GITHUB_ENV"\
 &/' \
     's/^      - name: gitleaks$/      - run: cat planted >>"${{ github.env }}"\
-&/'; do
+&/' \
+    's/^      - name: gitleaks$/      - run: echo planted >>"$GITHUB_PATH"\
+&/' \
+    's/^      - name: gitleaks$/      - run: echo planted >>"${{ github.path }}"\
+&/' \
+    's/^        run: scripts\/gitleaks.sh .*/&\
+          || true/' \
+    '/^  gitleaks:$/,/fetch-depth: 0/s/^          fetch-depth: 0$/&\
+          ref: main/'; do
     sed "$skips" "$ci" >"$planted"
     ! cmp -s "$ci" "$planted" || { echo "nothing to plant on: $skips" >&2; exit 1; }
     if CI_YML="$planted" bash scripts/ci-queue.test.sh >/dev/null 2>&1; then
@@ -650,6 +677,14 @@ if [ -z "${CI_YML:-}${HISTORY_YML:-}" ]; then
 &/' \
     's/^      - run: scripts\/gitleaks.sh$/      - run: cat planted >>"$GITHUB_ENV"\
 &/' \
+    's/^      - run: scripts\/gitleaks.sh$/      - run: echo planted >>"$GITHUB_PATH"\
+&/' \
+    's/^      - run: scripts\/gitleaks.sh$/      - run: echo planted >>"${{ github.path }}"\
+&/' \
+    's/^      - run: scripts\/gitleaks.sh$/&\
+          || true/' \
+    's/^          fetch-depth: 0$/&\
+          ref: main/' \
     's/^  push:$/&\
     paths: [crates\/**]/' \
     's/^  push:$/&\

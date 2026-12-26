@@ -205,6 +205,10 @@ if ! grep -qF "$three" "$work/out"; then
 fi
 history "a leak beside a merge of three on a side branch is found" leak "$clean" "$beside"
 history "the same merge of three on main is refused" unread "$holds" "$clean"
+if grep -qF "passed over" "$work/out"; then
+  echo "FAIL a merge of three main holds is said to be passed over" >&2
+  failed=1
+fi
 check "a merge of three outside main is refused in a range" unread "$base" "$three"
 
 # A branch brought up to date with main: the leak main holds is not the branch's own.
@@ -297,6 +301,7 @@ check "a leak in a fork's pull request fails" leak "$base" "$leak"
 check "the head the event names passes" 0 "$base" "$clean" "$clean"
 refuses "a merge older than the head pushed" "not $several" "$base" "$leak" "$several"
 refuses "an empty head to compare with" usage "$base" "$clean" ""
+refuses "a fourth argument" usage "$base" "$clean" "$clean" "$clean"
 
 # A stash is on no branch. One with untracked files is a commit of three parents.
 git clone -q --single-branch --branch clean "file://$repo" "$work/stashed"
@@ -321,7 +326,11 @@ cd "$work/shallow"
 refuses "a shallow checkout, for the whole history" shallow
 refuses "a shallow checkout, for a range" shallow "$clean" "$clean"
 
-# Nor is a folder with no repository, or a repository with no commit.
+# Inside .git there is no top folder to name to gitleaks.
+cd "$work/fork/.git"
+refuses "a folder git can name no top folder for" "top folder" "$base" "$clean"
+
+# Nor is a folder with no repository, or a repository with no commit, the whole of it.
 mkdir "$work/plain"
 cd "$work/plain"
 refuses "a folder that is no repository" "not a git repository here"

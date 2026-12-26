@@ -12,7 +12,7 @@
 # passed over, so a leak it adds itself goes unseen until a range or main holds it. No origin/main fails.
 #
 # gitleaks exits 0 when git cannot read what it was asked for, and when there was nothing to scan. Here
-# both fail, as does a checkout without its whole history.
+# both fail, as does a checkout without its whole history, or one git can name no top folder for.
 #
 # GITLEAKS names a gitleaks binary to use; without it the pinned release is fetched.
 set -euo pipefail
@@ -28,6 +28,7 @@ if [ $# -gt 0 ] && { [ $# -lt 2 ] || [ $# -gt 3 ] || [ -z "$1" ] || [ -z "$2" ] 
 fi
 shallow=$(git rev-parse --is-shallow-repository) || refuse "not a git repository here"
 [ "$shallow" = false ] || refuse "the checkout is shallow, so commits are missing from it"
+top=$(git rev-parse --show-toplevel) || refuse "git cannot say the top folder of the checkout here"
 
 # commit <revision>: its full id, since gitleaks splits what git log is asked for at each space. A base
 # that was force pushed away is on no branch, so the checkout does not bring it.
@@ -61,13 +62,14 @@ fi
 # read, not again what it brings in. A conflict settled by keeping one side's lines shows nothing: a leak
 # in them is reported at the commit that added it, which a range may leave out and the whole history does
 # not.
-# --topo-order: git log forgets the parents of a commit it has shown, and a merge shown after one of its own
-# ancestors, as dates alone can order them, would be compared without its merge base.
+# --topo-order guards older git alone (2.47 needs it, 2.49 does not): there git log forgets the parents of a
+# commit it has shown, and a merge shown after one of its own ancestors, as dates alone can order them, would
+# be compared without its merge base.
 # --text reads a file git would call binary. The top folder is named because .gitleaksignore is read there.
 found=0
 "$GITLEAKS" git --redact --no-banner --no-color --ignore-gitleaks-allow \
   --log-opts="--diff-merges=remerge --topo-order --text --full-history ${commits[*]}" \
-  "$(git rev-parse --show-toplevel)" 2>"$stage/log" || found=$?
+  "$top" 2>"$stage/log" || found=$?
 cat "$stage/log" >&2
 if grep -q ' ERR ' "$stage/log"; then
   refuse "git could not read every commit it was asked for"
