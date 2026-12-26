@@ -17,9 +17,9 @@ pub const NOTHING_SHARED: &str = "no folder is shared yet; nothing is shared unt
 const THIS_VAULT: &str = "(SELECT value FROM main.meta WHERE key = 'vault')";
 
 /// What the note `n` may disclose now: its own lines and folder names, scoped by the vault row
-/// `v`.
-pub(crate) const EFFECTIVE: &str =
-    "effective_disclosure(n.path, n.disclosure, v.shared_folder, v.save_folder)";
+/// `v`. One a filter holds from a model is private, whoever asks.
+pub(crate) const EFFECTIVE: &str = "CASE WHEN filtered(n.filters) THEN 'private'
+     ELSE effective_disclosure(n.path, n.disclosure, v.shared_folder, v.save_folder) END";
 
 /// The join that gives `EFFECTIVE` its vault row.
 pub(crate) fn join_vault() -> String {
@@ -106,7 +106,7 @@ impl Index {
             &format!(
                 "SELECT count(*) FROM visible_notes n JOIN store.vaults v ON v.id = {THIS_VAULT}
                  WHERE effective_disclosure(n.path, n.disclosure, ?1, v.save_folder) = 'shared'
-                   AND NOT floored(n.path)"
+                   AND NOT floored(n.path) AND NOT filtered(n.filters)"
             ),
             params![folder],
             |r| r.get(0),

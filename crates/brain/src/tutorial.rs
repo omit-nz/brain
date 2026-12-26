@@ -117,12 +117,14 @@ fn still_reading(dirs: &Dirs, config: &Config, vault: &Vault) -> bool {
             .as_deref()
             .is_some_and(import::any_memory);
     }
-    // The index never takes a memory that holds a key, or the note saying one was withheld.
+    // The index never takes a memory that holds a key, or the note saying one was withheld, and
+    // a model is never given a note a filter holds.
     notes.any(|rel| {
-        !(vault.layout.is_memory(&rel)
-            && vault
-                .read(&rel)
-                .is_ok_and(|raw| holds_secret(&raw) || is_withheld(&raw)))
+        !(brain_index::file_held(&vault.root.join(&rel))
+            || vault.layout.is_memory(&rel)
+                && vault
+                    .read(&rel)
+                    .is_ok_and(|raw| holds_secret(&raw) || is_withheld(&raw)))
     })
 }
 
@@ -153,9 +155,9 @@ fn stands(
             matches!(
                 e,
                 Entry::Note {
+                    rel,
                     place: Place::Inbox,
-                    ..
-                }
+                } if !brain_index::file_held(&vault.root.join(rel))
             )
         })
         .count();

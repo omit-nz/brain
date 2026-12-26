@@ -202,14 +202,23 @@ fn open_existing_opens_a_read_only_file_to_write_and_owner_only() {
 /// Every row of what a person told brain, in a fixed order, each column as SQLite holds it.
 fn told(path: &Path) -> Vec<Vec<Value>> {
     let conn = Connection::open(path).unwrap();
+    // A store from before the filters holds none, and an upgrade leaves its notes so.
+    let filtered: bool = conn
+        .query_row(
+            "SELECT count(*) > 0 FROM pragma_table_info('notes') WHERE name = 'filters'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let notes = format!(
+        "SELECT id, owner, confirmed, confirmed_hash, confirmed_for, review, kept, status,
+                status_at, {}
+         FROM notes ORDER BY id",
+        if filtered { "filters" } else { "NULL" }
+    );
     // Each with the table it reads: an older fixture does not hold the later ones.
     let queries = [
-        (
-            "notes",
-            "SELECT id, owner, confirmed, confirmed_hash, confirmed_for, review, kept, status,
-                    status_at
-             FROM notes ORDER BY id",
-        ),
+        ("notes", notes.as_str()),
         ("ids", "SELECT id, note FROM ids ORDER BY id"),
         (
             "history",
@@ -315,6 +324,15 @@ fn every_released_store_upgrades_with_what_it_was_told() {
         drop(db::open(&data.join(files::BRAIN), &losing, Durability::Full).unwrap())
     });
     assert!(!kept, "a migration that clears owners is caught");
+    let filtered = fixtures.iter().find(|f| f.ends_with("8.sql")).unwrap();
+    for lost in ["NULL", "'[]'"] {
+        let sql = format!("UPDATE notes SET filters = {lost} WHERE filters IS NOT NULL;");
+        let kept = keeps_what_it_was_told(filtered, |data| {
+            let conn = Connection::open(data.join(files::BRAIN)).unwrap();
+            conn.execute_batch(&sql).unwrap();
+        });
+        assert!(!kept, "a migration that sets filters to {lost} is caught");
+    }
     let logged = fixtures.iter().find(|f| f.ends_with("7.sql")).unwrap();
     let kept = keeps_what_it_was_told(logged, |data| {
         let conn = Connection::open(data.join(files::BRAIN)).unwrap();
@@ -422,6 +440,7 @@ fn fresh_brain_db_and_cache_db_apply_all_namespaces_without_meta_collision() {
             ("store", "0005_floors_callers_stamps"),
             ("store", "0006_callers_tool"),
             ("store", "0007_batches"),
+            ("store", "0008_filters"),
         ])
     );
     assert_eq!(
@@ -431,6 +450,7 @@ fn fresh_brain_db_and_cache_db_apply_all_namespaces_without_meta_collision() {
             ("index", "0002_drop_unscoped_view"),
             ("index", "0003_pending"),
             ("index", "0004_stems"),
+            ("index", "0005_filters"),
             ("sessions_cache", "0001_sessions_cache"),
         ])
     );
@@ -4082,4 +4102,28 @@ fn the_due_indexes_leave_the_stores_schema_for_a_release_that_has_it_as_it_was()
     // A second start builds nothing again.
     brain_index::upgrade::ready(f.data.path(), &f.vault(), crate::now()).unwrap();
     assert_eq!(index_names(&f), ["notes_review", "notes_said"]);
+}
+
+/// A note gone before the store kept the tag was never read for it, so it holds back from a model.
+#[test]
+fn a_note_gone_before_the_tag_was_kept_is_held_back_from_a_model() {
+    let fixture = fixtures()
+        .into_iter()
+        .find(|f| f.ends_with("7.sql"))
+        .unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let path = data.path().join(files::BRAIN);
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch(&fs::read_to_string(fixture).unwrap())
+        .unwrap();
+    fs::write(data.path().join(files::BRAIN_MADE), "").unwrap();
+    drop(Store::open(data.path()).unwrap());
+    let conn = Connection::open(&path).unwrap();
+    let count = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap() };
+    assert!(count("SELECT count(*) FROM notes WHERE here = 0") > 0);
+    assert_eq!(
+        count("SELECT count(*) FROM notes WHERE filters IS NOT NULL"),
+        0
+    );
 }
