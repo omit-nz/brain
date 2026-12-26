@@ -5,12 +5,15 @@
 //! owns carries it to a public HTTPS address: Tailscale Funnel, which `--tailscale` runs as a
 //! child for as long, or any other they name with `--url`. It answers the protected resource
 //! metadata (RFC 9728) and the authorization server metadata (RFC 8414), which say where a
-//! connector signs in.
+//! connector signs in (`signin`, with what it gives out in `auth`).
 //!
 //! A request names the public host or loopback, and its Origin, if any, is allowed. Its headers,
 //! then its whole body (at most `BODY`), each arrive within `read_time`, and a connection lasts
 //! `connection_life`, plus the answering of a request then in hand, so neither a stalled client
 //! nor one that reads no reply keeps its place; one past `CONNECTIONS` is closed unanswered.
+
+mod auth;
+mod signin;
 
 use std::convert::Infallible;
 use std::ffi::OsStr;
@@ -18,7 +21,7 @@ use std::io::{Read, Write as _};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
@@ -33,21 +36,30 @@ use hyper_util::rt::{TokioIo, TokioTimer};
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite};
 
+use self::auth::{Auth, show_code};
 use crate::config::Config;
 
 /// The port on `127.0.0.1` a person's own tunnel forwards to, unless `--port` names another.
 const PORT: u16 = 8787;
+
+/// Where claude.ai, Claude Desktop and the mobile apps finish a connector's sign-in.
+pub const CLAUDE_CALLBACK: &str = "https://claude.ai/api/mcp/auth_callback";
+
 /// Held while a remote connection is served, and freed by the system however the process ends.
 const LOCK: &str = "remote.lock";
+
 /// Left by `brain remote off` for the serving process to find.
 const STOP: &str = "remote.stop";
 
 /// The largest request body taken.
 const BODY: usize = 16 * 1024;
+
 /// Connections open at once; one more is closed unanswered.
 const CONNECTIONS: usize = 32;
+
 /// How long after a failed accept the next is tried, so an error that stays does not spin.
 const ACCEPT_PAUSE: Duration = Duration::from_millis(100);
+
 /// How long Tailscale has to let a Funnel go once its client has ended, before it is said.
 const FUNNEL_GONE: Duration = Duration::from_secs(2);
 
@@ -85,6 +97,8 @@ pub struct On {
     pub tailscale: bool,
     /// The local port; none is `PORT` with `url`, and one the system picks with `tailscale`.
     pub port: Option<u16>,
+    /// Redirect addresses an app may register beside claude.ai's.
+    pub redirects: Vec<String>,
 }
 
 /// Serves until `brain remote off` or a stop signal (`brain_platform::stop`).
@@ -97,6 +111,16 @@ pub fn on(dirs: &Dirs, on: On) -> anyhow::Result<()> {
         on.url.is_some() != on.tailscale,
         "name the public address with --url, or use --tailscale, and not both"
     );
+    let mut redirects = vec![CLAUDE_CALLBACK.to_string()];
+    for r in &on.redirects {
+        anyhow::ensure!(
+            redirect_allowed(r),
+            "{r} is not an https address an app can be sent back to: it needs a host name (a full IPv4 address if it ends in a number), a port from 1 to 65535 with no leading zero if it names one, and only the characters a URI path takes (a % only before two hex digits), with no user name, query, #, ;, comma or single quote"
+        );
+        if !redirects.contains(r) {
+            redirects.push(r.clone());
+        }
+    }
     let Some(_held) = Lock::try_acquire(&dirs.data.join(LOCK))? else {
         anyhow::bail!("brain remote is already running; brain remote off stops it");
     };
@@ -111,11 +135,17 @@ pub fn on(dirs: &Dirs, on: On) -> anyhow::Result<()> {
         return Ok(());
     }
     let base = format!("https://{host}");
+    let mut origins: Vec<String> = redirects.iter().filter_map(|r| origin_of(r)).collect();
+    origins.push(base.clone());
+    origins.sort();
+    origins.dedup();
     let app = Arc::new(App {
         resource: format!("{base}/mcp"),
-        origins: vec![base.clone()],
+        origins,
         hosts: vec![host, "127.0.0.1".into(), "localhost".into()],
         base,
+        redirects,
+        auth: Mutex::new(Auth::new(Instant::now())),
     });
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -146,6 +176,7 @@ pub fn on(dirs: &Dirs, on: On) -> anyhow::Result<()> {
         return Ok(());
     }
     let mut funnel = tailscale.map(|ts| ts.start(port)).transpose()?;
+    let code = app.auth().pairing.code.clone();
     // No claim that it answers there: whether the tunnel carries it is not known here.
     // Written, never printed: a closed standard output must not panic with a Funnel up.
     let mut out = std::io::stdout();
@@ -154,6 +185,12 @@ pub fn on(dirs: &Dirs, on: On) -> anyhow::Result<()> {
         out,
         "It listens on http://{}, where {forwards} forwards.",
         listener.local_addr()?
+    );
+    let _ = writeln!(out, "Add it as a custom connector in claude.ai.");
+    let _ = writeln!(
+        out,
+        "Pairing code to type when it asks: {}",
+        show_code(&code)
     );
     let _ = writeln!(out, "Stop with Ctrl-C or brain remote off.");
     let _ = out.flush();
@@ -444,21 +481,78 @@ fn origin_host(url: &str) -> anyhow::Result<String> {
     let host = host.strip_suffix(":443").unwrap_or(&host).to_string();
     anyhow::ensure!(
         host_ok(&host),
-        "the address must be https:// and a host name only, with no port, path or query (claude.ai reaches port 443 alone)"
+        "the address must be https:// and a host name only, with no port, path or query (claude.ai reaches port 443 alone), and a name that ends in a number must be a full IPv4 address"
     );
     Ok(host)
 }
 
+/// `https://host` of an https address with a host and no user in it, as a browser's Origin names
+/// it: with no default port.
+fn origin_of(url: &str) -> Option<String> {
+    let host = url
+        .strip_prefix("https://")?
+        .split(['/', '?', '#'])
+        .next()?;
+    let host = host.strip_suffix(":443").unwrap_or(host);
+    (!host.is_empty() && !host.contains('@'))
+        .then(|| format!("https://{}", host.to_ascii_lowercase()))
+}
+
+/// Whether `--allow-redirect` may name `url`. It goes into the sign-in page's
+/// Content-Security-Policy, where a query voids a source, a `*` widens it and the rest of what is
+/// refused here ends it, and into a header, which takes printable ASCII alone. Its host and port
+/// are as that policy spells a source (CSP3, 2.3.1): a browser drops any other, an IPv6 address
+/// among them, and the sign-in could not come back.
+fn redirect_allowed(url: &str) -> bool {
+    // As written, since `origin_of` has dropped a `:443`; a leading zero is a port no browser's
+    // origin names.
+    let port = |p: &str| {
+        !p.starts_with('0')
+            && p.bytes().all(|b| b.is_ascii_digit())
+            && p.parse::<std::num::NonZeroU16>().is_ok()
+    };
+    let written = url.strip_prefix("https://").unwrap_or_default();
+    let written = written.split(['/', '?', '#']).next().unwrap_or_default();
+    let (name, at) = match written.split_once(':') {
+        Some((name, at)) => (name, Some(at)),
+        None => (written, None),
+    };
+    origin_of(url).is_some()
+        // One trailing dot aside, which a browser keeps in a name and drops from an address.
+        && host_ok(
+            name.strip_suffix('.')
+                .filter(|bare| bare.parse::<Ipv4Addr>().is_err())
+                .unwrap_or(name),
+        )
+        && at.is_none_or(port)
+        // A `%` leads two hex digits, or the policy takes no source from it.
+        && url.split('%').skip(1).all(|after| {
+            after
+                .get(..2)
+                .is_some_and(|two| two.bytes().all(|b| b.is_ascii_hexdigit()))
+        })
+        && url
+            .bytes()
+            .all(|b| b.is_ascii_graphic() && !b"?#;,'\"<>\\^`{|}[]".contains(&b))
+}
+
 /// A host name: labels of letters, digits and `-`, none empty and none led or ended by `-`.
+/// One that ends in a number is read by a browser as an IPv4 address, so it must be one in full.
 fn host_ok(name: &str) -> bool {
-    name.split('.').all(|label| {
-        !label.is_empty()
-            && !label.starts_with('-')
-            && !label.ends_with('-')
-            && label
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-    })
+    let last = name.rsplit('.').next().unwrap_or(name);
+    let number = match last.strip_prefix("0x").or_else(|| last.strip_prefix("0X")) {
+        Some(hex) => hex.bytes().all(|b| b.is_ascii_hexdigit()),
+        None => !last.is_empty() && last.bytes().all(|b| b.is_ascii_digit()),
+    };
+    (!number || name.parse::<Ipv4Addr>().is_ok())
+        && name.split('.').all(|label| {
+            !label.is_empty()
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
 }
 
 /// The name a `Host` header gives, without its port.
@@ -479,8 +573,11 @@ struct App {
     resource: String,
     /// The host names a request may name: the public one and this computer's own.
     hosts: Vec<String>,
-    /// The origins a browser may send a request from.
+    /// The origins a browser may send a request from: the address and the apps' redirects'.
     origins: Vec<String>,
+    /// The redirect addresses an app may register.
+    redirects: Vec<String>,
+    auth: Mutex<Auth>,
 }
 
 type Body = BoxBody<Bytes, Infallible>;
@@ -528,6 +625,27 @@ fn not_allowed(allow: &'static str) -> Response<Body> {
     r
 }
 
+fn oauth_error(status: StatusCode, error: &str, said: &str) -> Response<Body> {
+    json_reply(status, &json!({"error": error, "error_description": said}))
+}
+
+fn too_many(wait: Duration) -> Response<Body> {
+    let mut r = oauth_error(
+        StatusCode::TOO_MANY_REQUESTS,
+        "slow_down",
+        "too many requests; wait and try again",
+    );
+    r.headers_mut()
+        .insert(header::RETRY_AFTER, retry_after(wait));
+    r
+}
+
+fn retry_after(wait: Duration) -> HeaderValue {
+    // Rounded up: a try at the second named must find room.
+    let secs = wait.as_secs() + u64::from(wait.subsec_nanos() > 0);
+    HeaderValue::from(secs.max(1))
+}
+
 /// A refusal after which the connection is closed, since what is left of its body is unread.
 fn closing(status: StatusCode, said: &'static str) -> Response<Body> {
     let mut r = reply(status, "text/plain", said);
@@ -553,6 +671,10 @@ async fn read(body: Incoming, most: usize) -> Result<Bytes, (StatusCode, &'stati
 }
 
 impl App {
+    fn auth(&self) -> MutexGuard<'_, Auth> {
+        self.auth.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn metadata_resource(&self) -> Value {
         json!({
             "resource": self.resource,
@@ -589,10 +711,17 @@ impl App {
             && req.uri().authority().is_none_or(|a| ours(a.as_str()))
     }
 
-    /// A browser's Origin, when one is sent, is one this server allows.
+    /// A browser's Origin, when one is sent, is one this server allows: only its own for the
+    /// sign-in form, which no app's page has a reason to post.
     fn origin_allowed<B>(&self, req: &Request<B>) -> bool {
+        let form = req.method() == Method::POST && req.uri().path() == "/authorize";
+        let allowed = if form {
+            std::slice::from_ref(&self.base)
+        } else {
+            &self.origins
+        };
         only(req, header::ORIGIN).is_some_and(|sent| {
-            sent.is_none_or(|o| self.origins.iter().any(|a| a.eq_ignore_ascii_case(o)))
+            sent.is_none_or(|o| allowed.iter().any(|a| a.eq_ignore_ascii_case(o)))
         })
     }
 
@@ -604,11 +733,27 @@ impl App {
             return closing(StatusCode::FORBIDDEN, "origin not allowed");
         }
         let (parts, body) = req.into_parts();
-        if let Err((status, said)) = read(body, BODY).await {
-            return closing(status, said);
-        }
+        let body = match read(body, BODY).await {
+            Ok(body) => body,
+            Err((status, said)) => return closing(status, said),
+        };
         // Not built for a refused method.
         let metadata: fn(&App) -> Value = match parts.uri.path() {
+            "/register" => {
+                return match parts.method {
+                    Method::POST => self.register(&body),
+                    _ => not_allowed("POST"),
+                };
+            }
+            "/authorize" => {
+                return match parts.method {
+                    Method::GET | Method::HEAD => {
+                        self.authorize_page(parts.uri.query().unwrap_or_default())
+                    }
+                    Method::POST => self.authorize(&body),
+                    _ => not_allowed("GET, HEAD, POST"),
+                };
+            }
             "/.well-known/oauth-protected-resource"
             | "/.well-known/oauth-protected-resource/mcp" => App::metadata_resource,
             "/.well-known/oauth-authorization-server" | "/.well-known/openid-configuration" => {
@@ -718,6 +863,7 @@ async fn serve(
                 if stop.is_file() {
                     return Ok(());
                 }
+                app.auth().run_out(Instant::now());
                 if let Some(how) = funnel.as_mut().and_then(|f| f.ended()) {
                     // Ctrl-C reaches the child too, and it may be the first to end.
                     let pause = Duration::from_millis(250);
@@ -734,6 +880,13 @@ async fn serve(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retry_after_is_never_sooner_than_the_wait() {
+        assert_eq!(retry_after(Duration::from_millis(40_900)), "41");
+        assert_eq!(retry_after(Duration::from_secs(40)), "40");
+        assert_eq!(retry_after(Duration::ZERO), "1");
+    }
 
     /// A client that takes nothing is dropped, and its place goes to another.
     #[test]
@@ -814,6 +967,8 @@ mod tests {
         ] {
             assert!(origin_host(bad).is_err(), "{bad}");
         }
+        let said = origin_host("https://127.1").unwrap_err().to_string();
+        assert!(said.contains("a full IPv4 address"), "{said}");
     }
 
     #[test]
@@ -906,5 +1061,79 @@ mod tests {
         assert!(names_port(&served, 4100));
         assert!(!names_port(&served, 410));
         assert!(!names_port(&json!({}), 4100));
+    }
+
+    #[test]
+    fn an_origin_is_an_https_host_with_no_user() {
+        assert_eq!(
+            origin_of("https://App.Example/cb?x#y").as_deref(),
+            Some("https://app.example")
+        );
+        for bad in [
+            "http://app.example/cb",
+            "https:///cb",
+            "https://u@app.example/",
+        ] {
+            assert_eq!(origin_of(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_redirect_to_allow_is_an_https_address_with_nothing_that_ends_a_header() {
+        assert!(redirect_allowed("https://app.example:8443/oauth/callback"));
+        assert!(redirect_allowed("https://app.example:65535/cb"));
+        assert!(redirect_allowed("https://app.example.:443/cb"));
+        assert!(redirect_allowed("https://127.0.0.1:8443/cb"));
+        assert!(redirect_allowed("https://1.app.example/c%20d%2Fe"));
+        let refused = [
+            "http://app.example/cb",
+            "https:///cb",
+            "https://:443/cb",
+            "https://127.1/cb",
+            "https://2130706433/cb",
+            "https://0x7f.0.0.1/cb",
+            "https://app.0x1f/cb",
+            "https://127.0.0.1../cb",
+            "https://127.0.0.1./cb",
+            "https://app.example/c%zz",
+            "https://app.example/c%2",
+            "https://app.example/c%",
+            "https://*.example/cb",
+            "https://[::1]:8443/cb",
+            "https://[foo]/cb",
+            "https://:8443/cb",
+            "https://app.example:/cb",
+            "https://app.example:bar/cb",
+            "https://app.example:+80/cb",
+            "https://app.example:65536/cb",
+            "https://app.example:0/cb",
+            "https://app.example:0443/cb",
+            "https://app.example:08443/cb",
+            "https://app.example:8443:443/cb",
+            "https://a..b/cb",
+            "https://.a.example/cb",
+            "https://a.example../cb",
+            "https://u@app.example/cb",
+            "https://u:p@app.example/cb",
+            "https://app.example/cb?x=1",
+            "https://app.example/cb'x",
+            "https://app.example/caf\u{e9}",
+            "https://app.example/cb\u{7f}x",
+            "https://app.example/cb#x",
+            "https://app.example/c b",
+            "https://app.example/cb;x",
+            "https://app.example/cb,x",
+            "https://app.example/cb\nx",
+            "https://app.example/cb\"x",
+            "https://app.example/<cb>",
+            "https://app.example/c\\b",
+            "https://app.example/c^b",
+            "https://app.example/c`b",
+            "https://app.example/{cb}",
+            "https://app.example/c|b",
+            "https://app.example/[cb]",
+        ];
+        let taken: Vec<_> = refused.iter().filter(|r| redirect_allowed(r)).collect();
+        assert!(taken.is_empty(), "{taken:?}");
     }
 }

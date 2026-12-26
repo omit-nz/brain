@@ -7,12 +7,17 @@ use std::process::{Child, ChildStdout, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use reqwest::blocking::{Client, Response};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 use super::Home;
 
 const PUBLIC: &str = "https://brain.example";
+pub(crate) const CALLBACK: &str = "https://claude.ai/api/mcp/auth_callback";
+pub(crate) const VERIFIER: &str = "a-verifier-of-forty-three-or-more-characters.~_";
 
 /// A `brain remote on` running in the background, and what it printed.
 pub(crate) struct Serving {
@@ -101,6 +106,26 @@ impl Serving {
         err
     }
 
+    /// Read off the wire: a client drops a HEAD's body unseen. The headers are the GET's.
+    fn assert_head_is_get_without_its_body(&self, path: &str) {
+        let sent = |method: &str| {
+            let ask =
+                format!("{method} {path} HTTP/1.1\r\nhost: 127.0.0.1\r\nconnection: close\r\n\r\n");
+            let back = self.raw(&ask, Duration::from_secs(10));
+            let (head, body) = back.split_once("\r\n\r\n").expect(&back);
+            let head: Vec<String> = head
+                .lines()
+                .filter(|l| !l.starts_with("date:"))
+                .map(str::to_string)
+                .collect();
+            (head, body.to_string())
+        };
+        let (get, head) = (sent("GET"), sent("HEAD"));
+        assert!(head.0[0].starts_with("HTTP/1.1 200"), "{path}: {head:?}");
+        assert_eq!(head.0, get.0, "{path}");
+        assert_eq!(head.1, "", "{path}");
+    }
+
     pub(crate) fn get(&self, path: &str) -> Response {
         self.http
             .get(format!("{}{path}", self.local))
@@ -117,6 +142,76 @@ impl Serving {
         let mut back = Vec::new();
         let _ = c.read_to_end(&mut back);
         String::from_utf8_lossy(&back).into_owned()
+    }
+
+    /// The pairing code on the person's screen now.
+    pub(crate) fn code(&self) -> String {
+        let shown = self.said.iter().rev().find_map(|l| {
+            l.strip_prefix("Pairing code to type when it asks: ")
+                .or_else(|| l.strip_prefix("Pairing code for the next app: "))
+        });
+        shown.expect("a pairing code was shown").to_string()
+    }
+
+    pub(crate) fn post_form<K: AsRef<str>, V: AsRef<str>>(
+        &self,
+        path: &str,
+        pairs: &[(K, V)],
+    ) -> Response {
+        self.form(path, pairs).send().unwrap()
+    }
+
+    fn form<K: AsRef<str>, V: AsRef<str>>(
+        &self,
+        path: &str,
+        pairs: &[(K, V)],
+    ) -> reqwest::blocking::RequestBuilder {
+        let body = form_urlencoded::Serializer::new(String::new())
+            .extend_pairs(pairs)
+            .finish();
+        self.http
+            .post(format!("{}{path}", self.local))
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(body)
+    }
+
+    pub(crate) fn register(&self, redirect: &str) -> Response {
+        self.http
+            .post(format!("{}/register", self.local))
+            .json(&json!({"client_name": "Claude", "redirect_uris": [redirect]}))
+            .send()
+            .unwrap()
+    }
+
+    /// A registered app's id, sent back to `redirect`.
+    pub(crate) fn client(&self, redirect: &str) -> String {
+        let r = self.register(redirect);
+        assert_eq!(r.status(), 201);
+        r.json::<Value>().unwrap()["client_id"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    }
+
+    /// The page `client` sends the person's browser to.
+    pub(crate) fn page(&self, client: &str) -> Response {
+        let query = form_urlencoded::Serializer::new(String::new())
+            .extend_pairs(asked(client))
+            .finish();
+        self.get(&format!("/authorize?{query}"))
+    }
+
+    /// An allowed sign-in of `client` with `code`, as the page posts it: the app's code.
+    pub(crate) fn allow(&mut self, client: &str, code: &str) -> String {
+        let mut allowed = asked(client).to_vec();
+        allowed.extend([("pairing_code", code.into()), ("answer", "allow".into())]);
+        let r = self.post_form("/authorize", &allowed);
+        assert_eq!(r.status(), 303);
+        let back = location_query(&r);
+        assert_eq!(back["iss"], PUBLIC);
+        assert_eq!(back["state"], "the-apps-state");
+        self.wait_for("Pairing code for the next app: ");
+        back["code"].clone()
     }
 
     #[cfg(unix)]
@@ -150,6 +245,34 @@ impl Drop for Serving {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+/// The challenge of `VERIFIER`, as PKCE S256 makes it.
+pub(crate) fn challenge() -> String {
+    URL_SAFE_NO_PAD.encode(Sha256::digest(VERIFIER.as_bytes()))
+}
+
+/// What an authorization request of `client` carries, as claude.ai sends it.
+pub(crate) fn asked(client: &str) -> [(&'static str, String); 7] {
+    [
+        ("response_type", "code".into()),
+        ("client_id", client.into()),
+        ("redirect_uri", CALLBACK.into()),
+        ("code_challenge", challenge()),
+        ("code_challenge_method", "S256".into()),
+        ("state", "the-apps-state".into()),
+        ("resource", format!("{PUBLIC}/mcp")),
+    ]
+}
+
+/// Where a redirect to claude.ai's callback sends the app, and with what.
+pub(crate) fn location_query(r: &Response) -> std::collections::HashMap<String, String> {
+    let at = r.headers()["location"].to_str().unwrap();
+    let (to, query) = at.split_once('?').unwrap();
+    assert_eq!(to, CALLBACK);
+    form_urlencoded::parse(query.as_bytes())
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect()
 }
 
 /// A home with one note, which nothing in it reaches before a sign-in.
@@ -303,23 +426,7 @@ fn a_metadata_path_takes_get_and_head_alone() {
         let r = s.http.post(format!("{}{path}", s.local)).send().unwrap();
         assert_eq!(r.status(), 405, "{path}");
         assert_eq!(r.headers()["allow"], "GET, HEAD", "{path}");
-        // Read off the wire: a client drops a HEAD's body unseen. The headers are the GET's.
-        let sent = |method: &str| {
-            let ask =
-                format!("{method} {path} HTTP/1.1\r\nhost: 127.0.0.1\r\nconnection: close\r\n\r\n");
-            let back = s.raw(&ask, Duration::from_secs(10));
-            let (head, body) = back.split_once("\r\n\r\n").expect(&back);
-            let head: Vec<String> = head
-                .lines()
-                .filter(|l| !l.starts_with("date:"))
-                .map(str::to_string)
-                .collect();
-            (head, body.to_string())
-        };
-        let (get, head) = (sent("GET"), sent("HEAD"));
-        assert!(head.0[0].starts_with("HTTP/1.1 200"), "{path}: {head:?}");
-        assert_eq!(head.0, get.0, "{path}");
-        assert_eq!(head.1, "", "{path}");
+        s.assert_head_is_get_without_its_body(path);
     }
 }
 
@@ -441,14 +548,14 @@ fn a_body_past_the_cap_is_refused() {
     let s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
     let r = s
         .http
-        .post(format!("{}/register", s.local))
+        .post(format!("{}/elsewhere", s.local))
         .body(vec![b'a'; 16 * 1024 + 1])
         .send()
         .unwrap();
     assert_eq!(r.status(), 413);
     let r = s
         .http
-        .post(format!("{}/register", s.local))
+        .post(format!("{}/elsewhere", s.local))
         .body(vec![b'a'; 16 * 1024])
         .send()
         .unwrap();
@@ -1122,6 +1229,522 @@ fn tailscale_is_given_a_port_the_system_picks() {
     assert!(brain.0.wait().unwrap().success());
     assert_ne!(port.trim(), "8787");
     assert_eq!(r.unwrap().status(), 200);
+}
+
+#[test]
+fn a_sign_in_goes_back_only_to_an_allowed_app_and_only_with_the_code_on_screen() {
+    let h = gardened();
+    let mut s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
+    for redirects in [json!(["https://elsewhere.example/callback"]), json!([])] {
+        let r = s
+            .http
+            .post(format!("{}/register", s.local))
+            .json(&json!({"client_name": "Claude", "redirect_uris": redirects}))
+            .send()
+            .unwrap();
+        assert_eq!(r.status(), 400, "{redirects}");
+        assert_eq!(r.json::<Value>().unwrap()["error"], "invalid_redirect_uri");
+    }
+
+    let client = s.client(CALLBACK);
+    let page = s.page(&client);
+    assert_eq!(page.status(), 200);
+    assert_eq!(page.headers()["x-frame-options"], "DENY");
+    // The form's redirect back to the app is held to form-action, so each callback is named.
+    let csp = page.headers()["content-security-policy"].to_str().unwrap();
+    assert!(
+        csp.contains(&format!("form-action 'self' {CALLBACK};")),
+        "{csp}"
+    );
+    assert!(csp.contains("default-src 'none';"), "{csp}");
+    assert!(csp.contains("frame-ancestors 'none'"), "{csp}");
+    assert!(csp.contains("base-uri 'none'"), "{csp}");
+    let page = page.text().unwrap();
+    assert!(page.contains("Let Claude reach your brain?"), "{page}");
+    assert!(
+        page.contains("It signs in for https://claude.ai."),
+        "{page}"
+    );
+    assert!(page.contains("It cannot change anything."), "{page}");
+
+    // The app's own request is checked, and what is wrong is said on the page, never sent on.
+    let changed = |k: &'static str, v: Option<&str>| {
+        let mut q: Vec<(&str, String)> = asked(&client)
+            .into_iter()
+            .filter(|(n, _)| *n != k)
+            .collect();
+        q.extend(v.map(|v| (k, v.to_string())));
+        q.extend([("pairing_code", s.code()), ("answer", "allow".into())]);
+        q
+    };
+    let not_base64url = "!".repeat(43);
+    for (k, v) in [
+        ("response_type", None),
+        ("response_type", Some("token")),
+        ("code_challenge", None),
+        ("code_challenge", Some("short")),
+        ("code_challenge", Some(not_base64url.as_str())),
+        ("code_challenge_method", None),
+        ("code_challenge_method", Some("plain")),
+        (
+            "redirect_uri",
+            Some("https://claude.ai/api/mcp/auth_callback/"),
+        ),
+        ("resource", Some("https://elsewhere.example/mcp")),
+    ] {
+        let r = s.post_form("/authorize", &changed(k, v));
+        assert_eq!(r.status(), 400, "{k} {v:?}");
+        assert!(r.headers().get("location").is_none());
+    }
+
+    // Every letter base64url has is one a challenge may hold.
+    let mut dashed = asked(&client).to_vec();
+    dashed.retain(|(k, _)| *k != "code_challenge");
+    dashed.extend([
+        ("code_challenge", format!("{}a", "-_".repeat(21))),
+        ("answer", "deny".into()),
+    ]);
+    assert_eq!(s.post_form("/authorize", &dashed).status(), 303);
+
+    let mut denied = asked(&client).to_vec();
+    denied.push(("answer", "deny".into()));
+    let back = location_query(&s.post_form("/authorize", &denied));
+    assert_eq!(back["error"], "access_denied");
+    assert_eq!(back["state"], "the-apps-state");
+    assert_eq!(back["iss"], PUBLIC);
+    assert!(!back.contains_key("code"));
+
+    // The code typed is used up, and the next is printed.
+    let used = s.code();
+    s.allow(&client, &used);
+    assert_ne!(s.code(), used);
+}
+
+/// The page's form is taken with the Origin a browser posts it with, which the page's own
+/// Referrer-Policy decides (Fetch, "append a request Origin header"), and from no other page: not
+/// an allowed app's, and not one that names none.
+#[test]
+fn the_sign_in_form_is_taken_as_a_browser_posts_it() {
+    let h = gardened();
+    let s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
+    let client = s.client(CALLBACK);
+    let policy = s.page(&client).headers()["referrer-policy"].clone();
+    let origin = if policy == "no-referrer" {
+        "null"
+    } else {
+        PUBLIC
+    };
+    let mut denied = asked(&client).to_vec();
+    denied.push(("answer", "deny".into()));
+    let form = |origin: &str| {
+        let form = s.form("/authorize", &denied).header("origin", origin);
+        form.send().unwrap().status()
+    };
+    assert_eq!(form(origin), 303);
+    for other in ["https://claude.ai", "null"] {
+        assert_eq!(form(other), 403, "{other}");
+    }
+}
+
+#[test]
+fn a_wrong_pairing_code_is_said_on_the_page_and_a_used_one_is_refused() {
+    let h = gardened();
+    let mut s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
+    let client = s.client(CALLBACK);
+    let mut wrong = asked(&client).to_vec();
+    wrong.extend([
+        ("pairing_code", "AAAA-AAAA".into()),
+        ("answer", "allow".into()),
+    ]);
+    let r = s.post_form("/authorize", &wrong);
+    assert_eq!(r.status(), 200);
+    assert!(r.text().unwrap().contains("That is not the pairing code"));
+    let used = s.code();
+    assert_eq!(s.allow(&client, &used).len(), 43);
+    let mut again = asked(&client).to_vec();
+    again.extend([("pairing_code", used), ("answer", "allow".into())]);
+    let r = s.post_form("/authorize", &again);
+    assert_eq!(r.status(), 200);
+    assert!(r.headers().get("location").is_none());
+}
+
+#[test]
+fn another_apps_redirect_is_allowed_only_once_named() {
+    let h = gardened();
+    let app = "https://app.example/oauth/callback";
+    let s = Serving::start(&h, &["--url", PUBLIC, "--allow-redirect", app], &[], READY);
+    let client = s.client(app);
+    let mut q: Vec<(&str, String)> = asked(&client).to_vec();
+    q.retain(|(k, _)| *k != "redirect_uri");
+    q.push(("redirect_uri", app.into()));
+    let query = form_urlencoded::Serializer::new(String::new())
+        .extend_pairs(q)
+        .finish();
+    let page = s.get(&format!("/authorize?{query}"));
+    let csp = page.headers()["content-security-policy"].to_str().unwrap();
+    assert!(csp.contains(&format!("'self' {CALLBACK} {app};")), "{csp}");
+    // Its origin is one a browser may send from.
+    let r = s
+        .http
+        .get(format!("{}/.well-known/oauth-protected-resource", s.local))
+        .header("origin", "https://app.example")
+        .send()
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    let out = h
+        .brain()
+        .args([
+            "remote",
+            "on",
+            "--url",
+            PUBLIC,
+            "--allow-redirect",
+            "https://app.example/a;b",
+        ])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("not an https address"), "{err}");
+    assert!(err.contains("a port from 1 to 65535"), "{err}");
+    assert!(err.contains("a full IPv4 address"), "{err}");
+    assert!(err.contains("no leading zero"), "{err}");
+    assert!(err.contains("two hex digits"), "{err}");
+}
+
+#[test]
+fn a_sign_in_path_says_which_methods_it_takes() {
+    let h = gardened();
+    let s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
+    for (path, allow) in [("/register", "POST"), ("/authorize", "GET, HEAD, POST")] {
+        let r = s.http.put(format!("{}{path}", s.local)).send().unwrap();
+        assert_eq!(r.status(), 405, "{path}");
+        assert_eq!(r.headers()["allow"], allow, "{path}");
+    }
+    // Answered as the GET is: the page of a registered app's sign-in, without its body.
+    let query = form_urlencoded::Serializer::new(String::new())
+        .extend_pairs(asked(&s.client(CALLBACK)))
+        .finish();
+    s.assert_head_is_get_without_its_body(&format!("/authorize?{query}"));
+}
+
+/// Each sign-in step takes twenty a minute, in all, and then says how long to wait.
+#[test]
+fn each_sign_in_step_takes_twenty_a_minute() {
+    let h = gardened();
+    let s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
+    let clients: Vec<String> = (0..20).map(|_| s.client(CALLBACK)).collect();
+    let r = s.register(CALLBACK);
+    assert_eq!(r.status(), 429);
+    assert!(r.headers().contains_key("retry-after"));
+    let mut denied = asked(&clients[0]).to_vec();
+    denied.push(("answer", "deny".into()));
+    for _ in 0..20 {
+        assert_eq!(s.post_form("/authorize", &denied).status(), 303);
+    }
+    let r = s.post_form("/authorize", &denied);
+    assert_eq!(r.status(), 429);
+    assert!(r.headers().contains_key("retry-after"));
+    assert_eq!(r.headers()["x-frame-options"], "DENY");
+    let kind = r.headers()["content-type"].to_str().unwrap();
+    assert!(kind.starts_with("text/html"), "{kind}");
+}
+
+/// brain takes public clients alone: an app that means to send a secret is told so.
+#[test]
+fn an_app_with_a_secret_is_not_registered() {
+    let h = gardened();
+    let s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
+    let register = |method: Value| {
+        let app = json!({"redirect_uris": [CALLBACK], "token_endpoint_auth_method": method});
+        let r = (s.http.post(format!("{}/register", s.local))).json(&app);
+        r.send().unwrap()
+    };
+    assert_eq!(register(json!("none")).status(), 201);
+    assert_eq!(register(Value::Null).status(), 201);
+    for method in [json!("client_secret_basic"), json!(5), json!(["none"])] {
+        let r = register(method.clone());
+        assert_eq!(r.status(), 400, "{method}");
+        assert_eq!(
+            r.json::<Value>().unwrap()["error"],
+            "invalid_client_metadata"
+        );
+    }
+}
+
+/// What an app calls itself is shown on the page as text, never as markup.
+#[test]
+fn an_apps_name_is_shown_as_text() {
+    let h = gardened();
+    let s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
+    let app = json!({
+        "client_name": "<img src=x onerror=alert(1)>\"'&\u{7}",
+        "redirect_uris": [CALLBACK],
+    });
+    let r = (s.http.post(format!("{}/register", s.local)))
+        .json(&app)
+        .send()
+        .unwrap();
+    let id = r.json::<Value>().unwrap()["client_id"].clone();
+    let page = s.page(id.as_str().unwrap()).text().unwrap();
+    assert!(
+        page.contains(
+            "<h1>Let &lt;img src=x onerror=alert(1)&gt;&quot;&#39;&amp; reach your brain?</h1>"
+        ),
+        "{page}"
+    );
+    assert!(!page.contains("<img"), "{page}");
+}
+
+/// A name an app gives is shown as it reads: nothing in it turns the line around or hides in it,
+/// and one with nothing left to show is called an app.
+#[test]
+fn an_apps_name_shows_only_what_can_be_read() {
+    let h = gardened();
+    let s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
+    let unseen = "\u{ad}\u{61c}\u{200b}\u{200f}\u{202a}\u{202e}\u{2060}\u{2066}\u{2069}\u{206f}\u{feff}\u{34f}\u{115f}\u{1160}\u{180e}\u{2800}\u{3164}\u{ffa0}\u{e0000}\u{e0041}\u{e007f}\u{fff0}\u{fff8}\u{1bca0}\u{1bca3}\u{1d173}\u{1d17a}\u{e0080}\u{e00ff}\u{e01f0}\u{e0fff}";
+    let alone = [
+        "\u{34f}",
+        "\u{180e}",
+        "\u{2800}",
+        "\u{3164}",
+        "\u{e0041}",
+        "\u{e007f}",
+        "\u{17b4}",
+        "\u{180b}",
+        "\u{180f}",
+        "\u{fe0f}",
+        "\u{e0100}",
+        "\u{1d173}",
+    ];
+    let padded = format!("{}Claude", " ".repeat(60));
+    for (given, shown) in alone.map(|c| (c.to_string(), "an app")).into_iter().chain([
+        (format!("Cl{unseen}aude"), "Claude"),
+        (String::new(), "an app"),
+        ("   ".into(), "an app"),
+        (unseen.to_string(), "an app"),
+        ("  Claude ".into(), "Claude"),
+        (padded, "Claude"),
+    ]) {
+        let app = json!({"client_name": given, "redirect_uris": [CALLBACK]});
+        let r = (s.http.post(format!("{}/register", s.local)))
+            .json(&app)
+            .send()
+            .unwrap();
+        let said = r.json::<Value>().unwrap();
+        assert_eq!(said["client_name"], shown, "{given:?}");
+        let page = s.page(said["client_id"].as_str().unwrap()).text().unwrap();
+        let heading = format!("<h1>Let {shown} reach your brain?</h1>");
+        assert!(page.contains(&heading), "{page}");
+    }
+}
+
+/// A form sends a line break back changed, so a state that holds one is refused on the page
+/// rather than returned as another (RFC 6749, A.5, has a state printable).
+#[test]
+fn a_state_that_could_not_go_back_unchanged_is_refused() {
+    let h = gardened();
+    let s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
+    let client = s.client(CALLBACK);
+    for state in ["a\nb", "a\rb", "a\u{0}b", "a\u{7f}b"] {
+        let mut q = asked(&client).to_vec();
+        q.retain(|(k, _)| *k != "state");
+        q.push(("state", state.into()));
+        let query = form_urlencoded::Serializer::new(String::new())
+            .extend_pairs(&q)
+            .finish();
+        assert_eq!(
+            s.get(&format!("/authorize?{query}")).status(),
+            400,
+            "{state:?}"
+        );
+        q.push(("answer", "deny".into()));
+        let r = s.post_form("/authorize", &q);
+        assert_eq!(r.status(), 400, "{state:?}");
+        assert!(r.headers().get("location").is_none());
+    }
+    // Bytes that are no UTF-8 would go back as the replacement character.
+    let mut q = asked(&client).to_vec();
+    q.retain(|(k, _)| *k != "state");
+    let query = form_urlencoded::Serializer::new(String::new())
+        .extend_pairs(&q)
+        .finish();
+    let query = format!("{query}&state=a%FFb");
+    assert_eq!(s.get(&format!("/authorize?{query}")).status(), 400);
+    let r = (s.http.post(format!("{}/authorize", s.local)))
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(format!("{query}&answer=deny"))
+        .send()
+        .unwrap();
+    assert_eq!(r.status(), 400);
+    assert!(r.headers().get("location").is_none());
+}
+
+/// A browser's Origin names no default port, so a redirect allowed with `:443` written is the same
+/// app's.
+#[test]
+fn a_default_port_written_in_an_allowed_redirect_does_not_turn_its_app_away() {
+    let h = gardened();
+    let app = "https://app.example:443/oauth/callback";
+    let s = Serving::start(&h, &["--url", PUBLIC, "--allow-redirect", app], &[], READY);
+    let r = s
+        .http
+        .get(format!("{}/.well-known/oauth-protected-resource", s.local))
+        .header("origin", "https://app.example")
+        .send()
+        .unwrap();
+    assert_eq!(r.status(), 200);
+}
+
+/// Another app's allowed redirect is not this app's: each is sent back only to what it registered.
+#[test]
+fn an_app_is_sent_back_only_to_its_own_redirect() {
+    let h = gardened();
+    let other = "https://app.example/oauth/callback";
+    let args = ["--url", PUBLIC, "--allow-redirect", other];
+    let s = Serving::start(&h, &args, &[], READY);
+    let client = s.client(other);
+    let mut allowed = asked(&client).to_vec();
+    allowed.extend([("pairing_code", s.code()), ("answer", "allow".into())]);
+    let r = s.post_form("/authorize", &allowed);
+    assert_eq!(r.status(), 400);
+    assert!(r.headers().get("location").is_none());
+}
+
+/// An app brain does not know gets nothing, and the code on screen is not used up by it.
+#[test]
+fn an_unregistered_app_is_refused() {
+    let h = gardened();
+    let mut s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
+    let code = s.code();
+    let mut allowed = asked("nobody").to_vec();
+    allowed.extend([("pairing_code", code.clone()), ("answer", "allow".into())]);
+    let r = s.post_form("/authorize", &allowed);
+    assert_eq!(r.status(), 400);
+    assert!(r.headers().get("location").is_none());
+    let client = s.client(CALLBACK);
+    s.allow(&client, &code);
+}
+
+#[test]
+fn a_registration_is_json_and_its_name_is_cut() {
+    let h = gardened();
+    let s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
+    let at = format!("{}/register", s.local);
+    let r = s.http.post(&at).body("not json").send().unwrap();
+    assert_eq!(r.status(), 400);
+    assert_eq!(
+        r.json::<Value>().unwrap()["error"],
+        "invalid_client_metadata"
+    );
+    for body in ["[]", "5", "null"] {
+        let r = s.http.post(&at).body(body).send().unwrap();
+        assert_eq!(r.status(), 400, "{body}");
+        assert_eq!(
+            r.json::<Value>().unwrap()["error"],
+            "invalid_client_metadata",
+            "{body}"
+        );
+    }
+    let twice = json!({"redirect_uris": [CALLBACK, CALLBACK]});
+    let said: Value = (s.http.post(&at).json(&twice).send().unwrap())
+        .json()
+        .unwrap();
+    assert_eq!(said["redirect_uris"], json!([CALLBACK]));
+    assert_eq!(
+        said["grant_types"],
+        json!(["authorization_code", "refresh_token"])
+    );
+    assert_eq!(said["response_types"], json!(["code"]));
+    assert_eq!(said["token_endpoint_auth_method"], "none");
+    let name = format!("\u{7}{}b", "a".repeat(60));
+    let app = json!({"client_name": name, "redirect_uris": [CALLBACK]});
+    let r = s.http.post(&at).json(&app).send().unwrap();
+    assert_eq!(r.status(), 201);
+    assert_eq!(r.json::<Value>().unwrap()["client_name"], "a".repeat(60));
+}
+
+/// A second value cannot slip past what the first is checked for (RFC 6749, 3.2).
+#[test]
+fn a_parameter_given_twice_is_refused() {
+    let h = gardened();
+    let s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
+    let client = s.client(CALLBACK);
+    let mut allowed: Vec<_> = asked(&client).to_vec();
+    allowed.retain(|(k, _)| *k != "resource");
+    allowed.extend([
+        ("resource", "https://elsewhere.example/mcp".into()),
+        ("resource", "x".into()),
+        ("pairing_code", s.code()),
+        ("answer", "allow".into()),
+    ]);
+    let r = s.post_form("/authorize", &allowed);
+    assert_eq!(r.status(), 400);
+    assert!(r.headers().get("location").is_none());
+    let mut twice = asked(&client).to_vec();
+    twice.push(("state", "another".into()));
+    let query = form_urlencoded::Serializer::new(String::new())
+        .extend_pairs(twice)
+        .finish();
+    assert_eq!(s.get(&format!("/authorize?{query}")).status(), 400);
+}
+
+/// The code on screen is one that works: past its life a new one is printed, unasked.
+#[test]
+fn a_pairing_code_left_past_its_life_is_replaced_on_screen() {
+    let h = gardened();
+    let env = [("BRAIN_TEST_REMOTE_PAIRING_MS", "1000")];
+    let mut s = Serving::start(&h, &["--url", PUBLIC], &env, READY);
+    let first = s.code();
+    s.wait_for("The pairing code ran out.");
+    s.wait_for("Pairing code for the next app: ");
+    assert_ne!(s.code(), first);
+}
+
+/// A terminal that closed takes no sign-in with it: what cannot be printed is dropped.
+#[test]
+fn a_sign_in_is_answered_with_the_screen_closed() {
+    let h = gardened();
+    let mut brain = Reaped(
+        h.command()
+            .args(["remote", "on", "--url", PUBLIC, "--port", "0"])
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let (said, out) = until_ready(&mut brain);
+    let after = |start: &str| {
+        said.lines()
+            .find_map(|l| l.strip_prefix(start))
+            .expect(&said)
+    };
+    let code = after("Pairing code to type when it asks: ")
+        .trim()
+        .to_string();
+    let local = after("It listens on ").split_once(',').unwrap().0;
+    drop(out);
+    let http = Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let app = json!({"redirect_uris": [CALLBACK]});
+    let r = http.post(format!("{local}/register")).json(&app).send();
+    let id = r.unwrap().json::<Value>().unwrap()["client_id"].clone();
+    let mut allowed = asked(id.as_str().unwrap()).to_vec();
+    allowed.extend([("pairing_code", code), ("answer", "allow".into())]);
+    let body = form_urlencoded::Serializer::new(String::new())
+        .extend_pairs(allowed)
+        .finish();
+    let answered = http
+        .post(format!("{local}/authorize"))
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(body)
+        .send();
+    h.run(&["remote", "off"]);
+    let ended = brain.0.wait().unwrap();
+    assert_eq!(answered.unwrap().status(), 303);
+    assert!(ended.success(), "{ended}");
 }
 
 /// The listener is this computer's alone: all of 127/8 is local on Linux, and only .1 is taken.

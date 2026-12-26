@@ -552,6 +552,9 @@ enum RemoteAction {
         /// one the system picks.
         #[arg(long)]
         port: Option<u16>,
+        /// Another app's sign-in redirect address to allow beside claude.ai's (repeatable).
+        #[arg(long = "allow-redirect")]
+        redirects: Vec<String>,
     },
     /// Stop serving.
     Off,
@@ -936,12 +939,14 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
                 url,
                 tailscale,
                 port,
+                redirects,
             } => crate::remote::on(
                 dirs,
                 crate::remote::On {
                     url,
                     tailscale,
                     port,
+                    redirects,
                 },
             ),
             RemoteAction::Off => {
