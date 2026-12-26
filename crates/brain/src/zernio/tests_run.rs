@@ -123,8 +123,10 @@ fn a_note_kept_as_it_was_says_how_to_take_this_pull() {
     let cut = fake().on("/analytics?postId=p1", 429, QUOTA);
     let ran = home.pull(&cut);
     assert!(
-        ran.said
-            .contains("; to take this pull instead, delete the note and pull again"),
+        ran.said.contains(
+            "; to take this pull instead, delete the note and pull again; numbers only that \
+                 note holds are lost with it"
+        ),
         "{}",
         ran.said
     );
@@ -211,7 +213,8 @@ fn a_note_written_in_is_theirs_however_little_a_pull_read() {
     assert!(
         ran.said.ends_with(
             "2026-W51.md: kept as it was; it holds a number this pull did not read; to take \
-             this pull instead, delete the note and pull again\n"
+             this pull instead, delete the note and pull again; numbers only that note holds are \
+             lost with it\n"
         ),
         "{}",
         ran.said
@@ -277,7 +280,8 @@ fn unticking_an_account_keeps_the_counted_note() {
     assert!(
         ran.said.contains(
             "2026-W51.md: kept as it was; it holds a number this pull did not read; to take \
-             this pull instead, delete the note and pull again"
+             this pull instead, delete the note and pull again; numbers only that note holds are \
+             lost with it"
         ),
         "{}",
         ran.said

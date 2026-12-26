@@ -11,8 +11,8 @@ use super::client::Client;
 use super::note::Saved;
 use super::pull::{Ask, Got, Pulled, Week, pull};
 use super::tests::{
-    ALL_READ, API, Fake, N1_NUMBERS, NATIVE_IG, NONE_V2, P1_NUMBERS, POSTS_1, chosen, fake,
-    note_text, run, save, test_key,
+    ACCOUNTS, ALL_READ, API, Fake, N1_NUMBERS, NATIVE_IG, NONE_V2, P1_NUMBERS, POSTS_1, chosen,
+    fake, note_text, run, save, test_key,
 };
 
 const PAGE_1: &str = "/posts?limit=100&page=1&includeHidden=true";
@@ -306,4 +306,72 @@ fn a_row_that_lost_a_metric_never_replaces_a_fuller_one() {
     assert!(p.lines[0].ends_with("numbers for 4 rows."), "{:?}", p.lines);
     assert!(matches!(save(vault.path(), &p).unwrap(), Saved::KeptFuller));
     assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+}
+
+/// Post q7 on two targets, each a platform and an account, with the same one metric. A later pull
+/// has numbers for the second only: the first's are in the note alone, so the note stays.
+fn losing_the_first_of_two_targets_keeps_the_note(targets: [(&str, &str); 2], ticked: &[String]) {
+    let booked = targets
+        .map(|(platform, account)| {
+            format!(r#"{{"platform":"{platform}","status":"published","accountId":"{account}"}}"#)
+        })
+        .join(",");
+    let post = format!(
+        r#"{{"_id":"q7","content":"Twice over","status":"published",
+            "scheduledFor":"2026-12-16T09:00:00.000Z","platforms":[{booked}]}}"#
+    );
+    let entries = targets.map(|(platform, account)| {
+        format!(
+            r#"{{"platform":"{platform}","status":"published","syncStatus":"synced",
+                "accountId":"{account}","analytics":{{"likes":5}}}}"#
+        )
+    });
+    let zernio = |entries: &[String]| {
+        let numbers = format!(
+            r#"{{"postId":"q7","platformAnalytics":[{}]}}"#,
+            entries.join(",")
+        );
+        only(&post)
+            .on(
+                "/accounts",
+                200,
+                &ACCOUNTS.replace("\"acc_other\"", "\"acc_ig2\""),
+            )
+            .on_v2("/accounts/acc_ig2/external-posts?limit=100", 200, NONE_V2)
+            .on("/analytics?postId=q7", 200, &numbers)
+    };
+    let vault = tempfile::tempdir().unwrap();
+    let both = run(&zernio(&entries), ticked);
+    assert_eq!(both.rows.len(), 2, "{:?}", both.rows);
+    assert!(
+        matches!(save(vault.path(), &both).unwrap(), Saved::Written(_)),
+        "{:?}",
+        both.rows
+    );
+    let path = vault.path().join("feeds/zernio/2026-W51.md");
+    let before = std::fs::read_to_string(&path).unwrap();
+    let second = run(&zernio(&entries[1..]), ticked);
+    assert!(
+        matches!(save(vault.path(), &second).unwrap(), Saved::KeptFuller),
+        "{:?}",
+        second.rows
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+}
+
+#[test]
+fn one_accounts_numbers_never_stand_in_for_anothers() {
+    losing_the_first_of_two_targets_keeps_the_note(
+        [("instagram", "acc_ig"), ("instagram", "acc_ig2")],
+        &["acc_ig".into(), "acc_ig2".into()],
+    );
+}
+
+#[test]
+fn one_platforms_numbers_never_stand_in_for_anothers() {
+    // One account id on both platforms, so only the platform tells the two apart.
+    losing_the_first_of_two_targets_keeps_the_note(
+        [("instagram", "acc_ig"), ("youtube", "acc_ig")],
+        &chosen(),
+    );
 }

@@ -1,9 +1,10 @@
 //! The week's note as text, and when it may replace the one already there. A pull never replaces
-//! a note that holds a number it did not read, whatever it read elsewhere and whatever the cause
-//! (Zernio still counting, no data, its quota, a busy or refused answer, a failed read, a post
-//! taken down or deleted, an account gone, another account's key, a metric no longer given): the
-//! frontmatter holds a mark for each cell the note holds as a number, one per post, platform,
-//! account and metric, so the next pull can tell.
+//! a note that holds a post's number it did not read, whatever it read elsewhere and whatever the
+//! cause (Zernio still counting, no data, its quota, a busy or refused answer, a failed read, a
+//! post taken down or deleted, an account gone, another account's key, a metric no longer given):
+//! the frontmatter holds a mark for each cell the note holds as a number, one per post, platform,
+//! account and metric, so the next pull can tell. Follower counts have no mark: a pull that
+//! replaces the note replaces them too.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -269,8 +270,10 @@ pub(crate) enum Saved {
 
 /// Whether `new` may replace a note that reads `old`: only when every cell the note holds as a
 /// number is a number in `new` too. A row missing from Zernio's answer is not a row brain can
-/// know to be gone, so no pull is taken as whole. The writer asks it of the note as it read it,
-/// and only of one nobody has written in.
+/// know to be gone, so no pull is taken as whole. A post that comes back under another id has
+/// marks no new pull holds: a native copy counted in its own row, then matched to its booked
+/// post, keeps the note until it is deleted. The writer asks this of the note as it read it, and
+/// only of one nobody has written in.
 fn replaces(old: &str, new: &Pulled) -> bool {
     let split = Split::parse(old);
     let held = split.fm.ok().flatten().and_then(|fm| fm.words(READ));

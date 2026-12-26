@@ -273,7 +273,8 @@ pub(crate) fn pull_and_save(
         note::Saved::KeptFuller => (
             format!(
                 "{shown}: kept as it was; it holds a number this pull did not read; to take this \
-                 pull instead, delete the note and pull again"
+                 pull instead, delete the note and pull again; numbers only that note holds are \
+                 lost with it"
             ),
             false,
         ),

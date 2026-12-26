@@ -54,7 +54,8 @@ fn system_store() -> io::Result<Arc<CredentialStore>> {
 }
 
 /// A store that would not open is one brain cannot use, whatever the store crate calls it: a Linux
-/// with no Secret Service answers with a platform failure.
+/// with no Secret Service answers with a platform failure. A denial stays a denial, though none
+/// of the store crates brain locks answers one at open.
 fn unopened(e: Error) -> io::Error {
     let refused = refused(e);
     match refused.kind() {
@@ -168,6 +169,32 @@ mod tests {
     fn a_store_denied_at_open_stays_denied() {
         let e = unopened(Error::NoStorageAccess("locked".into()));
         assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
+    }
+
+    /// With no session bus there is no Secret Service, and the system's store is one brain cannot
+    /// use. Run again in a process of its own, so no other test sees the address.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_linux_with_no_secret_service_has_a_store_brain_cannot_use() {
+        const NOWHERE: &str = "unix:path=/nowhere/brain-no-bus";
+        if std::env::var("DBUS_SESSION_BUS_ADDRESS").is_ok_and(|a| a == NOWHERE) {
+            let e = system_store()
+                .map(|_| ())
+                .expect_err("a store opened with no bus");
+            assert_eq!(e.kind(), io::ErrorKind::Unsupported, "{e}");
+            return;
+        }
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "secret::tests::a_linux_with_no_secret_service_has_a_store_brain_cannot_use",
+            ])
+            .env("DBUS_SESSION_BUS_ADDRESS", NOWHERE)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        // A name that matched no test would also succeed.
+        assert!(out.status.success() && said.contains("1 passed"), "{said}");
     }
 
     #[test]
