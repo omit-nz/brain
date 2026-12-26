@@ -98,7 +98,7 @@ fn a_batch_of_none_or_over_two_hundred_is_refused_by_the_folder() {
     let folder = a_folder();
     for n in [0, 201] {
         assert_eq!(
-            folder.verify_changes(&batch(n), &position(), &Clear::default()),
+            folder.verify_changes(&batch(n), &position(), &Clear::default(), [0; 32]),
             Err(Refused::Rule("changes count"))
         );
     }

@@ -134,6 +134,25 @@ fn the_kit_adds_a_computer_to_an_owner_only() {
     );
 }
 
+/// So an owner who lost every computer comes back with the kit alone.
+#[test]
+fn the_kit_adds_to_an_owner_with_no_confirmed_computer() {
+    let mut log = TeamLog::new();
+    log.ok(&pc(1), change(add(CY, &pc(2))), 1);
+    log.ok(&pc(1), change(role(CY, Role::Owner)), 0);
+    log.ok(&pc(99), change(add(CY, &pc(4))), 1);
+    let computers = log.team.computers();
+    let confirmed = |n| {
+        let id = pc(n).device.id;
+        computers
+            .iter()
+            .find(|c| c.device.id == id)
+            .unwrap()
+            .confirmed
+    };
+    assert_eq!((confirmed(2), confirmed(4)), (false, true));
+}
+
 #[test]
 fn the_last_owner_cannot_be_demoted() {
     let mut log = TeamLog::new();

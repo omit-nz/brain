@@ -36,6 +36,8 @@ enum Kind {
 #[derive(Debug, Arbitrary)]
 struct Step {
     by: u8,
+    /// Whose access key sent it, its signer's unless given.
+    author: Option<u8>,
     kind: Kind,
     wraps: u8,
     from: Option<u32>,
@@ -136,11 +138,17 @@ libfuzzer_sys::fuzz_target!(|steps: Vec<Step>| {
         let signed = POOL.sign(step.by, Op::Team(op), &at, &part);
         let hash = [seq as u8; 32];
         let before = state(&team);
-        let taken = team.apply(&signed, &at, &part, hash, POOL.device(step.by).access);
+        let author = POOL.device(step.author.unwrap_or(step.by)).access;
+        let taken = team.apply(&signed, &at, &part, hash, author);
         // Only an owner's computer or the kit may ever have an entry taken.
         let signer = POOL.device(step.by).access;
-        let held = before.listed.iter().find(|l| l.key == signer).map(|l| l.right);
+        let right = |key| before.listed.iter().find(|l| l.key == key).map(|l| l.right);
+        let held = right(signer);
         assert!(taken.is_err() || matches!(held, Some(Held::Admin | Held::Recover)));
+        // It is sent by its signer, or for the kit by an owner's computer.
+        let sent = author == signer
+            || (held == Some(Held::Recover) && matches!(right(author), Some(Held::Admin | Held::Read)));
+        assert!(taken.is_err() || sent);
         if taken.is_err() {
             assert_eq!(before, state(&team));
         } else if matches!(step.kind, Kind::Propose(_)) {

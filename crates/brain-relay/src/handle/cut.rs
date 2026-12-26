@@ -187,17 +187,23 @@ fn team_changed(db: &dyn Sql, now_ms: u64, team: Id, before: &[Listed]) -> Resul
         // cut when it first reports.
         let rows = db.exec("SELECT log FROM seen WHERE log != ?", &[store::text(team)])?;
         for row in rows {
-            order.held = holds_member(db, &row[0], &key)?;
+            order.held = holds_member(db, now_ms, &row[0], &key)?;
             owe(db, store::as_id(&row[0])?, &order)?;
         }
     }
     Ok(())
 }
 
-/// Whether the last report of `log` listed `key` as one that reads on.
-fn holds_member(db: &dyn Sql, log: &Value, key: &[u8; 32]) -> Result<bool> {
-    let sql = "SELECT rights FROM readers WHERE log = ? AND key = ?";
-    let row = store::first(db, sql, &[log.clone(), store::blob(key)])?;
+/// Whether the last report of `log` listed `key` as one that reads on. A row past its end date no
+/// longer did.
+fn holds_member(db: &dyn Sql, now_ms: u64, log: &Value, key: &[u8; 32]) -> Result<bool> {
+    let sql = "SELECT rights FROM readers WHERE log = ? AND key = ? \
+               AND (not_after IS NULL OR not_after > ?)";
+    let row = store::first(
+        db,
+        sql,
+        &[log.clone(), store::blob(key), store::int(now_ms)],
+    )?;
     let right = row.map(|row| store::read::<Right>(&row[0])).transpose()?;
     Ok(is_member(right.as_ref()))
 }

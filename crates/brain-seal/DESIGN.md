@@ -372,8 +372,8 @@ Who may write:
 - `not an owner`: a member writes nothing.
 - An owner, for every rule here, is a person with the role and a confirmed computer. The relay
   list gives Admin to a confirmed owner computer and Read to one not yet confirmed.
-- `recovery key`: the kit only adds a computer to a person who is an owner, replaces itself and
-  approves. It is never removed, only replaced.
+- `recovery key`: the kit only adds a computer to a person with the role of owner, one with no
+  confirmed computer left included, replaces itself and approves. It is never removed, only replaced.
 - `second yes`: with two or more owners (as above), adding a computer, a
   new kit, a change of who is an owner and the removal of another owner's computer are not written
   alone, unless the kit signs them. An adder takes back its unconfirmed computer alone.
@@ -403,11 +403,14 @@ no view of the team log after its first entry.
 
 - `Create` is entry 1 with a zero `prev`, at epoch 1, and lists at most 100 computers (`full`), each once, one wrap each. Its
   signer is listed in it as an admin, with the keys the team log has for it (`creator`), and was once
-  a confirmed owner's computer there. A signer the reader does not yet see as one holds the log. A partner instead pins the entry's hash
+  a confirmed owner's computer there. A signer the reader does not yet see as one holds the log.
+  An owner's computer that has since been removed or demoted passes too, or its older folders would not open on a
+  new computer. So a taken `Create` does not say that the folder is the team's now: before a
+  computer joins one it has not held, the caller asks that a computer of an owner of now signed in it. A partner instead pins the entry's hash
   (`pinned`).
 - `not an admin`: only an admin writes control entries, and the recovery key only a `Grant` or a
   `NewEpoch` (`recovery key`). A folder that lists a recovery key keeps one, and every folder
-  keeps an admin or a recovery key (`last admin`). A new kit is granted before the old is revoked.
+  has an admin with no end date from its `Create` on (`last admin`), as the relay asks of its list. A new kit is granted before the old is revoked.
 - A folder lists at most 400 computers that are not revoked (`full`), so a `NewEpoch` fits one
   entry.
 - A `Grant` to a listed computer replaces its right and has no wrap. To a new or revoked one it has
@@ -420,7 +423,7 @@ A computer rebuilds a log's keys from its seed and the log's control entries, in
 (`position`). File entries may be left out; neighbouring entries are held to the hash chain, and the
 caller checks the whole chain as entries arrive. A key from a clear wrap that opens with its wrap key, or from a back link,
 is a candidate only if the entry it came with is an operation sealed under it, so a writer's junk
-adds at most one an entry. The log is then verified forward: a candidate counts only once it opens
+adds at most two an entry, one from a wrap and one from its link. The log is then verified forward: a candidate counts only once it opens
 an entry's `SignedOp` and that operation is taken, and from then no other key is tried for its
 epoch. A `NewEpoch` whose back link does not open to the key of the epoch before is skipped. `apply`
 holds no key and does not check this. A log whose first entry opens under no candidate was never

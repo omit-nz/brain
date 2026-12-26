@@ -309,6 +309,27 @@ fn a_key_first_listed_while_its_cut_is_on_the_way_keeps_nothing() {
     }
 }
 
+/// Its row had ended before the removal, so it read nothing there when it left.
+#[test]
+fn a_key_whose_row_had_ended_when_it_was_removed_keeps_nothing() {
+    let all = Team::new();
+    let write_list = |version, second| {
+        let access = Some(write(version, 1, &[listed(1, Right::Admin), second]));
+        assert_eq!(all.folder.commit(1, Vec::new(), access), 200);
+    };
+    let ended = Listed {
+        not_after: Some(NOW),
+        ..listed(2, Right::Read)
+    };
+    write_list(1, ended);
+    assert_eq!(reads(&all.folder, 2), Err(403));
+    all.deliver();
+    all.remove();
+    write_list(2, listed(2, Right::Read));
+    all.deliver();
+    assert_eq!(reads(&all.folder, 2), Ok(0));
+}
+
 /// The team first hears of the folder after it removed one of its writers. The writer then reads
 /// nothing there, and what it wrote while it was a member stays for the others.
 #[test]

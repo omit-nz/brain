@@ -46,7 +46,8 @@ fn operation(entry: &Logged, key: &EpochKey) -> Option<SignedOp> {
 
 /// The keys that the clear wraps `own` opens, and back links under those, give. Anyone who
 /// writes entries can put either in one, so a key is kept only if the entry it came with is an
-/// operation sealed under it: at most one for each entry, whatever a writer stuffs in.
+/// operation sealed under it: at most two for each entry, one from a wrap and one from its link,
+/// whatever a writer stuffs in.
 fn candidates(
     entries: &[Logged],
     org: Id,

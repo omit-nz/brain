@@ -81,6 +81,12 @@ impl FolderLog {
 
     /// A batch by `by`, as the next entry of the log.
     fn write(&self, by: u8) -> Result<(), Refused> {
+        self.write_sent_by(by, by)
+    }
+
+    /// The same, in an entry the access key of `author` signed.
+    fn write_sent_by(&self, by: u8, author: u8) -> Result<(), Refused> {
+        let author = pc(author).device.access;
         let e = self.entry(by, FolderOp::NewEpoch { epoch: 0 }, 0);
         let mut position = e.position;
         position.epoch = self.folder.epoch();
@@ -97,7 +103,7 @@ impl FolderLog {
         };
         let signed = SignedChanges::new(changes, &pc(by).key, &position, &Clear::default());
         self.folder
-            .verify_changes(&signed, &position, &Clear::default())
+            .verify_changes(&signed, &position, &Clear::default(), author)
     }
 }
 
@@ -399,7 +405,8 @@ fn a_batch_under_another_epoch_or_with_a_clear_part_is_refused() {
         let mut position = e.position;
         position.epoch = epoch;
         let signed = SignedChanges::new(changes.clone(), &pc(2).key, &position, &clear);
-        log.folder.verify_changes(&signed, &position, &clear)
+        log.folder
+            .verify_changes(&signed, &position, &clear, pc(2).device.access)
     };
     assert_eq!(check(2, Clear::default()), rule("epoch"));
     assert_eq!(check(1, clear(1, None)), rule("wraps"));
@@ -447,7 +454,10 @@ fn a_batch_signed_by_another_key_or_out_of_its_place_is_refused() {
     let at = brain_seal::Position { epoch: 1, ..at };
     let none = Clear::default();
     let sign = |by: u8, at| SignedChanges::new(changes.clone(), &pc(by).key, at, &none);
-    let check = |signed: &SignedChanges, at| log.folder.verify_changes(signed, at, &none);
+    let check = |signed: &SignedChanges, at| {
+        log.folder
+            .verify_changes(signed, at, &none, pc(2).device.access)
+    };
     assert_eq!(check(&sign(2, &at), &at), Ok(()));
     assert_eq!(check(&sign(1, &at), &at), rule("signature"));
     for half in [0, 1] {
@@ -525,6 +535,60 @@ fn a_folder_keeps_someone_who_can_write_its_members() {
     assert_eq!(log.send(1, grant(1, Held::Write), 0), rule("last admin"));
 }
 
+/// What the relay asks of the list a folder leaves, so that no state has a list it refuses.
+#[test]
+fn a_folder_keeps_an_admin_with_no_end_date() {
+    let anchor = Anchor::Pinned(hash_of(LOG, 1));
+    let until = |n, end| Member {
+        not_after: end,
+        ..member(n, Held::Admin)
+    };
+    let ends = start(1, vec![until(1, Some(10))], &anchor);
+    assert_eq!(ends.map(drop), rule("last admin"));
+    let kit = member(99, Held::Recover);
+    let folder = start(1, vec![until(1, None), until(2, Some(10)), kit], &anchor).unwrap();
+    let mut log = FolderLog { folder, seq: 1 };
+    let ending = FolderOp::Grant {
+        member: until(1, Some(10)),
+    };
+    assert_eq!(log.send(2, ending, 0), rule("last admin"));
+    assert_eq!(log.send(2, revoke(1), 0), rule("last admin"));
+    let staying = FolderOp::Grant {
+        member: until(2, None),
+    };
+    log.send(1, staying, 0).unwrap();
+    log.send(2, revoke(1), 0).unwrap();
+}
+
+#[test]
+fn a_folder_knows_that_one_it_revoked_holds_its_key_until_it_rotates() {
+    let mut log = FolderLog::new();
+    assert!(!log.folder.left_in_epoch());
+    log.send(1, revoke(2), 0).unwrap();
+    assert!(log.folder.left_in_epoch());
+    log.send(1, FolderOp::NewEpoch { epoch: 2 }, 3).unwrap();
+    assert!(!log.folder.left_in_epoch(), "gone before this epoch");
+    log.send(1, revoke(3), 0).unwrap();
+    assert!(log.folder.left_in_epoch());
+}
+
+#[test]
+fn a_batch_is_taken_only_from_the_computer_that_signed_it() {
+    let log = FolderLog::new();
+    assert_eq!(log.write(2), Ok(()));
+    for author in [1, 3, 5] {
+        assert_eq!(log.write_sent_by(2, author), rule("author"));
+    }
+}
+
+#[test]
+fn a_pinned_create_is_taken_only_from_an_admin_it_lists() {
+    let anchor = Anchor::Pinned(hash_of(LOG, 1));
+    let by = |n| start(n, members(), &anchor).map(drop);
+    assert_eq!(by(2), rule("creator"));
+    assert_eq!(by(1), Ok(()));
+}
+
 #[test]
 fn a_folder_lists_no_more_than_it_can_rotate_for() {
     let mut log = FolderLog::new();
@@ -542,6 +606,8 @@ fn a_folder_lists_no_more_than_it_can_rotate_for() {
         log.send(1, many(1000 + n), 1).unwrap();
     }
     assert_eq!(log.send(1, many(2000), 1), rule("full"));
+    // One it lists already takes no more room.
+    log.send(1, grant(3, Held::Write), 0).unwrap();
     log.send(1, revoke(3), 0).unwrap();
     log.send(1, many(2000), 1).unwrap();
 }

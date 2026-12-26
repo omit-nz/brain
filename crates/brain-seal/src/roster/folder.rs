@@ -45,6 +45,12 @@ fn is_listed(member: &Member) -> bool {
     !matches!(member.right, Held::Removed { .. })
 }
 
+/// An admin with no end date: once the last one ended nobody could change the folder, and the relay
+/// takes no list without one.
+fn stays_admin(member: &Member) -> bool {
+    member.right == Held::Admin && member.not_after.is_none()
+}
+
 /// The signer of a `Create`: the identity the team log knows, or behind a pin the one it lists.
 /// The log must list that computer as an admin, with the keys the team has for it.
 fn creator<'a>(
@@ -114,6 +120,9 @@ impl Folder {
                 return rule("listed");
             }
         }
+        if !members.iter().any(stays_admin) {
+            return rule("last admin");
+        }
         Ok(Folder {
             org: position.org,
             log: position.log,
@@ -168,11 +177,7 @@ impl Folder {
         if self.has_kit() && !next.has_kit() {
             return rule("recovery key");
         }
-        if !next
-            .members
-            .iter()
-            .any(|m| matches!(m.right, Held::Admin | Held::Recover))
-        {
+        if !next.members.iter().any(stays_admin) {
             return rule("last admin");
         }
         next.last = Last {
@@ -291,12 +296,14 @@ impl Folder {
     }
 
     /// Holds only if the computer that signed `changes` may write in this state. A batch of none
-    /// or of more than 200 changes is refused whoever signed it.
+    /// or of more than 200 changes is refused whoever signed it. `author` is the access key that
+    /// signed the entry, as in `apply`.
     pub fn verify_changes(
         &self,
         changes: &SignedChanges,
         position: &Position,
         clear: &Clear,
+        author: [u8; 32],
     ) -> Result<(), Refused> {
         if !changes.changes.is_sized() {
             return Err(Refused::Rule("changes count"));
@@ -309,6 +316,9 @@ impl Folder {
             return rule("not a writer");
         }
         changes.verify(&signer.identity, position, clear)?;
+        if signer.access != author {
+            return rule("author");
+        }
         Ok(())
     }
 }

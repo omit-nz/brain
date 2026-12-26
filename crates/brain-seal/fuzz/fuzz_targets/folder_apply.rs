@@ -24,6 +24,8 @@ enum Kind {
 #[derive(Debug, Arbitrary)]
 struct Step {
     by: u8,
+    /// Whose access key sent it, its signer's unless given.
+    author: Option<u8>,
     kind: Kind,
     wraps: u8,
     from: Option<u32>,
@@ -95,11 +97,12 @@ libfuzzer_sys::fuzz_target!(|steps: Vec<Step>| {
             Some(Held::Recover) => !revokes,
             _ => false,
         };
-        let author = POOL.device(step.by).access;
+        let author = POOL.device(step.author.unwrap_or(step.by)).access;
         if folder.apply(&signed, &at, &part, [seq as u8; 32], author).is_err() {
             assert_eq!(before, (folder.members(), folder.epoch()));
         } else {
             assert!(allowed, "an operation by {right:?} was taken");
+            assert_eq!(author, POOL.device(step.by).access);
         }
         assert!(folder.epoch() >= before.1);
         // A folder that had a recovery key keeps one, and no key is listed twice.
