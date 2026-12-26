@@ -4,7 +4,7 @@ Measured on 2026-12-24. On a pull request the macOS job drops from 25.0 to 15.1 
 
 ## The change
 
-On a pull request, macOS and Windows run the whole default pass, then only the tests the `team-sync` feature adds: `-E "test(#sync*)"`. Linux, the merge queue and a push to main run both passes whole. No job is skipped and no required check changes its name.
+On a pull request, macOS and Windows run the whole default pass, then only the tests the `team-sync` feature adds: `-E "test(#sync*)"`. Linux and the merge queue run both passes whole. A push to main leaves out both in each job the merge queue's run of that commit already passed, and runs both whole in any other (`queue-reuse.md`). No job is skipped and no required check changes its name.
 
 The team sync pass repeats the `brain` crate. On each system it has 5 tests the default pass does not, about 0.1 s in all, and between 1,500 (Windows) and 1,882 (macOS) that have just run there. The shipped build has the feature off.
 
@@ -64,7 +64,7 @@ Example runs: [50907423035](https://github.com/omit-nz/brain/actions/runs/509074
 
 ## Tests
 
-- `scripts/ci-queue.test.sh` holds the exact line. It was red before the change, and refuses the faults planted on that line and on both test steps: a condition, a line that goes on with the command, or a nextest variable that picks another profile or lets a run of no tests pass.
+- `scripts/ci-queue.test.sh` holds the exact line. It was red before the change, and refuses the faults planted on that line and on both test steps. Each of the two carries one condition, that the queue has not already passed this job on the same commit. The faults are any other condition or none, a line that goes on with the command, or a nextest variable that picks another profile or lets a run of no tests pass.
 - `every_team_sync_test_is_named_sync` in `brain-repo-rules` lets the code of `crates/brain` ask for the feature only inside a top module whose name starts with `sync`, and in the one shape that declares such a module in `src/main.rs` and `tests/it/main.rs`: `#[cfg(feature = "team-sync")]`, at most one `#[allow(dead_code)]`, then `mod sync...;`. Any other line of code that asks for it is refused with its path and line, and so are a `sync` module in `src/main.rs` with no gate and a target that requires the feature. The rule catches the plain gate only, and deliberate ways around it are not covered. One is a new target in `Cargo.toml` whose `path` is a `sync` file: its tests have no `sync` module in their names, so the filter passes them over. The merge queue runs every test, so one the rule misses still runs there.
 
 ## Vision
