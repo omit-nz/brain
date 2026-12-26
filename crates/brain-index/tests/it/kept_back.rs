@@ -162,6 +162,35 @@ fn what_brain_cannot_open_is_named() {
     assert_eq!(found, ["retainers/open.md"]);
 }
 
+/// A pass that cannot read a note drops its verdict and keeps its row, which a model's search then
+/// leaves out though the file opens again: it is listed as that, under no filter, until a pass
+/// reads it.
+#[cfg(unix)]
+#[test]
+fn a_note_whose_verdict_a_pass_dropped_is_listed_until_one_reads_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let (f, mut idx) = tagged_and_not();
+    let at = f.vault.path().join(OPEN);
+    let mode = |bits| std::fs::set_permissions(&at, std::fs::Permissions::from_mode(bits)).unwrap();
+    f.put(OPEN, "quokka open, and changed\n");
+    mode(0o000);
+    // Root reads anything, so there this says nothing.
+    if std::fs::File::open(&at).is_ok() {
+        return;
+    }
+    f.pass(&mut idx);
+    mode(0o644);
+    assert_eq!(
+        unjudged(&f, &idx),
+        [(OPEN.to_string(), Unjudged::NoVerdict)]
+    );
+    assert_eq!(no_ai(&f, &idx), [HELD]);
+    assert_eq!(answered(&f), [""; 0]);
+    f.pass(&mut idx);
+    assert_eq!(unjudged(&f, &idx), []);
+    assert_eq!(answered(&f), [OPEN]);
+}
+
 /// The words brain refuses to list in; an empty listing would read as nothing kept back.
 fn refused(f: &Fixture, idx: &Index, vault: &std::path::Path) -> String {
     let vault = brain_note::Vault::open(vault).unwrap();

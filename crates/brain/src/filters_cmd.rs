@@ -38,7 +38,7 @@ fn holds_from(audience: Audience) -> &'static str {
 
 fn why(unjudged: Unjudged) -> &'static str {
     match unjudged {
-        Unjudged::NoVerdict => "no pass has judged it yet",
+        Unjudged::NoVerdict => "brain keeps no verdict for it until a pass reads it",
         Unjudged::BadList => "the record of what matched it cannot be read",
         Unjudged::UnknownFilter => "a filter this brain does not know matched it",
         Unjudged::TooLarge => "larger than a note may be",

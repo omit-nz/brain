@@ -32,5 +32,5 @@ pub use note::{
 pub use prose::{prose, prose_lines};
 pub use vault::{
     COPY_OF, Entry, INBOX, Layout, MAX_NOTE_BYTES, POSTED, SLIP_OF, Skip, Vault, Walk, is_post,
-    is_room_copy, under, under_with,
+    is_room_copy, look_under, read_file, under, under_with,
 };

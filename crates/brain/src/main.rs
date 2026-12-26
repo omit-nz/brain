@@ -25,6 +25,7 @@ mod mcp;
 mod meetings;
 mod memory_trim;
 mod misses;
+mod money_cmd;
 mod offer;
 mod open;
 mod people;
@@ -55,7 +56,9 @@ mod sync_http;
 mod sync_verify;
 mod tutorial;
 mod usage;
+mod wake;
 mod work_cmd;
+mod zernio;
 
 use std::process::ExitCode;
 

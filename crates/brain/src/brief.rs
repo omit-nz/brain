@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use brain_index::Index;
 use brain_index::sessions::project_name;
 use brain_index::store::{Door, Updating};
-use brain_note::{Audience, FILTERS, MAX_NOTE_BYTES, Split, held_from};
+use brain_note::{Audience, FILTERS, Split, held_from};
 use brain_platform::fs::is_link;
 use brain_reflex::{Cx, Point, Standing};
 use jiff::civil::Date;
@@ -219,11 +219,7 @@ fn index_of(folder: &Path, hook: &Value) -> Option<String> {
     if is_link(folder) || is_link(&file) {
         return skipped("a link, which brain does not follow");
     }
-    // Looked at before it is read, which is all of it, and would wait on a pipe.
-    if std::fs::metadata(&file).is_ok_and(|m| !m.is_file() || m.len() > MAX_NOTE_BYTES) {
-        return skipped("its MEMORY.md is not a file a note could be, so it is left out");
-    }
-    match std::fs::read_to_string(&file) {
+    match brain_note::read_file(&file) {
         // The whole file is tested, so a key past what would be shown still leaves it out.
         Ok(text) if held_from(&Split::parse(&text), Audience::Model) => skipped(&format!(
             "its MEMORY.md says {}, or may, so it is left out",
@@ -241,7 +237,7 @@ fn index_of(folder: &Path, hook: &Value) -> Option<String> {
             filter_names()
         )),
         Ok(text) => Some(text),
-        Err(e) => skipped(&format!("its MEMORY.md cannot be read: {e}")),
+        Err(why) => skipped(&format!("its MEMORY.md cannot be read: {}", why.describe())),
     }
 }
 
@@ -262,6 +258,8 @@ const LOOKED_AT: usize = 20_000;
 /// its end.
 fn may_hold_one(folder: &Path) -> anyhow::Result<bool> {
     let root = folder.canonicalize()?;
+    // The index, which the caller has judged.
+    let index = root.join("MEMORY.md");
     let mut folders = vec![root.clone()];
     let mut looked = 0;
     while let Some(at) = folders.pop() {
@@ -286,6 +284,7 @@ fn may_hold_one(folder: &Path) -> anyhow::Result<bool> {
             if path
                 .extension()
                 .is_some_and(|e| e.eq_ignore_ascii_case("md"))
+                && path != index
                 && brain_index::file_held(&path)
             {
                 return Ok(true);

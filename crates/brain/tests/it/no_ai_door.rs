@@ -6,6 +6,7 @@ use std::fs;
 use std::path::Path;
 use std::process::{Output, Stdio};
 
+use brain_platform::clock::{Clock, SystemClock};
 use serde_json::{Value, json};
 
 use super::Home;
@@ -275,6 +276,213 @@ fn show_reads_the_tag_from_the_file_the_index_cannot_tell_has_changed() {
     assert!(person(&h, &["show", "Late"]).contains("#no-ai"));
 }
 
+/// `confirm` reads the file it would write to, so a tag the index cannot tell has been written is
+/// met there: a model is answered as the miss answers, and the file is left as it was.
+#[test]
+fn confirm_takes_no_note_whose_file_says_no_ai() {
+    let h = released();
+    h.put(LATE, "# Late\n\nquiet words.\n");
+    h.run(&["index"]);
+    let id = id_of(&h, "quiet", LATE);
+    put_unseen(&h, LATE, "# Late\n\nquiet #no-ai\n");
+    let read = || fs::read_to_string(h.vault.path().join(LATE)).unwrap();
+    let before = read();
+    let random = uuid::Uuid::new_v4().to_string();
+    let mut m = serving(&h);
+    for (hidden, missing) in [
+        ("Late", "Kumquat"),
+        (LATE, MISSING),
+        (id.as_str(), random.as_str()),
+    ] {
+        let args = |name: &str| json!({"target": name});
+        assert_eq!(
+            alike(m.text("confirm", args(hidden)), hidden),
+            alike(m.text("confirm", args(missing)), missing),
+            "{hidden}"
+        );
+        let out = piped(&h, &["confirm", hidden]);
+        let text = said(&out).replace(hidden, "NAME");
+        let none = said(&piped(&h, &["confirm", missing])).replace(missing, "NAME");
+        assert!(!out.status.success(), "{hidden}: {text}");
+        assert_eq!(text, none, "{hidden}");
+    }
+    assert_eq!(read(), before);
+    let theirs = person(&h, &["confirm", "Late"]);
+    assert!(theirs.contains(&format!("Confirmed: {LATE}.")), "{theirs}");
+}
+
+/// `correct` reads the note it would correct before it names it, so a tag written there unseen is
+/// met too: a model is answered as the miss answers, and no correction is written.
+#[test]
+fn correct_names_no_note_whose_file_says_no_ai() {
+    let h = released();
+    h.put(LATE, "# Late\n\nquiet words.\n");
+    h.run(&["index"]);
+    let id = id_of(&h, "quiet", LATE);
+    put_unseen(&h, LATE, "# Late\n\nquiet #no-ai\n");
+    let inbox = h.vault.path().join("0-inbox");
+    let saved = || fs::read_dir(&inbox).map_or(0, |found| found.count());
+    let random = uuid::Uuid::new_v4().to_string();
+    let mut m = serving(&h);
+    for (hidden, missing) in [
+        ("Late", "Kumquat"),
+        (LATE, MISSING),
+        (id.as_str(), random.as_str()),
+    ] {
+        let args = |name: &str| json!({"target": name, "correction": "it moved"});
+        assert_eq!(
+            alike(m.text("correct", args(hidden)), hidden),
+            alike(m.text("correct", args(missing)), missing),
+            "{hidden}"
+        );
+        let out = piped(&h, &["correct", hidden, "it moved"]);
+        let text = said(&out).replace(hidden, "NAME");
+        let none = said(&piped(&h, &["correct", missing, "it moved"])).replace(missing, "NAME");
+        assert!(!out.status.success(), "{hidden}: {text}");
+        assert_eq!(text, none, "{hidden}");
+    }
+    assert_eq!(saved(), 0);
+    person(&h, &["correct", "Late", "it moved"]);
+    assert_eq!(saved(), 1);
+}
+
+/// A newer note that cannot be read is not passed over: a model's `confirm` and `correct` write
+/// nothing rather than take the note it overtakes, before a pass meets it and after.
+#[cfg(unix)]
+#[test]
+fn a_model_writes_to_no_note_where_one_by_that_name_cannot_be_read() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let h = released();
+    let (old, new) = ("retainers/old.md", "retainers/new.md");
+    let before = format!("{DUE}# Rate\n\nthe old rate.\n");
+    let newer = format!("---\nowner: riley\ncorrects: {old}\n---\n# Rate\n\nthe new rate.\n");
+    h.put(old, &before);
+    h.put(new, &newer);
+    // A third by that name, which a filter holds: it is passed over, and stops no write.
+    h.put("retainers/held.md", "# Rate\n\nheld words. #no-ai\n");
+    h.run(&["index"]);
+    let mode = |mode| {
+        let at = h.vault.path().join(new);
+        fs::set_permissions(at, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let inbox = h.vault.path().join("0-inbox");
+    let saved = || fs::read_dir(&inbox).map_or(0, |found| found.count());
+    let writes_nothing = |when: &str| {
+        let mut m = serving(&h);
+        for (tool, args) in [
+            ("confirm", json!({"target": "Rate"})),
+            (
+                "correct",
+                json!({"target": "Rate", "correction": "it moved"}),
+            ),
+        ] {
+            let (text, err) = m.text(tool, args);
+            assert!(err && text.contains("no note is Rate"), "{when}: {text}");
+            assert!(!text.contains("retainers/"), "{when}: {text}");
+        }
+        for args in [&["confirm", "Rate"][..], &["correct", "Rate", "it moved"]] {
+            let out = piped(&h, args);
+            let text = said(&out);
+            assert!(!out.status.success(), "{when}: {text}");
+            assert!(!text.contains("retainers/"), "{when}: {text}");
+        }
+        let kept = fs::read_to_string(h.vault.path().join(old)).unwrap();
+        assert_eq!(kept, before, "{when}");
+        assert_eq!(saved(), 0, "{when}");
+    };
+    mode(0o000);
+    // Root opens any file, so there this says nothing.
+    if fs::File::open(h.vault.path().join(new)).is_ok() {
+        return;
+    }
+    writes_nothing("before a pass");
+    // The person is told why the file did not read, with no miss in its place.
+    let theirs = said(&at_terminal(&h, &["confirm", new]));
+    assert!(theirs.contains(&format!("{new}: ")), "{theirs}");
+    assert!(!theirs.contains("no note is"), "{theirs}");
+    // Changed and then shut, so the pass cannot read it and leaves its row no verdict.
+    mode(0o600);
+    h.put(new, &format!("{newer}More.\n"));
+    mode(0o000);
+    h.run(&["index"]);
+    writes_nothing("after a pass");
+    // Named by its own path the older note is meant, and a note gone holds no name.
+    let out = piped(&h, &["confirm", old]);
+    assert!(out.status.success(), "{}", said(&out));
+    fs::remove_file(h.vault.path().join(new)).unwrap();
+    let out = piped(&h, &["correct", "Rate", "it moved"]);
+    assert!(out.status.success(), "{}", said(&out));
+    assert_eq!(saved(), 1);
+}
+
+/// A link that leads nowhere is there all the same, as the note or as a folder on the way to it:
+/// what it stands for is not known, so no model writes to another note by that name.
+#[cfg(unix)]
+#[test]
+fn a_model_writes_to_no_note_where_one_by_that_name_is_a_link_to_nothing() {
+    for folder in [false, true] {
+        let h = released();
+        let (old, new) = ("retainers/old.md", "retainers/newer/new.md");
+        let before = format!("{DUE}# Rate\n\nthe old rate.\n");
+        h.put(old, &before);
+        h.put(
+            new,
+            &format!("---\nowner: riley\ncorrects: {old}\n---\n# Rate\n\nthe new rate.\n"),
+        );
+        h.run(&["index"]);
+        let mut at = h.vault.path().join(new);
+        if folder {
+            at.pop();
+            fs::remove_dir_all(&at).unwrap();
+        } else {
+            fs::remove_file(&at).unwrap();
+        }
+        std::os::unix::fs::symlink(h.vault.path().join("nowhere"), &at).unwrap();
+        let out = piped(&h, &["correct", "Rate", "it moved"]);
+        assert!(!out.status.success(), "{folder}: {}", said(&out));
+        let out = piped(&h, &["confirm", "Rate"]);
+        assert!(!out.status.success(), "{folder}: {}", said(&out));
+        let kept = fs::read_to_string(h.vault.path().join(old)).unwrap();
+        assert_eq!(kept, before, "{folder}");
+    }
+}
+
+/// The notes left open are read from their files, so a tag written there unseen is met too.
+#[test]
+fn due_lists_no_note_left_open_whose_file_says_no_ai() {
+    let h = released();
+    let today = SystemClock.today();
+    let note = |line: &str| format!("---\nowner: riley\ndate: {today}\n---\n## Open\n\n{line}\n");
+    h.put(LATE, &note("quiet words."));
+    h.run(&["index"]);
+    assert!(said(&piped(&h, &["due"])).contains(LATE));
+    put_unseen(&h, LATE, &note("quiet #no-ai"));
+    let told = said(&piped(&h, &["due"]));
+    assert!(!told.contains(LATE), "{told}");
+    let (due, err) = serving(&h).text("due", json!({}));
+    assert!(!err && !due.contains(LATE), "{due}");
+    assert!(person(&h, &["due"]).contains(LATE));
+}
+
+/// A note that cannot be read is said to the person, and no file that happens to be called as it
+/// is titled is printed in its place.
+#[test]
+fn show_prints_no_other_file_where_the_note_named_cannot_be_read() {
+    let h = released();
+    h.put(LATE, "---\ntitle: Ledger\n---\nwords\n");
+    h.run(&["index"]);
+    fs::write(h.vault.path().join(LATE), [0xff, 0xfe]).unwrap();
+    fs::write(h.vault.path().join("Ledger"), "another file\n").unwrap();
+    let out = at_terminal(&h, &["show", "Ledger"]);
+    let text = said(&out);
+    assert!(!out.status.success(), "{text}");
+    assert!(
+        text.contains(&format!("cannot show {LATE}")) && !text.contains("another file"),
+        "{text}"
+    );
+}
+
 /// A name that two notes have, or that is near two, lists neither a note whose file says `no-ai`
 /// by now: it is left out and the name asked again.
 #[test]
@@ -398,8 +606,15 @@ fn a_deleted_no_ai_note_is_named_to_the_person_alone() {
 fn briefs(folders: &[&Path]) -> [String; 2] {
     let h = super::brief::brain(folders);
     let mut m = Mcp::through(&h, "antigravity", &[], &[]);
-    // JSON writes a line's end as two characters, and a backslash of a path as two.
-    let session = session_start(&h).replace("\\n", "\n").replace("\\\\", "\\");
+    // A session with nothing to say is given no reply at all.
+    let session = match session_start(&h).trim() {
+        "" => String::new(),
+        reply => {
+            let reply: Value = serde_json::from_str(reply).unwrap();
+            let said = &reply["hookSpecificOutput"]["additionalContext"];
+            said.as_str().unwrap().to_string()
+        }
+    };
     [session, search(&mut m, PLAIN)]
 }
 
@@ -449,6 +664,16 @@ fn assert_left_out(folder: &Path, case: &str) {
             assert!(!rest.contains(word), "{case}: {word}: {brief}");
         }
     }
+}
+
+/// A hook's reply is JSON, which writes a backslash as two, so a path with one before an `n` is
+/// read back as it is only by reading the reply as JSON.
+#[test]
+fn a_brief_left_out_says_a_path_with_a_backslash_as_it_is() {
+    let claude = super::brief::Claude::new();
+    let folder = claude.memory(r"-work\notes", "- [b](ok.md): the peonyentry\n");
+    fs::write(folder.join("quokkaheld.md"), "words #no-ai\n").unwrap();
+    assert_left_out(&folder, "backslash");
 }
 
 /// One memory under an index's folder that says `no-ai`, or that cannot be read to tell, and the

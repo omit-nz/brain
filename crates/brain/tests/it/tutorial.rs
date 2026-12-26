@@ -137,6 +137,16 @@ fn an_empty_brain_does_not_wait_forever() {
     drop(held);
 }
 
+/// The notes a model is not told of are not ones it waits for.
+#[test]
+fn a_brain_of_notes_kept_from_ai_is_not_still_being_read() {
+    let h = home(&[("3-permanent/held.md", "#no-ai egret\n")]);
+    let held = writing(&h);
+    let said = step(&mut server(&h), Some(1));
+    drop(held);
+    assert!(said.contains("holds no notes yet"), "{said}");
+}
+
 #[test]
 fn the_tutorial_answers_before_anything_is_read() {
     let h = Home::new();

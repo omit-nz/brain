@@ -225,7 +225,10 @@ fn each_file_brain_could_not_judge_is_listed_with_why() {
         ("bytes", "not UTF-8 text"),
         ("garbled", "the record of what matched it cannot be read"),
         ("link", "a link, which brain does not follow"),
-        ("none", "no pass has judged it yet"),
+        (
+            "none",
+            "brain keeps no verdict for it until a pass reads it",
+        ),
         ("other", "a filter this brain does not know matched it"),
         ("shut", "cannot be read"),
     ];

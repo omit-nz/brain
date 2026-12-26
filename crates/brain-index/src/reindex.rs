@@ -397,18 +397,20 @@ impl Index {
             .collect();
         let tx = self.conn.transaction()?;
         // What the filters matched was read from bytes this pass did not take, so it says nothing
-        // of the file that is there now, at the record's path or, renamed, at another. The next
-        // read writes it again.
+        // of the file that is there now, at the record's path or, renamed, at another. The record
+        // and the row that stays in search both lose it; the next read writes them again.
         let unread: HashSet<FileId> = (out.skipped.iter())
             .filter_map(|(path, _)| file_id(&vault.root.join(path)).ok().flatten())
             .collect();
-        for (i, r) in records.iter().enumerate() {
-            if untouched.contains(&i) || r.file.is_some_and(|f| unread.contains(&f)) {
-                tx.execute(
-                    "UPDATE store.notes SET filters = NULL WHERE id = ?1 AND filters IS NOT NULL",
-                    [r.id.to_string()],
-                )?;
-            }
+        let unjudged: Vec<String> = (records.iter().enumerate())
+            .filter(|(i, r)| untouched.contains(i) || r.file.is_some_and(|f| unread.contains(&f)))
+            .map(|(_, r)| r.id.to_string())
+            .collect();
+        for id in &unjudged {
+            tx.execute(
+                "UPDATE store.notes SET filters = NULL WHERE id = ?1 AND filters IS NOT NULL",
+                [id],
+            )?;
         }
         for &i in &missed {
             let (rec, id) = (&records[i], records[i].id.to_string());
@@ -509,6 +511,13 @@ impl Index {
             .chain(moved)
         {
             tx.execute("DELETE FROM main.notes WHERE note = ?1", [id.to_string()])?;
+        }
+        // The row loses the verdict after its record has: a pass cut between the two is mended.
+        for id in &unjudged {
+            tx.execute(
+                "UPDATE main.notes SET filters = NULL WHERE note = ?1 AND filters IS NOT NULL",
+                [id],
+            )?;
         }
         tx.commit()?;
         // A note's words and path leave the WAL too, not only its table.
@@ -612,18 +621,13 @@ impl Index {
                 params![path, why.describe()],
             )?;
         }
-        // A note kept in search without a read was read under the old rules: until every one is
-        // read under these, the next pass reads them all again.
-        let kept_unread = untouched
-            .iter()
-            .any(|&i| !unsearched.contains(&records[i].id));
-        if rules_current || !kept_unread {
-            tx.execute(
-                "INSERT INTO main.meta(key, value) VALUES ('rules', ?1)
-                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                [brain_note::RULES.to_string()],
-            )?;
-        }
+        // Every row was read under these rules, or lost above what it was read to match, and its
+        // record is read again until it can be: one file that cannot be read holds back no other.
+        tx.execute(
+            "INSERT INTO main.meta(key, value) VALUES ('rules', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            [brain_note::RULES.to_string()],
+        )?;
         tx.commit()?;
 
         out.gone = self.gone(source)?;
@@ -737,15 +741,22 @@ impl Index {
     }
 
     /// Drops every index row its record does not stand behind (P4): no record, one gone or
-    /// missed, or one at another path or with another size or time. A pass cut after the store's
-    /// commit leaves such rows, and this is where they mend.
+    /// missed, or one at another path, with another size or time, or with another verdict of the
+    /// filters. A pass cut after the store's commit leaves such rows, and this is where they mend.
+    /// A record with no verdict takes its row's first, so that row stays for the person where its
+    /// note still cannot be read.
     fn mend(&mut self) -> anyhow::Result<()> {
+        self.conn.execute(
+            "UPDATE main.notes SET filters = NULL WHERE filters IS NOT NULL AND EXISTS (
+                 SELECT 1 FROM store.notes s WHERE s.id = main.notes.note AND s.filters IS NULL)",
+            [],
+        )?;
         self.conn.execute(
             "DELETE FROM main.notes WHERE NOT EXISTS (
                  SELECT 1 FROM store.notes s
                  WHERE s.id = main.notes.note AND s.here = 1 AND s.missed = 0
                    AND s.path = main.notes.path AND s.size = main.notes.size
-                   AND s.mtime_ns = main.notes.mtime_ns)",
+                   AND s.mtime_ns = main.notes.mtime_ns AND s.filters IS main.notes.filters)",
             [],
         )?;
         Ok(())

@@ -5,8 +5,9 @@
 use std::fs;
 
 use brain_index::db::{self, Durability};
-use brain_index::{Index, Query, Scope, file_held};
+use brain_index::{Index, Query, Scope};
 
+use super::store::cut;
 use super::{Fixture, now, today};
 
 const OPEN: &str = "notes/open.md";
@@ -384,6 +385,139 @@ fn a_note_read_again_after_a_pass_could_not_is_judged_again() {
     assert_eq!(lost(&idx), [HELD]);
 }
 
+/// A pass cut between its record's write and the row's leaves the record judged and the row not:
+/// the next takes the row down and reads the note again, though its size and time are as they were.
+#[test]
+fn a_verdict_the_record_took_and_the_row_did_not_is_mended() {
+    let (f, idx) = tagged_and_not();
+    drop(idx);
+    // As a pass that could not read the note leaves both.
+    for conn in [f.sql(), f.store()] {
+        conn.execute("UPDATE notes SET filters = NULL WHERE path = ?1", [OPEN])
+            .unwrap();
+    }
+    cut(&f, ("BRAIN_TEST_ABORT_AFTER_NOTES", "1"));
+    let kept = |conn: rusqlite::Connection| -> Option<String> {
+        conn.query_row("SELECT filters FROM notes WHERE path = ?1", [OPEN], |r| {
+            r.get(0)
+        })
+        .unwrap()
+    };
+    assert_eq!(kept(f.store()).as_deref(), Some("[]"), "the record took it");
+    assert_eq!(kept(f.sql()), None, "the row did not");
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    idx.as_model().unwrap();
+    assert_eq!(found(&idx), [OPEN]);
+}
+
+/// The record loses its verdict before the row does, each in its own database's write: a pass cut
+/// between the two has said nothing to the row, and the next takes the row down.
+#[cfg(unix)]
+#[test]
+fn a_row_loses_its_verdict_in_a_write_after_the_records() {
+    use std::os::unix::fs::PermissionsExt;
+    let (f, idx) = tagged_and_not();
+    drop(idx);
+    let at = f.vault.path().join(OPEN);
+    let mode = |bits| fs::set_permissions(&at, fs::Permissions::from_mode(bits)).unwrap();
+    f.put(OPEN, "quokka open, and changed\n");
+    mode(0o000);
+    // Root opens any file, so there this says nothing.
+    if fs::File::open(&at).is_ok() {
+        return;
+    }
+    cut(&f, ("BRAIN_TEST_ABORT_AT", "store-committed"));
+    mode(0o644);
+    let kept = |conn: rusqlite::Connection| -> Option<String> {
+        conn.query_row("SELECT filters FROM notes WHERE path = ?1", [OPEN], |r| {
+            r.get(0)
+        })
+        .unwrap()
+    };
+    assert_eq!(kept(f.store()), None, "the record lost it");
+    assert_eq!(
+        kept(f.sql()).as_deref(),
+        Some("[]"),
+        "the row is not yet written"
+    );
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    idx.as_model().unwrap();
+    assert_eq!(found(&idx), [OPEN]);
+}
+
+/// The cut pass's note is still unreadable at the next: its row stays for the person, holding no
+/// verdict, so no model is given it.
+#[cfg(unix)]
+#[test]
+fn a_cut_pass_keeps_the_row_of_a_note_still_unreadable() {
+    use std::os::unix::fs::PermissionsExt;
+    let (f, idx) = tagged_and_not();
+    drop(idx);
+    let at = f.vault.path().join(OPEN);
+    let mode = |bits| fs::set_permissions(&at, fs::Permissions::from_mode(bits)).unwrap();
+    f.put(OPEN, "quokka open, and changed\n");
+    mode(0o000);
+    // Root opens any file, so there this says nothing.
+    if fs::File::open(&at).is_ok() {
+        return;
+    }
+    cut(&f, ("BRAIN_TEST_ABORT_AT", "store-committed"));
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    assert_eq!(found(&idx), [HELD, OPEN], "the person finds it");
+    assert_eq!(idx.all_going_by(OPEN).unwrap(), [OPEN]);
+    let row: Option<String> = f
+        .sql()
+        .query_row("SELECT filters FROM notes WHERE path = ?1", [OPEN], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(row, None, "the row holds no verdict");
+    idx.as_model().unwrap();
+    assert_eq!(found(&idx), Vec::<String>::new());
+}
+
+/// A vault whose path another took is at none, so no file is looked for, and least of all under
+/// the folder brain happens to run in.
+#[test]
+fn a_vault_at_no_path_is_looked_for_in_no_working_directory() {
+    // A name that is also a file's where the tests run: this crate's own.
+    const SAME: &str = "CONTEXT.md";
+    assert!(std::path::Path::new(SAME).is_file());
+    let f = Fixture::new();
+    f.put(SAME, "quokka\n");
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    f.store()
+        .execute("UPDATE vaults SET path = ''", [])
+        .unwrap();
+    idx.as_model().unwrap();
+    assert_eq!(found(&idx), Vec::<String>::new());
+}
+
+/// An old correction's label is brain's only on a correction, so a note a person titled that way
+/// goes by its whole title alone.
+#[test]
+fn a_title_that_only_looks_labelled_is_not_gone_by_without_its_label() {
+    let f = Fixture::new();
+    f.put(
+        "suppliers/theirs.md",
+        "---\ntitle: 'Correction: Rate'\n---\nwords\n",
+    );
+    f.put(
+        "suppliers/brains.md",
+        "---\ntitle: 'Correction: Rate'\ncorrects: suppliers/old.md\n---\nwords\n",
+    );
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    assert_eq!(idx.all_going_by("Rate").unwrap(), ["suppliers/brains.md"]);
+    let mut whole = idx.all_going_by("Correction: Rate").unwrap();
+    whole.sort();
+    assert_eq!(whole, ["suppliers/brains.md", "suppliers/theirs.md"]);
+}
+
 /// A folder that moved is still the vault before a pass says so, and a model's rows are judged by
 /// the files where they are now.
 #[test]
@@ -419,6 +553,7 @@ fn an_index_that_names_no_vault_holds_every_note_back_from_a_model() {
 #[cfg(unix)]
 #[test]
 fn what_cannot_be_read_as_a_note_is_held_back_unread() {
+    use brain_index::file_held;
     use std::os::unix::fs::symlink;
     let dir = tempfile::tempdir().unwrap();
     let at = |name: &str| dir.path().join(name);
@@ -460,4 +595,150 @@ fn what_cannot_be_read_as_a_note_is_held_back_unread() {
         let told = rx.recv_timeout(std::time::Duration::from_secs(5));
         assert_eq!(told, Ok(held), "{name}");
     }
+}
+
+/// A folder of the note's path that is a link now leads brain to a file it did not read, so the row
+/// is in doubt though the file it reaches has its size and time.
+#[cfg(unix)]
+#[test]
+fn a_note_behind_a_linked_folder_is_held_back_from_a_model() {
+    let (f, idx) = tagged_and_not();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let moved = elsewhere.path().join("notes");
+    fs::rename(f.vault.path().join("notes"), &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, f.vault.path().join("notes")).unwrap();
+    idx.as_model().unwrap();
+    assert_eq!(found(&idx), Vec::<String>::new());
+}
+
+/// Two notes of a shared folder read by a pass, then `before`, one of them shut and a pass over
+/// that. None where the file opens all the same, as it does for root.
+#[cfg(unix)]
+fn one_shut(before: impl Fn(&Fixture)) -> Option<(Fixture, Index, impl Fn(u32))> {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    f.put("suppliers/open.md", "quokka open\n");
+    f.put("suppliers/shut.md", "quokka shut\n");
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    f.share(Some("suppliers"));
+    f.pass(&mut idx);
+    let at = f.vault.path().join("suppliers/shut.md");
+    let mode = move |bits| fs::set_permissions(&at, fs::Permissions::from_mode(bits)).unwrap();
+    before(&f);
+    mode(0o000);
+    if fs::File::open(f.vault.path().join("suppliers/shut.md")).is_ok() {
+        return None;
+    }
+    f.pass(&mut idx);
+    Some((f, idx, mode))
+}
+
+/// A file written since it was read, which a pass cannot read, may have come to be tagged, so its
+/// row, which stays for the person, is one brain cannot judge: no model is given it and it is
+/// shared with no one.
+#[cfg(unix)]
+#[test]
+fn a_note_a_pass_could_not_read_is_held_from_a_model_and_shared_with_no_one() {
+    let change = |f: &Fixture| f.put("suppliers/shut.md", "quokka shut, and changed\n");
+    let Some((f, mut idx, mode)) = one_shut(change) else {
+        return;
+    };
+    let shared = |idx: &Index| paths(idx, "quokka", Scope::SharedOnly);
+    assert_eq!(found(&idx), ["suppliers/open.md", "suppliers/shut.md"]);
+    assert_eq!(shared(&idx), ["suppliers/open.md"]);
+    assert_eq!(idx.shared_count("suppliers").unwrap(), 1);
+    let model = f.index();
+    model.as_model().unwrap();
+    assert_eq!(found(&model), ["suppliers/open.md"]);
+    // Read again, it is judged again.
+    mode(0o644);
+    f.pass(&mut idx);
+    let model = f.index();
+    model.as_model().unwrap();
+    assert_eq!(found(&model), ["suppliers/open.md", "suppliers/shut.md"]);
+}
+
+/// The one row a pass could not read says so itself, so the index is made under these rules and
+/// the rest are judged by their rows, not read again at every question.
+#[cfg(unix)]
+#[test]
+fn a_note_a_pass_could_not_read_leaves_the_index_made_under_these_rules() {
+    let older = (brain_note::RULES - 1).to_string();
+    let age = |f: &Fixture| {
+        f.sql()
+            .execute("UPDATE meta SET value = ?1 WHERE key = 'rules'", [&older])
+            .unwrap();
+    };
+    let Some((f, _idx, mode)) = one_shut(age) else {
+        return;
+    };
+    // Open again with no pass since: its row still holds it.
+    mode(0o644);
+    let model = f.index();
+    model.as_model().unwrap();
+    assert_eq!(found(&model), ["suppliers/open.md"]);
+    let rules: String = f
+        .sql()
+        .query_row("SELECT value FROM meta WHERE key = 'rules'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(rules, brain_note::RULES.to_string());
+}
+
+/// A note left out of the answer corrects nothing in it, and joins no note to another.
+#[test]
+fn a_note_left_out_of_a_resolve_joins_no_history() {
+    let f = Fixture::new();
+    f.put("suppliers/first.md", "---\ntitle: Twin\n---\nwords\n");
+    f.put(
+        "suppliers/between.md",
+        "---\ntitle: Between\ncorrects: suppliers/first.md\n---\nwords\n",
+    );
+    f.put(
+        "suppliers/last.md",
+        "---\ntitle: Twin\ncorrects: suppliers/between.md\n---\nwords\n",
+    );
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    assert_eq!(
+        idx.resolve_without("Twin", today(), &[]).unwrap().path,
+        "suppliers/last.md"
+    );
+    let without = ["suppliers/between.md".to_string()];
+    let miss = idx
+        .resolve_without("Twin", today(), &without)
+        .map(|noted| noted.path)
+        .unwrap_err();
+    let same = miss.downcast_ref::<brain_index::Unresolved>().unwrap();
+    let mut same: Vec<&str> = same.same.iter().map(|n| n.path.as_str()).collect();
+    same.sort();
+    assert_eq!(same, ["suppliers/first.md", "suppliers/last.md"]);
+}
+
+/// A hit says what `shared_notes` holds: a tagged note is private whatever folder is shared.
+#[test]
+fn a_hit_on_a_tagged_note_says_it_is_private_in_a_shared_folder() {
+    let (f, _) = tagged_and_not();
+    f.share(Some("notes"));
+    let idx = f.index();
+    let q = Query {
+        text: "quokka",
+        limit: 10,
+        kinds: None,
+        scope: Scope::Mine,
+        rerank: false,
+        include_rooms: false,
+        today: today(),
+    };
+    let mut said: Vec<(String, &str)> = idx
+        .search(&q, None, None)
+        .unwrap()
+        .hits
+        .into_iter()
+        .map(|h| (h.path, h.disclosure.as_str()))
+        .collect();
+    said.sort();
+    assert_eq!(said, [(HELD.into(), "private"), (OPEN.into(), "shared")]);
 }
