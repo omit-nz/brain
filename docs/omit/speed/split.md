@@ -1,6 +1,6 @@
 # CI speed: build once, split the tests
 
-Branch `speed/split`, from `ci/drafts-linux-only`, with `main` and then `speed/slow-tests` merged in on 25 December 2026. The figures here are from before `speed/slow-tests` was merged in, with four threads and the slower patterns, except two: the 8 s toolchain download under The change, from a later run with eight threads, and the second table under Minutes, from the shards as they are now. The figures with both are on the pull request, and were taken with eight threads on the shards.
+Branch `speed/split`, from `ci/drafts-linux-only`, with `main` and then `speed/slow-tests` merged in on 25 December 2026. The figures here are from before `speed/slow-tests` was merged in, with four threads and the slower patterns, except the second table under Minutes, from the shards as they are now. The figures with both are on the pull request, and were taken with eight threads on the shards.
 
 `main` has since taken `speed/slow-tests` without its eight threads and without the rules that held its settings. This branch follows `main` on threads: nothing sets a count.
 
@@ -95,7 +95,7 @@ Do not split it. Five macOS jobs run at once for the whole account, so three sha
 - On a draft, `test (ubuntu-24.04)` can be green with `lint (ubuntu-24.04)` red. A ready pull request and the queue still stop: `pkg` is required and fails with any entry of the matrix. They stop late, though. There too `test (ubuntu-24.04)` can be green with the lint entry red, and `pkg` says so only once macOS and Windows have ended. Nothing wrong can merge. The cost is time: a red lint turns a required check red only when the slowest entry of the matrix ends, and macOS or Windows was last in all of the last 15 green queue runs, a median 30.1 min in. Until then the queue holds that pull request, and the macOS and Windows minutes are spent. On a pull request the red `lint (ubuntu-24.04)` itself shows as soon as it fails, but it is not a required check. `scripts/ci-queue.test.sh` fails if `pkg` stops asking for the whole matrix. Whoever changes that must make `lint (ubuntu-24.04)` a required check first. To show it on a draft too, and sooner on the others, the Linux lint must be a job of its own that the waiting job needs. That leaves the test matrix empty on a draft, which GitHub has not been shown to accept. The whole matrix would then have to be skipped on a draft, which the queue check and the compile cache rule both refuse today, or keep a Linux entry that does nothing.
 - `slow-tests.md` says CI has the "same jobs, thread counts and required checks". That is about its own branch. This one adds `linux-build`, `linux-shard` and `linux`, which always runs, and renames the Linux matrix entry. The required checks keep their names.
 - `linux-build` has a compile cache of its own, which only `main` saves. Until the first push to `main` after this lands it builds from nothing, a few minutes more. That push finds no exact hit, so it builds the archives, or without them the same test binaries when the queue passed the commit, and is meant to save the cache either way. That has not been seen on `main` yet. The shards build no crate of brain's and restore only the models.
-- The archives are kept for three days, because `rerun-unacquired.sh` still reruns a shard of a run a day old. Rerunning only a failed shard later than that fails; rerun all jobs.
+- The archives are kept for four days, because `rerun-unacquired.sh` still reruns a shard of a run a day old. Rerunning only a failed shard later than that fails; rerun all jobs.
 - The archives must be unpacked at the path they were built at. A test finds `brain` and its scratch folder by that path.
 - `speed/team-sync` changes the same files. It needs merging by hand.
 
@@ -118,4 +118,4 @@ Red before the change, green after:
 
 ## Vision
 
-Serves principle 4: the same tests prove the work, sooner. Bends none. Nobody has anything new to do, except to rerun all jobs when a shard failed more than three days ago.
+Serves principle 4: the same tests prove the work, sooner. Bends none. Nobody has anything new to do, except to rerun all jobs when a shard failed more than four days ago.

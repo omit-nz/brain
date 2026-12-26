@@ -440,6 +440,26 @@ fn times(step: &Yaml, wanted: &[&str]) -> usize {
         .sum()
 }
 
+/// A line of a script without its comment. A # opens one where a word may start, outside quotes.
+fn without_comment(line: &str) -> &str {
+    let (mut quote, mut escaped, mut starts) = (None, false, true);
+    for (at, c) in line.char_indices() {
+        if escaped {
+            (escaped, starts) = (false, false);
+            continue;
+        }
+        match (quote, c) {
+            (None, '#') if starts => return &line[..at],
+            (None | Some('"'), '\\') => escaped = true,
+            (None, '"' | '\'') => quote = Some(c),
+            (Some(open), _) if open == c => quote = None,
+            _ => {}
+        }
+        starts = c.is_whitespace() || ";&|()".contains(c);
+    }
+    line
+}
+
 /// The words after each `<cargo> nextest` in a step's script, up to the end of that command. A command
 /// goes on over a line that ends in a backslash, and comments are left out.
 fn nextest_calls(step: &Yaml, cargo: &str) -> Vec<Vec<String>> {
@@ -447,10 +467,9 @@ fn nextest_calls(step: &Yaml, cargo: &str) -> Vec<Vec<String>> {
         .as_str()
         .unwrap_or_default()
         .lines()
-        .filter(|line| !line.trim_start().starts_with('#'))
-        .map(|line| match line.strip_suffix('\\') {
+        .map(|line| match without_comment(line).strip_suffix('\\') {
             Some(goes_on) => format!("{goes_on} "),
-            None => format!("{line}\n"),
+            None => format!("{}\n", without_comment(line)),
         })
         .collect();
     let mut calls = Vec::new();
@@ -465,12 +484,89 @@ fn nextest_calls(step: &Yaml, cargo: &str) -> Vec<Vec<String>> {
     calls
 }
 
+#[test]
+fn a_comment_is_no_call_of_nextest() {
+    let calls = |run: &str| {
+        let mut step = yaml_rust2::yaml::Hash::new();
+        step.insert(Yaml::String("run".into()), Yaml::String(run.into()));
+        nextest_calls(&Yaml::Hash(step), "cargo-nextest")
+            .iter()
+            .map(|call| call.join(" "))
+            .collect::<Vec<_>>()
+    };
+    let none: [&str; 0] = [];
+    for run in [
+        "true # cargo-nextest nextest run -p brain",
+        "true # then && cargo-nextest nextest run -p brain",
+        "true;# cargo-nextest nextest run -p brain",
+        "echo \"it's\" # cargo-nextest nextest run -p brain",
+    ] {
+        assert_eq!(calls(run), none, "{run}");
+    }
+    for run in [
+        "cargo-nextest nextest run -p brain # cargo-nextest nextest run",
+        "true # goes on \\\ncargo-nextest nextest run -p brain",
+        "echo \"a # b\" && cargo-nextest nextest run -p brain",
+        "echo 'a # b' && cargo-nextest nextest run -p brain",
+        "echo a#b && cargo-nextest nextest run -p brain",
+        "echo a \\# && cargo-nextest nextest run -p brain",
+    ] {
+        assert_eq!(calls(run), ["run -p brain"], "{run}");
+    }
+}
+
+#[test]
+fn only_nextests_own_run_of_an_archive_builds_nothing() {
+    let archive = |call: &str| {
+        let words: Vec<String> = call.split_whitespace().map(str::to_string).collect();
+        runs_an_archive(&words)
+    };
+    for call in [
+        "run --archive-file a.tar.zst",
+        "run --no-fail-fast --archive-file=a.tar.zst -- a_test",
+        "--color never -v run --archive-file a.tar.zst",
+        "--color=never run --archive-file a.tar.zst",
+    ] {
+        assert!(archive(call), "{call}");
+    }
+    for call in [
+        "archive --archive-file run",
+        "archive -p run --archive-file a.tar.zst run",
+        "list --archive-file a.tar.zst run",
+        "run -p brain -- --archive-file a.tar.zst",
+        "run -p brain -- --archive-file=a.tar.zst",
+        "-- run --archive-file a.tar.zst",
+        "--color run archive --archive-file a.tar.zst",
+        "run",
+        "",
+    ] {
+        assert!(!archive(call), "{call}");
+    }
+}
+
 /// A run of tests another job built compiles no crate of brain's, and reads bge-small as it runs. Its
-/// flags may stand in any order and take their value after a space or an equals sign.
+/// flags may stand in any order and take their value after a space or an equals sign. `run` is the
+/// subcommand, the first word that is no option of nextest's own or that option's value, and what follows a `--` is
+/// handed to the tests.
 fn runs_an_archive(call: &[String]) -> bool {
-    call.iter().any(|w| w == "run")
+    let takes_a_value = [
+        "--color",
+        "--manifest-path",
+        "--config-file",
+        "--user-config-file",
+    ];
+    let mut words = call.iter().map(String::as_str);
+    let subcommand = loop {
+        match words.next() {
+            Some(word) if takes_a_value.contains(&word) => _ = words.next(),
+            Some(word) if word.starts_with('-') && word != "--" => {}
+            word => break word,
+        }
+    };
+    subcommand == Some("run")
         && call
             .iter()
+            .take_while(|w| *w != "--")
             .any(|w| w == "--archive-file" || w.starts_with("--archive-file="))
 }
 
@@ -799,6 +895,83 @@ fn linux_condition(job: &str, step: &Yaml) -> Option<&'static str> {
     }
 }
 
+/// The archives go from the build to the shards under one name and folder, once they are made and before a
+/// test reads them. A rerun of the build uploads over them, and they outlive the day in which
+/// `rerun-unacquired.sh` still reruns a shard. No shard stops another, or is one of the others again.
+fn shards_take_the_archives(build: &Yaml, shard: &Yaml) -> Result<(), String> {
+    let steps = |job: &Yaml| job["steps"].as_vec().cloned().unwrap_or_default();
+    // The one step of a job that runs this action, with its place.
+    let only = |job: &Yaml, wanted: &str| -> Result<(usize, Yaml), String> {
+        let found: Vec<(usize, Yaml)> = steps(job)
+            .into_iter()
+            .enumerate()
+            .filter(|(_, s)| action(s).is_some_and(|(uses, _)| uses == wanted))
+            .collect();
+        match &found[..] {
+            [one] => Ok(one.clone()),
+            _ => Err(format!("{} steps run {wanted}, not one", found.len())),
+        }
+    };
+    let (sent, upload) = only(build, "actions/upload-artifact")?;
+    let (taken, download) = only(shard, "actions/download-artifact")?;
+    let with = |step: &Yaml, wanted: &[(&str, Yaml)]| {
+        step["with"]
+            .as_hash()
+            .is_some_and(|with| with.len() == wanted.len())
+            && wanted
+                .iter()
+                .all(|(key, value)| step["with"][*key] == *value)
+    };
+    let text = |s: &str| Yaml::String(s.into());
+    let place = [
+        ("name", text("linux-tests")),
+        ("path", text("${{ runner.temp }}/tests")),
+    ];
+    let mut kept = place.to_vec();
+    kept.extend([
+        ("compression-level", Yaml::Integer(0)),
+        ("retention-days", Yaml::Integer(4)),
+        ("if-no-files-found", text("error")),
+        ("overwrite", Yaml::Boolean(true)),
+    ]);
+    if !with(&upload, &kept) {
+        return Err("linux-build does not keep the archives as the shards need them".into());
+    }
+    if !with(&download, &place) {
+        return Err("a shard does not take the archives linux-build made".into());
+    }
+    let archives = |s: &Yaml| {
+        s["run"]
+            .as_str()
+            .is_some_and(|r| r.contains("nextest archive"))
+    };
+    if steps(build).iter().rposition(archives) > Some(sent)
+        || steps(shard)
+            .iter()
+            .position(runs_prebuilt)
+            .is_none_or(|first| first < taken)
+    {
+        return Err("the archives are sent before they are made, or taken after the tests".into());
+    }
+    if shard["strategy"]["fail-fast"].as_bool() != Some(false) {
+        return Err("a red shard stops the others".into());
+    }
+    let shards: Option<Vec<i64>> = shard["strategy"]["matrix"]["shard"]
+        .as_vec()
+        .ok_or("no shards")?
+        .iter()
+        .map(Yaml::as_i64)
+        .collect();
+    let mut shards = shards.ok_or("a shard is no number")?;
+    let all = shards.len();
+    shards.sort_unstable();
+    shards.dedup();
+    if shards.len() != all {
+        return Err("two shards have one number".into());
+    }
+    Ok(())
+}
+
 const LINUX_SHARD: &str =
     "--partition \"slice:$((${{ strategy.job-index }} + 1))/${{ strategy.job-total }}\"";
 
@@ -933,7 +1106,28 @@ fn linux_tests_are_split_whole(workflow: &str) -> Result<(), String> {
         if installed.is_none() || installed > steps.iter().position(uses) {
             return Err(format!("{job} has no pinned toolchain before it needs one"));
         }
+        // The file that pins it is in the checkout. Without one the step takes the runner's own.
+        let checkout = steps
+            .iter()
+            .position(|s| action(s).is_some_and(|(uses, _)| uses == "actions/checkout"));
+        if checkout.is_none() || checkout > installed {
+            return Err(format!("{job} installs a toolchain before the checkout"));
+        }
+        // rustup's own variables, or another folder or shell, would pick another for every later step.
+        let rustup = |at: &Yaml| {
+            at["env"].as_hash().is_some_and(|env| {
+                env.keys()
+                    .any(|key| key.as_str().is_none_or(|key| key.starts_with("RUSTUP_")))
+            }) || at["run"].as_str().is_some_and(|r| r.contains("RUSTUP_"))
+        };
+        if [&docs[0], &jobs[job]].into_iter().chain(steps).any(rustup)
+            || !docs[0]["defaults"].is_badvalue()
+            || !jobs[job]["defaults"].is_badvalue()
+        {
+            return Err(format!("{job} may take another toolchain"));
+        }
     }
+    shards_take_the_archives(&jobs["linux-build"], &jobs["linux-shard"])?;
     let shard = &jobs["linux-shard"];
     let matrix = shard["strategy"]["matrix"].as_hash().ok_or("no shards")?;
     let shards = shard["strategy"]["matrix"]["shard"].as_vec();
@@ -1154,6 +1348,210 @@ fn a_shard_without_the_toolchain_is_refused() {
     ] {
         assert!(linux_tests_are_split_whole(&planted).is_err(), "{name}");
     }
+}
+
+/// The toolchain file is in the checkout, and a variable or a folder set for the whole job picks another
+/// toolchain than the one the step installs.
+#[test]
+fn a_linux_job_that_may_take_another_toolchain_is_refused() {
+    let workflow = fs::read_to_string(root().join(".github/workflows/ci.yml")).unwrap();
+    let checkout = "      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5\n";
+    let mut missed = Vec::new();
+    for (job, condition) in [
+        ("linux-build", String::new()),
+        ("linux-shard", format!("        if: {SHARD_TESTS}\n")),
+    ] {
+        let step = format!("      - name: Toolchain\n{condition}        run: {TOOLCHAIN}\n");
+        let without = planted_in(&workflow, job, &step, "");
+        let steps = "    steps:\n";
+        let first = format!("{steps}{checkout}");
+        for (name, planted) in [
+            (
+                "before the checkout",
+                planted_in(&without, job, &first, &format!("{steps}{step}{checkout}")),
+            ),
+            ("no checkout", planted_in(&workflow, job, checkout, "")),
+            (
+                "a variable of the job",
+                planted_in(
+                    &workflow,
+                    job,
+                    "    env:\n",
+                    "    env:\n      RUSTUP_TOOLCHAIN: stable\n",
+                ),
+            ),
+            (
+                "a variable of a step",
+                planted_in(
+                    &workflow,
+                    job,
+                    &step,
+                    &format!(
+                        "{step}      - run: true\n        env:\n          RUSTUP_HOME: /tmp\n"
+                    ),
+                ),
+            ),
+            (
+                "a variable a step sets for the rest",
+                planted_in(
+                    &workflow,
+                    job,
+                    &step,
+                    &format!("{step}      - run: echo RUSTUP_TOOLCHAIN=stable >>\"$GITHUB_ENV\"\n"),
+                ),
+            ),
+            (
+                "a folder of the job",
+                planted_in(
+                    &workflow,
+                    job,
+                    "    env:\n",
+                    "    defaults:\n      run:\n        working-directory: /tmp\n    env:\n",
+                ),
+            ),
+            (
+                "a variable of the workflow",
+                planted(
+                    &workflow,
+                    "\nenv:\n",
+                    "\nenv:\n  RUSTUP_TOOLCHAIN: stable\n",
+                ),
+            ),
+            (
+                "a folder of the workflow",
+                planted(
+                    &workflow,
+                    "\nenv:\n",
+                    "\ndefaults:\n  run:\n    working-directory: /tmp\nenv:\n",
+                ),
+            ),
+        ] {
+            if linux_tests_are_split_whole(&planted).is_ok() {
+                missed.push(format!("{job}: {name}"));
+            }
+        }
+    }
+    assert_eq!(missed, Vec::<String>::new());
+}
+
+/// The shards take the archives of the same run, also when one is rerun days later, and each runs its own part
+/// to the end.
+#[test]
+fn a_shard_that_misses_its_archives_or_its_part_is_refused() {
+    let workflow = fs::read_to_string(root().join(".github/workflows/ci.yml")).unwrap();
+    let missed: Vec<&str> = [
+        (
+            "a rerun of the build cannot upload",
+            "linux-build",
+            "          overwrite: true\n",
+            "",
+        ),
+        (
+            "no overwrite",
+            "linux-build",
+            "overwrite: true",
+            "overwrite: false",
+        ),
+        (
+            "archives gone before a rerun",
+            "linux-build",
+            "retention-days: 4",
+            "retention-days: 1",
+        ),
+        (
+            "archives kept for a time nobody chose",
+            "linux-build",
+            "          retention-days: 4\n",
+            "",
+        ),
+        (
+            "no archive is no error",
+            "linux-build",
+            "if-no-files-found: error",
+            "if-no-files-found: warn",
+        ),
+        (
+            "another name uploaded",
+            "linux-build",
+            "name: linux-tests",
+            "name: tests",
+        ),
+        (
+            "another folder uploaded",
+            "linux-build",
+            "path: ${{ runner.temp }}/tests",
+            "path: target",
+        ),
+        (
+            "another name downloaded",
+            "linux-shard",
+            "name: linux-tests",
+            "name: tests",
+        ),
+        (
+            "another folder unpacked",
+            "linux-shard",
+            "path: ${{ runner.temp }}/tests",
+            "path: target",
+        ),
+        (
+            "another run's archives",
+            "linux-shard",
+            "          name: linux-tests\n",
+            "          name: linux-tests\n          run-id: 1\n",
+        ),
+        (
+            "nothing downloaded",
+            "linux-shard",
+            "uses: actions/download-artifact@",
+            "uses: someone/else@",
+        ),
+        (
+            "a red shard stops the others",
+            "linux-shard",
+            "fail-fast: false",
+            "fail-fast: true",
+        ),
+        (
+            "fail-fast left to GitHub",
+            "linux-shard",
+            "      fail-fast: false\n",
+            "",
+        ),
+        (
+            "one shard twice",
+            "linux-shard",
+            "shard: [1, 2, 3]",
+            "shard: [1, 2, 2]",
+        ),
+        (
+            "one shard twice, once as text",
+            "linux-shard",
+            "shard: [1, 2, 3]",
+            "shard: [1, 2, '2']",
+        ),
+    ]
+    .into_iter()
+    .filter(|(_, job, from, to)| {
+        linux_tests_are_split_whole(&planted_in(&workflow, job, from, to)).is_ok()
+    })
+    .map(|(name, ..)| name)
+    .collect();
+    assert_eq!(missed, Vec::<&str>::new());
+    // Taken after the tests, the archives are not there for them.
+    let shard = workflow.find("\n  linux-shard:\n").expect("no shards");
+    let at = shard + workflow[shard..].find("      - if: needs.linux-build.outputs.proved != 'true'\n        uses: actions/download-artifact@").expect("no download");
+    let end = at
+        + workflow[at..]
+            .find("      # A test finds brain")
+            .expect("no end");
+    let without = format!("{}{}", &workflow[..at], &workflow[end..]);
+    let late = planted(
+        &without,
+        "\n  linux:\n",
+        &format!("\n{}  linux:\n", &workflow[at..end]),
+    );
+    assert!(linux_tests_are_split_whole(&late).is_err());
 }
 
 #[test]
@@ -2873,15 +3271,10 @@ fn stages_the_model_before_the_tests(workflow: &str, job: &str) -> Result<(), St
         .iter()
         .position(|s| {
             // A command with --no-run builds the tests and runs none. It says so for itself alone, not
-            // for another on its line, nor from a comment. A # opens one at the start of a line or
-            // after white space.
+            // for another on its line, nor from a comment.
             s["run"].as_str().is_some_and(|r| {
                 r.lines()
-                    .map(|l| {
-                        l.match_indices('#')
-                            .find(|&(i, _)| i == 0 || l[..i].ends_with(char::is_whitespace))
-                            .map_or(l, |(i, _)| &l[..i])
-                    })
+                    .map(without_comment)
                     .flat_map(|l| l.split(['&', '|', ';']))
                     .any(|c| {
                         (c.contains("nextest run") || c.contains("cargo test"))

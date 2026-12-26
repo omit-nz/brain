@@ -50,7 +50,7 @@ Before is the median of the last 15 green pushes to main, up to 25 December 2026
 
 - The macOS and Windows jobs ran on 25 December, when no other macOS or Windows job was running or waiting. They asked about main's tip, which the queue had passed, right after main's own run saved its cache.
 - The Linux job ran on 22 December, before main was merged in, so it is the older form of the job.
-- Both Linux figures are of the one job that ran every Linux test, before the split. The five Linux jobs of a push have not been timed.
+- Both Linux figures are of the one job that ran every Linux test, before the split. The six Linux jobs of a push have not been timed.
 - 5 of the 15 runs before have the macOS job as it is now, with brain.pkg built in it. Their medians are 25.7 on macOS, 17.8 on Linux and 23.5 on Windows.
 - Before comes from main's real runs, after from single jobs.
 - Without an exact cache hit the macOS and Windows jobs also build the test binaries. Linux's are built by `linux-build`, not by the `test` job's Linux entry. The one Linux job from before the split, which still built them, was cancelled after 6.1 minutes, in its last steps, with its 3.2 minute build passed. The macOS and Windows jobs were not timed that way. By 22 December, 8 of 13 sampled pushes had hit the cache exactly; a changed `Cargo.lock` is a miss.

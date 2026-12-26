@@ -117,7 +117,7 @@ jobs:
         run: |
           cargo nextest run --workspace --locked --no-run
           cargo nextest run -p brain --locked --features team-sync --no-run
-      # The lint entry builds two crates by themselves, with features of their own, and the doc tests every
+      # The lint entry builds two crates by themselves, brain with team sync's feature, and the doc tests every
       # crate with every dev dependency. --list builds what those need and runs none: cargo refuses --no-run.
       - name: What the lint entry's compile cache lacks
         if: matrix.os == 'ubuntu-24.04' && steps.queue.outputs.proved == 'true' && steps.rust.outputs.cache-hit != 'true'
@@ -280,7 +280,7 @@ jobs:
           path: ${{ runner.temp }}/tests
           compression-level: 0
           # rerun-unacquired.sh reruns a shard of a run up to a day old, and that rerun takes this copy.
-          retention-days: 3
+          retention-days: 4
           if-no-files-found: error
           overwrite: true
 
