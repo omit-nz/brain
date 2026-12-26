@@ -130,8 +130,10 @@ pub fn connected() -> anyhow::Result<bool> {
         return Ok(false);
     }
     let (_, file, _) = located()?;
-    let found = span(&read(&file)?).with_context(|| file.display().to_string())?;
-    Ok(found.is_some())
+    // Lossy: a file that is not all text can still be seen to hold no marker.
+    let text = std::fs::read(&file).with_context(|| format!("reading {}", file.display()))?;
+    let found = span(&String::from_utf8_lossy(&text));
+    Ok(found.with_context(|| file.display().to_string())?.is_some())
 }
 
 /// Takes the block out of Codex's AGENTS.md, and the file too when nothing else was in it (a linked file is emptied, so the link keeps its target).

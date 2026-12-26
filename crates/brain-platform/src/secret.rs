@@ -71,6 +71,15 @@ fn refused(e: Error) -> io::Error {
 /// What brain asks of an item when it writes one, on top of the store crate's defaults.
 type Modifiers = HashMap<&'static str, &'static str>;
 
+/// The account of the item `name` of this data folder, which tells it from another brain's.
+pub fn account(dirs: &Dirs, name: &str) -> String {
+    let folder: String = Sha256::digest(dirs.data.to_string_lossy().as_bytes())[..8]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    format!("{name}.{folder}")
+}
+
 /// The item `name` of this data folder under `service`, in `store`, made with `modifiers`.
 fn entry(
     store: &Arc<CredentialStore>,
@@ -79,11 +88,7 @@ fn entry(
     name: &str,
     modifiers: &Modifiers,
 ) -> io::Result<Entry> {
-    let folder: String = Sha256::digest(dirs.data.to_string_lossy().as_bytes())[..8]
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    let user = format!("{name}.{folder}");
+    let user = account(dirs, name);
     // A store that takes no modifiers, such as the tests' mock, refuses even an empty set.
     let made = if modifiers.is_empty() {
         Entry::new_in_store(store, service.name(), &user)

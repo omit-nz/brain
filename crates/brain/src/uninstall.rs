@@ -15,11 +15,16 @@ use brain_platform::service::{self, LoginItem};
 
 use crate::config::Config;
 use crate::setup::resolved;
-use crate::zernio::{Key, Secrets, SystemSecrets};
-use crate::{cli, codex_agents, daemon, extension, meetings, plugin};
+use crate::{cli, codex_agents, daemon, extension, mcp, meetings, plugin};
+
+mod feed;
 
 /// The line `pkg/scripts/postinstall` adds to `~/.zprofile`.
 const PATH_LINE: &str = r#"export PATH="$HOME/.local/bin:$PATH" # added by brain.pkg"#;
+
+/// What to do where brain cannot take its own block out of Codex's AGENTS.md.
+const BLOCK_BY_HAND: &str = "Codex; look at AGENTS.md in ~/.codex (or $CODEX_HOME), and if it \
+     holds lines from <!-- brain:begin --> to <!-- brain:end -->, take them out";
 
 pub fn run(dirs: &Dirs) -> anyhow::Result<()> {
     anyhow::ensure!(
@@ -42,22 +47,13 @@ pub fn run(dirs: &Dirs) -> anyhow::Result<()> {
         }
         failed
     };
-    step(login_item());
+    step(login_item(dirs));
     step(stopped(dirs));
     step(claude(dirs));
     step(codex(dirs));
-    let system = SystemSecrets(dirs);
-    let faked = std::env::var("BRAIN_TEST_KEYCHAIN")
-        .ok()
-        .filter(|_| cfg!(debug_assertions))
-        .map(|state| Faked(state == "locked"));
-    let secrets: &dyn Secrets = match &faked {
-        Some(faked) => faked,
-        None => &system,
-    };
     // brain goes last, and only once nothing above needs it run again; its program files last
     // of all, so a step that fails here leaves them to run.
-    let kept = step(feed(config, secrets))
+    let kept = step(feed::run(dirs, config))
         || step(recorder(dirs))
         || step(link(dirs, &home))
         || step(path_line(&home))
@@ -67,7 +63,11 @@ pub fn run(dirs: &Dirs) -> anyhow::Result<()> {
     }
     let exe = installed(dirs);
     let then = if exe.exists() {
-        format!(", then run `\"{}\" uninstall` again", exe.display())
+        format!(
+            ", then run `{}{} uninstall` again",
+            mcp::brain_home(),
+            mcp::quote(&exe.to_string_lossy())
+        )
     } else {
         String::new()
     };
@@ -96,10 +96,11 @@ It keeps:
   brain's records and data in {}
   its settings in {} and its logs in ~/Library/Logs/brain
 A Claude Desktop extension is removed inside Claude Desktop, under Settings, Extensions.
-If you turned `brain memory trim on`, answer no and run `brain memory trim undo` first.",
+If you turned `brain memory trim on`, answer no and run `{}brain memory trim undo` first.",
         dirs.bin.display(),
         dirs.data.display(),
         dirs.config.display(),
+        mcp::brain_home(),
     )
 }
 
@@ -119,10 +120,15 @@ fn yes() -> anyhow::Result<bool> {
     ))
 }
 
-fn login_item() -> anyhow::Result<()> {
-    let removed = cli::launchctl()?.uninstall().context(
-        "the login item; `brain stop`, then delete nz.omit.brain.plist in ~/Library/LaunchAgents",
-    )?;
+fn login_item(dirs: &Dirs) -> anyhow::Result<()> {
+    // The failure may be in finding whose it is, so the advice has the person look.
+    let removed = cli::launchctl()?.uninstall().with_context(|| {
+        format!(
+            "the login item; look at nz.omit.brain.plist in ~/Library/LaunchAgents, \
+             and delete it only if it runs this brain, {}",
+            installed(dirs).display()
+        )
+    })?;
     match removed {
         LoginItem::Removed => say("Removed the login item."),
         LoginItem::Anothers => say("Left the login item: it belongs to another brain."),
@@ -144,8 +150,9 @@ fn stopped(dirs: &Dirs) -> anyhow::Result<()> {
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
+    // `brain stop` is never named: it unloads whichever brain's login item is loaded.
     anyhow::bail!(
-        "brain's daemon is still running; run `brain stop`, or stop `brain daemon` where it runs"
+        "brain's daemon is still running; stop `brain daemon` where it runs, or log out and in again"
     )
 }
 
@@ -235,15 +242,28 @@ fn server(program: &str, dirs: &Dirs) -> anyhow::Result<Server> {
         Some(command) if resolved(&found(Path::new(command))) == resolved(&exe) => Ok(Server::Ours),
         Some(_) => Ok(Server::Theirs),
         None if value("url").is_some() => Ok(Server::Theirs),
+        None if program == "claude" => anyhow::bail!(
+            "`claude mcp get brain` does not say what the server runs, so brain could not tell \
+             whose it is; see \"Removing brain\" in docs/install.md"
+        ),
         // Codex shows no command for a server that is turned off.
         None => anyhow::bail!(
-            "`{program} mcp get brain` does not say what the server runs. If Codex has it turned \
+            "`codex mcp get brain` does not say what the server runs. If Codex has it turned \
              off, look at [mcp_servers.brain] in config.toml in ~/.codex (or $CODEX_HOME): take \
              that table out only if it runs this brain, {}. If it runs something else, set \
-             `enabled = true` there and it is left alone. Then run this again",
+             `enabled = true` there, run this again, which leaves it, then turn it off again",
             exe.display()
         ),
     }
+}
+
+/// Said where there is no tool to ask, so that silence never reads as nothing there.
+fn unchecked(dirs: &Dirs, name: &str, program: &str) {
+    say(&format!(
+        "Could not check {name}: {program} is not on PATH. If it has a `brain` server that runs \
+         {}, remove it there.",
+        installed(dirs).display()
+    ));
 }
 
 /// A removal that exits 0 can still have left the server there.
@@ -267,6 +287,7 @@ fn claude(dirs: &Dirs) -> anyhow::Result<()> {
                  or, if you have removed Claude Code, delete {}",
                 folder.display()
             );
+            unchecked(dirs, "Claude Code", "claude");
             return Ok(());
         }
         Server::Ours => {
@@ -282,18 +303,33 @@ fn claude(dirs: &Dirs) -> anyhow::Result<()> {
     if !plugin::written(dirs) {
         return Ok(());
     }
-    let listed = worked("claude", &["plugin", "marketplace", "list"]).context(
-        "Claude Code; get `claude plugin marketplace list` working and run this again, \
-         or see \"Removing brain\" in docs/install.md",
-    )?;
-    if listed.contains(&*folder.to_string_lossy()) {
+    let listed = || {
+        worked("claude", &["plugin", "marketplace", "list"])
+            .map(|said| said.contains(&*folder.to_string_lossy()))
+            .context(
+                "Claude Code; get `claude plugin marketplace list` working and run this again, \
+                 or see \"Removing brain\" in docs/install.md",
+            )
+    };
+    if listed()? {
         // Fails when they took the plugin out themselves; the marketplace still goes.
         let _ = tool("claude", &["plugin", "uninstall", "brain@brain"])?;
         worked("claude", &["plugin", "marketplace", "remove", "brain"]).context(
             "Claude Code; run `claude plugin uninstall brain@brain` \
              and `claude plugin marketplace remove brain`",
         )?;
+        anyhow::ensure!(
+            !listed()?,
+            "Claude Code still lists brain's marketplace after removing it; \
+             `claude plugin marketplace list` shows it"
+        );
         say("Removed brain's plugin from Claude Code.");
+    } else {
+        say(&format!(
+            "Left Claude Code's plugins: `claude plugin marketplace list` shows none from {}. \
+             If it shows a brain one, see which folder that comes from.",
+            folder.display()
+        ));
     }
     delete(&folder).context("Claude Code")
 }
@@ -321,10 +357,14 @@ fn codex(dirs: &Dirs) -> anyhow::Result<()> {
         // The block stays: it is all that says the server may still be there.
         Server::NoTool => {
             anyhow::ensure!(
-                !codex_agents::connected().context("Codex")?,
+                !codex_agents::connected().context(
+                    "Codex: codex is not on PATH, and brain could not check AGENTS.md in \
+                     ~/.codex (or $CODEX_HOME); look at it, then run this again"
+                )?,
                 "Codex: codex is not on PATH; put it there and run this again, \
                  or, if you have removed Codex, take brain's block out of AGENTS.md"
             );
+            unchecked(dirs, "Codex", "codex");
             return Ok(());
         }
         Server::Absent => {}
@@ -335,63 +375,7 @@ fn codex(dirs: &Dirs) -> anyhow::Result<()> {
         }
         Ok(())
     };
-    take_out().context(
-        "Codex; take the lines from <!-- brain:begin --> to <!-- brain:end --> \
-         out of AGENTS.md in ~/.codex (or $CODEX_HOME)",
-    )
-}
-
-/// Only `feed zernio connect` keeps a secret. It saves the accounts ticked, but a connect that
-/// stopped part way can leave the key with none, so the key is always looked for.
-fn feed(config: anyhow::Result<Option<Config>>, secrets: &dyn Secrets) -> anyhow::Result<()> {
-    let connected = match config {
-        Ok(config) => config.is_some_and(|c| !c.feed.zernio.accounts.is_empty()),
-        // A config that cannot be read may have had an account.
-        Err(_) => true,
-    };
-    let found = secrets.load();
-    if matches!(found, Ok(None)) {
-        return Ok(());
-    }
-    // A key that cannot be read may still be there, so it is forgotten all the same.
-    match secrets.forget() {
-        Ok(()) => say("Removed the Zernio key from your keychain."),
-        // Nothing says there is a key, so a store that cannot be opened stops nothing.
-        Err(_) if !connected && found.is_err() => say(
-            "Could not open your keychain. If you connected Zernio, delete its \
-             nz.omit.brain.feed item in Keychain Access.",
-        ),
-        Err(e) => {
-            return Err(e)
-                .context("the Zernio key; delete the nz.omit.brain.feed item in Keychain Access");
-        }
-    }
-    Ok(())
-}
-
-/// What a debug build given `BRAIN_TEST_KEYCHAIN` has in place of the login keychain, which no
-/// test opens: an empty store, or with `locked` one that cannot be opened.
-struct Faked(bool);
-
-impl Faked {
-    fn open(&self) -> std::io::Result<()> {
-        if self.0 {
-            return Err(ErrorKind::PermissionDenied.into());
-        }
-        Ok(())
-    }
-}
-
-impl Secrets for Faked {
-    fn store(&self, _: &Key) -> std::io::Result<()> {
-        self.open()
-    }
-    fn load(&self) -> std::io::Result<Option<Key>> {
-        self.open().map(|()| None)
-    }
-    fn forget(&self) -> std::io::Result<()> {
-        self.open()
-    }
+    take_out().context(BLOCK_BY_HAND)
 }
 
 /// `~/.local/bin/brain`, only as a link into this install.
@@ -440,7 +424,10 @@ fn path_line(home: &Path) -> anyhow::Result<()> {
         }
         Ok(())
     };
-    edit().context("~/.zprofile; delete the line that ends in \"# added by brain.pkg\"")
+    edit().context(
+        "~/.zprofile; if it has a line that ends in \"# added by brain.pkg\", \
+         delete it only if nothing else is in ~/.local/bin",
+    )
 }
 
 /// The call recorder's program; its notes beside it are records. Refuses first where the release
@@ -449,7 +436,8 @@ fn recorder(dirs: &Dirs) -> anyhow::Result<()> {
     // Removing a link would leave the releases where they are.
     anyhow::ensure!(
         !is_link(&dirs.bin),
-        "{0} is a link; move the program folder it points to back to {0}, in place of the link",
+        "{0} is a link; if the folder it points to holds only this brain's programs, \
+         move it back to {0}, in place of the link",
         dirs.bin.display()
     );
     delete(&extension::home(dirs, meetings::NAME).join("brain-meet"))
@@ -478,86 +466,4 @@ fn delete(path: &Path) -> anyhow::Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::cell::Cell;
-
-    use super::*;
-
-    struct Kept(Cell<bool>);
-
-    impl Secrets for Kept {
-        fn store(&self, _: &Key) -> std::io::Result<()> {
-            Ok(())
-        }
-        fn load(&self) -> std::io::Result<Option<Key>> {
-            Ok(self.0.get().then(|| Key::parse("k").unwrap()))
-        }
-        fn forget(&self) -> std::io::Result<()> {
-            self.0.set(false);
-            Ok(())
-        }
-    }
-
-    /// A store that forgets nothing; with `true` it can still be read, and holds a key.
-    struct Stuck(bool);
-
-    impl Secrets for Stuck {
-        fn store(&self, _: &Key) -> std::io::Result<()> {
-            Ok(())
-        }
-        fn load(&self) -> std::io::Result<Option<Key>> {
-            if self.0 {
-                return Ok(Some(Key::parse("k").unwrap()));
-            }
-            Err(std::io::Error::other("locked"))
-        }
-        fn forget(&self) -> std::io::Result<()> {
-            Err(std::io::Error::other("locked"))
-        }
-    }
-
-    fn config(accounts: &[&str]) -> anyhow::Result<Option<Config>> {
-        let mut config = Config::new("/notes".into(), "me".into());
-        config.feed.zernio.accounts = accounts.iter().map(|a| a.to_string()).collect();
-        Ok(Some(config))
-    }
-
-    #[test]
-    fn a_connected_feed_has_its_key_forgotten() {
-        let kept = Kept(Cell::new(true));
-        feed(config(&[]), &kept).unwrap();
-        assert!(
-            !kept.0.get(),
-            "a connect that stopped part way keeps a key and no account"
-        );
-        kept.0.set(true);
-        feed(Ok(None), &kept).unwrap();
-        assert!(!kept.0.get(), "a config made again may have had an account");
-        kept.0.set(true);
-        feed(config(&["one"]), &kept).unwrap();
-        assert!(!kept.0.get());
-        feed(config(&["one"]), &kept).unwrap();
-        kept.0.set(true);
-        feed(Err(anyhow::anyhow!("not toml")), &kept).unwrap();
-        assert!(
-            !kept.0.get(),
-            "an unreadable config may have had an account"
-        );
-    }
-
-    #[test]
-    fn a_key_that_cannot_be_forgotten_is_a_failed_step() {
-        assert!(feed(config(&[]), &Stuck(true)).is_err());
-        assert!(feed(Ok(None), &Stuck(true)).is_err());
-        assert!(feed(config(&["one"]), &Stuck(false)).is_err());
-        assert!(feed(Err(anyhow::anyhow!("not toml")), &Stuck(false)).is_err());
-        // With no account and no key to be seen, a store that fails stops nothing.
-        feed(config(&[]), &Stuck(false)).unwrap();
-        feed(Ok(None), &Stuck(false)).unwrap();
-    }
-
-    #[test]
-    fn the_path_line_is_the_one_the_installer_adds() {
-        assert!(include_str!("../../../pkg/scripts/postinstall").contains(PATH_LINE));
-    }
-}
+mod tests;

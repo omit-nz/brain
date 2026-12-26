@@ -1,0 +1,96 @@
+use std::cell::Cell;
+
+use super::feed::forget_key;
+use super::*;
+use crate::zernio::{Key, Secrets};
+
+struct Kept(Cell<bool>);
+
+impl Secrets for Kept {
+    fn store(&self, _: &Key) -> std::io::Result<()> {
+        Ok(())
+    }
+    fn load(&self) -> std::io::Result<Option<Key>> {
+        Ok(self.0.get().then(|| Key::parse("k").unwrap()))
+    }
+    fn forget(&self) -> std::io::Result<()> {
+        self.0.set(false);
+        Ok(())
+    }
+}
+
+/// A store that forgets nothing; with `true` it can still be read, and holds a key.
+struct Stuck(bool);
+
+impl Secrets for Stuck {
+    fn store(&self, _: &Key) -> std::io::Result<()> {
+        Ok(())
+    }
+    fn load(&self) -> std::io::Result<Option<Key>> {
+        if self.0 {
+            return Ok(Some(Key::parse("k").unwrap()));
+        }
+        Err(std::io::Error::other("locked"))
+    }
+    fn forget(&self) -> std::io::Result<()> {
+        Err(std::io::Error::other("locked"))
+    }
+}
+
+fn config(accounts: &[&str]) -> anyhow::Result<Option<Config>> {
+    let mut config = Config::new("/notes".into(), "me".into());
+    config.feed.zernio.accounts = accounts.iter().map(|a| a.to_string()).collect();
+    Ok(Some(config))
+}
+
+fn feed(config: anyhow::Result<Option<Config>>, secrets: &dyn Secrets) -> anyhow::Result<()> {
+    forget_key(config, secrets, "the item of this brain")
+}
+
+#[test]
+fn a_connected_feed_has_its_key_forgotten() {
+    let kept = Kept(Cell::new(true));
+    feed(config(&[]), &kept).unwrap();
+    assert!(
+        !kept.0.get(),
+        "a connect that stopped part way keeps a key and no account"
+    );
+    kept.0.set(true);
+    feed(Ok(None), &kept).unwrap();
+    assert!(!kept.0.get(), "a config made again may have had an account");
+    kept.0.set(true);
+    feed(config(&["one"]), &kept).unwrap();
+    assert!(!kept.0.get());
+    feed(config(&["one"]), &kept).unwrap();
+    kept.0.set(true);
+    feed(Err(anyhow::anyhow!("not toml")), &kept).unwrap();
+    assert!(
+        !kept.0.get(),
+        "an unreadable config may have had an account"
+    );
+}
+
+#[test]
+fn a_key_that_cannot_be_forgotten_is_a_failed_step() {
+    assert!(feed(config(&[]), &Stuck(true)).is_err());
+    assert!(feed(Ok(None), &Stuck(true)).is_err());
+    assert!(feed(config(&["one"]), &Stuck(false)).is_err());
+    assert!(feed(Err(anyhow::anyhow!("not toml")), &Stuck(false)).is_err());
+    // With no account and no key to be seen, a store that fails stops nothing.
+    feed(config(&[]), &Stuck(false)).unwrap();
+    feed(Ok(None), &Stuck(false)).unwrap();
+}
+
+#[test]
+fn a_key_that_cannot_be_forgotten_is_named_in_full() {
+    let failed = feed(config(&[]), &Stuck(true)).unwrap_err();
+    assert!(
+        format!("{failed:#}").contains("delete the item of this brain"),
+        "{failed:#}"
+    );
+}
+
+#[test]
+fn the_path_line_is_the_one_the_installer_adds() {
+    assert!(include_str!("../../../../pkg/scripts/postinstall").contains(PATH_LINE));
+}
