@@ -150,6 +150,7 @@ pub fn osascript_args(ask: &Ask<'_>) -> Option<Vec<String>> {
 
 /// Runs a program that answers by exit status: 0 is the yes button; 1 is a no when it is a stub
 /// or says a person cancelled; anything else, or a program that cannot start, is an error.
+/// Panics on a `program` that is not a full path.
 pub fn run(program: &Path, args: &[String], stub: bool) -> io::Result<Answer> {
     let out = Command::new(crate::process::full(program))
         .args(args)
