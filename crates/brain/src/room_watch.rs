@@ -664,10 +664,6 @@ pub(crate) fn hear(
             &by_room,
             current.len(),
         );
-        // A batched follow is read on every pass, whichever room changed.
-        indices.extend((0..current.len()).filter(|&i| current[i].batch.is_some()));
-        indices.sort_unstable();
-        indices.dedup();
         // One gate for every batched follow: a due post in any prints what all of them hold.
         let known = lookup(vault, data);
         // One reading of the clock: a step back between two would open the gate on a post still
@@ -683,6 +679,13 @@ pub(crate) fn hear(
         batch_at = opens
             .filter(|wait| !wait.is_zero())
             .map(|wait| Instant::now() + wait.min(reread));
+        // An open gate prints what every batched follow holds, whichever room changed. A shut one
+        // has judged them already, so only the rooms that changed are read again.
+        if !shut {
+            indices.extend((0..current.len()).filter(|&i| current[i].batch.is_some()));
+            indices.sort_unstable();
+            indices.dedup();
+        }
         // Follows whose first read is still to come on this pass.
         let mut to_read = indices.len();
         let mut scanned_rooms: BTreeSet<String> = BTreeSet::new();
@@ -1330,6 +1333,56 @@ mod tests {
         let mut out = Lines::default();
         watch_once(home.path(), 3, &SystemClock, &mut out).unwrap();
         assert_eq!((lines(&out), FENCED.with(Cell::get)), (1, 1));
+    }
+
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// Stands still for two readings, a pass each in a peek, then is an hour on.
+    struct OpensOnTheThird(AtomicUsize, Timestamp);
+
+    impl Clock for OpensOnTheThird {
+        fn now(&self) -> Timestamp {
+            match self.0.fetch_add(1, Ordering::Relaxed) {
+                0 | 1 => self.1,
+                _ => self.1 + jiff::SignedDuration::from_hours(1),
+            }
+        }
+
+        fn today(&self) -> jiff::civil::Date {
+            SystemClock.today()
+        }
+    }
+
+    #[test]
+    fn a_shut_gate_reads_an_unchanged_room_once() {
+        let home = tempfile::tempdir().unwrap();
+        create_dir_private(&home.path().join("vault/rooms/squads")).unwrap();
+        let held = "vault/rooms/squads/20261126T080000Z-held.md";
+        put(home.path(), held, b"For bo: x\n");
+        // macOS can report a write made just before the watch was armed, which is one more pass.
+        std::thread::sleep(Duration::from_secs(1));
+        let vault = Vault::open(&home.path().join("vault")).unwrap();
+        let w = Watching {
+            rooms: &["squads".to_string()],
+            reader: "bo",
+            named: false,
+            once: true,
+            peek: true,
+            ignore: &[],
+            kinds: &[],
+            batch: Some(Batch {
+                window: jiff::SignedDuration::from_secs(1),
+                red_from: Vec::new(),
+            }),
+        };
+        // Due in 200ms: both waits end before the watch's first re-read, a second in.
+        let at = "2026-11-26T08:00:00.800Z".parse().unwrap();
+        let clock = OpensOnTheThird(AtomicUsize::new(0), at);
+        room::LISTINGS.with(|n| n.set(0));
+        let mut out = Lines::default();
+        watch(&vault, &home.path().join("data"), &w, &clock, &mut out).unwrap();
+        // The gate and the read on the first pass and on the open one, the gate alone between.
+        assert_eq!((lines(&out), room::LISTINGS.with(Cell::get)), (1, 5));
     }
 
     #[test]
