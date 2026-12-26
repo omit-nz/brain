@@ -217,13 +217,13 @@ impl Team {
     }
 
     /// Whether `author` may send what `signer` signed: its own computer, and for an `Approve` the
-    /// recovery kit signed any owner's.
+    /// recovery kit signed any confirmed one of an owner's.
     fn sends(&self, signer: Signer, op: &TeamOp, by: Id, author: [u8; 32]) -> bool {
         match (signer, op) {
-            (Signer::Kit, TeamOp::Approve { .. }) => self
-                .computers
-                .iter()
-                .any(|c| c.device.access == author && self.role(c.person) == Some(Role::Owner)),
+            (Signer::Kit, TeamOp::Approve { .. }) => self.computers.iter().any(|c| {
+                let owners = c.confirmed && self.role(c.person) == Some(Role::Owner);
+                owners && c.device.access == author
+            }),
             (Signer::Kit, _) => self.kit.access == author,
             _ => self.computer(by).is_some_and(|c| c.device.access == author),
         }

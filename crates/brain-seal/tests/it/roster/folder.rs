@@ -202,10 +202,9 @@ fn a_create_is_checked_like_any_entry() {
     let anchor = Anchor::Team(&team);
     let twice = start(1, vec![member(1, Held::Admin); 2], &anchor);
     assert_eq!(twice.map(drop), rule("listed"));
-    let mut gone = member(2, Held::Removed { until_seq: 1 });
-    let removed = start(1, vec![member(1, Held::Admin), gone.clone()], &anchor);
+    let gone = member(2, Held::Removed { until_seq: 1 });
+    let removed = start(1, vec![member(1, Held::Admin), gone], &anchor);
     assert_eq!(removed.map(drop), rule("right"));
-    gone.right = Held::Read;
 
     let good = entry(LOG, 1, 1, &pc(1), create_op(members()), clear(4, None));
     let take = |e: &Entry, anchor: &Anchor| {
@@ -585,7 +584,9 @@ fn a_batch_is_taken_only_from_the_computer_that_signed_it() {
 fn a_pinned_create_is_taken_only_from_an_admin_it_lists() {
     let anchor = Anchor::Pinned(hash_of(LOG, 1));
     let by = |n| start(n, members(), &anchor).map(drop);
-    assert_eq!(by(2), rule("creator"));
+    for other in [2, 4] {
+        assert_eq!(by(other), rule("creator"), "{other}");
+    }
     assert_eq!(by(1), Ok(()));
 }
 
@@ -610,6 +611,42 @@ fn a_folder_lists_no_more_than_it_can_rotate_for() {
     log.send(1, grant(3, Held::Write), 0).unwrap();
     log.send(1, revoke(3), 0).unwrap();
     log.send(1, many(2000), 1).unwrap();
+    // One it revoked takes room again.
+    assert_eq!(log.send(1, grant(3, Held::Read), 1), rule("full"));
+}
+
+/// With real keys and wraps, as for a `Create`.
+#[test]
+fn a_new_epoch_for_a_full_folder_fits_one_entry() {
+    let (key, old) = (EpochKey::random(), EpochKey::random());
+    let to = vec![pc(5).device.wrap; 400];
+    let clear = Clear::new(ORG, LOG, 2, &key, Some((1, &old)), &to).unwrap();
+    let op = Op::Folder(FolderOp::NewEpoch { epoch: 2 });
+    let e = entry(LOG, 2, 2, &pc(1), op, clear.clone());
+    let sealed = seal_payload(&key, &[0; 256], &Sealed::Op(e.op).to_bytes());
+    let bytes = Payload { clear, sealed }.to_bytes().len();
+    assert!(bytes < 524_288, "{bytes}");
+}
+
+#[test]
+fn a_folder_entry_at_an_old_seq_off_the_chain_or_of_another_log_is_refused() {
+    let mut log = FolderLog::new();
+    let first = log.entry(1, grant(4, Held::Read), 1);
+    log.apply(&first).unwrap();
+    assert_eq!(log.apply(&first), rule("position"));
+    log.seq = 2;
+    for wrong in 0..3 {
+        let mut e = log.entry(1, revoke(4), 0);
+        match wrong {
+            0 => e.position.prev = [5; 32],
+            1 => e.position.org = [8; 16],
+            _ => e.position.log = [8; 16],
+        }
+        e.op = SignedOp::new(e.op.op, e.op.by, &pc(1).key, &e.position, &e.clear);
+        assert_eq!(log.apply(&e), rule("position"), "{wrong}");
+        log.seq = 2;
+    }
+    log.send(1, revoke(4), 0).unwrap();
 }
 
 /// One added, never vouched for and removed must not stay trusted to make folders.

@@ -204,32 +204,31 @@ fn a_writers_junk_wrap_or_back_link_changes_no_key() {
     };
     let clear = served.wraps(&[2]);
     served.put(1, Op::Folder(grant), clear);
-    let honest = served.read(1, &Anchor::Pinned(hash_of(LOG, 1))).unwrap();
-    // The writer wraps keys of its own to the admin, in an entry that is not an operation.
-    let junk = EpochKey::random();
+    // The writer wraps a key of its own to the admin and links it to another, for the epoch that
+    // comes next, in an entry that is no operation.
+    let (junk, older) = (EpochKey::random(), EpochKey::random());
     let to = [pc(1).device.wrap];
-    let clear = Clear::new(ORG, LOG, 1, &junk, Some((0, &junk)), &to).unwrap();
+    let clear = Clear::new(ORG, LOG, 2, &junk, Some((1, &older)), &to).unwrap();
     let position = Position {
         org: ORG,
         log: LOG,
         seq: 3,
         prev: hash_of(LOG, 2),
-        epoch: 1,
+        epoch: 2,
     };
     let sealed = seal_payload(&junk, &header(3), b"not an operation");
     let payload = Payload { clear, sealed };
-    let author = pc(1).device.access;
+    let author = pc(2).device.access;
     served
         .entries
         .push((position, hash_of(LOG, 3), author, payload));
-    assert_eq!(
-        served.read(1, &Anchor::Pinned(hash_of(LOG, 1))).unwrap(),
-        honest
-    );
+    assert_eq!(served.read(1, &folder_pin()).unwrap(), served.made(1));
+    rotate_folder(&mut served, &[1, 99, 2]);
+    assert_eq!(served.read(1, &folder_pin()).unwrap(), served.made(2));
 }
 
 #[test]
-fn a_new_epoch_whose_back_link_does_not_open_is_refused_by_a_holder_of_the_last_key() {
+fn a_new_epoch_whose_back_link_holds_another_key_is_refused_by_a_holder_of_the_last_key() {
     let mut served = team();
     let clear = served.wraps(&[2]);
     served.put(1, Op::Team(change(add(CY, &pc(2)))), clear);
@@ -298,6 +297,15 @@ fn an_operation_sent_by_another_computer_counts_for_no_key() {
     served.entries.last_mut().unwrap().2 = pc(3).device.access;
     rotate_team(&mut served, &[1, 99]);
     assert_eq!(served.read(1, &pinned()).unwrap(), served.made(2));
+
+    // The same of the operation that brings a key.
+    let mut served = folder();
+    rotate_folder(&mut served, &[1, 99]);
+    served.entries.last_mut().unwrap().2 = pc(99).device.access;
+    for reader in [1, 99] {
+        let keys = served.read(reader, &folder_pin()).unwrap();
+        assert_eq!(keys, served.made(1), "{reader}");
+    }
 }
 
 fn folder_pin() -> Anchor<'static> {
@@ -341,7 +349,7 @@ fn put_file(served: &mut Served) {
     served.entries.push((position, hash, author, payload));
 }
 
-/// A reader keeps the control entries only, so the file entries between them are not replayed.
+/// A reader keeps the control entries only, and reads the same keys with the files between them.
 #[test]
 fn keys_replay_over_the_control_entries_of_a_log_with_files_between() {
     let mut served = folder();
@@ -353,10 +361,12 @@ fn keys_replay_over_the_control_entries_of_a_log_with_files_between() {
     };
     let clear = served.wraps(&[2]);
     served.put(1, Op::Folder(grant), clear);
-    served.entries.retain(|e| !e.3.clear.wraps.is_empty());
-    assert_eq!(served.entries.len(), 3);
-    assert_eq!(served.read(2, &folder_pin()).unwrap(), served.made(2));
-    assert_eq!(served.read(99, &folder_pin()).unwrap(), served.made(2));
+    for left in [5, 3] {
+        assert_eq!(served.entries.len(), left);
+        assert_eq!(served.read(2, &folder_pin()).unwrap(), served.made(2));
+        assert_eq!(served.read(99, &folder_pin()).unwrap(), served.made(2));
+        served.entries.retain(|e| !e.3.clear.wraps.is_empty());
+    }
 }
 
 #[test]

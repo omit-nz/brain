@@ -148,7 +148,7 @@ libfuzzer_sys::fuzz_target!(|steps: Vec<Step>| {
         let owner = |person| before.people.iter().any(|p| p.id == person && p.role == Role::Owner);
         let sent = match (held, &step.kind) {
             (Some(Held::Recover), Kind::Approve(_)) => {
-                before.computers.iter().any(|c| c.device.access == author && owner(c.person))
+                before.computers.iter().any(|c| c.confirmed && c.device.access == author && owner(c.person))
             }
             _ => author == signer,
         };

@@ -141,9 +141,8 @@ impl TeamLog {
     fn an_owner(&self) -> Device {
         let people = self.team.people();
         let owns = |c: &brain_seal::Computer| {
-            people
-                .iter()
-                .any(|p| p.id == c.person && p.role == Role::Owner)
+            let owner = |p: &brain_seal::Person| p.id == c.person && p.role == Role::Owner;
+            c.confirmed && people.iter().any(owner)
         };
         self.team.computers().into_iter().find(owns).unwrap().device
     }

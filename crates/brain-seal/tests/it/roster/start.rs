@@ -185,7 +185,9 @@ fn an_operation_is_taken_only_from_the_computer_that_signed_it() {
     let yes = || TeamOp::Approve {
         proposals: vec![asked],
     };
-    for other in [2, 99] {
+    // The second of the owner's own computers has not been confirmed.
+    log.send(&pc(1), change(add(ADA, &pc(3))), 1).unwrap();
+    for other in [2, 3, 99] {
         let e = log.entry(&pc(99), yes(), clear(0, None));
         assert_eq!(log.apply(&sent_by(e, other)), refused("author"));
     }
