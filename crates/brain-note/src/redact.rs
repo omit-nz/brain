@@ -116,6 +116,10 @@ static HOST_AND_QUERY: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(r"@{host}\?[\w-]+=")).expect("host and query pattern")
 });
 
+/// A port that a query with a named value follows, which is no password.
+static PORT_AND_QUERY: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^[0-9]{1,5}\?[\w-]+=").expect("port and query pattern"));
+
 /// The quote that opened the string whose address has its scheme at `at`, past what else stands
 /// before the scheme, as `jdbc:` does.
 fn opening_quote(text: &str, at: usize) -> Option<char> {
@@ -131,13 +135,16 @@ fn opening_quote(text: &str, at: usize) -> Option<char> {
 /// the address: the quote that opened it closes it, and a query ends its password.
 fn password(text: &str, at: usize, span: Range<usize>) -> Option<Range<usize>> {
     let run = &text[span.clone()];
+    if PORT_AND_QUERY.is_match(run) {
+        return None;
+    }
     let mut end = run.len();
     // A backslash escapes a quote unless it is itself escaped: an odd number of them does.
     let escaped = |i: usize| run[..i].bytes().rev().take_while(|&b| b == b'\\').count() % 2 == 1;
     let closed = opening_quote(text, at).and_then(|quote| {
         run.match_indices(quote)
             .map(|(i, _)| i)
-            .find(|&i| !escaped(i) && run[i + 1..].starts_with(|c| ",;:+)}]".contains(c)))
+            .find(|&i| !escaped(i) && run[i + 1..].starts_with(|c| ",;:+)}]>".contains(c)))
     });
     if let Some(close) = closed {
         let head = &run[..close];
@@ -339,8 +346,8 @@ fn next_group(text: &str, at: usize) -> Option<(usize, bool)> {
 
 /// Whether only blanks stand between `at` and the end of its line.
 fn ends_line(text: &str, at: usize) -> bool {
-    let end = at + blanks(text, at);
-    end == text.len() || wrapped(text, end).is_some()
+    let rest = &text[at + blanks(text, at)..];
+    rest.is_empty() || rest.starts_with('\n') || rest.starts_with("\r\n")
 }
 
 /// Whether what follows `at` lets a group that began a line carry a kit on: a dash, a line break
@@ -431,7 +438,15 @@ fn spaced_kit(text: &str, at: usize) -> usize {
 /// How many groups of a kit stand between `at` and the end of its line when nothing else does:
 /// each of four, but for the last, which may be shorter. Else none.
 fn groups_alone(text: &str, at: usize) -> usize {
+    // What closes a quote, a bracket or a sentence after the last group is no part of it. Only a
+    // line with no small letter is read past it: "Keep this safe." is words of four too.
     let line = text[at..].lines().next().unwrap_or_default();
+    let bare = line.trim_end_matches(['"', '\'', '`', ')', ']', '}', '.', ',']);
+    let line = if bare.bytes().any(|b| b.is_ascii_lowercase()) {
+        line
+    } else {
+        bare
+    };
     let mut words = line
         .split([' ', '\t', '-'])
         .filter(|word| !word.is_empty())
@@ -801,7 +816,11 @@ fn card_end(text: &str, run: usize, groups: &[Range<usize>]) -> Option<usize> {
     // into it from a number of the run, and lead from it to anything.
     let start = groups.first()?.start;
     let before = &text[..start];
-    if (start == run && before.ends_with('-')) || !clear(before.chars().rev()) {
+    // A dash that opens a line is a diff's mark, not part of a number.
+    let joined = before
+        .strip_suffix('-')
+        .is_some_and(|b| !(b.is_empty() || b.ends_with('\n')));
+    if (start == run && joined) || !clear(before.chars().rev()) {
         return None;
     }
     let mut digits = String::new();

@@ -22,6 +22,7 @@ const TEST_WAIT: Duration = Duration::from_secs(2);
 const TO_SPEAK: Duration = Duration::from_millis(50);
 
 /// The hook's block for `prompt`, or `None` to let it on. `left` is what remains of the budget.
+/// Once a secret is found, nothing after it may keep the block from being said.
 pub fn say(prompt: &str, left: Duration) -> Option<String> {
     let started = Instant::now();
     let found = redact(prompt)?;

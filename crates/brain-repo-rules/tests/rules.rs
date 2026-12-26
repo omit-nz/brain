@@ -1468,6 +1468,22 @@ fn confined_isolates_external_binaries() {
     }
 }
 
+/// An installed brain cannot be told to run another program on what a person typed or opens.
+#[test]
+fn a_stand_in_program_is_read_in_debug_builds_only() {
+    for (file, var) in [
+        ("editor.rs", "BRAIN_OPEN"),
+        ("clipboard.rs", "BRAIN_CLIPBOARD"),
+    ] {
+        let code = fs::read_to_string(root().join("crates/brain-platform/src").join(file)).unwrap();
+        let read = format!("var_os(\"{var}\")");
+        assert_eq!(code.matches(&read).count(), 1, "{file}");
+        let before = code.split(&read).next().unwrap();
+        let body = before.rsplit("\nfn ").next().unwrap();
+        assert!(body.contains("cfg!(debug_assertions)"), "{file}");
+    }
+}
+
 /// The pages under `root` beyond the crates' sources: every Markdown file under `docs` at any
 /// depth (specs and plans are read on review), each shared file under `processes`, each crate's
 /// `CLAUDE.md` and `CONTEXT.md`, and every file under a crate's test fixtures.
@@ -2556,7 +2572,7 @@ fn the_help_command_text_names_at_most_one_command() {
 /// The key rule as of `RULES`: what `rule_pin` read when the two were last looked at together.
 const RULE_PIN: (u32, &str) = (
     17,
-    "ae02cc0f4c7fcca6518ba084fd2152f2bc3d6d7fbac97a9d9f71620f4b0ec972",
+    "edf0f11f94f62d8f19ecc3dd6b67d9ea4f68e45e4f852c223afac480cab55fc1",
 );
 
 /// `RULES` as `disclosure.rs` declares it, and the SHA-256 of the key rule, comments included,
@@ -3351,8 +3367,13 @@ fn reaches_out(code: &str) -> Option<&'static str> {
 /// The secret detector reads text on the person's computer and sends none of it anywhere.
 #[test]
 fn the_detector_names_no_network_client() {
-    for name in ["secrets.rs", "redact.rs", "disclosure.rs"] {
-        let code = fs::read_to_string(root().join("crates/brain-note/src").join(name)).unwrap();
+    for name in [
+        "brain-note/src/secrets.rs",
+        "brain-note/src/redact.rs",
+        "brain-note/src/disclosure.rs",
+        "brain/src/prompt_guard.rs",
+    ] {
+        let code = fs::read_to_string(root().join("crates").join(name)).unwrap();
         assert_eq!(reaches_out(&code), None, "{name}");
     }
 }
