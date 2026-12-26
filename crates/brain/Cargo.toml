@@ -30,6 +30,7 @@ team-sync = [
 anyhow.workspace = true
 brain-hours = { path = "../brain-hours" }
 brain-index = { path = "../brain-index" }
+brain-names = { path = "../brain-names" }
 brain-note = { path = "../brain-note" }
 # The secret store holds a feed's key (Zernio).
 brain-platform = { path = "../brain-platform", features = ["secret"] }

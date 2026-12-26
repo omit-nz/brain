@@ -434,6 +434,7 @@ dependencies = [
  "assert_cmd",
  "brain-hours",
  "brain-index",
+ "brain-names",
  "brain-note",
  "brain-platform",
  "brain-reflex",
@@ -513,6 +514,19 @@ dependencies = [
  "unicode-normalization",
  "uuid",
  "zeroize",
+]
+
+[[package]]
+name = "brain-names"
+version = "0.9.0"
+dependencies = [
+ "anyhow",
+ "brain-platform",
+ "regex",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "unicode-normalization",
 ]
 
 [[package]]
