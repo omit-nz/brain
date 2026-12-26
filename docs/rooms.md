@@ -51,3 +51,32 @@ names_lists = ["/path/to/clients/*/names.txt"]
 A post into a guarded room is refused when its room, author, title, text or file name matches, with `refused: names a client in <list>`, the entry of `names_lists` as written, never the name and never a folder a `*` stands for. The same holds for the copy made for an addressee, which is then named as not copied, and for the unread ask brain posts itself. A missing, empty or unreadable list refuses every post into a guarded room, and a guard file brain cannot use refuses every post. `brain status` names the guarded rooms, each list it cannot use and why a guard file cannot be used; from the next release it names such a list as the guard file writes it, never a folder a `*` stands for.
 
 It checks what brain writes as a post: a program that writes into the rooms folder itself, or edits a post later, is not checked, and nothing stops a session reading an open room. A room name typed wrong in `guarded` guards nothing, and `lane-bot*` also covers a room such as `lane-bottle`. A release from before this one posts with no guard, so it holds once every brain process on the computer is up to date.
+
+## One list of names for rooms and scripts
+
+This part is not released yet. A file `names.toml` beside `config.toml` says where the names are:
+
+```toml
+[[source]]
+files = "/path/to/clients/*/names.txt"
+
+[[source]]
+git = "/path/to/checkout"
+ref = "origin/main"
+files = "clients/*/names.txt"
+```
+
+A `files` source is a full path. A `git` source is the same files as they are at a ref of a repo, by their path under its root, so a stale checkout still knows what was added upstream since its last fetch. brain does not fetch. It reads the bytes git stores, so keep a list out of Git LFS and any filter: a Git LFS pointer and transcrypt, git-crypt, Ansible Vault, age and PGP forms are refused, and another filter's stored form would be read as names. A `names_lists` file in one of those forms is refused too. Also a ref that both a branch and a tag or remote branch go by is refused. Each path may hold one `*` as a whole part that is not the last, and then every folder there must hold the file. Lines are read as in a `names_lists` file, except that a line starting `#` is a comment.
+
+`brain names check` reads a text on stdin and says whether it names anyone listed:
+
+| exit | meaning | prints |
+|---|---|---|
+| 0 | no name | `clean` |
+| 1 | a name | the line numbers, one a line |
+| 2 | wrong usage | why, on stderr |
+| 3 | it could not check | why, on stderr |
+
+A script lets the text through only on exit 0 with `clean` printed. A name matches inside a longer word too; `--word` matches whole words only. `--list <path>` adds a list for one call, `--only-lists` reads those lists and nothing else, and `--ref <rev>` reads each `git` source at one more rev, for a branch that adds a name. A missing `names.toml`, a source, file or ref that cannot be used, or a text over 8 MiB is exit 3. Nothing printed holds a name or a folder a `*` stands for.
+
+Rooms in `rooms-guard.toml` check these sources too, as whole words, and then `names_lists` may be left out. Keep `names_lists` while any brain 0.13 process runs on the computer: without it such a release refuses every post in every room, and with it, it does not read `names.toml`.

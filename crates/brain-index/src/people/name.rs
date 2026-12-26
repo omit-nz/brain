@@ -3,7 +3,7 @@ use unicode_normalization::UnicodeNormalization;
 use unicode_normalization::char::is_combining_mark;
 
 /// A name a source gave, matched by its folded form: compatibility decomposed, case folded, a few
-/// common stroke letters (ø ł đ ð æ œ þ ħ ŧ) written plain, and everything but letters and digits
+/// common stroke letters (ø ł đ ð æ œ þ ħ ŧ ı ß) written plain, and everything but letters and digits
 /// dropped (marks, spaces, hyphens, apostrophes, modifier letters, characters that show as
 /// nothing). A match only ever denies, so folding errs wide; it does not transliterate, so
 /// `Müller` and `Mueller` stay apart.
@@ -41,18 +41,12 @@ pub fn fold_chars(raw: &str, other: impl Fn(char) -> &'static str) -> String {
     let mut folded = String::new();
     for c in lower.chars() {
         match c {
-            'ø' => folded.push('o'),
-            'ł' => folded.push('l'),
-            'đ' | 'ð' => folded.push('d'),
-            'æ' => folded.push_str("ae"),
-            'œ' => folded.push_str("oe"),
-            'þ' => folded.push_str("th"),
-            'ħ' => folded.push('h'),
-            'ŧ' => folded.push('t'),
-            'ı' => folded.push('i'),
             'ς' => folded.push('σ'),
-            c if is_name_char(c) => folded.push(c),
-            c => folded.push_str(other(c)),
+            c => match brain_names::plain_letter(c) {
+                Some(plain) => folded.push_str(plain),
+                None if is_name_char(c) => folded.push(c),
+                None => folded.push_str(other(c)),
+            },
         }
     }
     folded

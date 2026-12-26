@@ -1,0 +1,320 @@
+//! Where the names come from: the sources `names.toml` configures and the lists of one call.
+//! Every file of a source is in its one matcher. What is said of a source that cannot be used
+//! holds the source as written, never a name, a folder a `*` stands for or a path found.
+
+use std::collections::HashMap;
+use std::fmt;
+use std::fs;
+use std::io::ErrorKind;
+use std::path::{Component, Path, PathBuf};
+
+use anyhow::{anyhow, bail};
+use serde::Deserialize;
+
+use crate::git::{self, NoCommit};
+use crate::list::{Names, Unusable};
+use crate::paths::expand;
+
+/// The file of brain's config folder that configures the sources.
+pub const SOURCES_FILE: &str = "names.toml";
+
+const NO_ENTRY: &str = "has a file that holds no name";
+const NUL: &str = "has a file that holds a NUL byte";
+const UNREADABLE: &str = "has a file that is missing or cannot be read as UTF-8";
+const STAR: &str = "may hold one `*`, as a whole part that is not the last";
+const NOTHING: &str = "matches no folder, or its folder cannot be listed";
+const LINK: &str = "meets a link, a submodule or something that is not a plain file";
+const RELATIVE: &str = "is not a full path";
+const NO_COMMIT: &str = "has a ref that names no commit of a repo there";
+const GIT_FAILED: &str = "cannot be read by git";
+const AMBIGUOUS: &str = "has a ref that more than one branch or tag goes by";
+const STAND_IN: &str = "has a file that is a Git LFS pointer or encrypted, not the list";
+/// How a stored form that stands in for a file begins: a Git LFS pointer, then the encrypted
+/// forms of transcrypt (`Salted__` in base64), Ansible Vault, age and PGP. git-crypt's holds a NUL.
+const STAND_INS: [&str; 6] = [
+    "version https://git-lfs.github.com/spec/",
+    "U2FsdGVkX1",
+    "$ANSIBLE_VAULT;",
+    "-----BEGIN AGE ENCRYPTED FILE-----",
+    "age-encryption.org/",
+    "-----BEGIN PGP MESSAGE-----",
+];
+
+/// What one call asks for.
+pub struct Wanted<'a> {
+    /// brain's config folder, or None to read the lists alone.
+    pub config: Option<&'a Path>,
+    pub lists: &'a [PathBuf],
+    /// One more rev every `git` source that has it is read at.
+    pub rev: Option<&'a str>,
+}
+
+/// One configured source or `--list` path.
+pub struct Source {
+    /// As it is written.
+    pub shown: String,
+    /// Every name of every file of it, or why it cannot be used.
+    pub names: Result<Names, &'static str>,
+}
+
+/// `--ref` was asked and no `git` source is configured.
+#[derive(Debug)]
+pub struct NoGitSource;
+
+impl fmt::Display for NoGitSource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("--ref reads git sources, and none is configured")
+    }
+}
+
+impl std::error::Error for NoGitSource {}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct File {
+    #[serde(default)]
+    source: Vec<Written>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Written {
+    files: Option<String>,
+    git: Option<String>,
+    #[serde(rename = "ref")]
+    rev: Option<String>,
+}
+
+enum Configured {
+    Files(String),
+    Git {
+        repo: String,
+        rev: String,
+        files: String,
+    },
+}
+
+/// The line a TOML error is on. The parser's own words quote the file, so only this is passed on.
+/// A missing key is the whole file's fault and has no line.
+pub fn error_line(text: &str, error: &toml::de::Error) -> Option<usize> {
+    let span = error
+        .span()
+        .filter(|_| !error.message().starts_with("missing field"))?;
+    Some(1 + text[..span.start].matches('\n').count())
+}
+
+fn configured(config: &Path) -> anyhow::Result<Vec<Configured>> {
+    let text = fs::read_to_string(config.join(SOURCES_FILE)).map_err(|e| {
+        let why = if e.kind() == ErrorKind::NotFound {
+            "is missing"
+        } else {
+            "cannot be read"
+        };
+        anyhow!("{SOURCES_FILE} {why}")
+    })?;
+    let file: File = toml::from_str(&text).map_err(|e| {
+        let at = error_line(&text, &e).map_or(String::new(), |line| format!("line {line} of "));
+        anyhow!("{at}{SOURCES_FILE} is not read: it holds [[source]] tables of files, or of git, ref and files")
+    })?;
+    if file.source.is_empty() {
+        bail!("{SOURCES_FILE} holds no source");
+    }
+    file.source
+        .into_iter()
+        .map(|w| match (w.git, w.rev, w.files) {
+            (None, None, Some(files)) => Ok(Configured::Files(files)),
+            (Some(repo), Some(rev), Some(files)) => Ok(Configured::Git { repo, rev, files }),
+            _ => bail!("a source of {SOURCES_FILE} holds files alone, or git, ref and files"),
+        })
+        .collect()
+}
+
+/// The sources of one call. The error is what belongs to no one source.
+pub fn load(wanted: &Wanted) -> anyhow::Result<Vec<Source>> {
+    let configured = wanted
+        .config
+        .map(configured)
+        .transpose()?
+        .unwrap_or_default();
+    let has_git = configured
+        .iter()
+        .any(|c| matches!(c, Configured::Git { .. }));
+    if wanted.rev.is_some() && !has_git {
+        return Err(NoGitSource.into());
+    }
+    let mut had_rev = false;
+    let mut sources: Vec<Source> = Vec::new();
+    for source in &configured {
+        sources.push(match source {
+            Configured::Files(files) => Source {
+                shown: format!("files = \"{files}\""),
+                names: of_files(Path::new(files)),
+            },
+            Configured::Git { repo, rev, files } => Source {
+                shown: format!("git = \"{repo}\""),
+                names: of_git(Path::new(repo), rev, wanted.rev, files, &mut had_rev),
+            },
+        });
+    }
+    // By its place, since the shell may have written the path out from a `*`.
+    sources.extend((1..).zip(wanted.lists).map(|(number, list)| Source {
+        shown: format!("--list number {number}"),
+        names: of_files(list),
+    }));
+    if sources.is_empty() {
+        bail!("no source is given, so no name is known");
+    }
+    // A source that could not be read may be the one that has it, and says so itself.
+    if wanted.rev.is_some() && !had_rev && sources.iter().all(|s| s.names.is_ok()) {
+        bail!("no git source has the rev --ref names");
+    }
+    Ok(sources)
+}
+
+fn add(names: &mut Names, bytes: Vec<u8>) -> Result<(), &'static str> {
+    let text = String::from_utf8(bytes).map_err(|_| UNREADABLE)?;
+    // Its own three lines would be read as names, and none of the list's.
+    not_a_stand_in(&text)?;
+    names.add_list(&text).map_err(|why| match why {
+        Unusable::NoEntry => NO_ENTRY,
+        Unusable::Nul => NUL,
+    })
+}
+
+/// Refuses a stored form that stands in for a list, also behind a byte order mark.
+pub(crate) fn not_a_stand_in(text: &str) -> Result<(), &'static str> {
+    let text = text.trim_start_matches('\u{feff}');
+    if STAND_INS.iter().any(|start| text.starts_with(start)) {
+        return Err(STAND_IN);
+    }
+    Ok(())
+}
+
+/// Where the `*` part of `parts` is, if it has one.
+fn star(parts: &[&str]) -> Result<Option<usize>, &'static str> {
+    let mut stars = parts.iter().enumerate().filter(|(_, p)| p.contains('*'));
+    let Some((at, part)) = stars.next() else {
+        return Ok(None);
+    };
+    if *part != "*" || stars.next().is_some() || at + 1 == parts.len() {
+        return Err(STAR);
+    }
+    Ok(Some(at))
+}
+
+/// Whether nothing from the `*` part of `file` on is a link: `under` parts, counted from its end.
+fn unlinked(file: &Path, under: usize) -> bool {
+    file.ancestors()
+        .take(under)
+        .all(|at| !fs::symlink_metadata(at).is_ok_and(|m| m.file_type().is_symlink()))
+}
+
+fn of_files(pattern: &Path) -> Result<Names, &'static str> {
+    if !pattern.is_absolute() {
+        return Err(RELATIVE);
+    }
+    let parts: Vec<&str> = pattern
+        .components()
+        .map(|c: Component| c.as_os_str().to_str().unwrap_or_default())
+        .collect();
+    let under = star(&parts)?.map(|at| parts.len() - at);
+    let mut names = Names::empty();
+    for file in expand(pattern).map_err(|_| NOTHING)? {
+        if under.is_some_and(|under| !unlinked(&file, under)) {
+            return Err(LINK);
+        }
+        // A pipe or a device would hold the check up for ever.
+        if !fs::metadata(&file).is_ok_and(|m| m.is_file()) {
+            return Err(UNREADABLE);
+        }
+        add(&mut names, fs::read(&file).map_err(|_| UNREADABLE)?)?;
+    }
+    Ok(names)
+}
+
+fn of_git(
+    repo: &Path,
+    rev: &str,
+    also: Option<&str>,
+    files: &str,
+    had_also: &mut bool,
+) -> Result<Names, &'static str> {
+    if !repo.is_absolute() {
+        return Err(RELATIVE);
+    }
+    let parts: Vec<&str> = files.split('/').collect();
+    if parts.iter().any(|p| matches!(*p, "" | "." | "..")) {
+        return Err("names files that are not a path under the repo root");
+    }
+    let star = star(&parts)?;
+    let mut commits = vec![git::commit(repo, rev).map_err(|why| match why {
+        NoCommit::Missing => NO_COMMIT,
+        NoCommit::Ambiguous => AMBIGUOUS,
+    })?];
+    match also.map(|also| git::commit(repo, also)) {
+        Some(Ok(also)) => {
+            *had_also = true;
+            commits.push(also);
+        }
+        Some(Err(NoCommit::Ambiguous)) => return Err(AMBIGUOUS),
+        Some(Err(NoCommit::Missing)) | None => {}
+    }
+    let mut names = Names::empty();
+    for commit in commits {
+        let tree = git::tree(repo, &commit).ok_or(GIT_FAILED)?;
+        for oid in matched(&tree, &parts, star)? {
+            add(&mut names, git::blob(repo, oid).ok_or(GIT_FAILED)?)?;
+        }
+    }
+    Ok(names)
+}
+
+/// The blobs `parts` names in `tree`.
+fn matched<'a>(
+    tree: &'a [git::Entry],
+    parts: &[&str],
+    star: Option<usize>,
+) -> Result<Vec<&'a str>, &'static str> {
+    let modes: HashMap<&[u8], &git::Entry> = tree.iter().map(|e| (&e.path[..], e)).collect();
+    let folders: Vec<Vec<u8>> = match star {
+        None => vec![parts.join("/").into_bytes()],
+        Some(at) => {
+            let mut prefix = parts[..at].join("/").into_bytes();
+            if !prefix.is_empty() {
+                prefix.push(b'/');
+            }
+            let mut found = Vec::new();
+            for entry in tree {
+                let child = entry.path.strip_prefix(&prefix[..]);
+                if child.is_none_or(|name| name.contains(&b'/')) {
+                    continue;
+                }
+                match &entry.mode[..] {
+                    b"040000" => {
+                        let mut file = entry.path.clone();
+                        file.push(b'/');
+                        file.extend_from_slice(parts[at + 1..].join("/").as_bytes());
+                        found.push(file);
+                    }
+                    b"100644" | b"100755" => {}
+                    _ => return Err(LINK),
+                }
+            }
+            found
+        }
+    };
+    if folders.is_empty() {
+        return Err(NOTHING);
+    }
+    folders
+        .iter()
+        .map(|path| {
+            // A link or a submodule part way has nothing under it, so it reads as missing.
+            let entry = modes.get(&path[..]).ok_or(UNREADABLE)?;
+            match &entry.mode[..] {
+                b"100644" | b"100755" => Ok(entry.oid.as_str()),
+                _ => Err(LINK),
+            }
+        })
+        .collect()
+}

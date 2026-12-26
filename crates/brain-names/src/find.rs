@@ -20,6 +20,10 @@ fn is_word(c: char) -> bool {
 enum Gap {
     /// Nothing, or joining signs on one line.
     Open,
+    /// A line break just passed: a diff's `+` and `-` signs may come next.
+    Break,
+    /// The start of a line: white space and the signs that start a quoted line alone.
+    LineStart,
     /// A line break and joining signs alone.
     Wrapped,
     /// Some other sign, so it stays on one line.
@@ -34,12 +38,15 @@ impl Gap {
         }
         let breaks = matches!(c, '\n' | '\r');
         let joins = SEPARATORS.is_match(c.encode_utf8(&mut [0; 4]));
+        let quotes = c.is_whitespace() || matches!(c, '>' | '#' | '*' | '|');
         match self {
-            Gap::Open if breaks => Some(Gap::Wrapped),
+            Gap::Signs => (!breaks).then_some(Gap::Signs),
+            _ if breaks => Some(Gap::Break),
+            Gap::Break | Gap::LineStart if matches!(c, '+' | '-') => Some(Gap::Break),
+            Gap::Break | Gap::LineStart if quotes => Some(Gap::LineStart),
+            Gap::Break | Gap::LineStart | Gap::Wrapped => joins.then_some(Gap::Wrapped),
             Gap::Open if joins => Some(Gap::Open),
             Gap::Open => Some(Gap::Signs),
-            Gap::Wrapped => joins.then_some(Gap::Wrapped),
-            Gap::Signs => (!breaks).then_some(Gap::Signs),
         }
     }
 }

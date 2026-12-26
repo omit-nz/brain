@@ -2,7 +2,7 @@
 
 ## Inputs
 
-The brain crates it builds on, as its `Cargo.toml` names them: `brain-note`, `brain-platform`, `brain-report`.
+The brain crates it builds on, as its `Cargo.toml` names them: `brain-names`, `brain-note`, `brain-platform`, `brain-report`.
 
 ## Process
 

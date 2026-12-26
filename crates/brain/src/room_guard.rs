@@ -1,5 +1,6 @@
 //! The rooms that must not see a client's name, and the lists that say which names those are:
-//! `rooms-guard.toml` beside the config. It is a file of its own because a release that does not
+//! `rooms-guard.toml` beside the config, and the sources of `names.toml` when that is there too.
+//! It is a file of its own because a release that does not
 //! know a key of `config.toml` drops it when it saves one, which would switch the guard off.
 
 use std::collections::BTreeSet;
@@ -7,22 +8,44 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use anyhow::bail;
-use brain_names::{Listed, Said, UNREAD, expand};
+use anyhow::{anyhow, bail};
+use brain_names::{Listed, SOURCES_FILE, Said, Source, UNREAD, Wanted, error_line, expand, load};
 use serde::Deserialize;
 
 use crate::room::check_room;
 
 pub(crate) const FILE: &str = "rooms-guard.toml";
+const EMPTY: &str =
+    "guarded and names_lists each need an entry, or names.toml in place of names_lists";
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Rules {
     guarded: Vec<String>,
+    #[serde(default)]
     names_lists: Vec<PathBuf>,
+    /// Where `names.toml` is looked for, at each guarded post.
+    #[serde(skip)]
+    config: PathBuf,
 }
 
 impl Rules {
+    fn has_sources(&self) -> bool {
+        // Of the link itself, so a dangling one is a file that cannot be read, not no file.
+        !fs::symlink_metadata(self.config.join(SOURCES_FILE))
+            .is_err_and(|e| e.kind() == ErrorKind::NotFound)
+    }
+
+    /// The sources of `names.toml`, or why they cannot be told. Called only where the file was
+    /// seen, so one gone since is an error, never no source.
+    fn sources(&self) -> anyhow::Result<Vec<Source>> {
+        load(&Wanted {
+            config: Some(&self.config),
+            lists: &[],
+            rev: None,
+        })
+    }
+
     fn guards(&self, room: &str) -> bool {
         self.guarded.iter().any(|g| match g.strip_suffix('*') {
             Some(start) => room.starts_with(start),
@@ -60,28 +83,20 @@ impl Guard {
         let Ok(text) = fs::read_to_string(&path) else {
             return broken("it cannot be read");
         };
-        // The parser's own words quote the file, so only the line is passed on. A missing key is
-        // the whole file's fault and has no line.
-        let rules = match toml::from_str::<Rules>(&text) {
+        let mut rules = match toml::from_str::<Rules>(&text) {
             Ok(rules) => rules,
             Err(e) => {
-                let at = e
-                    .span()
-                    .filter(|_| !e.message().starts_with("missing field"));
-                let at = at.map_or(String::new(), |s| {
-                    format!(
-                        "line {} is not read: ",
-                        1 + text[..s.start].matches('\n').count()
-                    )
-                });
+                let at = error_line(&text, &e)
+                    .map_or(String::new(), |line| format!("line {line} is not read: "));
                 return broken(&format!(
                     "{at}it holds guarded and names_lists, each a list, and nothing else, and a \
                      Windows path goes in single quotes"
                 ));
             }
         };
-        if rules.guarded.is_empty() || rules.names_lists.is_empty() {
-            return broken("guarded and names_lists each need an entry");
+        rules.config = config_dir.to_path_buf();
+        if rules.guarded.is_empty() || (rules.names_lists.is_empty() && !rules.has_sources()) {
+            return broken(EMPTY);
         }
         let is_pattern = |g: &String| {
             let start = g.strip_suffix('*').unwrap_or(g);
@@ -101,6 +116,13 @@ impl Guard {
             State::Broken(why) => return vec![format!("brain posts in no room: {why}")],
             State::Rules(rules) => rules,
         };
+        // Looked for once, so it cannot be there for one question and gone for the next.
+        let there = rules.has_sources();
+        if rules.names_lists.is_empty() && !there {
+            return vec![format!(
+                "brain posts in no room: {FILE} cannot be used: {EMPTY}"
+            )];
+        }
         let mut lines = vec![format!(
             "brain refuses listed names in: {}",
             rules.guarded.join(", ")
@@ -119,6 +141,19 @@ impl Guard {
                 }
             }
         }
+        let unusable: Vec<String> = match there.then(|| rules.sources()) {
+            None => Vec::new(),
+            Some(Err(e)) => vec![e.to_string()],
+            Some(Ok(sources)) => sources
+                .iter()
+                .filter_map(|s| Some(format!("{} {}", s.shown, s.names.as_ref().err()?)))
+                .collect(),
+        };
+        lines.extend(
+            unusable
+                .iter()
+                .map(|why| format!("no post goes into them: {why}")),
+        );
         lines
             .iter()
             .map(|l| l.replace(char::is_control, " "))
@@ -133,10 +168,17 @@ impl Guard {
         let rules = match &self.0 {
             State::Open => return Ok(()),
             State::Broken(why) => bail!("refused: {why}"),
-            State::Rules(rules) if !rules.guards(room) => return Ok(()),
             State::Rules(rules) => rules,
         };
-        let said = Said::new(said).map_err(|why| anyhow::anyhow!("refused: {why}"))?;
+        // Looked for once, so it cannot be there for one question and gone for the next.
+        let there = rules.has_sources();
+        if rules.names_lists.is_empty() && !there {
+            bail!("refused: {FILE} cannot be used: {EMPTY}");
+        }
+        if !rules.guards(room) {
+            return Ok(());
+        }
+        let said = Said::new(said).map_err(|why| anyhow!("refused: {why}"))?;
         for pattern in &rules.names_lists {
             let shown = pattern.display();
             for list in expand(pattern)? {
@@ -151,6 +193,17 @@ impl Guard {
                 }
             }
         }
+        if !there {
+            return Ok(());
+        }
+        for source in rules.sources().map_err(|e| anyhow!("refused: {e}"))? {
+            let shown = source.shown;
+            match source.names {
+                Err(why) => bail!("refused: {shown} {why}"),
+                Ok(names) if said.holds(&names) => bail!("refused: names a client in {shown}"),
+                Ok(_) => {}
+            }
+        }
         Ok(())
     }
 }
@@ -158,4 +211,23 @@ impl Guard {
 /// The names of the list at `list`, or why it has none.
 fn listed(list: &Path) -> Result<Listed, &'static str> {
     Listed::from_list(&fs::read_to_string(list).map_err(|_| UNREAD)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The file can go between the load and a later look, which no command can be made to do.
+    #[test]
+    fn a_names_toml_gone_after_load_refuses() {
+        let guard = Guard(State::Rules(std::sync::Arc::new(Rules {
+            guarded: vec!["bot-inbox".into()],
+            names_lists: Vec::new(),
+            config: PathBuf::from("no-such-folder"),
+        })));
+        for room in ["bot-inbox", "squads"] {
+            assert!(guard.check(room, &["a job"]).is_err(), "{room}");
+        }
+        assert!(guard.status()[0].contains("brain posts in no room"));
+    }
 }

@@ -43,6 +43,36 @@ fn assert_quick(walks: impl FnOnce()) {
 }
 
 #[test]
+fn a_name_wrapped_in_quoted_lines_is_matched() {
+    assert_in(
+        "Zorblat Widgets",
+        Edge::Word,
+        &[
+            "> the Zorblat\n> Widgets job",
+            "# Zorblat\n# Widgets",
+            "* Zorblat\r\n* Widgets",
+            "| Zorblat\n| Widgets",
+            ">> Zorblat\n>> Widgets",
+            "> Zorblat\n> - Widgets",
+            "+# the Zorblat\n+# Widgets job",
+            "+> Zorblat\n+> Widgets",
+            "-# Zorblat\n-# Widgets",
+            "Zorblat\n-> Widgets",
+            "++# Zorblat\n++# Widgets",
+            "Zorblat\n--> Widgets",
+            " +# Zorblat\n +# Widgets",
+            "Zorblat\n -> Widgets",
+            "> +# Zorblat\n> +# Widgets",
+        ],
+        &[
+            "\"Zorblat\",\n\"Widgets\"",
+            "Zorblat |\nWidgets",
+            "Zorblat\n.> Widgets",
+        ],
+    );
+}
+
+#[test]
 fn parts_join_by_nothing_or_any_signs() {
     assert_in(
         "Acme Widgets",
@@ -257,6 +287,8 @@ fn a_doubled_backslash_still_parts_a_name_from_a_line_break() {
 fn a_byte_order_mark_written_as_escapes_runs_on_into_no_word() {
     let written = r"b'\xff\xfeZ\x00o\x00r\x00b\x00'";
     assert_in("Zorb", Edge::Word, &[written], &[]);
+    let other_order = r"b'\xfe\xff\x00Z\x00o\x00r\x00b'";
+    assert_in("Zorb", Edge::Word, &[other_order], &[]);
 }
 
 #[test]

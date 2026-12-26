@@ -86,7 +86,7 @@ fn fold(text: &str) -> String {
     let shown = UNSEEN.replace_all(text, "");
     // A mark on no letter, such as one after a space or a digit, is dropped too.
     let mut drops = true;
-    plain(&shown)
+    let lower: String = plain(&shown)
         .chars()
         .filter(|&c| {
             if is_combining_mark(c) {
@@ -98,7 +98,33 @@ fn fold(text: &str) -> String {
         .nfc()
         .flat_map(char::to_lowercase)
         .map(|c| if c == '\u{3c2}' { '\u{3c3}' } else { c })
-        .collect()
+        .collect();
+    let mut out = String::with_capacity(lower.len());
+    for c in lower.chars() {
+        match plain_letter(c) {
+            Some(plain) => out.push_str(plain),
+            None => out.push(c),
+        }
+    }
+    out
+}
+
+/// A lower case letter that has no accent to drop, as a reader without its key types it: stroke
+/// letters, ligatures and sharp s. brain's people names are matched by this table too.
+pub fn plain_letter(c: char) -> Option<&'static str> {
+    Some(match c {
+        '\u{f8}' => "o",
+        '\u{142}' => "l",
+        '\u{111}' | '\u{f0}' => "d",
+        '\u{e6}' => "ae",
+        '\u{153}' => "oe",
+        '\u{fe}' => "th",
+        '\u{127}' => "h",
+        '\u{167}' => "t",
+        '\u{131}' => "i",
+        '\u{df}' => "ss",
+        _ => return None,
+    })
 }
 
 /// Valid UTF-8 as it is, and every other byte as Latin-1.
@@ -264,6 +290,18 @@ mod tests {
     }
 
     #[test]
+    fn letters_with_no_accent_to_drop_are_read_as_plain_letters() {
+        assert_variant("S\u{f8}ren".as_bytes(), "soren");
+        assert_variant("\u{141}orb".as_bytes(), "lorb");
+        assert_variant("Stra\u{df}e".as_bytes(), "strasse");
+        assert_variant("STRA\u{1e9e}E".as_bytes(), "strasse");
+        assert_variant(
+            "\u{c6}\u{152}\u{de}\u{110}\u{d0}\u{126}\u{166}\u{131}".as_bytes(),
+            "aeoethddhti",
+        );
+    }
+
+    #[test]
     fn accents_are_folded_for_latin_greek_and_cyrillic() {
         assert_variant("Zo\u{eb}".as_bytes(), "zoe");
         assert_variant("Zoe\u{308}".as_bytes(), "zoe");
@@ -335,7 +373,7 @@ mod tests {
         // Also read with them, or one that parts two words joins them.
         assert_variant(b"a\0zor", "a\0zor");
         // As written, a byte order mark is two bytes like any other.
-        assert_variant(b"\xff\xfez\0", "y\u{fe}z\0");
+        assert_variant(b"\xff\xfez\0", "ythz\0");
         // UTF-16, its escapes written out too.
         assert_variant(b"&\0a\0m\0p\0;\0", "&");
     }
