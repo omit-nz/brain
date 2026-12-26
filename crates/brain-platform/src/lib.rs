@@ -3,6 +3,7 @@
 pub mod account;
 pub mod clock;
 pub mod codesign;
+pub mod console;
 pub mod dialog;
 pub mod dirs;
 pub mod editor;

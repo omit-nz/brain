@@ -45,7 +45,7 @@ pub use embed::{Embedded, HashEmbedder, TokenCount};
 pub use recent::{Named, overtakers};
 pub use reindex::Reindexed;
 pub use resolve::{CORRECTION_LABEL, Unresolved};
-pub use search::{Found, Hit, Query, RERANK_FLOOR, Scope, Scores, answers, is_gap};
+pub use search::{Found, Hit, NEAR_FLOOR, Query, RERANK_FLOOR, Scope, Scores, answers, is_gap};
 pub use sharing::NOTHING_SHARED;
 
 /// The index holds another vault's notes than the one asked for, and only a writer rebuilds it.

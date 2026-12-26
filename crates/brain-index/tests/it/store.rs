@@ -1941,6 +1941,29 @@ fn a_copy_blocks_a_removal_until_it_is_in_place() {
     removal.execute_batch("BEGIN IMMEDIATE; COMMIT").unwrap();
 }
 
+/// A scrub takes a half made copy away only while it holds the lock a running copy holds: with
+/// that lock another's, the file stays and the scrub says it is not done.
+#[test]
+fn a_half_made_copy_goes_only_when_no_copy_runs() {
+    let f = Fixture::new();
+    f.put("a.md", "a note\n");
+    pass(&f);
+    assert!(copy_on(&f, 0));
+    let half = format!("{}.tmp.999", copy_name(2, 1));
+    let half = f.data.path().join(files::BRAIN_COPIES).join(half);
+    fs::write(&half, "x").unwrap();
+    let scrub = || brain_index::scrub::confirmed_words(f.data.path(), &[]);
+    let running = f.store();
+    running.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let said = format!("{:#}", scrub().unwrap_err());
+    assert!(said.contains("locked"), "{said}");
+    assert!(half.exists());
+    running.execute_batch("COMMIT").unwrap();
+    scrub().unwrap();
+    assert!(!half.exists());
+    assert_eq!(copy_names(&f), [copy_name(1, 0)]);
+}
+
 /// With today's copy made, a change being written holds nothing up.
 #[test]
 fn a_copy_not_due_waits_for_nothing() {

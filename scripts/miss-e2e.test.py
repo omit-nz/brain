@@ -92,5 +92,9 @@ check("a path into the vault names the note in the copy", "added case 2 measured
       "case 2: fail" in said, said)
 code, said, _ = run("notes/a.md", old + old)
 check("a refused cases file fails the script", code != 0 and "id used twice" in said, said)
+done = subprocess.run([sys.executable, str(SCRIPT), "--cases", "c", "--query", "q", "--source", "s",
+                       "--binary", "none", "--data", "none"],  # a default vault must not reach a build
+                      capture_output=True, text=True, timeout=120)
+check("no vault is assumed", done.returncode == 2 and "--vault" in done.stderr, done.stderr)
 
 sys.exit(1 if failed else 0)

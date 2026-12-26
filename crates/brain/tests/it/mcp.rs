@@ -11,6 +11,7 @@ use brain_platform::clock::{Clock, SystemClock};
 use serde_json::{Value, json};
 
 use super::brief::{Claude, brain as brain_showing, note};
+use super::gaps::{PRUNING, UNANSWERED};
 use super::sessions::{ago, session, turn};
 use super::{Home, modelled};
 
@@ -371,9 +372,14 @@ fn a_read_only_tool_changes_nothing_a_person_reads() {
     ]);
     h.share_all();
     super::work_open::flood_work(&h, 1);
+    super::money::sql(
+        &h,
+        "INSERT INTO money_settings(key, value) VALUES ('money', 'on'), ('assistant', 'on')",
+    );
     let mut m = Mcp::start_as(&h, "bo");
     let listed = m.request("tools/list", json!({}));
     let marked = read_only(listed["result"]["tools"].as_array().unwrap());
+    assert!(marked.contains(&"money"), "{marked:?}");
     let kept = || {
         let home = h.home.path();
         [
@@ -1066,20 +1072,14 @@ fn search_with_the_runtime_offers_only_what_answers() {
 }
 
 /// With ONNX Runtime a gap lists the notes on its subject, under the line saying they may not
-/// answer.
+/// answer. `gaps::a_gap_names_the_closest_notes` holds this pair's margin from the floors.
 #[test]
 fn a_reranked_gap_lists_the_closest_notes() {
     let ort = std::env::var("ORT_DYLIB_PATH")
         .expect("set ORT_DYLIB_PATH (scripts/fetch-ort.sh); CI does");
-    let h = indexed(&[(
-        "pruning.md",
-        "# Orchard pruning\n\nPrune the apple trees in July while they are dormant.\n",
-    )]);
+    let h = indexed(&[("pruning.md", PRUNING)]);
     let mut m = Mcp::start_with(&h, &[("ORT_DYLIB_PATH", &ort)]);
-    let (text, err) = m.text(
-        "search_my_brain",
-        json!({"query": "orchard pruning frost spray diary harvest"}),
-    );
+    let (text, err) = m.text("search_my_brain", json!({"query": UNANSWERED}));
     assert!(!err, "{text}");
     let listed = "Nothing in your brain answers this yet; it is logged as a gap.\n\
                   Closest notes, which may not answer it:\n<note ";
@@ -2242,6 +2242,13 @@ fn no_tool_can_flood_a_session() {
     let (company, _) = m.text("search_company", json!({"query": "quokka"}));
     assert!(company.contains("<note "), "{company}");
     let huge = "&".repeat(100_000);
+    // The money tool reads its months only once both yeses stand; its refusal of one names it.
+    super::money::sql(
+        &h,
+        "INSERT INTO money_settings(key, value) VALUES ('money', 'on'), ('assistant', 'on')",
+    );
+    let (said, failed) = m.text("money", json!({"from": huge}));
+    assert!(failed && said.starts_with("&amp;"), "{said:.300}");
     let calls = [
         ("search_my_brain", json!({"query": "quokka", "limit": 20})),
         ("search_company", json!({"query": "quokka", "limit": 20})),
@@ -2279,6 +2286,7 @@ fn no_tool_can_flood_a_session() {
             json!({"action": "add", "client": "c1", "name": huge}),
         ),
         ("clients", json!({"action": "list"})),
+        ("money", json!({"from": huge, "to": huge})),
         ("hours", json!({"action": "week", "week": huge})),
         ("hours", json!({"action": huge})),
         (
@@ -2347,7 +2355,7 @@ pub(crate) const NOT_SET_UP: &str =
 pub(crate) const SET_UP: &str = "brain is set up. To change a choice, run `brain setup --guided`.";
 
 /// A call of each tool, with `word` wherever the tool takes words.
-fn each_tool(word: &str) -> [(&'static str, Value); 18] {
+fn each_tool(word: &str) -> [(&'static str, Value); 19] {
     [
         ("search_my_brain", json!({"query": word})),
         ("search_company", json!({"query": word})),
@@ -2357,6 +2365,7 @@ fn each_tool(word: &str) -> [(&'static str, Value); 18] {
         ("room_post", json!({"room": word, "text": word})),
         ("room_new", json!({"room": word})),
         ("room_list", json!({})),
+        ("money", json!({})),
         ("room_read", json!({"room": word, "as": "bo"})),
         ("setup", json!({})),
         ("confirm", json!({"target": "a.md"})),
@@ -2930,6 +2939,34 @@ fn room_join_gives_what_is_new_then_the_watch_command() {
     assert!(text.contains("Monitor"), "{text}");
     let (text, _) = lane.text("room_new", json!({"as": "lane"}));
     assert_eq!(text, "Nothing new in squads.");
+}
+
+#[test]
+fn the_command_a_join_gives_carries_the_batch_in_seconds() {
+    let h = indexed(&[]);
+    let mut m = Mcp::start(&h);
+    let (text, err) = m.text("room_join", json!({"as": "lane", "batch_minutes": 5}));
+    assert!(!err, "{text}");
+    assert!(
+        watch_line(&text).ends_with(" --as='lane' --batch=300"),
+        "{text}"
+    );
+    assert!(text.contains("Posts arrive in batches"), "{text}");
+}
+
+#[test]
+fn the_post_tool_says_what_each_kind_wakes() {
+    let h = indexed(&[]);
+    let mut m = Mcp::start(&h);
+    let listed = m.request("tools/list", json!({}));
+    let tools = listed["result"]["tools"].as_array().unwrap();
+    let post = tools.iter().find(|t| t["name"] == "room_post").unwrap();
+    let said = post["inputSchema"]["properties"]["kind"]["description"]
+        .as_str()
+        .unwrap()
+        .replace('\n', " ");
+    assert!(said.contains("red and person wake at once"), "{said}");
+    assert!(said.contains("status wakes only"), "{said}");
 }
 
 #[test]
@@ -3761,4 +3798,37 @@ fn calls_queued_behind_a_failing_newer_brain_start_it_no_more_than_twice() {
         );
     }
     assert_eq!(read(&dir, "spawns.count"), "2");
+}
+
+#[test]
+fn a_post_from_the_tool_carries_its_kind() {
+    let h = indexed(&[]);
+    let mut m = Mcp::start_with(&h, &[("TZ", "UTC")]);
+    let (text, err) = m.text("room_post", json!({"text": "alarm", "kind": "red"}));
+    assert!(!err, "{text}");
+    let shown = h.run(&["room", "new", "--as", "someone"]);
+    assert!(shown.contains("[red]"), "{shown}");
+
+    let (text, err) = m.text(
+        "room_post",
+        json!({"text": "later", "kind": "status", "at": "2099-01-01T09:00:00Z"}),
+    );
+    assert!(!err, "{text}");
+    let held = fs::read_dir(h.home.path().join("data/room-scheduled"))
+        .unwrap()
+        .map(|e| fs::read_to_string(e.unwrap().path()).unwrap())
+        .collect::<String>();
+    let held: Value = serde_json::from_str(&held).unwrap();
+    assert_eq!(held["kind"], "status", "{held}");
+
+    for args in [
+        json!({"text": "no", "kind": "loud"}),
+        json!({"text": "no", "kind": "loud", "at": "2099-01-01T09:00:00Z"}),
+    ] {
+        let r = m.call("room_post", args);
+        let refused = !r["error"].is_null() || r["result"]["isError"] == true;
+        assert!(refused, "{r}");
+    }
+    assert_eq!(posts_in(&h, "squads").len(), 1);
+    assert_eq!(held_posts(&h), 1);
 }
