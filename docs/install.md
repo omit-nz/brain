@@ -26,7 +26,7 @@ curl --proto '=https' -fsSL https://raw.githubusercontent.com/omit-nz/brain/main
 On Windows (x86_64), in PowerShell:
 
 ```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/omit-nz/brain/main/scripts/install.ps1))) 0.11.1
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/omit-nz/brain/main/scripts/install.ps1))) 0.13.2
 ```
 
 Name the version, as in the line above. It checks the archive against `SHA256SUMS` and the brain inside it checks the release signature, then the install folder goes on your user PATH. Open a new PowerShell window afterwards. It needs Windows 10 version 1803 or later on an x64 computer; close brain and any window open in its install folder before updating. Releases after 0.11.0 carry the Microsoft Visual C++ runtime brain needs; for 0.11.0 and earlier, install [the runtime](https://aka.ms/vs/17/release/vc_redist.x64.exe) first.
@@ -35,12 +35,13 @@ Then `brain update` moves you to each new release once its signature checks. [do
 
 ## Connect your AI
 
-Install and set up brain first (above), then pick your app. On a Mac or Linux, if the terminal says `command not found`, type `~/.local/bin/brain` in place of `brain`.
+Install and set up brain first (above), then pick your app; from the next release, Claude Desktop can set brain up itself, as its card says. On a Mac or Linux, if the terminal says `command not found`, type `~/.local/bin/brain` in place of `brain`.
 
 ### Claude Desktop
 
 - **You need:** a Mac and Claude Desktop.
 - **Do this:** download `brain-<version>.mcpb` from the [releases page](https://github.com/omit-nz/brain/releases), open it and click Install.
+- **From the next release, without Terminal:** open `brain.pkg`, open `brain-<version>.mcpb` and click Install, then tell Claude "set up brain". A window on your screen says what a yes does; brain is set up only once you click "Set up brain" there, and a second window says brain sends omit one report a day of counts of its own use, never note text, titles, questions or paths: "Keep on" keeps it, "Turn off" turns it off, and `brain usage off` turns it off later.
 - **It worked when:** "brain, by omit" is listed under Settings, Extensions, and Claude can answer from your notes.
 - **Undo:** remove "brain, by omit" under Settings, Extensions.
 

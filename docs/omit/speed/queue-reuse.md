@@ -5,7 +5,7 @@ Status: its tests pass, and one reused job was timed on each platform, each with
 ## Verdict
 
 - The push to main repeats the queue's run in full. Its tests are now left out when the queue passed them. When the compile cache is an exact hit, that takes about 22 macOS minutes off each merge.
-- It does not take a pull request run or a merge queue run under 15 minutes. Neither run changes; both only wait a little less for a macOS runner.
+- It does not take a pull request run or a merge queue run under 15 minutes. This change alters neither run; both only wait a little less for a macOS runner.
 - The queue reusing a pull request's run is not worth it, and is not made.
 
 ## The change
@@ -13,6 +13,8 @@ Status: its tests pass, and one reused job was timed on each platform, each with
 main moves to the very commit the queue tested. On a push, each `test` job asks `scripts/queue-proved.sh` whether the queue's own ci run of that commit passed the job of the same name, and logs the answer as `proved=true` or `proved=false`. If it passed, the push leaves out the two nextest runs, the screen tests, the doc tests, the dropped-asks proof and the Windows runtime check. ONNX Runtime, which only those read, is not fetched either, and cargo-nextest is not installed when the compile cache is an exact hit too.
 
 What the push run is still for: it alone saves the compile cache. Format, lint and the fuzz check still run. When the compile cache is not an exact hit, it also builds the test binaries without running them, which is meant to fill the cache (not yet shown, see Risk). The macOS job still builds, checks and installs brain.pkg, so `pkg`, which reports how the test jobs ended, means what it did. The other jobs are as they were.
+
+What the queue's pass stands for: `per-os.md` cut a pull request's macOS and Windows jobs to the team sync build's own tests, and that cut names the `pull_request` event alone. In the queue every `test` job runs both nextest runs whole, on the same commit and so the same workflow, under the same system conditions as the push. So each test a push leaves out ran in the queue's job of the same name. A pull request's own run is never taken as proof. A push the queue did not prove runs both whole too.
 
 The gate: a pull request and the queue never ask. The step that asks runs on a push alone, no answer means every test runs, and no job gained a condition, so no required check can pass by being skipped. An answer that cannot be read counts as no, and so does a list longer than the one page that is read.
 
@@ -31,6 +33,8 @@ Why a stranger cannot forge it: only GitHub's queue makes a `merge_group` run, a
 The tested tree was read from each run's own checkout line and merged again with git.
 
 ## Minutes
+
+Everything in this section was measured or replayed before `per-os.md` cut a pull request's macOS and Windows jobs and `slow-tests.md` made the tests faster. Neither cut is in the figures, so the saving on a push and the share of macOS minutes may now differ. They have not been measured again.
 
 Before is the median of the last 15 green pushes to main, up to 25 December 2026 (run ids below). After is one job each, all with an exact compile cache hit.
 
@@ -59,19 +63,20 @@ Before runs: 51691720019 51686278746 51491798012 51466899584 51441523814 5125716
 
 - It would help 14 merges in 100. In the 12 of those with full timings, leaving out the test jobs brings the verdict 12.4 minutes sooner on average. Over all queue runs that is about 1.7 minutes, and nothing on the median.
 - An identical tree is not proof enough. A pull request can save caches that its own later runs read, before main's: an early commit could plant a false test runner or build, and a later, innocent commit would then pass with it. The queue does not read those caches. Reuse would have to refuse every fork.
+- A pull request's macOS and Windows jobs no longer run the whole team sync pass (`per-os.md`), so their pass does not stand for all the queue runs there.
 - It would put a reuse path inside the merge gate itself.
 
 ## Tests
 
 - `scripts/queue-proved.test.sh`: the script against a stand-in `gh`, with runs that are not the queue's, another commit, a fork, a failed, skipped or cancelled job, a rerun after a failure and after a lost runner, a list cut short, and answers that cannot be read.
-- `scripts/ci-queue.test.sh`: the workflow asks only on a push, each test command's step carries exactly its own condition, a reused run builds what the cache lacks, and no step on any system reads a `brain` it did not build. No other step can answer as the queue or as the compile cache. 45 new planted faults are refused.
-- Both were red before the change. The script was also asked about real commits: yes for main's tip, no for a commit the queue never saw.
+- `scripts/ci-queue.test.sh`: the workflow asks only on a push, each test command's step carries exactly its own condition, a reused run builds what the cache lacks, and no step on any system reads a `brain` it did not build. No other step can answer as the queue or as the compile cache. 49 new planted faults are refused, 4 of them on where this change meets the cut in `per-os.md`.
+- Both were red before the change; those 4 faults came with the merge of that cut. The script was also asked about real commits: yes for main's tip, no for a commit the queue never saw.
 
 ## Risk
 
-- A test that fails only now and then gets one run fewer per merge, so main shows it later.
+- A test that fails only now and then gets one run fewer per merge, so main shows it later. With the cut in `per-os.md`, the team sync build's other tests then run on macOS and Windows once per merge, in the queue alone.
 - Running a push to main again by hand, to look into a flake or a new runner image, leaves the tests out again, because the queue's pass of that commit still stands. The whole suite on that code then takes a pull request with a new commit.
-- A push without an exact cache hit has not run to its end on any platform: not proved are how long the whole job takes, and that rust-cache then saves a cache the next run hits exactly. The Linux job was cancelled in its last steps, before the save. What speaks for it is that the step's two commands are the build half of the two test commands that every full run already runs on all three systems.
+- A push without an exact cache hit has not run to its end on any platform: not proved are how long the whole job takes, and that rust-cache then saves a cache the next run hits exactly. The Linux job was cancelled in its last steps, before the save. What speaks for it is that the step's two commands are the build half of the two test commands that every queue run already runs whole on all three systems.
 - [A one time run](https://github.com/omit-nz/brain/actions/runs/51860937502) of those two commands on macos-15 and windows-2025, with no compile cache found and no ONNX Runtime staged, passed on both, in 4.9 and 12.0 minutes. It shows that the test binaries build there without the runtime, and nothing about a run on main saving the cache.
 - Only a run on main saves, so a cache miss on a push to main can only be shown on main.
 - What makes that safe: the author of this change watches the first push to main with a changed `Cargo.lock`. They look for each `test` job logging `proved=true` with no exact cache hit, ending green and saving its cache, and for a later run restoring that key exactly. If it fails, the undo is one revert of this change.
