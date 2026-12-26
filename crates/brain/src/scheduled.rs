@@ -35,6 +35,8 @@ pub(crate) const LATE_AFTER: SignedDuration = SignedDuration::from_mins(5);
 pub(crate) const SCHEDULED_FOR: &str = "scheduled_for";
 pub(crate) const SCHEDULED_ID: &str = "scheduled_id";
 pub(crate) const LATE: &str = "late";
+/// On a post that only tells, so nobody owes it an answer: "no".
+pub(crate) const NEEDS_ANSWER: &str = "needs_answer";
 
 /// A held post, as its file holds it.
 #[derive(Serialize, Deserialize)]
@@ -309,7 +311,8 @@ pub(crate) fn fire(
         if held.at > now {
             continue;
         }
-        match post_one(data, vault_root, config, now, tz, &held) {
+        let asks = held.author == work_cmd::AUTHOR;
+        match post_one(data, vault_root, config, now, tz, &held, Why::Held { asks }) {
             Ok(Look::Posted) => posted += 1,
             Ok(Look::Cleared) => {}
             Ok(Look::Waits(vault)) => say_once(
@@ -349,10 +352,18 @@ fn say_once(line: String, before: &HashSet<String>, now: &mut HashSet<String>) {
     now.insert(line);
 }
 
-/// Whether `room` holds, dated since `held` was due, its original, or with `copy` a copy of it.
-fn made_in(vault: &Vault, room: &str, held: &Held, copy: bool) -> anyhow::Result<bool> {
-    let id = held.id.to_string();
-    Ok(room::posts_since(vault, room, held.at)?
+/// Whether `room` of the vault at `vault_root` holds the post `post_owed` makes with `id`, owed since
+/// `at`. A vault that is away is an error, never no post.
+pub(crate) fn made(vault_root: &Path, room: &str, id: Uuid, at: Timestamp) -> anyhow::Result<bool> {
+    anyhow::ensure!(is_folder(vault_root), "the vault is missing");
+    made_in(&Vault::open(vault_root)?, room, id, at, false)
+}
+
+/// Whether `room` holds, dated since `at`, the original of the held post `id`, or with `copy` a copy
+/// of it.
+fn made_in(vault: &Vault, room: &str, id: Uuid, at: Timestamp, copy: bool) -> anyhow::Result<bool> {
+    let id = id.to_string();
+    Ok(room::posts_since(vault, room, at)?
         .into_iter()
         .filter_map(|p| p.read.ok())
         .any(|m| {
@@ -365,6 +376,16 @@ fn made_in(vault: &Vault, room: &str, held: &Held, copy: bool) -> anyhow::Result
         }))
 }
 
+/// What a due post is made for.
+#[derive(Clone, Copy, PartialEq)]
+enum Why {
+    /// It was held for its time. One that `asks` again about a blocked node is made only while the
+    /// node waits for it.
+    Held { asks: bool },
+    /// The work graph tells of something, and asks nothing.
+    Tells,
+}
+
 /// Posts one due post: its copies first, then the original.
 fn post_one(
     data: &Path,
@@ -373,6 +394,7 @@ fn post_one(
     now: Timestamp,
     tz: &TimeZone,
     held: &Held,
+    why: Why,
 ) -> Result<Look, String> {
     // Before anything is written under it: a folder moved away must stay away.
     if !is_folder(vault_root) {
@@ -389,12 +411,12 @@ fn post_one(
         return Err("its room is gone".to_string());
     }
     let file = data.join(held_file(&held.id.to_string()));
-    if made_in(&vault, &held.room, held, false).map_err(|e| format!("{e:#}"))? {
+    if made_in(&vault, &held.room, held.id, held.at, false).map_err(|e| format!("{e:#}"))? {
         // A kill or a failed remove after the post was made: it is not made again.
         brain_platform::fs::remove(&file).map_err(|e| format!("removing its file: {e}"))?;
         return Ok(Look::Cleared);
     }
-    if held.author == work_cmd::AUTHOR && !work_cmd::still_asks(data, &held.id.to_string()) {
+    if why == (Why::Held { asks: true }) && !work_cmd::still_asks(data, &held.id.to_string()) {
         return Err("no blocked node waits for it".to_string());
     }
     // A name may have been listed since the post was held.
@@ -402,7 +424,10 @@ fn post_one(
     let title = held.title.as_deref().unwrap_or_default();
     (config.guard.check_listed(&[&said[..], &[title]].concat())).map_err(|e| format!("{e:#}"))?;
     let late = now.duration_since(held.at) > LATE_AFTER;
-    let (text, keys) = draft(held, late, tz);
+    let (text, mut keys) = draft(held, late, tz);
+    if why == Why::Tells {
+        keys.push((NEEDS_ANSWER, "no".to_string()));
+    }
     let author = format!("{}{SUFFIX}", held.author);
     let id = held.id.to_string();
     let own: Vec<(&str, &str)> = keys.iter().map(|(k, v)| (*k, v.as_str())).collect();
@@ -433,7 +458,7 @@ fn post_one(
             // A room someone removed stays removed.
             Err("its room is gone".to_string())
         } else {
-            match made_in(&vault, home, held, true) {
+            match made_in(&vault, home, held.id, held.at, true) {
                 Ok(true) => continue,
                 Ok(false) => {
                     let extra: Vec<(&str, &str)> = own
@@ -494,6 +519,49 @@ fn post_one(
         eprintln!("{}", terminal(&said));
     }
     Ok(Look::Posted)
+}
+
+/// Posts `text` now in `room` of the vault whose id is `vault`, as the held post `id` due at `at` is posted, with every check and
+/// copy of one, but no file: what says it is owed is the caller's, who calls again until this is
+/// no error. A post already made with `id` is not made again, and is no error.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn post_owed(
+    data: &Path,
+    vault_root: &Path,
+    config: &Config,
+    now: Timestamp,
+    author: &str,
+    (vault, room): (&str, &str),
+    text: &str,
+    id: Uuid,
+    at: Timestamp,
+) -> Result<(), String> {
+    let vault = match mark::read(vault_root) {
+        // Not known when it was owed: the one served.
+        Ok(Some(m)) if vault.is_empty() => m.id,
+        Ok(Some(_)) => (vault.parse()).map_err(|e| format!("its vault is no id: {e}"))?,
+        Ok(None) => return Err("the vault has no .brain".to_string()),
+        Err(e) => return Err(format!("the vault's .brain cannot be read: {e}")),
+    };
+    let held = Held {
+        id,
+        room: room.to_string(),
+        author: author.to_string(),
+        title: None,
+        text: text.to_string(),
+        at,
+        vault,
+        // Not known, so a room that is not there is made, as any post makes one.
+        room_existed: false,
+        error: None,
+    };
+    let _look =
+        Lock::acquire(&data.join(LOCK)).map_err(|e| format!("taking the held posts' lock: {e}"))?;
+    let tz = TimeZone::system();
+    match post_one(data, vault_root, config, now, &tz, &held, Why::Tells)? {
+        Look::Posted | Look::Cleared => Ok(()),
+        Look::Waits(vault) => Err(format!("it waits for vault {vault}")),
+    }
 }
 
 /// Takes back the held post `id` before it is posted. `id` is a held file's name, with or without

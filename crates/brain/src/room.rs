@@ -114,6 +114,7 @@ pub fn post(
     now: Timestamp,
     text: &str,
     title: Option<&str>,
+    by: By,
 ) -> anyhow::Result<Posted> {
     // A post that could never be written is refused as such, before anyone is looked up.
     check_room(room)?;
@@ -151,7 +152,8 @@ pub fn post(
             homes.push(home.to_string());
         }
     }
-    let mut posted = write(vault, guard, room, author, now, text, title, &[])?;
+    let written = (WRITTEN_BY, by.word());
+    let mut posted = write(vault, guard, room, author, now, text, title, &[written])?;
     let id = posted.id.to_string();
     for home in homes {
         // A room someone removed stays removed.
@@ -164,7 +166,7 @@ pub fn post(
                 now,
                 text,
                 Some(&posted.title),
-                &[(COPY_OF, &id), (POSTED_IN, room)],
+                &[(COPY_OF, &id), (POSTED_IN, room), written],
             )
             .map(|_| ())
             .map_err(|e| format!("{e:#}"))
@@ -186,6 +188,27 @@ pub(crate) fn home_of<'a>(readings: &'a [asks::Reading], room: &str) -> Option<&
         return None;
     }
     Some(&readings[0].room)
+}
+
+/// The key that says how a post was written, as `By` words it.
+pub(crate) const WRITTEN_BY: &str = "written_by";
+
+/// How a post was written. A post with no record of it is taken for an agent's.
+#[derive(Clone, Copy, PartialEq)]
+pub enum By {
+    /// Over MCP, or by a command an agent ran.
+    Agent,
+    /// By a command at a terminal no agent runs in.
+    Terminal,
+}
+
+impl By {
+    fn word(self) -> &'static str {
+        match self {
+            By::Agent => "agent",
+            By::Terminal => "terminal",
+        }
+    }
 }
 
 /// Everything a post is made of. `write` fills `id` itself.
@@ -402,6 +425,10 @@ pub struct Message {
     pub slip_of: Option<(String, String)>,
     /// For a post that was held for a time, and its copies: the held post's id.
     pub scheduled_id: Option<String>,
+    /// Whether it is one brain made from the work graph to tell of something, which asks nothing.
+    pub only_tells: bool,
+    /// Whether it says it was written at a terminal.
+    pub at_terminal: bool,
 }
 
 pub struct Post {
@@ -454,6 +481,9 @@ fn read_post(vault: &Vault, room: &str, file: &str) -> Result<Message, String> {
         posted_in: Some(get(POSTED_IN)).filter(|r| !r.is_empty()),
         slip_of: Some((get(SLIP_OF), get(OWES))).filter(|(s, _)| !s.is_empty()),
         scheduled_id: Some(get(crate::scheduled::SCHEDULED_ID)).filter(|s| !s.is_empty()),
+        at_terminal: get(WRITTEN_BY) == By::Terminal.word(),
+        only_tells: !get(crate::scheduled::SCHEDULED_ID).is_empty()
+            && get(crate::scheduled::NEEDS_ANSWER) == "no",
     })
 }
 
@@ -603,8 +633,10 @@ fn save_seen(
 }
 
 /// Every post in `room` whose file name dates it at or after `from`, in posting order, read: a
-/// window of a busy room without reading its older posts.
+/// window of a busy room without reading its older posts. The room can be a name kept on disk, so
+/// it is checked here, before anything is read by it.
 pub(crate) fn posts_since(vault: &Vault, room: &str, from: Timestamp) -> anyhow::Result<Vec<Post>> {
+    check_room(room)?;
     let from = from.strftime("%Y%m%dT%H%M%SZ").to_string();
     Ok(post_names(vault, room)?
         .into_iter()
@@ -772,6 +804,23 @@ mod tests {
     }
 
     const EIGHT: &str = "2026-11-26T08:00:00Z";
+
+    #[test]
+    fn posts_since_reads_no_folder_that_is_not_a_room() {
+        let (dir, vault) = vault();
+        for note in [
+            "inbox/20260101T000000Z-a.md",
+            "rooms/r/20260101T000000Z-a.md",
+        ] {
+            create_new(dir.path(), Path::new(note), b"hello\n", Privacy::Normal).unwrap();
+        }
+        for name in ["../inbox", "", "Review"] {
+            let why = posts_since(&vault, name, Timestamp::UNIX_EPOCH)
+                .err()
+                .unwrap_or_else(|| panic!("{name:?} was read"));
+            assert!(why.to_string().contains("is not a room name"), "{why}");
+        }
+    }
 
     #[test]
     fn all_posts_reads_every_room() {

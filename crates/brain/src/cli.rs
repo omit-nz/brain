@@ -1547,6 +1547,7 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
                 clock.now(),
                 &text,
                 title.as_deref(),
+                work_cmd::written_by(),
             )?;
             println!("{}", terminal(&p.rel));
             for to in &p.copies {

@@ -20,6 +20,8 @@ pub struct RoomPost {
     pub at_s: i64,
     /// The id of the post this one is a copy of.
     pub copy_of: Option<String>,
+    /// Whether it says it was written at a terminal. One that does not is an agent's.
+    pub at_terminal: bool,
 }
 
 #[derive(Debug)]
@@ -38,8 +40,8 @@ struct Waiting {
     since_s: i64,
 }
 
-/// Closes each node whose answer is posted, with the earliest that is. What waits is read before
-/// any room is, so a node changed while a room is read is stale and stays as it is.
+/// Closes each node whose answer is posted, with the earliest typed at a terminal, or with none,
+/// the earliest. An agent's post closes it as an agent does. What waits is read before any room is, so a node changed while a room is read is stale and stays as it is.
 pub fn sweep(work: &mut Work, rooms: &dyn RoomPosts, now_ms: i64) -> anyhow::Result<Sweep> {
     let waiting = work
         .conn()
@@ -79,13 +81,18 @@ pub fn sweep(work: &mut Work, rooms: &dyn RoomPosts, now_ms: i64) -> anyhow::Res
                 .filter(|p| p.at_s > w.since_s && p.author == w.author && holds(&p.text, &line))
                 // Evidence names a post, so one with no id is none.
                 .filter(|p| !p.copy_of.as_ref().unwrap_or(&p.uuid).trim().is_empty())
-                .min_by_key(|p| (p.at_s, &p.uuid));
+                .min_by_key(|p| (!p.at_terminal, p.at_s, &p.uuid));
             let Some(answer) = answer else {
                 continue;
             };
             // Search leaves copies out, so a copy is named by its original.
             let evidence = format!("room:{}", answer.copy_of.as_ref().unwrap_or(&answer.uuid));
-            let close = verbs::done(work, Writer::Daemon, now_ms, &w.node, w.version, &evidence);
+            let writer = if answer.at_terminal {
+                Writer::Daemon
+            } else {
+                Writer::Agent(None)
+            };
+            let close = verbs::done(work, writer, now_ms, &w.node, w.version, &evidence);
             swept.closes.push((w.node.clone(), close));
         }
     }
