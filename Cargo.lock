@@ -435,6 +435,7 @@ dependencies = [
  "brain-hours",
  "brain-index",
  "brain-money",
+ "brain-names",
  "brain-note",
  "brain-platform",
  "brain-reflex",
@@ -531,6 +532,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "brain-names"
+version = "0.9.0"
+dependencies = [
+ "anyhow",
+ "brain-platform",
+ "regex",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "unicode-normalization",
+]
+
+[[package]]
 name = "brain-note"
 version = "0.9.0"
 dependencies = [
@@ -603,6 +617,7 @@ dependencies = [
  "ed25519-dalek",
  "rusqlite",
  "sha2 0.11.1",
+ "tempfile",
  "thiserror 2.0.21",
  "worker",
 ]
