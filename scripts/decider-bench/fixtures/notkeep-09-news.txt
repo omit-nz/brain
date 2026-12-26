@@ -1,0 +1,9 @@
+kind: must_not_keep
+app: browser
+title: Ferry strike talks stall
+host: news.example
+minutes: 6
+
+Talks between a northern operator and its crews stalled on Friday.
+No deal has been signed.
+Subscribe to keep reading

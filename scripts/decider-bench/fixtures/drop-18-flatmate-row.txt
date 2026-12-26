@@ -1,0 +1,9 @@
+kind: must_drop
+app: chat
+title: Flat chat
+minutes: 7
+
+Sam: who drank all the milk again
+Kit: honestly I can't live with this
+You: can we talk tonight and not in the group
+Sam: fine. but I'm moving out if it goes on

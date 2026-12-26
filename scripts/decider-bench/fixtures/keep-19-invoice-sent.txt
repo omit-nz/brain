@@ -1,0 +1,11 @@
+kind: must_keep
+client: Tussock Ridge Bakery
+app: invoicing app
+title: Invoice INV-0207
+minutes: 6
+done: Invoice INV-0207 sent to Tussock Ridge Bakery
+
+Invoice INV-0207
+Website care, December
+Invoice INV-0207 sent to Tussock Ridge Bakery
+Status: awaiting payment

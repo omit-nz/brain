@@ -1,0 +1,11 @@
+kind: must_keep
+client: Harbourline Ferries
+app: mail
+title: Quote for wharf signage
+minutes: 8
+done: Message sent
+
+To: Ana Verrick
+Subject: Quote for wharf signage
+Attached is the quote for the three wharf signs. Happy to talk it through.
+Message sent

@@ -1,0 +1,11 @@
+kind: must_keep
+client: Harbourline Ferries
+app: terminal
+title: deploy - booking-site
+minutes: 9
+done: Deployment complete: booking-site 4.2.0 is live
+
+git push origin release
+Running checks 48 passed
+Uploading build
+Deployment complete: booking-site 4.2.0 is live

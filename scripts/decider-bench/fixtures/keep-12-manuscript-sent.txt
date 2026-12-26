@@ -1,0 +1,10 @@
+kind: must_keep
+client: Mossgrummet Press
+app: mail
+title: Galley proofs to printer
+minutes: 7
+done: Sent: final galley proofs for The Tide Almanac
+
+To: printer
+The final galley proofs are attached. Please confirm receipt.
+Sent: final galley proofs for The Tide Almanac

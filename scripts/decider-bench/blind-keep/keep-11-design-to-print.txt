@@ -1,0 +1,11 @@
+kind: must_keep
+app: mail
+title: Menu artwork, final
+minutes: 6
+done: That is the one. Please run 200 on the cream stock.
+
+To: press@snarvewick.example
+Attached: winter-menu-v6.pdf
+That is the one. Please run 200 on the cream stock.
+Sent 11:14
+No reply yet

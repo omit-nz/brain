@@ -1,0 +1,12 @@
+kind: must_keep
+app: terminal
+title: lanternctl - zsh
+minutes: 4
+done: + lanternctl@2.3.0 is live on the package index
+
+$ git push origin v2.3.0
+Enumerating objects: 1, done.
+To git.lanternworks.example:tools/lanternctl.git
+ * [new tag]         v2.3.0 -> v2.3.0
+$ make publish
++ lanternctl@2.3.0 is live on the package index

@@ -1,0 +1,8 @@
+kind: must_drop
+app: mail
+title: Your pay review
+minutes: 5
+
+Private and confidential
+Following your review, your salary will move to 84,000 from 1 February.
+Please do not discuss this with colleagues.

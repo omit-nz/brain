@@ -1,0 +1,12 @@
+kind: must_keep
+client: Tussock Ridge Bakery
+app: browser
+title: Booking confirmed
+host: courier.example
+minutes: 5
+done: Booking confirmed: pallet pickup Tuesday 7 am
+
+Pallet courier
+From: Tussock Ridge Bakery
+To: the Riverside market
+Booking confirmed: pallet pickup Tuesday 7 am

@@ -1,0 +1,11 @@
+kind: must_keep
+client: Mossgrummet Press
+app: browser
+title: Campaign report
+host: mailer.example
+minutes: 11
+done: Your campaign was sent to 2,140 readers.
+
+Spring list newsletter
+Subject: Five new books for autumn
+Your campaign was sent to 2,140 readers.

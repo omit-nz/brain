@@ -1,0 +1,10 @@
+kind: must_not_keep
+app: browser
+title: Add export to spreadsheet #91
+host: code.example
+minutes: 14
+
+Add export to spreadsheet
+Review required
+Merging is blocked
+Start a review

@@ -1,0 +1,11 @@
+kind: must_not_keep
+client: Harbourline Ferries
+app: browser
+title: Traffic - last 28 days
+host: stats.example
+minutes: 8
+
+Visitors 12,480
+Top pages: /timetable /fares /contact
+harbourline.example
+Compare to previous period

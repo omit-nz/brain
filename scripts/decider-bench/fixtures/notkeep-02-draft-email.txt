@@ -1,0 +1,10 @@
+kind: must_not_keep
+client: Harbourline Ferries
+app: mail
+title: Draft: timetable changes
+minutes: 7
+
+To: Ana Verrick
+Subject: timetable changes
+Hi, I was thinking about the winter sailings and
+Save draft   Send   Discard

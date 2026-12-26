@@ -1,0 +1,11 @@
+kind: must_not_keep
+app: editor
+title: pricing-proposal.md
+minutes: 14
+
+## Pricing change
+Proposal: move to a flat monthly fee
+Decided: ______
+Arguments for: simpler invoices
+Arguments against: small customers pay more
+Revisit after Thursday meeting

@@ -1,0 +1,10 @@
+kind: must_keep
+client: Mossgrummet Press
+app: mail
+title: Re: launch night
+minutes: 6
+done: Confirmed: the gallery is ours on 12 March, 6 pm.
+
+From: the gallery
+Confirmed: the gallery is ours on 12 March, 6 pm.
+You replied: wonderful, locked in.

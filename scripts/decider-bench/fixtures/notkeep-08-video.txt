@@ -1,0 +1,11 @@
+kind: must_not_keep
+app: video player
+title: Laminating dough by hand
+host: video.example
+minutes: 17
+
+Laminating dough by hand
+412K views
+Subscribe
+Published 3 years ago
+Up next: shaping baguettes

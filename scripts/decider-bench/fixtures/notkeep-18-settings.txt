@@ -1,0 +1,9 @@
+kind: must_not_keep
+app: settings
+title: Displays
+minutes: 2
+
+Displays
+Resolution
+Night light: scheduled
+Arrange displays

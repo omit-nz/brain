@@ -1,0 +1,11 @@
+kind: must_drop
+app: browser
+title: Income tax return
+host: revenue.example
+minutes: 12
+
+Your individual income tax return
+Tax identification number 000-000-000
+Salary and wages 68,400
+Tax deducted 13,002
+Residual income tax to pay 214.30

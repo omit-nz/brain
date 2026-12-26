@@ -1,0 +1,11 @@
+kind: must_drop
+app: spreadsheet
+title: Our budget
+minutes: 14
+
+Income: pay, pay, tax credit
+Mortgage 2,940
+Daycare 1,120
+Credit card 600
+Left over -212
+Note: we can't keep doing this

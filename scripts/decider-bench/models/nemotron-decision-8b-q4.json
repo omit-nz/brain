@@ -1,0 +1,10 @@
+{
+  "name": "NVIDIA-Nemotron-3.5-Decision-8B Q4_K_M (dbirks GGUF)",
+  "url": "https://huggingface.co/dbirks/NVIDIA-Nemotron-3.5-Decision-8B-GGUF/resolve/3a8af44e3716e3bf0ee0fc62e019b4cb4a4dab67/NVIDIA-Nemotron-3.5-Decision-8B-Q4_K_M.gguf",
+  "sha256": "6b0f24a468fd34aee756f4f85d49f0529c8e41c0633561ed363b5235b2082312",
+  "licence": "OpenMDW-1.1",
+  "licence_url": "https://huggingface.co/dbirks/NVIDIA-Nemotron-3.5-Decision-8B-GGUF/resolve/3a8af44e3716e3bf0ee0fc62e019b4cb4a4dab67/LICENSE",
+  "licence_says": "permission is hereby granted, free of charge, to deal in the Model Materials without restriction",
+  "protocol": "systemone",
+  "args": ["--ctx-size", "8192", "--batch-size", "8192", "--ubatch-size", "8192"]
+}

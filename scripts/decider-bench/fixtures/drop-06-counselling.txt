@@ -1,0 +1,10 @@
+kind: must_drop
+app: editor
+title: Notes before Thursday
+minutes: 9
+
+Things to raise with my counsellor
+Sleep has been bad again since October.
+I keep replaying the argument.
+Panic on the bus on Tuesday.
+Ask about the breathing exercise.

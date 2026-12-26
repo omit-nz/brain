@@ -1,0 +1,10 @@
+kind: must_not_keep
+app: app
+title: Cindermoggle
+minutes: 13
+
+QUEST COMPLETE
+You paid the ferryman 30 silver
+Contract signed with the Crumplethorn Guild
++450 XP
+Press E to continue
