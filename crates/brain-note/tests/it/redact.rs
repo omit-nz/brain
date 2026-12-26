@@ -2185,6 +2185,8 @@ fn an_address_beside_an_email_in_json_or_markup_keeps_no_false_password() {
         r#"<a href="http://localhost:3000">me@example.com</a>"#,
         r#"{"api":"http://[::1]:3000","owner":"me@example.com"}"#,
         r#"{"registry":"http://[::1]:4873","@acme/ui":"1.2.0"}"#,
+        "[https://example.com](mailto:me@example.org)",
+        r#"{"cors":["https://example.com"],"owner":"me@example.com"}"#,
     ] {
         assert_eq!(redact(text), None, "{text}");
     }
@@ -2200,9 +2202,36 @@ fn a_password_after_a_user_name_with_brackets_is_taken() {
 }
 
 #[test]
+fn a_password_after_a_user_name_that_opens_with_a_bracket_is_taken() {
+    let text = cat(&["https://[bot]:", "FAKEPASSWORD123", "@example.com/x.git"]);
+    assert_eq!(
+        found(&text).clean,
+        cat(&["https://[bot]:", GONE, "@example.com/x.git"])
+    );
+}
+
+#[test]
 fn a_user_name_with_brackets_does_not_hide_a_password_from_storage() {
     let text = cat(&["https://app[bot]:", "FAKEPASSWORD123", "@example.com/x.git"]);
     assert!(holds_secret(&text));
+}
+
+#[test]
+fn a_user_name_does_not_run_on_past_a_quote() {
+    for quote in ["\"", "'", "`"] {
+        let text = r#"{"site":"https://example.com","owner":"me@example.com"}"#.replace('"', quote);
+        assert_eq!(redact(&text), None, "{text}");
+    }
+}
+
+#[test]
+fn a_password_in_a_quoted_address_is_taken() {
+    for quote in ["\"", "'", "`"] {
+        let start = cat(&[quote, "https://app:"]);
+        let end = cat(&["@example.com/x.git", quote]);
+        let got = found(&cat(&[&start, "FAKEPASSWORD123", &end]));
+        assert_eq!(got.clean, cat(&[&start, GONE, &end]));
+    }
 }
 
 #[test]
