@@ -56,7 +56,7 @@ private let sayThis = "Say this to them: \"\(consentLine)\""
 
 /// `brain meet`: asks for consent, records until told to stop, and writes the call up.
 public func record(
-    env: Env, terminal: Terminal, capture: Capture, finisher: Finisher,
+    env: Env, terminal: Terminal, capture: Capture, finisher: Finisher, people: People,
     now: @escaping @Sendable () -> Date, tick: Duration = .seconds(1)
 ) async -> Int32 {
     guard terminal.interactive else {
@@ -74,12 +74,31 @@ public func record(
     terminal.say(sayThis)
     guard yes(terminal.ask("Has everyone on the call agreed to being recorded? [y/N] ")) else {
         terminal.say("Nothing was recorded.")
-        return 0
+        let never = named(terminal.ask("Who asked never to be recorded? Full names, comma separated. Press Enter if it was only about this call: "))
+        if never.isEmpty { return 0 }
+        if await people.noteDecline(never) { return 0 }
+        terminal.say("brain could not keep that, so ask again before any later call with them.")
+        return 1
     }
-    let consentAt = now()
-    let names = (terminal.ask("Who else is on the call? (names, comma separated, or Enter) ") ?? "")
-        .split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    let names = named(terminal.ask("Who else is on the call? (names, comma separated, or Enter) "))
+    // brain remembers who asked not to be recorded; a guest named here is asked about before anything starts.
+    if !names.isEmpty {
+        switch await people.mayRecord(names) {
+        case .allow: break
+        case .deny(let said):
+            // Their earlier no stands. Only the person at the terminal can say they agreed to this call.
+            guard yes(terminal.ask("\(said.joined(separator: ", ")) asked not to be recorded before. Have they agreed to being recorded on this call? [y/N] ")) else {
+                terminal.say("Nothing was recorded.")
+                return 0
+            }
+        case .failed:
+            terminal.say("Not recording: brain could not check whether someone on this call asked not to be recorded. Updating brain may help.")
+            return 1
+        }
+    }
 
+    // Stamped once nothing is left to ask, so the note never says consent came before it did.
+    let consentAt = now()
     let folder: URL
     let lock: FileLock
     var session = Session(started: consentAt, consentAt: consentAt, me: env.me, with: names, notes: env.notes.path)
@@ -242,6 +261,12 @@ private func finish(_ folder: URL, _ session: Session, terminal: Terminal, finis
     try? FileManager.default.removeItem(at: folder)
     terminal.say("Saved. Open it with: brain meetings open")
     return 0
+}
+
+/// The names in an answer. A yes or a no, or a piece with no letter in it, names nobody.
+private func named(_ answer: String?) -> [String] {
+    (answer ?? "").split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+        .filter { $0.contains(where: \.isLetter) && !["y", "n", "yes", "no"].contains($0.lowercased()) }
 }
 
 private func yes(_ answer: String?) -> Bool {

@@ -22,6 +22,7 @@ final class FakeTerminal: Terminal, @unchecked Sendable {
     /// Pressed as soon as brain meet listens.
     var key: Key?
     var onStatus: (@Sendable (String, FakeTerminal) -> Void)?
+    var onAsk: (@Sendable (String) -> Void)?
 
     init(_ answers: [String] = [], interactive: Bool = true, key: Key? = .stop) {
         self.answers = answers
@@ -35,7 +36,8 @@ final class FakeTerminal: Terminal, @unchecked Sendable {
     func say(_ line: String) { lock.withLock { lines.append(line) } }
 
     func ask(_ prompt: String) -> String? {
-        lock.withLock {
+        onAsk?(prompt)
+        return lock.withLock {
             lines.append(prompt)
             return answers.isEmpty ? nil : answers.removeFirst()
         }

@@ -101,3 +101,31 @@ fn a_name_that_is_not_a_plugin_name_is_not_looked_up() {
         assert!(out.stdout.is_empty(), "{name}: {out:?}");
     }
 }
+
+#[test]
+fn only_the_recorder_is_told_where_brain_is() {
+    let h = Home::new();
+    h.init();
+    let script = "#!/bin/sh\necho \"brain: $BRAIN_BIN\"\n";
+    for name in ["meet", "echo"] {
+        install(&h, name, script);
+    }
+    let said = |name: &str| {
+        let out = h
+            .brain()
+            .arg(name)
+            .env_remove("BRAIN_BIN")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let brain = said("meet");
+    let brain = PathBuf::from(brain.trim_end().strip_prefix("brain: ").unwrap());
+    assert!(brain.is_absolute(), "{brain:?}");
+    assert_eq!(
+        brain.canonicalize().unwrap(),
+        super::built().canonicalize().unwrap()
+    );
+    assert_eq!(said("echo"), "brain: \n");
+}

@@ -2482,9 +2482,13 @@ fn reaching_out(files: &[(PathBuf, String)]) -> Vec<String> {
                 found.push(format!("{name}: {word}"));
             }
         }
-        // One program is started, by `main.swift`, to play the sound `check` listens for.
+        // Two programs are started: `main.swift` plays the sound `check` listens for, and
+        // `PeopleProcess.swift` runs a `PeopleRun`, which is only ever `brain people`.
         let started = text.matches("Process()").count();
-        let allowed = usize::from(name == "main.swift" && text.contains("\"/usr/bin/afplay\""));
+        let allowed = usize::from(
+            (name == "main.swift" && text.contains("\"/usr/bin/afplay\""))
+                || (name == "PeopleProcess.swift" && text.contains("PeopleRun")),
+        );
         if started > allowed {
             found.push(format!("{name}: starts a program"));
         }
@@ -2504,6 +2508,8 @@ fn brain_meet_names_no_network_client() {
         ("main.swift", "\"/usr/bin/afplay\" let p = Process()"),
         ("main.swift", "\"/usr/bin/afplay\" Process() Process()"),
         ("main.swift", "let p = Process()"),
+        ("PeopleProcess.swift", "let p = Process()"),
+        ("PeopleProcess.swift", "PeopleRun Process() Process()"),
         ("D.swift", "try Process.run(u, arguments: [])"),
         ("E.swift", "system(\"curl x\") posix_spawn"),
     ]
@@ -2516,6 +2522,8 @@ fn brain_meet_names_no_network_client() {
             "C.swift: starts a program",
             "main.swift: starts a program",
             "main.swift: starts a program",
+            "PeopleProcess.swift: starts a program",
+            "PeopleProcess.swift: starts a program",
             "D.swift: Process.run",
             "E.swift: posix_spawn",
             "E.swift: system(",

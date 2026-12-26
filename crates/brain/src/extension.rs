@@ -3,8 +3,8 @@
 //!
 //! The program is at `<data>/plugins/<name>/brain-<name>`, and finding it is the whole of
 //! discovery. It is given the folder to write finished notes into (brain's choice, and with it who
-//! may read them), a folder of its own to work in, and the person's name. It runs as the person:
-//! this is not a sandbox.
+//! may read them), a folder of its own to work in, and the person's name. `meet` is also told
+//! where brain is. It runs as the person: this is not a sandbox.
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -55,14 +55,16 @@ pub fn run(
     for folder in [&notes, &work] {
         fs::create_dir_private(folder).with_context(|| format!("creating {}", folder.display()))?;
     }
-    let failed = process::replace_with(
-        &program,
-        &args,
-        &[
-            ("BRAIN_NOTES", notes.into()),
-            ("BRAIN_WORK", work.into()),
-            ("BRAIN_ME", config.me.into()),
-        ],
-    );
+    let mut env = vec![
+        ("BRAIN_NOTES", notes.into()),
+        ("BRAIN_WORK", work.into()),
+        ("BRAIN_ME", config.me.into()),
+    ];
+    // The recorder asks brain about the people on a call.
+    if name == meetings::NAME {
+        let brain = std::env::current_exe().context("finding brain")?;
+        env.push(("BRAIN_BIN", brain.into()));
+    }
+    let failed = process::replace_with(&program, &args, &env);
     Err(anyhow::Error::new(failed).context(format!("starting {}", program.display())))
 }

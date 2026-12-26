@@ -5,6 +5,8 @@ public struct Env: Sendable {
     public let notes: URL
     public let work: URL
     public let me: String
+    /// brain itself. One that does not say where it is cannot be asked, so no named call is recorded.
+    public var brain: String?
 
     public init(notes: URL, work: URL, me: String) {
         self.notes = notes
@@ -14,7 +16,9 @@ public struct Env: Sendable {
 
     public static func from(_ variables: [String: String]) -> Env? {
         guard let notes = variables["BRAIN_NOTES"], let work = variables["BRAIN_WORK"], let me = variables["BRAIN_ME"] else { return nil }
-        return Env(notes: URL(fileURLWithPath: notes), work: URL(fileURLWithPath: work), me: me)
+        var env = Env(notes: URL(fileURLWithPath: notes), work: URL(fileURLWithPath: work), me: me)
+        env.brain = variables["BRAIN_BIN"]
+        return env
     }
 }
 

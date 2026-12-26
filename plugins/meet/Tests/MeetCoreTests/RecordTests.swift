@@ -8,8 +8,8 @@ private let line = "Say this to them: \"Mind if I record this? It's for my notes
 private let consent = "Has everyone on the call agreed to being recorded? [y/N] "
 private let who = "Who else is on the call? (names, comma separated, or Enter) "
 
-private func run(_ folders: Folders, _ terminal: FakeTerminal, _ capture: FakeCapture, _ finisher: FakeFinisher, clock: Clock = Clock()) async -> Int32 {
-    await record(env: folders.env, terminal: terminal, capture: capture, finisher: finisher, now: clock.now, tick: .milliseconds(5))
+private func run(_ folders: Folders, _ terminal: FakeTerminal, _ capture: FakeCapture, _ finisher: FakeFinisher, people: People = Asked(.allow), clock: Clock = Clock()) async -> Int32 {
+    await record(env: folders.env, terminal: terminal, capture: capture, finisher: finisher, people: people, now: clock.now, tick: .milliseconds(5))
 }
 
 @Test(arguments: [["", ""], ["n", ""], ["maybe", ""], ["yes", ""], []])
@@ -411,4 +411,137 @@ private func switchToAirPods(after events: [CaptureEvent]) async throws -> (earl
         try? await Task.sleep(for: .milliseconds(20))
     })
     #expect(code == 0)
+}
+
+/// Gives one answer, and keeps the names it was asked about.
+private final class Asked: People, @unchecked Sendable {
+    private let lock = NSLock()
+    private let verdict: Verdict
+    private(set) var asked: [[String]] = []
+    private(set) var noted: [[String]] = []
+    private let keeps: Bool
+
+    init(_ verdict: Verdict, keeps: Bool = true) {
+        self.verdict = verdict
+        self.keeps = keeps
+    }
+
+    func noteDecline(_ names: [String]) async -> Bool {
+        lock.withLock { noted.append(names) }
+        return keeps
+    }
+
+    func mayRecord(_ names: [String]) async -> Verdict {
+        lock.withLock { asked.append(names) }
+        return verdict
+    }
+}
+
+@Test func aCallThatCannotBeCheckedIsNotRecorded() async throws {
+    let folders = try Folders()
+    let capture = FakeCapture()
+    let terminal = FakeTerminal(["y", name, "y"])
+    #expect(await run(folders, terminal, capture, FakeFinisher(), people: Asked(.failed)) == 1)
+    #expect(capture.starts == 0)
+    #expect(folders.sessions.isEmpty)
+    #expect(terminal.said.contains("Not recording: brain could not check whether someone on this call asked not to be recorded. Updating brain may help."))
+}
+
+private let asksAgain = "\(name) asked not to be recorded before. Have they agreed to being recorded on this call? [y/N] "
+
+@Test(arguments: [[], [""], ["n"], ["yes"]])
+func anEarlierNoStandsWithoutAYesForThisCall(_ answer: [String]) async throws {
+    let folders = try Folders()
+    let capture = FakeCapture()
+    let terminal = FakeTerminal(["y", "\(name), Ana"] + answer)
+    #expect(await run(folders, terminal, capture, FakeFinisher(), people: Asked(.deny([name]))) == 0)
+    #expect(terminal.said.contains(asksAgain))
+    #expect(capture.starts == 0)
+    #expect(folders.sessions.isEmpty)
+}
+
+@Test func aYesForThisCallRecordsItAndChangesNothingBrainKnows() async throws {
+    let folders = try Folders()
+    let capture = FakeCapture()
+    let people = Asked(.deny([name]))
+    let terminal = FakeTerminal(["y", name, "y"])
+    _ = await run(folders, terminal, capture, FakeFinisher(), people: people)
+    #expect(terminal.said.contains(asksAgain))
+    #expect(capture.starts == 1)
+    #expect(people.noted.isEmpty)
+}
+
+@Test func aPipeIsAskedNothingAndRecordsNothing() async throws {
+    let folders = try Folders()
+    let capture = FakeCapture()
+    let people = Asked(.deny([name]))
+    #expect(await run(folders, FakeTerminal(["y", name, "y"], interactive: false), capture, FakeFinisher(), people: people) == 1)
+    #expect(capture.starts == 0)
+    #expect(people.asked.isEmpty)
+}
+
+@Test func theNamesGivenAreAskedAboutBeforeRecording() async throws {
+    let folders = try Folders()
+    let capture = FakeCapture()
+    let people = Asked(.allow)
+    _ = await run(folders, FakeTerminal(["y", "\(name), Ana ,"]), capture, FakeFinisher(), people: people)
+    #expect(people.asked == [[name, "Ana"]])
+    #expect(capture.starts == 1)
+}
+
+@Test func aCallWithNoNamesAsksNothing() async throws {
+    let folders = try Folders()
+    let capture = FakeCapture()
+    let people = Asked(.deny([name]))
+    _ = await run(folders, FakeTerminal(["y", ""]), capture, FakeFinisher(), people: people)
+    #expect(people.asked.isEmpty)
+    #expect(capture.starts == 1)
+}
+
+private let asksNever = "Who asked never to be recorded? Full names, comma separated. Press Enter if it was only about this call: "
+
+@Test func whoAskedNeverToBeRecordedIsKept() async throws {
+    let folders = try Folders()
+    let capture = FakeCapture()
+    let terminal = FakeTerminal(["n", "\(name), Ana Example"])
+    let people = Asked(.allow)
+    #expect(await run(folders, terminal, capture, FakeFinisher(), people: people) == 0)
+    #expect(terminal.said.contains(asksNever))
+    #expect(people.noted == [[name, "Ana Example"]])
+    #expect(capture.starts == 0)
+    #expect(folders.sessions.isEmpty)
+}
+
+@Test(arguments: [["n", ""], ["n"], ["n", " , "], ["n", "no"], ["n", "Yes, ?"]])
+func nothingIsKeptUnlessSomeoneIsNamed(_ answers: [String]) async throws {
+    let folders = try Folders()
+    let people = Asked(.allow)
+    #expect(await run(folders, FakeTerminal(answers), FakeCapture(), FakeFinisher(), people: people) == 0)
+    #expect(people.noted.isEmpty)
+}
+
+@Test func aNoThatCouldNotBeKeptSaysSo() async throws {
+    let folders = try Folders()
+    let terminal = FakeTerminal(["n", name])
+    #expect(await run(folders, terminal, FakeCapture(), FakeFinisher(), people: Asked(.allow, keeps: false)) == 1)
+    #expect(terminal.said.contains("brain could not keep that, so ask again before any later call with them."))
+}
+
+@Test func withNoBrainToAskANamedCallIsNotRecorded() async throws {
+    let folders = try Folders()
+    let capture = FakeCapture()
+    let people = BrainPeople(brain: nil) { _ in throw CocoaError(.fileNoSuchFile) }
+    #expect(await run(folders, FakeTerminal(["y", name]), capture, FakeFinisher(), people: people) == 1)
+    #expect(capture.starts == 0)
+}
+
+@Test func consentIsStampedOnceNothingIsLeftToAsk() async throws {
+    let folders = try Folders()
+    let capture = FakeCapture()
+    let clock = Clock()
+    let asked = clock.now()
+    let terminal = FakeTerminal(["y", name, "y"])
+    terminal.onAsk = { if $0.hasSuffix("[y/N] ") { clock.advance(30) } }
+    _ = await run(folders, terminal, capture, FakeFinisher(), people: Asked(.deny([name])), clock: clock)
+    #expect(try #require(capture.atStart).consentAt == asked + 60)
 }
