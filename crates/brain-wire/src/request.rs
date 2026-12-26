@@ -24,6 +24,10 @@ pub const MOST_BLOBS: usize = 500;
 /// The most bytes of a removed computer's sealed receipt.
 pub const MOST_RECEIPT_BYTES: usize = 8192;
 
+/// The most keys a log's list holds, removed ones among them, so that a report of it fits one row
+/// of the relay's storage.
+pub const MOST_KEYS: usize = 10_000;
+
 /// The header that carries a request's signature; its name matches in any case.
 pub const SIGNATURE_HEADER: &str = "brain-signature";
 

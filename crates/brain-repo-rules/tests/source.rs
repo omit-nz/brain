@@ -679,22 +679,22 @@ fn brain_seal_depends_on_no_brain_crate() {
     }
 }
 
-/// `brain-seal`'s `testing` feature seals with a chosen nonce, which a release must never do. It
-/// is turned on in a dev-dependency alone: not in another kind of dependency, not forwarded by a
-/// feature, and not by one of `brain-seal`'s own features.
+/// `brain-seal`'s `testing` feature seals with a chosen nonce, and `brain-relay`'s links a cipher,
+/// which a release must never do. Each brain crate's is turned on in a dev-dependency alone: not in
+/// another kind of dependency, not forwarded by a feature, and not by one of its own features.
 fn testing_outside_dev_dependencies(manifests: &[(String, toml::Table)]) -> Vec<String> {
     let mut out = Vec::new();
     for (name, m) in manifests {
         let mut names = Vec::new();
         for (kind, key, package, spec) in dependency_specs(m) {
-            if package != SEAL {
+            if !package.starts_with("brain") {
                 continue;
             }
             names.push(key);
             let features = spec.get("features").and_then(|f| f.as_array());
             let on = features.is_some_and(|f| f.iter().any(|f| f.as_str() == Some("testing")));
             if on && kind != "dev-dependencies" {
-                out.push(format!("{name} turns {SEAL}'s testing on in its {kind}"));
+                out.push(format!("{name} turns {package}'s testing on in its {kind}"));
             }
         }
         let features = m.get("features").and_then(|f| f.as_table());
@@ -709,11 +709,9 @@ fn testing_outside_dev_dependencies(manifests: &[(String, toml::Table)]) -> Vec<
                     .strip_suffix("/testing")
                     .map(|dep| dep.trim_end_matches('?'))
                     .is_some_and(|dep| names.contains(&dep));
-                let own = name == SEAL && item == "testing";
+                let own = name.starts_with("brain") && item == "testing";
                 if forwarded || own {
-                    out.push(format!(
-                        "{name}: feature {feature} turns {SEAL}'s testing on"
-                    ));
+                    out.push(format!("{name}: feature {feature} turns on {item}"));
                 }
             }
         }
@@ -722,7 +720,7 @@ fn testing_outside_dev_dependencies(manifests: &[(String, toml::Table)]) -> Vec<
 }
 
 #[test]
-fn brain_seal_testing_is_for_dev_dependencies_alone() {
+fn a_testing_feature_is_for_dev_dependencies_alone() {
     let mut manifests = repo_manifests();
     let workspace: toml::Table = fs::read_to_string(root().join("Cargo.toml"))
         .unwrap()
@@ -757,6 +755,9 @@ fn brain_seal_testing_is_for_dev_dependencies_alone() {
          [features]\nsync = [\"seal/testing\"]\n"
             .into(),
         "[features]\ndefault = [\"testing\"]\ntesting = []\n".into(),
+        "[dependencies]\nbrain-relay = { path = \"../brain-relay\", features = [\"testing\"] }\n"
+            .into(),
+        "[dependencies]\nbrain = { path = \"../brain\", features = [\"testing\"] }\n".into(),
     ] {
         let seal = text.contains("testing = []");
         let name = if seal { SEAL } else { "brain-sync" };
@@ -765,6 +766,11 @@ fn brain_seal_testing_is_for_dev_dependencies_alone() {
             1,
             "{text}"
         );
+    }
+    for name in ["brain", "brain-relay"] {
+        let own = "[features]\ndefault = [\"testing\"]\n";
+        let found = testing_outside_dev_dependencies(&[manifest(name, own)]);
+        assert_eq!(found.len(), 1, "{name}");
     }
     let workspace =
         "[dependencies]\nbrain-seal = { path = \"crates/brain-seal\", features = [\"testing\"] }\n";
