@@ -97,7 +97,8 @@ private func people(_ fake: FakeBrain, brain: String = "/usr/local/bin/brain") -
 @Test func aBrainThatDoesNotAnswerIsGivenUpAndEnded() async {
     let fake = FakeBrain()
     fake.hangs = true
-    let impatient = BrainPeople(brain: "/usr/local/bin/brain", patience: .milliseconds(100), spawn: fake.spawn)
+    // A question is not given the time a write is.
+    let impatient = BrainPeople(brain: "/usr/local/bin/brain", patience: .milliseconds(100), keeping: .seconds(120), spawn: fake.spawn)
     #expect(await impatient.mayRecord(["Sam Example"]) == .failed)
     let latest = ContinuousClock.now + .seconds(60)
     while fake.terminated == 0 && ContinuousClock.now < latest { try? await Task.sleep(for: .milliseconds(2)) }

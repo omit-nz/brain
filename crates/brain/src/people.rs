@@ -13,7 +13,7 @@ use brain_platform::clock::{Clock, SystemClock};
 use brain_platform::dirs::Dirs;
 use serde::{Deserialize, Serialize};
 
-/// The recorder gives up after a second, so a locked store is given up on well before that.
+/// The recorder gives a question a second, so a locked store is given up on well before that.
 const BUSY: Duration = Duration::from_millis(300);
 const _: () = assert!(BUSY.as_millis() < 1000);
 
