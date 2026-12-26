@@ -33,6 +33,8 @@ pub(crate) struct WorkApplier<'a> {
     pub left: Vec<(String, Option<i64>)>,
     /// The held post of each node taken out of `blocked`.
     pub cancel_follow_ups: Vec<String>,
+    /// Each node taken into `blocked`.
+    pub blocked: Vec<String>,
 }
 
 /// A node with the edges and the wait that hang off it, as the log keeps it. The column `waits_on`
@@ -103,6 +105,12 @@ fn refused(err: rusqlite::Error, why: impl FnOnce() -> String) -> WriteError {
     }
 }
 
+/// `text` of a node on one line, for a post: a node written before these had to be one line may
+/// hold more.
+pub(crate) fn one_line(text: &str) -> String {
+    text.replace(char::is_control, " ")
+}
+
 /// What the tables ask of `node` that it does not have.
 fn lacks(id: &str, node: &Value) -> String {
     match node["state"].as_str().unwrap_or_default() {
@@ -125,6 +133,7 @@ impl<'a> WorkApplier<'a> {
             given,
             left: Vec::new(),
             cancel_follow_ups: Vec::new(),
+            blocked: Vec::new(),
         }
     }
 
@@ -147,7 +156,11 @@ impl<'a> WorkApplier<'a> {
         let said: Vec<&str> = (on_node.into_iter().chain(waits_on))
             .filter(|(was, is)| was != is)
             .filter_map(|(_, is)| is.as_str())
-            .chain([self.given.evidence.as_str()])
+            .chain([
+                self.given.evidence.as_str(),
+                // One that is no node is repeated in the refusal for that.
+                self.given.other.as_deref().unwrap_or_default(),
+            ])
             .collect();
         self.names
             .refuse(&said)
@@ -262,6 +275,10 @@ impl Applier for WorkApplier<'_> {
             if !post.is_empty() {
                 self.cancel_follow_ups.push(post);
             }
+        }
+
+        if before["state"] != "blocked" && after["state"] == "blocked" {
+            self.blocked.push(id.clone());
         }
 
         // What hangs off the node goes before the node can.
@@ -488,6 +505,16 @@ impl Applier for WorkApplier<'_> {
             ..change.clone()
         }
     }
+}
+
+/// Takes a cancelled post off the node that held it, so it reads as not scheduled. Like the
+/// record of one, it makes no batch and leaves the version.
+pub fn drop_follow_up_post(work: &Work, post_id: &str) -> rusqlite::Result<()> {
+    work.conn.execute(
+        "UPDATE work_nodes SET follow_up_post = '' WHERE follow_up_post = ?1",
+        [post_id],
+    )?;
+    Ok(())
 }
 
 /// Records where the nudge of a node blocked at `version` is held. It is no change to the node:

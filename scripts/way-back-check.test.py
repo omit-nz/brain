@@ -76,6 +76,13 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as root:
     (folder.data / "store.made").unlink()
     red("removed data/store.made", check.same, "it", before, folder.files())
 
+    # The released daemon is stopped only once it has written when its slips began.
+    assert not check.slips_begun(folder.data)
+    sql("activity.db", "CREATE TABLE meta(key TEXT, value TEXT)")
+    assert not check.slips_begun(folder.data)
+    sql("activity.db", "INSERT INTO meta VALUES('slips_since', '2026-11-26T08:00:00Z')")
+    assert check.slips_begun(folder.data)
+
 check.unhappy("it", "pass 1: 0 added, 0 changed, 0 moved, 0 removed, 0 skipped\n")
 for said in [
     "Error: this database has schema version 4, newer than this brain's 3; update brain",

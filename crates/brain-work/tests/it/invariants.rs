@@ -329,7 +329,7 @@ fn a_value_outside_its_list_is_refused() {
     g.moved("n", 1);
     g.conn()
         .execute(
-            "INSERT INTO work_pools VALUES ('p', 'reviewers', 'external', 0)",
+            "INSERT INTO work_pools VALUES ('p', 'reviewers', 'human', 1)",
             [],
         )
         .unwrap();
@@ -343,7 +343,8 @@ fn a_value_outside_its_list_is_refused() {
         "work_edges SET kind = 'likes'",
         "work_moves SET from_state = 'paused'",
         "work_moves SET to_state = 'paused'",
-        "work_moves SET blocker_class = 'weather'",
+        // A move out of `blocked`, so only the class itself is wrong.
+        "work_moves SET from_state = 'blocked', blocker_class = 'weather'",
     ] {
         let done = g.conn().execute(&format!("UPDATE {bad}"), []);
         assert!(is_check(&done), "{bad}: {done:?}");

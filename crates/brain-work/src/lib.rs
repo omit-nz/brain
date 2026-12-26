@@ -10,6 +10,6 @@ mod store;
 pub mod verbs;
 pub mod wakes;
 
-pub use applier::{set_follow_up_post, set_wake_posted};
+pub use applier::{drop_follow_up_post, set_follow_up_post, set_wake_posted};
 pub use late::set_late_posted;
 pub use store::{FILE, MIGRATIONS, Names, Work, copy_today, set_aside};

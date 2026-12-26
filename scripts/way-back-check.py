@@ -167,6 +167,18 @@ def unhappy(who, said):
             fail(f"{who} said: {line}")
 
 
+def slips_begun(data):
+    """Whether a daemon has written when its slips began, which its first look for them does, on a
+    thread of its own that says nothing."""
+    path = data / "activity.db"
+    try:
+        with contextlib.closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+            return bool(db.execute("SELECT 1 FROM meta WHERE key = 'slips_since'").fetchone())
+    # Not made yet, without its table yet, or being written.
+    except sqlite3.OperationalError:
+        return False
+
+
 def rows(path):
     """The text and rows of each table, but for those of `RUNS`."""
     with contextlib.closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
@@ -221,6 +233,7 @@ def check(old, new, folder):
     with folder.daemon(old) as until:
         until("pass", lambda said: any(line.startswith("pass ") for line in said))
         until("recheck", lambda said: any(line.startswith("recheck: ") for line in said))
+        until("first slips", lambda _: slips_begun(folder.data))
     folder.run(old, "index")
     key = id_of(old, "spare key", "spare-key.md")
     before = folder.files()
@@ -240,11 +253,12 @@ def check(old, new, folder):
     same("its daemon", before, folder.files())
 
     print("the candidate uses the graph", flush=True)
-    asks = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=8)
     claim = ("--owner", "sam", "--target", "the menu", "--target-date", "2027-01-30T17:00:00Z",
              "--done-check", "the menu is printed")
     waits, at = node_of(folder.run(new, "work", "add", "print the menu", *claim))
     _, at = node_of(folder.run(new, "work", "start", waits, "--version", at))
+    # Set just before the one run that must come before it, which a slow runner takes seconds over.
+    asks = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=15)
     folder.run(new, "work", "block", waits, "--version", at, "--class", "tooling_access",
                "--by", "no printer", "--follow-up", asks.strftime("%Y-%m-%dT%H:%M:%SZ"),
                "--follow-up-room", "ops")

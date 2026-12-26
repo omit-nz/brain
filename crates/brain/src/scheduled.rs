@@ -174,7 +174,7 @@ pub(crate) fn schedule(
         Err(e) => anyhow::bail!("the vault's .brain cannot be read: {e}"),
     };
     let held = Held {
-        id: Uuid::now_v7(),
+        id: made_at(now),
         room: ask.room.to_string(),
         author: ask.author.to_string(),
         title: ask.title.map(str::to_string),
@@ -603,13 +603,35 @@ pub(crate) fn cancel(data: &Path, vault_root: &Path, id: &str) -> anyhow::Result
     brain_platform::fs::remove(&file).with_context(|| format!("removing {}", file.display()))
 }
 
-/// Whether an original post, never a copy, of the held post `id` is in any room. Only posts made
-/// since it was due are read when its file says when that was; every post when there is none.
-fn posted(vault: &Vault, id: &str, file: &Path) -> anyhow::Result<bool> {
-    let from = fs::read(file)
+/// A new id that carries `now`, the clock the post is dated by.
+fn made_at(now: Timestamp) -> Uuid {
+    let seconds = u64::try_from(now.as_second()).unwrap_or_default();
+    let nanos = u32::try_from(now.subsec_nanosecond()).unwrap_or_default();
+    Uuid::new_v7(uuid::Timestamp::from_unix(uuid::NoContext, seconds, nanos))
+}
+
+/// From when a post of the held post `id` can be: from when it was due, as its file says. With no
+/// file, from a day before the id was made, since no post is older than the id it carries. An id
+/// that names no time bounds nothing.
+fn posted_from(id: &str, file: &Path) -> Timestamp {
+    let due = fs::read(file)
         .ok()
         .and_then(|b| serde_json::from_slice::<Held>(&b).ok())
-        .map_or(Timestamp::UNIX_EPOCH, |h| h.at);
+        .map(|h| h.at);
+    let made = || {
+        let (seconds, _) = Uuid::parse_str(id).ok()?.get_timestamp()?.to_unix();
+        let day = SignedDuration::from_hours(24);
+        Timestamp::from_second(i64::try_from(seconds).ok()?)
+            .ok()?
+            .checked_sub(day)
+            .ok()
+    };
+    due.or_else(made).unwrap_or(Timestamp::UNIX_EPOCH)
+}
+
+/// Whether an original post, never a copy, of the held post `id` is in any room.
+fn posted(vault: &Vault, id: &str, file: &Path) -> anyhow::Result<bool> {
+    let from = posted_from(id, file);
     for room::RoomInfo { name, .. } in room::list(vault)? {
         let found = room::posts_since(vault, &name, from)?
             .into_iter()
@@ -693,6 +715,20 @@ mod tests {
             assert!(file[key].is_string(), "{key}: {file}");
         }
         assert!(file["room_existed"].is_boolean(), "{file}");
+    }
+
+    #[test]
+    fn a_post_with_no_file_is_looked_for_from_when_its_id_was_made() {
+        let (data, _root, vault) = home();
+        let held = hold(&vault, data.path(), "squads", T1).unwrap();
+        let id = held.id.to_string();
+        let file = data.path().join(held_file(&id));
+        assert_eq!(posted_from(&id, &file), held.at);
+        brain_platform::fs::remove(&file).unwrap();
+        let now: Timestamp = T.parse().unwrap();
+        let day_before = now - SignedDuration::from_hours(24);
+        assert_eq!(posted_from(&id, &file), day_before);
+        assert_eq!(posted_from("kept-by-hand", &file), Timestamp::UNIX_EPOCH);
     }
 
     #[test]

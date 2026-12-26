@@ -110,7 +110,11 @@ impl Guard {
     pub fn status(&self) -> Vec<String> {
         let rules = match &self.0 {
             State::Open => return Vec::new(),
-            State::Broken(why) => return vec![format!("brain posts in no room: {why}")],
+            State::Broken(why) => {
+                return vec![format!(
+                    "brain posts in no room, and the work graph takes no change: {why}"
+                )];
+            }
             State::Rules(rules) => rules,
         };
         let mut lines = vec![format!(
@@ -122,7 +126,10 @@ impl Guard {
                 Err(e) => lines.push(e.to_string()),
                 Ok(found) => lines.extend(found.iter().filter_map(|list| {
                     let why = names(list).err()?;
-                    Some(format!("no post goes into them: {} {why}", list.display()))
+                    Some(format!(
+                        "no post goes into them, and the work graph takes no change: {} {why}",
+                        list.display()
+                    ))
                 })),
             }
         }
