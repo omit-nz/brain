@@ -297,11 +297,6 @@ enum Command {
         /// A folder in your notes (`.` for all of them), or `off`.
         folder: String,
     },
-    /// Open one of brain's pages in your browser: its status, or the page named.
-    Open {
-        /// The page to open, such as `status`; brain's status page when none is named.
-        page: Option<String>,
-    },
     /// What the index holds.
     Status {
         #[arg(long)]
@@ -1078,7 +1073,6 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
         }
         Command::Show { target } => show(dirs, &*clock, &target, asking),
         Command::Share { folder } => share_folder(dirs, &folder, clock.now()),
-        Command::Open { page } => crate::launch::run(dirs, page.as_deref()),
         Command::Status { json } => status(dirs, clock.now(), json, asking),
         Command::Update { check, from_dir } => match from_dir {
             Some(dir) => update(dirs, check, update::LocalDir(dir)),
@@ -1086,9 +1080,6 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
         },
         Command::Start => {
             println!("{}", terminal(&started(&start(dirs)?)));
-            if matches!(Config::find(dirs), Ok(None)) {
-                println!("It waits for `brain setup` to choose your notes folder.");
-            }
             Ok(())
         }
         Command::Stop => {
@@ -1205,14 +1196,10 @@ fn memory_cmd(dirs: &Dirs, clock: &dyn Clock, action: MemoryAction) -> anyhow::R
     Ok(())
 }
 
-/// What setup and init do about the daemon once the config is written, and the one line that
-/// says so. The installed brain starts its agent on a first setup and restarts it on a later one
-/// if it is loaded, so one the person stopped stays stopped. A build run from anywhere else never
-/// registers a launch agent. A daemon nothing here started or restarted, run by hand and waiting
-/// for a config or not, is said to be running, once; with none, how to run one is said instead.
-pub(crate) fn after_setup(dirs: &Dirs, first: bool) {
-    let installed = service::SUPPORTED && update::runs_from(&update::install_dir(&dirs.bin));
-    if installed && first {
+/// The installed brain starts its own daemon; a build run from anywhere else leaves it to the
+/// person, so a dev build never registers a launch agent.
+pub(crate) fn start_daemon(dirs: &Dirs) {
+    if service::SUPPORTED && update::runs_from(&update::install_dir(&dirs.bin)) {
         match start(dirs) {
             Ok(log) => println!("{}", terminal(&started(&log))),
             Err(e) => eprintln!(
@@ -1220,32 +1207,30 @@ pub(crate) fn after_setup(dirs: &Dirs, first: bool) {
                 terminal(&format!("brain's daemon did not start: {e:#}"))
             ),
         }
-        return;
-    }
-    let restarted = if installed {
-        launchctl().and_then(|agent| Ok(agent.restart_if_loaded()?))
     } else {
-        Ok(false)
-    };
-    match restarted {
+        println!("To keep the index up to date as notes change, run `brain daemon` in a terminal.");
+    }
+}
+
+/// After a change to a brain that already had a config: restarts a daemon that is loaded and
+/// starts none, so one the person stopped stays stopped. Says whether it restarted one.
+pub(crate) fn restart_daemon(dirs: &Dirs) -> bool {
+    if !(service::SUPPORTED && update::runs_from(&update::install_dir(&dirs.bin))) {
+        start_daemon(dirs);
+        return false;
+    }
+    let restarted = launchctl().and_then(|agent| Ok(agent.restart_if_loaded()?));
+    match &restarted {
         Ok(true) => println!("brain's daemon restarted."),
-        Ok(false) if daemon::running(dirs) => println!("{ALREADY_RUNNING}"),
-        Ok(false) if installed => println!(
+        Ok(false) => println!(
             "brain's daemon is not running; `brain start` starts it, now and at every login."
         ),
-        Ok(false) => say_run_daemon(),
         Err(e) => eprintln!(
             "{}",
             terminal(&format!("brain's daemon did not restart: {e:#}"))
         ),
     }
-}
-
-/// Said where setup cannot start or restart the daemon and one is running.
-const ALREADY_RUNNING: &str = "A brain is already running; it goes on as the release it started as until it is stopped and started again.";
-
-fn say_run_daemon() {
-    println!("To keep the index up to date as notes change, run `brain daemon` in a terminal.");
+    restarted.unwrap_or(false)
 }
 
 fn init(dirs: &Dirs, me: String, vault: Option<PathBuf>) -> anyhow::Result<()> {
@@ -1282,7 +1267,12 @@ fn init(dirs: &Dirs, me: String, vault: Option<PathBuf>) -> anyhow::Result<()> {
             vault.root.display()
         ))
     );
-    after_setup(dirs, first);
+    // A brain that already had a config may have a daemon the person stopped.
+    if first {
+        start_daemon(dirs);
+    } else {
+        restart_daemon(dirs);
+    }
     Ok(())
 }
 
@@ -1325,7 +1315,7 @@ fn reindex(dirs: &Dirs, clock: &dyn Clock) -> anyhow::Result<()> {
     if r.added + r.changed + r.removed > 0 {
         // This process ends here, so it has no earlier scores to start from.
         let scores = &mut Scores::default();
-        // This holds the writer lock, so no daemon has the models loaded: they load here.
+        // No daemon runs, which is why this holds the writer lock: the models load here.
         let reranker = rerank::local().ok().map(|r| r as &dyn Reranker);
         let filled = gaps::recheck(
             &idx,
@@ -2275,11 +2265,10 @@ pub(crate) fn start(dirs: &Dirs) -> anyhow::Result<PathBuf> {
         exe.display(),
         service::HOW_TO_INSTALL
     );
+    let config = Config::load(dirs)?;
     // The daemon's first step, taken here so a failure is said now; a writer already running
-    // has taken it. With no config the daemon waits for setup, which builds the index.
-    if let Some(config) = Config::find(dirs)?
-        && let Some(_lock) = Lock::try_acquire(&writer_lock(dirs))?
-    {
+    // has taken it.
+    if let Some(_lock) = Lock::try_acquire(&writer_lock(dirs))? {
         daemon::writer_index(dirs, &Vault::open(&config.vault)?, SystemClock.now())?;
     }
     let agent = launchctl()?;
@@ -2289,7 +2278,7 @@ pub(crate) fn start(dirs: &Dirs) -> anyhow::Result<PathBuf> {
     Ok(log)
 }
 
-pub(crate) fn started(log: &Path) -> String {
+fn started(log: &Path) -> String {
     format!(
         "brain's daemon is running and starts at every login; its log is {}",
         log.display()
@@ -2600,11 +2589,6 @@ fn status(
             None => "Shared models: off".into(),
         },
     ];
-    // Asked only of a running daemon; an older one has no control endpoint and says nothing.
-    // Only what is off is said: views that are on are opened with `brain open`.
-    if let Some(brain::web::Views::Off(why)) = daemon.then(|| daemon::views(dirs)).flatten() {
-        lines.push(format!("views: off, {why}"));
-    }
     lines.push(shared_line(&config.vault, folder.as_deref()));
     lines.extend(notices.iter().map(|n| n.to_string()));
     lines.extend(aside_store_lines);
@@ -3079,19 +3063,6 @@ mod tests {
         assert!(line.ends_with("and 2 more days"), "{line}");
         let eleven = days.into_iter().take(11).collect();
         assert!(days_line(&eleven).ends_with("and 1 more day"));
-    }
-
-    #[test]
-    fn brain_open_names_its_argument_as_the_docs_do() {
-        let mut cli = Cli::command();
-        let help = cli
-            .find_subcommand_mut("open")
-            .unwrap()
-            .render_long_help()
-            .to_string();
-        assert!(help.contains("[PAGE]"), "{help}");
-        assert!(help.contains("The page to open"), "{help}");
-        assert!(COMMANDS.contains("`brain open <page>`"));
     }
 
     #[test]

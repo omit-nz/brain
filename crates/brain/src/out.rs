@@ -27,7 +27,7 @@ pub fn updating(dirs: &Dirs, idle: impl FnOnce() -> String) -> String {
     idle()
 }
 
-/// A daemon past setup, or another command that writes.
+/// A daemon, or another command that writes.
 pub fn writer_at_work(dirs: &Dirs) -> bool {
     Lock::is_held(&dirs.data.join(brain_index::files::WRITER_LOCK))
 }

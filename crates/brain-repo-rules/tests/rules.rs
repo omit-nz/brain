@@ -1459,7 +1459,6 @@ fn confined_isolates_external_binaries() {
     for var in [
         "BRAIN_LAUNCHCTL",
         "BRAIN_OPEN",
-        "BRAIN_BROWSER",
         "BRAIN_AGY",
         "BRAIN_TEST_DIALOG",
         "BRAIN_OSASCRIPT",
@@ -1569,23 +1568,6 @@ fn nothing_a_person_reads_holds_a_dash_or_an_emoji() {
         (path, text)
     }));
     files.extend(deep_pages(&root()));
-    // A view's pages, scripts and styles, whatever their ending, walked as `source.rs` walks
-    // them.
-    fn walk(dir: &Path, out: &mut Vec<(PathBuf, String)>) {
-        for entry in fs::read_dir(dir).unwrap() {
-            let path = entry.unwrap().path();
-            if path.is_dir() {
-                walk(&path, out);
-            } else {
-                let text = fs::read_to_string(&path).unwrap();
-                out.push((path, text));
-            }
-        }
-    }
-    let views = root().join("crates/brain/web");
-    let before = files.len();
-    walk(&views, &mut files);
-    assert!(files.len() > before, "no view files in {}", views.display());
     assert_eq!(holding(&files, bad), Vec::<String>::new());
     let strays = [
         (PathBuf::from("a"), "a \u{2014} b".to_string()),
