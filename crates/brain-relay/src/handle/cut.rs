@@ -22,7 +22,7 @@ pub fn cut(db: &dyn Sql, now_ms: u64, cut: &Cut) -> Result<()> {
     // A key already cut stays cut at the head it was first cut at.
     let at = match applied.filter(|applied| !applied.restored && !cut.restore) {
         Some(applied) => applied.head_seq,
-        None => reach(db, now_ms, &cut.key)?,
+        None => reach(db, now_ms, cut)?,
     };
     let args = [
         store::blob(&cut.key),
@@ -48,14 +48,16 @@ pub fn cut(db: &dyn Sql, now_ms: u64, cut: &Cut) -> Result<()> {
     Ok(())
 }
 
-/// The last entry the list lets `key` read now, which a cut can lower and never raise: a key the
-/// list does not hold, one that has ended or a recovery key reaches nothing.
-fn reach(db: &dyn Sql, now_ms: u64, key: &[u8; 32]) -> Result<u64> {
+/// The last entry the list lets the cut key read now, which a cut can lower and never raise: a key
+/// the list does not hold, one that has ended, a recovery key, or one the team did not know to be
+/// listed here when it left reaches nothing.
+fn reach(db: &dyn Sql, now_ms: u64, cut: &Cut) -> Result<u64> {
     let head = store::state(db)?.map_or(0, |state| state.head.seq);
-    let listed = store::listed(db, key)?.filter(|listed| live(listed, now_ms));
+    let listed = store::listed(db, &cut.key)?.filter(|listed| live(listed, now_ms));
     Ok(match listed.map(|listed| listed.right) {
         None | Some(Right::Recover) => 0,
         Some(Right::Removed { until_seq, .. }) => until_seq.min(head),
+        Some(_) if !cut.held => 0,
         Some(_) => head,
     })
 }
@@ -92,8 +94,8 @@ pub(crate) fn holds(db: &dyn Sql, key: &[u8; 32]) -> Result<bool> {
     Ok(applied(db, key)?.is_some_and(|applied| !applied.restored))
 }
 
-/// What a key listed as `listed` may do once a `Cut` it holds is counted. A recovery key is never
-/// cut, and a list that ends it earlier than the cut did stands.
+/// What a key listed as `listed` may do once a `Cut` it holds is counted. A cut leaves a recovery
+/// row as it is, and a list that ends a key earlier than the cut did stands.
 pub(crate) fn after_cut(
     db: &dyn Sql,
     key: &[u8; 32],
@@ -173,10 +175,11 @@ fn team_changed(db: &dyn Sql, now_ms: u64, team: Id, before: &[Listed]) -> Resul
         if restore != cut_now {
             continue;
         }
-        let order = Cut {
+        let mut order = Cut {
             key,
             restore,
             version: state.version,
+            held: true,
         };
         cut(db, now_ms, &order)?;
         // To every log seen, listed there or not: one that lists a removed key later has its cut by
@@ -184,10 +187,25 @@ fn team_changed(db: &dyn Sql, now_ms: u64, team: Id, before: &[Listed]) -> Resul
         // cut when it first reports.
         let rows = db.exec("SELECT log FROM seen WHERE log != ?", &[store::text(team)])?;
         for row in rows {
+            order.held = holds_member(db, now_ms, &row[0], &key)?;
             owe(db, store::as_id(&row[0])?, &order)?;
         }
     }
     Ok(())
+}
+
+/// Whether the last report of `log` listed `key` as one that reads on. A row past its end date no
+/// longer did.
+fn holds_member(db: &dyn Sql, now_ms: u64, log: &Value, key: &[u8; 32]) -> Result<bool> {
+    let sql = "SELECT rights FROM readers WHERE log = ? AND key = ? \
+               AND (not_after IS NULL OR not_after > ?)";
+    let row = store::first(
+        db,
+        sql,
+        &[log.clone(), store::blob(key), store::int(now_ms)],
+    )?;
+    let right = row.map(|row| store::read::<Right>(&row[0])).transpose()?;
+    Ok(is_member(right.as_ref()))
 }
 
 /// The log's head and every key it lists, with the cuts it holds counted.
@@ -276,6 +294,7 @@ pub fn take_report(db: &dyn Sql, report: &Report) -> Result<()> {
                 key: store::as_array(&row[0])?,
                 restore: false,
                 version: store::as_u64(&row[1])?,
+                held: false,
             };
             owe(db, report.log, &order)?;
         }
