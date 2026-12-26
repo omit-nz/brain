@@ -126,22 +126,37 @@ pub fn assistant_on(dirs: &Dirs) -> anyhow::Result<String> {
 
 /// `brain money assistant off`: here and in every daily copy.
 pub fn assistant_off(dirs: &Dirs) -> anyhow::Result<String> {
-    Money::open(&dirs.data)?.set_assistant(false)?;
-    Ok("money: your assistant can no longer read totals".into())
+    let money = open_to_change(dirs)?;
+    match money.set_assistant(false) {
+        Ok(()) => Ok("money: your assistant can no longer read totals".into()),
+        // As in `off`: a copy missed is told by the failure's kind, and is off here.
+        Err(e) if e.is::<ScrubError>() => Err(e),
+        Err(e) => match money.assistant() {
+            Ok(true) => bail!(
+                "Your assistant can still read money totals, because that could not be turned \
+                 off; run this again: {e}"
+            ),
+            Ok(false) => bail!(
+                "Your assistant cannot read money totals, but this off could not be written, so \
+                 brain's copies were not looked at; run this again to finish: {e}"
+            ),
+            Err(_) => Err(e),
+        },
+    }
 }
 
 pub fn off(dirs: &Dirs) -> anyhow::Result<String> {
     let money = open_to_change(dirs)?;
     let off = match money.set_switch(false) {
-        // The switch says what money is, and the failure's kind how far the off got, never its
-        // words. Still on: nothing was written and the notice stays. A copy missed: it is off
-        // here, so the notice goes before that is said. Off before, and not written again: no
-        // copy was reached, and the notice stays.
+        // The failure's kind, never its words, says how far the off got. A copy missed: it was
+        // written here, whatever a yes in another window has made the switch since, so the notice
+        // goes before that is said. Else nothing was written and the notice stays, and the switch
+        // says what money is.
+        Err(e) if e.is::<ScrubError>() => Err(e),
         Err(e) => match money.switch() {
             Ok(Switch::On) => bail!(
                 "Money is still on, because it could not be turned off; run this again: {e}"
             ),
-            Ok(_) if e.is::<ScrubError>() => Err(e),
             Ok(_) => bail!(
                 "Money is off, but this off could not be written, so brain's copies were not \
                  looked at and any notice that money waits for a new yes stays; run this again to \

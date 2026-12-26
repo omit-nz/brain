@@ -609,8 +609,9 @@ pub fn copy_today(data: &Path, today: Date) -> anyhow::Result<bool> {
 
 /// Removes the daily copies a cut run left half made: each is tried, and the error names every one
 /// that stays. They are looked for again and removed under the write lock `copy_today` holds from
-/// before it writes one until it is in place, so a running copy's is never taken. A folder that
-/// cannot be listed is an error, unless it is `named` by the scrub's own walk already.
+/// before it writes one until it is in place, so a running copy's is never taken; without
+/// the lock none is tried, and the error is the lock's. A folder that cannot be listed is an error,
+/// unless it is `named` by the scrub's own walk already.
 pub(crate) fn clear_half_made(data: &Path, named: bool) -> anyhow::Result<()> {
     let dir = data.join(files::BRAIN_COPIES);
     let list = || copies::half_made(&dir).map_err(|e| scrub::not_scrubbed(&dir, e.into()));

@@ -586,6 +586,9 @@ fn a_removal_takes_a_half_made_copy_away() {
 
 const HALF_MADE: &str = "1.2026-11-30.db.tmp.999";
 
+/// How an off that misses a copy begins, money's or the assistant's.
+const MISSED: &str = "brain: it is off here, but a copy or kept store could not be checked or changed and may still say on; run this again to finish: ";
+
 /// Where a half made copy of `h` is; a folder there cannot be deleted as one.
 fn half_made(h: &Home) -> PathBuf {
     let copies = h
@@ -1613,6 +1616,76 @@ fn an_off_that_misses_a_copy_takes_the_notice_back() {
     assert!(!out.status.success() && said.contains(HALF_MADE), "{said}");
     assert_eq!(says(&h, "money"), ["off"]);
     assert_eq!(told(&h), (0, 0));
+}
+
+/// An off that misses a copy was written here, so it says that even where a yes in another window
+/// has turned money on again before it ends.
+#[test]
+fn an_off_that_misses_a_copy_is_told_from_the_failure_not_the_switch() {
+    let h = on();
+    fs::create_dir_all(half_made(&h)).unwrap();
+    let copy = half_made(&h).with_file_name("1.2026-11-30.db");
+    sql(&h, &format!("VACUUM INTO '{}'", copy.display()));
+    // The off waits at this copy until the yes is in.
+    let held = rusqlite::Connection::open(&copy).unwrap();
+    held.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    let mut off = h
+        .command()
+        .args(["money", "off"])
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    while says(&h, "money") != ["off"] {
+        assert!(off.try_wait().unwrap().is_none(), "ended with no off");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    sql(&h, "UPDATE money_settings SET value = 'on'");
+    held.execute_batch("ROLLBACK").unwrap();
+    let out = off.wait_with_output().unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.starts_with(MISSED) && !out.status.success(), "{said}");
+    assert_eq!(says(&h, "money"), ["on"]);
+}
+
+/// The assistant's off that cannot be written says first whether the assistant can still read
+/// totals, then each cause once; one that misses a copy says that it is off here.
+#[test]
+fn an_assistant_off_that_could_not_be_written_says_what_the_assistant_can_read() {
+    let h = on();
+    let off = || {
+        let out = h
+            .brain()
+            .args(["money", "assistant", "off"])
+            .env("BRAIN_TEST_BUSY_MS", "100")
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        assert!(out.stdout.is_empty(), "{out:?}");
+        String::from_utf8(out.stderr).unwrap()
+    };
+    let locked = || {
+        let writer = rusqlite::Connection::open(h.store_db()).unwrap();
+        writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+        off()
+    };
+    assert_eq!(
+        locked(),
+        "brain: Your assistant can still read money totals, because that could not be turned \
+         off; run this again: database is locked\n"
+    );
+    assert_eq!(says(&h, "assistant"), ["on"]);
+    sql(
+        &h,
+        "UPDATE money_settings SET value = 'off' WHERE key = 'assistant'",
+    );
+    assert_eq!(
+        locked(),
+        "brain: Your assistant cannot read money totals, but this off could not be written, so \
+         brain's copies were not looked at; run this again to finish: database is locked\n"
+    );
+    fs::create_dir_all(half_made(&h)).unwrap();
+    let said = off();
+    assert!(said.starts_with(MISSED), "{said}");
 }
 
 /// An off that cannot be written leaves money on, and says so before why; the notice, which no

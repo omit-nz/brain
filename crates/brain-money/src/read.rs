@@ -890,7 +890,7 @@ impl Money {
             };
             if add {
                 // A row that cannot be written fails the import, which then keeps nothing.
-                self.conn.execute(
+                let written = self.conn.execute(
                     "INSERT INTO money_transactions(account, day, currency, amount,
                      description, matched, bank_id, layout, imported_ms)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
@@ -905,7 +905,13 @@ impl Money {
                         header,
                         now_ms
                     ],
-                )?;
+                );
+                if let Err(e) = written {
+                    bail!(
+                        "line {}: this row could not be written; nothing was kept: {e}",
+                        row.line
+                    );
+                }
                 done.added += 1;
             } else {
                 done.held += 1;

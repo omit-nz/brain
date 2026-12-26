@@ -780,7 +780,8 @@ fn a_repeated_id_with_another_amount_is_refused_not_dropped() {
     assert_eq!(amounts(data.path()), [-550]);
 }
 
-/// A row that cannot be written fails the import whole: no row is kept, and no mapping.
+/// A row that cannot be written fails the import whole, which says so before why: no row is kept,
+/// and no mapping.
 #[test]
 fn a_row_that_cannot_be_written_keeps_nothing() {
     let (data, money) = made();
@@ -792,7 +793,11 @@ fn a_row_that_cannot_be_written_keeps_nothing() {
     let refused = money
         .import(file, Some(everyday()), "everyday", NOW)
         .unwrap_err();
-    assert!(format!("{refused}").contains("UNIQUE"), "{refused}");
+    assert_eq!(
+        format!("{refused:#}"),
+        "line 3: this row could not be written; nothing was kept: UNIQUE constraint failed: \
+         money_transactions.amount"
+    );
     for table in ["money_transactions", "money_layouts"] {
         let held = format!("SELECT count(*) FROM {table}");
         assert_eq!(count(data.path(), &held), 0, "{table}");
