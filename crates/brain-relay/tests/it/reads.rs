@@ -2,7 +2,7 @@
 
 use brain_relay::testing::MemoryBlobs;
 use brain_relay::{Then, What};
-use brain_wire::{Blobs, Listed, Method, Page, Right, Want, Wire};
+use brain_wire::{Blobs, Method, Page, Right, Want, Wire};
 
 use crate::support::{FOLDER, Log, ORG, body, listed, status, write};
 
@@ -161,19 +161,16 @@ fn only_an_admin_reads_receipts_and_only_a_removed_key_posts_one() {
 #[test]
 fn any_listed_key_opens_the_socket_and_no_other() {
     let log = Log::new(ORG);
-    let expired = Listed {
-        not_after: Some(1),
-        ..listed(5, Right::Read)
-    };
     log.make(
         1,
         &[
             listed(2, Right::Read),
             listed(3, Right::Recover),
             listed(4, log.removed(1)),
-            expired,
+            listed(5, Right::Read),
         ],
     );
+    log.end(5, 1);
     let open = |n| log.call(n, What::Socket, Method::Get, "/socket", Vec::new());
     for n in [1, 2, 3, 4] {
         assert_eq!(open(n), Then::Socket, "{n}");

@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 
 use brain_wire::{Cut, Id, Listed, Report, Right, Wire};
 
-use super::access::live;
+use super::access::{is_member, live};
 use super::store::{self, Hashes};
 use crate::route::Route;
 use crate::sql::{Result, Sql, StoreError, Value};
@@ -159,42 +159,22 @@ fn team_changed(db: &dyn Sql, now_ms: u64, team: Id, before: &[Listed]) -> Resul
     let Some(state) = store::state(db)? else {
         return Ok(());
     };
-    let mut before: HashMap<_, _> = before.iter().map(|b| (b.key, b)).collect();
-    let mut keys: Vec<_> = store::access_list(db)?
-        .into_iter()
-        .map(|listed| (before.remove(&listed.key).map(|b| b.right), listed))
-        .collect();
-    // A key the new list drops has left the team like one it lists as `Removed`.
-    let gone = Right::Removed {
-        until_seq: 0,
-        hash: [0; 32],
-    };
-    keys.extend(before.into_values().map(|b| {
-        (
-            Some(b.right),
-            Listed {
-                right: gone,
-                ..b.clone()
-            },
-        )
-    }));
+    let mut keys: HashMap<_, _> = before.iter().map(|row| (row.key, None)).collect();
+    for row in store::access_list(db)? {
+        keys.insert(row.key, Some(row.right));
+    }
     // The outbox keeps one order, whatever a map does.
-    keys.sort_by_key(|(_, listed)| listed.key);
-    for (was, listed) in keys {
-        let cut_now = applied(db, &listed.key)?.is_some_and(|a| !a.restored);
-        // A key is cut when it turns `Removed`, whatever it was. A folder that lists it to recover
-        // is not changed by that.
-        let restore = match listed.right {
-            Right::Removed { .. } if !cut_now && !matches!(was, Some(Right::Removed { .. })) => {
-                false
-            }
-            Right::Removed { .. } | Right::Recover => continue,
-            // An ended key is not listed again, so it stays cut everywhere.
-            _ if cut_now && live(&listed, now_ms) => true,
-            _ => continue,
-        };
+    let mut keys: Vec<_> = keys.into_iter().collect();
+    keys.sort_by_key(|(key, _)| *key);
+    for (key, right) in keys {
+        // A key is cut while it is not a member, however it stopped being one, and only then.
+        let restore = is_member(right.as_ref());
+        let cut_now = applied(db, &key)?.is_some_and(|a| !a.restored);
+        if restore != cut_now {
+            continue;
+        }
         let order = Cut {
-            key: listed.key,
+            key,
             restore,
             version: state.version,
         };

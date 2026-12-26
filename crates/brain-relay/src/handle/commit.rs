@@ -193,6 +193,11 @@ fn judge(
         if let Err(no) = check_access(write, &now, state.is_none(), now_ms, most_seq) {
             return Ok(Err(no));
         }
+        // A folder does not hear of an end that passes on the team log, so an end stands on the
+        // folder's own row.
+        if route.log == route.org && write.keys.iter().any(|row| row.not_after.is_some()) {
+            return Ok(Err(Refused::Malformed.into()));
+        }
         // The team log's own list takes a cut key back, so only a folder can be left without one.
         if state.is_some() && route.log != route.org && !has_admin(db, now_ms, &write.keys)? {
             return Ok(Err(Refused::Malformed.into()));

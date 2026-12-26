@@ -141,29 +141,34 @@ pub fn prove(challenge: [u8; 32], proof: &Prove) -> Option<[u8; 32]> {
     proof.verify(challenge).ok().map(|()| proof.key)
 }
 
+/// Whether a right on the team log makes its key a computer of the team. A recovery key and a
+/// removed one are listed there and are none.
+pub(crate) fn is_member(right: Option<&Right>) -> bool {
+    matches!(right, Some(Right::Read | Right::Write | Right::Admin))
+}
+
 /// The logs that list a proven key and where each one's head is: all the socket is told. Asked of
-/// the team object. A recovery key reads none of them and is told which there are to recover. A
-/// key removed from the team is told the team log's head up to its removal and nothing of any
-/// other log, unless the team lists it to recover; one removed from a folder, that folder's head up
-/// to there.
+/// the team object. A member is told of every log that lists it, and so is a key the team log never
+/// listed, whom a folder let in by itself. Any other is told of the logs that list it to recover,
+/// while the team does too, or of the team log's head up to its removal. One removed from a folder
+/// is told that folder's head up to there.
 pub fn visible(db: &dyn Sql, now_ms: u64, proven: [u8; 32]) -> Result<Vec<(Id, Head)>> {
     let Some((_, team)) = store::ids(db)? else {
         return Ok(Vec::new());
     };
-    // Whether the key left the team is asked before whether its entry has ended: once it has, only
-    // being listed to recover lets it be told of another log.
-    let listed = store::listed(db, &proven)?.map(|listed| listed.right);
-    let gone = matches!(listed, Some(Right::Removed { .. })) || cut::holds(db, &proven)?;
     let right = right_of(db, now_ms, &proven)?;
-    if gone && right != Some(Right::Recover) {
-        let Some(Right::Removed { until_seq, hash }) = right else {
-            return Ok(Vec::new());
-        };
-        let head = Head {
-            seq: until_seq,
-            hash,
-        };
-        return Ok(vec![(team, head)]);
+    let of_no_team = store::listed(db, &proven)?.is_none() && !cut::holds(db, &proven)?;
+    let everywhere = of_no_team || is_member(right.as_ref());
+    match right {
+        Some(Right::Removed { until_seq, hash }) => {
+            let head = Head {
+                seq: until_seq,
+                hash,
+            };
+            return Ok(vec![(team, head)]);
+        }
+        None if !of_no_team => return Ok(Vec::new()),
+        _ => {}
     }
     let sql = "SELECT readers.log, readers.rights, readers.not_after, seen.head_seq, \
                seen.head_hash FROM readers JOIN seen ON seen.log = readers.log \
@@ -175,8 +180,7 @@ pub fn visible(db: &dyn Sql, now_ms: u64, proven: [u8; 32]) -> Result<Vec<(Id, H
             end => now_ms >= store::as_u64(end)?,
         };
         let right = store::read(&row[1])?;
-        // One that left the team and is listed to recover is told only where it is to do that.
-        if ended || (gone && right != Right::Recover) {
+        if ended || (!everywhere && right != Right::Recover) {
             continue;
         }
         let mut head = Head {

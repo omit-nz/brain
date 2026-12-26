@@ -231,6 +231,13 @@ impl Log {
         assert_eq!(self.commit(admin, entries, Some(write(0, 1, &keys))), 200);
     }
 
+    /// Gives key `n`'s row an end no commit wrote, as an object of an older build may hold.
+    pub fn end(&self, n: u8, at: u64) {
+        let sql = "UPDATE access SET not_after = ?1 WHERE key = ?2";
+        let changed = self.conn.execute(sql, (at as i64, public(n)));
+        assert_eq!(changed.unwrap(), 1);
+    }
+
     pub fn count(&self, table: &str) -> i64 {
         let sql = format!("SELECT count(*) FROM {table}");
         self.conn.query_row(&sql, [], |r| r.get(0)).unwrap_or(0)
