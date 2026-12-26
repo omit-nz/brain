@@ -753,7 +753,7 @@ fn the_work_store_is_never_made_by_opening_it() {
     assert!(!data.path().join(FILE).exists());
 }
 
-const TABLES: [&str; 7] = [
+const TABLES: [&str; 10] = [
     "batches",
     "changes",
     "work_pools",
@@ -761,21 +761,24 @@ const TABLES: [&str; 7] = [
     "work_edges",
     "work_moves",
     "work_clears",
+    "work_wakes",
+    "work_late_posts",
+    "work_late",
 ];
 
-/// The columns of each table as `conn` holds them now.
+/// The columns of each table as `conn` holds them now, less a table no step has made yet.
 fn columns(conn: &Connection) -> Vec<(&'static str, String)> {
     TABLES
         .iter()
-        .map(|table| {
-            let names: String = conn
+        .filter_map(|table| {
+            let names: Option<String> = conn
                 .query_row(
                     "SELECT group_concat(name, ', ') FROM pragma_table_info(?1)",
                     [table],
                     |r| r.get(0),
                 )
                 .unwrap();
-            (*table, names)
+            Some((*table, names?))
         })
         .collect()
 }

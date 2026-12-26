@@ -25,7 +25,7 @@ enum As {
 
 const ME: As = As::Session("s1");
 
-fn home() -> Home {
+pub(super) fn home() -> Home {
     let h = Home::new();
     h.init();
     h.run(&["index"]);
@@ -36,11 +36,11 @@ fn data(h: &Home) -> PathBuf {
     h.home.path().join("data")
 }
 
-fn db(h: &Home) -> Connection {
+pub(super) fn db(h: &Home) -> Connection {
     Connection::open(data(h).join(brain_work::FILE)).unwrap()
 }
 
-fn held(h: &Home) -> usize {
+pub(super) fn held(h: &Home) -> usize {
     fs::read_dir(data(h).join("room-scheduled")).map_or(0, |dir| {
         dir.filter(|f| {
             f.as_ref()
@@ -78,7 +78,7 @@ fn work_as(h: &Home, who: As, args: &[&str]) -> String {
     String::from_utf8(out.stdout).unwrap()
 }
 
-fn work(h: &Home, args: &[&str]) -> String {
+pub(super) fn work(h: &Home, args: &[&str]) -> String {
     work_as(h, ME, args)
 }
 
@@ -93,9 +93,9 @@ fn refused(h: &Home, args: &[&str]) -> String {
 }
 
 /// The node and the batch a change printed.
-struct Wrote {
-    node: String,
-    batch: String,
+pub(super) struct Wrote {
+    pub(super) node: String,
+    pub(super) batch: String,
 }
 
 fn wrote(out: &str) -> Wrote {
@@ -120,7 +120,7 @@ fn change_as(h: &Home, who: As, verb: &str, node: &str, rest: &[&str]) -> Wrote 
     wrote(&work_as(h, who, &args))
 }
 
-fn change(h: &Home, verb: &str, node: &str, rest: &[&str]) -> Wrote {
+pub(super) fn change(h: &Home, verb: &str, node: &str, rest: &[&str]) -> Wrote {
     change_as(h, ME, verb, node, rest)
 }
 
@@ -144,7 +144,7 @@ fn add(h: &Home, title: &str, owner: &str) -> String {
 }
 
 /// A locked node of `owner`.
-fn step(h: &Home, title: &str, owner: &str) -> String {
+pub(super) fn step(h: &Home, title: &str, owner: &str) -> String {
     let node = add(h, title, owner);
     change(h, "lock", &node, &[]);
     node
@@ -173,7 +173,7 @@ fn blocked(h: &Home, title: &str, owner: &str, follow_up: &str) -> (String, Wrot
 }
 
 /// A step blocked on a decision `asked` owns, and that decision.
-fn waiting_on_decision(h: &Home, asked: &str) -> (String, String) {
+pub(super) fn waiting_on_decision(h: &Home, asked: &str) -> (String, String) {
     let decision = step(h, "which paper", asked);
     let node = step(h, "print the menu", "sam");
     change(h, "start", &node, &[]);
@@ -987,14 +987,56 @@ fn a_change_with_no_graph_to_store_it_in_fails_and_says_what_to_do() {
 }
 
 #[test]
-fn an_undo_that_blocks_a_node_again_says_nothing_will_ask() {
+fn an_undo_that_blocks_nodes_again_holds_a_post_for_each() {
     let h = home();
     let (node, _) = blocked(&h, "print the menu", "sam", SOON);
     let unblocked = change(&h, "unblock", &node, &[]);
-    let out = run_at(&h, ME, NOW, &["undo", &unblocked.batch]);
+    assert_eq!(held(&h), 0);
+    work(&h, &["undo", &unblocked.batch]);
+    assert_eq!(held(&h), 1);
+
+    // The node the undo names is the decision: the one it blocks again is another.
+    let (step, decision) = waiting_on_decision(&h, "noor");
+    let done = change(&h, "done", &decision, &[]);
+    assert_eq!(held(&h), 1);
+    let out = run_at(&h, ME, NOW, &["undo", &done.batch]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(String::from_utf8_lossy(&out.stderr), "");
+    assert_eq!(held(&h), 2);
+    assert!(!work(&h, &["show", &step]).contains("follow-up not scheduled"));
+    // It is that node's own post: it goes when the node does.
+    change(&h, "unblock", &step, &[]);
+    assert_eq!(held(&h), 1);
+}
+
+#[test]
+fn an_undo_past_the_time_to_ask_again_names_the_node() {
+    let h = home();
+    let (step, decision) = waiting_on_decision(&h, "noor");
+    let done = change(&h, "done", &decision, &[]);
+    let out = run_at(&h, ME, "2026-11-28T08:00:00Z", &["undo", &done.batch]);
     assert!(out.status.success(), "{out:?}");
     let said = String::from_utf8_lossy(&out.stderr);
     assert!(said.contains("follow-up not scheduled"), "{said}");
+    assert!(said.contains(&step), "{said}");
+    assert_eq!(held(&h), 0);
+}
+
+#[test]
+fn an_undo_in_another_vault_holds_no_post_and_says_why() {
+    let h = home();
+    let (step, decision) = waiting_on_decision(&h, "noor");
+    let done = change(&h, "done", &decision, &[]);
+    let path = h.vault.path().join(".brain");
+    let mark = fs::read_to_string(&path).unwrap();
+    let id = mark.split('"').nth(1).unwrap();
+    let other = mark.replace(id, "0194f000-0000-7000-8000-0000000000aa");
+    fs::write(&path, other).unwrap();
+    let out = run_at(&h, ME, NOW, &["undo", &done.batch]);
+    assert!(out.status.success(), "{out:?}");
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("it was blocked in another vault"), "{said}");
+    assert!(said.contains(&step), "{said}");
     assert_eq!(held(&h), 0);
 }
 
