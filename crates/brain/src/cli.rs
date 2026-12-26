@@ -45,6 +45,7 @@ use crate::setup::{self, SetupArgs};
 use crate::share;
 use crate::slips;
 use crate::usage;
+use crate::zernio;
 
 #[derive(Parser)]
 #[command(
@@ -216,6 +217,11 @@ enum Command {
     },
     /// Print a note, by id or by its path in the vault.
     Show { target: String },
+    /// Read a service you use on your own account, such as Zernio for your social posts.
+    Feed {
+        #[command(subcommand)]
+        from: FeedFrom,
+    },
     /// Copy another brain's notes into this vault.
     Import {
         #[command(subcommand)]
@@ -283,6 +289,28 @@ struct SearchArgs {
     /// Only the notes in the folder you chose to share.
     #[arg(long)]
     shared_only: bool,
+}
+
+#[derive(Subcommand)]
+enum FeedFrom {
+    /// Your Zernio account: which posts went out and how they did. Read only.
+    Zernio {
+        #[command(subcommand)]
+        action: ZernioAction,
+    },
+}
+
+#[derive(Subcommand)]
+enum ZernioAction {
+    /// Paste your Zernio key (read from standard input, never an argument), check it, and tick
+    /// which accounts brain reads. Again, it replaces the key and the choice.
+    Connect,
+    /// Write a week's posts and their numbers into a note under feeds/zernio/.
+    Pull {
+        /// A day in the week to read, as 2026-12-14: the last whole week unless given.
+        #[arg(long)]
+        week: Option<jiff::civil::Date>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -809,6 +837,12 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             Ok(())
         }
         Command::PluginRefresh => plugin::refresh(dirs),
+        Command::Feed {
+            from: FeedFrom::Zernio { action },
+        } => match action {
+            ZernioAction::Connect => zernio::run_connect(dirs),
+            ZernioAction::Pull { week } => zernio::run_pull(dirs, clock.as_ref(), week),
+        },
         Command::Import {
             from: ImportFrom::LearningLoop(args),
         } => import_learning_loop(dirs, clock.today(), args),
