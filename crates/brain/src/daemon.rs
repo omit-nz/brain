@@ -1,11 +1,12 @@
-//! `brain daemon`: the index's one writer. It holds the writer lock for as long as it runs,
-//! watches the vault and brings the index up to date after any change that can matter, so a
-//! saved note is searchable seconds later. `brain index` and `brain import` defer to it.
+//! `brain daemon`: the index's one writer. Once there is a config it holds the writer lock, also
+//! while it waits for a notes folder that is away; before setup it holds only its own. It watches
+//! the vault and brings the index up to date after any change that can matter, so a saved note is
+//! searchable seconds later. `brain index` and `brain import` defer to it.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
-use std::io;
+use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
@@ -15,6 +16,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, ensure};
 use brain::update;
+use brain::web::{self, Views};
 use brain_index::activity::Activity;
 use brain_index::coreml;
 use brain_index::infer::{InferHost, Limits};
@@ -102,6 +104,23 @@ pub fn summary(r: &Reindexed) -> String {
         r.removed,
         r.skipped.len()
     )
+}
+
+/// How often a daemon waiting for setup looks for a config.
+const CONFIG_EVERY: Duration = Duration::from_secs(2);
+/// Every read and write on the control endpoint, the client's and the daemon's; for the daemon,
+/// one client's whole message and answer.
+pub(crate) const CONTROL_TIMEOUT: Duration = Duration::from_secs(5);
+/// The largest control message the daemon reads. A longer one is refused from its length.
+const CONTROL_MAX: usize = 4 * 1024;
+
+/// What the daemon says of its views over the control endpoint: `None` with no daemon, or one
+/// older than the endpoint.
+pub fn views(dirs: &Dirs) -> Option<Views> {
+    let mut stream =
+        ipc::connect(&dirs.data, ipc::CONTROL, CONTROL_TIMEOUT, CONTROL_TIMEOUT).ok()?;
+    ipc::write_frame(&mut stream, br#"{"views":null}"#).ok()?;
+    web::read_answer(&ipc::read_frame(&mut stream).ok()?)
 }
 
 /// The milliseconds a test set `var` to, in a debug build only; release builds never read it.
@@ -514,6 +533,8 @@ fn update_self(dirs: &Dirs, clock: &dyn Clock, from_dir: Option<&Path>) -> Optio
 /// Runs the daemon until it installs a newer release, then runs that release in its place with
 /// the same arguments: the same process under launchd, and the same terminal elsewhere.
 pub fn run(dirs: &Dirs, clock: Arc<dyn Clock>, from_dir: Option<&Path>) -> anyhow::Result<()> {
+    // Private before anything is written in it: the lock, the endpoint, the store.
+    brain_platform::fs::create_dir_private(&dirs.data)?;
     // An update restarts the daemon, which is when an installed plugin learns the new release.
     if let Err(e) = plugin::refresh(dirs) {
         eprintln!(
@@ -521,8 +542,18 @@ pub fn run(dirs: &Dirs, clock: Arc<dyn Clock>, from_dir: Option<&Path>) -> anyho
             terminal(&format!("an editor plugin was not updated: {e:#}"))
         );
     }
+    // The daemon's own lock first: it is held while the daemon waits for setup, and for the
+    // writer's.
+    let daemon = wait_for(&dirs.data.join(brain_index::files::DAEMON_LOCK))?;
+    // Started once, so they outlive a change of notes folder and a missing drive.
+    // Only now: a launch file of a daemon still running is that daemon's.
+    web::clear_launch_files(&dirs.data);
+    let (host, control) = start_views(dirs, &clock);
     // A `brain init` over another folder ends one service and starts the next on that vault.
     let v = loop {
+        if let Some(v) = wait_for_config(dirs, &*clock, from_dir) {
+            break v;
+        }
         if let Some(v) = serve(dirs, &clock, from_dir)? {
             break v;
         }
@@ -530,8 +561,200 @@ pub fn run(dirs: &Dirs, clock: Arc<dyn Clock>, from_dir: Option<&Path>) -> anyho
     eprintln!("installed brain {v}; starting it");
     let exe = update::install_dir(&dirs.bin).join(update::exe_name());
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
-    Err(anyhow::Error::new(process::replace(&exe, &args))
-        .context(format!("starting {}", exe.display())))
+    let started = hand_over(host, control, daemon, || process::replace(&exe, &args));
+    Err(anyhow::Error::new(started).context(format!("starting {}", exe.display())))
+}
+
+/// Lets go of the host, the control endpoint and `daemon.lock`, in that order, then calls
+/// `start`: on Windows the next release runs as a child of this process, and anything still held
+/// would block it.
+fn hand_over<T>(
+    host: Option<web::Host>,
+    control: Option<Control>,
+    daemon: Lock,
+    start: impl FnOnce() -> T,
+) -> T {
+    drop(host);
+    drop(control);
+    // Last: a daemon waiting for it binds the endpoint next, which must find this one's gone.
+    drop(daemon);
+    start()
+}
+
+/// The lock at `path`, said to be waited for when another process holds it.
+fn wait_for(path: &Path) -> anyhow::Result<Lock> {
+    if let Some(lock) = Lock::try_acquire(path)? {
+        return Ok(lock);
+    }
+    eprintln!("waiting for another brain writer to finish");
+    Ok(Lock::acquire(path)?)
+}
+
+/// Returns once there is a config, or one that cannot be read, which `serve` says; or with the
+/// version of an update it installed meanwhile, looked for once a day as `serve` does. No
+/// `writer.lock` is held meanwhile, so a `brain setup` in a terminal builds the index itself, and a
+/// config it writes during an update is found by the release that update starts.
+fn wait_for_config(dirs: &Dirs, clock: &dyn Clock, from_dir: Option<&Path>) -> Option<String> {
+    let mut said = false;
+    let mut last_update: Option<Instant> = None;
+    while matches!(Config::find(dirs), Ok(None)) {
+        if !said {
+            eprintln!("waiting for setup: `brain setup` chooses your notes folder");
+            said = true;
+        }
+        if last_update.is_none_or(|t| t.elapsed() >= UPDATE_EVERY) {
+            last_update = Some(Instant::now());
+            if let Some(v) = update_self(dirs, clock, from_dir) {
+                return Some(v);
+            }
+        }
+        std::thread::sleep(CONFIG_EVERY);
+    }
+    None
+}
+
+/// The web host and the control endpoint. Neither stops the daemon: views are off, and why is
+/// logged and answered over the endpoint, or the endpoint is missing and that is logged.
+fn start_views(dirs: &Dirs, clock: &Arc<dyn Clock>) -> (Option<web::Host>, Option<Control>) {
+    // In this process alone, so every session ends with it.
+    let store = Arc::new(web::Store::new(Arc::clone(clock)));
+    let host = listen().and_then(|listener| {
+        web::serve(
+            listener,
+            web::table(&store),
+            web::sessions(&store),
+            web::Limits::default(),
+        )
+    });
+    let views = match &host {
+        Ok(host) => Views::On(host.port()),
+        Err(e) => {
+            let why = format!("the web host could not listen: {e}");
+            eprintln!("{}", terminal(&format!("views are off: {why}")));
+            Views::Off(why)
+        }
+    };
+    let launcher = web::Launcher {
+        views,
+        store,
+        data: dirs.data.clone(),
+    };
+    match Control::start(&dirs.data, launcher) {
+        Ok(control) => (host.ok(), Some(control)),
+        Err(e) => {
+            // Nobody could learn the web host's port, so it is stopped too: before that is said.
+            let stopped = if host.is_ok() {
+                "; the web host is stopped too"
+            } else {
+                ""
+            };
+            drop(host);
+            eprintln!(
+                "{}",
+                terminal(&format!("the control endpoint did not start: {e}{stopped}"))
+            );
+            (None, None)
+        }
+    }
+}
+
+fn listen() -> io::Result<std::net::TcpListener> {
+    if brain_platform::debug::var("BRAIN_TEST_NO_LISTEN").is_some() {
+        return Err(io::Error::other("a test asked for no listener"));
+    }
+    brain_platform::web::listen()
+}
+
+/// The control endpoint: the daemon binds it, and `brain::web` answers each message.
+struct Control {
+    data: PathBuf,
+    stop: Arc<AtomicBool>,
+    accepting: Option<JoinHandle<()>>,
+}
+
+impl Control {
+    fn start(data: &Path, launcher: web::Launcher) -> io::Result<Control> {
+        let server = ipc::Server::bind(data, ipc::CONTROL)?;
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopping = Arc::clone(&stop);
+        let accepting = std::thread::Builder::new()
+            .name("control".into())
+            .spawn(move || {
+                while !stopping.load(Ordering::SeqCst) {
+                    let Ok(mut stream) = server.accept() else {
+                        std::thread::sleep(Duration::from_millis(10));
+                        continue;
+                    };
+                    if stopping.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    // One client at a time, each held to one deadline for its message and answer,
+                    // so none keeps the endpoint.
+                    let deadline = Instant::now() + CONTROL_TIMEOUT;
+                    let _ = read_control(&mut stream, deadline).and_then(|asked| {
+                        stream.set_io_timeout(left(deadline)?)?;
+                        ipc::write_frame(&mut stream, &web::answer_control(&asked, &launcher))
+                    });
+                }
+                // The server is dropped here, which takes its socket away.
+            })?;
+        Ok(Control {
+            data: data.to_path_buf(),
+            stop,
+            accepting: Some(accepting),
+        })
+    }
+}
+
+/// What is left of `deadline`, or an error once it has passed.
+fn left(deadline: Instant) -> io::Result<Duration> {
+    let left = deadline.saturating_duration_since(Instant::now());
+    if left.is_zero() {
+        return Err(io::ErrorKind::TimedOut.into());
+    }
+    Ok(left)
+}
+
+/// One control message by `deadline`, refused from its length past `CONTROL_MAX`.
+fn read_control(stream: &mut ipc::Stream, deadline: Instant) -> io::Result<Vec<u8>> {
+    let mut len = [0u8; 4];
+    read_by(stream, &mut len, deadline)?;
+    let len = u32::from_le_bytes(len) as usize;
+    if len > CONTROL_MAX {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let mut message = vec![0u8; len];
+    read_by(stream, &mut message, deadline)?;
+    Ok(message)
+}
+
+fn read_by(stream: &mut ipc::Stream, buf: &mut [u8], deadline: Instant) -> io::Result<()> {
+    let mut got = 0;
+    while got < buf.len() {
+        stream.set_io_timeout(left(deadline)?)?;
+        match stream.read(&mut buf[got..]) {
+            Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+            Ok(n) => got += n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+impl Drop for Control {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(accepting) = self.accepting.take() {
+            // The loop waits for a client: be one until it has seen the stop. One that cannot be
+            // reached, its socket taken away, is let go: it holds nothing the next release needs,
+            // and its server, when it ends, removes only a published name that is still its own.
+            let wait = Duration::from_millis(100);
+            web::end_thread(accepting, "the control endpoint", web::THREAD_END, || {
+                let _ = ipc::connect(&self.data, ipc::CONTROL, wait, wait);
+            });
+        }
+    }
 }
 
 /// The daemon's work, holding the writer lock and the vault watcher, which it lets go of when it
@@ -541,15 +764,6 @@ fn serve(
     clock: &Arc<dyn Clock>,
     from_dir: Option<&Path>,
 ) -> anyhow::Result<Option<String>> {
-    let wait_for = |path: &Path| -> anyhow::Result<Lock> {
-        if let Some(lock) = Lock::try_acquire(path)? {
-            return Ok(lock);
-        }
-        eprintln!("waiting for another brain writer to finish");
-        Ok(Lock::acquire(path)?)
-    };
-    // The daemon's own first: it runs while it waits for the writer's.
-    let _daemon = wait_for(&dirs.data.join(brain_index::files::DAEMON_LOCK))?;
     let _lock = wait_for(&writer_lock(dirs))?;
     // A vault on a disk not yet mounted at login is waited for, not exited on, so launchd never
     // restarts the daemon into the same failure every few seconds.
@@ -622,7 +836,7 @@ fn serve(
             )
         }),
         _ => {
-            let _ = ipc::clear(&dirs.data);
+            let _ = ipc::clear(&dirs.data, ipc::INFER);
             None
         }
     };
@@ -2039,5 +2253,163 @@ mod tests {
         ] {
             assert_eq!(backstop(took, before), wait, "{took:?} after {before:?}");
         }
+    }
+
+    #[test]
+    fn an_update_lets_go_of_the_lock_and_the_port_before_the_new_release_starts() {
+        let dir = tempfile::tempdir().unwrap();
+        let dirs = Dirs::from_home(dir.path());
+        brain_platform::fs::create_dir_private(&dirs.data).unwrap();
+        let lock_path = dirs.data.join(brain_index::files::DAEMON_LOCK);
+        let lock = Lock::acquire(&lock_path).unwrap();
+        let (host, control) = start_views(
+            &dirs,
+            &(Arc::new(brain_platform::clock::SystemClock) as Arc<dyn Clock>),
+        );
+        let port = host.as_ref().unwrap().port();
+        assert_eq!(views(&dirs), Some(Views::On(port)));
+        let free = hand_over(host, control, lock, || {
+            (
+                !Lock::is_held(&lock_path),
+                !brains_page_at(port),
+                matches!(
+                    ipc::connect(&dirs.data, ipc::CONTROL, CONTROL_TIMEOUT, CONTROL_TIMEOUT),
+                    Err(ipc::ConnectError::NotFound)
+                ),
+            )
+        });
+        assert_eq!(
+            free,
+            (true, true, true),
+            "lock free, port refused, endpoint gone"
+        );
+    }
+
+    /// Whether brain's page is served at `port`. Another process may be given a port once it is
+    /// let go, so only brain's own page counts.
+    fn brains_page_at(port: u16) -> bool {
+        use std::io::Write as _;
+        let Ok(mut stream) = std::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port))
+        else {
+            return false;
+        };
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+        let asked = format!("GET /status HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+        let mut page = Vec::new();
+        let _ = stream
+            .write_all(asked.as_bytes())
+            .and_then(|()| stream.read_to_end(&mut page));
+        String::from_utf8_lossy(&page).contains("brain is running on this computer")
+    }
+
+    /// A data folder whose views and control endpoint are started.
+    fn started() -> (tempfile::TempDir, Dirs, Option<web::Host>, Option<Control>) {
+        let dir = tempfile::tempdir().unwrap();
+        let dirs = Dirs::from_home(dir.path());
+        brain_platform::fs::create_dir_private(&dirs.data).unwrap();
+        let (host, control) = start_views(
+            &dirs,
+            &(Arc::new(brain_platform::clock::SystemClock) as Arc<dyn Clock>),
+        );
+        assert!(host.is_some() && control.is_some());
+        (dir, dirs, host, control)
+    }
+
+    /// The views, asked again until answered or `within` has gone.
+    fn answered_within(dirs: &Dirs, within: Duration) -> Option<Views> {
+        let started = Instant::now();
+        while started.elapsed() < within {
+            if let Some(views) = views(dirs) {
+                return Some(views);
+            }
+        }
+        None
+    }
+
+    /// Whether `hand_over` calls its starter within `within`, run on a thread of its own.
+    fn hands_over_within(
+        dirs: &Dirs,
+        host: Option<web::Host>,
+        control: Option<Control>,
+        within: Duration,
+    ) -> bool {
+        let lock = Lock::acquire(&dirs.data.join(brain_index::files::DAEMON_LOCK)).unwrap();
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || hand_over(host, control, lock, move || tx.send(()).unwrap()));
+        rx.recv_timeout(within).is_ok()
+    }
+
+    #[test]
+    fn a_silent_control_client_holds_up_neither_the_next_nor_an_update() {
+        let (_dir, dirs, host, control) = started();
+        let wait = Duration::from_secs(5);
+        let _silent = ipc::connect(&dirs.data, ipc::CONTROL, wait, wait).unwrap();
+        let port = host.as_ref().unwrap().port();
+        assert_eq!(
+            answered_within(&dirs, Duration::from_secs(15)),
+            Some(Views::On(port))
+        );
+        let _another = ipc::connect(&dirs.data, ipc::CONTROL, wait, wait).unwrap();
+        assert!(hands_over_within(
+            &dirs,
+            host,
+            control,
+            Duration::from_secs(15)
+        ));
+    }
+
+    #[test]
+    fn a_dripping_control_client_is_cut_off() {
+        use std::io::Write as _;
+        let (_dir, dirs, _host, _control) = started();
+        let wait = Duration::from_secs(5);
+        let mut drip = ipc::connect(&dirs.data, ipc::CONTROL, wait, wait).unwrap();
+        drip.write_all(&(CONTROL_MAX as u32).to_le_bytes()).unwrap();
+        std::thread::spawn(move || {
+            for _ in 0..20 {
+                if drip.write_all(b" ").is_err() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_secs(1));
+            }
+        });
+        assert!(answered_within(&dirs, Duration::from_secs(10)).is_some());
+    }
+
+    #[test]
+    fn a_control_message_past_its_cap_is_refused_from_its_length() {
+        use std::io::Write as _;
+        let (_dir, dirs, _host, _control) = started();
+        let wait = Duration::from_secs(2);
+        let mut asker = ipc::connect(&dirs.data, ipc::CONTROL, wait, wait).unwrap();
+        asker
+            .write_all(&(CONTROL_MAX as u32 + 1).to_le_bytes())
+            .unwrap();
+        let mut byte = [0u8; 1];
+        let read = asker.read(&mut byte);
+        assert!(
+            matches!(&read, Ok(0))
+                || read
+                    .as_ref()
+                    .is_err_and(|e| e.kind() == io::ErrorKind::ConnectionReset),
+            "{read:?}"
+        );
+    }
+
+    #[test]
+    fn an_update_goes_on_when_the_endpoint_is_gone() {
+        let (_dir, dirs, host, control) = started();
+        let socket = dirs.data.join("control.sock");
+        // A pipe has no file to take away; where the endpoint is a socket, its file goes.
+        if !socket.exists() {
+            return;
+        }
+        brain_platform::fs::remove(&socket).unwrap();
+        assert!(hands_over_within(
+            &dirs,
+            host,
+            control,
+            Duration::from_secs(15)
+        ));
     }
 }
