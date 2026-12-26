@@ -172,7 +172,11 @@ impl Launchctl {
         if !path.try_exists()? {
             return Ok(LoginItem::Absent);
         }
-        if self.anothers()? {
+        // Without a `BRAIN_HOME` a `start` may take the item back, but removal leaves one
+        // written for another brain.
+        let theirs = self.anothers()?
+            || (self.brain_home.is_none() && std::fs::read_to_string(&path)?.contains(HOME_KEY));
+        if theirs {
             return Ok(LoginItem::Anothers);
         }
         let service = format!("{}/{LABEL}", domain()?);

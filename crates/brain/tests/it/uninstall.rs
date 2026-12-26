@@ -301,16 +301,6 @@ mod mac {
     }
 
     #[test]
-    fn an_unreadable_config_says_a_key_may_be_kept() {
-        let s = Installed::new();
-        put(&s.h.home.path().join("config/config.toml"), "not toml");
-        let out = s.uninstall("y\n");
-        assert_eq!(out.status.code(), Some(1), "{}", said(&out));
-        assert!(said(&out).contains("nz.omit.brain.feed"), "{}", said(&out));
-        assert!(s.exe().exists());
-    }
-
-    #[test]
     fn a_linked_profile_stays_a_link() {
         let s = Installed::new();
         let real = s.h.user.path().join("dotfiles/zprofile");
@@ -399,6 +389,89 @@ mod mac {
             calls.len() == 1 && calls[0].starts_with("print "),
             "{calls:?}"
         );
+    }
+
+    #[test]
+    fn a_late_failure_keeps_the_program_so_it_can_run_again() {
+        let s = Installed::new();
+        let mode = |m| fs::set_permissions(s.profile(), fs::Permissions::from_mode(m)).unwrap();
+        mode(0o000);
+        let out = s.uninstall("y\n");
+        assert_eq!(out.status.code(), Some(1), "{}", said(&out));
+        assert!(
+            said(&out).contains("Not done: ~/.zprofile"),
+            "{}",
+            said(&out)
+        );
+        let exe = s.exe().display().to_string();
+        assert!(said(&out).contains(&exe), "{}", said(&out));
+        assert!(s.exe().exists());
+
+        mode(0o644);
+        let again = s.uninstall("y\n");
+        assert!(again.status.success(), "{}", said(&again));
+        assert!(!s.exe().exists());
+    }
+
+    #[test]
+    fn a_server_added_by_name_is_ours() {
+        let s = Installed::new();
+        symlink(s.exe(), s.tools.path().join("brain")).unwrap();
+        s.tool("claude", Path::new("brain"), "");
+        let out = s.uninstall("y\n");
+        assert!(out.status.success(), "{}", said(&out));
+        assert!(
+            s.calls("claude")
+                .contains("mcp remove --scope user brain\n")
+        );
+    }
+
+    #[test]
+    fn a_server_for_the_home_folder_alone_is_not_done() {
+        let s = Installed::new();
+        let local = "'mcp get') echo '  Scope: Local config'; echo '  Command: x' ;;";
+        s.tool("claude", &s.exe(), local);
+        let out = s.uninstall("y\n");
+        assert_eq!(out.status.code(), Some(1), "{}", said(&out));
+        assert!(said(&out).contains("home folder alone"), "{}", said(&out));
+        assert!(!s.calls("claude").contains("mcp remove"));
+        assert!(s.exe().exists());
+    }
+
+    /// A brain run with no `BRAIN_HOME`, against an item written for one that has it.
+    #[test]
+    fn the_default_brain_leaves_another_brains_login_item() {
+        let s = Installed::new();
+        s.login_item(Path::new("/another/brain"));
+        let launchctl = brain_platform::service::Launchctl {
+            program: s.launchctl.path(),
+            home: s.h.user.path().to_path_buf(),
+            brain_home: None,
+        };
+        let found = launchctl.uninstall().unwrap();
+        assert!(matches!(
+            found,
+            brain_platform::service::LoginItem::Anothers
+        ));
+        assert!(s.plist().exists() && s.launchctl.calls().is_empty());
+    }
+
+    #[test]
+    fn a_bootout_that_fails_leaves_the_login_item() {
+        let s = Installed::new();
+        fs::write(
+            s.launchctl.path(),
+            "#!/bin/sh\n[ \"$1\" != bootout ] || exit 1\n",
+        )
+        .unwrap();
+        let out = s.uninstall("y\n");
+        assert_eq!(out.status.code(), Some(1), "{}", said(&out));
+        assert!(
+            said(&out).contains("Not done: the login item"),
+            "{}",
+            said(&out)
+        );
+        assert!(s.plist().exists() && s.exe().exists());
     }
 
     #[test]

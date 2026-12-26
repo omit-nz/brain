@@ -3,7 +3,7 @@
 //! and the rest still run, but brain itself stays, so that it can be run again.
 
 use std::io::{BufRead, ErrorKind, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
 
 use anyhow::Context;
@@ -46,14 +46,17 @@ pub fn run(dirs: &Dirs) -> anyhow::Result<()> {
     step(stopped(dirs));
     step(claude(dirs, &home));
     step(codex(dirs, &home));
-    // brain goes last, and only once nothing above needs it run again.
+    // brain goes last, and only once nothing above needs it run again; its program files last
+    // of all, so a step that fails here leaves them to run.
     let kept = step(feed(config, &SystemSecrets(dirs)))
-        || step(programs(dirs))
+        || step(recorder(dirs))
         || step(link(dirs, &home))
-        || step(path_line(&home));
+        || step(path_line(&home))
+        || step(programs(dirs));
     anyhow::ensure!(
         !kept,
-        "some of brain is still here; deal with the lines that start with Not done, then run brain uninstall again"
+        "some of brain is still here; deal with the lines that start with Not done, then run `\"{}\" uninstall` again",
+        installed(dirs).display()
     );
     Ok(())
 }
@@ -128,7 +131,9 @@ fn stopped(dirs: &Dirs) -> anyhow::Result<()> {
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
-    anyhow::bail!("brain's daemon is still running; stop `brain daemon` where it runs")
+    anyhow::bail!(
+        "brain's daemon is still running; run `brain stop`, or stop `brain daemon` where it runs"
+    )
 }
 
 /// Whose the `brain` MCP server of an AI tool is.
@@ -166,6 +171,25 @@ fn worked(program: &str, args: &[&str], home: &Path) -> anyhow::Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+fn installed(dirs: &Dirs) -> PathBuf {
+    update::install_dir(&dirs.bin).join(update::exe_name())
+}
+
+/// A command as a shell would find it: a bare name is looked up on PATH.
+fn found(command: &Path) -> PathBuf {
+    let on_path = || {
+        std::env::split_paths(&std::env::var_os("PATH")?)
+            .map(|folder| folder.join(command))
+            .find(|path| path.is_file())
+    };
+    match command.parent() {
+        Some(parent) if parent.as_os_str().is_empty() => {
+            on_path().unwrap_or_else(|| command.to_path_buf())
+        }
+        _ => command.to_path_buf(),
+    }
+}
+
 /// Ours is the one whose command is this install's binary.
 fn server(program: &str, dirs: &Dirs, home: &Path) -> anyhow::Result<Server> {
     let Some(out) = tool(program, &["mcp", "get", "brain"], home)? else {
@@ -181,14 +205,22 @@ fn server(program: &str, dirs: &Dirs, home: &Path) -> anyhow::Result<Server> {
         );
         return Ok(Server::Absent);
     }
-    let exe = update::install_dir(&dirs.bin).join(update::exe_name());
-    let ours = said.lines().any(|line| {
-        line.trim().split_once(':').is_some_and(|(key, value)| {
-            // Resolved, so a server added by hand through ~/.local/bin/brain is ours too.
-            key.eq_ignore_ascii_case("command")
-                && resolved(Path::new(value.trim())) == resolved(&exe)
+    let exe = installed(dirs);
+    let value = |name: &str| {
+        said.lines().find_map(|line| {
+            let (key, value) = line.trim().split_once(':')?;
+            key.eq_ignore_ascii_case(name).then(|| value.trim())
         })
-    });
+    };
+    // Resolved, so a server added by hand through ~/.local/bin/brain is ours too.
+    let ours = value("command")
+        .is_some_and(|command| resolved(&found(Path::new(command))) == resolved(&exe));
+    // One set for the home folder alone answers ahead of the one `brain connect` added, so
+    // removing that one could take another brain's.
+    anyhow::ensure!(
+        !value("scope").is_some_and(|s| s.starts_with("Local") || s.starts_with("Project")),
+        "{program} has a brain server set for your home folder alone; run `{program} mcp remove brain` there first"
+    );
     Ok(if ours { Server::Ours } else { Server::Theirs })
 }
 
@@ -271,12 +303,11 @@ fn codex(dirs: &Dirs, home: &Path) -> anyhow::Result<()> {
 
 /// Only `feed zernio connect` keeps a secret, and it saves the accounts ticked.
 fn feed(config: anyhow::Result<Option<Config>>, secrets: &dyn Secrets) -> anyhow::Result<()> {
-    let config = config.context(
-        "a Zernio key may be kept; delete the nz.omit.brain.feed item in Keychain Access",
-    )?;
     match config {
-        Some(c) if !c.feed.zernio.accounts.is_empty() => feed_key(secrets),
-        _ => Ok(()),
+        Ok(Some(c)) if !c.feed.zernio.accounts.is_empty() => feed_key(secrets),
+        // A config that cannot be read may have had an account, so the key is looked for.
+        Err(_) => feed_key(secrets),
+        Ok(_) => Ok(()),
     }
 }
 
@@ -341,20 +372,27 @@ fn path_line(home: &Path) -> anyhow::Result<()> {
     edit().context("~/.zprofile; delete the line that ends in \"# added by brain.pkg\"")
 }
 
-/// The release folders, and the call recorder's program; its notes beside it are records.
-fn programs(dirs: &Dirs) -> anyhow::Result<()> {
+/// The call recorder's program; its notes beside it are records. Refuses first where the release
+/// folders cannot go, before the link and the PATH line that lead to them do.
+fn recorder(dirs: &Dirs) -> anyhow::Result<()> {
     // Removing a link would leave the releases where they are.
     anyhow::ensure!(
         !is_link(&dirs.bin),
-        "{} is a link; delete the folder it points to and then the link",
+        "{0} is a link; move the program folder it points to back to {0}, in place of the link",
         dirs.bin.display()
     );
-    let recorder = extension::home(dirs, meetings::NAME).join("brain-meet");
-    for path in [dirs.bin.clone(), recorder] {
-        if path.symlink_metadata().is_ok() {
-            remove_any(&path).with_context(|| format!("delete {} yourself", path.display()))?;
-            say(&format!("Removed {}.", path.display()));
-        }
+    delete(&extension::home(dirs, meetings::NAME).join("brain-meet"))
+}
+
+/// The release folders.
+fn programs(dirs: &Dirs) -> anyhow::Result<()> {
+    delete(&dirs.bin)
+}
+
+fn delete(path: &Path) -> anyhow::Result<()> {
+    if path.symlink_metadata().is_ok() {
+        remove_any(path).with_context(|| format!("delete {} yourself", path.display()))?;
+        say(&format!("Removed {}.", path.display()));
     }
     Ok(())
 }
@@ -394,6 +432,12 @@ mod tests {
         feed(config(&["one"]), &kept).unwrap();
         assert!(!kept.0.get());
         feed(config(&["one"]), &kept).unwrap();
+        kept.0.set(true);
+        feed(Err(anyhow::anyhow!("not toml")), &kept).unwrap();
+        assert!(
+            !kept.0.get(),
+            "an unreadable config may have had an account"
+        );
     }
 
     #[test]
