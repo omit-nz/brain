@@ -519,14 +519,16 @@ fn ci_compiles_from_a_cache_only_main_writes() {
     let workflow = fs::read_to_string(root().join(".github/workflows/ci.yml")).unwrap();
     assert_eq!(compiles_from_the_cache(&workflow), Ok(()));
     let save = "save-if: ${{ github.ref == 'refs/heads/main' }}\n";
-    let cache = "- uses: Swatinem/rust-cache@";
+    let cache = "uses: Swatinem/rust-cache@";
+    let wasm_cache = "- uses: Swatinem/rust-cache@";
     let toolchain = "run: rustup show active-toolchain || rustup toolchain install\n";
     let missed: Vec<&str> = [
         ("main never runs", "branches: [main]", "branches: [trunk]"),
-        ("no cache", "uses: Swatinem/rust-cache@", "uses: someone/else@"),
+        ("no cache", cache, "uses: someone/else@"),
         ("a branch saves", save, "save-if: true\n"),
         ("another input", save, "save-if: ${{ github.ref == 'refs/heads/main' }}\n          lookup-only: true\n"),
-        ("a skipped step", cache, "- if: false\n        uses: Swatinem/rust-cache@"),
+        ("a skipped step", cache, "if: false\n        uses: Swatinem/rust-cache@"),
+        ("a skipped step in wasm", wasm_cache, "- if: false\n        uses: Swatinem/rust-cache@"),
         ("a skipped job", "  wasm:\n", "  wasm:\n    if: github.event_name == 'pull_request'\n"),
         ("a second cache", "  scripts:\n    runs-on: ubuntu-24.04\n    steps:\n", "  scripts:\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: swatinem/Rust-Cache@v2\n"),
         ("an uncached job", "  repo:\n", "  extra:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: cargo build\n  repo:\n"),
@@ -1447,8 +1449,8 @@ fn only_main_rs_names_cargo_bin() {
     assert_eq!(names(&stray), ["crates/brain/tests/it/x.rs"]);
 }
 
-/// No test runs the tools of whoever runs it: the helper that starts brain points each at a
-/// name that is not there.
+/// No test runs the tools of whoever runs it, or opens a window on their screen: the helper that
+/// starts brain points each at a name that is not there, and sets no window to stand in.
 #[test]
 fn confined_isolates_external_binaries() {
     let main = fs::read_to_string(root().join("crates/brain/tests/it/main.rs")).unwrap();
@@ -1458,6 +1460,7 @@ fn confined_isolates_external_binaries() {
         "BRAIN_LAUNCHCTL",
         "BRAIN_OPEN",
         "BRAIN_AGY",
+        "BRAIN_TEST_DIALOG",
         "BRAIN_OSASCRIPT",
     ] {
         assert!(body.contains(&format!("\"{var}\"")), "{var}");
@@ -1870,9 +1873,22 @@ fn stages_the_model_before_the_tests(workflow: &str) -> Result<(), String> {
     let tested = steps
         .iter()
         .position(|s| {
-            s["run"]
-                .as_str()
-                .is_some_and(|r| r.contains("cargo nextest run") || r.contains("cargo test"))
+            // A command with --no-run builds the tests and runs none. It says so for itself alone, not
+            // for another on its line, nor from a comment. A # opens one at the start of a line or
+            // after white space.
+            s["run"].as_str().is_some_and(|r| {
+                r.lines()
+                    .map(|l| {
+                        l.match_indices('#')
+                            .find(|&(i, _)| i == 0 || l[..i].ends_with(char::is_whitespace))
+                            .map_or(l, |(i, _)| &l[..i])
+                    })
+                    .flat_map(|l| l.split(['&', '|', ';']))
+                    .any(|c| {
+                        (c.contains("cargo nextest run") || c.contains("cargo test"))
+                            && !c.contains("--no-run")
+                    })
+            })
         })
         .ok_or("the test job runs no tests")?;
     if restored < staged && staged < tested {
@@ -1899,8 +1915,10 @@ fn the_test_job_stages_the_model_before_the_tests() {
         assert!(stages_the_model_before_the_tests(&planted).is_err());
     }
     let late = workflow.replace(&step, "        run: true\n").replace(
-        "      - run: cargo test --doc --workspace --locked\n",
-        &format!("      - run: {FETCH_MODELS}\n"),
+        "        run: cargo test --doc --workspace --locked\n",
+        &format!(
+            "        run: cargo test --doc --workspace --locked\n      - run: {FETCH_MODELS}\n"
+        ),
     );
     assert!(late.contains(FETCH_MODELS), "nothing to plant on");
     assert!(stages_the_model_before_the_tests(&late).is_err());
@@ -1920,6 +1938,33 @@ fn the_test_job_stages_the_model_before_the_tests() {
         1,
     );
     assert!(stages_the_model_before_the_tests(&tested_first).is_err());
+    let built_first = workflow.replacen(
+        toolchain,
+        &format!("      - run: cargo nextest run --locked --no-run\n{toolchain}"),
+        1,
+    );
+    assert_eq!(stages_the_model_before_the_tests(&built_first), Ok(()));
+    for run in ["# cargo test", "true # then cargo test"] {
+        let step = format!("      - run: |\n          {run}\n{toolchain}");
+        let commented = workflow.replacen(toolchain, &step, 1);
+        assert_eq!(
+            stages_the_model_before_the_tests(&commented),
+            Ok(()),
+            "{run} was read as a command"
+        );
+    }
+    for run in [
+        "cargo nextest run --no-run && cargo test --workspace",
+        "cargo test --workspace; cargo nextest run --no-run",
+        "cargo test --workspace # not --no-run",
+    ] {
+        let step = format!("      - run: |\n          {run}\n{toolchain}");
+        let tested_first = workflow.replacen(toolchain, &step, 1);
+        assert!(
+            stages_the_model_before_the_tests(&tested_first).is_err(),
+            "{run} passed"
+        );
+    }
 }
 
 /// A saved cache is never saved again under its key, so the key is made from the files that pin
