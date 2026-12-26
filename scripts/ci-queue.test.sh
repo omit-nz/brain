@@ -172,14 +172,15 @@ if [ "$(grep -v '^ *#' "$ci" | grep -c 'proved=')" != 2 ]; then
   echo "something else answers for the queue" >&2
   exit 1
 fi
-# Each line of the job's steps as its step's condition, $sep and the line, a blank line before each step.
+# steps_of <job>: each line of the job's steps as its step's condition, $sep and the line, a blank line before each step.
 # $sep is a control character that no YAML line can hold, so neither side can hold it.
 # The next key of the job ends them.
 # The key may be quoted or spaced, and a condition that goes on over more lines is read whole. A step
 # whose keys are written any other way (a flow mapping, an anchor, an escape) is marked, to be refused.
 # An id below the step's own keys, an action's input or a script's line, is no step's id: marked as within.
 sep=$'\037'
-steps=$(section jobs test | awk -v sep="$sep" '
+steps_of() {
+  section jobs "$1" | awk -v sep="$sep" '
   function close_step(  i) {
     if (n) print ""
     for (i = 1; i <= n; i++) print cond sep lines[i]
@@ -205,21 +206,27 @@ steps=$(section jobs test | awk -v sep="$sep" '
     } else if (in_if) cond = cond " " text
     else lines[++n] = text
   }
-  END {close_step()}')
-if grep -F "${sep}unread: " <<<"$steps" >&2; then
-  echo "a step of the test job has a key this check does not read" >&2
-  exit 1
-fi
+  END {close_step()}'
+}
 # An id is written plainly, and the two the conditions read are one step's each: the one that asks the
-# queue and the compile cache.
-ids=$(awk -v sep="$sep" '{text = substr($0, index($0, sep) + 1)} text ~ /^["\047]?id["\047]? *:/ {print text}' <<<"$steps")
-if grep -vxE 'id: [a-z][a-z0-9_-]*' <<<"$ids" >&2 ||
-  [ "$(grep -cxF 'id: queue' <<<"$ids")" != 1 ] || [ "$(grep -cxF 'id: rust' <<<"$ids")" != 1 ]; then
-  echo "a step id is not plain, or queue or rust is not one step's id" >&2
-  exit 1
-fi
-[[ "$test_job" == *$'\n      - id: rust\n        uses: Swatinem/rust-cache@'* ]] \
-  || { echo "the compile cache does not answer as rust" >&2; exit 1; }
+# queue and the compile cache. GitHub reads steps.queue without case, so a plain id has no capitals, and
+# one that YAML reads as no text is refused. linux-build answers for the shards by the same two ids.
+for job in test linux-build; do
+  steps=$(steps_of "$job")
+  if grep -F "${sep}unread: " <<<"$steps" >&2; then
+    echo "a step of $job has a key this check does not read" >&2
+    exit 1
+  fi
+  ids=$(awk -v sep="$sep" '{text = substr($0, index($0, sep) + 1)} text ~ /^["\047]?id["\047]? *:/ {print text}' <<<"$steps")
+  if grep -vxE 'id: [a-z][a-z0-9_-]*' <<<"$ids" >&2 || grep -xE 'id: (true|false|null)' <<<"$ids" >&2 ||
+    [ "$(grep -cxF 'id: queue' <<<"$ids")" != 1 ] || [ "$(grep -cxF 'id: rust' <<<"$ids")" != 1 ]; then
+    echo "a step id of $job is not plain, or queue or rust is not one step's id" >&2
+    exit 1
+  fi
+  [[ "$(section jobs "$job" | grep -v '^ *$')" == *$'\n      - id: rust\n        uses: Swatinem/rust-cache@'* ]] \
+    || { echo "the compile cache of $job does not answer as rust" >&2; exit 1; }
+done
+steps=$(steps_of test)
 # A reused run may build no brain, so a step that reads one is left out with the tests or comes after a
 # build that runs wherever it does: the package's own build is for the macOS entry alone.
 unbuilt=$(awk -v sep="$sep" '
@@ -233,7 +240,7 @@ unbuilt=$(awk -v sep="$sep" '
 expected=$(cat <<'ROWS'
 github.event_name == 'push' => id: queue
 steps.queue.outputs.proved != 'true' || steps.rust.outputs.cache-hit != 'true' => name: cargo-nextest
-steps.queue.outputs.proved != 'true' => name: ONNX Runtime
+matrix.os != 'LINUX' && steps.queue.outputs.proved != 'true' => name: ONNX Runtime
 matrix.os == 'windows-2025' => name: Temporary files on D
 matrix.os == 'windows-2025' => name: Perl for OpenSSL
 steps.queue.outputs.proved == 'true' && steps.rust.outputs.cache-hit != 'true' && matrix.os != 'ubuntu-24.04' => name: What the compile cache lacks
@@ -248,7 +255,7 @@ matrix.os == 'ubuntu-24.04' && steps.queue.outputs.proved != 'true' => name: Scr
 matrix.os == 'ubuntu-24.04' && steps.queue.outputs.proved != 'true' => cargo nextest run -p brain-platform --locked -E "test(/^screen_/)"
 matrix.os == 'ubuntu-24.04' && steps.queue.outputs.proved != 'true' => name: Screen tests under headless GNOME
 matrix.os == 'ubuntu-24.04' && steps.queue.outputs.proved != 'true' => cargo nextest run -p brain-platform --locked -E "test(/^screen_/)"
-matrix.os != 'ubuntu-24.04' && steps.queue.outputs.proved != 'true' => run: cargo nextest run -p brain --locked --features team-sync ${{ github.event_name == 'pull_request' && matrix.os != 'ubuntu-24.04' && '-E "test(#sync*)"' || '' }}
+matrix.os != 'ubuntu-24.04' && steps.queue.outputs.proved != 'true' => run: cargo nextest run -p brain --locked --features team-sync ${{ github.event_name == 'pull_request' && '-E "test(#sync*)"' || '' }}
 matrix.os == 'ubuntu-24.04' && steps.queue.outputs.proved != 'true' => run: cargo build -p brain --locked --features team-sync
 matrix.os != 'windows-2025' && steps.queue.outputs.proved != 'true' => run: python3 -I scripts/slips-replay.test.py target/debug/brain
 steps.queue.outputs.proved != 'true' => run: cargo test --doc --workspace --locked
@@ -260,6 +267,8 @@ matrix.os == 'macos-15' => name: Build, check and install brain.pkg
 matrix.os == 'macos-15' => run: bash scripts/sign-macos.test.sh
 ROWS
 )
+# brain-repo-rules reads a version beside the runtime's name as a pin of it, so that row names Linux in a word.
+expected=${expected/LINUX/ubuntu-24.04}
 found=$(awk -v sep="$sep" '
   /^$/ {first=1; next}
   {conditioned = index($0, sep) > 1; sub(sep, " => ")}
@@ -303,7 +312,7 @@ grep -q 'os: \[macos-15, ubuntu-24.04, windows-2025\]' "$ci" || { echo "the test
 # holds the tests to the name it filters by, and holds Linux's two passes, which linux-build and the shards
 # run, to be whole wherever they run. A reused run's build of that pass leaves nothing out either.
 # shellcheck disable=SC2016
-team_sync='        run: cargo nextest run -p brain --locked --features team-sync ${{ github.event_name == '"'pull_request'"' && matrix.os != '"'ubuntu-24.04'"' && '"'-E \"test(#sync*)\"'"' || '"''"' }}'
+team_sync='        run: cargo nextest run -p brain --locked --features team-sync ${{ github.event_name == '"'pull_request'"' && '"'-E \"test(#sync*)\"'"' || '"''"' }}'
 [ "$(section jobs test | grep -F 'cargo nextest run -p brain ')" = "          cargo nextest run -p brain --locked --features team-sync --no-run
 $team_sync" ] \
   || { echo "the team sync pass is not whole in the queue and on main" >&2; exit 1; }
@@ -513,6 +522,8 @@ if [ -z "${CI_YML:-}" ]; then
 &/' \
     '/^      - name: ONNX Runtime$/{n;d;}' \
     "/^      - name: ONNX Runtime\$/{n;s/!= 'true'/== 'true'/;}" \
+    "/^      - name: ONNX Runtime\$/{n;s/matrix.os != [^ ]* \&\& //;}" \
+    "/^      - name: ONNX Runtime\$/{n;s/matrix.os != [^ ]*/matrix.os == 'macos-15'/;}" \
     '/^      - name: cargo-nextest$/{n;d;}' \
     "/^      - name: cargo-nextest\$/{n;s/ || .*//;}" \
     's/^      - id: rust$/      - name: Compile cache/' \
@@ -521,7 +532,7 @@ if [ -z "${CI_YML:-}" ]; then
         name: cargo-nextest/' \
     "/team-sync /s/event_name == 'pull_request'/event_name != 'push'/" \
     "/team-sync /s/event_name == 'pull_request' \&\& //" \
-    "/team-sync /s/matrix.os != 'ubuntu-24.04' \&\& //" \
+    "/team-sync /s/event_name == 'pull_request' \&\& /&matrix.os != 'windows-2025' \&\& /" \
     '/team-sync /s/#sync\*/#none*/' \
     's/^        run: cargo nextest run --workspace --locked$/& -E "test(#sync*)"/' \
     "s/^        run: cargo nextest run --workspace --locked\$/&\\
@@ -571,6 +582,21 @@ if [ -z "${CI_YML:-}" ]; then
       exit 1
     fi
   done
+  # An id of linux-build is held as one of the test job is. Each of these is refused by the id checks alone,
+  # and one by the check of a step's keys.
+  # shellcheck disable=SC2016  # sed programs naming the workflow's own $RUNNER_TEMP
+  for id in 'id: Queue' 'id: Rust' 'id: queue' '"id": rust' 'id: [queue]' 'id: 1' 'id: true' 'id:' \
+    '"\\x69d": queue'; do
+    sed '/^  linux-build:$/,/^  linux-shard:$/s/^      - run: mkdir -p "$RUNNER_TEMP\/tests"$/      - '"$id"'\
+        run: "true"\
+&/' "$ci" >"$planted"
+    ! cmp -s "$ci" "$planted" || { echo "nothing to plant an id of linux-build on" >&2; exit 1; }
+    if refusal=$(CI_YML="$planted" bash scripts/ci-queue.test.sh 2>&1) ||
+      ! grep -qE '^a step( id)? of linux-build (is not plain|has a key)' <<<"$refusal"; then
+      echo "linux-build may have a step with $id: $refusal" >&2
+      exit 1
+    fi
+  done
   # A condition that holds an arrow itself hides no id: the id check is what refuses this one.
   # shellcheck disable=SC2016  # a sed program naming the workflow's own $GITHUB_OUTPUT
   sed 's/^      - run: cargo fmt --all --check$/      - if: github.actor != '"'"' => '"'"'\
@@ -579,7 +605,7 @@ if [ -z "${CI_YML:-}" ]; then
 &/' "$ci" >"$planted"
   ! cmp -s "$ci" "$planted" || { echo "nothing to plant a hidden id on" >&2; exit 1; }
   if refusal=$(CI_YML="$planted" bash scripts/ci-queue.test.sh 2>&1) ||
-    ! grep -qxF "a step id is not plain, or queue or rust is not one step's id" <<<"$refusal"; then
+    ! grep -qxF "a step id of test is not plain, or queue or rust is not one step's id" <<<"$refusal"; then
     echo "the id check misses a second id behind an arrow in its condition: $refusal" >&2
     exit 1
   fi

@@ -440,12 +440,54 @@ fn times(step: &Yaml, wanted: &[&str]) -> usize {
         .sum()
 }
 
-/// A run of tests another job built compiles nothing, and reads bge-small as it runs.
-const PREBUILT: [&str; 4] = ["cargo-nextest", "nextest", "run", "--archive-file"];
+/// The words after each `<cargo> nextest` in a step's script, up to the end of that command. A command
+/// goes on over a line that ends in a backslash, and comments are left out.
+fn nextest_calls(step: &Yaml, cargo: &str) -> Vec<Vec<String>> {
+    let script: String = step["run"]
+        .as_str()
+        .unwrap_or_default()
+        .lines()
+        .filter(|line| !line.trim_start().starts_with('#'))
+        .map(|line| match line.strip_suffix('\\') {
+            Some(goes_on) => format!("{goes_on} "),
+            None => format!("{line}\n"),
+        })
+        .collect();
+    let mut calls = Vec::new();
+    for command in script.split(['\n', '&', '|', ';']) {
+        let words: Vec<&str> = command.split_whitespace().collect();
+        for at in 0..words.len().saturating_sub(1) {
+            if words[at..at + 2] == [cargo, "nextest"] {
+                calls.push(words[at + 2..].iter().map(|w| w.to_string()).collect());
+            }
+        }
+    }
+    calls
+}
+
+/// A run of tests another job built compiles nothing, and reads bge-small as it runs. Its flags may stand
+/// in any order and take their value after a space or an equals sign.
+fn runs_an_archive(call: &[String]) -> bool {
+    call.iter().any(|w| w == "run")
+        && call
+            .iter()
+            .any(|w| w == "--archive-file" || w.starts_with("--archive-file="))
+}
+
+/// Whether a step runs an archive, whichever name it calls nextest by.
+fn runs_prebuilt(step: &Yaml) -> bool {
+    ["cargo-nextest", "cargo"].iter().any(|cargo| {
+        nextest_calls(step, cargo)
+            .iter()
+            .any(|c| runs_an_archive(c))
+    })
+}
 
 /// Whether a step calls `cargo-nextest` by its own name for anything but a run of an archive.
 fn nextest_builds(step: &Yaml) -> bool {
-    times(step, &PREBUILT[..2]) > times(step, &PREBUILT)
+    nextest_calls(step, "cargo-nextest")
+        .iter()
+        .any(|call| !runs_an_archive(call))
 }
 
 /// Each ci job that compiles Rust restores the compile cache before it does, and only a push to
@@ -580,6 +622,11 @@ fn ci_compiles_from_a_cache_only_main_writes() {
         ),
         ("linux-shard", run, builds_too.as_str()),
         ("linux-shard", run, "cargo-nextest nextest run"),
+        (
+            "linux-shard",
+            run,
+            "cargo-nextest nextest run -p brain; true --archive-file",
+        ),
     ] {
         assert_eq!(
             compiles_from_the_cache(&planted_in(&workflow, job, from, to)),
@@ -589,10 +636,16 @@ fn ci_compiles_from_a_cache_only_main_writes() {
 }
 
 /// The conditions a step of `linux-build` or a shard carries: what a push the queue passed leaves out,
-/// and what it leaves out only when the compile cache is an exact hit too.
+/// what it leaves out only when the compile cache is an exact hit too, and what it does in place of the
+/// archives when the cache is not.
 const BUILD_TESTS: &str = "steps.queue.outputs.proved != 'true'";
-const BUILD_FILLS: &str =
+const BUILD_COMPILES: &str =
     "steps.queue.outputs.proved != 'true' || steps.rust.outputs.cache-hit != 'true'";
+const BUILD_FILLS: &str =
+    "steps.queue.outputs.proved == 'true' && steps.rust.outputs.cache-hit != 'true'";
+/// The build half of the two archives, which is all of them the compile cache keeps.
+const FILL: &str = "cargo nextest run --workspace --locked --no-run\n\
+                    cargo nextest run -p brain --locked --features team-sync --no-run\n";
 const SHARD_TESTS: &str = "needs.linux-build.outputs.proved != 'true'";
 
 /// The one condition `step` of `job` must carry, if any.
@@ -600,12 +653,13 @@ fn linux_condition(job: &str, step: &Yaml) -> Option<&'static str> {
     let uses = action(step).map(|(uses, _)| uses).unwrap_or_default();
     let run = step["run"].as_str().unwrap_or_default();
     match (job, uses.as_str()) {
-        ("linux-build", "taiki-e/install-action") => Some(BUILD_FILLS),
+        ("linux-build", "taiki-e/install-action") => Some(BUILD_COMPILES),
         ("linux-build", "actions/upload-artifact") => Some(BUILD_TESTS),
         ("linux-build", _) if step["id"].as_str() == Some("queue") => {
             Some("github.event_name == 'push'")
         }
-        ("linux-build", _) if run.contains("nextest archive") => Some(BUILD_FILLS),
+        ("linux-build", _) if run.contains("nextest archive") => Some(BUILD_TESTS),
+        ("linux-build", _) if run.contains("nextest run") => Some(BUILD_FILLS),
         ("linux-shard", "taiki-e/install-action" | "actions/download-artifact") => {
             Some(SHARD_TESTS)
         }
@@ -623,7 +677,7 @@ const LINUX_SHARD: &str =
 /// waits for them. GitHub counts a skipped required check as passed, so that check always runs and
 /// asks for success by name, and nothing here may be skipped, narrowed or let fail. One thing leaves
 /// steps out: a push whose commit the merge queue passed on Linux (`scripts/queue-proved.sh`). It still
-/// builds the archives when the compile cache is no exact hit, or main would never save it, and it
+/// builds what the archives hold when the compile cache is no exact hit, or main would never save it, and it
 /// still starts every job, so the check ends in success and not on a skipped shard.
 fn linux_tests_are_split_whole(workflow: &str) -> Result<(), String> {
     let docs = YamlLoader::load_from_str(workflow).map_err(|e| e.to_string())?;
@@ -667,10 +721,25 @@ fn linux_tests_are_split_whole(workflow: &str) -> Result<(), String> {
         }
     }
     // The answer the shards read is the queue step's own, and the cache's is the compile cache's.
+    // GitHub takes `steps.queue` for a step called `Queue` too, so case tells no two ids apart.
     let build = &jobs["linux-build"];
+    let mut ids = Vec::new();
+    for step in build["steps"].as_vec().into_iter().flatten() {
+        match &step["id"] {
+            Yaml::BadValue => {}
+            Yaml::String(id) => ids.push((id.to_ascii_lowercase(), step)),
+            other => {
+                return Err(format!(
+                    "linux-build has a step id that is no text: {other:?}"
+                ));
+            }
+        }
+    }
     let with_id = |id: &str| -> Vec<&Yaml> {
-        let steps = build["steps"].as_vec().into_iter().flatten();
-        steps.filter(|s| s["id"].as_str() == Some(id)).collect()
+        ids.iter()
+            .filter(|(name, _)| name == id)
+            .map(|(_, step)| *step)
+            .collect()
     };
     let (queue, rust) = (with_id("queue"), with_id("rust"));
     if build["outputs"]["proved"].as_str() != Some("${{ steps.queue.outputs.proved }}")
@@ -697,6 +766,14 @@ fn linux_tests_are_split_whole(workflow: &str) -> Result<(), String> {
                 return Err(format!("{job} does not run `{command}`"));
             }
         }
+    }
+    if !build["steps"]
+        .as_vec()
+        .into_iter()
+        .flatten()
+        .any(|s| s["run"].as_str() == Some(FILL))
+    {
+        return Err("linux-build does not build what its compile cache lacks".into());
     }
     // The build scripts read the reranker from this folder, and fetch it when it is not there.
     let build = &jobs["linux-build"];
@@ -745,7 +822,7 @@ fn linux_tests_are_split_whole(workflow: &str) -> Result<(), String> {
     }
     for run in [
         "cargo nextest run --workspace --locked",
-        r#"cargo nextest run -p brain --locked --features team-sync ${{ github.event_name == 'pull_request' && matrix.os != 'ubuntu-24.04' && '-E "test(#sync*)"' || '' }}"#,
+        r#"cargo nextest run -p brain --locked --features team-sync ${{ github.event_name == 'pull_request' && '-E "test(#sync*)"' || '' }}"#,
     ] {
         let whole = test["steps"].as_vec().into_iter().flatten().any(|s| {
             s["run"].as_str() == Some(run)
@@ -857,13 +934,13 @@ fn ci_splits_the_linux_tests_and_loses_none() {
         ),
         (
             "Windows runs less",
-            "if: matrix.os != 'ubuntu-24.04'",
-            "if: matrix.os == 'macos-15'",
+            "- if: matrix.os != 'ubuntu-24.04'",
+            "- if: matrix.os == 'macos-15'",
         ),
         (
             "macOS and Windows run nothing on main",
-            "if: matrix.os != 'ubuntu-24.04' && steps.queue.outputs.proved != 'true'",
-            "if: matrix.os != 'ubuntu-24.04' && github.event_name != 'push'",
+            "- if: matrix.os != 'ubuntu-24.04' && steps.queue.outputs.proved != 'true'",
+            "- if: matrix.os != 'ubuntu-24.04' && github.event_name != 'push'",
         ),
         (
             "an answer of its own",
@@ -881,7 +958,8 @@ fn ci_splits_the_linux_tests_and_loses_none() {
 #[test]
 fn a_push_the_queue_passed_leaves_out_only_the_linux_tests() {
     let workflow = fs::read_to_string(root().join(".github/workflows/ci.yml")).unwrap();
-    let fills = format!("if: {BUILD_FILLS}\n        run: cargo nextest archive");
+    let archives = format!("if: {BUILD_TESTS}\n        run: cargo nextest archive");
+    let fills = format!("if: {BUILD_FILLS}\n        run: |\n");
     let shard = format!("if: {SHARD_TESTS}\n        run: |\n          cargo-nextest");
     let upload = format!("- if: {BUILD_TESTS}\n        uses: actions/upload-artifact@");
     let missed: Vec<&str> = [
@@ -889,18 +967,36 @@ fn a_push_the_queue_passed_leaves_out_only_the_linux_tests() {
             "a lock file that changes saves no cache",
             "linux-build",
             fills.as_str(),
-            format!("if: {BUILD_TESTS}\n        run: cargo nextest archive"),
+            format!("if: {BUILD_TESTS}\n        run: |\n"),
+        ),
+        (
+            "the cache is filled for one pass alone",
+            "linux-build",
+            "          cargo nextest run -p brain --locked --features team-sync --no-run\n",
+            String::new(),
+        ),
+        (
+            "the cache is filled with another build",
+            "linux-build",
+            "cargo nextest run --workspace --locked --no-run",
+            "cargo nextest run --workspace --locked --release --no-run".into(),
+        ),
+        (
+            "a reused push makes an archive nobody takes",
+            "linux-build",
+            archives.as_str(),
+            format!("if: {BUILD_COMPILES}\n        run: cargo nextest archive"),
         ),
         (
             "a push the queue did not pass builds nothing",
             "linux-build",
-            fills.as_str(),
+            archives.as_str(),
             "if: steps.rust.outputs.cache-hit != 'true'\n        run: cargo nextest archive".into(),
         ),
         (
             "a reused push builds again",
             "linux-build",
-            fills.as_str(),
+            archives.as_str(),
             "run: cargo nextest archive".into(),
         ),
         (
@@ -926,6 +1022,30 @@ fn a_push_the_queue_passed_leaves_out_only_the_linux_tests() {
             "linux-build",
             "- id: rust\n        uses",
             "- uses".into(),
+        ),
+        (
+            "a second step answers for the queue in capitals",
+            "linux-build",
+            "      - run: mkdir",
+            "      - id: Queue\n        run: true\n      - run: mkdir".into(),
+        ),
+        (
+            "a second step answers for the cache in capitals",
+            "linux-build",
+            "      - run: mkdir",
+            "      - id: RUST\n        run: true\n      - run: mkdir".into(),
+        ),
+        (
+            "a step id that is no text",
+            "linux-build",
+            "      - run: mkdir",
+            "      - id: [queue]\n        run: true\n      - run: mkdir".into(),
+        ),
+        (
+            "a step id that is empty",
+            "linux-build",
+            "      - run: mkdir",
+            "      - id:\n        run: true\n      - run: mkdir".into(),
         ),
         (
             "no shard tests a push",
@@ -959,6 +1079,89 @@ fn a_push_the_queue_passed_leaves_out_only_the_linux_tests() {
     .map(|(name, ..)| name)
     .collect();
     assert_eq!(missed, Vec::<&str>::new());
+}
+
+/// A shard rerun days later reads an archive another job's cargo-nextest wrote, and `test` runs the same
+/// tests on the other systems, so every job that calls nextest installs the one version, in full: a
+/// range or no version at all would take whatever is newest on the day.
+fn nextest_is_one_version(workflow: &str) -> Result<(), String> {
+    let docs = YamlLoader::load_from_str(workflow).map_err(|e| e.to_string())?;
+    let mut pins: Vec<(&str, &str)> = Vec::new();
+    for (name, job) in docs[0]["jobs"].as_hash().ok_or("no jobs")? {
+        let name = name.as_str().ok_or("a job with no name")?;
+        let steps = || job["steps"].as_vec().into_iter().flatten();
+        let tools: Vec<&str> = steps()
+            .filter_map(|s| s["with"]["tool"].as_str())
+            .filter(|tool| tool.contains("nextest"))
+            .collect();
+        let calls = steps().any(|s| s["run"].as_str().is_some_and(|r| r.contains("nextest")));
+        match tools[..] {
+            [] if !calls => {}
+            [tool] => pins.push((name, tool)),
+            _ => {
+                return Err(format!(
+                    "{name} does not install one cargo-nextest: {tools:?}"
+                ));
+            }
+        }
+    }
+    for (name, tool) in &pins {
+        let whole = tool.strip_prefix("cargo-nextest@").is_some_and(|version| {
+            let parts: Vec<&str> = version.split('.').collect();
+            parts.len() == 3
+                && parts
+                    .iter()
+                    .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+        });
+        if !whole {
+            return Err(format!("{name} installs {tool}, which is no full version"));
+        }
+        if *tool != pins[0].1 {
+            return Err(format!(
+                "{name} installs {tool}, {} {}",
+                pins[0].0, pins[0].1
+            ));
+        }
+    }
+    for job in ["test", "linux-build", "linux-shard"] {
+        if !pins.iter().any(|(name, _)| *name == job) {
+            return Err(format!("{job} installs no cargo-nextest"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn every_job_that_runs_nextest_installs_the_same_version() {
+    let workflow = fs::read_to_string(root().join(".github/workflows/ci.yml")).unwrap();
+    assert_eq!(nextest_is_one_version(&workflow), Ok(()));
+    let at = workflow.find("tool: cargo-nextest@").expect("no pin");
+    let pin = workflow[at..].lines().next().unwrap();
+    let mut missed = Vec::new();
+    for job in ["test", "linux-build", "linux-shard"] {
+        for to in [
+            "tool: cargo-nextest@0.0.1",
+            "tool: cargo-nextest",
+            "tool: cargo-nextest@0.9",
+            "tool: cargo-nextest@latest",
+            "tool: just",
+        ] {
+            if nextest_is_one_version(&planted_in(&workflow, job, pin, to)).is_ok() {
+                missed.push(format!("{job}: {to}"));
+            }
+        }
+    }
+    // The same wrong pin in all three is still no pin.
+    for to in ["tool: cargo-nextest", "tool: cargo-nextest@0.9"] {
+        if nextest_is_one_version(&workflow.replace(pin, to)).is_ok() {
+            missed.push(format!("everywhere: {to}"));
+        }
+    }
+    let extra = format!("{workflow}\n  another:\n    steps:\n      - run: cargo nextest run\n");
+    if nextest_is_one_version(&extra).is_ok() {
+        missed.push("a job that installs none".into());
+    }
+    assert_eq!(missed, Vec::<String>::new());
 }
 
 /// `test (ubuntu-24.04)` only waits, so `queue-proved.sh` asks about the jobs behind it, by the names
@@ -2603,17 +2806,18 @@ fn takes_the_saved_models(ci: &str, release: &str) -> Result<(), String> {
                 return Err(format!("{file} {name} saves the models"));
             }
             let runs = |s: &Yaml, wanted: &[&str]| times(s, wanted) > 0;
-            // wasm builds brain-usage alone, which compiles no model in.
+            // wasm builds brain-usage alone, which compiles no model in, so its cargo commands are let
+            // through. A call of cargo-nextest by its own name is let through in no job.
             let builds = steps.iter().position(|s| {
-                (file, name) != ("ci", "wasm")
+                ((file, name) != ("ci", "wasm")
                     && ["build", "test", "nextest", "run", "clippy", "check"]
                         .iter()
-                        .any(|verb| runs(s, &["cargo", verb]))
+                        .any(|verb| runs(s, &["cargo", verb])))
                     || nextest_builds(s)
             });
             let starts = steps
                 .iter()
-                .position(|s| runs(s, &["scripts/upgrade-check.sh"]) || runs(s, &PREBUILT));
+                .position(|s| runs(s, &["scripts/upgrade-check.sh"]) || runs_prebuilt(s));
             let Some(first) = builds.into_iter().chain(starts).min() else {
                 continue;
             };
@@ -2819,6 +3023,37 @@ fn a_way_to_lose_the_saved_models_is_found() {
     .map(|(name, _)| name)
     .collect();
     assert_eq!(missed, Vec::<&str>::new());
+
+    // However the flags of a run of an archive are written, the job has to stage the model.
+    let missed: Vec<&str> = [
+        "cargo-nextest nextest run --no-fail-fast --archive-file a.tar.zst",
+        "cargo-nextest nextest run --archive-file=a.tar.zst",
+        "cargo-nextest nextest --color never run --archive-file a.tar.zst",
+        "cargo-nextest nextest run \\\n            --archive-file a.tar.zst",
+        "cargo nextest run --archive-file a.tar.zst",
+    ]
+    .into_iter()
+    .filter(|run| {
+        let step = format!("      - run: |\n          {run}\n");
+        let staged = takes_the_saved_models(&job(&[&restore, &stage, &step]), &release);
+        assert_eq!(staged, Ok(()), "{run}");
+        takes_the_saved_models(&job(&[&restore, &step]), &release)
+            != Err("ci another does not stage the model".into())
+    })
+    .collect();
+    assert_eq!(missed, Vec::<&str>::new());
+
+    // wasm may build with cargo and no model, and may not call cargo-nextest by its own name.
+    let in_wasm = |run: &str| {
+        let toolchain = "      - name: Toolchain\n";
+        let step = format!("      - run: {run}\n{toolchain}");
+        takes_the_saved_models(&planted_in(&ci, "wasm", toolchain, &step), &release)
+    };
+    assert_eq!(in_wasm("cargo build -p brain-usage"), Ok(()));
+    assert_eq!(
+        in_wasm("cargo-nextest nextest run -p brain-usage"),
+        Err("ci wasm restores no saved models".into())
+    );
 }
 
 const SHIPPED_CHECK: &str = "cargo test --locked -p brain-repo-rules --test source -- --ignored --exact every_shipped_step_is_released";

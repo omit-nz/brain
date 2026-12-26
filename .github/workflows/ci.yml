@@ -26,7 +26,7 @@ concurrency:
 jobs:
   # All of macOS and Windows. The Linux entry is what is left when the two full test runs move to
   # the shards below, so it takes a name of its own: test (ubuntu-24.04) is the job that waits for them.
-  # If it fails, pkg does too, and nothing merges.
+  # If it fails, pkg does too, and nothing merges, but pkg says so only once macOS and Windows have ended.
   test:
     name: ${{ matrix.os == 'ubuntu-24.04' && 'lint (ubuntu-24.04)' || format('test ({0})', matrix.os) }}
     strategy:
@@ -81,13 +81,13 @@ jobs:
       # Once and with retries, whatever the cache held: a test that finds no model fetches its own.
       - name: Models
         run: scripts/fetch-models.sh "$LL_MODELS_DIR"
-      # The tests load it and no build reads it.
+      # The tests load it and no build reads it. Linux's tests that do are the shards': the lint entry
+      # runs none of them, and the slips replay gives brain no runtime.
       - name: ONNX Runtime
-        if: steps.queue.outputs.proved != 'true'
+        if: matrix.os != 'ubuntu-24.04' && steps.queue.outputs.proved != 'true'
         run: |
           case "${{ matrix.os }}" in
             macos-*) target=aarch64-apple-darwin ;;
-            ubuntu-*) target=x86_64-unknown-linux-gnu ;;
             windows-*) target=x86_64-pc-windows-msvc ;;
           esac
           lib=$(scripts/fetch-ort.sh "$target" "$RUNNER_TEMP/ort")
@@ -171,7 +171,7 @@ jobs:
       # them all, Linux in its shards, and so does main when the queue has not passed this job on the
       # same commit.
       - if: matrix.os != 'ubuntu-24.04' && steps.queue.outputs.proved != 'true'
-        run: cargo nextest run -p brain --locked --features team-sync ${{ github.event_name == 'pull_request' && matrix.os != 'ubuntu-24.04' && '-E "test(#sync*)"' || '' }}
+        run: cargo nextest run -p brain --locked --features team-sync ${{ github.event_name == 'pull_request' && '-E "test(#sync*)"' || '' }}
       # What the replay below reads, where the shards run the tests.
       - if: matrix.os == 'ubuntu-24.04' && steps.queue.outputs.proved != 'true'
         run: cargo build -p brain --locked --features team-sync
@@ -242,7 +242,7 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      # As the test job asks: the archives a push needs no test from are built only for the cache.
+      # As the test job asks: on a push the queue passed no archive is made.
       - id: queue
         if: github.event_name == 'push'
         env:
@@ -258,10 +258,16 @@ jobs:
           path: .model-cache
           key: ll-core-models-0.2.3-bge-small-${{ hashFiles('scripts/fetch-models.sh', 'crates/brain-index/build.rs') }}
           restore-keys: ll-core-models-0.2.3-bge-small
+      # The build half of the two archives below, which is all the cache keeps of them.
+      - name: What the compile cache lacks
+        if: steps.queue.outputs.proved == 'true' && steps.rust.outputs.cache-hit != 'true'
+        run: |
+          cargo nextest run --workspace --locked --no-run
+          cargo nextest run -p brain --locked --features team-sync --no-run
       - run: mkdir -p "$RUNNER_TEMP/tests"
-      - if: steps.queue.outputs.proved != 'true' || steps.rust.outputs.cache-hit != 'true'
+      - if: steps.queue.outputs.proved != 'true'
         run: cargo nextest archive --workspace --locked --archive-file "$RUNNER_TEMP/tests/default.tar.zst"
-      - if: steps.queue.outputs.proved != 'true' || steps.rust.outputs.cache-hit != 'true'
+      - if: steps.queue.outputs.proved != 'true'
         run: cargo nextest archive -p brain --locked --features team-sync --archive-file "$RUNNER_TEMP/tests/team-sync.tar.zst"
       # A rerun builds again under the same name. The archives are compressed already.
       - if: steps.queue.outputs.proved != 'true'
