@@ -30,7 +30,7 @@ pub(super) fn sha(bytes: &[u8]) -> String {
 
 /// A note's id that the same provider id always gives, so a second import never gives a copy a
 /// new one and no index has to write into it.
-fn id_of(seed: &str) -> String {
+pub(crate) fn id_of(seed: &str) -> String {
     let digest = Sha256::digest(seed.as_bytes());
     let bytes: [u8; 16] = digest[..16].try_into().expect("sha256 is 32 bytes");
     uuid::Builder::from_random_bytes(bytes)
@@ -53,7 +53,12 @@ fn one_line(text: &str) -> String {
     }
 }
 
-fn note(id: &str, fields: &[(&str, &str)], me: &str, body: &str) -> anyhow::Result<String> {
+pub(crate) fn note(
+    id: &str,
+    fields: &[(&str, &str)],
+    me: &str,
+    body: &str,
+) -> anyhow::Result<String> {
     let mut fm = Frontmatter::new_with("id", id, "\n").map_err(|_| anyhow::anyhow!("id"))?;
     for (k, v) in fields {
         fm.set(k, v).map_err(|_| anyhow::anyhow!("{k}"))?;

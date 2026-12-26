@@ -1,7 +1,59 @@
 #!/bin/sh
 # Runs as the person installing, with HOME their own, since the package installs into their home
-# only. Puts brain on their PATH through the link scripts/install.sh makes. It starts nothing: the
-# daemon starts when `brain setup` or `brain init` sets up the notes folder.
+# only. Links brain into ~/.local/bin through the link scripts/install.sh makes, and puts that
+# folder on the PATH in ~/.zprofile (once, unless a PATH line for it is already there), which zsh
+# reads in a new Terminal. A profile that cannot be changed is said and left: the install never
+# fails for it. It starts nothing: the daemon starts when `brain setup` or `brain init` sets up
+# the notes folder.
 set -eu
 mkdir -p "$HOME/.local/bin"
 ln -sfn "$HOME/Library/Application Support/nz.omit.brain/bin/brain-current/brain" "$HOME/.local/bin/brain"
+
+profile="$HOME/.zprofile"
+# shellcheck disable=SC2016
+path_line='export PATH="$HOME/.local/bin:$PATH" # added by brain.pkg'
+# A PATH line with an entry that is the person's own ~/.local/bin, as a profile spells it: ~ outside
+# quotes, $HOME or ${HOME} outside single ones, or the home's own path. Not a longer name, another
+# folder's .local/bin, a comment or a later command. Not an indented line either: a folder
+# on the PATH twice does no harm, where one left off does.
+sets='^(export[[:space:]]+)?PATH='
+# A PATH set for one command only: PATH=, its value to the end of the word, then another word.
+once='^PATH=([^\"'"'"'[:space:];&|]|\\.|"[^"]*"|'"'[^']*'"')*[[:space:]]+[^[:space:]#;&|]'
+# The profile's lines up to and with the first that is not plainly one whole command: one that could
+# open a block, a function, a string, a heredoc or a continuation. No line after it counts, as it may
+# not run here. This reads no more shell than that on purpose, and a line it stops at for nothing only
+# puts the folder on the PATH twice.
+# shellcheck disable=SC2016
+plain='{
+  print
+  if ($0 ~ /^[[:space:]]*(#|$)/) next
+  gsub(/\$\([^](){}"\047\\`#]*\)|\$\{[^](){}"\047\\`#]*\}/, "")
+  if ($0 ~ /[(){}|&\\`]|<</) exit
+  if ($0 !~ /^([^"\047]|"[^"]*"|\047[^\047]*\047)*$/) exit
+  if ($0 ~ /(^|[^[:alnum:]_])(if|case|for|foreach|while|until|select|repeat|function)([^[:alnum:]_]|$)/) exit
+}'
+# The entry ends at a closing quote or not, then a colon, a semicolon, a space or the line's end.
+ends='/\.local/bin/?["'"'"']?([:;[:space:]]|$)'
+home=$(printf '%s' "${HOME%/}" | LC_ALL=C sed 's/[][\.*^$+?(){}|]/\\&/g')
+# shellcheck disable=SC2016
+tilde="$sets([^#;&|\"']*:)?~$ends"
+# shellcheck disable=SC2016
+named="$sets"'([^#;&|'"'"']*:)?"?\$(HOME|\{HOME\})"?'"$ends"
+whole="$sets([^#;&|]*:)?[\"']?${home}[\"']?$ends"
+if ! (
+  if [ -e "$profile" ] && [ ! -r "$profile" ]; then
+    exit 1
+  fi
+  if [ -f "$profile" ] && {
+    grep -Fq '# added by brain.pkg' "$profile" ||
+      LC_ALL=C awk "$plain" "$profile" | LC_ALL=C grep -Ev "$once" | grep -Eq -e "$tilde" -e "$named" -e "$whole"
+  }; then
+    exit 0
+  fi
+  if [ -s "$profile" ] && [ "$(tail -c 1 "$profile" | wc -l)" -eq 0 ]; then
+    printf '\n' >> "$profile"
+  fi
+  printf '%s\n' "$path_line" >> "$profile"
+); then
+  printf 'brain.pkg: could not update %s; add ~/.local/bin to PATH manually.\n' "$profile" >&2
+fi

@@ -207,7 +207,15 @@ fn own_posts_are_not_pushed() {
     hold(&h, "squads", "lane", "s1");
     let l = Listener::start(&h, Some("s1"), &[]);
     post_in(&h, "squads", "lane", "my own");
-    assert_eq!(l.next(QUIET), None);
+    post_in(&h, "squads", "chief", "theirs");
+    // The first line is the chief's, so its own was passed over.
+    let line = l.next(BOUND).expect("the chief's post");
+    assert!(line.contains("theirs"), "{line}");
+    // What it has seen is saved before the room is read again, so once a post made after that line is
+    // heard, its own is saved.
+    post_in(&h, "squads", "chief", "later");
+    let line = l.next(BOUND).expect("the later post");
+    assert!(line.contains("later"), "{line}");
     let new = h.run(&["room", "new", "--as", "lane"]);
     assert!(!new.contains("my own"), "{new}");
 }

@@ -20,7 +20,8 @@ anyhow.workspace = true
 brain-hours = { path = "../brain-hours" }
 brain-index = { path = "../brain-index" }
 brain-note = { path = "../brain-note" }
-brain-platform = { path = "../brain-platform" }
+# The secret store holds a feed's key (Zernio).
+brain-platform = { path = "../brain-platform", features = ["secret"] }
 brain-reflex = { path = "../brain-reflex" }
 brain-report = { path = "../brain-report" }
 clap.workspace = true
@@ -45,6 +46,8 @@ tokio.workspace = true
 toml.workspace = true
 unicode-normalization = "0.1"
 uuid.workspace = true
+# Already in the lockfile: a pasted key is wiped from memory when dropped.
+zeroize = "1"
 zip.workspace = true
 
 [dev-dependencies]
