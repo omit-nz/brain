@@ -508,11 +508,12 @@ private let asksNever = "Who asked never to be recorded? Full names, comma separ
     #expect(await run(folders, terminal, capture, FakeFinisher(), people: people) == 0)
     #expect(terminal.said.contains(asksNever))
     #expect(people.noted == [[name, "Ana Example"]])
+    #expect(terminal.said.contains("brain will remember that \(name), Ana Example asked not to be recorded."))
     #expect(capture.starts == 0)
     #expect(folders.sessions.isEmpty)
 }
 
-@Test(arguments: [["n", ""], ["n"], ["n", " , "], ["n", "no"], ["n", "Yes, ?"]])
+@Test(arguments: [["n", ""], ["n"], ["n", " , "], ["n", "no"], ["n", "Yes, ?"], ["n", "none"], ["n", "Nobody, no one"]])
 func nothingIsKeptUnlessSomeoneIsNamed(_ answers: [String]) async throws {
     let folders = try Folders()
     let people = Asked(.allow)

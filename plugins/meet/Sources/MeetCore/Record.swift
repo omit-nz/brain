@@ -76,7 +76,11 @@ public func record(
         terminal.say("Nothing was recorded.")
         let never = named(terminal.ask("Who asked never to be recorded? Full names, comma separated. Press Enter if it was only about this call: "))
         if never.isEmpty { return 0 }
-        if await people.noteDecline(never) { return 0 }
+        if await people.noteDecline(never) {
+            // Said back, so a slip of the keyboard is seen.
+            terminal.say("brain will remember that \(never.joined(separator: ", ")) asked not to be recorded.")
+            return 0
+        }
         terminal.say("brain could not keep that, so ask again before any later call with them.")
         return 1
     }
@@ -266,7 +270,7 @@ private func finish(_ folder: URL, _ session: Session, terminal: Terminal, finis
 /// The names in an answer. A yes or a no, or a piece with no letter in it, names nobody.
 private func named(_ answer: String?) -> [String] {
     (answer ?? "").split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
-        .filter { $0.contains(where: \.isLetter) && !["y", "n", "yes", "no"].contains($0.lowercased()) }
+        .filter { $0.contains(where: \.isLetter) && !["y", "n", "yes", "no", "none", "nobody", "no one"].contains($0.lowercased()) }
 }
 
 private func yes(_ answer: String?) -> Bool {

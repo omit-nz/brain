@@ -21,7 +21,7 @@ A no is remembered by one place and forgotten by the rest. A call recorder keeps
 
 ## Goals
 
-- A person who declined once is not recorded by any source, in any later call or chat, with no step for the user.
+- A person who declined once is not recorded by any source, in any later call or chat, with no step for the user. The one exception is a call recorded by hand, where the person at the terminal says they agreed to that call; the no stands.
 - A new source adds one call to one function, not its own consent rules.
 - Nobody fills in fields. A person exists because a source named them; the typed core is only what a decision needs.
 - The check works with the model off, the network off and the daemon down.
@@ -87,7 +87,7 @@ An ordered list, each row a named test.
 
 ### Q3. Consent
 
-**A fact** says: this person, for this scope, as of `at`, `declined` or `granted`, stated by this source, with evidence (a note id or a room id, never words). Scope is `record` (brain may capture what they say or write) or `ai` (their words may reach a hosted model). Source is `meet | whatsapp | call | mail | crm | told`. `told` is the user recording that the person said so.
+**A fact** says: this person, for this scope, as of `at`, `declined` or `granted`, stated by this source, with evidence (an id, never words: a note id, a room id, or a new id for a no told to the hand recorder, so each telling is a fact of its own). Scope is `record` (brain may capture what they say or write) or `ai` (their words may reach a hosted model). Source is `meet | whatsapp | call | mail | crm | told`. `told` is the user recording that the person said so.
 
 **The decision, in order.**
 
