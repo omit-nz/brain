@@ -150,6 +150,9 @@ fn a_listed_name_where_a_node_goes_is_not_repeated() {
     refuses(&mut work, |w| {
         block(w, &id, "dependency", "Zorblat", "bakery")
     });
+    refuses(&mut work, |w| {
+        verbs::link(w, me(), NOW, &id, 2, "blocks", "Zorblat")
+    });
 }
 
 #[test]

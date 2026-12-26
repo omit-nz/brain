@@ -120,6 +120,17 @@ fn a_graph_cut_to_nothing_comes_back_from_its_copy() {
 }
 
 #[test]
+fn a_copy_cut_to_nothing_is_passed_over_for_an_older_one() {
+    let data = copied();
+    assert!(copy_today(data.path(), DAY.tomorrow().unwrap()).unwrap());
+    lose(data.path());
+    fs::write(data.path().join("work-copies/2.2026-12-25.db"), b"").unwrap();
+    let made = Work::make_in(data.path(), at()).unwrap();
+    assert!(matches!(made, Some(Restored::FromCopy(DAY))), "{made:?}");
+    assert_eq!(titles(data.path()), ["print the menu"]);
+}
+
+#[test]
 fn a_graph_with_no_copy_that_reads_starts_afresh_and_says_so() {
     let data = copied();
     lose(data.path());

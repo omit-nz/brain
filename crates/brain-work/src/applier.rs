@@ -147,7 +147,11 @@ impl<'a> WorkApplier<'a> {
         let said: Vec<&str> = (on_node.into_iter().chain(waits_on))
             .filter(|(was, is)| was != is)
             .filter_map(|(_, is)| is.as_str())
-            .chain([self.given.evidence.as_str()])
+            .chain([
+                self.given.evidence.as_str(),
+                // One that is no node is repeated in the refusal for that.
+                self.given.other.as_deref().unwrap_or_default(),
+            ])
             .collect();
         self.names
             .refuse(&said)

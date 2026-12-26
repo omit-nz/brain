@@ -3,7 +3,6 @@
 use std::fs;
 use std::path::PathBuf;
 
-use brain_platform::clock::{Clock, SystemClock};
 use rusqlite::Connection;
 
 use super::Home;
@@ -715,26 +714,11 @@ fn a_scheduled_block_can_be_undone_and_its_post_is_cancelled() {
 #[test]
 fn unblock_after_the_nudge_fired_succeeds() {
     let h = home();
-    let soon = SystemClock
-        .now()
-        .checked_add(jiff::SignedDuration::from_secs(3))
-        .unwrap()
-        .to_string();
-    let node = step(&h, "print the menu", "sam");
-    change(&h, "start", &node, &[]);
-    let v = version(&h, &node);
-    let out = h
-        .brain()
-        .env("CLAUDE_CODE_SESSION_ID", "s1")
-        .args(["work", "block", &node, "--version", &v])
-        .args(["--class", "tooling_access", "--by", "no printer"])
-        .args(["--follow-up", &soon, "--follow-up-room", "review"])
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "{out:?}");
+    let (node, _) = blocked(&h, "print the menu", "sam", SOON);
     {
-        let daemon = Daemon::start_with(
+        let daemon = Daemon::start_at(
             &h,
+            "2026-11-27T08:01:00Z",
             &[TEST_EMBEDDER, ("BRAIN_TEST_SCHEDULED_EVERY_MS", "100")],
         );
         until(
@@ -744,7 +728,8 @@ fn unblock_after_the_nudge_fired_succeeds() {
         );
     }
     let v = version(&h, &node);
-    let out = run_at(&h, ME, NOW, &["unblock", &node, "--version", &v]);
+    let later = "2026-11-27T08:02:00Z";
+    let out = run_at(&h, ME, later, &["unblock", &node, "--version", &v]);
     assert!(out.status.success(), "{out:?}");
     assert_eq!(String::from_utf8_lossy(&out.stderr), "");
 }
@@ -1038,6 +1023,23 @@ fn an_undo_in_another_vault_holds_no_post_and_says_why() {
     assert!(said.contains("it was blocked in another vault"), "{said}");
     assert!(said.contains(&step), "{said}");
     assert_eq!(held(&h), 0);
+}
+
+/// The write is in, and nothing read after it is of a node the undo did not block again.
+#[test]
+fn an_undo_stands_beside_a_node_that_cannot_be_read() {
+    let h = home();
+    let (node, _) = blocked(&h, "print the menu", "sam", SOON);
+    let paper = step(&h, "order paper", "sam");
+    change(&h, "link", &node, &["--serves", &paper]);
+    let unblocked = change(&h, "unblock", &node, &[]);
+    // Read to show the node beside it, and by nothing that writes that one.
+    let spoil = "UPDATE work_nodes SET title = CAST(x'ff' AS TEXT) WHERE id = ?1";
+    db(&h).execute(spoil, [&paper]).unwrap();
+    let out = run_at(&h, ME, NOW, &["undo", &unblocked.batch]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(String::from_utf8_lossy(&out.stderr), "");
+    assert_eq!(held(&h), 1);
 }
 
 /// The one held post, by its id.

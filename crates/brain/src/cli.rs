@@ -2018,6 +2018,7 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
     let unsaid = idx.notices(store::Door::Status)?;
     let notices: Vec<&String> = unsaid.iter().map(|(_, text)| text).collect();
     let aside_stores = store::set_aside(&dirs.data);
+    let aside_graphs = brain_work::set_aside(&dirs.data);
     let aside_store_lines: Vec<String> = aside_stores
         .iter()
         .map(|name| {
@@ -2028,7 +2029,7 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
                 dirs.data.display()
             )
         })
-        .chain(brain_work::set_aside(&dirs.data).iter().map(|name| {
+        .chain(aside_graphs.iter().map(|name| {
             format!(
                 "brain could not read the work graph and set it aside as {name}; it went on from \
                  the newest copy that read, or a fresh one; once you do not need it, delete the \
@@ -2086,6 +2087,7 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
                 "notices": notices,
                 "setup_unreadable": aside,
                 "store_unreadable": aside_stores,
+                "graph_unreadable": aside_graphs,
                 "vault": config.vault,
                 "version": version,
             });
@@ -2129,6 +2131,7 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
             "notices": notices,
             "setup_unreadable": aside,
             "store_unreadable": aside_stores,
+            "graph_unreadable": aside_graphs,
             "vault": config.vault,
             "version": version,
         });
