@@ -4,7 +4,7 @@ Branch `speed/split`, from `ci/drafts-linux-only`, with `main` and then `speed/s
 
 `main` has since taken `speed/slow-tests` without its eight threads and without the rules that held its settings. This branch follows `main` on threads: nothing sets a count.
 
-`main` has also taken `speed/per-os`, and is merged in here since. On a pull request macOS and Windows now run, of the team sync build, only the tests the feature adds. The merge queue and a push to main still run both passes whole on them, and Linux does in its shards in every event. Since `speed/queue-reuse` a push to main leaves out, on each system, what the queue passed on that commit (`queue-reuse.md`). No figure here includes that change except where it is named. `per-os.md` has its minutes.
+`main` has also taken `speed/per-os`, and is merged in here since. On a pull request macOS and Windows now run, of the team sync build, only the tests the feature adds. The merge queue and a push to main still run both passes whole on them, and Linux does in its shards in every event. Since `speed/queue-reuse` a push to main leaves out, on each system, what the queue passed on that commit (`queue-reuse.md`). No figure here includes that change except where it is named. `per-os.md` has its minutes. A push to main still installs brain.pkg, in its macOS job, and fills the caches.
 
 ## Result
 
