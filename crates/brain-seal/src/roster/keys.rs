@@ -68,6 +68,9 @@ fn candidates(
                 log: entry.position.log,
                 epoch,
             };
+            if entry.payload.clear.wraps.is_empty() {
+                continue;
+            }
             // Each wrap costs an X-Wing operation, and an entry a held key opens gives no other.
             let sealed = &entry.payload.sealed;
             if keys

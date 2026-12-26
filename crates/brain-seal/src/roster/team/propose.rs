@@ -2,7 +2,7 @@
 
 use super::{Proposal, Signer, Team};
 use crate::roster::check::rule;
-use crate::roster::{Proposable, Role};
+use crate::roster::{Proposable, Role, TeamOp};
 use crate::{Id, Refused};
 
 /// The most changes one proposal holds, and the most one computer has pending. Every reader tries
@@ -36,17 +36,20 @@ impl Team {
     }
 
     /// Makes the changes of each proposal named, for an owner who is neither its proposer nor a
-    /// subject of it, or for the recovery kit where the team has no such owner.
+    /// subject of it, or for the recovery kit where the team has no such owner. `op` names them.
     pub(super) fn approve(
         &mut self,
-        signer: Signer,
+        (by, author): (Id, [u8; 32]),
+        op: &TeamOp,
         hashes: &[[u8; 32]],
         seq: u64,
     ) -> Result<usize, Refused> {
         let mut recipients = 0;
-        // Each is judged in its turn: one made before it may have taken its proposer's right, or
-        // made an owner who can say yes where the kit was to.
+        // Each is judged as if it had an entry of its own: one made before it may have taken the
+        // right of its proposer, its signer or its sender, or made an owner who can say yes where
+        // the kit was to.
         for proposal in &self.named(hashes)? {
+            let signer = self.allowed(op, by, author)?;
             if !self.stands(proposal) {
                 return rule("proposal");
             }

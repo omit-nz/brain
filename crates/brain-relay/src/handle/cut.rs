@@ -151,6 +151,9 @@ pub(crate) fn committed(
         }
     }
     if route.log != route.org {
+        if before.is_some() {
+            note_listed_since(db, now_ms)?;
+        }
         return owe_report(db, route.org, route.log);
     }
     if let Some(before) = before {
@@ -158,6 +161,19 @@ pub(crate) fn committed(
     }
     let report = report(db, route.log)?;
     take_report(db, &report)
+}
+
+/// Records each key the new list makes a member though its cut is here: it reads no further than
+/// the cut, so an owner sees it as removed, as `cut` records one listed before the cut came.
+fn note_listed_since(db: &dyn Sql, now_ms: u64) -> Result<()> {
+    for row in db.exec("SELECT key, head_seq FROM cut WHERE restored = 0", &[])? {
+        let key = store::as_array(&row[0])?;
+        let listed = store::listed(db, &key)?;
+        if listed.is_some_and(|l| live(&l, now_ms) && is_member(Some(&l.right))) {
+            store::note_removed(db, now_ms, &key, store::as_u64(&row[1])?)?;
+        }
+    }
+    Ok(())
 }
 
 fn team_changed(db: &dyn Sql, now_ms: u64, team: Id, before: &[Listed]) -> Result<()> {

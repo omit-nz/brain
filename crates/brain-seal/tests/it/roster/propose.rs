@@ -207,6 +207,39 @@ fn the_kit_approves_no_proposal_after_one_that_made_an_owner_who_could() {
     assert!(!has(&log, 2) && has(&log, 4));
 }
 
+/// Each is judged as if it had an entry of its own, down to who signed that and who sent it.
+#[test]
+fn nothing_is_approved_after_a_proposal_that_took_the_kit_or_the_sender_away() {
+    for (gone, rule) in [(kit(&pc(98)), "unlisted"), (remove(&pc(5)), "author")] {
+        let mut log = owners(false);
+        let another = log.ok(&pc(2), propose(&[add(ADA, &pc(5))]), 0);
+        log.ok(&pc(99), approve(&[another]), 1);
+        let device = pc(5).device.id;
+        log.ok(&pc(1), TeamOp::Confirm { device }, 0);
+        let first = log.ok(&pc(1), propose(&[remove(&pc(2)), gone.clone()]), 0);
+        let second = log.ok(&pc(1), propose(&[add(CY, &pc(4))]), 0);
+        let wraps = 1 + usize::from(gone == kit(&pc(98)));
+        let before = log.team.pending();
+        let mut both = log.entry(&pc(99), approve(&[first, second]), clear(wraps, None));
+        both.author = pc(5).device.access;
+        assert_eq!(log.apply(&both), refused(rule));
+        assert!(has(&log, 2) && has(&log, 5) && !has(&log, 4));
+        assert_eq!(log.team.pending(), before);
+    }
+}
+
+#[test]
+fn an_owners_other_computer_does_not_approve_what_they_asked() {
+    let mut log = owners(false);
+    let another = log.ok(&pc(2), propose(&[add(ADA, &pc(5))]), 0);
+    log.ok(&pc(99), approve(&[another]), 1);
+    let device = pc(5).device.id;
+    log.ok(&pc(1), TeamOp::Confirm { device }, 0);
+    let asked = log.ok(&pc(1), propose(&[add(CY, &pc(4))]), 0);
+    assert_eq!(log.send(&pc(5), approve(&[asked]), 1), refused("approver"));
+    log.ok(&pc(2), approve(&[asked]), 1);
+}
+
 /// The kit stands in for an owner who could say yes, and one with no confirmed computer cannot.
 #[test]
 fn the_kit_approves_where_the_only_other_owner_has_no_confirmed_computer() {

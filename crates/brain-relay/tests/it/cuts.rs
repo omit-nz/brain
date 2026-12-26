@@ -313,6 +313,30 @@ fn a_key_first_listed_while_its_cut_is_on_the_way_keeps_nothing() {
     }
 }
 
+/// The cut is there first, for a key the folder did not list, and then a list from a computer that
+/// has not heard of the removal.
+#[test]
+fn a_key_listed_after_its_cut_is_seen_by_an_owner_as_removed() {
+    let all = Team::new();
+    let write_list = |version, others: &[Listed]| {
+        let keys = [&[listed(1, Right::Admin)], others].concat();
+        let access = Some(write(version, 1, &keys));
+        assert_eq!(all.folder.commit(1, Vec::new(), access), 200);
+    };
+    let marked = || {
+        let marks = receipts(&all.folder, 1).removed;
+        marks.iter().any(|m| (m.key, m.until_seq) == (public(2), 0))
+    };
+    write_list(1, &[]);
+    all.deliver();
+    all.remove();
+    all.deliver();
+    assert!(!marked(), "it was never listed since");
+    write_list(2, &[listed(2, Right::Write)]);
+    assert_eq!(writes(&all.folder, 2), 403);
+    assert!(marked());
+}
+
 /// Its row had ended before the removal, so it read nothing there when it left.
 #[test]
 fn a_key_whose_row_had_ended_when_it_was_removed_keeps_nothing() {

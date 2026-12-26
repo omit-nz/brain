@@ -171,12 +171,9 @@ impl Team {
             return rule("kind");
         };
         self.last.precedes(position, self.org, self.org)?;
-        let (signer, identity) = self.signer(op.by)?;
+        let (_, identity) = self.signer(op.by)?;
         op.verify(identity, position, clear)?;
-        if !self.sends(signer, team_op, op.by, author) {
-            return rule("author");
-        }
-        self.authorise(signer, team_op)?;
+        let signer = self.allowed(team_op, op.by, author)?;
         let starts = match team_op {
             TeamOp::NewEpoch { epoch } => Some(*epoch),
             _ => None,
@@ -185,7 +182,8 @@ impl Team {
 
         // Checked whole on a copy, so a refused entry changes nothing.
         let mut next = self.clone();
-        let recipients = next.take(signer, team_op, position.seq, hash)?;
+        let sent = (op.by, author);
+        let recipients = next.take(signer, sent, team_op, position.seq, hash)?;
         check::wraps(clear, recipients)?;
         next.last = Last {
             seq: position.seq,
@@ -198,6 +196,16 @@ impl Team {
         }
         *self = next;
         Ok(())
+    }
+
+    /// Who signed `op`, where this state lets them, and lets `author` send it for them.
+    fn allowed(&self, op: &TeamOp, by: Id, author: [u8; 32]) -> Result<Signer, Refused> {
+        let (signer, _) = self.signer(by)?;
+        if !self.sends(signer, op, by, author) {
+            return rule("author");
+        }
+        self.authorise(signer, op)?;
+        Ok(signer)
     }
 
     fn signer(&self, by: Id) -> Result<(Signer, &IdentityPublic), Refused> {
@@ -277,9 +285,11 @@ impl Team {
     }
 
     /// Writes an authorised operation into the state and says how many new recipients it has.
+    /// `sent` is the id that signed it and the access key that sent it.
     fn take(
         &mut self,
         signer: Signer,
+        sent: (Id, [u8; 32]),
         op: &TeamOp,
         seq: u64,
         hash: [u8; 32],
@@ -316,7 +326,7 @@ impl Team {
                 Signer::Owner { device, .. } => self.propose(device, ops, seq, hash),
                 Signer::Member | Signer::Kit => rule("recovery key"),
             },
-            TeamOp::Approve { proposals } => self.approve(signer, proposals, seq),
+            TeamOp::Approve { proposals } => self.approve(sent, op, proposals, seq),
             TeamOp::Withdraw { proposals } => self.withdraw(signer, proposals),
             TeamOp::Genesis { .. } => rule("genesis"),
         }

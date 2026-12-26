@@ -403,7 +403,8 @@ A second yes:
   and one computer has at most 8 pending.
 - `approver`: a computer of an owner who did not propose it and whom none of its changes
   is about, or the recovery kit where the team has no such owner. Each proposal of an `Approve` is
-  judged when its turn comes, for the signer the entry has. A proposal whose changes are about each
+  judged when its turn comes, as if it had an entry of its own: who signed it and who sent it must
+  still have the right. A proposal whose changes are about each
   of the other owners is left to the kit, so a second yes does not hold back an owner who has
   the kit too.
 - `withdrawer`: the proposer, or an owner whom none of its changes is about.
