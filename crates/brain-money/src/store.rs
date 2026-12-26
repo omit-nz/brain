@@ -150,7 +150,8 @@ impl Money {
         Ok(())
     }
 
-    /// Whether any record is held, in any account.
+    /// Whether the live record holds any transaction, in any account. The daily copies and kept
+    /// stores are not looked at.
     pub fn holds_records(&self) -> anyhow::Result<bool> {
         Ok(self
             .conn

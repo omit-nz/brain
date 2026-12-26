@@ -1091,13 +1091,11 @@ fn a_from_later_than_its_to_is_refused() {
 fn a_yes_already_given_says_a_folder_is_synced_now() {
     let h = on();
     assert!(import(&h).status.success());
-    let synced = h.user.path().join("Dropbox");
-    fs::create_dir(&synced).unwrap();
-    std::os::unix::fs::symlink(h.home.path(), synced.join("brain")).unwrap();
+    let home = synced(&h);
     for args in [&["money", "on"][..], &["money", "assistant", "on"]] {
         let out = h
             .brain()
-            .env("BRAIN_HOME", synced.join("brain"))
+            .env("BRAIN_HOME", &home)
             .args(args)
             .output()
             .unwrap();
@@ -1119,7 +1117,7 @@ fn a_yes_already_given_says_a_folder_is_synced_now() {
     }
     let out = h
         .brain()
-        .env("BRAIN_HOME", synced.join("brain"))
+        .env("BRAIN_HOME", &home)
         .args(["money", "remove", "--all"])
         .output()
         .unwrap();
@@ -1511,7 +1509,7 @@ fn synced(h: &Home) -> PathBuf {
 }
 
 /// An import, and turning on money that is off, say how to take held records out of a folder that
-/// is synced now; with no record held, both say only to move brain.
+/// is synced now; with no record held, every door says only to move brain.
 #[cfg(unix)]
 #[test]
 fn held_records_in_a_folder_synced_now_are_said_at_an_import_and_at_a_new_yes() {
@@ -1544,33 +1542,49 @@ fn held_records_in_a_folder_synced_now_are_said_at_an_import_and_at_a_new_yes() 
     h.run(&["money", "remove", "--all"]);
     assert_eq!(said(&["money", "on"]), format!("brain: {bare}"));
     sql(&h, "UPDATE money_settings SET value = 'on'");
-    assert_eq!(said(&import), format!("brain: {bare}"));
+    for args in [&import[..], &["money", "on"], &["money", "assistant", "on"]] {
+        assert_eq!(said(args), format!("brain: {bare}"), "{args:?}");
+    }
 }
 
 /// An answer whose notice cannot be taken back says first what money is, then what failed.
 #[test]
 fn a_notice_that_stays_is_said_after_what_money_is() {
-    let h = brought_back(on(), Lost::Gone, true);
+    let h = on();
+    assert!(import(&h).status.success());
+    let h = brought_back(h, Lost::Gone, true);
     sql(
         &h,
         "CREATE TRIGGER kept BEFORE DELETE ON meta BEGIN SELECT RAISE(ABORT, 'kept here'); END",
     );
+    // The window opens only where money is off; a stand-in for it runs on Unix alone.
+    #[cfg(unix)]
+    let yes = crate::clients::window::stub(&h, 0, 0);
+    #[cfg(not(unix))]
+    let yes = String::new();
     let said = |home: &Path, answer: &str| {
         let out = h
             .brain()
             .env("BRAIN_HOME", home)
+            .env("BRAIN_TEST_DIALOG", &yes)
             .args(["money", answer])
             .output()
             .unwrap();
         assert!(!out.status.success(), "{out:?}");
         String::from_utf8(out.stderr).unwrap()
     };
-    let failed = "\nThe notice that money waits for a new yes could not be taken back; run this \
+    let failed = "\nAny notice that money waits for a new yes could not be taken back; run this \
                   again to finish: kept here";
     let check = |said: String, first: &str| {
         assert!(said.starts_with(&format!("brain: {first}")), "{said}");
         assert!(said.contains(failed), "{said}");
     };
+    // Money came back off, so this yes is one in the window.
+    #[cfg(unix)]
+    {
+        check(said(h.home.path(), "on"), "money: on\n");
+        assert_eq!(says(&h, "money"), ["on"]);
+    }
     let off = "money: off; nothing more is imported, your assistant reads no totals, and what was \
                imported stays until you remove it\n";
     check(said(h.home.path(), "off"), off);
@@ -1592,12 +1606,39 @@ fn a_notice_that_stays_is_said_after_what_money_is() {
 #[test]
 fn an_off_that_misses_a_copy_takes_the_notice_back() {
     let h = brought_back(on(), Lost::Gone, true);
+    sql(&h, "UPDATE money_settings SET value = 'on'");
     fs::create_dir_all(half_made(&h)).unwrap();
     let out = h.brain().args(["money", "off"]).output().unwrap();
     let said = String::from_utf8_lossy(&out.stderr);
     assert!(!out.status.success() && said.contains(HALF_MADE), "{said}");
     assert_eq!(says(&h, "money"), ["off"]);
     assert_eq!(told(&h), (0, 0));
+}
+
+/// An off that cannot be written leaves money on, and says so before why; the notice, which no
+/// answer has taken back, is not spoken of.
+#[test]
+fn an_off_that_could_not_be_written_says_money_is_still_on() {
+    let h = brought_back(on(), Lost::Gone, true);
+    sql(&h, "UPDATE money_settings SET value = 'on'");
+    let writer = rusqlite::Connection::open(h.store_db()).unwrap();
+    writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let out = h
+        .brain()
+        .args(["money", "off"])
+        .env("BRAIN_TEST_BUSY_MS", "100")
+        .output()
+        .unwrap();
+    writer.execute_batch("ROLLBACK").unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr),
+        "brain: Money is still on, because it could not be turned off; run this again: database \
+         is locked\n"
+    );
+    assert_eq!(out.status.code(), Some(1));
+    assert!(out.stdout.is_empty(), "{out:?}");
+    assert_eq!(says(&h, "money"), ["on"]);
+    assert_eq!(told(&h), (1, 1));
 }
 
 /// A lost record from before money has no table of it, and still gives the rest whole.
@@ -1637,12 +1678,10 @@ fn an_import_says_money_is_off_before_it_reads_the_file() {
 #[test]
 fn an_import_in_a_synced_folder_does_not_read_the_file() {
     let h = kept_only();
-    let synced = h.user.path().join("Dropbox");
-    fs::create_dir(&synced).unwrap();
-    std::os::unix::fs::symlink(h.home.path(), synced.join("brain")).unwrap();
+    let home = synced(&h);
     let out = h
         .brain()
-        .env("BRAIN_HOME", synced.join("brain"))
+        .env("BRAIN_HOME", &home)
         .args(["money", "import", "not there.csv", "--account", "everyday"])
         .output()
         .unwrap();
@@ -1657,13 +1696,11 @@ fn an_import_in_a_synced_folder_does_not_read_the_file() {
 fn no_window_is_asked_for_in_a_synced_folder() {
     use crate::clients::window::{shown, stub};
     let h = kept_only();
-    let synced = h.user.path().join("Dropbox");
-    fs::create_dir(&synced).unwrap();
-    std::os::unix::fs::symlink(h.home.path(), synced.join("brain")).unwrap();
+    let home = synced(&h);
     let yes = stub(&h, 0, 0);
     let run = |args: &[&str]| {
         h.brain()
-            .env("BRAIN_HOME", synced.join("brain"))
+            .env("BRAIN_HOME", &home)
             .env("BRAIN_TEST_DIALOG", &yes)
             .args(args)
             .output()

@@ -38,7 +38,7 @@ pub fn on(dirs: &Dirs) -> anyhow::Result<String> {
     };
     if money.switch()? == Switch::On {
         let told = answered(dirs);
-        return with_notice(not_synced_since(&money).and_then(|()| on(&money)), told);
+        return with_notice(not_synced(&money).and_then(|()| on(&money)), told);
     }
     not_synced(&money)?;
     anyhow::ensure!(
@@ -55,8 +55,7 @@ pub fn on(dirs: &Dirs) -> anyhow::Result<String> {
         return Ok(UNCHANGED.into());
     }
     money.set_switch(true)?;
-    answered(dirs)?;
-    on(&money)
+    with_notice(on(&money), answered(dirs))
 }
 
 /// Takes back the notice that money waits for a new yes, for a door that has not said it: the
@@ -70,33 +69,28 @@ fn with_notice(said: anyhow::Result<String>, told: anyhow::Result<()>) -> anyhow
     let Err(why) = told else { return said };
     let said = said.unwrap_or_else(|e| format!("{e:#}"));
     bail!(
-        "{said}\nThe notice that money waits for a new yes could not be taken back; run this again \
+        "{said}\nAny notice that money waits for a new yes could not be taken back; run this again \
          to finish: {why:#}"
     )
 }
 
 /// Refuses in a synced folder, and where records are held says how to take them out of it.
 fn not_synced(money: &Money) -> anyhow::Result<()> {
-    if money.holds_records()? {
-        return not_synced_since(money);
+    let Err(e) = money.must_not_sync() else {
+        return Ok(());
+    };
+    if !money.holds_records()? {
+        return Err(e);
     }
-    money.must_not_sync()
-}
-
-/// Refuses, for money that is on or holds records, when the data folder has become a synced one
-/// since, and says how to take the records out of it.
-fn not_synced_since(money: &Money) -> anyhow::Result<()> {
     let state = match money.switch()? {
         Switch::On => "still on",
         _ => "off",
     };
-    money.must_not_sync().map_err(|e| {
-        anyhow::anyhow!(
-            "Money is {state}, and any records you imported are in a synced folder now. First run \
-             brain money remove --all, which takes them out of brain's files there, though the sync \
-             service may keep older versions of its own. Then move brain: {e}"
-        )
-    })
+    bail!(
+        "Money is {state}, and any records you imported are in a synced folder now. First run \
+         brain money remove --all, which takes them out of brain's files there, though the sync \
+         service may keep older versions of its own. Then move brain: {e}"
+    )
 }
 
 /// `brain money assistant on`: a window of its own, asked only while money is on; only a yes
@@ -108,7 +102,7 @@ pub fn assistant_on(dirs: &Dirs) -> anyhow::Result<String> {
             "money is off: your assistant can read its totals only once money is on (brain money on)"
         );
     }
-    not_synced_since(&money)?;
+    not_synced(&money)?;
     if money.assistant()? {
         return Ok("money: your assistant can read totals".into());
     }
@@ -136,11 +130,31 @@ pub fn assistant_off(dirs: &Dirs) -> anyhow::Result<String> {
 }
 
 pub fn off(dirs: &Dirs) -> anyhow::Result<String> {
-    // Money is off here even where a copy was missed, so the notice goes before that is said.
-    let off = Money::open(&dirs.data)?.set_switch(false);
-    let told = answered(dirs);
-    let said = "money: off; nothing more is imported, your assistant reads no totals, and what was imported stays until you remove it";
-    with_notice(off.map(|()| said.into()), told)
+    let money = open_to_change(dirs)?;
+    let off = match money.set_switch(false) {
+        // The switch says what became of it, not the failure's words: still on, nothing was
+        // written and the notice stays; off, a copy was missed, so the notice goes before that
+        // is said.
+        Err(e) => match money.switch() {
+            Ok(Switch::On) => bail!(
+                "Money is still on, because it could not be turned off; run this again: {e}"
+            ),
+            Ok(_) => Err(e),
+            Err(_) => return Err(e),
+        },
+        Ok(()) => Ok("money: off; nothing more is imported, your assistant reads no totals, and what was imported stays until you remove it".into()),
+    };
+    with_notice(off, answered(dirs))
+}
+
+/// The store, for a change that waits for another brain process. A test that holds it sets a
+/// short wait; release builds never do.
+fn open_to_change(dirs: &Dirs) -> anyhow::Result<Money> {
+    let money = Money::open(&dirs.data)?;
+    if let Some(wait) = crate::daemon::test_ms("BRAIN_TEST_BUSY_MS") {
+        money.set_busy(wait)?;
+    }
+    Ok(money)
 }
 
 /// The columns an import names, by their header text, when a layout is not yet known.
@@ -265,11 +279,7 @@ pub fn import(
 
 /// `brain money remove`: typed by the person, so it is their say; every copy is scrubbed too.
 pub fn remove(dirs: &Dirs, account: Option<&str>, all: bool) -> anyhow::Result<String> {
-    let money = Money::open(&dirs.data)?;
-    // A test holding a reader sets a short wait; release builds never do.
-    if let Some(wait) = crate::daemon::test_ms("BRAIN_TEST_BUSY_MS") {
-        money.set_busy(wait)?;
-    }
+    let money = open_to_change(dirs)?;
     let removed = match (account, all) {
         (Some(account), false) => money.remove(Some(account))?,
         (None, true) => money.remove(None)?,
