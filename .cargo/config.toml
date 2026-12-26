@@ -1,0 +1,4 @@
+[build]
+# Six build jobs, so that several sessions can share one many-core machine. The workflows set
+# CARGO_BUILD_JOBS=default to use the runner's cores; the same works in a shell.
+jobs = 6

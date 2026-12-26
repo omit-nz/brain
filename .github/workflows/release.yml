@@ -14,6 +14,10 @@ on:
 permissions:
   contents: read
 
+env:
+  # .cargo/config.toml caps a developer's machine; a runner uses all its cores.
+  CARGO_BUILD_JOBS: default
+
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false

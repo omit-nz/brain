@@ -17,6 +17,10 @@ permissions:
 env:
   # Panics still name their line, and a debug build without the rest is smaller to link and cache.
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  # .cargo/config.toml and .config/nextest.toml cap a developer's machine; a runner uses all
+  # its cores.
+  CARGO_BUILD_JOBS: default
+  NEXTEST_TEST_THREADS: num-cpus
 
 concurrency:
   group: ci-${{ github.event_name }}-${{ github.ref }}
