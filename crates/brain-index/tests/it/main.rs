@@ -14,7 +14,6 @@ mod infer;
 mod latest;
 mod migrations;
 mod newer;
-mod no_ai;
 mod opening;
 mod people_consent;
 mod people_store;

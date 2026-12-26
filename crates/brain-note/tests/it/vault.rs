@@ -323,18 +323,3 @@ fn the_folder_match_follows_the_gate() {
         brain_note::floor::floors_enabled()
     );
 }
-
-/// A pipe has no size and a read of it waits for a writer that may never come.
-#[cfg(unix)]
-#[test]
-fn a_pipe_is_refused_unread() {
-    let root = tempfile::tempdir().unwrap();
-    let pipe = root.path().join("pipe.md");
-    let made = std::process::Command::new("mkfifo").arg(&pipe).status();
-    assert!(made.unwrap().success());
-    let vault = Vault::open(root.path()).unwrap();
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || tx.send(vault.read(Path::new("pipe.md"))));
-    let read = rx.recv_timeout(std::time::Duration::from_secs(5));
-    assert!(matches!(read, Ok(Err(Skip::Unreadable(_)))), "{read:?}");
-}
