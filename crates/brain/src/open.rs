@@ -48,14 +48,16 @@ pub fn notes(index: &Index, vault: &Vault, owner: &str, today: Date) -> anyhow::
         if vault.layout.is_memory(path) {
             return false;
         }
-        match vault.read(path) {
-            Ok(text) => left_open(Split::parse(&text).body),
-            Err(_) => {
+        match index.given(vault.read(path)) {
+            Some(Ok(text)) => left_open(Split::parse(&text).body),
+            Some(Err(_)) => {
                 // One gone since the index was made holds nothing any more.
                 let gone = matches!(vault.root.join(path).try_exists(), Ok(false));
                 unread += usize::from(!gone);
                 false
             }
+            // Not even counted for whoever may not have it.
+            None => false,
         }
     });
     Ok(Open { notes, unread })
