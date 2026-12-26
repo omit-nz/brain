@@ -357,11 +357,21 @@ const STARTS: &[(&str, &str, usize)] = &[
 fn bare_programs(sources: &[Source]) -> Vec<String> {
     let mut found = Vec::new();
     for source in sources {
+        // Another name for `Command` would start a program this rule does not see.
+        if source.text.contains("Command as ") {
+            found.push(format!("{}: Command under another name", source.path));
+        }
         let mut seen = BTreeMap::new();
         for started in source.text.split("Command::new(").skip(1) {
             let program = started.split(')').next().unwrap_or_default().trim();
-            if !program.starts_with("\"/") {
+            // `env` looks its argument up on the PATH.
+            if !program.starts_with("\"/") || program.ends_with("/env\"") {
                 *seen.entry(program).or_insert(0) += 1;
+            }
+        }
+        for &(path, value, _) in STARTS {
+            if path == source.path && !seen.contains_key(value) {
+                found.push(format!("{path}: Command::new({value}) listed, not found"));
             }
         }
         for (program, times) in seen {
@@ -390,13 +400,23 @@ fn a_program_is_started_by_a_full_path_only() {
             "crates/brain/src/mcp.rs",
             "Command::new(exe)\nCommand::new(exe)",
         ),
+        // Its listed start is gone.
+        src("brain", "crates/brain/src/cli.rs", ""),
+        src(
+            "brain",
+            "b.rs",
+            "use std::process::Command as Run;\nCommand::new(\"/usr/bin/env\")",
+        ),
     ];
     assert_eq!(
         bare_programs(&fixture),
         [
             "a.rs: Command::new(\"curl\") x1",
             "a.rs: Command::new(program) x1",
-            "crates/brain/src/mcp.rs: Command::new(exe) x2"
+            "crates/brain/src/mcp.rs: Command::new(exe) x2",
+            "crates/brain/src/cli.rs: Command::new(new) listed, not found",
+            "b.rs: Command under another name",
+            "b.rs: Command::new(\"/usr/bin/env\") x1"
         ]
     );
     assert_eq!(bare_programs(&repo_sources()), Vec::<String>::new());
