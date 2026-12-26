@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
-use super::Home;
+use super::{Home, woken};
 
 const T: &str = "2026-11-26T08:00:00Z";
 /// What a loaded CI runner may take to wake a listener.
@@ -119,14 +119,26 @@ impl Drop for Listener {
     }
 }
 
+/// A timed re-read would hear the post too, so a test of the event's wake names one past `BOUND`.
+const NO_REREAD: &[(&str, &str)] = &[("BRAIN_TEST_REREAD_MS", "60000")];
+
 #[test]
 fn a_post_in_a_followed_room_reaches_the_listener() {
     let h = home();
     follow(&h, "s1", "squads", "lane");
     hold(&h, "squads", "lane", "s1");
-    let l = Listener::start(&h, Some("s1"), &[]);
-    post_in(&h, "squads", "chief", "first line\nsecond line");
-    let line = l.next(BOUND).expect("the post reached the listener");
+    // The room is there before the watch: a folder made while it is armed goes unheard.
+    post_in(&h, "squads", "chief", "makes the room");
+    let l = Listener::start(&h, Some("s1"), NO_REREAD);
+    assert!(l.next(BOUND).unwrap().contains("makes the room"));
+    let line = woken(
+        &|d| l.next(d),
+        &|t| {
+            post_in(&h, "squads", "chief", t);
+        },
+        "first line\nsecond line",
+        "first line",
+    );
     assert!(line.starts_with("<post "), "{line}");
     assert!(line.contains("first line&#10;second line"), "{line}");
     post_in(&h, "board", "chief", "not followed");
@@ -146,14 +158,22 @@ fn a_follow_written_before_the_listener_starts_is_heard() {
 #[test]
 fn a_follow_added_while_listening_is_heard() {
     let h = home();
-    let l = Listener::start(&h, Some("s1"), &[]);
+    post_in(&h, "squads", "chief", "makes the room");
+    let l = Listener::start(&h, Some("s1"), NO_REREAD);
     hold(&h, "squads", "lane", "s1");
     follow(&h, "s1", "squads", "lane");
     // The follow is read on its file's event; a post made once it has had time to land is heard.
     std::thread::sleep(Duration::from_millis(500));
-    post_in(&h, "squads", "chief", "after the join");
-    let line = l.next(BOUND).expect("the new follow was heard");
-    assert!(line.contains("after the join"), "{line}");
+    woken(
+        &|d| l.next(d),
+        &|t| {
+            // The follows file's own event is lost too if it lands while the watch is armed.
+            follow(&h, "s1", "squads", "lane");
+            post_in(&h, "squads", "chief", t);
+        },
+        "after the join",
+        "after the join",
+    );
 }
 
 #[test]
@@ -636,20 +656,16 @@ fn another_sessions_follows_wake_nothing() {
     assert!(l.next(BOUND).is_some());
     let read = watch_mark(&h, "squads", "lane").with_extension("read");
     let stamp = || fs::metadata(&read).and_then(|m| m.modified()).unwrap();
-    // macOS tells of the folders made just before the watch, and each such event reads again, a
-    // second apart on a busy host. The stamp is taken once those are over.
-    let mut before = stamp();
-    loop {
-        std::thread::sleep(Duration::from_secs(2));
-        let now = stamp();
-        if now == before {
-            break;
-        }
-        before = now;
-    }
-    follows(&h, "s2", json!([]));
-    std::thread::sleep(Duration::from_secs(1));
-    assert_eq!(stamp(), before, "another session's file made it read again");
+    // macOS can tell of a folder made before the watch seconds late, and that event reads again.
+    // It does not come back, where a listener that reads for another session's file does each time.
+    let quiet = (0..5).any(|_| {
+        std::thread::sleep(Duration::from_secs(1));
+        let before = stamp();
+        follows(&h, "s2", json!([]));
+        std::thread::sleep(Duration::from_secs(1));
+        stamp() == before
+    });
+    assert!(quiet, "another session's file made it read again");
 }
 
 #[test]

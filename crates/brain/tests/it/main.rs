@@ -920,3 +920,25 @@ fn changed_at(path: &std::path::Path) -> i64 {
     let modified = std::fs::metadata(path).unwrap().modified().unwrap();
     jiff::Timestamp::try_from(modified).unwrap().as_second()
 }
+
+/// Posts with `post` and gives the line holding `want`, for a watch with no timed re-read to fall
+/// back on. A post made while the watch is being armed has no event, so each two quiet seconds
+/// another post is made: its event reads both. A watch that hears no event gives nothing.
+fn woken(
+    next: &dyn Fn(std::time::Duration) -> Option<String>,
+    post: &dyn Fn(&str),
+    text: &str,
+    want: &str,
+) -> String {
+    post(text);
+    for nudges in 0..10 {
+        while let Some(line) = next(std::time::Duration::from_secs(2)) {
+            if line.contains(want) {
+                while nudges > 0 && next(std::time::Duration::from_secs(1)).is_some() {}
+                return line;
+            }
+        }
+        post("nudge");
+    }
+    panic!("no event woke the watch for {want}");
+}
