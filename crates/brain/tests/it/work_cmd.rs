@@ -1042,6 +1042,20 @@ fn an_undo_stands_beside_a_node_that_cannot_be_read() {
     assert_eq!(held(&h), 1);
 }
 
+/// A link takes no node into `blocked`, so undoing it brings back no reminder.
+#[test]
+fn an_undo_of_a_link_leaves_a_cancelled_follow_up_cancelled() {
+    let h = home();
+    let (node, _) = blocked(&h, "print the menu", "sam", SOON);
+    h.run(&["room", "cancel", &held_id(&h)]);
+    let paper = step(&h, "order paper", "sam");
+    let linked = change(&h, "link", &node, &["--serves", &paper]);
+    let out = run_at(&h, ME, NOW, &["undo", &linked.batch]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(String::from_utf8_lossy(&out.stderr), "");
+    assert_eq!(held(&h), 0);
+}
+
 /// The one held post, by its id.
 fn held_id(h: &Home) -> String {
     let file = fs::read_dir(data(h).join("room-scheduled")).unwrap().next();

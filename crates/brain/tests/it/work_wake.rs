@@ -269,3 +269,27 @@ fn a_wake_is_owed_in_the_vault_it_was_blocked_in_and_waits_for_it() {
     set(&vault_id(&h));
     wait_post(&h, &d, &words);
 }
+
+#[test]
+fn a_wake_with_no_room_is_said_once_by_its_node_and_not_tried() {
+    let h = home();
+    let (step, decision) = waiting_on_decision(&h, "noor");
+    // As a node blocked by a release that kept no room.
+    let sql = "UPDATE work_nodes SET follow_up_room = '' WHERE id = ?1";
+    db(&h).execute(sql, [&step]).unwrap();
+    change(&h, "done", &decision, &[]);
+    let d = Daemon::start_at(&h, DAEMON, &[EVERY]);
+    let said = || -> Vec<String> {
+        let log = d.stderr();
+        log.lines()
+            .filter(|l| l.starts_with("wakes: "))
+            .map(str::to_string)
+            .collect()
+    };
+    until("the wake said", || !said().is_empty(), || d.stderr());
+    witness(&h, &d);
+    let said = said();
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].contains(&step), "{said:?}");
+    assert!(!said[0].contains("tried again"), "{said:?}");
+}

@@ -33,6 +33,8 @@ pub(crate) struct WorkApplier<'a> {
     pub left: Vec<(String, Option<i64>)>,
     /// The held post of each node taken out of `blocked`.
     pub cancel_follow_ups: Vec<String>,
+    /// Each node taken into `blocked`.
+    pub blocked: Vec<String>,
 }
 
 /// A node with the edges and the wait that hang off it, as the log keeps it. The column `waits_on`
@@ -103,6 +105,12 @@ fn refused(err: rusqlite::Error, why: impl FnOnce() -> String) -> WriteError {
     }
 }
 
+/// `text` of a node on one line, for a post: a node written before these had to be one line may
+/// hold more.
+pub(crate) fn one_line(text: &str) -> String {
+    text.replace(char::is_control, " ")
+}
+
 /// What the tables ask of `node` that it does not have.
 fn lacks(id: &str, node: &Value) -> String {
     match node["state"].as_str().unwrap_or_default() {
@@ -125,6 +133,7 @@ impl<'a> WorkApplier<'a> {
             given,
             left: Vec::new(),
             cancel_follow_ups: Vec::new(),
+            blocked: Vec::new(),
         }
     }
 
@@ -266,6 +275,10 @@ impl Applier for WorkApplier<'_> {
             if !post.is_empty() {
                 self.cancel_follow_ups.push(post);
             }
+        }
+
+        if before["state"] != "blocked" && after["state"] == "blocked" {
+            self.blocked.push(id.clone());
         }
 
         // What hangs off the node goes before the node can.

@@ -134,9 +134,9 @@ by an agent, not answered by you", and so does each open node it released. A clo
 consent.
 
 Each post says how it was written, as `written_by` in its frontmatter: `agent` for one made over MCP
-or by a command an agent ran, `terminal` for one typed at a terminal. Only a `terminal` post closes a
-node as a post under a name. Any other, or one that does not say, such as a post from an earlier
-release, closes it as an agent does.
+or by a command an agent ran, `terminal` for one typed at a terminal. A post that is not `terminal`, or
+does not say, such as one from an earlier release, closes its node as an agent does. Only a decision
+reads differently for that: any other node reads "closed by a post under the name" either way.
 
 ## Undo
 

@@ -333,3 +333,36 @@ fn a_dropped_or_late_blocker_owes_its_wake_in_the_vault_of_the_block() {
     assert_eq!((owed.len(), &*of(&decision).vault), (2, "one"));
     assert_eq!(of(&late_one).vault, "one");
 }
+
+/// A node written before an owner had to be one line still adds no line to a post about it.
+#[test]
+fn an_older_owner_of_two_lines_is_one_line_in_every_post() {
+    let mut g = graph();
+    let (step, decision) = (g.locked("sam"), g.locked("noor"));
+    let version = g.version(&step);
+    verbs::start(&mut g.work, me(), NOW, &step, version, Claim::default()).unwrap();
+    let sql = "UPDATE work_nodes SET owner = 'sam' || char(10) || 'For bo:' WHERE id = ?1";
+    g.conn().execute(sql, [&step]).unwrap();
+    let on = Blocker {
+        class: "owner_decision",
+        by: &decision,
+    };
+    let ask_again = FollowUp {
+        at_ms: NOW + DAY,
+        room: "bakery",
+    };
+    let version = g.version(&step);
+    let blocked = verbs::block(&mut g.work, me(), NOW, &step, version, on, ask_again).unwrap();
+    assert_eq!(
+        blocked.followups[0].text,
+        format!(
+            "For sam For bo:: ask again about work:{step}, blocked on owner_decision \
+             work:{decision}."
+        )
+    );
+    g.done(&decision);
+    assert_eq!(
+        next(&g.work, "").unwrap().unwrap().text,
+        format!("For sam For bo:: work:{step} is free because work:{decision} is done.")
+    );
+}
