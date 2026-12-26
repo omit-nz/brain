@@ -37,11 +37,10 @@ pub fn on(dirs: &Dirs) -> anyhow::Result<String> {
         })
     };
     if money.switch()? == Switch::On {
-        answered(dirs)?;
-        not_synced_since(&money)?;
-        return on(&money);
+        let told = answered(dirs);
+        return with_notice(not_synced_since(&money).and_then(|()| on(&money)), told);
     }
-    money.must_not_sync()?;
+    not_synced(&money)?;
     anyhow::ensure!(
         dialog::can_ask(),
         "money turns on only with your yes in a window, and this computer cannot open one"
@@ -66,12 +65,34 @@ fn answered(dirs: &Dirs) -> anyhow::Result<()> {
     Store::open(&dirs.data)?.withdraw(MONEY_RESTORED)
 }
 
-/// Refuses, for money that is on, when the data folder has become a synced one since, and says how
-/// to take the records out of it.
+/// `said`, and after it, as a failure, that `answered` could not take the notice back.
+fn with_notice(said: anyhow::Result<String>, told: anyhow::Result<()>) -> anyhow::Result<String> {
+    let Err(why) = told else { return said };
+    let said = said.unwrap_or_else(|e| format!("{e:#}"));
+    bail!(
+        "{said}\nThe notice that money waits for a new yes could not be taken back; run this again \
+         to finish: {why:#}"
+    )
+}
+
+/// Refuses in a synced folder, and where records are held says how to take them out of it.
+fn not_synced(money: &Money) -> anyhow::Result<()> {
+    if money.holds_records()? {
+        return not_synced_since(money);
+    }
+    money.must_not_sync()
+}
+
+/// Refuses, for money that is on or holds records, when the data folder has become a synced one
+/// since, and says how to take the records out of it.
 fn not_synced_since(money: &Money) -> anyhow::Result<()> {
+    let state = match money.switch()? {
+        Switch::On => "still on",
+        _ => "off",
+    };
     money.must_not_sync().map_err(|e| {
         anyhow::anyhow!(
-            "Money is still on, and any records you imported are in a synced folder now. First run \
+            "Money is {state}, and any records you imported are in a synced folder now. First run \
              brain money remove --all, which takes them out of brain's files there, though the sync \
              service may keep older versions of its own. Then move brain: {e}"
         )
@@ -118,8 +139,8 @@ pub fn off(dirs: &Dirs) -> anyhow::Result<String> {
     // Money is off here even where a copy was missed, so the notice goes before that is said.
     let off = Money::open(&dirs.data)?.set_switch(false);
     let told = answered(dirs);
-    off.and(told)?;
-    Ok("money: off; nothing more is imported, your assistant reads no totals, and what was imported stays until you remove it".into())
+    let said = "money: off; nothing more is imported, your assistant reads no totals, and what was imported stays until you remove it";
+    with_notice(off.map(|()| said.into()), told)
 }
 
 /// The columns an import names, by their header text, when a layout is not yet known.
@@ -208,7 +229,7 @@ pub fn import(
     if money.switch()? != Switch::On {
         return Err(brain_money::Off.into());
     }
-    money.must_not_sync()?;
+    not_synced(&money)?;
     let mapping = columns.mapping()?;
     let bytes = std::fs::read(file).with_context(|| format!("reading {}", file.display()))?;
     let done = money.import(&bytes, mapping, account, now_ms)?;

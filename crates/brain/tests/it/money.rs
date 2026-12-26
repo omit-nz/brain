@@ -584,14 +584,23 @@ fn a_removal_takes_a_half_made_copy_away() {
     assert!(!half.exists());
 }
 
+const HALF_MADE: &str = "1.2026-11-30.db.tmp.999";
+
+/// Where a half made copy of `h` is; a folder there cannot be deleted as one.
+fn half_made(h: &Home) -> PathBuf {
+    let copies = h
+        .home
+        .path()
+        .join("data")
+        .join(brain_index::files::BRAIN_COPIES);
+    copies.join(HALF_MADE)
+}
+
 /// One that cannot be deleted is named, with what to do, as a copy that cannot be cleaned is.
 #[test]
 fn a_half_made_copy_that_stays_is_named() {
-    use brain_index::files;
     let h = on();
-    let name = "1.2026-11-30.db.tmp.999";
-    let copies = h.home.path().join("data").join(files::BRAIN_COPIES);
-    fs::create_dir_all(copies.join(name)).unwrap();
+    fs::create_dir_all(half_made(&h)).unwrap();
     let out = h
         .brain()
         .args(["money", "remove", "--all"])
@@ -600,7 +609,7 @@ fn a_half_made_copy_that_stays_is_named() {
     let said = String::from_utf8_lossy(&out.stderr);
     assert!(!out.status.success(), "{out:?}");
     assert!(
-        said.contains(name) && said.contains("make it and its folder readable and writable"),
+        said.contains(HALF_MADE) && said.contains("make it and its folder readable and writable"),
         "{said}"
     );
 }
@@ -1490,6 +1499,105 @@ fn a_later_answer_takes_the_notice_back() {
         h.run(&["money", answer]);
         assert_eq!(told(&h), (0, 0), "{answer}");
     }
+}
+
+/// `h` with its data folder inside a synced one, by a link: that folder, to name as `BRAIN_HOME`.
+#[cfg(unix)]
+fn synced(h: &Home) -> PathBuf {
+    let dropbox = h.user.path().join("Dropbox");
+    fs::create_dir(&dropbox).unwrap();
+    std::os::unix::fs::symlink(h.home.path(), dropbox.join("brain")).unwrap();
+    dropbox.join("brain")
+}
+
+/// An import, and turning on money that is off, say how to take held records out of a folder that
+/// is synced now; with no record held, both say only to move brain.
+#[cfg(unix)]
+#[test]
+fn held_records_in_a_folder_synced_now_are_said_at_an_import_and_at_a_new_yes() {
+    let h = kept_only();
+    assert!(import(&h).status.success());
+    let home = synced(&h);
+    let said = |args: &[&str]| {
+        let out = h
+            .brain()
+            .env("BRAIN_HOME", &home)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{out:?}");
+        String::from_utf8(out.stderr).unwrap()
+    };
+    let import = ["money", "import", "not there.csv", "--account", "everyday"];
+    let bare = "brain's data folder is inside Dropbox, which is synced off this computer: money \
+                records stay on it, so set BRAIN_HOME to a folder outside it\n";
+    let held = |state: &str| {
+        format!(
+            "brain: Money is {state}, and any records you imported are in a synced folder now. \
+             First run brain money remove --all, which takes them out of brain's files there, \
+             though the sync service may keep older versions of its own. Then move brain: {bare}"
+        )
+    };
+    assert_eq!(said(&import), held("still on"));
+    sql(&h, "UPDATE money_settings SET value = 'off'");
+    assert_eq!(said(&["money", "on"]), held("off"));
+    h.run(&["money", "remove", "--all"]);
+    assert_eq!(said(&["money", "on"]), format!("brain: {bare}"));
+    sql(&h, "UPDATE money_settings SET value = 'on'");
+    assert_eq!(said(&import), format!("brain: {bare}"));
+}
+
+/// An answer whose notice cannot be taken back says first what money is, then what failed.
+#[test]
+fn a_notice_that_stays_is_said_after_what_money_is() {
+    let h = brought_back(on(), Lost::Gone, true);
+    sql(
+        &h,
+        "CREATE TRIGGER kept BEFORE DELETE ON meta BEGIN SELECT RAISE(ABORT, 'kept here'); END",
+    );
+    let said = |home: &Path, answer: &str| {
+        let out = h
+            .brain()
+            .env("BRAIN_HOME", home)
+            .args(["money", answer])
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{out:?}");
+        String::from_utf8(out.stderr).unwrap()
+    };
+    let failed = "\nThe notice that money waits for a new yes could not be taken back; run this \
+                  again to finish: kept here";
+    let check = |said: String, first: &str| {
+        assert!(said.starts_with(&format!("brain: {first}")), "{said}");
+        assert!(said.contains(failed), "{said}");
+    };
+    let off = "money: off; nothing more is imported, your assistant reads no totals, and what was \
+               imported stays until you remove it\n";
+    check(said(h.home.path(), "off"), off);
+    // A copy missed too: both are said.
+    fs::create_dir_all(half_made(&h)).unwrap();
+    let both = said(h.home.path(), "off");
+    assert!(both.contains(HALF_MADE), "{both}");
+    check(both, "it is off here, but a copy or kept store");
+    sql(&h, "UPDATE money_settings SET value = 'on'");
+    check(said(h.home.path(), "on"), "money: on\n");
+    #[cfg(unix)]
+    check(
+        said(&synced(&h), "on"),
+        "Money is still on, and any records",
+    );
+}
+
+/// An off that misses a kept copy is off here, so it takes the notice back all the same.
+#[test]
+fn an_off_that_misses_a_copy_takes_the_notice_back() {
+    let h = brought_back(on(), Lost::Gone, true);
+    fs::create_dir_all(half_made(&h)).unwrap();
+    let out = h.brain().args(["money", "off"]).output().unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success() && said.contains(HALF_MADE), "{said}");
+    assert_eq!(says(&h, "money"), ["off"]);
+    assert_eq!(told(&h), (0, 0));
 }
 
 /// A lost record from before money has no table of it, and still gives the rest whole.

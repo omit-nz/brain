@@ -150,6 +150,15 @@ impl Money {
         Ok(())
     }
 
+    /// Whether any record is held, in any account.
+    pub fn holds_records(&self) -> anyhow::Result<bool> {
+        Ok(self
+            .conn
+            .query_row("SELECT EXISTS(SELECT 1 FROM money_transactions)", [], |r| {
+                r.get(0)
+            })?)
+    }
+
     /// Whether the person's assistant may read money's totals: only on its own yes, and only
     /// while money is on.
     pub fn assistant(&self) -> anyhow::Result<bool> {
