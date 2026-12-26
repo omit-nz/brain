@@ -620,7 +620,7 @@ fn a_brain_that_may_not_change_the_daemon_neither_waits_nor_offers() {
     const NOT_FROM_HERE: &str = "brain could not turn its background updating on from here.";
     let account = tempfile::tempdir().unwrap();
     for (item, why, logged) in [
-        ("none", NOT_OURS, "is not this account's own"),
+        ("none", NOT_FROM_HERE, "and this account's home folder is "),
         ("theirs", NOT_OURS, "belongs to another brain"),
         ("unreadable", NOT_FROM_HERE, "nz.omit.brain.plist: "),
     ] {
@@ -665,7 +665,7 @@ fn a_brain_that_may_not_change_the_daemon_neither_waits_nor_offers() {
             )
         );
         let log = fs::read_to_string(h.home.path().join("mcp.err")).unwrap();
-        assert!(log.contains(logged), "{log}");
+        assert_eq!(log.matches(logged).count(), 1, "{log}");
     }
 }
 
@@ -1147,7 +1147,10 @@ fn a_home_behind_a_link_still_hears_the_outcome() {
         &h,
         "claude-desktop",
         "1000",
-        &[("HOME", link.to_str().unwrap())],
+        &[
+            ("HOME", link.to_str().unwrap()),
+            ("BRAIN_TEST_ACCOUNT_HOME", link.to_str().unwrap()),
+        ],
     );
     assert!(m.text("setup", json!({})).0.starts_with(OPENED));
     let said = outcome(&mut m);

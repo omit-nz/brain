@@ -81,7 +81,7 @@ pub fn plist(exe: &Path, log: &Path, brain_home: Option<&Path>) -> String {
     )
 }
 
-/// Why the daemon is left alone: it is not this brain's to change.
+/// Why the daemon is left alone: its login item is another brain's.
 #[derive(Debug)]
 struct AnotherBrains(String);
 
@@ -93,8 +93,8 @@ impl std::fmt::Display for AnotherBrains {
 
 impl std::error::Error for AnotherBrains {}
 
-/// Whether `start`, `stop` or a restart was refused because the daemon is not this brain's to
-/// change, for a caller whose reader is not to be told of files and commands.
+/// Whether `start`, `stop` or a restart was refused because the login item is another brain's, for
+/// a caller whose reader is not to be told of files and commands.
 pub fn is_another_brains(e: &io::Error) -> bool {
     e.get_ref().is_some_and(|e| e.is::<AnotherBrains>())
 }
@@ -119,21 +119,24 @@ impl Launchctl {
     /// Refuses unless this brain runs with the account's own home folder and may change the login
     /// item there. launchd knows the agent by its label alone and at login loads it from that
     /// folder only, so a brain in a throwaway home would otherwise take or stop the person's own.
+    /// The two are compared as written, since the login item is written from `HOME`: through a
+    /// link or a relative path it could name nothing at the next login.
     /// Unsupported outside macOS, whatever the home.
     pub fn check_owner(&self) -> io::Result<()> {
         unsupported()?;
-        let real = |home: &Path| home.canonicalize().ok();
-        let Some(own) = self.account_home.as_deref().and_then(real) else {
+        let own = self.account_home.as_deref();
+        let Some(own) = own.filter(|home| !home.as_os_str().is_empty()) else {
             return Err(io::Error::new(
                 ErrorKind::NotFound,
                 "this account's own home folder cannot be found, so the daemon was left as it is; run `brain daemon` in a terminal for this brain",
             ));
         };
-        if real(&self.home) != Some(own) {
-            return Err(io::Error::other(AnotherBrains(format!(
-                "brain runs with the home folder {}, which is not this account's own, and macOS starts login items from the account's own home folder only, so the daemon was left as it is; run `brain daemon` in a terminal for this brain",
-                self.home.display()
-            ))));
+        if self.home != own {
+            return Err(io::Error::other(format!(
+                "HOME is {}, and this account's home folder is {}; brain compares the two as written, and macOS starts login items from the account's home folder only, so the daemon was left as it is; run `brain daemon` in a terminal for this brain",
+                self.home.display(),
+                own.display()
+            )));
         }
         self.check_login_item()
     }

@@ -443,7 +443,8 @@ fn a_refused_bootstrap_says_where_to_run_it_from() {
 }
 
 /// `program` run by `home` alone, with no `BRAIN_HOME`, as the person's own brain is, on an account
-/// whose own home folder is `account`. It trusts the key of `newer_release`.
+/// whose own home folder is `account`, and from inside `s.user`. It trusts the key of
+/// `newer_release`.
 #[cfg(target_os = "macos")]
 fn by_home(
     s: &Setup,
@@ -460,6 +461,7 @@ fn by_home(
         .env("BRAIN_TEST_RELEASE_KEY", trusted)
         .env_remove("ORT_DYLIB_PATH")
         .env_remove("LL_MODELS_DIR")
+        .current_dir(s.user.path())
         .args(args)
         .output()
         .unwrap()
@@ -497,6 +499,16 @@ fn said(out: &std::process::Output) -> String {
     )
 }
 
+/// How a refusal names the two folders brain compared.
+#[cfg(target_os = "macos")]
+fn compared(home: &Path, account: &Path) -> String {
+    format!(
+        "HOME is {}, and this account's home folder is {};",
+        home.display(),
+        account.display()
+    )
+}
+
 /// Runs `args` in a throwaway home, with nothing loaded and with a daemon loaded, and checks that
 /// brain said why it left the daemon, asked launchd for nothing and changed no login item. `item`
 /// is whether that home holds a login item, as an older release left it.
@@ -513,9 +525,10 @@ fn a_throwaway_home_refuses(set_up: bool, item: bool, args: &[&str], code: i32) 
         let out = by_home(&s, &exe, s.user.path(), account.path(), args);
         let said = said(&out);
         assert_eq!(out.status.code(), Some(code), "loaded {loaded}: {said}");
-        assert!(said.contains("is not this account's own"), "{said}");
-        let home = s.user.path().display().to_string();
-        assert!(said.contains(&home), "{said}");
+        assert!(
+            said.contains(&compared(s.user.path(), account.path())),
+            "{said}"
+        );
         assert!(said.contains("left as it is"), "{said}");
         assert!(said.contains("`brain daemon` in a terminal"), "{said}");
         assert!(!said.contains("`brain start`"), "{said}");
@@ -605,23 +618,37 @@ fn the_persons_own_brain_starts_and_stops_in_the_accounts_own_home() {
     );
 }
 
+/// A login item is written from `HOME`, and at the next login a link may be gone and a relative
+/// path leads nowhere. A trailing slash is the same path.
 #[cfg(target_os = "macos")]
 #[test]
-fn a_home_reached_through_a_link_is_the_same_home() {
+fn a_home_spelled_another_way_is_refused() {
     let s = Setup::new(false);
     let exe = installed_by_home(&s, true);
     let links = tempfile::tempdir().unwrap();
     let link = links.path().join("home");
     std::os::unix::fs::symlink(s.user.path(), &link).unwrap();
-    // On a Mac the temporary folder is itself behind a link: /var is /private/var.
-    let real = s.user.path().canonicalize().unwrap();
-    let dotted = PathBuf::from(format!("{}/./", real.display()));
-    for (home, account) in [(&link, &real), (&real, &link), (&dotted, &real)] {
+    let own = s.user.path();
+    // A writer at work, since brain's record does not open under a relative `HOME` and the start
+    // would stop there.
+    let lock = exe.ancestors().nth(3).unwrap();
+    let lock = brain_platform::fs::Lock::acquire(&lock.join(brain_index::files::WRITER_LOCK));
+    for (home, account) in [(Path::new("."), own), (&link, own), (own, &link)] {
         for command in ["start", "stop"] {
             let out = by_home(&s, &exe, home, account, &[command]);
-            assert!(out.status.success(), "{home:?} {command}: {}", said(&out));
+            let said = said(&out);
+            assert_eq!(out.status.code(), Some(1), "{home:?} {command}: {said}");
+            assert!(said.contains(&compared(home, account)), "{said}");
+            assert!(said.contains("left as it is"), "{said}");
+            assert!(s.stub.calls().is_empty(), "{:?}", s.stub.calls());
+            assert!(!own.join("Library/LaunchAgents").exists(), "{said}");
+            assert!(!own.join("Library/Logs").exists(), "{said}");
         }
     }
+    drop(lock.unwrap());
+    let slashed = PathBuf::from(format!("{}/", own.display()));
+    let out = by_home(&s, &exe, &slashed, own, &["start"]);
+    assert!(out.status.success(), "{}", said(&out));
 }
 
 /// The account's home comes from the user database, so a made-up `HOME` is never the account's.
@@ -639,31 +666,29 @@ fn a_made_up_home_is_refused_by_the_user_database() {
             .unwrap();
     let said = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(1), "{said}");
-    assert!(said.contains("is not this account's own"), "{said}");
+    let home = format!("HOME is {}, and this account's", s.user.path().display());
+    assert!(said.contains(&home), "{said}");
     assert!(s.stub.calls().is_empty(), "{:?}", s.stub.calls());
 }
 
-/// The user database names no home folder, or one that is not there.
+/// The user database names no home folder.
 #[cfg(target_os = "macos")]
 #[test]
 fn an_account_whose_home_is_not_found_changes_nothing() {
     let releases = tempfile::tempdir().unwrap();
     newer_release(releases.path());
-    let gone = releases.path().join("gone");
     let update = ["update", "--from-dir", releases.path().to_str().unwrap()];
-    for account in [Path::new(""), &gone] {
-        let s = Setup::new(false);
-        let exe = installed_by_home(&s, true);
-        let (agent, before) = own_agent(&s);
-        for (args, code) in [(&["start"][..], 1), (&["stop"], 1), (&update, 0)] {
-            let out = by_home(&s, &exe, s.user.path(), account, args);
-            let said = said(&out);
-            assert_eq!(out.status.code(), Some(code), "{args:?}: {said}");
-            assert!(said.contains("home folder cannot be found"), "{said}");
-            assert!(said.contains("left as it is"), "{said}");
-            assert!(s.stub.calls().is_empty(), "{:?}", s.stub.calls());
-            assert_eq!(fs::read_to_string(&agent).unwrap(), before);
-        }
+    let s = Setup::new(false);
+    let exe = installed_by_home(&s, true);
+    let (agent, before) = own_agent(&s);
+    for (args, code) in [(&["start"][..], 1), (&["stop"], 1), (&update, 0)] {
+        let out = by_home(&s, &exe, s.user.path(), Path::new(""), args);
+        let said = said(&out);
+        assert_eq!(out.status.code(), Some(code), "{args:?}: {said}");
+        assert!(said.contains("home folder cannot be found"), "{said}");
+        assert!(said.contains("left as it is"), "{said}");
+        assert!(s.stub.calls().is_empty(), "{:?}", s.stub.calls());
+        assert_eq!(fs::read_to_string(&agent).unwrap(), before);
     }
 }
 

@@ -173,6 +173,19 @@ fn left_stopped(dirs: &Dirs, what: &str) -> String {
     let installed = update::install_dir(&dirs.bin)
         .join(update::exe_name())
         .is_file();
+    // Nor where `cli::start` would refuse to change the daemon, which an install would not mend.
+    // A yes is still worth a call to an installed brain there: it brings brain's record up to date
+    // before it is refused.
+    if updating_refused().is_some() {
+        let ask = if installed {
+            " If they ask for it back, call turn_updating_on with agreed true."
+        } else {
+            ""
+        };
+        return format!(
+            "{what} brain cannot turn it back on from here: do not offer to, do not start it yourself, and give no command.{ask}"
+        );
+    }
     if !service::SUPPORTED || !installed {
         let how = if service::SUPPORTED {
             service::HOW_TO_INSTALL
@@ -181,13 +194,6 @@ fn left_stopped(dirs: &Dirs, what: &str) -> String {
         };
         return format!(
             "{what} Do not start it yourself, and give no command unless the person asks how to turn it back on; then they can {how}."
-        );
-    }
-    // Nor where `cli::start` would refuse to change the daemon. A yes is still worth a call there:
-    // it brings brain's record up to date before it is refused.
-    if updating_refused().is_some() {
-        return format!(
-            "{what} brain cannot turn it back on from here: do not offer to, do not start it yourself, and give no command. If they ask for it back, call turn_updating_on with agreed true."
         );
     }
     if offer::updating_declined(&dirs.data) {
@@ -201,19 +207,20 @@ fn left_stopped(dirs: &Dirs, what: &str) -> String {
 }
 
 /// What to say where `cli::start` would refuse to change the daemon; `None` where it would not,
-/// and where no system service runs it. Why goes to the log alone.
+/// and where no system service runs it. Why goes to the log alone, and not twice in a row.
 pub(crate) fn updating_refused() -> Option<String> {
+    static LOGGED: Mutex<String> = Mutex::new(String::new());
     if !service::SUPPORTED {
         return None;
     }
     let asked = crate::cli::launchctl().and_then(|agent| Ok(agent.check_owner()?));
     let e = asked.err()?;
-    eprintln!(
-        "{}",
-        terminal(&format!(
-            "brain: updating cannot be turned on from here: {e:#}"
-        ))
-    );
+    let why = format!("brain: updating cannot be turned on from here: {e:#}");
+    let mut logged = LOGGED.lock().unwrap_or_else(PoisonError::into_inner);
+    if *logged != why {
+        eprintln!("{}", terminal(&why));
+        *logged = why;
+    }
     Some(not_turned_on(&e))
 }
 

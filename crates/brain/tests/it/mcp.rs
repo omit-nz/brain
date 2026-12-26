@@ -1493,12 +1493,22 @@ const NO_DAEMON: &str = "brain's background updating is not running, so notes ad
 
 /// What a reply says in place of the offer, in a brain that may not change the daemon.
 #[cfg(target_os = "macos")]
-const NOT_FROM_HERE: &str = "brain cannot turn it back on from here: do not offer to, do not start it yourself, and give no command. If they ask for it back, call turn_updating_on with agreed true.";
+const NOT_FROM_HERE: &str = "brain cannot turn it back on from here: do not offer to, do not start it yourself, and give no command.";
+
+/// What goes on after it where brain is installed, since the yes updates brain's record there.
+#[cfg(target_os = "macos")]
+const STILL_ASK: &str = " If they ask for it back, call turn_updating_on with agreed true.";
 
 /// How the reply to a refused yes ends where a search can answer.
 #[cfg(target_os = "macos")]
 const SEARCH_AGAIN: &str =
     " A search can be asked again: it answers from what brain last recorded of their notes.";
+
+/// Why, in the reply to a refused yes, for a login item of another brain and for any other reason.
+#[cfg(target_os = "macos")]
+const NOT_OURS: &str = "The background updating on this computer is not this brain's to turn on, so it was left as it is.";
+#[cfg(target_os = "macos")]
+const COULD_NOT: &str = "brain could not turn its background updating on from here.";
 
 /// How every reply to a refused yes goes on after why.
 #[cfg(target_os = "macos")]
@@ -1581,18 +1591,23 @@ fn a_launchctl_refusal_is_said_and_not_retried() {
     let (text, err) = m.text("turn_updating_on", json!({"agreed": true}));
     assert!(err, "{text}");
     // The person is not at a terminal: no command, no path. The index opens, so a search answers.
-    assert_eq!(
-        text,
-        format!(
-            "brain could not turn its background updating on from here.{NOT_TURNED_ON}{SEARCH_AGAIN}"
-        )
-    );
+    assert_eq!(text, format!("{COULD_NOT}{NOT_TURNED_ON}{SEARCH_AGAIN}"));
     // A refused yes leaves a no said before in place.
     let (_, _) = m.text("turn_updating_on", json!({"agreed": false}));
     let (_, err) = m.text("turn_updating_on", json!({"agreed": true}));
     assert!(err);
     let (said, _) = m.text("search_my_brain", json!({"query": "mailbox"}));
     assert!(said.contains("do not offer it again"), "{said}");
+}
+
+/// Writes `h`'s person a login item that is another brain's, and says where.
+#[cfg(target_os = "macos")]
+fn login_item_of_another(h: &Home) -> PathBuf {
+    let agents = h.user.path().join("Library/LaunchAgents");
+    fs::create_dir_all(&agents).unwrap();
+    let item = agents.join("nz.omit.brain.plist");
+    fs::write(&item, "theirs").unwrap();
+    item
 }
 
 /// Both refusals: a home folder that is not the account's own, and a login item that is another
@@ -1610,19 +1625,20 @@ fn a_yes_for_a_daemon_that_is_not_this_brains_says_so_and_no_more() {
                 account.path().display().to_string(),
             ));
         } else {
-            let agents = h.user.path().join("Library/LaunchAgents");
-            fs::create_dir_all(&agents).unwrap();
-            fs::write(agents.join("nz.omit.brain.plist"), "theirs").unwrap();
+            login_item_of_another(&h);
         }
         let mut m = server(&h, &env);
         // The offer is not made where the yes would be refused. Why is in the log alone.
         let (text, _) = m.text("search_my_brain", json!({"query": "mailbox"}));
-        assert!(text.contains(NOT_FROM_HERE), "{text}");
+        assert!(
+            text.contains(&format!("{NOT_FROM_HERE}{STILL_ASK}")),
+            "{text}"
+        );
         assert!(!text.contains("Ask the person once"), "{text}");
-        let why = if throwaway {
-            "is not this account's own"
+        let (why, told) = if throwaway {
+            ("and this account's home folder is ", COULD_NOT)
         } else {
-            "belongs to another brain"
+            ("belongs to another brain", NOT_OURS)
         };
         assert!(!text.contains(why), "{text}");
         let user = h.user.path().display().to_string();
@@ -1631,9 +1647,7 @@ fn a_yes_for_a_daemon_that_is_not_this_brains_says_so_and_no_more() {
         assert!(log.contains(why) && log.contains(&user), "{log}");
         let (text, err) = m.text("turn_updating_on", json!({"agreed": true}));
         assert!(err, "{text}");
-        assert!(text.contains("not this brain's to turn on"), "{text}");
-        let said = text.strip_suffix(SEARCH_AGAIN).expect(&text);
-        assert!(said.ends_with(NOT_TURNED_ON), "{text}");
+        assert_eq!(text, format!("{told}{NOT_TURNED_ON}{SEARCH_AGAIN}"));
         // No command, which would be false in a new terminal, and no path.
         assert!(!text.contains('`') && !text.contains('/'), "{text}");
         assert!(stub.calls().is_empty(), "{:?}", stub.calls());
@@ -1674,10 +1688,13 @@ fn a_refused_yes_still_brings_an_old_record_up_to_date() {
     let mut m = server(&h, &env);
     let (said, _) = m.text("search_my_brain", json!({"query": "quince"}));
     assert!(said.contains("needs to update its record"), "{said}");
-    assert!(said.contains(NOT_FROM_HERE), "{said}");
+    assert!(
+        said.contains(&format!("{NOT_FROM_HERE}{STILL_ASK}")),
+        "{said}"
+    );
     let (text, err) = m.text("turn_updating_on", json!({"agreed": true}));
     assert!(err, "{text}");
-    assert!(text.contains("not this brain's to turn on"), "{text}");
+    assert!(text.contains(COULD_NOT), "{text}");
     assert!(text.ends_with(SEARCH_AGAIN), "{text}");
     assert!(stub.calls().is_empty(), "{:?}", stub.calls());
     let (said, _) = m.text("search_my_brain", json!({"query": "quince"}));
@@ -1687,19 +1704,16 @@ fn a_refused_yes_still_brings_an_old_record_up_to_date() {
 
 /// Two brains a yes that fails leaves no better able to search: an old record while another writer
 /// holds the lock, and an index of another notes folder, which only a pass rebuilds. Each fails
-/// once as another brain's daemon, and once for want of the account's home folder.
+/// once for a login item of another brain, and once in a throwaway home.
 #[cfg(target_os = "macos")]
 #[test]
 fn a_refused_yes_offers_no_search_that_could_not_answer() {
     let account = tempfile::tempdir().unwrap();
-    let gone = account.path().join("gone");
-    let not_ours = "not this brain's to turn on";
-    let other = "could not turn its background updating on from here";
-    for (held, account, why) in [
-        (true, account.path(), not_ours),
-        (false, account.path(), not_ours),
-        (true, &gone, other),
-        (false, &gone, other),
+    for (held, throwaway, why) in [
+        (true, false, NOT_OURS),
+        (false, false, NOT_OURS),
+        (true, true, COULD_NOT),
+        (false, true, COULD_NOT),
     ] {
         let (h, _lock) = if held {
             let h = super::record::old_home();
@@ -1724,7 +1738,14 @@ fn a_refused_yes_offers_no_search_that_could_not_answer() {
         h.install();
         let stub = super::service::Stub::new();
         let mut env = with_stub(&stub);
-        env.push(("BRAIN_TEST_ACCOUNT_HOME", account.display().to_string()));
+        if throwaway {
+            env.push((
+                "BRAIN_TEST_ACCOUNT_HOME",
+                account.path().display().to_string(),
+            ));
+        } else {
+            login_item_of_another(&h);
+        }
         let mut m = server(&h, &env);
         let (text, err) = m.text("turn_updating_on", json!({"agreed": true}));
         assert!(err, "{text}");
@@ -1805,6 +1826,67 @@ fn a_stopped_reply_makes_no_offer_a_yes_could_not_keep() {
     assert!(said.contains("Do not start it yourself"), "{said}");
     assert!(said.contains("install brain from brain.pkg"), "{said}");
     assert!(!said.contains("brain start"), "{said}");
+}
+
+/// Not installed and in a throwaway home: brain.pkg installs elsewhere and would be refused here
+/// too, and a yes stops at the missing install, so it leaves an old record as old as it was.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_throwaway_home_with_no_install_is_told_of_none() {
+    let account = tempfile::tempdir().unwrap();
+    for old in [false, true] {
+        let h = if old {
+            super::record::old_home()
+        } else {
+            indexed(&[("a.md", "quince plan\n")])
+        };
+        let stub = super::service::Stub::new();
+        let mut env = with_stub(&stub);
+        env.push((
+            "BRAIN_TEST_ACCOUNT_HOME",
+            account.path().display().to_string(),
+        ));
+        let mut m = server(&h, &env);
+        let (said, _) = m.text("search_my_brain", json!({"query": "quince"}));
+        assert!(said.contains(NOT_FROM_HERE), "{said}");
+        assert!(!said.contains("brain.pkg"), "{said}");
+        assert!(!said.contains("turn_updating_on"), "{said}");
+        let (text, err) = m.text("turn_updating_on", json!({"agreed": true}));
+        assert!(err, "{text}");
+        let again = if old { "" } else { SEARCH_AGAIN };
+        assert_eq!(text, format!("{COULD_NOT}{NOT_TURNED_ON}{again}"));
+        let (said, _) = m.text("search_my_brain", json!({"query": "quince"}));
+        assert_eq!(said.contains("needs to update its record"), old, "{said}");
+        assert_eq!(said.contains("quince plan"), !old, "{said}");
+        assert!(stub.calls().is_empty(), "{:?}", stub.calls());
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn why_updating_cannot_be_turned_on_is_logged_once_for_each_reason() {
+    let (h, stub) = installed(&[("a.md", "mailbox\n")]);
+    let item = login_item_of_another(&h);
+    let env = with_stub(&stub);
+    let mut m = server(&h, &env);
+    let mut logged = |lines: usize, why: &str| {
+        for _ in 0..2 {
+            let (said, _) = m.text("search_my_brain", json!({"query": "mailbox"}));
+            assert!(said.contains(NOT_FROM_HERE), "{said}");
+        }
+        let log = fs::read_to_string(h.home.path().join("mcp.err")).unwrap();
+        let of: Vec<_> = log
+            .lines()
+            .filter(|l| l.contains("updating cannot be turned on from here"))
+            .collect();
+        assert_eq!(of.len(), lines, "{log}");
+        assert!(of[lines - 1].contains(why), "{log}");
+    };
+    logged(1, "belongs to another brain");
+    // A login item that cannot be read.
+    fs::remove_file(&item).unwrap();
+    fs::create_dir(&item).unwrap();
+    logged(2, "nz.omit.brain.plist: ");
 }
 
 #[test]
