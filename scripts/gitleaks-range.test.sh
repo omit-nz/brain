@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Drives gitleaks.sh over a throwaway repository: a range scan fails on a leak its own commits add,
 # passes on a clean range, and passes on a clean range while another branch holds a leak. With no range,
-# it fails on a leak on any branch. A range git cannot read, or with nothing in it to scan, fails:
+# it fails on a leak on any branch, and on a merge of three or more parents only when origin/main holds it.
+# A range git cannot read, or with nothing in it to scan, fails:
 # gitleaks itself exits 0 on both.
 #
 # GITLEAKS names a gitleaks binary to use; without it the pinned release is fetched once.
@@ -37,6 +38,8 @@ echo clean >readme.txt
 git add readme.txt
 git commit -qm base
 base=$(git rev-parse HEAD)
+# The whole history is read against origin/main, so each checkout it is read in has one.
+git update-ref refs/remotes/origin/main "$base"
 
 # check <name> <want: 0, nonzero, leak or unread> <gitleaks.sh args...>
 # leak is a nonzero exit in the scanner's own words. A clean scan says "no leaks found", with no colon.
@@ -60,12 +63,14 @@ check() {
   fi
 }
 
-# both <name> <want> <base> <head>: the range, then the whole history of a checkout that holds <head> alone.
+# both <name> <want> <base> <head>: the range, then the whole history of a checkout that holds <head> alone,
+# as main.
 both() {
   check "$1, in a range" "$2" "$3" "$4"
   git branch -qf only "$4"
   git clone -q --single-branch --branch only "file://$repo" "$work/only"
   cd "$work/only"
+  git update-ref refs/remotes/origin/main "$4"
   check "$1, in the whole history" "$2"
   cd "$repo"
   rm -rf "$work/only"
@@ -169,6 +174,39 @@ brings=$(git commit-tree -p "$clean" -p "$leak" -p "$other" -m "merge of three" 
 check "a merge of three is not blamed for main's leak" unread "$leak" "$brings"
 check "a leak beside a merge of three is still found" leak "$base" "$brings"
 
+# In the whole history a merge of three on a side branch is named and passed over, and the rest of that
+# branch is still read. Main holding it, here below its tip and by a second parent, is refused.
+git checkout -q --detach "$other"
+git merge -q --no-edit "$clean"
+three=$(git commit-tree -p "$other" -p "$clean" -p "$base" -m "merge of three" "HEAD^{tree}")
+git checkout -q --detach "$three"
+fake_key >id.pem
+git add id.pem
+git commit -qm "leak beside a merge of three"
+beside=$(git rev-parse HEAD)
+git checkout -q --detach "$clean"
+git merge -q --no-ff --no-edit "$three"
+holds=$(git rev-parse HEAD)
+
+# history <name> <want> <main> <side>: the whole history of a checkout of those two branches.
+history() {
+  git init -q "$work/history"
+  cd "$work/history"
+  git fetch -q "file://$repo" "$3:refs/remotes/origin/main" "$4:refs/remotes/origin/side"
+  check "$1" "$2"
+  cd "$repo"
+  rm -rf "$work/history"
+}
+git config uploadpack.allowAnySHA1InWant true
+history "a merge of three on a side branch passes when there is no leak" 0 "$clean" "$three"
+if ! grep -qF "$three" "$work/out"; then
+  echo "FAIL a merge of three passed over is not named" >&2
+  failed=1
+fi
+history "a leak beside a merge of three on a side branch is found" leak "$clean" "$beside"
+history "the same merge of three on main is refused" unread "$holds" "$clean"
+check "a merge of three outside main is refused in a range" unread "$base" "$three"
+
 # A branch brought up to date with main: the leak main holds is not the branch's own.
 git checkout -q --detach "$clean"
 git merge -q --no-edit "$leak"
@@ -263,10 +301,19 @@ refuses "an empty head to compare with" usage "$base" "$clean" ""
 # A stash is on no branch. One with untracked files is a commit of three parents.
 git clone -q --single-branch --branch clean "file://$repo" "$work/stashed"
 cd "$work/stashed"
+git update-ref refs/remotes/origin/main HEAD
 echo edit >>readme.txt
 fake_key >id.pem
 git -c user.name=test -c user.email=test@example.invalid stash push -q --include-untracked
 check "a stash is outside the whole history" 0
+
+# With no origin/main there is no telling what main holds. A local main or a tag of that name is not it.
+git clone -q --single-branch --branch clean "file://$repo" "$work/mainless"
+cd "$work/mainless"
+git branch main
+git tag origin/main
+refuses "a whole history with no origin/main" "no origin/main"
+check "a range needs no origin/main" 0 "$base" "$clean"
 
 # A checkout without its history is not the whole of it.
 git clone -q --depth 1 --branch clean "file://$repo" "$work/shallow"
