@@ -1,6 +1,6 @@
 # Secret guard: keep a pasted secret out of an AI chat
 
-Date: 2026-12-22. Status: design, no code.
+Date: 2026-12-22. Status: design, built in #423.
 
 ## Goal
 

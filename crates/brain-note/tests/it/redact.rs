@@ -2191,6 +2191,21 @@ fn an_address_beside_an_email_in_json_or_markup_keeps_no_false_password() {
 }
 
 #[test]
+fn a_password_after_a_user_name_with_brackets_is_taken() {
+    let text = cat(&["https://app[bot]:", "FAKEPASSWORD123", "@example.com/x.git"]);
+    assert_eq!(
+        found(&text).clean,
+        cat(&["https://app[bot]:", GONE, "@example.com/x.git"])
+    );
+}
+
+#[test]
+fn a_user_name_with_brackets_does_not_hide_a_password_from_storage() {
+    let text = cat(&["https://app[bot]:", "FAKEPASSWORD123", "@example.com/x.git"]);
+    assert!(holds_secret(&text));
+}
+
+#[test]
 fn a_card_on_a_removed_line_of_a_diff_is_taken() {
     for card in [
         "4111 1111 1111 1111",
