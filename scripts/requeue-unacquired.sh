@@ -29,18 +29,22 @@ dropped='.data.repository.pullRequest | .headRefOid as $head | .timelineItems.no
   if .state == "OPEN" and (.isInMergeQueue | not) and ($events | length > 0) and ($events | last | of_head) then
     "\(.id) \($head) \($events | last | .beforeCommit.oid) \([$events[] | select(of_head and (.createdAt | fromdate) > now - 86400)] | length) \([$events[] | select(.__typename == "AddedToMergeQueueEvent")] | last | .enqueuer.login // "nobody GitHub names")"
   else empty end'
+# The two macOS tests by the names GitHub gives them: it adds the matrix's value once a job starts, and leaves it
+# out of one that was skipped, or cancelled before it was asked for.
+names='def mac_first: .name | IN("mac-first (macos-15)", "mac-first");
+  def mac_second: .name | IN("mac-second (macos-15)", "mac-second");'
 # One line for each job that did not pass. A pkg that ran on Linux only reports how the test jobs ended.
 # So do the checks that wait for the Linux shards and for the macOS test, known by their names and their
 # steps: on a branch from before them those names are the tests. None is left out without a runner: then it is a
 # job that was lost itself. A mac-first that got no runner is left out when mac-second passed in the same attempt.
 # A job still waiting for a runner has not failed.
 # shellcheck disable=SC2016  # the filter's own name, not the shell's
-unpassed='[.jobs[] | select(.name == "mac-second" and .conclusion == "success") | .run_attempt] as $made_good
+unpassed="$names"'[.jobs[] | select(mac_second and .conclusion == "success") | .run_attempt] as $made_good
   | .jobs[] | select(.conclusion != "success" and .conclusion != "skipped")
   | select((.name == "pkg" and (.runner_name // "") != "" and any(.labels[]; startswith("ubuntu"))) | not)
   | select((.name == "test (ubuntu-24.04)" and (.runner_name // "") != "" and ([.steps[]?.name] | index("Every Linux shard passed"))) | not)
   | select((.name == "test (macos-15)" and (.runner_name // "") != "" and ([.steps[]?.name] | index("The macOS test passed"))) | not)
-  | select((.name == "mac-first" and (.runner_name // "") == "" and (.run_attempt | IN($made_good[]))) | not)
+  | select((mac_first and (.runner_name // "") == "" and (.run_attempt | IN($made_good[]))) | not)
   | if .status == "completed" then (if (.runner_name // "") != "" then "ran" else .id end)
     elif .status == "in_progress" or (.runner_name // "") != "" then "running" else empty end'
 

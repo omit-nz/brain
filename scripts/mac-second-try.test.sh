@@ -7,6 +7,9 @@ here=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 failed=0
+# shellcheck source=scripts/ci-names.sh
+. "$here/ci-names.sh"
+mac_first=$(ci_name mac-first) mac_first_skipped=$(ci_name mac-first skipped)
 
 cat >"$work/gh" <<'STUB'
 #!/bin/sh
@@ -20,10 +23,12 @@ STUB
 printf '#!/bin/sh\n' >"$work/sleep"
 chmod +x "$work/gh" "$work/sleep"
 
-# job <conclusion, or none while it runs> <runner> [step]: mac-first, beside a job that is not asked about.
+# job <conclusion, or none while it runs> <runner> [step]: the first macOS test, beside a job that is not asked about.
 job() {
-  jq -n --arg c "$1" --arg r "$2" --arg s "${3:-}" '{jobs: [{name: "test (windows-2025)", status: "completed",
-      conclusion: "cancelled", runner_name: "", steps: []}, {name: "mac-first",
+  name=$mac_first
+  [ "$1" != skipped ] || name=$mac_first_skipped
+  jq -n --arg n "$name" --arg c "$1" --arg r "$2" --arg s "${3:-}" '{jobs: [{name: "test (windows-2025)", status: "completed",
+      conclusion: "cancelled", runner_name: "", steps: []}, {name: $n,
       status: (if $c == "none" then "in_progress" else "completed" end), conclusion: (if $c == "none" then null else $c end),
       runner_name: $r, steps: (if $s == "" then [] else [{name: $s}] end)}]}'
 }

@@ -353,7 +353,8 @@ jobs:
         run: test "${{ needs.linux-build.result }} ${{ needs.linux-shard.result }}" = "success success"
 
   # The macOS test. GitHub often never gives it a runner, so it has a second try, below. On a draft it is
-  # skipped, under a name that is no required check. The matrix of one gives the steps the system they ask for.
+  # skipped, under a name that is no required check. The matrix of one gives the steps the system they ask for,
+  # and GitHub adds it to the name: mac-first (macos-15) once the job starts, mac-first when it is skipped.
   mac-first:
     name: mac-first
     if: ${{ !github.event.pull_request.draft }}

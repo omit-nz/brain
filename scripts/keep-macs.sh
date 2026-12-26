@@ -17,11 +17,16 @@ ci=repos/$repo/actions/workflows/ci.yml/runs
 err=$(mktemp)
 trap 'rm -f "$err"' EXIT
 
+# The two macOS tests by the names GitHub gives them: it adds the matrix's value once a job starts, and leaves it
+# out of one that was skipped, or cancelled before it was asked for.
+names='def mac_first: .name | IN("mac-first (macos-15)", "mac-first");
+  def mac_second: .name | IN("mac-second (macos-15)", "mac-second");'
+
 # Whether the run waits for a Mac and holds none. A run whose mac-first never got a runner asks for one again
 # in mac-second, which is not listed until mac-missed has looked.
 # shellcheck disable=SC2016  # the filter's own name, not the shell's
-waits='([.jobs[] | select(.name == "mac-second")] == []
-    and any(.jobs[]; .name == "mac-first" and .status == "completed" and .conclusion != "skipped" and .conclusion != "success" and (.runner_name // "") == "")) as $again
+waits="$names"'([.jobs[] | select(mac_second)] == []
+    and any(.jobs[]; mac_first and .status == "completed" and .conclusion != "skipped" and .conclusion != "success" and (.runner_name // "") == "")) as $again
   | [.jobs[] | select(any(.labels[]; ascii_downcase | startswith("macos")))]
   | ($again or any(.status == "queued"))
     and all(.status == "completed" or (.status != "in_progress" and (.runner_name // "") == ""))'

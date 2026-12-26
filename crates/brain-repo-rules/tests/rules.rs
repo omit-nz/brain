@@ -1763,6 +1763,111 @@ fn every_job_that_runs_nextest_installs_the_same_version() {
     assert_eq!(missed, Vec::<String>::new());
 }
 
+/// The names GitHub reports a job of ci.yml under once it starts: its own name or its id, and with a matrix one
+/// for each value, which GitHub adds in brackets to a name written out too. The first is the bare name, which a
+/// job skipped by its condition keeps. A name or a matrix this cannot read is refused.
+fn reported_names(jobs: &Yaml, job: &str) -> Result<(String, Vec<String>), String> {
+    let of = jobs[job].as_hash().ok_or(format!("no job {job}"))?;
+    let bare = match of.get(&Yaml::String("name".into())) {
+        Some(name) => name.as_str().ok_or(format!("{job}'s name is no text"))?,
+        None => job,
+    };
+    if bare.contains("${{") {
+        return Err(format!("{job} works its name out"));
+    }
+    let matrix = &jobs[job]["strategy"]["matrix"];
+    if matrix.is_badvalue() {
+        return Ok((bare.to_string(), vec![bare.to_string()]));
+    }
+    let values = matrix
+        .as_hash()
+        .filter(|keys| keys.len() == 1)
+        .and_then(|keys| keys.values().next())
+        .and_then(Yaml::as_vec)
+        .ok_or(format!("{job}'s matrix is not one list"))?;
+    let started = values
+        .iter()
+        .map(|value| match value {
+            Yaml::String(value) => Ok(format!("{bare} ({value})")),
+            Yaml::Integer(value) => Ok(format!("{bare} ({value})")),
+            _ => Err(format!("{job}'s matrix holds more than words and numbers")),
+        })
+        .collect::<Result<_, _>>()?;
+    Ok((bare.to_string(), started))
+}
+
+/// Each script that looks for the two macOS tests knows them by the names GitHub reports, as ci.yml gives them:
+/// the one of a job that started, and the bare one of a job that was skipped.
+fn finds_the_macos_tests(workflow: &str, file: &str, script: &str) -> Result<(), String> {
+    let docs = YamlLoader::load_from_str(workflow).map_err(|e| e.to_string())?;
+    let mut names = Vec::new();
+    for job in MAC_TESTS {
+        let (bare, started) = reported_names(&docs[0]["jobs"], job)?;
+        names.push([started, vec![bare]].concat());
+    }
+    let any_of = |names: &[String]| format!(".name | IN(\"{}\")", names.join("\", \""));
+    let wanted = match file {
+        "mac-second-try.sh" => format!("\nnever='[.jobs[] | select({})]\n", any_of(&names[0])),
+        "queue-proved.sh" => format!(
+            "\n[ \"$JOB\" != 'test (macos-15)' ] || JOB='{}'\n",
+            names.concat().join("|")
+        ),
+        _ => format!(
+            "\nnames='def mac_first: {};\n  def mac_second: {};'\n",
+            any_of(&names[0]),
+            any_of(&names[1])
+        ),
+    };
+    if !script.contains(&wanted) {
+        return Err(format!("{file} does not hold {wanted}"));
+    }
+    Ok(())
+}
+
+#[test]
+fn the_scripts_find_the_macos_tests_by_the_names_github_reports() {
+    let read = |file: &str| fs::read_to_string(root().join(file)).unwrap();
+    let workflow = read(".github/workflows/ci.yml");
+    let docs = YamlLoader::load_from_str(&workflow).unwrap();
+    // As a real run of this repository lists them.
+    assert_eq!(
+        reported_names(&docs[0]["jobs"], "linux-shard").unwrap(),
+        (
+            "linux-shard".to_string(),
+            [1, 2, 3].map(|n| format!("linux-shard ({n})")).to_vec()
+        )
+    );
+    let mut missed = Vec::new();
+    for file in [
+        "mac-second-try.sh",
+        "queue-proved.sh",
+        "rerun-unacquired.sh",
+        "requeue-unacquired.sh",
+        "keep-macs.sh",
+    ] {
+        let script = read(&format!("scripts/{file}"));
+        assert_eq!(finds_the_macos_tests(&workflow, file, &script), Ok(()));
+        for (job, from, to) in [
+            ("mac-first", "os: [macos-15]", "os: [macos-26]"),
+            ("mac-first", "    name: mac-first\n", "    name: first\n"),
+        ] {
+            let renamed = planted_in(&workflow, job, from, to);
+            if finds_the_macos_tests(&renamed, file, &script).is_ok() {
+                missed.push(format!("{file}: {to}"));
+            }
+        }
+        // Either name alone, as when the scripts knew only the bare one.
+        for name in ["mac-first (macos-15)", "\"mac-first\"", "|mac-first|"] {
+            if script.contains(name)
+                && finds_the_macos_tests(&workflow, file, &script.replace(name, "other")).is_ok()
+            {
+                missed.push(format!("{file} without {name}"));
+            }
+        }
+    }
+    assert_eq!(missed, Vec::<String>::new());
+}
+
 /// `test (ubuntu-24.04)` only waits, so `queue-proved.sh` asks about the jobs behind it, by the names
 /// GitHub gives them: the Linux entry of the test matrix, the build and each shard there is. One it
 /// did not ask about could fail in the queue and still be left out on main.
@@ -1778,14 +1883,8 @@ fn the_queue_answers_for_all_of_linux(workflow: &str, script: &str) -> Result<()
             return Err(format!("{job} reports under another name"));
         }
     }
-    ran.push("linux-build".to_string());
-    for shard in jobs["linux-shard"]["strategy"]["matrix"]["shard"]
-        .as_vec()
-        .ok_or("no shards")?
-    {
-        let shard = shard.as_i64().ok_or("a shard is no number")?;
-        ran.push(format!("linux-shard ({shard})"));
-    }
+    ran.extend(reported_names(jobs, "linux-build")?.1);
+    ran.extend(reported_names(jobs, "linux-shard")?.1);
     let asked: Vec<&str> = script
         .split_once("[ \"$JOB\" != 'test (ubuntu-24.04)' ] || JOB='")
         .and_then(|(_, rest)| rest.split_once("'\n"))
@@ -1794,15 +1893,7 @@ fn the_queue_answers_for_all_of_linux(workflow: &str, script: &str) -> Result<()
     if asked != ran {
         return Err(format!("the queue is asked about {asked:?}, not {ran:?}"));
     }
-    // Both tries of the macOS test, by the names both_macos_tests_are_the_test_job holds.
-    let tries = format!(
-        "[ \"$JOB\" != 'test (macos-15)' ] || JOB='{}'\n",
-        MAC_TESTS.join("|")
-    );
-    if !script.contains(&tries) {
-        return Err("the queue is not asked about both macOS tests".into());
-    }
-    Ok(())
+    finds_the_macos_tests(workflow, "queue-proved.sh", script)
 }
 
 #[test]
@@ -1834,8 +1925,10 @@ fn a_reused_linux_run_is_proved_by_every_linux_job() {
         "linux-build\n",
         "linux-shard (2)\n",
         "\nlinux-shard (3)",
-        "|mac-second",
-        "mac-first|",
+        "|mac-second'",
+        "|mac-second (macos-15)",
+        "mac-first (macos-15)|",
+        "|mac-first|",
     ] {
         let planted = planted(&script, left_out, "");
         assert!(
@@ -1847,9 +1940,22 @@ fn a_reused_linux_run_is_proved_by_every_linux_job() {
 
 /// Both scripts leave the checks that wait for the shards and for the macOS test out by their names and their
 /// steps'. With another name on either, that check counts as a real failure, and a lost job is never rerun
-/// or put back.
-fn reruns_know_the_waiting_checks(workflow: &str, script: &str) -> Result<(), String> {
+/// or put back. Each line that leaves one out is held whole, in the filter that lists the jobs which did not end
+/// well: turned round, or in another filter, it would leave out every other job, or none.
+fn reruns_know_the_waiting_checks(workflow: &str, file: &str, script: &str) -> Result<(), String> {
     let docs = YamlLoader::load_from_str(workflow).map_err(|e| e.to_string())?;
+    let keeps_what_differs = file == "rerun-unacquired.sh";
+    let opens = if keeps_what_differs {
+        "\nunwell=\"$names\"'"
+    } else {
+        "\nunpassed=\"$names\"'"
+    };
+    let filter: Vec<&str> = script
+        .split_once(opens)
+        .and_then(|(_, rest)| rest.split_once('\''))
+        .map(|(filter, _)| filter.lines().map(str::trim).collect())
+        .ok_or(format!("{file} has no {}", opens.trim()))?;
+    let mut wanted = Vec::new();
     for (job, required) in [("linux", "test (ubuntu-24.04)"), ("mac", "test (macos-15)")] {
         let check = &docs[0]["jobs"][job];
         // The macOS check takes another name on a draft, and the required one otherwise.
@@ -1864,30 +1970,41 @@ fn reruns_know_the_waiting_checks(workflow: &str, script: &str) -> Result<(), St
             .and_then(|steps| steps.last())
             .and_then(|step| step["name"].as_str())
             .ok_or(format!("{job}'s last step has no name"))?;
-        for wanted in [
-            format!(".name != \"{required}\""),
-            format!("index(\"{step}\")"),
-        ] {
-            if !script.contains(&wanted) && !script.contains(&wanted.replace("!=", "==")) {
-                return Err(format!("the script does not look for `{wanted}`"));
-            }
+        wanted.push(if keeps_what_differs {
+            format!(
+                r#"and (.name != "{required}" or (.runner_name // "") == "" or ([.steps[]?.name] | index("{step}") | not))"#
+            )
+        } else {
+            format!(
+                r#"| select((.name == "{required}" and (.runner_name // "") != "" and ([.steps[]?.name] | index("{step}"))) | not)"#
+            )
+        });
+    }
+    // A first macOS test that lost its runner is made good by a second that passed, and by nothing else.
+    wanted.push(
+        if keeps_what_differs {
+            r#"and ((mac_first | not) or (.runner_name // "") != "" or (.run_attempt | IN($made_good[]) | not)))"#
+        } else {
+            r#"| select((mac_first and (.runner_name // "") == "" and (.run_attempt | IN($made_good[]))) | not)"#
+        }
+        .to_string(),
+    );
+    for line in wanted {
+        if filter.iter().filter(|held| **held == line).count() != 1 {
+            return Err(format!("{file} does not hold once, in its place: {line}"));
         }
     }
-    for name in MAC_TESTS {
-        if !script.contains(&format!("\"{name}\"")) {
-            return Err(format!("the script does not know {name}"));
-        }
-    }
-    Ok(())
+    finds_the_macos_tests(workflow, file, script)
 }
 
 #[test]
 fn reruns_find_the_waiting_checks_by_their_steps() {
     let workflow = fs::read_to_string(root().join(".github/workflows/ci.yml")).unwrap();
+    let mut missed = Vec::new();
     for file in ["rerun-unacquired.sh", "requeue-unacquired.sh"] {
         let script = fs::read_to_string(root().join("scripts").join(file)).unwrap();
         assert_eq!(
-            reruns_know_the_waiting_checks(&workflow, &script),
+            reruns_know_the_waiting_checks(&workflow, file, &script),
             Ok(()),
             "{file}"
         );
@@ -1912,22 +2029,47 @@ fn reruns_find_the_waiting_checks_by_their_steps() {
             let in_ci = planted(&workflow, in_ci, to);
             let in_script = planted(&script, in_script, to);
             assert!(
-                reruns_know_the_waiting_checks(&in_ci, &script).is_err(),
+                reruns_know_the_waiting_checks(&in_ci, file, &script).is_err(),
                 "{file}: {to}"
             );
             assert!(
-                reruns_know_the_waiting_checks(&workflow, &in_script).is_err(),
+                reruns_know_the_waiting_checks(&workflow, file, &in_script).is_err(),
                 "{file}: {to}"
             );
         }
         for name in MAC_TESTS {
             let unknown = script.replace(name, "mac-other");
             assert!(
-                reruns_know_the_waiting_checks(&workflow, &unknown).is_err(),
+                reruns_know_the_waiting_checks(&workflow, file, &unknown).is_err(),
                 "{file}: {name}"
             );
         }
+        for required in ["test (ubuntu-24.04)", "test (macos-15)"] {
+            let line = script
+                .lines()
+                .find(|line| line.contains(&format!("= \"{required}\"")))
+                .unwrap();
+            let turned = if line.contains(".name != ") {
+                line.replacen(".name != ", ".name == ", 1)
+            } else {
+                line.replacen(".name == ", ".name != ", 1)
+            };
+            let gone = planted(&script, &format!("{line}\n"), "");
+            for (fault, planted) in [
+                ("turned round", planted(&script, line, &turned)),
+                (
+                    "in a comment alone",
+                    planted(&script, line, &format!("  # {line}")),
+                ),
+                ("after the script", format!("{gone}{line}\n")),
+            ] {
+                if reruns_know_the_waiting_checks(&workflow, file, &planted).is_ok() {
+                    missed.push(format!("{file}: {required} {fault}"));
+                }
+            }
+        }
     }
+    assert_eq!(missed, Vec::<String>::new());
 }
 
 /// A release is built from nothing: no cache a branch or an earlier run wrote reaches what ships.

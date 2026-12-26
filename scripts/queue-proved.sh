@@ -25,8 +25,9 @@ linux-build
 linux-shard (1)
 linux-shard (2)
 linux-shard (3)'
-# Two names on one line are tries at the same test. The second is skipped when the first had a runner.
-[ "$JOB" != 'test (macos-15)' ] || JOB='mac-first|mac-second'
+# The names on one line are those of the tries at one test. GitHub adds the matrix's value to a job's name, and
+# leaves it out of one that was skipped, as the second is when the first had a runner.
+[ "$JOB" != 'test (macos-15)' ] || JOB='mac-first (macos-15)|mac-first|mac-second (macos-15)|mac-second'
 # The filters read these from the environment, so no value is ever read as part of a filter.
 export SHA JOB GITHUB_REPOSITORY
 repo=repos/$GITHUB_REPOSITORY

@@ -8,6 +8,10 @@ here=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 failed=0
+# shellcheck source=scripts/ci-names.sh
+. "$here/ci-names.sh"
+first=$(ci_name mac-first) second=$(ci_name mac-second)
+second_skipped=$(ci_name mac-second skipped)
 
 cat >"$work/gh" <<'STUB'
 #!/bin/sh
@@ -117,15 +121,15 @@ job() {
     16) echo '{"id":16,"status":"completed","name":"test (ubuntu-24.04)","conclusion":"cancelled","runner_name":"","steps":[]}' ;;
     18) echo '{"id":18,"status":"completed","name":"test (ubuntu-24.04)","conclusion":"cancelled","runner_name":"","steps":[{"name":"Every Linux shard passed"}]}' ;;
     19) echo '{"id":19,"status":"completed","name":"another","conclusion":"failure","runner_name":"r","steps":[{"name":"Every Linux shard passed"}]}' ;;
-    20) echo '{"id":20,"status":"completed","name":"mac-first","conclusion":"cancelled","runner_name":"","labels":["macos-15"],"steps":[]}' ;;
-    21) echo '{"id":21,"status":"completed","name":"mac-second","conclusion":"success","runner_name":"r","labels":["macos-15"]}' ;;
-    22) echo '{"id":22,"status":"completed","name":"mac-second","conclusion":"cancelled","runner_name":"","labels":["macos-15"],"steps":[]}' ;;
-    23) echo '{"id":23,"status":"completed","name":"mac-second","conclusion":"failure","runner_name":"r","labels":["macos-15"]}' ;;
+    20) echo "{\"id\":20,\"status\":\"completed\",\"name\":\"$first\",\"conclusion\":\"cancelled\",\"runner_name\":\"\",\"labels\":[\"macos-15\"],\"steps\":[]}" ;;
+    21) echo "{\"id\":21,\"status\":\"completed\",\"name\":\"$second\",\"conclusion\":\"success\",\"runner_name\":\"r\",\"labels\":[\"macos-15\"]}" ;;
+    22) echo "{\"id\":22,\"status\":\"completed\",\"name\":\"$second\",\"conclusion\":\"cancelled\",\"runner_name\":\"\",\"labels\":[\"macos-15\"],\"steps\":[]}" ;;
+    23) echo "{\"id\":23,\"status\":\"completed\",\"name\":\"$second\",\"conclusion\":\"failure\",\"runner_name\":\"r\",\"labels\":[\"macos-15\"]}" ;;
     24) echo '{"id":24,"status":"completed","name":"test (macos-15)","conclusion":"failure","runner_name":"r","labels":["ubuntu-24.04"],"steps":[{"name":"Set up job"},{"name":"The macOS test passed"}]}' ;;
     25) echo '{"id":25,"status":"completed","name":"test (macos-15)","conclusion":"failure","runner_name":"r","labels":["macos-15"],"steps":[{"name":"Set up job"},{"name":"Toolchain"}]}' ;;
     26) echo '{"id":26,"status":"completed","name":"test (macos-15)","conclusion":"cancelled","runner_name":"","labels":["ubuntu-24.04"],"steps":[]}' ;;
-    27) echo '{"id":27,"status":"completed","name":"mac-first","conclusion":"failure","runner_name":"r","labels":["macos-15"]}' ;;
-    28) echo '{"id":28,"status":"completed","name":"mac-second","conclusion":"skipped","runner_name":"","labels":[],"steps":[]}' ;;
+    27) echo "{\"id\":27,\"status\":\"completed\",\"name\":\"$first\",\"conclusion\":\"failure\",\"runner_name\":\"r\",\"labels\":[\"macos-15\"]}" ;;
+    28) echo "{\"id\":28,\"status\":\"completed\",\"name\":\"$second_skipped\",\"conclusion\":\"skipped\",\"runner_name\":\"\",\"labels\":[],\"steps\":[]}" ;;
     17) echo '{"id":17,"status":"completed","name":"test (ubuntu-24.04)","conclusion":"cancelled","runner_name":null,"steps":[]}' ;;
   esac
 }

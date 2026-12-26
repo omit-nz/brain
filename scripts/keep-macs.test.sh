@@ -8,6 +8,10 @@ here=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 failed=0
+# shellcheck source=scripts/ci-names.sh
+. "$here/ci-names.sh"
+first=$(ci_name mac-first) second=$(ci_name mac-second)
+second_skipped=$(ci_name mac-second skipped) first_skipped=$(ci_name mac-first skipped)
 
 cat >"$work/gh" <<'STUB'
 #!/bin/sh
@@ -223,13 +227,13 @@ mac() { echo "{\"name\":\"$1\",\"status\":\"$2\",\"conclusion\":\"$3\",\"runner_
 reset
 queue 1
 runs in_progress 1 2 3 4 5 6 7
-jobs 1 "$(mac mac-first completed cancelled '')" "$(job ubuntu-24.04 in_progress)"
-jobs 2 "$(mac mac-first completed cancelled '')" "$(mac mac-second queued '' '')"
-jobs 3 "$(mac mac-first completed cancelled '')" "$(mac mac-second in_progress '' r)"
-jobs 4 "$(mac mac-first completed cancelled '')" "$(mac mac-second completed skipped '')"
-jobs 5 "$(mac mac-first completed failure r)" "$(job ubuntu-24.04 in_progress)"
-jobs 6 "$(mac mac-first completed skipped '')" "$(job ubuntu-24.04 in_progress)"
-jobs 7 "$(mac mac-first completed cancelled '')" "$(job macos-26 in_progress)"
+jobs 1 "$(mac "$first" completed cancelled '')" "$(job ubuntu-24.04 in_progress)"
+jobs 2 "$(mac "$first" completed cancelled '')" "$(mac "$second" queued '' '')"
+jobs 3 "$(mac "$first" completed cancelled '')" "$(mac "$second" in_progress '' r)"
+jobs 4 "$(mac "$first" completed cancelled '')" "$(mac "$second_skipped" completed skipped '')"
+jobs 5 "$(mac "$first" completed failure r)" "$(job ubuntu-24.04 in_progress)"
+jobs 6 "$(mac "$first_skipped" completed skipped '')" "$(job ubuntu-24.04 in_progress)"
+jobs 7 "$(mac "$first" completed cancelled '')" "$(job macos-26 in_progress)"
 check "a run whose first macOS test got no runner still waits for a Mac until the second has one" 0 "1 2" "" "" "[1,2]"
 
 reset

@@ -8,6 +8,10 @@ here=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 failed=0
+# shellcheck source=scripts/ci-names.sh
+. "$here/ci-names.sh"
+first=$(ci_name mac-first) second=$(ci_name mac-second)
+second_skipped=$(ci_name mac-second skipped)
 
 cat >"$work/gh" <<'STUB'
 #!/bin/sh
@@ -42,7 +46,7 @@ run() {
 runs() { printf '%s\n' "$@" | jq -s '{total_count: length, workflow_runs: .}' >"$work/runs.json"; }
 # jobs <macOS conclusion> <Linux conclusion>: one attempt, with every Linux job ending alike.
 jobs() {
-  jq -n --arg mac "$1" --arg linux "$2" '{jobs: [{name: "mac-first", conclusion: $mac},
+  jq -n --arg first "$first" --arg mac "$1" --arg linux "$2" '{jobs: [{name: $first, conclusion: $mac},
     ({name: ("lint (ubuntu-24.04)", "linux-build", "linux-shard (\(1, 2, 3))", "test (ubuntu-24.04)"),
       conclusion: $linux}), {name: "meet", conclusion: "failure"}]}
     | .jobs[] |= (.runner_name = "r" | .steps = [{name: "Set up job"}]) | .total_count = (.jobs | length)'
@@ -52,7 +56,7 @@ linux() { jobs failure success | jq ".jobs |= ($1) | .total_count = (.jobs | len
 # attempts <conclusion:runner[:steps]>...: every attempt at the first macOS job, a runner left empty if it never got
 # one, and null with no colon either. An attempt ran a step if it had a runner or its steps are named.
 attempts() {
-  printf '%s\n' "$@" | jq -R 'split(":") | {name: "mac-first", conclusion: .[0], runner_name: .[1],
+  printf '%s\n' "$@" | jq -R --arg first "$first" 'split(":") | {name: $first, conclusion: .[0], runner_name: .[1],
     steps: [if (.[1] // "") + (.[2] // "") == "" then empty else {name: "Set up job", conclusion: .[0]} end]}' |
     jq -s '{total_count: length, jobs: .}' >"$work/jobs.json"
 }
@@ -70,7 +74,7 @@ check "the queue passed this job on this commit" true
 check "the queue failed this job" false "test (ubuntu-24.04)"
 check "a job the queue never ran" false "test (windows-2025)"
 check "a part of a job's name" false test
-check "a job's name read as a filter" false 'x" or .name == "mac-first'
+check "a job's name read as a filter" false "x\" or .name == \"$first"
 runs "$(run 7 .)" "$(run 8 .)"
 check "one of two queue runs failed it" false "test (ubuntu-24.04)"
 check "both queue runs passed it" true
@@ -133,10 +137,11 @@ mv "$work/more" "$work/jobs.json"
 check "a pass beside an attempt still waiting" false
 # tries <jq edit>: one attempt whose first macOS job got no runner and whose second passed, changed by the edit.
 tries() {
-  jq -n '[{name: "mac-first", conclusion: "cancelled", runner_name: "", steps: []},
-    {name: "mac-second", conclusion: "success", runner_name: "r", steps: [{name: "Set up job"}]},
+  jq -n --arg first "$first" --arg second "$second" --arg skipped "$second_skipped" '[{name: $first, conclusion: "cancelled", runner_name: "", steps: []},
+    {name: $second, conclusion: "success", runner_name: "r", steps: [{name: "Set up job"}]},
     {name: "test (macos-15)", conclusion: "success", runner_name: "r", steps: [{name: "The macOS test passed"}]}]
-    | '"$1"' | {total_count: length, jobs: .}' >"$work/jobs.json"
+    | '"$1"' | map(if .name == $second and .conclusion == "skipped" then .name = $skipped else . end)
+    | {total_count: length, jobs: .}' >"$work/jobs.json"
 }
 tries .
 check "the first macOS test never got a runner and the second passed" true

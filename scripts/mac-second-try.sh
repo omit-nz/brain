@@ -10,8 +10,9 @@
 set -eu
 
 # A job that got no runner has no runner's name and no steps. One with either ran. Anything but one
-# finished job is asked for again: GitHub's list can lag behind the job that has just ended.
-never='[.jobs[] | select(.name == "mac-first")]
+# finished job is asked for again: GitHub's list can lag behind the job that has just ended. GitHub adds the matrix's
+# value to a job's name, and leaves it out of one that was skipped, or cancelled before it was asked for.
+never='[.jobs[] | select(.name | IN("mac-first (macos-15)", "mac-first"))]
   | if length != 1 or .[0].status != "completed" then "unsure"
     else .[0] | (.conclusion == "cancelled" or .conclusion == "failure")
       and (.runner_name // "") == "" and (.steps // []) == [] end'
