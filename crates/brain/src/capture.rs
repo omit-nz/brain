@@ -89,6 +89,7 @@ pub fn write(
         fm.set(key, &value)
             .map_err(|_| anyhow::anyhow!("{key} cannot hold a line break"))?;
     }
+    brain_note::mark_title(&mut fm).map_err(|e| anyhow::anyhow!("{e:?}"))?;
     let body = format!("{}\n", c.text.trim_end());
     let note = Split {
         bom: false,

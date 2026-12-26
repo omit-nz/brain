@@ -3222,3 +3222,36 @@ fn a_confirm_takes_no_tag_of_the_persons_to_keep_a_note_from_models() {
         assert_kept(&h, OPEN, SECRET, last);
     }
 }
+
+/// The word in a title brain writes tags nothing: a post that opens with it is read by a tool, and
+/// a note saved or imported under it is found.
+#[test]
+fn a_title_brain_writes_tags_nothing() {
+    let h = released();
+    h.run(&["index"]);
+    let mut m = Mcp::through(&h, "antigravity", &[], &[]);
+    let post = json!({"room": "kiln", "text": format!("The no-ai change is up.\n\n{PLAIN}")});
+    let (said, failed) = m.text("room_post", post);
+    assert!(!failed, "{said}");
+    let (read, _) = m.text("room_read", json!({"room": "kiln"}));
+    assert!(read.contains(PLAIN), "{read}");
+    let saved = json!({"title": "What the \"no-ai\" tag does", "text": "wombatword"});
+    let (said, failed) = m.text("capture", saved);
+    assert!(!failed, "{said}");
+    // A memory with no name of its own takes its file's.
+    let projects = tempfile::tempdir().unwrap();
+    let memory = projects.path().join("-work/memory");
+    fs::create_dir_all(&memory).unwrap();
+    fs::write(memory.join("no-ai-rule.md"), "numbatword\n").unwrap();
+    person(&h, &["memory", "follow", projects.path().to_str().unwrap()]);
+    h.run(&["index"]);
+    for word in ["wombatword", "numbatword"] {
+        let found = said_of(&h, word);
+        assert!(found.contains("no-ai"), "{word}: {found}");
+    }
+}
+
+/// What a tool's search for `word` answers.
+fn said_of(h: &Home, word: &str) -> String {
+    said(&piped(h, None, &["search", word, "--json"]))
+}

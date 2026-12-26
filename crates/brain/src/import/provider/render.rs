@@ -62,7 +62,8 @@ fn note(id: &str, fields: &[(&str, &str)], me: &str, body: &str) -> anyhow::Resu
     for (k, v) in fields {
         fm.set(k, v).map_err(|_| anyhow::anyhow!("{k}"))?;
     }
-    fm.set("visibility", "private")
+    brain_note::mark_title(&mut fm)
+        .and_then(|()| fm.set("visibility", "private"))
         .and_then(|()| fm.set("owner", me))
         .map_err(|_| anyhow::anyhow!("frontmatter"))?;
     let made = Split {

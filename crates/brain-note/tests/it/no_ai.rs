@@ -287,3 +287,52 @@ fn a_tag_key_with_no_space_after_it_is_doubt() {
     assert!(kept("---\nTags:client\n---\nx\n"));
     assert!(!kept("---\ntagged:client\n---\nx\n"));
 }
+
+/// A title brain wrote is words, judged as the body is: a room post's, and one marked as brain's.
+/// The rest of that frontmatter is judged as any other, and so is a title the person has changed.
+#[test]
+fn a_title_brain_wrote_is_judged_as_words() {
+    let marked = |title: &str| {
+        let mut fm = brain_note::Frontmatter::new_with("title", title, "\n").unwrap();
+        brain_note::mark_title(&mut fm).unwrap();
+        let split = brain_note::Split {
+            bom: false,
+            fm: Ok(Some(fm)),
+            body: "",
+        };
+        split.render().replace("---\n", "")
+    };
+    let post = "room: kiln\nposted: 2026-01-01T00:00:00Z\n";
+    let note = |fm: &str| format!("---\n{fm}\n---\nx\n");
+    for title in [
+        "our no-ai policy",
+        "PR #379: the \"no-ai\" tag",
+        "it's no-ai",
+        "- no-ai",
+    ] {
+        let fm = marked(title);
+        assert!(!kept(&note(&fm)), "{fm}");
+        let line = fm.lines().next().unwrap();
+        assert!(!kept(&note(&format!("{post}{line}"))), "{line}");
+        // The same title, the person's.
+        assert!(kept(&note(line)), "{line}");
+        for more in [
+            "tags: [no-ai]",
+            "status: no-ai",
+            "# no-ai",
+            "x: \"no\\x2dai\"",
+        ] {
+            assert!(kept(&note(&format!("{fm}{more}"))), "{fm}{more}");
+        }
+        assert!(kept(&note(&fm.replacen(
+            line,
+            &format!("{line} # no-ai"),
+            1
+        ))));
+    }
+    for title in ["words #no-ai", "words # no-ai"] {
+        assert!(kept(&note(&marked(title))), "{title}");
+    }
+    // Nothing is marked where there is nothing to say.
+    assert_eq!(marked("our policy"), "title: our policy\n");
+}

@@ -450,6 +450,7 @@ fn render(id: &str, fields: &[(&str, &str)], body: &str) -> anyhow::Result<Strin
     for (k, v) in fields {
         out.set(k, v).map_err(|_| unsafe_value(k))?;
     }
+    brain_note::mark_title(&mut out).map_err(|_| unsafe_value("title"))?;
     Ok(Split {
         bom: false,
         fm: Ok(Some(out)),
