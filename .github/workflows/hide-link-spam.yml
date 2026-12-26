@@ -1,7 +1,7 @@
 name: hide-link-spam
 
-# Minimizes as spam a comment that holds a link when its author cannot push. It posts, labels and
-# notifies nothing. It runs the default branch's copy of the script, which reads the event's payload
+# Minimizes as spam a comment that holds a link when its author cannot push. An edit by anyone but
+# the comment's author is left alone. It posts, labels and notifies nothing. It runs the default branch's copy of the script, which reads the event's payload
 # and GitHub's rendering of the comment, and never checks out or runs a pull request's code.
 on:
   issue_comment:
@@ -11,7 +11,8 @@ on:
 
 permissions: {}
 
-# One run at a time for a comment: the run for its latest edit is the one that judges it.
+# One run at a time for a comment: a newer edit's run cancels the older one, also when the newer edit
+# is another person's and so judges nothing.
 concurrency:
   group: hide-link-spam-${{ github.event.comment.node_id }}
   cancel-in-progress: true

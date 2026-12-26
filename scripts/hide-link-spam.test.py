@@ -2,7 +2,8 @@
 """hide-link-spam.py over fixture events and a stub gh that returns a comment's body_html shaped as
 GitHub renders it, then the workflow's run step with a stub git: a comment that holds a link is
 minimized when its author cannot push, a bug report with a screenshot, a log or a link to this
-repository stays, and a comment that cannot be read stays visible and fails the run."""
+repository stays, a comment another person edited or that is deleted is left alone, and one that
+cannot be read stays visible and fails the run."""
 
 import itertools
 import json
@@ -20,7 +21,7 @@ REVIEW = "https://github.com/ana/brain/pull/3#discussion_r7"
 failed = []
 
 # gh logs each call. It answers the comment from response, the permission from PERMISSION, and
-# fails the comment's first FETCH_FAILS reads and the permission's first LOOKUP_FAILS.
+# fails the comment's first FETCH_FAILS reads, saying FETCH_SAID, and the permission's first LOOKUP_FAILS.
 GH = f"""#!{sys.executable}
 import json, os, pathlib, sys
 state = pathlib.Path(os.environ["STATE"])
@@ -45,7 +46,7 @@ elif args[1] == "repos/ana/brain/collaborators/bo/permission":
     print(os.environ["PERMISSION"])
 elif "/comments/" in last:
     if count("fetches") <= int(os.environ["FETCH_FAILS"]):
-        sys.exit("gh: HTTP 502")
+        sys.exit(os.environ["FETCH_SAID"])
     sys.stdout.write((state / "response").read_text())
 else:
     sys.exit("unexpected: " + str(args))
@@ -84,15 +85,14 @@ class Run:
             for name, text in files:
                 (state / name).write_text(text)
             comment = {"id": 7, "node_id": "NODE1", "html_url": url, "body": body,
-                       "user": {"login": "bo", "type": user}}
-            whole = {"comment": comment, "issue": {"number": 1}}
-            if url == REVIEW:
-                whole = {"comment": comment, "pull_request": {"number": 3}}
+                       "user": {"login": "bo", "id": 2, "type": user}}
+            whole = {"comment": comment, "sender": {"login": "bo", "id": 2}}
+            whole |= {"pull_request": {"number": 3}} if url == REVIEW else {"issue": {"number": 1}}
             if event:
                 event(whole)
             (state / "event.json").write_text(json.dumps(whole))
             if response is None:
-                response = json.dumps({"user": {"login": "bo"}, "body": body, "body_html": html})
+                response = json.dumps({"user": {"login": "bo", "id": 2}, "body": body, "body_html": html})
             (state / "response").write_text(response)
             if command == "workflow":
                 text = WORKFLOW.read_text()
@@ -110,7 +110,7 @@ class Run:
                      "SCRIPTS": str(HERE), "RUNNER_TEMP": tmp, "BRANCH": "main",
                      "GITHUB_EVENT_PATH": f"{tmp}/event.json", "GITHUB_REPOSITORY": "ana/brain",
                      "PERMISSION": permission, "GIT_FAILS": "0", "LOOKUP_FAILS": "0",
-                     "FETCH_FAILS": "0", "MINIMIZED": "true", **{k: str(v) for k, v in env.items()}})
+                     "FETCH_FAILS": "0", "FETCH_SAID": "gh: HTTP 502", "MINIMIZED": "true", **{k: str(v) for k, v in env.items()}})
 
             def lines(name):
                 path = state / name
@@ -250,6 +250,37 @@ run = Run(link, FETCH_FAILS=9)
 check("a failed read asks nothing more", run.unread() and len(run.calls) == 1, run.said)
 run = Run("", "")
 check("an empty comment is kept", run.judged("keep"), run.said)
+
+# A body of HTML comments alone renders to nothing and holds no link, and nothing else does.
+template = "<!-- Say what you saw.\r\n\r\nhttps://example.com -->"
+for body in (template, f"\r\n{template}\r\n\r\n<!---->\n", "<!-- a -- b > c --->", "<!-- <!-- -->"):
+    for html in ("", "\n", None):
+        run = Run(html, body)
+        check(f"{body!r} rendered as {html!r} is kept", run.judged("keep"), run.said)
+for body in (
+    f"{template} hi", f"hi {template}", "<!-- a --> [x](//example.com) <!-- b -->", "<!--> [x](//example.com) -->",
+    "<!---> [x](//example.com) -->", "<!-- a --!> [x](//example.com) -->", "<!-- a -- > hi", "<!-- a", "<!- a -->",
+    "&lt;!-- a --&gt;", "`<!-- a -->`", "<!-- a -->\u00a0", "<!-- a --><b></b>",
+):
+    for html in ("", None):
+        run = Run(html, body)
+        check(f"{body!r} rendered as {html!r} is unreadable", run.unread(), run.said)
+run = Run(response=json.dumps({"user": {"login": "bo", "id": 2}, "body": body}))
+check("no body_html for an HTML comment and other text is unreadable", run.unread(), run.said)
+for body in (template, "<!--> [x](//example.com) <!-- -->", "<!-- a --> [x](//example.com) <!-- b -->"):
+    expect(f"a link in the rendering of {body!r}", "hide", p(a("//example.com")), body=body)
+
+# A comment deleted before it is read. Only GitHub's own answer that it is not there says so.
+gone = "gh: Not Found (HTTP 404)"
+for url in (ISSUE, REVIEW):
+    run = Run(link, url=url, FETCH_FAILS=9, FETCH_SAID=gone)
+    check(f"a comment deleted before it is read, on {url}", run.judged("keep") and len(run.calls) == 1, run.said)
+for said in ("gh: HTTP 404", "gh: Gone (HTTP 410)", "gh: Forbidden (HTTP 403)", "gh: Bad credentials (HTTP 401)",
+             "gh: Server Error (HTTP 500)", "error connecting to api.github.com", f"x {gone}", ""):
+    run = Run(link, FETCH_FAILS=9, FETCH_SAID=said)
+    check(f"a read that fails with {said!r} is no deleted comment", run.unread() and said in run.err, run.said)
+run = Run(link, permission="")
+check("a permission that is not found is no deleted comment", run.code != 0 and not run.hidden, run.said)
 
 # 5: an address as text or in code is no link.
 expect("an address as plain text", "keep", p("ana wrote example.com and https://example.com"))
@@ -407,6 +438,16 @@ expect("an edit of a comment already unhidden", "hide", link,
 expect("an edit that turns code into a link", "hide", link, body="https://example.com",
        event=lambda e: e.update(changes={"body": {"from": "`https://example.com`"}}))
 
+# An edit by another person, who can write here. The login may be an old one, the id is not.
+for url in (ISSUE, REVIEW):
+    for login in ("ana", "bo"):
+        run = Run(link, url=url, event=lambda e: e.update(sender={"login": login, "id": 1}))
+        check(f"an edit by another person named {login}, on {url}", run.judged("keep") and not run.calls, run.said)
+expect("an edit by the author under a new name", "hide", link,
+       event=lambda e: e.update(sender={"login": "new-bo", "id": 2}))
+run = Run(link, event=lambda e: e.pop("sender"))
+check("an event with no sender fails the run and hides nothing", run.code != 0 and not run.hidden, run.said)
+
 check("the workflow puts no body in the environment or the shell text",
       "github.event.comment.body" not in WORKFLOW.read_text())
 check("a comment's newer run cancels the older one",
@@ -430,6 +471,10 @@ check("a read that fails twice", run.judged("keep") and run.clones == 3, run.sai
 run = Run(link, command="workflow", FETCH_FAILS=9)
 check("a read that keeps failing: three tries, red, nothing hidden",
       run.unread() and run.clones == 3, run.said)
+run = Run(link, command="workflow", FETCH_FAILS=9, FETCH_SAID=gone)
+check("a deleted comment takes one try", run.judged("keep") and run.clones == 1, run.said)
+run = Run("", template, command="workflow")
+check("an HTML comment alone takes one try", run.judged("keep") and run.clones == 1, run.said)
 run = Run(link, command="workflow", files=[("json.py", "raise SystemExit('planted')\n")])
 check("the step takes no module from the script's folder", run.judged("hide"), run.said)
 

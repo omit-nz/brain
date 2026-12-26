@@ -8,12 +8,14 @@ an href, a src, a source of a srcset or a data-canonical-src. An address shown a
 code is no link and does not count. A mention is not counted, nor is a mail address. Allowed are the
 writer's own computer, a GitHub attachment, upload or emoji, and, of this repository, its root and
 clone address, a commit and the pages a bug report needs, so a bug report with a screenshot or a log
-stays. An edit is judged by the whole comment as it now reads, so a comment the maintainer unhid is
-hidden again if its author edits it.
+stays. An edit by the comment's author is judged by the whole comment as it now reads, so a comment
+the maintainer unhid is hidden again if its author edits it. An edit by anyone else is not judged:
+who can edit another's comment can write here.
 
 An attached archive or program is hidden, so paste a log as text. Other attachments stay.
 
-A comment that cannot be read stays visible, whoever wrote it, and the run fails.
+A comment that cannot be read stays visible, whoever wrote it, and the run fails. One deleted before
+it is read (a 404) is no failure, nor is one of HTML comments alone, which renders to nothing.
 
 A bot is kept: an app comments as itself only where it was installed, and it has no permission to
 look up."""
@@ -39,6 +41,11 @@ PROGRAMS = (".zip", ".rar", ".7z", ".tar", ".gz", ".tgz", ".bz2", ".xz", ".zst",
 # What a browser takes off both ends of an address: the space and the control characters below it.
 ENDS = "".join(map(chr, range(33)))
 
+# A body of nothing but whole HTML comments, each ended where a browser ends it: at the first --> or
+# --!>, or at once when it starts with > or ->. Text between two of them is no part of either.
+COMMENTS = re.compile(r"(?:[ \t\r\n]*<!--(?!-?>)(?:(?!--!?>).)*-->)*[ \t\r\n]*", re.DOTALL)
+# What gh says when GitHub itself answers that there is no such comment.
+DELETED = "gh: Not Found (HTTP 404)"
 
 # One source of a srcset, and its descriptors up to the comma that ends them. A comma in parentheses
 # ends nothing. A browser breaks words at ASCII whitespace only; \s would break at more.
@@ -191,8 +198,10 @@ def links(html, page, repo, branch):
 
 
 def gh(*args):
-    return subprocess.run(["gh", "api", *args], check=True, stdout=subprocess.PIPE, text=True,
-                          encoding="utf-8").stdout
+    done = subprocess.run(["gh", "api", *args], capture_output=True, text=True, encoding="utf-8")
+    sys.stderr.write(done.stderr)
+    done.check_returncode()
+    return done.stdout
 
 
 def minimize(node):
@@ -209,21 +218,24 @@ def main():
         event = json.load(file)
     repo = os.environ["GITHUB_REPOSITORY"]
     comment = event["comment"]
-    login = comment["user"]["login"]
+    author = comment["user"]
+    login = author["login"]
     outside = []
-    if comment["user"]["type"] != "Bot":
+    # By id: a login can change between the event and the read, or name another account later.
+    if author["type"] != "Bot" and event["sender"]["id"] == author["id"]:
         try:
             kind = "pulls" if "pull_request" in event else "issues"
             read_back = json.loads(gh("-H", "Accept: application/vnd.github.full+json",
                                       f"repos/{repo}/{kind}/comments/{comment['id']}"))
-            html = read_back["body_html"]
-            if not html.strip() and read_back.get("body") != "":
-                raise ValueError("body_html is empty and the body is not")
+            html = read_back.get("body_html") or ""
+            if not html.strip() and not COMMENTS.fullmatch(read_back["body"]):
+                raise ValueError("body_html is missing or empty and the body is not")
             # The login as it is now: the event still names the old one after a rename.
             login = read_back["user"]["login"]
             outside = links(html, comment["html_url"], repo, os.environ["BRANCH"])
         except Exception as error:
-            sys.exit(f"could not read {comment.get('html_url')}: {error!r}")
+            if DELETED not in (getattr(error, "stderr", None) or "").splitlines():
+                sys.exit(f"could not read {comment.get('html_url')}: {error!r}")
     verdict = "keep"
     if outside:
         # The permission, not author_association: that calls a member with private membership
