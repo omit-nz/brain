@@ -36,7 +36,7 @@ brain's daemon looks every 30 seconds and posts each held post that is due, as `
 
 ## Rooms that must not see a name
 
-From the next release you can keep client names out of rooms that some model must not read. Put `rooms-guard.toml` beside `config.toml`:
+From v0.13.0 you can keep client names out of rooms that some model must not read. Put `rooms-guard.toml` beside `config.toml`:
 
 ```toml
 guarded = ["bot-inbox", "lane-bot*"]
@@ -45,8 +45,9 @@ names_lists = ["/path/to/clients/*/names.txt"]
 
 - Both keys are needed. `guarded` holds room names, each exact or ending in `*` for every room that starts so.
 - `names_lists` holds full paths to lists of one name a line. One whole part of a path may be `*`, and then every folder there must hold the file. On Windows write each path in single quotes.
-- A name matches in any case, as a whole word, with spaces, underscores, dashes, full stops, slashes, plus signs and apostrophes inside it interchangeable and optional. A name that is two single letters, such as `I.T.`, needs one of these between them. Accents and look-alike forms of a letter are compared in one form, and characters that do not show are ignored.
+- A name matches in any case, as a whole word, with spaces, underscores, dashes, full stops, slashes, plus signs and apostrophes inside it interchangeable and optional. A name that is two single letters, such as `I.T.`, needs one of these between them. Look-alike forms of a letter are compared in one form, and characters that do not show are ignored.
+- From the next release any signs may stand between a name's parts (anything but a letter, digit, accent or line break), between two single letters too, so `Acme Widgets` matches `acme & widgets`. A name wraps over lines only where nothing but spaces and the signs above stands between its parts. Accents on Latin, Greek and Cyrillic letters are ignored, so `Café` also matches `Cafe`; in other scripts a mark is part of its word. Escapes are read both as written and as what they stand for, such as `\u006f`, `&#111;` or `%6F` for the letter o.
 
-A post into a guarded room is refused when its room, author, title, text or file name matches, with `refused: names a client in <list>`, the entry of `names_lists` as written, never the name and never a folder a `*` stands for. The same holds for the copy made for an addressee, which is then named as not copied, and for the unread ask brain posts itself. A missing, empty or unreadable list refuses every post into a guarded room, and a guard file brain cannot use refuses every post. `brain status` names the guarded rooms, each list it cannot use and why a guard file cannot be used.
+A post into a guarded room is refused when its room, author, title, text or file name matches, with `refused: names a client in <list>`, the entry of `names_lists` as written, never the name and never a folder a `*` stands for. The same holds for the copy made for an addressee, which is then named as not copied, and for the unread ask brain posts itself. A missing, empty or unreadable list refuses every post into a guarded room, and a guard file brain cannot use refuses every post. `brain status` names the guarded rooms, each list it cannot use and why a guard file cannot be used; from the next release it names such a list as the guard file writes it, never a folder a `*` stands for.
 
 It checks what brain writes as a post: a program that writes into the rooms folder itself, or edits a post later, is not checked, and nothing stops a session reading an open room. A room name typed wrong in `guarded` guards nothing, and `lane-bot*` also covers a room such as `lane-bottle`. A release from before this one posts with no guard, so it holds once every brain process on the computer is up to date.
