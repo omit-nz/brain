@@ -2847,21 +2847,22 @@ mod tests {
             assert_eq!(said, Err(FAILED_FOR_AN_APP.to_string()));
 
             let (started, running) = std::sync::mpsc::channel();
-            let gate = Arc::new(tokio::sync::Mutex::new(()));
-            let shut = gate.lock().await;
-            let held: Vec<_> = (0..REMOTE_CALLS)
+            let (mut ends, held): (Vec<_>, Vec<_>) = (0..REMOTE_CALLS)
                 .map(|_| {
-                    let (server, gate, started) = (server.clone(), gate.clone(), started.clone());
-                    tokio::spawn(async move {
+                    let (server, started) = (server.clone(), started.clone());
+                    let (end, ended) = std::sync::mpsc::channel::<()>();
+                    let call = tokio::spawn(async move {
                         let wait = move |_: &Call<'_>, ()| {
                             started.send(()).unwrap();
-                            drop(gate.blocking_lock());
+                            // Returns once its end is dropped.
+                            let _ = ended.recv();
                             Ok(String::new())
                         };
                         server.blocking("due", (), wait).await
-                    })
+                    });
+                    (end, call)
                 })
-                .collect();
+                .unzip();
             tokio::task::yield_now().await;
             for _ in 0..REMOTE_CALLS {
                 running.recv().unwrap();
@@ -2870,8 +2871,10 @@ mod tests {
                 std::pin::pin!(server.blocking("due", (), |_, ()| Ok("ran".to_string())));
             let waited = tokio::time::timeout(Duration::from_millis(200), &mut next).await;
             assert!(waited.is_err(), "{waited:?}");
-            drop(shut);
+            // One place freed is enough, with the other calls still running.
+            ends.pop();
             assert_eq!(next.await.as_deref(), Ok("ran"));
+            drop(ends);
             for call in held {
                 call.await.unwrap().unwrap();
             }

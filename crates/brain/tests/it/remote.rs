@@ -4307,6 +4307,8 @@ fn no_remote_answer_carries_a_tagged_notes_title_path_or_text() {
     for name in ["zebra-ledger.md", "0-inbox/zebra-ledger-2.md"] {
         h.put(name, held);
     }
+    // With nothing shared, search_company answers before it searches.
+    h.share_all();
     h.run(&["index"]);
     let mut s = Serving::start(&h, &["--url", PUBLIC, "--writes"], &[], READY);
     let token = s.sign_in();
@@ -4325,7 +4327,10 @@ fn no_remote_answer_carries_a_tagged_notes_title_path_or_text() {
         let call = json!({"name": tool, "arguments": arguments});
         let said = s.rpc(&token, "tools/call", call).to_string();
         // The path an app itself named may be said back to it.
-        let said = said.replace("zebra-ledger.md", "");
+        let said = match tool {
+            "correct" => said.replace("zebra-ledger.md", ""),
+            _ => said,
+        };
         for held in ["Zebra Ledger", "zebra-ledger", "figure is nine"] {
             assert!(!said.contains(held), "{tool}, {held}: {said}");
         }
@@ -4343,12 +4348,13 @@ fn a_newer_inbox_note_is_named_to_an_app_by_its_id_alone() {
         ),
         (
             "0-inbox/power.md",
-            "---\ntitle: Power costs\ndate: 2026-11-27\n---\nPower went up, so each kiln firing now costs NZ$55 a load: that is the price from here on.\n",
+            "---\nid: 01920000-0000-7000-8000-000000000009\ntitle: Power costs\ndate: 2026-11-27\n---\nPower went up, so each kiln firing now costs NZ$55 a load: that is the price from here on.\n",
         ),
     ]);
     let env = [("ORT_DYLIB_PATH", ort.as_str())];
     let said = searched(&h, &env, "what is the kiln firing price");
-    assert!(said.contains("older_than="), "{said}");
+    let by_id = "older_than=\"01920000-0000-7000-8000-000000000009\"";
+    assert!(said.contains(by_id), "{said}");
     assert!(!said.contains("0-inbox"), "{said}");
 }
 
