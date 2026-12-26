@@ -480,6 +480,7 @@ fn show_reply(view: &NodeView, closed: &[String]) -> String {
     );
     line("due", &view.due.map(second).unwrap_or_default());
     line("done when", &view.done_check);
+    line("waits for", &n.waits_on_text);
     for said in closed {
         line("closed", said);
     }

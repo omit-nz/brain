@@ -95,7 +95,7 @@ CREATE TABLE work_nodes(
     owner          TEXT NOT NULL DEFAULT '',
     -- What the work touches: a quote, an account, a document, a folder.
     target         TEXT NOT NULL DEFAULT '',
-    -- The owner's own date.
+    -- A date set outside the graph.
     target_date    INTEGER,
     -- A hard date owed. A node with one is a promise.
     due            INTEGER,

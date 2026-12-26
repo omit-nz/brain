@@ -728,7 +728,7 @@ fn open_and_show_say_who_an_armed_node_waits_on() {
 }
 
 #[test]
-fn open_marks_a_node_past_its_target_date() {
+fn open_marks_a_node_past_a_date() {
     let mut g = graph();
     for (id, date) in [
         ("a", (NOW - 1).to_string()),
@@ -738,12 +738,15 @@ fn open_marks_a_node_past_its_target_date() {
         g.plant(id, "queued");
         g.set(id, &format!("target_date = {date}")).unwrap();
     }
+    // A promise past its due date is past a date with no target date at all.
+    g.plant("d", "queued");
+    g.set("d", &format!("due = {}", NOW - 1)).unwrap();
     let past: Vec<bool> = g
         .open(Some("sam"))
         .into_iter()
         .map(|n| n.past_date)
         .collect();
-    assert_eq!(past, [true, false, false]);
+    assert_eq!(past, [true, false, false, true]);
 }
 
 #[test]
@@ -832,7 +835,8 @@ fn told(conn: &Connection, columns: &[(&str, String)]) -> Vec<Vec<Value>> {
 }
 
 /// Whether what `fixture` was told is still as it was once this crate's steps and `later` have
-/// run. A column `later` adds was told nothing.
+/// run, but for words on a wait of a node not locked, which go. A column `later` adds was told
+/// nothing.
 fn keeps_what_it_was_told(fixture: &Path, later: &[&str]) -> bool {
     let data = TempDir::new().unwrap();
     let path = data.path().join(FILE);
@@ -840,7 +844,10 @@ fn keeps_what_it_was_told(fixture: &Path, later: &[&str]) -> bool {
     conn.execute_batch(&fs::read_to_string(fixture).unwrap())
         .unwrap();
     let columns = columns(&conn);
+    conn.execute_batch("BEGIN; UPDATE work_nodes SET waits_on = '' WHERE state <> 'locked';")
+        .unwrap();
     let before = told(&conn, &columns);
+    conn.execute_batch("ROLLBACK").unwrap();
     drop(conn);
     let conn = db::open(&path, &[MIGRATIONS, later].concat(), Durability::Full).unwrap();
     told(&conn, &columns) == before
@@ -881,6 +888,11 @@ const IN_USE: &str = "
             '{\"page\":2}', 90, 'decision', 3, 1),
            ('flour', 'order the flour', 'done', NULL, 'sam', 'the pantry', 11, NULL, 'it is in',
             '{}', NULL, '', 2, 2);
+    UPDATE work_nodes SET waits_on = 'the oven maker' WHERE id = 'oven';
+    INSERT INTO work_nodes(id, title, created_at) VALUES ('new', 'a queued one', 4);
+    INSERT INTO work_nodes(id, title, state, owner, target, target_date, done_check, created_at)
+    VALUES ('going', 'an active one', 'active', 'sam', 'the oven', 13, 'it is hot', 5),
+           ('gone', 'a dropped one', 'dropped', '', '', NULL, '', 6);
     INSERT INTO work_nodes(id, title, state, owner, target, target_date, done_check,
                            blocker_class, blocker_ref, follow_up_at, follow_up_post,
                            follow_up_room, follow_up_vault, adapter_kind, adapter_ref, version,
@@ -952,26 +964,25 @@ fn a_graph_in_use_loses_nothing_as_its_nodes_table_is_made_again() {
     );
     // The step ran: a claim needs no date now.
     let undated = conn.execute("UPDATE work_nodes SET target_date = NULL", []);
-    assert_eq!(undated.unwrap(), 3);
+    assert_eq!(undated.unwrap(), 6);
     // And what points at a node still holds it.
     let gone = conn.execute("DELETE FROM work_nodes WHERE id = 'menu'", []);
     assert!(broke(&gone, ffi::SQLITE_CONSTRAINT_FOREIGNKEY), "{gone:?}");
 }
 
-/// Words on a node that is not locked have no place under the rule. No verb wrote any, so a hand
-/// did, and the graph is left as it was rather than emptied of them.
+/// No verb wrote words on a node that is not locked, so a hand did: they go, and the graph opens.
 #[test]
-fn a_graph_with_words_on_a_node_not_locked_is_left_as_it_was() {
-    let (data, path) = dated(
+fn words_on_a_node_not_locked_are_cleared_as_the_graph_upgrades() {
+    let (data, _) = dated(
         "INSERT INTO work_nodes(id, title, waits_on, created_at)
          VALUES ('n', 'a node', 'the oven maker', 1)",
     );
-    let err = Work::make_in(data.path(), jiff::Timestamp::UNIX_EPOCH).unwrap_err();
-    assert!(format!("{err:#}").contains("CHECK constraint"), "{err:#}");
-    let conn = Connection::open(&path).unwrap();
-    let kept = "SELECT waits_on FROM work_nodes
-                UNION ALL SELECT value FROM meta WHERE key = 'schema_version'";
-    assert_eq!(strings(&conn, kept), ["the oven maker", "5"]);
+    Work::make_in(data.path(), jiff::Timestamp::UNIX_EPOCH).unwrap();
+    let work = crate::open(data.path()).unwrap();
+    let sql = "SELECT waits_on FROM work_nodes
+                UNION ALL
+               SELECT name FROM sqlite_master WHERE name = 'work_nodes_kept'";
+    assert_eq!(strings(work.conn(), sql), [""]);
 }
 
 /// What a file holds, by name: the text each table and index was made with.

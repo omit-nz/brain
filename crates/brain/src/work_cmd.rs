@@ -58,7 +58,7 @@ pub(crate) enum Action {
         claim: ClaimArgs,
         /// What the node waits for, in words.
         #[arg(long)]
-        waits_on: Option<String>,
+        waits_for: String,
     },
     /// Give a locked node back to the queue.
     Release(On),
@@ -148,7 +148,6 @@ impl ClaimArgs {
             target: self.target.as_deref(),
             target_date: date(self.target_date.as_deref(), tz)?,
             done_check: self.done_check.as_deref(),
-            waits_on_text: None,
         })
     }
 }
@@ -308,17 +307,15 @@ pub(crate) fn run(dirs: &Dirs, now: Timestamp, action: Action) -> anyhow::Result
         Action::Lock {
             on,
             claim,
-            waits_on,
+            waits_for,
         } => verbs::lock(
             work,
             writer(),
             now_ms,
             &on.node,
             on.version,
-            Claim {
-                waits_on_text: waits_on.as_deref(),
-                ..claim.claim(&tz)?
-            },
+            claim.claim(&tz)?,
+            &waits_for,
         )?,
         Action::Release(on) => verbs::release(work, writer(), now_ms, &on.node, on.version)?,
         Action::Start { on, claim } => verbs::start(

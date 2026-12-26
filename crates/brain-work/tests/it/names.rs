@@ -14,7 +14,6 @@ const WHOLE: Claim = Claim {
     target: Some("the bakery menu"),
     target_date: Some(NOW + 1),
     done_check: Some("the menu is printed"),
-    waits_on_text: None,
 };
 
 struct List;
@@ -118,7 +117,9 @@ fn a_listed_name_in_a_later_claim_is_refused() {
         target: Some("the Zorblat menu"),
         ..Claim::default()
     };
-    refuses(&mut work, |w| verbs::lock(w, me(), NOW, &id, 0, claim));
+    refuses(&mut work, |w| {
+        verbs::lock(w, me(), NOW, &id, 0, claim, "the proof")
+    });
     refuses(&mut work, |w| verbs::start(w, me(), NOW, &id, 0, claim));
 }
 
@@ -126,11 +127,9 @@ fn a_listed_name_in_a_later_claim_is_refused() {
 fn a_listed_wait_is_refused() {
     let (_data, mut work) = graph();
     let id = add(&mut work, "a node", WHOLE).unwrap().node;
-    let claim = Claim {
-        waits_on_text: Some("Zorblat's proof"),
-        ..Claim::default()
-    };
-    refuses(&mut work, |w| verbs::lock(w, me(), NOW, &id, 0, claim));
+    refuses(&mut work, |w| {
+        verbs::lock(w, me(), NOW, &id, 0, Claim::default(), "Zorblat's proof")
+    });
 }
 
 fn block(
@@ -217,11 +216,17 @@ fn listed_afterwards() -> (TempDir, Work, String, String) {
     let blocker = add(&mut before, "Zorblat picks the paper", claim)
         .unwrap()
         .node;
-    let waiting = Claim {
-        waits_on_text: Some("Zorblat's samples"),
-        ..Claim::default()
-    };
-    verbs::lock(&mut before, me(), NOW, &blocker, 0, waiting).unwrap();
+    let samples = "Zorblat's samples";
+    verbs::lock(
+        &mut before,
+        me(),
+        NOW,
+        &blocker,
+        0,
+        Claim::default(),
+        samples,
+    )
+    .unwrap();
     drop(before);
     let work = Work::open_in(data.path(), Box::new(List)).unwrap();
     (data, work, id, blocker)
@@ -260,21 +265,24 @@ fn a_node_whose_words_were_listed_afterwards_still_moves() {
 #[test]
 fn a_listed_name_is_not_put_back_or_moved_to_another_field() {
     let (_data, mut work, _, blocker) = listed_afterwards();
-    let kept = Claim {
-        waits_on_text: Some("the samples"),
-        ..Claim::default()
-    };
     let v = at(&work, &blocker).1;
     let released = verbs::release(&mut work, me(), NOW, &blocker, v).unwrap();
     // The undo would put the wait back.
     refuses(&mut work, |w| verbs::undo(w, me(), NOW, &released.batch));
     let target = Some("Zorblat says yes");
     refuses(&mut work, |w| {
-        verbs::lock(w, me(), NOW, &blocker, v + 1, Claim { target, ..kept })
+        let claim = Claim {
+            target,
+            ..Claim::default()
+        };
+        verbs::lock(w, me(), NOW, &blocker, v + 1, claim, "the samples")
     });
     let target = Some("the menu");
-    let clean = Claim { target, ..kept };
-    let changed = verbs::lock(&mut work, me(), NOW, &blocker, v + 1, clean).unwrap();
+    let clean = Claim {
+        target,
+        ..Claim::default()
+    };
+    let changed = verbs::lock(&mut work, me(), NOW, &blocker, v + 1, clean, "the samples").unwrap();
     refuses(&mut work, |w| verbs::undo(w, me(), NOW, &changed.batch));
 }
 

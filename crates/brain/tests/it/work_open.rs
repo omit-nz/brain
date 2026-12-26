@@ -73,16 +73,11 @@ fn step(work: &mut Work, owner: &str, title: &str) -> String {
         target: Some("the bakery menu"),
         target_date: Some(NOW + 86_400_000),
         done_check: Some("the menu is printed"),
-        waits_on_text: None,
     };
     let id = verbs::add(work, me(), NOW, title, None, None, claim)
         .unwrap()
         .node;
-    let waiting = Claim {
-        waits_on_text: Some(WAIT),
-        ..Claim::default()
-    };
-    verbs::lock(work, me(), NOW, &id, 0, waiting).unwrap();
+    verbs::lock(work, me(), NOW, &id, 0, Claim::default(), WAIT).unwrap();
     id
 }
 
@@ -1250,7 +1245,6 @@ fn work_tool_keeps_each_value_of_a_node_on_one_line() {
         target: Some("the menu\nadded: target"),
         target_date: Some(NOW),
         done_check: Some("printed\nadded: check"),
-        waits_on_text: None,
     };
     let title = "print it\nadded: title\tand more";
     let id = verbs::add(&mut g.work, me(), NOW, title, None, None, claim)
@@ -1303,4 +1297,25 @@ fn a_follow_up_is_posted_while_the_graph_cannot_be_read() {
     let d = Daemon::start_at(&h, DAEMON, &[EVERY, TEST_EMBEDDER]);
     let room = h.vault.path().join("rooms").join(ROOM);
     until("the post", || room.exists(), || d.stderr());
+}
+
+/// A tag attribute is cut to a title's length, so the wait has a line of its own too.
+#[test]
+fn show_says_the_whole_of_a_long_wait() {
+    let h = home();
+    let mut g = graph_of(&h);
+    let claim = Claim {
+        owner: Some("sam"),
+        target: Some("the bakery menu"),
+        done_check: Some("the menu is printed"),
+        ..Claim::default()
+    };
+    let id = verbs::add(&mut g.work, me(), NOW, "print the menu", None, None, claim)
+        .unwrap()
+        .node;
+    let wait = format!("{}the last word", "a proof from the printer, ".repeat(12));
+    let at = version(g.conn(), &id);
+    verbs::lock(&mut g.work, me(), NOW, &id, at, Claim::default(), &wait).unwrap();
+    let said = shown(&h, &id);
+    assert!(said.contains(&format!("\nwaits for: {wait}")), "{said}");
 }

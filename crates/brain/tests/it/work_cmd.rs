@@ -146,7 +146,7 @@ fn add(h: &Home, title: &str, owner: &str) -> String {
 /// A locked node of `owner`.
 pub(super) fn step(h: &Home, title: &str, owner: &str) -> String {
     let node = add(h, title, owner);
-    change(h, "lock", &node, &["--waits-on", WAIT]);
+    change(h, "lock", &node, &["--waits-for", WAIT]);
     node
 }
 
@@ -272,8 +272,8 @@ fn a_lock_with_no_date_says_what_it_waits_for_on_one_line() {
     ))
     .node;
     let err = refused(&h, &["lock", &node, "--version", "0"]);
-    assert!(err.contains("waits for"), "{err}");
-    change(&h, "lock", &node, &["--waits-on", "the printer\nproof"]);
+    assert!(err.contains("--waits-for"), "{err}");
+    change(&h, "lock", &node, &["--waits-for", "the printer\nproof"]);
     for shown in [work(&h, &["open", "--all"]), work(&h, &["show", &node])] {
         assert!(shown.contains("[waits for the printer proof]"), "{shown}");
         assert!(
@@ -525,7 +525,7 @@ fn a_wrong_room_is_taken_back_by_release_lock_await() {
     let other = step(&h, "order paper", "sam");
     change(&h, "link", &other, &["--blocks", &node]);
     change(&h, "release", &node, &[]);
-    change(&h, "lock", &node, &["--waits-on", WAIT]);
+    change(&h, "lock", &node, &["--waits-for", WAIT]);
     change(
         &h,
         "await",
@@ -712,7 +712,7 @@ fn the_removal_list_names_every_store_of_the_graph() {
 fn a_session_cannot_undo_another_sessions_batch() {
     let h = home();
     let node = add(&h, "print the menu", "sam");
-    let batch = change(&h, "lock", &node, &["--waits-on", WAIT]).batch;
+    let batch = change(&h, "lock", &node, &["--waits-for", WAIT]).batch;
     refused_as(&h, As::Session("s2"), &["undo", &batch]);
     work(&h, &["undo", &batch]);
 }
@@ -1173,7 +1173,7 @@ fn a_running_daemon_copies_the_graph_and_a_lost_one_comes_back() {
 fn a_marked_caller_is_an_agent_at_a_terminal_too() {
     let h = home();
     let paper = add(&h, "order paper", "noor");
-    let theirs = change(&h, "lock", &paper, &["--waits-on", WAIT]).batch;
+    let theirs = change(&h, "lock", &paper, &["--waits-for", WAIT]).batch;
     let marked = |marker: (&str, &str), args: &[&str]| {
         let mut c = h.brain();
         c.args(["--now", NOW, "work"]).args(args);

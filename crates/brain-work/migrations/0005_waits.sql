@@ -3,7 +3,10 @@
 -- The tables that point at it keep their rows: their keys are judged at commit, once every node is
 -- back. No table is renamed over it, which would not count the nodes back for those keys.
 PRAGMA defer_foreign_keys = ON;
-CREATE TEMP TABLE work_nodes_kept AS SELECT * FROM work_nodes;
+CREATE TABLE work_nodes_kept AS SELECT * FROM work_nodes;
+-- Only a locked node waits. Words on any other were written by hand, as no verb wrote them.
+UPDATE work_nodes_kept SET waits_on = ''
+ WHERE state <> 'locked' OR trim(waits_on, ' ' || char(9) || char(10) || char(13)) = '';
 DROP TABLE work_nodes;
 CREATE TABLE work_nodes(
     id             TEXT PRIMARY KEY,
@@ -16,7 +19,7 @@ CREATE TABLE work_nodes(
     owner          TEXT NOT NULL DEFAULT '',
     -- What the work touches: a quote, an account, a document, a folder.
     target         TEXT NOT NULL DEFAULT '',
-    -- The owner's own date.
+    -- A date set outside the graph.
     target_date    INTEGER,
     -- A hard date owed. A node with one is a promise.
     due            INTEGER,

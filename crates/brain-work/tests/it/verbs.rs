@@ -18,21 +18,14 @@ const WHOLE: Claim = Claim {
     target: Some("the bakery menu"),
     target_date: Some(DATE),
     done_check: Some("the menu is printed"),
-    waits_on_text: None,
 };
 const KEPT: Claim = Claim {
     owner: None,
     target: None,
     target_date: None,
     done_check: None,
-    waits_on_text: None,
 };
 const WAIT: &str = "the printer proof";
-/// What a lock of a node that holds the rest of its claim gives.
-const WAITING: Claim = Claim {
-    waits_on_text: Some(WAIT),
-    ..KEPT
-};
 const HAND: &str = "hand:s1";
 const STATES: [&str; 6] = ["queued", "locked", "active", "blocked", "done", "dropped"];
 
@@ -88,7 +81,7 @@ impl Graph {
 
     fn lock(&mut self, id: &str) -> Written {
         let version = self.version(id);
-        verbs::lock(&mut self.work, me(), NOW, id, version, WAITING)
+        verbs::lock(&mut self.work, me(), NOW, id, version, KEPT, WAIT)
     }
 
     fn release(&mut self, id: &str) -> Written {
@@ -295,7 +288,7 @@ fn stale_version_write_is_refused_with_current_row() {
     };
     let c = &mut g.work;
     let stale = [
-        verbs::lock(c, me(), NOW, &id, read, KEPT),
+        verbs::lock(c, me(), NOW, &id, read, KEPT, WAIT),
         verbs::release(c, me(), NOW, &id, read),
         verbs::start(c, me(), NOW, &id, read, KEPT),
         verbs::block(c, me(), NOW, &id, read, on, ASK_AGAIN),
@@ -507,16 +500,12 @@ fn lock_with_no_wait_is_refused() {
     let mut g = graph();
     let id = g.add("print the menu");
     let version = g.version(&id);
-    for waits_on_text in [None].into_iter().chain(BLANK.map(Some)) {
-        let claim = Claim {
-            waits_on_text,
-            ..KEPT
-        };
-        let said = g.refuses(|g| verbs::lock(&mut g.work, me(), NOW, &id, version, claim));
+    for wait in [""].into_iter().chain(BLANK) {
+        let said = g.refuses(|g| verbs::lock(&mut g.work, me(), NOW, &id, version, KEPT, wait));
         assert_eq!(
             said,
             format!("name what {id} waits for to lock it"),
-            "{waits_on_text:?}"
+            "{wait:?}"
         );
     }
 }
@@ -602,17 +591,6 @@ fn a_node_locked_with_no_wait_still_moves() {
         assert_eq!(g.state(&id), "locked", "{i}");
         assert_eq!(g.text(&id, "waits_on").as_deref(), Some(""), "{i}");
     }
-}
-
-#[test]
-fn a_wait_given_to_add_is_refused() {
-    let mut g = graph();
-    let claim = Claim {
-        waits_on_text: Some(WAIT),
-        ..WHOLE
-    };
-    let said = g.refuses(|g| verbs::add(&mut g.work, me(), NOW, "x", None, None, claim));
-    assert!(said.contains("only a locked node"), "{said}");
 }
 
 #[test]
@@ -1412,11 +1390,8 @@ fn what_a_verb_stores_is_trimmed() {
     );
     let other = g.add("order the flour");
     let version = g.version(&other);
-    let claim = Claim {
-        waits_on_text: Some("  the printer proof\n"),
-        ..KEPT
-    };
-    verbs::lock(&mut g.work, me(), NOW, &other, version, claim).unwrap();
+    let wait = "  the printer proof\n";
+    verbs::lock(&mut g.work, me(), NOW, &other, version, KEPT, wait).unwrap();
     assert_eq!(g.text(&other, "waits_on").as_deref(), Some(WAIT));
 }
 
@@ -1441,14 +1416,15 @@ fn a_blank_owner_or_target_claims_nothing() {
         for claim in [
             Claim {
                 owner: Some(blank),
-                ..WAITING
+                ..KEPT
             },
             Claim {
                 target: Some(blank),
-                ..WAITING
+                ..KEPT
             },
         ] {
-            let said = g.refuses(|g| verbs::lock(&mut g.work, me(), NOW, &id, version, claim));
+            let said =
+                g.refuses(|g| verbs::lock(&mut g.work, me(), NOW, &id, version, claim, WAIT));
             assert!(said.contains("an owner, a target"), "{blank:?}: {said}");
         }
     }
@@ -1518,9 +1494,9 @@ fn undo_restores_node_and_removes_its_move() {
             let version = g.version(id);
             let claim = Claim {
                 owner: Some("noor"),
-                ..WAITING
+                ..KEPT
             };
-            verbs::lock(&mut g.work, me(), NOW, id, version, claim)
+            verbs::lock(&mut g.work, me(), NOW, id, version, claim, WAIT)
         }),
         ("locked", |g, id| g.release(id)),
         ("queued", |g, id| g.start(id)),
@@ -1773,19 +1749,15 @@ fn an_owner_with_a_control_character_is_refused_wherever_it_is_claimed() {
             ..Claim::default()
         };
         g.refuses(|g| verbs::add(&mut g.work, me(), NOW, "a node", None, None, claim));
-        let locking = Claim {
-            waits_on_text: Some(WAIT),
-            ..claim
-        };
-        g.refuses(|g| verbs::lock(&mut g.work, me(), NOW, &id, version, locking));
+        g.refuses(|g| verbs::lock(&mut g.work, me(), NOW, &id, version, claim, WAIT));
         g.refuses(|g| verbs::start(&mut g.work, me(), NOW, &id, version, claim));
     }
     // White space at its ends is trimmed, as it is of every word.
     let claim = Claim {
         owner: Some("sam\n"),
-        ..WAITING
+        ..KEPT
     };
-    verbs::lock(&mut g.work, me(), NOW, &id, version, claim).unwrap();
+    verbs::lock(&mut g.work, me(), NOW, &id, version, claim, WAIT).unwrap();
 }
 
 #[test]
@@ -1802,4 +1774,24 @@ fn a_reason_with_a_control_character_is_refused() {
         }
     }
     g.block(&id, "tooling_ci", "no oven\n").unwrap();
+}
+
+/// A lock from before a wait was asked holds none, and an undo may put it back so.
+#[test]
+fn undo_puts_back_a_lock_that_named_no_wait() {
+    let mut g = graph();
+    let id = g.add("print the menu");
+    g.work
+        .conn()
+        .execute(
+            "UPDATE work_nodes SET state = 'locked', owner = 'sam', target = 'the menu',
+                    done_check = 'it is printed' WHERE id = ?1",
+            [&id],
+        )
+        .unwrap();
+    let version = g.version(&id);
+    let released = verbs::release(&mut g.work, me(), NOW, &id, version).unwrap();
+    verbs::undo(&mut g.work, me(), NOW, &released.batch).unwrap();
+    assert_eq!(g.state(&id), "locked");
+    assert_eq!(g.text(&id, "waits_on").as_deref(), Some(""));
 }

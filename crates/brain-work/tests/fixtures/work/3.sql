@@ -122,10 +122,9 @@ CREATE TABLE work_nodes(
            OR (blocker_class IS NULL AND blocker_ref = '' AND follow_up_at IS NULL
                AND follow_up_post = ''))
 ) STRICT;
-INSERT INTO "work_nodes" VALUES('0194f000-0000-7000-8000-000000000002','Which oven to buy','direct','active','0194f000-0000-7000-8000-000000000001','noor','the new oven',1800000000000,NULL,'answer recorded',NULL,'',NULL,'','','','{}',90,'','decision',3,1790000000000);
+INSERT INTO "work_nodes" VALUES('0194f000-0000-7000-8000-000000000002','Which oven to buy','direct','active','0194f000-0000-7000-8000-000000000001','noor','the new oven',1800000000000,NULL,'answer recorded',NULL,'',NULL,'','','','{}',90,'the oven maker','decision',3,1790000000000);
 INSERT INTO "work_nodes" VALUES('0194f000-0000-7000-8000-000000000004','The bakery opens','full','queued',NULL,'sam','the bakery',NULL,1810000000000,'',NULL,'',NULL,'','checklist','opening','{"checklist":{"page":2}}',NULL,'','',1,1790000000000);
-INSERT INTO "work_nodes" VALUES('0194f000-0000-7000-8000-000000000003','Fit the oven','brief','blocked',NULL,'sam','the kitchen',1800000000000,NULL,'the oven heats','owner_decision','0194f000-0000-7000-8000-000000000002',1795000000000,'0194f000-0000-7000-8000-000000000009','','','{}',240,'','fitting',4,1790000000000);
-INSERT INTO "work_nodes" VALUES('0194f000-0000-7000-8000-00000000000a','Order the flour','brief','locked',NULL,'sam','the pantry',1800000000000,NULL,'the flour is in',NULL,'',NULL,'','','','{}',NULL,'the mill to call back','',1,1790000000000);
+INSERT INTO "work_nodes" VALUES('0194f000-0000-7000-8000-000000000003','Fit the oven','brief','blocked',NULL,'sam','the kitchen',1800000000000,NULL,'the oven heats','owner_decision','0194f000-0000-7000-8000-000000000002',1795000000000,'0194f000-0000-7000-8000-000000000009','','','{}',240,'the gas fitter','fitting',4,1790000000000);
 CREATE TABLE work_pools(
     id   TEXT PRIMARY KEY,
     name TEXT NOT NULL

@@ -117,9 +117,7 @@ pub(crate) fn one_line(text: &str) -> String {
 /// What the tables ask of `node` that it does not have.
 fn lacks(id: &str, node: &Value) -> String {
     match node["state"].as_str().unwrap_or_default() {
-        "queued" => "a tier is direct, brief or full, and only a locked node names what it \
-                     waits for"
-            .into(),
+        "queued" => "a tier is direct, brief or full".into(),
         "blocked" => "a node is blocked on a class of owner_decision, external_wait, dependency, \
                       missing_ruling, tooling_ci or tooling_access, with the node or reason it \
                       waits on"

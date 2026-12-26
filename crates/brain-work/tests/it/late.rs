@@ -44,7 +44,6 @@ impl Graph {
             target: Some("the bakery menu"),
             target_date,
             done_check: Some("the menu is printed"),
-            waits_on_text: None,
         };
         verbs::add(&mut self.work, me(), NOW, "a node", None, due, claim)
             .unwrap()
@@ -68,10 +67,9 @@ impl Graph {
         let v = self.version(id);
         let claim = Claim {
             target_date: Some(date),
-            waits_on_text: Some("the oven maker"),
             ..Claim::default()
         };
-        verbs::lock(&mut self.work, me(), NOW, id, v, claim).unwrap();
+        verbs::lock(&mut self.work, me(), NOW, id, v, claim, "the oven maker").unwrap();
         verbs::release(&mut self.work, me(), NOW, id, v + 1).unwrap();
     }
 
@@ -492,7 +490,7 @@ fn a_post_owed_to_an_owner_stays_theirs_until_the_node_is_anothers() {
         owner: Some("noor"),
         ..Claim::default()
     };
-    verbs::lock(&mut g.work, me(), NOW, &one, v, claim).unwrap();
+    verbs::lock(&mut g.work, me(), NOW, &one, v, claim, "the proof").unwrap();
     look(&mut g.work, ROOM, Some(&RING), &[], TARGET + 3).unwrap();
     let rooms: Vec<String> = owed(&g.work).unwrap().into_iter().map(|o| o.room).collect();
     assert_eq!(rooms, [ROOM]);

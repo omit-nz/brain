@@ -264,7 +264,7 @@ def check(old, new, folder):
                "--follow-up-room", "ops")
     done, at = node_of(folder.run(new, "work", "add", "order the flour", *claim))
     _, at = node_of(folder.run(new, "work", "lock", done, "--version", at,
-                               "--waits-on", "the mill to call back"))
+                               "--waits-for", "the mill to call back"))
     folder.run(new, "work", "done", done, "--version", at)
     held = folder.held()
     if len(held) != 1:

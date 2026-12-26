@@ -4,14 +4,15 @@ From the next release `brain work` keeps what is owed, who owns it, what it wait
 moved. It lives in `work.db` in brain's data folder, made by `brain index` or a daemon's start. An
 earlier release never opens that file, so going back to one leaves the work as it is. A later change
 to the graph moves the file on, and a brain from before that change cannot open it: it says the file
-is newer than it is, and to update brain. The daemon copies it each day into `work-copies` and keeps
-the newest seven; a lost or unreadable one comes back from the newest copy that reads. After an
+is newer than it knows, and to update brain. The daemon copies it each day into `work-copies` and keeps
+the newest seven, so a copy made before such a change still opens in the older brain until seven newer
+ones have replaced it. A lost or unreadable one comes back from the newest copy that reads. After an
 update, restart the daemon: until then there is no `work.db`, and `brain work` fails and says so.
 
 ```
 brain work add "print the menu" --owner sam --target "the bakery menu" \
     --done-check "the menu is printed"
-brain work lock <node> --version 0 --waits-on "the printer to send a proof"
+brain work lock <node> --version 0 --waits-for "the printer to send a proof"
 brain work open --owner sam
 brain work show <node>
 ```
@@ -21,12 +22,12 @@ what it waits for), `active`, then `done` or `dropped`. `blocked` is an active n
 `start` takes a queued node through `locked` with nothing to wait for. Leaving `locked` clears the
 wait, and `undo` brings it back.
 
-No node needs a date. Give one only when it was set outside the graph, and never make one up.
+No node needs a due date or a target date. Give one only when it was set outside the graph, and never make one up.
 
 | Command | What it does |
 | --- | --- |
 | `add <title>` | a queued node; `--tier`, `--due`, `--owner`, `--target`, `--target-date`, `--done-check` |
-| `lock`, `release` | claim a queued node with `--waits-on "<words>"`, or give it back |
+| `lock`, `release` | claim a queued node with `--waits-for "<words>"`, or give it back |
 | `start` | set a node going; refused behind an open blocker |
 | `block`, `unblock` | stop an active node on a blocker, with a time to ask again |
 | `await` | let an answer posted in a room close the node |
@@ -123,7 +124,7 @@ copy, by a wake or about a late node, so some of it can be posted a second time.
 `answered work:<id>`. Only a post by that author in that room, made after `await`, with a line
 beginning with it, closes the node. A post your AI makes with `room_post` can close one too, under any
 name it posts as (see [who closed it](#who-closed-it)). A wrong room or author is taken back by undoing the `await`, or
-after a later change by `release` then `lock` (a locked node) or `block` then `unblock` (an active
+after a later change by `release` then `lock` (a locked node, which takes `--waits-for` again) or `block` then `unblock` (an active
 one), and then `await` again.
 
 ## Client names
