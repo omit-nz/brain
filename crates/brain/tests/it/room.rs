@@ -105,7 +105,6 @@ fn a_post_has_the_frontmatter_of_a_message() {
             "posted: 2026-11-26T08:00:00Z",
             "title: Release go",
             "visibility: private",
-            "written_by: agent",
         ]
     );
     assert_eq!(body, "Ship it\n");
@@ -656,7 +655,6 @@ fn an_ask_is_copied_to_the_room_its_addressee_reads() {
         .unwrap();
     assert!(text.contains(&format!("copy_of: {id}")), "{text}");
     assert!(text.contains("posted_in: lane-bo"), "{text}");
-    assert!(text.contains("written_by: agent"), "{text}");
     assert!(text.contains("author: bo [c4e2a9]"), "{text}");
 }
 

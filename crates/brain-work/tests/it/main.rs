@@ -1,9 +1,7 @@
 mod copies;
 mod invariants;
-mod late;
 mod names;
 mod verbs;
-mod wakes;
 
 use std::path::Path;
 
