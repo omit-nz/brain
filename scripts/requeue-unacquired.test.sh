@@ -1,6 +1,6 @@
 #!/bin/sh
 # Drives requeue-unacquired.sh against a stand-in gh that answers from JSON through the script's own -q
-# filters: a pull request goes back in the merge queue only when a lost macOS runner is all that threw
+# filters: a pull request goes back in the merge queue only when a lost runner is all that threw
 # it out, the head is the one queued, and only once. Runs of groups the queue no longer holds are
 # cancelled.
 set -eu
@@ -59,12 +59,17 @@ printf '[{"message":"%s"}]' "$lost" >"$work/said.1"
 printf '[{"message":"%s"}]' "$lost" >"$work/said.2"
 echo '[{"message":"Process completed with exit code 101."}]' >"$work/said.3"
 echo '[]' >"$work/said.4"
+echo '[]' >"$work/said.15"
 printf '[{"message":"%s"}]' "$lost" >"$work/said.5"
+printf '[{"message":"%s"}]' "$lost" >"$work/said.14"
+printf '[{"message":"%s"}]' "$lost" >"$work/said.17"
 
 # job <id>: 1 and 2 lost their runner, 3 failed, 4 was cancelled unexplained, 5 ran and quotes the lost
 # words, 6 is the Linux job reporting the tests, 7 is a macOS pkg that failed, 8 still waits for a
 # runner, 9 is still running, 10 is running with no runner named yet, 11 has its runner and
-# is not yet marked as running.
+# is not yet marked as running. 12 is the check that waits for the Linux shards, 13 an older branch's Linux
+# tests, which failed, 14 the waiting check when it lost its runner itself, 15 that check cancelled
+# unexplained with no runner, 16 another job with its step, 17 a Linux shard that lost its runner.
 job() {
   case $1 in
     1 | 2) echo "{\"id\":$1,\"name\":\"test\",\"status\":\"completed\",\"conclusion\":\"cancelled\",\"runner_name\":\"\",\"labels\":[\"macos-15\"]}" ;;
@@ -76,6 +81,12 @@ job() {
     8) echo '{"id":8,"name":"test","status":"queued","conclusion":null,"runner_name":null,"labels":["macos-15"]}' ;;
     9) echo '{"id":9,"name":"test","status":"in_progress","conclusion":null,"runner_name":"r","labels":["ubuntu-24.04"]}' ;;
     11) echo '{"id":11,"name":"test","status":"queued","conclusion":null,"runner_name":"r","labels":["macos-15"]}' ;;
+    12) echo '{"id":12,"name":"test (ubuntu-24.04)","status":"completed","conclusion":"failure","runner_name":"r","labels":["ubuntu-24.04"],"steps":[{"name":"Set up job"},{"name":"Every Linux shard passed"}]}' ;;
+    13) echo '{"id":13,"name":"test (ubuntu-24.04)","status":"completed","conclusion":"failure","runner_name":"r","labels":["ubuntu-24.04"],"steps":[{"name":"Set up job"},{"name":"Toolchain"}]}' ;;
+    14) echo '{"id":14,"name":"test (ubuntu-24.04)","status":"completed","conclusion":"cancelled","runner_name":"","labels":["ubuntu-24.04"],"steps":[]}' ;;
+    15) echo '{"id":15,"name":"test (ubuntu-24.04)","status":"completed","conclusion":"cancelled","runner_name":"","labels":["ubuntu-24.04"],"steps":[{"name":"Every Linux shard passed"}]}' ;;
+    16) echo '{"id":16,"name":"another","status":"completed","conclusion":"failure","runner_name":"r","labels":["ubuntu-24.04"],"steps":[{"name":"Every Linux shard passed"}]}' ;;
+    17) echo '{"id":17,"name":"linux-shard (1)","status":"completed","conclusion":"cancelled","runner_name":"","labels":["ubuntu-24.04"],"steps":[]}' ;;
     10) echo '{"id":10,"name":"test","status":"in_progress","conclusion":null,"runner_name":null,"labels":["macos-15"]}' ;;
   esac
 }
@@ -140,6 +151,20 @@ jobs 6
 check "the pkg report alone" leave
 jobs 1 7
 check "a red macOS pkg is a real failure" leave
+jobs 17 12
+check "a lost shard and the check that waits for it" back
+jobs 12
+check "the waiting check alone" leave "no job lost a runner"
+jobs 3 12
+check "a failed shard and the check that waits for it" leave "ran and did not pass"
+jobs 1 13
+check "an older branch's Linux tests that failed beside a lost job" leave "ran and did not pass"
+jobs 14
+check "a waiting check that never got a runner itself" back
+jobs 1 15
+check "a waiting check with no runner is asked why, whatever steps it lists" leave "did not merely miss"
+jobs 1 16
+check "another job with a step of that name" leave "ran and did not pass"
 jobs 1 8
 check "a job still waiting for a runner has not failed" back
 jobs 1 9

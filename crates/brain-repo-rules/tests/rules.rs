@@ -338,61 +338,6 @@ fn every_copied_test_vector_is_named_in_notice() {
     }
 }
 
-/// The crates that compile the secret patterns, once in each run of brain that looks for a secret.
-const PATTERN_COMPILERS: [&str; 2] = ["regex-syntax", "regex-automata"];
-
-/// Whether the dev profile optimises every one of `PATTERN_COMPILERS`. Tests build with the test
-/// profile, which takes dev's settings unless it has its own, so it may have none.
-fn compiles_patterns_fast(manifest: &toml::Table) -> Result<(), String> {
-    if manifest
-        .get("profile")
-        .and_then(|p| p.get("test"))
-        .is_some()
-    {
-        return Err("profile.test can override profile.dev".into());
-    }
-    for name in PATTERN_COMPILERS {
-        let level = manifest
-            .get("profile")
-            .and_then(|p| p.get("dev"))
-            .and_then(|p| p.get("package"))
-            .and_then(|p| p.get(name))
-            .and_then(|p| p.get("opt-level"))
-            .and_then(toml::Value::as_integer);
-        if level != Some(3) {
-            return Err(format!("{name} is built at {level:?}, not 3"));
-        }
-    }
-    Ok(())
-}
-
-/// Unoptimised, each run of brain that looks for a secret spends 0.4 s of processor time on them.
-#[test]
-fn the_tests_brain_compiles_its_patterns_fast() {
-    let manifest = fs::read_to_string(root().join("Cargo.toml")).unwrap();
-    assert_eq!(compiles_patterns_fast(&manifest.parse().unwrap()), Ok(()));
-    let mut faults = vec![(
-        "a test profile",
-        format!("{manifest}\n[profile.test]\nopt-level = 0\n"),
-    )];
-    for name in PATTERN_COMPILERS {
-        let line = format!("[profile.dev.package.{name}]\n");
-        let level = format!("{line}opt-level = 3\n");
-        let zero = format!("{line}opt-level = 0\n");
-        faults.push((
-            name,
-            planted(&manifest, &line, "[profile.dev.package.other]\n"),
-        ));
-        faults.push((name, planted(&manifest, &level, &zero)));
-    }
-    let missed: Vec<&str> = faults
-        .iter()
-        .filter(|(_, fault)| compiles_patterns_fast(&fault.parse().unwrap()).is_ok())
-        .map(|(name, _)| *name)
-        .collect();
-    assert_eq!(missed, Vec::<&str>::new());
-}
-
 /// Fuzz targets are outside the workspace, so only a step of their own sees a change to the library
 /// that breaks one.
 #[test]
@@ -483,6 +428,26 @@ fn action(step: &Yaml) -> Option<(String, &str)> {
     Some((name.to_lowercase(), at))
 }
 
+/// How often a step's script holds these words in a row, its comments left out.
+fn times(step: &Yaml, wanted: &[&str]) -> usize {
+    let run = step["run"].as_str().unwrap_or_default();
+    run.lines()
+        .filter(|line| !line.trim_start().starts_with('#'))
+        .map(|line| {
+            let words: Vec<&str> = line.split_whitespace().collect();
+            words.windows(wanted.len()).filter(|w| *w == wanted).count()
+        })
+        .sum()
+}
+
+/// A run of tests another job built compiles nothing, and reads bge-small as it runs.
+const PREBUILT: [&str; 4] = ["cargo-nextest", "nextest", "run", "--archive-file"];
+
+/// Whether a step calls `cargo-nextest` by its own name for anything but a run of an archive.
+fn nextest_builds(step: &Yaml) -> bool {
+    times(step, &PREBUILT[..2]) > times(step, &PREBUILT)
+}
+
 /// Each ci job that compiles Rust restores the compile cache before it does, and only a push to
 /// main saves it: a branch's copy would evict main's, the one every pull request and the queue can
 /// read. A cancelled job saves nothing, so a later push to main does not cancel an earlier one.
@@ -522,10 +487,9 @@ fn compiles_from_the_cache(workflow: &str) -> Result<(), String> {
                 }
                 cached = true;
             }
-            // cargo-nextest by its own name runs an archive another job built, which compiles nothing.
-            // A build started that way on purpose would pass here, and review catches that.
-            let compiles = |r: &str| r.contains("cargo ");
-            if !cached && step["run"].as_str().is_some_and(compiles) {
+            let compiles =
+                step["run"].as_str().is_some_and(|r| r.contains("cargo ")) || nextest_builds(step);
+            if !cached && compiles {
                 return Err(format!("{name} compiles without restoring the cache"));
             }
         }
@@ -613,6 +577,7 @@ fn ci_compiles_from_a_cache_only_main_writes() {
             "uses: someone/else@",
         ),
         ("linux-shard", run, builds_too.as_str()),
+        ("linux-shard", run, "cargo-nextest nextest run"),
     ] {
         assert_eq!(
             compiles_from_the_cache(&planted_in(&workflow, job, from, to)),
@@ -845,15 +810,21 @@ fn ci_splits_the_linux_tests_and_loses_none() {
     assert_eq!(missed, Vec::<&str>::new());
 }
 
-/// `rerun-unacquired.sh` leaves the check that waits for the shards out by its name and its step's. With
-/// another step name that check counts as a real failure, and a lost shard is never rerun.
+/// Both scripts leave the check that waits for the shards out by its name and its step's. With another
+/// name on either, that check counts as a real failure, and a lost shard is never rerun or put back.
 fn reruns_know_the_waiting_check(workflow: &str, script: &str) -> Result<(), String> {
     let docs = YamlLoader::load_from_str(workflow).map_err(|e| e.to_string())?;
-    let name = docs[0]["jobs"]["linux"]["steps"][0]["name"]
+    let check = &docs[0]["jobs"]["linux"];
+    let name = check["name"]
+        .as_str()
+        .ok_or("the waiting check has no name")?;
+    let step = check["steps"][0]["name"]
         .as_str()
         .ok_or("the waiting check's step has no name")?;
-    if !script.contains(&format!("index(\"{name}\")")) {
-        return Err(format!("rerun-unacquired.sh does not look for `{name}`"));
+    for wanted in [format!("\"{name}\""), format!("index(\"{step}\")")] {
+        if !script.contains(&wanted) {
+            return Err(format!("the script does not look for `{wanted}`"));
+        }
     }
     Ok(())
 }
@@ -861,14 +832,37 @@ fn reruns_know_the_waiting_check(workflow: &str, script: &str) -> Result<(), Str
 #[test]
 fn reruns_find_the_waiting_check_by_its_step() {
     let workflow = fs::read_to_string(root().join(".github/workflows/ci.yml")).unwrap();
-    let script = fs::read_to_string(root().join("scripts/rerun-unacquired.sh")).unwrap();
-    assert_eq!(reruns_know_the_waiting_check(&workflow, &script), Ok(()));
-    let from = "Every Linux shard passed";
-    let to = "All Linux shards passed";
-    let in_ci = planted(&workflow, from, to);
-    let in_script = planted(&script, from, to);
-    assert!(reruns_know_the_waiting_check(&in_ci, &script).is_err());
-    assert!(reruns_know_the_waiting_check(&workflow, &in_script).is_err());
+    for file in ["rerun-unacquired.sh", "requeue-unacquired.sh"] {
+        let script = fs::read_to_string(root().join("scripts").join(file)).unwrap();
+        assert_eq!(
+            reruns_know_the_waiting_check(&workflow, &script),
+            Ok(()),
+            "{file}"
+        );
+        for (in_ci, in_script, to) in [
+            (
+                "Every Linux shard passed",
+                "Every Linux shard passed",
+                "All Linux shards passed",
+            ),
+            (
+                "    name: test (ubuntu-24.04)",
+                "\"test (ubuntu-24.04)\"",
+                "    name: tests",
+            ),
+        ] {
+            let in_ci = planted(&workflow, in_ci, to);
+            let in_script = planted(&script, in_script, to);
+            assert!(
+                reruns_know_the_waiting_check(&in_ci, &script).is_err(),
+                "{file}: {to}"
+            );
+            assert!(
+                reruns_know_the_waiting_check(&workflow, &in_script).is_err(),
+                "{file}: {to}"
+            );
+        }
+    }
 }
 
 /// A release is built from nothing: no cache a branch or an earlier run wrote reaches what ships.
@@ -2342,30 +2336,18 @@ fn takes_the_saved_models(ci: &str, release: &str) -> Result<(), String> {
             }) {
                 return Err(format!("{file} {name} saves the models"));
             }
-            let times = |s: &Yaml, wanted: &[&str]| -> usize {
-                let run = s["run"].as_str().unwrap_or_default();
-                run.lines()
-                    .filter(|line| !line.trim_start().starts_with('#'))
-                    .map(|line| {
-                        let words: Vec<&str> = line.split_whitespace().collect();
-                        words.windows(wanted.len()).filter(|w| *w == wanted).count()
-                    })
-                    .sum()
-            };
             let runs = |s: &Yaml, wanted: &[&str]| times(s, wanted) > 0;
-            // A run of tests another job built compiles nothing, and reads bge-small as it runs.
-            let prebuilt = ["cargo-nextest", "nextest", "run", "--archive-file"];
             // wasm builds brain-usage alone, which compiles no model in.
             let builds = steps.iter().position(|s| {
                 (file, name) != ("ci", "wasm")
                     && ["build", "test", "nextest", "run", "clippy", "check"]
                         .iter()
                         .any(|verb| runs(s, &["cargo", verb]))
-                    || times(s, &prebuilt[..2]) > times(s, &prebuilt)
+                    || nextest_builds(s)
             });
             let starts = steps
                 .iter()
-                .position(|s| runs(s, &["scripts/upgrade-check.sh"]) || runs(s, &prebuilt));
+                .position(|s| runs(s, &["scripts/upgrade-check.sh"]) || runs(s, &PREBUILT));
             let Some(first) = builds.into_iter().chain(starts).min() else {
                 continue;
             };

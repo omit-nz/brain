@@ -1,5 +1,5 @@
 #!/bin/sh
-# requeue-unacquired.sh <pr>...: puts a pull request back in the merge queue when a macOS runner that
+# requeue-unacquired.sh <pr>...: puts a pull request back in the merge queue when a runner that
 # never came is all that threw it out, then cancels the runs of groups the queue has replaced. Run by
 # hand, under the login that queued it: the queue starts no checks for what a workflow's token queues.
 #
@@ -24,9 +24,12 @@ dropped='.data.repository.pullRequest | .headRefOid as $head | .timelineItems.no
     "\(.id) \($head) \($events | last | .beforeCommit.oid) \([$events[] | select(of_head)] | length) \([$events[] | select(.__typename == "AddedToMergeQueueEvent")] | last | .enqueuer.login // "nobody GitHub names")"
   else empty end'
 # One line for each job that did not pass. A pkg that ran on Linux only reports how the test matrix ended.
+# So does the check that waits for the Linux shards, known by its name and its step: on a branch from before
+# them that name is the tests. Neither is left out without a runner: then it is a job that was lost itself.
 # A job still waiting for a runner has not failed.
 unpassed='.jobs[] | select(.conclusion != "success" and .conclusion != "skipped")
   | select((.name == "pkg" and (.runner_name // "") != "" and any(.labels[]; startswith("ubuntu"))) | not)
+  | select((.name == "test (ubuntu-24.04)" and (.runner_name // "") != "" and ([.steps[]?.name] | index("Every Linux shard passed"))) | not)
   | if .status == "completed" then (if (.runner_name // "") != "" then "ran" else .id end)
     elif .status == "in_progress" or (.runner_name // "") != "" then "running" else empty end'
 

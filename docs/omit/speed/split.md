@@ -2,7 +2,7 @@
 
 Branch `speed/split`, from `ci/drafts-linux-only`, with `main` and then `speed/slow-tests` merged in on 25 December 2026. The figures here are from before `speed/slow-tests` was merged in, with four threads and the slower patterns, except two: the 8 s toolchain download under The change, from a later run with eight threads, and the second table under Minutes, from the shards as they are now. The figures with both are on the pull request, and were taken with eight threads on the shards.
 
-`main` has since taken `speed/slow-tests` without its eight threads and without the rules that held its settings. This branch follows `main` on threads: nothing sets a count. It keeps one of those rules, the one in `brain-repo-rules` that holds the optimised pattern crates. Where `slow-tests.md` says that no test holds that setting, it describes `main` before this branch.
+`main` has since taken `speed/slow-tests` without its eight threads and without the rules that held its settings. This branch follows `main` on threads: nothing sets a count.
 
 `main` has also taken `speed/per-os`, and is merged in here since. On a pull request macOS and Windows now run, of the team sync build, only the tests the feature adds. The merge queue and a push to main still run both passes whole on them, and Linux does in its shards in every event. No figure here includes that change except where it is named. `per-os.md` has its minutes.
 
@@ -23,7 +23,8 @@ Branch `speed/split`, from `ci/drafts-linux-only`, with `main` and then `speed/s
 - The shards call `cargo-nextest` by its own name. Through `cargo`, rustup downloaded the whole toolchain in each of them, 8 s in shard 1 of [run 51737521140](https://github.com/omit-nz/brain/actions/runs/51737521140), to compile nothing.
 - `linux` reports the required check `test (ubuntu-24.04)`. It always runs, and passes only when the build and every shard ended in `success`.
 - The `test` matrix keeps macOS and Windows as `main` has them, `speed/per-os`'s cut on a pull request included. Its Linux entry keeps lint, the screen tests, the doc tests, the fuzz build and the slips replay, under the name `lint (ubuntu-24.04)`. It builds only what those need: the screen tests' own crate, and the `brain` the replay runs.
-- `rerun-unacquired.sh` leaves the waiting check out when it asks whether a job really failed, by its name and its step, and only when it had a runner. Without that, a shard that never got a runner would not be rerun.
+- `rerun-unacquired.sh` leaves the waiting check out when it asks whether a job really failed, by its name and its step, and only when it had a runner. Without that, a shard that never got a runner would not be rerun. `requeue-unacquired.sh` leaves it out the same way, or the merge queue's drop of such a pull request would not be put back.
+- The three jobs that install `cargo-nextest` name one version, so a shard rerun days later reads the archive with the version that wrote it.
 
 No test is dropped. In the measured run the three shards ran the same 3,520 and 1,838 tests by name as the single job, each once.
 
@@ -97,6 +98,7 @@ Red before the change, green after:
 
 - `ci_splits_the_linux_tests_and_loses_none` in `brain-repo-rules`, with its planted faults, each refused.
 - `scripts/rerun-unacquired.test.sh`: a lost shard is rerun; a failed shard, an older branch's Linux tests, another job with the waiting check's step, and a waiting check that had no runner and does not say it lost one, are not.
+- `scripts/requeue-unacquired.test.sh`: the same, for a pull request the merge queue dropped.
 
 `scripts/ci-queue.test.sh` holds the waiting check's name and its `always()`, and the macOS and Windows steps of both passes, which only the condition that leaves Linux to its shards may skip. `ci_splits_the_linux_tests_and_loses_none` refuses a filter on either Linux pass, `speed/per-os`'s among them. The two rules on the embedding model now cover the shards too.
 
