@@ -35,6 +35,7 @@ const FS_RS: &str = "crates/brain-platform/src/fs.rs";
 const CLOCK_RS: &str = "crates/brain-platform/src/clock.rs";
 
 /// One production source file: its crate, its path from the repo root with `/`, and its text.
+#[derive(Clone)]
 struct Source {
     krate: String,
     path: String,
@@ -1944,6 +1945,362 @@ fn the_migration_scan_catches_a_renamed_moved_or_mismatched_step() {
         released_migrations(&twice)
             .iter()
             .any(|f| f == "sessions_cache: declared 2 times")
+    );
+}
+
+/// How a listener is opened: `bind` on a standard socket type, written out whole.
+const BINDS: &[&str] = &["TcpListener::bind", "UdpSocket::bind"];
+
+/// Ways to open a socket that the bind scan could not follow, refused in production code: an
+/// import of a socket type under another name, a socket built in pieces, and the crates that do
+/// it by hand. A type alias of one is refused beside them.
+const OTHER_SOCKETS: &[&str] = &[
+    "TcpListener as",
+    "UdpSocket as",
+    "TcpSocket",
+    "socket2::",
+    "rustix::net::bind",
+    "AddressFamily::INET",
+];
+
+/// Every listener binds loopback by name, so no view brain serves is reachable from another
+/// computer: the text right after `bind(` must be `(Ipv4Addr::LOCALHOST,` or `"127.0.0.1:`.
+/// Returns each bind or socket that is not, and how many binds were read.
+fn listeners_off_loopback(sources: &[Source]) -> (Vec<String>, usize) {
+    let mut off = Vec::new();
+    let mut seen = 0;
+    for s in sources {
+        let first_line = |at: usize| s.text[at..].lines().next().unwrap_or_default().to_string();
+        for bind in BINDS {
+            for (at, _) in s.text.match_indices(bind) {
+                seen += 1;
+                let after: String = s.text[at + bind.len()..]
+                    .chars()
+                    .filter(|c| !c.is_whitespace())
+                    .take(32)
+                    .collect();
+                let to_loopback = ["((Ipv4Addr::LOCALHOST,", "(\"127.0.0.1:"]
+                    .iter()
+                    .any(|good| after.starts_with(good));
+                if !to_loopback {
+                    off.push(format!("{}: {}", s.path, first_line(at)));
+                }
+            }
+        }
+        for other in OTHER_SOCKETS {
+            for (at, _) in s.text.match_indices(other) {
+                off.push(format!("{}: {}", s.path, first_line(at)));
+            }
+        }
+        for (at, _) in s.text.match_indices("type ") {
+            let named = s.text[at..].split(';').next().unwrap_or_default();
+            let named = named.split_once('=').map_or("", |(_, to)| to.trim());
+            if named.ends_with("TcpListener") || named.ends_with("UdpSocket") {
+                off.push(format!("{}: {}", s.path, first_line(at)));
+            }
+        }
+    }
+    (off, seen)
+}
+
+#[test]
+fn no_listener_binds_anything_but_loopback() {
+    let (off, seen) = listeners_off_loopback(&repo_sources());
+    assert_eq!(off, Vec::<String>::new());
+    assert!(
+        seen > 0,
+        "no listener was read, so the scan reads the wrong files"
+    );
+}
+
+#[test]
+fn the_listener_scan_catches_a_bind_off_loopback() {
+    let path = "crates/brain/src/a.rs";
+    for planted in [
+        "TcpListener::bind(\"0.0.0.0:0\")",
+        "TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0))",
+        "TcpListener::bind((Ipv6Addr::UNSPECIFIED, 0))",
+        "TcpListener::bind(address)",
+        "UdpSocket::bind(\"[::]:0\")",
+        // The address a later statement names is not this call's.
+        "fn a(x: &str) -> io::Result<TcpListener> { TcpListener::bind(x) }\nlet l = (Ipv4Addr::LOCALHOST, 0);",
+        "TcpListener::bind(if open { \"0.0.0.0:0\" } else { \"127.0.0.1:0\" })",
+        "addresses.map(TcpListener::bind)",
+        "use std::net::TcpListener as L;",
+        "use std::net::UdpSocket as U;",
+        "type L = std::net::TcpListener;",
+        "pub type U =\n    UdpSocket;",
+        "let s = tokio::net::TcpSocket::new_v4()?;",
+        "let s = socket2::Socket::new(d, t, None)?;",
+        "rustix::net::bind(&fd, &address)?;",
+        "let fd = socket(AddressFamily::INET, SocketType::STREAM, None)?;",
+        "let fd = socket(AddressFamily::INET6, SocketType::STREAM, None)?;",
+    ] {
+        let (off, _) = listeners_off_loopback(&[src("brain", path, planted)]);
+        assert_eq!(off.len(), 1, "{planted} passed the listener scan: {off:?}");
+    }
+    let fine = [src(
+        "brain-platform",
+        "crates/brain-platform/src/web.rs",
+        "use std::net::TcpListener;\ntype Read = Box<dyn Fn()>;\n\
+         TcpListener::bind((Ipv4Addr::LOCALHOST, 0)); TcpListener::bind( \"127.0.0.1:0\" );\n\
+         let fd = socket(AddressFamily::UNIX, SocketType::STREAM, None)?;",
+    )];
+    assert_eq!(listeners_off_loopback(&fine), (Vec::new(), 2));
+}
+
+/// Variables that replace what brain runs or how it waits, for tests. An installed brain never
+/// reads them: each is read through `brain_platform::debug::var` alone.
+const DEBUG_ONLY: &[&str] = &[
+    "BRAIN_BROWSER",
+    "BRAIN_OPEN_WAIT_MS",
+    "BRAIN_TEST_NO_LISTEN",
+];
+const DEBUG_RS: &str = "crates/brain-platform/src/debug.rs";
+
+/// Each `DEBUG_ONLY` name in production code stands only as the argument of `debug::var`, and
+/// that function's body holds the `cfg!`. Returns each name that stands anywhere else, and how
+/// many files name one. A scan that did not read `DEBUG_RS` fails, as it held nothing of `var`.
+fn bare_debug_reads(sources: &[Source]) -> (Vec<String>, usize) {
+    let mut bare = Vec::new();
+    let mut files = 0;
+    if !sources.iter().any(|s| s.path == DEBUG_RS) {
+        bare.push(format!("{DEBUG_RS} was not among the files read"));
+    }
+    for s in sources {
+        if s.path == DEBUG_RS {
+            let body = s.text.split("pub fn var(").nth(1).unwrap_or_default();
+            let body = body.split("\n}\n").next().unwrap_or_default();
+            if !body.contains("if cfg!(debug_assertions) {") {
+                bare.push(format!("{DEBUG_RS}: var does not hold the cfg!"));
+            }
+        }
+        let mut named = false;
+        for name in DEBUG_ONLY {
+            for (at, _) in s.text.match_indices(&format!("\"{name}\"")) {
+                named = true;
+                if !s.text[..at].ends_with("debug::var(") {
+                    bare.push(format!("{}: {name} read outside debug::var", s.path));
+                }
+            }
+        }
+        files += usize::from(named);
+    }
+    (bare, files)
+}
+
+#[test]
+fn brain_browser_is_read_in_debug_builds_only() {
+    let (bare, files) = bare_debug_reads(&repo_sources());
+    assert_eq!(bare, Vec::<String>::new());
+    assert!(
+        files > 0,
+        "no file names BRAIN_BROWSER, so the scan reads the wrong files"
+    );
+}
+
+#[test]
+fn the_debug_scan_catches_a_bare_read() {
+    let path = "crates/brain/src/a.rs";
+    let guarded = src(
+        "brain-platform",
+        DEBUG_RS,
+        "pub fn var(name: &str) -> Option<OsString> {\n    if cfg!(debug_assertions) {\n        \
+         std::env::var_os(name)\n    } else {\n        None\n    }\n}\n",
+    );
+    for planted in [
+        "let b = std::env::var_os(\"BRAIN_BROWSER\");",
+        "let w = std::env::var(\"BRAIN_OPEN_WAIT_MS\").ok();",
+        "if std::env::var_os(\"BRAIN_TEST_NO_LISTEN\").is_some() {}",
+        "const NAME: &str = \"BRAIN_BROWSER\";",
+        // The review's four: each holds the cfg! text beside a read that runs in a release build.
+        "if !cfg!(debug_assertions) {\n    std::env::var_os(\"BRAIN_BROWSER\")",
+        "let on = cfg!(debug_assertions);\nlet b = std::env::var_os(\"BRAIN_BROWSER\");",
+        "cfg!(debug_assertions) || std::env::var_os(\"BRAIN_BROWSER\").is_some()",
+        "std::env::var_os(\"BRAIN_BROWSER\") // cfg!(debug_assertions)",
+    ] {
+        let (bare, files) = bare_debug_reads(&[src("brain", path, planted), guarded.clone()]);
+        assert_eq!(
+            (bare.len(), files),
+            (1, 1),
+            "{planted} passed the debug scan"
+        );
+    }
+    let fine = [
+        src(
+            "brain",
+            path,
+            "let b = brain_platform::debug::var(\"BRAIN_BROWSER\");",
+        ),
+        guarded,
+    ];
+    assert_eq!(bare_debug_reads(&fine), (Vec::new(), 1));
+    // A scan that did not read the function holds nothing of it.
+    let unread = [src(
+        "brain",
+        path,
+        "let b = brain_platform::debug::var(\"BRAIN_BROWSER\");",
+    )];
+    assert_eq!(bare_debug_reads(&unread).0.len(), 1);
+    // The function itself, without its cfg!, is caught.
+    let unguarded = [src(
+        "brain-platform",
+        DEBUG_RS,
+        "pub fn var(name: &str) -> Option<OsString> {\n    std::env::var_os(name)\n}\n",
+    )];
+    assert_eq!(bare_debug_reads(&unguarded).0.len(), 1);
+}
+
+/// A view's pages, scripts and styles: every file under `crates/brain/web/`, walked as the dash
+/// scan in `rules.rs` walks it.
+fn view_files() -> Vec<Source> {
+    fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                walk(&path, out);
+            } else {
+                out.push(path);
+            }
+        }
+    }
+    let root = root();
+    let mut paths = Vec::new();
+    walk(&root.join("crates/brain/web"), &mut paths);
+    paths.sort();
+    paths
+        .iter()
+        .map(|p| {
+            let rel: Vec<_> = p
+                .strip_prefix(&root)
+                .unwrap()
+                .iter()
+                .map(|c| c.to_string_lossy())
+                .collect();
+            src("brain", &rel.join("/"), &fs::read_to_string(p).unwrap())
+        })
+        .collect()
+}
+
+/// Each way a page turns text into markup. A view sets `textContent` alone.
+const MARKUP_WRITES: &[&str] = &[
+    "innerHTML",
+    "outerHTML",
+    "insertAdjacentHTML",
+    "document.write",
+    "createContextualFragment",
+    "DOMParser",
+    "srcdoc",
+    "setHTML",
+    "parseHTMLUnsafe",
+];
+
+fn markup_writes(views: &[Source]) -> Vec<String> {
+    let mut found = Vec::new();
+    for s in views {
+        // Without case on both sides: HTML reads `SRCDOC` as `srcdoc`.
+        let text = s.text.to_ascii_lowercase();
+        for write in MARKUP_WRITES {
+            if text.contains(&write.to_ascii_lowercase()) {
+                found.push(format!("{}: {write}", s.path));
+            }
+        }
+    }
+    found
+}
+
+/// Each way a page names something off the computer: a scheme, or `//` with none.
+const OFF_COMPUTER: &[&str] = &[
+    "http:", "https:", "ws:", "wss:", "ftp:", "\"//", "'//", "(//", "=//", "`//",
+];
+
+fn off_computer_loads(views: &[Source]) -> Vec<String> {
+    let mut found = Vec::new();
+    for s in views {
+        let text = s.text.to_ascii_lowercase();
+        for name in OFF_COMPUTER {
+            if text.contains(name) {
+                found.push(format!("{}: {name}", s.path));
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn views_write_no_html_from_data() {
+    let views = view_files();
+    assert!(
+        !views.is_empty(),
+        "no view files, so the scan reads the wrong folder"
+    );
+    assert_eq!(markup_writes(&views), Vec::<String>::new());
+}
+
+#[test]
+fn the_markup_scan_catches_a_write_of_html() {
+    let path = "crates/brain/web/a.js";
+    for planted in [
+        "row.innerHTML = note.title;",
+        "row.outerHTML = `<b>${name}</b>`;",
+        "list.insertAdjacentHTML(\"beforeend\", text);",
+        "document.write(text);",
+        "range.createContextualFragment(text);",
+        "new DOMParser().parseFromString(text, \"text/html\");",
+        "frame.srcdoc = text;",
+        "<iframe SRCDOC=\"x\"></iframe>",
+        "row.INNERHTML = text;",
+        "row.setHTML(text);",
+        "row.setHTMLUnsafe(text);",
+        "Document.parseHTMLUnsafe(text);",
+    ] {
+        assert_eq!(
+            markup_writes(&[src("brain", path, planted)]).len(),
+            1,
+            "{planted}"
+        );
+    }
+    assert_eq!(
+        markup_writes(&[src("brain", path, "row.textContent = note.title;")]),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn views_load_nothing_from_off_the_computer() {
+    let views = view_files();
+    assert!(
+        !views.is_empty(),
+        "no view files, so the scan reads the wrong folder"
+    );
+    assert_eq!(off_computer_loads(&views), Vec::<String>::new());
+}
+
+#[test]
+fn the_load_scan_catches_a_page_off_the_computer() {
+    let path = "crates/brain/web/a.html";
+    for planted in [
+        "<script src=\"https://cdn.example.com/a.js\"></script>",
+        "<link rel=\"stylesheet\" href=\"HTTP://example.com/a.css\">",
+        "<img src=\"//example.com/a.png\">",
+        "body { background: url(//example.com/a.png); }",
+        "fetch('//example.com/a');",
+        "new WebSocket(\"wss://example.com\");",
+        "new WebSocket(\"ws://example.com\");",
+        "<a href=\"ftp://example.com/a\">a</a>",
+        "<script src=//example.com/a.js></script>",
+        "fetch(`//example.com/a`);",
+    ] {
+        assert_eq!(
+            off_computer_loads(&[src("brain", path, planted)]).len(),
+            1,
+            "{planted}"
+        );
+    }
+    let fine = "<script src=\"/session.js\"></script><a href=\"/status\">status</a>";
+    assert_eq!(
+        off_computer_loads(&[src("brain", path, fine)]),
+        Vec::<String>::new()
     );
 }
 
