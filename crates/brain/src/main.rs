@@ -30,7 +30,6 @@ mod open;
 mod people;
 mod plugin;
 mod post_write;
-mod prompt_guard;
 mod push;
 mod room;
 mod room_guard;

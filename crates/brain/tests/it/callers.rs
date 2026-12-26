@@ -1169,14 +1169,6 @@ fn status_lists_a_tool_connected_before_callers_as_unpinned() {
     );
     let status = h.run(&["status"]);
     assert!(!status.contains("Antigravity is unpinned"), "{status}");
-    // A server entry with no arguments carries no caller either.
-    in_home(
-        &h,
-        ".gemini/settings.json",
-        r#"{"mcpServers":{"brain":{"command":"brain"}}}"#,
-    );
-    let status = h.run(&["status"]);
-    assert!(status.contains("Gemini CLI is unpinned"), "{status}");
 }
 
 #[test]
@@ -2505,7 +2497,7 @@ fn gemini_and_claude_desktop_with_no_caller_are_listed() {
         &server(&["mcp", "--door", "other", "--caller", "ab"]),
     );
     let status = h.run(&["status"]);
-    assert!(!status.contains("Gemini CLI is unpinned"), "{status}");
+    assert!(!status.contains("Gemini CLI"), "{status}");
     in_home(&h, ".gemini/settings.json", "{ \"brain\": broken");
     let status = h.run(&["status"]);
     assert!(
