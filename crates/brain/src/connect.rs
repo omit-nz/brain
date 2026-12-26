@@ -221,7 +221,7 @@ fn pin(
 
 /// The installed brain, which every door runs, so an update reaches every door at once.
 pub fn installed(dirs: &Dirs) -> anyhow::Result<PathBuf> {
-    let exe = update::install_dir(&dirs.bin).join(update::exe_name());
+    let exe = update::program(&dirs.bin);
     anyhow::ensure!(
         exe.is_file(),
         "brain is not installed at {}; {} first",

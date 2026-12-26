@@ -1,16 +1,22 @@
 #!/usr/bin/env bash
 # Signs a macOS release folder with omit's Developer ID and makes the two assets people install
-# from: the update archive and brain.pkg. brain and its runtime library are signed with the
-# hardened runtime and notarised; the archive packs those bytes; brain.pkg holds the same folder,
-# signed with the Developer ID Installer identity, notarised and stapled. Every identity must be
-# omit's team (crates/brain/src/keys/team_id), and both files must meet what an installed brain
-# asks of an update (the_release_checks_what_an_update_checks keeps the two the same).
+# from: the update archive and brain.pkg. The folder gets Brain.app beside its root brain and
+# lib/, which stay for an installed brain that knows no bundle: the bundle's brain carries the
+# keychain entitlement and the provisioning profile, the root copy neither. Everything is signed
+# inside out with the hardened runtime and notarised, the bundle stapled; the archive packs those
+# bytes; brain.pkg holds the same folder, signed with the Developer ID Installer identity,
+# notarised and stapled. Every identity must be omit's team (crates/brain/src/keys/team_id), and
+# the files must meet what an installed brain asks of an update (the_release_checks_what_an_update_checks keeps the two the same).
 #
 # Usage: scripts/sign-macos.sh <release-folder> <version> <out-dir>
-# The release folder is named brain-<version> and holds brain and lib/libonnxruntime.dylib.
+# The release folder is named brain-<version> and holds brain and lib/libonnxruntime.dylib, and
+# brain-tray once there is one.
 # The secrets come in the environment: MACOS_APP_CERT_P12 and MACOS_INSTALLER_CERT_P12 (base64
 # .p12 files) with MACOS_APP_CERT_PASSWORD and MACOS_INSTALLER_CERT_PASSWORD, and the notary API
-# key as NOTARY_KEY_P8 (PEM), NOTARY_KEY_ID and NOTARY_ISSUER_ID. A missing one fails the release.
+# key as NOTARY_KEY_P8 (PEM), NOTARY_KEY_ID and NOTARY_ISSUER_ID, and the Developer ID provisioning
+# profile as MACOS_PROVISION_PROFILE (base64). A missing one fails the release, and so does a
+# profile that lapses within 180 days: a lapsed one stops the bundle from launching, and with it
+# the update that would replace it.
 set -euo pipefail
 
 if [ $# -ne 3 ]; then
@@ -25,7 +31,7 @@ test -x "$release/brain"
 test -f "$release/lib/libonnxruntime.dylib"
 
 for name in MACOS_APP_CERT_P12 MACOS_APP_CERT_PASSWORD MACOS_INSTALLER_CERT_P12 MACOS_INSTALLER_CERT_PASSWORD \
-  NOTARY_KEY_P8 NOTARY_KEY_ID NOTARY_ISSUER_ID; do
+  NOTARY_KEY_P8 NOTARY_KEY_ID NOTARY_ISSUER_ID MACOS_PROVISION_PROFILE; do
   if [ -z "${!name:-}" ]; then
     echo "$name is not set, so this release cannot be signed" >&2
     exit 1
@@ -49,6 +55,14 @@ cleanup() {
   rm -rf "$work"
 }
 trap cleanup EXIT
+
+printf '%s' "$MACOS_PROVISION_PROFILE" | base64 -d >"$work/brain.provisionprofile"
+security cms -D -i "$work/brain.provisionprofile" >"$work/profile.plist"
+expires=$(plutil -extract ExpirationDate raw -o - "$work/profile.plist")
+if ! [[ $expires > $(date -u -v+180d +%Y-%m-%dT%H:%M:%SZ) ]]; then
+  echo "the provisioning profile expires $expires, within 180 days; make a new one" >&2
+  exit 1
+fi
 
 # A keychain of this run's own, holding the two identities and nothing else.
 kcpw=$(uuidgen)
@@ -74,6 +88,23 @@ installer=$(identity "Developer ID Installer")
 test -n "$app" || { echo "no Developer ID Application identity of team $team in MACOS_APP_CERT_P12" >&2; exit 1; }
 test -n "$installer" || { echo "no Developer ID Installer identity of team $team in MACOS_INSTALLER_CERT_P12" >&2; exit 1; }
 
+# A renewed certificate needs a new profile, so both are said in the release log.
+security find-certificate -c "$app" -p "$kc" >"$work/app.pem"
+echo "the signing certificate expires: $(openssl x509 -in "$work/app.pem" -noout -enddate | cut -d= -f2)"
+echo "the provisioning profile expires: $expires"
+der=$(openssl x509 -in "$work/app.pem" -outform DER | base64 | tr -d '\n')
+named=no
+i=0
+while cert=$(plutil -extract "DeveloperCertificates.$i" raw -o - "$work/profile.plist" 2>/dev/null); do
+  if [ "$cert" = "$der" ]; then named=yes; fi
+  i=$((i + 1))
+done
+echo "the profile names this certificate: $named"
+if [ "$named" != yes ]; then
+  echo "the bundle would not start: make a provisioning profile that names this certificate" >&2
+  exit 1
+fi
+
 notarise() {
   local key="$work/notary.p8"
   printf '%s\n' "$NOTARY_KEY_P8" >"$key"
@@ -87,15 +118,41 @@ notarise() {
   fi
 }
 
-# The library first: the hardened runtime loads only libraries signed by the binary's own team. A
-# fixed identifier keeps macOS's privacy grants to brain across updates.
+# Inside out. The library first: the hardened runtime loads only libraries signed by the
+# binary's own team. Fixed identifiers keep macOS's privacy grants to brain across updates.
+sign() {
+  codesign --force --options runtime --timestamp --keychain "$kc" --sign "$app" "$@"
+}
 lib="$release/lib/libonnxruntime.dylib"
-codesign --force --options runtime --timestamp --keychain "$kc" --sign "$app" "$lib"
-codesign --force --options runtime --timestamp --keychain "$kc" --sign "$app" -i nz.omit.brain "$release/brain"
+bundle="$release/Brain.app"
+contents="$bundle/Contents"
+mkdir -p "$contents/MacOS" "$contents/Frameworks" "$contents/Resources"
+sign "$lib"
+cp "$lib" "$contents/Frameworks/libonnxruntime.dylib"
+cp "$release/brain" "$contents/MacOS/brain"
+sign -i nz.omit.brain "$release/brain"
+sed "s/0\.0\.0/$version/g" "$here/pkg/Info.plist" >"$contents/Info.plist"
+sed "s/__TEAM__/$team/g" "$here/pkg/brain.entitlements" >"$work/brain.entitlements"
+cp "$work/brain.provisionprofile" "$contents/embedded.provisionprofile"
+printf '%s\n' "${expires%%T*}" >"$contents/Resources/profile-expires"
+# The folder is made under umask 077; what ships is readable as the root files are.
+chmod -R u=rwX,go=rX "$bundle"
+sign -i nz.omit.brain.runtime "$contents/Frameworks/libonnxruntime.dylib"
+if [ -f "$release/brain-tray" ]; then
+  mv "$release/brain-tray" "$contents/MacOS/brain-tray"
+  sign -i nz.omit.brain.tray --entitlements "$here/pkg/brain-tray.entitlements" "$contents/MacOS/brain-tray"
+  codesign --verify --strict "-R=identifier \"nz.omit.brain.tray\" and $developer_id" "$contents/MacOS/brain-tray"
+fi
+# Signing the bundle signs its main executable, brain.
+sign --entitlements "$work/brain.entitlements" "$bundle"
 codesign --verify --strict "-R=$developer_id" "$lib"
 codesign --verify --strict "-R=identifier \"nz.omit.brain\" and $developer_id" "$release/brain"
+codesign --verify --strict "-R=identifier \"nz.omit.brain.runtime\" and $developer_id" "$contents/Frameworks/libonnxruntime.dylib"
+codesign --verify --strict --deep "-R=identifier \"nz.omit.brain\" and $developer_id" "$bundle"
 ditto -c -k --keepParent "$release" "$work/notarise.zip"
 notarise "$work/notarise.zip"
+xcrun stapler staple "$bundle"
+xcrun stapler validate "$bundle"
 
 mkdir -p "$out"
 COPYFILE_DISABLE=1 tar -czf "$out/brain-$version-aarch64-apple-darwin.tar.gz" -C "$(dirname "$release")" "brain-$version"

@@ -15,11 +15,16 @@ pub fn developer_id(team: &str) -> String {
     )
 }
 
-/// Whether `file` is signed as `requirement` asks (`codesign --verify --strict -R`); the error is
-/// codesign's own reason.
+/// Whether `file` is signed as `requirement` asks (`codesign --verify --strict --deep -R`), and,
+/// for a bundle, whether everything it seals is unchanged; the error is codesign's own reason.
 pub fn check(file: &Path, requirement: &str) -> Result<(), String> {
     let out = std::process::Command::new("/usr/bin/codesign")
-        .args(["--verify", "--strict", &format!("-R={requirement}")])
+        .args([
+            "--verify",
+            "--strict",
+            "--deep",
+            &format!("-R={requirement}"),
+        ])
         .arg(file)
         .output()
         .map_err(|e| format!("codesign could not run: {e}"))?;
