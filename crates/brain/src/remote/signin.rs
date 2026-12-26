@@ -1,7 +1,9 @@
 //! The sign-in: the smallest authorization server the connector specs ask for. Dynamic client
 //! registration (RFC 7591) for the redirect addresses the person allows, and the authorization
 //! code grant with PKCE S256 behind a pairing code `brain remote on` prints on the person's own
-//! screen, so the address alone opens nothing and no secret is ever part of it.
+//! screen, so the address alone opens nothing and no secret is ever part of it. `/token` trades
+//! a code for an access token (an hour) and a refresh token that rotates; both are held in this
+//! process alone, as SHA-256 digests, so stopping it signs every app out.
 
 use std::collections::HashMap;
 use std::time::Instant;
@@ -10,10 +12,10 @@ use hyper::header::{self, HeaderValue};
 use hyper::{Response, StatusCode};
 use serde_json::{Value, json};
 
-use super::auth::{CODE_LIFE, Code, digest, new_token};
+use super::auth::{Redeem, Time};
 use super::{App, Body, json_reply, oauth_error, origin_of, reply, retry_after, too_many};
 
-/// Calls a minute for each sign-in step, in all.
+/// Calls a minute for each sign-in step, in all, and for the refreshes of each sign-in.
 const SIGN_IN_PER_MINUTE: u32 = 20;
 
 /// Said of a request that repeats a parameter (RFC 6749, 3.2): which value was meant is a guess.
@@ -111,12 +113,24 @@ fn refused_page(said: &str) -> Response<Body> {
     )
 }
 
+fn short_of_a_parameter() -> Response<Body> {
+    oauth_error(
+        StatusCode::BAD_REQUEST,
+        "invalid_request",
+        "a parameter is missing",
+    )
+}
+
 /// What an authorization request carries, checked against the registered app.
-struct Asked {
+pub(super) struct Asked {
+    pub(super) client: String,
     /// The app's name, read with the rest, so the page needs no second look for it.
-    name: String,
-    redirect: String,
-    state: Option<String>,
+    pub(super) name: String,
+    pub(super) redirect: String,
+    pub(super) state: Option<String>,
+    pub(super) challenge: String,
+    /// The resource it named, canonical, kept with the code.
+    pub(super) resource: Option<String>,
 }
 
 impl App {
@@ -169,7 +183,14 @@ impl App {
             name => name,
         }
         .to_string();
-        let id = (self.auth()).register(name.clone(), redirects.clone(), Instant::now());
+        let registered = (self.auth()).register(name.clone(), redirects.clone(), Instant::now());
+        let Some(id) = registered else {
+            return oauth_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "temporarily_unavailable",
+                "too many apps registered; restart brain remote to clear them",
+            );
+        };
         json_reply(
             StatusCode::CREATED,
             &json!({
@@ -225,9 +246,12 @@ impl App {
             );
         }
         Ok(Asked {
+            client: client.to_string(),
             name: c.name.clone(),
             redirect: redirect.to_string(),
             state: q.get("state").cloned(),
+            challenge: get("code_challenge").to_string(),
+            resource: (!resource.is_empty()).then(|| canonical(resource)),
         })
     }
 
@@ -327,7 +351,7 @@ impl App {
             .get("pairing_code")
             .map(String::as_str)
             .unwrap_or_default();
-        let now = Instant::now();
+        let now = Time::now();
         if !self.auth().pair(typed, now) {
             return self.pairing_page(
                 f,
@@ -335,17 +359,86 @@ impl App {
                 Some("That is not the pairing code brain remote on shows. Look again on your computer."),
             );
         }
-        let code = new_token();
-        let mut auth = self.auth();
-        auth.codes.retain(|_, c| c.until > now);
-        auth.codes.insert(
-            digest(&code),
-            Code {
-                until: now + CODE_LIFE,
-            },
-        );
-        drop(auth);
+        let code = self.auth().issue(&asked, now);
         self.back_to(&asked, &[("code", &code)])
+    }
+
+    pub(super) fn token(&self, body: &[u8]) -> Response<Body> {
+        let Some(f) = &form(body) else {
+            return self
+                .refused("token")
+                .unwrap_or_else(|| oauth_error(StatusCode::BAD_REQUEST, "invalid_request", TWICE));
+        };
+        let get = |k: &str| f.get(k).map(String::as_str).unwrap_or_default();
+        if !get("code").is_empty() {
+            self.auth().replayed(get("code"));
+        }
+        // A live refresh token is counted by its sign-in alone and a live code by itself, so
+        // nothing sent by those who hold neither can use up an app's.
+        let own = match get("grant_type") {
+            "refresh_token" => (self.auth())
+                .family(get("refresh_token"))
+                .map(|family| format!("token {family}")),
+            "authorization_code" => (self.auth())
+                .live_code(get("code"), Time::now())
+                .map(|code| format!("code {code}")),
+            _ => None,
+        };
+        let step = own.unwrap_or_else(|| "token".to_string());
+        if let Some(r) = self.refused(&step) {
+            return r;
+        }
+        let resource = get("resource");
+        if !resource.is_empty() && canonical(resource) != canonical(&self.resource) {
+            return oauth_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_target",
+                "brain serves only its own address",
+            );
+        }
+        let now = Time::now();
+        // `needs` is what the grant cannot be without (RFC 6749, 5.2). A request short of one
+        // is still tried, so it uses up the code it names.
+        let (needs, given): (&[&str], _) = match get("grant_type") {
+            "authorization_code" => (
+                &["code", "client_id", "redirect_uri", "code_verifier"],
+                self.auth().redeem(
+                    &Redeem {
+                        code: get("code"),
+                        client: get("client_id"),
+                        redirect: get("redirect_uri"),
+                        verifier: get("code_verifier"),
+                        resource: (!resource.is_empty()).then(|| canonical(resource)),
+                    },
+                    now,
+                ),
+            ),
+            "refresh_token" => (
+                &["refresh_token", "client_id"],
+                (self.auth()).rotate(get("refresh_token"), get("client_id"), now),
+            ),
+            "" => return short_of_a_parameter(),
+            _ => {
+                return oauth_error(
+                    StatusCode::BAD_REQUEST,
+                    "unsupported_grant_type",
+                    "brain takes authorization_code and refresh_token",
+                );
+            }
+        };
+        match given {
+            Some(tokens) => {
+                let mut r = json_reply(StatusCode::OK, &tokens);
+                (r.headers_mut()).insert(header::PRAGMA, HeaderValue::from_static("no-cache"));
+                r
+            }
+            None if needs.iter().any(|k| get(k).is_empty()) => short_of_a_parameter(),
+            None => oauth_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_grant",
+                "the code or refresh token is unknown, used, expired or not this app's; sign in again",
+            ),
+        }
     }
 }
 
@@ -353,7 +446,11 @@ impl App {
 mod tests {
     use std::sync::Mutex;
 
-    use super::super::auth::Auth;
+    use base64::Engine as _;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use sha2::{Digest as _, Sha256};
+
+    use super::super::auth::{Auth, Time};
     use super::*;
     use crate::remote::CLAUDE_CALLBACK;
 
@@ -391,9 +488,11 @@ mod tests {
             hosts: Vec::new(),
             origins: Vec::new(),
             redirects: vec![CLAUDE_CALLBACK.into()],
-            auth: Mutex::new(Auth::new(Instant::now())),
+            auth: Mutex::new(Auth::new(Time::now())),
         };
-        let id = (app.auth()).register("Claude".into(), app.redirects.clone(), Instant::now());
+        let id = (app.auth())
+            .register("Claude".into(), app.redirects.clone(), Instant::now())
+            .unwrap();
         let q: HashMap<String, String> = [
             ("client_id", id.as_str()),
             ("redirect_uri", CLAUDE_CALLBACK),
@@ -407,6 +506,49 @@ mod tests {
         let asked = app.asked(&q).ok().unwrap();
         app.auth().clients.clear();
         assert_eq!(app.pairing_page(&q, &asked, None).status(), StatusCode::OK);
+    }
+
+    /// Where every place is held by an app that signed in, the next is told so as a full server,
+    /// not as bad metadata.
+    #[test]
+    fn a_registration_past_a_full_table_of_signed_in_apps_is_unavailable() {
+        let app = App {
+            base: "https://brain.example".into(),
+            resource: "https://brain.example/mcp".into(),
+            hosts: Vec::new(),
+            origins: Vec::new(),
+            redirects: vec![CLAUDE_CALLBACK.into()],
+            auth: Mutex::new(Auth::new(Time::now())),
+        };
+        let body = json!({"redirect_uris": [CLAUDE_CALLBACK]}).to_string();
+        let verifier = "v".repeat(43);
+        let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+        let mut auth = app.auth();
+        while let Some(client) = auth.register("a".into(), app.redirects.clone(), Instant::now()) {
+            let asked = Asked {
+                name: "a".into(),
+                client: client.clone(),
+                redirect: CLAUDE_CALLBACK.into(),
+                challenge: challenge.clone(),
+                resource: None,
+                state: None,
+            };
+            let code = auth.issue(&asked, Time::now());
+            let traded = auth.redeem(
+                &Redeem {
+                    code: &code,
+                    client: &client,
+                    redirect: CLAUDE_CALLBACK,
+                    verifier: &verifier,
+                    resource: None,
+                },
+                Time::now(),
+            );
+            assert!(traded.is_some());
+        }
+        drop(auth);
+        let r = app.register(body.as_bytes());
+        assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE);
     }
 
     #[test]

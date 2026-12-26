@@ -36,7 +36,7 @@ use hyper_util::rt::{TokioIo, TokioTimer};
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite};
 
-use self::auth::{Auth, show_code};
+use self::auth::{Auth, Time, show_code};
 use crate::config::Config;
 
 /// The port on `127.0.0.1` a person's own tunnel forwards to, unless `--port` names another.
@@ -145,7 +145,7 @@ pub fn on(dirs: &Dirs, on: On) -> anyhow::Result<()> {
         hosts: vec![host, "127.0.0.1".into(), "localhost".into()],
         base,
         redirects,
-        auth: Mutex::new(Auth::new(Instant::now())),
+        auth: Mutex::new(Auth::new(Time::now())),
     });
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -754,6 +754,12 @@ impl App {
                     _ => not_allowed("GET, HEAD, POST"),
                 };
             }
+            "/token" => {
+                return match parts.method {
+                    Method::POST => self.token(&body),
+                    _ => not_allowed("POST"),
+                };
+            }
             "/.well-known/oauth-protected-resource"
             | "/.well-known/oauth-protected-resource/mcp" => App::metadata_resource,
             "/.well-known/oauth-authorization-server" | "/.well-known/openid-configuration" => {
@@ -863,7 +869,7 @@ async fn serve(
                 if stop.is_file() {
                     return Ok(());
                 }
-                app.auth().run_out(Instant::now());
+                app.auth().run_out(Time::now());
                 if let Some(how) = funnel.as_mut().and_then(|f| f.ended()) {
                     // Ctrl-C reaches the child too, and it may be the first to end.
                     let pause = Duration::from_millis(250);

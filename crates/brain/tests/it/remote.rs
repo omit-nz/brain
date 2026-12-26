@@ -76,6 +76,30 @@ impl Serving {
         s
     }
 
+    /// A new app, signed in: its id and its refresh token.
+    fn signed_in(&mut self) -> (String, String) {
+        let client = self.client(CALLBACK);
+        let code = self.code();
+        let code = self.allow(&client, &code);
+        let r = self.post_form(
+            "/token",
+            &[
+                ("grant_type", "authorization_code"),
+                ("code", &code),
+                ("redirect_uri", CALLBACK),
+                ("client_id", &client),
+                ("code_verifier", VERIFIER),
+                ("resource", &format!("{PUBLIC}/mcp")),
+            ],
+        );
+        assert_eq!(r.status(), 200, "the trade");
+        let tokens: Value = r.json().unwrap();
+        (
+            client,
+            tokens["refresh_token"].as_str().unwrap().to_string(),
+        )
+    }
+
     /// The first line printed from now on that starts with `start`, without it.
     pub(crate) fn wait_for(&mut self, start: &str) -> String {
         let until = Instant::now() + Duration::from_secs(30);
@@ -1416,7 +1440,11 @@ fn another_apps_redirect_is_allowed_only_once_named() {
 fn a_sign_in_path_says_which_methods_it_takes() {
     let h = gardened();
     let s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
-    for (path, allow) in [("/register", "POST"), ("/authorize", "GET, HEAD, POST")] {
+    for (path, allow) in [
+        ("/register", "POST"),
+        ("/authorize", "GET, HEAD, POST"),
+        ("/token", "POST"),
+    ] {
         let r = s.http.put(format!("{}{path}", s.local)).send().unwrap();
         assert_eq!(r.status(), 405, "{path}");
         assert_eq!(r.headers()["allow"], allow, "{path}");
@@ -1494,6 +1522,145 @@ fn an_apps_name_is_shown_as_text() {
         "{page}"
     );
     assert!(!page.contains("<img"), "{page}");
+}
+
+/// An app trades its code, with its verifier, for tokens, and a refresh token for new ones.
+#[test]
+fn an_app_trades_its_code_for_tokens_and_refreshes_them() {
+    let h = gardened();
+    let mut s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
+    let client = s.client(CALLBACK);
+    let code = s.code();
+    let code = s.allow(&client, &code);
+    let trade = |code: &str, verifier: &str| {
+        s.post_form(
+            "/token",
+            &[
+                ("grant_type", "authorization_code"),
+                ("code", code),
+                ("redirect_uri", CALLBACK),
+                ("client_id", &client),
+                ("code_verifier", verifier),
+                ("resource", &format!("{PUBLIC}/mcp")),
+            ],
+        )
+    };
+    let r = trade(&code, VERIFIER);
+    assert_eq!(r.status(), 200);
+    assert_eq!(r.headers()["pragma"], "no-cache");
+    let tokens: Value = r.json().unwrap();
+    assert_eq!(tokens["token_type"], "Bearer");
+    assert_eq!(tokens["expires_in"], 3600);
+
+    let refresh = |token: &str, resource: &str| {
+        s.post_form(
+            "/token",
+            &[
+                ("grant_type", "refresh_token"),
+                ("refresh_token", token),
+                ("client_id", &client),
+                ("resource", resource),
+            ],
+        )
+    };
+    let old = tokens["refresh_token"].as_str().unwrap();
+    let r = refresh(old, "https://elsewhere.example/mcp");
+    assert_eq!(r.status(), 400);
+    assert_eq!(r.json::<Value>().unwrap()["error"], "invalid_target");
+    let r = refresh(old, &format!("{PUBLIC}/mcp"));
+    assert_eq!(r.status(), 200);
+    let next: Value = r.json().unwrap();
+    let r = refresh(old, "");
+    assert_eq!(r.status(), 400);
+    assert_eq!(r.json::<Value>().unwrap()["error"], "invalid_grant");
+    // That second use ended the family, so the token it replaced is dead too.
+    let r = refresh(next["refresh_token"].as_str().unwrap(), "");
+    assert_eq!(r.status(), 400);
+    assert_eq!(trade(&code, VERIFIER).status(), 400, "a code is used once");
+    let r = s.post_form("/token", &[("grant_type", "password")]);
+    assert_eq!(
+        r.json::<Value>().unwrap()["error"],
+        "unsupported_grant_type"
+    );
+}
+
+/// A live code is traded only by its own app, to its own address, with its own verifier, and a
+/// wrong try uses it up. Another resource is refused before the code is looked at.
+#[test]
+fn a_live_code_is_not_traded_for_another_app_redirect_verifier_or_resource() {
+    let h = gardened();
+    let mut s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
+    let client = s.client(CALLBACK);
+    let other = s.client(CALLBACK);
+    let resource = format!("{PUBLIC}/mcp");
+    let other_verifier = VERIFIER.replace('a', "b");
+    let elsewhere = "https://elsewhere.example/mcp";
+    for (field, wrong) in [
+        ("code_verifier", other_verifier.as_str()),
+        ("client_id", other.as_str()),
+        ("redirect_uri", "https://elsewhere.example/callback"),
+        ("resource", elsewhere),
+    ] {
+        let code = s.code();
+        let code = s.allow(&client, &code);
+        let right = [
+            ("grant_type", "authorization_code"),
+            ("code", code.as_str()),
+            ("redirect_uri", CALLBACK),
+            ("client_id", client.as_str()),
+            ("code_verifier", VERIFIER),
+            ("resource", resource.as_str()),
+        ];
+        let asked = right.map(|(k, v)| (k, if k == field { wrong } else { v }));
+        let r = s.post_form("/token", &asked);
+        assert_eq!(r.status(), 400, "{field}");
+        let used_up = field != "resource";
+        let error = if used_up {
+            "invalid_grant"
+        } else {
+            "invalid_target"
+        };
+        assert_eq!(r.json::<Value>().unwrap()["error"], error, "{field}");
+        let status = s.post_form("/token", &right).status();
+        assert_eq!(status, if used_up { 400 } else { 200 }, "{field}");
+    }
+}
+
+/// Junk at /token cannot use up a signed-in app's refresh, which has twenty a minute of its own.
+#[test]
+fn a_live_refresh_token_is_served_past_the_token_limit_and_has_its_own() {
+    let h = gardened();
+    let mut s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
+    let (one, mut token) = s.signed_in();
+    let (other, others) = s.signed_in();
+    let refresh = |client: &str, token: &str| {
+        let asked = [
+            ("grant_type", "refresh_token"),
+            ("refresh_token", token),
+            ("client_id", client),
+        ];
+        s.post_form("/token", &asked)
+    };
+    for _ in 0..20 {
+        assert_eq!(refresh(&one, "junk").status(), 400);
+    }
+    assert_eq!(refresh(&one, "junk").status(), 429);
+    // Nor does a live token beside another grant get past it.
+    let beside = [
+        ("grant_type", "authorization_code"),
+        ("refresh_token", token.as_str()),
+    ];
+    assert_eq!(s.post_form("/token", &beside).status(), 429);
+    for n in 0..20 {
+        let r = refresh(&one, &token);
+        assert_eq!(r.status(), 200, "refresh {n}");
+        let tokens: Value = r.json().unwrap();
+        token = tokens["refresh_token"].as_str().unwrap().to_string();
+    }
+    let r = refresh(&one, &token);
+    assert_eq!(r.status(), 429);
+    assert!(r.headers().contains_key("retry-after"));
+    assert_eq!(refresh(&other, &others).status(), 200, "each has its own");
 }
 
 /// A name an app gives is shown as it reads: nothing in it turns the line around or hides in it,
@@ -1978,4 +2145,148 @@ fn a_port_that_is_taken_is_named() {
         err.contains(&format!("listening on 127.0.0.1:{port}")),
         "{err}"
     );
+}
+
+/// Junk at /token cannot use up the trade of a new sign-in, whose code lasts a minute. A code
+/// once used is junk again.
+#[test]
+fn a_live_code_is_traded_past_the_token_limit() {
+    let h = gardened();
+    let mut s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
+    let junk = [("grant_type", "authorization_code"), ("code", "junk")];
+    for _ in 0..20 {
+        assert_eq!(s.post_form("/token", &junk).status(), 400);
+    }
+    assert_eq!(s.post_form("/token", &junk).status(), 429);
+    let client = s.client(CALLBACK);
+    let code = s.code();
+    let code = s.allow(&client, &code);
+    let trade = [
+        ("grant_type", "authorization_code"),
+        ("code", code.as_str()),
+        ("redirect_uri", CALLBACK),
+        ("client_id", client.as_str()),
+        ("code_verifier", VERIFIER),
+        ("resource", "https://brain.example/mcp"),
+    ];
+    assert_eq!(s.post_form("/token", &trade).status(), 200);
+    assert_eq!(s.post_form("/token", &trade).status(), 429);
+}
+
+/// The token endpoint reads no request that repeats a parameter either.
+#[test]
+fn a_token_request_with_a_parameter_given_twice_is_refused() {
+    let h = gardened();
+    let s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
+    let asked = [("grant_type", "password"), ("grant_type", "refresh_token")];
+    let r = s.post_form("/token", &asked);
+    assert_eq!(r.status(), 400);
+    assert_eq!(r.json::<Value>().unwrap()["error"], "invalid_request");
+    let (client, token) = ("an-app", "a-token");
+    let asked_of_two = [
+        ("grant_type", "refresh_token"),
+        ("refresh_token", token),
+        ("client_id", client),
+        ("resource", "https://brain.example/mcp"),
+        ("resource", "https://elsewhere.example/mcp"),
+    ];
+    let r = s.post_form("/token", &asked_of_two);
+    assert_eq!(r.json::<Value>().unwrap()["error"], "invalid_request");
+    // Counted as the step's, so a flood of them is limited like any other.
+    for _ in 2..20 {
+        assert_eq!(s.post_form("/token", &asked).status(), 400);
+    }
+    assert_eq!(s.post_form("/token", &asked).status(), 429);
+}
+
+#[test]
+fn a_token_request_short_of_a_parameter_is_an_invalid_request() {
+    let h = gardened();
+    let s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
+    let code = [
+        ("grant_type", "authorization_code"),
+        ("code", "a-code"),
+        ("redirect_uri", CALLBACK),
+        ("client_id", "an-app"),
+        ("code_verifier", VERIFIER),
+    ];
+    let refresh = [
+        ("grant_type", "refresh_token"),
+        ("refresh_token", "a-token"),
+        ("client_id", "an-app"),
+    ];
+    let error = |asked: &[(&str, &str)]| {
+        let r = s.post_form("/token", asked);
+        assert_eq!(r.status(), 400);
+        r.json::<Value>().unwrap()["error"].clone()
+    };
+    for whole in [&code[..], &refresh[..]] {
+        assert_eq!(error(whole), "invalid_grant");
+        for left_out in 0..whole.len() {
+            let mut short = whole.to_vec();
+            let (name, _) = short.remove(left_out);
+            assert_eq!(error(&short), "invalid_request", "without {name}");
+        }
+    }
+}
+
+/// The app's own copy of a token a thief has traded ends the sign-in, however much junk has
+/// used up the limit it would be counted against.
+#[test]
+fn a_traded_token_ends_its_sign_in_past_a_used_up_limit() {
+    let h = gardened();
+    let mut s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
+    let (client, stolen) = s.signed_in();
+    let refresh = |token: &str| {
+        let asked = [
+            ("grant_type", "refresh_token"),
+            ("refresh_token", token),
+            ("client_id", client.as_str()),
+        ];
+        s.post_form("/token", &asked)
+    };
+    let thiefs: Value = refresh(&stolen).json().unwrap();
+    let thiefs = thiefs["refresh_token"].as_str().unwrap();
+    for _ in 0..20 {
+        assert_eq!(refresh("junk").status(), 400);
+    }
+    assert_eq!(refresh(&stolen).status(), 429);
+    // Ended: the thief's token is no sign-in's now, so it is counted with the junk.
+    assert_eq!(refresh(thiefs).status(), 429);
+}
+
+/// A code shown again ends its sign-in ahead of the limit, so no flood keeps a stolen one alive.
+#[test]
+fn a_code_shown_again_ends_its_sign_in_past_a_used_up_limit() {
+    let h = gardened();
+    let mut s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
+    let client = s.client(CALLBACK);
+    let code = s.code();
+    let code = s.allow(&client, &code);
+    let resource = format!("{PUBLIC}/mcp");
+    let trade = [
+        ("grant_type", "authorization_code"),
+        ("code", code.as_str()),
+        ("redirect_uri", CALLBACK),
+        ("client_id", client.as_str()),
+        ("code_verifier", VERIFIER),
+        ("resource", resource.as_str()),
+    ];
+    let first: Value = s.post_form("/token", &trade).json().unwrap();
+    let refresh = first["refresh_token"].as_str().unwrap();
+    for _ in 0..20 {
+        let junk = s.post_form("/token", &[("grant_type", "x")]);
+        assert_eq!(junk.status(), 400);
+    }
+    assert_eq!(s.post_form("/token", &trade).status(), 429);
+    let again = s.post_form(
+        "/token",
+        &[
+            ("grant_type", "refresh_token"),
+            ("refresh_token", refresh),
+            ("client_id", client.as_str()),
+        ],
+    );
+    // Ended: its token is no sign-in's now, so it is counted with the junk.
+    assert_eq!(again.status(), 429);
 }

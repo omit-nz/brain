@@ -1,24 +1,65 @@
-//! What the sign-in gives out, held in the serving process alone: the registered apps, the pairing
-//! code on the person's screen, authorization codes and how often each step was asked.
+//! What the sign-in holds in the serving process alone: the registered apps, the pairing code on
+//! the person's screen and how often each step was asked. The codes and tokens it gives out are
+//! `tokens`'.
+
+mod tokens;
 
 use std::collections::HashMap;
 use std::io::Write as _;
+use std::ops::Add;
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use brain_platform::clock::{Clock as _, SystemClock};
+use jiff::Timestamp;
 use sha2::{Digest, Sha256};
+
+pub(super) use self::tokens::Redeem;
+use self::tokens::{Access, Code, Grant};
 
 /// How long a pairing code works.
 const PAIRING_LIFE: Duration = Duration::from_secs(10 * 60);
-pub(super) const CODE_LIFE: Duration = Duration::from_secs(60);
 
 /// Wrong pairing codes before the code is replaced with a new one on the person's screen.
 const WRONG_CODES: u8 = 5;
 
 /// The most apps registered at once, so registering cannot fill memory.
 const CLIENTS: usize = 32;
+
 const MINUTE: Duration = Duration::from_secs(60);
+
+/// A moment on both clocks. The monotonic one stands still while the computer sleeps, so a
+/// lifetime ends by whichever of the two gets there first.
+#[derive(Clone, Copy)]
+pub(super) struct Time {
+    pub(super) mono: Instant,
+    wall: Timestamp,
+}
+
+impl Time {
+    pub(super) fn now() -> Time {
+        Time {
+            mono: Instant::now(),
+            wall: SystemClock.now(),
+        }
+    }
+
+    fn reached(self, end: Time) -> bool {
+        self.mono >= end.mono || self.wall >= end.wall
+    }
+}
+
+impl Add<Duration> for Time {
+    type Output = Time;
+
+    fn add(self, life: Duration) -> Time {
+        Time {
+            mono: self.mono + life,
+            wall: self.wall + life,
+        }
+    }
+}
 
 /// `PAIRING_LIFE`, which a test shortens.
 fn pairing_life() -> Duration {
@@ -36,12 +77,12 @@ fn random_bytes() -> [u8; 32] {
     bytes
 }
 
-pub(super) fn new_token() -> String {
+fn new_token() -> String {
     URL_SAFE_NO_PAD.encode(random_bytes())
 }
 
 /// What a token or code is kept as, so a copy of memory holds none that works.
-pub(super) fn digest(token: &str) -> String {
+fn digest(token: &str) -> String {
     Sha256::digest(token.as_bytes())
         .iter()
         .map(|b| format!("{b:02x}"))
@@ -86,17 +127,14 @@ pub(super) struct Client {
     pub(super) name: String,
     pub(super) redirects: Vec<String>,
     registered: Instant,
+    /// Whether it ever got a token, after which no other app takes its place.
+    signed_in: bool,
 }
 
 pub(super) struct Pairing {
     pub(super) code: String,
-    until: Instant,
+    until: Time,
     wrong: u8,
-}
-
-/// An authorization code given out, kept by its digest until it is used or runs out.
-pub(super) struct Code {
-    pub(super) until: Instant,
 }
 
 /// Counts in fixed windows, per key.
@@ -106,6 +144,10 @@ pub(super) struct Limits(HashMap<String, (Instant, u32)>);
 impl Limits {
     /// `Err` with the wait when `key` has had `most` in the window.
     pub(super) fn take(&mut self, key: &str, most: u32, now: Instant) -> Result<(), Duration> {
+        if self.0.len() > 1_000 {
+            self.0
+                .retain(|_, (start, _)| now.duration_since(*start) < MINUTE);
+        }
         let (start, used) = self.0.entry(key.to_string()).or_insert((now, 0));
         if now.duration_since(*start) >= MINUTE {
             *start = now;
@@ -123,12 +165,14 @@ impl Limits {
 pub(super) struct Auth {
     pub(super) clients: HashMap<String, Client>,
     pub(super) pairing: Pairing,
-    pub(super) codes: HashMap<String, Code>,
+    codes: HashMap<String, Code>,
+    access: HashMap<String, Access>,
+    grants: HashMap<String, Grant>,
     pub(super) limits: Limits,
 }
 
 impl Auth {
-    pub(super) fn new(now: Instant) -> Auth {
+    pub(super) fn new(now: Time) -> Auth {
         Auth {
             clients: HashMap::new(),
             pairing: Pairing {
@@ -137,12 +181,14 @@ impl Auth {
                 wrong: 0,
             },
             codes: HashMap::new(),
+            access: HashMap::new(),
+            grants: HashMap::new(),
             limits: Limits::default(),
         }
     }
 
     /// A fresh pairing code, said on the person's screen, never anywhere else.
-    fn next_code(&mut self, now: Instant) {
+    fn next_code(&mut self, now: Time) {
         self.pairing = Pairing {
             code: new_pairing_code(),
             until: now + pairing_life(),
@@ -155,8 +201,8 @@ impl Auth {
     }
 
     /// Replaces a pairing code past its life, so the one on screen works; whether it did.
-    pub(super) fn run_out(&mut self, now: Instant) -> bool {
-        let ran_out = now >= self.pairing.until;
+    pub(super) fn run_out(&mut self, now: Time) -> bool {
+        let ran_out = now.reached(self.pairing.until);
         if ran_out {
             say("The pairing code ran out.");
             self.next_code(now);
@@ -166,7 +212,7 @@ impl Auth {
 
     /// Checks a typed pairing code. The right one is used up, and one past its life or too many
     /// wrong ones replace it.
-    pub(super) fn pair(&mut self, typed: &str, now: Instant) -> bool {
+    pub(super) fn pair(&mut self, typed: &str, now: Time) -> bool {
         if self.run_out(now) {
             return false;
         }
@@ -182,54 +228,37 @@ impl Auth {
         false
     }
 
-    /// Registers an app under a new id. Past `CLIENTS` it takes the place of the oldest.
+    /// Registers an app under a new id. Past `CLIENTS` it takes the place of the oldest that
+    /// never got a token, and is refused when every one has.
     pub(super) fn register(
         &mut self,
         name: String,
         redirects: Vec<String>,
         now: Instant,
-    ) -> String {
-        if self.clients.len() >= CLIENTS
-            && let Some(oldest) = (self.clients.iter())
+    ) -> Option<String> {
+        if self.clients.len() >= CLIENTS {
+            let oldest = (self.clients.iter())
+                .filter(|(_, c)| !c.signed_in)
                 .min_by_key(|(_, c)| c.registered)
-                .map(|(id, _)| id.clone())
-        {
+                .map(|(id, _)| id.clone())?;
             self.clients.remove(&oldest);
+            self.codes.retain(|_, c| c.client != oldest);
         }
         let id = new_token();
         let client = Client {
             name,
             redirects,
             registered: now,
+            signed_in: false,
         };
         self.clients.insert(id.clone(), client);
-        id
+        Some(id)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::remote::CLAUDE_CALLBACK;
-
-    /// Registering cannot fill memory, nor lock out the person's own app: the oldest makes room.
-    #[test]
-    fn a_33rd_app_takes_the_place_of_the_oldest_that_never_signed_in() {
-        let start = Instant::now();
-        let mut auth = Auth::new(start);
-        let register = |auth: &mut Auth, n: u64| {
-            let redirects = vec![CLAUDE_CALLBACK.to_string()];
-            auth.register("app".into(), redirects, start + Duration::from_millis(n))
-        };
-        let ids: Vec<String> = (0..CLIENTS as u64)
-            .map(|n| register(&mut auth, n))
-            .collect();
-        assert_eq!(auth.clients.len(), CLIENTS);
-        let next = register(&mut auth, 100);
-        assert_eq!(auth.clients.len(), CLIENTS);
-        assert!(!auth.clients.contains_key(&ids[0]), "the oldest");
-        assert!(auth.clients.contains_key(&ids[1]) && auth.clients.contains_key(&next));
-    }
 
     #[test]
     fn a_pairing_code_is_read_as_a_person_types_it() {
@@ -257,7 +286,7 @@ mod tests {
 
     #[test]
     fn a_pairing_code_works_once_and_not_past_ten_minutes_or_five_wrong_tries() {
-        let start = Instant::now();
+        let start = Time::now();
         let mut auth = Auth::new(start);
         let first = auth.pairing.code.clone();
         for _ in 0..WRONG_CODES - 1 {
@@ -274,5 +303,19 @@ mod tests {
         assert_ne!(auth.pairing.code, late, "a code past its life is replaced");
         let fresh = auth.pairing.code.clone();
         assert!(auth.pair(&fresh, start + PAIRING_LIFE));
+    }
+
+    /// Each sign-in adds keys of its own, so the windows gone by are dropped once many are held.
+    #[test]
+    fn a_window_gone_by_is_dropped_once_many_are_held() {
+        let mut limits = Limits::default();
+        let now = Instant::now();
+        for n in 0..1_000 {
+            assert!(limits.take(&format!("token {n}"), 1, now).is_ok());
+        }
+        assert!(limits.take("live", 1, now + MINUTE / 2).is_ok());
+        assert!(limits.take("next", 1, now + MINUTE).is_ok());
+        assert_eq!(limits.0.len(), 2, "the two of this minute");
+        assert!(limits.take("live", 1, now + MINUTE).is_err());
     }
 }
