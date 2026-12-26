@@ -24,7 +24,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name != 'push' }}
 
 jobs:
-  # The whole of macOS and Windows. The Linux entry is what is left when the two full test runs move to
+  # All of macOS and Windows. The Linux entry is what is left when the two full test runs move to
   # the shards below, so it takes a name of its own: test (ubuntu-24.04) is the job that waits for them.
   # If it fails, pkg does too, and nothing merges.
   test:
@@ -134,8 +134,11 @@ jobs:
       # Team sync is off by default until its review is recorded, so the feature is its own lint and
       # test, and the default build above is the one that ships.
       - run: cargo clippy --workspace --all-targets --locked --features team-sync -- -D warnings
+      # On a pull request macOS and Windows run the tests the feature adds, whose modules have
+      # names that start with sync: the rest have just run there without it. Linux, the queue and
+      # main run them all, Linux in its shards.
       - if: matrix.os != 'ubuntu-24.04'
-        run: cargo nextest run -p brain --locked --features team-sync
+        run: cargo nextest run -p brain --locked --features team-sync ${{ github.event_name == 'pull_request' && matrix.os != 'ubuntu-24.04' && '-E "test(#sync*)"' || '' }}
       # What the replay below reads, where the shards run the tests.
       - if: matrix.os == 'ubuntu-24.04'
         run: cargo build -p brain --locked --features team-sync

@@ -138,6 +138,36 @@ done
 grep -qx '    name: test (ubuntu-24.04)' <<<"$(section jobs linux)" || { echo "no job reports test (ubuntu-24.04)" >&2; exit 1; }
 grep -q 'os: \[macos-15, ubuntu-24.04, windows-2025\]' "$ci" || { echo "the test matrix is not the three required systems" >&2; exit 1; }
 
+# A pull request's macOS and Windows jobs run the team sync pass on the tests the feature adds alone: the
+# rest have just run there without it. Linux, the queue and main run the whole pass, and an event this
+# line does not name runs the whole pass too. brain-repo-rules holds the tests to the name it filters by,
+# and holds Linux's two passes, which linux-build and the shards run, to be whole in every event.
+# shellcheck disable=SC2016
+team_sync='        run: cargo nextest run -p brain --locked --features team-sync ${{ github.event_name == '"'pull_request'"' && matrix.os != '"'ubuntu-24.04'"' && '"'-E \"test(#sync*)\"'"' || '"''"' }}'
+[ "$(section jobs test | grep -F 'cargo nextest run -p brain ')" = "$team_sync" ] \
+  || { echo "the team sync pass is not whole in the queue and on main" >&2; exit 1; }
+[ "$(section jobs test | grep -cxF '        run: cargo nextest run --workspace --locked')" = 1 ] \
+  || { echo "the default pass does not run every test on macOS and Windows" >&2; exit 1; }
+# Each of those two steps holds the condition that leaves Linux to its shards, its run line and an env
+# block at most: another condition would skip it, and a more indented line would go on with the command.
+if ! section jobs test | awk -v sync="$team_sync" '
+  /^ *$/ {next}
+  /^ ? ? ? ? ? ?[^ ]/ {led = $0 == "      - if: matrix.os != \047ubuntu-24.04\047"; on = env = 0; next}
+  led {on = $0 == sync || $0 == "        run: cargo nextest run --workspace --locked"; led = 0; steps += on; next}
+  !on {next}
+  /^        [^ ]/ {env = /^        env:( |$)/}
+  !env {print; more = 1}
+  END {exit steps != 2 || more}' >&2; then
+  echo "a nextest step of the test job holds other than its condition, its run line and an env block" >&2
+  exit 1
+fi
+
+# Nor may an env block, of a step or above it, pick a narrower profile or let a run of no tests pass.
+if grep -E '^[^#]*NEXTEST_(PROFILE|NO_TESTS)' "$ci" >&2; then
+  echo "ci.yml sets a nextest variable that can leave tests out" >&2
+  exit 1
+fi
+
 # The title check needs a pull request's title, so it is that event's alone.
 grep -q "if: github.event_name == 'pull_request'" "$ci" || { echo "the title check is not held to pull_request" >&2; exit 1; }
 
@@ -164,7 +194,7 @@ if [ -z "${CI_YML:-}" ]; then
     's/^          test "$("$HOME.*install-dir.*$/          true/' \
     '/^    needs: test$/,/runs-on/s/runs-on: ubuntu-24.04/runs-on: macos-15/' \
     '/run: cargo build --locked -p brain$/d' \
-    '/^        run: cargo nextest run -p brain --locked --features team-sync$/d' \
+    '/^        run: cargo nextest run -p brain --locked --features team-sync /d' \
     's/= success$/!= failure/' \
     's/^    name: test (ubuntu-24.04)$/    name: linux/' \
     's/^    if: ${{ always() }}$/    if: ${{ !cancelled() }}/' \
@@ -178,6 +208,9 @@ if [ -z "${CI_YML:-}" ]; then
         run: cargo build --locked -p brain/' \
     's/^        run: bash scripts\/sign-macos.test.sh$/&\
       - run: cargo nextest run -p brain --locked --features team-sync/' \
+    "/^      - if: matrix.os != 'ubuntu-24.04'\$/{N;/team-sync/{h;d;};}; /^        run: bash scripts\/sign-macos.test.sh\$/{p;x;}" \
+    "s/^      - if: matrix.os != 'ubuntu-24.04'\$/      - if: matrix.os == 'macos-15'/" \
+    "s/^      - if: matrix.os != 'ubuntu-24.04'\$/& \&\& github.event_name == 'pull_request'/" \
     '/^          if lsbom /d' \
     '/^          grep -q .added by brain.pkg. /d' \
     's/^      meet: .*/      meet: false/' \
@@ -212,6 +245,31 @@ if [ -z "${CI_YML:-}" ]; then
   wasm:/' \
     's/^  wasm:$/  extra: {runs-on: macos-15, steps: []}\
   wasm:/' \
+    "/team-sync /s/event_name == 'pull_request'/event_name != 'push'/" \
+    "/team-sync /s/event_name == 'pull_request' \&\& //" \
+    "/team-sync /s/matrix.os != 'ubuntu-24.04' \&\& //" \
+    '/team-sync /s/#sync\*/#none*/' \
+    's/^        run: cargo nextest run --workspace --locked$/& -E "test(#sync*)"/' \
+    "s/^        run: cargo nextest run --workspace --locked\$/&\\
+        if: matrix.os == 'ubuntu-24.04'/" \
+    's/^        run: cargo nextest run --workspace --locked$/&\
+          -E "test(#sync*)"/' \
+    "s/^        run: cargo nextest run -p brain --locked --features team-sync .*/&\\
+        if: matrix.os == 'ubuntu-24.04'/" \
+    's/^        run: cargo nextest run -p brain --locked --features team-sync .*/&\
+          -E "test(#sync*)"/' \
+    's/^        run: cargo nextest run -p brain --locked --features team-sync .*/&\
+      - run: cargo nextest run -p brain --locked/' \
+    "s/^        run: cargo nextest run -p brain --locked --features team-sync .*/&\\
+        env:\\
+          A: b\\
+        \"if\": github.event_name == 'pull_request'/" \
+    's/^        run: cargo nextest run --workspace --locked$/&\
+        env:\
+          NEXTEST_PROFILE: narrow/' \
+    's/^        run: cargo nextest run -p brain --locked --features team-sync .*/&\
+        env:\
+          NEXTEST_NO_TESTS: pass/' \
     's/^    if: .*outputs.meet != .*/  extra_2:\
 &/' \
     '/^  meet:$/{n;d;}; s/^  wasm:$/  extra_2:\
@@ -259,7 +317,16 @@ defaults:\
     working-directory: macos-15/' \
     's/^  push:$/&\
     # main alone/' \
+    's/^        run: cargo nextest run .*/&\
+        # why\
+        env:\
+          NEXTEST_TEST_THREADS: 8/' \
+    's/^        run: cargo nextest run --workspace --locked$/& # every system/' \
     's/^jobs:$/jobs: # all/' \
+    's/^        run: cargo nextest run -p brain .*/&\
+      # cargo nextest run -p brain runs once more in the queue/' \
+    's/^jobs:$/# test alone runs cargo nextest run -p brain twice\
+&/' \
     's/^  wasm:$/  macos-15-lint:\
     runs-on: ubuntu-24.04\
   wasm:/'; do

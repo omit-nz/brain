@@ -711,7 +711,8 @@ fn linux_tests_are_split_whole(workflow: &str) -> Result<(), String> {
         return Err("test (ubuntu-24.04) does not wait for every shard to pass".into());
     }
     // The matrix entry that keeps the rest of Linux's checks takes another name, or two checks would
-    // report under the required one. Every other system still runs both lots itself.
+    // report under the required one. Every other system still runs both lots itself, team sync's cut on a
+    // pull request to the tests the feature adds, which `every_team_sync_test_is_named_sync` holds.
     let test = &jobs["test"];
     if test["name"].as_str()
         != Some(
@@ -722,7 +723,7 @@ fn linux_tests_are_split_whole(workflow: &str) -> Result<(), String> {
     }
     for run in [
         "cargo nextest run --workspace --locked",
-        "cargo nextest run -p brain --locked --features team-sync",
+        r#"cargo nextest run -p brain --locked --features team-sync ${{ github.event_name == 'pull_request' && matrix.os != 'ubuntu-24.04' && '-E "test(#sync*)"' || '' }}"#,
     ] {
         let whole = test["steps"].as_vec().into_iter().flatten().any(|s| {
             s["run"].as_str() == Some(run)
@@ -775,6 +776,21 @@ fn ci_splits_the_linux_tests_and_loses_none() {
             "a filtered archive",
             "nextest archive --workspace --locked",
             "nextest archive --workspace --locked -E 'not test(slow)'",
+        ),
+        (
+            "a team sync archive cut on a pull request",
+            "nextest archive -p brain --locked --features team-sync",
+            "nextest archive -p brain --locked --features team-sync ${{ github.event_name == 'pull_request' && '-E \"test(#sync*)\"' || '' }}",
+        ),
+        (
+            "a filtered default shard",
+            "tests/default.tar.zst\" --extract-to",
+            "tests/default.tar.zst\" -E \"test(#sync*)\" --extract-to",
+        ),
+        (
+            "a filtered team sync shard",
+            "tests/team-sync.tar.zst\" --extract-to",
+            "tests/team-sync.tar.zst\" -E \"test(#sync*)\" --extract-to",
         ),
         (
             "shards on drafts alone",
