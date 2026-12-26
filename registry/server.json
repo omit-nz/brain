@@ -1,0 +1,8 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.omit-nz/brain",
+  "title": "brain, by omit",
+  "description": "Search and capture your own notes. Mac with Apple silicon; install brain.pkg first.",
+  "websiteUrl": "https://github.com/omit-nz/brain/blob/main/docs/install.md",
+  "repository": { "url": "https://github.com/omit-nz/brain", "source": "github" }
+}
