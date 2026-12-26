@@ -365,12 +365,17 @@ pub(crate) fn run(dirs: &Dirs, now: Timestamp, action: Action) -> anyhow::Result
     // The write is in, so neither of these can fail it.
     cancel(dirs, &outcome);
     // An undo can block a node again, and the room it asked in is kept nowhere.
-    if undoing
-        && let Some(view) = show(work.conn(), &outcome.node, now_ms)?
-        && view.node.state == "blocked"
-        && !view.node.follow_up_scheduled
-    {
-        warn("follow-up not scheduled: unblock the node and block it again to be asked");
+    if undoing {
+        match show(work.conn(), &outcome.node, now_ms) {
+            Ok(Some(view)) if view.node.state == "blocked" && !view.node.follow_up_scheduled => {
+                warn("follow-up not scheduled: unblock the node and block it again to be asked");
+            }
+            Ok(_) => {}
+            Err(why) => warn(&format!(
+                "whether {} is still asked about cannot be read: {why:#}",
+                outcome.node
+            )),
+        }
     }
     if let (Some(followup), Some(version)) = (&outcome.followup, outcome.version)
         && let Err(why) = hold(dirs, work, now, &tz, followup, version)

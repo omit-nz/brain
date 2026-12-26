@@ -222,6 +222,8 @@ fn status_says_a_store_was_set_aside() {
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .find(|n| n.starts_with("store.db.unreadable-"))
         .expect("the unreadable store is kept");
+    let graph = "work.db.unreadable-1";
+    fs::write(data.join(graph), "not a database").unwrap();
     let said = format!(
         "brain could not read its record of your notes and set it aside as {name}; \
          it went on from the newest copy that read, or a fresh record; once you do not need it, \
@@ -232,6 +234,7 @@ fn status_says_a_store_was_set_aside() {
     assert!(text.contains(&said), "{text}");
     let json: serde_json::Value = serde_json::from_str(&h.run(&["status", "--json"])).unwrap();
     assert_eq!(json["store_unreadable"], json!([name]));
+    assert_eq!(json["graph_unreadable"], json!([graph]));
     // The index still holds the old notes folder when the config names another.
     let config = h.home.path().join("config/config.toml");
     let other = tempfile::tempdir().unwrap();
@@ -240,6 +243,8 @@ fn status_says_a_store_was_set_aside() {
     fs::write(&config, table.to_string()).unwrap();
     let text = h.run(&["status"]);
     assert!(text.contains(&said), "{text}");
+    let json: serde_json::Value = serde_json::from_str(&h.run(&["status", "--json"])).unwrap();
+    assert_eq!(json["graph_unreadable"], json!([graph]));
 }
 
 #[test]

@@ -147,6 +147,8 @@ impl<'a> WorkApplier<'a> {
             .chain([
                 self.given.evidence.as_str(),
                 self.given.follow_up_room.as_str(),
+                // One that is no node is repeated in the refusal for that.
+                self.given.other.as_deref().unwrap_or_default(),
             ])
             .collect();
         self.names
