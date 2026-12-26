@@ -2235,7 +2235,7 @@ fn a_password_in_a_quoted_address_is_taken() {
 }
 
 #[test]
-fn a_user_name_holding_a_quote_or_a_bracket_hides_no_password() {
+fn a_quote_or_a_bracket_pair_in_a_user_name_hides_no_password() {
     for (before, user) in [
         ("", "o'brien"),
         ("psql ", "\"$DB_USER\""),
@@ -2244,6 +2244,9 @@ fn a_user_name_holding_a_quote_or_a_bracket_hides_no_password() {
         ("\"", "o'brien"),
         ("", "app[bot]"),
         ("", "[bot]"),
+        ("psql \"", "\"$DB_USER\""),
+        ("f\"", r#"{cfg["user"]}"#),
+        ("\"", r#"\"app\""#),
     ] {
         let start = cat(&[before, "postgres://", user, ":"]);
         let end = "@db.example.com/main";
@@ -2271,6 +2274,15 @@ fn storage_holds_every_address_with_a_password_it_held_before() {
         r#"{"site":"https://example.com","owner":"#,
     ] {
         let text = cat(&[start, "FAKEPASSWORD123", "@example.com"]);
+        assert!(holds_secret(&text), "{text}");
+    }
+}
+
+#[test]
+fn a_user_name_with_half_a_bracket_pair_is_sent() {
+    for user in ["a[b", "a]b"] {
+        let text = cat(&["postgres://", user, ":", "FAKEPASSWORD123", "@example.com"]);
+        assert_eq!(redact(&text), None, "{text}");
         assert!(holds_secret(&text), "{text}");
     }
 }

@@ -36,6 +36,7 @@ What brain does not handle yet, each tied by name to the test that pins it.
 - A recovery kit typed partly with dashes and partly with spaces, which nothing of brain's writes, can keep its spaced part in the clean text. (`a_kit_part_dashed_and_part_spaced_is_left_in_part`)
 - A recovery kit typed with spaces and small letters keeps its last line when a quote, a bracket, a comma or a full stop closes it. (`a_spaced_kit_in_small_letters_keeps_a_closed_last_line`)
 - A private key's header named in a sentence, with a long run of key like text after it, takes everything from the header on. (`a_key_header_named_before_key_like_text_takes_the_rest`)
+- A password after a user name that holds half a pair of brackets, inside an address, is sent, though past sessions keep it out. (`a_user_name_with_half_a_bracket_pair_is_sent`)
 - A password of one to five digits followed by `?name=`, inside an address, is read as a port and a query and is sent. (`a_password_shaped_as_a_port_and_a_named_query_passes`)
 - A recovery kit typed with spaces and closed by punctuation keeps a last group of one to three characters. (`a_short_last_group_closed_by_punctuation_stays`)
 - A recovery kit typed with spaces keeps its last line when a blank follows the mark that closes it. (`a_blank_after_the_closing_mark_keeps_the_last_line`)
