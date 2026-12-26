@@ -61,11 +61,14 @@ const STRICT: [&str; 4] = [
 
 const READERS_KEY: &str = "CREATE INDEX readers_key ON readers(key)";
 
+const OTHER_KEY: &str = "CREATE INDEX readers_key ON readers(log)";
+
 /// Made before the join routes by one older relay, and by no other.
 const RECEIPTS: &str =
     "CREATE TABLE receipts(key BLOB PRIMARY KEY, arrived INTEGER NOT NULL, body BLOB NOT NULL)";
 
-/// Every shape an object was made in before this one, oldest first.
+/// Every shape an object was made in before this one, oldest first, and one no relay made: an
+/// index that has changed since.
 fn shapes() -> Vec<(&'static str, Vec<&'static str>)> {
     let with = |rest: &[&'static str]| [&SINCE_THE_FIRST[..], rest].concat();
     let strict = |rest: &[&'static str]| with(&[&STRICT[..], rest].concat());
@@ -74,6 +77,7 @@ fn shapes() -> Vec<(&'static str, Vec<&'static str>)> {
         ("strict keys", strict(&[NO_ORG])),
         ("no joins", strict(&[WITH_ORG, READERS_KEY])),
         ("receipts", strict(&[WITH_ORG, READERS_KEY, RECEIPTS])),
+        ("another index", strict(&[WITH_ORG, OTHER_KEY])),
     ]
 }
 

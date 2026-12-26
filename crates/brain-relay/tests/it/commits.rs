@@ -163,10 +163,12 @@ fn a_commit_with_one_bad_entry_writes_nothing() {
 fn an_entry_of_another_log_is_refused() {
     let log = Log::new(FOLDER);
     log.make(1, &[]);
-    let mut entries = log.entries(1, 1, 1);
-    entries[0].log = ORG;
-    entries[0].sign(&key(1));
-    assert_eq!(log.commit(1, entries, None), 400);
+    for (org, id) in [(ORG, ORG), (FOLDER, FOLDER)] {
+        let mut entries = log.entries(1, 1, 1);
+        (entries[0].org, entries[0].log) = (org, id);
+        entries[0].sign(&key(1));
+        assert_eq!(log.commit(1, entries, None), 400);
+    }
 }
 
 #[test]

@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use brain_wire::{Cut, Id, Listed, Report, Right, Wire};
 
 use super::access::live;
-use super::store;
+use super::store::{self, Hashes};
 use crate::route::Route;
 use crate::sql::{Result, Sql, StoreError, Value};
 
@@ -98,6 +98,7 @@ pub(crate) fn after_cut(
     db: &dyn Sql,
     key: &[u8; 32],
     listed: Option<Right>,
+    hashes: &mut Hashes,
 ) -> Result<Option<Right>> {
     if !store::made(db)? {
         return Ok(listed);
@@ -114,7 +115,7 @@ pub(crate) fn after_cut(
         Some(right @ Right::Removed { until_seq, .. }) if until_seq <= at => right,
         _ => Right::Removed {
             until_seq: at,
-            hash: store::hash_at(db, at)?,
+            hash: hashes.at(at, || store::hash_at(db, at))?,
         },
     }))
 }
@@ -128,19 +129,20 @@ pub(crate) fn committed(
     route: &Route,
     before: Option<&[Listed]>,
 ) -> Result<()> {
-    // A cut key the list drops still reads up to its cut, so it learns of its removal, but no
-    // further than its last row let it, which would be lost with the row. One listed to recover
-    // read nothing, and one whose row had an end keeps nothing.
-    for dropped in before.into_iter().flatten() {
-        let least = match dropped.right {
-            _ if dropped.not_after.is_some() => 0,
+    // A cut key still reads up to its cut, so it learns of its removal, but once its row goes, for
+    // another or for none, no further than that row let it: only the team gives back what a cut
+    // or a folder took. One listed to recover read nothing, and one whose row had an end keeps
+    // nothing, also where its new row says it was removed.
+    for row in before.into_iter().flatten() {
+        let least = match row.right {
+            _ if row.not_after.is_some() => 0,
             Right::Removed { until_seq, .. } => until_seq,
             Right::Recover => 0,
             _ => continue,
         };
-        if store::listed(db, &dropped.key)?.is_none() {
+        if store::listed(db, &row.key)?.as_ref() != Some(row) {
             let sql = "UPDATE cut SET head_seq = min(head_seq, ?) WHERE key = ? AND restored = 0";
-            db.exec(sql, &[store::int(least), store::blob(&dropped.key)])?;
+            db.exec(sql, &[store::int(least), store::blob(&row.key)])?;
         }
     }
     if route.log != route.org {
@@ -217,8 +219,10 @@ fn report(db: &dyn Sql, log: Id) -> Result<Report> {
         .map(|row| store::as_array(&row[0]))
         .collect::<Result<HashSet<_>>>()?;
     let mut readers = store::access_list(db)?;
+    let mut hashes = Hashes::default();
     for reader in readers.iter_mut().filter(|r| cuts.contains(&r.key)) {
-        reader.right = after_cut(db, &reader.key, Some(reader.right))?.unwrap_or(reader.right);
+        let right = after_cut(db, &reader.key, Some(reader.right), &mut hashes)?;
+        reader.right = right.unwrap_or(reader.right);
     }
     Ok(Report {
         log,

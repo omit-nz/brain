@@ -5,6 +5,7 @@ use brain_wire::{
     verify_request,
 };
 
+use super::store::Hashes;
 use super::{Then, cut, store};
 use crate::route::Route;
 use crate::sql::{Result, Sql, Value};
@@ -20,7 +21,8 @@ pub(crate) fn right_of(db: &dyn Sql, now_ms: u64, key: &[u8; 32]) -> Result<Opti
     if listed.as_ref().is_some_and(|listed| !live(listed, now_ms)) {
         return Ok(None);
     }
-    cut::after_cut(db, key, listed.map(|listed| listed.right))
+    let listed = listed.map(|listed| listed.right);
+    cut::after_cut(db, key, listed, &mut Hashes::default())
 }
 
 /// A request whose signature holds and whose nonce is new.
@@ -34,6 +36,7 @@ impl Signed {
     pub(crate) fn remember(&self, db: &dyn Sql, now_ms: u64) -> Result<()> {
         store::ensure(db)?;
         let oldest = now_ms.saturating_sub(2 * FRESH_MS);
+        // Few are held at once, and an index on `at` would cost a row written a request.
         db.exec("DELETE FROM nonces WHERE at < ?", &[store::int(oldest)])?;
         let args = [store::blob(&self.nonce), store::int(now_ms)];
         db.exec("INSERT INTO nonces(nonce, at) VALUES(?, ?)", &args)?;
@@ -141,23 +144,24 @@ pub fn prove(challenge: [u8; 32], proof: &Prove) -> Option<[u8; 32]> {
 /// The logs that list a proven key and where each one's head is: all the socket is told. Asked of
 /// the team object. A recovery key reads none of them and is told which there are to recover. A
 /// key removed from the team is told the team log's head up to its removal and nothing of any
-/// other log; one removed from a folder, that folder's head up to there.
+/// other log, unless the team lists it to recover; one removed from a folder, that folder's head up
+/// to there.
 pub fn visible(db: &dyn Sql, now_ms: u64, proven: [u8; 32]) -> Result<Vec<(Id, Head)>> {
     let Some((_, team)) = store::ids(db)? else {
         return Ok(Vec::new());
     };
     // Whether the key left the team is asked before whether its entry has ended: a removed key
-    // is never told of another log, ended or not.
+    // is told of no other log, ended or not.
     let listed = store::listed(db, &proven)?.map(|listed| listed.right);
     let gone = matches!(listed, Some(Right::Removed { .. })) || cut::holds(db, &proven)?;
     let right = right_of(db, now_ms, &proven)?;
     if gone && right != Some(Right::Recover) {
-        let Some(Right::Removed { until_seq, .. }) = right else {
+        let Some(Right::Removed { until_seq, hash }) = right else {
             return Ok(Vec::new());
         };
         let head = Head {
             seq: until_seq,
-            hash: store::hash_at(db, until_seq)?,
+            hash,
         };
         return Ok(vec![(team, head)]);
     }
@@ -170,14 +174,16 @@ pub fn visible(db: &dyn Sql, now_ms: u64, proven: [u8; 32]) -> Result<Vec<(Id, H
             Value::Null => false,
             end => now_ms >= store::as_u64(end)?,
         };
-        if ended {
+        let right = store::read(&row[1])?;
+        // One that left the team and is listed to recover is told only where it is to do that.
+        if ended || (gone && right != Right::Recover) {
             continue;
         }
         let mut head = Head {
             seq: store::as_u64(&row[3])?,
             hash: store::as_array(&row[4])?,
         };
-        if let Right::Removed { until_seq, hash } = store::read(&row[1])?
+        if let Right::Removed { until_seq, hash } = right
             && until_seq < head.seq
         {
             head = Head {

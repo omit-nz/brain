@@ -86,7 +86,7 @@ Every task runs the same steps:
 
 ### Task 4: A team and a shared folder
 
-**Files:** `crates/brain-sync/src/team.rs`, `src/team/pass.rs`, `crates/brain/tests/it/sync_team.rs`. About 700 and 1,200.
+**Files:** `crates/brain-sync/src/team.rs`, `src/team/pass.rs`, `crates/brain/tests/it/sync_team.rs`; the recovery kit's text and the name rules of `crates/brain-seal/src/codes.rs`, which making a team needs. About 900 and 1,400.
 
 **Fixes:** those the reads of this code named, kept by the lane until they are mended. Each comes with its test.
 
@@ -98,7 +98,7 @@ Every task runs the same steps:
 
 ### Task 6: A second computer joins
 
-**Files:** `crates/brain-seal/src/codes.rs`, `src/join.rs`, `crates/brain-relay/src/join.rs`, `crates/brain-sync/src/join.rs`, `crates/brain/tests/it/sync_join.rs`. About 1,700 and 2,300.
+**Files:** the join codes of `crates/brain-seal/src/codes.rs`, `src/join.rs`, `crates/brain-relay/src/join.rs`, `crates/brain-sync/src/join.rs`, `crates/brain/tests/it/sync_join.rs`. About 1,700 and 2,300.
 
 ### Task 7a: Windows and the Keychain
 
@@ -109,6 +109,8 @@ Every task runs the same steps:
 ### Task 7b: Two homes on one Mac
 
 **Files:** `crates/brain/src/sync.rs`, `src/sync_asks.rs`, `src/sync_run.rs`, `src/sync_http.rs`, `src/sync_actor.rs`, `crates/brain-sync/src/threads.rs`, `crates/brain/tests/it/sync.rs`. About 3,000 and 1,800. Holds #353.
+
+**Changed:** the window for the recovery kit, as decided on 22 December 2026. The window that shows the kit and asks for three of its groups by number does not land. The kit is never shown: one window offers to copy it into a password manager and paste it back, or to print it and type the check characters at its foot. brain clears the clipboard before it asks for the paste, and never writes the kit to a file. The copied and pasted invite takes the work of `fix/sync-join-window`: brain reads a pasted invite at once and names it, and clears a copied one.
 
 **Fixes:** those the reads of this code named, kept by the lane until they are mended. Each comes with its test.
 
@@ -132,6 +134,13 @@ Every task runs the same steps:
 
 ### After the video, before any release with team sync
 
+- **Task 10b, the way in.** From making a team to the first shared note, in windows and in the menu bar item. A design with each window's words first, then code on the maintainer's yes. No one outside the project makes a team before it is in:
+  - Approving shows which computer asks, since when and for which invite, before anything is added, and says what is proven (the code) and what the computer only claims (its name).
+  - Copying an invite leaves it open. One not used yet can be copied again until it is used or runs out.
+  - The relay's address and ticket are asked for in one window, so copying one never costs the person the other.
+  - The press on Join also accepts the folders already shared and says where they are kept, as decided on 22 December 2026.
+  - The menu bar item makes and copies an invite, shows who waits for approval and accepts a folder. It says whether this computer is up to date, when it last synced and with whom each folder is shared. The commands stay.
+- **Task 10c, no terminal.** The installed brain runs team sync by itself and comes back after a restart or a crash, on every system a team runs on. Task 19b of the plan of 18 December.
 - **Task 11, removal.** `remove.rs`, `wipe.rs`, receipts; about 600 and 1,500. Holds #350. Release condition: what the docs say of a removed computer's copies is what the code does, with a test.
 - **Task 12, key stores on Windows and Linux.** #367, then #439.
 - **Task 13, owner rules.** `feat/sync-owner-rules-2`, after the five critical findings of its cold read are fixed. Cut the same way when its turn comes.
@@ -143,6 +152,7 @@ Every task runs the same steps:
 - The shared folder on a disk that is not mounted: nothing is deleted for anyone. Task 5, by the emptied folder test.
 - Two saves at once on the two Macs: both texts are kept. Task 5.
 - An invite pasted with spaces or a line break: it works. Task 7b.
+- A person who has never seen a recovery kit saves it and proves they did, with nothing to count. Task 7b.
 - No network while sharing: the person is told, and it finishes later. Task 7b.
 
 ## Second executor
@@ -152,7 +162,7 @@ none
 ## Not Built
 
 - A new, thinner sync: the code exists and passed end to end.
-- The menu bar status and the invite link: they belong to the client path, after Task 14.
+- The invite as a link: it belongs to the client path, after Task 14.
 
 ## Live check
 

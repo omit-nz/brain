@@ -27,8 +27,12 @@ fn an_admin_reads_the_access_list_as_it_stands() {
 #[test]
 fn the_access_list_is_read_by_an_admin_alone() {
     let log = Log::new(FOLDER);
-    log.seed(&[listed(1, Right::Admin), listed(2, Right::Write)]);
-    for n in [2, 9] {
+    log.seed(&[
+        listed(1, Right::Admin),
+        listed(2, Right::Write),
+        listed(3, Right::Read),
+    ]);
+    for n in [2, 3, 9] {
         let then = log.call(n, What::GetAccess, Method::Get, "/access", Vec::new());
         assert_eq!(status(&then), 403);
         assert_eq!(Code::from_bytes(&body(then)).unwrap(), Code::Unlisted);

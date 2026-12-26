@@ -85,8 +85,12 @@ fn a_path_that_is_not_a_route_is_not_found() {
 #[test]
 fn a_folder_log_takes_the_recovery_routes() {
     let folder = FOLDER.hex();
-    let found = at(Method::Post, &folder, "/recovery").unwrap();
-    assert_eq!(found.what, What::PostRecovery);
+    for (method, what) in [
+        (Method::Post, What::PostRecovery),
+        (Method::Get, What::GetRecovery),
+    ] {
+        assert_eq!(at(method, &folder, "/recovery").unwrap().what, what);
+    }
 }
 
 #[test]

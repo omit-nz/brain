@@ -1,6 +1,8 @@
 //! The tables of one log object, and how their values are read and written. Every id is its 32
 //! hex TEXT; keys, hashes and encoded records are BLOBs.
 
+use std::collections::HashMap;
+
 use brain_wire::{Entry, Head, Id, Listed, Right, Wire};
 
 use sha2::{Digest, Sha256};
@@ -70,7 +72,7 @@ pub(crate) fn ensure(db: &dyn Sql) -> Result<()> {
 
 /// Brings an object an older relay made to `TABLES`, in the caller's transaction. The object says
 /// itself what it lacks, since no relay wrote down which one made it. A table whose text differs
-/// is made again with its rows, which is how SQLite changes a constraint.
+/// is made again with its rows, which is how SQLite changes a constraint; an index holds none.
 fn migrate(db: &dyn Sql) -> Result<()> {
     for sql in TABLES {
         let name = sql.split([' ', '(']).nth(2).unwrap_or_default();
@@ -80,11 +82,16 @@ fn migrate(db: &dyn Sql) -> Result<()> {
                 db.exec(sql, &[])?;
             }
             Some(row) if row[0] == Value::Text(sql.into()) => {}
+            Some(_) if sql.starts_with("CREATE INDEX") => {
+                db.exec(&format!("DROP INDEX {name}"), &[])?;
+                db.exec(sql, &[])?;
+            }
             Some(_) => {
                 db.exec(&format!("ALTER TABLE {name} RENAME TO older"), &[])?;
                 db.exec(sql, &[])?;
                 if name == "log" {
-                    // The one column added since the first relay.
+                    // The one column added since the first relay. The next change to `log` must tell
+                    // the two older shapes apart here.
                     let copy = "INSERT INTO log SELECT one, ?, id, epoch, access_version, \
                                 head_seq, head_hash FROM older";
                     db.exec(copy, &[first_org(db)?])?;
@@ -150,6 +157,26 @@ pub(crate) fn read<T: Wire>(value: &Value) -> Result<T> {
 
 pub(crate) fn first(db: &dyn Sql, sql: &str, args: &[Value]) -> Result<Option<Row>> {
     Ok(db.exec(sql, args)?.into_iter().next())
+}
+
+/// The hashes of entries by number, each worked out once: many keys may end at one entry.
+#[derive(Default)]
+pub(crate) struct Hashes(HashMap<u64, [u8; 32]>);
+
+impl Hashes {
+    /// The hash of entry `seq`, which `find` gives the first time.
+    pub(crate) fn at(
+        &mut self,
+        seq: u64,
+        find: impl FnOnce() -> Result<[u8; 32]>,
+    ) -> Result<[u8; 32]> {
+        if let Some(hash) = self.0.get(&seq) {
+            return Ok(*hash);
+        }
+        let hash = find()?;
+        self.0.insert(seq, hash);
+        Ok(hash)
+    }
 }
 
 /// The hash of the entry at `seq`; zeros for none.

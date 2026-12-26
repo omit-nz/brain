@@ -45,6 +45,7 @@ fn root() -> PathBuf {
 /// databases with them, and the relay's tests run on that same SQLite, so only what is deployed is
 /// held to these.
 const BANNED_DEPLOYED: &[&str] = &[
+    "boring-sys",
     "openssl-sys",
     "openssl-src",
     "libsqlite3-sys",
@@ -179,7 +180,9 @@ fn the_default_build_has_no_team_sync() {
     assert_eq!(named(&default, &sync), Vec::<&str>::new());
     assert_eq!(named(&default, &["brain-relay"]), Vec::<&str>::new());
     let on = ["--locked", "-e", "normal,build", "-F", "team-sync"];
-    assert_eq!(named(&tree(&root(), "brain", &on), &sync), sync);
+    let on = tree(&root(), "brain", &on);
+    assert_eq!(named(&on, &sync), sync);
+    assert_eq!(named(&on, &["brain-relay"]), Vec::<&str>::new());
 }
 
 fn rust_files(dir: &Path, out: &mut Vec<(PathBuf, String)>) {

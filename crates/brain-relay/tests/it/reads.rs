@@ -93,9 +93,9 @@ fn a_recover_key_reads_nothing() {
 #[test]
 fn a_blob_is_read_only_through_a_log_that_holds_it() {
     let log = Log::new(FOLDER);
-    log.make(1, &[listed(2, Right::Read)]);
+    log.make(1, &[listed(2, Right::Read), listed(3, Right::Write)]);
     let mut r2 = MemoryBlobs::default();
-    assert_eq!(upload(&log, &mut r2, 1, vec![b"sealed".to_vec()]), 200);
+    assert_eq!(upload(&log, &mut r2, 3, vec![b"sealed".to_vec()]), 200);
     let blob = brain_relay::Blob::new(ORG, b"sealed".to_vec());
     let hash = blob.sha256();
     let Then::GetBlobs(keys) = fetch(&log, 2, vec![hash, [9; 32], hash]) else {
@@ -131,11 +131,17 @@ fn too_many_blobs_or_bytes_are_413() {
     assert_eq!(upload(&log, &mut r2, 1, over), 413);
     assert_eq!(status(&fetch(&log, 1, vec![[0; 32]; 500])), 200);
     assert_eq!(status(&fetch(&log, 1, vec![[0; 32]; 501])), 413);
-    // A body past what any taken request could be is not decoded.
-    let junk = vec![0xff; 2_097_152 + 4 + 2000 + 1];
-    for (what, tail) in [(What::PostBlobs, "/b"), (What::GetBlobs, "/b/get")] {
-        let then = log.call(1, what, Method::Post, tail, junk.clone());
-        assert_eq!(status(&then), 413, "{tail}");
+    // A body past what any taken request could be is not decoded, whatever count it gives.
+    for (what, tail, most) in [
+        (What::PostBlobs, "/b", 2_097_152 + 4 + 2000),
+        (What::GetBlobs, "/b/get", 4 + 32 * 500),
+    ] {
+        for (length, refused) in [(most, 400), (most + 1, 413)] {
+            let mut junk = 1u32.to_be_bytes().to_vec();
+            junk.resize(length, 0);
+            let then = log.call(1, what, Method::Post, tail, junk);
+            assert_eq!(status(&then), refused, "{tail} {length}");
+        }
     }
 }
 

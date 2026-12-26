@@ -1,6 +1,6 @@
 //! A commit: checked whole, then written. The caller's transaction makes the writes one.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use brain_wire::{
     AccessWrite, Commit, Conflicted, Entry, Listed, MOST_BLOB_BYTES, MOST_BLOBS, MOST_ENTRY_BYTES,
@@ -10,7 +10,7 @@ use brain_wire::{
 use super::Then;
 use super::access::{self, live};
 use super::cut;
-use super::store::{self, MOST_INTEGER, State};
+use super::store::{self, Hashes, MOST_INTEGER, State};
 use crate::route::Route;
 use crate::sql::{Result, Sql};
 
@@ -241,20 +241,15 @@ fn judge(
 /// Whether each `Removed` right names the hash of the entry it ends at, held or in this commit,
 /// so a removed key is never told a head no entry has.
 fn ends_match(db: &dyn Sql, write: &AccessWrite, head: u64, entries: &[Entry]) -> Result<bool> {
-    // Many keys may end at one entry, which is hashed once.
-    let mut hashes: HashMap<u64, [u8; 32]> = HashMap::new();
+    let mut hashes = Hashes::default();
     for listed in &write.keys {
         let Right::Removed { until_seq, hash } = listed.right else {
             continue;
         };
-        let held = match hashes.get(&until_seq) {
-            Some(held) => *held,
-            None => match until_seq.checked_sub(head + 1) {
-                Some(n) => entries.get(n as usize).map_or([0; 32], Entry::hash),
-                None => store::hash_at(db, until_seq)?,
-            },
-        };
-        hashes.insert(until_seq, held);
+        let held = hashes.at(until_seq, || match until_seq.checked_sub(head + 1) {
+            Some(n) => Ok(entries.get(n as usize).map_or([0; 32], Entry::hash)),
+            None => store::hash_at(db, until_seq),
+        })?;
         if hash != held {
             return Ok(false);
         }
