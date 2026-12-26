@@ -111,6 +111,7 @@ fn log(id: Id) -> Log {
         key: public(9),
         restore: false,
         version: 1,
+        held: true,
     };
     log.atomically(|db| cut(db, NOW, &order)).unwrap();
     log.atomically(|db| record_blobs(db, &[[8; 32]])).unwrap();
