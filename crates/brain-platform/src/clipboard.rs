@@ -50,8 +50,8 @@ fn end_child(child: &mut Child) {
 }
 
 fn give(within: Duration, program: impl FnOnce() -> (Command, Vec<u8>) + Send + 'static) -> bool {
-    // No time to wait is no time to start one: it could outlive the caller.
-    if within.is_zero() {
+    // No time to wait past the kill is no time to start one: it could outlive the caller.
+    if within <= TO_KILL {
         return false;
     }
     let end = Instant::now() + within.saturating_sub(TO_KILL);
@@ -64,12 +64,11 @@ fn give(within: Duration, program: impl FnOnce() -> (Command, Vec<u8>) + Send + 
 
 fn run(end: Instant, program: impl FnOnce() -> (Command, Vec<u8>)) -> bool {
     let (mut command, bytes) = program();
-    let spawned = command
+    command
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
-    let Ok(mut child) = spawned else {
+        .stderr(Stdio::null());
+    let Some(mut child) = start(end, &mut command) else {
         return false;
     };
     let Some(mut stdin) = child.stdin.take() else {
@@ -97,6 +96,15 @@ fn run(end: Instant, program: impl FnOnce() -> (Command, Vec<u8>)) -> bool {
     }
     end_child(&mut child);
     false
+}
+
+/// The started program, or none once `end` has passed: a late start could still change the
+/// clipboard after the caller was told the text is not on it.
+fn start(end: Instant, command: &mut Command) -> Option<Child> {
+    if Instant::now() >= end {
+        return None;
+    }
+    command.spawn().ok()
 }
 
 /// The program to run and the bytes it reads.
@@ -220,5 +228,27 @@ mod tests {
             (Command::new("no-such-program"), Vec::new())
         }));
         assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn a_wait_no_longer_than_the_kill_starts_nothing() {
+        let chose = Arc::new(AtomicBool::new(false));
+        let seen = Arc::clone(&chose);
+        assert!(!give(TO_KILL, move || {
+            seen.store(true, Ordering::SeqCst);
+            (Command::new("no-such-program"), Vec::new())
+        }));
+        thread::sleep(Duration::from_millis(200));
+        assert!(!chose.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn no_program_is_started_after_the_end() {
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command.arg("--list").stdout(Stdio::null());
+        assert!(start(Instant::now(), &mut command).is_none());
+        let later = Instant::now() + Duration::from_secs(60);
+        let mut child = start(later, &mut command).expect("started");
+        assert!(child.wait().unwrap().success());
     }
 }

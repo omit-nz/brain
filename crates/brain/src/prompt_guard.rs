@@ -34,7 +34,7 @@ pub fn say(prompt: &str, left: Duration) -> Option<String> {
     let next = if clipboard::copy(&found.clean, wait) {
         "The clean text is on your clipboard: clear the box, paste, press Enter."
     } else {
-        "Take it out of the box and send again."
+        "Your clipboard may be empty. Take it out of the box and send again."
     };
     let mut reason = format!(
         "brain stopped this prompt: it held your {}. Nothing was sent. {next}",

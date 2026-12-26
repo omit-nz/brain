@@ -1321,7 +1321,7 @@ fn a_paste_of_long_addresses_is_read_in_one_pass() {
 #[test]
 fn a_large_paste_of_broken_invites_is_read_in_one_pass() {
     let unit = "brain1-00000000-00000000-00000000-00000000-";
-    let text = unit.repeat(200_000 / unit.len());
+    let text = unit.repeat(600_000 / unit.len());
     // The shapes are compiled once, outside what is timed.
     redact("");
     let started = std::time::Instant::now();
@@ -2246,4 +2246,33 @@ fn a_key_header_named_before_key_like_text_takes_the_rest() {
         " and more",
     ]);
     assert_eq!(found(&text).clean, cat(&["the ", GONE]));
+}
+
+/// Limits `docs/limits.md` names: a password shaped as a port and a query is sent, and a spaced
+/// kit closed by punctuation keeps a short last group, or its last line where a blank follows.
+#[test]
+fn a_password_shaped_as_a_port_and_a_named_query_passes() {
+    assert_eq!(
+        redact("postgres://app:2024?x=Vinter@db.example.com/main"),
+        None
+    );
+}
+
+#[test]
+fn a_short_last_group_closed_by_punctuation_stays() {
+    let text = cat(&[
+        "brain-kit1: ",
+        &groups(8).join(" "),
+        "\n",
+        &groups(6).join(" "),
+        " AB\"",
+    ]);
+    assert!(found(&text).clean.ends_with("AB\""));
+}
+
+#[test]
+fn a_blank_after_the_closing_mark_keeps_the_last_line() {
+    let last = cat(&[&groups(6).join(" "), ". "]);
+    let text = cat(&["brain-kit1: ", &groups(8).join(" "), "\n", &last]);
+    assert!(found(&text).clean.ends_with(&last));
 }

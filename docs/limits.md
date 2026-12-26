@@ -34,8 +34,12 @@ What brain does not handle yet, each tied by name to the test that pins it.
 - Codex is not guarded. (`the_codex_door_is_not_guarded`)
 - The check for a pasted secret is a list of the shapes makers write, so a shape made up or bent another way can pass it. (`a_kit_part_dashed_and_part_spaced_is_left_in_part`)
 - A recovery kit typed partly with dashes and partly with spaces, which nothing of brain's writes, can keep its spaced part in the clean text. (`a_kit_part_dashed_and_part_spaced_is_left_in_part`)
-- A recovery kit typed with spaces and small letters keeps its last line when a quote, a bracket or a full stop closes it. (`a_spaced_kit_in_small_letters_keeps_a_closed_last_line`)
+- A recovery kit typed with spaces and small letters keeps its last line when a quote, a bracket, a comma or a full stop closes it. (`a_spaced_kit_in_small_letters_keeps_a_closed_last_line`)
 - A private key's header named in a sentence, with a long run of key like text after it, takes everything from the header on. (`a_key_header_named_before_key_like_text_takes_the_rest`)
+- A password of one to five digits followed by `?name=`, inside an address, is read as a port and a query and is sent. (`a_password_shaped_as_a_port_and_a_named_query_passes`)
+- A recovery kit typed with spaces and closed by punctuation keeps a last group of one to three characters. (`a_short_last_group_closed_by_punctuation_stays`)
+- A recovery kit typed with spaces keeps its last line when a blank follows the mark that closes it. (`a_blank_after_the_closing_mark_keeps_the_last_line`)
+- When the clipboard does not take the clean text in time, what was on it can be gone and the clipboard left empty. (`a_clipboard_that_reads_nothing_did_not_take_the_text`)
 - A hook that runs out of its time says nothing, so a check for a pasted secret that does not finish lets the prompt go. (`a_hook_over_budget_says_nothing`)
 
 Traces, the list of unanswered questions, `capture`, `correct` and room posts do not use this check yet, so a secret handed to one of them can be kept. A kit written with spaced or long dashes, no-break spaces or as a list is not recognised. The guard reads only what is typed or pasted into the prompt box. It does not read files, images, attachments, `@` files, tool output, cloud sessions or a phone, and a scheduled prompt it stops replaces what is on the clipboard. `brain status` knows `~/.claude`, the folder `CLAUDE_CONFIG_DIR` names and the folders of connected callers; a project's own settings can switch the plugin off there without it saying so, as can an organisation's managed settings, which it does not read. Claude Desktop is only detected on macOS. Set-aside and legacy session stores are not scrubbed.

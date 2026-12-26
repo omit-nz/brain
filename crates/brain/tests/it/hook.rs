@@ -805,8 +805,8 @@ fn copied(kinds: &str) -> String {
 
 fn not_copied(kinds: &str) -> String {
     format!(
-        "brain stopped this prompt: it held your {kinds}. Nothing was sent. Take it out of the box \
-         and send again."
+        "brain stopped this prompt: it held your {kinds}. Nothing was sent. Your clipboard may be \
+         empty. Take it out of the box and send again."
     )
 }
 
