@@ -165,6 +165,12 @@ mod tests {
     }
 
     #[test]
+    fn a_store_denied_at_open_stays_denied() {
+        let e = unopened(Error::NoStorageAccess("locked".into()));
+        assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
+    }
+
+    #[test]
     fn feed_and_sync_never_read_each_other() {
         let store: Arc<CredentialStore> = keyring_core::mock::Store::new().unwrap();
         let d = dirs();
