@@ -402,6 +402,7 @@ dependencies = [
  "brain-platform",
  "brain-reflex",
  "brain-report",
+ "brain-work",
  "clap",
  "ed25519-dalek",
  "flate2",
@@ -586,6 +587,20 @@ dependencies = [
  "jiff",
  "rusqlite",
  "worker",
+]
+
+[[package]]
+name = "brain-work"
+version = "0.14.0"
+dependencies = [
+ "anyhow",
+ "brain-index",
+ "brain-platform",
+ "jiff",
+ "rusqlite",
+ "serde_json",
+ "tempfile",
+ "uuid",
 ]
 
 [[package]]

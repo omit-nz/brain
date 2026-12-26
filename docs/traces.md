@@ -56,6 +56,11 @@ files named `transcripts-set-aside-*`. Your clients and hours are in `hours.db`,
 contacts, projects and signs, and the hours counted; delete it and its
 neighbours to remove them.
 
+The work graph ([work.md](work.md)) keeps owners, targets, reasons and every change. To remove it,
+delete `work.db` with its `-wal` and `-shm` neighbours, `work-copies`, `room-scheduled` and any
+`work.db.unreadable-*`, all in the data folder. A `work.db` deleted without `work-copies` comes
+back from them.
+
 Each `new`, `join` or `watch` read of a room writes `room-readers/<hash>.read` in the data folder:
 when the reader last read, the room and the reader's name, so a post addressed to it can tell where
 it reads and whether it is still there. The file stays on your machine and is replaced at the next
