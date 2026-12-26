@@ -631,12 +631,22 @@ fn another_sessions_follows_wake_nothing() {
     follow(&h, "s1", "squads", "lane");
     hold(&h, "squads", "lane", "s1");
     post_in(&h, "squads", "chief", "first");
-    let l = Listener::start(&h, Some("s1"), &[]);
+    // The timed re-reads stamp the mark too, and the first comes a second in.
+    let l = Listener::start(&h, Some("s1"), &[("BRAIN_TEST_REREAD_MS", "60000")]);
     assert!(l.next(BOUND).is_some());
     let read = watch_mark(&h, "squads", "lane").with_extension("read");
     let stamp = || fs::metadata(&read).and_then(|m| m.modified()).unwrap();
-    std::thread::sleep(Duration::from_millis(500));
-    let before = stamp();
+    // macOS tells of the folders made just before the watch, and each such event reads again, a
+    // second apart on a busy host. The stamp is taken once those are over.
+    let mut before = stamp();
+    loop {
+        std::thread::sleep(Duration::from_secs(2));
+        let now = stamp();
+        if now == before {
+            break;
+        }
+        before = now;
+    }
     follows(&h, "s2", json!([]));
     std::thread::sleep(Duration::from_secs(1));
     assert_eq!(stamp(), before, "another session's file made it read again");
