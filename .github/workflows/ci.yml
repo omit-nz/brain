@@ -204,6 +204,9 @@ jobs:
       # The release's signing script, against stub Apple tools; it needs macOS's packaging tools.
       - if: matrix.os == 'macos-15'
         run: bash scripts/sign-macos.test.sh
+      # The Mac setup line runs under macOS's own bash 3.2, which `curl | bash` gets.
+      - if: matrix.os == 'macos-15'
+        run: /bin/bash scripts/setup-mac.test.sh
 
   # The required check "pkg". The macOS test entry builds, installs and checks brain.pkg, so a run asks
   # for one Mac, not two; this reports how the test matrix ended. It runs however the matrix ended, cancelled
@@ -316,6 +319,7 @@ jobs:
       - run: bash scripts/release-notes.test.sh
       - run: bash scripts/release-key.test.sh
       - run: bash scripts/install.test.sh
+      - run: bash scripts/setup-mac.test.sh
       - run: sh scripts/postinstall.test.sh
       - run: bash scripts/fetch-ort.test.sh
       - run: bash scripts/fetch-models.test.sh

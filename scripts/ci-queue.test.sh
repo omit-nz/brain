@@ -116,7 +116,8 @@ for line in '        run: cargo build --locked -p brain' \
   '          grep -q '"'"'added by brain.pkg'"'"' "$HOME/.zprofile"' \
   '          "$HOME/.local/bin/brain" --version' \
   '          test "$("$HOME/.local/bin/brain" install-dir)" = "$HOME/Library/Application Support/nz.omit.brain/bin/brain-current"' \
-  '        run: bash scripts/sign-macos.test.sh'; do
+  '        run: bash scripts/sign-macos.test.sh' \
+  '        run: /bin/bash scripts/setup-mac.test.sh'; do
   grep -qxF "$line" <<<"$built" || { echo "the macOS test entry does not run: $line" >&2; exit 1; }
 done
 # Team sync's tests leave their own brain in target/, so the build comes before the packaging.
@@ -345,6 +346,7 @@ if [ -z "${CI_YML:-}" ]; then
       - run: cargo nextest run -p brain --locked --features team-sync/' \
     "/^      - if: steps.queue.outputs.proved != 'true'\$/{N;/--features team-sync /{h;d;};}; /^        run: bash scripts\/sign-macos.test.sh\$/{p;x;}" \
     '/^          if lsbom /d' \
+    '/^        run: \/bin\/bash scripts\/setup-mac.test.sh$/d' \
     '/^          grep -q .added by brain.pkg. /d' \
     's/^      meet: .*/      meet: false/' \
     's/changed.sh "$BASE" meet/changed.sh "$BASE" pkg/' \
