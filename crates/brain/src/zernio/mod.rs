@@ -272,7 +272,7 @@ pub(crate) fn pull_and_save(
     let (said, changed) = match note::save(&vault.root, rendered, &pulled)? {
         note::Saved::KeptFuller => (
             format!(
-                "{shown}: kept as it was; it holds more numbers than this pull read; to take this \
+                "{shown}: kept as it was; it holds a number this pull did not read; to take this \
                  pull instead, delete the note and pull again"
             ),
             false,

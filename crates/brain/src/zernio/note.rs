@@ -1,9 +1,11 @@
 //! The week's note as text, and when it may replace the one already there. A pull never replaces
-//! a note that holds more numbers than it read, whatever the cause (Zernio still counting, no
-//! data, its quota, a busy or refused answer, a failed read, a post taken down or deleted, an
-//! account gone, another account's key, a metric no longer given): the frontmatter says how many
-//! numbers the note holds, each filled cell counted, so the next pull can tell.
+//! a note that holds a number it did not read, whatever it read elsewhere and whatever the cause
+//! (Zernio still counting, no data, its quota, a busy or refused answer, a failed read, a post
+//! taken down or deleted, an account gone, another account's key, a metric no longer given): the
+//! frontmatter holds a mark for each cell the note holds as a number, one per post, platform,
+//! account and metric, so the next pull can tell.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use brain_note::Split;
@@ -15,7 +17,7 @@ use crate::import::provider::{Outcome, Rendered, id_of, note, write_keeping};
 
 /// How much of a post's text the note shows.
 const EXCERPT: usize = 60;
-/// The frontmatter key that holds how many numbers the rows hold, each filled cell (a 0 among
+/// The frontmatter key that holds the marks of the cells the rows hold as numbers (a 0 among
 /// them, no data not): what the next pull reads back.
 const READ: &str = "numbers_read";
 
@@ -35,7 +37,7 @@ pub(super) struct Parts<'a> {
     pub no_slot: &'a NoSlot,
     pub undated: usize,
     pub cut: &'a Cut,
-    pub read: usize,
+    pub read: &'a BTreeSet<String>,
 }
 
 /// `text` on one line, safe in one table cell, and never read as a link or a tag: a `|` would end
@@ -132,7 +134,12 @@ pub(super) fn refused_line(status: u16) -> String {
 pub(super) fn render(p: &Parts) -> anyhow::Result<String> {
     let label = p.ask.week.label();
     let title = format!("Zernio posts, week {label}");
-    let read = p.read.to_string();
+    let read = p
+        .read
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join(" ");
     // The day search dates the note by: nothing else in it holds one.
     let monday = p.ask.week.monday.to_string();
     let fields = [
@@ -256,23 +263,18 @@ pub(crate) enum Saved {
     /// Handed to the note writer, which says whether it was new, updated, unchanged, kept as the
     /// person changed it or withheld.
     Written(Outcome),
-    /// The note there holds more numbers than this pull read.
+    /// The note there holds a number this pull did not read.
     KeptFuller,
 }
 
-/// Whether `new` may replace a note that reads `old`: only when it read at least as many numbers
-/// as the note says it holds. A row missing from Zernio's answer is not a row brain can count as
-/// unread, so no pull is taken as whole. The writer asks it of the note as it read it, and only of
-/// one nobody has written in.
+/// Whether `new` may replace a note that reads `old`: only when every cell the note holds as a
+/// number is a number in `new` too. A row missing from Zernio's answer is not a row brain can
+/// know to be gone, so no pull is taken as whole. The writer asks it of the note as it read it,
+/// and only of one nobody has written in.
 fn replaces(old: &str, new: &Pulled) -> bool {
     let split = Split::parse(old);
-    let read = split
-        .fm
-        .ok()
-        .flatten()
-        .and_then(|fm| fm.words(READ))
-        .and_then(|n| n.trim().parse::<usize>().ok());
-    read.is_none_or(|n| new.read >= n)
+    let held = split.fm.ok().flatten().and_then(|fm| fm.words(READ));
+    held.is_none_or(|h| h.split_whitespace().all(|mark| new.read.contains(mark)))
 }
 
 /// Writes `rendered`, the note of `pulled`, under `root`, unless it would replace a fuller one.

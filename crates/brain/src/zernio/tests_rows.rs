@@ -173,6 +173,16 @@ fn a_post_with_no_time_on_some_platforms_says_some() {
     assert!(!note_text(&p).contains("Some platforms"));
 }
 
+/// The native list once n1 is deleted in the Instagram app: its id is another's, a week back.
+fn without_n1() -> String {
+    NATIVE_IG
+        .replace(r#""id":"n1""#, r#""id":"n_gone""#)
+        .replace(
+            r#""publishedAt":"2026-12-18T07:15:00.000Z""#,
+            r#""publishedAt":"2026-11-18T07:15:00.000Z""#,
+        )
+}
+
 /// A vault holding the note of a pull that read all four numbers, the note's path and its text.
 fn counted_week() -> (tempfile::TempDir, std::path::PathBuf, String) {
     let vault = tempfile::tempdir().unwrap();
@@ -180,7 +190,7 @@ fn counted_week() -> (tempfile::TempDir, std::path::PathBuf, String) {
         &fake().on("/analytics?postId=p2", 200, P1_NUMBERS),
         &chosen(),
     );
-    assert_eq!(full.read, ALL_READ, "{:?}", full.rows);
+    assert_eq!(full.read.len(), ALL_READ, "{:?}", full.rows);
     assert!(matches!(
         save(vault.path(), &full).unwrap(),
         Saved::Written(_)
@@ -195,20 +205,44 @@ fn a_native_post_deleted_in_the_app_never_loses_its_numbers() {
     let (vault, path, before) = counted_week();
     // Deleted in the Instagram app: Zernio's list of native posts no longer holds it, and every
     // row left is read.
-    let without_n1 = NATIVE_IG
-        .replace(r#""id":"n1""#, r#""id":"n_gone""#)
-        .replace(
-            r#""publishedAt":"2026-12-18T07:15:00.000Z""#,
-            r#""publishedAt":"2026-11-18T07:15:00.000Z""#,
-        );
     let t = fake().on("/analytics?postId=p2", 200, P1_NUMBERS).on_v2(
         "/accounts/acc_ig/external-posts?limit=100",
         200,
-        &without_n1,
+        &without_n1(),
     );
     let p = run(&t, &chosen());
     assert!(p.rows.iter().all(|r| r.post != "n1"), "{:?}", p.rows);
-    assert_eq!(p.read, ALL_READ - 3);
+    assert_eq!(p.read.len(), ALL_READ - 3);
+    assert!(matches!(save(vault.path(), &p).unwrap(), Saved::KeptFuller));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+}
+
+#[test]
+fn a_pull_that_gains_elsewhere_never_drops_a_counted_row() {
+    let vault = tempfile::tempdir().unwrap();
+    // Zernio is still counting p2: the note holds the numbers of p1 and n1.
+    let first = run(&fake(), &chosen());
+    assert!(matches!(
+        save(vault.path(), &first).unwrap(),
+        Saved::Written(_)
+    ));
+    let path = vault.path().join("feeds/zernio/2026-W51.md");
+    let before = std::fs::read_to_string(&path).unwrap();
+    // p2's numbers are in and n1 is deleted: more numbers than the note holds, none of them n1's.
+    let t = fake().on("/analytics?postId=p2", 200, P1_NUMBERS).on_v2(
+        "/accounts/acc_ig/external-posts?limit=100",
+        200,
+        &without_n1(),
+    );
+    let p = run(&t, &chosen());
+    assert!(p.rows.iter().all(|r| r.post != "n1"), "{:?}", p.rows);
+    assert!(
+        p.rows
+            .iter()
+            .any(|r| r.post == "p2" && matches!(r.got, Got::Numbers(_))),
+        "{:?}",
+        p.rows
+    );
     assert!(matches!(save(vault.path(), &p).unwrap(), Saved::KeptFuller));
     assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
 }
@@ -222,7 +256,11 @@ fn another_account_with_fewer_numbers_never_replaces_a_counted_week() {
         .on(PAGE_1, 200, r#"{"posts":[],"pagination":{"pages":1}}"#)
         .on("/analytics?postId=n_dup", 200, N1_NUMBERS);
     let p = run(&t, &chosen());
-    assert!(p.read < ALL_READ && p.read > 0, "{:?}", p.rows);
+    assert!(
+        p.read.len() < ALL_READ && !p.read.is_empty(),
+        "{:?}",
+        p.rows
+    );
     assert!(matches!(save(vault.path(), &p).unwrap(), Saved::KeptFuller));
     assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
 }
@@ -232,7 +270,7 @@ fn a_note_holding_no_numbers_is_replaced_by_any_pull() {
     let vault = tempfile::tempdir().unwrap();
     let refused = fake().on("/analytics?postId=p1", 402, r#"{"error":"no analytics"}"#);
     let first = run(&refused, &chosen());
-    assert_eq!(first.read, 0);
+    assert!(first.read.is_empty(), "{:?}", first.rows);
     assert!(matches!(
         save(vault.path(), &first).unwrap(),
         Saved::Written(_)
@@ -241,7 +279,7 @@ fn a_note_holding_no_numbers_is_replaced_by_any_pull() {
     let before = std::fs::read_to_string(&path).unwrap();
     let quota = r#"{"details":{"quotaExhausted":true,"resetsAt":"2026-12-22T00:00:00Z"}}"#;
     let second = run(&fake().on("/analytics?postId=p1", 429, quota), &chosen());
-    assert_eq!(second.read, 0);
+    assert!(second.read.is_empty(), "{:?}", second.rows);
     assert!(matches!(
         save(vault.path(), &second).unwrap(),
         Saved::Written(_)
@@ -264,7 +302,7 @@ fn a_row_that_lost_a_metric_never_replaces_a_fuller_one() {
         "{:?}",
         p.rows
     );
-    assert_eq!(p.read, ALL_READ - 1);
+    assert_eq!(p.read.len(), ALL_READ - 1);
     assert!(p.lines[0].ends_with("numbers for 4 rows."), "{:?}", p.lines);
     assert!(matches!(save(vault.path(), &p).unwrap(), Saved::KeptFuller));
     assert_eq!(std::fs::read_to_string(&path).unwrap(), before);

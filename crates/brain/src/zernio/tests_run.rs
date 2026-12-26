@@ -105,7 +105,7 @@ fn a_note_kept_as_it_was_is_not_indexed() {
     let ran = home.pull(&fake().on("/analytics?postId=p1", 429, QUOTA));
     assert!(
         ran.said
-            .contains("kept as it was; it holds more numbers than this pull read"),
+            .contains("kept as it was; it holds a number this pull did not read"),
         "{}",
         ran.said
     );
@@ -210,7 +210,7 @@ fn a_note_written_in_is_theirs_however_little_a_pull_read() {
     let ran = home.pull(&fewer());
     assert!(
         ran.said.ends_with(
-            "2026-W51.md: kept as it was; it holds more numbers than this pull read; to take \
+            "2026-W51.md: kept as it was; it holds a number this pull did not read; to take \
              this pull instead, delete the note and pull again\n"
         ),
         "{}",
@@ -240,7 +240,7 @@ fn a_file_brain_did_not_write_is_left_as_it_is() {
         "{}",
         ran.said
     );
-    assert!(!ran.said.contains("more numbers"), "{}", ran.said);
+    assert!(!ran.said.contains("kept as it was"), "{}", ran.said);
     assert_eq!(std::fs::read_to_string(home.note()).unwrap(), own);
     assert!(ran.indexed.is_empty());
 }
@@ -264,7 +264,7 @@ fn a_note_that_looks_like_a_secret_is_not_written_or_indexed() {
 
 #[test]
 fn unticking_an_account_keeps_the_counted_note() {
-    // Fewer accounts read fewer numbers: brain cannot tell that from numbers lost, so the
+    // An account unticked is not read: brain cannot tell that from numbers lost, so the
     // counted note stays, and the way to take the new pull is said.
     let home = Home::new(true);
     home.pull(&full()).result.unwrap();
@@ -276,7 +276,7 @@ fn unticking_an_account_keeps_the_counted_note() {
     let ran = home.pull(&full());
     assert!(
         ran.said.contains(
-            "2026-W51.md: kept as it was; it holds more numbers than this pull read; to take \
+            "2026-W51.md: kept as it was; it holds a number this pull did not read; to take \
              this pull instead, delete the note and pull again"
         ),
         "{}",
