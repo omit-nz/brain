@@ -1,6 +1,7 @@
 #!/bin/sh
 # queue-proved.sh <sha> <job>: prints true when the merge queue's own ci run of <sha> passed <job>, so a
 # push of that commit to main need not test it again. Prints false otherwise, and when it cannot tell.
+# test (ubuntu-24.04) stands for every Linux job behind it, and each of them must have passed.
 # Only the queue makes a merge_group run, on a branch only it writes, so no pull request can pose as one.
 set -uf
 SHA=${1-} JOB=${2-} GITHUB_REPOSITORY=${GITHUB_REPOSITORY-}
@@ -16,6 +17,13 @@ if [ "${#SHA}" != 40 ] || [ -z "$JOB" ] || [ -z "$GITHUB_REPOSITORY" ]; then
   echo false
   exit 0
 fi
+# That check only waits and is not asked: it fails beside a shard that never got a runner, which is no
+# failure, and it says nothing of lint. brain-repo-rules holds this list to ci.yml's jobs and shards.
+[ "$JOB" != 'test (ubuntu-24.04)' ] || JOB='lint (ubuntu-24.04)
+linux-build
+linux-shard (1)
+linux-shard (2)
+linux-shard (3)'
 # The filters read these from the environment, so no value is ever read as part of a filter.
 export SHA JOB GITHUB_REPOSITORY
 repo=repos/$GITHUB_REPOSITORY
@@ -35,10 +43,10 @@ for run in $runs; do
   # Such an attempt has no runner's name and an empty list of steps. One with either counts.
   # shellcheck disable=SC2016
   said=$(gh api "$repo/actions/runs/$run/jobs?filter=all&per_page=100" \
-    -q '.total_count == (.jobs | length) and ([.jobs[] | select(.name == $ENV.JOB)
+    -q '.total_count == (.jobs | length) and (.jobs as $ran | all($ENV.JOB | split("\n")[]; . as $job | [$ran[] | select(.name == $job)
       | select(((.conclusion == "cancelled" or .conclusion == "failure") and (.runner_name // "") == ""
         and .steps == []) | not)
-      | .conclusion] | length > 0 and all(. == "success"))') || said=''
+      | .conclusion] | length > 0 and all(. == "success")))') || said=''
   [ "$said" = true ] || { answer=false; break; }
   answer=true
 done

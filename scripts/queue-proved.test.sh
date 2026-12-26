@@ -40,11 +40,15 @@ run() {
     head_repository: {full_name: "o/r"}} | '"$2"
 }
 runs() { printf '%s\n' "$@" | jq -s '{total_count: length, workflow_runs: .}' >"$work/runs.json"; }
+# jobs <macOS conclusion> <Linux conclusion>: one attempt, with every Linux job ending alike.
 jobs() {
   jq -n --arg mac "$1" --arg linux "$2" '{jobs: [{name: "test (macos-15)", conclusion: $mac},
-    {name: "test (ubuntu-24.04)", conclusion: $linux}, {name: "meet", conclusion: "failure"}]}
-    | .jobs[].runner_name = "r" | .total_count = 3'
+    ({name: ("lint (ubuntu-24.04)", "linux-build", "linux-shard (\(1, 2, 3))", "test (ubuntu-24.04)"),
+      conclusion: $linux}), {name: "meet", conclusion: "failure"}]}
+    | .jobs[] |= (.runner_name = "r" | .steps = [{name: "Set up job"}]) | .total_count = (.jobs | length)'
 }
+# linux <jq edit>: a queue run whose Linux jobs all passed, its list of jobs changed by the edit.
+linux() { jobs failure success | jq ".jobs |= ($1) | .total_count = (.jobs | length)" >"$work/jobs.json"; }
 # attempts <conclusion:runner[:steps]>...: every attempt at the macOS job, a runner left empty if it never got
 # one, and null with no colon either. An attempt ran a step if it had a runner or its steps are named.
 attempts() {
@@ -127,6 +131,31 @@ attempts success:r
 jq '.jobs += [.jobs[0] | .conclusion = null | .runner_name = ""] | .total_count = 2' "$work/jobs.json" >"$work/more"
 mv "$work/more" "$work/jobs.json"
 check "a pass beside an attempt still waiting" false
+# test (ubuntu-24.04) only waits: the jobs behind it say whether Linux passed.
+linux .
+check "every Linux job passed" true "test (ubuntu-24.04)"
+for job in "lint (ubuntu-24.04)" linux-build "linux-shard (1)" "linux-shard (2)" "linux-shard (3)"; do
+  for conclusion in failure cancelled skipped neutral; do
+    linux "map(if .name == \"$job\" then .conclusion = \"$conclusion\" else . end)"
+    check "$job was $conclusion, beside a check that passed" false "test (ubuntu-24.04)"
+  done
+  linux "map(select(.name != \"$job\"))"
+  check "$job is not in the run" false "test (ubuntu-24.04)"
+  linux "map(if .name == \"$job\" then .conclusion = null else . end)"
+  check "$job has not finished" false "test (ubuntu-24.04)"
+  linux "map(if .name == \"$job\" then ., .conclusion = \"failure\" else . end)"
+  check "$job failed once and passed on a rerun" false "test (ubuntu-24.04)"
+  linux "map(if .name == \"$job\" then .conclusion = \"cancelled\" | .runner_name = \"\" | .steps = [] else . end)"
+  check "$job never got a runner" false "test (ubuntu-24.04)"
+  linux "map(if .name == \"$job\" then ., (.conclusion = \"cancelled\" | .runner_name = \"\" | .steps = []) else . end)"
+  check "$job lost its runner and passed on a rerun" true "test (ubuntu-24.04)"
+done
+linux 'map(select(.name | startswith("linux-shard") | not)) + [{name: "linux-shard", conclusion: "skipped", steps: []}]'
+check "the shards were skipped before there were three" false "test (ubuntu-24.04)"
+linux '. + [{name: "test (ubuntu-24.04)", conclusion: "failure", runner_name: "r", steps: [{name: "Every Linux shard passed"}]}]'
+check "the waiting check failed with a shard that lost its runner, and all passed on a rerun" true "test (ubuntu-24.04)"
+linux 'map(select(.name == "test (ubuntu-24.04)"))'
+check "the waiting check alone" false "test (ubuntu-24.04)"
 jobs success success | jq '.total_count = 101' >"$work/jobs.json"
 check "more jobs than one page holds" false
 jobs success success >"$work/jobs.json"
