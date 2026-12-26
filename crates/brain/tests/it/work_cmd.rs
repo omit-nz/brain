@@ -583,6 +583,102 @@ fn an_agents_close_of_a_decision_reads_not_answered_by_you() {
     assert!(open.contains(&node) && open.contains(said), "{open}");
 }
 
+/// Dropping the decision leaves the step blocked, with no move out of `blocked` to judge by.
+#[test]
+fn an_agents_drop_of_a_decision_reads_not_answered_by_you() {
+    let h = home();
+    let (_, decision) = waiting_on_decision(&h, "ana");
+    change(&h, "drop", &decision, &[]);
+    let shown = work(&h, &["show", &decision]);
+    let said = "closed by an agent, not answered by you";
+    assert!(shown.contains(said), "{shown}");
+}
+
+/// `unblock` takes the edge away, and the question was asked all the same.
+#[test]
+fn a_decision_closed_after_the_unblock_reads_not_answered_by_you() {
+    let h = home();
+    let (node, decision) = waiting_on_decision(&h, "ana");
+    change(&h, "unblock", &node, &[]);
+    change(&h, "done", &decision, &[]);
+    let shown = work(&h, &["show", &decision]);
+    let said = "closed by an agent, not answered by you";
+    assert!(shown.contains(said), "{shown}");
+}
+
+#[test]
+fn a_dependency_is_not_a_decision_for_a_later_decision_on_the_same_step() {
+    let h = home();
+    let paper = step(&h, "order the paper", "sam");
+    let node = step(&h, "print the menu", "sam");
+    change(&h, "link", &paper, &["--blocks", &node]);
+    change(&h, "done", &paper, &[]);
+    change(&h, "start", &node, &[]);
+    let asked = step(&h, "which paper", "ana");
+    let rest = [
+        "--class",
+        "owner_decision",
+        "--by",
+        &asked,
+        "--follow-up",
+        SOON,
+        "--follow-up-room",
+        "review",
+    ];
+    change(&h, "block", &node, &rest);
+    change(&h, "done", &asked, &[]);
+    let shown = work(&h, &["show", &paper]);
+    assert!(!shown.contains("not answered by you"), "{shown}");
+}
+
+/// A block taken back never asked anyone.
+#[test]
+fn a_decision_whose_block_was_undone_is_not_one() {
+    let h = home();
+    let decision = step(&h, "which paper", "ana");
+    let node = step(&h, "print the menu", "sam");
+    change(&h, "start", &node, &[]);
+    let rest = [
+        "--class",
+        "owner_decision",
+        "--by",
+        &decision,
+        "--follow-up",
+        SOON,
+        "--follow-up-room",
+        "review",
+    ];
+    let wrote = change(&h, "block", &node, &rest);
+    work(&h, &["undo", &wrote.batch]);
+    change(&h, "done", &decision, &[]);
+    let shown = work(&h, &["show", &decision]);
+    assert!(!shown.contains("not answered by you"), "{shown}");
+}
+
+#[test]
+fn a_cancelled_follow_up_reads_as_not_scheduled() {
+    let h = home();
+    let (node, _) = blocked(&h, "print the menu", "sam", SOON);
+    let id = held_id(&h);
+    h.run(&["room", "cancel", &format!("{id}.json")]);
+    let shown = work(&h, &["show", &node]);
+    assert!(shown.contains("follow-up not scheduled"), "{shown}");
+}
+
+/// The page that says how to remove everything names each place the graph is kept.
+#[test]
+fn the_removal_list_names_every_store_of_the_graph() {
+    let page = include_str!("../../../../docs/traces.md");
+    for name in [
+        "`work.db`",
+        "`work-copies`",
+        "`room-scheduled`",
+        "`work.db.unreadable-*`",
+    ] {
+        assert!(page.contains(name), "{name}");
+    }
+}
+
 #[test]
 fn a_session_cannot_undo_another_sessions_batch() {
     let h = home();

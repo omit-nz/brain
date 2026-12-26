@@ -141,5 +141,6 @@ release, closes it as an agent does.
 ## Undo
 
 An agent undoes only its own session's changes, and one with no session undoes none. An undo is not
-itself undone. Once a blocker has been written again (`await`, `lock`, `link`) the `block` can no
+itself undone, and undoing a `block`, `drop` or `release` does not bring back an `await` the change
+removed: `await` again. Once a blocker has been written again (`await`, `lock`, `link`) the `block` can no
 longer be undone, and `unblock` is the way out.

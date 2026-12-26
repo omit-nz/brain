@@ -1520,6 +1520,7 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
         }
         RoomAction::Cancel { id } => {
             scheduled::cancel(&dirs.data, &config.vault, id)?;
+            work_cmd::unask(&dirs.data, id.strip_suffix(".json").unwrap_or(id));
             println!("cancelled {}", terminal(id));
             return Ok(());
         }

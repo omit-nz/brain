@@ -13,7 +13,7 @@ use brain_work::open::{
     NodeView, OpenNode, UNANSWERED, asked_by, closed_by, open_for, show, unanswered,
 };
 use brain_work::verbs::{self, Blocker, Claim, FollowUp, Followup, Outcome};
-use brain_work::{Work, set_follow_up_post};
+use brain_work::{Work, drop_follow_up_post, set_follow_up_post};
 use clap::{ArgGroup, Args, Subcommand};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
@@ -188,6 +188,20 @@ pub(crate) fn still_asks(data: &Path, post: &str) -> bool {
     Work::open_in(data, Box::new(Guard::default()))
         .and_then(|work| Ok(asked_by(work.conn(), post)?))
         .unwrap_or(true)
+}
+
+/// Tells the node that held `post`, just cancelled by hand, that nothing will ask now.
+pub(crate) fn unask(data: &Path, post: &str) {
+    if !data.join(brain_work::FILE).exists() {
+        return;
+    }
+    let told = Work::open_in(data, Box::new(Guard::default()))
+        .and_then(|work| Ok(drop_follow_up_post(&work, post)?));
+    if let Err(why) = told {
+        warn(&format!(
+            "the work graph still says {post} is held: {why:#}"
+        ));
+    }
 }
 
 /// Whether a person is at this process's terminal: stdin and stdout both. A test types into a pipe
