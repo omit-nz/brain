@@ -4,7 +4,9 @@
 # one for longer, so a rerun beside another run is dropped again. One job that says anything else, or
 # nothing, leaves its run alone, so a real failure is never rerun. Two reruns of a lost runner at most
 # (an attempt where any job ended another way is not counted), only of its branch's newest run, only
-# while its pull request is open, and only of a run made in the last day.
+# while its pull request is open, and only of a run made in the last day. A push run on main has no such
+# limit of two: nobody is there to run it again, and main stays red with no fault in the code. It ends
+# with the day, or with the next push.
 # Every finished ci or release run asks again. The token has 1,000 calls an hour, shared with
 # release.yml, so a held Mac ends the ask before anything else is read.
 set -eu
@@ -115,7 +117,7 @@ while read -r run attempt event branch from _; do
   unacquired "$run" || lost=$?
   [ "$lost" != 2 ] || { echo "run $run cannot be read"; failed=1; }
   [ "$lost" = 0 ] || continue
-  if [ "$attempt" -ge 3 ]; then
+  if [ "$attempt" -ge 3 ] && [ "$event $from $branch" != "push $GITHUB_REPOSITORY main" ]; then
     may=0
     may_rerun "$run" || may=$?
     [ "$may" != 2 ] || { echo "run $run's earlier attempts cannot be read"; failed=1; }

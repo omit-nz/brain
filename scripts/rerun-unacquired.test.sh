@@ -1,7 +1,7 @@
 #!/bin/sh
 # Drives rerun-unacquired.sh against a stand-in gh that answers from JSON through the script's own -q
 # filters: a run is rerun only when every job that is not green never got a runner, only while it is
-# its branch's newest, only twice, and only while no other run holds or waits for a Mac.
+# its branch's newest, only twice but on main, and only while no other run holds or waits for a Mac.
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -198,6 +198,28 @@ history 77 1:1 1:4 2:1 3:1
 reruns "an attempt that lost a runner and was then cancelled spends no rerun" 77
 history 77 1:6 2:6 3:6
 reruns "a lost job spends a rerun however it is concluded" none
+history 77 1:1 2:1 3:1 4:1 5:1 6:1
+listed "$(ci_run 77 completed failure 6 main o/r push)"
+reruns "a push run on main has no limit of two" 77
+listed "$(ci_run 77 completed failure 6 main o/r push 86000)"
+reruns "a push run on main late in its day" 77
+listed "$(ci_run 77 completed failure 6 main o/r push 90000)"
+reruns "a push run on main made over a day ago" none
+listed "$(ci_run 90 completed success 1 main o/r push)" "$(ci_run 77 completed failure 6 main o/r push)"
+reruns "a push run on main behind a newer push" none
+jobs 77 1 3
+listed "$(ci_run 77 completed failure 6 main o/r push)"
+reruns "a real failure on main beside a lost job" none
+jobs 77 3
+reruns "a real failure on main" none
+jobs 77 1 4
+reruns "a push run on main that someone cancelled" none
+jobs 77 1 2
+for other in "main o/r pull_request" "main fork/r pull_request" "release o/r push" "main fork/r push"; do
+  # shellcheck disable=SC2086  # branch, repository and event
+  listed "$(ci_run 77 completed failure 6 $other)"
+  reruns "the limit of two holds for $other" none
+done
 listed "$(ci_run 77 completed failure 4)"
 history 77 1:4 2:1 3:1 4:1
 reruns "a cancelled attempt does not hide the losses beside it" none
