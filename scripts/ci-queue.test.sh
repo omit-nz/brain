@@ -85,6 +85,21 @@ if section jobs pkg | grep -vxF "$pkg_if" | grep -E "^ {4,}(- )?[\"']?if[\"']? *
   echo "a pkg step has a condition: pkg would pass the queue without asking how the tests ended" >&2
   exit 1
 fi
+# A pull request's run checks out its merge commit, so the first parent is the base it was merged into. The event's
+# base.sha stays where it was while main moves, and main's own changes would then count as the pull request's.
+# shellcheck disable=SC2016
+base_line="          BASE: \${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.merge_group.base_sha || github.event.before }}"
+grep -qxF "$base_line" <<<"$(section jobs changes)" \
+  || { echo "the changes job does not diff a pull request against HEAD^1" >&2; exit 1; }
+# HEAD^1 is in the checkout only with its history: without it the diff cannot be made.
+grep -qxF '          fetch-depth: 0' <<<"$(section jobs changes)" \
+  || { echo "the changes job does not fetch the history HEAD^1 is in" >&2; exit 1; }
+
+if grep -qE "(^|[ {,])[\"']?ref[\"']? *:" <<<"$(section jobs changes)"; then
+  echo "the changes job checks out a ref of its own: HEAD^1 would not be the base" >&2
+  exit 1
+fi
+
 # shellcheck disable=SC2016
 for line in '    needs: test' '    runs-on: ubuntu-24.04' '      - run: test "${{ needs.test.result }}" = success'; do
   grep -qxF "$line" <<<"$(section jobs pkg)" || { echo "pkg does not report the test matrix: $line" >&2; exit 1; }
@@ -204,6 +219,10 @@ if [ -z "${CI_YML:-}" ]; then
     '/^          grep -q .added by brain.pkg. /d' \
     's/^      meet: .*/      meet: false/' \
     's/changed.sh "$BASE" meet/changed.sh "$BASE" pkg/' \
+    "s/github.event_name == 'pull_request' \&\& 'HEAD^1'/github.event.pull_request.base.sha/" \
+    '/^  changes:$/,/fetch-depth: 0/s/^          fetch-depth: 0$/&\
+          ref: ${{ github.event.pull_request.head.sha }}/' \
+    '/^  changes:$/,/^  meet:$/{/fetch-depth: 0/d;}' \
     's/, ready_for_review\]/]/' \
     '/^        exclude: /d' \
     's/{"os":"macos-15"},//' \
