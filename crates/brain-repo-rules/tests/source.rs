@@ -1156,9 +1156,10 @@ const HTTP_CLIENTS: [&str; 9] = [
 /// feature of the crate's own, is a server only (`brain remote`'s), so it is not a client. Under
 /// another name it is one: `hyper_clients` would not read what it reaches.
 fn http_clients(workspace: &toml::Table, manifests: &[(String, toml::Table)]) -> Vec<String> {
-    /// Whether the feature `asked` of hyper or hyper-util turns a client on: `full` does too.
+    /// Whether the feature `asked` of hyper or hyper-util can turn a client on: `full` does, and
+    /// `default` may come to.
     fn client(asked: &str) -> bool {
-        asked.contains("client") || asked == "full"
+        asked.contains("client") || asked == "full" || asked == "default"
     }
     fn listed(
         workspace: &toml::Table,
@@ -1261,6 +1262,14 @@ fn only_brain_lists_an_http_client() {
     let elsewhere = [manifest("brain-hours", servers)];
     assert_eq!(http_clients(&workspace, &elsewhere).len(), 3);
     for package in ["hyper", "hyper-util"] {
+        // A default feature is whatever a later release puts in it.
+        let by_default = format!(
+            "[dependencies]\n{package} = {{ version = \"1\", default-features = false, features = [\"default\"] }}"
+        );
+        assert_eq!(
+            http_clients(&workspace, &[manifest("brain", &by_default)]),
+            [format!("brain: lists the HTTP client {package}")],
+        );
         // Under another name its client side would pass the scan of the sources.
         let renamed = format!(
             "[dependencies]\nweb = {{ package = \"{package}\", version = \"1\", default-features = false, features = [\"server\"] }}"

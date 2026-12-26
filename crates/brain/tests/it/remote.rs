@@ -447,6 +447,15 @@ fn a_body_past_the_cap_is_refused() {
     assert_eq!(r.status(), 404, "a body at the cap is read");
 }
 
+#[test]
+fn a_body_declared_past_the_cap_is_refused_before_it_is_read() {
+    let h = gardened();
+    let s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
+    let head = "POST /register HTTP/1.1\r\nhost: 127.0.0.1\r\ncontent-length: 1000000\r\nexpect: 100-continue\r\n\r\n";
+    let back = s.raw(head, Duration::from_secs(5));
+    assert!(back.starts_with("HTTP/1.1 413"), "{back}");
+}
+
 /// Out of file descriptors, a connection cannot be taken: that is said, and the server goes on
 /// to answer once they are back.
 #[cfg(target_os = "linux")]

@@ -23,7 +23,7 @@ use brain_platform::dirs::Dirs;
 use brain_platform::fs::{Lock, Privacy, write_atomic};
 use http_body_util::combinators::BoxBody;
 use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
-use hyper::body::{Bytes, Incoming};
+use hyper::body::{Body as _, Bytes, Incoming};
 use hyper::header::{self, HeaderValue};
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
@@ -201,14 +201,11 @@ fn only<B>(req: &Request<B>, name: header::HeaderName) -> Option<Option<&str>> {
     }
 }
 
-fn reply(status: StatusCode, content_type: &str, body: impl Into<Bytes>) -> Response<Body> {
+fn reply(status: StatusCode, content_type: &'static str, body: impl Into<Bytes>) -> Response<Body> {
     let mut r = Response::new(Full::new(body.into()).boxed());
     *r.status_mut() = status;
     let h = r.headers_mut();
-    h.insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_str(content_type).expect("a content type"),
-    );
+    h.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     h.insert(
         "x-content-type-options",
@@ -244,11 +241,14 @@ fn closing(status: StatusCode, said: &'static str) -> Response<Body> {
 /// A request's whole body: at most `most` bytes, all of it within `read_time`. A refusal is its
 /// status and what it says, for `closing`.
 async fn read(body: Incoming, most: usize) -> Result<Bytes, (StatusCode, &'static str)> {
+    const TOO_LARGE: (StatusCode, &str) = (StatusCode::PAYLOAD_TOO_LARGE, "request too large");
+    // A length declared past the cap is refused before a byte of it is asked for.
+    if body.size_hint().lower() > most as u64 {
+        return Err(TOO_LARGE);
+    }
     match tokio::time::timeout(read_time(), Limited::new(body, most).collect()).await {
         Ok(Ok(body)) => Ok(body.to_bytes()),
-        Ok(Err(e)) if e.is::<LengthLimitError>() => {
-            Err((StatusCode::PAYLOAD_TOO_LARGE, "request too large"))
-        }
+        Ok(Err(e)) if e.is::<LengthLimitError>() => Err(TOO_LARGE),
         Ok(Err(_)) => Err((StatusCode::BAD_REQUEST, "the request was cut off")),
         Err(_) => Err((
             StatusCode::REQUEST_TIMEOUT,
