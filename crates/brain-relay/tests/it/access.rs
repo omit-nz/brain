@@ -1,6 +1,6 @@
 //! Who is answered: a signed request by a listed key, once.
 
-use brain_relay::What;
+use brain_relay::{Route, What, handle};
 use brain_wire::{AccessState, Code, Listed, Method, Right, SIGNATURE_HEADER, Wire};
 
 use crate::support::{FOLDER, Log, NOW, ORG, body, listed, public, status};
@@ -101,8 +101,8 @@ fn a_refused_request_leaves_no_table() {
     unsigned.headers.clear();
     assert_eq!(status(&log.serve(What::GetAccess, &unsigned).unwrap()), 401);
     let key = public(1);
-    log.atomically(|db| brain_relay::is_admin(db, NOW, &key))
-        .unwrap();
+    let admin = log.atomically(|db| brain_relay::is_admin(db, NOW, &key));
+    assert!(!admin.unwrap());
     assert_eq!(log.count("sqlite_master"), 0);
 }
 
@@ -130,6 +130,62 @@ fn a_request_is_judged_only_as_what_its_path_names() {
     log.seed(&[listed(1, Right::Admin)]);
     let req = log.request(1, Method::Get, "/access", Vec::new());
     assert_eq!(status(&log.serve(What::GetRecovery, &req).unwrap()), 404);
+    let named = brain_relay::route(&req).unwrap();
+    let elsewhere = brain_wire::Id([8; 16]);
+    for (route, code) in [
+        (
+            Route {
+                org: elsewhere,
+                ..named
+            },
+            404,
+        ),
+        (
+            Route {
+                log: elsewhere,
+                ..named
+            },
+            404,
+        ),
+        (named, 200),
+    ] {
+        let then = log.atomically(|db| handle(db, NOW, &route, &req, true));
+        assert_eq!(status(&then.unwrap()), code, "{route:?}");
+    }
+}
+
+#[test]
+fn an_object_answers_only_for_the_log_it_holds() {
+    let mut log = Log::new(FOLDER);
+    log.make(1, &[]);
+    let before = log.rows();
+    log.id = ORG;
+    assert_eq!(ask(&log, 1), 404);
+    let first = log.entries(1, 1, 1);
+    let list = brain_wire::AccessWrite {
+        replaces: 1,
+        epoch: 1,
+        keys: vec![listed(1, Right::Admin)],
+    };
+    assert_eq!(log.commit(1, first, Some(list)), 404);
+    assert_eq!(log.rows(), before);
+    log.id = FOLDER;
+    assert_eq!(ask(&log, 1), 200);
+    let other = [brain_wire::Id([8; 16]).hex()];
+    log.conn.execute("UPDATE log SET org = ?1", other).unwrap();
+    assert_eq!(ask(&log, 1), 404);
+}
+
+#[test]
+fn an_unsigned_request_does_not_bring_an_older_object_up_to_date() {
+    let log = Log::new(FOLDER);
+    log.seed(&[listed(1, Right::Admin)]);
+    log.conn.execute("DROP TABLE joins", []).unwrap();
+    let before = log.count("sqlite_master");
+    let mut unsigned = log.request(1, Method::Get, "/access", Vec::new());
+    unsigned.headers.clear();
+    assert_eq!(status(&log.serve(What::GetAccess, &unsigned).unwrap()), 401);
+    assert_eq!(log.count("sqlite_master"), before);
 }
 
 #[test]

@@ -5,12 +5,12 @@ use brain_wire::{MOST_RECEIPT_BYTES, Method, ReceiptBody, Receipts, Right, Wire}
 
 use crate::support::{FOLDER, Log, NOW, body, listed, public, status, write};
 
-fn post(log: &Log, n: u8, sealed: Vec<u8>) -> u16 {
+pub fn post(log: &Log, n: u8, sealed: Vec<u8>) -> u16 {
     let receipt = ReceiptBody { sealed }.to_bytes();
     status(&log.call(n, What::PostRemoved, Method::Post, "/removed", receipt))
 }
 
-fn receipts(log: &Log, n: u8) -> Receipts {
+pub fn receipts(log: &Log, n: u8) -> Receipts {
     let then = log.call(n, What::GetRemoved, Method::Get, "/removed", Vec::new());
     Receipts::from_bytes(&body(then)).unwrap()
 }

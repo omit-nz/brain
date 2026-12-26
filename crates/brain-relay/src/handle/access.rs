@@ -41,8 +41,9 @@ impl Signed {
     }
 }
 
-/// Checks the request's signature, before storage is touched, and its nonce. The inner `Err` is
-/// the refusal to reply.
+/// Checks the request's signature, before storage is touched, that it is for the log this object
+/// holds, so that nothing is written over another's, and its nonce. The inner `Err` is the refusal
+/// to reply.
 pub(crate) fn signed(
     db: &dyn Sql,
     now_ms: u64,
@@ -52,6 +53,13 @@ pub(crate) fn signed(
         Ok(signed) => signed,
         Err(refused) => return Ok(Err(refused)),
     };
+    let route = match crate::route::route(req) {
+        Ok(route) => route,
+        Err(refused) => return Ok(Err(refused)),
+    };
+    if store::ids(db)?.is_some_and(|held| held != (route.org, route.log)) {
+        return Ok(Err(Refused::NotFound));
+    }
     let sql = "SELECT 1 FROM nonces WHERE nonce = ? AND at >= ?";
     let oldest = now_ms.saturating_sub(2 * FRESH_MS);
     let args = [store::blob(&nonce), store::int(oldest)];
@@ -131,8 +139,9 @@ pub fn prove(challenge: [u8; 32], proof: &Prove) -> Option<[u8; 32]> {
 }
 
 /// The logs that list a proven key and where each one's head is: all the socket is told. Asked of
-/// the team object. A recovery key reads none of them and is told which there are to recover. A key removed from the team is told the team log's head up to its removal and
-/// nothing of any other log; one removed from a folder, that folder's head up to there.
+/// the team object. A recovery key reads none of them and is told which there are to recover. A
+/// key removed from the team is told the team log's head up to its removal and nothing of any
+/// other log; one removed from a folder, that folder's head up to there.
 pub fn visible(db: &dyn Sql, now_ms: u64, proven: [u8; 32]) -> Result<Vec<(Id, Head)>> {
     let Some((_, team)) = store::ids(db)? else {
         return Ok(Vec::new());

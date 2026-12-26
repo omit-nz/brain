@@ -3,6 +3,7 @@
 use brain_relay::{Sql, What, acked, cut, pending, prove, take_report, visible};
 use brain_wire::{Cut, Head, Id, Listed, Method, Page, Prove, Report, Right, Want, Wire};
 
+use crate::receipts::{post, receipts};
 use crate::support::{FOLDER, Log, NOW, ORG, body, key, listed, public, status, write};
 
 /// The team object and one folder log. Key 1 owns both, 2 is a member of both and 3 is the kit.
@@ -32,7 +33,9 @@ impl Team {
                 } else {
                     assert_eq!(dest, FOLDER);
                     let order = Cut::from_bytes(&body).unwrap();
-                    self.folder.atomically(|db| cut(db, NOW, &order)).unwrap();
+                    self.folder
+                        .atomically(|db| cut(db, self.folder.now, &order))
+                        .unwrap();
                 }
                 from.atomically(|db| acked(db, id)).unwrap();
             }
@@ -139,6 +142,9 @@ fn a_key_removed_from_a_folder_is_told_its_head_up_to_its_last_entry() {
 fn one_team_removal_cuts_every_log_that_lists_the_key() {
     let all = Team::new();
     all.remove();
+    // Not before the folder has taken it.
+    assert_eq!(writes(&all.folder, 2), 200);
+    assert_eq!(reads(&all.folder, 2), Ok(2));
     all.deliver();
     assert_eq!(writes(&all.folder, 2), 403);
     assert_eq!(writes(&all.team, 2), 403);
@@ -213,6 +219,8 @@ fn a_stale_access_write_does_not_bring_a_cut_key_back() {
         200
     );
     assert_eq!(writes(&all.folder, 2), 403);
+    let is_admin = |db: &dyn Sql| brain_relay::is_admin(db, NOW, &public(2));
+    assert!(!all.folder.atomically(is_admin).unwrap());
     let without = [listed(1, Right::Admin)];
     assert_eq!(
         all.folder
@@ -220,33 +228,25 @@ fn a_stale_access_write_does_not_bring_a_cut_key_back() {
         200
     );
     assert_eq!(writes(&all.folder, 2), 403);
-    assert!(
-        !all.folder
-            .atomically(|db| brain_relay::is_admin(db, NOW, &public(2)))
-            .unwrap()
-    );
 }
 
 #[test]
-fn a_log_reported_after_the_removal_is_cut_too() {
+fn a_folder_made_after_a_removal_is_open_to_the_computer_until_it_takes_the_cut() {
     let all = Team::new();
-    let keys = [listed(1, Right::Admin)];
-    assert_eq!(
-        all.folder.commit(1, Vec::new(), Some(write(1, 1, &keys))),
-        200
-    );
-    all.deliver();
     all.remove();
     all.deliver();
-    let again = [listed(1, Right::Admin), listed(2, Right::Write)];
-    assert_eq!(
-        all.folder.commit(1, Vec::new(), Some(write(2, 1, &again))),
-        200
-    );
-    all.deliver();
-    all.deliver();
-    assert_eq!(writes(&all.folder, 2), 403);
-    assert!(owed(&all.team).is_empty());
+    let later = Log::new(Id([7; 16]));
+    later.make(1, &[listed(2, Right::Write)]);
+    assert_eq!(writes(&later, 2), 200);
+    assert_eq!(reads(&later, 2), Ok(2));
+    let report = Report::from_bytes(&owed(&later)[0].2).unwrap();
+    for _ in 0..3 {
+        all.team.atomically(|db| take_report(db, &report)).unwrap();
+        assert_eq!(owed(&all.team).len(), 1);
+    }
+    let order = Cut::from_bytes(&owed(&all.team)[0].2).unwrap();
+    later.atomically(|db| cut(db, NOW, &order)).unwrap();
+    assert_eq!(writes(&later, 2), 403);
 }
 
 #[test]
@@ -313,23 +313,8 @@ fn a_late_cut_does_not_undo_a_restore() {
 }
 
 #[test]
-fn a_recover_key_is_never_cut() {
+fn a_folder_that_lists_a_key_to_recover_is_not_changed_by_its_cut() {
     let all = Team::new();
-    let keys = [
-        listed(1, Right::Admin),
-        listed(2, Right::Read),
-        listed(3, all.team.removed(2)),
-    ];
-    let entries = all.team.entries(1, 1, 1);
-    assert_eq!(all.team.commit(1, entries, Some(write(1, 1, &keys))), 200);
-    // Nor by any later commit, with a list or without.
-    assert_eq!(writes(&all.team, 1), 200);
-    assert_eq!(
-        all.team.commit(1, Vec::new(), Some(write(2, 1, &keys))),
-        200
-    );
-    assert!(owed(&all.team).is_empty());
-    assert_eq!(all.team.count("cut"), 0);
     // A cut that reaches a log listing it as the recovery key takes nothing from it there.
     let order = Cut {
         key: public(3),
@@ -494,6 +479,94 @@ fn an_ended_key_that_was_cut_reads_nothing_once_its_folder_drops_it() {
 }
 
 #[test]
+fn a_dropped_key_keeps_the_lower_of_its_cut_and_its_removal() {
+    let all = Team::new();
+    let entries = all.folder.entries(1, 1, 4);
+    assert_eq!(all.folder.commit(1, entries, None), 200);
+    all.remove();
+    all.deliver();
+    assert_eq!(reads(&all.folder, 2), Ok(5));
+    let lower = [listed(1, Right::Admin), listed(2, all.folder.removed(2))];
+    let access = Some(write(1, 1, &lower));
+    assert_eq!(all.folder.commit(1, Vec::new(), access), 200);
+    assert_eq!(reads(&all.folder, 2), Ok(2));
+    let access = Some(write(2, 1, &lower[..1]));
+    assert_eq!(all.folder.commit(1, Vec::new(), access), 200);
+    assert_eq!(reads(&all.folder, 2), Ok(2));
+}
+
+#[test]
+fn a_dropped_key_keeps_its_cut_when_its_removal_was_later() {
+    let all = Team::new();
+    all.remove();
+    all.deliver();
+    let later = [listed(1, Right::Admin), listed(2, all.folder.removed(5))];
+    let entries = all.folder.entries(1, 1, 4);
+    let access = Some(write(1, 1, &later));
+    assert_eq!(all.folder.commit(1, entries, access), 200);
+    let access = Some(write(2, 1, &later[..1]));
+    assert_eq!(all.folder.commit(1, Vec::new(), access), 200);
+    assert_eq!(reads(&all.folder, 2), Ok(1));
+}
+
+#[test]
+fn a_cut_key_listed_to_recover_reads_nothing_once_its_folder_drops_it() {
+    let all = Team::new();
+    all.remove();
+    all.deliver();
+    let keys = [listed(1, Right::Admin), listed(2, Right::Recover)];
+    let access = Some(write(1, 1, &keys));
+    assert_eq!(all.folder.commit(1, Vec::new(), access), 200);
+    assert_eq!(reads(&all.folder, 2), Err(403));
+    let access = Some(write(2, 1, &keys[..1]));
+    assert_eq!(all.folder.commit(1, Vec::new(), access), 200);
+    assert_eq!(reads(&all.folder, 2), Err(403));
+}
+
+/// Has `team` take the first report of a log made later, which it returns.
+fn first_report(team: &Log, others: &[Listed]) -> Id {
+    let later = Log::new(Id([7; 16]));
+    later.make(1, others);
+    let report = Report::from_bytes(&owed(&later)[0].2).unwrap();
+    team.atomically(|db| take_report(db, &report)).unwrap();
+    later.id
+}
+
+#[test]
+fn a_folder_made_after_a_restore_is_owed_no_cut() {
+    let all = Team::new();
+    all.remove();
+    all.team_write(2, &[listed(2, Right::Read)]);
+    all.deliver();
+    first_report(&all.team, &[listed(2, Right::Write)]);
+    assert!(owed(&all.team).is_empty());
+}
+
+#[test]
+fn a_folder_made_after_a_removal_is_owed_it_before_it_lists_the_key() {
+    let all = Team::new();
+    all.remove();
+    all.deliver();
+    let later = first_report(&all.team, &[]);
+    let owes = owed(&all.team);
+    assert_eq!(owes.len(), 1);
+    assert_eq!(owes[0].1, later);
+    assert_eq!(Cut::from_bytes(&owes[0].2).unwrap().key, public(2));
+}
+
+/// It could write to folders as a member, which being listed to recover did not end.
+#[test]
+fn a_member_listed_to_recover_and_then_removed_is_cut() {
+    let all = Team::new();
+    all.team_write(1, &[listed(2, Right::Recover)]);
+    all.deliver();
+    assert_eq!(writes(&all.folder, 2), 200);
+    all.team_write(2, &[listed(2, all.team.removed(3))]);
+    all.deliver();
+    assert_eq!(writes(&all.folder, 2), 403);
+}
+
+#[test]
 fn a_cut_never_raises_what_a_folder_removal_left() {
     let all = Team::new();
     let gone = [listed(1, Right::Admin), listed(2, all.folder.removed(1))];
@@ -589,13 +662,15 @@ fn a_folder_owes_one_report_however_often_it_is_written() {
     for _ in 0..3 {
         assert_eq!(writes(&all.folder, 1), 200);
     }
-    assert_eq!(owed(&all.folder).len(), 1);
+    let reports = owed(&all.folder);
+    assert_eq!(reports.len(), 1);
+    assert_eq!(Report::from_bytes(&reports[0].2).unwrap().head.seq, 4);
 }
 
 #[test]
 fn an_unacknowledged_cut_survives_a_restart() {
-    let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("relay-restart.db");
-    let _ = std::fs::remove_file(&path);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("relay.db");
     let mut all = Team::new();
     all.remove();
     let before = owed(&all.team);
@@ -606,6 +681,21 @@ fn an_unacknowledged_cut_survives_a_restart() {
     all.team.conn = rusqlite::Connection::open(&path).unwrap();
     assert_eq!(owed(&all.team), before);
     assert_eq!(before.len(), 1);
+}
+
+#[test]
+fn a_computer_cut_by_its_team_reports_and_is_recorded_as_one_the_folder_removed() {
+    let all = Team::new();
+    all.remove();
+    all.deliver();
+    assert_eq!(writes(&all.folder, 2), 403);
+    assert_eq!(post(&all.folder, 2, b"sealed".to_vec()), 200);
+    let held = receipts(&all.folder, 1);
+    for marks in [&held.removed, &held.first_refused] {
+        let marks: Vec<_> = marks.iter().map(|m| (m.key, m.until_seq)).collect();
+        assert_eq!(marks, [(public(2), 1)]);
+    }
+    assert_eq!(held.receipts.len(), 1);
 }
 
 #[test]
@@ -638,21 +728,4 @@ fn an_ended_key_listed_again_is_not_uncut() {
     assert!(owed(&all.team).is_empty());
     all.deliver();
     assert_eq!(writes(&all.folder, 2), 403);
-}
-
-#[test]
-fn a_cut_owed_already_is_not_owed_twice() {
-    let all = Team::new();
-    let keys = [listed(1, Right::Admin), listed(2, Right::Write)];
-    assert_eq!(
-        all.folder.commit(1, Vec::new(), Some(write(1, 1, &keys))),
-        200
-    );
-    let report = Report::from_bytes(&owed(&all.folder)[0].2).unwrap();
-    all.remove();
-    let cuts = owed(&all.team).len();
-    for _ in 0..3 {
-        all.team.atomically(|db| take_report(db, &report)).unwrap();
-    }
-    assert_eq!(owed(&all.team).len(), cuts);
 }

@@ -128,16 +128,19 @@ pub(crate) fn committed(
     route: &Route,
     before: Option<&[Listed]>,
 ) -> Result<()> {
-    // A cut key the list drops still reads up to its cut, so it learns of its removal. One that had
-    // an end would lose that end with its row, so it keeps nothing.
-    for dropped in before
-        .into_iter()
-        .flatten()
-        .filter(|b| b.not_after.is_some())
-    {
+    // A cut key the list drops still reads up to its cut, so it learns of its removal, but no
+    // further than its last row let it, which would be lost with the row. One listed to recover
+    // read nothing, and one whose row had an end keeps nothing.
+    for dropped in before.into_iter().flatten() {
+        let least = match dropped.right {
+            _ if dropped.not_after.is_some() => 0,
+            Right::Removed { until_seq, .. } => until_seq,
+            Right::Recover => 0,
+            _ => continue,
+        };
         if store::listed(db, &dropped.key)?.is_none() {
-            let sql = "UPDATE cut SET head_seq = 0 WHERE key = ? AND restored = 0";
-            db.exec(sql, &[store::blob(&dropped.key)])?;
+            let sql = "UPDATE cut SET head_seq = min(head_seq, ?) WHERE key = ? AND restored = 0";
+            db.exec(sql, &[store::int(least), store::blob(&dropped.key)])?;
         }
     }
     if route.log != route.org {
@@ -177,11 +180,10 @@ fn team_changed(db: &dyn Sql, now_ms: u64, team: Id, before: &[Listed]) -> Resul
     keys.sort_by_key(|(_, listed)| listed.key);
     for (was, listed) in keys {
         let cut_now = applied(db, &listed.key)?.is_some_and(|a| !a.restored);
-        // A key is cut when it turns `Removed`, so a recovery key, once listed so, never is.
+        // A key is cut when it turns `Removed`, whatever it was. A folder that lists it to recover
+        // is not changed by that.
         let restore = match listed.right {
-            Right::Removed { .. }
-                if !cut_now && !matches!(was, Some(Right::Recover | Right::Removed { .. })) =>
-            {
+            Right::Removed { .. } if !cut_now && !matches!(was, Some(Right::Removed { .. })) => {
                 false
             }
             Right::Removed { .. } | Right::Recover => continue,
@@ -197,7 +199,7 @@ fn team_changed(db: &dyn Sql, now_ms: u64, team: Id, before: &[Listed]) -> Resul
         cut(db, now_ms, &order)?;
         // To every log seen, listed there or not: one that lists a removed key later has its cut by
         // then, and one that dropped a restored key may still hold it. A log made later is owed its
-        // cut when it reports the key.
+        // cut when it first reports.
         let rows = db.exec("SELECT log FROM seen WHERE log != ?", &[store::text(team)])?;
         for row in rows {
             owe(db, store::as_id(&row[0])?, &order)?;
@@ -228,23 +230,24 @@ fn report(db: &dyn Sql, log: Id) -> Result<Report> {
 
 fn owe(db: &dyn Sql, dest: Id, body: &impl Wire) -> Result<()> {
     let args = [store::text(dest), Value::Blob(body.to_bytes())];
-    // Owed once, however often it is found to be owed.
-    db.exec("DELETE FROM outbox WHERE dest = ? AND body = ?", &args)?;
     db.exec("INSERT INTO outbox(dest, body) VALUES(?, ?)", &args)?;
     Ok(())
 }
 
 /// The team object taking a log's report: a late older report never lowers a head or restores a
-/// reader, and a log that lists a key already cut is owed its `Cut`. A report carries no count of
-/// cuts, so two at one version and head are taken in the order they arrive: a log sends one at a
-/// time and keeps only its newest unsent. The caller runs it in one transaction, as it does `cut`.
+/// reader, and a log heard of for the first time is owed every `Cut` in force. A report carries no
+/// count of cuts, so two at one version and head are taken in the order they arrive: a log sends
+/// one at a time and keeps only its newest unsent. The caller runs it in one transaction, as it
+/// does `cut`.
 pub fn take_report(db: &dyn Sql, report: &Report) -> Result<()> {
     store::ensure(db)?;
     let log = store::text(report.log);
     let sql = "SELECT head_seq, head_hash, access_version FROM seen WHERE log = ?";
     let (mut head, mut version) = (report.head, report.access_version);
+    let seen = store::first(db, sql, std::slice::from_ref(&log))?;
+    let first = seen.is_none();
     let mut newer = true;
-    if let Some(row) = store::first(db, sql, std::slice::from_ref(&log))? {
+    if let Some(row) = seen {
         let (seq, seen) = (store::as_u64(&row[0])?, store::as_u64(&row[2])?);
         newer = (report.access_version, report.head.seq) >= (seen, seq);
         if seq > head.seq {
@@ -282,20 +285,16 @@ pub fn take_report(db: &dyn Sql, report: &Report) -> Result<()> {
             )?;
         }
     }
-    // A late, older report says nothing new of who is listed.
-    for reader in report.readers.iter().filter(|_| newer) {
-        if matches!(reader.right, Right::Removed { .. } | Right::Recover) {
-            continue;
+    // A log seen before was sent each cut as it was made.
+    if first && store::ids(db)?.is_some_and(|(team, _)| team != report.log) {
+        for row in db.exec("SELECT key, version FROM cut WHERE restored = 0", &[])? {
+            let order = Cut {
+                key: store::as_array(&row[0])?,
+                restore: false,
+                version: store::as_u64(&row[1])?,
+            };
+            owe(db, report.log, &order)?;
         }
-        let Some(cut) = applied(db, &reader.key)?.filter(|a| !a.restored) else {
-            continue;
-        };
-        let order = Cut {
-            key: reader.key,
-            restore: false,
-            version: cut.version,
-        };
-        owe(db, report.log, &order)?;
     }
     Ok(())
 }

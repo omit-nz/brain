@@ -5,7 +5,7 @@ use std::cell::Cell;
 use brain_relay::sql::{Result, Row, Value};
 use brain_relay::testing::SqliteSql;
 use brain_relay::{Sql, StoreError, cut, pending, record_blobs, take_report};
-use brain_wire::{Cut, Head, Report, Right};
+use brain_wire::{Cut, Head, Id, Report, Right};
 use rusqlite::Connection;
 
 use crate::support::{FOLDER, Log, NOW, ORG, listed, public, write};
@@ -77,12 +77,17 @@ fn shapes() -> Vec<(&'static str, Vec<&'static str>)> {
     ]
 }
 
-/// A team log with a row in every table an older relay wrote.
-fn team() -> Log {
-    let log = Log::new(ORG);
+/// The team log and a folder's, whose id is not the organisation's, each with a row in every table
+/// an older relay wrote.
+fn logs() -> [Log; 2] {
+    [ORG, FOLDER].map(log)
+}
+
+fn log(id: Id) -> Log {
+    let log = Log::new(id);
     log.make(ADMIN, &[listed(2, Right::Write), listed(3, Right::Read)]);
-    let folder = Report {
-        log: FOLDER,
+    let other = Report {
+        log: Id([7; 16]),
         head: Head {
             seq: 4,
             hash: [4; 32],
@@ -90,7 +95,7 @@ fn team() -> Log {
         access_version: 1,
         readers: vec![listed(2, Right::Write), listed(3, Right::Read)],
     };
-    log.atomically(|db| take_report(db, &folder)).unwrap();
+    log.atomically(|db| take_report(db, &other)).unwrap();
     let keys = [
         listed(ADMIN, Right::Admin),
         listed(2, log.removed(1)),
@@ -112,7 +117,7 @@ fn team() -> Log {
 
 /// An object made in `shape`, holding what `from` holds as far as the shape has room for it.
 fn made_in(shape: &[&str], from: &Log) -> Log {
-    let old = Log::new(ORG);
+    let old = Log::new(from.id);
     old.head.set(from.head.get());
     // Its nonces are held too, so the next is a new one.
     old.nonce.set(from.nonce.get());
@@ -121,7 +126,7 @@ fn made_in(shape: &[&str], from: &Log) -> Log {
     }
     for (table, _) in schema(&old.conn) {
         let (names, _) = rows(&old.conn, &table);
-        // An index has no rows, and `team` holds no receipt.
+        // An index has no rows, and `log` makes no receipt.
         if names.is_empty() || table == "receipts" {
             continue;
         }
@@ -183,36 +188,39 @@ fn current(log: &Log) -> Vec<(String, String, Vec<Row>)> {
 }
 
 #[test]
-fn a_team_made_by_an_older_relay_takes_a_commit() {
-    for (shape, sql) in shapes() {
-        let log = made_in(&sql, &team());
-        let entries = log.entries(ADMIN, 2, 1);
-        assert_eq!(log.commit(ADMIN, entries, None), 200, "{shape}");
+fn a_log_made_by_an_older_relay_takes_a_commit() {
+    for from in logs() {
+        for (shape, sql) in shapes() {
+            let log = made_in(&sql, &from);
+            let entries = log.entries(ADMIN, 2, 1);
+            assert_eq!(log.commit(ADMIN, entries, None), 200, "{shape}");
+        }
     }
 }
 
 #[test]
 fn an_older_object_becomes_what_a_new_one_is_once_and_keeps_every_row() {
-    let team = team();
-    for (shape, sql) in shapes() {
-        let log = made_in(&sql, &team);
-        if shape == "receipts" {
-            let kept = "INSERT INTO receipts VALUES(zeroblob(32), 6, x'06')";
-            log.conn.execute(kept, []).unwrap();
+    for from in logs() {
+        for (shape, sql) in shapes() {
+            let log = made_in(&sql, &from);
+            if shape == "receipts" {
+                let kept = "INSERT INTO receipts VALUES(zeroblob(32), 6, x'06')";
+                log.conn.execute(kept, []).unwrap();
+            }
+
+            // A read that writes nothing of its own is enough.
+            log.atomically(pending).unwrap();
+
+            assert_eq!(current(&log), current(&from), "{shape}");
+            assert_eq!(log.count("receipts"), i64::from(shape == "receipts"));
+            let version = |log: &Log| -> i64 {
+                let sql = "PRAGMA schema_version";
+                log.conn.query_row(sql, [], |r| r.get(0)).unwrap()
+            };
+            let (before, held) = (version(&log), all(&log.conn));
+            log.atomically(pending).unwrap();
+            assert_eq!((version(&log), all(&log.conn)), (before, held), "{shape}");
         }
-
-        // A read that writes nothing of its own is enough.
-        log.atomically(pending).unwrap();
-
-        assert_eq!(current(&log), current(&team), "{shape}");
-        assert_eq!(log.count("receipts"), i64::from(shape == "receipts"));
-        let version = |log: &Log| -> i64 {
-            let sql = "PRAGMA schema_version";
-            log.conn.query_row(sql, [], |r| r.get(0)).unwrap()
-        };
-        let (before, held) = (version(&log), all(&log.conn));
-        log.atomically(pending).unwrap();
-        assert_eq!((version(&log), all(&log.conn)), (before, held), "{shape}");
     }
 }
 
@@ -246,26 +254,27 @@ impl Sql for Stops<'_> {
 
 #[test]
 fn a_request_that_dies_at_any_statement_leaves_an_older_object_as_it_was() {
-    let team = team();
-    for (shape, sql) in shapes() {
-        let log = made_in(&sql, &team);
-        let before = all(&log.conn);
-        let mut died = 0;
-        loop {
-            let done = log.atomically(|_| {
-                let db = Stops {
-                    inner: SqliteSql(&log.conn),
-                    left: Cell::new(died),
-                };
-                pending(&db)
-            });
-            if done.is_ok() {
-                break;
+    for from in logs() {
+        for (shape, sql) in shapes() {
+            let log = made_in(&sql, &from);
+            let before = all(&log.conn);
+            let mut died = 0;
+            loop {
+                let done = log.atomically(|_| {
+                    let db = Stops {
+                        inner: SqliteSql(&log.conn),
+                        left: Cell::new(died),
+                    };
+                    pending(&db)
+                });
+                if done.is_ok() {
+                    break;
+                }
+                assert_eq!(all(&log.conn), before, "{shape}, statement {died}");
+                died += 1;
             }
-            assert_eq!(all(&log.conn), before, "{shape}, statement {died}");
-            died += 1;
+            assert!(died > 2, "{shape}: it died part way too");
+            assert_eq!(current(&log), current(&from), "{shape}");
         }
-        assert!(died > 2, "{shape}: it died part way too");
-        assert_eq!(current(&log), current(&team), "{shape}");
     }
 }

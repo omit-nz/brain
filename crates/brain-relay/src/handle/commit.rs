@@ -1,6 +1,6 @@
 //! A commit: checked whole, then written. The caller's transaction makes the writes one.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use brain_wire::{
     AccessWrite, Commit, Conflicted, Entry, Listed, MOST_BLOB_BYTES, MOST_BLOBS, MOST_ENTRY_BYTES,
@@ -68,8 +68,10 @@ pub(crate) fn take(
             if let Some(taken) = taken {
                 store::ensure(db)?;
                 // Only a commit that carries a list changes who is in the team.
-                let before = store::access_list(db)?;
-                let before = taken.access.is_some().then_some(before);
+                let before = match taken.access {
+                    Some(_) => Some(store::access_list(db)?),
+                    None => None,
+                };
                 write(db, now_ms, route, taken)?;
                 cut::committed(db, now_ms, route, before.as_deref())?;
             }
@@ -239,14 +241,20 @@ fn judge(
 /// Whether each `Removed` right names the hash of the entry it ends at, held or in this commit,
 /// so a removed key is never told a head no entry has.
 fn ends_match(db: &dyn Sql, write: &AccessWrite, head: u64, entries: &[Entry]) -> Result<bool> {
+    // Many keys may end at one entry, which is hashed once.
+    let mut hashes: HashMap<u64, [u8; 32]> = HashMap::new();
     for listed in &write.keys {
         let Right::Removed { until_seq, hash } = listed.right else {
             continue;
         };
-        let held = match until_seq.checked_sub(head + 1) {
-            Some(n) => entries.get(n as usize).map_or([0; 32], Entry::hash),
-            None => store::hash_at(db, until_seq)?,
+        let held = match hashes.get(&until_seq) {
+            Some(held) => *held,
+            None => match until_seq.checked_sub(head + 1) {
+                Some(n) => entries.get(n as usize).map_or([0; 32], Entry::hash),
+                None => store::hash_at(db, until_seq)?,
+            },
         };
+        hashes.insert(until_seq, held);
         if hash != held {
             return Ok(false);
         }

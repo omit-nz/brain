@@ -44,7 +44,13 @@ fn root() -> PathBuf {
 /// C libraries that hold ciphers, which SQLite's encrypted build brings. brain keeps its own
 /// databases with them, and the relay's tests run on that same SQLite, so only what is deployed is
 /// held to these.
-const BANNED_DEPLOYED: &[&str] = &["openssl-sys", "openssl-src", "libsqlite3-sys", "rusqlite"];
+const BANNED_DEPLOYED: &[&str] = &[
+    "openssl-sys",
+    "openssl-src",
+    "libsqlite3-sys",
+    "rusqlite",
+    "sqlcipher-src",
+];
 
 /// Every crate `brain-relay` builds or tests with in the workspace at `dir`, on any target and
 /// with every feature.
@@ -168,9 +174,10 @@ fn the_deployed_relay_links_no_c_cipher() {
 /// What a person installs holds no team sync until the review of its cryptography is recorded.
 #[test]
 fn the_default_build_has_no_team_sync() {
-    let sync = ["brain-seal", "brain-sync"];
+    let sync = ["brain-seal", "brain-sync", "brain-wire"];
     let default = tree(&root(), "brain", &["--locked", "-e", "normal,build"]);
     assert_eq!(named(&default, &sync), Vec::<&str>::new());
+    assert_eq!(named(&default, &["brain-relay"]), Vec::<&str>::new());
     let on = ["--locked", "-e", "normal,build", "-F", "team-sync"];
     assert_eq!(named(&tree(&root(), "brain", &on), &sync), sync);
 }
@@ -188,7 +195,7 @@ fn rust_files(dir: &Path, out: &mut Vec<(PathBuf, String)>) {
 }
 
 /// Also the names a Worker would reach the runtime's own ciphers by, which link no crate, in any
-/// case and with or without an underscore.
+/// case and with or without an underscore. It catches a slip, not someone who hides one.
 const OPENING: &[&str] = &[
     "decrypt",
     "subtlecrypto",
