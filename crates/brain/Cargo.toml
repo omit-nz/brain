@@ -24,6 +24,7 @@ brain-note = { path = "../brain-note" }
 brain-platform = { path = "../brain-platform", features = ["secret"] }
 brain-reflex = { path = "../brain-reflex" }
 brain-report = { path = "../brain-report" }
+brain-work = { path = "../brain-work" }
 clap.workspace = true
 ed25519-dalek.workspace = true
 getrandom.workspace = true

@@ -50,7 +50,18 @@ fn system_store() -> io::Result<Arc<CredentialStore>> {
     let made: keyring_core::Result<Arc<CredentialStore>> = Err(Error::NotSupportedByStore(
         "no secret store on this system".into(),
     ));
-    made.map_err(refused)
+    made.map_err(unopened)
+}
+
+/// A store that would not open is one brain cannot use, whatever the store crate calls it: a Linux
+/// with no Secret Service answers with a platform failure. A denial stays a denial, though none
+/// of the store crates brain locks answers one at open.
+fn unopened(e: Error) -> io::Error {
+    let refused = refused(e);
+    match refused.kind() {
+        io::ErrorKind::PermissionDenied => refused,
+        _ => io::Error::new(io::ErrorKind::Unsupported, refused),
+    }
 }
 
 /// A store error as an `io::Error` a person can read. A secret's bytes are never in one.
@@ -59,6 +70,7 @@ fn refused(e: Error) -> io::Error {
         Error::NoEntry => io::ErrorKind::NotFound,
         Error::NoStorageAccess(_) => io::ErrorKind::PermissionDenied,
         Error::NotSupportedByStore(_) => io::ErrorKind::Unsupported,
+        Error::BadEncoding(_) | Error::BadDataFormat(..) => io::ErrorKind::InvalidData,
         _ => io::ErrorKind::Other,
     };
     let why = match &e {
@@ -152,6 +164,54 @@ mod tests {
 
     fn dirs() -> Dirs {
         Dirs::from_home(std::path::Path::new("/nowhere/brain-home"))
+    }
+
+    /// Only an item that is there and cannot be read lets a connect go on and replace it.
+    #[test]
+    fn an_item_that_cannot_be_read_is_told_from_a_store_that_failed() {
+        let e = refused(Error::BadEncoding(vec![0]));
+        assert_eq!(e.kind(), io::ErrorKind::InvalidData);
+        let e = refused(Error::PlatformFailure("no logon session".into()));
+        assert_eq!(e.kind(), io::ErrorKind::Other);
+    }
+
+    #[test]
+    fn a_store_that_will_not_open_is_one_brain_cannot_use() {
+        let e = unopened(Error::PlatformFailure("no secret service".into()));
+        assert_eq!(e.kind(), io::ErrorKind::Unsupported);
+        assert!(e.to_string().contains("no secret service"), "{e}");
+    }
+
+    #[test]
+    fn a_store_denied_at_open_stays_denied() {
+        let e = unopened(Error::NoStorageAccess("locked".into()));
+        assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
+    }
+
+    /// With no session bus there is no Secret Service, and the system's store is one brain cannot
+    /// use. Run again in a process of its own, so no other test sees the address.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_linux_with_no_secret_service_has_a_store_brain_cannot_use() {
+        const NOWHERE: &str = "unix:path=/nowhere/brain-no-bus";
+        if std::env::var("DBUS_SESSION_BUS_ADDRESS").is_ok_and(|a| a == NOWHERE) {
+            let e = system_store()
+                .map(|_| ())
+                .expect_err("a store opened with no bus");
+            assert_eq!(e.kind(), io::ErrorKind::Unsupported, "{e}");
+            return;
+        }
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "secret::tests::a_linux_with_no_secret_service_has_a_store_brain_cannot_use",
+            ])
+            .env("DBUS_SESSION_BUS_ADDRESS", NOWHERE)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        // A name that matched no test would also succeed.
+        assert!(out.status.success() && said.contains("1 passed"), "{said}");
     }
 
     #[test]

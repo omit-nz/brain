@@ -20,7 +20,7 @@ use super::client::{Account, Answer, Client, Error, Numbers, redact};
 use super::note::{self, Shown, cell, excerpt, quota_says};
 use super::target::{Out, entry_for, got_from, out_of, parse, time_of};
 pub(crate) use super::week::Week;
-use crate::import::provider::Rendered;
+use crate::import::provider::{Rendered, id_of};
 
 /// The platforms brain reads, as Zernio names them and as the person does; every other target of
 /// a post is left out.
@@ -88,14 +88,15 @@ pub(crate) struct Ask<'a> {
     pub me: &'a str,
 }
 
-/// What a pull made: the note, or none when Zernio could not be read, and what to tell the person.
+/// What a pull made: the note, and what to tell the person.
 #[derive(Debug)]
 pub(crate) struct Pulled {
-    pub note: Option<Rendered>,
+    pub note: Rendered,
     pub lines: Vec<String>,
     pub rows: Vec<Row>,
-    /// How many numbers the rows hold: each metric filled, a 0 among them.
-    pub read: usize,
+    /// A mark for each cell the rows hold as a number, a 0 among them: one per post, platform,
+    /// account and metric.
+    pub read: BTreeSet<String>,
 }
 
 /// One post of the week, from either list, with its targets on ticked accounts in the week.
@@ -126,25 +127,16 @@ pub(super) fn platforms_read() -> String {
     names.join(" or ")
 }
 
-/// A pull that stops with nothing written, saying why.
-fn stop(line: String) -> anyhow::Result<Pulled> {
-    Ok(Pulled {
-        note: None,
-        lines: vec![line],
-        rows: Vec::new(),
-        read: 0,
-    })
-}
-
-/// `$answer` as its value, or the pull stopped with the line for a quota or a sync not ready.
+/// `$answer` as its value, or the pull ended as a failure with the line for a quota or a sync not
+/// ready: nothing was read, so a pull run by a timer must not look like one that worked.
 macro_rules! ready {
     ($answer:expr, $hide:expr) => {
         match $answer {
             Answer::Ready(v) => v,
-            Answer::Quota(at) => return stop(format!("{}.", quota_says(&$hide(&at)))),
-            Answer::Pending => return stop("Zernio is still getting ready; try again soon.".into()),
+            Answer::Quota(at) => anyhow::bail!("{}.", quota_says(&$hide(&at))),
+            Answer::Pending => anyhow::bail!("Zernio is still getting ready; try again soon."),
             Answer::Failed => {
-                return stop("Zernio answered that it could not; try again later.".into())
+                anyhow::bail!("Zernio answered that it could not; try again later.")
             }
         }
     };
@@ -331,6 +323,7 @@ pub(crate) fn pull(ask: &Ask) -> anyhow::Result<Pulled> {
     let first = |i: &Item| i.targets.iter().map(|t| t.at).min();
     items.sort_by(|a, b| first(a).cmp(&first(b)).then(a.id.cmp(&b.id)));
     let mut rows = Vec::new();
+    let mut read = BTreeSet::new();
     let mut cut = Cut {
         quota: None,
         busy: false,
@@ -389,6 +382,22 @@ pub(crate) fn pull(ask: &Ask) -> anyhow::Result<Pulled> {
                     key,
                 ),
             };
+            if let Got::Numbers(n) = &got {
+                for (metric, value) in [
+                    ("likes", n.likes),
+                    ("comments", n.comments),
+                    ("views", n.views),
+                    ("reach", n.reach),
+                    ("saves", n.saves),
+                ] {
+                    if value.is_some() {
+                        let of = format!("{}\n{}\n{}\n{metric}", item.id, t.platform, t.account);
+                        // Short and of one alphabet, whatever Zernio put in its ids.
+                        let mark = id_of(&of).replace('-', "");
+                        read.insert(mark[..16].to_string());
+                    }
+                }
+            }
             rows.push(Row {
                 item: number,
                 post: item.id.clone(),
@@ -416,17 +425,6 @@ pub(crate) fn pull(ask: &Ask) -> anyhow::Result<Pulled> {
         .iter()
         .filter(|r| matches!(r.got, Got::Numbers(_)))
         .count();
-    // Every filled cell, a 0 among them: a row that lost one metric holds fewer numbers.
-    let read: usize = rows
-        .iter()
-        .map(|r| match &r.got {
-            Got::Numbers(n) => [n.likes, n.comments, n.views, n.reach, n.saves]
-                .iter()
-                .filter(|m| m.is_some())
-                .count(),
-            _ => 0,
-        })
-        .sum();
     let label = ask.week.label();
     let mut lines = vec![format!(
         "Zernio, week {label}: {} posts this week, numbers for {numbered} rows.",
@@ -466,17 +464,17 @@ pub(crate) fn pull(ask: &Ask) -> anyhow::Result<Pulled> {
         no_slot: &no_slot,
         undated,
         cut: &cut,
-        read,
+        read: &read,
     })?;
     Ok(Pulled {
-        note: Some(Rendered {
+        note: Rendered {
             rel: PathBuf::from("feeds")
                 .join("zernio")
                 .join(format!("{label}.md")),
             // Every part from Zernio was redacted before the note was put together and hashed;
             // this is a last guard, and finds nothing.
             text: hide(&text),
-        }),
+        },
         lines: lines.iter().map(|l| hide(l)).collect(),
         rows,
         read,

@@ -24,7 +24,7 @@ fn full() -> Fake {
 fn vault_with_full_note() -> (tempfile::TempDir, std::path::PathBuf, String) {
     let vault = tempfile::tempdir().unwrap();
     let p = run(&full(), &chosen());
-    assert_eq!(p.read, ALL_READ, "{:?}", p.rows);
+    assert_eq!(p.read.len(), ALL_READ, "{:?}", p.rows);
     assert!(matches!(save(vault.path(), &p).unwrap(), Saved::Written(_)));
     let path = vault.path().join("feeds/zernio/2026-W51.md");
     let text = std::fs::read_to_string(&path).unwrap();
@@ -88,8 +88,8 @@ fn an_unavailable_post_never_replaces_numbers() {
 #[test]
 fn an_equal_pull_refreshes_the_note() {
     let (vault, path, before) = vault_with_full_note();
-    // The same four numbers, and one more post Zernio is still counting: as many
-    // numbers as the note holds, so it replaces it.
+    // The same four numbers, and one more post Zernio is still counting: every number
+    // the note holds, so it replaces it.
     let more = POSTS_1.replace(
         r#"{"_id":"p3""#,
         r#"{"_id":"p9","content":"One more","status":"published","scheduledFor":"2026-12-19T10:00:00.000Z",
@@ -100,7 +100,7 @@ fn an_equal_pull_refreshes_the_note() {
         .on("/posts?limit=100&page=1&includeHidden=true", 200, &more)
         .on("/analytics?postId=p9", 202, "{}");
     let p = run(&t, &chosen());
-    assert_eq!(p.read, ALL_READ);
+    assert_eq!(p.read.len(), ALL_READ);
     assert!(matches!(save(vault.path(), &p).unwrap(), Saved::Written(_)));
     let after = std::fs::read_to_string(&path).unwrap();
     assert_ne!(after, before);
