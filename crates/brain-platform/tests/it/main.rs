@@ -580,12 +580,28 @@ fn plist_value<'a>(plist: &'a str, key: &str) -> &'a str {
 #[cfg(target_os = "macos")]
 #[test]
 fn the_accounts_home_is_the_user_databases() {
-    let line = std::process::Command::new("id").arg("-P").output().unwrap();
-    let line = String::from_utf8(line.stdout).unwrap();
+    let out = std::process::Command::new("id").arg("-P").output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let line = String::from_utf8(out.stdout).unwrap();
     assert_eq!(
         brain_platform::service::account_home().as_deref(),
         line.split(':').nth(8).map(Path::new)
     );
+}
+
+/// The account's own home folder and no login item, which macOS would let change the daemon.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn whose_the_daemon_is_cannot_be_asked_outside_macos() {
+    let home = tempfile::tempdir().unwrap();
+    let agent = brain_platform::service::Launchctl {
+        program: home.path().join("no-launchctl"),
+        home: home.path().into(),
+        account_home: Some(home.path().into()),
+        brain_home: None,
+    };
+    let e = agent.check_owner().unwrap_err();
+    assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
 }
 
 #[test]
