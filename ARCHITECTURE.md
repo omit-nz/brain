@@ -8,7 +8,7 @@ Each crate depends only on the crates below it.
 - `brain-seal`: all the cryptography of team sync, in one crate that depends on no other part of brain. Contract: `crates/brain-seal/CONTEXT.md`.
 - `brain-wire`: what a computer and the team sync relay both check and neither decrypts. Contract: `crates/brain-wire/CONTEXT.md`.
 - `brain-platform`: everything that touches the operating system. Platform-specific code lives there and nowhere else. Contract: `crates/brain-platform/CONTEXT.md`.
-- `brain-names`: the one name matcher: which lines of a text name an entry of a list. Contract: `crates/brain-names/CONTEXT.md`.
+- `brain-names`: the one name matcher. Contract: `crates/brain-names/CONTEXT.md`.
 - `brain-note`: one note. Frontmatter that round-trips byte for byte, the one function that decides what a note may disclose, who the person's choice lets read it (`Sharing`), the vault's own id file `.brain` (`Mark`), ids, wikilinks, the vault walk and the promote gate. Contract: `crates/brain-note/CONTEXT.md`.
 - `brain-index`: brain's own record of the notes, the SQLite index beside it, embeddings and hybrid search. Contract: `crates/brain-index/CONTEXT.md`.
 - `brain-release`: a release of approved notes for a knowledge service (designed, `docs/omit/specs/2026-12-06-knowledge-service-design.md`): the signed manifest, and the one set of rules for taking a release. No files, network or clock. Only `brain-serve` calls it, and nothing calls that yet. Contract: `crates/brain-release/CONTEXT.md`.
@@ -19,7 +19,7 @@ Each crate depends only on the crates below it.
 - `brain-sync`: the client of team sync, above `brain-index`, `brain-note`, `brain-platform`, `brain-seal` and `brain-wire`. Contract: `crates/brain-sync/CONTEXT.md`.
 - `brain-relay`: the relay of team sync: it checks a signed request against a log's access list and stores what it is given, which is only ciphertext it cannot read. Contract: `crates/brain-relay/CONTEXT.md`.
 - `brain`: the binary. The CLI, the learning-loop import, the inbox, updates, the daemon, the MCP server and `brain hook`, which answers Claude Code's hooks inside 250 ms and always exits 0. `brain hook post-write` (`post_write`) checks the note a `Write` or `Edit` saved with `brain_note::guard`; it is not a reflex and records nothing, because its payload holds whole files, most of them not notes. Contract: `crates/brain/CONTEXT.md`.
-- `brain-usage`: omit's usage endpoint, a Cloudflare Worker. Its library turns a report `brain_report::accept` took into upserts of counts, tested natively on SQLite; its `shell` module, compiled only for `target_arch = "wasm32"`, is the Worker around them over D1. `target_arch` names a build target, not an operating system, so this cfg is not platform code and the rule that keeps platform cfg in `brain-platform` does not bar it. CI's `wasm` job is the only lint and build that sees the shell. Contract: `crates/brain-usage/CONTEXT.md`.
+- `brain-usage`: omit's usage endpoint, a Cloudflare Worker. Its library turns a report `brain_report::accept` took into upserts of counts, tested natively on SQLite; its `shell` module, compiled only for `target_arch = "wasm32"`, is the Worker around them over D1. `target_arch` names a build target, not an operating system, so the rule that keeps platform cfg in `brain-platform` does not bar it. Contract: `crates/brain-usage/CONTEXT.md`.
 
 `brain-repo-rules` holds no code. Its tests read the repository itself and fail when a repo rule breaks. Contract: `crates/brain-repo-rules/CONTEXT.md`.
 
