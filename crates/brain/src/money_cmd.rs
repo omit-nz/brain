@@ -5,6 +5,7 @@
 use std::path::Path;
 
 use anyhow::{Context, bail};
+use brain_index::scrub::ScrubError;
 use brain_index::store::{MONEY_RESTORED, Store};
 use brain_money::{Amount, FEWEST, Folded, Mapping, Money, Pending, Switch};
 use brain_platform::dialog::{self, Answer, Ask};
@@ -132,14 +133,20 @@ pub fn assistant_off(dirs: &Dirs) -> anyhow::Result<String> {
 pub fn off(dirs: &Dirs) -> anyhow::Result<String> {
     let money = open_to_change(dirs)?;
     let off = match money.set_switch(false) {
-        // The switch says what became of it, not the failure's words: still on, nothing was
-        // written and the notice stays; off, a copy was missed, so the notice goes before that
-        // is said.
+        // The switch says what money is, and the failure's kind how far the off got, never its
+        // words. Still on: nothing was written and the notice stays. A copy missed: it is off
+        // here, so the notice goes before that is said. Off before, and not written again: no
+        // copy was reached, and the notice stays.
         Err(e) => match money.switch() {
             Ok(Switch::On) => bail!(
                 "Money is still on, because it could not be turned off; run this again: {e}"
             ),
-            Ok(_) => Err(e),
+            Ok(_) if e.is::<ScrubError>() => Err(e),
+            Ok(_) => bail!(
+                "Money is off, but this off could not be written, so brain's copies were not \
+                 looked at and any notice that money waits for a new yes stays; run this again to \
+                 finish: {e}"
+            ),
             Err(_) => return Err(e),
         },
         Ok(()) => Ok("money: off; nothing more is imported, your assistant reads no totals, and what was imported stays until you remove it".into()),

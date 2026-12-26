@@ -1356,6 +1356,24 @@ fn a_column_name_is_trimmed() {
     assert_eq!(amounts(data.path()), [-100]);
 }
 
+/// A date format is trimmed too, and kept so: the same one with no space beside it is no other
+/// mapping, and dates that would also read month first are still said.
+#[test]
+fn a_date_format_is_trimmed() {
+    let (_data, money) = made();
+    let file = b"Date,Description,Amount\n02/11/2026,SHOP,-1.00\n";
+    let spaced = Mapping {
+        date_format: " d/m/y ".into(),
+        ..everyday()
+    };
+    let done = money.import(file, Some(spaced), "everyday", NOW).unwrap();
+    assert_eq!((done.added, done.both_ways), (1, true));
+    let again = money
+        .import(file, Some(everyday()), "everyday", NOW)
+        .unwrap();
+    assert_eq!((again.added, again.held), (0, 1));
+}
+
 /// Debit and credit naming one column would read every row as 0.
 #[test]
 fn one_column_cannot_be_both_debit_and_credit() {

@@ -529,8 +529,9 @@ fn column(what: &str, name: &mut String) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The one place a mapping is made fit to use: every name trimmed and none empty, a description
-/// named, two columns for debit and credit, a date format brain reads and a currency it knows.
+/// The one place a mapping is made fit to use: every name and the date format trimmed, no name
+/// empty, a description named, two columns for debit and credit, a date format brain reads and a
+/// currency it knows.
 fn checked(mut m: Mapping) -> anyhow::Result<Mapping> {
     column("date", &mut m.date)?;
     match &mut m.amount {
@@ -556,6 +557,7 @@ fn checked(mut m: Mapping) -> anyhow::Result<Mapping> {
     if let Some(id) = &mut m.id {
         column("id", id)?;
     }
+    m.date_format = m.date_format.trim().to_string();
     if !DATE_FORMATS.contains(&m.date_format.as_str()) {
         bail!(
             "{} is not a date format: {}",
@@ -886,9 +888,10 @@ impl Money {
                     *n >= 0
                 }
             };
-            let added = add
-                && self.conn.execute(
-                    "INSERT OR IGNORE INTO money_transactions(account, day, currency, amount,
+            if add {
+                // A row that cannot be written fails the import, which then keeps nothing.
+                self.conn.execute(
+                    "INSERT INTO money_transactions(account, day, currency, amount,
                      description, matched, bank_id, layout, imported_ms)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                     params![
@@ -902,8 +905,7 @@ impl Money {
                         header,
                         now_ms
                     ],
-                )? == 1;
-            if added {
+                )?;
                 done.added += 1;
             } else {
                 done.held += 1;

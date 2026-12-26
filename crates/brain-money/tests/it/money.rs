@@ -626,15 +626,18 @@ fn small_bucket_folds_into_other() {
     assert_eq!(FEWEST, 3);
 }
 
+/// A synced folder is known by the start of its name, in any case.
 #[test]
 fn money_lives_outside_a_synced_folder() {
     let root = tempfile::tempdir().unwrap();
-    let data = root.path().join("Dropbox (Personal)").join("brain");
-    fs::create_dir_all(&data).unwrap();
-    let money = made_at(&data);
-    let refused = money.set_switch(true).unwrap_err();
-    assert!(format!("{refused}").contains("synced"), "{refused}");
-    assert_eq!(money.switch().unwrap(), Switch::Unasked);
+    for name in ["Dropbox (Personal)", "dropbox (work)"] {
+        let data = root.path().join(name).join("brain");
+        fs::create_dir_all(&data).unwrap();
+        let money = made_at(&data);
+        let refused = money.set_switch(true).unwrap_err();
+        assert!(format!("{refused}").contains("synced"), "{refused}");
+        assert_eq!(money.switch().unwrap(), Switch::Unasked);
+    }
 }
 
 /// brain's data folder, its copies folder and `brain.db` are the owner's alone.
@@ -777,6 +780,25 @@ fn a_repeated_id_with_another_amount_is_refused_not_dropped() {
     assert_eq!(amounts(data.path()), [-550]);
 }
 
+/// A row that cannot be written fails the import whole: no row is kept, and no mapping.
+#[test]
+fn a_row_that_cannot_be_written_keeps_nothing() {
+    let (data, money) = made();
+    Connection::open(data.path().join(files::BRAIN))
+        .unwrap()
+        .execute_batch("CREATE UNIQUE INDEX one ON money_transactions(amount)")
+        .unwrap();
+    let file = b"Date,Description,Amount\n01/11/2026,SHOP,-5.50\n02/11/2026,CAFE,-5.50\n";
+    let refused = money
+        .import(file, Some(everyday()), "everyday", NOW)
+        .unwrap_err();
+    assert!(format!("{refused}").contains("UNIQUE"), "{refused}");
+    for table in ["money_transactions", "money_layouts"] {
+        let held = format!("SELECT count(*) FROM {table}");
+        assert_eq!(count(data.path(), &held), 0, "{table}");
+    }
+}
+
 /// Money turned on, then brain's data folder found inside a synced one: an import is refused.
 #[test]
 fn import_is_refused_once_the_data_folder_is_synced() {
@@ -860,8 +882,7 @@ fn an_account_label_matches_whatever_its_case() {
     );
 }
 
-/// A data folder that is a link into a synced folder, or a synced folder's name in another
-/// case, is refused as the synced folder is.
+/// A data folder that is a link into a synced folder is refused as the synced folder is.
 #[cfg(unix)]
 #[test]
 fn a_linked_folder_into_a_synced_one_is_refused() {
@@ -873,9 +894,6 @@ fn a_linked_folder_into_a_synced_one_is_refused() {
     let money = made_at(&home.join("brain"));
     let refused = money.set_switch(true).unwrap_err();
     assert!(format!("{refused}").contains("synced"), "{refused}");
-    let lower = root.path().join("dropbox (work)").join("brain");
-    fs::create_dir_all(&lower).unwrap();
-    assert!(made_at(&lower).set_switch(true).is_err());
 }
 
 /// Two rows of 0.00 and one payment: the payment would be the month's net, so rows of nothing

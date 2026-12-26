@@ -1641,6 +1641,51 @@ fn an_off_that_could_not_be_written_says_money_is_still_on() {
     assert_eq!(told(&h), (1, 1));
 }
 
+/// With money off already, an off that cannot be written says so before why, and each cause once.
+#[test]
+fn an_off_that_could_not_be_written_again_says_money_is_off() {
+    let h = brought_back(on(), Lost::Gone, true);
+    let writer = rusqlite::Connection::open(h.store_db()).unwrap();
+    writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let out = h
+        .brain()
+        .args(["money", "off"])
+        .env("BRAIN_TEST_BUSY_MS", "100")
+        .output()
+        .unwrap();
+    writer.execute_batch("ROLLBACK").unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr),
+        "brain: Money is off, but this off could not be written, so brain's copies were not \
+         looked at and any notice that money waits for a new yes stays; run this again to \
+         finish: database is locked\n"
+    );
+    assert_eq!(out.status.code(), Some(1));
+    assert!(out.stdout.is_empty(), "{out:?}");
+    assert_eq!(told(&h), (1, 1));
+}
+
+/// Where the switch cannot be read after an off failed, the off's own error is said, and the
+/// notice stays.
+#[test]
+fn an_off_whose_switch_cannot_be_read_says_the_first_error() {
+    let h = brought_back(on(), Lost::Gone, true);
+    let rename = |from: &str, to: &str| {
+        let change = format!("ALTER TABLE money_settings RENAME COLUMN {from} TO {to}");
+        sql(&h, &change);
+    };
+    rename("value", "said");
+    let out = h.brain().args(["money", "off"]).output().unwrap();
+    rename("said", "value");
+    let said = String::from_utf8_lossy(&out.stderr);
+    // The write names the table; the read that follows it would say "no such column".
+    let first = "brain: table money_settings has no column named value";
+    assert!(!out.status.success() && said.starts_with(first), "{said}");
+    assert!(!said.contains("no such column"), "{said}");
+    assert!(!said.contains("notice"), "{said}");
+    assert_eq!(told(&h), (1, 1));
+}
+
 /// A lost record from before money has no table of it, and still gives the rest whole.
 #[test]
 fn a_lost_record_from_before_money_gives_the_rest_whole() {
