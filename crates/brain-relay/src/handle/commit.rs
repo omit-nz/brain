@@ -4,7 +4,7 @@ use std::collections::HashSet;
 
 use brain_wire::{
     AccessWrite, Commit, Conflicted, Entry, Listed, MOST_BLOB_BYTES, MOST_BLOBS, MOST_ENTRY_BYTES,
-    Refused, Request, Right, Wire,
+    MOST_KEYS, Refused, Request, Right, Wire,
 };
 
 use super::Then;
@@ -140,9 +140,13 @@ fn judge(
     state: Option<State>,
     may_create: bool,
 ) -> Judged<Option<Taken>> {
-    // A log that is made judges its signer before the body is read. So a signer who lost the
-    // right gets 403, also for a resend of what it wrote while it had it.
-    if state.is_some() && !writes(by.held) {
+    // The signer is judged before the body is read. So a signer who lost the right gets 403, also
+    // for a resend of what it wrote while it had it.
+    let may_sign = match state {
+        Some(_) => writes(by.held),
+        None => may_create,
+    };
+    if !may_sign {
         return Ok(Err(Refused::Unlisted.into()));
     }
     let commit = match parse(&req.body) {
@@ -153,7 +157,7 @@ fn judge(
     let incoming: &[Listed] = commit.access.as_ref().map_or(&[], |a| &a.keys);
     let signer = match state {
         Some(_) => by.held,
-        None => right_in(incoming, now_ms, &by.key).filter(|r| *r == Right::Admin && may_create),
+        None => right_in(incoming, now_ms, &by.key).filter(|r| *r == Right::Admin),
     };
     let may_change = commit.access.is_none() || signer == Some(Right::Admin);
     if !writes(signer) || !may_change {
@@ -186,6 +190,10 @@ fn judge(
         let most_seq = now.head.seq + commit.entries.len() as u64;
         if let Err(no) = check_access(write, &now, state.is_none(), now_ms, most_seq) {
             return Ok(Err(no));
+        }
+        // The team log's own list takes a cut key back, so only a folder can be left without one.
+        if state.is_some() && route.log != route.org && !has_admin(db, now_ms, &write.keys)? {
+            return Ok(Err(Refused::Malformed.into()));
         }
         next.epoch = write.epoch;
         next.version += 1;
@@ -273,6 +281,16 @@ fn resent(db: &dyn Sql, state: &State, commit: &Commit) -> Result<bool> {
         && keys == store::access_list(db)?)
 }
 
+/// Whether `keys` lists an Admin the team has not cut here.
+fn has_admin(db: &dyn Sql, now_ms: u64, keys: &[Listed]) -> Result<bool> {
+    for listed in keys {
+        if listed.right == Right::Admin && live(listed, now_ms) && !cut::holds(db, &listed.key)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn check_access(
     write: &AccessWrite,
     now: &State,
@@ -280,7 +298,7 @@ fn check_access(
     now_ms: u64,
     most_seq: u64,
 ) -> std::result::Result<(), No> {
-    if write.epoch == 0 {
+    if write.epoch == 0 || write.keys.len() > MOST_KEYS {
         return Err(Refused::Malformed.into());
     }
     if write.replaces != now.version || write.epoch < now.epoch {

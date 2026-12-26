@@ -69,7 +69,8 @@ pub enum Then {
 
 /// `creator_is_team_admin` is what the shell asked the team object (through `is_admin`) before a
 /// log's first commit. For the team log itself it is true, and only "the signer is Admin in the
-/// commit's own list" applies.
+/// commit's own list" applies. The caller runs each call in one transaction and rolls that back on
+/// an error: a commit is several writes.
 pub fn handle(
     db: &dyn Sql,
     now_ms: u64,

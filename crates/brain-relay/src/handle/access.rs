@@ -130,8 +130,8 @@ pub fn prove(challenge: [u8; 32], proof: &Prove) -> Option<[u8; 32]> {
     proof.verify(challenge).ok().map(|()| proof.key)
 }
 
-/// The logs a proven key may read and where each one's head is: all the socket is told. Asked of
-/// the team object. A key removed from the team is told the team log's head up to its removal and
+/// The logs that list a proven key and where each one's head is: all the socket is told. Asked of
+/// the team object. A recovery key reads none of them and is told which there are to recover. A key removed from the team is told the team log's head up to its removal and
 /// nothing of any other log; one removed from a folder, that folder's head up to there.
 pub fn visible(db: &dyn Sql, now_ms: u64, proven: [u8; 32]) -> Result<Vec<(Id, Head)>> {
     let Some((_, team)) = store::ids(db)? else {
