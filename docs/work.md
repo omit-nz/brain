@@ -92,7 +92,8 @@ A node that is neither done nor dropped is told of once for each date it passes,
 its due date: `work:<id> (owner sam) is past its target date, 2026-11-30 08:00 +13:00.` The post holds
 no title and no other words of the node. A date you move is told again only when the new one passes.
 All that one look finds late is one post that lists it, as is what is late already when you first
-name the room. What was told in one room is not told again in the next.
+name the room. A date is told once, or twice with owners' rooms (below): naming another room does not
+tell it again.
 
 To have the owner told first, name the shape of owners' rooms too:
 
@@ -103,8 +104,9 @@ late_owner_room = "lane-{owner}"
 
 `{owner}` is the node's owner in lowercase, with dashes for spaces. A node past a date is then told
 of in that room, and in `late_room` only if it is still past that date an hour later. An owner with
-no such room, or a node with no owner, is told of in `late_room` at once. brain does not make the
-room. A release that does not know `late_owner_room` cannot use the file at all and posts nothing,
+no such room, or a node with no owner, is told of in `late_room` at once, as is one whose room is a
+link or has a listed name. brain does not make the room. A post still owed to an owner's room moves to
+`late_room` when that is no longer the room of its nodes' owner. A release that does not know `late_owner_room` cannot use the file at all and posts nothing,
 so take the line out before you go back to one. An owner told by then is still followed up in
 `late_room` by a release that knows the line, but not by an older one.
 
