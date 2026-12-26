@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use anyhow::Context;
 use brain_note::mark;
-use brain_platform::fs::FileId;
+use brain_platform::fs::{FileId, remove};
 use jiff::civil::Date;
 use jiff::{SignedDuration, Timestamp};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
@@ -121,6 +121,10 @@ pub const MIGRATIONS: &db::Migrations = &db::Migrations {
         (
             "0006_callers_tool",
             include_str!("../migrations/store/0006_callers_tool.sql"),
+        ),
+        (
+            "0007_batches",
+            include_str!("../migrations/store/0007_batches.sql"),
         ),
     ],
 };
@@ -597,6 +601,22 @@ pub fn copy_today(data: &Path, today: Date) -> anyhow::Result<bool> {
     })?;
     drop(held);
     Ok(made)
+}
+
+/// Removes the daily copies a cut run left half made. They are looked for again and removed under
+/// the write lock `copy_today` holds from before it writes one until it is in place, so a
+/// running copy's is never taken.
+pub(crate) fn clear_half_made(data: &Path) -> anyhow::Result<()> {
+    let dir = data.join(files::BRAIN_COPIES);
+    if copies::half_made(&dir)?.is_empty() {
+        return Ok(());
+    }
+    let hold = db::open_copy(&data.join(files::BRAIN))?;
+    hold.execute_batch("BEGIN IMMEDIATE")?;
+    for half in copies::half_made(&dir)? {
+        remove(&half).map_err(|e| crate::scrub::not_scrubbed(&half, e.into()))?;
+    }
+    Ok(())
 }
 
 /// Renames a store SQLite cannot read whole, with its `-wal` and `-shm`, to a name of its own, so

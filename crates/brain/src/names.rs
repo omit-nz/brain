@@ -110,10 +110,10 @@ fn check(asked: &Asked) -> Result<ExitCode, Failed> {
         .read_to_end(&mut text)
         .map_err(|_| cannot("the text cannot be read"))?;
     let edge = if asked.word { Edge::Word } else { Edge::Inside };
-    let lines: BTreeSet<u32> = matchers
-        .iter()
-        .flat_map(|names| names.find(&text, edge))
-        .collect();
+    let mut lines = BTreeSet::new();
+    for names in matchers {
+        lines.extend(names.find(&text, edge).map_err(cannot)?);
+    }
     say(&lines).map_err(|_| cannot("the answer cannot be written"))?;
     Ok(if lines.is_empty() {
         ExitCode::SUCCESS

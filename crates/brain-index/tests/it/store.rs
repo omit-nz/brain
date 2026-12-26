@@ -237,6 +237,16 @@ fn told(path: &Path) -> Vec<Vec<Value>> {
             "SELECT id, person, scope, source, state, at, evidence_key FROM person_facts
              ORDER BY id",
         ),
+        (
+            "batches",
+            "SELECT id, seq, writer_kind, writer, at, label, request, undoes FROM batches
+             ORDER BY seq",
+        ),
+        (
+            "changes",
+            "SELECT id, batch, record_kind, record, verb, version, before, after FROM changes
+             ORDER BY id",
+        ),
     ];
     let mut out = Vec::new();
     for (table, q) in queries {
@@ -305,6 +315,13 @@ fn every_released_store_upgrades_with_what_it_was_told() {
         drop(db::open(&data.join(files::BRAIN), &losing, Durability::Full).unwrap())
     });
     assert!(!kept, "a migration that clears owners is caught");
+    let logged = fixtures.iter().find(|f| f.ends_with("7.sql")).unwrap();
+    let kept = keeps_what_it_was_told(logged, |data| {
+        let conn = Connection::open(data.join(files::BRAIN)).unwrap();
+        conn.execute("UPDATE changes SET version = NULL", [])
+            .unwrap();
+    });
+    assert!(!kept, "a migration that clears logged versions is caught");
 }
 
 /// A store the slice before this one made has a `callers` table with no `tool` in it.
@@ -404,6 +421,7 @@ fn fresh_brain_db_and_cache_db_apply_all_namespaces_without_meta_collision() {
             ("store", "0004_narrow_indexes"),
             ("store", "0005_floors_callers_stamps"),
             ("store", "0006_callers_tool"),
+            ("store", "0007_batches"),
         ])
     );
     assert_eq!(
@@ -424,7 +442,9 @@ fn fresh_brain_db_and_cache_db_apply_all_namespaces_without_meta_collision() {
             "activity_counts",
             "activity_meta",
             "activity_sends",
+            "batches",
             "callers",
+            "changes",
             "confirmed_words",
             "floor_paths",
             "floor_seen",
@@ -1901,6 +1921,29 @@ fn a_copy_blocks_a_removal_until_it_is_in_place() {
     removal.execute_batch("BEGIN IMMEDIATE; COMMIT").unwrap();
 }
 
+/// A scrub takes a half made copy away only while it holds the lock a running copy holds: with
+/// that lock another's, the file stays and the scrub says it is not done.
+#[test]
+fn a_half_made_copy_goes_only_when_no_copy_runs() {
+    let f = Fixture::new();
+    f.put("a.md", "a note\n");
+    pass(&f);
+    assert!(copy_on(&f, 0));
+    let half = format!("{}.tmp.999", copy_name(2, 1));
+    let half = f.data.path().join(files::BRAIN_COPIES).join(half);
+    fs::write(&half, "x").unwrap();
+    let scrub = || brain_index::scrub::confirmed_words(f.data.path(), &[]);
+    let running = f.store();
+    running.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let said = format!("{:#}", scrub().unwrap_err());
+    assert!(said.contains("locked"), "{said}");
+    assert!(half.exists());
+    running.execute_batch("COMMIT").unwrap();
+    scrub().unwrap();
+    assert!(!half.exists());
+    assert_eq!(copy_names(&f), [copy_name(1, 0)]);
+}
+
 /// With today's copy made, a change being written holds nothing up.
 #[test]
 fn a_copy_not_due_waits_for_nothing() {
@@ -3095,10 +3138,9 @@ fn scrub_skips_symlinks_inside_legacy_archive_and_copies() {
 
     for data in [data.path(), linked_archive.path()] {
         assert_eq!(targets(data), Vec::<(String, bool)>::new());
-        assert_eq!(
-            scrub::confirmed_words(data, &[target]).unwrap(),
-            scrub::ScrubOutcome::default()
-        );
+        // What a link leads to is not looked at, so the scrub says it is not done.
+        let why = scrub::confirmed_words(data, &[target]).unwrap_err();
+        assert!(why.to_string().contains("is a link"), "{why}");
     }
     assert!(matches!(
         db::open_plain_for_scrub(&legacy.join("linked.db")).unwrap(),

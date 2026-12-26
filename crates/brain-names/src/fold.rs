@@ -16,6 +16,13 @@ pub static UNSEEN: LazyLock<Regex> =
 static ACCENTED: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"[\p{Latin}\p{Greek}\p{Cyrillic}]").expect("a fixed pattern"));
 
+/// The most bytes of one text that are read. A room post is held to 2 MiB.
+pub const MOST_BYTES: usize = 8 << 20;
+
+/// What a longer text is refused with.
+pub const TOO_LONG: &str =
+    "the text is over 8 MiB, so no name is looked for in it: send it in smaller parts";
+
 /// One byte written as an escape: hex, octal or percent.
 const BYTE: &str = r"\\x([0-9a-fA-F]{2})|\\([0-3][0-7]{2})|%([0-9a-fA-F]{2})";
 
@@ -27,26 +34,22 @@ static ESCAPE: LazyLock<Regex> = LazyLock::new(|| {
             // A surrogate pair, then one `\u` alone.
             r"\\u([dD][89abAB][0-9a-fA-F]{2})\\u([dD][c-fC-F][0-9a-fA-F]{2})",
             r"\\u([0-9a-fA-F]{4})",
-            r"\\u\{([0-9a-fA-F]{1,6})\}",
+            r"\\u\{([0-9a-fA-F]+)\}",
             r"\\U([0-9a-fA-F]{8})",
             r"&#([0-9]+);",
             r"&#[xX]([0-9a-fA-F]+);",
             r"&(shy|zwnj|zwj|nbsp|amp|apos);",
             r"\\([nrt/])",
             &format!("((?:{BYTE})+)"),
-            // An octal escape of one or two digits as `printf` writes it, after those of three,
-            // which start the same: a NUL or a control sign.
-            r"\\(?<short>0[0-7]?)",
+            // Three octal digits over 377 write no byte, and stay as written.
+            r"\\[4-7][0-7]{2}",
+            // An octal escape of one or two digits, after those of three, which start the same.
+            r"\\(?<short>[0-7]{1,2})",
         ]
         .join("|"),
     )
     .expect("a fixed pattern")
 });
-
-/// `ESCAPE`, with two backslashes read as the one they write. It reads `\\u006f` as text, so it is a
-/// reading beside the other, not in its place.
-static PAIRED: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(&format!(r"\\\\|{}", ESCAPE.as_str())).expect("a fixed pattern"));
 
 #[derive(PartialEq)]
 pub(crate) struct Folded {
@@ -78,20 +81,18 @@ fn plain(text: &str) -> String {
     out
 }
 
-/// Composed, compatibility, and compatibility with its signs kept. None is enough alone.
-const FORMS: [fn(&str) -> String; 3] = [|t| t.nfd().collect(), |t| t.nfkd().collect(), plain];
-
-/// `text` in one of `FORMS`, without what does not show and without accents, in lower case.
-fn fold(text: &str, form: fn(&str) -> String) -> String {
+/// `text` made plain, without what does not show and without accents, in lower case.
+fn fold(text: &str) -> String {
     let shown = UNSEEN.replace_all(text, "");
-    let mut drops = false;
-    let lower: String = form(&shown)
+    // A mark on no letter, such as one after a space or a digit, is dropped too.
+    let mut drops = true;
+    let lower: String = plain(&shown)
         .chars()
         .filter(|&c| {
             if is_combining_mark(c) {
                 return !drops;
             }
-            drops = ACCENTED.is_match(c.encode_utf8(&mut [0; 4]));
+            drops = !c.is_alphabetic() || ACCENTED.is_match(c.encode_utf8(&mut [0; 4]));
             true
         })
         .nfc()
@@ -138,9 +139,6 @@ fn decode(bytes: &[u8]) -> String {
 
 /// What one match of `ESCAPE` stands for, or the match itself when it stands for nothing.
 fn written_out(found: &Captures) -> String {
-    if &found[0] == r"\\" {
-        return r"\".to_string();
-    }
     let number = |group: usize, radix| {
         let digits = found.get(group)?;
         u32::from_str_radix(digits.as_str(), radix).ok()
@@ -194,20 +192,14 @@ fn bytes(run: &str) -> Vec<u8> {
         .collect()
 }
 
-/// A list entry folded as a text is, in every form, with no escape written out.
-pub(crate) fn fold_str(entry: &str) -> [String; 3] {
-    FORMS.map(|form| fold(entry, form))
+/// A list entry folded as a text is, with no escape written out.
+pub(crate) fn fold_str(entry: &str) -> String {
+    fold(entry)
 }
 
 /// The lines of `bytes`, decoded.
 fn lines_of(bytes: &[u8]) -> Vec<String> {
     bytes.split(|&b| b == b'\n').map(decode).collect()
-}
-
-/// The lines with their escapes written out once, as `escape` finds them.
-fn unescaped(lines: &[String], escape: &Regex) -> Vec<String> {
-    let write_out = |line: &String| escape.replace_all(line, written_out).into_owned();
-    lines.iter().map(write_out).collect()
 }
 
 fn without_nul(mut lines: Vec<String>) -> Vec<String> {
@@ -231,65 +223,50 @@ fn without_marks(mut lines: Vec<String>) -> Vec<String> {
     lines
 }
 
-/// Every way `text` is read: as written and with its escapes written out once, with and without
-/// NUL bytes, escaped ones too, in every form. Each character keeps the number of the line it was
-/// written on, so an escaped line break adds none.
-pub(crate) fn variants(text: &[u8]) -> Vec<Folded> {
-    // The reading without NUL bytes is how UTF-16 is read, so its byte order mark goes too, or the
-    // mark's two bytes are letters that run on into the first word.
+/// The lines with their escapes written out once, and without NUL bytes or a byte order mark,
+/// which is how UTF-16 is read: its mark's two bytes would run on into the first word.
+fn decoded(text: &[u8]) -> Vec<String> {
     let unmarked = text
         .strip_prefix(b"\xff\xfe")
         .or_else(|| text.strip_prefix(b"\xfe\xff"))
         .unwrap_or(text);
-    let written = lines_of(text);
-    // With no NUL byte and no mark, the bare reading is the written one.
-    let differs = unmarked.len() < text.len() || text.contains(&0);
-    let bare = differs.then(|| without_nul(lines_of(unmarked)));
-    let written_out = unescaped(&written, &ESCAPE);
-    let bare_out = bare.as_deref().map(|lines| unescaped(lines, &ESCAPE));
-    let of_nul = bare_out.clone().unwrap_or_else(|| written_out.clone());
-    let barer_out = without_marks(without_nul(of_nul));
-    let plainest = bare.as_ref().unwrap_or(&written);
-    let paired = plainest
+    let unescaped = without_nul(lines_of(unmarked))
         .iter()
-        .any(|line| line.contains(r"\\"))
-        .then(|| without_marks(without_nul(unescaped(plainest, &PAIRED))));
-    let mut distinct: Vec<Vec<String>> = Vec::new();
-    let readings = [
-        Some(written),
-        Some(written_out),
-        bare,
-        bare_out,
-        Some(barer_out),
-        paired,
-    ];
-    for reading in readings.into_iter().flatten() {
-        // Most texts read the same every way, and folding is what costs.
-        if !distinct.contains(&reading) {
-            distinct.push(reading);
+        .map(|line| ESCAPE.replace_all(line, written_out).into_owned())
+        .collect();
+    without_marks(without_nul(unescaped))
+}
+
+/// Each character keeps the number of the line it was written on, so an escaped line break adds
+/// none.
+fn folded(lines: &[String]) -> Folded {
+    let mut folded = Folded {
+        chars: Vec::new(),
+        lines: Vec::new(),
+    };
+    for (number, line) in (1..).zip(lines) {
+        if number > 1 {
+            folded.push('\n', number - 1);
+        }
+        for c in fold(line).chars() {
+            folded.push(c, number);
         }
     }
-    let mut out: Vec<Folded> = Vec::new();
-    for reading in &distinct {
-        for form in FORMS {
-            let mut folded = Folded {
-                chars: Vec::new(),
-                lines: Vec::new(),
-            };
-            for (number, line) in (1..).zip(reading) {
-                if number > 1 {
-                    folded.push('\n', number - 1);
-                }
-                for c in fold(line, form).chars() {
-                    folded.push(c, number);
-                }
-            }
-            if !out.contains(&folded) {
-                out.push(folded);
-            }
-        }
+    folded
+}
+
+/// The two ways `text` is read, or the one where they are the same: as written, and decoded. A
+/// text over `MOST_BYTES` is not read.
+pub(crate) fn variants(text: &[u8]) -> Result<Vec<Folded>, &'static str> {
+    if text.len() > MOST_BYTES {
+        return Err(TOO_LONG);
     }
-    out
+    let mut out = vec![folded(&lines_of(text))];
+    let second = folded(&decoded(text));
+    if second != out[0] {
+        out.push(second);
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -298,6 +275,7 @@ mod tests {
 
     fn texts(bytes: &[u8]) -> Vec<String> {
         variants(bytes)
+            .expect("a short text")
             .iter()
             .map(|v| v.chars.iter().collect())
             .collect()
@@ -368,7 +346,7 @@ mod tests {
         for (written, meant) in [
             ("zor&zwnj;blat", "zorblat"),
             ("zor&zwj;blat", "zorblat"),
-            ("zorb&nbsp;sons", "zorb\u{a0}sons"),
+            ("zorb&nbsp;sons", "zorb sons"),
             (r"zorb\rsons", "zorb\rsons"),
             (r"zorb\tsons", "zorb\tsons"),
             (r"zorb\nsons", "zorb\nsons"),
@@ -389,15 +367,6 @@ mod tests {
         assert_eq!(texts(br"\ud835 \udc33"), [r"\ud835 \udc33"]);
     }
 
-    /// As a JSON encoder writes a Windows path: the second backslash starts no escape of its own.
-    #[test]
-    fn a_doubled_backslash_is_also_read_as_one() {
-        let written = r"C:\\lists\\tr\u00e9blat";
-        assert_variant(written.as_bytes(), "c:\\lists\\treblat");
-        let wide: Vec<u8> = written.bytes().flat_map(|b| [b, 0]).collect();
-        assert_variant(&wide, "c:\\lists\\treblat");
-    }
-
     #[test]
     fn nul_bytes_are_also_removed() {
         assert_variant(b"z\0o\0r\0", "zor");
@@ -412,7 +381,7 @@ mod tests {
     #[test]
     fn a_written_line_break_does_not_move_line_numbers() {
         let lines = |text: &[u8], want: &str| {
-            let found = variants(text);
+            let found = variants(text).expect("a short text");
             let v = found
                 .iter()
                 .find(|v| v.chars.iter().collect::<String>() == want)
@@ -429,15 +398,30 @@ mod tests {
     }
 
     #[test]
-    fn every_form_is_given_and_equal_ones_once() {
+    fn a_text_is_read_in_one_form_and_once_where_it_decodes_to_itself() {
         assert_eq!(texts(b"Zorblat"), ["zorblat"]);
-        let sign = "Zorblat\u{2122}".as_bytes();
-        assert_eq!(texts(sign), ["zorblat\u{2122}", "zorblattm"]);
+        // A look-alike is made plain, and a sign that spells letters stays a sign.
         let both = "\u{ff3a}orb\u{2122}".as_bytes();
-        assert_eq!(
-            texts(both),
-            ["\u{ff5a}orb\u{2122}", "zorbtm", "zorb\u{2122}"]
-        );
+        assert_eq!(texts(both), ["zorb\u{2122}"]);
+        assert_eq!(texts(br"Z\u006frblat"), [r"z\u006frblat", "zorblat"]);
+    }
+
+    /// Never more than two readings, whatever a text is written with.
+    #[test]
+    fn a_text_is_read_two_ways_at_most() {
+        let text = b"\xff\xfea\0 \\\\t \\u0000 %00 %FF &#8482; \xef\xbd\x9a";
+        assert_eq!(texts(text).len(), 2);
+    }
+
+    #[test]
+    fn a_mark_on_no_letter_is_dropped() {
+        assert_variant("a \u{301}zorb 1\u{301}".as_bytes(), "a zorb 1");
+    }
+
+    #[test]
+    fn a_text_over_the_limit_is_not_read() {
+        assert!(variants(&vec![b'a'; MOST_BYTES]).is_ok());
+        assert_eq!(variants(&vec![b'a'; MOST_BYTES + 1]).err(), Some(TOO_LONG));
     }
 
     #[test]

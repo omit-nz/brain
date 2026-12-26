@@ -181,8 +181,9 @@ fn add(names: &mut Names, bytes: Vec<u8>) -> Result<(), &'static str> {
     })
 }
 
-/// Refuses a stored form that stands in for a list.
+/// Refuses a stored form that stands in for a list, also behind a byte order mark.
 pub(crate) fn not_a_stand_in(text: &str) -> Result<(), &'static str> {
+    let text = text.trim_start_matches('\u{feff}');
     if STAND_INS.iter().any(|start| text.starts_with(start)) {
         return Err(STAND_IN);
     }

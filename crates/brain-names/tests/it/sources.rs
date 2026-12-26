@@ -125,6 +125,7 @@ fn named(sources: &[Source], text: &str) -> Vec<u32> {
                 .as_ref()
                 .unwrap_or_else(|why| panic!("{}: {why}", s.shown))
                 .find(text.as_bytes(), Edge::Inside)
+                .expect("a short text")
         })
         .collect();
     lines.sort_unstable();
@@ -404,6 +405,30 @@ fn an_encrypted_file_is_no_list() {
         h.toml(&files(&list));
         assert_eq!(failures(h.load(&[], None)).len(), 1, "{stored:?}");
     }
+}
+
+#[test]
+fn a_stand_in_behind_a_byte_order_mark_is_no_list() {
+    for stored in [
+        "\u{feff}version https://git-lfs.github.com/spec/v1\noid sha256:00\nsize 9\n",
+        "\u{feff}U2FsdGVkX19abc\n",
+        "\u{feff}-----BEGIN AGE ENCRYPTED FILE-----\n",
+    ] {
+        let h = Home::new();
+        let repo = h.repo("repo", &[("names.txt", stored)]);
+        let list = h.put("list.txt", stored);
+        h.toml(&format!(
+            "{}{}",
+            from_git(&repo, "main", "names.txt"),
+            files(&list)
+        ));
+        assert_eq!(failures(h.load(&[], None)).len(), 2, "{stored:?}");
+    }
+    // A list of names may start with the mark.
+    let h = Home::new();
+    let list = h.put("list.txt", "\u{feff}Zorblat\n");
+    h.toml(&files(&list));
+    assert_eq!(named(&h.load(&[], None).unwrap(), "zorblat"), [1]);
 }
 
 #[test]

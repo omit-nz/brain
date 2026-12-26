@@ -2,6 +2,8 @@ mod fs_frozen;
 mod ipc;
 #[cfg(target_os = "linux")]
 mod screen_linux;
+#[cfg(target_os = "macos")]
+mod screen_mac;
 mod screen_probe;
 #[cfg(target_os = "linux")]
 mod screen_wayland;
@@ -16,8 +18,8 @@ use brain_platform::clock::{Clock, FixedClock};
 use brain_platform::dirs::{Dirs, parse_brain_home};
 use brain_platform::fs::{
     DirId, Lock, Privacy, archive, create_dir_private, create_new, dir_id, ensure_private_file,
-    file_id, file_stamp, remove, rename_within, replace_file, replace_unchanged, stable_ids,
-    tighten_private_file, write_atomic,
+    file_id, file_stamp, read_in, remove, rename_within, replace_file, replace_unchanged,
+    stable_ids, tighten_private_file, write_atomic,
 };
 
 /// macOS marks a new pipe close-on-exec only after making it, and `cargo test` runs this binary's
@@ -290,6 +292,28 @@ fn link_dir(target: &Path, link: &Path) {
 }
 
 #[test]
+fn a_read_through_a_link_is_refused_and_reads_nothing_outside() {
+    let root = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    fs::write(outside.path().join("x.md"), b"outside").unwrap();
+    link_dir(outside.path(), &root.path().join("linked"));
+    let err = read_in(root.path(), Path::new("linked/x.md")).unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::InvalidInput);
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(outside.path().join("x.md"), root.path().join("l.md")).unwrap();
+        let err = read_in(root.path(), Path::new("l.md")).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::InvalidInput);
+    }
+    write_atomic(root.path(), Path::new("in.md"), b"inside", Privacy::Normal).unwrap();
+    assert_eq!(
+        read_in(root.path(), Path::new("in.md")).unwrap().unwrap(),
+        b"inside"
+    );
+    assert_eq!(read_in(root.path(), Path::new("none.md")).unwrap(), None);
+}
+
+#[test]
 fn a_write_through_a_linked_folder_is_refused() {
     let root = tempfile::tempdir().unwrap();
     let outside = tempfile::tempdir().unwrap();
@@ -298,6 +322,16 @@ fn a_write_through_a_linked_folder_is_refused() {
         write_atomic(root.path(), Path::new("linked/x.md"), b"x", Privacy::Normal).unwrap_err();
     assert_eq!(err.kind(), ErrorKind::InvalidInput);
     assert!(!outside.path().join("x.md").exists());
+}
+
+#[test]
+fn a_path_that_leaves_its_root_or_names_no_file_is_never_asked_whether_it_is_a_link() {
+    let root = tempfile::tempdir().unwrap();
+    for rel in ["../x", "a/../x", "a/..", "/x", ""] {
+        let asked = brain_platform::fs::is_link_in(root.path(), Path::new(rel));
+        assert_eq!(asked.unwrap_err().kind(), ErrorKind::InvalidInput, "{rel}");
+    }
+    assert!(!brain_platform::fs::is_link_in(root.path(), Path::new("a/x")).unwrap());
 }
 
 #[test]
