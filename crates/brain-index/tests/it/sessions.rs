@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::TryRecvError;
 use std::time::{Duration, Instant};
 
 use brain_index::db::{self, Durability};
@@ -1015,12 +1016,14 @@ fn held_after_a_no(data: &Path, held: &store::Store) -> Duration {
     let waiting = gate.with_extension("waiting");
     let _gated = brain_platform::fs::gate_this_thread("BRAIN_TEST_FENCED_COMMITTED_GATE", &gate);
     let holder = sql(data, files::BRAIN);
-    let (release, released) = std::sync::mpsc::channel::<()>();
     std::thread::scope(|scope| {
+        // Made in here, so that a panic drops the sender before the scope waits for the holder.
+        let (release, released) = std::sync::mpsc::channel::<()>();
         let holding = scope.spawn(move || {
             while !waiting.exists() {
-                // A writer that failed before the gate says so itself.
-                if released.try_recv().is_ok() {
+                // A writer that failed before the gate says so itself; one that panicked dropped
+                // the sender.
+                if !matches!(released.try_recv(), Err(TryRecvError::Empty)) {
                     return None;
                 }
                 std::thread::sleep(Duration::from_millis(1));
