@@ -693,8 +693,12 @@ pub fn restore(data: &Path, today: Date) -> anyhow::Result<Restored> {
     })
 }
 
-/// A copy opened to read, when SQLite finds it whole.
+/// A copy opened to read, when SQLite finds it whole. It finds one cut to nothing whole too, and
+/// that one holds nothing.
 fn whole(path: &Path) -> Option<Connection> {
+    if fs::metadata(path).ok()?.len() == 0 {
+        return None;
+    }
     let conn = db::open_read_only(path).ok()??;
     let check: String = conn
         .query_row("PRAGMA integrity_check", [], |r| r.get(0))

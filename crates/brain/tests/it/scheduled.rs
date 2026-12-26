@@ -76,8 +76,13 @@ fn held(h: &Home) -> Vec<String> {
 }
 
 fn held_json(h: &Home, name: &str) -> Value {
-    let text = fs::read_to_string(data(h).join("room-scheduled").join(name)).unwrap();
-    serde_json::from_str(&text).unwrap()
+    try_held_json(h, name).unwrap()
+}
+
+/// `None` while it cannot be read: the daemon may be replacing it, which on Windows refuses a read.
+fn try_held_json(h: &Home, name: &str) -> Option<Value> {
+    let text = fs::read_to_string(data(h).join("room-scheduled").join(name)).ok()?;
+    serde_json::from_str(&text).ok()
 }
 
 /// Every file under `dir`, as paths relative to it.
@@ -129,13 +134,17 @@ fn hold_in(h: &Home, root: &Path, author: &str, room: &str, text: &str, at: &str
         "room_existed": root.join("rooms").join(room).is_dir(),
         "error": null,
     });
+    put_held(h, &id, held.to_string().as_bytes());
+    id
+}
+
+/// The held file of `id`, renamed into place as brain writes it, so no look meets half a file.
+fn put_held(h: &Home, id: &str, bytes: &[u8]) {
     let dir = data(h).join("room-scheduled");
     fs::create_dir_all(&dir).unwrap();
-    // Renamed into place, as brain writes it, so no look meets half a file.
     let part = dir.join(format!(".{id}"));
-    fs::write(&part, held.to_string()).unwrap();
+    fs::write(&part, bytes).unwrap();
     fs::rename(part, dir.join(format!("{id}.json"))).unwrap();
-    id
 }
 
 fn hold(h: &Home, room: &str, text: &str, at: &str) -> String {
@@ -175,9 +184,20 @@ fn wait_for_post(h: &Home, d: &Daemon, room: &str, word: &str) {
 }
 
 /// A post due now, held while the daemon runs, and waited for: a look ran after this was called.
+/// It is due after `T1`, so every post held for `T1` is looked at before it.
 fn witness(h: &Home, d: &Daemon, word: &str) {
-    hold(h, "witness", word, T1);
+    hold(h, "witness", word, DUE);
     wait_for_post(h, d, "witness", word);
+}
+
+/// Waits until the daemon has said `words`: its stderr is read on another thread, so a file it
+/// wrote can be seen before the line it said first.
+fn wait_said(d: &Daemon, words: &str) {
+    until(
+        &format!("{words:?} on stderr"),
+        || d.stderr().contains(words),
+        || d.stderr(),
+    );
 }
 
 fn body(post: &str) -> &str {
@@ -370,7 +390,7 @@ fn a_missing_vault_holds_the_post_and_says_why() {
     let file = format!("{id}.json");
     until(
         "the error to be stored",
-        || held_json(&h, &file)["error"] == "the vault is missing",
+        || try_held_json(&h, &file).is_some_and(|f| f["error"] == "the vault is missing"),
         || d.stderr(),
     );
     assert!(
@@ -393,6 +413,7 @@ fn a_removed_room_stays_removed() {
     hold(&h, "squads", "the kiln is hot", "2026-11-26T09:01:00Z");
     let d = daemon_at(&h, DUE);
     wait_for_post(&h, &d, "squads", "kiln");
+    wait_said(&d, "its room is gone");
     witness(&h, &d, "a second look");
     assert!(!vault(&h).join("rooms/ops").exists());
     let said = d.stderr().matches("its room is gone").count();
@@ -427,8 +448,9 @@ fn another_vault_leaves_it_held() {
         || held(&h) == [format!("{first}.json")],
         || d.stderr(),
     );
-    let said = d.stderr();
     let waits = format!("held post {first} waits for vault ");
+    wait_said(&d, &waits);
+    let said = d.stderr();
     assert_eq!(said.matches(&waits).count(), 1, "{said}");
     let listed = ok(&h, &["room", "scheduled"]);
     assert!(listed.contains("(waits for vault "), "{listed}");
@@ -436,7 +458,7 @@ fn another_vault_leaves_it_held() {
 
 /// `witness` for a daemon serving the vault at `root`.
 fn witness_at(h: &Home, d: &Daemon, root: &Path) {
-    hold_in(h, root, "ana", "witness", "a later look", T1);
+    hold_in(h, root, "ana", "witness", "a later look", DUE);
     until(
         "the witness",
         || !posts_at(root, "witness").is_empty(),
@@ -453,7 +475,7 @@ fn a_held_file_put_back_is_not_posted_again() {
     let d = daemon_at(&h, DUE);
     wait_for_post(&h, &d, "squads", "pelicans");
     until("the held file to go", || held(&h).is_empty(), || d.stderr());
-    fs::write(&file, &kept).unwrap();
+    put_held(&h, &id, &kept);
     until(
         "the held file to go again",
         || held(&h).is_empty(),
@@ -492,6 +514,7 @@ fn a_held_post_naming_a_client_listed_since_goes_nowhere() {
         let id = hold_in(&h, &vault(&h), author, room, text, T1);
         list_a_client(&h);
         let d = daemon_at(&h, DUE);
+        wait_said(&d, &id);
         witness(&h, &d, "first look");
         witness(&h, &d, "second look");
         assert_eq!(posts(&h, room), Vec::<String>::new());
@@ -521,8 +544,11 @@ fn a_held_post_goes_nowhere_while_the_list_cannot_be_read() {
     until(
         "the refusal to be stored",
         || {
-            let error = held_json(&h, &file)["error"].to_string();
-            error.contains("is missing, empty or unreadable")
+            try_held_json(&h, &file).is_some_and(|f| {
+                f["error"]
+                    .to_string()
+                    .contains("is missing, empty or unreadable")
+            })
         },
         || d.stderr(),
     );
@@ -564,6 +590,7 @@ fn a_failed_original_neither_loses_nor_repeats_a_copy_and_is_said_once() {
     }
     let id = hold(&h, "ops", "For bo: the proofs", T1);
     let d = daemon_at(&h, DUE);
+    wait_said(&d, &format!("scheduled post {id}"));
     witness(&h, &d, "first look");
     witness(&h, &d, "second look");
     witness(&h, &d, "third look");
@@ -593,6 +620,7 @@ fn a_copy_that_fails_is_said_when_its_original_posts() {
     fs::remove_dir_all(vault(&h).join("rooms/lane-bo")).unwrap();
     let d = daemon_at(&h, DUE);
     wait_for_post(&h, &d, "ops", "proofs");
+    wait_said(&d, "not copied to lane-bo: its room is gone");
     witness(&h, &d, "a later look");
     let said = d
         .stderr()
@@ -608,6 +636,7 @@ fn a_held_file_that_cannot_be_read_stops_nothing() {
     fs::write(data(&h).join("room-scheduled/x.json"), "{").unwrap();
     let d = daemon_at(&h, DUE);
     wait_for_post(&h, &d, "squads", "pelicans");
+    wait_said(&d, "held post x.json cannot be read");
     witness(&h, &d, "a later look");
     let said = d.stderr();
     assert_eq!(
@@ -630,6 +659,7 @@ fn a_held_file_under_another_name_is_not_posted() {
     fs::copy(dir.join(format!("{id}.json")), dir.join("copy.json")).unwrap();
     fs::remove_file(dir.join(format!("{id}.json"))).unwrap();
     let d = daemon_at(&h, DUE);
+    wait_said(&d, "its name is not the id it holds");
     witness(&h, &d, "a look after");
     assert_eq!(posts(&h, "squads"), Vec::<String>::new());
 }

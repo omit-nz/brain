@@ -284,11 +284,11 @@ fn stale_version_write_is_refused_with_current_row() {
     let id = g.add("print the menu");
     let read = g.version(&id);
     g.lock(&id).unwrap();
+    g.done(&id).unwrap();
     let at = g.version(&id);
-    assert_eq!(at, read + 1);
+    assert_eq!(at, read + 2);
     let before = g.everything();
-    // Each is a refusal too, by the node's state or by its blocker, and the caller hears that it
-    // is stale first.
+    // A done node takes none of these verbs, and the caller hears that it is stale first.
     let on = Blocker {
         class: "dependency",
         by: "nobody",
@@ -314,7 +314,7 @@ fn stale_version_write_is_refused_with_current_row() {
         };
         let current = current.unwrap();
         assert_eq!((record, current.version), (id.clone(), at), "{i}");
-        assert!(current.body.contains("\"state\":\"locked\""), "{i}");
+        assert!(current.body.contains("\"state\":\"done\""), "{i}");
     }
     assert_eq!(g.everything(), before);
     let gone = verbs::release(&mut g.work, me(), NOW, "nobody", 0);
@@ -1197,14 +1197,17 @@ fn undo_into_blocked_leaves_follow_up_post_empty() {
 fn follow_up_for_a_node_that_moved_is_refused() {
     let mut g = graph();
     let (step, _, blocked) = blocked_on_a_decision(&mut g);
-    let version = blocked.version.unwrap();
+    let read = blocked.version.unwrap();
+    let part = g.add("a part");
+    g.link(&part, "serves", &step).unwrap();
+    // Still blocked and with no post held, so only the version refuses this one.
+    let early = set_follow_up_post(&g.work, &step, read, "post-1");
+    assert!(matches!(early, Err(WriteError::Stale { .. })), "{early:?}");
+    assert_eq!(g.text(&step, "follow_up_post").as_deref(), Some(""));
+    let version = g.version(&step);
     let batches = g.count("batches");
     set_follow_up_post(&g.work, &step, version, "post-1").unwrap();
     assert_eq!((g.version(&step), g.count("batches")), (version, batches));
-    let part = g.add("a part");
-    g.link(&part, "serves", &step).unwrap();
-    assert!(set_follow_up_post(&g.work, &step, version, "post-2").is_err());
-    assert_eq!(g.text(&step, "follow_up_post").as_deref(), Some("post-1"));
     let active = g.unblock(&step).unwrap().version.unwrap();
     let late = set_follow_up_post(&g.work, &step, active, "post-2");
     assert!(matches!(late, Err(WriteError::Stale { .. })), "{late:?}");

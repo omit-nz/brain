@@ -502,6 +502,29 @@ fn two_answers_close_with_the_earliest() {
     assert_eq!(g.closed_by(&id).unwrap().0, "room:p2");
 }
 
+/// The person did answer, so an agent's earlier post under their name is not what closes it.
+#[test]
+fn an_answer_typed_at_a_terminal_is_chosen_over_an_earlier_one_of_an_agent() {
+    let mut g = graph();
+    let id = g.waiting("choose the cover");
+    let agents = RoomPost {
+        uuid: "p1".into(),
+        at_s: SINCE + 1,
+        at_terminal: false,
+        ..answer(&id)
+    };
+    let typed = RoomPost {
+        uuid: "p2".into(),
+        at_s: SINCE + 2,
+        ..answer(&id)
+    };
+    assert_eq!(
+        closed(&g.sweep(&rooms(ROOM, vec![agents, typed]))),
+        [id.as_str()]
+    );
+    assert_eq!(g.closed_by(&id).unwrap().0, "room:p2");
+}
+
 #[test]
 fn a_swept_close_writes_its_move_in_milliseconds() {
     let mut g = graph();
@@ -1255,4 +1278,29 @@ fn work_tool_keeps_each_value_of_a_node_on_one_line() {
     for reply in [open, node] {
         assert!(!reply.lines().any(|l| l.starts_with("added:")), "{reply}");
     }
+}
+
+/// A graph this brain cannot read holds no reminder back.
+#[test]
+fn a_follow_up_is_posted_while_the_graph_cannot_be_read() {
+    let h = home();
+    let mut g = graph_of(&h);
+    let id = step(&mut g.work, "sam", "print the menu");
+    let v = version(g.conn(), &id);
+    verbs::start(&mut g.work, me(), NOW, &id, v, Claim::default()).unwrap();
+    let v = version(g.conn(), &id).to_string();
+    let mut args = vec!["--now", POSTED, "work", "block", &id, "--version", &v];
+    args.extend(["--class", "tooling_ci", "--by", "red"]);
+    args.extend([
+        "--follow-up",
+        "2026-01-05T08:00:30Z",
+        "--follow-up-room",
+        ROOM,
+    ]);
+    h.run(&args);
+    let newer = "UPDATE meta SET value = '99' WHERE key = 'schema_version'";
+    g.conn().execute(newer, []).unwrap();
+    let d = Daemon::start_at(&h, DAEMON, &[EVERY, TEST_EMBEDDER]);
+    let room = h.vault.path().join("rooms").join(ROOM);
+    until("the post", || room.exists(), || d.stderr());
 }

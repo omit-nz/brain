@@ -5,7 +5,7 @@
 
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
-use crate::applier::{self, NODE_CLASSES};
+use crate::applier::{self, NODE_CLASSES, one_line};
 use crate::store::Work;
 
 /// A post owed, in the words that hold now.
@@ -13,6 +13,9 @@ use crate::store::Work;
 pub struct Wake {
     /// The id the post is made with, so one already made is known by it.
     pub id: String,
+    /// The node whose owner it tells.
+    pub node: String,
+    /// '' when none is kept for it: such a wake is said and not posted.
     pub room: String,
     /// The id of the vault the room is in, '' when it was not known.
     pub vault: String,
@@ -90,12 +93,14 @@ fn wake(r: &Row) -> rusqlite::Result<Wake> {
             format!("work:{node} is still blocked on work:{blocker}, which has passed its date.")
         }
     };
+    let text = one_line(&format!("For {}: {said}", r.get::<_, String>("owner")?));
     Ok(Wake {
         id: r.get("id")?,
+        node,
         room: r.get("room")?,
         vault: r.get("vault")?,
         at_ms: r.get("at")?,
-        text: format!("For {}: {said}", r.get::<_, String>("owner")?),
+        text,
     })
 }
 

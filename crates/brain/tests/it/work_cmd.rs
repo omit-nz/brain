@@ -3,7 +3,6 @@
 use std::fs;
 use std::path::PathBuf;
 
-use brain_platform::clock::{Clock, SystemClock};
 use rusqlite::Connection;
 
 use super::Home;
@@ -613,6 +612,102 @@ fn an_agents_close_of_a_decision_reads_not_answered_by_you() {
     assert!(open.contains(&node) && open.contains(said), "{open}");
 }
 
+/// Dropping the decision leaves the step blocked, with no move out of `blocked` to judge by.
+#[test]
+fn an_agents_drop_of_a_decision_reads_not_answered_by_you() {
+    let h = home();
+    let (_, decision) = waiting_on_decision(&h, "ana");
+    change(&h, "drop", &decision, &[]);
+    let shown = work(&h, &["show", &decision]);
+    let said = "closed by an agent, not answered by you";
+    assert!(shown.contains(said), "{shown}");
+}
+
+/// `unblock` takes the edge away, and the question was asked all the same.
+#[test]
+fn a_decision_closed_after_the_unblock_reads_not_answered_by_you() {
+    let h = home();
+    let (node, decision) = waiting_on_decision(&h, "ana");
+    change(&h, "unblock", &node, &[]);
+    change(&h, "done", &decision, &[]);
+    let shown = work(&h, &["show", &decision]);
+    let said = "closed by an agent, not answered by you";
+    assert!(shown.contains(said), "{shown}");
+}
+
+#[test]
+fn a_dependency_is_not_a_decision_for_a_later_decision_on_the_same_step() {
+    let h = home();
+    let paper = step(&h, "order the paper", "sam");
+    let node = step(&h, "print the menu", "sam");
+    change(&h, "link", &paper, &["--blocks", &node]);
+    change(&h, "done", &paper, &[]);
+    change(&h, "start", &node, &[]);
+    let asked = step(&h, "which paper", "ana");
+    let rest = [
+        "--class",
+        "owner_decision",
+        "--by",
+        &asked,
+        "--follow-up",
+        SOON,
+        "--follow-up-room",
+        "review",
+    ];
+    change(&h, "block", &node, &rest);
+    change(&h, "done", &asked, &[]);
+    let shown = work(&h, &["show", &paper]);
+    assert!(!shown.contains("not answered by you"), "{shown}");
+}
+
+/// A block taken back never asked anyone.
+#[test]
+fn a_decision_whose_block_was_undone_is_not_one() {
+    let h = home();
+    let decision = step(&h, "which paper", "ana");
+    let node = step(&h, "print the menu", "sam");
+    change(&h, "start", &node, &[]);
+    let rest = [
+        "--class",
+        "owner_decision",
+        "--by",
+        &decision,
+        "--follow-up",
+        SOON,
+        "--follow-up-room",
+        "review",
+    ];
+    let wrote = change(&h, "block", &node, &rest);
+    work(&h, &["undo", &wrote.batch]);
+    change(&h, "done", &decision, &[]);
+    let shown = work(&h, &["show", &decision]);
+    assert!(!shown.contains("not answered by you"), "{shown}");
+}
+
+#[test]
+fn a_cancelled_follow_up_reads_as_not_scheduled() {
+    let h = home();
+    let (node, _) = blocked(&h, "print the menu", "sam", SOON);
+    let id = held_id(&h);
+    h.run(&["room", "cancel", &format!("{id}.json")]);
+    let shown = work(&h, &["show", &node]);
+    assert!(shown.contains("follow-up not scheduled"), "{shown}");
+}
+
+/// The page that says how to remove everything names each place the graph is kept.
+#[test]
+fn the_removal_list_names_every_store_of_the_graph() {
+    let page = include_str!("../../../../docs/traces.md");
+    for name in [
+        "`work.db`",
+        "`work-copies`",
+        "`room-scheduled`",
+        "`work.db.unreadable-*`",
+    ] {
+        assert!(page.contains(name), "{name}");
+    }
+}
+
 #[test]
 fn a_session_cannot_undo_another_sessions_batch() {
     let h = home();
@@ -649,26 +744,11 @@ fn a_scheduled_block_can_be_undone_and_its_post_is_cancelled() {
 #[test]
 fn unblock_after_the_nudge_fired_succeeds() {
     let h = home();
-    let soon = SystemClock
-        .now()
-        .checked_add(jiff::SignedDuration::from_secs(3))
-        .unwrap()
-        .to_string();
-    let node = step(&h, "print the menu", "sam");
-    change(&h, "start", &node, &[]);
-    let v = version(&h, &node);
-    let out = h
-        .brain()
-        .env("CLAUDE_CODE_SESSION_ID", "s1")
-        .args(["work", "block", &node, "--version", &v])
-        .args(["--class", "tooling_access", "--by", "no printer"])
-        .args(["--follow-up", &soon, "--follow-up-room", "review"])
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "{out:?}");
+    let (node, _) = blocked(&h, "print the menu", "sam", SOON);
     {
-        let daemon = Daemon::start_with(
+        let daemon = Daemon::start_at(
             &h,
+            "2026-11-27T08:01:00Z",
             &[TEST_EMBEDDER, ("BRAIN_TEST_SCHEDULED_EVERY_MS", "100")],
         );
         until(
@@ -678,7 +758,8 @@ fn unblock_after_the_nudge_fired_succeeds() {
         );
     }
     let v = version(&h, &node);
-    let out = run_at(&h, ME, NOW, &["unblock", &node, "--version", &v]);
+    let later = "2026-11-27T08:02:00Z";
+    let out = run_at(&h, ME, later, &["unblock", &node, "--version", &v]);
     assert!(out.status.success(), "{out:?}");
     assert_eq!(String::from_utf8_lossy(&out.stderr), "");
 }
@@ -971,6 +1052,37 @@ fn an_undo_in_another_vault_holds_no_post_and_says_why() {
     let said = String::from_utf8_lossy(&out.stderr);
     assert!(said.contains("it was blocked in another vault"), "{said}");
     assert!(said.contains(&step), "{said}");
+    assert_eq!(held(&h), 0);
+}
+
+/// The write is in, and nothing read after it is of a node the undo did not block again.
+#[test]
+fn an_undo_stands_beside_a_node_that_cannot_be_read() {
+    let h = home();
+    let (node, _) = blocked(&h, "print the menu", "sam", SOON);
+    let paper = step(&h, "order paper", "sam");
+    change(&h, "link", &node, &["--serves", &paper]);
+    let unblocked = change(&h, "unblock", &node, &[]);
+    // Read to show the node beside it, and by nothing that writes that one.
+    let spoil = "UPDATE work_nodes SET title = CAST(x'ff' AS TEXT) WHERE id = ?1";
+    db(&h).execute(spoil, [&paper]).unwrap();
+    let out = run_at(&h, ME, NOW, &["undo", &unblocked.batch]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(String::from_utf8_lossy(&out.stderr), "");
+    assert_eq!(held(&h), 1);
+}
+
+/// A link takes no node into `blocked`, so undoing it brings back no reminder.
+#[test]
+fn an_undo_of_a_link_leaves_a_cancelled_follow_up_cancelled() {
+    let h = home();
+    let (node, _) = blocked(&h, "print the menu", "sam", SOON);
+    h.run(&["room", "cancel", &held_id(&h)]);
+    let paper = step(&h, "order paper", "sam");
+    let linked = change(&h, "link", &node, &["--serves", &paper]);
+    let out = run_at(&h, ME, NOW, &["undo", &linked.batch]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(String::from_utf8_lossy(&out.stderr), "");
     assert_eq!(held(&h), 0);
 }
 

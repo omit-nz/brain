@@ -1227,6 +1227,16 @@ fn post_wakes(
         if at > now {
             continue;
         }
+        // No try can post it, so it is said of its node and left.
+        if wake.room.is_empty() {
+            let said = format!(
+                "the owner of {} is not told of its blocker: it was blocked by an earlier release, \
+                 which kept no room, or its room holds a listed name",
+                wake.node
+            );
+            failed.insert(wake.id, said);
+            continue;
+        }
         let config = match &mut config {
             Some(config) => config,
             none => none.insert(Config::load(dirs)?),

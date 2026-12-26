@@ -7,7 +7,7 @@ use rusqlite::Transaction;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::applier::{Given, KIND, NODE_CLASSES, WorkApplier, move_to, parse, read};
+use crate::applier::{Given, KIND, NODE_CLASSES, WorkApplier, move_to, one_line, parse, read};
 use crate::store::Work;
 
 /// What a write did. The node is the one the verb was called on.
@@ -404,12 +404,12 @@ fn unasked(work: &Work, ids: &[String]) -> Result<Vec<Followup>, WriteError> {
             version,
             room: word("follow_up_room").to_string(),
             vault: word("follow_up_vault").to_string(),
-            text: format!(
+            text: one_line(&format!(
                 "For {}: ask again about work:{id}, blocked on {} {named}{}.",
                 word("owner"),
                 word("blocker_class"),
                 word("blocker_ref"),
-            ),
+            )),
         });
     }
     Ok(asked)
@@ -427,9 +427,10 @@ pub fn undo(
     let undone = records::undo(conn, &mut applier, now_ms, batch, writer)?;
     // The first change of a batch is taken back last.
     let first = applier.left.last().map(|(node, _)| node.clone());
-    let written: Vec<String> = applier.left.iter().map(|(node, _)| node.clone()).collect();
+    // Only what this undo blocked again: a post cancelled on a node it merely wrote stays cancelled.
+    let blocked = std::mem::take(&mut applier.blocked);
     let mut outcome = outcome(undone, applier, first)?;
-    outcome.followups = unasked(work, &written)?;
+    outcome.followups = unasked(work, &blocked)?;
     Ok(outcome)
 }
 
