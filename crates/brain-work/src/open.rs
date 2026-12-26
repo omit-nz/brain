@@ -28,6 +28,7 @@ pub struct OpenNode {
     pub waits_on_text: String,
     /// The newest move, or when the node was made if it never moved.
     pub last_moved: i64,
+    /// Its target date or due date has gone by; never so once it is done or dropped.
     pub past_date: bool,
     pub follow_up_at: Option<i64>,
     pub follow_up_scheduled: bool,
@@ -79,7 +80,8 @@ fn select_node() -> String {
         "SELECT n.id, n.version, n.owner, n.title, n.state, n.blocker_class, n.blocker_ref,
            b.state AS blocker_state, c.room, c.author, n.waits_on AS waits_on_text,
            coalesce((SELECT max(at) FROM work_moves WHERE node = n.id), n.created_at) AS last_moved,
-           coalesce(n.target_date < ?1, 0) OR coalesce(n.due < ?1, 0) AS past_date,
+           n.state NOT IN ('done', 'dropped')
+               AND (coalesce(n.target_date < ?1, 0) OR coalesce(n.due < ?1, 0)) AS past_date,
            n.follow_up_at, n.follow_up_post <> '' AS follow_up_scheduled,
            coalesce(n.follow_up_at <= ?1, 0) AS follow_up_due,
            n.tier, n.target, n.target_date, n.due, n.done_check

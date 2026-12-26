@@ -2855,13 +2855,28 @@ const BRAIN_DB_MIGRATIONS: &[&str] = &[
     "crates/brain-work/migrations/brain_work",
 ];
 
-/// Steps that make a table again to drop a CHECK it no longer asks. Each keeps every row, which an
-/// upgrade test over a graph in use holds it to.
-const REMADE: &[&str] = &["crates/brain-work/migrations/brain_work/0002_waits.sql"];
+/// The one step that makes a table again, to drop a CHECK it no longer asks, and the statements of
+/// it that do more than add. It keeps every row, which an upgrade test over a graph in use holds
+/// it to.
+const REMADE: (&str, [&str; 3]) = (
+    "crates/brain-work/migrations/brain_work/0002_waits.sql",
+    [
+        "PRAGMA defer_foreign_keys = ON;",
+        "DROP TABLE work_nodes;",
+        "DROP TABLE work_nodes_kept;",
+    ],
+);
 
-/// Whether the step at `path` does more than add and is not one let by name.
+/// Whether the step at `path` does more than add, past what it is let by name, each once.
 fn removes_unasked(path: &Path, sql: &str) -> bool {
-    !REMADE.iter().any(|step| path.ends_with(step)) && removes_told(sql)
+    let (step, statements) = REMADE;
+    let lets: &[&str] = if path.ends_with(step) {
+        &statements
+    } else {
+        &[]
+    };
+    let once = |rest: String, statement: &&str| rest.replacen(statement, "", 1);
+    removes_told(&lets.iter().fold(sql.to_string(), once))
 }
 
 #[test]
@@ -2878,6 +2893,16 @@ fn only_the_named_step_may_make_a_table_again() {
         "crates/brain-money/migrations/brain_money/0002_waits.sql",
     ] {
         assert!(removes_unasked(&root().join(other), &sql), "{other}");
+    }
+    // Anything more in the step itself, a statement it is let said twice too.
+    for more in [
+        "DELETE FROM records;",
+        "DROP TABLE work_moves_old;",
+        "DROP TABLE work_nodes;",
+        "DROP TABLE work_nodes_kept;",
+    ] {
+        let grown = format!("{sql}\n{more}");
+        assert!(removes_unasked(&waits, &grown), "{more}");
     }
     // Another table made again.
     let edges = "CREATE TABLE work_edges_kept AS SELECT * FROM work_edges;

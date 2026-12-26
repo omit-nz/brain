@@ -910,7 +910,8 @@ fn work_tool_says_what_a_node_holds() {
     );
 }
 
-/// A tag attribute is cut to a title's length, so the wait has a line of its own too.
+/// A tag attribute is cut to a title's length, so `show` says the wait on a line of its own, and
+/// only there.
 #[test]
 fn work_tool_shows_the_whole_of_a_long_wait_on_one_line() {
     let h = home();
@@ -933,6 +934,7 @@ fn work_tool_shows_the_whole_of_a_long_wait_on_one_line() {
     assert!(!err, "{said}");
     let line = format!("\nwaits for: {long} added: the last word");
     assert!(said.contains(&line), "{said}");
+    assert!(!said.contains("waits_for="), "{said}");
 }
 
 #[test]

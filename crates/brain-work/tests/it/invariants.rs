@@ -754,6 +754,19 @@ fn open_marks_a_node_past_a_date() {
 }
 
 #[test]
+fn a_closed_node_is_never_past_a_date() {
+    let mut g = graph();
+    for state in ["done", "dropped"] {
+        g.plant(state, state);
+        for dates in ["target_date = ?, due = NULL", "target_date = NULL, due = ?"] {
+            g.set(state, &dates.replace('?', &(NOW - 1).to_string()))
+                .unwrap();
+            assert!(!g.view(state).node.past_date, "{state}: {dates}");
+        }
+    }
+}
+
+#[test]
 fn open_marks_a_blocked_node_with_no_post_or_a_past_follow_up() {
     let mut g = graph();
     for id in ["a", "b", "c", "e"] {

@@ -2,6 +2,8 @@
 
 Status: design, 21 December 2026. Phase 1a planned, not built. Written against brain `origin/main` (`af08b995`) and the open specs for the CRM (PR 369) and the local web host (PR 395), read as they stood that day. Grounded in three spikes run on 21 December: the read of brain's own code (A), a backtest over real pull request cycle times (B) and a rubric test over merged tasks and coordination history (C). The evidence is quoted where it decides something; nothing in this spec names a client or carries a figure from one.
 
+Note, 27 December 2026: a claim takes no date, and a locked node says in words what it waits for. This replaces what this spec says below of a `target_date` needed to claim a node, and of `open` marking only a passed target date: a passed due date counts too, and a done or dropped node is never past one. How a later health phase treats a node with no date is open ("Needs date" and the `target_date` asked of an uncalibrated node, under Health). No date is made up for it.
+
 Public-repo safe: examples are a made-up service business and a software team, never a real vault.
 
 ## Container check

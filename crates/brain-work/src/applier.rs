@@ -244,7 +244,7 @@ impl Applier for WorkApplier {
                                         follow_up_at, version, created_at)
                  VALUES (?1, ?2 ->> 'title', ?2 ->> 'tier', ?2 ->> 'state', ?2 ->> 'owner',
                          ?2 ->> 'target', ?2 ->> 'target_date', ?2 ->> 'due',
-                         ?2 ->> 'done_check', coalesce(?2 ->> 'waits_on_text', ''),
+                         ?2 ->> 'done_check', ?2 ->> 'waits_on_text',
                          ?2 ->> 'blocker_class', ?2 ->> 'blocker_ref',
                          ?2 ->> 'follow_up_at', ?3, ?2 ->> 'created_at')",
                 params![id, body, version],
@@ -434,6 +434,41 @@ mod tests {
 
     use super::*;
     use crate::BRAIN_WORK_MIGRATIONS;
+
+    /// Only `add` and an undo insert a node, each with a whole body, so a direct call is what
+    /// reaches this: a body with no wait is not read as one that waits for nothing.
+    #[test]
+    fn a_node_put_in_names_its_wait() {
+        let data = tempfile::tempdir().unwrap();
+        let brain = data.path().join("brain.db");
+        let mut conn = db::open(&brain, BRAIN_WORK_MIGRATIONS, Durability::Full).unwrap();
+        let tx = conn.transaction().unwrap();
+        let batch = Batch {
+            id: BatchId("b".into()),
+            undoes: None,
+        };
+        let mut body = serde_json::json!({
+            "title": "a node", "tier": "brief", "state": "queued", "owner": "", "target": "",
+            "target_date": null, "due": null, "done_check": "", "blocker_class": null,
+            "blocker_ref": "", "follow_up_at": null, "created_at": 1, "waits_on": null,
+            "edges": [],
+        });
+        let add = |id: &str, body: &Value| Change {
+            record_kind: KIND.into(),
+            record: id.into(),
+            verb: "add".into(),
+            expect_version: None,
+            before: None,
+            after: Some(body.to_string()),
+        };
+        let mut applier = WorkApplier::default();
+        let done = applier.apply(&tx, &batch, &add("unnamed", &body));
+        assert!(matches!(done, Err(WriteError::Refused(_))), "{done:?}");
+        assert_eq!(read(&tx, "unnamed").unwrap(), None);
+        body["waits_on_text"] = "".into();
+        applier.apply(&tx, &batch, &add("named", &body)).unwrap();
+        assert!(read(&tx, "named").unwrap().is_some());
+    }
 
     /// The door compares versions before it calls `apply`, so only a direct call reaches these.
     #[test]

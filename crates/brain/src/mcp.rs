@@ -461,8 +461,9 @@ fn second(ms: i64) -> String {
     )
 }
 
-/// `<node ...>`, with what stands of the node now.
-fn node_tag(n: &OpenNode) -> String {
+/// `<node ...>`, with what stands of the node now. `waits_for` is what the tag says it waits for,
+/// empty for nothing.
+fn node_tag(n: &OpenNode, waits_for: &str) -> String {
     let mut a = format!(
         "<node id=\"{}\" version=\"{}\" state=\"{}\" owner=\"{}\" last_moved=\"{}\"",
         short(&n.id),
@@ -492,8 +493,8 @@ fn node_tag(n: &OpenNode) -> String {
         }
         add("follow_up", &said);
     }
-    if !n.waits_on_text.is_empty() {
-        add("waits_for", &work_cmd::one_line(&n.waits_on_text));
+    if !waits_for.is_empty() {
+        add("waits_for", &work_cmd::one_line(waits_for));
     }
     if let Some(on) = &n.waits_on {
         add("waits_on", &on.author);
@@ -519,7 +520,8 @@ fn open_reply(owner: Option<&str>, open: &OpenList, decisions: &[Vec<String>]) -
         let decided: String = (decided.iter())
             .map(|d| format!("\n{}: {UNANSWERED}", short(d)))
             .collect();
-        let node = format!("\n{}{}{decided}</node>", node_tag(n), short(&n.title));
+        let tag = node_tag(n, &n.waits_on_text);
+        let node = format!("\n{tag}{}{decided}</node>", short(&n.title));
         if out.len() + node.len() > REPLY_BYTES - MORE_BYTES {
             break;
         }
@@ -535,7 +537,8 @@ fn open_reply(owner: Option<&str>, open: &OpenList, decisions: &[Vec<String>]) -
 /// `work show`'s reply: the node, then its edges and what it is part of, as many as fit.
 fn show_reply(view: &NodeView, closed: &[String]) -> String {
     let n = &view.node;
-    let mut out = node_tag(n) + &short(&n.title);
+    // The wait has a whole line below, so the tag leaves it out.
+    let mut out = node_tag(n, "") + &short(&n.title);
     let mut line = |name: &str, value: &str| {
         if !value.is_empty() {
             out.push_str(&format!("\n{name}: {}", cut(value, REPLY_BYTES / 8)));

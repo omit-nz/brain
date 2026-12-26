@@ -788,14 +788,29 @@ mod tests {
     type Steps = Vec<(String, String)>;
 
     /// The one step that writes rows and is no backfill: it makes the work graph's nodes table
-    /// again from its own rows, and a fold brings the work graph none.
+    /// again from its own rows, and a fold brings the work graph none. Only putting those rows
+    /// back is let.
     const REMADE: &str = "brain-work/migrations/brain_work/0002_waits.sql";
+
+    /// `sql` without the first line that puts a table's own rows back from the copy set aside.
+    fn without_copy_back(sql: &str) -> String {
+        let back = sql.lines().find(|line| {
+            let rest = line.strip_prefix("INSERT INTO ");
+            let table = rest.and_then(|rest| rest.split(' ').next());
+            table.is_some_and(|t| *line == format!("INSERT INTO {t} SELECT * FROM {t}_kept;"))
+        });
+        back.map_or_else(|| sql.to_string(), |line| sql.replacen(line, "", 1))
+    }
 
     /// The `later` steps that write rows, or say so in a comment, and are not among `fills`.
     fn unfilled<'a>(later: &'a Steps, fills: &[&str]) -> Vec<&'a str> {
-        let beside = later
-            .iter()
-            .filter(|(name, sql)| !Path::new(name).ends_with(REMADE) && writes_beside(sql, fills));
+        let beside = later.iter().filter(|(name, sql)| {
+            if Path::new(name).ends_with(REMADE) {
+                writes_beside(&without_copy_back(sql), fills)
+            } else {
+                writes_beside(sql, fills)
+            }
+        });
         beside.map(|(name, _)| name.as_str()).collect()
     }
 
@@ -857,6 +872,25 @@ mod tests {
             ),
         ] {
             assert_eq!(unfilled(&alone(other, sql), &[]), [other]);
+        }
+        // Another write in the step itself, a second copy back too.
+        let back = sql.lines().find(|line| line.starts_with("INSERT INTO "));
+        for more in [
+            "INSERT INTO slips(x) VALUES ('a');",
+            "UPDATE slips SET x = 'a';",
+            "REPLACE INTO slips(x) VALUES ('a');",
+            "INSERT INTO slips SELECT * FROM slips_kept;",
+            back.unwrap(),
+        ] {
+            let grown = format!("{sql}\n{more}");
+            assert_eq!(unfilled(&alone(waits, &grown), &[]), [waits], "{more}");
+        }
+        // Nor is its one write let when it is no table's own rows put back.
+        for only in [
+            "INSERT INTO slips(x) VALUES ('a');",
+            "INSERT INTO slips SELECT * FROM notes_kept;",
+        ] {
+            assert_eq!(unfilled(&alone(waits, only), &[]), [waits], "{only}");
         }
     }
 
