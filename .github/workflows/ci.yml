@@ -331,20 +331,25 @@ jobs:
       - run: python3 -I scripts/clearing-rollback-check.test.py
       - run: python3 -I scripts/perf-bench.test.py
       - run: sh scripts/rerun-unacquired.test.sh
+      - run: bash scripts/gitleaks-range.test.sh
       - run: sh scripts/requeue-unacquired.test.sh
       - run: sh scripts/keep-macs.test.sh
 
+  # A pull request's own commits, or the queue's: a leak pushed on another branch fails that branch's
+  # pull request, not every one. gitleaks-history.yml scans every commit on main and nightly.
   gitleaks:
+    if: github.event_name != 'push'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           fetch-depth: 0
       - name: gitleaks
-        run: |
-          set -euo pipefail
-          curl --retry 5 --retry-all-errors --proto '=https' -fsSL -o "$RUNNER_TEMP/gitleaks.tgz" \
-            https://github.com/gitleaks/gitleaks/releases/download/v8.28.0/gitleaks_8.28.0_linux_x64.tar.gz
-          echo "a65b5253807a68ac0cafa4414031fd740aeb55f54fb7e55f386acb52e6a840eb  $RUNNER_TEMP/gitleaks.tgz" | sha256sum -c -
-          tar -xzf "$RUNNER_TEMP/gitleaks.tgz" -C "$RUNNER_TEMP" gitleaks
-          "$RUNNER_TEMP/gitleaks" git --redact --no-banner --ignore-gitleaks-allow .
+        # A pull request is checked out merged into its base, so the two are that merge's parents. The base
+        # its event names can be older, and main's own commits would then be in the range. The merge can be
+        # older than the push, so its head must be the one the event names.
+        env:
+          BASE: ${{ github.event.merge_group.base_sha || 'HEAD^1' }}
+          HEAD: ${{ github.event.merge_group.head_sha || 'HEAD^2' }}
+          PUSHED: ${{ github.event.merge_group.head_sha || github.event.pull_request.head.sha }}
+        run: scripts/gitleaks.sh "$BASE" "$HEAD" "$PUSHED"
