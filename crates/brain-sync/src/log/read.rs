@@ -42,9 +42,10 @@ impl Chain {
         }
     }
 
-    /// Takes the next entry. The first one's back hash is not checked when the run starts past
-    /// one: the entry at the high water is read again, and its hash commits to every entry before.
-    fn take(&mut self, entry: Entry) -> Result<(), SyncError> {
+    /// Moves past the next entry. The first one's back hash is not checked when the run starts past
+    /// one, so a run is the log's only once it has reached the high water, whose hash commits to
+    /// every entry before.
+    fn follow(&mut self, entry: &Entry) -> Result<(), SyncError> {
         let seq = self.next;
         if entry.org != self.org || entry.log != self.log || entry.seq != seq {
             return Err(self.broken(seq));
@@ -55,17 +56,15 @@ impl Chain {
         };
         let follows = self
             .head
-            .is_none_or(|mut before| before.extend(&entry).is_ok());
+            .is_none_or(|mut before| before.extend(entry).is_ok());
         let changed = self
             .high
             .is_some_and(|high| high.seq == seq && high.hash != head.hash);
         if !follows || changed {
             return Err(self.broken(seq));
         }
-        self.bytes += entry.payload.len() + 32 * entry.blobs.len();
         self.head = Some(head);
         self.next = seq + 1;
-        self.entries.push(entry);
         Ok(())
     }
 
@@ -78,28 +77,66 @@ impl Chain {
         Ok(())
     }
 
+    /// The head of what was read.
+    pub fn head(&self) -> Option<Head> {
+        self.head
+    }
+
+    fn page(&self, relay: &Relay<'_>) -> Result<Page, SyncError> {
+        let last = self.next - 1;
+        let page: Page = relay.get(&format!("entries?after={last}"))?;
+        // A page that claims more and brings nothing would be asked for without end.
+        if page.more && page.entries.is_empty() {
+            return Err(self.broken(self.next));
+        }
+        Ok(page)
+    }
+
     /// The next batch, page by page, as one run with no gap onto the batch before it, and whether
     /// it stopped at `Relay::most` with the log going on. The last batch reaches the highest head
-    /// seen, and any that passes it has the same hash there.
+    /// seen, and any that passes it has the same hash there. One that stopped short of it is tied
+    /// to nothing until `reach`.
     pub fn batch(&mut self, relay: &Relay<'_>) -> Result<(Vec<Entry>, bool), SyncError> {
         self.bytes = 0;
         loop {
-            let last = self.next - 1;
-            let page: Page = relay.get(&format!("entries?after={last}"))?;
-            // A page that claims more and brings nothing would be asked for without end.
-            if page.more && page.entries.is_empty() {
-                return Err(self.broken(self.next));
-            }
+            let page = self.page(relay)?;
             for entry in page.entries {
                 if self.entries.len() >= relay.most.entries || self.bytes >= relay.most.bytes {
                     return Ok((std::mem::take(&mut self.entries), true));
                 }
-                self.take(entry)?;
+                self.follow(&entry)?;
+                self.bytes += entry.payload.len() + 32 * entry.blobs.len();
+                self.entries.push(entry);
             }
             if !page.more {
                 self.end()?;
                 return Ok((std::mem::take(&mut self.entries), false));
             }
         }
+    }
+
+    /// Reads on from `batch`, the first of this run, to `high` and keeps nothing of it, so that
+    /// `batch` is known to be the start of the log that ends there.
+    pub fn reach(
+        &mut self,
+        relay: &Relay<'_>,
+        batch: &[Entry],
+        high: Head,
+    ) -> Result<(), SyncError> {
+        self.high = Some(high);
+        let at_high = batch.iter().find(|entry| entry.seq == high.seq);
+        if at_high.is_some_and(|entry| entry.hash() != high.hash) {
+            return Err(SyncError::Forked);
+        }
+        while self.next <= high.seq {
+            let page = self.page(relay)?;
+            for entry in page.entries.iter().take_while(|e| e.seq <= high.seq) {
+                self.follow(entry)?;
+            }
+            if !page.more {
+                break;
+            }
+        }
+        self.end()
     }
 }

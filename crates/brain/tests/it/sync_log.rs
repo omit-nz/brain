@@ -1,6 +1,7 @@
 //! `brain_sync::log` against the relay's own logic, run in process: two computers of one owner
 //! and a folder they share.
 
+mod chained;
 mod hostile;
 
 use std::collections::HashMap;
@@ -17,7 +18,7 @@ use brain_seal::{
     FileCtx, Folder, FolderOp, Held, Member, Op, Payload, Position, Proposable, Role, Sealed,
     SignedChanges, SignedOp, Team, TeamOp, seal_file, seal_payload,
 };
-use brain_sync::testing::{MOST, Most, pull_within};
+use brain_sync::testing::{MOST, Most, pull_within, push_within};
 use brain_sync::{
     Access, Intent, Keys, Local, Offline, Origin, Pulled, SkipReason, State, SyncError, Transport,
     pull, push,

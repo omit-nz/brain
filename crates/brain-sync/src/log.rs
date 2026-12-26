@@ -114,8 +114,10 @@ pub enum SyncError {
 /// above the high water. An end that none signed is not kept, so a relay that made it up leaves
 /// nothing here. It reads the log's control entries to its end first, returns `Removed` with no
 /// blob fetched if they leave no grant for this computer, and otherwise fetches a blob only for the
-/// last `Put` of each file. It stops before a change by a computer the team let go and the folder
-/// has not revoked yet.
+/// last `Put` of each file. A batch that stopped at a bound is applied only once the log has been
+/// read on from it to the high water, so such a pull reads the rest of the log once more and keeps
+/// none of it. A probe is left out unsaid, since no computer sends one. It stops before a change by
+/// a computer the team let go and the folder has not revoked yet.
 pub fn pull(
     state: &State,
     transport: &dyn Transport,
@@ -126,7 +128,7 @@ pub fn pull(
     pull_within(state, transport, access, log, keys, MOST)
 }
 
-/// `pull` held to `most`, which a test makes small.
+/// `pull` held to `most`, which a test makes small, as `push_within` is `push`.
 pub(crate) fn pull_within(
     state: &State,
     transport: &dyn Transport,
@@ -177,7 +179,8 @@ pub struct Pushed {
 /// Seals and sends `changes`. `Conflict` on a 409 or a new epoch, never resealing by itself. A
 /// change the relay answers 413 to on its own is named in `Pushed::left_out` and the rest are
 /// committed, so that 413 is not `Refused(413)`. It is `Conflict` too while a computer removed from
-/// the folder or let go by the team may hold the folder's key.
+/// the folder, or let go by the team as its log was last pulled here, may hold the folder's key. A
+/// partner reads no team log, so for one only the folder's own removals count.
 pub fn push(
     state: &State,
     transport: &dyn Transport,
@@ -186,12 +189,24 @@ pub fn push(
     keys: &Keys,
     changes: &[Local],
 ) -> Result<Pushed, SyncError> {
+    push_within(state, transport, access, log, keys, changes, MOST)
+}
+
+pub(crate) fn push_within(
+    state: &State,
+    transport: &dyn Transport,
+    access: &Access,
+    log: Id,
+    keys: &Keys,
+    changes: &[Local],
+    most: Most,
+) -> Result<Pushed, SyncError> {
     let relay = Relay {
         transport,
         access,
         org: keys.org,
         log,
-        most: MOST,
+        most,
     };
     counted(state, log, || push::push(state, &relay, keys, changes))
 }
@@ -203,8 +218,9 @@ fn store(error: anyhow::Error) -> SyncError {
 
 /// Runs a pass unless the log has stopped, and counts how the relay refused it: the same refusal
 /// five times in a row stops the log, which then sends nothing until its person resets its folder.
-/// So a log with no folder here, the team's among them, is never stopped. A 429, which the caller
-/// retries, and a 404, which a blob not served yet answers, are not counted.
+/// So a log with no folder here, the team's among them, is never stopped. Nor is one that still
+/// answers a pull, which starts the count again, so a refused push alone stops no reading. A 429,
+/// which the caller retries, and a 404, which a blob not served yet answers, are not counted.
 fn counted<T>(
     state: &State,
     log: Id,

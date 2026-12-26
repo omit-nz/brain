@@ -3,7 +3,7 @@
 use super::*;
 
 /// An entry after `last` that `by` signs with its access key and seals under a key of its own.
-fn made_up(last: &Entry, by: &Computer) -> Entry {
+pub(super) fn made_up(last: &Entry, by: &Computer) -> Entry {
     let position = Position {
         org: ORG.0,
         log: last.log.0,
@@ -29,7 +29,7 @@ fn made_up(last: &Entry, by: &Computer) -> Entry {
 }
 
 /// The team's removal of the second computer, on the team log alone.
-fn let_second_go(w: &World) {
+pub(super) fn let_second_go(w: &World) {
     let last = w.entries(ORG).pop().unwrap();
     let removal = Op::Team(TeamOp::Change(Proposable::RemoveDevice {
         device: w.second.id,
@@ -181,8 +181,9 @@ fn a_change_by_a_computer_the_team_let_go_waits_for_its_folder_to_revoke_it() {
     assert_eq!(bodies(&w.first.sync(&w.relay).unwrap()), ["let go"]);
 }
 
+/// Many probes may name one blob, and each would be opened into a copy of its own.
 #[test]
-fn a_probe_that_names_a_file_takes_nothing_from_it() {
+fn a_probe_is_neither_fetched_nor_applied() {
     let w = World::new();
     let (edit, blob) = w.blob(1, "an edit", &w.key);
     w.write(&w.first, vec![edit], vec![blob], |_| {});
@@ -196,10 +197,11 @@ fn a_probe_that_names_a_file_takes_nothing_from_it() {
     };
     w.write(&w.second, vec![probe], vec![blob], |_| {});
 
-    assert_eq!(
-        bodies(&w.first.sync(&w.relay).unwrap()),
-        ["an edit", "a probe"]
-    );
+    let pulled = w.first.sync(&w.relay).unwrap();
+
+    assert_eq!(bodies(&pulled), ["an edit"]);
+    assert_eq!((pulled.applied.len(), pulled.cursor), (1, 3));
+    assert!(!w.relay.wanted.lock().unwrap().contains(&blob));
 }
 
 /// Pulls and applies until there is no more, and says what each pull brought.
@@ -222,7 +224,7 @@ fn all_bodies(pulls: &[Pulled]) -> Vec<String> {
     pulls.iter().flat_map(bodies).collect()
 }
 
-const FEW: Most = Most { entries: 3, ..MOST };
+pub(super) const FEW: Most = Most { entries: 3, ..MOST };
 
 /// One put an entry, `count` of them, by the first computer.
 fn puts(w: &World, count: u8) -> Vec<String> {

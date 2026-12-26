@@ -16,7 +16,7 @@ use crate::state::State;
 /// How many batches a computer that holds no key of a log yet reads to look for one.
 const MOST_KEYLESS: usize = 100;
 
-/// One change read from the log, not yet opened.
+/// One change read from the log, not yet opened. Never a probe, which no computer sends.
 struct Written {
     seq: u64,
     epoch: u32,
@@ -28,8 +28,8 @@ struct Written {
 impl Written {
     fn blob(&self) -> Option<[u8; 32]> {
         match &self.change.act {
-            Act::Put { blob, .. } | Act::Probe { blob, .. } => Some(*blob),
-            Act::Move { .. } | Act::Delete { .. } => None,
+            Act::Put { blob, .. } => Some(*blob),
+            Act::Move { .. } | Act::Delete { .. } | Act::Probe { .. } => None,
         }
     }
 }
@@ -140,7 +140,9 @@ fn judge<'a>(
             Step::Skip(why) => why,
             Step::Changes(signed) => {
                 let signed = signed.changes;
-                let written = signed.changes.into_iter().map(|change| Written {
+                let changes = signed.changes.into_iter();
+                let sent = changes.filter(|change| !matches!(change.act, Act::Probe { .. }));
+                let written = sent.map(|change| Written {
                     seq: entry.seq,
                     epoch: entry.epoch,
                     device: Id(signed.device),
@@ -232,7 +234,8 @@ pub(super) fn pull(state: &State, relay: &Relay<'_>, keys: &Keys) -> Result<Pull
     let high = state.high_water(log).map_err(store)?;
     let cursor = state.cursor(log).map_err(store)?;
     let after = high.map_or(0, |high| cursor.min(high.seq.saturating_sub(1)));
-    let (new, cut) = Chain::new(relay, after, high).batch(relay)?;
+    let mut chain = Chain::new(relay, after, high);
+    let (new, cut) = chain.batch(relay)?;
 
     let unmoved = |held| Pulled {
         applied: Vec::new(),
@@ -246,8 +249,13 @@ pub(super) fn pull(state: &State, relay: &Relay<'_>, keys: &Keys) -> Result<Pull
     }
     // What the log says at its end decides whether this computer is still given it, and its key
     // may be past this batch.
-    if cut && control(state, relay, keys)? {
-        return Ok(unmoved(true));
+    if cut {
+        if control(state, relay, keys)? {
+            return Ok(unmoved(true));
+        }
+        // A relay that has just served a batch and now says the log is empty.
+        let high = state.high_water(log).map_err(store)?;
+        chain.reach(relay, &new, high.ok_or(SyncError::Refused(400))?)?;
     }
     let team = judged_by(state, relay, keys)?;
     let held = state.control(log).map_err(store)?;
@@ -336,15 +344,14 @@ fn open_run(
     blobs: &mut HashMap<[u8; 32], Vec<u8>>,
 ) -> Result<Result<Files, u64>, SyncError> {
     let mut applied: Vec<Option<Applied>> = Vec::new();
-    // Where each file's puts are in `changes`. A probe is no version of the file it names.
-    let mut puts: BTreeMap<(Id, Option<usize>), Vec<usize>> = BTreeMap::new();
+    // Where each file's puts are in `changes`.
+    let mut puts: BTreeMap<Id, Vec<usize>> = BTreeMap::new();
     for (at, written) in changes.iter().enumerate() {
         match &written.change.act {
-            Act::Put { file, .. } => puts.entry((Id(*file), None)).or_default().push(at),
-            Act::Probe { file, .. } => puts.entry((Id(*file), Some(at))).or_default().push(at),
+            Act::Put { file, .. } => puts.entry(Id(*file)).or_default().push(at),
             // Nothing put before a delete is worth fetching or applying.
-            Act::Delete { file, .. } => drop_puts(&mut applied, puts.remove(&(Id(*file), None))),
-            Act::Move { .. } => {}
+            Act::Delete { file, .. } => drop_puts(&mut applied, puts.remove(&Id(*file))),
+            Act::Move { .. } | Act::Probe { .. } => {}
         }
         applied.push(Some(Applied {
             seq: written.seq,
@@ -356,7 +363,7 @@ fn open_run(
     }
     let mut skipped = Vec::new();
     while !puts.is_empty() {
-        let mut wanted: Vec<((Id, Option<usize>), usize)> = Vec::new();
+        let mut wanted: Vec<(Id, usize)> = Vec::new();
         for (file, versions) in &mut puts {
             wanted.extend(versions.pop().map(|at| (*file, at)));
         }
@@ -374,7 +381,7 @@ fn open_run(
                 org: relay.org.0,
                 log: relay.log.0,
                 epoch: written.epoch,
-                file_id: file.0.0,
+                file_id: file.0,
             };
             let body = replay.key(written.epoch).and_then(|key| {
                 let hash = written.blob()?;
@@ -391,7 +398,7 @@ fn open_run(
                     applied[at] = None;
                     skipped.push(Skipped {
                         seq: written.seq,
-                        file: Some(file.0),
+                        file: Some(file),
                         why: SkipReason::DoesNotOpen,
                     });
                 }

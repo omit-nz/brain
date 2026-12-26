@@ -37,28 +37,29 @@ struct Writer<'a> {
     keys: &'a Keys,
     identity: IdentityKey,
     device: brain_seal::Id,
+    /// What the next entry is chained onto.
     head: Head,
     /// The team as read last, for a folder. None on the team log, and for a partner.
     team: Option<Team>,
 }
 
-/// What a push or a control commit does with a log read and found writable.
+/// What a push does with a log read and found writable.
 type Run<'a, T> = dyn FnMut(&mut Writer<'_>, &mut Replay<'_>) -> Result<T, SyncError> + 'a;
 
-/// Reads what is held of the log, and runs `run` where this computer is listed on it and, where
-/// `read_all` says so, nothing of it is unread. A control commit needs only every control entry,
-/// which the head it is chained onto holds.
+/// Reads what is held of the log, and runs `run` where this computer is listed on it and nobody the
+/// log lists has written past the highest head seen. What others left there is read and refused by
+/// every computer, and the next entry is chained onto it, or one such entry would stop the log.
+/// It is not kept: the high water moves once an entry of this computer's stands on it.
 fn on_log<T>(
     state: &State,
     relay: &Relay<'_>,
     keys: &Keys,
-    read_all: bool,
     run: &mut Run<'_, T>,
 ) -> Result<T, SyncError> {
     let log = relay.log;
     // Nothing is written onto a log never read: the caller pulls first.
-    let head = state.high_water(log).map_err(store)?;
-    let head = head.ok_or(SyncError::Conflict)?;
+    let high = state.high_water(log).map_err(store)?;
+    let high = high.ok_or(SyncError::Conflict)?;
     let held = state.control(log).map_err(store)?;
     let held: Vec<&Entry> = held.iter().collect();
     let team = if log == keys.org {
@@ -88,8 +89,14 @@ fn on_log<T>(
     if !replay.lists(keys) {
         return Err(SyncError::Removed);
     }
-    if read_all {
-        nothing_unread(state, relay, head)?;
+    let mut chain = Chain::new(relay, high.seq - 1, Some(high));
+    let (tail, more) = chain.batch(relay)?;
+    for entry in tail.iter().filter(|entry| entry.seq > high.seq) {
+        replay.step(entry);
+    }
+    let theirs = replay.vouched.is_some_and(|last| last.seq > high.seq);
+    if more || theirs {
+        return Err(SyncError::Conflict);
     }
     let mut writer = Writer {
         state,
@@ -97,7 +104,7 @@ fn on_log<T>(
         keys,
         identity: keys.seed.identity(keys.org.0),
         device: device.ok_or(SyncError::Removed)?,
-        head,
+        head: chain.head().unwrap_or(high),
         team: team.clone(),
     };
     run(&mut writer, &mut replay)
@@ -109,7 +116,8 @@ pub(super) fn push(
     keys: &Keys,
     changes: &[Local],
 ) -> Result<Pushed, SyncError> {
-    on_log(state, relay, keys, true, &mut |writer, replay| {
+    on_log(state, relay, keys, &mut |writer, replay| {
+        nothing_unread(state, relay)?;
         let mut pushed = nothing();
         if replay.is_admin(keys) {
             pushed.seqs.extend(writer.catch_up(replay)?);
@@ -132,14 +140,16 @@ pub(super) fn push(
 /// The changes are made on the head, so nothing another computer wrote may be unapplied before
 /// it: `Conflict` sends the caller to pull and apply first. This computer's own entries past the
 /// cursor are what it has just pushed.
-fn nothing_unread(state: &State, relay: &Relay<'_>, head: Head) -> Result<(), SyncError> {
+fn nothing_unread(state: &State, relay: &Relay<'_>) -> Result<(), SyncError> {
     let cursor = state.cursor(relay.log).map_err(store)?;
-    if cursor >= head.seq {
+    let high = state.high_water(relay.log).map_err(store)?;
+    let Some(high) = high.filter(|high| cursor < high.seq) else {
         return Ok(());
-    }
-    let (unread, more) = Chain::new(relay, cursor, Some(head)).batch(relay)?;
+    };
+    let (unread, _) = Chain::new(relay, cursor, Some(high)).batch(relay)?;
     let own = relay.access.key.verifying_key().to_bytes();
-    if more || unread.iter().any(|entry| entry.author != own) {
+    let reached = unread.last().is_some_and(|entry| entry.seq >= high.seq);
+    if !reached || unread.iter().any(|entry| entry.author != own) {
         return Err(SyncError::Conflict);
     }
     Ok(())

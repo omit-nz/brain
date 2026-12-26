@@ -12,8 +12,8 @@ use brain_wire::{Id, Prove, Request, Response, ServerMsg};
 use zeroize::Zeroizing;
 
 use crate::keys::{Access, Keys, Secrets};
+use crate::log::{Local, Pulled, Pushed, SyncError};
 pub use crate::log::{MOST, Most};
-use crate::log::{Pulled, SyncError};
 use crate::state::State;
 use crate::transport::{Offline, Pushes, Transport};
 use crate::waiter::{Waiter, Woken};
@@ -28,6 +28,19 @@ pub fn pull_within(
     most: Most,
 ) -> Result<Pulled, SyncError> {
     crate::log::pull_within(state, transport, access, log, keys, most)
+}
+
+/// `push` held to bounds a test makes small.
+pub fn push_within(
+    state: &State,
+    transport: &dyn Transport,
+    access: &Access,
+    log: Id,
+    keys: &Keys,
+    changes: &[Local],
+    most: Most,
+) -> Result<Pushed, SyncError> {
+    crate::log::push_within(state, transport, access, log, keys, changes, most)
 }
 
 /// Answers each request from a script and keeps every one it was sent, so a test can say what
