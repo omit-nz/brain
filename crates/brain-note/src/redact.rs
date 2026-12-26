@@ -130,46 +130,29 @@ fn opening_quote(text: &str, at: usize) -> Option<char> {
         .filter(|c| matches!(c, '"' | '\'' | '`'))
 }
 
-/// Where `quote` closes a string within `text`: the first one that no backslash escapes and that
-/// one of `after` follows.
-fn closing_quote(text: &str, quote: char, after: &str) -> Option<usize> {
-    // A backslash escapes a quote unless it is itself escaped: an odd number of them does.
-    let escaped = |i: usize| text[..i].bytes().rev().take_while(|&b| b == b'\\').count() % 2 == 1;
-    text.match_indices(quote)
-        .map(|(i, _)| i)
-        .find(|&i| !escaped(i) && text[i + 1..].starts_with(|c| after.contains(c)))
-}
-
-/// Whether every `[` in `user` closes and every `]` was opened.
-fn brackets_pair(user: &str) -> bool {
-    user.chars().try_fold(0u32, |open, c| match c {
-        '[' => Some(open + 1),
-        ']' => open.checked_sub(1),
-        _ => Some(open),
-    }) == Some(0)
-}
-
 /// The password within `span`, which the address shape took from the address at `at`, if there is
 /// one. The shape runs on to the last `@` before a space or a `/`, which can be past the end of
-/// the address: the quote that opened it closes it, and a query ends its password. A user name
-/// in which that quote closes, or that holds half a pair of brackets, ran on from a host into
-/// markup.
+/// the address: the quote that opened it closes it, and a query ends its password. A `[` that
+/// opens the user name and never closes is an IPv6 host's, so there is none.
 fn password(text: &str, at: usize, span: Range<usize>) -> Option<Range<usize>> {
     let run = &text[span.clone()];
     if PORT_AND_QUERY.is_match(run) {
         return None;
     }
     let mut end = run.len();
-    let quote = opening_quote(text, at);
     let user = text[at..span.start]
         .split_once("://")
         .map_or("", |(_, user)| user);
-    // No `]` after it here: a quoted key in a user name, as in `{cfg["user"]}`, is followed by one.
-    let ran_on = |quote| closing_quote(user, quote, ",;+)}>").is_some();
-    if quote.is_some_and(ran_on) || !brackets_pair(user) {
+    if user.starts_with('[') && !user.contains(']') {
         return None;
     }
-    let closed = quote.and_then(|quote| closing_quote(run, quote, ",;:+)}]>"));
+    // A backslash escapes a quote unless it is itself escaped: an odd number of them does.
+    let escaped = |i: usize| run[..i].bytes().rev().take_while(|&b| b == b'\\').count() % 2 == 1;
+    let closed = opening_quote(text, at).and_then(|quote| {
+        run.match_indices(quote)
+            .map(|(i, _)| i)
+            .find(|&i| !escaped(i) && run[i + 1..].starts_with(|c| ",;:+)}]>".contains(c)))
+    });
     if let Some(close) = closed {
         let head = &run[..close];
         match head.rfind('@') {

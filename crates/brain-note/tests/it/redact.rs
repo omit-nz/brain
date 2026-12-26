@@ -2185,8 +2185,6 @@ fn an_address_beside_an_email_in_json_or_markup_keeps_no_false_password() {
         r#"<a href="http://localhost:3000">me@example.com</a>"#,
         r#"{"api":"http://[::1]:3000","owner":"me@example.com"}"#,
         r#"{"registry":"http://[::1]:4873","@acme/ui":"1.2.0"}"#,
-        "[https://example.com](mailto:me@example.org)",
-        r#"{"cors":["https://example.com"],"owner":"me@example.com"}"#,
     ] {
         assert_eq!(redact(text), None, "{text}");
     }
@@ -2216,11 +2214,17 @@ fn a_user_name_with_brackets_does_not_hide_a_password_from_storage() {
     assert!(holds_secret(&text));
 }
 
+/// A limit: a user name is as wide as storage's, so it runs on from a host into what follows.
 #[test]
-fn a_user_name_does_not_run_on_past_a_quote() {
-    for quote in ["\"", "'", "`"] {
-        let text = r#"{"site":"https://example.com","owner":"me@example.com"}"#.replace('"', quote);
-        assert_eq!(redact(&text), None, "{text}");
+fn an_address_followed_by_a_colon_and_an_email_is_stopped() {
+    for text in [
+        r#"{"site":"https://example.com","owner":"me@example.com"}"#,
+        r#"{"cors":["https://example.com"],"owner":"me@example.com"}"#,
+        "[https://example.com](mailto:me@example.org)",
+    ] {
+        let got = found(text);
+        assert_eq!(got.kinds, [SecretKind::AddressPassword], "{text}");
+        assert!(got.may_send, "{text}");
     }
 }
 
@@ -2247,6 +2251,12 @@ fn a_quote_or_a_bracket_pair_in_a_user_name_hides_no_password() {
         ("psql \"", "\"$DB_USER\""),
         ("f\"", r#"{cfg["user"]}"#),
         ("\"", r#"\"app\""#),
+        ("\"", "\"+user+\""),
+        ("\"", "\"+process.env.DB_USER+\""),
+        ("\"", "\",user,\""),
+        ("\"", r#"${lookup(var.m,"user")}"#),
+        ("", "a[b"),
+        ("", "a]b"),
     ] {
         let start = cat(&[before, "postgres://", user, ":"]);
         let end = "@db.example.com/main";
@@ -2278,13 +2288,12 @@ fn storage_holds_every_address_with_a_password_it_held_before() {
     }
 }
 
+/// A limit: a `[` that opens a user name and never closes is an IPv6 host's.
 #[test]
-fn a_user_name_with_half_a_bracket_pair_is_sent() {
-    for user in ["a[b", "a]b"] {
-        let text = cat(&["postgres://", user, ":", "FAKEPASSWORD123", "@example.com"]);
-        assert_eq!(redact(&text), None, "{text}");
-        assert!(holds_secret(&text), "{text}");
-    }
+fn a_user_name_opening_a_bracket_it_never_closes_is_sent() {
+    let text = cat(&["postgres://[ab:", "FAKEPASSWORD123", "@example.com"]);
+    assert_eq!(redact(&text), None);
+    assert!(holds_secret(&text));
 }
 
 #[test]
@@ -2317,12 +2326,14 @@ fn a_dotted_name_ending_in_sg_is_no_sendgrid_key() {
 #[test]
 fn a_spaced_kit_in_small_letters_keeps_a_closed_last_line() {
     let lower = |count: usize| groups(count).join(" ").to_ascii_lowercase();
-    let got = found(&cat(&["brain-kit1: ", &lower(8), "\n", &lower(6), "."]));
-    assert!(
-        got.clean.ends_with(&cat(&["\n", &lower(6), "."])),
-        "{}",
-        got.clean
-    );
+    for end in ["\"", ")", ",", "."] {
+        let got = found(&cat(&["brain-kit1: ", &lower(8), "\n", &lower(6), end]));
+        assert!(
+            got.clean.ends_with(&cat(&["\n", &lower(6), end])),
+            "{}",
+            got.clean
+        );
+    }
 }
 
 #[test]
@@ -2364,7 +2375,7 @@ fn a_short_last_group_closed_by_punctuation_stays() {
         &groups(6).join(" "),
         " AB\"",
     ]);
-    assert!(found(&text).clean.ends_with("AB\""));
+    assert_eq!(found(&text).clean, format!("{GONE} AB\""));
 }
 
 #[test]
