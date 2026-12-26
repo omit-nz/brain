@@ -1,7 +1,7 @@
 //! Open nodes past a date of their own, told in the one room the person names: each node once for
 //! each date. With a [`Ring`], the owner's room is told first, and the named one only if the date
-//! still stands [`RING_MS`] later. Each post is the caller's to make. The caller asks first whether an owed one was
-//! made (`owed`), then looks, then posts what of each is `still` so.
+//! still stands [`RING_MS`] later. Each post is the caller's to make. The caller asks first whether
+//! an owed one was made (`owed`), then looks, then posts what of each is `still` so.
 
 use std::collections::BTreeMap;
 
@@ -118,11 +118,11 @@ pub fn owed(work: &Work) -> rusqlite::Result<Vec<Owed>> {
 const RUNG: &str = "late-rung:";
 
 /// The posts of this vault not known to be made that the named room is to take over: all but those
-/// for an owner whose room is still there.
+/// for owners whose room, as `rings` gives it now, is still the post's.
 fn owed_to_named(
     conn: &Connection,
     vault: &str,
-    ring: Option<&Ring>,
+    rings: &dyn Fn(&str) -> Option<String>,
 ) -> rusqlite::Result<Vec<(String, String)>> {
     let posts = conn
         .prepare(&format!(
@@ -131,22 +131,33 @@ fn owed_to_named(
         ))?
         .query_map([vault], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
         .collect::<rusqlite::Result<Vec<(String, String, bool)>>>()?;
-    Ok(posts
-        .into_iter()
-        .filter(|(_, at, rung)| !(*rung && ring.is_some_and(|ring| (ring.open)(at))))
-        .map(|(id, at, _)| (id, at))
-        .collect())
+    let mut owners = conn.prepare(
+        "SELECT n.owner FROM work_late t JOIN work_nodes n ON n.id = t.node WHERE t.post = ?1",
+    )?;
+    let mut over = Vec::new();
+    for (id, at, rung) in posts {
+        let theirs = rung
+            && owners
+                .query_map([&id], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+                .iter()
+                .all(|owner| rings(owner.trim()).as_ref() == Some(&at));
+        if !theirs {
+            over.push((id, at));
+        }
+    }
+    Ok(over)
 }
 
-/// The dates an owner was owed or told [`RING_MS`] ago and that the named room has not been, that
-/// are passed still.
+/// The dates an owner was told [`RING_MS`] ago, or has been owed that long and never told, that the
+/// named room has not been, and that are passed still.
 fn unheeded(conn: &Connection, vault: &str, now_ms: i64) -> rusqlite::Result<Vec<LateNode>> {
     conn.prepare(&format!(
         "SELECT p.* FROM ({PASSED}) p
            JOIN work_late t ON t.node = p.node AND t.date = p.date
            JOIN work_late_posts l ON l.id = t.post
            JOIN meta m ON m.key = '{RUNG}' || l.id
-          WHERE l.vault = ?2 AND l.at <= ?1 - {RING_MS}
+          WHERE l.vault = ?2 AND coalesce(l.posted_at, l.at) <= ?1 - {RING_MS}
           ORDER BY p.date, p.node"
     ))?
     .query_map(params![now_ms, vault], late_node)?
@@ -181,27 +192,32 @@ pub fn look(
         }
         (told, refused)
     };
+    // The room `ring` gives `owner`, unless its name is listed.
+    let rings = |owner: &str| {
+        ring.and_then(|ring| ring.room(owner))
+            .filter(|at| names.refuse(&[at]).is_ok())
+    };
     let (new, mut refused) = sift(untold(conn, now_ms)?);
+    let (again, unsaid) = sift(unheeded(conn, vault, now_ms)?);
     if new.is_empty()
-        && sift(unheeded(conn, vault, now_ms)?).0.is_empty()
-        && owed_to_named(conn, vault, ring)?
+        && again.is_empty()
+        && owed_to_named(conn, vault, &rings)?
             .iter()
             .all(|(_, at)| at == room)
     {
-        refused.extend(sift(unheeded(conn, vault, now_ms)?).1);
+        refused.extend(unsaid);
         return Ok(refused);
     }
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let (new, mut refused) = sift(untold(&tx, now_ms)?);
     let (again, unsaid) = sift(unheeded(&tx, vault, now_ms)?);
     refused.extend(unsaid);
-    let mut folded = owed_to_named(&tx, vault, ring)?;
+    let mut folded = owed_to_named(&tx, vault, &rings)?;
     folded.retain(|(id, at)| at != room || !unsure.contains(id));
     // Each room's post, with the dates it is to tell of.
     let mut posts: BTreeMap<String, Vec<(String, i64)>> = BTreeMap::new();
     for node in new {
-        let at = ring.and_then(|ring| ring.room(&node.owner));
-        let at = at.unwrap_or_else(|| room.to_string());
+        let at = rings(&node.owner).unwrap_or_else(|| room.to_string());
         posts.entry(at).or_default().push((node.node, node.date));
     }
     let mut named: Vec<(String, i64)> = again.into_iter().map(|n| (n.node, n.date)).collect();
@@ -235,7 +251,15 @@ pub fn look(
             )?;
         }
     }
-    for (id, _) in folded {
+    // A post whose every date has moved to another tells of nothing.
+    let emptied = tx
+        .prepare(
+            "SELECT id FROM work_late_posts
+              WHERE posted_at IS NULL AND id NOT IN (SELECT post FROM work_late)",
+        )?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<Vec<String>>>()?;
+    for id in folded.into_iter().map(|(id, _)| id).chain(emptied) {
         forget(&tx, &id)?;
     }
     tx.commit()?;

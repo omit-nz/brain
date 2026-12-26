@@ -1,6 +1,7 @@
 //! Nodes of the work graph past a date, posted in the one room the person names in `work.toml`
-//! beside the config, after their owner's room if they name the shape of those. It is a file of its own because a release that does not know a key of
-//! `config.toml` drops it when it saves one. Only the person writes it: no command or tool does.
+//! beside the config, after their owner's room if they name the shape of those. It is a file of its
+//! own because a release that does not know a key of `config.toml` drops it when it saves one. Only
+//! the person writes it: no command or tool does.
 
 use std::collections::HashMap;
 use std::fs;
@@ -9,6 +10,7 @@ use std::path::Path;
 
 use anyhow::Context;
 use brain_platform::dirs::Dirs;
+use brain_platform::fs::is_folder;
 use brain_work::late::{self, LateNode, Ring};
 use brain_work::{Work, set_late_posted};
 use jiff::Timestamp;
@@ -54,8 +56,8 @@ fn named(config_dir: &Path) -> anyhow::Result<File> {
         });
     named.with_context(|| {
         format!(
-            "{} cannot be used: it holds late_room, a room name in quotes, with it late_owner_room, \
-             one with {{owner}} in it, and nothing else",
+            "{} cannot be used: it holds late_room, a room name in quotes, and it may hold \
+             late_owner_room, one with {{owner}} in it, and nothing else",
             path.display()
         )
     })
@@ -108,7 +110,7 @@ pub(crate) fn post(
     }
     let unsure: Vec<String> = failed.keys().cloned().collect();
     let open =
-        |room: &str| check_room(room).is_ok() && root.join(crate::room::folder(room)).is_dir();
+        |room: &str| check_room(room).is_ok() && is_folder(&root.join(crate::room::folder(room)));
     let ring = late_owner_room
         .as_deref()
         .map(|shape| Ring { shape, open: &open });

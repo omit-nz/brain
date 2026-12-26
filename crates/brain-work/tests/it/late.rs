@@ -459,3 +459,60 @@ fn an_owner_listed_after_being_rung_is_said_to_be_left_out() {
     let refused = look(&mut g.work, ROOM, Some(&RING), &[], TARGET + 1 + HOUR).unwrap();
     assert_eq!(refused, [(listed, "refused: names a client".to_string())]);
 }
+
+#[test]
+fn an_owners_room_with_a_listed_name_is_not_written() {
+    let mut g = graph();
+    let one = g.add("sam", Some(TARGET), None);
+    g.work = Work::open_in(g.data.path(), Box::new(List)).unwrap();
+    let listed = Ring {
+        shape: "Zorblat-{owner}",
+        open: &open,
+    };
+    assert_eq!(
+        told(&mut g, ROOM, Some(&listed), TARGET + 1),
+        [post(ROOM, &[&one])]
+    );
+}
+
+#[test]
+fn a_post_owed_to_an_owner_stays_theirs_until_the_node_is_anothers() {
+    let mut g = graph();
+    let one = g.add("sam", Some(TARGET), None);
+    look(&mut g.work, ROOM, Some(&RING), &[], TARGET + 1).unwrap();
+    let first = owed(&g.work).unwrap();
+    // Something else turns late: the owner's post is left as it is.
+    g.add(" ", Some(TARGET + 1), None);
+    look(&mut g.work, ROOM, Some(&RING), &[], TARGET + 2).unwrap();
+    assert!(owed(&g.work).unwrap().contains(&first[0]));
+    let v = g.version(&one);
+    let claim = Claim {
+        owner: Some("noor"),
+        ..Claim::default()
+    };
+    verbs::lock(&mut g.work, me(), NOW, &one, v, claim).unwrap();
+    look(&mut g.work, ROOM, Some(&RING), &[], TARGET + 3).unwrap();
+    let rooms: Vec<String> = owed(&g.work).unwrap().into_iter().map(|o| o.room).collect();
+    assert_eq!(rooms, [ROOM]);
+}
+
+#[test]
+fn the_owners_hour_counts_from_when_they_were_told() {
+    let mut g = graph();
+    let one = g.add("sam", Some(TARGET), None);
+    look(&mut g.work, ROOM, Some(&RING), &[], TARGET + 1).unwrap();
+    let made = TARGET + HOUR;
+    set_late_posted(&g.work, &owed(&g.work).unwrap()[0].id, made).unwrap();
+    assert_eq!(rung(&mut g, made + HOUR - 1), []);
+    assert_eq!(rung(&mut g, made + HOUR), [post(ROOM, &[&one])]);
+}
+
+#[test]
+fn an_owners_post_never_made_is_forgotten_as_the_named_room_takes_it_over() {
+    let mut g = graph();
+    g.add("sam", Some(TARGET), None);
+    look(&mut g.work, ROOM, Some(&RING), &[], TARGET + 1).unwrap();
+    look(&mut g.work, ROOM, Some(&RING), &[], TARGET + 1 + HOUR).unwrap();
+    let rooms: Vec<String> = owed(&g.work).unwrap().into_iter().map(|o| o.room).collect();
+    assert_eq!(rooms, [ROOM]);
+}
