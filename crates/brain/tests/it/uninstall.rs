@@ -23,6 +23,16 @@ mod mac {
 
     mod edges;
 
+    /// The line `claude plugin marketplace list` gives a folder. Claude Code puts curly quotes
+    /// round one with a space in it, as brain's is on every Mac.
+    fn source(folder: &Path) -> String {
+        let folder = folder.display().to_string();
+        match folder.contains(' ') {
+            true => format!("    Source: Folder (\u{201c}{folder}\u{201d})"),
+            false => format!("    Source: Folder ({folder})"),
+        }
+    }
+
     const PATH_LINE: &str = r#"export PATH="$HOME/.local/bin:$PATH" # added by brain.pkg"#;
 
     struct Installed {
@@ -107,10 +117,10 @@ mod mac {
                      echo '  Command: {}' ;;\n\
                      'mcp remove') : > '{dir}/{program}.gone' ;;\n\
                      'plugin marketplace') if [ \"$3\" = remove ]; then : > '{dir}/{program}.unlisted';\n\
-                     elif [ ! -e '{dir}/{program}.unlisted' ]; then echo 'Directory ({})'; fi ;;\n\
+                     elif [ ! -e '{dir}/{program}.unlisted' ]; then echo '{}'; fi ;;\n\
                      esac\nexit 0\n",
                     command.display(),
-                    self.data("claude-plugin").display()
+                    source(&self.data("claude-plugin"))
                 ),
             );
             fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();

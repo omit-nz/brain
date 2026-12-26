@@ -7,19 +7,13 @@ fn mode(path: &Path, mode: u32) {
 }
 
 /// A `claude` whose marketplace list names `folder` until the marketplace is removed.
-/// Claude Code puts curly quotes round a folder with a space in it.
 fn lists(s: &Installed, folder: &Path) {
-    let folder = folder.display().to_string();
-    let folder = match folder.contains(' ') {
-        true => format!("\u{201c}{folder}\u{201d}"),
-        false => folder,
-    };
     let gone = s.tools.path().join("claude.unlisted");
     let arm = format!(
         "'plugin marketplace') [ \"$3\" != remove ] || : > '{0}'; \
-         [ -e '{0}' ] || echo '    Source: Folder ({1})' ;;",
+         [ -e '{0}' ] || echo '{1}' ;;",
         gone.display(),
-        folder
+        source(folder)
     );
     s.tool("claude", &s.exe(), &arm);
 }
