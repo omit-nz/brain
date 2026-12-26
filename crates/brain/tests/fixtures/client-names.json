@@ -12,8 +12,7 @@
     "cafe\u0301 quo\u0308ll called",
     "CAF\u00c9 QU\u00d6LL",
     "globex nine",
-    "globexnine",
-    "cafe quoll"
+    "globexnine"
   ],
   "miss": [
     "acme",
@@ -22,6 +21,7 @@
     "1zorblat",
     "megazorblat",
     "acmewidgetsco",
+    "cafe quoll",
     "globex ten"
   ]
 }

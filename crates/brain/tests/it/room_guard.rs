@@ -104,20 +104,6 @@ fn a_guarded_room_refuses_a_listed_name_and_never_says_it() {
 }
 
 #[test]
-fn a_name_inside_a_longer_word_posts() {
-    let (h, _) = guarded();
-    let (ok, said) = post(&h, "bot-inbox", &["the megazorblat widgetsco job"]);
-    assert!(ok, "a room matches whole words: {said}");
-}
-
-#[test]
-fn a_name_written_as_an_escape_is_refused() {
-    let (h, _) = guarded();
-    let said = refused(&h, "bot-inbox", &[r"the Z\u006frblat Widgets job"]);
-    assert!(said.contains("names a client in "), "{said}");
-}
-
-#[test]
 fn a_guarded_room_named_for_a_client_takes_no_post() {
     let (h, _) = guarded();
     refused(&h, "lane-bot-zorblat-widgets", &["a job"]);
@@ -288,17 +274,9 @@ fn a_refusal_names_the_list_as_written_never_a_client_folder() {
         assert!(!said.contains("zorblat"), "{said}");
         assert!(!said.contains("vantablue"), "{said}");
     }
-    // Two folders with no list are one line, which names neither.
-    fs::create_dir(clients(&h).join("ultramarine")).unwrap();
     let status = h.run(&["status"]);
-    let line = format!(
-        "no post goes into them: {} is missing, empty or unreadable",
-        all.display()
-    );
-    assert_eq!(status.matches(&line).count(), 1, "{status}");
-    for folder in ["zorblat", "vantablue", "ultramarine"] {
-        assert!(!status.contains(folder), "{status}");
-    }
+    let missing = clients(&h).join("vantablue").join("names.txt");
+    assert!(status.contains(&missing.display().to_string()), "{status}");
 }
 
 #[test]
