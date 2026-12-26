@@ -28,7 +28,8 @@ CREATE TABLE folders (
 -- One row a file of a log. `body_hash` is what is being written and `replaces_hash` what the file
 -- held when the intent was recorded (none when there was no file). `body` is the plaintext merge
 -- base. `written` is 0 from the intent until the file is on disk, and an unwritten row is never
--- read as a delete. `origin` is `Received` only where sync itself created the file.
+-- read as a delete. `origin` is `Received` only where sync itself created the file, `Edited` once
+-- this computer has sent its own change to one.
 CREATE TABLE files (
     log           TEXT NOT NULL,
     file          TEXT NOT NULL,
@@ -37,7 +38,7 @@ CREATE TABLE files (
     body_hash     BLOB NOT NULL CHECK (length(body_hash) = 32),
     replaces_hash BLOB CHECK (replaces_hash IS NULL OR length(replaces_hash) = 32),
     body          BLOB,
-    origin        TEXT NOT NULL CHECK (origin IN ('Local', 'Received')),
+    origin        TEXT NOT NULL CHECK (origin IN ('Local', 'Received', 'Edited')),
     written       INTEGER NOT NULL CHECK (written IN (0, 1)),
     PRIMARY KEY (log, file)
 ) STRICT, WITHOUT ROWID;

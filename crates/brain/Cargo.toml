@@ -72,6 +72,7 @@ zip.workspace = true
 [dev-dependencies]
 brain-relay = { path = "../brain-relay", features = ["testing"] }
 brain-platform = { path = "../brain-platform", features = ["count-syncs"] }
+brain-sync = { path = "../brain-sync", features = ["testing"] }
 assert_cmd.workspace = true
 flate2.workspace = true
 memmap2.workspace = true

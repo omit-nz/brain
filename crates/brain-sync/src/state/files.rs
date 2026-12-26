@@ -2,16 +2,18 @@
 
 use anyhow::{Result, bail, ensure};
 use brain_wire::Id;
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{OptionalExtension, Transaction, params};
 
 use super::{State, count, hash, id, int, set_cursor};
 
-/// Whether sync created a file on this disk, or found it there. Only a `Received` file is ever
-/// deleted by a wipe.
+/// Whose text a file holds: found or written here, received by sync, or received and then edited
+/// here. Only a `Received` file is ever deleted by a wipe.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Origin {
     Local,
     Received,
+    /// Received, then changed on this computer and sent from here.
+    Edited,
 }
 
 impl Origin {
@@ -19,6 +21,7 @@ impl Origin {
         match self {
             Origin::Local => "Local",
             Origin::Received => "Received",
+            Origin::Edited => "Edited",
         }
     }
 
@@ -26,6 +29,7 @@ impl Origin {
         match name {
             "Local" => Ok(Origin::Local),
             "Received" => Ok(Origin::Received),
+            "Edited" => Ok(Origin::Edited),
             other => bail!("sync.db holds an origin {other:?}"),
         }
     }
@@ -62,28 +66,33 @@ pub struct FileRow {
 }
 
 impl State {
-    /// Records every row, unwritten, in one transaction: a row of a file already held replaces it.
+    /// Records every row, unwritten, in one transaction. What is held of a file decides what an
+    /// intent does to it:
+    ///
+    /// - Unwritten: merged. The row takes the new intent and stays unwritten. Refusing it would
+    ///   leave the row of a crashed pass holding the cursor for good. `replaces_hash` is taken too,
+    ///   so it must be what the caller has just read on disk: the crashed write may have landed.
+    /// - Written, and the intent is of a later version: the file is about to be written again.
+    /// - Written, and the intent is of the same version, path and text: it has landed, and the row
+    ///   stays as it is.
+    /// - Written, and the intent is of an older version, or of another path or text at the same
+    ///   one: refused, and none of the batch is recorded.
     pub fn intend(&self, log: Id, rows: &[Intent]) -> Result<()> {
-        self.write(|tx| {
-            let mut put = tx.prepare(
-                "INSERT OR REPLACE INTO files
-                 (log, file, path, version, body_hash, replaces_hash, body, origin, written)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0)",
-            )?;
-            for row in rows {
-                put.execute(params![
-                    log.hex(),
-                    row.file.hex(),
-                    row.path,
-                    int(row.version)?,
-                    row.body_hash,
-                    row.replaces_hash,
-                    row.body,
-                    row.origin.name(),
-                ])?;
-            }
-            Ok(())
-        })
+        self.write(|tx| put_rows(tx, log, rows))
+    }
+
+    /// Marks a file's row unwritten before the file is moved away, so that a death in between
+    /// sends nothing of it. A written row's file holds its text, and that becomes what it held; a
+    /// row already unwritten keeps what it says the file held.
+    pub fn unsettle(&self, log: Id, file: Id) -> Result<()> {
+        let marked = self.conn.execute(
+            "UPDATE files SET written = 0,
+                 replaces_hash = CASE written WHEN 1 THEN body_hash ELSE replaces_hash END
+             WHERE log = ?1 AND file = ?2",
+            [log.hex(), file.hex()],
+        )?;
+        ensure!(marked == 1, "no row for file {} to unsettle", file.hex());
+        Ok(())
     }
 
     /// Marks the rows of `files` written in one transaction, and moves the applied cursor to
@@ -93,7 +102,20 @@ impl State {
     /// read the entries raises the high water before `apply` calls this. A pass of control entries
     /// alone has no file to mark: it moves the cursor with `written(log, &[], Some(seq))`.
     pub fn written(&self, log: Id, files: &[Id], cursor: Option<u64>) -> Result<()> {
+        self.written_with(log, &[], files, cursor)
+    }
+
+    /// `written`, with `rows` recorded again in the same transaction, so that no death leaves one
+    /// of them rewritten and not marked.
+    pub(crate) fn written_with(
+        &self,
+        log: Id,
+        rows: &[Intent],
+        files: &[Id],
+        cursor: Option<u64>,
+    ) -> Result<()> {
         self.write(|tx| {
+            put_rows(tx, log, rows)?;
             let mut mark =
                 tx.prepare("UPDATE files SET written = 1 WHERE log = ?1 AND file = ?2")?;
             for file in files {
@@ -128,6 +150,20 @@ impl State {
             .prepare(&format!("{SELECT_FILE} WHERE log = ?1 ORDER BY file"))?;
         let rows = stmt.query_map([log.hex()], row)?;
         rows.map(|r| FileRow::try_from(r?)).collect()
+    }
+
+    /// Makes a `Received` row `Edited` in one statement, leaving whether it is written as it was.
+    pub(crate) fn mark_edited(&self, log: Id, file: Id) -> Result<()> {
+        self.conn.execute(
+            "UPDATE files SET origin = ?3 WHERE log = ?1 AND file = ?2 AND origin = ?4",
+            [
+                log.hex().as_str(),
+                file.hex().as_str(),
+                Origin::Edited.name(),
+                Origin::Received.name(),
+            ],
+        )?;
+        Ok(())
     }
 
     /// Drops a file's row, merge base and all.
@@ -180,6 +216,49 @@ impl State {
         )?;
         Ok(())
     }
+}
+
+/// Records `rows` as not yet written, by the rule `State::intend` gives.
+fn put_rows(tx: &Transaction<'_>, log: Id, rows: &[Intent]) -> Result<()> {
+    let mut put = tx.prepare(
+        "INSERT INTO files
+         (log, file, path, version, body_hash, replaces_hash, body, origin, written)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0)
+         ON CONFLICT(log, file) DO UPDATE SET
+             path = excluded.path, version = excluded.version,
+             body_hash = excluded.body_hash, replaces_hash = excluded.replaces_hash,
+             body = excluded.body, origin = excluded.origin, written = 0
+         WHERE written = 0 OR excluded.version > version",
+    )?;
+    let mut landed = tx.prepare(
+        "SELECT 1 FROM files WHERE log = ?1 AND file = ?2 AND written = 1
+         AND version = ?3 AND path = ?4 AND body_hash = ?5",
+    )?;
+    for row in rows {
+        let recorded = put.execute(params![
+            log.hex(),
+            row.file.hex(),
+            row.path,
+            int(row.version)?,
+            row.body_hash,
+            row.replaces_hash,
+            row.body,
+            row.origin.name(),
+        ])?;
+        ensure!(
+            recorded == 1
+                || landed.exists(params![
+                    log.hex(),
+                    row.file.hex(),
+                    int(row.version)?,
+                    row.path,
+                    row.body_hash,
+                ])?,
+            "file {} is written at this version or a later one",
+            row.file.hex()
+        );
+    }
+    Ok(())
 }
 
 const SELECT_FILE: &str =
