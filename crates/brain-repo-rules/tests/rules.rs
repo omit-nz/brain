@@ -1,4 +1,3 @@
-use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -1448,238 +1447,59 @@ fn only_main_rs_names_cargo_bin() {
     assert_eq!(names(&stray), ["crates/brain/tests/it/x.rs"]);
 }
 
-/// No test runs the tools of whoever runs it, or opens a window on their screen: the helper that
-/// starts brain points each at a name that is not there, and sets no window to stand in.
+/// No test and no live check runs the tools of whoever runs it, opens a window on their screen or
+/// reads their clients' folders: what starts brain for either points each at a name that is not
+/// there, sets no window to stand in, and names the one folder brain may run in.
 #[test]
-fn confined_isolates_external_binaries() {
+fn both_harnesses_isolate_external_binaries() {
     let main = fs::read_to_string(root().join("crates/brain/tests/it/main.rs")).unwrap();
     let confined = main.split("fn confined").nth(1).expect("fn confined");
     let body = confined.split("\n}\n").next().unwrap();
+    assert!(body.contains("throwaway::MARK"));
+    let script = fs::read_to_string(root().join("scripts/throwaway.py")).unwrap();
+    let mark = format!("\nMARK = \"{}\"\n", brain_platform::throwaway::MARK);
+    assert!(script.contains(&mark), "{mark}");
     for var in [
         "BRAIN_LAUNCHCTL",
         "BRAIN_OPEN",
         "BRAIN_AGY",
         "BRAIN_TEST_DIALOG",
         "BRAIN_OSASCRIPT",
+        "CODEX_HOME",
+        "CLAUDE_CONFIG_DIR",
     ] {
-        assert!(body.contains(&format!("\"{var}\"")), "{var}");
+        let named = format!("\"{var}\"");
+        assert!(body.contains(&named), "confined: {var}");
+        assert!(script.contains(&named), "throwaway.py: {var}");
     }
 }
 
-/// The strings in `text` between two of `quote`.
-fn quoted(text: &str, quote: char) -> impl Iterator<Item = &str> {
-    text.split(quote).skip(1).step_by(2)
-}
-
-/// What stands in `text` after `from`, up to `to`.
-fn between<'a>(text: &'a str, from: &str, to: &str) -> &'a str {
-    let rest = text.split_once(from).unwrap_or_else(|| panic!("{from}")).1;
-    rest.split_once(to).unwrap_or_else(|| panic!("{to}")).0
-}
-
-/// The names of environment variables `text` holds as strings, each once.
-fn variables(text: &str) -> BTreeSet<String> {
-    let name = |s: &&str| !s.is_empty() && s.chars().all(|c| c.is_ascii_uppercase() || c == '_');
-    let code: Vec<_> = text
-        .lines()
-        .filter(|line| !line.trim_start().starts_with("//"))
-        .collect();
-    quoted(&code.join("\n"), '"')
-        .filter(name)
-        .map(String::from)
-        .collect()
-}
-
-/// `confined`, which starts a test's brain, and `scripts/throwaway.py`, which starts a live check's,
-/// set or take away the same variables, by name. What each sets them to is not compared, nor are
-/// the prefixes the script takes away: a test's brain is handed the runtime `ORT_DYLIB_PATH` names.
+/// No live check but through `throwaway.py` names a home for brain, so none makes one the guard has
+/// not checked. A released brain has no guard of its own, and a debug one asks only when told. It
+/// reads text, so a name built at run time is not seen. Tests of the scripts are not read.
 #[test]
-fn confined_and_throwaway_py_name_the_same_variables() {
-    let main = fs::read_to_string(root().join("crates/brain/tests/it/main.rs")).unwrap();
-    let shared = fs::read_to_string(root().join("scripts/throwaway.py")).unwrap();
-    let confined = between(&main, "fn confined", "\n}\n");
-    let settings = between(&shared, "\ndef settings(", "\n    }\n");
-    assert!(confined.contains("throwaway::MARK") && settings.contains(" MARK:"));
-
-    let test = variables(confined);
-    let mut live = variables(settings);
-    live.extend(variables(between(
-        &shared,
-        "\nDROPPED = (*CLIENTS, ",
-        ")\n",
-    )));
-    live.extend(brain_platform::throwaway::CLIENTS.map(|(name, _)| name.to_string()));
-    let prefixes: Vec<_> = quoted(between(&shared, "k.startswith((", "))"), '"').collect();
-    assert!(!prefixes.is_empty());
-    let dropped = |name: &String| prefixes.iter().any(|p| name.starts_with(p));
-
-    let missing: Vec<_> = test
-        .difference(&live)
-        // One of brain's own is set to something in `confined`, so taking it away is not enough.
-        .filter(|name| name.starts_with("BRAIN") || !dropped(name))
-        .collect();
-    assert!(
-        missing.is_empty(),
-        "confined names these and scripts/throwaway.py does not: {missing:?}"
-    );
-    let missing: Vec<_> = live.difference(&test).collect();
-    assert!(
-        missing.is_empty(),
-        "scripts/throwaway.py names these and confined does not: {missing:?}"
-    );
-}
-
-/// The client variables and folders `scripts/throwaway.py` holds.
-fn clients_in(script: &str) -> Vec<(&str, &str)> {
-    let list: Vec<_> = quoted(between(script, "\nCLIENTS = {", "}\n"), '"').collect();
-    list.chunks(2).map(|pair| (pair[0], pair[1])).collect()
-}
-
-/// The guard in brain and the one in `scripts/throwaway.py` protect the same client folders, and
-/// tell each other of them under one name.
-#[test]
-fn both_guards_protect_the_same_client_folders() {
-    use brain_platform::throwaway::{CLIENTS, MARK};
-    let shared = fs::read_to_string(root().join("scripts/throwaway.py")).unwrap();
-    assert_eq!(
-        clients_in(&shared),
-        CLIENTS,
-        "CLIENTS in scripts/throwaway.py is not CLIENTS in crates/brain-platform/src/throwaway.rs"
-    );
-    assert_eq!(between(&shared, "\nMARK = \"", "\"\n"), MARK);
-    let renamed = shared.replacen("\".codex\"", "\".other\"", 1);
-    assert_ne!(clients_in(&renamed), CLIENTS);
-}
-
-/// The store folders `dirs` (dirs.rs) makes of its project identifiers that `script`
-/// (throwaway.py) or `guard` (throwaway.rs) does not name, each with the file it is missing from.
-fn stores_unnamed(dirs: &str, script: &str, guard: &str) -> Vec<String> {
-    let ids: Vec<_> = quoted(between(dirs, "ProjectDirs::from(", ")"), '"').collect();
-    let [qualifier, organization, application] = ids[..] else {
-        panic!("not three project identifiers: {ids:?}");
+fn no_script_but_throwaway_py_sets_brain_home() {
+    let sets = |text: &str| {
+        let text = text.replace('\'', "\"");
+        ["BRAIN_HOME=", "BRAIN_HOME\":", "BRAIN_HOME\"] ="]
+            .iter()
+            .any(|set| text.contains(set))
     };
-    let linux = [".local/share/", ".config/"].map(|under| format!("{under}{application}"));
-    let windows = format!("{organization}/{application}");
-    let in_script = [
-        format!("Library/Application Support/{qualifier}.{organization}.{application}"),
-        format!("AppData/Local/{windows}"),
-        format!("AppData/Roaming/{windows}"),
-        windows,
-        application.to_string(),
-    ];
-    let listed = between(script, "if sys.platform == \"darwin\":", "stores = [");
-    let found = between(guard, "pub fn real()", "\n}\n");
-    let mut missing = Vec::new();
-    for (file, text, names) in [
-        ("throwaway.py", listed, [&in_script[..], &linux].concat()),
-        ("throwaway.rs", found, linux.to_vec()),
-    ] {
-        let there: Vec<_> = quoted(text, '"').collect();
-        missing.extend(
-            names
-                .iter()
-                .filter(|name| !there.contains(&name.as_str()))
-                .map(|name| format!("{file}: {name}")),
-        );
+    let found: Vec<_> = fs::read_dir(root().join("scripts"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| {
+            let name = path.to_string_lossy();
+            (name.ends_with(".py") || name.ends_with(".sh")) && !name.contains(".test.")
+        })
+        .filter(|path| sets(&fs::read_to_string(path).unwrap()))
+        .map(|path| path.file_name().unwrap().to_string_lossy().to_string())
+        .collect();
+    assert_eq!(found, ["throwaway.py"]);
+    for text in ["BRAIN_HOME=\"$work\" brain", "env['BRAIN_HOME'] = home"] {
+        assert!(sets(text), "{text}");
     }
-    missing
-}
-
-/// Both guards spell the store's folders by hand, and brain makes them of its project identifiers,
-/// so a new identifier must reach both or a guard protects a folder brain no longer uses.
-#[test]
-fn both_guards_name_the_store_brain_keeps() {
-    let read = |path: &str| fs::read_to_string(root().join(path)).unwrap();
-    let dirs = read("crates/brain-platform/src/dirs.rs");
-    let script = read("scripts/throwaway.py");
-    let guard = read("crates/brain-platform/src/throwaway.rs");
-    assert_eq!(stores_unnamed(&dirs, &script, &guard), Vec::<String>::new());
-    for (id, names) in [("\"nz\"", 1), ("\"omit\"", 4), ("\"brain\"", 9)] {
-        let renamed = planted(&dirs, id, "\"other\"");
-        let missing = stores_unnamed(&renamed, &script, &guard);
-        assert_eq!(missing.len(), names, "{id}: {missing:?}");
-    }
-}
-
-/// Whether `text`, a script in shell or Python, sets `HOME` or `BRAIN_HOME` by name: a shell
-/// assignment or a keyword argument (`HOME=`), a key of a dict (`"HOME":`) or an item
-/// (`["HOME"] =`), in either quote.
-fn sets_a_home(text: &str) -> bool {
-    text.match_indices("HOME").any(|(at, name)| {
-        let before = text[..at].strip_suffix("BRAIN_").unwrap_or(&text[..at]);
-        let after = &text[at + name.len()..];
-        let assigns = |rest: &str| rest.starts_with('=') && !rest.starts_with("==");
-        match before.chars().next_back() {
-            Some(quote @ ('"' | '\'')) if after.starts_with(quote) => {
-                let after = after[1..].trim_start();
-                let item = after.strip_prefix(']').map(str::trim_start);
-                after.starts_with(':') || item.is_some_and(assigns)
-            }
-            // `$HOME` is read, and `XDG_HOME` or `home.HOME` is another name.
-            Some(c) if c.is_alphanumeric() || "_$.".contains(c) => false,
-            _ => assigns(after),
-        }
-    })
-}
-
-/// No Python or shell script in `scripts/` but `throwaway.py` sets `HOME` or `BRAIN_HOME` by name,
-/// so none makes a home for brain that the guard has not checked.
-///
-/// It reads text, so it cannot see a script that starts brain with the environment it was given
-/// and sets neither, a name built at run time or held in a variable or passed to a function
-/// (`setdefault`, `putenv`), or a home set in a file another folder holds. Tests of the scripts
-/// (`*.test.*`), which start stand-ins in homes of their own, and PowerShell are not read.
-#[test]
-fn no_script_but_throwaway_py_sets_home_or_brain_home_by_name() {
-    let mut read = 0;
-    let mut found = Vec::new();
-    for entry in fs::read_dir(root().join("scripts")).unwrap() {
-        let path = entry.unwrap().path();
-        let name = path.file_name().unwrap().to_string_lossy().to_string();
-        let script = name.ends_with(".py") || name.ends_with(".sh");
-        if !script || name.contains(".test.") {
-            continue;
-        }
-        let sets = sets_a_home(&fs::read_to_string(&path).unwrap());
-        if name == "throwaway.py" {
-            assert!(sets, "throwaway.py sets both, and is not seen to");
-            continue;
-        }
-        read += 1;
-        if sets {
-            found.push(name);
-        }
-    }
-    assert!(read > 0);
-    assert!(
-        found.is_empty(),
-        "set HOME or BRAIN_HOME by name, which scripts/throwaway.py does for a script: {found:?}"
-    );
-    for sets in [
-        "env[\"BRAIN_HOME\"] = str(home)",
-        "env['BRAIN_HOME'] = str(home)",
-        "env['HOME']=home",
-        "{\"HOME\": home}",
-        "{**env, 'HOME' : home}",
-        "env.update(HOME=home)",
-        "dict(env, BRAIN_HOME=home)",
-        "HOME=\"$work\" brain",
-        "HOME='/tmp/x' brain",
-        "export BRAIN_HOME=\"$work/brain\"",
-    ] {
-        assert!(sets_a_home(sets), "{sets}");
-    }
-    for reads in [
-        "installed=\"$HOME/Library\"",
-        "[ \"$HOME\" = \"$x\" ]",
-        "\"${BRAIN_HOME:-}\"",
-        "os.environ[\"HOME\"] == home",
-        "os.environ.get('BRAIN_HOME')",
-        "HOME = pathlib.Path.home()",
-        "XDG_CONFIG_HOME=x",
-    ] {
-        assert!(!sets_a_home(reads), "{reads}");
-    }
+    assert!(!sets("os.environ.get(\"BRAIN_HOME\")"));
 }
 
 /// The pages under `root` beyond the crates' sources: every Markdown file under `docs` at any

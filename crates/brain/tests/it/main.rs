@@ -103,10 +103,10 @@ pub(crate) fn built() -> PathBuf {
 pub(crate) fn confined(program: &Path, user: &Path) -> std::process::Command {
     let mut c = std::process::Command::new(program);
     c.env("HOME", user)
-        // Whose folders brain refuses to run in.
+        // The one folder brain may run in.
         .env(
             brain_platform::throwaway::MARK,
-            brain_platform::throwaway::real(),
+            brain_platform::throwaway::temp(),
         )
         // Where the store is on Linux when a test takes BRAIN_HOME away.
         .env_remove("XDG_DATA_HOME")

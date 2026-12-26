@@ -229,29 +229,20 @@ class PerfBenchTests(unittest.TestCase):
             self.assertGreater(s1["supersedes_notes"], 0)
             self.assertGreater(s1["wikilinks"], 0)
 
-    def test_isolation_refuses_home_live_dirs_and_outside_temp(self) -> None:
-        real_home = pathlib.Path.home().resolve()
-        for bad in (
-            real_home,
-            real_home / "omit-brain",
-            real_home / "omit-brain" / "notes",
-            real_home / "omit-brain2",
-            real_home / "dev",
-            real_home / "Library" / "Application Support" / "nz.omit.brain",
-            real_home / ".local" / "share" / "brain",
-            pathlib.Path(tempfile.gettempdir()).resolve(),
-        ):
-            with self.assertRaises(RuntimeError, msg=f"expected refusal for {bad}"):
-                PB.assert_isolated_dir(bad)
-
+    def test_isolation_refuses_anything_outside_the_temporary_folder(self) -> None:
         with tempfile.TemporaryDirectory() as td:
-            bh = pathlib.Path(td) / "brain_home"
-            fh = pathlib.Path(td) / "home"
-            with self.assertRaises(RuntimeError):
-                PB.make_isolated_env(real_home, fh)
-            with self.assertRaises(RuntimeError):
-                PB.make_isolated_env(bh, real_home / "Library" / "Application Support" / "nz.omit.brain")
-            env = PB.make_isolated_env(bh, fh)
+            beside, scratch = pathlib.Path(td) / "beside", pathlib.Path(td) / "scratch"
+            scratch.mkdir()
+            bh, fh = scratch / "brain_home", scratch / "home"
+            with mock.patch.object(tempfile, "tempdir", str(scratch)):
+                for bad in (beside, scratch):
+                    with self.assertRaises(SystemExit, msg=f"expected refusal for {bad}"):
+                        PB.main(["generate", "--out", str(bad), "--notes", "1"])
+                for brain_home, home in ((beside, fh), (bh, beside), (bh, scratch)):
+                    with self.assertRaises(SystemExit):
+                        PB.make_isolated_env(brain_home, home)
+                self.assertEqual((list(scratch.iterdir()), beside.exists()), ([], False))
+                env = PB.make_isolated_env(bh, fh)
             self.assertEqual(env["BRAIN_HOME"], str(bh))
             self.assertEqual(env["HOME"], str(fh))
             self.assertEqual(env["BRAIN_LAUNCHCTL"], "/usr/bin/false")

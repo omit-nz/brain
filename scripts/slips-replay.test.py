@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """slips-replay.py against the built brain: the fixture passes every proof, --week counts a week
-copied from a brain, --cases replays a case, and the real data folder is refused.
+copied from a brain, --cases replays a case, and data that is no copy in the temporary folder is
+refused.
 
     scripts/slips-replay.test.py [<brain binary>]
 
-The binary is target/debug/brain unless given. Every run has a scratch HOME, so the real data
-folder it refuses is the scratch one's.
+The binary is target/debug/brain unless given. Every run has a scratch HOME.
 """
 
 import json
@@ -41,9 +41,9 @@ def scratch_env(user):
     return {**keep, "HOME": str(user), "USERPROFILE": str(user)}
 
 
-def replay(user, *args):
+def replay(user, *args, **more):
     done = subprocess.run([sys.executable, "-I", str(SCRIPT), "--binary", BINARY, *args],
-                          env=scratch_env(user), capture_output=True, text=True, timeout=600)
+                          env={**scratch_env(user), **more}, capture_output=True, text=True, timeout=600)
     return done.returncode, done.stdout + done.stderr
 
 
@@ -209,13 +209,20 @@ with tempfile.TemporaryDirectory() as tmp:
     check("without --binary it runs the brain cargo built",
           done.returncode == 0 and ran.exists(), done.stdout + done.stderr)
 
-    if sys.platform == "darwin":
-        real = user / "Library/Application Support/nz.omit.brain"
-    else:
-        real = user / ".local/share/brain"
-    code, said = replay(user, "--week", "--rooms", str(vault / "rooms"), "--data",
-                        str(real / "room-readers"))
-    check("a data folder inside the real one is refused",
-          code != 0 and "inside brain's real data folder" in said, said)
+    # The folders of whoever runs it are beside the temporary one, wherever their brain keeps its own.
+    scratch = root / "scratch"
+    scratch.mkdir()
+    data, link = root / "xdg/brain", scratch / "link"
+    data.mkdir(parents=True)
+    link.symlink_to(data)
+    good = scratch / "copy"
+    good.mkdir()
+    named = {"TMPDIR": str(scratch), "XDG_DATA_HOME": str(root / "xdg")}
+    for name, rooms, given in (("--data", good, data), ("--data through a link", good, link),
+                               ("--rooms", data, good)):
+        code, said = replay(user, "--week", "--rooms", str(rooms), "--data", str(given), "--me", "sam",
+                            **named)
+        check(f"a {name} outside the temporary folder is refused",
+              code != 0 and "is not in the temporary folder" in said, said)
 
 sys.exit(1 if failed else 0)

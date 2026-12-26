@@ -15,8 +15,8 @@ failure. With --cases it posts each case's ask again over its reader times and p
 does with it now.
 
 Every run has its own HOME and BRAIN_HOME and no launchd, so nothing of whoever runs it is read or
-changed, and it refuses a --rooms or --data inside the real data folder: give it a copy. Without
---binary it builds brain.
+changed, and it refuses a --rooms or --data outside the system's temporary folder: give it a copy
+there. Without --binary it builds brain.
 """
 
 import argparse
@@ -52,30 +52,13 @@ def parse(t):
     return datetime.strptime(t, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
 
 
-def real_data():
-    """Where the brain of whoever runs this keeps its data."""
-    home = pathlib.Path.home()
-    found = []
-    if os.environ.get("BRAIN_HOME"):
-        found.append(pathlib.Path(os.environ["BRAIN_HOME"]) / "data")
-    if sys.platform == "darwin":
-        found.append(home / "Library/Application Support/nz.omit.brain")
-    elif os.name == "nt":
-        found.append(pathlib.Path(os.environ.get("LOCALAPPDATA", home)) / "omit/brain/data")
-    else:
-        found.append(pathlib.Path(os.environ.get("XDG_DATA_HOME", home / ".local/share")) / "brain")
-    return [p.resolve() for p in found]
-
-
-def refuse_real(*paths):
+def refuse_originals(*paths):
+    """Only a copy in the temporary folder is read: what the person's brain keeps is nowhere in it."""
+    folder = throwaway.temp()
     for path in paths:
-        if path is None:
-            continue
-        given = path.resolve()
-        for real in real_data():
-            if given == real or given.is_relative_to(real):
-                sys.exit(f"slips-replay: {path} is inside brain's real data folder {real}; "
-                         "copy it somewhere else and give the copy")
+        if path is not None and not throwaway.inside(path, folder):
+            sys.exit(f"slips-replay: {path} is not in the temporary folder {folder}; "
+                     "copy it there and give the copy")
 
 
 class Brain:
@@ -369,7 +352,7 @@ def main():
     args.add_argument("--cases", type=pathlib.Path)
     args.add_argument("--me")
     args = args.parse_args()
-    refuse_real(args.rooms, args.data)
+    refuse_originals(args.rooms, args.data)
     if args.week and not (args.rooms and args.data and args.me):
         sys.exit("slips-replay: --week needs --rooms, --data and --me")
     binary = args.binary

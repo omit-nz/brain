@@ -248,15 +248,16 @@ pub fn account_home() -> Option<PathBuf> {
     user_database_home()
 }
 
-#[cfg(target_os = "macos")]
-fn user_database_home() -> Option<PathBuf> {
+/// The account's own home folder, asked of the system and of no variable.
+#[cfg(unix)]
+pub(crate) fn user_database_home() -> Option<PathBuf> {
     use nix::unistd::{Uid, User};
     Some(User::from_uid(Uid::current()).ok()??.dir)
 }
 
-#[cfg(not(target_os = "macos"))]
-fn user_database_home() -> Option<PathBuf> {
-    None
+#[cfg(windows)]
+pub(crate) fn user_database_home() -> Option<PathBuf> {
+    Some(directories::BaseDirs::new()?.home_dir().to_path_buf())
 }
 
 #[cfg(target_os = "macos")]

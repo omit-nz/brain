@@ -744,16 +744,17 @@ fn accept(idx: &Index, vault: &Vault, folder: &str) -> anyhow::Result<()> {
 /// test that loads a model would write there.
 #[test]
 fn a_model_a_test_loads_is_kept_out_of_the_home_folder() {
-    use brain_platform::throwaway::resolved;
-    let home = std::env::home_dir().unwrap();
-    let theirs = |dir: &Path| resolved(dir).starts_with(resolved(&home.join(".learning-loop")));
+    let real = |dir: &Path| dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+    let theirs = real(&std::env::home_dir().unwrap()).join(".learning-loop");
     for name in ["LL_MODELS_DIR", "LL_ORT_DIR"] {
         let dir = std::env::var_os(name).filter(|dir| !dir.is_empty());
         let dir = PathBuf::from(dir.unwrap_or_else(|| {
             panic!("{name} is not set: run the tests with cargo, which reads .cargo/config.toml")
         }));
-        assert!(!theirs(&dir), "{name} is {}", dir.display());
+        assert!(
+            !real(&dir).starts_with(&theirs),
+            "{name} is {}",
+            dir.display()
+        );
     }
-    // A folder that is not there: the models folder may be a link to somewhere else.
-    assert!(theirs(&home.join(".learning-loop/no-such-folder")));
 }

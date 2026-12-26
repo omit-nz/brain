@@ -29,11 +29,6 @@ impl Dirs {
             let home = home.to_str().context("BRAIN_HOME is not UTF-8")?;
             return Ok(Dirs::from_home(&parse_brain_home(home)?));
         }
-        Dirs::of_the_account()
-    }
-
-    /// The folders brain keeps with no `$BRAIN_HOME`.
-    pub fn of_the_account() -> anyhow::Result<Dirs> {
         let p = directories::ProjectDirs::from("nz", "omit", "brain")
             .context("no home directory to keep brain's data in")?;
         let data = p.data_local_dir().to_path_buf();

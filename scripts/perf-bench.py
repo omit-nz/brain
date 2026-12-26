@@ -211,30 +211,6 @@ def check_binary_release(bin_path: Path, allow_debug: bool) -> None:
         )
 
 
-def assert_isolated_dir(path: Path) -> None:
-    """Require benchmark outputs to stay strictly under the temp root and never touch live brain dirs."""
-    resolved = path.resolve()
-    real_home = Path.home().resolve()
-    if resolved == real_home:
-        raise RuntimeError(f"refusing user home path: {resolved}")
-    live_brain_dirs = (
-        real_home / "omit-brain",
-        real_home / "Library" / "Application Support" / "nz.omit.brain",
-        real_home / ".local" / "share" / "brain",
-        real_home / ".config" / "brain",
-    )
-    for bad in live_brain_dirs:
-        if resolved == bad or bad in resolved.parents:
-            raise RuntimeError(f"refusing live brain path: {resolved}")
-    temp_roots = {Path(tempfile.gettempdir()).resolve()}
-    if Path("/tmp").exists():
-        temp_roots.add(Path("/tmp").resolve())
-    if not any(root in resolved.parents for root in temp_roots):
-        raise RuntimeError(
-            f"refusing path outside temp root ({sorted(str(r) for r in temp_roots)}): {resolved}"
-        )
-
-
 def isolated_workspace(prefix: str) -> tuple[Path, Path, Path, Path, dict[str, str]]:
     """Create an isolated temp root with vault, brain_home, fake home, and sanitized env."""
     tmp = Path(tempfile.mkdtemp(prefix=prefix))
@@ -259,10 +235,7 @@ def make_isolated_env(
     fake_home: Path,
     extra: dict[str, str] | None = None,
 ) -> dict[str, str]:
-    assert_isolated_dir(brain_home)
-    assert_isolated_dir(fake_home)
     tmp_dir = brain_home / "tmp"
-    tmp_dir.mkdir(parents=True, exist_ok=True)
     env = {
         "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
         **throwaway.settings(brain_home, fake_home),
@@ -276,7 +249,9 @@ def make_isolated_env(
         env["ORT_DYLIB_PATH"] = os.environ["ORT_DYLIB_PATH"]
     if extra:
         env.update(extra)
-    return throwaway.check(env)
+    throwaway.check(env)
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    return env
 
 
 def maxrss_to_mb(ru_maxrss: int) -> float:
@@ -1925,7 +1900,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if args.cmd == "generate":
-        assert_isolated_dir(args.out)
+        if not throwaway.inside(args.out, throwaway.temp()):
+            raise SystemExit(f"refusing to write outside the temporary folder {throwaway.temp()}: {args.out}")
         stats = generate_synthetic_vault(
             args.out,
             num_notes=args.notes,

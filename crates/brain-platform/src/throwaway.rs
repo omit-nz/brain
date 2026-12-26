@@ -1,106 +1,91 @@
-//! The check that keeps a brain started by a test or a live check out of the folders of whoever
-//! runs it. `main` asks it in a debug build alone, so no release reads any of this.
+//! The check that keeps a brain started by a test or a live check inside the system's temporary
+//! folder. `main` asks it in a debug build alone, so no release reads any of this.
 
-use std::path::{Path, PathBuf};
+use std::io::ErrorKind;
+use std::path::{Component, Path, PathBuf};
+
+use anyhow::Context;
 
 use crate::dirs::Dirs;
 
-/// The folders of whoever runs the tests, one a line, their home first. A harness sets it on every
+/// The one folder such a brain may use, the system's temporary folder. A harness sets it on every
 /// brain it starts: `confined` in brain's tests, and `scripts/throwaway.py` for a live check.
-pub const MARK: &str = "BRAIN_TEST_REAL";
+pub const MARK: &str = "BRAIN_TEST_TEMP";
 
 /// What `cargo nextest` sets on a test, which every process the test starts inherits.
 const NEXTEST: &str = "NEXTEST";
 
-/// Each client's variable for its config folder, and the folder in the home it uses without one.
-/// `scripts/throwaway.py` holds the same list, and a repo rule compares the two.
-pub const CLIENTS: [(&str, &str); 2] = [("CODEX_HOME", ".codex"), ("CLAUDE_CONFIG_DIR", ".claude")];
-
-/// The folders this process was told of. An empty list names nobody's, so it is none.
-fn told() -> Option<String> {
-    std::env::var(MARK).ok().filter(|told| !told.is_empty())
-}
-
-/// `MARK`'s value for a brain this process starts: the one it was given itself, or else its own
-/// home folder and what brain and its clients keep.
-pub fn real() -> String {
-    if let Some(told) = told() {
-        return told;
-    }
+/// `MARK`'s value for a brain this process starts.
+pub fn temp() -> PathBuf {
+    let temp = std::env::temp_dir();
     let home = std::env::home_dir().unwrap_or_default();
-    let mut found = vec![home.clone()];
-    for dirs in [Dirs::resolve(), Dirs::of_the_account()]
-        .into_iter()
-        .flatten()
-    {
-        found.extend([dirs.data, dirs.config]);
-    }
-    // Where Linux keeps them with no XDG folder named: theirs whatever this run was pointed at.
-    found.extend([".local/share/brain", ".config/brain"].map(|folder| home.join(folder)));
-    for (name, folder) in CLIENTS {
-        // The folder in the home is the person's whatever this run was pointed at.
-        found.push(home.join(folder));
-        found.extend(
-            std::env::var_os(name)
-                .filter(|set| !set.is_empty())
-                .map(PathBuf::from),
-        );
-    }
-    let lines: Vec<_> = found.iter().map(|p| p.to_string_lossy()).collect();
-    lines.join("\n")
+    assert!(
+        temp.canonicalize().ok() != home.canonicalize().ok(),
+        "the temporary folder is your own home folder: set TMPDIR (TEMP on Windows) to another"
+    );
+    temp
 }
 
 /// Why this brain must not run, or nothing for one no test started and for one in folders of its
 /// own.
 pub fn check() -> anyhow::Result<()> {
-    let Some(real) = told() else {
+    let set = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
+    let Some(temp) = set(MARK) else {
         anyhow::ensure!(
-            std::env::var_os(NEXTEST).is_none(),
-            "refusing to run in a test that did not say whose folders to keep out of: start brain \
-             with `confined` in crates/brain/tests/it/main.rs"
+            set(NEXTEST).is_none(),
+            "refusing to run in a test that did not name the temporary folder: start brain with \
+             `confined` in crates/brain/tests/it/main.rs"
         );
         return Ok(());
     };
-    let mut real = real.lines().map(|p| resolved(Path::new(p)));
-    let home = real.next();
-    let kept: Vec<_> = real.collect();
-    let theirs = |path: &Path| {
-        let path = resolved(path);
-        kept.iter().any(|k| path.starts_with(k))
-    };
-    anyhow::ensure!(
-        std::env::home_dir().map(|p| resolved(&p)) != home,
-        "refusing to run in a test on your own home folder: set HOME (USERPROFILE on Windows) to a \
-         temporary folder"
-    );
-    anyhow::ensure!(
-        std::env::var_os("BRAIN_HOME").map(|p| resolved(Path::new(&p))) != home,
-        "refusing to run in a test with your own home folder as the store: set BRAIN_HOME to a \
-         temporary folder"
-    );
+    let own = crate::service::user_database_home().and_then(|home| home.canonicalize().ok());
+    let temp = Path::new(&temp)
+        .canonicalize()
+        .ok()
+        .filter(|temp| temp.parent().is_some())
+        .filter(|temp| !own.is_some_and(|own| own.starts_with(temp)))
+        .with_context(|| {
+            format!(
+                "refusing to run in a test: {MARK} must name the system's temporary folder, not \
+                 the root of a disk or a folder that is or holds your own home folder"
+            )
+        })?;
+
+    let home = std::env::home_dir().unwrap_or_default();
+    let mut kept = vec![("HOME (USERPROFILE on Windows)", home)];
     // A `BRAIN_HOME` brain cannot use is brain's own to refuse.
     if let Ok(dirs) = Dirs::resolve() {
-        anyhow::ensure!(
-            !theirs(&dirs.data) && !theirs(&dirs.config),
-            "refusing to run in a test on your own store: set BRAIN_HOME to a temporary folder"
-        );
+        kept.extend([("BRAIN_HOME", dirs.data), ("BRAIN_HOME", dirs.config)]);
     }
-    for (name, _) in CLIENTS {
+    for name in ["HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR"] {
+        kept.extend(set(name).map(|folder| (name, folder.into())));
+    }
+    for (name, folder) in kept {
         anyhow::ensure!(
-            !std::env::var_os(name).is_some_and(|p| theirs(Path::new(&p))),
-            "refusing to run in a test on your own client's config: unset {name}, or set it to a \
-             temporary folder"
+            inside(&folder, &temp),
+            "refusing to run in a test on {}, which is not inside the temporary folder {}: set \
+             {name} to a folder in it",
+            folder.display(),
+            temp.display()
         );
     }
     Ok(())
 }
 
-/// `path` with every link in the part of it that is there followed.
-pub fn resolved(path: &Path) -> PathBuf {
+/// Whether `path` lies strictly inside `folder`, which `canonicalize` gave, links followed and by
+/// the disk's own spelling. The part that is not there yet can only be taken by name, so a `..` in
+/// it is refused, as is a link that leads nowhere.
+fn inside(path: &Path, folder: &Path) -> bool {
+    let missing = |p: &Path| {
+        p.symlink_metadata()
+            .is_err_and(|e| e.kind() == ErrorKind::NotFound)
+    };
     path.ancestors()
-        .find_map(|there| {
+        .find(|there| !missing(there))
+        .and_then(|there| {
             let rest = path.strip_prefix(there).ok()?;
-            Some(there.canonicalize().ok()?.join(rest))
+            let plain = rest.components().all(|c| matches!(c, Component::Normal(_)));
+            plain.then_some(there.canonicalize().ok()?.join(rest))
         })
-        .unwrap_or_else(|| path.to_path_buf())
+        .is_some_and(|real| real.starts_with(folder) && real != folder)
 }
