@@ -5,7 +5,7 @@
 use std::cell::{Cell, RefCell};
 use std::io;
 
-use super::tests::{ACCOUNTS, FakeSecrets, fake, test_key};
+use super::tests::{ACCOUNTS, API, FakeSecrets, fake, test_key};
 use super::tests_key::{connect_with, home};
 use super::{Key, Secrets, connect};
 use crate::config::Config;
@@ -100,7 +100,8 @@ impl Secrets for Unreadable {
     }
 
     fn load(&self) -> io::Result<Option<Key>> {
-        Err(io::Error::other(
+        Err(io::Error::new(
+            io::ErrorKind::InvalidData,
             "the system's secret store: an item it could not read",
         ))
     }
@@ -170,6 +171,41 @@ fn a_failed_save_after_an_unreadable_key_forgets_nothing() {
         "{e}"
     );
     assert!(e.contains("connect again"), "{e}");
+}
+
+/// A store that opens and then fails, as macOS and Windows stores do at the read.
+struct FailsAtRead;
+
+impl Secrets for FailsAtRead {
+    fn store(&self, _: &Key) -> io::Result<()> {
+        panic!("a key was kept in a store that had failed");
+    }
+
+    fn load(&self) -> io::Result<Option<Key>> {
+        Err(io::Error::other(
+            "the system's secret store: no logon session",
+        ))
+    }
+
+    fn forget(&self) -> io::Result<bool> {
+        panic!("a store that had failed was asked to forget");
+    }
+}
+
+#[test]
+fn a_store_that_fails_at_the_read_asks_for_no_key() {
+    let (_dir, dirs) = home();
+    let e = format!(
+        "{:#}",
+        connect_to(
+            &dirs,
+            &fake(),
+            &FailsAtRead,
+            &format!("{}\nall\n", test_key())
+        )
+        .unwrap_err()
+    );
+    assert!(e.contains("no logon session. No key was asked for"), "{e}");
 }
 
 /// One log for every part of a connect, so the order they were used in can be read back.
@@ -279,4 +315,45 @@ fn checking_is_said_before_zernio_is_asked() {
     let checking = first(&log, "out: Checking the key with Zernio.");
     assert!(first(&log, "key") < checking, "{log:?}");
     assert!(checking < first(&log, "get"), "{log:?}");
+}
+
+/// A store brain has none of, or may not use: every use of it is refused with this kind.
+struct NoStore(io::ErrorKind);
+
+impl Secrets for NoStore {
+    fn store(&self, _: &Key) -> io::Result<()> {
+        Err(io::Error::new(self.0, "the system's secret store: refused"))
+    }
+
+    fn load(&self) -> io::Result<Option<Key>> {
+        Err(io::Error::new(self.0, "the system's secret store: refused"))
+    }
+
+    fn forget(&self) -> io::Result<bool> {
+        Err(io::Error::new(self.0, "the system's secret store: refused"))
+    }
+}
+
+#[test]
+fn a_store_brain_cannot_use_is_said_before_the_key_is_asked_for() {
+    for (kind, todo) in [
+        (io::ErrorKind::Unsupported, "such as GNOME Keyring"),
+        (
+            io::ErrorKind::PermissionDenied,
+            "Unlock your keychain or keyring, let brain use it, and connect again",
+        ),
+    ] {
+        let (_dir, dirs) = home();
+        let t = fake();
+        let mut typed = std::io::Cursor::new(format!("{}\nall\n", test_key()).into_bytes());
+        let mut out = Vec::new();
+        let e = connect(&dirs, &t, API, &t, &NoStore(kind), &mut typed, &mut out).unwrap_err();
+        let e = format!("{e:#}");
+        assert!(e.contains("the system's secret store: refused"), "{e}");
+        assert!(e.contains(todo), "{e}");
+        assert!(e.contains("No key was asked for"), "{e}");
+        assert_eq!(typed.position(), 0, "the key was read");
+        assert_eq!(String::from_utf8(out).unwrap(), "");
+        assert!(t.calls.borrow().is_empty(), "Zernio was asked");
+    }
 }
