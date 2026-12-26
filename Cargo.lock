@@ -435,6 +435,7 @@ dependencies = [
  "brain-hours",
  "brain-index",
  "brain-money",
+ "brain-names",
  "brain-note",
  "brain-platform",
  "brain-reflex",
@@ -528,6 +529,19 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "brain-names"
+version = "0.9.0"
+dependencies = [
+ "anyhow",
+ "brain-platform",
+ "regex",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "unicode-normalization",
 ]
 
 [[package]]
