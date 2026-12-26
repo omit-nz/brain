@@ -498,6 +498,7 @@ dependencies = [
  "brain-note",
  "brain-platform",
  "brain-report",
+ "cc",
  "cpu-time",
  "jiff",
  "libloading",
@@ -600,11 +601,11 @@ version = "0.9.0"
 dependencies = [
  "brain-relay",
  "brain-wire",
+ "cc",
  "ed25519-dalek",
  "rusqlite",
  "sha2 0.11.1",
  "thiserror 2.0.21",
- "worker",
 ]
 
 [[package]]
@@ -626,6 +627,7 @@ name = "brain-repo-rules"
 version = "0.9.0"
 dependencies = [
  "brain-platform",
+ "cc",
  "rusqlite",
  "serde_json",
  "sha2 0.11.1",
@@ -707,6 +709,7 @@ name = "brain-usage"
 version = "0.9.0"
 dependencies = [
  "brain-report",
+ "cc",
  "ed25519-dalek",
  "futures-util",
  "jiff",

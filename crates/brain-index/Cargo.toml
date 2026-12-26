@@ -27,13 +27,14 @@ uuid.workspace = true
 zeroize = "1"
 
 [build-dependencies]
+# Used by no code here: `-p` then finds the OpenSSL the whole workspace compiled.
+cc.workspace = true
 sha2.workspace = true
 
 [dev-dependencies]
 cpu-time = "1"
 ll-core.workspace = true
 memmap2.workspace = true
-rusqlite = { workspace = true, features = ["limits"] }
 tempfile.workspace = true
 
 [[test]]

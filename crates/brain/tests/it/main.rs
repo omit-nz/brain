@@ -355,10 +355,13 @@ pub(crate) fn seed_models(home: &Path, shared: Option<&Path>) {
 pub(crate) fn seed_models_from_env(home: &Path) {
     seed_models(
         home,
-        std::env::var_os("LL_MODELS_DIR")
-            .map(PathBuf::from)
-            .as_deref(),
+        named_folder(std::env::var_os("LL_MODELS_DIR")).as_deref(),
     );
+}
+
+/// The folder a variable names, and none when it is set to nothing.
+fn named_folder(value: Option<std::ffi::OsString>) -> Option<PathBuf> {
+    value.filter(|v| !v.is_empty()).map(PathBuf::from)
 }
 
 /// What a search says, on stderr, when it could not load a model and matched words only.
@@ -382,6 +385,14 @@ pub(crate) fn seed_models_for_runtime(home: &Path, env: &[(&str, &str)]) {
     if env.iter().any(|(k, _)| *k == "ORT_DYLIB_PATH") {
         seed_models_from_env(home);
     }
+}
+
+/// Set to nothing is not set: the empty path would be read as the folder the tests run in.
+#[test]
+fn a_models_variable_set_to_nothing_names_no_folder() {
+    assert_eq!(named_folder(Some("".into())), None);
+    assert_eq!(named_folder(Some("a".into())), Some(PathBuf::from("a")));
+    assert_eq!(named_folder(None), None);
 }
 
 #[test]

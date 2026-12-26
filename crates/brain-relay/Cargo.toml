@@ -8,9 +8,6 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
-[lib]
-crate-type = ["cdylib", "rlib"]
-
 [features]
 # A rusqlite `Sql` and an in memory blob map, for the tests of this crate and of `brain` (Task 5).
 testing = ["dep:rusqlite"]
@@ -22,8 +19,9 @@ rusqlite = { workspace = true, optional = true }
 sha2.workspace = true
 thiserror.workspace = true
 
-[target.'cfg(target_arch = "wasm32")'.dependencies]
-worker = "0.9"
+[build-dependencies]
+# Used by no code here: `-p` then finds the OpenSSL the whole workspace compiled.
+cc.workspace = true
 
 [dev-dependencies]
 brain-relay = { path = ".", features = ["testing"] }
