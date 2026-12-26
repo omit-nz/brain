@@ -190,7 +190,7 @@ fn judge(
     let mut next = now;
     if let Some(write) = &commit.access {
         let most_seq = now.head.seq + commit.entries.len() as u64;
-        if let Err(no) = check_access(write, &now, state.is_none(), now_ms, most_seq) {
+        if let Err(no) = check_access(write, &now, state.is_none(), most_seq) {
             return Ok(Err(no));
         }
         // A folder does not hear of an end that passes on the team log, so an end stands on the
@@ -199,7 +199,7 @@ fn judge(
             return Ok(Err(Refused::Malformed.into()));
         }
         // The team log's own list takes a cut key back, so only a folder can be left without one.
-        if state.is_some() && route.log != route.org && !has_admin(db, now_ms, &write.keys)? {
+        if state.is_some() && route.log != route.org && !has_admin(db, &write.keys)? {
             return Ok(Err(Refused::Malformed.into()));
         }
         next.epoch = write.epoch;
@@ -289,10 +289,15 @@ fn resent(db: &dyn Sql, state: &State, commit: &Commit) -> Result<bool> {
         && keys == store::access_list(db)?)
 }
 
-/// Whether `keys` lists an Admin the team has not cut here.
-fn has_admin(db: &dyn Sql, now_ms: u64, keys: &[Listed]) -> Result<bool> {
+/// Whether `listed` is an Admin with no end: once the last one ended nobody could change the list.
+fn stays_admin(listed: &Listed) -> bool {
+    listed.right == Right::Admin && listed.not_after.is_none()
+}
+
+/// Whether `keys` lists an Admin that stays and that the team has not cut here.
+fn has_admin(db: &dyn Sql, keys: &[Listed]) -> Result<bool> {
     for listed in keys {
-        if listed.right == Right::Admin && live(listed, now_ms) && !cut::holds(db, &listed.key)? {
+        if stays_admin(listed) && !cut::holds(db, &listed.key)? {
             return Ok(true);
         }
     }
@@ -303,7 +308,6 @@ fn check_access(
     write: &AccessWrite,
     now: &State,
     first: bool,
-    now_ms: u64,
     most_seq: u64,
 ) -> std::result::Result<(), No> {
     if write.epoch == 0 || write.keys.len() > MOST_KEYS {
@@ -317,14 +321,13 @@ fn check_access(
     let sound = write.keys.iter().all(|listed| {
         let reaches = match listed.right {
             Right::Removed { until_seq, .. } => until_seq <= most_seq,
+            // It would leave the list without its recovery key once the end passed.
+            Right::Recover => listed.not_after.is_none(),
             _ => true,
         };
         reaches && listed.not_after.is_none_or(|end| end <= MOST_INTEGER) && seen.insert(listed.key)
     });
-    let admin = write
-        .keys
-        .iter()
-        .any(|listed| listed.right == Right::Admin && live(listed, now_ms));
+    let admin = write.keys.iter().any(stays_admin);
     if raised > u32::from(!first) || !sound || !admin {
         return Err(Refused::Malformed.into());
     }
