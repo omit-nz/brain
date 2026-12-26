@@ -4,7 +4,7 @@ use std::cell::Cell;
 
 use brain_relay::sql::{Row, Value};
 use brain_relay::{Sql, What, acked, cut, pending, prove, take_report, visible};
-use brain_wire::{Cut, Head, Id, Listed, Method, Page, Prove, Report, Right, Want, Wire};
+use brain_wire::{Cut, Head, Id, KeyAt, Listed, Method, Page, Prove, Report, Right, Want, Wire};
 
 use crate::receipts::{post, receipts};
 use crate::support::{FOLDER, Log, NOW, ORG, body, key, listed, public, status, write};
@@ -271,6 +271,103 @@ fn a_folder_made_after_a_removal_is_open_to_the_computer_until_it_takes_the_cut(
     assert_eq!(dest, later.id);
     later.atomically(|db| cut(db, NOW, &order)).unwrap();
     assert_eq!(writes(&later, 2), 403);
+    // It was never a member here, so nothing of the folder stays readable.
+    assert_eq!(reads(&later, 2), Ok(0));
+}
+
+/// A list from a computer that has not heard of the removal reaches the folder before the cut does,
+/// where the folder had dropped the key and where it had removed it.
+#[test]
+fn a_key_first_listed_while_its_cut_is_on_the_way_keeps_nothing() {
+    for removed in [false, true] {
+        let all = Team::new();
+        let write_list = |version, others: &[Listed]| {
+            let keys = [&[listed(1, Right::Admin)], others].concat();
+            let access = Some(write(version, 1, &keys));
+            assert_eq!(all.folder.commit(1, Vec::new(), access), 200);
+        };
+        let gone = listed(2, all.folder.removed(1));
+        write_list(
+            1,
+            if removed {
+                std::slice::from_ref(&gone)
+            } else {
+                &[]
+            },
+        );
+        all.deliver();
+        all.remove();
+        write_list(2, &[listed(2, Right::Write)]);
+        assert_eq!(writes(&all.folder, 2), 200);
+        all.deliver();
+        assert_eq!(writes(&all.folder, 2), 403);
+        assert_eq!(reads(&all.folder, 2), Ok(0));
+        // What it is refused as removed for, an owner sees as a removal.
+        let marks = receipts(&all.folder, 1);
+        let at = |marks: &[KeyAt]| marks.iter().any(|m| (m.key, m.until_seq) == (public(2), 0));
+        assert!(at(&marks.first_refused) && at(&marks.removed));
+        // A member again, it has what the folder gives it.
+        all.team_write(2, &[listed(2, Right::Read)]);
+        all.deliver();
+        assert_eq!(writes(&all.folder, 2), 200);
+    }
+}
+
+/// Its row had ended before the removal, so it read nothing there when it left.
+#[test]
+fn a_key_whose_row_had_ended_when_it_was_removed_keeps_nothing() {
+    let all = Team::new();
+    let write_list = |version, second| {
+        let access = Some(write(version, 1, &[listed(1, Right::Admin), second]));
+        assert_eq!(all.folder.commit(1, Vec::new(), access), 200);
+    };
+    let ended = Listed {
+        not_after: Some(NOW),
+        ..listed(2, Right::Read)
+    };
+    write_list(1, ended);
+    assert_eq!(reads(&all.folder, 2), Err(403));
+    all.deliver();
+    all.remove();
+    write_list(2, listed(2, Right::Read));
+    all.deliver();
+    assert_eq!(reads(&all.folder, 2), Ok(0));
+}
+
+#[test]
+fn a_key_whose_row_had_not_ended_when_it_was_removed_reads_up_to_there() {
+    let all = Team::new();
+    let dated = Listed {
+        not_after: Some(NOW + 10),
+        ..listed(2, Right::Read)
+    };
+    let access = Some(write(1, 1, &[listed(1, Right::Admin), dated]));
+    assert_eq!(all.folder.commit(1, Vec::new(), access), 200);
+    all.deliver();
+    all.remove();
+    all.deliver();
+    assert_eq!(reads(&all.folder, 2), Ok(1));
+}
+
+/// The team first hears of the folder after it removed one of its writers. The writer then reads
+/// nothing there, and what it wrote while it was a member stays for the others.
+#[test]
+fn what_a_removed_computer_wrote_stays_readable_to_the_others() {
+    let all = Team::new();
+    let folder = Log::new(Id([7; 16]));
+    folder.make(1, &[listed(2, Right::Write), listed(4, Right::Read)]);
+    assert_eq!(folder.commit(2, folder.entries(2, 1, 3), None), 200);
+    let report = Report::from_bytes(&owed(&folder)[0].2).unwrap();
+    all.remove();
+    all.deliver();
+    all.team.atomically(|db| take_report(db, &report)).unwrap();
+    let (_, order) = owed_cuts(&all.team, 2).remove(0);
+    folder.atomically(|db| cut(db, NOW, &order)).unwrap();
+    assert_eq!(reads(&folder, 2), Ok(0));
+    for n in [1, 4] {
+        assert_eq!(reads(&folder, n), Ok(4));
+    }
+    assert_eq!(writes(&folder, 1), 200);
 }
 
 #[test]
@@ -343,6 +440,7 @@ fn a_folder_that_lists_a_key_to_recover_is_not_changed_by_its_cut() {
         key: public(3),
         restore: false,
         version: 9,
+        held: true,
     };
     all.folder.atomically(|db| cut(db, NOW, &order)).unwrap();
     assert_eq!(all.folder.count("removed"), 0);
@@ -386,6 +484,39 @@ fn a_folder_is_not_left_with_a_cut_key_as_its_only_admin() {
     let entries = all.team.entries(1, 1, 1);
     let back = write(2, 1, &[listed(2, Right::Admin)]);
     assert_eq!(all.team.commit(1, entries, Some(back)), 200);
+}
+
+/// Once the end passed nobody could change the list any more.
+#[test]
+fn a_folder_keeps_an_admin_whose_row_has_no_end() {
+    let ending = Listed {
+        not_after: Some(NOW + 10),
+        ..listed(1, Right::Admin)
+    };
+    let folder = Log::new(FOLDER);
+    let first = folder.entries(1, 1, 1);
+    let access = Some(write(0, 1, std::slice::from_ref(&ending)));
+    assert_eq!(folder.commit(1, first, access), 400);
+    folder.make(1, &[]);
+    let access = Some(write(1, 1, std::slice::from_ref(&ending)));
+    assert_eq!(folder.commit(1, Vec::new(), access), 400);
+    let access = Some(write(1, 1, &[ending, listed(2, Right::Admin)]));
+    assert_eq!(folder.commit(1, Vec::new(), access), 200);
+}
+
+/// Nor would it list a recovery key once that one's end passed.
+#[test]
+fn a_recovery_key_is_listed_with_no_end() {
+    let kit = |not_after| Listed {
+        not_after,
+        ..listed(3, Right::Recover)
+    };
+    let folder = Log::new(FOLDER);
+    folder.make(1, &[]);
+    let list = |kit| Some(write(1, 1, &[listed(1, Right::Admin), kit]));
+    let ending = list(kit(Some(NOW + 10)));
+    assert_eq!(folder.commit(1, Vec::new(), ending), 400);
+    assert_eq!(folder.commit(1, Vec::new(), list(kit(None))), 200);
 }
 
 #[test]
@@ -598,6 +729,7 @@ fn a_report_hashes_the_entry_many_keys_end_at_once() {
             key: public(n),
             restore: false,
             version: n.into(),
+            held: true,
         };
         let counted = |inner: &dyn Sql| {
             let db = Counts {
@@ -697,6 +829,8 @@ fn a_member_listed_to_recover_is_cut_and_told_only_where_it_recovers() {
     all.team_write(2, &[listed(2, all.team.removed(3))]);
     all.deliver();
     assert_eq!(writes(&all.folder, 2), 403);
+    // It read nothing of the team log while it was to recover, and the removal gives none back.
+    assert_eq!(all.sees(2), [(ORG, 0)]);
     // A member again, it has its folder again.
     all.team_write(3, &[listed(2, Right::Read)]);
     all.deliver();
@@ -890,6 +1024,7 @@ fn a_recovery_key_dropped_after_a_removal_reads_nothing() {
         key: public(3),
         restore: false,
         version: 9,
+        held: true,
     };
     all.folder.atomically(|db| cut(db, NOW, &order)).unwrap();
     let keys = [listed(1, Right::Admin), listed(2, Right::Write)];
