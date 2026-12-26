@@ -1340,3 +1340,28 @@ fn files_skipped_under_into_are_named_by_their_destination_in_a_dry_run_and_an_i
         assert!(!out.contains("  vault/3-permanent/"), "{out}");
     }
 }
+
+/// A card is one of the things the key check now knows, so a memory holding one is stood in for
+/// and a copy that already holds it leaves search.
+#[test]
+fn a_memory_holding_a_card_is_stubbed_and_leaves_search() {
+    let i = Import::new();
+    let card = ["4242"; 4].join(" ");
+    let memory = i.mem.path().join("-proj/memory");
+    fs::create_dir_all(&memory).unwrap();
+    fs::write(
+        memory.join("paid.md"),
+        format!("the kiln was paid with {card}\n"),
+    )
+    .unwrap();
+    let mem = i.mem.path().to_str().unwrap().to_string();
+    i.import(&["--memory", &mem]);
+    let copy = "working-memory/-proj/paid.md";
+    assert!(!i.copy(copy).contains(&card));
+    // As a release that did not know cards copied it.
+    let id = line(&i.copy(copy), "id").unwrap().to_string();
+    let old = format!("---\nid: {id}\n---\nzirconkiln was paid with {card}\n");
+    fs::write(i.h.vault.path().join(copy), old).unwrap();
+    i.h.run(&["index"]);
+    assert!(!i.h.run(&["search", "zirconkiln"]).contains("paid.md"));
+}
