@@ -131,10 +131,10 @@ fn a_part_that_is_a_sign_joins_like_any_other() {
         &["zorb and sons"],
     );
     assert_in("(x) Ltd", Edge::Word, &["(x) ltd"], &["x ltd"]);
-    let run = format!("a{}", "&".repeat(100_000));
+    let run = format!("zorb{}", "&".repeat(100_000));
     assert_quick(|| {
         assert_in("Zorb & Sons", Edge::Inside, &[], &[&run]);
-        assert_in("& &&", Edge::Inside, &[], &[&run]);
+        assert_in("& & Sons", Edge::Inside, &[], &[&run]);
     });
 }
 
@@ -142,7 +142,7 @@ fn a_part_that_is_a_sign_joins_like_any_other() {
 #[test]
 fn a_run_walked_from_every_place_in_it_is_walked_once() {
     let names = names("& Sons");
-    let run = "&".repeat(8_000);
+    let run = "&".repeat(32_000);
     let began = Instant::now();
     assert!(!holds(&names, run.as_bytes(), Edge::Inside));
     assert!(began.elapsed().as_secs() < 5, "{:?}", began.elapsed());
