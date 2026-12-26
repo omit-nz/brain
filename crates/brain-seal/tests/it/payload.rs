@@ -63,7 +63,7 @@ fn changes() -> Changes {
             ),
             change(
                 ActorKind::Unrecorded,
-                Act::Canary {
+                Act::Probe {
                     file: [0xf4; 16],
                     blob: [0xb2; 32],
                 },
