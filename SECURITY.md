@@ -20,8 +20,13 @@ omit looks at usage, never at notes. brain sends one report a day of counts of i
 
 From the next release, `brain feed zernio connect` and `brain feed zernio pull` send your Zernio key and read requests to Zernio (`zernio.com` and `api.zernio.com`), only when you run them. Each request is a GET for your accounts, your posts or their numbers, with the key in its `Authorization` header; a redirect is not followed, so the key goes to no other host. Nothing else in brain starts a pull.
 
+## What brain listens on
+
+From the next release, the daemon listens on one port, on `127.0.0.1` alone, at a port the system picks: never on another address, so no other computer can reach it and no firewall rule opens it. A repository rule refuses any listener bound to anything but loopback. It serves a status page and the one script that page loads, `session.js`, with no session; `/session`, which spends a launch code once for a session; and `/alive`, which answers a live session with its proof. Every other route needs a live session. A launch code is 32 random bytes, good once for a minute, and is made only over the private channel, the control endpoint: a socket only this user can open (a pipe on Windows). Asked to open a view, the endpoint writes the code into a launch file in the data folder that only this user can read, and the file goes once the code is used or a minute has passed; if the daemon stops before that, the code is dead at once and the file stays until the next daemon starts. When `brain open` runs at a terminal and the page does not load within a minute, it asks for a fresh code and prints the address holding it, at that terminal only. Sessions live in the daemon's memory and end when it stops.
+
 ## Not done yet
 
 - Reproducible builds and a published SBOM (later).
 - Signed installers for Windows (later).
+- The local web host (from the next release): its request parser is capped and tested but not fuzzed; its Origin check is untried in any browser until a real browser test (Chrome and Edge) comes, and in Firefox and Safari after it; and its views have had no outside review.
 - On Linux there is no package yet, so the first install trusts GitHub's HTTPS and the release's own `SHA256SUMS`; `docs/release.md` says exactly what that first install trusts.
