@@ -31,6 +31,8 @@ keyring-core = { version = "1.1", optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 apple-native-keyring-store = { version = "1.0.3", features = ["protected"], optional = true }
+# The account's own home folder from the user database, which `std` gives only where `HOME` is unset.
+nix = { version = "0.32", features = ["user"] }
 # What the screen probe asks macOS: the app in front, the accessibility tree, idle and the lock.
 # Each crate with only the features the probe calls.
 objc2 = "0.6"

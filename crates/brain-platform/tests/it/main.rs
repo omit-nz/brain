@@ -576,6 +576,18 @@ fn plist_value<'a>(plist: &'a str, key: &str) -> &'a str {
     rest[..end].trim()
 }
 
+/// `id -P` prints the account's line of the user database, its home folder ninth.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_accounts_home_is_the_user_databases() {
+    let line = std::process::Command::new("id").arg("-P").output().unwrap();
+    let line = String::from_utf8(line.stdout).unwrap();
+    assert_eq!(
+        brain_platform::service::account_home().as_deref(),
+        line.split(':').nth(8).map(Path::new)
+    );
+}
+
 #[test]
 fn the_plist_runs_the_daemon_and_restarts_it_on_a_crash() {
     let p = plist(

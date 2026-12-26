@@ -183,6 +183,19 @@ fn left_stopped(dirs: &Dirs, what: &str) -> String {
             "{what} Do not start it yourself, and give no command unless the person asks how to turn it back on; then they can {how}."
         );
     }
+    // Nor where `cli::start` would refuse to change the daemon. A yes is still worth a call there:
+    // it brings brain's record up to date before it is refused.
+    if let Err(e) = crate::cli::launchctl().and_then(|agent| Ok(agent.check_owner()?)) {
+        eprintln!(
+            "{}",
+            terminal(&format!(
+                "brain: updating cannot be turned on from here: {e:#}"
+            ))
+        );
+        return format!(
+            "{what} brain cannot turn it back on from here: do not offer to, do not start it yourself, and give no command. If they ask for it back, call turn_updating_on with agreed true."
+        );
+    }
     if offer::updating_declined(&dirs.data) {
         return format!(
             "{what} They said no to turning it back on: do not offer it again, and give no command. If they ask for it back, call turn_updating_on with agreed true."
@@ -192,6 +205,8 @@ fn left_stopped(dirs: &Dirs, what: &str) -> String {
         "{what} Do not start it yourself, and give no command. Ask the person once, in plain words, whether brain should turn it back on: on their yes call turn_updating_on with agreed true, on their no call it with agreed false, and do not ask again."
     )
 }
+/// A yes for a daemon that is not this brain's to change, with no file, home folder or command.
+const ANOTHER_BRAINS: &str = "The background updating on this computer is not this brain's to turn on, so it was left as it is. Say so in plain words, and do not try again unless they ask.";
 const GAP: &str = "Nothing in your brain answers this yet; it is logged as a gap.";
 const MAX_QUERY: usize = 2_000;
 /// In bytes, about 8,000 tokens: the most one tool reply holds, so none can flood a session.
@@ -1932,6 +1947,9 @@ impl Server {
             // here is not at one.
             crate::cli::start(&s.dirs).map_err(|e| {
                 eprintln!("{}", terminal(&format!("brain: turn_updating_on failed: {e:#}")));
+                if e.downcast_ref().is_some_and(service::is_another_brains) {
+                    return anyhow::anyhow!(ANOTHER_BRAINS);
+                }
                 anyhow::anyhow!(
                     "brain could not turn its background updating on from here. Say so in plain words, give no command, and do not try again."
                 )

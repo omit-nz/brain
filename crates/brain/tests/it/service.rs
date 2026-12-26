@@ -79,6 +79,7 @@ impl Setup {
         self.h
             .brain()
             .env("HOME", self.user.path())
+            .env("BRAIN_TEST_ACCOUNT_HOME", self.user.path())
             .env("BRAIN_LAUNCHCTL", self.stub.path())
             .args(args)
             .output()
@@ -390,6 +391,7 @@ fn the_persons_own_brain_may_change_a_scratch_brains_item() {
         s.h.brain()
             .env_remove("BRAIN_HOME")
             .env("HOME", s.user.path())
+            .env("BRAIN_TEST_ACCOUNT_HOME", s.user.path())
             .env("BRAIN_LAUNCHCTL", s.stub.path())
             .arg("stop")
             .output()
@@ -411,6 +413,7 @@ fn a_brain_home_spelled_another_way_is_still_its_own() {
         s.h.brain()
             .env("BRAIN_HOME", format!("{}/./", s.h.home.path().display()))
             .env("HOME", s.user.path())
+            .env("BRAIN_TEST_ACCOUNT_HOME", s.user.path())
             .env("BRAIN_LAUNCHCTL", s.stub.path())
             .arg("stop")
             .output()
@@ -437,6 +440,231 @@ fn a_refused_bootstrap_says_where_to_run_it_from() {
     assert_eq!(out.status.code(), Some(1), "{said}");
     assert!(said.contains("Input/output error"), "{said}");
     assert!(said.contains("new Terminal window"), "{said}");
+}
+
+/// `program` run by `home` alone, with no `BRAIN_HOME`, as the person's own brain is, on an account
+/// whose own home folder is `account`. It trusts the key of `newer_release`.
+#[cfg(target_os = "macos")]
+fn by_home(
+    s: &Setup,
+    program: &Path,
+    home: &Path,
+    account: &Path,
+    args: &[&str],
+) -> std::process::Output {
+    let trusted: String = public(&key(7)).iter().map(|b| format!("{b:02x}")).collect();
+    crate::confined(program, home)
+        .env_remove("BRAIN_HOME")
+        .env("BRAIN_TEST_ACCOUNT_HOME", account)
+        .env("BRAIN_LAUNCHCTL", s.stub.path())
+        .env("BRAIN_TEST_RELEASE_KEY", trusted)
+        .env_remove("ORT_DYLIB_PATH")
+        .env_remove("LL_MODELS_DIR")
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+/// A brain installed in `s.user` and set up there by a build outside the install, which asks
+/// launchd for nothing. Returns the installed one.
+#[cfg(target_os = "macos")]
+fn installed_by_home(s: &Setup, set_up: bool) -> PathBuf {
+    let built = |args: &[&str]| by_home(s, &crate::built(), s.user.path(), s.user.path(), args);
+    let dir = PathBuf::from(
+        String::from_utf8(built(&["install-dir"]).stdout)
+            .unwrap()
+            .trim(),
+    );
+    assert!(dir.starts_with(s.user.path()));
+    fs::create_dir_all(dir.join("lib")).unwrap();
+    let exe = dir.join(brain::update::exe_name());
+    fs::copy(crate::built(), &exe).unwrap();
+    if set_up {
+        let vault = s.h.vault.path().to_str().unwrap();
+        let out = built(&["init", "--me", "riley", "--vault", vault]);
+        assert!(out.status.success(), "{}", said(&out));
+        assert!(s.stub.calls().is_empty());
+    }
+    exe
+}
+
+#[cfg(target_os = "macos")]
+fn said(out: &std::process::Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+}
+
+/// Runs `args` in a throwaway home, with nothing loaded and with a daemon loaded, and checks that
+/// brain said why it left the daemon, asked launchd for nothing and changed no login item. `item`
+/// is whether that home holds a login item, as an older release left it.
+#[cfg(target_os = "macos")]
+fn a_throwaway_home_refuses(set_up: bool, item: bool, args: &[&str], code: i32) {
+    for loaded in [false, true] {
+        let s = Setup::new(false);
+        let account = tempfile::tempdir().unwrap();
+        let exe = installed_by_home(&s, set_up);
+        if !loaded {
+            fs::write(s.stub.dir.path().join("booted-out"), "").unwrap();
+        }
+        let before = item.then(|| own_agent(&s).1);
+        let out = by_home(&s, &exe, s.user.path(), account.path(), args);
+        let said = said(&out);
+        assert_eq!(out.status.code(), Some(code), "loaded {loaded}: {said}");
+        assert!(said.contains("is not this account's own"), "{said}");
+        let home = s.user.path().display().to_string();
+        assert!(said.contains(&home), "{said}");
+        assert!(said.contains("left as it is"), "{said}");
+        assert!(said.contains("`brain daemon` in a terminal"), "{said}");
+        assert!(!said.contains("`brain start`"), "{said}");
+        assert!(s.stub.calls().is_empty(), "{:?}", s.stub.calls());
+        let agent = s
+            .user
+            .path()
+            .join("Library/LaunchAgents/nz.omit.brain.plist");
+        assert_eq!(fs::read_to_string(agent).ok(), before, "{said}");
+        assert!(!s.user.path().join("Library/Logs").exists(), "{said}");
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn start_in_a_throwaway_home_starts_nothing() {
+    a_throwaway_home_refuses(true, false, &["start"], 1);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn stop_in_a_throwaway_home_stops_nothing() {
+    a_throwaway_home_refuses(true, false, &["stop"], 1);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn init_in_a_throwaway_home_starts_and_restarts_nothing() {
+    let vault = tempfile::tempdir().unwrap();
+    let vault = vault.path().to_str().unwrap();
+    let init = ["init", "--me", "riley", "--vault", vault];
+    a_throwaway_home_refuses(false, false, &init, 0);
+    a_throwaway_home_refuses(true, false, &init, 0);
+    a_throwaway_home_refuses(true, true, &init, 0);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn setup_in_a_throwaway_home_starts_and_restarts_nothing() {
+    a_throwaway_home_refuses(false, false, &["setup", "--me", "riley"], 0);
+    a_throwaway_home_refuses(true, false, &["setup"], 0);
+    a_throwaway_home_refuses(true, true, &["setup"], 0);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn an_update_in_a_throwaway_home_restarts_nothing() {
+    let releases = tempfile::tempdir().unwrap();
+    newer_release(releases.path());
+    let update = ["update", "--from-dir", releases.path().to_str().unwrap()];
+    a_throwaway_home_refuses(true, true, &update, 0);
+}
+
+/// With no login item there, an update has nothing to restart and nothing to explain.
+#[cfg(target_os = "macos")]
+#[test]
+fn an_update_in_a_throwaway_home_with_no_login_item_says_nothing_of_the_daemon() {
+    let releases = tempfile::tempdir().unwrap();
+    newer_release(releases.path());
+    let s = Setup::new(false);
+    let exe = installed_by_home(&s, true);
+    let account = tempfile::tempdir().unwrap();
+    let update = ["update", "--from-dir", releases.path().to_str().unwrap()];
+    let out = by_home(&s, &exe, s.user.path(), account.path(), &update);
+    let said = said(&out);
+    assert!(out.status.success(), "{said}");
+    assert!(said.contains("9.9.9 installed"), "{said}");
+    assert!(!said.contains("daemon"), "{said}");
+    assert!(s.stub.calls().is_empty(), "{:?}", s.stub.calls());
+}
+
+/// The ordinary case, with no `BRAIN_HOME`: launchd is asked these five things and no more.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_persons_own_brain_starts_and_stops_in_the_accounts_own_home() {
+    let s = Setup::new(false);
+    let exe = installed_by_home(&s, true);
+    for command in ["start", "stop"] {
+        let out = by_home(&s, &exe, s.user.path(), s.user.path(), &[command]);
+        assert!(out.status.success(), "{command}: {}", said(&out));
+    }
+    let calls = s.stub.calls();
+    let asked: Vec<_> = calls.iter().filter_map(|c| c.split(' ').next()).collect();
+    assert_eq!(
+        asked,
+        ["enable", "bootout", "bootstrap", "bootout", "disable"]
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_home_reached_through_a_link_is_the_same_home() {
+    let s = Setup::new(false);
+    let exe = installed_by_home(&s, true);
+    let links = tempfile::tempdir().unwrap();
+    let link = links.path().join("home");
+    std::os::unix::fs::symlink(s.user.path(), &link).unwrap();
+    // On a Mac the temporary folder is itself behind a link: /var is /private/var.
+    let real = s.user.path().canonicalize().unwrap();
+    let dotted = PathBuf::from(format!("{}/./", real.display()));
+    for (home, account) in [(&link, &real), (&real, &link), (&dotted, &real)] {
+        for command in ["start", "stop"] {
+            let out = by_home(&s, &exe, home, account, &[command]);
+            assert!(out.status.success(), "{home:?} {command}: {}", said(&out));
+        }
+    }
+}
+
+/// The account's home comes from the user database, so a made-up `HOME` is never the account's.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_made_up_home_is_refused_by_the_user_database() {
+    let s = Setup::new(true);
+    let out =
+        s.h.brain()
+            .env("HOME", s.user.path())
+            .env_remove("BRAIN_TEST_ACCOUNT_HOME")
+            .env("BRAIN_LAUNCHCTL", s.stub.path())
+            .arg("stop")
+            .output()
+            .unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{said}");
+    assert!(said.contains("is not this account's own"), "{said}");
+    assert!(s.stub.calls().is_empty(), "{:?}", s.stub.calls());
+}
+
+/// The user database names no home folder, or one that is not there.
+#[cfg(target_os = "macos")]
+#[test]
+fn an_account_whose_home_is_not_found_changes_nothing() {
+    let releases = tempfile::tempdir().unwrap();
+    newer_release(releases.path());
+    let gone = releases.path().join("gone");
+    let update = ["update", "--from-dir", releases.path().to_str().unwrap()];
+    for account in [Path::new(""), &gone] {
+        let s = Setup::new(false);
+        let exe = installed_by_home(&s, true);
+        let (agent, before) = own_agent(&s);
+        for (args, code) in [(&["start"][..], 1), (&["stop"], 1), (&update, 0)] {
+            let out = by_home(&s, &exe, s.user.path(), account, args);
+            let said = said(&out);
+            assert_eq!(out.status.code(), Some(code), "{args:?}: {said}");
+            assert!(said.contains("home folder cannot be found"), "{said}");
+            assert!(said.contains("left as it is"), "{said}");
+            assert!(s.stub.calls().is_empty(), "{:?}", s.stub.calls());
+            assert_eq!(fs::read_to_string(&agent).unwrap(), before);
+        }
+    }
 }
 
 /// A newer release, signed with a test key the debug build is told to trust.
@@ -532,6 +760,7 @@ fn plugin_refresh_writes_only_a_plugin_that_was_there() {
 fn update_from(s: &Setup, releases: &Path, hex: &str) -> std::process::Output {
     s.h.brain()
         .env("HOME", s.user.path())
+        .env("BRAIN_TEST_ACCOUNT_HOME", s.user.path())
         .env("BRAIN_LAUNCHCTL", s.stub.path())
         .env("BRAIN_TEST_RELEASE_KEY", hex)
         .args(["update", "--from-dir", releases.to_str().unwrap()])
