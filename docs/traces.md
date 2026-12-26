@@ -50,9 +50,7 @@ counts only and reads neither. To remove everything brain has recorded, delete t
 their `-wal` and `-shm` neighbours, and `activity.db`, which keeps the gaps and the misses sessions
 reported, the slips and which asks brain showed to whom, by the ask's id
 and the session name, written at the read and dropped by the daemon after a week
-([usage.md](usage.md)). What was said in past sessions is in `transcripts.db`, there too: delete it
-with its `-wal` and `-shm` neighbours, and every store `brain transcripts reset` set aside, the
-files named `transcripts-set-aside-*`. Your clients and hours are in `hours.db`, there too: each client's name, sites,
+([usage.md](usage.md)). Your clients and hours are in `hours.db`, there too: each client's name, sites,
 contacts, projects and signs, and the hours counted; delete it and its
 neighbours to remove them.
 

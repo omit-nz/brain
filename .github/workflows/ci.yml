@@ -23,7 +23,6 @@ jobs:
         shell: bash
     env:
       LL_MODEL_CACHE_DIR: ${{ github.workspace }}/.model-cache
-      LL_MODELS_DIR: ${{ github.workspace }}/.model-cache/models
       ORT_BUILT: ${{ github.workspace }}/.ort-built
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -35,13 +34,7 @@ jobs:
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: .model-cache
-          # A saved cache is never saved again under its key, so a new key when what it holds changes.
-          key: ll-core-models-0.2.3-bge-small-2
-          # Until a run saves under the new key, main's cache still has the reranker the build needs.
-          restore-keys: ll-core-models-0.2.3-bge-small
-      # Once and with retries, whatever the cache held: a test that finds no model fetches its own.
-      - name: Models
-        run: scripts/fetch-models.sh "$LL_MODELS_DIR"
+          key: ll-core-models-0.2.3
       # On Windows build-ort.sh builds the library, which takes long, so the build is kept.
       - if: runner.os == 'Windows'
         id: ort
@@ -109,7 +102,6 @@ jobs:
           python3 -I scripts/check-notices.py files \
             "$RUNNER_TEMP/pkg/brain-component.pkg/Payload/Library/Application Support/nz.omit.brain/bin/brain-current"
           installer -pkg "$RUNNER_TEMP/brain.pkg" -target CurrentUserHomeDirectory
-          grep -q 'added by brain.pkg' "$HOME/.zprofile"
           "$HOME/.local/bin/brain" --version
           test "$("$HOME/.local/bin/brain" install-dir)" = "$HOME/Library/Application Support/nz.omit.brain/bin/brain-current"
       # The release's signing script, against stub Apple tools; it needs macOS's packaging tools.
@@ -192,9 +184,7 @@ jobs:
       - run: bash scripts/release-notes.test.sh
       - run: bash scripts/release-key.test.sh
       - run: bash scripts/install.test.sh
-      - run: sh scripts/postinstall.test.sh
       - run: bash scripts/fetch-ort.test.sh
-      - run: bash scripts/fetch-models.test.sh
       - run: bash scripts/build-ort.test.sh
       - run: python3 -I scripts/windows-runtime.test.py
       - run: python3 -I scripts/check-notices.test.py

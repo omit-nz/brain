@@ -26,7 +26,7 @@ pub fn runtime_loaded() -> bool {
 /// The ONNX Runtime library `ORT_DYLIB_PATH` names, once it is known to load. The ort crate waits
 /// forever on a file it cannot load, or on a runtime older than it takes, so a truncated, foreign
 /// or non-library file and an old runtime are refused here, by name. Never downloads a runtime.
-/// The process's one environment is set here, before any model loads, so a caller that checks
+/// The process's one thread pool is given here, before any model loads, so a caller that checks
 /// the runtime first has it.
 pub fn runtime() -> anyhow::Result<PathBuf> {
     let ort = PathBuf::from(
@@ -63,22 +63,19 @@ pub fn runtime() -> anyhow::Result<PathBuf> {
             })?;
         std::ffi::CStr::from_ptr(((*base).GetVersionString)()).to_string_lossy()
     };
-    // As the ort crate reads it: a runtime older than it takes makes it wait forever. From 1.29
-    // the runtime sends telemetry over HTTPS while its environment is made, before brain can ask
-    // it not to.
-    let mut numbers = version.split('.').map(|n| n.parse::<u32>().ok());
-    let taken = matches!(
-        (numbers.next().flatten(), numbers.next().flatten()),
-        (Some(1), Some(ort::MINOR_VERSION..=28))
-    );
-    if !taken {
+    // As the ort crate reads it: a runtime older than it takes makes it wait forever.
+    let minor = version
+        .split('.')
+        .nth(1)
+        .and_then(|m| m.parse::<u32>().ok());
+    if !minor.is_some_and(|minor| minor >= ort::MINOR_VERSION) {
         bail!(
-            "ORT_DYLIB_PATH names {}, which reports ONNX Runtime version {version:?}; brain takes 1.{} to 1.28, since a newer one sends telemetry before brain can turn it off",
+            "ORT_DYLIB_PATH names {}, which reports ONNX Runtime version {version:?}; brain needs 1.{} or newer",
             ort.display(),
             ort::MINOR_VERSION
         );
     }
-    set_environment()?;
+    share_threads()?;
     RUNTIME_LOADED.store(true, Ordering::Relaxed);
     Ok(ort)
 }
@@ -118,29 +115,22 @@ pub fn model_config() -> ModelConfig {
 /// others does not take the whole machine.
 const THREADS: usize = 4;
 
-/// Sets this process's ONNX Runtime environment, which counts only before the first model loads. It
-/// asks for no telemetry. A release ships no build that has it (scripts/build-ort.sh), but
-/// `ORT_DYLIB_PATH` can name one of Microsoft's own for Windows, which report unless asked not to.
-/// There it is only a request: a start event may still be logged, and a Windows trace session that
-/// enables or updates the provider switches reporting back on. It also gives the process one pool
-/// of `THREADS`, whose idle threads sleep. Left to itself a model gets a thread a core, spinning
-/// between pieces of work, which cost a search several times the CPU and made it no quicker.
-fn set_environment() -> anyhow::Result<()> {
+/// Gives this process one ONNX Runtime pool of `THREADS`, whose idle threads sleep. Left to
+/// itself a model gets a thread a core, spinning between pieces of work, which cost a search
+/// several times the CPU and made it no quicker. Counts only before the first model loads.
+fn share_threads() -> anyhow::Result<()> {
     let pool = GlobalThreadPoolOptions::default()
         .with_intra_threads(THREADS)?
         .with_spin_control(false)?;
-    // `false` is a later call, with the environment already set.
-    ort::init()
-        .with_telemetry(false)
-        .with_global_thread_pool(pool)
-        .commit();
+    // `false` is a later call, with the pool already given.
+    ort::init().with_global_thread_pool(pool).commit();
     Ok(())
 }
 
 /// How much of a note's text a model is given. A tokenizer reads all it gets before it cuts to the
 /// model's window, at a cost in memory far above the text's size. This is over a hundred bytes a
 /// token of a 512 token window, so what is cut off is past it, unless the text runs to more bytes a
-/// token than that, as symbols and long unspaced runs can.
+/// token than that: long rules, emoji or unbroken strings.
 pub(crate) const READ_BYTES: usize = 64 * 1024;
 
 /// The part of `text` a model is given.

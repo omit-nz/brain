@@ -47,10 +47,7 @@ const BEST_EFFORT: &str = "A turn that looks like it holds a key is left out, bu
                            best effort: it misses some keys, any written in plain prose among them.";
 
 const STAYS: &str = "What stays: Claude Code's own session files, your notes and memories, and any \
-                     later session that quotes what is deleted. A store you set aside earlier with `brain \
-                     transcripts reset` is not touched and still holds those words; delete it by hand \
-                     to remove them (the files named `transcripts-set-aside-*` in brain's data folder). \
-                     A later release removes the words from it by itself.";
+                     later session that quotes what is deleted.";
 
 const LOG_KEPT: &str = "another program has the store open, so deleted words may stay in its \
                         log until that one closes.";
@@ -70,7 +67,7 @@ pub enum TranscriptsAction {
     Status,
     /// Read past sessions, newest first, while the daemon runs.
     On,
-    /// Read no session any more; what was read stays, unused, until the window passes (not so in a store set aside by reset).
+    /// Read no session any more; what was read stays, unused, until the window passes.
     Off,
     /// Stop reading for now.
     Pause,
@@ -94,13 +91,8 @@ pub enum TranscriptsAction {
     },
     /// Set the store aside and start an empty one with reading off.
     Reset,
-    /// Take a session, or the days from one to another, out of the store. Only says what it would
-    /// take until `--apply`.
-    ///
-    /// A store you set aside earlier with `brain transcripts reset` is not
-    /// touched and still holds those words; delete it by hand to remove them (the files named
-    /// `transcripts-set-aside-*` in brain's data folder). A later release removes the words from
-    /// it by itself.
+    /// Take a session, or the days from one to another, out of the store for good. Only says what
+    /// it would take until `--apply`.
     Delete(DeleteArgs),
 }
 
@@ -496,8 +488,7 @@ pub fn command(dirs: &Dirs, now: Timestamp, action: TranscriptsAction) -> anyhow
         TranscriptsAction::Off => {
             store.set_switch(Switch::Off)?;
             "brain reads no session any more; what it read stays, unused, until the window passes, \
-             or until `brain transcripts delete` takes it out. None of this reaches a store set aside by \
-             `brain transcripts reset`."
+             or until `brain transcripts delete` takes it out."
                 .into()
         }
         TranscriptsAction::Pause => {
