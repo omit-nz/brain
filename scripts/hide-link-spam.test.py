@@ -21,7 +21,8 @@ REVIEW = "https://github.com/ana/brain/pull/3#discussion_r7"
 failed = []
 
 # gh logs each call. It answers the comment from response, the permission from PERMISSION, and
-# fails the comment's first FETCH_FAILS reads, saying FETCH_SAID, and the permission's first LOOKUP_FAILS.
+# fails the comment's first FETCH_FAILS reads, saying FETCH_SAID, and the permission's first
+# LOOKUP_FAILS, or every one when PERMISSION is empty, saying LOOKUP_SAID.
 GH = f"""#!{sys.executable}
 import json, os, pathlib, sys
 state = pathlib.Path(os.environ["STATE"])
@@ -42,7 +43,7 @@ if args[:2] == ["api", "graphql"]:
     print(os.environ["MINIMIZED"])
 elif args[1] == "repos/ana/brain/collaborators/bo/permission":
     if not os.environ["PERMISSION"] or count("lookups") <= int(os.environ["LOOKUP_FAILS"]):
-        sys.exit('{{"message":"Not Found"}}')
+        sys.exit(os.environ["LOOKUP_SAID"])
     print(os.environ["PERMISSION"])
 elif "/comments/" in last:
     if count("fetches") <= int(os.environ["FETCH_FAILS"]):
@@ -110,7 +111,8 @@ class Run:
                      "SCRIPTS": str(HERE), "RUNNER_TEMP": tmp, "BRANCH": "main",
                      "GITHUB_EVENT_PATH": f"{tmp}/event.json", "GITHUB_REPOSITORY": "ana/brain",
                      "PERMISSION": permission, "GIT_FAILS": "0", "LOOKUP_FAILS": "0",
-                     "FETCH_FAILS": "0", "FETCH_SAID": "gh: HTTP 502", "MINIMIZED": "true", **{k: str(v) for k, v in env.items()}})
+                     "LOOKUP_SAID": "gh: HTTP 502", "FETCH_FAILS": "0", "FETCH_SAID": "gh: HTTP 502",
+                     "MINIMIZED": "true", **{k: str(v) for k, v in env.items()}})
 
             def lines(name):
                 path = state / name
@@ -253,7 +255,8 @@ check("an empty comment is kept", run.judged("keep"), run.said)
 
 # A body of HTML comments alone renders to nothing and holds no link, and nothing else does.
 template = "<!-- Say what you saw.\r\n\r\nhttps://example.com -->"
-for body in (template, f"\r\n{template}\r\n\r\n<!---->\n", "<!-- a -- b > c --->", "<!-- <!-- -->"):
+for body in (template, f"\r\n{template}\r\n\r\n<!---->\n", "<!-- a -- b > c --->", "<!-- <!-- -->",
+             f"   {template}\n   {template}", f" \t\n    \r\n{template}\n\t\n", f"{template}    {template}\t{template}"):
     for html in ("", "\n", None):
         run = Run(html, body)
         check(f"{body!r} rendered as {html!r} is kept", run.judged("keep"), run.said)
@@ -261,12 +264,18 @@ for body in (
     f"{template} hi", f"hi {template}", "<!-- a --> [x](//example.com) <!-- b -->", "<!--> [x](//example.com) -->",
     "<!---> [x](//example.com) -->", "<!-- a --!> [x](//example.com) -->", "<!-- a -- > hi", "<!-- a", "<!- a -->",
     "&lt;!-- a --&gt;", "`<!-- a -->`", "<!-- a -->\u00a0", "<!-- a --><b></b>",
+    # Many blanks between comments must not each double the time a match takes.
+    "<!-- a -->  " * 40 + "hi",
+    # Four spaces or a tab at the start of a line make a code block, and the next line a paragraph.
+    *(f"{before}{indent}<!--\n[x](//example.com)\n-->"
+      for before in ("", "\n", "\r", " \r\n", "<!-- a -->\n") for indent in ("    ", "\t", "  \t")),
 ):
     for html in ("", None):
         run = Run(html, body)
         check(f"{body!r} rendered as {html!r} is unreadable", run.unread(), run.said)
-run = Run(response=json.dumps({"user": {"login": "bo", "id": 2}, "body": body}))
-check("no body_html for an HTML comment and other text is unreadable", run.unread(), run.said)
+for body in ("", template, f"{template} hi"):
+    run = Run(response=json.dumps({"user": {"login": "bo", "id": 2}, "body": body}))
+    check(f"no body_html at all for {body!r} is unreadable", run.unread(), run.said)
 for body in (template, "<!--> [x](//example.com) <!-- -->", "<!-- a --> [x](//example.com) <!-- b -->"):
     expect(f"a link in the rendering of {body!r}", "hide", p(a("//example.com")), body=body)
 
@@ -279,8 +288,9 @@ for said in ("gh: HTTP 404", "gh: Gone (HTTP 410)", "gh: Forbidden (HTTP 403)", 
              "gh: Server Error (HTTP 500)", "error connecting to api.github.com", f"x {gone}", ""):
     run = Run(link, FETCH_FAILS=9, FETCH_SAID=said)
     check(f"a read that fails with {said!r} is no deleted comment", run.unread() and said in run.err, run.said)
-run = Run(link, permission="")
-check("a permission that is not found is no deleted comment", run.code != 0 and not run.hidden, run.said)
+run = Run(link, permission="", LOOKUP_SAID=gone)
+check("a permission that is not found is no deleted comment",
+      run.code != 0 and not run.hidden and gone in run.err.splitlines(), run.said)
 
 # 5: an address as text or in code is no link.
 expect("an address as plain text", "keep", p("ana wrote example.com and https://example.com"))

@@ -15,7 +15,8 @@ who can edit another's comment can write here.
 An attached archive or program is hidden, so paste a log as text. Other attachments stay.
 
 A comment that cannot be read stays visible, whoever wrote it, and the run fails. One deleted before
-it is read (a 404) is no failure, nor is one of HTML comments alone, which renders to nothing.
+it is read (a 404) is no failure, nor is one of nothing but <!-- ... --> comments, which renders to
+nothing. An HTML comment written <!--> or <!--->, or ended by --!>, is not excused.
 
 A bot is kept: an app comments as itself only where it was installed, and it has no permission to
 look up."""
@@ -41,9 +42,12 @@ PROGRAMS = (".zip", ".rar", ".7z", ".tar", ".gz", ".tgz", ".bz2", ".xz", ".zst",
 # What a browser takes off both ends of an address: the space and the control characters below it.
 ENDS = "".join(map(chr, range(33)))
 
-# A body of nothing but whole HTML comments, each ended where a browser ends it: at the first --> or
-# --!>, or at once when it starts with > or ->. Text between two of them is no part of either.
-COMMENTS = re.compile(r"(?:[ \t\r\n]*<!--(?!-?>)(?:(?!--!?>).)*-->)*[ \t\r\n]*", re.DOTALL)
+# A body of nothing but <!-- ... --> comments, with only blanks between them. A browser also ends
+# one at --!>, and <!--> and <!---> at once, so what follows those is text: a body with one of them
+# is not matched. Nor is one with four spaces or a tab before <!-- at the start of a line, which is
+# a code block. After a comment on the same line any space may stand.
+COMMENTS = re.compile(r"(?:(?:(?<=-->)[ \t]*|(?:\A|[ \t]*[\r\n])(?:[ \t]*[\r\n])* {0,3})"
+                      r"<!--(?!-?>)(?:(?!--!?>).)*-->)*[ \t\r\n]*", re.DOTALL)
 # What gh says when GitHub itself answers that there is no such comment.
 DELETED = "gh: Not Found (HTTP 404)"
 
@@ -227,9 +231,9 @@ def main():
             kind = "pulls" if "pull_request" in event else "issues"
             read_back = json.loads(gh("-H", "Accept: application/vnd.github.full+json",
                                       f"repos/{repo}/{kind}/comments/{comment['id']}"))
-            html = read_back.get("body_html") or ""
+            html = read_back["body_html"] or ""
             if not html.strip() and not COMMENTS.fullmatch(read_back["body"]):
-                raise ValueError("body_html is missing or empty and the body is not")
+                raise ValueError("body_html is null or empty and the body is not")
             # The login as it is now: the event still names the old one after a rename.
             login = read_back["user"]["login"]
             outside = links(html, comment["html_url"], repo, os.environ["BRANCH"])
