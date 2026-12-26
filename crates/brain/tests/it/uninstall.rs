@@ -21,6 +21,8 @@ mod mac {
     use crate::Home;
     use crate::service::Stub;
 
+    mod edges;
+
     const PATH_LINE: &str = r#"export PATH="$HOME/.local/bin:$PATH" # added by brain.pkg"#;
 
     struct Installed {
@@ -32,8 +34,12 @@ mod mac {
     impl Installed {
         /// Everything an install and both connects leave, with a note and a record beside them.
         fn new() -> Installed {
+            Installed::in_home(Home::new())
+        }
+
+        fn in_home(h: Home) -> Installed {
             let s = Installed {
-                h: Home::new(),
+                h,
                 tools: tempfile::tempdir().unwrap(),
                 launchctl: Stub::new(),
             };
@@ -132,16 +138,17 @@ mod mac {
 
         /// No run opens the login keychain: `empty` or `locked` stands in for it.
         fn uninstall_with_keychain(&self, answer: &str, keychain: &str) -> Output {
-            self.h
-                .brain()
-                .env("PATH", self.tools.path())
+            self.command(keychain).write_stdin(answer).output().unwrap()
+        }
+
+        fn command(&self, keychain: &str) -> assert_cmd::Command {
+            let mut c = self.h.brain();
+            c.env("PATH", self.tools.path())
                 .env("BRAIN_LAUNCHCTL", self.launchctl.path())
                 .env("BRAIN_TEST_TERMINAL", "1")
                 .env("BRAIN_TEST_KEYCHAIN", keychain)
-                .arg("uninstall")
-                .write_stdin(answer)
-                .output()
-                .unwrap()
+                .arg("uninstall");
+            c
         }
 
         fn records_are_kept(&self) {

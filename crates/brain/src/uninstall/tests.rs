@@ -13,9 +13,8 @@ impl Secrets for Kept {
     fn load(&self) -> std::io::Result<Option<Key>> {
         Ok(self.0.get().then(|| Key::parse("k").unwrap()))
     }
-    fn forget(&self) -> std::io::Result<()> {
-        self.0.set(false);
-        Ok(())
+    fn forget(&self) -> std::io::Result<bool> {
+        Ok(self.0.replace(false))
     }
 }
 
@@ -32,8 +31,23 @@ impl Secrets for Stuck {
         }
         Err(std::io::Error::other("locked"))
     }
-    fn forget(&self) -> std::io::Result<()> {
+    fn forget(&self) -> std::io::Result<bool> {
         Err(std::io::Error::other("locked"))
+    }
+}
+
+/// A store whose key nothing may read.
+struct Unread;
+
+impl Secrets for Unread {
+    fn store(&self, _: &Key) -> std::io::Result<()> {
+        Ok(())
+    }
+    fn load(&self) -> std::io::Result<Option<Key>> {
+        panic!("the key was read")
+    }
+    fn forget(&self) -> std::io::Result<bool> {
+        Ok(true)
     }
 }
 
@@ -71,6 +85,12 @@ fn a_connected_feed_has_its_key_forgotten() {
 }
 
 #[test]
+fn a_key_is_forgotten_without_being_read() {
+    feed(config(&[]), &Unread).unwrap();
+    feed(config(&["one"]), &Unread).unwrap();
+}
+
+#[test]
 fn a_key_that_cannot_be_forgotten_is_a_failed_step() {
     assert!(feed(config(&[]), &Stuck(true)).is_err());
     assert!(feed(Ok(None), &Stuck(true)).is_err());
@@ -88,6 +108,12 @@ fn a_key_that_cannot_be_forgotten_is_named_in_full() {
         format!("{failed:#}").contains("delete the item of this brain"),
         "{failed:#}"
     );
+}
+
+#[test]
+fn the_removal_steps_say_to_write_the_data_folder_out() {
+    let steps = include_str!("../../../../docs/install.md");
+    assert!(steps.contains("with `$HOME` and never `~`"));
 }
 
 #[test]

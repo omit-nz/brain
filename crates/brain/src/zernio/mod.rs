@@ -94,7 +94,8 @@ impl fmt::Debug for Key {
 pub(crate) trait Secrets {
     fn store(&self, key: &Key) -> io::Result<()>;
     fn load(&self) -> io::Result<Option<Key>>;
-    fn forget(&self) -> io::Result<()>;
+    /// `true` when there was a key and it is gone now.
+    fn forget(&self) -> io::Result<bool>;
 }
 
 /// The system's own store, through `brain_platform::secret`. With none, both refuse.
@@ -116,7 +117,7 @@ impl Secrets for SystemSecrets<'_> {
             .map_err(|_| io::Error::other("the kept Zernio key is not one brain can use"))
     }
 
-    fn forget(&self) -> io::Result<()> {
+    fn forget(&self) -> io::Result<bool> {
         secret::forget_in(STORED_UNDER, self.0, SECRET)
     }
 }

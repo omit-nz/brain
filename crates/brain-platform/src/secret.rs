@@ -121,9 +121,11 @@ fn get(e: &Entry) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
     }
 }
 
-fn delete(e: &Entry) -> io::Result<()> {
+/// `true` when there was an item and it is gone now.
+fn delete(e: &Entry) -> io::Result<bool> {
     match e.delete_credential() {
-        Ok(()) | Err(Error::NoEntry) => Ok(()),
+        Ok(()) => Ok(true),
+        Err(Error::NoEntry) => Ok(false),
         Err(e) => Err(refused(e)),
     }
 }
@@ -140,7 +142,7 @@ pub fn load_in(
     get(&system_entry(service, dirs, name)?)
 }
 
-pub fn forget_in(service: Service, dirs: &Dirs, name: &str) -> io::Result<()> {
+pub fn forget_in(service: Service, dirs: &Dirs, name: &str) -> io::Result<bool> {
     delete(&system_entry(service, dirs, name)?)
 }
 
@@ -168,7 +170,8 @@ mod tests {
             get(&at(Service::Feed)).unwrap().unwrap().as_slice(),
             b"feed secret"
         );
-        delete(&at(Service::Sync)).unwrap();
+        assert!(delete(&at(Service::Sync)).unwrap());
+        assert!(!delete(&at(Service::Sync)).unwrap(), "nothing was there");
         assert_eq!(
             get(&at(Service::Feed)).unwrap().unwrap().as_slice(),
             b"feed secret"

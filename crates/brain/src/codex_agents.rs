@@ -7,6 +7,7 @@ use std::ops::Range;
 use std::path::PathBuf;
 
 use anyhow::Context;
+use brain::out;
 use brain_platform::fs::{Privacy, create_dir_private, is_folder, is_link, write_atomic};
 
 const BEGIN: &str = "<!-- brain:begin -->";
@@ -139,8 +140,9 @@ pub fn connected() -> anyhow::Result<bool> {
 /// Takes the block out of Codex's AGENTS.md, and the file too when nothing else was in it (a linked file is emptied, so the link keeps its target).
 pub fn disconnect() -> anyhow::Result<()> {
     let (home, file, linked) = located()?;
+    let shown = out::terminal(&file.display().to_string());
     let Some(text) = take(&read(&file)?).with_context(|| file.display().to_string())? else {
-        println!("{} holds no brain instructions.", file.display());
+        println!("{shown} holds no brain instructions.");
         return Ok(());
     };
     if text.is_empty() && !linked {
@@ -155,7 +157,7 @@ pub fn disconnect() -> anyhow::Result<()> {
         )
         .with_context(|| format!("writing {}", file.display()))?;
     }
-    println!("Took brain's instructions out of {}.", file.display());
+    println!("Took brain's instructions out of {shown}.");
     Ok(())
 }
 

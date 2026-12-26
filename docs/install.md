@@ -37,7 +37,7 @@ By hand, disconnect your AI apps first. Check that what you stop or remove is th
 
 - Claude Code: `claude mcp remove --scope user brain`, `claude plugin uninstall brain@brain`, `claude plugin marketplace remove brain`.
 - Codex: `codex mcp remove brain`, and take the lines from `<!-- brain:begin -->` to `<!-- brain:end -->` out of `~/.codex/AGENTS.md` (`brain connect codex --remove` does this part).
-- A Zernio key, if you connected one: the `nz.omit.brain.feed` item in this computer's secret store (Keychain Access on a Mac, Credential Manager on Windows, your keyring on Linux). Each brain has its own: its account is `zernio-key.` and the first 16 characters of `printf %s "<data folder>" | shasum -a 256`.
+- A Zernio key, if you connected one: the `nz.omit.brain.feed` item in this computer's secret store (Keychain Access on a Mac, Credential Manager on Windows, your keyring on Linux). Each brain has its own: its account is `zernio-key.` and the first 16 characters of `printf %s "<data folder>" | shasum -a 256`. Write the data folder out in full, with `$HOME` and never `~`, which the shell leaves as it is inside quotes.
 
 Then:
 

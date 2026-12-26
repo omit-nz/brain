@@ -305,7 +305,18 @@ fn claude(dirs: &Dirs) -> anyhow::Result<()> {
     }
     let listed = || {
         worked("claude", &["plugin", "marketplace", "list"])
-            .map(|said| said.contains(&*folder.to_string_lossy()))
+            .map(|said| {
+                said.lines()
+                    .filter_map(|line| line.split_once('(')?.1.rsplit_once(')'))
+                    // Claude Code puts curly quotes round a folder with a space in it.
+                    .map(|(from, _)| {
+                        let quoted = from.strip_prefix('\u{201c}');
+                        quoted
+                            .and_then(|f| f.strip_suffix('\u{201d}'))
+                            .unwrap_or(from)
+                    })
+                    .any(|from| either(Path::new(from), &folder, |a, b| a == b))
+            })
             .context(
                 "Claude Code; get `claude plugin marketplace list` working and run this again, \
                  or see \"Removing brain\" in docs/install.md",
@@ -378,10 +389,26 @@ fn codex(dirs: &Dirs) -> anyhow::Result<()> {
     take_out().context(BLOCK_BY_HAND)
 }
 
+/// Whether `holds` of two paths as they are written, or with what exists of each resolved.
+fn either(a: &Path, b: &Path, holds: fn(&Path, &Path) -> bool) -> bool {
+    holds(a, b) || holds(&resolved(a), &resolved(b))
+}
+
 /// `~/.local/bin/brain`, only as a link into this install.
 fn link(dirs: &Dirs, home: &Path) -> anyhow::Result<()> {
     let link = home.join(".local/bin/brain");
-    if std::fs::read_link(&link).is_ok_and(|to| to.starts_with(&dirs.bin)) {
+    let to = match std::fs::read_link(&link) {
+        // Nothing there, or a program that is no link.
+        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::InvalidInput) => {
+            return Ok(());
+        }
+        to => to.with_context(|| {
+            let (link, bin) = (link.display(), dirs.bin.display());
+            format!("look at {link}; delete it only if it links into {bin}")
+        })?,
+    };
+    // A relative link starts from the folder it is in.
+    if either(&link.with_file_name(to), &dirs.bin, |a, b| a.starts_with(b)) {
         remove(&link).with_context(|| format!("delete {} yourself", link.display()))?;
         say("Removed ~/.local/bin/brain.");
     }
@@ -458,10 +485,14 @@ fn programs(dirs: &Dirs) -> anyhow::Result<()> {
 }
 
 fn delete(path: &Path) -> anyhow::Result<()> {
-    if path.symlink_metadata().is_ok() {
-        remove_any(path).with_context(|| format!("delete {} yourself", path.display()))?;
-        say(&format!("Removed {}.", path.display()));
-    }
+    let by_hand = || format!("delete {} yourself", path.display());
+    match path.symlink_metadata() {
+        // A folder that cannot be searched may still hold it.
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        found => found.with_context(by_hand)?,
+    };
+    remove_any(path).with_context(by_hand)?;
+    say(&format!("Removed {}.", path.display()));
     Ok(())
 }
 

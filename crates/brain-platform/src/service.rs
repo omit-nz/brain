@@ -3,7 +3,7 @@
 
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
 
 use crate::fs::{Privacy, create_dir_private, write_atomic};
 
@@ -30,6 +30,9 @@ pub const HOW_TO_START: &str = if SUPPORTED {
 /// What precedes `BRAIN_HOME` in the property list, written by `plist` and read back by
 /// `Launchctl::check_owner`.
 const HOME_KEY: &str = "<key>BRAIN_HOME</key>\n    <string>";
+
+/// `launchctl print`'s exit status for a service it has not loaded.
+const NOT_LOADED: i32 = 113;
 
 fn xml(s: &str) -> String {
     s.replace('&', "&amp;")
@@ -173,9 +176,11 @@ impl Launchctl {
             return Ok(LoginItem::Absent);
         }
         // Without a `BRAIN_HOME` a `start` may take the item back, but removal leaves one
-        // written for another brain.
+        // written for another brain. The key alone is looked for, so a property list laid out
+        // again is still another's.
         let theirs = self.anothers()?
-            || (self.brain_home.is_none() && std::fs::read_to_string(&path)?.contains(HOME_KEY));
+            || (self.brain_home.is_none()
+                && std::fs::read_to_string(&path)?.contains("<key>BRAIN_HOME</key>"));
         if theirs {
             return Ok(LoginItem::Anothers);
         }
@@ -198,6 +203,9 @@ impl Launchctl {
                 return Ok(LoginItem::LoadedElsewhere(other));
             }
             self.run(&["bootout", &service])?;
+        } else if loaded.status.code() != Some(NOT_LOADED) {
+            // It may be loaded, and the property list is how a later run finds it.
+            return Err(failed(&["print", &service], &loaded));
         }
         crate::fs::remove(&path)?;
         Ok(LoginItem::Removed)
@@ -226,13 +234,17 @@ impl Launchctl {
         if out.status.success() {
             Ok(())
         } else {
-            Err(io::Error::other(format!(
-                "launchctl {}: {}",
-                args.join(" "),
-                String::from_utf8_lossy(&out.stderr).trim()
-            )))
+            Err(failed(args, &out))
         }
     }
+}
+
+fn failed(args: &[&str], out: &Output) -> io::Error {
+    io::Error::other(format!(
+        "launchctl {}: {}",
+        args.join(" "),
+        String::from_utf8_lossy(&out.stderr).trim()
+    ))
 }
 
 fn unsupported() -> io::Result<()> {
