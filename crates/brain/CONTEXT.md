@@ -28,8 +28,6 @@ For a tool with no session start hook, `brain mcp` puts what a session starts wi
 @../../processes/transcripts.md
 @../../processes/rooms.md
 
-On a prompt from Claude Code `brain hook` first runs `prompt_guard`, before it reads a config or records anything: a prompt that `brain_note::redact` finds a secret in is blocked, and the clean text goes to the clipboard by one program (`brain_platform::clipboard`). A prompt that begins `send anyway:` goes on to the reflexes and traces as written, unless what was found carries one of brain's own markers. `brain hook post-write` (`post_write`) checks the note a `Write` or `Edit` saved with `brain_note::guard`; it is not a reflex and records nothing, because its payload holds whole files, most of them not notes.
-
 ## Outputs
 
 The `brain` binary: the CLI, the daemon and the MCP server a person's sessions reach.

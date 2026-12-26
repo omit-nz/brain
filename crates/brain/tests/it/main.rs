@@ -45,7 +45,6 @@ mod setup;
 mod setup_window;
 mod share;
 mod slips;
-mod status;
 mod tls;
 mod tutorial;
 mod update;
@@ -113,8 +112,6 @@ pub(crate) fn confined(program: &Path, user: &Path) -> std::process::Command {
         .env("BRAIN_LAUNCHCTL", user.join("no-launchctl"))
         // No test opens an app of whoever runs it.
         .env("BRAIN_OPEN", user.join("no-open"))
-        // Nor their clipboard.
-        .env("BRAIN_CLIPBOARD", user.join("no-clipboard"))
         // Nor a real window: a test that asks names its stand-in.
         .env("BRAIN_TEST_DIALOG", "")
         // Nor the `agy` of whoever runs them.

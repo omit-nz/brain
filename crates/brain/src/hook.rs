@@ -8,10 +8,10 @@ use std::io::{Read, Write};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use anyhow::Context;
-use brain_note::{Vault, whole_escapes};
+use brain_note::Vault;
 use brain_platform::clock::Clock;
 use brain_platform::clock::SystemClock;
 use brain_platform::dirs::Dirs;
@@ -25,7 +25,6 @@ use crate::daemon::test_ms;
 use crate::offer;
 use crate::out::terminal;
 use crate::post_write;
-use crate::prompt_guard;
 use crate::push;
 use crate::room_watch;
 
@@ -33,13 +32,8 @@ use crate::room_watch;
 pub const BUDGET: Duration = Duration::from_millis(250);
 
 /// The budget a test asked for instead, so a slow runner is not a failed test.
-pub(crate) fn widened() -> Option<Duration> {
+fn widened() -> Option<Duration> {
     test_ms("BRAIN_TEST_HOOK_BUDGET_MS")
-}
-
-/// What `within` waits.
-fn budget() -> Duration {
-    widened().unwrap_or(BUDGET)
 }
 
 /// The JSON a door's hooks speak. Antigravity parses a hook's stdout strictly, so it always gets
@@ -47,8 +41,6 @@ fn budget() -> Duration {
 #[derive(Clone, Copy, PartialEq)]
 enum Format {
     ClaudeCode,
-    /// Claude Code's words and Claude Code's answers, but for the prompt guard.
-    Codex,
     Antigravity,
 }
 
@@ -91,8 +83,7 @@ fn parse(args: Vec<OsString>) -> Parsed {
         }
         match door.as_deref() {
             Some("antigravity") => format = Format::Antigravity,
-            Some("claude-code") => format = Format::ClaudeCode,
-            Some("codex") => format = Format::Codex,
+            Some("claude-code" | "codex") => {}
             Some(_) => known = false,
             None if arg.starts_with("--") && !arg.starts_with("--door") => known = false,
             None if arg == "--door" => known = false,
@@ -118,50 +109,29 @@ pub fn main(args: Vec<OsString>) -> ExitCode {
         point: word,
         caller,
     } = parse(args);
+    if let Ok(dirs) = Dirs::resolve() {
+        callers::say_if_unknown(&dirs.data, caller.as_deref(), "hook");
+    }
     match (format, word.as_deref()) {
         (Format::Antigravity, Some(w @ ("session-start" | "prompt"))) => {
             let point = Point::parse(w).expect("a point");
-            within(w, format, move || {
-                say_caller(caller.as_deref());
-                antigravity(point)
-            })
+            within(w, format, move || antigravity(point))
         }
-        (Format::Antigravity, Some("stop")) => within("stop", format, move || {
-            say_caller(caller.as_deref());
-            antigravity_stop()
-        }),
-        (Format::Antigravity, Some("post-write")) => within("post-write", format, move || {
-            say_caller(caller.as_deref());
+        (Format::Antigravity, Some("stop")) => within("stop", format, antigravity_stop),
+        (Format::Antigravity, Some("post-write")) => within("post-write", format, || {
             post_write::stage_antigravity(&Dirs::resolve()?, &payload()?)?;
             Ok((None, None))
         }),
         // Nothing here records anything yet, and a hook that did not speak is no failure.
         (Format::Antigravity, _) => within("unknown", format, || Ok((None, None))),
         // Not a point of the reflex engine: it records nothing.
-        (Format::ClaudeCode | Format::Codex, Some("post-write")) => {
-            within("post-write", format, move || {
-                say_caller(caller.as_deref());
-                Ok((post_write()?, None))
-            })
+        (Format::ClaudeCode, Some("post-write")) => {
+            within("post-write", format, || Ok((post_write()?, None)))
         }
-        (Format::ClaudeCode | Format::Codex, word) => match word.and_then(Point::parse) {
-            Some(point) => {
-                // What `within` allows, counted from where it starts.
-                let end = Instant::now() + budget();
-                within(point.as_str(), format, move || {
-                    Ok((run(point, format, caller.as_deref(), end)?, None))
-                })
-            }
+        (Format::ClaudeCode, word) => match word.and_then(Point::parse) {
+            Some(point) => within(point.as_str(), format, move || Ok((run(point)?, None))),
             None => ExitCode::SUCCESS,
         },
-    }
-}
-
-/// Says that the hook's caller is none brain knows. It opens the store, so it runs inside the
-/// budget, and on a prompt after the guard.
-fn say_caller(caller: Option<&str>) {
-    if let Ok(dirs) = Dirs::resolve() {
-        callers::say_if_unknown(&dirs.data, caller, "hook");
     }
 }
 
@@ -175,7 +145,7 @@ fn within(
     std::panic::set_hook(Box::new(|_| eprintln!("brain: the hook panicked")));
     let (done, waiting) = mpsc::channel();
     std::thread::spawn(move || done.send(run()));
-    let (said, after) = match waiting.recv_timeout(budget()) {
+    let (said, after) = match waiting.recv_timeout(widened().unwrap_or(BUDGET)) {
         Ok(Ok(said)) => said,
         Ok(Err(e)) => {
             eprintln!("{}", terminal(&format!("brain: hook {name}: {e:#}")));
@@ -217,29 +187,10 @@ fn post_write() -> anyhow::Result<Option<String>> {
     post_write::say(&dirs, &payload()?)
 }
 
-fn run(
-    point: Point,
-    format: Format,
-    caller: Option<&str>,
-    end: Instant,
-) -> anyhow::Result<Option<String>> {
-    // Read first: `brain connect` probes with no payload, and that must write nothing.
-    let raw = payload()?;
-    let payload: Value = serde_json::from_str(&raw)
-        .or_else(|_| serde_json::from_str(&whole_escapes(&raw)))
-        .context("the payload is not JSON")?;
-    // Before anything that reads or records, so that nothing keeps a stopped prompt and nothing
-    // else that is wrong lets it through.
-    if point == Point::Prompt
-        && format == Format::ClaudeCode
-        && let Some(prompt) = payload["prompt"].as_str()
-        && let Some(block) =
-            prompt_guard::say(prompt, end.saturating_duration_since(Instant::now()))
-    {
-        return Ok(Some(block));
-    }
-    say_caller(caller);
+fn run(point: Point) -> anyhow::Result<Option<String>> {
     let dirs = Dirs::resolve()?;
+    // Read first: `brain connect` probes with no payload, and that must write nothing.
+    let payload = serde_json::from_str(&payload()?).context("the payload is not JSON")?;
     let Some(config) = Config::find(&dirs)? else {
         return offer::before_setup(&dirs.data, &SystemClock, point);
     };

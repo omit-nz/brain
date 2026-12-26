@@ -1460,7 +1460,6 @@ fn confined_isolates_external_binaries() {
         "BRAIN_LAUNCHCTL",
         "BRAIN_OPEN",
         "BRAIN_AGY",
-        "BRAIN_CLIPBOARD",
         "BRAIN_TEST_DIALOG",
         "BRAIN_OSASCRIPT",
     ] {
@@ -2555,17 +2554,17 @@ fn the_help_command_text_names_at_most_one_command() {
 
 /// The key rule as of `RULES`: what `rule_pin` read when the two were last looked at together.
 const RULE_PIN: (u32, &str) = (
-    17,
-    "ae02cc0f4c7fcca6518ba084fd2152f2bc3d6d7fbac97a9d9f71620f4b0ec972",
+    15,
+    "0fd5c27308e2680db1ed68523962877043b3bf70215647c396b903766cc76ec8",
 );
 
-/// `RULES` as `disclosure.rs` declares it, and the SHA-256 of the key rule, comments included,
-/// with LF line ends: the reads that end `disclosure.rs`, then all of each file in `rest`.
-fn rule_pin(disclosure: &str, rest: &[&str]) -> (u32, String) {
-    let source = disclosure.replace("\r\n", "\n");
+/// `RULES` as `disclosure.rs` declares it, and the SHA-256 of its key rule: the shapes through
+/// the code that reads them, comments included, with LF line ends.
+fn rule_pin(source: &str) -> (u32, String) {
+    let source = source.replace("\r\n", "\n");
     let from = source
-        .find("/// Whether `text` holds")
-        .expect("where the reads start");
+        .find("/// The credential shapes brain knows")
+        .expect("where the key rule starts");
     let to = source
         .find("/// The frontmatter of a note brain wrote")
         .expect("where the key rule ends");
@@ -2574,23 +2573,14 @@ fn rule_pin(disclosure: &str, rest: &[&str]) -> (u32, String) {
         .and_then(|(_, rest)| rest.split_once(';'))
         .and_then(|(n, _)| n.parse().ok())
         .expect("RULES");
-    let mut hasher = Sha256::new();
-    hasher.update(&source.as_bytes()[from..to]);
-    for file in rest {
-        hasher.update(file.replace("\r\n", "\n").as_bytes());
-    }
-    let hash = hasher.finalize();
+    let hash = Sha256::digest(&source.as_bytes()[from..to]);
     (rules, hash.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 #[test]
 fn a_change_to_the_key_rule_comes_with_rules() {
-    let read =
-        |name: &str| fs::read_to_string(root().join("crates/brain-note/src").join(name)).unwrap();
-    let (rules, hash) = rule_pin(
-        &read("disclosure.rs"),
-        &[&read("secrets.rs"), &read("redact.rs")],
-    );
+    let source = fs::read_to_string(root().join("crates/brain-note/src/disclosure.rs")).unwrap();
+    let (rules, hash) = rule_pin(&source);
     assert_eq!(
         (rules, hash.as_str()),
         RULE_PIN,
@@ -2602,16 +2592,12 @@ fn a_change_to_the_key_rule_comes_with_rules() {
 
 #[test]
 fn the_pin_moves_with_the_rule_and_with_rules() {
-    let source = "/// Whether `text` holds\nr\"a\"\n\
+    let source = "/// The credential shapes brain knows\nr\"a\"\n\
                   /// The frontmatter of a note brain wrote\npub const RULES: u32 = 3;\n";
-    let pin = rule_pin(source, &["x"]);
-    assert_ne!(
-        rule_pin(&source.replace("r\"a\"", "r\"b\""), &["x"]).1,
-        pin.1
-    );
-    assert_ne!(rule_pin(source, &["y"]).1, pin.1);
-    assert_ne!(rule_pin(&source.replace("= 3", "= 4"), &["x"]).0, pin.0);
-    assert_eq!(rule_pin(&source.replace('\n', "\r\n"), &["x"]), pin);
+    let pin = rule_pin(source);
+    assert_ne!(rule_pin(&source.replace("r\"a\"", "r\"b\"")).1, pin.1);
+    assert_ne!(rule_pin(&source.replace("= 3", "= 4")).0, pin.0);
+    assert_eq!(rule_pin(&source.replace('\n', "\r\n")), pin);
 }
 
 /// Specs dated on or after this day say how they serve VISION.md. Earlier ones predate it.
@@ -3346,15 +3332,6 @@ const REACHES_OUT: [&str; 15] = [
 /// network, to a model or to another program.
 fn reaches_out(code: &str) -> Option<&'static str> {
     REACHES_OUT.into_iter().find(|word| code.contains(word))
-}
-
-/// The secret detector reads text on the person's computer and sends none of it anywhere.
-#[test]
-fn the_detector_names_no_network_client() {
-    for name in ["secrets.rs", "redact.rs", "disclosure.rs"] {
-        let code = fs::read_to_string(root().join("crates/brain-note/src").join(name)).unwrap();
-        assert_eq!(reaches_out(&code), None, "{name}");
-    }
 }
 
 /// Joins by meaning are held until a join check passes the opposites gate in brain-index's
