@@ -57,6 +57,7 @@ impl Mcp {
     }
 
     fn launch(h: &Home, env: &[(&str, &str)], extra: &[&str], err: &str) -> Mcp {
+        crate::seed_models_for_runtime(h.home.path(), env);
         let mut child = crate::confined(&crate::built(), h.user.path())
             .args(["mcp", "--door", "claude-code"])
             .args(extra)
@@ -221,7 +222,7 @@ pub(crate) fn indexed(notes: &[(&str, &str)]) -> Home {
 }
 
 #[test]
-fn the_server_lists_the_twenty_one_tools() {
+fn the_server_lists_the_twenty_two_tools() {
     let h = indexed(&[]);
     let mut m = Mcp::start(&h);
     let r = m.request("tools/list", json!({}));
@@ -251,7 +252,8 @@ fn the_server_lists_the_twenty_one_tools() {
             "share",
             "share_off",
             "turn_updating_on",
-            "tutorial"
+            "tutorial",
+            "work"
         ]
     );
     for t in tools {
@@ -273,7 +275,8 @@ fn the_server_lists_the_twenty_one_tools() {
             "room_list",
             "search_company",
             "search_my_brain",
-            "setup"
+            "setup",
+            "work"
         ]
     );
     for t in tools {
@@ -317,6 +320,7 @@ fn a_read_only_tool_changes_nothing_a_person_reads() {
         "For bo: the zeppelin is due",
     ]);
     h.share_all();
+    super::work_open::flood_work(&h, 1);
     let mut m = Mcp::start_as(&h, "bo");
     let listed = m.request("tools/list", json!({}));
     let marked = read_only(listed["result"]["tools"].as_array().unwrap());
@@ -597,6 +601,29 @@ fn ids_that_say_no_time_leave_one_days_notes_ordered_by_file_time() {
     std::thread::sleep(std::time::Duration::from_millis(20));
     h.put("a.md", &first);
     assert_eq!(overtaker(&h, "plan.md"), "a.md");
+}
+
+/// A test home has the model before brain starts, so no test waits on a download or answers from
+/// words alone because one failed: with no network the search still judges the note it finds.
+#[test]
+fn a_test_home_needs_no_network_for_the_models() {
+    let h = indexed(&[(
+        "services.md",
+        "---\ntitle: Services we sell\n---\nWe sell website builds and monthly care plans.\n",
+    )]);
+    let ort = std::env::var("ORT_DYLIB_PATH")
+        .expect("set ORT_DYLIB_PATH (scripts/fetch-ort.sh); CI does");
+    std::env::var("LL_MODELS_DIR").expect("set LL_MODELS_DIR (scripts/fetch-models.sh); CI does");
+    let mut env = vec![("ORT_DYLIB_PATH", ort.as_str())];
+    env.extend(crate::NO_NETWORK);
+    let mut m = Mcp::start_with(&h, &env);
+    let (said, _) = m.text(
+        "search_my_brain",
+        json!({"query": "Bayview Motors care plan monthly price"}),
+    );
+    assert!(said.contains("logged as a gap"), "{said}");
+    let err = fs::read_to_string(h.home.path().join("mcp.err")).unwrap();
+    assert!(!err.contains("Downloading"), "{err}");
 }
 
 #[test]
@@ -1743,12 +1770,7 @@ fn an_older_note_names_the_newer_to_the_ai_and_the_terminal() {
     assert!(text.contains("older_than=\"r&amp;d.md\""), "{text}");
     let ort = std::env::var("ORT_DYLIB_PATH").unwrap();
     let search = |args: &[&str]| {
-        let out = h
-            .brain()
-            .env("ORT_DYLIB_PATH", &ort)
-            .args(args)
-            .output()
-            .unwrap();
+        let out = h.brain_with_runtime(&ort).args(args).output().unwrap();
         assert!(
             out.status.success(),
             "{}",
@@ -1855,6 +1877,7 @@ fn no_tool_can_flood_a_session() {
     }
     h.run(&["transcripts", "run"]);
     h.share_all();
+    let node = super::work_open::flood_work(&h, 60);
     let mut m = reranking(&h);
     let (company, _) = m.text("search_company", json!({"query": "quokka"}));
     assert!(company.contains("<note "), "{company}");
@@ -1911,6 +1934,11 @@ fn no_tool_can_flood_a_session() {
             "report_slip",
             json!({"room": "accented", "post": huge, "owes": huge, "what": huge}),
         ),
+        ("work", json!({"action": "open"})),
+        ("work", json!({"action": "open", "owner": huge})),
+        ("work", json!({"action": "show", "node": node})),
+        ("work", json!({"action": "show", "node": huge})),
+        ("work", json!({"action": huge})),
     ];
     let listed = m.request("tools/list", json!({}));
     for tool in listed["result"]["tools"].as_array().unwrap() {
@@ -1936,6 +1964,7 @@ fn no_tool_can_flood_a_session() {
             ("<note ", "</note>"),
             ("<post ", "</post>"),
             ("<session ", "</session>"),
+            ("<node ", "</node>"),
         ] {
             let opened = text
                 .split(open)
@@ -1957,7 +1986,7 @@ const NOT_SET_UP: &str = "brain is not set up yet. /brain:setup or `brain setup`
 const SET_UP: &str = "brain is set up. To change a choice, run `brain setup --guided`.";
 
 /// A call of each tool, with `word` wherever the tool takes words.
-fn each_tool(word: &str) -> [(&'static str, Value); 17] {
+fn each_tool(word: &str) -> [(&'static str, Value); 18] {
     [
         ("search_my_brain", json!({"query": word})),
         ("search_company", json!({"query": word})),
@@ -1982,6 +2011,7 @@ fn each_tool(word: &str) -> [(&'static str, Value); 17] {
             "report_slip",
             json!({"room": "squads", "post": word, "owes": word}),
         ),
+        ("work", json!({"action": "open", "owner": word})),
     ]
 }
 

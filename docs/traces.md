@@ -50,9 +50,16 @@ counts only and reads neither. To remove everything brain has recorded, delete t
 their `-wal` and `-shm` neighbours, and `activity.db`, which keeps the gaps and the misses sessions
 reported, the slips and which asks brain showed to whom, by the ask's id
 and the session name, written at the read and dropped by the daemon after a week
-([usage.md](usage.md)). Your clients and hours are in `hours.db`, there too: each client's name, sites,
+([usage.md](usage.md)). What was said in past sessions is in `transcripts.db`, there too: delete it
+with its `-wal` and `-shm` neighbours, and every store `brain transcripts reset` set aside, the
+files named `transcripts-set-aside-*`. Your clients and hours are in `hours.db`, there too: each client's name, sites,
 contacts, projects and signs, and the hours counted; delete it and its
 neighbours to remove them.
+
+The work graph ([work.md](work.md)) keeps owners, targets, reasons and every change. To remove it,
+delete `work.db` with its `-wal` and `-shm` neighbours, `work-copies`, `room-scheduled` and any
+`work.db.unreadable-*`, all in the data folder. A `work.db` deleted without `work-copies` comes
+back from them.
 
 Each `new`, `join` or `watch` read of a room writes `room-readers/<hash>.read` in the data folder:
 when the reader last read, the room and the reader's name, so a post addressed to it can tell where

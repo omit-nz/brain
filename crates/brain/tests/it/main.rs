@@ -32,6 +32,7 @@ mod record;
 mod room;
 mod room_guard;
 mod room_watch;
+mod scheduled;
 mod service;
 mod sessions;
 mod setup;
@@ -42,6 +43,10 @@ mod tutorial;
 mod update;
 mod usage;
 mod vault;
+mod work_cmd;
+mod work_late;
+mod work_open;
+mod work_wake;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -65,7 +70,9 @@ pub(crate) fn built() -> PathBuf {
 
 /// `program` as every test starts brain: `user` as its home folder, brain's folders under it and
 /// no launchd, so no run reads or changes anything of whoever runs the tests. Windows finds no
-/// data folder under a made-up profile, so `BRAIN_HOME` is always set.
+/// data folder under a made-up profile, so `BRAIN_HOME` is always set. A run given no ONNX Runtime
+/// has none: ll-core would fetch its own from GitHub, with no time limit, into a folder it makes, so
+/// it is given one that cannot be made, below a file.
 pub(crate) fn confined(program: &Path, user: &Path) -> std::process::Command {
     let mut c = std::process::Command::new(program);
     c.env("HOME", user)
@@ -74,8 +81,15 @@ pub(crate) fn confined(program: &Path, user: &Path) -> std::process::Command {
         .env("USERPROFILE", user)
         .env("BRAIN_HOME", user.join("brain-home"))
         .env("BRAIN_LAUNCHCTL", user.join("no-launchctl"))
+        .env("LL_ORT_DIR", built().join("no-runtime"))
         // No test opens an app of whoever runs it.
-        .env("BRAIN_OPEN", user.join("no-open"));
+        .env("BRAIN_OPEN", user.join("no-open"))
+        // Nor what says an agent is running the tests.
+        .env_remove("CLAUDECODE")
+        .env_remove("CLAUDE_CODE_SESSION_ID")
+        .env_remove("CODEX_SANDBOX")
+        .env_remove("CODEX_SESSION_ID")
+        .env_remove("CODEX_THREAD_ID");
     c
 }
 
@@ -105,6 +119,15 @@ impl Home {
 
     fn brain(&self) -> Command {
         Command::from_std(self.command())
+    }
+
+    /// `brain` with the ONNX Runtime at `ort`, and the shared model linked in where this run has
+    /// one, so the first search does not fetch it into this home.
+    fn brain_with_runtime(&self, ort: impl AsRef<std::ffi::OsStr>) -> Command {
+        seed_models_from_env(self.home.path());
+        let mut c = self.brain();
+        c.env("ORT_DYLIB_PATH", ort);
+        c
     }
 
     /// `brain` as every test runs it, for one that has to spawn it.
@@ -243,6 +266,175 @@ impl Home {
         names.sort();
         names
     }
+}
+
+/// A network where every download fails at once.
+pub(crate) const NO_NETWORK: [(&str, &str); 2] = [
+    ("https_proxy", "http://127.0.0.1:9"),
+    ("HTTPS_PROXY", "http://127.0.0.1:9"),
+];
+
+#[test]
+fn a_run_with_no_runtime_downloads_none() {
+    let h = Home::new();
+    h.init();
+    h.put("a.md", "orchard pruning schedule\n");
+    for args in [&["index"][..], &["search", "orchard"]] {
+        let out = h.brain().args(args).envs(NO_NETWORK).output().unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{args:?} {said}");
+        assert!(!said.contains("Downloading"), "{args:?} {said}");
+    }
+}
+
+/// brain sets ll-core's models folder to its own `data/models` under `home`, so a shared folder
+/// named by the test run's `LL_MODELS_DIR` never reaches it and every test would fetch the 33 MB
+/// model into its own home. The shared copy is linked in instead; where it cannot be linked, copied.
+pub(crate) fn seed_models(home: &Path, shared: Option<&Path>) {
+    let Some(shared) = shared else { return };
+    let (from, to) = (
+        shared.join("bge-small-en-v1.5"),
+        home.join("data/models/bge-small-en-v1.5"),
+    );
+    // Only the two files ll-core reads, and only those the shared folder has yet: on a cold cache
+    // another test may still be fetching, and a file that is not there is fetched here instead.
+    for name in ["model_quantized.onnx", "tokenizer.json"] {
+        let (src, dst) = (from.join(name), to.join(name));
+        if !src.is_file() || dst.exists() {
+            continue;
+        }
+        fs::create_dir_all(&to).unwrap();
+        if fs::hard_link(&src, &dst).is_err() {
+            let _ = copy_in(&src, &dst);
+        }
+    }
+}
+
+/// Copies `src` to `dst` by a file of its own, moved into place whole. Another process seeding the
+/// same home may have linked `dst` to `src` meanwhile, and a copy written into that link would empty
+/// the shared file.
+fn copy_in(src: &Path, dst: &Path) -> std::io::Result<()> {
+    let own = tempfile::NamedTempFile::new_in(dst.parent().unwrap())?;
+    fs::copy(src, own.path())?;
+    own.persist(dst)?;
+    Ok(())
+}
+
+#[test]
+fn a_copy_over_a_link_to_the_shared_model_leaves_it_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let (shared, home) = (dir.path().join("shared"), dir.path().join("home"));
+    fs::create_dir_all(&home).unwrap();
+    fs::write(&shared, "model").unwrap();
+    let dst = home.join("model");
+    fs::hard_link(&shared, &dst).unwrap();
+    copy_in(&shared, &dst).unwrap();
+    assert_eq!(fs::read(&shared).unwrap(), b"model");
+    assert_eq!(fs::read(&dst).unwrap(), b"model");
+    fs::write(&dst, "other").unwrap();
+    assert_eq!(fs::read(&shared).unwrap(), b"model");
+    assert_eq!(fs::read_dir(&home).unwrap().count(), 1);
+}
+
+/// Two processes may seed one home at once. The later one finds the first one's link where it means
+/// to put its own, and must not write through it into the shared model.
+#[test]
+fn a_home_seeded_twice_at_once_leaves_the_shared_model_whole() {
+    let shared = tempfile::tempdir().unwrap();
+    let model = shared.path().join("bge-small-en-v1.5");
+    fs::create_dir_all(&model).unwrap();
+    fs::write(model.join("model_quantized.onnx"), "model").unwrap();
+    fs::write(model.join("tokenizer.json"), "tokens").unwrap();
+    for round in 0..500 {
+        let home = tempfile::tempdir().unwrap();
+        let start = std::sync::Barrier::new(2);
+        std::thread::scope(|s| {
+            for _ in 0..2 {
+                s.spawn(|| {
+                    start.wait();
+                    seed_models(home.path(), Some(shared.path()));
+                });
+            }
+        });
+        let seeded = home.path().join("data/models/bge-small-en-v1.5");
+        for dir in [&model, &seeded] {
+            let read = |name| fs::read_to_string(dir.join(name)).unwrap();
+            let got = (read("model_quantized.onnx"), read("tokenizer.json"));
+            assert_eq!(got, ("model".into(), "tokens".into()), "round {round}");
+        }
+    }
+}
+
+/// `seed_models` from the folder this test run was given.
+pub(crate) fn seed_models_from_env(home: &Path) {
+    seed_models(
+        home,
+        std::env::var_os("LL_MODELS_DIR")
+            .map(PathBuf::from)
+            .as_deref(),
+    );
+}
+
+/// `seed_models_from_env` for a process started with `env`, only when that gives it the runtime.
+pub(crate) fn seed_models_for_runtime(home: &Path, env: &[(&str, &str)]) {
+    if env.iter().any(|(k, _)| *k == "ORT_DYLIB_PATH") {
+        seed_models_from_env(home);
+    }
+}
+
+#[test]
+fn a_shared_models_folder_is_linked_into_a_home() {
+    let shared = tempfile::tempdir().unwrap();
+    let model = shared.path().join("bge-small-en-v1.5");
+    fs::create_dir_all(&model).unwrap();
+    fs::write(model.join("model_quantized.onnx"), "model").unwrap();
+    fs::write(model.join("tokenizer.json"), "tokens").unwrap();
+    let home = tempfile::tempdir().unwrap();
+    seed_models(home.path(), Some(shared.path()));
+    seed_models(home.path(), Some(shared.path()));
+    let seeded = home.path().join("data/models/bge-small-en-v1.5");
+    assert_eq!(
+        fs::read(seeded.join("model_quantized.onnx")).unwrap(),
+        b"model"
+    );
+    assert_eq!(fs::read(seeded.join("tokenizer.json")).unwrap(), b"tokens");
+}
+
+/// The script CI stages the model with fetches the revision ll-core reads: with another, every home
+/// finds the wrong bytes and downloads its own.
+#[test]
+fn the_staged_model_is_the_one_ll_core_reads() {
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/fetch-models.sh");
+    let script = fs::read_to_string(script).unwrap();
+    let pinned = script.lines().find_map(|l| l.strip_prefix("revision="));
+    assert_eq!(pinned, Some(ll_core::models::bge_small::BGE_SMALL_REVISION));
+}
+
+#[test]
+fn a_cold_shared_models_folder_seeds_only_what_it_has() {
+    let shared = tempfile::tempdir().unwrap();
+    let model = shared.path().join("bge-small-en-v1.5");
+    fs::create_dir_all(&model).unwrap();
+    fs::write(model.join("tokenizer.json"), "tokens").unwrap();
+    fs::write(model.join("model_quantized.tmp.4242"), "half").unwrap();
+    let home = tempfile::tempdir().unwrap();
+    seed_models(home.path(), Some(shared.path()));
+    let seeded = home.path().join("data/models/bge-small-en-v1.5");
+    let mut names: Vec<_> = fs::read_dir(&seeded)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["tokenizer.json"]);
+}
+
+#[test]
+fn a_home_with_no_shared_models_folder_stays_empty() {
+    let home = tempfile::tempdir().unwrap();
+    seed_models(home.path(), None);
+    let nowhere = home.path().join("nowhere");
+    seed_models(home.path(), Some(&nowhere));
+    assert!(!home.path().join("data").exists());
 }
 
 #[test]

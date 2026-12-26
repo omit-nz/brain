@@ -11,11 +11,13 @@ mod people_store;
 mod pool;
 mod profiles;
 mod profiles_measure;
+mod records;
 mod rerank;
 mod search;
 mod sessions;
 mod sharing;
 mod store;
+mod telemetry;
 mod upgrade;
 mod vaults;
 
