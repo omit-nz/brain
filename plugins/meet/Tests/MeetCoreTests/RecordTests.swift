@@ -447,7 +447,7 @@ private final class Asked: People, @unchecked Sendable {
     #expect(terminal.said.contains("Not recording: brain could not check whether someone on this call asked not to be recorded. Updating brain may help."))
 }
 
-private let asksAgain = "\(name) asked not to be recorded before. Have they agreed to being recorded on this call? [y/N] "
+private let asksAgain = "brain does not clear \(name) for recording without a yes: they said no before, or brain lost its record. Have they agreed to being recorded on this call? [y/N] "
 
 @Test(arguments: [[], [""], ["n"], ["yes"]])
 func anEarlierNoStandsWithoutAYesForThisCall(_ answer: [String]) async throws {
@@ -487,6 +487,15 @@ func anEarlierNoStandsWithoutAYesForThisCall(_ answer: [String]) async throws {
     _ = await run(folders, FakeTerminal(["y", "\(name), Ana ,"]), capture, FakeFinisher(), people: people)
     #expect(people.asked == [[name, "Ana"]])
     #expect(capture.starts == 1)
+}
+
+/// A number is a name brain can hold, and a yes or no word means nobody only when nothing else is said.
+@Test(arguments: [("+1 555 0100", ["+1 555 0100"]), ("Ana Example, No", ["Ana Example", "No"])])
+func everyOneNamedIsAskedAbout(_ answer: String, _ names: [String]) async throws {
+    let folders = try Folders()
+    let people = Asked(.allow)
+    _ = await run(folders, FakeTerminal(["y", answer]), FakeCapture(), FakeFinisher(), people: people)
+    #expect(people.asked == [names])
 }
 
 @Test func aCallWithNoNamesAsksNothing() async throws {

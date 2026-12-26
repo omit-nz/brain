@@ -11,12 +11,14 @@ private final class FakeBrain: @unchecked Sendable {
     var status: Int32 = 0
     var output = Data(#"{"verdict":"allow"}"#.utf8)
     var hangs = false
+    var takes = Duration.zero
 
     private struct Running: Spawned {
         let brain: FakeBrain
 
         func result() async -> (status: Int32, output: Data) {
             if brain.hangs { try? await Task.sleep(for: .seconds(60)) }
+            try? await Task.sleep(for: brain.takes)
             return (brain.status, brain.output)
         }
 
@@ -59,6 +61,15 @@ private func people(_ fake: FakeBrain, brain: String = "/usr/local/bin/brain") -
     #expect(told == ["scope": "record", "source": "told", "evidence": evidence, "who": [["pid": "0", "names": ["Sam Example"]]]])
     fake.status = 3
     #expect(await !people(fake).noteDecline(["Sam Example"]))
+}
+
+/// A write waits on the disk and the daemon, so it is not held to the time a question is.
+@Test func keepingANoIsGivenLongerThanAsking() async {
+    let fake = FakeBrain()
+    fake.output = Data()
+    fake.takes = .milliseconds(500)
+    let impatient = BrainPeople(brain: "/usr/local/bin/brain", patience: .milliseconds(100), spawn: fake.spawn)
+    #expect(await impatient.noteDecline(["Sam Example"]))
 }
 
 @Test func aDenialNamesWhoSaidNo() async {

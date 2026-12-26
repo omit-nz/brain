@@ -9,7 +9,7 @@ public protocol People: Sendable {
 
 public enum Verdict: Equatable, Sendable {
     case allow
-    /// The names it knows to have said no before.
+    /// The names it does not clear: they said no before, or it has lost its record.
     case deny([String])
     case failed
 }
@@ -66,16 +66,19 @@ private struct Answer: Decodable {
 public struct BrainPeople: People {
     private let brain: String?
     private let patience: Duration
+    private let keeping: Duration
     private let spawn: Spawn
 
-    public init(brain: String?, patience: Duration = .seconds(1), spawn: @escaping Spawn) {
+    /// `patience` is how long a question may take, `keeping` how long a write may.
+    public init(brain: String?, patience: Duration = .seconds(1), keeping: Duration = .seconds(10), spawn: @escaping Spawn) {
         self.brain = brain
         self.patience = patience
+        self.keeping = keeping
         self.spawn = spawn
     }
 
     public func mayRecord(_ names: [String]) async -> Verdict {
-        guard let (status, output) = await run("may-record", Ask(names)), let answer = try? JSONDecoder().decode(Answer.self, from: output)
+        guard let (status, output) = await run("may-record", Ask(names), within: patience), let answer = try? JSONDecoder().decode(Answer.self, from: output)
         else { return .failed }
         switch (status, answer.verdict) {
         case (0, "allow"): return .allow
@@ -89,17 +92,17 @@ public struct BrainPeople: People {
 
     public func noteDecline(_ names: [String]) async -> Bool {
         // The person using brain says it, on the others' word.
-        await run("note-decline", Ask(names, source: "told", evidence: UUID().uuidString))?.status == 0
+        await run("note-decline", Ask(names, source: "told", evidence: UUID().uuidString), within: keeping)?.status == 0
     }
 
     /// Its exit status and output, or nil when it could not be started or did not end in time.
-    private func run(_ command: String, _ ask: Ask) async -> (status: Int32, output: Data)? {
+    private func run(_ command: String, _ ask: Ask, within limit: Duration) async -> (status: Int32, output: Data)? {
         // Only a full path says which brain is meant.
         guard let brain, brain.hasPrefix("/"), let input = try? JSONEncoder().encode(ask) else { return nil }
         let (spawn, program) = (spawn, PeopleRun(brain: brain, command: command, input: input))
         // The limit covers the start, and a program given up on is ended, even when its start
         // returns only later.
-        return try? await within(patience) {
+        return try? await within(limit) {
             // Starting blocks its thread, so it is given one of its own: none of those the limit is
             // kept on.
             let running: Spawned = try await withCheckedThrowingContinuation { started in

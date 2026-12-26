@@ -90,8 +90,9 @@ public func record(
         switch await people.mayRecord(names) {
         case .allow: break
         case .deny(let said):
-            // Their earlier no stands. Only the person at the terminal can say they agreed to this call.
-            guard yes(terminal.ask("\(said.joined(separator: ", ")) asked not to be recorded before. Have they agreed to being recorded on this call? [y/N] ")) else {
+            // An earlier no stands. Only the person at the terminal can say they agreed to this call.
+            // brain also denies every name once it has lost its record, so the words hold for both.
+            guard yes(terminal.ask("brain does not clear \(said.joined(separator: ", ")) for recording without a yes: they said no before, or brain lost its record. Have they agreed to being recorded on this call? [y/N] ")) else {
                 terminal.say("Nothing was recorded.")
                 return 0
             }
@@ -267,10 +268,13 @@ private func finish(_ folder: URL, _ session: Session, terminal: Terminal, finis
     return 0
 }
 
-/// The names in an answer. A yes or a no, or a piece with no letter in it, names nobody.
+/// The names in an answer. A piece needs a letter or a number. An answer made only of yes and no
+/// words names nobody; beside a name, such a word may be one.
 private func named(_ answer: String?) -> [String] {
-    (answer ?? "").split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
-        .filter { $0.contains(where: \.isLetter) && !["y", "n", "yes", "no", "none", "nobody", "no one"].contains($0.lowercased()) }
+    let pieces = (answer ?? "").split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+        .filter { $0.contains { $0.isLetter || $0.isNumber } }
+    let nobody = ["y", "n", "yes", "no", "none", "nobody", "no one"]
+    return pieces.allSatisfy { nobody.contains($0.lowercased()) } ? [] : pieces
 }
 
 private func yes(_ answer: String?) -> Bool {

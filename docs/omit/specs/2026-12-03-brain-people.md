@@ -115,7 +115,7 @@ Ruling: the commands read only a store at exactly this release's schema. After a
 **What each source does.**
 
 - meet watch writes a decline for each guest present who said no, and asks about the guests of a clean read. A deny is the same as a guest's own no. The note says "a guest", never who.
-- brain meet by hand asks about the names typed, before anything is recorded. When one of them said no before, it names them and asks whether they have agreed to this call: only a typed yes at the terminal records, and the earlier no stands. With no clear answer from brain (or no `BRAIN_BIN` to find it) it records nothing. When not everyone agrees, it asks who asked never to be recorded and writes that with `note-decline`, source `told`, a new id as evidence.
+- brain meet by hand asks about the names typed, before anything is recorded. When brain denies any of them (they said no before, or brain lost its record), it names them, gives both reasons as possible and asks whether they have agreed to this call: only a typed yes at the terminal records, and an earlier no stands. With no clear answer from brain (or no `BRAIN_BIN` to find it) it records nothing. When not everyone agrees, it asks who asked never to be recorded and writes that with `note-decline`, source `told`, a new id as evidence. It waits 10 seconds for that write; the one second limit is on `may-record`.
 - A chat source asks once per message author. A one to one chat with a denied person keeps nothing; a group drops that sender; a sender brain cannot name is held.
 - A mail source asks for the `ai` scope only: mail is the user's own correspondence, and its gist is what a model later reads.
 - `capture`, the user saving their own words, is not gated.
