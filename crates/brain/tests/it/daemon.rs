@@ -2875,11 +2875,14 @@ fn the_host_outlives_a_change_of_notes_folder() {
     let other = tempfile::tempdir().unwrap();
     h.init_at(other.path());
     until(
-        "the start over",
-        || d.stderr().contains("the vault has changed"),
+        "a pass after the start over",
+        || {
+            let said = d.stderr();
+            let after = said.split_once("the vault has changed");
+            after.is_some_and(|(_, after)| after.lines().any(|l| l.starts_with("pass ")))
+        },
         || d.stderr(),
     );
-    d.wait_for_passes(2);
     assert_eq!(port_of(&h, &d), port);
     assert!(fetch(port, "/status").starts_with("HTTP/1.1 200"));
 }
@@ -3006,12 +3009,14 @@ fn a_second_daemon_leaves_the_firsts_views_alone() {
         "a waiting daemon took the first's launch file"
     );
     first.kill();
-    let started = Instant::now();
-    while ask_views(&h) == Some(brain::web::Views::On(port)) || ask_views(&h).is_none() {
-        assert!(started.elapsed() < LIMIT, "{}", second.stderr());
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    assert_ne!(port_of(&h, &second), port);
+    // Its views come next, and the system may give them the first's port.
+    until(
+        "the first's launch file to go",
+        || !file.exists(),
+        || second.stderr(),
+    );
+    let page = fetch(port_of(&h, &second), "/status");
+    assert!(page.starts_with("HTTP/1.1 200"), "{page}");
 }
 
 /// A control endpoint that cannot bind is logged, and the daemon goes on to its notes.

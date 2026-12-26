@@ -19,7 +19,7 @@ fn fast() -> Limits {
         cookie_bytes: 4096,
         body_idle: Duration::from_millis(300),
         write_idle: Duration::from_millis(300),
-        connections: 4,
+        connections: Limits::default().connections,
         launch_body: 64,
         drain: Duration::from_millis(300),
     }
@@ -342,7 +342,7 @@ fn a_refused_request_is_answered_before_its_body() {
     for (path, extra, length, expected) in [
         ("/change", String::new(), 100, 401),
         ("/change", bearer(), BODY_CAP + 1, 413),
-        ("/view", String::new(), 0, 405),
+        ("/view", String::new(), 100, 405),
         ("/session", String::new(), 65, 413),
     ] {
         let mut stream = connect(&host);
@@ -439,7 +439,11 @@ fn cookies_are_held_to_their_own_cap() {
 /// A cookie line at its cap counts the same whether the blank line comes with it or after it.
 #[test]
 fn a_cookie_line_at_its_cap_is_taken_however_it_is_split() {
-    let (host, _) = host(fast());
+    let limits = Limits {
+        header_time: Duration::from_secs(10),
+        ..fast()
+    };
+    let (host, _) = host(limits);
     // `Cookie: a=` and the value, without the line break: 4096 is the cap of `fast()`.
     let line = |n: usize| format!("Cookie: a={}", "c".repeat(n - "Cookie: a=".len()));
     for (n, want) in [(4096, 200), (4097, 431)] {
@@ -449,7 +453,8 @@ fn a_cookie_line_at_its_cap_is_taken_however_it_is_split() {
         let head = format!("GET /view HTTP/1.1\r\n{}{}\r\n", here(&host), line(n));
         stream.write_all(head.as_bytes()).unwrap();
         thread::sleep(Duration::from_millis(50));
-        stream.write_all(b"\r\n").unwrap();
+        // Refused already where the line is past its cap.
+        let _ = stream.write_all(b"\r\n");
         assert_eq!(status(&read_all(&mut stream)), want, "{n} split");
     }
 }
@@ -457,7 +462,11 @@ fn a_cookie_line_at_its_cap_is_taken_however_it_is_split() {
 /// A name that could still be `Cookie` is not held against the header cap while it arrives.
 #[test]
 fn a_head_at_the_cap_is_taken_when_a_cookie_name_is_split() {
-    let (host, _) = host(fast());
+    let limits = Limits {
+        header_time: Duration::from_secs(10),
+        ..fast()
+    };
+    let (host, _) = host(limits);
     let start = format!("GET /view HTTP/1.1\r\n{}X-Pad: ", here(&host));
     // With the line break before the cookie, exactly the cap of 1024 bytes besides cookies.
     let head = format!("{start}{}", "a".repeat(1022 - start.len()));
@@ -472,7 +481,11 @@ fn a_head_at_the_cap_is_taken_when_a_cookie_name_is_split() {
 
 #[test]
 fn a_head_just_inside_the_cap_is_taken_however_it_is_split() {
-    let (host, _) = host(fast());
+    let limits = Limits {
+        header_time: Duration::from_secs(10),
+        ..fast()
+    };
+    let (host, _) = host(limits);
     let start = format!("GET /view HTTP/1.1\r\n{}X-Pad: ", here(&host));
     // The head, without its blank line, is exactly the cap of 1024 bytes.
     let head = format!("{start}{}", "a".repeat(1024 - start.len()));
@@ -488,7 +501,11 @@ fn a_head_just_inside_the_cap_is_taken_however_it_is_split() {
 /// one byte past it.
 #[test]
 fn a_blank_line_is_found_however_it_is_split() {
-    let (host, _) = host(fast());
+    let limits = Limits {
+        header_time: Duration::from_secs(10),
+        ..fast()
+    };
+    let (host, _) = host(limits);
     let start = format!("GET /view HTTP/1.1\r\n{}", here(&host));
     let head = |n: usize| format!("{start}X-Pad: {}", "a".repeat(n - start.len() - 7));
     let jar = |n: usize| format!("{start}Cookie: a={}", "c".repeat(n - "Cookie: a=".len()));
@@ -603,7 +620,11 @@ fn drip(host: &Host, path: &str, extra: &str) -> String {
 
 #[test]
 fn a_dripped_session_body_is_dropped() {
-    let (host, ran) = host(fast());
+    let limits = Limits {
+        body_idle: Duration::from_secs(10),
+        ..fast()
+    };
+    let (host, ran) = host(limits);
     // Each byte comes within the body wait, so a change takes the drip whole.
     assert_eq!(status(&drip(&host, "/change", &bearer())), 200);
     assert_eq!(ran.load(Ordering::SeqCst), 1);
@@ -664,17 +685,19 @@ fn a_slow_but_steady_reader_gets_it_all() {
     stream
         .write_all(format!("GET /big HTTP/1.1\r\n{}\r\n", here(&host)).as_bytes())
         .unwrap();
-    let mut got = 0usize;
+    let mut got = Vec::new();
     let mut chunk = vec![0u8; 64 * 1024];
     loop {
         thread::sleep(Duration::from_millis(10));
         match stream.read(&mut chunk) {
             Ok(0) => break,
-            Ok(n) => got += n,
-            Err(e) => panic!("cut off after {got} bytes: {e}"),
+            Ok(n) => got.extend_from_slice(&chunk[..n]),
+            Err(e) => panic!("cut off after {} bytes: {e}", got.len()),
         }
     }
-    assert!(got > big.len(), "got {got} of {}", big.len());
+    let answer = String::from_utf8(got).unwrap();
+    assert_eq!(status(&answer), 200);
+    assert_eq!(body(&answer).len(), big.len());
 }
 
 #[test]
@@ -709,6 +732,34 @@ fn a_change_does_not_run_once_the_host_is_dropped() {
     let _ = stream.write_all(b"rest.");
     assert_eq!(read_all(&mut stream), "");
     assert_eq!(ran.load(Ordering::SeqCst), 0);
+}
+
+/// A head that comes whole only after the drop is asked nothing of: not even its session.
+#[test]
+fn a_head_that_ends_after_the_drop_asks_for_no_session() {
+    let asked = Arc::new(AtomicUsize::new(0));
+    let counting = Arc::clone(&asked);
+    let sessions = Box::new(move |_: &str| {
+        counting.fetch_add(1, Ordering::SeqCst);
+        Some("proof".to_string())
+    });
+    let limits = Limits {
+        header_time: Duration::from_secs(5),
+        ..fast()
+    };
+    let routes = vec![Route::alive("/alive")];
+    let listener = brain_platform::web::listen().unwrap();
+    let host = serve(listener, routes, sessions, limits).unwrap();
+    assert_eq!(status(&post(&host, "/alive", &bearer(), "")), 200);
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+    let mut stream = connect(&host);
+    let head = format!("POST /alive HTTP/1.1\r\n{}", here(&host));
+    stream.write_all(head.as_bytes()).unwrap();
+    thread::sleep(Duration::from_millis(200));
+    drop(host);
+    let _ = stream.write_all(format!("{}\r\n", bearer()).as_bytes());
+    assert_eq!(read_all(&mut stream), "");
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
 }
 
 #[test]
@@ -746,7 +797,7 @@ fn a_running_change_has_finished_when_the_host_is_dropped() {
 fn connections_past_the_cap_are_refused() {
     let limits = Limits {
         connections: 2,
-        header_time: Duration::from_millis(600),
+        header_time: Duration::from_secs(2),
         ..fast()
     };
     let (host, _) = host(limits);

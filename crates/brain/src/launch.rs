@@ -122,8 +122,8 @@ fn asked(
 /// The daemon's answer to `message`. A daemon with no endpoint is asked again for `OLDER_WAIT`
 /// first, on every system, as one between two releases or just starting has none yet. Only then,
 /// on macOS and when `may_start`, is one still down started, through the same function as
-/// `brain start`, and given `START_WAIT`. One that listens and does not take the connection in time
-/// is asked again as long, and never started beside.
+/// `brain start`, and given `START_WAIT`. One that listens and does not take the connection in time,
+/// or closes it with no answer, is asked again as long, and never started beside.
 fn reached(
     dirs: &Dirs,
     message: &Value,
@@ -133,8 +133,13 @@ fn reached(
     let mut deadline = Instant::now() + wait(OLDER_WAIT);
     let mut tried = false;
     loop {
-        let listening = match connect(dirs) {
-            Ok(stream) => return talk(dirs, stream, message),
+        // What is left, and enough for one more look: the last comes after the deadline.
+        let left = deadline.saturating_duration_since(Instant::now());
+        let listening = match connect(dirs, left.max(LOOK_EVERY)) {
+            Ok(stream) => match talk(stream, message)? {
+                Some(answer) => return Ok(answer),
+                None => true,
+            },
             Err(ConnectError::NotFound | ConnectError::Refused) => false,
             Err(ConnectError::Timeout) => true,
             Err(e) => bail!("brain's control endpoint: {e}"),
@@ -183,29 +188,29 @@ fn unanswered(dirs: &Dirs, there: bool, started: Option<&std::path::Path>) -> St
     }
 }
 
-fn connect(dirs: &Dirs) -> Result<ipc::Stream, ConnectError> {
-    let wait = daemon::CONTROL_TIMEOUT;
-    ipc::connect(&dirs.data, ipc::CONTROL, wait, wait)
+/// The control endpoint, waited for at most `within`. An answer on it has `CONTROL_TIMEOUT`.
+fn connect(dirs: &Dirs, within: Duration) -> Result<ipc::Stream, ConnectError> {
+    ipc::connect(&dirs.data, ipc::CONTROL, within, daemon::CONTROL_TIMEOUT)
 }
 
 /// Whether the code named `id` was spent; a daemon that does not answer has not said so.
 fn spent(dirs: &Dirs, id: &str) -> bool {
-    connect(dirs)
+    connect(dirs, daemon::CONTROL_TIMEOUT)
         .ok()
-        .and_then(|stream| talk(dirs, stream, &json!({ "spent": id })).ok())
+        .and_then(|stream| talk(stream, &json!({ "spent": id })).ok()?)
         .is_some_and(|answer| answer["spent"] == true)
 }
 
-/// One message and its answer. An answer that is no JSON object is an older daemon's, and so is
-/// one without what was asked for, which its caller says.
-fn talk(dirs: &Dirs, mut stream: ipc::Stream, message: &Value) -> anyhow::Result<Value> {
+/// One message and its answer, or `None` when none came. An answer that is no JSON object is an
+/// older daemon's, and so is one without what was asked for, which its caller says.
+fn talk(mut stream: ipc::Stream, message: &Value) -> anyhow::Result<Option<Value>> {
     let answered = ipc::write_frame(&mut stream, message.to_string().as_bytes())
         .and_then(|()| ipc::read_frame(&mut stream));
     let Ok(answer) = answered else {
-        bail!(unanswered(dirs, true, None));
+        return Ok(None);
     };
     match serde_json::from_slice::<Value>(&answer) {
-        Ok(answer) if answer.is_object() => Ok(answer),
+        Ok(answer) if answer.is_object() => Ok(Some(answer)),
         _ => bail!(OLDER),
     }
 }

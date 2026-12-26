@@ -111,7 +111,7 @@ mod sys {
     use std::ptr::null;
 
     use windows_sys::Win32::UI::Shell::{
-        ASSOCF_IS_PROTOCOL, ASSOCSTR_EXECUTABLE, AssocQueryStringW,
+        ASSOCF_IS_PROTOCOL, ASSOCF_NOTRUNCATE, ASSOCSTR_EXECUTABLE, AssocQueryStringW,
     };
 
     /// The program registered for `http`, run with the file alone. This drops the rest of the
@@ -125,7 +125,8 @@ mod sys {
         // SAFETY: `scheme` is NUL-terminated and `buffer` holds `len` characters.
         let status = unsafe {
             AssocQueryStringW(
-                ASSOCF_IS_PROTOCOL,
+                // A path longer than the buffer is an error, never a part of it.
+                ASSOCF_IS_PROTOCOL | ASSOCF_NOTRUNCATE,
                 ASSOCSTR_EXECUTABLE,
                 scheme.as_ptr(),
                 null(),

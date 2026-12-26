@@ -465,6 +465,24 @@ fn clearing_refuses_a_shared_folder_that_is_a_link() {
     assert!(kept.exists(), "a file behind the link was taken away");
 }
 
+/// A client that waits for a free pipe when the server goes is told there is none, as one that
+/// comes after is.
+#[cfg(windows)]
+#[test]
+fn a_client_waiting_when_the_server_goes_finds_none() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = Server::bind(dir.path(), CONTROL).unwrap();
+    let taken = connect(dir.path(), CONTROL, IO, IO).unwrap();
+    let data = dir.path().to_path_buf();
+    let waiting = thread::spawn(move || connect(&data, CONTROL, IO, IO).err().unwrap());
+    // Long enough that the client waits for the one pipe, which is taken.
+    thread::sleep(Duration::from_millis(500));
+    drop(taken);
+    drop(server);
+    let err = waiting.join().unwrap();
+    assert!(matches!(err, ConnectError::NotFound), "{err:?}");
+}
+
 /// On Windows a client that connects and leaves before the server takes it leaves a pipe with no
 /// data. The next client must still be answered.
 #[cfg(windows)]

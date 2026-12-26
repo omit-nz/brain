@@ -133,6 +133,8 @@ test("session_js_drops_an_old_session_when_the_code_is_refused", async () => {
   const cases = [
     [() => json(401, null), OPEN],
     [() => { throw new TypeError("failed to fetch"); }, STOPPED],
+    // The host's cap on connections.
+    [() => json(503, null), STOPPED],
   ];
   for (const [answer, line] of cases) {
     const page = tab("#c=" + CODE, answer, old);
@@ -186,6 +188,20 @@ test("session_js_sends_no_secret_when_the_answer_lacks_the_proof", async () => {
     assert.equal(await page.brainSession.send("/api/key", { method: "POST", body: "secret" }), null);
     assert.ok(!page.asked.some((r) => r.path === "/api/key"), String(proof));
     assert.equal(page.stored.size, 0);
+  }
+});
+
+test("session_js_stops_when_alive_is_refused_or_says_nothing_it_can_read", async () => {
+  const unread = { ok: true, status: 200, json: async () => { throw new SyntaxError("no JSON"); } };
+  for (const alive of [json(503, null), unread]) {
+    const page = tab("#c=" + CODE, (path) => (path === "/alive" ? alive : daemon(PROOF)(path)));
+    const options = { method: "POST", body: "secret" };
+    assert.equal(await page.brainSession.send("/api/key", options), null);
+    assert.equal(await page.brainSession.send("/api/key", options), null);
+    assert.deepEqual(page.asked.map((r) => r.path), ["/session", "/alive"], `${alive.status}`);
+    assert.equal(page.stored.size, 0);
+    assert.deepEqual(page.fields.map((f) => f.value), ["", ""]);
+    assert.deepEqual(said(page), [STOPPED]);
   }
 });
 

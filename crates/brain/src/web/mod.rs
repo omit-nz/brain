@@ -334,6 +334,10 @@ fn handle(stream: &mut TcpStream, shared: &Shared) -> io::Result<()> {
             return Ok(());
         }
     };
+    // A host dropped while the head was read answers nothing and asks for no session.
+    if !*shared.open.read().unwrap_or_else(PoisonError::into_inner) {
+        return Ok(());
+    }
     let checked = match check(&head, shared) {
         Ok(checked) => checked,
         Err(status) => {

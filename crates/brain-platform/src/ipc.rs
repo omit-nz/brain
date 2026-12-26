@@ -749,6 +749,7 @@ mod sys {
                     if free == 0 {
                         return match unsafe { GetLastError() } {
                             ERROR_SEM_TIMEOUT => Err(ConnectError::Timeout),
+                            ERROR_FILE_NOT_FOUND => Err(ConnectError::NotFound),
                             _ => Err(ConnectError::Io(io::Error::last_os_error())),
                         };
                     }

@@ -143,7 +143,7 @@ struct Home {
 fn write_whole(path: &std::path::Path, text: &str) {
     let part = path.with_extension("toml.part");
     fs::write(&part, text).unwrap();
-    fs::rename(&part, path).unwrap();
+    brain_platform::fs::replace_file(&part, path).unwrap();
 }
 
 impl Home {

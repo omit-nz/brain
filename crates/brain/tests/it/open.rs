@@ -616,13 +616,61 @@ fn brain_open_does_not_call_a_daemon_with_no_endpoint_older() {
 #[test]
 fn brain_open_says_a_daemon_did_not_answer() {
     let h = Home::new();
+    if brain_platform::service::SUPPORTED {
+        // So a start, if one were wrongly tried, would reach launchctl.
+        plant_install(&h);
+    }
     let daemon = fake(&h, true, Duration::ZERO, |_| None);
     let out = open(&h, &["status"], 300, &[]);
     let words = said(&out);
     assert!(!out.status.success());
     assert!(words.contains(NO_ANSWER), "{words}");
     assert!(!words.contains("is not running"), "{words}");
-    assert_eq!(daemon.kinds(), ["open"]);
+    // Asked again until the deadline, and nothing started beside it.
+    let asked = daemon.kinds();
+    assert!(asked.len() > 1, "{asked:?}");
+    assert!(asked.iter().all(|kind| kind == "open"), "{asked:?}");
+    assert_eq!(calls(&h, "launchctl-calls"), "", "{words}");
+}
+
+/// A daemon that closes a connection with no answer, as one that is stopping, is asked again.
+#[cfg(unix)]
+#[test]
+fn brain_open_asks_again_when_a_daemon_closes_with_no_answer() {
+    let h = Home::new();
+    let file = launch_file(&h);
+    let asks = std::sync::atomic::AtomicUsize::new(0);
+    let daemon = fake(&h, true, Duration::ZERO, move |_| {
+        let first = asks.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0;
+        (!first).then(|| serde_json::json!({ "port": 1, "file": file, "id": "fake" }))
+    });
+    let out = open(&h, &["status"], 10_000, &[]);
+    assert!(out.status.success(), "{}", said(&out));
+    assert_eq!(daemon.kinds(), ["open", "open"]);
+    // One browser, for the one answer.
+    assert_eq!(calls(&h, "calls").lines().count(), 1);
+}
+
+/// A connection is waited for no longer than the time there is, not for the 5 seconds an answer
+/// has. On Windows a pipe with no free instance is one that waits.
+#[cfg(windows)]
+#[test]
+fn brain_open_waits_for_a_busy_pipe_no_longer_than_its_time() {
+    let h = Home::new();
+    let data = h.home.path().join("data");
+    brain_platform::fs::create_dir_private(&data).unwrap();
+    let _lock =
+        brain_platform::fs::Lock::acquire(&data.join(brain_index::files::DAEMON_LOCK)).unwrap();
+    let _server = ipc::Server::bind(&data, ipc::CONTROL).unwrap();
+    let wait = Duration::from_secs(5);
+    // Takes the one instance there is until the server accepts, which it never does.
+    let _taken = ipc::connect(&data, ipc::CONTROL, wait, wait).unwrap();
+    let started = Instant::now();
+    let out = open(&h, &["status"], 300, &[]);
+    let took = started.elapsed();
+    let words = said(&out);
+    assert!(words.contains(NO_ANSWER), "{words}");
+    assert!(took < Duration::from_secs(4), "{took:?}");
 }
 
 /// A daemon whose queue is full for a moment is asked again.
