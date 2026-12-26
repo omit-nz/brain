@@ -2235,6 +2235,47 @@ fn a_password_in_a_quoted_address_is_taken() {
 }
 
 #[test]
+fn a_user_name_holding_a_quote_or_a_bracket_hides_no_password() {
+    for (before, user) in [
+        ("", "o'brien"),
+        ("psql ", "\"$DB_USER\""),
+        ("f\"", "{cfg['user']}"),
+        ("", "{cfg[db.user]}"),
+        ("\"", "o'brien"),
+        ("", "app[bot]"),
+        ("", "[bot]"),
+    ] {
+        let start = cat(&[before, "postgres://", user, ":"]);
+        let end = "@db.example.com/main";
+        let text = cat(&[&start, "FAKEPASSWORD123", end]);
+        assert_eq!(found(&text).clean, cat(&[&start, GONE, end]), "{text}");
+        assert!(holds_secret(&text), "{text}");
+    }
+}
+
+/// Storage judges an address as it did before the guard: none of these may be let in again,
+/// whatever the send check makes of them.
+#[test]
+fn storage_holds_every_address_with_a_password_it_held_before() {
+    for start in [
+        "postgres://o'brien:",
+        "postgres://\"$DB_USER\":",
+        "postgres://{cfg['user']}:",
+        "postgres://{cfg[db.user]}:",
+        "postgres://a]b:",
+        "postgres://a[b:",
+        "postgres://a`b:",
+        "https://app[bot]:",
+        "https://[bot]:",
+        "[https://example.com](mailto:",
+        r#"{"site":"https://example.com","owner":"#,
+    ] {
+        let text = cat(&[start, "FAKEPASSWORD123", "@example.com"]);
+        assert!(holds_secret(&text), "{text}");
+    }
+}
+
+#[test]
 fn a_card_on_a_removed_line_of_a_diff_is_taken() {
     for card in [
         "4111 1111 1111 1111",

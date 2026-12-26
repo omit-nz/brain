@@ -130,9 +130,19 @@ fn opening_quote(text: &str, at: usize) -> Option<char> {
         .filter(|c| matches!(c, '"' | '\'' | '`'))
 }
 
+/// Whether every `[` in `user` closes and every `]` was opened.
+fn brackets_pair(user: &str) -> bool {
+    user.chars().try_fold(0u32, |open, c| match c {
+        '[' => Some(open + 1),
+        ']' => open.checked_sub(1),
+        _ => Some(open),
+    }) == Some(0)
+}
+
 /// The password within `span`, which the address shape took from the address at `at`, if there is
 /// one. The shape runs on to the last `@` before a space or a `/`, which can be past the end of
-/// the address: the quote that opened it closes it, and a query ends its password.
+/// the address: the quote that opened it closes it, and a query ends its password. A user name
+/// that holds that quote, or half a pair of brackets, ran on from a host into markup.
 fn password(text: &str, at: usize, span: Range<usize>) -> Option<Range<usize>> {
     let run = &text[span.clone()];
     if PORT_AND_QUERY.is_match(run) {
@@ -141,7 +151,14 @@ fn password(text: &str, at: usize, span: Range<usize>) -> Option<Range<usize>> {
     let mut end = run.len();
     // A backslash escapes a quote unless it is itself escaped: an odd number of them does.
     let escaped = |i: usize| run[..i].bytes().rev().take_while(|&b| b == b'\\').count() % 2 == 1;
-    let closed = opening_quote(text, at).and_then(|quote| {
+    let quote = opening_quote(text, at);
+    let user = text[at..span.start]
+        .split_once("://")
+        .map_or("", |(_, user)| user);
+    if quote.is_some_and(|quote| user.contains(quote)) || !brackets_pair(user) {
+        return None;
+    }
+    let closed = quote.and_then(|quote| {
         run.match_indices(quote)
             .map(|(i, _)| i)
             .find(|&i| !escaped(i) && run[i + 1..].starts_with(|c| ",;:+)}]>".contains(c)))
