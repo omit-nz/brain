@@ -56,6 +56,7 @@ mod tutorial;
 mod usage;
 mod wake;
 mod work_cmd;
+mod zernio;
 
 use std::process::ExitCode;
 
