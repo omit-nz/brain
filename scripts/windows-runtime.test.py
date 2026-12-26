@@ -38,12 +38,13 @@ def pe(*needs, delayed=()):
     return bytes(head) + body
 
 
-def run(exe_needs, library_needs, redist=RUNTIME, delayed=()):
+def run(exe_needs, library_needs, redist=RUNTIME, delayed=(), tray_needs=()):
     with tempfile.TemporaryDirectory() as box:
         folder, source = Path(box, "brain"), Path(box, "redist")
         (folder / "lib").mkdir(parents=True)
         source.mkdir()
         (folder / "brain.exe").write_bytes(pe(*exe_needs, delayed=delayed))
+        (folder / "brain-tray.exe").write_bytes(pe(*tray_needs))
         (folder / "lib" / "onnxruntime.dll").write_bytes(pe(*library_needs))
         for name in redist:
             (source / name).write_bytes(pe("KERNEL32.dll"))
@@ -75,4 +76,6 @@ done, _ = run(["msvcp_win.dll"], [])
 passed.append(check("Windows' own msvcp_win.dll is not asked for", done.returncode == 0))
 done, _ = run([], [], redist=RUNTIME[:3])
 passed.append(check("a runtime folder short a file is refused", "has no vcruntime140_1.dll" in done.stderr))
+done, _ = run([], [], tray_needs=["concrt140.dll"])
+passed.append(check("the_install_carries_brain_tray", "brain-tray.exe needs concrt140.dll" in done.stderr))
 sys.exit(0 if all(passed) else 1)

@@ -2375,8 +2375,8 @@ fn every_limit_names_a_test_that_exists() {
 }
 
 /// The release job checks the macOS build against what an installed brain asks of an update
-/// (brain_platform::codesign::developer_id, with brain's own identifier for brain), so a build the
-/// release passes is a build every Mac takes. Both scripts write the team as `\"$team\"`.
+/// (brain_platform::codesign::developer_id, and each program with its own identifier), so a build
+/// the release passes is a build every Mac takes. Both scripts write the team as `\"$team\"`.
 #[test]
 fn the_release_checks_what_an_update_checks() {
     let developer_id = brain_platform::codesign::developer_id("$team").replace('"', "\\\"");
@@ -2386,10 +2386,14 @@ fn the_release_checks_what_an_update_checks() {
             text.contains(&format!("developer_id=\"{developer_id}\"")),
             "{file} does not ask for {developer_id}"
         );
-        assert!(
-            text.contains(r#"-R=identifier \"nz.omit.brain\" and $developer_id"#),
-            "{file} does not ask for brain's identifier"
-        );
+        for identifier in ["nz.omit.brain", "nz.omit.brain.tray"] {
+            assert!(
+                text.contains(&format!(
+                    r#"-R=identifier \"{identifier}\" and $developer_id"#
+                )),
+                "{file} does not ask for {identifier}"
+            );
+        }
     }
 }
 

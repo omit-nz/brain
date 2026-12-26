@@ -10,6 +10,16 @@ repository.workspace = true
 [features]
 # Counts the writes that flush to disk, for a test in another crate to read.
 count-syncs = []
+# The tray. Only brain-tray turns it on, so brain links no GUI library.
+gui = [
+    "dep:tray-icon",
+    "objc2-app-kit/NSApplication",
+    "objc2-app-kit/NSEvent",
+    "objc2-app-kit/NSResponder",
+    "objc2-foundation/NSDate",
+    "objc2-foundation/NSObjCRuntime",
+    "objc2-foundation/NSRunLoop",
+]
 # The system's own secret store, for the device seed of team sync (Task 9). Off in a build with no
 # team sync, so that build links none of the three stores.
 secret = [
@@ -24,6 +34,8 @@ anyhow.workspace = true
 directories.workspace = true
 jiff.workspace = true
 tempfile.workspace = true
+# ksni speaks StatusNotifierItem over D-Bus, so Linux needs no GTK.
+tray-icon = { version = "=0.28.0", default-features = false, features = ["ksni"], optional = true }
 zeroize = "1"
 # Not the `keyring` crate: its default feature uses the old macOS file keychain, which has no
 # access policy. One store crate a system, each behind `secret`.
@@ -60,7 +72,7 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage
 windows = { version = "0.62", default-features = false, features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Ole", "Win32_System_Variant", "Win32_UI_Accessibility"] }
 
 [dev-dependencies]
-brain-platform = { path = ".", features = ["secret"] }
+brain-platform = { path = ".", features = ["gui", "secret"] }
 memmap2.workspace = true
 
 [target.'cfg(windows)'.dev-dependencies]

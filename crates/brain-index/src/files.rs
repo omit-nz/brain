@@ -46,8 +46,7 @@ pub const DAEMON_LOCK: &str = "daemon.lock";
 pub const SCREEN_DIR: &str = "screen";
 /// The screen record, keyed: segments and stretches.
 pub const SCREEN: &str = "screen/screen.db";
-/// Held by `brain-tray` while it shows that capture is on.
-pub const TRAY_LOCK: &str = "tray.lock";
+pub use brain_platform::TRAY_LOCK;
 
 /// The name `file` is built under before it is put in place whole.
 pub fn building(file: &str) -> String {

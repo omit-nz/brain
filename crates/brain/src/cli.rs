@@ -1056,7 +1056,9 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
         }
         Command::Stop => {
             launchctl()?.stop()?;
-            println!("brain's daemon is stopped and will not start at login");
+            println!(
+                "brain's daemon will not start at login; one run by hand with `brain daemon` keeps running"
+            );
             Ok(())
         }
         Command::ReleaseVerify { archive } => {

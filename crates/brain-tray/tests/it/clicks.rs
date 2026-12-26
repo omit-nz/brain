@@ -1,0 +1,354 @@
+//! Clicks while another command runs.
+
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver};
+use std::time::{Duration, Instant};
+
+use brain_platform::gui::{App, Step};
+use brain_tray::{Brain, Controller, LIMIT, Tray};
+
+use super::{Stub, lines, next_shown, settle, stub, words};
+
+/// Waits until `done`, and fails with `late` after 10 seconds.
+#[track_caller]
+fn wait(late: &str, mut done: impl FnMut() -> bool) {
+    let end = Instant::now() + Duration::from_secs(10);
+    while !done() {
+        assert!(Instant::now() < end, "{late}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn until_quit(tray: &mut Tray) {
+    let end = Instant::now() + Duration::from_secs(10);
+    while !matches!(tray.tick(), Step::Quit) {
+        assert!(Instant::now() < end, "the tray never quit");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// It may be made on one thread and run on another.
+#[test]
+fn the_tray_can_be_sent_to_a_thread() {
+    fn sent<T: Send>() {}
+    sent::<Tray>();
+}
+
+/// Clicks "screen off", then again with "tray off" once `again` is true, and gives what ran.
+/// `holds` does not return until both are clicked.
+fn clicked_twice(holds: &'static str, again: fn(&Stub) -> bool) -> Vec<String> {
+    let mut brain = stub("on\n");
+    brain.holds = holds;
+    let brain: &'static Stub = Box::leak(Box::new(brain));
+    let mut tray = Tray::new(Controller::new(brain), || true, LIMIT);
+    next_shown(&mut tray);
+    let held = brain.held.lock().unwrap();
+    tray.clicked(&words("screen off"));
+    wait("the second click never came due", || again(brain));
+    // Quitting is the different line. Each click runs on its own thread, so it still runs.
+    tray.clicked(&words("screen off"));
+    tray.clicked(&words("tray off"));
+    drop(held);
+    until_quit(&mut tray);
+    settle();
+    brain.ran.lock().unwrap().clone()
+}
+
+#[test]
+fn a_line_clicked_again_while_it_runs_runs_once() {
+    let ran = clicked_twice("screen off", |brain| !brain.ran.lock().unwrap().is_empty());
+    assert_eq!(ran, ["screen off", "tray off"]);
+}
+
+/// The old menu still shows while the new one is read, which starts once the command returned.
+#[test]
+fn a_line_clicked_again_while_the_menu_is_read_runs_once() {
+    let ran = clicked_twice("screen state", |brain| {
+        brain.reads.load(Ordering::Relaxed) == 2 && !brain.ran.lock().unwrap().is_empty()
+    });
+    assert_eq!(ran, ["screen off", "tray off"]);
+}
+
+/// A question may stay unanswered for minutes. A pause or a delete clicked meanwhile runs at once,
+/// so a delete covers the time the person asked for.
+#[test]
+fn no_click_waits_behind_an_open_question() {
+    let mut brain = stub("on\n");
+    brain.holds = "screen off";
+    let brain: &'static Stub = Box::leak(Box::new(brain));
+    let mut tray = Tray::new(Controller::new(brain), || true, LIMIT);
+    next_shown(&mut tray);
+    let _open = brain.held.lock().unwrap();
+    let ran = |line: &str| brain.ran.lock().unwrap().contains(&line.to_string());
+    for line in [
+        "screen off",
+        "screen forget --last 15m",
+        "screen pause --for 1h",
+        "tray off",
+    ] {
+        tray.clicked(&words(line));
+        wait(&format!("{line} waits for the answer"), || ran(line));
+    }
+    until_quit(&mut tray);
+}
+
+/// The menu is read again while a question is open, and shows what the other click did.
+#[test]
+fn the_menu_is_read_again_while_a_question_is_open() {
+    let mut brain = stub("on\n");
+    brain.holds = "screen off";
+    let brain: &'static Stub = Box::leak(Box::new(brain));
+    let mut tray = Tray::new(Controller::new(brain), || true, LIMIT);
+    next_shown(&mut tray);
+    let _open = brain.held.lock().unwrap();
+    tray.clicked(&words("screen off"));
+    tray.clicked(&words("screen pause --for 1h"));
+    next_shown(&mut tray);
+}
+
+/// The second click asks for the seconds since the first as well.
+#[test]
+fn a_delete_clicked_again_runs_again() {
+    let mut brain = stub("on\n");
+    brain.holds = "screen forget --last 15m";
+    let brain: &'static Stub = Box::leak(Box::new(brain));
+    let mut tray = Tray::new(Controller::new(brain), || true, LIMIT);
+    next_shown(&mut tray);
+    let _slow = brain.held.lock().unwrap();
+    for times in 1..=2 {
+        tray.clicked(&words("screen forget --last 15m"));
+        wait("the delete did not run", || {
+            brain.ran.lock().unwrap().len() >= times
+        });
+    }
+}
+
+/// Turning off stops the recording before it asks what to delete. Turned on again meanwhile, the
+/// line is a new wish, though its first question is still open.
+#[test]
+fn a_line_offered_anew_runs_while_its_old_question_is_open() {
+    let mut brain = stub("on\n");
+    brain.holds = "screen off";
+    let brain: &'static Stub = Box::leak(Box::new(brain));
+    let mut tray = Tray::new(Controller::new(brain), || true, LIMIT);
+    next_shown(&mut tray);
+    let _open = brain.held.lock().unwrap();
+    let offs = || {
+        let ran = brain.ran.lock().unwrap();
+        ran.iter().filter(|line| *line == "screen off").count()
+    };
+    tray.clicked(&words("screen off"));
+    // Each other click has the menu read again.
+    for (state, click, offered) in [
+        ("off\n", "stop", "screen on"),
+        ("on\n", "screen on", "screen off"),
+    ] {
+        *brain.turned.lock().unwrap() = Some(state);
+        tray.clicked(&words(click));
+        let menu = next_shown(&mut tray);
+        assert!(lines(&menu, "").iter().any(|(_, a)| *a == words(offered)));
+    }
+    tray.clicked(&words("screen off"));
+    wait("the click was dropped", || offs() == 2);
+}
+
+/// Another command's menu still offers the line, so it is the old wish.
+#[test]
+fn a_line_still_offered_while_it_runs_runs_once() {
+    let mut wishes = vec!["screen off", "screen mark --tag=alpha"];
+    // The login box is shown on macOS alone.
+    if cfg!(target_os = "macos") {
+        wishes.push("start");
+    }
+    for line in wishes {
+        let mut brain = stub("on\n");
+        brain.holds = line;
+        let brain: &'static Stub = Box::leak(Box::new(brain));
+        let mut tray = Tray::new(Controller::new(brain), || true, LIMIT);
+        next_shown(&mut tray);
+        let _slow = brain.held.lock().unwrap();
+        // The login box offers "start" once "stop" has run.
+        if line == "start" {
+            tray.clicked(&words("stop"));
+            next_shown(&mut tray);
+        }
+        tray.clicked(&words(line));
+        tray.clicked(&words("screen pause --for 1h"));
+        next_shown(&mut tray);
+        tray.clicked(&words(line));
+        tray.clicked(&words("tray off"));
+        until_quit(&mut tray);
+        let runs = || {
+            let ran = brain.ran.lock().unwrap();
+            ran.iter().filter(|r| *r == line).count()
+        };
+        wait(&format!("{line} did not run"), || runs() > 0);
+        settle();
+        assert_eq!(runs(), 1, "{line}");
+    }
+}
+
+#[test]
+fn a_line_runs_again_once_its_menu_is_read() {
+    let brain: &'static Stub = Box::leak(Box::new(stub("on\n")));
+    let mut tray = Tray::new(Controller::new(brain), || true, LIMIT);
+    next_shown(&mut tray);
+    for times in 1..=2 {
+        tray.clicked(&words("screen mark"));
+        next_shown(&mut tray);
+        let ran = || brain.ran.lock().unwrap().len();
+        wait("the mark did not run", || ran() >= times);
+        settle();
+        assert_eq!(ran(), times);
+    }
+}
+
+/// The tray is ending, so nobody would see another menu.
+#[test]
+fn quitting_does_not_read_the_menu_again() {
+    let brain: &'static Stub = Box::leak(Box::new(stub("on\n")));
+    let mut tray = Tray::new(Controller::new(brain), || true, LIMIT);
+    next_shown(&mut tray);
+    tray.clicked(&words("tray off"));
+    until_quit(&mut tray);
+    wait("the click never ended", || brain.idle());
+    settle();
+    assert_eq!(brain.reads.load(Ordering::Relaxed), 1);
+}
+
+/// A menu read before the click is not shown first.
+#[test]
+fn quitting_comes_before_a_menu_that_waits_to_be_shown() {
+    let brain: &'static Stub = Box::leak(Box::new(stub("on\n")));
+    let mut tray = Tray::new(Controller::new(brain), || true, LIMIT);
+    wait("the menu was not read", || {
+        brain.reads.load(Ordering::Relaxed) == 1
+    });
+    settle();
+    tray.clicked(&words("tray off"));
+    wait("the click never ended", || {
+        !brain.ran.lock().unwrap().is_empty() && brain.idle()
+    });
+    assert!(matches!(tray.tick(), Step::Quit));
+}
+
+/// Clicks that end while the menu is read are all followed by one read, and may all run again.
+#[test]
+fn clicks_that_end_together_share_one_read() {
+    let mut brain = stub("on\n");
+    brain.holds = "screen state";
+    let brain: &'static Stub = Box::leak(Box::new(brain));
+    let mut tray = Tray::new(Controller::new(brain), || true, LIMIT);
+    next_shown(&mut tray);
+    let reads = || brain.reads.load(Ordering::Relaxed);
+    let held = brain.held.lock().unwrap();
+    tray.clicked(&words("screen mark"));
+    wait("the menu was not read again", || reads() == 2);
+    let others = [
+        "screen pause --for 1h",
+        "screen never --front-app",
+        "screen never --front-site",
+    ];
+    for line in others {
+        tray.clicked(&words(line));
+    }
+    wait("a click never ended", || {
+        brain.ran.lock().unwrap().len() == 4 && brain.idle()
+    });
+    drop(held);
+    wait("the last menu was not read", || reads() >= 3);
+    settle();
+    assert_eq!(reads(), 3);
+    // The fourth read begins once the third menu was sent, so one tick takes both.
+    tray.clicked(&words("stop"));
+    wait("the menu was not read for the stop", || reads() == 4);
+    for line in others.into_iter().chain(["screen mark"]) {
+        wait(&format!("{line} did not run again"), || {
+            tray.tick();
+            tray.clicked(&words(line));
+            let ran = brain.ran.lock().unwrap();
+            ran.iter().filter(|r| *r == line).count() >= 2
+        });
+    }
+}
+
+/// A `brain` whose "screen off" asks, and returns once for each answer sent.
+struct Asks {
+    state: Mutex<&'static str>,
+    asked: AtomicUsize,
+    /// How many have held `answers`. The one that does gets the next answer.
+    waiting: AtomicUsize,
+    answers: Mutex<Receiver<()>>,
+}
+
+impl Brain for &Asks {
+    fn run(&self, args: &[String]) -> Option<String> {
+        match args.join(" ").as_str() {
+            "screen state" => return Some(self.state.lock().unwrap().to_string()),
+            "screen off" => {
+                self.asked.fetch_add(1, Ordering::Relaxed);
+                let answers = self.answers.lock().unwrap();
+                self.waiting.fetch_add(1, Ordering::Relaxed);
+                let _ = answers.recv();
+            }
+            _ => {}
+        }
+        Some(String::new())
+    }
+}
+
+/// A tray whose first menu has been taken, over a `brain` that asks.
+fn asking() -> (&'static Asks, mpsc::Sender<()>, Tray) {
+    let (answer, answers) = mpsc::channel();
+    let brain: &'static Asks = Box::leak(Box::new(Asks {
+        state: Mutex::new("on"),
+        asked: AtomicUsize::new(0),
+        waiting: AtomicUsize::new(0),
+        answers: Mutex::new(answers),
+    }));
+    let mut tray = Tray::new(Controller::new(brain), || true, LIMIT);
+    next_shown(&mut tray);
+    (brain, answer, tray)
+}
+
+/// Two questions of one line are open, and one is answered: the other still runs.
+#[test]
+fn an_answer_to_one_run_leaves_the_other_running() {
+    let (brain, answer, mut tray) = asking();
+    tray.clicked(&words("screen off"));
+    // The first question holds the answers before there is a second.
+    wait("the first question did not open", || {
+        brain.waiting.load(Ordering::Relaxed) == 1
+    });
+    for (state, click) in [("off", "stop"), ("on", "screen on")] {
+        *brain.state.lock().unwrap() = state;
+        tray.clicked(&words(click));
+        next_shown(&mut tray);
+    }
+    tray.clicked(&words("screen off"));
+    answer.send(()).unwrap();
+    next_shown(&mut tray);
+    tray.clicked(&words("screen off"));
+    let asked = || brain.asked.load(Ordering::Relaxed);
+    wait("a question did not open", || asked() >= 2);
+    settle();
+    assert_eq!(asked(), 2);
+}
+
+/// The state could not be read once, which says nothing of the line.
+#[test]
+fn an_unread_menu_does_not_offer_a_running_line_anew() {
+    let (brain, _answer, mut tray) = asking();
+    tray.clicked(&words("screen off"));
+    for (state, click) in [("", "stop"), ("on", "start")] {
+        *brain.state.lock().unwrap() = state;
+        tray.clicked(&words(click));
+        next_shown(&mut tray);
+    }
+    tray.clicked(&words("screen off"));
+    let asked = || brain.asked.load(Ordering::Relaxed);
+    wait("a question did not open", || asked() >= 1);
+    settle();
+    assert_eq!(asked(), 1);
+}

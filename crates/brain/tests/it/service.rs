@@ -10,7 +10,8 @@ use super::update::archive_of;
 use super::update::{archive, key, public};
 
 /// A `launchctl` stub in its own folder: appends each call's arguments as one line to `calls`,
-/// and answers `print` as loaded until a `bootout` with no `bootstrap` after it.
+/// and answers `print` as loaded until a `bootout` with no `bootstrap` after it. A `bootout` of
+/// what is not loaded fails, as launchd's does, and so does every one while `stuck` is there.
 pub(crate) struct Stub {
     dir: tempfile::TempDir,
 }
@@ -23,12 +24,13 @@ impl Stub {
             &script,
             format!(
                 "#!/bin/sh\necho \"$*\" >> '{calls}'\ncase \"$1\" in\n\
-                 bootout) : > '{out}' ;;\n\
+                 bootout) [ ! -e '{out}' ] && [ ! -e '{stuck}' ] || exit 3; : > '{out}' ;;\n\
                  bootstrap) rm -f '{out}' ;;\n\
                  print) [ ! -e '{out}' ] || exit 1 ;;\n\
                  esac\nexit 0\n",
                 calls = dir.path().join("calls").display(),
-                out = dir.path().join("booted-out").display()
+                out = dir.path().join("booted-out").display(),
+                stuck = dir.path().join("stuck").display()
             ),
         )
         .unwrap();
@@ -132,6 +134,28 @@ fn start_writes_the_agent_and_bootstraps_it() {
         "{plist}"
     );
     assert!(plist.contains(&format!("<string>{}</string>", s.h.home.path().display())));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn stopping_what_is_already_stopped_succeeds() {
+    let s = Setup::new(true);
+    s.h.init();
+    assert!(s.brain(&["stop"]).status.success());
+    let again = s.brain(&["stop"]);
+    assert!(again.status.success());
+    assert!(String::from_utf8_lossy(&again.stdout).contains("keeps running"));
+    assert!(s.stub.calls().last().unwrap().starts_with("disable "));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn stopping_an_agent_that_stays_loaded_fails() {
+    let s = Setup::new(true);
+    s.h.init();
+    fs::write(s.stub.dir.path().join("stuck"), "").unwrap();
+    assert!(!s.brain(&["stop"]).status.success());
+    assert!(!s.stub.calls().iter().any(|c| c.starts_with("disable ")));
 }
 
 #[cfg(target_os = "macos")]

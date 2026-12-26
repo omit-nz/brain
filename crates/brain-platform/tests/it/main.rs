@@ -1,4 +1,6 @@
 mod fs_frozen;
+#[cfg(target_os = "linux")]
+mod gui;
 mod ipc;
 #[cfg(target_os = "linux")]
 mod screen_linux;
@@ -46,6 +48,26 @@ fn closed_pipe_child() {
     assert!(!brain_platform::process::reader_gone(&writer));
     drop(reader);
     assert!(brain_platform::process::reader_gone(&writer));
+}
+
+#[test]
+fn a_menu_id_gives_back_its_command() {
+    use brain_platform::gui::{args_from_id, id_from_args};
+    let args = ["screen", "mark", "--tag=two words"].map(str::to_string);
+    assert_eq!(args_from_id(&id_from_args(&args)).unwrap(), args);
+    assert_eq!(args_from_id(""), None);
+}
+
+/// A single `&` in a native label marks a shortcut letter and is not shown.
+#[test]
+fn a_label_is_shown_as_it_was_written() {
+    assert_eq!(brain_platform::gui::menu_label("R&D"), "R&&D");
+    // A native menu needs a display, so the source is read for each kind of line with a label.
+    let source = include_str!("../../src/gui/tray.rs");
+    let item = source.split_once("\nfn item(").unwrap().1;
+    let item = item.split_once("\n}").unwrap().0;
+    assert_eq!(item.matches("::with_id(").count(), 4);
+    assert_eq!(item.matches("menu_label(").count(), 4);
 }
 
 #[test]
