@@ -790,6 +790,34 @@ fn a_corrupt_file_with_daily_copies_is_left_to_be_restored() {
     }
 }
 
+/// A notice that cannot be written keeps the file it is about for a later start.
+#[cfg(unix)]
+#[test]
+fn a_read_only_brain_db_keeps_an_unreadable_verdicts_file_in_place() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    drop(old(&f, "store.db", 3));
+    let held = run(&f);
+    let verdicts = f.data.path().join("verdicts.db");
+    let garbage = "not a database ".repeat(400).into_bytes();
+    fs::write(&verdicts, &garbage).unwrap();
+    let brain = f.data.path().join(files::BRAIN);
+    fs::set_permissions(&brain, fs::Permissions::from_mode(0o400)).unwrap();
+    if fs::OpenOptions::new().write(true).open(&brain).is_ok() {
+        eprintln!("this user writes a file of mode 400, so it cannot stand for one held");
+        return;
+    }
+
+    let err = format!(
+        "{:#}",
+        fold::retire(f.data.path(), held, now()).unwrap_err()
+    );
+
+    assert!(err.contains("cannot be opened for writing"), "{err}");
+    assert_eq!(fs::read(&verdicts).unwrap(), garbage);
+    assert!(copies::set_aside(f.data.path(), "verdicts.db").is_empty());
+}
+
 /// What an older release wrote may hold a no that cannot be read, so sharing stops.
 #[test]
 fn a_file_unreadable_after_the_upgrade_stops_sharing() {
@@ -1620,6 +1648,34 @@ fn a_fold_with_a_cache_leaves_the_note_that_the_copy_is_owed() {
     drop(run(&f));
 
     assert!(f.data.path().join(files::MIRROR_OWED).exists());
+}
+
+/// The fold holds `brain.db` meanwhile, so it does not wait long on a cache it cannot write.
+#[test]
+fn a_fold_does_not_wait_out_a_locked_cache() {
+    let f = Fixture::new();
+    drop(old(&f, "store.db", 3));
+    mirror_of(&f, MARKED);
+    let writer = open(&f.data.path().join(files::CACHE));
+    writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+
+    let started = std::time::Instant::now();
+    drop(run(&f));
+
+    let took = started.elapsed();
+    assert!(took < Duration::from_secs(4), "the fold took {took:?}");
+}
+
+#[test]
+fn a_fold_takes_the_mark_from_a_cache_it_can_write() {
+    let f = Fixture::new();
+    drop(old(&f, "store.db", 3));
+    mirror_of(&f, MARKED);
+
+    drop(run(&f));
+
+    let cache = open(&f.data.path().join(files::CACHE));
+    assert_eq!(column(&cache, "SELECT value FROM fence_meta"), [""; 0]);
 }
 
 /// The rows of each fence's copy beside the words, its mark aside.

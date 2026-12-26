@@ -2,6 +2,7 @@ use std::fs;
 
 use brain_index::{Index, db};
 
+use super::migrations::at_gate;
 use super::{Fixture, ID_A};
 
 const ID_B: &str = "0195f2e0-0000-7000-8000-00000000000b";
@@ -15,6 +16,158 @@ fn skipped_rows(f: &Fixture) -> Vec<(String, String)> {
         .unwrap()
         .map(|r| r.unwrap())
         .collect()
+}
+
+/// Set once an open has answered read only, before it is tried again.
+const READ_ONLY_GATE: &str = "BRAIN_TEST_READ_ONLY_OPEN_GATE";
+
+/// What `open` gives while a handle that shares only reading holds `db`, as the rename another
+/// opener is in the middle of does, let go once the open has answered read only.
+#[cfg(windows)]
+fn while_held<T: Send>(db: &std::path::Path, open: impl FnOnce() -> T + Send) -> T {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_SHARE_READ: u32 = 1;
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(db)
+        .unwrap();
+    at_gate(READ_ONLY_GATE, open, || drop(held))
+}
+
+/// SQLite on Windows opens a file it cannot open for writing as read only and says nothing.
+#[cfg(windows)]
+#[test]
+fn a_database_briefly_held_against_writing_is_not_opened_read_only() {
+    const WRITE: &str = "UPDATE meta SET value = value WHERE key = 'schema_version'";
+    let f = Fixture::new();
+    let db = f.db();
+    fs::create_dir_all(db.parent().unwrap()).unwrap();
+    fs::write(&db, "").unwrap();
+    let (normal, steps) = (db::Durability::Normal, db::INDEX_MIGRATIONS);
+    let made = while_held(&db, || db::open(&db, steps, normal)).unwrap();
+    made.execute(WRITE, []).unwrap();
+    drop(made);
+    let existing = while_held(&db, || db::open_existing(&db, steps, normal)).unwrap();
+    existing.unwrap().execute(WRITE, []).unwrap();
+    let wait = std::time::Duration::from_secs(5);
+    let current = while_held(&db, || db::open_current(&db, steps, normal, wait)).unwrap();
+    current.execute(WRITE, []).unwrap();
+    drop(current);
+    let copy = while_held(&db, || db::open_copy(&db)).unwrap();
+    copy.execute(WRITE, []).unwrap();
+    drop(copy);
+    let other = f.db().with_file_name("other.db");
+    let other = db::open(&other, steps, normal).unwrap();
+    let other = while_held(&db, || {
+        db::attach(&other, &db, "held", steps).unwrap();
+        other
+    });
+    other
+        .execute(&WRITE.replace("meta", "held.meta"), [])
+        .unwrap();
+}
+
+/// A database made, then set to `mode`; `None` where the mode does not stop a write, as for root,
+/// which writes whatever the mode says.
+#[cfg(unix)]
+fn with_mode(f: &Fixture, mode: u32) -> Option<std::path::PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    let db = f.db();
+    drop(db::open(&db, db::INDEX_MIGRATIONS, db::Durability::Normal).unwrap());
+    fs::set_permissions(&db, fs::Permissions::from_mode(mode)).unwrap();
+    if fs::OpenOptions::new().write(true).open(&db).is_ok() {
+        eprintln!("this user writes a file of mode {mode:o}, so it cannot stand for one held");
+        return None;
+    }
+    Some(db)
+}
+
+/// What `open` gives of `db`, read only when it starts and made writable once it has seen that.
+#[cfg(unix)]
+fn once_writable<T: Send>(db: &std::path::Path, open: impl FnOnce() -> T + Send) -> T {
+    use std::os::unix::fs::PermissionsExt;
+    at_gate(READ_ONLY_GATE, open, || {
+        fs::set_permissions(db, fs::Permissions::from_mode(0o600)).unwrap();
+    })
+}
+
+/// A database read only when it is opened, made writable a moment later, is opened writable.
+#[cfg(unix)]
+#[test]
+fn a_database_that_turns_writable_is_opened_writable() {
+    let f = Fixture::new();
+    let Some(db) = with_mode(&f, 0o400) else {
+        return;
+    };
+    let copy = once_writable(&db, || db::open_copy(&db)).unwrap();
+    copy.execute(
+        "UPDATE meta SET value = value WHERE key = 'schema_version'",
+        [],
+    )
+    .unwrap();
+}
+
+/// SQLite refuses the `ATTACH` itself when there is a journal to roll back in a database it
+/// cannot write, and that is asked again too.
+#[cfg(unix)]
+#[test]
+fn an_attach_refused_as_read_only_is_asked_again() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    let Some(db) = with_mode(&f, 0o400) else {
+        return;
+    };
+    let mode =
+        |of: &std::path::Path, m| fs::set_permissions(of, fs::Permissions::from_mode(m)).unwrap();
+    mode(&db, 0o600);
+    let writer = rusqlite::Connection::open(&db).unwrap();
+    writer
+        .execute_batch(
+            "PRAGMA journal_mode = DELETE; PRAGMA cache_size = 1;
+             CREATE TABLE bulk(x); INSERT INTO bulk VALUES (zeroblob(100000));
+             BEGIN; UPDATE bulk SET x = zeroblob(100001);",
+        )
+        .unwrap();
+    // What a writer cut here leaves.
+    let cut = db.with_file_name("cut.db");
+    fs::copy(&db, &cut).unwrap();
+    fs::copy(
+        format!("{}-journal", db.display()),
+        format!("{}-journal", cut.display()),
+    )
+    .unwrap();
+    drop(writer);
+
+    let gates = tempfile::tempdir().unwrap();
+    let looked = gates.path().join("looked");
+    fs::write(&looked, "").unwrap();
+    let conn = at_gate(
+        READ_ONLY_GATE,
+        || {
+            let _gated =
+                brain_platform::fs::gate_this_thread("BRAIN_TEST_OPEN_EXISTING_GATE", &looked);
+            let conn = db::open_memory().unwrap();
+            std::thread::scope(|scope| {
+                // Read only once `attach` has looked at it, which makes it owner-only.
+                scope.spawn(|| {
+                    let waiting = looked.with_extension("waiting");
+                    while !waiting.exists() {
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                    mode(&cut, 0o400);
+                    fs::remove_file(&waiting).unwrap();
+                });
+                db::attach(&conn, &cut, "cut", db::INDEX_MIGRATIONS).unwrap();
+            });
+            conn
+        },
+        || mode(&cut, 0o600),
+    );
+    let held: i64 = conn
+        .query_row("SELECT length(x) FROM cut.bulk", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(held, 100_000, "the journal was not rolled back");
 }
 
 #[cfg(unix)]
