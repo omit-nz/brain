@@ -5,7 +5,8 @@
 //! owns carries it to a public HTTPS address: Tailscale Funnel, which `--tailscale` runs as a
 //! child for as long, or any other they name with `--url`. It answers the protected resource
 //! metadata (RFC 9728) and the authorization server metadata (RFC 8414), which say where a
-//! connector signs in (`signin`, with what it gives out in `auth`).
+//! connector signs in (`signin`, with what it gives out in `auth`). `/mcp` serves the reading
+//! tools to a bearer of an access token, and saving too with `--writes` (`mcp::Remote`).
 //!
 //! A request names the public host or loopback, and its Origin, if any, is allowed. Its headers,
 //! then its whole body (at most `BODY`), each arrive within `read_time`, and a connection lasts
@@ -25,6 +26,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
+use brain_platform::clock::Clock;
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::{Lock, Privacy, write_atomic};
 use http_body_util::combinators::BoxBody;
@@ -38,6 +40,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 
 use self::auth::{Auth, Time, show_code};
 use crate::config::Config;
+use crate::mcp;
 
 /// The port on `127.0.0.1` a person's own tunnel forwards to, unless `--port` names another.
 const PORT: u16 = 8787;
@@ -51,8 +54,13 @@ const LOCK: &str = "remote.lock";
 /// Left by `brain remote off` for the serving process to find.
 const STOP: &str = "remote.stop";
 
-/// The largest request body taken.
+/// The largest request body taken: a sign-in step's, and an MCP request's.
 const BODY: usize = 16 * 1024;
+
+const MCP_BODY: usize = 256 * 1024;
+
+/// MCP requests a minute for each sign-in.
+const MCP_PER_MINUTE: u32 = 120;
 
 /// Connections open at once; one more is closed unanswered.
 const CONNECTIONS: usize = 32;
@@ -71,6 +79,16 @@ fn read_time() -> Duration {
 /// How long one connection lasts, however busy. A test shortens it.
 fn connection_life() -> Duration {
     crate::daemon::test_ms("BRAIN_TEST_REMOTE_LIFE_MS").unwrap_or(Duration::from_secs(5 * 60))
+}
+
+/// How long `off` waits for the serving process to stop: longer than a stop takes at its worst,
+/// the look for a Funnel still up (`Ended::left`) included.
+const OFF_WAIT: Duration = Duration::from_secs(20);
+
+/// How long a stop waits for the calls still running. With the wait for their records after it,
+/// it is inside `OFF_WAIT`. A test shortens it.
+fn stop_time() -> Duration {
+    crate::daemon::test_ms("BRAIN_TEST_REMOTE_STOP_MS").unwrap_or(Duration::from_secs(3))
 }
 
 /// How long one `tailscale` call may take. A test shortens it.
@@ -97,12 +115,14 @@ pub struct On {
     pub tailscale: bool,
     /// The local port; none is `PORT` with `url`, and one the system picks with `tailscale`.
     pub port: Option<u16>,
+    /// Serve `capture` and `correct` too.
+    pub writes: bool,
     /// Redirect addresses an app may register beside claude.ai's.
     pub redirects: Vec<String>,
 }
 
 /// Serves until `brain remote off` or a stop signal (`brain_platform::stop`).
-pub fn on(dirs: &Dirs, on: On) -> anyhow::Result<()> {
+pub fn on(dirs: &Dirs, clock: Box<dyn Clock>, on: On) -> anyhow::Result<()> {
     anyhow::ensure!(
         Config::find(dirs)?.is_some(),
         "brain is not set up on this computer yet; run brain setup first"
@@ -139,13 +159,17 @@ pub fn on(dirs: &Dirs, on: On) -> anyhow::Result<()> {
     origins.push(base.clone());
     origins.sort();
     origins.dedup();
+    let hosts = vec![host, "127.0.0.1".into(), "localhost".into()];
+    let mcp = mcp::Remote::new(dirs, clock, on.writes, hosts.clone(), origins.clone())?;
     let app = Arc::new(App {
         resource: format!("{base}/mcp"),
         origins,
-        hosts: vec![host, "127.0.0.1".into(), "localhost".into()],
+        hosts,
         base,
         redirects,
+        writes: on.writes,
         auth: Mutex::new(Auth::new(Time::now())),
+        mcp,
     });
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -186,6 +210,15 @@ pub fn on(dirs: &Dirs, on: On) -> anyhow::Result<()> {
         "It listens on http://{}, where {forwards} forwards.",
         listener.local_addr()?
     );
+    let _ = writeln!(
+        out,
+        "It serves {} for as long as this runs.",
+        if app.writes {
+            "search, due, capture and correct"
+        } else {
+            "search and due, reading only"
+        }
+    );
     let _ = writeln!(out, "Add it as a custom connector in claude.ai.");
     let _ = writeln!(
         out,
@@ -194,11 +227,22 @@ pub fn on(dirs: &Dirs, on: On) -> anyhow::Result<()> {
     );
     let _ = writeln!(out, "Stop with Ctrl-C or brain remote off.");
     let _ = out.flush();
-    let served = runtime.block_on(serve(&listener, app, &dirs.data, stop, funnel.as_mut()));
+    let served = runtime.block_on(serve(
+        &listener,
+        app.clone(),
+        &dirs.data,
+        stop,
+        funnel.as_mut(),
+    ));
     // Before a word is printed: the terminal may be what closed.
-    let left = funnel.and_then(Funnel::end);
-    // Held until `Funnel::end` returns, so no other program takes the port while the Funnel goes
-    // down. Where it returns a warning, the port is freed all the same.
+    let ended = funnel.map(Funnel::end);
+    // The port is held until `Ended::left` has looked, so no other program takes it while the
+    // Funnel goes down. Where that gives a warning, the port is freed all the same.
+    // Waits for the calls still running, so what they record is there to be written.
+    runtime.shutdown_timeout(stop_time());
+    app.mcp.finish();
+    // Asked only now: where the system ends a stop early, the records are already written.
+    let left = ended.and_then(Ended::left);
     drop(listener);
     // Its failure is told after `served`'s, and after what is left to end.
     let removed = brain_platform::fs::remove(&dirs.data.join(STOP));
@@ -226,11 +270,12 @@ fn asked_off(dirs: &Dirs) -> anyhow::Result<bool> {
 pub fn off(dirs: &Dirs) -> anyhow::Result<String> {
     let lock = dirs.data.join(LOCK);
     let said = if Lock::is_held(&lock) {
-        let until = Instant::now() + Duration::from_secs(10);
+        let until = Instant::now() + OFF_WAIT;
         while Lock::is_held(&lock) {
             anyhow::ensure!(
                 Instant::now() < until,
-                "brain remote did not stop within 10 seconds; stop it where it runs"
+                "brain remote did not stop within {} seconds; stop it where it runs",
+                OFF_WAIT.as_secs()
             );
             // Looked at each time round: an `on` that has just taken the lock removes what it finds.
             if !dirs.data.join(STOP).is_file() {
@@ -433,11 +478,28 @@ impl Funnel {
         self.child.try_wait().ok().flatten()
     }
 
-    /// Ends the child, then says what is left for the person to end: a `tailscale` that is a
-    /// wrapper script can leave the client it started running.
-    fn end(self) -> Option<String> {
-        let (port, tailscale) = (self.port, Tailscale(self.tailscale.0.clone()));
+    /// Ends the child. `Ended::left` then says what is left for the person to end: a `tailscale`
+    /// that is a wrapper script can leave the client it started running.
+    fn end(self) -> Ended {
+        let ended = Ended {
+            port: self.port,
+            tailscale: Tailscale(self.tailscale.0.clone()),
+        };
         drop(self);
+        ended
+    }
+}
+
+/// A Funnel whose client has been ended.
+struct Ended {
+    port: u16,
+    tailscale: Tailscale,
+}
+
+impl Ended {
+    /// What is left for the person to end.
+    fn left(self) -> Option<String> {
+        let Ended { port, tailscale } = self;
         let until = Instant::now() + FUNNEL_GONE;
         loop {
             match tailscale.serving() {
@@ -577,7 +639,9 @@ struct App {
     origins: Vec<String>,
     /// The redirect addresses an app may register.
     redirects: Vec<String>,
+    writes: bool,
     auth: Mutex<Auth>,
+    mcp: mcp::Remote,
 }
 
 type Body = BoxBody<Bytes, Infallible>;
@@ -638,6 +702,16 @@ fn too_many(wait: Duration) -> Response<Body> {
     r.headers_mut()
         .insert(header::RETRY_AFTER, retry_after(wait));
     r
+}
+
+/// The bearer token of a request, taken off it: the token is brain's own and goes no further.
+fn bearer(headers: &mut header::HeaderMap) -> Option<String> {
+    let sent = headers.remove(header::AUTHORIZATION)?;
+    let sent = sent.to_str().ok()?;
+    let (scheme, token) = sent.split_once(' ')?;
+    scheme
+        .eq_ignore_ascii_case("bearer")
+        .then(|| token.trim().to_string())
 }
 
 fn retry_after(wait: Duration) -> HeaderValue {
@@ -733,6 +807,9 @@ impl App {
             return closing(StatusCode::FORBIDDEN, "origin not allowed");
         }
         let (parts, body) = req.into_parts();
+        if parts.uri.path() == "/mcp" {
+            return self.mcp(parts, body).await;
+        }
         let body = match read(body, BODY).await {
             Ok(body) => body,
             Err((status, said)) => return closing(status, said),
@@ -772,6 +849,63 @@ impl App {
             Method::GET | Method::HEAD => json_reply(StatusCode::OK, &metadata(&self)),
             _ => not_allowed("GET, HEAD"),
         }
+    }
+
+    fn unauthorized(&self, presented: bool) -> Response<Body> {
+        let said = "sign in to brain first";
+        // A request with no token is told no error code (RFC 6750, 3.1).
+        let (mut r, error) = if presented {
+            (
+                oauth_error(StatusCode::UNAUTHORIZED, "invalid_token", said),
+                ", error=\"invalid_token\"",
+            )
+        } else {
+            (reply(StatusCode::UNAUTHORIZED, "text/plain", said), "")
+        };
+        r.headers_mut().insert(
+            header::WWW_AUTHENTICATE,
+            HeaderValue::from_str(&format!(
+                "Bearer resource_metadata=\"{}/.well-known/oauth-protected-resource/mcp\"{error}",
+                self.base
+            ))
+            .expect("an ascii header"),
+        );
+        r
+    }
+
+    /// An MCP request: a live access token, within its sign-in's share of the minute, before the
+    /// body is read.
+    async fn mcp(&self, mut parts: hyper::http::request::Parts, body: Incoming) -> Response<Body> {
+        let Some(token) = bearer(&mut parts.headers) else {
+            return self.unauthorized(false);
+        };
+        let now = Time::now();
+        let app = {
+            let mut auth = self.auth();
+            let Some((app, family)) = auth.admits(&token, now) else {
+                return self.unauthorized(true);
+            };
+            // By sign-in, so a refresh starts no new share.
+            let key = format!("mcp {family}");
+            if let Err(wait) = auth.limits.take(&key, MCP_PER_MINUTE, now.mono) {
+                return too_many(wait);
+            }
+            app
+        };
+        let body = match read(body, MCP_BODY).await {
+            Ok(body) => body,
+            Err((status, said)) => return closing(status, said),
+        };
+        let mut r = (self.mcp)
+            .handle(Request::from_parts(parts, Full::new(body)), app)
+            .await;
+        let h = r.headers_mut();
+        h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        h.insert(
+            "x-content-type-options",
+            HeaderValue::from_static("nosniff"),
+        );
+        r
     }
 }
 
@@ -948,6 +1082,16 @@ mod tests {
             let got = String::from_utf8_lossy(&got);
             assert!(got.ends_with("done"), "{got:?}");
         });
+    }
+
+    /// `off` waits long enough for a stop at its worst: a Funnel still served up to its last
+    /// `tailscale` call, then calls to wait for and their records to write.
+    #[test]
+    fn off_waits_longer_than_a_stop_takes() {
+        let funnel = FUNNEL_GONE + tailscale_time();
+        // The look for a stop, and the look at the Funnel's end.
+        let polls = Duration::from_millis(250 + 100);
+        assert!(polls + funnel + stop_time() + crate::calls::LAST_WAIT < OFF_WAIT);
     }
 
     #[test]
@@ -1141,5 +1285,21 @@ mod tests {
         ];
         let taken: Vec<_> = refused.iter().filter(|r| redirect_allowed(r)).collect();
         assert!(taken.is_empty(), "{taken:?}");
+    }
+
+    #[test]
+    fn a_bearer_token_is_taken_off_the_request() {
+        let mut headers = header::HeaderMap::new();
+        headers.insert(header::AUTHORIZATION, HeaderValue::from_static("Bearer t"));
+        headers.append(header::AUTHORIZATION, HeaderValue::from_static("Bearer u"));
+        assert_eq!(bearer(&mut headers).as_deref(), Some("t"));
+        assert!(headers.is_empty());
+        headers.insert(header::AUTHORIZATION, HeaderValue::from_static("Basic t"));
+        assert_eq!(bearer(&mut headers), None);
+        // A scheme is named in any case (RFC 9110, 11.1).
+        for sent in ["BEARER v", "bEaReR v"] {
+            headers.insert(header::AUTHORIZATION, HeaderValue::from_static(sent));
+            assert_eq!(bearer(&mut headers).as_deref(), Some("v"), "{sent}");
+        }
     }
 }

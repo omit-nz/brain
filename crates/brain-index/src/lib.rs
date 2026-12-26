@@ -3,6 +3,18 @@
 //! history. Beside them, two more stores keep what the index cannot rebuild: the activity store
 //! (counts and gaps) and what was said in past sessions.
 
+// An MCP server runs this crate, and its standard error may have no reader left, where
+// `eprintln!` panics and fails a call that was made.
+#![deny(clippy::print_stderr)]
+
+/// A line on standard error, written and never printed.
+macro_rules! say {
+    ($($line:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr(), $($line)*);
+    }};
+}
+
 pub mod activity;
 mod caller_view;
 pub mod callers;
@@ -340,7 +352,10 @@ impl Index {
                         note: record_id(r, 0)?,
                         path: r.get(1)?,
                         title: r.get(2)?,
-                        frontmatter_id: r.get::<_, Option<String>>(3)?.and_then(|u| u.parse().ok()),
+                        // An id a left out note holds too would name neither of them.
+                        frontmatter_id: (r.get::<_, Option<String>>(3)?)
+                            .filter(|id| !self.left_out_holds(id))
+                            .and_then(|u| u.parse().ok()),
                         kind: Kind::parse(&r.get::<_, String>(4)?),
                     })
                 },

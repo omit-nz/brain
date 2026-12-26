@@ -82,7 +82,7 @@ fn new_token() -> String {
 }
 
 /// What a token or code is kept as, so a copy of memory holds none that works.
-fn digest(token: &str) -> String {
+pub(super) fn digest(token: &str) -> String {
     Sha256::digest(token.as_bytes())
         .iter()
         .map(|b| format!("{b:02x}"))

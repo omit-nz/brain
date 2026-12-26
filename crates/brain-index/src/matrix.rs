@@ -246,7 +246,7 @@ impl Matrix {
                     Ok(())
                 };
                 if let Err(e) = load() {
-                    eprintln!("searches scan the vectors: {e:#}");
+                    say!("searches scan the vectors: {e:#}");
                     *matrix.failed.lock().unwrap_or_else(PoisonError::into_inner) = Some(asked);
                 }
                 matrix.building.store(false, Ordering::SeqCst);

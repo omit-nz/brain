@@ -28,11 +28,13 @@ pub fn escape(text: &str) -> String {
 }
 
 pub fn attrs(id: uuid::Uuid, path: &str, title: &str, kind: Option<Kind>) -> String {
-    let mut a = format!(
-        " id=\"{id}\" path=\"{}\" title=\"{}\"",
-        escape(path),
-        escape(&title.chars().take(TITLE_CHARS).collect::<String>())
-    );
+    let mut a = format!(" id=\"{id}\"");
+    // A note told by its id alone has no path.
+    if !path.is_empty() {
+        a.push_str(&format!(" path=\"{}\"", escape(path)));
+    }
+    let title: String = title.chars().take(TITLE_CHARS).collect();
+    a.push_str(&format!(" title=\"{}\"", escape(&title)));
     if let Some(k) = kind {
         a.push_str(&format!(" kind=\"{}\"", k.as_str()));
     }

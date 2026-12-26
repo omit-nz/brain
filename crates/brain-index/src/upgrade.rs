@@ -96,11 +96,11 @@ pub fn ready_with(
         let today = now.to_zoned(TimeZone::system()).date();
         match store::restore_with(data, today, &brain)? {
             store::Restored::FromCopy(day) => {
-                eprintln!("brain restored its record of your notes from its copy of {day}");
+                say!("brain restored its record of your notes from its copy of {day}");
             }
             // U2 walks the vault, so each note keeps the id its file holds.
             store::Restored::Fresh => {
-                eprintln!("brain could not read its record of your notes and started a fresh one")
+                say!("brain could not read its record of your notes and started a fresh one")
             }
         }
     }
@@ -159,7 +159,7 @@ pub fn ready_with(
     for end in ["", "-wal", "-shm"] {
         let old = at(&format!("{}{end}", files::OLD_INDEX));
         if let Err(e) = remove(&old) {
-            eprintln!(
+            say!(
                 "brain could not remove {} yet ({e}); it tries again at its next start",
                 old.display()
             );
@@ -504,7 +504,9 @@ pub(crate) fn build_index(
     )?;
     abort_at("index-built");
     let built = data.join(files::building(files::CACHE));
-    db::seal(idx.conn, &built, &data.join(files::CACHE))?;
+    // `idx` has a drop of its own, so its connection is swapped out to be closed.
+    let conn = std::mem::replace(&mut idx.conn, db::open_memory()?);
+    db::seal(conn, &built, &data.join(files::CACHE))?;
     Ok(kept)
 }
 

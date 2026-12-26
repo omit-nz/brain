@@ -165,8 +165,8 @@ enum Command {
         #[command(subcommand)]
         action: Option<ClientsAction>,
     },
-    /// For a web chat app such as claude.ai, through a tunnel you own: on, off, or whether it is
-    /// on. Not usable yet: no app can sign in or search.
+    /// Reach your brain from a web chat app such as claude.ai, through a tunnel you own, while
+    /// your notes stay here: on, off, or whether it is on.
     Remote {
         #[command(subcommand)]
         action: Option<RemoteAction>,
@@ -540,7 +540,7 @@ enum HoursAction {
 
 #[derive(Subcommand)]
 enum RemoteAction {
-    /// Listen for your tunnel for as long as this runs.
+    /// Serve brain to web chat apps for as long as this runs. Reading only unless --writes.
     On {
         /// The public https address your own tunnel serves (host name only, port 443).
         #[arg(long, conflicts_with = "tailscale")]
@@ -552,6 +552,9 @@ enum RemoteAction {
         /// one the system picks.
         #[arg(long)]
         port: Option<u16>,
+        /// Let a connected app save new notes and correct notes too.
+        #[arg(long)]
+        writes: bool,
         /// Another app's sign-in redirect address to allow beside claude.ai's (repeatable).
         #[arg(long = "allow-redirect")]
         redirects: Vec<String>,
@@ -884,6 +887,7 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
                 title: title.as_deref(),
                 kind: kind.map(Kind::from),
                 corrects: None,
+                apart: false,
             };
             let days = config.review_days();
             let w = capture::write(&vault, &config.me, clock.today(), days, &c)?;
@@ -898,7 +902,8 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             let today = clock.today();
             let idx = reader(dirs, &config, asking)?;
             let days = config.review_days();
-            let (w, _) = capture::correct(&vault, &idx, &config.me, today, days, &target, &text)?;
+            let noted = idx.resolve(&target, today)?;
+            let w = capture::correct(&vault, &config.me, today, days, &noted, &text, false)?;
             println!("{}", terminal(&w.rel));
             usage::count(&dirs.data, today, Event::Correction, Some(Door::Cli));
             Ok(())
@@ -939,13 +944,16 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
                 url,
                 tailscale,
                 port,
+                writes,
                 redirects,
             } => crate::remote::on(
                 dirs,
+                clock,
                 crate::remote::On {
                     url,
                     tailscale,
                     port,
+                    writes,
                     redirects,
                 },
             ),
@@ -2046,7 +2054,13 @@ fn due(
     let by = today.checked_add(within.days())?;
     let index = reader(dirs, &config, asking)?;
     let due = index.due(&config.me, by)?;
-    let open = open::notes(&index, &Vault::open(&config.vault)?, &config.me, today)?;
+    let open = open::notes(
+        &index,
+        &Vault::open(&config.vault)?,
+        &config.me,
+        today,
+        false,
+    )?;
     let lost = index.lost_told(clock.now())?;
     let shown = open.notes.iter().take(open::SHOWN);
     let more = open.notes.len().saturating_sub(open::SHOWN);

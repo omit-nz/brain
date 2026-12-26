@@ -250,7 +250,7 @@ impl App {
             name: c.name.clone(),
             redirect: redirect.to_string(),
             state: q.get("state").cloned(),
-            challenge: get("code_challenge").to_string(),
+            challenge: challenge.to_string(),
             resource: (!resource.is_empty()).then(|| canonical(resource)),
         })
     }
@@ -286,9 +286,14 @@ impl App {
         page(
             StatusCode::OK,
             &format!(
-                "<h1>Let {} reach your brain?</h1><p>It signs in for {}. It may search your notes and list what is due. It cannot change anything. Your notes stay on your computer; what it searches for and the notes it is shown go to that app.</p>{wrong}<form method=\"post\" action=\"/authorize\">{hidden}<p><label>Pairing code from <code>brain remote on</code><br><input name=\"pairing_code\" autocomplete=\"off\" autofocus required size=\"12\"></label></p><p><button name=\"answer\" value=\"allow\">Allow</button> <button name=\"answer\" value=\"deny\" formnovalidate>Deny</button></p></form>",
+                "<h1>Let {} reach your brain?</h1><p>It signs in for {}. It may {}. Your notes stay on your computer; what it searches for and the notes it is shown go to that app.</p>{wrong}<form method=\"post\" action=\"/authorize\">{hidden}<p><label>Pairing code from <code>brain remote on</code><br><input name=\"pairing_code\" autocomplete=\"off\" autofocus required size=\"12\"></label></p><p><button name=\"answer\" value=\"allow\">Allow</button> <button name=\"answer\" value=\"deny\" formnovalidate>Deny</button></p></form>",
                 escape_html(&asked.name),
                 escape_html(&to),
+                if self.writes {
+                    "search your notes, list what is due, save new notes and correct them"
+                } else {
+                    "search your notes and list what is due. It cannot change anything"
+                },
             ),
             &self.redirects,
         )
@@ -448,10 +453,13 @@ mod tests {
 
     use base64::Engine as _;
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use brain_platform::clock::SystemClock;
+    use brain_platform::dirs::Dirs;
     use sha2::{Digest as _, Sha256};
 
     use super::super::auth::{Auth, Time};
     use super::*;
+    use crate::mcp;
     use crate::remote::CLAUDE_CALLBACK;
 
     #[test]
@@ -478,18 +486,36 @@ mod tests {
         );
     }
 
-    /// The page is written from what `asked` read, so a registration that takes the app's place
-    /// between the two cannot break it.
-    #[test]
-    fn a_page_for_an_app_pushed_out_since_it_was_checked_is_still_written() {
+    /// The folder comes back too: `App` holds paths into it.
+    fn app() -> (App, tempfile::TempDir) {
+        let home = tempfile::tempdir().unwrap();
+        let dirs = Dirs {
+            config: home.path().join("config"),
+            data: home.path().join("data"),
+            models: home.path().join("models"),
+            bin: home.path().join("bin"),
+        };
+        crate::usage::make(&dirs.data);
+        let clock = Box::new(SystemClock);
+        let mcp = mcp::Remote::new(&dirs, clock, false, Vec::new(), Vec::new()).unwrap();
         let app = App {
             base: "https://brain.example".into(),
             resource: "https://brain.example/mcp".into(),
             hosts: Vec::new(),
             origins: Vec::new(),
             redirects: vec![CLAUDE_CALLBACK.into()],
+            writes: false,
             auth: Mutex::new(Auth::new(Time::now())),
+            mcp,
         };
+        (app, home)
+    }
+
+    /// The page is written from what `asked` read, so a registration that takes the app's place
+    /// between the two cannot break it.
+    #[test]
+    fn a_page_for_an_app_pushed_out_since_it_was_checked_is_still_written() {
+        let (app, _home) = app();
         let id = (app.auth())
             .register("Claude".into(), app.redirects.clone(), Instant::now())
             .unwrap();
@@ -512,14 +538,7 @@ mod tests {
     /// not as bad metadata.
     #[test]
     fn a_registration_past_a_full_table_of_signed_in_apps_is_unavailable() {
-        let app = App {
-            base: "https://brain.example".into(),
-            resource: "https://brain.example/mcp".into(),
-            hosts: Vec::new(),
-            origins: Vec::new(),
-            redirects: vec![CLAUDE_CALLBACK.into()],
-            auth: Mutex::new(Auth::new(Time::now())),
-        };
+        let (app, _home) = app();
         let body = json!({"redirect_uris": [CLAUDE_CALLBACK]}).to_string();
         let verifier = "v".repeat(43);
         let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));

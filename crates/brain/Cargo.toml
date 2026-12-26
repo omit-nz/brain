@@ -52,7 +52,8 @@ notify.workspace = true
 notify-debouncer-full.workspace = true
 regex.workspace = true
 reqwest.workspace = true
-rmcp.workspace = true
+# The streamable HTTP server is the remote connector's (`brain remote`).
+rmcp = { workspace = true, features = ["transport-streamable-http-server"] }
 rusqlite.workspace = true
 rustls.workspace = true
 schemars.workspace = true

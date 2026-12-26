@@ -1016,3 +1016,111 @@ fn judge(q: &Query<'_>) -> Option<&'static dyn brain_index::rerank::Reranker> {
             as &dyn brain_index::rerank::Reranker
     })
 }
+
+/// What `leave_out` judged is what every read after it sees, whatever a pass writes meanwhile: a
+/// tagged note saved, or a tag added, while an app's search runs is not sent.
+#[test]
+fn a_pass_during_a_call_changes_nothing_a_left_out_index_reads() {
+    let f = Fixture::new();
+    f.put("feed.md", "the quince is fed on Fridays\n");
+    let mut writer = f.index();
+    f.pass(&mut writer);
+    let reader = f.index();
+    let today = jiff::civil::date(2026, 11, 28);
+    reader.leave_out(today, |_, _| false).unwrap();
+    f.put("feed.md", "the quince is fed on zeppelin days #no-ai\n");
+    f.put("new.md", "the quince code #no-ai\n");
+    f.pass(&mut writer);
+    let hits = reader.search(&query("quince"), None, None).unwrap().hits;
+    assert_eq!(paths(&hits), ["feed.md"]);
+    assert!(hits[0].snippet.contains("Fridays"), "{}", hits[0].snippet);
+}
+
+/// A pass that drops a note empties the log of its words, which a snapshot held meanwhile stops.
+/// The last to let go of one empties it, and none waits for another.
+#[test]
+fn the_words_a_pass_dropped_leave_the_log_once_the_last_snapshot_is_gone() {
+    let f = Fixture::new();
+    f.put("feed.md", "the quince is fed on Fridays\n");
+    f.put("gone.md", "the zeppelin code\n");
+    let mut writer = f.index();
+    f.pass(&mut writer);
+    let logged = || {
+        [f.db(), f.store_db()].map(|db| {
+            let mut wal = db.into_os_string();
+            wal.push("-wal");
+            std::fs::metadata(wal).map_or(0, |m| m.len())
+        })
+    };
+    // An index that held no snapshot leaves the log to SQLite.
+    drop(f.index());
+    assert_ne!(logged()[0], 0);
+    let today = jiff::civil::date(2026, 11, 28);
+    let readers = [f.index(), f.index()];
+    for reader in &readers {
+        reader.leave_out(today, |_, _| false).unwrap();
+        reader.search(&query("quince"), None, None).unwrap();
+    }
+    std::fs::remove_file(f.vault().root.join("gone.md")).unwrap();
+    f.pass(&mut writer);
+    assert_ne!(logged()[0], 0, "held by the snapshots");
+    let [first, last] = readers;
+    let let_go = std::time::Instant::now();
+    drop(first);
+    // Well under the five seconds a connection waits for a busy one.
+    assert!(let_go.elapsed() < std::time::Duration::from_secs(4));
+    drop(last);
+    assert_eq!(logged(), [0, 0]);
+}
+
+/// A history that branches is shadowed whole: from what a left out note corrects, up to what else
+/// replaces that, and down again to what that replaces.
+#[test]
+fn every_branch_of_a_left_out_history_is_shadowed() {
+    let f = Fixture::new();
+    f.put("feed.md", "Fed on Fridays.\n");
+    f.put("water.md", "Watered on Mondays.\n");
+    f.put(
+        "hidden.md",
+        "---\ncorrects: feed.md\n---\nFed on Sundays.\n",
+    );
+    f.put(
+        "both.md",
+        "---\nsupersedes: \"[[feed]]\"\ncorrects: water.md\n---\nAs of June.\n",
+    );
+    f.put("alone.md", "The hose is green.\n");
+    let mut writer = f.index();
+    f.pass(&mut writer);
+    let reader = f.index();
+    let today = jiff::civil::date(2026, 11, 28);
+    reader
+        .leave_out(today, |path, _| path == "hidden.md")
+        .unwrap();
+    for shadowed in ["feed.md", "both.md", "water.md"] {
+        assert!(reader.shadows_left_out(shadowed), "{shadowed}");
+    }
+    assert!(!reader.shadows_left_out("alone.md"));
+}
+
+/// What a call reads of the store is as it was when the notes were judged, whatever a pass wrote
+/// while they were.
+#[test]
+fn a_pass_during_the_judging_changes_nothing_the_call_reads_of_the_store() {
+    let f = Fixture::new();
+    let note = |review: &str| format!("---\nowner: riley\nreview: {review}\n---\nFed.\n");
+    f.put("feed.md", &note("2026-01-01"));
+    let mut writer = f.index();
+    f.pass(&mut writer);
+    let writer = std::cell::RefCell::new(writer);
+    let reader = f.index();
+    let today = jiff::civil::date(2026, 11, 28);
+    reader
+        .leave_out(today, |_, _| {
+            f.put("feed.md", &note("2027-01-01"));
+            f.pass(&mut writer.borrow_mut());
+            false
+        })
+        .unwrap();
+    let due = reader.due("riley", today).unwrap();
+    assert_eq!(due.len(), 1, "{due:?}");
+}

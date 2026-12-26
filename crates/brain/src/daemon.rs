@@ -345,6 +345,7 @@ fn deaf_watch() -> bool {
 
 /// The index, for the holder of `writer.lock`: the store and the index are made, or upgraded from
 /// an older release's, before it opens.
+#[deny(clippy::print_stderr)]
 pub fn writer_index(dirs: &Dirs, vault: &Vault, now: jiff::Timestamp) -> anyhow::Result<Index> {
     let namespace = |migrations, carry_on_rebuild| brain_index::upgrade::ExtraFold {
         migrations,
@@ -362,10 +363,10 @@ pub fn writer_index(dirs: &Dirs, vault: &Vault, now: jiff::Timestamp) -> anyhow:
             Some(verdicts),
         )],
     )? {
-        eprintln!(
+        crate::out::on_terminal(&format!(
             "brain upgraded its record of your notes: {} notes, {} ids kept, {} vectors kept",
             u.records, u.ids_kept, u.vectors_kept
-        );
+        ));
     }
     Index::open(&dirs.data)
 }

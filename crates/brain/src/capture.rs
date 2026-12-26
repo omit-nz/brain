@@ -1,6 +1,7 @@
 //! New notes: a capture lands in the inbox and a correction is a note that names the note it
 //! corrects, under that note's title and kind. The CLI and the MCP server both write through here.
 
+use std::fmt;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -24,7 +25,23 @@ pub struct Capture<'a> {
     pub kind: Option<Kind>,
     /// The id, or the path, of the note this one corrects.
     pub corrects: Option<&'a str>,
+    /// Whether the file's name ends in part of its id. A remote app reads the name back, as the
+    /// title or in a correction, so it must not count the notes already there.
+    pub apart: bool,
 }
+
+/// A refusal in brain's own words, which names nothing on this computer, so an app elsewhere is
+/// told it as it is.
+#[derive(Debug)]
+pub struct Said(pub String);
+
+impl fmt::Display for Said {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Said {}
 
 /// Lowercase words of `text` joined by `-`, at most 60 characters.
 pub(crate) fn slug(text: &str) -> String {
@@ -51,11 +68,13 @@ pub struct Written {
     pub title: String,
     /// The title and body as the index will read them.
     pub indexed: (String, String),
+    /// The file as it was written.
+    pub written: String,
 }
 
 /// Writes `c` as a new inbox note owned by `me`. Its name is the slug of its title (or text),
-/// then `-1`, `-2` and on, taking the first name no file holds, so two captures at one moment
-/// never overwrite each other.
+/// with part of its id when `c.apart`, then `-1`, `-2` and on, taking the first name no file
+/// holds, so two captures at one moment never overwrite each other.
 pub fn write(
     vault: &Vault,
     me: &str,
@@ -82,7 +101,7 @@ pub fn write(
     }
     for (key, value) in fields {
         fm.set(key, &value)
-            .map_err(|_| anyhow::anyhow!("{key} cannot hold a line break"))?;
+            .map_err(|_| Said(format!("{key} cannot hold a line break")))?;
     }
     let body = format!("{}\n", c.text.trim_end());
     let note = Split {
@@ -98,10 +117,14 @@ pub fn write(
     );
     // A correction shares its target's title, so its file says which of the two it is.
     let named = c.title.unwrap_or(c.text);
-    let base = match c.corrects {
+    let mut base = match c.corrects {
         Some(_) => slug(&format!("correction {named}")),
         None => slug(named),
     };
+    if c.apart {
+        // The last 32 bits of a v7 id are random.
+        base = format!("{base}-{}", &id.simple().to_string()[24..]);
+    }
     let inbox = &vault.layout.inbox;
     for n in 0.. {
         let name = match n {
@@ -117,6 +140,7 @@ pub fn write(
                     rel: rel_key(&rel),
                     id,
                     title: c.title.unwrap_or_default().to_string(),
+                    written: note,
                 });
             }
             Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
@@ -126,18 +150,17 @@ pub fn write(
     unreachable!("a name is always free")
 }
 
-/// Writes a note correcting the indexed note `target` names (`Index::resolve`) with `text`;
-/// the target itself is never edited.
+/// Writes a note correcting `noted`, as `Index::resolve` gave it, with `text`; the target itself
+/// is never edited. `apart` is `Capture::apart`.
 pub fn correct(
     vault: &Vault,
-    index: &Index,
     me: &str,
     today: Date,
     days: i64,
-    target: &str,
+    noted: &Noted,
     text: &str,
-) -> anyhow::Result<(Written, Noted)> {
-    let noted = index.resolve(target, today)?;
+    apart: bool,
+) -> anyhow::Result<Written> {
     let stem = Path::new(&noted.path)
         .file_stem()
         .map(|s| s.to_string_lossy().to_string())
@@ -146,7 +169,7 @@ pub fn correct(
         .frontmatter_id
         .map_or_else(|| noted.path.clone(), |u| u.to_string());
     let title = noted.title.trim_start_matches(CORRECTION_LABEL);
-    let written = write(
+    write(
         vault,
         me,
         today,
@@ -156,9 +179,9 @@ pub fn correct(
             title: Some(title),
             kind: Some(noted.kind),
             corrects: Some(&corrects),
+            apart,
         },
-    )?;
-    Ok((written, noted))
+    )
 }
 
 /// Records the person's word that the indexed note `target` names still holds:

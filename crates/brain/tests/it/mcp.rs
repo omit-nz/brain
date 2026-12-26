@@ -2549,7 +2549,7 @@ const ANSWERED: &str = "The celadon glaze is kept on the top shelf of the kiln s
 
 /// A home set up over `notes`, with sessions switched on and one session read for each of
 /// `said`: its file name, its folder, the question and the answer.
-fn with_sessions(notes: &[(&str, &str)], said: &[(&str, &str, &str, &str)]) -> Home {
+pub(crate) fn with_sessions(notes: &[(&str, &str)], said: &[(&str, &str, &str, &str)]) -> Home {
     let h = indexed(notes);
     h.run(&["transcripts", "on"]);
     // The file is named apart from the id, which may hold what no file name can.
@@ -3357,7 +3357,7 @@ exit 0
 /// Puts the stand-in in place of the installed brain the way an update does, renamed over it
 /// whole, with its folder and flags written into it so each version keeps its own.
 #[cfg(unix)]
-fn install_stand_in(bin: &Path, state: &Path, flags: &[(&str, &str)]) {
+pub(crate) fn install_stand_in(bin: &Path, state: &Path, flags: &[(&str, &str)]) {
     use std::os::unix::fs::PermissionsExt;
     fs::create_dir_all(state).unwrap();
     let mut script = format!("#!/bin/sh\nSTAND_IN_DIR='{}'\n", state.display());

@@ -204,9 +204,10 @@ fn only(found: &[usize]) -> Option<usize> {
     }
 }
 
-/// Every declaration in `notes`, as the declaring note's place and the place of the one it names,
-/// and whether it is a correction.
-fn declarations(notes: &[Named]) -> HashMap<(usize, usize), bool> {
+/// Each name a note in `notes` declares: the declaring note's place, the places of the notes that
+/// answer to the name, and whether it is a correction. A note's correction comes before what it
+/// supersedes.
+fn answered(notes: &[Named]) -> Vec<(usize, Vec<usize>, bool)> {
     let mut exact: HashMap<String, Vec<usize>> = HashMap::new();
     let mut files: HashMap<String, Vec<usize>> = HashMap::new();
     for (i, n) in notes.iter().enumerate() {
@@ -219,29 +220,37 @@ fn declarations(notes: &[Named]) -> HashMap<(usize, usize), bool> {
             files.entry(name).or_default().push(i);
         }
     }
-    let id_or_path = |name: &str| only(exact.get(&fold(name))?);
+    let answer = |found: Option<&Vec<usize>>| found.cloned().unwrap_or_default();
     // An id or a path first: a note at the vault root has its file name as its path.
     let named = |name: &str| {
         let key = fold(name);
-        only(exact.get(&key).or_else(|| files.get(&key))?)
+        answer(exact.get(&key).or_else(|| files.get(&key)))
     };
-    let superseded = |written: &str| written_names(written).find_map(named);
-    let mut declared: HashMap<(usize, usize), bool> = HashMap::new();
+    let mut names = Vec::new();
     for (over, n) in notes.iter().enumerate() {
-        // A correction is by construction the later note, whatever the two dates say.
-        if let Some(target) = n.corrects.as_deref().and_then(id_or_path) {
-            declared.insert((over, target), true);
+        if let Some(name) = n.corrects.as_deref() {
+            names.push((over, answer(exact.get(&fold(name))), true));
         }
-        for target in n
-            .supersedes
-            .iter()
-            .flat_map(|s| s.lines())
-            .filter_map(superseded)
-        {
-            let earlier = matches!((n.said, notes[target].said), (Some(a), Some(b)) if a < b);
-            if !earlier {
-                declared.entry((over, target)).or_insert(false);
-            }
+        for written in n.supersedes.iter().flat_map(|s| s.lines()) {
+            let found = written_names(written).map(named).find(|f| !f.is_empty());
+            names.push((over, found.unwrap_or_default(), false));
+        }
+    }
+    names
+}
+
+/// Every declaration in `notes` that one note answers to, as the declaring note's place and the
+/// place of the one it names, and whether it is a correction.
+fn declarations(notes: &[Named]) -> HashMap<(usize, usize), bool> {
+    let mut declared: HashMap<(usize, usize), bool> = HashMap::new();
+    for (over, found, correction) in answered(notes) {
+        let Some(target) = only(&found) else {
+            continue;
+        };
+        // A correction is by construction the later note, whatever the two dates say.
+        let dates = (notes[over].said, notes[target].said);
+        if correction || !matches!(dates, (Some(a), Some(b)) if a < b) {
+            declared.entry((over, target)).or_insert(correction);
         }
     }
     declared
@@ -273,6 +282,46 @@ pub(crate) fn overtakers(notes: &[Named]) -> HashMap<&str, &str> {
         .into_iter()
         .map(|(target, over)| (notes[target].path.as_str(), notes[over].path.as_str()))
         .collect()
+}
+
+/// What goes with the notes at `kept` for a reader who is to know nothing of them. First, every
+/// note that declares one, directly or through others, by a name it answers to among others and
+/// whatever the dates say, and every note declaring a name no note answers to, since it may mean
+/// one of them. Second, every note that shares a history with any of those: what one of them
+/// replaces, whatever else replaces that, and so on to the end of every branch.
+pub(crate) fn kept_with<'a>(
+    notes: &'a [Named],
+    kept: &HashSet<String>,
+) -> (HashSet<&'a str>, HashSet<&'a str>) {
+    let names = answered(notes);
+    // From each declaring note to every note it may mean.
+    let declared: Vec<(usize, usize)> = (names.iter())
+        .flat_map(|(over, found, _)| found.iter().map(|&target| (*over, target)))
+        .collect();
+    // `set` and all it leads to over `steps`.
+    let grown = |mut set: HashSet<usize>, steps: &[(usize, usize)]| loop {
+        let more: Vec<usize> = (steps.iter())
+            .filter(|(from, to)| set.contains(from) && !set.contains(to))
+            .map(|&(_, to)| to)
+            .collect();
+        if more.is_empty() {
+            return set;
+        }
+        set.extend(more);
+    };
+    let up: Vec<(usize, usize)> = declared.iter().map(|&(over, to)| (to, over)).collect();
+    let unnamed = (names.iter())
+        .filter(|(_, found, _)| found.is_empty())
+        .map(|&(over, ..)| over);
+    let marked = (0..notes.len())
+        .filter(|&i| kept.contains(&notes[i].path))
+        .chain(unnamed)
+        .collect();
+    let held = grown(marked, &up);
+    // A history is everything joined to it, by either end, however it branches.
+    let shared = grown(held.clone(), &[declared.as_slice(), &up].concat());
+    let paths = |set: HashSet<usize>| set.into_iter().map(|i| notes[i].path.as_str()).collect();
+    (paths(held), paths(shared))
 }
 
 /// The notes of `paths` that stand now. One that declares another, directly or through notes of

@@ -1,6 +1,9 @@
 //! Slips: an ask its addressee was never shown. brain finds them itself from the rooms and each
 //! reader's seen set, so no session has to remember to check that an ask reached anyone.
 
+// Reached from the MCP server, whose standard error may have no reader left.
+#![deny(clippy::print_stderr)]
+
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -113,7 +116,7 @@ pub fn due(
                     let at = (r.to_string(), reading.reader.clone());
                     let seen = seen.entry(at).or_insert_with(|| {
                         room::seen_by(data, r, &reading.reader)
-                            .map_err(|e| eprintln!("unread asks: {e:#}"))
+                            .map_err(|e| crate::out::on_terminal(&format!("unread asks: {e:#}")))
                             .ok()
                     });
                     match seen {
@@ -201,7 +204,7 @@ pub(crate) fn keep_asked(data: &Path, asked: impl Iterator<Item = ((String, Stri
     }
     // Nothing is dropped here: only the tick forgets.
     if let Err(e) = Activity::open(data).and_then(|a| a.keep_shown(&asked, Timestamp::MIN)) {
-        eprintln!("unread asks: what was shown is not kept: {e:#}");
+        crate::out::on_terminal(&format!("unread asks: what was shown is not kept: {e:#}"));
     }
 }
 
@@ -209,7 +212,7 @@ pub(crate) fn keep_asked(data: &Path, asked: impl Iterator<Item = ((String, Stri
 /// costs its own asks, never every slip.
 fn posts_in(vault: &Vault, room: &str, from: Timestamp) -> Option<Vec<room::Post>> {
     room::posts_since(vault, room, from)
-        .map_err(|e| eprintln!("unread asks: {e:#}"))
+        .map_err(|e| crate::out::on_terminal(&format!("unread asks: {e:#}")))
         .ok()
 }
 
@@ -222,7 +225,7 @@ pub fn tick(data: &Path, vault: &Vault, config: &Config, now: Timestamp) -> anyh
     let since = activity.slips_since(now)?;
     // Pruning only keeps the stamps few: one that cannot go costs the tick nothing.
     if let Err(e) = asks::prune(vault, data, now - WINDOW) {
-        eprintln!("unread asks: stamps not pruned: {e:#}");
+        crate::out::on_terminal(&format!("unread asks: stamps not pruned: {e:#}"));
     }
     // Every stamp read once a tick, however many asks look and slips post.
     let readers = asks::Readers::load(vault, data)?;
@@ -266,7 +269,7 @@ pub fn tick(data: &Path, vault: &Vault, config: &Config, now: Timestamp) -> anyh
                 activity.mark_slip_posted(slip.id, now)?;
                 posted += usize::from(wrote);
             }
-            Err(e) => eprintln!("unread ask {} not posted: {e:#}", slip.id),
+            Err(e) => crate::out::on_terminal(&format!("unread ask {} not posted: {e:#}", slip.id)),
         }
     }
     Ok(posted)
@@ -456,7 +459,7 @@ pub fn cases(
             continue;
         };
         if let Some(Err(e)) = asked_in.iter().find(|p| p.rel == s.rel).map(|p| &p.read) {
-            eprintln!("unread asks: {}: {e}", s.rel);
+            crate::out::on_terminal(&format!("unread asks: {}: {e}", s.rel));
             continue;
         }
         // Every post from the ask to the slip, in any room.

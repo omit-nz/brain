@@ -120,7 +120,9 @@ fn a_correction_keeps_the_title_and_kind_of_what_it_corrects() {
         for line in [title, kind] {
             assert!(note.contains(line), "{line} missing:\n{note}");
         }
-        assert!(rel.starts_with("0-inbox/correction-"), "{rel}");
+        // The person's own are named by their title, with nothing of their id.
+        let slug = title.trim_start_matches("title: ").trim().to_lowercase();
+        assert_eq!(rel.trim(), format!("0-inbox/correction-{slug}.md"));
     }
 }
 

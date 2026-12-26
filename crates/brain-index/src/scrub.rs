@@ -126,7 +126,7 @@ pub fn in_every_target(
                 let warning = format!(
                     "brain: could not scrub unreadable archived file {shown}; delete it once you no longer need it"
                 );
-                eprintln!("{warning}");
+                say!("{warning}");
                 outcome.skipped_unreadable += 1;
                 outcome.warnings.push(warning);
             }

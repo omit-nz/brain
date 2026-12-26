@@ -282,44 +282,38 @@ impl Index {
                     }
                     out.skipped.push((key, why));
                 }
-                // W3. Working memory is where brain's copies of an assistant's memory land; one
-                // holding a secret is never searched, and the words confirmed in it go.
-                Ok(raw)
-                    if vault.layout.is_memory(&rel)
-                        && (brain_note::holds_secret(&raw) || brain_note::is_withheld(&raw)) =>
-                {
-                    if let Some(i) = at {
-                        untouched.insert(i);
-                        unsearched.push(records[i].id);
-                        unworded.push(records[i].id);
+                Ok(raw) => match vault.never_searched(&rel, &raw) {
+                    Some(why) => {
+                        if let Some(i) = at {
+                            untouched.insert(i);
+                            unsearched.push(records[i].id);
+                            // W3. Working memory is where brain's copies of an assistant's memory
+                            // land; one holding a secret is never searched, and the words
+                            // confirmed in it go.
+                            if why == Skip::Credential {
+                                unworded.push(records[i].id);
+                            }
+                        }
+                        out.skipped.push((key, why));
                     }
-                    out.skipped.push((key, Skip::Credential));
-                }
-                // A room copy is its original's words again, in another room.
-                Ok(raw) if brain_note::is_room_copy(&rel, &raw) => {
-                    if let Some(i) = at {
-                        untouched.insert(i);
-                        unsearched.push(records[i].id);
+                    // W5.
+                    None => {
+                        let note = Note::parse(&rel, &raw, place);
+                        seen.push(Seen {
+                            path: key,
+                            file_hash: note.hash,
+                            size: size as u64,
+                            file: file_id(&path).ok().flatten(),
+                            frontmatter_id: note.id,
+                        });
+                        found.push(Found::Read {
+                            note: Box::new(note),
+                            place,
+                            size,
+                            mtime_ns,
+                        });
                     }
-                    out.skipped.push((key, Skip::RoomCopy));
-                }
-                // W5.
-                Ok(raw) => {
-                    let note = Note::parse(&rel, &raw, place);
-                    seen.push(Seen {
-                        path: key,
-                        file_hash: note.hash,
-                        size: size as u64,
-                        file: file_id(&path).ok().flatten(),
-                        frontmatter_id: note.id,
-                    });
-                    found.push(Found::Read {
-                        note: Box::new(note),
-                        place,
-                        size,
-                        mtime_ns,
-                    });
-                }
+                },
             }
         }
 
@@ -490,7 +484,7 @@ impl Index {
             if !scrubbed.is_empty()
                 && let Err(e) = crate::scrub::confirmed_words(&self.data, &scrubbed)
             {
-                eprintln!("brain: could not finish scrubbing daily copies: {e:#}");
+                say!("brain: could not finish scrubbing daily copies: {e:#}");
             }
         }
 
