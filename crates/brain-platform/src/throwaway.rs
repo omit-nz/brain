@@ -38,6 +38,7 @@ pub fn check() -> anyhow::Result<()> {
         );
         return Ok(());
     };
+    // On macOS and Linux only: Windows gives none, so there this one check does nothing.
     let own = crate::service::user_database_home().and_then(|home| home.canonicalize().ok());
     let temp = Path::new(&temp)
         .canonicalize()

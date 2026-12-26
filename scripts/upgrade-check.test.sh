@@ -73,6 +73,11 @@ LL_MODELS_DIR="$work/nowhere" expect 0 "a models folder that is not there yet is
 # shellcheck disable=SC2016
 candidate no_lib '[ "${ORT_DYLIB_PATH:-}" = "$NEEDS_ORT" ] || exit 1; echo "1 embedded, 0 failed, 0 pending"' true "$kept"
 ORT_DYLIB_PATH="$work/a runtime" NEEDS_ORT="$work/a runtime" expect 0 "the runtime the caller names reaches both brains" no_lib
+# macOS's mktemp puts a folder it is given no template for beside TMPDIR and not in it.
+mkdir "$work/bin" "$work/tmp"
+printf '#!/bin/sh\n[ "$*" != -d ] || set -- -d "%s/beside.XXXXXX"\nexec "%s" "$@"\n' "$work" "$(command -v mktemp)" >"$work/bin/mktemp"
+chmod +x "$work/bin/mktemp"
+PATH="$work/bin:$PATH" TMPDIR="$work/tmp" expect 0 "a caller's own TMPDIR is where the check runs" good
 
 [ "$failures" = 0 ] && echo "upgrade-check.test.sh: ok"
 exit "$failures"

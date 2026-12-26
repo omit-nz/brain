@@ -744,8 +744,14 @@ fn accept(idx: &Index, vault: &Vault, folder: &str) -> anyhow::Result<()> {
 /// test that loads a model would write there.
 #[test]
 fn a_model_a_test_loads_is_kept_out_of_the_home_folder() {
-    let real = |dir: &Path| dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
-    let theirs = real(&std::env::home_dir().unwrap()).join(".learning-loop");
+    // Links followed in the part that is there, for a folder that is not made yet.
+    let real = |dir: &Path| {
+        let there = |p: &Path| Some(p.canonicalize().ok()?.join(dir.strip_prefix(p).ok()?));
+        dir.ancestors()
+            .find_map(there)
+            .unwrap_or_else(|| dir.to_path_buf())
+    };
+    let theirs = real(&std::env::home_dir().unwrap().join(".learning-loop"));
     for name in ["LL_MODELS_DIR", "LL_ORT_DIR"] {
         let dir = std::env::var_os(name).filter(|dir| !dir.is_empty());
         let dir = PathBuf::from(dir.unwrap_or_else(|| {

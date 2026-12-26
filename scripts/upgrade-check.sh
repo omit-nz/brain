@@ -7,7 +7,7 @@ set -euo pipefail
 
 old=${1:?usage: upgrade-check.sh <released brain> <candidate brain>}
 new=${2:?usage: upgrade-check.sh <released brain> <candidate brain>}
-work=$(mktemp -d)
+work=$(mktemp -d "${TMPDIR:-/tmp}/brain-upgrade.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/brain/config" "$work/vault"
 printf 'vault = "%s"\nme = "ci"\n' "$work/vault" >"$work/brain/config/config.toml"

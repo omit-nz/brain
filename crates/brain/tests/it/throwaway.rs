@@ -144,6 +144,7 @@ fn a_throwaway_run_passes() {
 /// The temporary folder cannot be widened to hold the person's own: not by the root of a disk, nor
 /// by their home folder or one that holds it, nor by a folder that is not there. So no test runs in
 /// the account's own home folder, the only one from which brain may change the daemon.
+/// Whose home it is, brain can ask on macOS and Linux only.
 #[test]
 fn a_folder_that_holds_the_accounts_home_is_no_temporary_folder() {
     let user = tempfile::tempdir().unwrap();
@@ -155,16 +156,20 @@ fn a_folder_that_holds_the_accounts_home_is_no_temporary_folder() {
             .unwrap()
     };
     let root = user.path().ancestors().last().unwrap();
-    let account = brain_platform::service::account_home().unwrap();
-    let gone = user.path().join("gone");
-    let above = account.parent().unwrap_or(root);
-    for temp in [root, above, &account, &gone] {
-        // A home folder in each, so only the folder's own fault refuses it.
-        for home in [user.path(), &account.join("throwaway")] {
-            refused(&version(temp, home), MARK);
-        }
+    for temp in [root, &user.path().join("gone")] {
+        refused(&version(temp, user.path()), MARK);
     }
-    refused(&version(&std::env::temp_dir(), &account), "set HOME");
+    #[cfg(unix)]
+    {
+        let account = brain_platform::service::account_home().unwrap();
+        for temp in [account.parent().unwrap_or(root), &account] {
+            // A home folder in each, so only the folder's own fault refuses it.
+            for home in [user.path(), &account.join("throwaway")] {
+                refused(&version(temp, home), MARK);
+            }
+        }
+        refused(&version(&std::env::temp_dir(), &account), "set HOME");
+    }
 }
 
 #[test]

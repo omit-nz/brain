@@ -9,5 +9,5 @@ Rules a test cannot hold. What a test can hold lives in `crates/brain-repo-rules
 ## Working here
 
 - `scripts/test.sh` runs the tests of the checkout it is in.
-- Nothing run here starts brain in your own home folder. A test starts it with `confined` (`crates/brain/tests/it/main.rs`), a live check through `scripts/throwaway.py`, and each refuses unless brain's home, store and client config are inside the system's temporary folder, and says what to set.
+- No test and no live check starts brain in your own home folder. A test starts it with `confined` (`crates/brain/tests/it/main.rs`), a live check through `scripts/throwaway.py`, and each refuses unless brain's home, store and client config are inside the system's temporary folder, and says what to set.
 - `git config core.hooksPath .githooks`, once in a clone, checks format and lint before a commit.
