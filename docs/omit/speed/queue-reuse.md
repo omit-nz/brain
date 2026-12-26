@@ -10,7 +10,7 @@ Status: Linux's test runs are now built once and split (`split.md`), and every L
 
 ## The change
 
-main moves to the very commit the queue tested. On a push, each `test` job asks `scripts/queue-proved.sh` whether the queue's own ci run of that commit passed the job of the same name, and logs the answer as `proved=true` or `proved=false`. On Linux the check of that name, `test (ubuntu-24.04)`, only waits for others, so the script asks about the jobs behind it instead: `lint (ubuntu-24.04)`, `linux-build` and each `linux-shard`. The answer is yes only when every one of them ran and passed. `linux-build` asks the same question for itself and the shards.
+main moves to the very commit the queue tested. On a push, each `test` job asks `scripts/queue-proved.sh` whether the queue's own ci run of that commit passed the job of the same name, and logs the answer as `proved=true` or `proved=false`. On Linux the check of that name, `test (ubuntu-24.04)`, only waits for others, so the script asks about the jobs behind it instead: `lint (ubuntu-24.04)`, `linux-build` and each `linux-shard`. The answer is yes only when every one of them ran and passed. `test (macos-15)` only waits too, since `mac-second-try.md`, so there the script asks about `mac-first` and `mac-second`: every one that had a runner must have passed, and one must have. `linux-build` asks the same question for itself and the shards.
 
 If it passed, the push leaves out the two nextest runs, the screen tests, the doc tests, the dropped-asks proof and the Windows runtime check. ONNX Runtime, which only the nextest runs and the Windows runtime check read, is not fetched either (the Linux entry never fetches it), and cargo-nextest is not installed when the compile cache is an exact hit too.
 

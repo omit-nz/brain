@@ -12,6 +12,13 @@ set -eu
 repo=repos/$GITHUB_REPOSITORY
 ci=$repo/actions/workflows/ci.yml/runs
 
+# How many Mac jobs a run has still to go. A run whose mac-first never got a runner asks for a Mac again in
+# mac-second, which is not listed until mac-missed has looked.
+# shellcheck disable=SC2016  # the filter's own name, not the shell's
+to_go='([.jobs[] | select(.name == "mac-second")] == []) as $unasked
+  | [.jobs[] | select((.status != "completed" and any(.labels[]; startswith("macos")))
+      or ($unasked and .name == "mac-first" and .conclusion != "success" and .conclusion != "skipped" and (.runner_name // "") == ""))] | length'
+
 # Prints a run that comes before any rerun, if there is one: a run with a Mac job still to go. A job is
 # listed only once what it needs is done, and a run just asked for or just rerun lists none, or only its
 # last attempt's. So a pending, requested or queued ci run and a live release count without their jobs,
@@ -29,8 +36,7 @@ holder() {
       -q '.workflow_runs[] | if .event == "merge_group" or .path == ".github/workflows/release.yml" then "first:\(.id)" else .id end') || return 1
     for other in $live; do
       case $other in first:*) echo "${other#first:}"; return 0 ;; esac
-      macs=$(gh api "$repo/actions/runs/$other/jobs?per_page=100" \
-        -q '[.jobs[] | select(.status != "completed" and any(.labels[]; startswith("macos")))] | length') || return 1
+      macs=$(gh api "$repo/actions/runs/$other/jobs?per_page=100" -q "$to_go") || return 1
       [ "$macs" = 0 ] || { echo "$other"; return 0; }
     done
   done
@@ -47,11 +53,16 @@ lost_job() {
 }
 
 # The jobs that did not end well, each as its attempt and its id, or "ran" if it had a runner. The Linux
-# pkg is left out: it only reports how the test matrix ended, and is rerun with it. So is the check that
-# waits for the Linux shards, known by its name and its step: on a branch from before them that name is the
-# tests. Neither is left out without a runner: then it is a job that was lost itself.
-unwell='.jobs[] | select(.conclusion != "success" and .conclusion != "skipped" and (.name != "pkg" or (.runner_name // "") == "" or .labels != ["ubuntu-24.04"])
-    and (.name != "test (ubuntu-24.04)" or (.runner_name // "") == "" or ([.steps[]?.name] | index("Every Linux shard passed") | not)))
+# pkg is left out: it only reports how the test jobs ended, and is rerun with them. So are the checks that
+# wait for the Linux shards and for the macOS test, known by their names and their steps: on a branch from
+# before them those names are the tests. None is left out without a runner: then it is a job that was lost
+# itself. A mac-first that got no runner is left out when mac-second passed in the same attempt: nothing is lost.
+# shellcheck disable=SC2016  # the filter's own name, not the shell's
+unwell='[.jobs[] | select(.name == "mac-second" and .conclusion == "success") | .run_attempt] as $made_good
+  | .jobs[] | select(.conclusion != "success" and .conclusion != "skipped" and (.name != "pkg" or (.runner_name // "") == "" or .labels != ["ubuntu-24.04"])
+    and (.name != "test (ubuntu-24.04)" or (.runner_name // "") == "" or ([.steps[]?.name] | index("Every Linux shard passed") | not))
+    and (.name != "test (macos-15)" or (.runner_name // "") == "" or ([.steps[]?.name] | index("The macOS test passed") | not))
+    and (.name != "mac-first" or (.runner_name // "") != "" or (.run_attempt | IN($made_good[]) | not)))
   | "\(.run_attempt) \(if (.runner_name // "") == "" then .id else "ran" end)"'
 
 # 0: there are such jobs, and every one lost its runner. 1: not so. 2: could not be read.

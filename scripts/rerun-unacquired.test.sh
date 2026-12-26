@@ -93,9 +93,13 @@ printf '[{"message":"%s"}]' "$lost" >"$work/said.13"
 printf '[{"message":"%s"}]' "$lost" >"$work/said.16"
 printf '[{"message":"%s"}]' "$lost" >"$work/said.17"
 echo '[]' >"$work/said.18"
+for id in 20 22 26; do printf '[{"message":"%s"}]' "$lost" >"$work/said.$id"; done
 
 # 1, 2, 6, 7, 12, 13, 16 and 17 lost their runner, 3 failed, 4 was cancelled unexplained, 5 ran and quotes the lost words.
 # 18 and 19 carry the waiting check's step: 18 had no runner and was cancelled unexplained, 19 is another job.
+# macOS: 20 is a first test that lost its runner and 27 one that failed, 21 is a second that passed, 22 one that lost
+# its runner, 23 one that failed and 28 one that was skipped, 24 is the check over them, 26 that check when it lost
+# its runner itself, 25 an older branch's macOS tests, which failed.
 job() {
   case $1 in
     1 | 2) echo "{\"id\":$1,\"status\":\"completed\",\"conclusion\":\"cancelled\",\"runner_name\":\"\"}" ;;
@@ -113,6 +117,15 @@ job() {
     16) echo '{"id":16,"status":"completed","name":"test (ubuntu-24.04)","conclusion":"cancelled","runner_name":"","steps":[]}' ;;
     18) echo '{"id":18,"status":"completed","name":"test (ubuntu-24.04)","conclusion":"cancelled","runner_name":"","steps":[{"name":"Every Linux shard passed"}]}' ;;
     19) echo '{"id":19,"status":"completed","name":"another","conclusion":"failure","runner_name":"r","steps":[{"name":"Every Linux shard passed"}]}' ;;
+    20) echo '{"id":20,"status":"completed","name":"mac-first","conclusion":"cancelled","runner_name":"","labels":["macos-15"],"steps":[]}' ;;
+    21) echo '{"id":21,"status":"completed","name":"mac-second","conclusion":"success","runner_name":"r","labels":["macos-15"]}' ;;
+    22) echo '{"id":22,"status":"completed","name":"mac-second","conclusion":"cancelled","runner_name":"","labels":["macos-15"],"steps":[]}' ;;
+    23) echo '{"id":23,"status":"completed","name":"mac-second","conclusion":"failure","runner_name":"r","labels":["macos-15"]}' ;;
+    24) echo '{"id":24,"status":"completed","name":"test (macos-15)","conclusion":"failure","runner_name":"r","labels":["ubuntu-24.04"],"steps":[{"name":"Set up job"},{"name":"The macOS test passed"}]}' ;;
+    25) echo '{"id":25,"status":"completed","name":"test (macos-15)","conclusion":"failure","runner_name":"r","labels":["macos-15"],"steps":[{"name":"Set up job"},{"name":"Toolchain"}]}' ;;
+    26) echo '{"id":26,"status":"completed","name":"test (macos-15)","conclusion":"cancelled","runner_name":"","labels":["ubuntu-24.04"],"steps":[]}' ;;
+    27) echo '{"id":27,"status":"completed","name":"mac-first","conclusion":"failure","runner_name":"r","labels":["macos-15"]}' ;;
+    28) echo '{"id":28,"status":"completed","name":"mac-second","conclusion":"skipped","runner_name":"","labels":[],"steps":[]}' ;;
     17) echo '{"id":17,"status":"completed","name":"test (ubuntu-24.04)","conclusion":"cancelled","runner_name":null,"steps":[]}' ;;
   esac
 }
@@ -244,6 +257,33 @@ jobs 77 1 19
 reruns "another job with a step of that name" none
 jobs 77 1 15
 reruns "an older branch's Linux tests that failed beside a lost job" none
+# test (macos-15) only waits for the two macOS tests. On a branch from before them it is the tests.
+jobs 77 20 22 24 11
+reruns "both macOS tests lost their runners" 77
+jobs 77 20 21
+reruns "a first macOS test that lost its runner, made good by the second" none
+jobs 77 20 21 1
+reruns "a macOS loss made good beside another lost job" 77
+jobs 77 20 23 24 11
+reruns "a second macOS test that failed" none
+jobs 77 27 28 24 11
+reruns "a first macOS test that failed" none
+jobs 77 20 28 24 11
+reruns "a lost macOS test whose second try never came" 77
+jobs 77 24
+reruns "the check over the macOS tests alone" none
+jobs 77 21 26
+reruns "a check over the macOS tests that never got a runner itself" 77
+jobs 77 1 25
+reruns "an older branch's macOS tests that failed beside a lost job" none
+history 77 1:20 1:22 1:24 2:20 2:22 2:24 3:20 3:22 3:24
+jobs 77 20 22 24
+listed "$(ci_run 77 completed failure 3)"
+reruns "two macOS losses in one attempt are one loss, and the third is the last" none
+history 77 1:20 1:21 2:20 2:22 2:24 3:20 3:22 3:24
+reruns "an attempt whose macOS loss was made good spends no rerun" 77
+rm "$work/all.77"
+listed "$(ci_run 77)"
 
 jobs 77 1
 echo o:b >"$work/closed"
@@ -277,6 +317,15 @@ live 90 queued ubuntu-24.04
 reruns "a running run with no Mac job to go" 77
 live 90 completed macos-15
 reruns "a running run whose Mac job is done" 77
+jobs 90 20
+reruns "a running run that lost its Mac and has not asked again yet" none
+jobs 90 20 28
+reruns "a running run whose second macOS test was skipped" 77
+jobs 90 20 21
+reruns "a running run whose second macOS test is done" 77
+jobs 90 27
+reruns "a running run whose first macOS test failed" 77
+live 90 completed macos-15
 listed "$(ci_run 90 pending '' 1 other)" "$(ci_run 77)"
 reruns "a pending ci run, which has no job yet" none
 listed "$(ci_run 77)"

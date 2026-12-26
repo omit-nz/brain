@@ -17,9 +17,13 @@ ci=repos/$repo/actions/workflows/ci.yml/runs
 err=$(mktemp)
 trap 'rm -f "$err"' EXIT
 
-# Whether the run waits for a Mac and holds none.
-waits='[.jobs[] | select(any(.labels[]; ascii_downcase | startswith("macos")))]
-  | any(.status == "queued")
+# Whether the run waits for a Mac and holds none. A run whose mac-first never got a runner asks for one again
+# in mac-second, which is not listed until mac-missed has looked.
+# shellcheck disable=SC2016  # the filter's own name, not the shell's
+waits='([.jobs[] | select(.name == "mac-second")] == []
+    and any(.jobs[]; .name == "mac-first" and .status == "completed" and .conclusion != "skipped" and .conclusion != "success" and (.runner_name // "") == "")) as $again
+  | [.jobs[] | select(any(.labels[]; ascii_downcase | startswith("macos")))]
+  | ($again or any(.status == "queued"))
     and all(.status == "completed" or (.status != "in_progress" and (.runner_name // "") == ""))'
 
 keep() {

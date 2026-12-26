@@ -218,6 +218,20 @@ runs in_progress 1
 jobs 1 "$(job macos-15 queued)"
 check "a run in both lists is cancelled and noted once" 0 "1" "" "" "[1]"
 
+# mac <name> <status> <conclusion> <runner>: one of the two macOS tests.
+mac() { echo "{\"name\":\"$1\",\"status\":\"$2\",\"conclusion\":\"$3\",\"runner_name\":\"$4\",\"labels\":[\"macos-15\"]}"; }
+reset
+queue 1
+runs in_progress 1 2 3 4 5 6 7
+jobs 1 "$(mac mac-first completed cancelled '')" "$(job ubuntu-24.04 in_progress)"
+jobs 2 "$(mac mac-first completed cancelled '')" "$(mac mac-second queued '' '')"
+jobs 3 "$(mac mac-first completed cancelled '')" "$(mac mac-second in_progress '' r)"
+jobs 4 "$(mac mac-first completed cancelled '')" "$(mac mac-second completed skipped '')"
+jobs 5 "$(mac mac-first completed failure r)" "$(job ubuntu-24.04 in_progress)"
+jobs 6 "$(mac mac-first completed skipped '')" "$(job ubuntu-24.04 in_progress)"
+jobs 7 "$(mac mac-first completed cancelled '')" "$(job macos-26 in_progress)"
+check "a run whose first macOS test got no runner still waits for a Mac until the second has one" 0 "1 2" "" "" "[1,2]"
+
 reset
 queue 1
 runs queued 1

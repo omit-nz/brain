@@ -495,9 +495,111 @@ fn nextest_builds(step: &Yaml) -> bool {
         .any(|call| !runs_an_archive(call))
 }
 
+/// The two tries of the macOS test, by their job and their name.
+const MAC_TESTS: [&str; 2] = ["mac-first", "mac-second"];
+
+/// The macOS test runs twice at most, the second time only when the first never got a runner, so a pass of
+/// either must mean what it meant in the test job: the same steps, in the same surroundings, on one
+/// system. Everything but the name, what it waits for and when it runs is the same.
+fn both_macos_tests_are_the_test_job(workflow: &str) -> Result<(), String> {
+    let docs = YamlLoader::load_from_str(workflow).map_err(|e| e.to_string())?;
+    let jobs = &docs[0]["jobs"];
+    let test = &jobs["test"];
+    for name in MAC_TESTS {
+        let job = &jobs[name];
+        for (key, value) in job.as_hash().ok_or(format!("no job {name}"))? {
+            let key = key.as_str().ok_or("a key that is no text")?;
+            let same = match key {
+                "if" | "needs" => true,
+                "name" => value.as_str() == Some(name),
+                "strategy" => {
+                    value["matrix"].as_hash().is_some_and(|m| m.len() == 1)
+                        && value.as_hash().is_some_and(|s| s.len() == 1)
+                        && value["matrix"]["os"]
+                            == Yaml::Array(vec![Yaml::String("macos-15".into())])
+                }
+                "runs-on" | "permissions" | "defaults" | "env" | "steps" => *value == test[key],
+                _ => false,
+            };
+            if !same {
+                return Err(format!("{name} has a {key} of its own"));
+            }
+        }
+        for key in [
+            "name",
+            "strategy",
+            "runs-on",
+            "permissions",
+            "defaults",
+            "env",
+            "steps",
+        ] {
+            if job[key].is_badvalue() || test[key].is_badvalue() {
+                return Err(format!("{name} or the test job has no {key}"));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn the_second_macos_test_is_the_first() {
+    let workflow = fs::read_to_string(root().join(".github/workflows/ci.yml")).unwrap();
+    assert_eq!(both_macos_tests_are_the_test_job(&workflow), Ok(()));
+    // Written out by hand, the same steps still pass.
+    let same = "    runs-on: r\n    permissions: {}\n    defaults: {}\n    env: {}\n    steps:\n      - run: ";
+    let by_hand = |run: &str| {
+        let macs = MAC_TESTS.map(|name| {
+            format!("  {name}:\n    name: {name}\n    strategy: {{matrix: {{os: [macos-15]}}}}\n{same}{run}\n")
+        });
+        format!(
+            "jobs:\n  test:\n    name: t\n    strategy: {{}}\n{same}a\n{}",
+            macs.concat()
+        )
+    };
+    assert_eq!(both_macos_tests_are_the_test_job(&by_hand("a")), Ok(()));
+    assert!(both_macos_tests_are_the_test_job(&by_hand("b")).is_err());
+    let mut missed = Vec::new();
+    for job in MAC_TESTS {
+        for (from, to) in [
+            (
+                "    steps: *test_steps\n",
+                "    steps:\n      - run: true\n",
+            ),
+            ("    env: *test_env\n", ""),
+            (
+                "    env: *test_env\n",
+                "    env: {LL_MODELS_DIR: elsewhere}\n",
+            ),
+            (
+                "    defaults: *test_defaults\n",
+                "    defaults: {run: {shell: sh}}\n",
+            ),
+            ("os: [macos-15]", "os: [macos-26]"),
+            ("os: [macos-15]", "os: [macos-15, macos-26]"),
+            ("runs-on: ${{ matrix.os }}", "runs-on: ubuntu-24.04"),
+            (
+                "    steps: *test_steps\n",
+                "    steps: *test_steps\n    continue-on-error: true\n",
+            ),
+            (
+                "    steps: *test_steps\n",
+                "    steps: *test_steps\n    timeout-minutes: 1\n",
+            ),
+        ] {
+            if both_macos_tests_are_the_test_job(&planted_in(&workflow, job, from, to)).is_ok() {
+                missed.push(format!("{job}: {to}"));
+            }
+        }
+    }
+    assert_eq!(missed, Vec::<String>::new());
+}
+
 /// Each ci job that compiles Rust restores the compile cache before it does, and only a push to
 /// main saves it: a branch's copy would evict main's, the one every pull request and the queue can
 /// read. A cancelled job saves nothing, so a later push to main does not cancel an earlier one.
+/// The test job and the two macOS jobs run the same steps and name one cache between them. A main push skips
+/// the second macOS job when the first had a runner, and the first never.
 fn compiles_from_the_cache(workflow: &str) -> Result<(), String> {
     let docs = YamlLoader::load_from_str(workflow).map_err(|e| e.to_string())?;
     let ci = &docs[0];
@@ -525,11 +627,25 @@ fn compiles_from_the_cache(workflow: &str) -> Result<(), String> {
                 if at.len() != 40 || !at.bytes().all(|b| b.is_ascii_hexdigit()) {
                     return Err(format!("{name} takes the cache action at a moving ref"));
                 }
-                let with = step["with"].as_hash().filter(|with| with.len() == 1);
+                let shares = name == "test" || MAC_TESTS.contains(&name);
+                let with = step["with"]
+                    .as_hash()
+                    .filter(|with| with.len() == 1 + usize::from(shares));
                 if with.is_none() || step["with"]["save-if"].as_str() != Some(SAVE_FROM_MAIN) {
                     return Err(format!("{name} may set save-if to main and nothing else"));
                 }
-                if !step["if"].is_badvalue() || !job["if"].is_badvalue() {
+                if shares && step["with"]["shared-key"].as_str() != Some("test") {
+                    return Err(format!("{name} does not share the test job's cache"));
+                }
+                let runs_on_main = match name {
+                    "mac-first" => {
+                        job["if"].as_str() == Some("${{ !github.event.pull_request.draft }}")
+                    }
+                    // Its conditions are held by scripts/ci-queue.test.sh.
+                    "mac-second" => true,
+                    _ => job["if"].is_badvalue(),
+                };
+                if !step["if"].is_badvalue() || !runs_on_main {
                     return Err(format!("{name} may skip its cache on main"));
                 }
                 cached = true;
@@ -602,6 +718,9 @@ fn ci_compiles_from_a_cache_only_main_writes() {
         ("no cache", cache, "uses: someone/else@"),
         ("a branch saves", save, "save-if: true\n"),
         ("another input", save, "save-if: ${{ github.ref == 'refs/heads/main' }}\n          lookup-only: true\n"),
+        ("a cache for each macOS job", "          shared-key: test\n", ""),
+        ("another job's cache", "shared-key: test\n", "shared-key: linux-build\n"),
+        ("a macOS job skipped on main", "    if: ${{ !github.event.pull_request.draft }}\n    strategy:", "    if: github.event_name == 'pull_request'\n    strategy:"),
         ("a skipped step", cache, "if: false\n        uses: Swatinem/rust-cache@"),
         ("a skipped step in wasm", wasm_cache, "- if: false\n        uses: Swatinem/rust-cache@"),
         ("a skipped job", "  wasm:\n", "  wasm:\n    if: github.event_name == 'pull_request'\n"),
@@ -1277,6 +1396,14 @@ fn the_queue_answers_for_all_of_linux(workflow: &str, script: &str) -> Result<()
     if asked != ran {
         return Err(format!("the queue is asked about {asked:?}, not {ran:?}"));
     }
+    // Both tries of the macOS test, by the names both_macos_tests_are_the_test_job holds.
+    let tries = format!(
+        "[ \"$JOB\" != 'test (macos-15)' ] || JOB='{}'\n",
+        MAC_TESTS.join("|")
+    );
+    if !script.contains(&tries) {
+        return Err("the queue is not asked about both macOS tests".into());
+    }
     Ok(())
 }
 
@@ -1309,6 +1436,8 @@ fn a_reused_linux_run_is_proved_by_every_linux_job() {
         "linux-build\n",
         "linux-shard (2)\n",
         "\nlinux-shard (3)",
+        "|mac-second",
+        "mac-first|",
     ] {
         let planted = planted(&script, left_out, "");
         assert!(
@@ -1318,32 +1447,49 @@ fn a_reused_linux_run_is_proved_by_every_linux_job() {
     }
 }
 
-/// Both scripts leave the check that waits for the shards out by its name and its step's. With another
-/// name on either, that check counts as a real failure, and a lost shard is never rerun or put back.
-fn reruns_know_the_waiting_check(workflow: &str, script: &str) -> Result<(), String> {
+/// Both scripts leave the checks that wait for the shards and for the macOS test out by their names and their
+/// steps'. With another name on either, that check counts as a real failure, and a lost job is never rerun
+/// or put back.
+fn reruns_know_the_waiting_checks(workflow: &str, script: &str) -> Result<(), String> {
     let docs = YamlLoader::load_from_str(workflow).map_err(|e| e.to_string())?;
-    let check = &docs[0]["jobs"]["linux"];
-    let name = check["name"]
-        .as_str()
-        .ok_or("the waiting check has no name")?;
-    let step = check["steps"][0]["name"]
-        .as_str()
-        .ok_or("the waiting check's step has no name")?;
-    for wanted in [format!("\"{name}\""), format!("index(\"{step}\")")] {
-        if !script.contains(&wanted) {
-            return Err(format!("the script does not look for `{wanted}`"));
+    for (job, required) in [("linux", "test (ubuntu-24.04)"), ("mac", "test (macos-15)")] {
+        let check = &docs[0]["jobs"][job];
+        // The macOS check takes another name on a draft, and the required one otherwise.
+        let named = check["name"].as_str().is_some_and(|name| {
+            name == required || name.ends_with(&format!(" || '{required}' }}}}"))
+        });
+        if !named {
+            return Err(format!("{job} does not report {required}"));
+        }
+        let step = check["steps"]
+            .as_vec()
+            .and_then(|steps| steps.last())
+            .and_then(|step| step["name"].as_str())
+            .ok_or(format!("{job}'s last step has no name"))?;
+        for wanted in [
+            format!(".name != \"{required}\""),
+            format!("index(\"{step}\")"),
+        ] {
+            if !script.contains(&wanted) && !script.contains(&wanted.replace("!=", "==")) {
+                return Err(format!("the script does not look for `{wanted}`"));
+            }
+        }
+    }
+    for name in MAC_TESTS {
+        if !script.contains(&format!("\"{name}\"")) {
+            return Err(format!("the script does not know {name}"));
         }
     }
     Ok(())
 }
 
 #[test]
-fn reruns_find_the_waiting_check_by_its_step() {
+fn reruns_find_the_waiting_checks_by_their_steps() {
     let workflow = fs::read_to_string(root().join(".github/workflows/ci.yml")).unwrap();
     for file in ["rerun-unacquired.sh", "requeue-unacquired.sh"] {
         let script = fs::read_to_string(root().join("scripts").join(file)).unwrap();
         assert_eq!(
-            reruns_know_the_waiting_check(&workflow, &script),
+            reruns_know_the_waiting_checks(&workflow, &script),
             Ok(()),
             "{file}"
         );
@@ -1358,16 +1504,29 @@ fn reruns_find_the_waiting_check_by_its_step() {
                 "\"test (ubuntu-24.04)\"",
                 "    name: tests",
             ),
+            (
+                "The macOS test passed",
+                "The macOS test passed",
+                "macOS passed",
+            ),
+            ("|| 'test (macos-15)'", "\"test (macos-15)\"", "|| 'mac'"),
         ] {
             let in_ci = planted(&workflow, in_ci, to);
             let in_script = planted(&script, in_script, to);
             assert!(
-                reruns_know_the_waiting_check(&in_ci, &script).is_err(),
+                reruns_know_the_waiting_checks(&in_ci, &script).is_err(),
                 "{file}: {to}"
             );
             assert!(
-                reruns_know_the_waiting_check(&workflow, &in_script).is_err(),
+                reruns_know_the_waiting_checks(&workflow, &in_script).is_err(),
                 "{file}: {to}"
+            );
+        }
+        for name in MAC_TESTS {
+            let unknown = script.replace(name, "mac-other");
+            assert!(
+                reruns_know_the_waiting_checks(&workflow, &unknown).is_err(),
+                "{file}: {name}"
             );
         }
     }
@@ -2841,7 +3000,8 @@ const PINNED_FILES: &str =
     "-${{ hashFiles('scripts/fetch-models.sh', 'crates/brain-index/build.rs') }}";
 
 /// The test job builds into `.model-cache` and alone saves it. Every other job that builds brain,
-/// or runs its tests or a release of it, first restores that copy. Only a run on main saves a cache a tag or
+/// or runs its tests or a release of it, first restores that copy. The two macOS jobs are the test job's own
+/// steps, which `both_macos_tests_are_the_test_job` holds. Only a run on main saves a cache a tag or
 /// another branch can read, and release.yml never runs there; a job that saved under that key would
 /// leave bge-small out.
 fn takes_the_saved_models(ci: &str, release: &str) -> Result<(), String> {
@@ -2874,7 +3034,7 @@ fn takes_the_saved_models(ci: &str, release: &str) -> Result<(), String> {
     for (file, docs) in [("ci", &ci), ("release", &release)] {
         for (name, job) in docs[0]["jobs"].as_hash().ok_or("no jobs")? {
             let name = name.as_str().unwrap_or_default();
-            if (file, name) == ("ci", "test") {
+            if file == "ci" && (name == "test" || MAC_TESTS.contains(&name)) {
                 continue;
             }
             let steps = steps(job);
