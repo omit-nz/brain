@@ -246,6 +246,24 @@ fn a_name_and_a_folder_from_two_marketplaces_are_not_brains() {
     nothing_of_claudes_was_removed(&s, &out);
 }
 
+/// A marketplace whose name only ends in `brain` is another one, above an entry that is brain's
+/// by name and comes from somewhere else.
+#[test]
+fn a_neighbour_whose_name_ends_in_brain_is_not_brains() {
+    for name in ["my-brain", "secondbrain"] {
+        let s = Installed::new();
+        let neighbour =
+            source(&s.data("claude-plugin")).replace("\u{276f} brain", &format!("\u{276f} {name}"));
+        let theirs = source(Path::new("/another/brain/claude-plugin"));
+        list_says(
+            &s,
+            &format!("Configured marketplaces:\n\n{neighbour}\n\n{theirs}"),
+        );
+        let out = s.uninstall("y\n");
+        nothing_of_claudes_was_removed(&s, &out);
+    }
+}
+
 /// Text after the folder, as a later Claude Code may print it, with the folder as brain writes
 /// it and as it resolves behind a link.
 #[test]
