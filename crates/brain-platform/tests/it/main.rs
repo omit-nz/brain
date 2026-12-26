@@ -600,8 +600,10 @@ fn whose_the_daemon_is_cannot_be_asked_outside_macos() {
         account_home: Some(home.path().into()),
         brain_home: None,
     };
-    let e = agent.check_owner().unwrap_err();
-    assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
+    for refused in [agent.check_owner(), agent.start(""), agent.stop()] {
+        let e = refused.unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
+    }
 }
 
 #[test]

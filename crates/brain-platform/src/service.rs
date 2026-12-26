@@ -119,6 +119,7 @@ impl Launchctl {
     /// Refuses unless this brain runs with the account's own home folder and may change the login
     /// item there. launchd knows the agent by its label alone and at login loads it from that
     /// folder only, so a brain in a throwaway home would otherwise take or stop the person's own.
+    /// Unsupported outside macOS, whatever the home.
     pub fn check_owner(&self) -> io::Result<()> {
         unsupported()?;
         let real = |home: &Path| home.canonicalize().ok();
@@ -169,7 +170,6 @@ impl Launchctl {
     /// Writes the agent and loads it, replacing any agent loaded before, and lets it start at
     /// every login again.
     pub fn start(&self, plist: &str) -> io::Result<()> {
-        unsupported()?;
         self.check_owner()?;
         create_dir_private(&self.home.join("Library/Logs/brain"))?;
         let rel = agent();
@@ -188,7 +188,6 @@ impl Launchctl {
 
     /// Unloads the agent and keeps it from starting at the next login.
     pub fn stop(&self) -> io::Result<()> {
-        unsupported()?;
         self.check_owner()?;
         let service = format!("{}/{LABEL}", domain()?);
         self.run(&["bootout", &service])?;

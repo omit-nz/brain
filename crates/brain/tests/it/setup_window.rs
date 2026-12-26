@@ -609,39 +609,64 @@ fn a_daemon_that_did_not_start_names_no_command() {
 }
 
 /// Where `brain start` would be refused no daemon can come, so `brain status` is never asked for
-/// one: its gate, which it renames as it gets there, stays as it was.
+/// one: its gate, which it renames as it gets there, stays as it was. The window promises none.
+/// Three refusals: a home folder that is not the account's own, a login item of another brain,
+/// and one that cannot be read, which nothing says is another brain's.
 #[cfg(target_os = "macos")]
 #[test]
 fn a_brain_that_may_not_change_the_daemon_neither_waits_nor_offers() {
+    const NOT_OURS: &str = "The background updating on this computer is not this brain's to turn \
+                            on, so it was left as it is.";
+    const NOT_FROM_HERE: &str = "brain could not turn its background updating on from here.";
     let account = tempfile::tempdir().unwrap();
-    let h = Home::new();
-    let w = Windows::new(0, 1, "");
-    let gate = w.dir.path().join("status");
-    fs::write(&gate, "").unwrap();
-    let more = [
-        ("BRAIN_TEST_ACCOUNT_HOME", account.path().to_str().unwrap()),
-        ("BRAIN_TEST_STATUS_MARK_GATE", gate.to_str().unwrap()),
-    ];
-    let mut m = w.server_on(&h, "claude-desktop", "30000", &more);
-    m.text("setup", json!({}));
-    let started = Instant::now();
-    while w.temp("brain-setup-window.outcome").is_none() {
-        assert!(gate.exists(), "it waits for a daemon that cannot start");
-        assert!(started.elapsed() < Duration::from_secs(120));
-        std::thread::sleep(Duration::from_millis(50));
+    for (item, why, logged) in [
+        ("none", NOT_OURS, "is not this account's own"),
+        ("theirs", NOT_OURS, "belongs to another brain"),
+        ("unreadable", NOT_FROM_HERE, "nz.omit.brain.plist: "),
+    ] {
+        let h = Home::new();
+        let w = Windows::new(0, 1, "");
+        let gate = w.dir.path().join("status");
+        fs::write(&gate, "").unwrap();
+        let mut more = vec![("BRAIN_TEST_STATUS_MARK_GATE", gate.to_str().unwrap())];
+        let agents = h.user.path().join("Library/LaunchAgents");
+        let agent = agents.join("nz.omit.brain.plist");
+        fs::create_dir_all(&agents).unwrap();
+        match item {
+            "none" => more.push(("BRAIN_TEST_ACCOUNT_HOME", account.path().to_str().unwrap())),
+            "theirs" => fs::write(&agent, "theirs").unwrap(),
+            _ => fs::create_dir(&agent).unwrap(),
+        }
+        let mut m = w.server_on(&h, "claude-desktop", "30000", &more);
+        m.text("setup", json!({}));
+        let started = Instant::now();
+        while w.temp("brain-setup-window.outcome").is_none() {
+            assert!(gate.exists(), "it waits for a daemon that cannot start");
+            assert!(started.elapsed() < Duration::from_secs(120));
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let (said, failed) = outcome_marked(&mut m);
+        assert!(gate.exists());
+        assert!(!failed, "{said}");
+        assert_eq!(
+            said,
+            format!(
+                "brain is set up for Test Person. Usage counts are off. {why} Say so in plain \
+                 words, do not start it yourself, give no command, and do not try again to turn \
+                 it on unless they ask for it."
+            )
+        );
+        assert_eq!(w.opened(), "");
+        assert_eq!(
+            w.shown()[0],
+            format!(
+                "brain will be set up for Test Person, with its notes folder at {}.",
+                h.user.path().join("brain").display()
+            )
+        );
+        let log = fs::read_to_string(h.home.path().join("mcp.err")).unwrap();
+        assert!(log.contains(logged), "{log}");
     }
-    let (said, failed) = outcome_marked(&mut m);
-    assert!(gate.exists());
-    assert!(!failed, "{said}");
-    assert_eq!(
-        said,
-        "brain is set up for Test Person. Usage counts are off. The background updating on this \
-         computer is not this brain's to turn on, so it was left as it is. Say so in plain words, \
-         and do not try again unless they ask."
-    );
-    assert_eq!(w.opened(), "");
-    let log = fs::read_to_string(h.home.path().join("mcp.err")).unwrap();
-    assert!(log.contains("is not this account's own"), "{log}");
 }
 
 /// A daemon run by hand in such a brain is one like any other: the index is what is left to say.

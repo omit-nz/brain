@@ -1497,7 +1497,12 @@ const NOT_FROM_HERE: &str = "brain cannot turn it back on from here: do not offe
 
 /// How the reply to a refused yes ends where a search can answer.
 #[cfg(target_os = "macos")]
-const SEARCH_AGAIN: &str = " brain's record of their notes is up to date for this release, so a search can be asked again.";
+const SEARCH_AGAIN: &str =
+    " A search can be asked again: it answers from what brain last recorded of their notes.";
+
+/// How every reply to a refused yes goes on after why.
+#[cfg(target_os = "macos")]
+const NOT_TURNED_ON: &str = " Say so in plain words, do not start it yourself, give no command, and do not try again to turn it on unless they ask for it.";
 
 /// A brain home whose install is in place and whose `launchctl` is a stub, so a server can turn
 /// updating on without reaching the real launchd.
@@ -1575,10 +1580,13 @@ fn a_launchctl_refusal_is_said_and_not_retried() {
     let mut m = server(&h, &env);
     let (text, err) = m.text("turn_updating_on", json!({"agreed": true}));
     assert!(err, "{text}");
-    assert!(text.contains("do not try again"), "{text}");
-    // The person is not at a terminal: no command, no path.
-    assert!(!text.contains("brain start"), "{text}");
-    assert!(!text.contains(".plist"), "{text}");
+    // The person is not at a terminal: no command, no path. The index opens, so a search answers.
+    assert_eq!(
+        text,
+        format!(
+            "brain could not turn its background updating on from here.{NOT_TURNED_ON}{SEARCH_AGAIN}"
+        )
+    );
     // A refused yes leaves a no said before in place.
     let (_, _) = m.text("turn_updating_on", json!({"agreed": false}));
     let (_, err) = m.text("turn_updating_on", json!({"agreed": true}));
@@ -1625,10 +1633,7 @@ fn a_yes_for_a_daemon_that_is_not_this_brains_says_so_and_no_more() {
         assert!(err, "{text}");
         assert!(text.contains("not this brain's to turn on"), "{text}");
         let said = text.strip_suffix(SEARCH_AGAIN).expect(&text);
-        assert!(
-            said.ends_with("do not try again unless they ask."),
-            "{text}"
-        );
+        assert!(said.ends_with(NOT_TURNED_ON), "{text}");
         // No command, which would be false in a new terminal, and no path.
         assert!(!text.contains('`') && !text.contains('/'), "{text}");
         assert!(stub.calls().is_empty(), "{:?}", stub.calls());
@@ -1680,13 +1685,22 @@ fn a_refused_yes_still_brings_an_old_record_up_to_date() {
     assert!(said.contains("quince plan"), "{said}");
 }
 
-/// Two brains a refused yes leaves no better able to search: an old record while another writer
-/// holds the lock, and an index of another notes folder, which only a pass rebuilds.
+/// Two brains a yes that fails leaves no better able to search: an old record while another writer
+/// holds the lock, and an index of another notes folder, which only a pass rebuilds. Each fails
+/// once as another brain's daemon, and once for want of the account's home folder.
 #[cfg(target_os = "macos")]
 #[test]
 fn a_refused_yes_offers_no_search_that_could_not_answer() {
     let account = tempfile::tempdir().unwrap();
-    for held in [true, false] {
+    let gone = account.path().join("gone");
+    let not_ours = "not this brain's to turn on";
+    let other = "could not turn its background updating on from here";
+    for (held, account, why) in [
+        (true, account.path(), not_ours),
+        (false, account.path(), not_ours),
+        (true, &gone, other),
+        (false, &gone, other),
+    ] {
         let (h, _lock) = if held {
             let h = super::record::old_home();
             let lock = h
@@ -1710,15 +1724,11 @@ fn a_refused_yes_offers_no_search_that_could_not_answer() {
         h.install();
         let stub = super::service::Stub::new();
         let mut env = with_stub(&stub);
-        env.push((
-            "BRAIN_TEST_ACCOUNT_HOME",
-            account.path().display().to_string(),
-        ));
+        env.push(("BRAIN_TEST_ACCOUNT_HOME", account.display().to_string()));
         let mut m = server(&h, &env);
         let (text, err) = m.text("turn_updating_on", json!({"agreed": true}));
         assert!(err, "{text}");
-        assert!(text.contains("not this brain's to turn on"), "{text}");
-        assert!(!text.contains("up to date"), "{text}");
+        assert!(text.contains(why), "{text}");
         assert!(!text.contains("search"), "{text}");
         let (said, _) = m.text("search_my_brain", json!({"query": "quince"}));
         let why = if held {

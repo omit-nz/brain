@@ -48,4 +48,4 @@ CI builds and tests on macOS, Linux and Windows, on GitHub-hosted runners only. 
 
 On a pull request macOS and Windows run every test of the shipped build and, of the `team-sync` build, only the tests the feature adds, whose modules have names that start with `sync`. Linux, the merge queue and main run every test of both.
 
-`brain start`, `brain stop` and an update's restart run the daemon as a launchd agent, only on macOS in Phase 1 and only when `HOME` is the account's home in the user database (debug: `BRAIN_TEST_ACCOUNT_HOME`). On Linux and Windows start and stop say so (`start_outside_macos_says_so`), `brain daemon` runs by hand, and an update finds no agent. Launchd tests run on macOS, on a stub in `BRAIN_LAUNCHCTL`.
+`brain start`, `brain stop` and an update's restart change the daemon's launchd agent, only on macOS in Phase 1 and only when `HOME` is the account's home in the user database (debug: `BRAIN_TEST_ACCOUNT_HOME`). On Linux and Windows start and stop say so (start: `start_outside_macos_says_so`), `brain daemon` runs by hand, and an update finds no agent. Launchd tests run on macOS only, on a stub in `BRAIN_LAUNCHCTL`.
