@@ -1,5 +1,5 @@
 //! `brain uninstall`: takes off this Mac what an install and `brain connect` put there. Notes,
-//! brain's records and its settings are never touched. A step that fails says what to do by hand
+//! brain's records and its settings are never touched. A step that fails says what to do about it
 //! and the rest still run, but brain itself stays, so that it can be run again.
 
 use std::io::{BufRead, ErrorKind, Write};
@@ -15,7 +15,7 @@ use brain_platform::service::{self, LoginItem};
 
 use crate::config::Config;
 use crate::setup::resolved;
-use crate::zernio::{Secrets, SystemSecrets};
+use crate::zernio::{Key, Secrets, SystemSecrets};
 use crate::{cli, codex_agents, daemon, extension, meetings, plugin};
 
 /// The line `pkg/scripts/postinstall` adds to `~/.zprofile`.
@@ -44,11 +44,20 @@ pub fn run(dirs: &Dirs) -> anyhow::Result<()> {
     };
     step(login_item());
     step(stopped(dirs));
-    step(claude(dirs, &home));
-    step(codex(dirs, &home));
+    step(claude(dirs));
+    step(codex(dirs));
+    let system = SystemSecrets(dirs);
+    let faked = std::env::var("BRAIN_TEST_KEYCHAIN")
+        .ok()
+        .filter(|_| cfg!(debug_assertions))
+        .map(|state| Faked(state == "locked"));
+    let secrets: &dyn Secrets = match &faked {
+        Some(faked) => faked,
+        None => &system,
+    };
     // brain goes last, and only once nothing above needs it run again; its program files last
     // of all, so a step that fails here leaves them to run.
-    let kept = step(feed(config, &SystemSecrets(dirs)))
+    let kept = step(feed(config, secrets))
         || step(recorder(dirs))
         || step(link(dirs, &home))
         || step(path_line(&home))
@@ -149,12 +158,12 @@ enum Server {
     Theirs,
 }
 
-/// `program args`, run from `home` so no project's own settings are read; `None` when there is no
-/// such program.
-fn tool(program: &str, args: &[&str], home: &Path) -> anyhow::Result<Option<Output>> {
+/// `program args`, run from `/`, which has no settings of its own: a server set for one folder
+/// alone would answer ahead of the one `brain connect` added. `None` when there is no such program.
+fn tool(program: &str, args: &[&str]) -> anyhow::Result<Option<Output>> {
     let ran = process::tool(program)
         .args(args)
-        .current_dir(home)
+        .current_dir("/")
         .stdin(Stdio::null())
         .output();
     match ran {
@@ -164,8 +173,8 @@ fn tool(program: &str, args: &[&str], home: &Path) -> anyhow::Result<Option<Outp
 }
 
 /// The output of a `tool` that has to work.
-fn worked(program: &str, args: &[&str], home: &Path) -> anyhow::Result<String> {
-    let out = tool(program, args, home)?.with_context(|| format!("{program} is not on PATH"))?;
+fn worked(program: &str, args: &[&str]) -> anyhow::Result<String> {
+    let out = tool(program, args)?.with_context(|| format!("{program} is not on PATH"))?;
     anyhow::ensure!(
         out.status.success(),
         "{program} {} failed ({})",
@@ -195,19 +204,24 @@ fn found(command: &Path) -> PathBuf {
 }
 
 /// Ours is the one whose command is this install's binary.
-fn server(program: &str, dirs: &Dirs, home: &Path) -> anyhow::Result<Server> {
-    let Some(out) = tool(program, &["mcp", "get", "brain"], home)? else {
+fn server(program: &str, dirs: &Dirs) -> anyhow::Result<Server> {
+    let stuck = || {
+        format!(
+            "get `{program} mcp get brain` working and run this again, \
+             or see \"Removing brain\" in docs/install.md"
+        )
+    };
+    let Some(out) = tool(program, &["mcp", "get", "brain"]).with_context(stuck)? else {
         return Ok(Server::NoTool);
     };
     let said = String::from_utf8_lossy(&out.stdout);
     if !out.status.success() {
         let why = format!("{said}{}", String::from_utf8_lossy(&out.stderr));
-        anyhow::ensure!(
-            why.to_ascii_lowercase().contains("no mcp server"),
-            "{program} mcp get brain failed: {}",
-            why.trim()
-        );
-        return Ok(Server::Absent);
+        if why.to_ascii_lowercase().contains("no mcp server") {
+            return Ok(Server::Absent);
+        }
+        let failed = anyhow::anyhow!("{program} mcp get brain failed: {}", why.trim());
+        return Err(failed.context(stuck()));
     }
     let exe = installed(dirs);
     let value = |name: &str| {
@@ -216,16 +230,6 @@ fn server(program: &str, dirs: &Dirs, home: &Path) -> anyhow::Result<Server> {
             key.eq_ignore_ascii_case(name).then(|| value.trim())
         })
     };
-    // One set for the home folder alone answers ahead of the one `brain connect` added, so
-    // removing that one could take another brain's.
-    if let Some(scope) = value("scope") {
-        for (shown, flag) in [("Local", "local"), ("Project", "project")] {
-            anyhow::ensure!(
-                !scope.starts_with(shown),
-                "{program} has a brain server set for your home folder alone; run `{program} mcp remove --scope {flag} brain` in your home folder first"
-            );
-        }
-    }
     // Resolved, so a server added by hand through ~/.local/bin/brain is ours too.
     match value("command") {
         Some(command) if resolved(&found(Path::new(command))) == resolved(&exe) => Ok(Server::Ours),
@@ -233,132 +237,161 @@ fn server(program: &str, dirs: &Dirs, home: &Path) -> anyhow::Result<Server> {
         None if value("url").is_some() => Ok(Server::Theirs),
         // Codex shows no command for a server that is turned off.
         None => anyhow::bail!(
-            "`{program} mcp get brain` does not say what the server runs; if it is turned off, turn it on"
+            "`{program} mcp get brain` does not say what the server runs. If Codex has it turned \
+             off, look at [mcp_servers.brain] in config.toml in ~/.codex (or $CODEX_HOME): take \
+             that table out only if it runs this brain, {}. If it runs something else, set \
+             `enabled = true` there and it is left alone. Then run this again",
+            exe.display()
         ),
     }
 }
 
 /// A removal that exits 0 can still have left the server there.
-fn gone(program: &str, dirs: &Dirs, home: &Path) -> anyhow::Result<()> {
+fn gone(program: &str, dirs: &Dirs) -> anyhow::Result<()> {
     anyhow::ensure!(
-        server(program, dirs, home)? != Server::Ours,
+        server(program, dirs)? != Server::Ours,
         "{program} still has brain's server after removing it"
     );
     Ok(())
 }
 
 /// The MCP server, then the plugin and its marketplace when that is this brain's own folder.
-fn claude(dirs: &Dirs, home: &Path) -> anyhow::Result<()> {
-    let answer = server("claude", dirs, home).context("Claude Code")?;
-    let remove_them = || -> anyhow::Result<()> {
-        match answer {
-            Server::NoTool => {
-                anyhow::ensure!(
-                    !plugin::written(dirs),
-                    "claude is not on PATH; if you have removed Claude Code, delete {}",
-                    plugin::folder(dirs).display()
-                );
-                return Ok(());
-            }
-            Server::Ours => {
-                worked(
-                    "claude",
-                    &["mcp", "remove", "--scope", "user", "brain"],
-                    home,
-                )?;
-                gone("claude", dirs, home)?;
-                say("Removed brain's MCP server from Claude Code.");
-            }
-            Server::Theirs => say("Left Claude Code's brain server: it runs another program."),
-            Server::Absent => {}
-        }
-        if !plugin::written(dirs) {
+/// Each piece of advice sits on the call it is for, so none is given before brain has looked.
+fn claude(dirs: &Dirs) -> anyhow::Result<()> {
+    let folder = plugin::folder(dirs);
+    match server("claude", dirs)? {
+        Server::NoTool => {
+            anyhow::ensure!(
+                !plugin::written(dirs),
+                "Claude Code: claude is not on PATH; put it there and run this again, \
+                 or, if you have removed Claude Code, delete {}",
+                folder.display()
+            );
             return Ok(());
         }
-        let folder = plugin::folder(dirs);
-        let listed = worked("claude", &["plugin", "marketplace", "list"], home)?;
-        if listed.contains(&*folder.to_string_lossy()) {
-            // Fails when they took the plugin out themselves; the marketplace still goes.
-            let _ = tool("claude", &["plugin", "uninstall", "brain@brain"], home)?;
-            worked(
-                "claude",
-                &["plugin", "marketplace", "remove", "brain"],
-                home,
-            )?;
-            say("Removed brain's plugin from Claude Code.");
+        Server::Ours => {
+            worked("claude", &["mcp", "remove", "--scope", "user", "brain"])
+                .context("Claude Code; run `claude mcp remove --scope user brain`")?;
+            gone("claude", dirs)
+                .context("Claude Code; `claude mcp get brain` shows where it is set")?;
+            say("Removed brain's MCP server from Claude Code.");
         }
-        Ok(remove_any(&folder)?)
-    };
-    // Another brain's server is never in the advice.
-    let server_too = if answer == Server::Theirs {
-        ""
-    } else {
-        "`claude mcp remove --scope user brain`, "
-    };
-    remove_them().with_context(|| {
-        format!("Claude Code; run {server_too}`claude plugin uninstall brain@brain` and `claude plugin marketplace remove brain`")
-    })
+        Server::Theirs => say("Left Claude Code's brain server: it runs another program."),
+        Server::Absent => {}
+    }
+    if !plugin::written(dirs) {
+        return Ok(());
+    }
+    let listed = worked("claude", &["plugin", "marketplace", "list"]).context(
+        "Claude Code; get `claude plugin marketplace list` working and run this again, \
+         or see \"Removing brain\" in docs/install.md",
+    )?;
+    if listed.contains(&*folder.to_string_lossy()) {
+        // Fails when they took the plugin out themselves; the marketplace still goes.
+        let _ = tool("claude", &["plugin", "uninstall", "brain@brain"])?;
+        worked("claude", &["plugin", "marketplace", "remove", "brain"]).context(
+            "Claude Code; run `claude plugin uninstall brain@brain` \
+             and `claude plugin marketplace remove brain`",
+        )?;
+        say("Removed brain's plugin from Claude Code.");
+    }
+    delete(&folder).context("Claude Code")
 }
 
 /// The MCP server and the block in AGENTS.md, both left when the server is another brain's.
-fn codex(dirs: &Dirs, home: &Path) -> anyhow::Result<()> {
-    let answer = server("codex", dirs, home).context("Codex")?;
-    let remove_them = || -> anyhow::Result<()> {
-        match answer {
-            Server::Theirs => {
-                say("Left Codex's brain server: it runs another program.");
-                return Ok(());
-            }
-            Server::Ours => {
-                worked("codex", &["mcp", "remove", "brain"], home)?;
-                gone("codex", dirs, home)?;
-                say("Removed brain's MCP server from Codex.");
-            }
-            // The block stays: it is all that says the server may still be there.
-            Server::NoTool => {
-                anyhow::ensure!(
-                    !codex_agents::connected()?,
-                    "codex is not on PATH; if you have removed Codex, take brain's block out of AGENTS.md"
-                );
-                return Ok(());
-            }
-            Server::Absent => {}
+fn codex(dirs: &Dirs) -> anyhow::Result<()> {
+    match server("codex", dirs)? {
+        Server::Theirs => {
+            say("Left Codex's brain server: it runs another program.");
+            return Ok(());
         }
+        Server::Ours => {
+            worked("codex", &["mcp", "remove", "brain"])
+                .context("Codex; run `codex mcp remove brain`")?;
+            gone("codex", dirs).with_context(|| {
+                format!(
+                    "Codex; look for [mcp_servers.brain] in config.toml in ~/.codex \
+                     (or $CODEX_HOME) or another Codex config file, and take that table out \
+                     only if it runs this brain, {}",
+                    installed(dirs).display()
+                )
+            })?;
+            say("Removed brain's MCP server from Codex.");
+        }
+        // The block stays: it is all that says the server may still be there.
+        Server::NoTool => {
+            anyhow::ensure!(
+                !codex_agents::connected().context("Codex")?,
+                "Codex: codex is not on PATH; put it there and run this again, \
+                 or, if you have removed Codex, take brain's block out of AGENTS.md"
+            );
+            return Ok(());
+        }
+        Server::Absent => {}
+    }
+    let take_out = || -> anyhow::Result<()> {
         if codex_agents::connected()? {
             codex_agents::disconnect()?;
         }
         Ok(())
     };
-    remove_them().context(
-        "Codex; run `codex mcp remove brain` and take the lines from <!-- brain:begin --> to <!-- brain:end --> out of AGENTS.md in ~/.codex",
+    take_out().context(
+        "Codex; take the lines from <!-- brain:begin --> to <!-- brain:end --> \
+         out of AGENTS.md in ~/.codex (or $CODEX_HOME)",
     )
 }
 
 /// Only `feed zernio connect` keeps a secret. It saves the accounts ticked, but a connect that
-/// stopped part way can leave the key with none.
+/// stopped part way can leave the key with none, so the key is always looked for.
 fn feed(config: anyhow::Result<Option<Config>>, secrets: &dyn Secrets) -> anyhow::Result<()> {
-    match config {
-        Ok(Some(c)) if !c.feed.zernio.accounts.is_empty() => feed_key(secrets),
-        // A config that cannot be read may have had an account, so the key is looked for.
-        Err(_) => feed_key(secrets),
-        // With no account to go by, the key is looked for and a store that fails stops nothing.
-        Ok(_) => {
-            let _ = feed_key(secrets);
-            Ok(())
+    let connected = match config {
+        Ok(config) => config.is_some_and(|c| !c.feed.zernio.accounts.is_empty()),
+        // A config that cannot be read may have had an account.
+        Err(_) => true,
+    };
+    let found = secrets.load();
+    if matches!(found, Ok(None)) {
+        return Ok(());
+    }
+    // A key that cannot be read may still be there, so it is forgotten all the same.
+    match secrets.forget() {
+        Ok(()) => say("Removed the Zernio key from your keychain."),
+        // Nothing says there is a key, so a store that cannot be opened stops nothing.
+        Err(_) if !connected && found.is_err() => say(
+            "Could not open your keychain. If you connected Zernio, delete its \
+             nz.omit.brain.feed item in Keychain Access.",
+        ),
+        Err(e) => {
+            return Err(e)
+                .context("the Zernio key; delete the nz.omit.brain.feed item in Keychain Access");
         }
+    }
+    Ok(())
+}
+
+/// What a debug build given `BRAIN_TEST_KEYCHAIN` has in place of the login keychain, which no
+/// test opens: an empty store, or with `locked` one that cannot be opened.
+struct Faked(bool);
+
+impl Faked {
+    fn open(&self) -> std::io::Result<()> {
+        if self.0 {
+            return Err(ErrorKind::PermissionDenied.into());
+        }
+        Ok(())
     }
 }
 
-fn feed_key(secrets: &dyn Secrets) -> anyhow::Result<()> {
-    // A key that cannot be read may still be there, so it is forgotten all the same.
-    if matches!(secrets.load(), Ok(None)) {
-        return Ok(());
+impl Secrets for Faked {
+    fn store(&self, _: &Key) -> std::io::Result<()> {
+        self.open()
     }
-    secrets
-        .forget()
-        .context("the Zernio key; delete the nz.omit.brain.feed item in Keychain Access")?;
-    say("Removed the Zernio key from your keychain.");
-    Ok(())
+    fn load(&self) -> std::io::Result<Option<Key>> {
+        self.open().map(|()| None)
+    }
+    fn forget(&self) -> std::io::Result<()> {
+        self.open()
+    }
 }
 
 /// `~/.local/bin/brain`, only as a link into this install.
@@ -449,7 +482,6 @@ mod tests {
     use std::cell::Cell;
 
     use super::*;
-    use crate::zernio::Key;
 
     struct Kept(Cell<bool>);
 
@@ -466,14 +498,33 @@ mod tests {
         }
     }
 
+    /// A store that forgets nothing; with `true` it can still be read, and holds a key.
+    struct Stuck(bool);
+
+    impl Secrets for Stuck {
+        fn store(&self, _: &Key) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn load(&self) -> std::io::Result<Option<Key>> {
+            if self.0 {
+                return Ok(Some(Key::parse("k").unwrap()));
+            }
+            Err(std::io::Error::other("locked"))
+        }
+        fn forget(&self) -> std::io::Result<()> {
+            Err(std::io::Error::other("locked"))
+        }
+    }
+
+    fn config(accounts: &[&str]) -> anyhow::Result<Option<Config>> {
+        let mut config = Config::new("/notes".into(), "me".into());
+        config.feed.zernio.accounts = accounts.iter().map(|a| a.to_string()).collect();
+        Ok(Some(config))
+    }
+
     #[test]
     fn a_connected_feed_has_its_key_forgotten() {
         let kept = Kept(Cell::new(true));
-        let config = |accounts: &[&str]| {
-            let mut config = Config::new("/notes".into(), "me".into());
-            config.feed.zernio.accounts = accounts.iter().map(|a| a.to_string()).collect();
-            Ok(Some(config))
-        };
         feed(config(&[]), &kept).unwrap();
         assert!(
             !kept.0.get(),
@@ -492,6 +543,17 @@ mod tests {
             !kept.0.get(),
             "an unreadable config may have had an account"
         );
+    }
+
+    #[test]
+    fn a_key_that_cannot_be_forgotten_is_a_failed_step() {
+        assert!(feed(config(&[]), &Stuck(true)).is_err());
+        assert!(feed(Ok(None), &Stuck(true)).is_err());
+        assert!(feed(config(&["one"]), &Stuck(false)).is_err());
+        assert!(feed(Err(anyhow::anyhow!("not toml")), &Stuck(false)).is_err());
+        // With no account and no key to be seen, a store that fails stops nothing.
+        feed(config(&[]), &Stuck(false)).unwrap();
+        feed(Ok(None), &Stuck(false)).unwrap();
     }
 
     #[test]
