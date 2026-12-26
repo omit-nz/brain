@@ -50,7 +50,17 @@ fn system_store() -> io::Result<Arc<CredentialStore>> {
     let made: keyring_core::Result<Arc<CredentialStore>> = Err(Error::NotSupportedByStore(
         "no secret store on this system".into(),
     ));
-    made.map_err(refused)
+    made.map_err(unopened)
+}
+
+/// A store that would not open is one brain cannot use, whatever the store crate calls it: a Linux
+/// with no Secret Service answers with a platform failure.
+fn unopened(e: Error) -> io::Error {
+    let refused = refused(e);
+    match refused.kind() {
+        io::ErrorKind::PermissionDenied => refused,
+        _ => io::Error::new(io::ErrorKind::Unsupported, refused),
+    }
 }
 
 /// A store error as an `io::Error` a person can read. A secret's bytes are never in one.
@@ -145,6 +155,13 @@ mod tests {
 
     fn dirs() -> Dirs {
         Dirs::from_home(std::path::Path::new("/nowhere/brain-home"))
+    }
+
+    #[test]
+    fn a_store_that_will_not_open_is_one_brain_cannot_use() {
+        let e = unopened(Error::PlatformFailure("no secret service".into()));
+        assert_eq!(e.kind(), io::ErrorKind::Unsupported);
+        assert!(e.to_string().contains("no secret service"), "{e}");
     }
 
     #[test]
