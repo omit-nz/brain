@@ -465,6 +465,21 @@ fn clearing_refuses_a_shared_folder_that_is_a_link() {
     assert!(kept.exists(), "a file behind the link was taken away");
 }
 
+/// A server that takes a client and closes at once is one a client reached, however the two fall:
+/// macOS refuses to set a timeout on a socket whose other end has closed.
+#[cfg(unix)]
+#[test]
+fn a_server_that_closes_at_once_is_still_reached() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = Server::bind(dir.path(), CONTROL).unwrap();
+    thread::spawn(move || while server.accept().is_ok() {});
+    for n in 0..2_000 {
+        if let Err(ConnectError::Io(e)) = connect(dir.path(), CONTROL, IO, IO) {
+            panic!("connection {n}: {e}");
+        }
+    }
+}
+
 /// A client that waits for a free pipe when the server goes is told there is none, as one that
 /// comes after is.
 #[cfg(windows)]

@@ -289,29 +289,34 @@ mod sys {
                 Err(e) => return Err(ConnectError::Io(e)),
             }
         }
-        let fd = dial(&socket, connect_timeout)?;
-        let stream = Stream(UnixStream::from(fd));
-        stream
-            .set_io_timeout(io_timeout)
-            .map_err(ConnectError::Io)?;
-        Ok(stream)
+        dial(&socket, connect_timeout, io_timeout)
     }
 
-    fn dial(socket: &Path, timeout: Duration) -> Result<rustix::fd::OwnedFd, ConnectError> {
+    fn dial(
+        socket: &Path,
+        timeout: Duration,
+        io_timeout: Duration,
+    ) -> Result<Stream, ConnectError> {
         let io = |e: Errno| ConnectError::Io(e.into());
         let fd = rustix::net::socket(AddressFamily::UNIX, SocketType::STREAM, None).map_err(io)?;
         rustix::io::fcntl_setfd(&fd, rustix::io::FdFlags::CLOEXEC).map_err(io)?;
+        let stream = Stream(UnixStream::from(fd));
+        // Before it is connected: macOS refuses it once the other end has closed.
+        stream
+            .set_io_timeout(io_timeout)
+            .map_err(ConnectError::Io)?;
+        let fd = &stream.0;
         let addr = SocketAddrUnix::new(socket).map_err(io)?;
-        rustix::io::ioctl_fionbio(&fd, true).map_err(io)?;
+        rustix::io::ioctl_fionbio(fd, true).map_err(io)?;
         let deadline = Instant::now() + timeout;
-        match rustix::net::connect(&fd, &addr) {
+        match rustix::net::connect(fd, &addr) {
             Ok(()) => {}
             // A full backlog: something listens and is not taking connections.
             Err(Errno::AGAIN) => return Err(ConnectError::Timeout),
             Err(Errno::INPROGRESS) => {
                 loop {
                     let left = deadline.saturating_duration_since(Instant::now());
-                    let mut fds = [PollFd::new(&fd, PollFlags::OUT)];
+                    let mut fds = [PollFd::new(fd, PollFlags::OUT)];
                     let ready = poll(&mut fds, Some(&left.try_into().unwrap_or_default()))
                         .or_else(|e| if e == Errno::INTR { Ok(0) } else { Err(e) })
                         .map_err(io)?;
@@ -329,8 +334,8 @@ mod sys {
             }
             Err(e) => return Err(classify(e)),
         }
-        rustix::io::ioctl_fionbio(&fd, false).map_err(io)?;
-        Ok(fd)
+        rustix::io::ioctl_fionbio(fd, false).map_err(io)?;
+        Ok(stream)
     }
 
     pub(super) fn classify(e: Errno) -> ConnectError {

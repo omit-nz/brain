@@ -110,6 +110,7 @@ mod sys {
     use std::os::windows::ffi::OsStringExt;
     use std::ptr::null;
 
+    use windows_sys::Win32::Foundation::E_POINTER;
     use windows_sys::Win32::UI::Shell::{
         ASSOCF_IS_PROTOCOL, ASSOCF_NOTRUNCATE, ASSOCSTR_EXECUTABLE, AssocQueryStringW,
     };
@@ -134,6 +135,10 @@ mod sys {
                 &mut len,
             )
         };
+        // What a buffer too small for the path is said with.
+        if status == E_POINTER {
+            return Err(could_not("its path is too long to read"));
+        }
         if status != 0 {
             return Err(could_not(format!(
                 "no program opens http addresses ({status:#x})"

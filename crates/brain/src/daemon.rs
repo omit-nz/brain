@@ -565,7 +565,7 @@ pub fn run(dirs: &Dirs, clock: Arc<dyn Clock>, from_dir: Option<&Path>) -> anyho
     Err(anyhow::Error::new(started).context(format!("starting {}", exe.display())))
 }
 
-/// Lets go of the host, the control endpoint and `daemon.lock`, in that order, then calls
+/// Lets go of the control endpoint, the host and `daemon.lock`, in that order, then calls
 /// `start`: on Windows the next release runs as a child of this process, and anything still held
 /// would block it.
 fn hand_over<T>(
@@ -574,8 +574,9 @@ fn hand_over<T>(
     daemon: Lock,
     start: impl FnOnce() -> T,
 ) -> T {
-    drop(host);
+    // First, so nobody is given the port of a host that has closed.
     drop(control);
+    drop(host);
     // Last: a daemon waiting for it binds the endpoint next, which must find this one's gone.
     drop(daemon);
     start()
@@ -2283,6 +2284,54 @@ mod tests {
             (true, true, true),
             "lock free, port refused, endpoint gone"
         );
+    }
+
+    /// The endpoint goes first, so nobody is given the port of a host that has closed: it is gone
+    /// while the host still waits for a request that is running.
+    #[test]
+    fn an_update_lets_go_of_the_endpoint_before_the_host() {
+        use std::io::Write as _;
+        let dir = tempfile::tempdir().unwrap();
+        let dirs = Dirs::from_home(dir.path());
+        brain_platform::fs::create_dir_private(&dirs.data).unwrap();
+        let (running, runs) = mpsc::channel();
+        let (release, released) = mpsc::channel::<()>();
+        let (running, released) = (Mutex::new(running), Mutex::new(released));
+        let slow = web::Route::launch("/slow", move |_| {
+            running.lock().unwrap().send(()).unwrap();
+            let _ = released.lock().unwrap().recv();
+            web::Response::refused(401)
+        });
+        let clock: Arc<dyn Clock> = Arc::new(brain_platform::clock::SystemClock);
+        let store = Arc::new(web::Store::new(clock));
+        let sessions = web::sessions(&store);
+        let limits = web::Limits::default();
+        let host = web::serve(listen().unwrap(), vec![slow], sessions, limits).unwrap();
+        let port = host.port();
+        let launcher = web::Launcher {
+            views: Views::On(port),
+            store,
+            data: dirs.data.clone(),
+        };
+        let control = Control::start(&dirs.data, launcher).unwrap();
+        let mut asking =
+            std::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).unwrap();
+        let head =
+            format!("POST /slow HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: 0\r\n\r\n");
+        asking.write_all(head.as_bytes()).unwrap();
+        runs.recv_timeout(Duration::from_secs(10)).unwrap();
+        let lock = Lock::acquire(&dirs.data.join(brain_index::files::DAEMON_LOCK)).unwrap();
+        let handing = std::thread::spawn(move || hand_over(Some(host), Some(control), lock, || ()));
+        let started = Instant::now();
+        while views(&dirs).is_some() && started.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let gone = views(&dirs).is_none();
+        let waits = !handing.is_finished();
+        release.send(()).unwrap();
+        handing.join().unwrap();
+        assert!(gone, "the endpoint answers while the host closes");
+        assert!(waits, "the host did not wait for its request");
     }
 
     /// Whether brain's page is served at `port`. Another process may be given a port once it is

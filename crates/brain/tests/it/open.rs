@@ -621,7 +621,7 @@ fn brain_open_says_a_daemon_did_not_answer() {
         plant_install(&h);
     }
     let daemon = fake(&h, true, Duration::ZERO, |_| None);
-    let out = open(&h, &["status"], 300, &[]);
+    let out = open(&h, &["status"], 2_000, &[]);
     let words = said(&out);
     assert!(!out.status.success());
     assert!(words.contains(NO_ANSWER), "{words}");
@@ -630,6 +630,28 @@ fn brain_open_says_a_daemon_did_not_answer() {
     let asked = daemon.kinds();
     assert!(asked.len() > 1, "{asked:?}");
     assert!(asked.iter().all(|kind| kind == "open"), "{asked:?}");
+    assert_eq!(calls(&h, "launchctl-calls"), "", "{words}");
+}
+
+/// One that listens is never started beside, though `daemon.lock` is free and it gives no answer.
+#[test]
+fn brain_open_starts_nothing_beside_an_endpoint_that_listens() {
+    let h = Home::new();
+    if brain_platform::service::SUPPORTED {
+        // So a start, if one were tried, would reach launchctl.
+        plant_install(&h);
+    }
+    let data = h.home.path().join("data");
+    brain_platform::fs::create_dir_private(&data).unwrap();
+    let server = ipc::Server::bind(&data, ipc::CONTROL).unwrap();
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let kept = Arc::clone(&asked);
+    std::thread::spawn(move || answer_all(&server, &kept, |_| None));
+    let out = open(&h, &["status"], 2_000, &[]);
+    let words = said(&out);
+    assert!(!out.status.success(), "{words}");
+    assert!(words.contains(NOT_RUNNING), "{words}");
+    assert!(asked.lock().unwrap().len() > 1, "it did not ask again");
     assert_eq!(calls(&h, "launchctl-calls"), "", "{words}");
 }
 

@@ -334,7 +334,7 @@ fn handle(stream: &mut TcpStream, shared: &Shared) -> io::Result<()> {
             return Ok(());
         }
     };
-    // A host dropped while the head was read answers nothing and asks for no session.
+    // A host dropped while the head was read asks for no session and runs nothing.
     if !*shared.open.read().unwrap_or_else(PoisonError::into_inner) {
         return Ok(());
     }
