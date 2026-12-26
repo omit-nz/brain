@@ -1095,6 +1095,183 @@ fn a_release_that_takes_its_runtime_from_a_cache_is_found() {
     }
 }
 
+// ll-core reads the 33 MB bge-small model from LL_MODELS_DIR at run time and curls it when it is
+// missing, so a test job that does not restore that folder fetches it again on every run.
+fn caches_the_models_folder(workflow: &str) -> Result<(), String> {
+    let docs = YamlLoader::load_from_str(workflow).map_err(|e| e.to_string())?;
+    let job = &docs[0]["jobs"]["test"];
+    let dir = job["env"]["LL_MODELS_DIR"]
+        .as_str()
+        .ok_or("the test job does not set LL_MODELS_DIR")?;
+    let cached = job["steps"]
+        .as_vec()
+        .into_iter()
+        .flatten()
+        .filter(|s| {
+            s["uses"]
+                .as_str()
+                .is_some_and(|u| u.starts_with("actions/cache@"))
+        })
+        .filter_map(|s| s["with"]["path"].as_str())
+        .any(|path| dir.contains(path));
+    if cached {
+        Ok(())
+    } else {
+        Err(format!("no cache step restores {dir}"))
+    }
+}
+
+#[test]
+fn the_test_job_restores_the_models_folder() {
+    let workflow = fs::read_to_string(root().join(".github/workflows/ci.yml")).unwrap();
+    assert_eq!(caches_the_models_folder(&workflow), Ok(()));
+}
+
+#[test]
+fn a_test_job_that_refetches_the_model_is_found() {
+    let workflow = fs::read_to_string(root().join(".github/workflows/ci.yml")).unwrap();
+    let dir = "LL_MODELS_DIR: ${{ github.workspace }}/.model-cache/models";
+    assert!(workflow.contains(dir), "nothing to plant on");
+    let unset = workflow.replace(dir, "LL_UNRELATED: 1");
+    assert!(caches_the_models_folder(&unset).is_err());
+    let elsewhere = workflow.replace(dir, "LL_MODELS_DIR: ${{ github.workspace }}/.elsewhere");
+    assert!(caches_the_models_folder(&elsewhere).is_err());
+}
+
+/// The test job's model cache falls back to the one main saved under the key before, and does so
+/// before cargo runs, in a step that cannot be passed over. ll-core's build fetches the reranker when it is not there and fails on a bad
+/// answer, so a new key alone starts every system with that download.
+fn falls_back_to_the_saved_models(workflow: &str) -> Result<(), String> {
+    let docs = YamlLoader::load_from_str(workflow).map_err(|e| e.to_string())?;
+    let steps = docs[0]["jobs"]["test"]["steps"]
+        .as_vec()
+        .ok_or("test: no steps")?;
+    let falls_back = steps
+        .iter()
+        .take_while(|s| !s["run"].as_str().is_some_and(|r| r.contains("cargo ")))
+        .filter(|s| {
+            s["uses"]
+                .as_str()
+                .is_some_and(|u| u.starts_with("actions/cache@"))
+                && s["if"].is_badvalue()
+                && s["continue-on-error"].is_badvalue()
+        })
+        .map(|s| &s["with"])
+        .filter(|with| with["path"].as_str() == Some(".model-cache"))
+        // A step that only looks says whether a cache is there and restores none of it.
+        .filter(|with| with["lookup-only"].is_badvalue())
+        .filter_map(|with| with["restore-keys"].as_str())
+        .any(|keys| keys.lines().any(|k| k.trim() == SAVED_MODELS));
+    if falls_back {
+        Ok(())
+    } else {
+        Err(format!(
+            "the model cache does not fall back to {SAVED_MODELS}"
+        ))
+    }
+}
+
+const SAVED_MODELS: &str = "ll-core-models-0.2.3-bge-small";
+
+#[test]
+fn the_test_job_falls_back_to_the_models_main_saved() {
+    let workflow = fs::read_to_string(root().join(".github/workflows/ci.yml")).unwrap();
+    assert_eq!(falls_back_to_the_saved_models(&workflow), Ok(()));
+    let line = format!("          restore-keys: {SAVED_MODELS}\n");
+    assert!(workflow.contains(&line), "nothing to plant on");
+    for planted in ["", "          restore-keys: ll-core-models-0.2.2\n"] {
+        let planted = workflow.replace(&line, planted);
+        assert!(falls_back_to_the_saved_models(&planted).is_err());
+    }
+    let end = workflow.find(&line).unwrap() + line.len();
+    let start = workflow[..end]
+        .rfind("      - uses: actions/cache@")
+        .unwrap();
+    let step = &workflow[start..end];
+    for passed_over in [
+        "if: false",
+        "continue-on-error: true",
+        "  lookup-only: true",
+    ] {
+        let planted = workflow.replace(step, &format!("{step}        {passed_over}\n"));
+        assert!(
+            falls_back_to_the_saved_models(&planted).is_err(),
+            "{passed_over} passed"
+        );
+    }
+    let clippy = "      - run: cargo clippy --workspace --all-targets --locked -- -D warnings\n";
+    assert!(workflow.contains(clippy), "nothing to plant on");
+    let late = workflow
+        .replace(step, "")
+        .replace(clippy, &format!("{clippy}{step}"));
+    assert!(late.contains(step), "nothing to plant on");
+    assert!(falls_back_to_the_saved_models(&late).is_err());
+}
+
+const FETCH_MODELS: &str = r#"scripts/fetch-models.sh "$LL_MODELS_DIR""#;
+
+/// The test job stages bge-small after the cache is restored and before the first test runs, in a
+/// step that cannot be passed over. A restored cache is no proof it is there: one saved without it
+/// hits on every run, and then each test home downloads its own, where one reset fails the test.
+fn stages_the_model_before_the_tests(workflow: &str) -> Result<(), String> {
+    let docs = YamlLoader::load_from_str(workflow).map_err(|e| e.to_string())?;
+    let steps = docs[0]["jobs"]["test"]["steps"]
+        .as_vec()
+        .ok_or("test: no steps")?;
+    let staged = steps
+        .iter()
+        .position(|s| {
+            s["run"].as_str().map(str::trim) == Some(FETCH_MODELS)
+                && s["if"].is_badvalue()
+                && s["continue-on-error"].is_badvalue()
+        })
+        .ok_or("the test job does not stage the model")?;
+    let restored = steps
+        .iter()
+        .position(|s| s["with"]["path"].as_str() == Some(".model-cache"))
+        .ok_or("the test job restores no model cache")?;
+    let tested = steps
+        .iter()
+        .position(|s| {
+            s["run"]
+                .as_str()
+                .is_some_and(|r| r.contains("cargo nextest run"))
+        })
+        .ok_or("the test job runs no tests")?;
+    if restored < staged && staged < tested {
+        Ok(())
+    } else {
+        Err("the model is not staged between the cache and the tests".into())
+    }
+}
+
+#[test]
+fn the_test_job_stages_the_model_before_the_tests() {
+    let workflow = fs::read_to_string(root().join(".github/workflows/ci.yml")).unwrap();
+    assert_eq!(stages_the_model_before_the_tests(&workflow), Ok(()));
+    let step = format!("        run: {FETCH_MODELS}\n");
+    assert!(workflow.contains(&step), "nothing to plant on");
+    let skipped = format!("        if: false\n{step}");
+    for planted in ["        run: true\n", skipped.as_str()] {
+        let planted = workflow.replace(&step, planted);
+        assert!(stages_the_model_before_the_tests(&planted).is_err());
+    }
+    let late = workflow.replace(&step, "        run: true\n").replace(
+        "      - run: cargo test --doc --workspace --locked\n",
+        &format!("      - run: {FETCH_MODELS}\n"),
+    );
+    assert!(late.contains(FETCH_MODELS), "nothing to plant on");
+    assert!(stages_the_model_before_the_tests(&late).is_err());
+    let toolchain = "      - name: Toolchain\n";
+    let early = workflow.replace(&step, "        run: true\n").replacen(
+        toolchain,
+        &format!("      - run: {FETCH_MODELS}\n{toolchain}"),
+        1,
+    );
+    assert!(early.contains(FETCH_MODELS), "nothing to plant on");
+    assert!(stages_the_model_before_the_tests(&early).is_err());
+}
+
 #[test]
 fn a_release_is_drafted_with_notes() {
     let workflow = fs::read_to_string(root().join(".github/workflows/release.yml")).unwrap();
@@ -2018,5 +2195,345 @@ fn an_open_tunnel_command_is_caught() {
     ] {
         let commands = tunnel_commands(&bad);
         assert!(commands.iter().any(|c| !closed(c)), "{bad}");
+    }
+}
+
+/// `word` as a version's first two numbers, where it has at least those.
+fn version(word: &str) -> Option<(u64, u64)> {
+    let parts: Vec<u64> = word
+        .trim_matches('.')
+        .split('.')
+        .map(str::parse)
+        .collect::<Result<_, _>>()
+        .ok()?;
+    match parts[..] {
+        [major, minor, ..] => Some((major, minor)),
+        _ => None,
+    }
+}
+
+/// The lines of `text` that can pin or install anything, lowercased: comments cannot, and a line a
+/// `\` or a PowerShell backtick continues is one with the next.
+fn commands(text: &str) -> Vec<String> {
+    let code: String = text
+        .lines()
+        .filter(|line| !line.trim_start().starts_with('#'))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    code.replace("\\\n", " ")
+        .replace("`\n", " ")
+        .lines()
+        .map(|line| {
+            line.split(" #")
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .to_lowercase()
+        })
+        .collect()
+}
+
+/// Every version that pins ONNX Runtime in `text`: each on a line that names the runtime, and in
+/// a fetch-ort script, which is about nothing else, on every line. DirectML's own version, the first
+/// after its package's name, is not the runtime's.
+fn runtime_pins(path: &str, text: &str) -> Vec<(u64, u64)> {
+    let fetch = path.contains("fetch-ort");
+    commands(text)
+        .iter()
+        .filter(|line| {
+            fetch
+                || ["onnxruntime", "onnx runtime", "ort_ver", "ort-version"]
+                    .iter()
+                    .any(|name| line.contains(name))
+        })
+        .flat_map(|line| {
+            line.split("microsoft.ai.directml")
+                .enumerate()
+                .flat_map(|(after, part)| {
+                    part.split(|c: char| !c.is_ascii_alphanumeric() && c != '.')
+                        // `python3.12` is a name; `v1.29` and `1.29.0.nupkg` are versions.
+                        .filter_map(|word| {
+                            let word = word.trim_start_matches('v');
+                            let digits = |s: &&str| s.bytes().all(|b| b.is_ascii_digit());
+                            let named = word.split('.').take_while(|s| !digits(s));
+                            let word = word.get(named.map(|s| s.len() + 1).sum()..)?;
+                            let end = word.find(|c: char| c.is_ascii_alphabetic());
+                            version(&word[..end.unwrap_or(word.len())])
+                        })
+                        .skip(usize::from(after > 0))
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+/// Whether a command on `line` installs ONNX Runtime and names no exact version: none after `==`
+/// or `@` on the package, and none after a `-version` flag.
+fn installs_any_runtime(line: &str) -> bool {
+    line.split(['&', '|', ';']).any(|command| {
+        let quotes = ['"', '\''];
+        let mut words = command.split_whitespace().map(|w| w.trim_matches(quotes));
+        let installs = words
+            .any(|w| ["install", "reinstall", "add", "upgrade", "install-package"].contains(&w));
+        let flagged = command
+            .split_once("-version ")
+            .and_then(|(_, after)| after.split_whitespace().next())
+            .is_some_and(|word| version(word.trim_matches(quotes)).is_some());
+        // A download of whatever is newest.
+        if command.contains("onnxruntime/releases/latest") {
+            return true;
+        }
+        installs
+            && !flagged
+            && words
+                .filter(|word| {
+                    ["onnxruntime", "libonnxruntime", "microsoft.ml.onnxruntime"]
+                        .iter()
+                        .any(|package| word.starts_with(package))
+                })
+                .any(|package| {
+                    package
+                        .split_once("==")
+                        .or_else(|| package.split_once('@'))
+                        .and_then(|(_, pinned)| version(pinned))
+                        .is_none()
+                })
+    })
+}
+
+/// Each ONNX Runtime pinned above 1.28, or installed at no exact version, which brain may not ship
+/// as it stands.
+fn runtime_too_new(path: &str, text: &str) -> Vec<String> {
+    let pinned = runtime_pins(path, text)
+        .into_iter()
+        .filter(|pin| *pin > (1, 28))
+        .map(|(major, minor)| format!("pins ONNX Runtime {major}.{minor}"));
+    let unpinned = commands(text)
+        .into_iter()
+        .filter(|line| installs_any_runtime(line))
+        .map(|line| format!("installs ONNX Runtime at no exact version (`{line}`)"));
+    pinned
+        .chain(unpinned)
+        .map(|found| {
+            format!(
+                "{path} {found}: from 1.29 it sends telemetry over HTTPS itself on macOS and \
+                 Linux, through a newer SDK; handle ORT_DISABLE_TELEMETRY or build it ourselves \
+                 first"
+            )
+        })
+        .collect()
+}
+
+/// The CI, packaging and script files, where ONNX Runtime is fetched or pinned, with their paths
+/// from `root`.
+fn pin_files(root: &Path) -> Vec<(String, String)> {
+    let mut pending: Vec<PathBuf> = [".github", "pkg", "scripts"]
+        .map(|dir| root.join(dir))
+        .into();
+    let mut out = Vec::new();
+    while let Some(path) = pending.pop() {
+        if path.is_dir() {
+            if !path.ends_with("__pycache__") {
+                pending.extend(fs::read_dir(&path).unwrap().map(|e| e.unwrap().path()));
+            }
+        } else {
+            let text = String::from_utf8_lossy(&fs::read(&path).unwrap()).into_owned();
+            let from_root = path.strip_prefix(root).unwrap().display().to_string();
+            out.push((from_root.replace('\\', "/"), text));
+        }
+    }
+    out
+}
+
+#[test]
+fn an_onnx_runtime_pin_is_read_wherever_it_can_sit() {
+    let dir = tempfile::tempdir().unwrap();
+    let held = [
+        ".github/actions/ort/action.yml",
+        ".github/workflows/ci.yml",
+        "pkg/scripts/postinstall",
+        "scripts/fetch-ort.sh",
+    ];
+    for path in held.iter().chain(&["scripts/__pycache__/a.pyc"]) {
+        let path = dir.path().join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "x").unwrap();
+    }
+    let mut read: Vec<String> = pin_files(dir.path()).into_iter().map(|f| f.0).collect();
+    read.sort();
+    assert_eq!(read, held);
+}
+
+#[test]
+fn no_onnx_runtime_that_sends_telemetry_itself_is_pinned() {
+    let pinning = pin_files(&root());
+    let fetch = pinning
+        .iter()
+        .find(|(path, _)| path == "scripts/fetch-ort.sh")
+        .expect("scripts/fetch-ort.sh");
+    assert!(
+        !runtime_pins(&fetch.0, &fetch.1).is_empty(),
+        "no ONNX Runtime pin read in fetch-ort.sh, so this rule holds nothing"
+    );
+    let too_new: Vec<String> = pinning
+        .iter()
+        .flat_map(|(path, text)| runtime_too_new(path, text))
+        .collect();
+    assert_eq!(too_new, Vec::<String>::new());
+}
+
+#[test]
+fn an_onnx_runtime_that_sends_telemetry_itself_is_found() {
+    for (path, planted) in [
+        ("scripts/fetch-ort.sh", "version=1.29.0"),
+        ("scripts/fetch-ort.sh", "version=1.29"),
+        ("scripts/fetch-ort.sh", "version=1.29.0.1"),
+        // DirectML's own version is left out, and nothing else on its line.
+        (
+            "scripts/fetch-ort.sh",
+            "files=(\"microsoft.ai.directml 1.15.4 ab microsoft.ml.onnxruntime 1.29.0 cd\")",
+        ),
+        (".github/workflows/ci.yml", "      ORT_VERSION: '1.29'"),
+        ("scripts/install.sh", "pip install onnxruntime==1.29"),
+        // Installs that name no exact version, which may be any.
+        (
+            "scripts/install.sh",
+            "curl -LO https://github.com/microsoft/onnxruntime/releases/latest/download/x.tgz",
+        ),
+        ("scripts/install.sh", "brew reinstall onnxruntime"),
+        ("scripts/install.sh", "pip install onnxruntime"),
+        ("scripts/install.sh", "pip3 install 'onnxruntime>=1.24'"),
+        ("scripts/install.sh", "uv add onnxruntime-directml"),
+        ("scripts/install.sh", "brew install onnxruntime"),
+        (
+            "scripts/install.sh",
+            "apt-get install -y libonnxruntime-dev",
+        ),
+        ("scripts/install.sh", "apt install libonnxruntime"),
+        ("scripts/install.sh", "conda install onnxruntime"),
+        ("scripts/install.sh", "vcpkg install onnxruntime"),
+        ("scripts/install.ps1", "choco install onnxruntime"),
+        (
+            "scripts/install.ps1",
+            "winget install Microsoft.ML.OnnxRuntime",
+        ),
+        (
+            "scripts/install.ps1",
+            "nuget install Microsoft.ML.OnnxRuntime -OutputDirectory x",
+        ),
+        (
+            "scripts/install.ps1",
+            "dotnet add package Microsoft.ML.OnnxRuntime",
+        ),
+        (
+            ".github/workflows/ci.yml",
+            "      - run: npm install onnxruntime-node",
+        ),
+        (
+            "scripts/install.sh",
+            "pip install --upgrade \\\n  onnxruntime",
+        ),
+        (
+            "scripts/install.sh",
+            "pip install --upgrade \\\r\n  onnxruntime",
+        ),
+        // Another command on the line neither hides the install nor lends it a version.
+        (
+            "scripts/install.sh",
+            "brew install onnxruntime && pip install numpy",
+        ),
+        (
+            "scripts/install.ps1",
+            "nuget install Other -Version 1.2.3; nuget install Microsoft.ML.OnnxRuntime",
+        ),
+        (
+            "scripts/install.sh",
+            "apt-get -y install libonnxruntime-dev",
+        ),
+        (
+            "scripts/install.ps1",
+            "nuget.exe install Microsoft.ML.OnnxRuntime",
+        ),
+        (
+            "scripts/install.ps1",
+            "Install-Package Microsoft.ML.OnnxRuntime",
+        ),
+        ("scripts/install.sh", "poetry add onnxruntime"),
+        ("scripts/install.sh", "brew upgrade onnxruntime"),
+        ("scripts/install.ps1", "pip install `\n  onnxruntime"),
+        ("scripts/fetch-ort.ps1", "$version = '1.29.0'"),
+        // A version glued to a dotted name.
+        (
+            "scripts/fetch-ort.sh",
+            "f=microsoft.ml.onnxruntime.1.29.0.nupkg",
+        ),
+        ("scripts/fetch-ort.sh", "lib=libonnxruntime.so.1.29.0"),
+        (
+            "scripts/fetch-ort.sh",
+            "# staged into lib\\\nversion=1.29.0",
+        ),
+        (".github/workflows/ci.yml", "      ORT_VER: 1.29.0"),
+        // A second pin, in the table a DirectML build adds.
+        (
+            "scripts/fetch-ort.sh",
+            "cpu=\"microsoft.ml.onnxruntime 1.24.2 ab\"\n\
+             directml_ort=\"microsoft.ml.onnxruntime.directml 1.29.0 cd\"",
+        ),
+        (
+            ".github/workflows/release.yml",
+            "  curl -O https://api.nuget.org/v3-flatcontainer/Microsoft.ML.OnnxRuntime/1.30.1/x",
+        ),
+        (".github/workflows/ci.yml", "      ORT_VERSION: 2.0.0"),
+        ("scripts/install.ps1", "pip install onnxruntime==1.29.0"),
+        (
+            ".github/workflows/ci.yml",
+            "      - name: ONNX Runtime 1.29.0",
+        ),
+        (
+            ".github/workflows/ci.yml",
+            "          ort-version: '1.29.0'",
+        ),
+    ] {
+        let found = runtime_too_new(path, planted);
+        assert_eq!(found.len(), 1, "{planted}: {found:?}");
+        assert!(
+            found[0].contains("handle ORT_DISABLE_TELEMETRY or build it ourselves first"),
+            "{found:?}"
+        );
+    }
+    for (path, fine) in [
+        ("scripts/fetch-ort.sh", "version=1.28.9"),
+        ("scripts/install.sh", "pip install \"onnxruntime==1.28.0\""),
+        ("scripts/install.sh", "npm install onnxruntime-node@1.24.2"),
+        (
+            "scripts/install.ps1",
+            "nuget install Microsoft.ML.OnnxRuntime -Version 1.24.2",
+        ),
+        (
+            "scripts/install.ps1",
+            "dotnet add package Microsoft.ML.OnnxRuntime --version '1.24.2'",
+        ),
+        ("scripts/install.sh", "pip install numpy  # not onnxruntime"),
+        (
+            "scripts/eval-search.py",
+            "sys.exit(\"no ONNX Runtime: install brain or set ORT_DYLIB_PATH\")",
+        ),
+        ("scripts/fetch-ort.sh", "# 1.29.0 reports over HTTPS"),
+        ("scripts/fetch-ort.sh", "python3.12 -c 'pass'"),
+        (
+            "scripts/install.sh",
+            "gh release download v1.24.2 --repo microsoft/onnxruntime",
+        ),
+        (
+            "scripts/install.sh",
+            "install -m 755 \"$tmp/libonnxruntime.dylib\" lib/",
+        ),
+        (
+            "scripts/fetch-ort.sh",
+            "directml=\"microsoft.ai.directml 1.99.0 ab\"",
+        ),
+        (".github/workflows/ci.yml", "      TOOL_VERSION: 2.9.3"),
+    ] {
+        assert_eq!(runtime_too_new(path, fine), Vec::<String>::new(), "{fine}");
     }
 }

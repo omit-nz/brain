@@ -158,15 +158,7 @@ pub(crate) fn hear(
     // watched for the room to come, and the vault for the rooms folder. inotify watches a folder,
     // not a path, so each is watched again whenever one of them comes or goes.
     let arm = |w: &mut notify::RecommendedWatcher, roots: &[PathBuf]| -> notify::Result<()> {
-        let _ = w.unwatch(&vault.root);
-        let _ = w.unwatch(&rooms);
-        for root in roots {
-            let _ = w.unwatch(root);
-            watch_if_there(w, root);
-        }
-        if !watch_if_there(w, &rooms) {
-            w.watch(&vault.root, RecursiveMode::NonRecursive)?;
-        }
+        watch_down(w, &vault.root, &rooms, roots)?;
         if let Some(at) = also_in {
             let _ = w.unwatch(at);
             watch_if_there(w, at);
@@ -438,9 +430,34 @@ pub(crate) fn refuse_links(vault: &Vault, name: &str) -> anyhow::Result<()> {
     room::refuse_link(vault, &room::folder(name))
 }
 
+/// Watches the vault, its rooms folder, then each room, and lets go of the vault once the rooms folder
+/// is watched. Each folder is watched before the one in it is tried, so one made just after it was
+/// found missing is still heard. A vault that cannot be watched matters only while there is no rooms
+/// folder to watch.
+fn watch_down(
+    w: &mut impl Watcher,
+    vault: &Path,
+    rooms: &Path,
+    roots: &[PathBuf],
+) -> notify::Result<()> {
+    let _ = w.unwatch(vault);
+    let above = w.watch(vault, RecursiveMode::NonRecursive);
+    let _ = w.unwatch(rooms);
+    if watch_if_there(w, rooms) {
+        let _ = w.unwatch(vault);
+    } else {
+        above?;
+    }
+    for root in roots {
+        let _ = w.unwatch(root);
+        watch_if_there(w, root);
+    }
+    Ok(())
+}
+
 /// Watches `at` if it can, and says whether it does: a folder removed, or going, as it is
 /// watched is simply not there, whatever the platform calls the failure.
-fn watch_if_there(w: &mut notify::RecommendedWatcher, at: &Path) -> bool {
+fn watch_if_there(w: &mut impl Watcher, at: &Path) -> bool {
     match w.watch(at, RecursiveMode::NonRecursive) {
         Ok(()) => true,
         Err(e) => {
@@ -465,6 +482,93 @@ fn watch_if_there(w: &mut notify::RecommendedWatcher, at: &Path) -> bool {
 mod tests {
     use super::*;
     use brain_platform::clock::SystemClock;
+
+    /// Makes `late` just after its watch finds it missing, as another process's first post may, and
+    /// cannot watch `refused`, as inotify cannot watch a folder it may not read.
+    struct MadeLate {
+        inner: notify::RecommendedWatcher,
+        late: PathBuf,
+        refused: PathBuf,
+    }
+
+    impl Watcher for MadeLate {
+        fn new<F: notify::EventHandler>(f: F, config: notify::Config) -> notify::Result<Self> {
+            Ok(MadeLate {
+                inner: notify::RecommendedWatcher::new(f, config)?,
+                late: PathBuf::new(),
+                refused: PathBuf::new(),
+            })
+        }
+        fn watch(&mut self, at: &Path, mode: RecursiveMode) -> notify::Result<()> {
+            if at == self.refused {
+                return Err(io::Error::from(io::ErrorKind::PermissionDenied).into());
+            }
+            let watched = self.inner.watch(at, mode);
+            if watched.is_err() && at == self.late {
+                create_dir_private(at).unwrap();
+            }
+            watched
+        }
+        fn unwatch(&mut self, at: &Path) -> notify::Result<()> {
+            self.inner.unwatch(at)
+        }
+        fn kind() -> notify::WatcherKind {
+            notify::RecommendedWatcher::kind()
+        }
+    }
+
+    /// Waits for an event on `late`, past any on another folder.
+    fn heard(rx: &mpsc::Receiver<notify::Result<notify::Event>>, late: &Path) {
+        let end = Instant::now() + Duration::from_secs(20);
+        loop {
+            let event = rx
+                .recv_timeout(end.saturating_duration_since(Instant::now()))
+                .unwrap_or_else(|_| panic!("{} was not heard", late.display()))
+                .unwrap();
+            if event.paths.iter().any(|p| p.ends_with(late)) {
+                break;
+            }
+        }
+    }
+
+    /// A folder made between the look for it and the watch above it would be neither found nor heard,
+    /// and its posts left for the minute's re-read.
+    #[test]
+    fn a_folder_made_as_it_is_found_missing_is_heard() {
+        for late in [room::ROOMS.into(), room::folder("r")] {
+            let dir = tempfile::tempdir().unwrap();
+            let rooms = dir.path().join(room::ROOMS);
+            let root = dir.path().join(room::folder("r"));
+            let at = dir.path().join(&late);
+            if at == root {
+                create_dir_private(&rooms).unwrap();
+            }
+            let (tx, rx) = mpsc::channel();
+            let mut w = MadeLate::new(tx, notify::Config::default()).unwrap();
+            w.late = at.clone();
+            watch_down(&mut w, dir.path(), &rooms, &[root]).unwrap();
+            assert!(at.is_dir(), "{} was not made", late.display());
+            heard(&rx, &late);
+        }
+    }
+
+    #[test]
+    fn a_vault_that_cannot_be_watched_matters_only_with_no_rooms_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let rooms = dir.path().join(room::ROOMS);
+        let root = dir.path().join(room::folder("r"));
+        let (tx, rx) = mpsc::channel();
+        // macOS also tells of a folder made just before its watch.
+        let made = notify::Event::new(notify::EventKind::Any).add_path(rooms.clone());
+        tx.send(Ok(made)).unwrap();
+        let mut w = MadeLate::new(tx, notify::Config::default()).unwrap();
+        w.refused = dir.path().into();
+        assert!(watch_down(&mut w, dir.path(), &rooms, std::slice::from_ref(&root)).is_err());
+        create_dir_private(&rooms).unwrap();
+        watch_down(&mut w, dir.path(), &rooms, std::slice::from_ref(&root)).unwrap();
+        create_dir_private(&root).unwrap();
+        heard(&rx, &room::folder("r"));
+    }
 
     /// Takes one line, then fails, as a pipe whose reader left does.
     struct OneLine(bool);

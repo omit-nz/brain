@@ -18,6 +18,8 @@ The answers below follow what NIST SP 800-218 v1.1 (the Secure Software Developm
 
 omit looks at usage, never at notes. brain sends one report a day of counts of its own use, signed with a key made for each install, and never note text, titles, questions or paths. `docs/usage.md` lists every field; `brain usage off` stops it.
 
+`brain feed zernio connect` and `brain feed zernio pull` send your Zernio key and read requests to Zernio (`zernio.com` and `api.zernio.com`), only when you run them. Each request is a GET for your accounts, your posts or their numbers, with the key in its `Authorization` header; a redirect is not followed, so the key goes to no other host. Nothing else in brain starts a pull.
+
 ## Not done yet
 
 - Reproducible builds and a published SBOM (later).

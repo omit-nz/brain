@@ -384,7 +384,7 @@ fn clock_allows(sources: &[Source]) -> Vec<String> {
 }
 
 /// Every crate is in `LAYERS` (or is this rules crate), and every dependency of any kind, renamed
-/// or per-target, points to a crate below it.
+/// or per-target, points to a crate below it. A crate's own dev-dependency is no edge.
 fn layers(manifests: &[(String, toml::Table)]) -> Vec<String> {
     const KINDS: &[&str] = &["dependencies", "dev-dependencies", "build-dependencies"];
     let mut out = Vec::new();
@@ -410,6 +410,7 @@ fn layers(manifests: &[(String, toml::Table)]) -> Vec<String> {
                         .iter()
                         .position(|l| *l == dep)
                         .is_some_and(|d| d >= rank)
+                        && (*kind, dep) != ("dev-dependencies", name.as_str())
                     {
                         out.push(format!("{name} depends on {dep}, which is not below it"));
                     }
@@ -593,6 +594,10 @@ fn the_layer_scan_catches_an_upward_or_unlisted_dependency() {
             "[target.'cfg(test)'.dependencies]\nbrain = { path = \"../brain\" }\n",
         ),
         manifest("brain-notes", "[dependencies]\n"),
+        manifest(
+            "brain-platform",
+            "[dependencies]\nbrain-platform = { path = \".\" }\n",
+        ),
     ];
     for (name, m) in &cases {
         assert!(
@@ -606,6 +611,11 @@ fn the_layer_scan_catches_an_upward_or_unlisted_dependency() {
             "[dependencies]\nbrain-platform = { path = \"../brain-platform\" }\n",
         ),
         manifest("brain-repo-rules", "[dev-dependencies]\ntoml = \"0.9\"\n"),
+        // A crate turns its own test features on this way, which is no edge between layers.
+        manifest(
+            "brain-platform",
+            "[dev-dependencies]\nbrain-platform = { path = \".\", features = [\"secret\"] }\n",
+        ),
     ];
     assert_eq!(layers(&fine), Vec::<String>::new());
 }
@@ -717,10 +727,12 @@ fn the_folder_scan_catches_a_case_sensitive_compare() {
 }
 
 const USAGE_RS: &str = "crates/brain/src/usage.rs";
+/// The read only client of the person's own Zernio account: GETs to Zernio's hosts alone.
+const ZERNIO_RS: &str = "crates/brain/src/zernio/client.rs";
 
 /// No code calls a model: no API host or endpoint, no file that names the `claude` program (by
 /// name, by a path ending in it, or as its npm package) and a flag that prints an answer, and no
-/// HTTP client but the usage report's. A model stage comes only with the person's yes in a
+/// HTTP client but the usage report's and the Zernio feed's. A model stage comes only with the person's yes in a
 /// window, so the first one fails here until its own spec moves this rule. It reads text: a name
 /// in one file and its flag in another get past it, which `http_clients` does not need to care
 /// about, since a crate with no client reaches no host.
@@ -739,8 +751,11 @@ fn model_doors(sources: &[Source]) -> Vec<String> {
         {
             out.push(format!("{}: runs claude to print an answer", s.path));
         }
-        if s.path != USAGE_RS && s.text.contains("reqwest") {
-            out.push(format!("{}: an HTTP client outside {USAGE_RS}", s.path));
+        if ![USAGE_RS, ZERNIO_RS].contains(&s.path.as_str()) && s.text.contains("reqwest") {
+            out.push(format!(
+                "{}: an HTTP client outside {USAGE_RS} and {ZERNIO_RS}",
+                s.path
+            ));
         }
     }
     out
@@ -775,6 +790,140 @@ fn no_source_reaches_ll_cores_reranker() {
     }
     let fine = "use ll_core::{embed::EmbeddingProvider, scoring};\nuse crate::rerank;";
     assert_eq!(ll_reranks(&planted(fine)), Vec::<String>::new());
+}
+
+/// A test that loads one of ll-core's own models asks brain for the runtime first, as the product
+/// does: the first session makes ONNX Runtime's environment, and ort's own leaves telemetry on.
+fn unasked_models(files: &[(String, String)]) -> Vec<String> {
+    let unasked_in = |text: &str| {
+        let code: String = text
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        let imported = code.contains("use ll_core::rerank::rerank")
+            || code.split("use ll_core::{").skip(1).any(|group| {
+                group
+                    .split(';')
+                    .next()
+                    .is_some_and(|g| g.contains("rerank::rerank"))
+            });
+        code.split("#[test]").any(|test| {
+            let first = |calls: &[&str]| calls.iter().filter_map(|c| test.find(c)).min();
+            let model = first(&[
+                "rerank::rerank(",
+                "rerank::rerank_with_report(",
+                "BgeSmallProvider::from_files",
+                "bge_small::load(",
+                if imported {
+                    " rerank("
+                } else {
+                    "rerank::rerank("
+                },
+            ]);
+            let asked = first(&["embed::runtime(", "rerank::local("]);
+            model.is_some_and(|model| asked.is_none_or(|asked| asked > model))
+        })
+    };
+    files
+        .iter()
+        .filter(|(_, text)| unasked_in(text))
+        .map(|(path, _)| path.clone())
+        .collect()
+}
+
+/// The test code of the crate at `dir`: all of `tests/`, and each file of `src/` from where its
+/// tests begin.
+fn test_code(dir: &Path) -> Vec<(PathBuf, String)> {
+    let mut out = Vec::new();
+    for folder in ["tests", "src"] {
+        let mut files = Vec::new();
+        rs_files(&dir.join(folder), &mut files);
+        for file in files {
+            let text = fs::read_to_string(&file).unwrap();
+            let from = match folder {
+                "tests" => Some(0),
+                _ => ["#[cfg(test)]", "#[test]"]
+                    .iter()
+                    .filter_map(|mark| text.find(mark))
+                    .min(),
+            };
+            if let Some(from) = from {
+                out.push((file, text[from..].to_string()));
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn a_test_module_under_src_is_test_code() {
+    let dir = tempfile::tempdir().unwrap();
+    for (path, text) in [
+        ("tests/a.rs", "fn helper() {}"),
+        ("src/plain.rs", "fn product() {}"),
+        ("src/x.rs", "fn product() {}\n#[cfg(test)]\nmod tests {}"),
+        ("src/x/tests.rs", "use a::b;\n#[test]\nfn t() {}"),
+    ] {
+        let path = dir.path().join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    let mut read: Vec<String> = test_code(dir.path()).into_iter().map(|f| f.1).collect();
+    read.sort();
+    assert_eq!(
+        read,
+        [
+            "#[cfg(test)]\nmod tests {}",
+            "#[test]\nfn t() {}",
+            "fn helper() {}"
+        ]
+    );
+}
+
+#[test]
+fn a_test_asks_for_the_runtime_before_ll_cores_models() {
+    let root = root();
+    let tests: Vec<(String, String)> = crate_dirs()
+        .into_iter()
+        // This file plants the calls it looks for.
+        .filter(|(name, _)| name != "brain-repo-rules")
+        .flat_map(|(_, dir)| test_code(&dir))
+        .map(|(file, text)| {
+            let path = file.strip_prefix(&root).unwrap().display().to_string();
+            (path, text)
+        })
+        .collect();
+    assert!(!tests.is_empty(), "no test sources found");
+    assert_eq!(unasked_models(&tests), Vec::<String>::new());
+    let planted = |text: &str| [("t.rs".to_string(), text.to_string())];
+    let rerank = "ll_core::rerank::rerank(q, &docs, 1);";
+    let from_files = "BgeSmallProvider::from_files(m, t);";
+    for unasked in [
+        format!("#[test]\nfn a() {{ {rerank} }}"),
+        format!("#[test]\nfn a() {{ {from_files} }}"),
+        format!("#[test]\nfn a() {{ {rerank} embed::runtime().unwrap(); }}"),
+        "use ll_core::rerank::rerank;\n#[test]\nfn a() { rerank(q, &d, 1); }".to_string(),
+        format!("#[test]\nfn a() {{\n    // embed::runtime()\n    {rerank}\n}}"),
+        "#[test]\nfn a() { bge_small::load(); }".to_string(),
+        "#[test]\nfn a() { ll_core::rerank::rerank_with_report(q, &d, 1); }".to_string(),
+        "use ll_core::rerank;\n#[test]\nfn a() { rerank::rerank(q, &d, 1); }".to_string(),
+        "use ll_core::{rerank::rerank};\n#[test]\nfn a() { rerank(q, &d, 1); }".to_string(),
+        // Another test's ask is in another process.
+        format!("#[test]\nfn a() {{ rerank::local(); }}\n#[test]\nfn b() {{ {rerank} }}"),
+    ] {
+        assert_eq!(unasked_models(&planted(&unasked)).len(), 1, "{unasked}");
+    }
+    for asked in [
+        format!("#[test]\nfn a() {{ embed::runtime().unwrap(); {rerank} }}"),
+        format!("#[test]\nfn a() {{ rerank::local().unwrap(); {from_files} }}"),
+    ] {
+        assert_eq!(
+            unasked_models(&planted(&asked)),
+            Vec::<String>::new(),
+            "{asked}"
+        );
+    }
 }
 
 const EMBED_RS: &str = "crates/brain-index/src/embed.rs";
