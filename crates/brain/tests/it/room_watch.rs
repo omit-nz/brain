@@ -1215,3 +1215,225 @@ fn a_watch_given_kinds_passes_over_the_rest_and_a_missing_or_unknown_kind_is_an_
     }
     assert_eq!(new_titles(&h, "reader").trim(), "nothing new in squads");
 }
+
+/// A post made now, so a batch counts its window from this moment.
+fn post_now(h: &Home, room: &str, text: &str, kind: &str) {
+    h.run(&[
+        "room", "post", text, "--room", room, "--as", "writer", "--kind", kind,
+    ]);
+}
+
+fn now_name(back: i64, slug: &str) -> String {
+    let at = SystemClock.now() - jiff::SignedDuration::from_secs(back);
+    format!("{}-{slug}.md", at.strftime("%Y%m%dT%H%M%SZ"))
+}
+
+/// Long enough for a watch that was going to print to have done it.
+const QUIET: Duration = Duration::from_secs(4);
+const BATCHED: &[&str] = &["--as", "reader", "--batch", "600"];
+
+fn gets(w: &Watch, texts: &[&str]) {
+    let got: Vec<String> = texts
+        .iter()
+        .map(|_| w.next(BOUND).expect("a post never arrived"))
+        .collect();
+    for text in texts {
+        let want = format!(">{text}</post>");
+        assert!(got.iter().any(|l| l.contains(&want)), "{text}: {got:?}");
+    }
+}
+
+#[test]
+fn without_batch_every_post_prints_at_once() {
+    let h = home();
+    let w = Watch::start(&h, &["--as", "reader"], &[]);
+    post_now(&h, "squads", "routine", "status");
+    gets(&w, &["routine"]);
+}
+
+#[test]
+fn a_gated_post_stays_unseen_and_prints_with_the_next_batch() {
+    let h = home();
+    let w = Watch::start(&h, BATCHED, &[]);
+    post_now(&h, "squads", "For reader: held", "status");
+    assert_eq!(w.next(QUIET), None);
+    assert_eq!(asks_shown(&h), 0);
+    let peeked = once(&h, &["--as", "reader", "--peek"]);
+    assert!(peeked[0].contains(">For reader: held</post>"), "{peeked:?}");
+    post_now(&h, "squads", "alarm", "red");
+    gets(&w, &["For reader: held", "alarm"]);
+}
+
+#[test]
+fn the_window_batches_two_posts_into_one_wake() {
+    let h = home();
+    let mut w = Watch::start(
+        &h,
+        &["--as", "reader", "--once", "--batch", "15"],
+        &[("BRAIN_TEST_REREAD_MS", "600000")],
+    );
+    post_now(&h, "squads", "one", "ask");
+    std::thread::sleep(Duration::from_secs(1));
+    post_now(&h, "squads", "two", "ask");
+    assert_eq!(w.next(QUIET), None);
+    gets(&w, &["one", "two"]);
+    assert!(w.exits_within(BOUND).expect("--once stayed").success());
+}
+
+#[test]
+fn a_red_post_goes_through_at_once() {
+    let h = home();
+    let w = Watch::start(&h, BATCHED, &[]);
+    post_now(&h, "squads", "alarm", "red");
+    gets(&w, &["alarm"]);
+}
+
+#[test]
+fn red_from_holds_a_red_post_from_a_sender_it_does_not_name() {
+    let h = home();
+    let w = Watch::start(&h, &[BATCHED, &["--red-from", "chief"]].concat(), &[]);
+    post_now(&h, "squads", "theirs", "red");
+    assert_eq!(w.next(QUIET), None);
+    h.run(&["room", "post", "chiefs", "--as", "chief", "--kind", "red"]);
+    gets(&w, &["theirs", "chiefs"]);
+}
+
+#[test]
+fn a_for_line_naming_nobody_still_wakes_a_batched_watch() {
+    let h = home();
+    let w = Watch::start(&h, &["--as", "reader", "--batch", "1", "--once"], &[]);
+    post_now(&h, "squads", "For now, hold all merges", "ask");
+    gets(&w, &["For now, hold all merges"]);
+}
+
+#[test]
+fn a_restarted_watch_counts_the_window_from_the_post() {
+    let h = home();
+    put(&h, &now_name(3600, "old"), b"an hour old\n");
+    let w = Watch::start(&h, BATCHED, &[]);
+    let line = w.next(BOUND).expect("the old post was held again");
+    assert!(line.contains("an hour old"), "{line}");
+}
+
+#[test]
+fn a_half_written_post_is_not_due_until_it_settles() {
+    let h = home();
+    post_now(&h, "squads", "held", "status");
+    let w = Watch::start(&h, BATCHED, &[]);
+    put(&h, &now_name(0, "half"), &[0xff, 0xfe]);
+    assert_eq!(w.next(Duration::from_secs(1)), None);
+    let got = [w.next(BOUND).unwrap(), w.next(BOUND).unwrap()];
+    assert!(got.iter().any(|l| l.contains(">held</post>")), "{got:?}");
+    assert!(got.iter().any(|l| l.contains("unreadable=")), "{got:?}");
+}
+
+#[test]
+fn a_batched_watch_that_lost_its_mark_prints_nothing() {
+    let h = home();
+    let mut a = Watch::start(&h, BATCHED, &[]);
+    let b = Watch::start(&h, &["--as", "reader"], &[]);
+    post_now(&h, "squads", "alarm", "red");
+    gets(&b, &["alarm"]);
+    assert!(a.exits_within(BOUND).expect("it stayed").success());
+    assert_eq!(a.next(Duration::from_millis(100)), None);
+}
+
+#[test]
+fn a_due_post_behind_a_full_page_of_held_ones_wakes() {
+    for args in [&["--peek"][..], &[]] {
+        let h = home();
+        for i in 0..51 {
+            post_now(&h, "squads", &format!("routine {i}"), "status");
+        }
+        let w = Watch::start(&h, &[BATCHED, args].concat(), &[]);
+        assert_eq!(w.next(QUIET), None);
+        // A later second, so it sorts after them all.
+        std::thread::sleep(Duration::from_millis(1100));
+        post_now(&h, "squads", "alarm", "red");
+        let got: Vec<String> = (0..52).map(|_| w.next(BOUND).expect("held")).collect();
+        assert!(got[51].contains(">alarm</post>"), "{args:?}: {}", got[51]);
+    }
+}
+
+#[test]
+fn a_post_a_batched_watch_passes_over_wakes_nothing() {
+    let h = home();
+    let w = Watch::start(&h, &[BATCHED, &["--ignore", "keepalive"]].concat(), &[]);
+    post_now(&h, "squads", "held", "status");
+    post_now(&h, "squads", "keepalive", "red");
+    h.run(&["room", "post", "mine", "--as", "reader", "--kind", "red"]);
+    assert_eq!(w.next(QUIET), None);
+}
+
+#[test]
+fn a_post_a_named_batched_watch_would_not_print_wakes_nothing() {
+    let h = home();
+    let w = Watch::start(&h, &[BATCHED, &["--named"]].concat(), &[]);
+    post_now(&h, "squads", "For reader: held", "status");
+    post_now(&h, "squads", "alarm for another", "red");
+    put(&h, &now_name(3600, "empty"), b"");
+    assert_eq!(w.next(QUIET), None);
+}
+
+#[test]
+fn a_post_a_batched_peek_has_given_wakes_nothing_again() {
+    let h = home();
+    let w = Watch::start(&h, &[BATCHED, &["--peek"]].concat(), &[]);
+    post_now(&h, "squads", "alarm", "red");
+    gets(&w, &["alarm"]);
+    post_now(&h, "squads", "held", "status");
+    assert_eq!(w.next(QUIET), None);
+}
+
+#[test]
+fn a_due_post_in_one_room_prints_the_held_ones_of_another() {
+    let h = home();
+    post_now(&h, "other", "held", "status");
+    let w = Watch::start(
+        &h,
+        &[BATCHED, &["--room", "squads", "--room", "other"]].concat(),
+        &[],
+    );
+    assert_eq!(w.next(QUIET), None);
+    post_now(&h, "squads", "alarm", "red");
+    gets(&w, &["held", "alarm"]);
+}
+
+#[test]
+fn a_post_with_no_frontmatter_is_batched() {
+    let h = home();
+    let w = Watch::start(&h, BATCHED, &[]);
+    put(&h, &now_name(0, "hand"), b"by hand\n");
+    assert_eq!(w.next(QUIET), None);
+    post_now(&h, "squads", "alarm", "red");
+    let got = [w.next(BOUND).unwrap(), w.next(BOUND).unwrap()];
+    assert!(got.iter().any(|l| l.contains("by hand")), "{got:?}");
+}
+
+#[test]
+fn red_from_refuses_a_name_that_reads_as_none() {
+    let h = home();
+    for name in ["", "the ", "[abc]"] {
+        let out = h
+            .command()
+            .args(["room", "watch", "--batch", "5", "--red-from", name])
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(2), "{name:?}: {said}");
+        assert!(said.contains("names nobody"), "{name:?}: {said}");
+    }
+    for args in [
+        &["--red-from", "chief"][..],
+        &["--batch", "0"],
+        &["--batch", "3601"],
+    ] {
+        let out = h
+            .command()
+            .args(["room", "watch"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "{args:?}: {out:?}");
+    }
+}
