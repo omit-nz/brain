@@ -2,7 +2,8 @@
 //! watches the vault and brings the index up to date after any change that can matter, so a
 //! saved note is searchable seconds later. `brain index` and `brain import` defer to it.
 
-use std::collections::HashSet;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::io;
 use std::path::{Component, Path, PathBuf};
@@ -17,11 +18,12 @@ use brain::update;
 use brain_index::activity::Activity;
 use brain_index::coreml;
 use brain_index::infer::{InferHost, Limits};
+use brain_index::records::WriteError;
 use brain_index::rerank::{self, LocalReranker, Reranker, Swappable, WordOverlap};
 use brain_index::store::{DOUBT, MOVED, Store, Updating};
 use brain_index::vaults::Doubted;
 use brain_index::{Index, Reindexed, Scores, embed};
-use brain_note::{Vault, mark};
+use brain_note::{Vault, mark, posted_at};
 use brain_platform::clock::Clock;
 use brain_platform::dialog::{self, Answer, Ask};
 use brain_platform::dirs::Dirs;
@@ -29,6 +31,9 @@ use brain_platform::fs::{DirId, Lock, is_folder};
 use brain_platform::ipc;
 use brain_platform::process;
 use brain_report::Event;
+use brain_work::Work;
+use brain_work::clears::{RoomPost, RoomPosts, sweep};
+use brain_work::open::show;
 use ll_core::embed::EmbeddingProvider;
 use notify::event::ModifyKind;
 use notify::{EventKind, EventKindMask, RecursiveMode};
@@ -43,7 +48,7 @@ use crate::out::terminal;
 use crate::sessions;
 use crate::setup::resolved;
 use crate::share;
-use crate::{gaps, hours_bridge, hours_cmd, plugin, scheduled, slips, usage};
+use crate::{gaps, hours_bridge, hours_cmd, plugin, room, scheduled, slips, usage};
 
 /// A routine full pass comes this long after the last at the latest, for whatever the watcher
 /// missed. A watch can be dead from the moment it starts, so it comes sooner where a pass is
@@ -75,7 +80,7 @@ const REQUESTS_EVERY: Duration = Duration::from_secs(1);
 const BATCH_APART: Duration = Duration::from_secs(1);
 const UPDATE_EVERY: Duration = Duration::from_secs(24 * 3600);
 const BRIDGE_EVERY: Duration = Duration::from_secs(3600);
-/// How often held room posts are looked at.
+/// How often held room posts are looked at, and the rooms where a node's answer is waited for.
 const SCHEDULED_EVERY: Duration = Duration::from_secs(30);
 
 pub fn writer_lock(dirs: &Dirs) -> PathBuf {
@@ -356,7 +361,11 @@ pub fn writer_index(dirs: &Dirs, vault: &Vault, now: jiff::Timestamp) -> anyhow:
         &dirs.data,
         vault,
         now,
-        &[namespace(brain_hours::BRAIN_HOURS_MIGRATIONS, None)],
+        &[
+            namespace(brain_hours::BRAIN_HOURS_MIGRATIONS, None),
+            namespace(brain_money::BRAIN_MONEY_MIGRATIONS, None),
+            namespace(brain_work::BRAIN_WORK_MIGRATIONS, None),
+        ],
         &[namespace(
             brain_reflex::CACHE_VERDICTS_MIGRATIONS,
             Some(verdicts),
@@ -652,6 +661,7 @@ fn serve(
     let scheduled_every = test_ms("BRAIN_TEST_SCHEDULED_EVERY_MS").unwrap_or(SCHEDULED_EVERY);
     let mut next_scheduled = Instant::now();
     let mut scheduled_said = None;
+    let mut sweeping: Option<JoinHandle<Said>> = None;
     let mut next = Instant::now();
     let mut last_request: Option<Instant> = None;
     let mut asking = None;
@@ -953,6 +963,11 @@ fn serve(
             }
             scheduled_said = said;
             next_scheduled = Instant::now() + scheduled_every;
+            if !away && sweeping.as_ref().is_none_or(JoinHandle::is_finished) {
+                let said = sweeping.take().and_then(|s| s.join().ok());
+                let said = said.unwrap_or_default();
+                sweeping = Some(sweep_answers(dirs, &vault.root, clock.clone(), said));
+            }
         }
         if last_slips.is_none_or(|t: Instant| t.elapsed() >= slips_every)
             && slipping.as_ref().is_none_or(JoinHandle::is_finished)
@@ -1350,6 +1365,116 @@ fn post_scheduled(dirs: &Dirs, root: &Path, clock: &dyn Clock) -> Option<String>
             None
         }
         Err(e) => Some(format!("scheduled posts: {e:#}")),
+    }
+}
+
+/// What the sweeps for answers have said, so what stays wrong is said once.
+#[derive(Default)]
+struct Said {
+    /// Each node whose close was refused, and the state it was then in.
+    refused: HashMap<String, String>,
+    /// What the last sweep could not read.
+    unread: HashSet<String>,
+}
+
+/// Closes each node whose answer is posted, beside the daemon's loop: it reads every room a node
+/// waits in, which no save should wait on.
+fn sweep_answers(
+    dirs: &Dirs,
+    root: &Path,
+    clock: Arc<dyn Clock>,
+    mut said: Said,
+) -> JoinHandle<Said> {
+    let (dirs, root) = (dirs.clone(), root.to_path_buf());
+    std::thread::spawn(move || {
+        let unread = match close_answered(&dirs, &root, &*clock, &mut said.refused) {
+            Ok(unread) => unread,
+            // A folder that is away is waited for, and said once, by the loop.
+            Err(_) if !is_folder(&root) => return said,
+            Err(e) => [format!("{e:#}")].into(),
+        };
+        for why in unread.difference(&said.unread) {
+            eprintln!("{}", terminal(&format!("answers: {why}")));
+        }
+        said.unread = unread;
+        said
+    })
+}
+
+/// One sweep; gives each room and post that could not be read, with why.
+fn close_answered(
+    dirs: &Dirs,
+    root: &Path,
+    clock: &dyn Clock,
+    refused: &mut HashMap<String, String>,
+) -> anyhow::Result<HashSet<String>> {
+    let vault = Vault::open(root)?;
+    let rooms = VaultRooms {
+        vault: &vault,
+        unread: RefCell::default(),
+    };
+    let mut work = Work::open_in(&dirs.data)?;
+    let now_ms = clock.now().as_millisecond();
+    let swept = sweep(work.conn(), &rooms, now_ms)?;
+    for (node, close) in swept.closes {
+        match close {
+            Ok(done) => {
+                refused.remove(&node);
+                for post in done.cancel_follow_ups {
+                    if let Err(e) = scheduled::cancel(&dirs.data, root, &post) {
+                        let said = format!("answers: the follow-up {post} is not cancelled: {e:#}");
+                        eprintln!("{}", terminal(&said));
+                    }
+                }
+            }
+            // Someone else changed the node while its room was read; the next sweep reads anew.
+            Err(WriteError::Stale { .. }) => {}
+            Err(why) => {
+                let now = show(work.conn(), &node, now_ms).ok().flatten();
+                let state = now.map(|view| view.node.state).unwrap_or_default();
+                if refused.get(&node) != Some(&state) {
+                    let said = format!("answers: {node} stays open: {why}");
+                    eprintln!("{}", terminal(&said));
+                    refused.insert(node, state);
+                }
+            }
+        }
+    }
+    let mut unread = rooms.unread.into_inner();
+    let shut = swept.unread.into_iter();
+    unread.extend(shut.map(|(room, why)| format!("room {room}: {why:#}")));
+    Ok(unread)
+}
+
+/// The rooms of the vault, for the sweep.
+struct VaultRooms<'a> {
+    vault: &'a Vault,
+    /// Each post that could not be read, and why.
+    unread: RefCell<HashSet<String>>,
+}
+
+impl RoomPosts for VaultRooms<'_> {
+    fn posts_since(&self, room: &str, since_s: i64) -> anyhow::Result<Vec<RoomPost>> {
+        room::check_room(room)?;
+        let from = jiff::Timestamp::from_second(since_s)?;
+        let posts = room::posts_since(self.vault, room, from)?.into_iter();
+        Ok(posts
+            .filter_map(|p| match p.read {
+                Ok(m) => Some(RoomPost {
+                    uuid: m.id,
+                    author: m.author,
+                    text: m.body,
+                    // The time the room is read by; a file with none is no post.
+                    at_s: posted_at(&p.file)?.as_second(),
+                    copy_of: m.copy_of,
+                }),
+                Err(why) => {
+                    let said = format!("{}: {why}", p.rel);
+                    self.unread.borrow_mut().insert(said);
+                    None
+                }
+            })
+            .collect())
     }
 }
 

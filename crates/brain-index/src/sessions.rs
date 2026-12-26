@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use anyhow::{Context, bail, ensure};
 use brain_note::{holds_secret, redact};
 use brain_platform::fs::{self, Privacy, wait_at_gate, write_atomic};
 use jiff::civil::Date;
@@ -15,11 +16,13 @@ use jiff::{SignedDuration, Timestamp};
 use ll_core::scoring::fts_escape_or;
 use rusqlite::types::Value;
 use rusqlite::{
-    Connection, OptionalExtension, Transaction, TransactionBehavior, params, params_from_iter,
+    Connection, ErrorCode, OptionalExtension, Transaction, TransactionBehavior, params,
+    params_from_iter,
 };
 use uuid::Uuid;
 
 pub use crate::db::Newer;
+use crate::db::PlainTarget;
 use crate::reindex::abort_at;
 use crate::rerank::{Reranker, best_first};
 use crate::search::passage;
@@ -177,6 +180,33 @@ pub enum Which {
     },
 }
 
+impl Which {
+    /// The session named, or no session's id.
+    fn session(&self) -> &str {
+        match self {
+            Which::Session(session) => session,
+            Which::Days { .. } => "",
+        }
+    }
+
+    /// Whether this names an exchange of `cwd` said from `at` to `until`, in milliseconds since
+    /// 1970, and `seen` under `session()`.
+    fn names(&self, cwd: Option<&str>, at: i64, until: i64, seen: bool) -> anyhow::Result<bool> {
+        Ok(match self {
+            Which::Session(_) => seen,
+            Which::Days { from, to, folders } => {
+                let first = day_of(Timestamp::from_millisecond(at)?);
+                let last = day_of(Timestamp::from_millisecond(until)?);
+                // Any of its words said in those days.
+                first <= *to
+                    && last >= *from
+                    && (folders.is_empty()
+                        || folders.iter().any(|f| under(cwd.unwrap_or_default(), f)))
+            }
+        })
+    }
+}
+
 /// What a delete took, or a preview says it would.
 #[derive(Debug, Clone, Default)]
 pub struct Deleted {
@@ -185,17 +215,23 @@ pub struct Deleted {
     pub by_folder: BTreeMap<String, usize>,
     /// Another connection held the log, so deleted words may stay in it until it is next cleared.
     pub log_kept: bool,
+    /// Why a kept file could not be scrubbed: it may still hold the words until a later pass.
+    pub unscrubbed: Option<String>,
 }
 
 /// What a skip or an unticking dropped.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Removed {
     pub exchanges: usize,
     /// As [`Deleted::log_kept`].
     pub log_kept: bool,
+    /// As [`Deleted::unscrubbed`].
+    pub unscrubbed: Option<String>,
 }
 
 pub struct Sessions {
+    /// Why the latest scrub did not finish.
+    unscrubbed: Option<String>,
     /// `brain.db`: the switch, and what keeps a session from being read.
     truth: Connection,
     /// `cache.db`: the words.
@@ -267,6 +303,7 @@ impl Sessions {
     /// first drops what now looks like holding one.
     pub fn open(data: &Path, now: Timestamp, version: &str) -> anyhow::Result<Sessions> {
         let mut sessions = Sessions {
+            unscrubbed: None,
             truth: truth(data)?,
             conn: cache(data)?,
             data: data.to_path_buf(),
@@ -377,9 +414,8 @@ impl Sessions {
         set_meta(&self.truth, "days", &days.clamp(least, most).to_string())
     }
 
-    pub fn set_agents(&mut self, agents: bool) -> anyhow::Result<()> {
-        self.fence(|tx| set_meta(tx, "agents", flag(agents)))?;
-        Ok(())
+    pub fn set_agents(&mut self, agents: bool) -> anyhow::Result<Removed> {
+        self.fence(|tx| set_meta(tx, "agents", flag(agents)))
     }
 
     /// Every change to what keeps a session from being read. `brain.db`'s write lock is had
@@ -406,13 +442,15 @@ impl Sessions {
 
     /// Brings `cache.db` to what `brain.db` says: its copy of the fences and, when that copy is
     /// marked incomplete, nothing they keep out, here or in a store set aside or archived. A kept
-    /// file that cannot be scrubbed is said and leaves the mark off, so it is tried again.
+    /// file that cannot be scrubbed is handed back and leaves the mark off, so it is tried
+    /// again.
     pub fn reconcile(&mut self) -> anyhow::Result<Removed> {
         // Held throughout, so what is mirrored is what stands when it is marked.
         let truth = write(&mut self.truth)?;
         let owed = !marked(&self.conn)? || mirror_owed(&self.data);
         let exchanges = mirror(&mut self.conn, &truth, owed)?;
         let mut log_kept = false;
+        let mut unscrubbed = None;
         if owed {
             log_kept = !clear_log(&self.conn)?;
             // A note stays until the kept files are done, so the next pass is owed again.
@@ -421,13 +459,22 @@ impl Sessions {
                     mark(&self.conn)?;
                     mirror_written(&self.data);
                 }
-                Err(e) => eprintln!("brain: {e:#}; it tries again at its next pass"),
+                Err(e) => {
+                    unscrubbed = Some(format!("{e:#}"));
+                }
             }
         }
+        self.unscrubbed.clone_from(&unscrubbed);
         Ok(Removed {
             exchanges,
             log_kept,
+            unscrubbed,
         })
+    }
+
+    /// Why a kept file may still hold what was taken, after whichever change last looked.
+    pub fn unscrubbed(&self) -> Option<&str> {
+        self.unscrubbed.as_deref()
     }
 
     /// Moves the words to a store of their own at `aside` and switches reading off; what was
@@ -707,7 +754,20 @@ impl Sessions {
 
     /// What `delete` would take, taking nothing.
     pub fn preview(&self, which: &Which, gone: &BTreeSet<String>) -> anyhow::Result<Deleted> {
-        Ok(matching(&self.conn, which, gone)?.1)
+        Ok(self.named(which, gone)?.1)
+    }
+
+    /// What a delete of `which` refuses and takes, over the live store and the kept ones. `gone`
+    /// is as for `delete`.
+    fn named(
+        &self,
+        which: &Which,
+        gone: &BTreeSet<String>,
+    ) -> anyhow::Result<(BTreeSet<String>, Deleted)> {
+        let mut said = Vec::new();
+        said_in(&self.conn, "session_", &mut said)?;
+        kept_said(&self.data, &mut said)?;
+        taking(which, gone, said)
     }
 
     /// Takes what `which` names out of the store, and keeps it from being read again, whether or
@@ -719,28 +779,18 @@ impl Sessions {
         gone: &BTreeSet<String>,
         now: Timestamp,
     ) -> anyhow::Result<Deleted> {
-        let (ids, mut deleted) = matching(&self.conn, which, gone)?;
-        let mut records = gone.clone();
-        let mut held = self
-            .conn
-            .prepare("SELECT record FROM session_records WHERE exchange = ?1")?;
-        for id in ids {
-            for record in held.query_map([id], |r| r.get(0))? {
-                records.insert(record?);
-            }
-        }
-        drop(held);
-        // A copy held only in a kept store is refused and scrubbed by its records too.
-        if let Which::Session(session) = which
-            && let Err(e) = kept_records(&self.data, session, &mut records)
-        {
-            eprintln!("brain: {e:#}");
-        }
+        // A copy held only in a kept store is refused and scrubbed by its records too, so one
+        // that cannot be read refuses the delete before anything is taken.
+        let (records, mut deleted) = self.named(which, gone)?;
         let made = now.as_millisecond();
         let removed = self.fence(|tx| {
             refuse_records(tx, &records, made)?;
+            for session in &deleted.sessions {
+                owe_purge(tx, session)?;
+            }
             match which {
                 Which::Session(session) => {
+                    owe_purge(tx, session)?;
                     tx.execute(
                         "INSERT OR IGNORE INTO session_tombstones(kind, value, made)
                          VALUES ('session', ?1, ?2)",
@@ -764,7 +814,28 @@ impl Sessions {
             Ok(())
         })?;
         deleted.log_kept = removed.log_kept;
+        deleted.unscrubbed = removed.unscrubbed;
         Ok(deleted)
+    }
+
+    /// The sessions whose calls a delete has yet to purge from what brain recorded.
+    pub fn purge_owed(&self) -> anyhow::Result<BTreeSet<String>> {
+        let mut st = self.truth.prepare(
+            "SELECT substr(key, length(?1) + 1) FROM session_meta WHERE key GLOB ?1 || '*'",
+        )?;
+        let owed = st.query_map([PURGE], |r| r.get(0))?;
+        Ok(owed.collect::<Result<_, _>>()?)
+    }
+
+    /// Their calls are purged.
+    pub fn purged(&self, sessions: &BTreeSet<String>) -> anyhow::Result<()> {
+        for session in sessions {
+            self.truth.execute(
+                "DELETE FROM session_meta WHERE key = ?1",
+                [format!("{PURGE}{session}")],
+            )?;
+        }
+        Ok(())
     }
 
     /// The sessions a person deleted.
@@ -861,6 +932,7 @@ impl Sessions {
         Ok(Removed {
             exchanges,
             log_kept,
+            unscrubbed: None,
         })
     }
 }
@@ -894,6 +966,13 @@ fn keep_found(truth: &Connection, cache: &Connection, ids: &[i64]) -> anyhow::Re
     Ok(())
 }
 
+/// The start of the key kept for each session whose calls are yet to be purged.
+const PURGE: &str = "purge:";
+
+fn owe_purge(truth: &Connection, session: &str) -> anyhow::Result<()> {
+    set_meta(truth, &format!("{PURGE}{session}"), "")
+}
+
 /// The names the word tables of a kept store have had.
 const PREFIXES: [&str; 2] = ["session_", ""];
 
@@ -903,7 +982,9 @@ fn scrub_kept(data: &Path, truth: &Connection) -> anyhow::Result<()> {
     if refusals.none(truth)? {
         return Ok(());
     }
-    scrub::in_every_target(data, |conn| {
+    let words = PREFIXES.map(|prefix| format!("{prefix}exchanges"));
+    let words = words.each_ref().map(String::as_str);
+    let done = scrub::in_targets_of(data, scrub::SESSIONS, &words, |conn| {
         let mut removed = 0;
         for prefix in PREFIXES {
             if db::has_table(conn, &format!("{prefix}exchanges"))? {
@@ -912,6 +993,13 @@ fn scrub_kept(data: &Path, truth: &Connection) -> anyhow::Result<()> {
         }
         Ok(removed)
     })?;
+    if !done.unread.is_empty() {
+        let unread = done.unread.iter().map(|path| {
+            let path = path.display();
+            format!("brain cannot read {path}, which may still hold the words. {REMOVE}")
+        });
+        bail!(unread.collect::<Vec<_>>().join("; "));
+    }
     Ok(())
 }
 
@@ -925,24 +1013,229 @@ pub(crate) fn take_out(
     Ok(Refusals::load(truth, Timestamp::MIN)?.take_out(conn, truth, prefix)?)
 }
 
-/// Adds to `records` those of every exchange a kept store saw under `session`.
-fn kept_records(data: &Path, session: &str, records: &mut BTreeSet<String>) -> anyhow::Result<()> {
-    scrub::in_every_target(data, |conn| {
+/// Adds to `said` what the kept stores hold, reading only. A store or folder that cannot be read
+/// is the error: what it holds of what is named is unknown.
+fn kept_said(data: &Path, said: &mut Vec<Said>) -> anyhow::Result<()> {
+    let paths = scrub::kept_sessions(data).context(
+        "nothing was deleted: brain cannot look at all that may hold the words. Fix what \
+         follows, then run this again",
+    )?;
+    for path in paths {
+        read_store(&path, said).map_err(|e| {
+            let step = step(&e);
+            let why = format!(
+                "nothing was deleted: {} may still hold the words, and brain cannot take them \
+                 out of it. {step}, then run this again",
+                path.display()
+            );
+            e.context(why)
+        })?;
+    }
+    Ok(())
+}
+
+const REMOVE: &str =
+    "Remove that file, and any beside it named the same with -wal, -shm or -journal";
+
+/// What a person does about a kept store `error` kept brain from reading.
+fn step(error: &anyhow::Error) -> &'static str {
+    if !fixable(error) {
+        REMOVE
+    } else if scrub::passing(error) {
+        "Clear what stopped it, named below"
+    } else {
+        "Make it readable and writable, its folder too, with nothing else holding it open"
+    }
+}
+
+/// Whether a kept store failed for something outside it, so that it may yet be read whole.
+fn fixable(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        cause.is::<std::io::Error>()
+            || cause
+                .downcast_ref::<rusqlite::Error>()
+                .and_then(rusqlite::Error::sqlite_error_code)
+                .is_some_and(|code| {
+                    matches!(
+                        code,
+                        ErrorCode::DatabaseBusy
+                            | ErrorCode::DatabaseLocked
+                            | ErrorCode::CannotOpen
+                            | ErrorCode::ReadOnly
+                            | ErrorCode::PermissionDenied
+                            | ErrorCode::DiskFull
+                            | ErrorCode::SystemIoFailure
+                            | ErrorCode::FileLockingProtocolFailed
+                            | ErrorCode::OutOfMemory
+                            | ErrorCode::OperationInterrupted
+                    )
+                })
+    })
+}
+
+/// Whether the database at `path` is a store of past sessions: it has words, and their titles or
+/// where they were seen. One its file alone shows to be a store is not opened here, so that no
+/// file is made beside it before the write check, and one with no log is all in its file.
+fn is_store(path: &Path) -> anyhow::Result<bool> {
+    let has_words = |conn: Connection| -> anyhow::Result<bool> {
         for prefix in PREFIXES {
-            if !db::has_table(conn, &format!("{prefix}seen"))? {
-                continue;
-            }
-            let mut st = conn.prepare(&format!(
-                "SELECT r.record FROM {prefix}records r
-                 JOIN {prefix}seen s ON s.exchange = r.exchange WHERE s.session = ?1"
-            ))?;
-            for record in st.query_map([session], |r| r.get(0))? {
-                records.insert(record?);
+            let has = |table| db::has_table(&conn, &format!("{prefix}{table}"));
+            if has("exchanges")? && (has("titles")? || has("seen")?) {
+                return Ok(true);
             }
         }
-        Ok(0)
-    })?;
+        Ok(false)
+    };
+    let alone = db::open_as_it_lies(path).and_then(has_words);
+    if matches!(alone, Ok(true)) || !scrub::logged(path) {
+        return alone;
+    }
+    let through = db::open_plain_to_read(path).and_then(|target| match target {
+        PlainTarget::Open(conn) => has_words(conn),
+        // A log lies beside what is no database: `read_store` says so.
+        PlainTarget::InvalidHeader => Ok(true),
+        PlainTarget::Skip => Ok(false),
+    });
+    let has_a_table = || -> anyhow::Result<bool> {
+        let sql = "SELECT count(*) > 0 FROM sqlite_master WHERE type = 'table'";
+        Ok(db::open_as_it_lies(path)?.query_row(sql, [], |r| r.get(0))?)
+    };
+    // One another program holds is passed over only when its file shows tables, none a store's:
+    // with no table there, a store may be all in its log. The scrub fails on one passed over.
+    through.or_else(|e| match held(&e) && has_a_table()? {
+        true => Ok(false),
+        false => Err(e),
+    })
+}
+
+/// Whether another program's lock is what `error` came of.
+fn held(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        cause
+            .downcast_ref::<rusqlite::Error>()
+            .and_then(rusqlite::Error::sqlite_error_code)
+            .is_some_and(|code| matches!(code, ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked))
+    })
+}
+
+/// `kept_said` of the one file at `path`.
+fn read_store(path: &Path, said: &mut Vec<Said>) -> anyhow::Result<()> {
+    // Under another name it is read only when it is one; what else it holds is the scrub's.
+    if !scrub::may_hold_words(path) || !scrub::named_for_sessions(path) && !is_store(path)? {
+        return Ok(());
+    }
+    // The scrub writes to the store and its logs. Tried before SQLite sees them: it gives the
+    // files it makes to read a store that store's own mode, and they outlast a change of it.
+    for end in [""].into_iter().chain(db::LOGS) {
+        let mut file = path.as_os_str().to_owned();
+        file.push(end);
+        let file = Path::new(&file);
+        fs::can_write(file).with_context(|| format!("{} cannot be written", file.display()))?;
+    }
+    let conn = match db::open_plain_to_read(path)? {
+        PlainTarget::Skip => return Ok(()),
+        PlainTarget::InvalidHeader => bail!("it is not a database"),
+        PlainTarget::Open(conn) => conn,
+    };
+    // Damage away from what is read below would keep words in the file that no scrub reaches.
+    let check: String = conn.query_row("PRAGMA integrity_check", [], |r| r.get(0))?;
+    ensure!(check == "ok", "it is damaged: {check}");
+    for prefix in PREFIXES {
+        // One with words and not every table a scrub takes them out of fails below.
+        if !db::has_table(&conn, &format!("{prefix}exchanges"))? {
+            continue;
+        }
+        conn.prepare(&format!("SELECT session FROM {prefix}titles"))?;
+        conn.prepare(&format!("DELETE FROM {prefix}exchanges"))?;
+        said_in(&conn, prefix, said)?;
+    }
     Ok(())
+}
+
+/// What a store holds of one exchange that says whether a delete takes it.
+struct Said {
+    uuid: String,
+    session: String,
+    /// Every session it was seen under.
+    seen: Vec<String>,
+    cwd: Option<String>,
+    at: i64,
+    until: i64,
+    records: Vec<String>,
+}
+
+/// Adds to `said` every exchange of the word tables of `conn` whose names start `prefix`.
+fn said_in(conn: &Connection, prefix: &str, said: &mut Vec<Said>) -> anyhow::Result<()> {
+    let mut st = conn.prepare(&format!(
+        "SELECT id, uuid, session, cwd, at, until FROM {prefix}exchanges"
+    ))?;
+    let mut seen = conn.prepare(&format!(
+        "SELECT session FROM {prefix}seen WHERE exchange = ?1"
+    ))?;
+    let mut records = conn.prepare(&format!(
+        "SELECT record FROM {prefix}records WHERE exchange = ?1"
+    ))?;
+    let mut rows = st.query([])?;
+    while let Some(row) = rows.next()? {
+        let id: i64 = row.get(0)?;
+        said.push(Said {
+            uuid: row.get(1)?,
+            session: row.get(2)?,
+            cwd: row.get(3)?,
+            at: row.get(4)?,
+            until: row.get(5)?,
+            seen: seen
+                .query_map([id], |r| r.get(0))?
+                .collect::<Result<_, _>>()?,
+            records: records
+                .query_map([id], |r| r.get(0))?
+                .collect::<Result<_, _>>()?,
+        });
+    }
+    Ok(())
+}
+
+/// The records a delete of `which` refuses, and what taking them comes to. An exchange holding
+/// a refused record goes too and brings its own, until no copy is left that could be read again.
+fn taking(
+    which: &Which,
+    gone: &BTreeSet<String>,
+    mut said: Vec<Said>,
+) -> anyhow::Result<(BTreeSet<String>, Deleted)> {
+    let mut records = gone.clone();
+    let mut out = Deleted::default();
+    let (mut sessions, mut counted) = (BTreeSet::new(), BTreeSet::new());
+    loop {
+        let before = said.len();
+        let mut left = Vec::new();
+        for one in said {
+            let seen = std::iter::once(&one.session)
+                .chain(&one.seen)
+                .any(|s| s == which.session());
+            if !which.names(one.cwd.as_deref(), one.at, one.until, seen)?
+                && !one.records.iter().any(|r| records.contains(r))
+            {
+                left.push(one);
+                continue;
+            }
+            records.extend(one.records);
+            // Every session it was said in, so a copy's delete names the one it copied.
+            sessions.insert(one.session);
+            sessions.extend(one.seen);
+            // Another store's copy of it is the same exchange.
+            if counted.insert(one.uuid) {
+                let folder = one.cwd.unwrap_or_else(|| "(no folder)".into());
+                *out.by_folder.entry(folder).or_insert(0) += 1;
+            }
+        }
+        said = left;
+        if said.len() == before {
+            break;
+        }
+    }
+    out.exchanges = counted.len();
+    out.sessions = sessions.into_iter().collect();
+    Ok((records, out))
 }
 
 /// The word tables of `cache.db`, each before those that refer to it.
@@ -1627,86 +1920,6 @@ fn refuse_records(conn: &Connection, records: &BTreeSet<String>, made: i64) -> a
     Ok(())
 }
 
-/// The exchanges holding any of `records`.
-fn holding(conn: &Connection, records: &BTreeSet<String>) -> anyhow::Result<BTreeSet<i64>> {
-    let mut out = BTreeSet::new();
-    if records.is_empty() {
-        return Ok(out);
-    }
-    let mut st = conn.prepare("SELECT exchange, record FROM session_records")?;
-    let mut rows = st.query([])?;
-    while let Some(row) = rows.next()? {
-        if records.contains(&row.get::<_, String>(1)?) {
-            out.insert(row.get(0)?);
-        }
-    }
-    Ok(out)
-}
-
-/// The ids of the exchanges `which` and `gone` name, and what taking them would come to.
-fn matching(
-    conn: &Connection,
-    which: &Which,
-    gone: &BTreeSet<String>,
-) -> anyhow::Result<(Vec<i64>, Deleted)> {
-    let copied = holding(conn, gone)?;
-    let mut st = conn.prepare(
-        "SELECT id, session, cwd, at, until,
-                EXISTS (SELECT 1 FROM session_seen s
-                        WHERE s.exchange = e.id AND s.session = ?1)
-         FROM session_exchanges e",
-    )?;
-    let named = match which {
-        Which::Session(session) => session.as_str(),
-        Which::Days { .. } => "",
-    };
-    let rows = st.query_map([named], |r| {
-        Ok((
-            r.get::<_, i64>(0)?,
-            r.get::<_, String>(1)?,
-            r.get::<_, Option<String>>(2)?,
-            r.get::<_, i64>(3)?,
-            r.get::<_, i64>(4)?,
-            r.get::<_, bool>(5)?,
-        ))
-    })?;
-    let mut ids = Vec::new();
-    let mut out = Deleted::default();
-    let mut sessions = BTreeSet::new();
-    for row in rows {
-        let (id, session, cwd, at, until, seen) = row?;
-        let named = match which {
-            Which::Session(_) => seen,
-            Which::Days { from, to, folders } => {
-                let first = day_of(Timestamp::from_millisecond(at)?);
-                let last = day_of(Timestamp::from_millisecond(until)?);
-                // Any of its words said in those days.
-                first <= *to
-                    && last >= *from
-                    && (folders.is_empty()
-                        || folders
-                            .iter()
-                            .any(|f| under(cwd.as_deref().unwrap_or_default(), f)))
-            }
-        };
-        if named || copied.contains(&id) {
-            ids.push(id);
-            sessions.insert(session);
-            // Every session it was said in, so a copy's delete names the one it copied.
-            let mut under =
-                conn.prepare_cached("SELECT session FROM session_seen WHERE exchange = ?1")?;
-            for seen in under.query_map([id], |r| r.get(0))? {
-                sessions.insert(seen?);
-            }
-            let folder = cwd.unwrap_or_else(|| "(no folder)".into());
-            *out.by_folder.entry(folder).or_insert(0) += 1;
-        }
-    }
-    out.exchanges = ids.len();
-    out.sessions = sessions.into_iter().collect();
-    Ok((ids, out))
-}
-
 fn ids(conn: &Connection, sql: &str, args: [i64; 1]) -> anyhow::Result<Vec<i64>> {
     let mut st = conn.prepare(sql)?;
     let rows = st.query_map(args, |r| r.get(0))?;
@@ -1875,6 +2088,7 @@ mod folder_search_tests {
             .unwrap();
         }
         let sessions = Sessions {
+            unscrubbed: None,
             truth: crate::db::open_memory().unwrap(),
             conn,
             data: dir.path().to_path_buf(),
@@ -1883,5 +2097,45 @@ mod folder_search_tests {
         let before = crate::search::BUILT.with(|n| n.get());
         sessions.worked_in("who works on folder 7", None).unwrap();
         assert_eq!(crate::search::BUILT.with(|n| n.get()) - before, 1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rusqlite::ffi;
+
+    use super::*;
+
+    /// What clears by itself is not a reason to tell a person to remove a store.
+    #[test]
+    fn a_passing_failure_of_a_kept_store_is_fixable() {
+        for code in [
+            ffi::SQLITE_PROTOCOL,
+            ffi::SQLITE_NOMEM,
+            ffi::SQLITE_INTERRUPT,
+        ] {
+            let failed = rusqlite::Error::SqliteFailure(ffi::Error::new(code), None);
+            assert!(fixable(&failed.into()), "{code}");
+        }
+    }
+
+    #[test]
+    fn a_failure_that_is_no_lock_or_permission_asks_for_neither() {
+        for code in [
+            ffi::SQLITE_FULL,
+            ffi::SQLITE_NOMEM,
+            ffi::SQLITE_INTERRUPT,
+            ffi::SQLITE_IOERR,
+        ] {
+            let failed = rusqlite::Error::SqliteFailure(ffi::Error::new(code), None);
+            let said = step(&failed.into());
+            assert!(said.contains("what stopped it"), "{code}: {said}");
+        }
+        for code in [ffi::SQLITE_BUSY, ffi::SQLITE_PERM, ffi::SQLITE_CANTOPEN] {
+            let failed = rusqlite::Error::SqliteFailure(ffi::Error::new(code), None);
+            let said = step(&failed.into());
+            assert!(said.contains("readable and writable"), "{code}: {said}");
+            assert!(said.contains("its folder"), "{code}: {said}");
+        }
     }
 }

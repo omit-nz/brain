@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
@@ -39,6 +39,7 @@ use crate::mcp;
 use crate::meetings;
 use crate::memory_trim;
 use crate::misses;
+use crate::money_cmd;
 use crate::offer;
 use crate::open;
 use crate::out::terminal;
@@ -50,6 +51,8 @@ use crate::setup::{self, SetupArgs};
 use crate::share;
 use crate::slips;
 use crate::usage;
+use crate::work_cmd;
+use crate::zernio;
 
 #[derive(Parser)]
 #[command(
@@ -160,6 +163,11 @@ enum Command {
         #[command(subcommand)]
         action: RoomAction,
     },
+    /// The work graph: what is owed, who owns it and what it waits on.
+    Work {
+        #[command(subcommand)]
+        action: work_cmd::Action,
+    },
     /// The clients your hours are placed on: who they are, and how their work is told apart.
     Clients {
         #[command(subcommand)]
@@ -176,6 +184,12 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Money from your bank's CSV exports, kept on this computer: turn it on, import, remove.
+    #[command(hide = true)]
+    Money {
+        #[command(subcommand)]
+        action: MoneyAction,
+    },
     /// What brain counts about its own use, and whether the day's counts go to omit.
     Usage {
         #[command(subcommand)]
@@ -188,6 +202,14 @@ enum Command {
         args: SetupArgs,
         #[command(subcommand)]
         action: Option<SetupAction>,
+    },
+    /// The setup window of Claude Desktop's extension, in a process of its own, which chooses
+    /// the name and folder it shows: the setup tool starts it, the extension's copy with
+    /// `--installer`.
+    #[command(hide = true)]
+    SetupWindow {
+        #[arg(long)]
+        installer: bool,
     },
     /// Serve brain to an AI tool over MCP on stdin and stdout.
     Mcp {
@@ -256,6 +278,11 @@ enum Command {
     },
     /// Print a note, by its id, its path in the vault, or its title.
     Show { target: String },
+    /// Read a service you use on your own account, such as Zernio for your social posts.
+    Feed {
+        #[command(subcommand)]
+        from: FeedFrom,
+    },
     /// Copy another brain's notes into this vault.
     Import {
         #[command(subcommand)]
@@ -326,6 +353,28 @@ struct SearchArgs {
     /// Include room posts in search results.
     #[arg(long)]
     rooms: bool,
+}
+
+#[derive(Subcommand)]
+enum FeedFrom {
+    /// Your Zernio account: which posts went out and how they did. Read only.
+    Zernio {
+        #[command(subcommand)]
+        action: ZernioAction,
+    },
+}
+
+#[derive(Subcommand)]
+enum ZernioAction {
+    /// Paste your Zernio key (read from standard input, never an argument), check it, and tick
+    /// which accounts brain reads. Again, it replaces the key and the choice.
+    Connect,
+    /// Write a week's posts and their numbers into a note under feeds/zernio/.
+    Pull {
+        /// A day in the week to read, as 2026-12-14: the last whole week unless given.
+        #[arg(long)]
+        week: Option<jiff::civil::Date>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -427,6 +476,10 @@ enum RoomAction {
         /// kind counts as an ask.
         #[arg(long, value_enum)]
         kind: Option<room::Kind>,
+        /// The id of an earlier post in the room, by the same author, that this one replaces, as
+        /// `room post` printed it: `room read` and `room new` then mark that post overtaken.
+        #[arg(long, value_name = "ID")]
+        replaces: Option<String>,
         /// Hold it and post it at this time instead: "YYYY-MM-DD HH:MM" in this computer's time
         /// zone, or RFC 3339 with an offset. brain's daemon posts it then. To remind yourself,
         /// open the text with "For <your name>": a `--named` watch hears only posts that name
@@ -491,7 +544,23 @@ enum RoomAction {
         /// with a missing or unknown kind is an ask. With none given, every post is heard.
         #[arg(long, value_enum)]
         kind: Vec<room::Kind>,
+        /// Wake only for a post that needs the reader: hold posts until one for it has waited this
+        /// long, so those that arrive together come as one wake.
+        #[arg(long, value_name = "SECONDS", value_parser = clap::value_parser!(u32).range(1..=3600))]
+        batch: Option<u32>,
+        /// With `--batch`, whose `red` posts go through at once; give it again for more. With none
+        /// given, anyone's do.
+        #[arg(long = "red-from", value_name = "NAME", requires = "batch", value_parser = sender)]
+        red_from: Vec<String>,
     },
+}
+
+/// A sender's name, refused when nothing of it is left once read as names are compared.
+fn sender(raw: &str) -> Result<String, String> {
+    match crate::asks::name(raw).as_str() {
+        "" | "the" => Err("it names nobody".to_string()),
+        _ => Ok(raw.to_string()),
+    }
 }
 
 #[derive(Subcommand)]
@@ -530,6 +599,66 @@ enum HoursAction {
     Off,
     /// Count hours now from the capture's file the config names; the daemon does this hourly.
     Bridge,
+}
+
+#[derive(Subcommand)]
+enum MoneyAction {
+    /// Ask, in a window, whether to keep money records.
+    On,
+    /// Stop importing; your assistant reads no totals; what was imported stays until removed.
+    Off,
+    /// Read one bank CSV export; name its columns the first time brain meets its layout.
+    Import(Box<MoneyImport>),
+    /// Whether your AI assistant may read money's totals, asked in a window of its own.
+    Assistant {
+        #[arg(value_enum)]
+        state: Switch,
+    },
+    /// Remove records, here and from brain's daily copies.
+    Remove {
+        #[arg(long)]
+        account: Option<String>,
+        #[arg(long)]
+        all: bool,
+    },
+}
+
+#[derive(clap::Args)]
+struct MoneyImport {
+    file: PathBuf,
+    /// The label these records go under, as everyday: never the account number. Every import
+    /// names it, and a layout is mapped once for each account.
+    #[arg(long)]
+    account: String,
+    /// The date's column, by its header.
+    #[arg(long)]
+    date: Option<String>,
+    /// d/m/y, d/m/yy, d-m-y, y-m-d or y/m/d.
+    #[arg(long)]
+    date_format: Option<String>,
+    /// The signed amount's column, money in positive.
+    #[arg(long)]
+    amount: Option<String>,
+    /// The amount's column prints spending positive, as a card export does.
+    #[arg(long)]
+    spend_positive: bool,
+    /// The debit's column, in place of --amount, with --credit.
+    #[arg(long)]
+    debit: Option<String>,
+    #[arg(long)]
+    credit: Option<String>,
+    /// The description's column, by its header: given again for each further one.
+    #[arg(long)]
+    description: Vec<String>,
+    /// The column of the bank's own transaction id, where the export has one.
+    #[arg(long)]
+    id: Option<String>,
+    /// The ISO 4217 code of the file's amounts, as NZD.
+    #[arg(long)]
+    currency: Option<String>,
+    /// The column and the word by which the bank marks a row pending, as Status=Pending.
+    #[arg(long)]
+    pending: Option<String>,
 }
 
 #[derive(Subcommand)]
@@ -831,6 +960,13 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
     let asking = asking.as_deref();
     match cli.command {
         Command::Init { me, vault } => init(dirs, me, vault),
+        Command::SetupWindow { installer } => {
+            if installer {
+                crate::setup_window::run_installer(dirs)
+            } else {
+                crate::setup_window::run(dirs)
+            }
+        }
         Command::Index => reindex(dirs, &*clock),
         Command::Hook { .. } => anyhow::bail!("`brain hook` takes no option before it"),
         Command::Daemon { from_dir } => daemon::run(dirs, clock.into(), from_dir.as_deref()),
@@ -890,6 +1026,7 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             Ok(())
         }
         Command::Room { action } => room_cmd(dirs, &*clock, action),
+        Command::Work { action } => work_cmd::run(dirs, clock.now(), action),
         Command::Listen => crate::push::listen(
             dirs,
             &*clock,
@@ -914,6 +1051,11 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
                     hours_bridge::pass(dirs, &vault, clock.now())?.said()
                 }
             };
+            println!("{}", terminal(&said));
+            Ok(())
+        }
+        Command::Money { action } => {
+            let said = money(dirs, &*clock, action)?;
             println!("{}", terminal(&said));
             Ok(())
         }
@@ -1030,6 +1172,12 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             Ok(())
         }
         Command::PluginRefresh => plugin::refresh(dirs),
+        Command::Feed {
+            from: FeedFrom::Zernio { action },
+        } => match action {
+            ZernioAction::Connect => zernio::run_connect(dirs),
+            ZernioAction::Pull { week } => zernio::run_pull(dirs, clock.as_ref(), week),
+        },
         Command::Import {
             from: ImportFrom::LearningLoop(args),
         } => import_learning_loop(dirs, clock.today(), args),
@@ -1518,7 +1666,7 @@ fn search(
     };
     let started = std::time::Instant::now();
     let reranker = rerank.then_some(&infer as &dyn Reranker);
-    let found = match idx.search(&q, Some(&infer), reranker) {
+    let mut found = match idx.search(&q, Some(&infer), reranker) {
         Err(e) if e.downcast_ref::<InferBusy>().is_some() => {
             anyhow::bail!(
                 "brain search is busy with other requests right now; try again in a moment."
@@ -1536,13 +1684,16 @@ fn search(
         }
         found => found?,
     };
+    let vault = Vault::open(&config.vault).ok();
+    if let Some(vault) = &vault {
+        room::unmark_other_authors(vault, &mut found);
+    }
     let ms = started.elapsed().as_millis();
     usage::searched(&dirs.data, clock, Door::Cli, text, &found, ms);
     let gap = is_gap(&found);
     let answers = found.hits.len();
     let hits: Vec<_> = found.hits.into_iter().chain(found.near).collect();
     // An unreadable ledger flags nothing: the notes are still worth showing.
-    let vault = Vault::open(&config.vault).ok();
     let ledger = Ledger::load(dirs).ok();
     let of = vault.as_ref().and_then(|v| VaultId::of(dirs, v).ok());
     let newer: Vec<_> = hits
@@ -1630,8 +1781,11 @@ fn search(
     Ok(())
 }
 
-/// A page's posts as lines: time, author and title, then the body indented.
+/// A page's posts as lines: time, author, id and title, what overtook it, then the body indented.
+/// A post with no id that overtook another on the page shows its path instead.
 fn post_lines(page: &room::Page) -> Vec<String> {
+    let marks = room::overtaken(&page.posts.iter().collect::<Vec<_>>());
+    let named: HashSet<&str> = marks.values().map(String::as_str).collect();
     let mut lines = Vec::new();
     for p in &page.posts {
         match &p.read {
@@ -1639,13 +1793,24 @@ fn post_lines(page: &room::Page) -> Vec<String> {
                 let kind = m
                     .kind
                     .map_or(String::new(), |k| format!("[{}]  ", k.name()));
+                let id = if !m.id.is_empty() {
+                    format!("[id {}]  ", m.id)
+                } else if named.contains(p.rel.as_str()) {
+                    format!("[path {}]  ", p.rel)
+                } else {
+                    String::new()
+                };
                 lines.push(format!(
-                    "{}  {} [{}]  {kind}{}",
+                    "{}  {} [{}]  {id}{kind}{}",
                     m.posted,
                     m.author,
                     m.session_mark(),
                     m.title
                 ));
+                // Indented less than a body, which so cannot pass for it.
+                if let Some(by) = marks.get(p.rel.as_str()) {
+                    lines.push(format!("  overtaken by {by}"));
+                }
                 lines.extend(m.body.trim_end().lines().map(|l| format!("    {l}")));
             }
             Err(why) => lines.push(format!("{}  (cannot be read: {why})", p.file)),
@@ -1654,6 +1819,47 @@ fn post_lines(page: &room::Page) -> Vec<String> {
     // Each line alone: an escape string one post leaves open must not eat the ones after it,
     // which count as shown.
     lines.iter().map(|l| terminal(l)).collect()
+}
+
+/// `brain money` and its actions.
+fn money(dirs: &Dirs, clock: &dyn Clock, action: MoneyAction) -> anyhow::Result<String> {
+    match action {
+        MoneyAction::On => money_cmd::on(dirs),
+        MoneyAction::Off => money_cmd::off(dirs),
+        MoneyAction::Import(import) => {
+            let MoneyImport {
+                file,
+                account,
+                date,
+                date_format,
+                amount,
+                spend_positive,
+                debit,
+                credit,
+                description,
+                id,
+                currency,
+                pending,
+            } = *import;
+            let columns = money_cmd::Columns {
+                date,
+                date_format,
+                amount,
+                spend_positive,
+                debit,
+                credit,
+                description,
+                id,
+                currency,
+                pending,
+            };
+            let now = clock.now().as_millisecond();
+            money_cmd::import(dirs, now, &file, &account, columns)
+        }
+        MoneyAction::Assistant { state: Switch::On } => money_cmd::assistant_on(dirs),
+        MoneyAction::Assistant { state: Switch::Off } => money_cmd::assistant_off(dirs),
+        MoneyAction::Remove { account, all } => money_cmd::remove(dirs, account.as_deref(), all),
+    }
 }
 
 fn clients_action(action: ClientsAction) -> clients_cmd::Action {
@@ -1722,6 +1928,7 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
             title,
             author,
             kind,
+            replaces,
             at: Some(at),
         } => {
             let author = author.unwrap_or_else(|| config.me.clone());
@@ -1740,6 +1947,7 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
                     text: &text,
                     title: title.as_deref(),
                     kind,
+                    replaces: replaces.as_deref(),
                     at: &at,
                 },
             )?;
@@ -1755,6 +1963,7 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
             title,
             author,
             kind,
+            replaces,
             at: None,
         } => {
             let author = author.unwrap_or_else(|| config.me.clone());
@@ -1770,8 +1979,9 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
                 &text,
                 title.as_deref(),
                 kind,
+                replaces.as_deref(),
             )?;
-            println!("{}", terminal(&p.rel));
+            println!("{}", p.id);
             for to in &p.copies {
                 println!("{}", terminal(&format!("copied to {to}")));
             }
@@ -1862,6 +2072,8 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
             peek,
             ignore,
             kind,
+            batch,
+            red_from,
         } => {
             let watching = crate::room_watch::Watching {
                 rooms: &rooms,
@@ -1871,6 +2083,10 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
                 peek,
                 ignore: &ignore,
                 kinds: &kind,
+                batch: batch.map(|seconds| crate::wake::Batch {
+                    window: jiff::SignedDuration::from_secs(seconds.into()),
+                    red_from,
+                }),
             };
             crate::room_watch::watch(
                 &vault,
@@ -2338,8 +2554,12 @@ fn status(
             )
         })
         .collect();
-    // Marked once it is printed; if that cannot be written it is only said again.
+    // Marked once it is printed; if that cannot be written it is only said again. Each mark
+    // waits for a store another writer holds, so after one fails the rest are left to be said
+    // again rather than waited for in turn.
     let said = || {
+        // Held here, a test has another writer hold the store while status marks what it said.
+        brain_platform::fs::wait_at_gate("BRAIN_TEST_STATUS_MARK_GATE");
         for (kind, text) in &unsaid {
             // Nobody is recorded until this one is answered, so status says it each time.
             if *kind == store::FENCE_LOSS {
@@ -2347,6 +2567,7 @@ fn status(
             }
             if let Err(e) = idx.said(kind, store::Door::Status, text) {
                 eprintln!("{}", terminal(&format!("{e:#}")));
+                break;
             }
         }
     };

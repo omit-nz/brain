@@ -28,7 +28,9 @@ pub use escapes::whole_escapes;
 pub use frontmatter::{FmError, Frontmatter, Split, Value, text_of};
 pub use links::wikilinks;
 pub use no_ai::kept_from_ai;
-pub use note::{Kind, Lines, Note, owner, rel_key};
+pub use note::{
+    Kind, Lines, Note, SUPERSEDES, owner, posted_at, posted_day, rel_key, supersedes_of,
+};
 pub use prose::{prose, prose_lines};
 pub use redact::{Redacted, SecretKind, redact};
 pub use vault::{

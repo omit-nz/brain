@@ -9,6 +9,11 @@ case $2 in
     exit 0
     ;;
 esac
+# A pull request passes HEAD^1, its base only on a merge commit.
+if [ "$base" = 'HEAD^1' ] && ! git rev-parse -q --verify 'HEAD^2' >/dev/null; then
+  echo true
+  exit 0
+fi
 if git diff --quiet "$base" HEAD -- "$@" .github/workflows/ci.yml scripts/changed.sh 2>/dev/null; then
   echo false
 else

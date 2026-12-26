@@ -14,7 +14,7 @@ const CONTRACT_MAX: usize = 40_000;
 /// disclose, and how CI runs and a Unix-only test is written (the whole Platforms paragraph).
 const KEPT: [&str; 2] = [
     "- `brain-note`: one note. Frontmatter that round-trips byte for byte, the one function that decides what a note may disclose, who the person's choice lets read it (`Sharing`), the vault's own id file `.brain` (`Mark`), ids, wikilinks, the vault walk and the promote gate.",
-    "CI builds and tests on macOS, Linux and Windows, on GitHub-hosted runners only. A draft pull request runs Linux alone; marking it ready, a push to a ready one, the merge queue and a push to main run all three. A test that means something only on Unix (file modes) asserts the Unix fact under `cfg(unix)` and the Windows fact under `cfg(windows)` inside `brain-platform`'s tests; neither is skipped. `.gitattributes` fixes LF line ends everywhere, so byte-compared files mean the same on every platform. The Linux test job also runs the screen tests on a desktop bus under Xvfb and under a headless GNOME Wayland session. Every job stages ONNX Runtime from NuGet with `scripts/fetch-ort.sh` and sets `ORT_DYLIB_PATH`, because GitHub's copy has been gone since November 2026.",
+    "CI builds and tests on macOS, Linux and Windows, on GitHub-hosted runners only. A draft pull request runs Linux alone; marking it ready, a push to a ready one, the merge queue and a push to main run all three. A test that means something only on Unix (file modes) asserts the Unix fact under `cfg(unix)` and the Windows fact under `cfg(windows)` inside `brain-platform`'s tests; neither is skipped. `.gitattributes` fixes LF line ends everywhere, so byte-compared files mean the same on every platform. The Linux test job also runs the screen tests on a desktop bus under Xvfb and under a headless GNOME Wayland session. Every job that tests or ships brain stages ONNX Runtime from NuGet with `scripts/fetch-ort.sh` and sets `ORT_DYLIB_PATH`, because GitHub's copy has been gone since November 2026.",
 ];
 
 /// The processes more than one crate enforces, by opening, with the crates whose code enforces
@@ -24,7 +24,8 @@ const KEPT: [&str; 2] = [
 /// bridge in `brain`, 22 Dec; `scrub::in_every_target` in `brain-index`, `brain-hours`
 /// and `brain-reflex`, 22 Dec; `upgrade::ready` and `Index::open` in `brain-serve`, 22 Dec; the
 /// secret rules a session's turn is left out by, in `brain-note`, 23 Dec; `is_room_copy` in
-/// `brain-note`, the `room_shown` and `slips` tables in `brain-index`, 23 Dec). A session in any of
+/// `brain-note`, the `room_shown` and `slips` tables in `brain-index`, 23 Dec; `db::open_made` and
+/// `scrub::in_every_target` in `brain-money`, 25 Dec). A session in any of
 /// those crates must load the process.
 const SPANNING: [(&str, &[&str]); 8] = [
     (
@@ -33,6 +34,7 @@ const SPANNING: [(&str, &[&str]); 8] = [
             "brain-index",
             "brain",
             "brain-hours",
+            "brain-money",
             "brain-sync",
             "brain-reflex",
             "brain-serve",
@@ -40,7 +42,13 @@ const SPANNING: [(&str, &[&str]); 8] = [
     ),
     (
         "What a person takes back",
-        &["brain-index", "brain", "brain-hours", "brain-reflex"],
+        &[
+            "brain-index",
+            "brain",
+            "brain-hours",
+            "brain-money",
+            "brain-reflex",
+        ],
     ),
     (
         "`brain-hours` holds the client directory",

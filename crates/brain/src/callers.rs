@@ -420,7 +420,7 @@ mod tests {
         // Absolute as this system writes it, which on Windows takes a drive letter.
         let abs = |path: &str| std::path::absolute(path).unwrap();
         let home = abs("/home/riley");
-        let own = abs("/home/riley/.claude-team/projects");
+        let own = abs("/home/riley/.claude-work/projects");
         let check = |tier, sessions, tool| check_sessions(tier, sessions, tool, &home);
         assert!(check(Tier::Consumer, None, None).is_ok());
         assert!(check(Tier::Commercial, None, None).is_err());
