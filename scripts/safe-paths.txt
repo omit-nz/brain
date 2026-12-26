@@ -1,0 +1,11 @@
+# The paths a pull request may change without the owner's label. scripts/risk-paths.sh reads this.
+# A path not listed here is risky, so a new folder is too. When in doubt, leave it out.
+#
+# A line is one full path, or <folder>/20*.md: the dated Markdown files right in that folder, never
+# in one below it. Dated, so a CLAUDE.md or AGENTS.md put there, which an agent obeys, is no match.
+
+# Designs and build plans. Nothing ships them and no program runs them: what is built from one
+# comes as a pull request of its own, checked by its own paths.
+docs/omit/plans/20*.md
+docs/omit/specs/20*.md
+docs/specs/20*.md
