@@ -32,14 +32,12 @@ mod room;
 mod room_guard;
 mod room_watch;
 mod runtime;
-mod scheduled;
 mod sessions;
 mod setup;
 mod share;
 mod slips;
 mod tutorial;
 mod usage;
-mod work_cmd;
 mod zernio;
 
 use std::process::ExitCode;

@@ -32,7 +32,6 @@ mod record;
 mod room;
 mod room_guard;
 mod room_watch;
-mod scheduled;
 mod service;
 mod sessions;
 mod setup;
@@ -43,8 +42,6 @@ mod tutorial;
 mod update;
 mod usage;
 mod vault;
-mod work_cmd;
-mod work_open;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -81,13 +78,7 @@ pub(crate) fn confined(program: &Path, user: &Path) -> std::process::Command {
         .env("BRAIN_LAUNCHCTL", user.join("no-launchctl"))
         .env("LL_ORT_DIR", built().join("no-runtime"))
         // No test opens an app of whoever runs it.
-        .env("BRAIN_OPEN", user.join("no-open"))
-        // Nor what says an agent is running the tests.
-        .env_remove("CLAUDECODE")
-        .env_remove("CLAUDE_CODE_SESSION_ID")
-        .env_remove("CODEX_SANDBOX")
-        .env_remove("CODEX_SESSION_ID")
-        .env_remove("CODEX_THREAD_ID");
+        .env("BRAIN_OPEN", user.join("no-open"));
     c
 }
 

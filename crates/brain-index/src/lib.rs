@@ -13,7 +13,6 @@ mod links;
 pub mod people;
 pub mod profiles;
 mod recent;
-pub mod records;
 mod reindex;
 pub mod rerank;
 mod search;

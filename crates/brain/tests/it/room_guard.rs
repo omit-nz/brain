@@ -156,10 +156,6 @@ fn a_guard_file_that_cannot_be_used_refuses_every_post() {
         assert!(said.contains("rooms-guard.toml cannot be used"), "{said}");
         let status = h.run(&["status"]);
         assert!(status.contains("brain posts in no room"), "{status}");
-        assert!(
-            status.contains("the work graph takes no change"),
-            "{status}"
-        );
     }
 }
 
