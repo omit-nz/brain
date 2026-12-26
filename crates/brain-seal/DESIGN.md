@@ -349,7 +349,8 @@ signed_changes.signature = 019cfb183451d0b5b0403c5d96590c711b3ce28219438b6f516c7
 ## The rules of a log
 
 A reader replays a log in order and judges each control entry by the state the entries before it
-left. An entry it refuses changes nothing, and the log goes on. Each refusal names its rule.
+left. An entry it refuses changes nothing, and the log goes on; only a refused first entry ends it,
+since there is no state yet. Each refusal names its rule.
 
 - `position`: the entry is of this organisation and log, and later than the last one taken. The
   very next one names that entry's hash as `prev`. A genesis is entry 1 with a zero `prev`. The
@@ -358,12 +359,14 @@ left. An entry it refuses changes nothing, and the log goes on. Each refusal nam
 - `unlisted`, `signature`: the signer is listed in the state, and both halves of its signature hold.
 - `author`: the access key that signed the entry is the one of the computer that signed the
   operation, which that computer's signature does not cover. An `Approve` the kit signed is sent by
-  any owner's computer.
+  any confirmed computer of an owner.
 - `epoch`: a `NewEpoch` has its entry's epoch, higher than the log's and at most 2147483647, or
   above that at most 64 past the log's, so no rotation uses up the numbers of later ones. Every
   other entry has the log's epoch, which starts at 1.
 - `back link`: a `NewEpoch`, and no other entry, has a back link, and it links the log's epoch.
-- `wraps`: the clear part holds one wrap for each new recipient. A `NewEpoch` of a team log wraps
+- `wraps`: the clear part holds as many wraps as the operation has new recipients. A wrap names no
+  one, so a reader counts them and cannot see whom each is for: that the key goes to those listed and
+  to no one removed is up to the computer that writes the entry. A `NewEpoch` of a team log wraps
   to every computer not removed and to the recovery kit; a genesis to the kit and the first
   computer; adding a computer or replacing the kit to the new one.
 
@@ -410,7 +413,12 @@ no view of the team log after its first entry.
   (`pinned`).
 - `not an admin`: only an admin writes control entries, and the recovery key only a `Grant` or a
   `NewEpoch` (`recovery key`). A folder that lists a recovery key keeps one, and every folder
-  has an admin with no end date from its `Create` on (`last admin`), as the relay asks of its list. A new kit is granted before the old is revoked.
+  has an admin with no end date from its `Create` on (`last admin`), as the relay asks of its list. The relay
+  asks one thing more: that admin is not one the team has removed, so another is granted first. A new kit is granted before the old is revoked.
+- A right in a `Create` or a `Grant` is one a computer holds (`right`), never a removal, and no two
+  computers of a folder share an id or a key, a revoked one's included (`listed`).
+- The state keeps an end date and does not judge by it, since a log has no clock a reader can trust.
+  Only the relay does, by refusing the requests of a computer past its date.
 - A folder lists at most 400 computers that are not revoked (`full`), so a `NewEpoch` fits one
   entry.
 - A `Grant` to a listed computer replaces its right and has no wrap. To a new or revoked one it has
@@ -422,12 +430,14 @@ no view of the team log after its first entry.
 A computer rebuilds a log's keys from its seed and the log's control entries, in order from entry 1
 (`position`). File entries may be left out; neighbouring entries are held to the hash chain, and the
 caller checks the whole chain as entries arrive. A key from a clear wrap that opens with its wrap key, or from a back link,
-is a candidate only if the entry it came with is an operation sealed under it, so a writer's junk
+is a candidate only if the entry it came with is an operation, sealed under the wrapped key or, for a
+link, under the key that opens the link, so a writer's junk
 adds at most two an entry, one from a wrap and one from its link. The log is then verified forward: a candidate counts only once it opens
 an entry's `SignedOp` and that operation is taken, and from then no other key is tried for its
 epoch. A `NewEpoch` whose back link does not open to the key of the epoch before is skipped. `apply`
-holds no key and does not check this. A log whose first entry opens under no candidate was never
-given to the computer.
+holds no key and does not check this, so a caller checks the link itself and does not give `apply` such
+an entry: else the state is an epoch ahead of the keys, and no later `NewEpoch` fits both. A log whose
+first entry opens under no candidate was not given to the computer.
 
 ## The receipt of a wipe
 

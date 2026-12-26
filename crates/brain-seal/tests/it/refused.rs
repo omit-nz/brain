@@ -1,5 +1,4 @@
-//! What the roster says when it will not take an entry, and the one rule of its frozen interface
-//! that has a body already.
+//! What the roster says when it will not take an entry, and the shape of what other crates call.
 
 use brain_seal::codes::{JoinCodes, Number, commit, join_codes};
 use brain_seal::join::{Challenge, Reveal};
