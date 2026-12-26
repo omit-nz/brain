@@ -504,9 +504,38 @@ fn lock_with_no_wait_is_refused() {
         let said = g.refuses(|g| verbs::lock(g.conn(), me(), NOW, &id, version, KEPT, wait));
         assert_eq!(
             said,
-            format!("name what {id} waits for to lock it"),
+            format!("name what {id} waits for, in plain text, to lock it"),
             "{wait:?}"
         );
+    }
+}
+
+/// A wait a reply would print as nothing, or with a terminal's codes in it, names none.
+#[test]
+fn a_wait_nobody_can_read_is_refused() {
+    let mut g = graph();
+    let id = g.add("print the menu");
+    let version = g.version(&id);
+    for wait in [
+        "\u{1b}[31m",
+        "\u{1b}]0;menu\u{7}",
+        "\u{9b}2J",
+        "the printer proof\u{1b}[0m",
+        "\u{202e}",
+        "\u{2066}\u{2069}",
+        "\u{e0061}\u{e007f}",
+        "\u{200b}\u{feff}",
+        "?",
+    ] {
+        let said = g.refuses(|g| verbs::lock(g.conn(), me(), NOW, &id, version, KEPT, wait));
+        assert!(said.contains("in plain text"), "{wait:?}: {said}");
+    }
+    // Words in any script, over more than one line, are a wait.
+    for wait in ["the printer\r\n\tproof", "\u{5370}\u{5237}"] {
+        let id = g.add("order the flour");
+        let version = g.version(&id);
+        verbs::lock(g.conn(), me(), NOW, &id, version, KEPT, wait).unwrap();
+        assert_eq!(g.text(&id, "waits_on").as_deref(), Some(wait));
     }
 }
 

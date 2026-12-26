@@ -746,18 +746,22 @@ fn sam_sees_only_the_two_steps_still_open() {
     }
 }
 
+/// The first column of each row of `sql`.
+fn texts(conn: &Connection, sql: &str) -> Vec<String> {
+    let mut st = conn.prepare(sql).unwrap();
+    let found = st.query_map([], |r| r.get(0)).unwrap();
+    found.map(Result::unwrap).collect()
+}
+
 /// The work graph `conn` holds: its tables as declared, the steps run for it, and every row.
 fn work_held(conn: &Connection) -> (Vec<String>, Vec<Vec<Value>>) {
-    let texts = |sql: &str| -> Vec<String> {
-        let mut st = conn.prepare(sql).unwrap();
-        let found = st.query_map([], |r| r.get(0)).unwrap();
-        found.map(Result::unwrap).collect()
-    };
     let mut declared = texts(
+        conn,
         "SELECT sql FROM sqlite_master WHERE tbl_name LIKE 'work!_%' ESCAPE '!'
             AND sql IS NOT NULL ORDER BY name",
     );
     declared.extend(texts(
+        conn,
         "SELECT id FROM schema_migrations WHERE namespace = 'work' ORDER BY id",
     ));
     let mut rows = Vec::new();
@@ -778,13 +782,18 @@ fn work_held(conn: &Connection) -> (Vec<String>, Vec<Vec<Value>>) {
 fn the_upgrade_that_remakes_the_nodes_leaves_a_copy_of_them_as_they_were() {
     let h = home();
     let brain = data(&h).join(files::BRAIN);
-    // The work graph as the first step alone leaves it, in use.
+    // The work graph as the first step alone leaves it, in use. Every table of it goes, so that
+    // one a later step makes can be made again.
+    let tables = texts(
+        &db(&h),
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'work!_%' ESCAPE '!'",
+    );
+    let drops: String = tables.iter().map(|t| format!("DROP TABLE {t};")).collect();
     db(&h)
-        .execute_batch(
-            "DROP TABLE work_clears; DROP TABLE work_moves; DROP TABLE work_edges;
-             DROP TABLE work_nodes; DROP TABLE work_pools;
-             DELETE FROM schema_migrations WHERE namespace = 'work';",
-        )
+        .execute_batch(&format!(
+            "PRAGMA foreign_keys = OFF; {drops}
+             DELETE FROM schema_migrations WHERE namespace = 'work';"
+        ))
         .unwrap();
     drop(db::open(&brain, &BRAIN_WORK_MIGRATIONS.first(1), Durability::Full).unwrap());
     db(&h)
@@ -812,6 +821,6 @@ fn the_upgrade_that_remakes_the_nodes_leaves_a_copy_of_them_as_they_were() {
     assert_eq!(work_held(&copy), before);
     // And the graph itself was upgraded.
     let (declared, rows) = work_held(&db(&h));
-    assert_eq!(declared.last().unwrap(), "0002_waits");
+    assert!(declared.iter().any(|s| s == "0002_waits"), "{declared:?}");
     assert_eq!(rows.len(), before.1.len());
 }

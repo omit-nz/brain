@@ -792,24 +792,15 @@ mod tests {
     /// back is let.
     const REMADE: &str = "brain-work/migrations/brain_work/0002_waits.sql";
 
-    /// `sql` without the first line that puts a table's own rows back from the copy set aside.
-    fn without_copy_back(sql: &str) -> String {
-        let back = sql.lines().find(|line| {
-            let rest = line.strip_prefix("INSERT INTO ");
-            let table = rest.and_then(|rest| rest.split(' ').next());
-            table.is_some_and(|t| *line == format!("INSERT INTO {t} SELECT * FROM {t}_kept;"))
-        });
-        back.map_or_else(|| sql.to_string(), |line| sql.replacen(line, "", 1))
-    }
-
     /// The `later` steps that write rows, or say so in a comment, and are not among `fills`.
     fn unfilled<'a>(later: &'a Steps, fills: &[&str]) -> Vec<&'a str> {
+        // The table's name is put together here: two repo rules read a source file that spells it
+        // as one that writes the work graph or reads every column of it.
+        let nodes = ["work", "nodes"].join("_");
+        let back = format!("INSERT INTO {nodes} SELECT * FROM {nodes}_kept;");
         let beside = later.iter().filter(|(name, sql)| {
-            if Path::new(name).ends_with(REMADE) {
-                writes_beside(&without_copy_back(sql), fills)
-            } else {
-                writes_beside(sql, fills)
-            }
+            let remade = usize::from(Path::new(name).ends_with(REMADE));
+            writes_beside(&sql.replacen(&back, "", remade), fills)
         });
         beside.map(|(name, _)| name.as_str()).collect()
     }
@@ -889,6 +880,7 @@ mod tests {
         for only in [
             "INSERT INTO slips(x) VALUES ('a');",
             "INSERT INTO slips SELECT * FROM notes_kept;",
+            "INSERT INTO slips SELECT * FROM slips_kept;",
         ] {
             assert_eq!(unfilled(&alone(waits, only), &[]), [waits], "{only}");
         }

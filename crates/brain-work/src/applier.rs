@@ -93,6 +93,13 @@ fn refused(err: rusqlite::Error, why: impl FnOnce() -> String) -> WriteError {
     }
 }
 
+/// Whether `wait` is something to read: it has a letter or a digit, and no control character but
+/// those that space text out, so it holds no terminal codes and no reply prints it as nothing.
+fn says_a_wait(wait: &str) -> bool {
+    wait.chars().any(char::is_alphanumeric)
+        && !wait.chars().any(|c| c.is_control() && !c.is_whitespace())
+}
+
 /// What the tables ask of `node` that it does not have.
 fn lacks(id: &str, node: &Value) -> String {
     match node["state"].as_str().unwrap_or_default() {
@@ -136,9 +143,9 @@ impl WorkApplier {
             )));
         }
         // Asked here and not of the table, which holds nodes locked before a wait was.
-        if change.verb == "lock" && after["waits_on_text"] == "" {
+        if change.verb == "lock" && !after["waits_on_text"].as_str().is_some_and(says_a_wait) {
             return Err(WriteError::Refused(format!(
-                "name what {id} waits for to lock it"
+                "name what {id} waits for, in plain text, to lock it"
             )));
         }
         if let Some(other) = &self.other {
@@ -468,6 +475,60 @@ mod tests {
         body["waits_on_text"] = "".into();
         applier.apply(&tx, &batch, &add("named", &body)).unwrap();
         assert!(read(&tx, "named").unwrap().is_some());
+    }
+
+    /// The update reads a body with no wait as one that waits for nothing, as a body logged
+    /// before waits were kept must read. So a lock is asked for its words before it gets there.
+    #[test]
+    fn a_lock_that_names_no_wait_is_refused() {
+        let data = tempfile::tempdir().unwrap();
+        let brain = data.path().join("brain.db");
+        let mut conn = db::open(&brain, BRAIN_WORK_MIGRATIONS, Durability::Full).unwrap();
+        conn.execute(
+            "INSERT INTO work_nodes(id, title, owner, target, done_check, created_at)
+             VALUES ('n', 'a node', 'sam', 'the oven', 'it is hot', 1)",
+            [],
+        )
+        .unwrap();
+        let tx = conn.transaction().unwrap();
+        let before = read(&tx, "n").unwrap().unwrap();
+        let batch = Batch {
+            id: BatchId("b".into()),
+            undoes: None,
+        };
+        let lock = |wait: Option<Value>| {
+            let mut after = parse(&before.body).unwrap();
+            after["state"] = "locked".into();
+            let held = after.as_object_mut().unwrap();
+            held.remove("waits_on_text");
+            held.extend(wait.map(|wait| ("waits_on_text".to_string(), wait)));
+            Change {
+                record_kind: KIND.into(),
+                record: "n".into(),
+                verb: "lock".into(),
+                expect_version: Some(0),
+                before: Some(before.body.clone()),
+                after: Some(after.to_string()),
+            }
+        };
+        for wait in [
+            None,
+            Some(Value::Null),
+            Some(5.into()),
+            Some("".into()),
+            Some(" \n ".into()),
+            Some("\u{b}".into()),
+        ] {
+            let done = WorkApplier::default().apply(&tx, &batch, &lock(wait.clone()));
+            let Err(WriteError::Refused(said)) = done else {
+                panic!("{wait:?}: {done:?}");
+            };
+            let asked = "name what n waits for, in plain text, to lock it";
+            assert_eq!(said, asked, "{wait:?}");
+            assert_eq!(read(&tx, "n").unwrap().as_ref(), Some(&before));
+        }
+        let named = lock(Some("the proof".into()));
+        WorkApplier::default().apply(&tx, &batch, &named).unwrap();
     }
 
     /// The door compares versions before it calls `apply`, so only a direct call reaches these.
