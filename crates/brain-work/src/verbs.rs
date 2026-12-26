@@ -36,7 +36,8 @@ pub struct Followup {
     pub text: String,
 }
 
-/// Who has the work, on what, by when, and how done is told. What is not given stays as it is.
+/// Who has the work, on what, how done is told, and any date it was given. What is not given stays
+/// as it is.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Claim<'a> {
     pub owner: Option<&'a str>,
@@ -92,6 +93,7 @@ pub fn add(
     })
 }
 
+/// Claims a queued node, which says in `waits_for` what it waits for.
 pub fn lock(
     work: &mut Work,
     writer: Writer,
@@ -99,14 +101,16 @@ pub fn lock(
     id: &str,
     expect_version: i64,
     claim: Claim,
+    waits_for: &str,
 ) -> Result<Outcome, WriteError> {
     set(work, writer, now_ms, "lock", id, expect_version, |node| {
         move_to(node, "locked");
         claim.put(node);
+        node["waits_on_text"] = waits_for.trim().into();
     })
 }
 
-/// Gives a locked node back. It stays its owner's, with its target, date and done check.
+/// Gives a locked node back. It stays its owner's, with its target, done check and any date.
 pub fn release(
     work: &mut Work,
     writer: Writer,

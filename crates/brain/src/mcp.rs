@@ -420,6 +420,9 @@ fn node_tag(n: &OpenNode) -> String {
         }
         add("follow_up", &said);
     }
+    if !n.waits_on_text.is_empty() {
+        add("waits_for", &n.waits_on_text);
+    }
     if let Some(on) = &n.waits_on {
         add("waits_on", &on.author);
         add("in_room", &on.room);
@@ -477,6 +480,7 @@ fn show_reply(view: &NodeView, closed: &[String]) -> String {
     );
     line("due", &view.due.map(second).unwrap_or_default());
     line("done when", &view.done_check);
+    line("waits for", &n.waits_on_text);
     for said in closed {
         line("closed", said);
     }

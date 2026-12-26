@@ -52,7 +52,8 @@ impl Graph {
         let id = verbs::add(&mut self.work, me(), NOW, title, None, Some(DUE), claim)
             .unwrap()
             .node;
-        verbs::lock(&mut self.work, me(), NOW, &id, 0, Claim::default()).unwrap();
+        let wait = "the oven maker";
+        verbs::lock(&mut self.work, me(), NOW, &id, 0, Claim::default(), wait).unwrap();
         id
     }
 

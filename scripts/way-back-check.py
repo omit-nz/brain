@@ -263,7 +263,8 @@ def check(old, new, folder):
                "--by", "no printer", "--follow-up", asks.strftime("%Y-%m-%dT%H:%M:%SZ"),
                "--follow-up-room", "ops")
     done, at = node_of(folder.run(new, "work", "add", "order the flour", *claim))
-    _, at = node_of(folder.run(new, "work", "lock", done, "--version", at))
+    _, at = node_of(folder.run(new, "work", "lock", done, "--version", at,
+                               "--waits-for", "the mill to call back"))
     folder.run(new, "work", "done", done, "--version", at)
     held = folder.held()
     if len(held) != 1:
