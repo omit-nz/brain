@@ -23,11 +23,19 @@ Branch `speed/split`, from `ci/drafts-linux-only`, with `main` and then `speed/s
 - The shards call `cargo-nextest` by its own name. Through `cargo`, rustup downloaded the whole toolchain in each of them, 8 s in shard 1 of [run 51737521140](https://github.com/omit-nz/brain/actions/runs/51737521140), to compile nothing.
 - On a push to main whose commit the merge queue passed on Linux, `linux-build` builds the archives only when its compile cache is no exact hit, to fill it, and uploads none. The shards start and run no test. No job is skipped, so the waiting check below still asks for success alone. `queue-proved.sh` answers yes only when `lint (ubuntu-24.04)`, `linux-build` and every shard passed in the queue: a new shard must be added to its list, and `brain-repo-rules` fails until it is.
 - `linux` reports the required check `test (ubuntu-24.04)`. It always runs, and passes only when the build and every shard ended in `success`.
-- The `test` matrix keeps macOS and Windows as `main` has them, `speed/per-os`'s cut on a pull request included. Its Linux entry keeps lint, the screen tests, the doc tests, the fuzz build and the slips replay, under the name `lint (ubuntu-24.04)`. It builds only what those need: the screen tests' own crate, and the `brain` the replay runs. On a push the queue passed it leaves out the screen tests, the doc tests and the replay, and builds only what its compile cache lacks.
+- The `test` matrix keeps macOS and Windows as `main` has them, `speed/per-os`'s cut on a pull request included. Its Linux entry keeps lint, the screen tests, the doc tests, the fuzz build and the slips replay, under the name `lint (ubuntu-24.04)`. Beside lint and the fuzz check it builds only what those need: the screen tests' own crate, the `brain` the replay runs, and the crates the doc tests link. On a push the queue passed it leaves out the screen tests, the doc tests and the replay. When its compile cache is then no exact hit, it still builds what they need, to fill the cache. It never builds the test binaries of the two passes: those are `linux-build`'s.
 - `rerun-unacquired.sh` leaves the waiting check out when it asks whether a job really failed, by its name and its step, and only when it had a runner. Without that, a shard that never got a runner would not be rerun. `requeue-unacquired.sh` leaves it out the same way, or the merge queue's drop of such a pull request would not be put back.
 - The three jobs that install `cargo-nextest` name one version, so a shard rerun days later reads the archive with the version that wrote it.
 
 No test is dropped. In the measured run the three shards ran the same 3,520 and 1,838 tests by name as the single job, each once.
+
+## The models
+
+Which job has which model:
+
+- `test` and `linux-shard` put bge-small, the embedding model, in `LL_MODELS_DIR` with `scripts/fetch-models.sh`. A test home links to it there.
+- The reranker is compiled in. `test` builds with the models it alone saves on main, `brain.pkg`'s build included.
+- `linux-build`, `linux-shard` and the release jobs that build or run brain (`build`, `upgrade` and `verify`) restore that copy and save none. `upgrade` runs `scripts/fetch-models.sh` too, for the brains it starts.
 
 ## Minutes
 

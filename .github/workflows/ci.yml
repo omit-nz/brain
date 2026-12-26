@@ -108,17 +108,20 @@ jobs:
         run: echo "OPENSSL_SRC_PERL=C:/Strawberry/perl/bin/perl.exe" >>"$GITHUB_ENV"
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      # Linux's two passes are linux-build's to build, and its own cache holds them.
       - name: What the compile cache lacks
-        if: steps.queue.outputs.proved == 'true' && steps.rust.outputs.cache-hit != 'true'
+        if: steps.queue.outputs.proved == 'true' && steps.rust.outputs.cache-hit != 'true' && matrix.os != 'ubuntu-24.04'
         run: |
           cargo nextest run --workspace --locked --no-run
           cargo nextest run -p brain --locked --features team-sync --no-run
-      # The lint entry builds two crates by themselves, with features of their own.
+      # The lint entry builds two crates by themselves, with features of their own, and the doc tests every
+      # crate with every dev dependency. --list builds what those need and runs none: cargo refuses --no-run.
       - name: What the lint entry's compile cache lacks
         if: matrix.os == 'ubuntu-24.04' && steps.queue.outputs.proved == 'true' && steps.rust.outputs.cache-hit != 'true'
         run: |
           cargo nextest run -p brain-platform --locked --no-run
           cargo build -p brain --locked --features team-sync
+          cargo test --doc --workspace --locked -- --list
       - if: matrix.os != 'ubuntu-24.04' && steps.queue.outputs.proved != 'true'
         run: cargo nextest run --workspace --locked
       # The screen probe's Linux desktops: a session bus with the

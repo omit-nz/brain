@@ -236,11 +236,12 @@ steps.queue.outputs.proved != 'true' || steps.rust.outputs.cache-hit != 'true' =
 steps.queue.outputs.proved != 'true' => name: ONNX Runtime
 matrix.os == 'windows-2025' => name: Temporary files on D
 matrix.os == 'windows-2025' => name: Perl for OpenSSL
-steps.queue.outputs.proved == 'true' && steps.rust.outputs.cache-hit != 'true' => name: What the compile cache lacks
-steps.queue.outputs.proved == 'true' && steps.rust.outputs.cache-hit != 'true' => cargo nextest run --workspace --locked --no-run
-steps.queue.outputs.proved == 'true' && steps.rust.outputs.cache-hit != 'true' => cargo nextest run -p brain --locked --features team-sync --no-run
+steps.queue.outputs.proved == 'true' && steps.rust.outputs.cache-hit != 'true' && matrix.os != 'ubuntu-24.04' => name: What the compile cache lacks
+steps.queue.outputs.proved == 'true' && steps.rust.outputs.cache-hit != 'true' && matrix.os != 'ubuntu-24.04' => cargo nextest run --workspace --locked --no-run
+steps.queue.outputs.proved == 'true' && steps.rust.outputs.cache-hit != 'true' && matrix.os != 'ubuntu-24.04' => cargo nextest run -p brain --locked --features team-sync --no-run
 matrix.os == 'ubuntu-24.04' && steps.queue.outputs.proved == 'true' && steps.rust.outputs.cache-hit != 'true' => name: What the lint entry's compile cache lacks
 matrix.os == 'ubuntu-24.04' && steps.queue.outputs.proved == 'true' && steps.rust.outputs.cache-hit != 'true' => cargo nextest run -p brain-platform --locked --no-run
+matrix.os == 'ubuntu-24.04' && steps.queue.outputs.proved == 'true' && steps.rust.outputs.cache-hit != 'true' => cargo test --doc --workspace --locked -- --list
 matrix.os != 'ubuntu-24.04' && steps.queue.outputs.proved != 'true' => run: cargo nextest run --workspace --locked
 matrix.os == 'ubuntu-24.04' && steps.queue.outputs.proved != 'true' => name: Desktop packages
 matrix.os == 'ubuntu-24.04' && steps.queue.outputs.proved != 'true' => name: Screen tests under X11
@@ -269,21 +270,24 @@ if [ "$found" != "$expected" ]; then
   diff <(echo "$expected") <(echo "$found") >&2 || true
   exit 1
 fi
-# Reused, the run still builds what the cache lacks, or no push to main would ever save it.
+# Reused, the run still builds what the cache lacks, or no push to main would ever save it. Linux's two
+# passes are linux-build's, so the lint entry leaves them out, as it does on a push the queue did not pass.
 builds=$(cat <<'STEP'
-        if: steps.queue.outputs.proved == 'true' && steps.rust.outputs.cache-hit != 'true'
+        if: steps.queue.outputs.proved == 'true' && steps.rust.outputs.cache-hit != 'true' && matrix.os != 'ubuntu-24.04'
         run: |
           cargo nextest run --workspace --locked --no-run
           cargo nextest run -p brain --locked --features team-sync --no-run
 STEP
 )
 [[ "$test_job" == *"$builds"* ]] || { echo "a reused run does not build what the cache lacks" >&2; exit 1; }
-# The lint entry builds two crates by themselves, and the replay reads the second.
+# The lint entry builds two crates by themselves, and the replay reads the second. Its doc tests need the
+# dev dependencies of every crate, which neither builds.
 builds=$(cat <<'STEP'
         if: matrix.os == 'ubuntu-24.04' && steps.queue.outputs.proved == 'true' && steps.rust.outputs.cache-hit != 'true'
         run: |
           cargo nextest run -p brain-platform --locked --no-run
           cargo build -p brain --locked --features team-sync
+          cargo test --doc --workspace --locked -- --list
 STEP
 )
 [[ "$test_job" == *"$builds"$'\n      - '* ]] || { echo "a reused run does not build what the lint entry's cache lacks" >&2; exit 1; }
@@ -381,6 +385,8 @@ if [ -z "${CI_YML:-}" ]; then
       - run: echo "proved=true" >>"$GITHUB_OUTPUT"/' \
     '/^          cargo nextest run -p brain-platform --locked --no-run$/d' \
     '/^          cargo build -p brain --locked --features team-sync$/d' \
+    '/^          cargo test --doc --workspace --locked -- --list$/d' \
+    "/^      - name: What the compile cache lacks\$/{n;s/ && matrix.os != 'ubuntu-24.04'\$//;}" \
     '/^        run: cargo build -p brain --locked --features team-sync$/d' \
     '/^          if lsbom /d' \
     '/^          grep -q .added by brain.pkg. /d' \
