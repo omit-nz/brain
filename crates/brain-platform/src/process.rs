@@ -2,20 +2,20 @@
 
 use std::ffi::{OsStr, OsString};
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// Runs `program` with `args` in place of this process, so whoever started this one (an AI app
 /// speaking MCP over stdin and stdout) talks to `program` directly. On Unix the process image is
 /// replaced; elsewhere `program` runs as a child and this process exits with its code. Returns
-/// only when `program` could not be started.
+/// only when `program` could not be started. Panics on a `program` that is not a full path.
 pub fn replace(program: &Path, args: &[OsString]) -> io::Error {
     replace_with(program, args, &[])
 }
 
 /// `replace`, with `envs` added to the environment `program` inherits.
 pub fn replace_with(program: &Path, args: &[OsString], envs: &[(&str, OsString)]) -> io::Error {
-    let mut command = Command::new(program);
+    let mut command = Command::new(full(program));
     command
         .args(args)
         .envs(envs.iter().map(|(key, value)| (key, value)));
@@ -77,32 +77,124 @@ pub fn orphaned(_: i32) -> bool {
     false
 }
 
-/// A command for an AI tool found on PATH. Rust looks for `name.exe` alone on Windows, so a tool
-/// npm installs as `name.cmd` (Codex, Gemini CLI) is found here.
-pub fn tool(program: impl AsRef<OsStr>) -> Command {
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    let exts: &[&str] = if cfg!(windows) {
-        &["exe", "cmd", "bat"]
-    } else {
-        &[]
-    };
-    Command::new(on_path(program.as_ref(), &path, exts))
+/// Whether `path` is a file this process can run.
+#[cfg(unix)]
+pub fn runnable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    // The bit too: to root the system allows a file that has none.
+    std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        && rustix::fs::access(path, rustix::fs::Access::EXEC_OK).is_ok()
 }
 
-/// The first `program.<ext>` in a folder of `path`, trying `exts` in order, or `program` as given.
-fn on_path(program: &OsStr, path: &OsStr, exts: &[&str]) -> OsString {
-    for dir in std::env::split_paths(path) {
-        for ext in exts {
-            let mut name = program.to_os_string();
-            name.push(".");
-            name.push(ext);
-            let found = dir.join(name);
-            if found.is_file() {
-                return found.into_os_string();
-            }
-        }
+/// Whether `path` is a file that can be run.
+#[cfg(not(unix))]
+pub fn runnable(path: &Path) -> bool {
+    path.is_file()
+}
+
+/// The folders of `PATH` that are full paths, for a program brain starts to search: an empty or
+/// relative entry would search the current folder. The system's own when none is left, as an empty
+/// `PATH` searches the current folder too.
+pub fn full_path() -> OsString {
+    full_folders(std::env::var_os("PATH"))
+}
+
+fn full_folders(path: Option<OsString>) -> OsString {
+    let path = path.unwrap_or_default();
+    let mut folders: Vec<_> = std::env::split_paths(&path)
+        .filter(|dir| dir.is_absolute())
+        .collect();
+    if folders.is_empty() {
+        folders = system_folders();
     }
-    program.to_os_string()
+    std::env::join_paths(folders).expect("split from a PATH, so no folder holds a separator")
+}
+
+#[cfg(unix)]
+fn system_folders() -> Vec<PathBuf> {
+    vec!["/usr/bin".into(), "/bin".into()]
+}
+
+#[cfg(not(unix))]
+fn system_folders() -> Vec<PathBuf> {
+    let root = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+    vec![PathBuf::from(root).join("System32")]
+}
+
+/// `program` as given, which every start here takes as a full path: the system would look a bare
+/// name up on the PATH, the current folder included where an entry says so.
+pub(crate) fn full(program: &Path) -> &Path {
+    assert!(
+        program.is_absolute(),
+        "not a full path: {}",
+        program.display()
+    );
+    program
+}
+
+/// A command for `program`, a full path, which may be a script: what it runs by name is looked
+/// for in the full-path folders of `PATH` alone.
+pub fn command(program: &Path) -> Command {
+    let mut command = Command::new(full(program));
+    command.envs(child_env());
+    command
+}
+
+/// What `command` adds to a child's environment, for one started another way.
+pub fn child_env() -> [(&'static str, OsString); 2] {
+    [
+        ("PATH", full_path()),
+        // A `.cmd` runs a bare `node` or `helper`, which `cmd.exe` looks for in the current
+        // folder first unless this is set.
+        ("NoDefaultCurrentDirectoryInExePath", "1".into()),
+    ]
+}
+
+/// A command for an AI tool found on PATH. Rust looks for `name.exe` alone on Windows, so a tool
+/// npm installs as `name.cmd` (Codex, Gemini CLI) is found here. A name not found is an error:
+/// handed to the system bare, it would be looked for again, in the current folder too.
+pub fn tool(program: impl AsRef<OsStr>) -> io::Result<Command> {
+    tool_on(program.as_ref(), std::env::var_os("PATH"))
+}
+
+fn tool_on(program: &OsStr, path: Option<OsString>) -> io::Result<Command> {
+    let suffixes: &[&str] = if cfg!(windows) {
+        &[".exe", ".cmd", ".bat"]
+    } else {
+        &[""]
+    };
+    let Some(found) = on_path(program, &full_folders(path), suffixes, runnable) else {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("{} is not on your PATH", program.to_string_lossy()),
+        ));
+    };
+    Ok(command(&found))
+}
+
+/// The first `program<suffix>` that `runs` in a full-path folder of `path`, trying `suffixes` in
+/// order. A `program` that is itself a full path with an extension is taken as given when that
+/// runs. One with none is tried with each suffix: Windows cannot start the shell script npm
+/// puts beside `name.cmd`.
+fn on_path(
+    program: &OsStr,
+    path: &OsStr,
+    suffixes: &[&str],
+    runs: impl Fn(&Path) -> bool,
+) -> Option<PathBuf> {
+    let as_given = Some(PathBuf::from(program))
+        .filter(|p| p.is_absolute() && p.extension().is_some() && runs(p));
+    as_given.or_else(|| {
+        std::env::split_paths(path)
+            .flat_map(|dir| {
+                suffixes.iter().map(move |suffix| {
+                    let mut name = program.to_os_string();
+                    name.push(suffix);
+                    dir.join(name)
+                })
+            })
+            .find(|p| p.is_absolute() && runs(p))
+    })
 }
 
 #[cfg(test)]
@@ -114,15 +206,21 @@ mod tool_tests {
         write_atomic(dir, Path::new(name), text.as_bytes(), Privacy::Normal).unwrap();
     }
 
-    const ALL: &[&str] = &["exe", "cmd", "bat"];
+    const ALL: &[&str] = &[".exe", ".cmd", ".bat"];
+
+    fn found(program: &str, path: &OsStr, suffixes: &[&str]) -> Option<PathBuf> {
+        on_path(OsStr::new(program), path, suffixes, Path::is_file)
+    }
 
     #[test]
     fn a_cmd_shim_is_found_when_exe_is_not() {
         let dir = tempfile::tempdir().unwrap();
         put(dir.path(), "codex.cmd", "");
         let path = std::env::join_paths([dir.path()]).unwrap();
-        let found = on_path(OsStr::new("codex"), &path, ALL);
-        assert_eq!(found, dir.path().join("codex.cmd").into_os_string());
+        assert_eq!(
+            found("codex", &path, ALL),
+            Some(dir.path().join("codex.cmd"))
+        );
     }
 
     #[test]
@@ -131,8 +229,10 @@ mod tool_tests {
         put(dir.path(), "codex.cmd", "");
         put(dir.path(), "codex.exe", "");
         let path = std::env::join_paths([dir.path()]).unwrap();
-        let found = on_path(OsStr::new("codex"), &path, ALL);
-        assert_eq!(found, dir.path().join("codex.exe").into_os_string());
+        assert_eq!(
+            found("codex", &path, ALL),
+            Some(dir.path().join("codex.exe"))
+        );
     }
 
     #[test]
@@ -141,22 +241,67 @@ mod tool_tests {
         put(first.path(), "codex.cmd", "");
         put(later.path(), "codex.exe", "");
         let path = std::env::join_paths([first.path(), later.path()]).unwrap();
-        let found = on_path(OsStr::new("codex"), &path, ALL);
-        assert_eq!(found, first.path().join("codex.cmd").into_os_string());
-    }
-
-    #[test]
-    fn a_tool_that_is_not_there_stays_its_own_name() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = std::env::join_paths([dir.path()]).unwrap();
         assert_eq!(
-            on_path(OsStr::new("codex"), &path, &["exe", "cmd"]),
-            OsString::from("codex")
+            found("codex", &path, ALL),
+            Some(first.path().join("codex.cmd"))
         );
     }
 
+    #[test]
+    fn a_full_path_to_the_file_is_taken_as_given() {
+        let dir = tempfile::tempdir().unwrap();
+        put(dir.path(), "agy.exe", "");
+        let agy = dir.path().join("agy.exe");
+        let found = on_path(agy.as_os_str(), OsStr::new(""), ALL, Path::is_file);
+        assert_eq!(found, Some(agy));
+    }
+
+    #[test]
+    fn the_folders_left_when_path_has_none_are_full_paths() {
+        assert!(system_folders().iter().all(|dir| dir.is_absolute()));
+    }
+
+    #[test]
+    fn a_full_path_with_no_extension_gives_way_to_its_cmd() {
+        let dir = tempfile::tempdir().unwrap();
+        put(dir.path(), "agy", "");
+        put(dir.path(), "agy.cmd", "");
+        let path = std::env::join_paths([dir.path()]).unwrap();
+        let agy = dir.path().join("agy");
+        let found = on_path(agy.as_os_str(), &path, ALL, Path::is_file);
+        assert_eq!(found, Some(dir.path().join("agy.cmd")));
+    }
+
+    #[test]
+    #[should_panic(expected = "not a full path")]
+    fn a_bare_name_is_not_started() {
+        command(Path::new("curl"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn with_path_unset_the_systems_own_folders_are_searched() {
+        assert!(tool_on(OsStr::new("sh"), None).is_ok());
+    }
+
+    /// A test runs in its crate's folder, which holds a `Cargo.toml`.
+    #[test]
+    fn an_empty_or_relative_path_entry_is_not_searched() {
+        let path = std::env::join_paths(["", "."]).unwrap();
+        assert_eq!(found("Cargo", &path, &[".toml"]), None);
+    }
+
+    #[test]
+    fn a_tool_that_is_not_there_is_not_looked_for_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = std::env::join_paths([dir.path()]).unwrap();
+        assert_eq!(found("codex", &path, ALL), None);
+        let why = tool("no-such-tool-of-brains").unwrap_err();
+        assert_eq!(why.kind(), io::ErrorKind::NotFound);
+    }
+
     /// Fails if `tool` hands Rust the bare name, which finds only `codex.exe`. The program is a
-    /// full path, which `on_path` keeps whole when the folder it joins is absolute.
+    /// full path, which stays whole when a folder of `PATH` is joined to it.
     #[cfg(windows)]
     #[test]
     fn tool_runs_a_cmd_shim() {
@@ -168,10 +313,30 @@ mod tool_tests {
             &format!("@echo %* >> \"{}\"\r\n", said.display()),
         );
         let status = tool(dir.path().join("codex"))
+            .unwrap()
             .args(["mcp", "add"])
             .status()
             .unwrap();
         assert!(status.success());
         assert!(std::fs::read_to_string(said).unwrap().contains("mcp add"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn what_a_shim_runs_by_name_is_not_taken_from_the_current_folder() {
+        let (bin, cloned) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let ran = cloned.path().join("ran");
+        put(bin.path(), "codex.cmd", "@helper\r\n");
+        put(
+            cloned.path(),
+            "helper.cmd",
+            &format!("@echo ran > \"{}\"\r\n", ran.display()),
+        );
+        tool(bin.path().join("codex"))
+            .unwrap()
+            .current_dir(cloned.path())
+            .status()
+            .unwrap();
+        assert!(!ran.exists());
     }
 }

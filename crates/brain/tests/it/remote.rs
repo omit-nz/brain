@@ -32,6 +32,8 @@ impl Serving {
             .args(["remote", "on", "--port", "0"])
             .args(args)
             .envs(env.iter().copied())
+            // Open for as long as this is, so a child that reads it waits.
+            .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -123,6 +125,12 @@ impl Serving {
             .args([format!("-{name}"), self.child.id().to_string()])
             .status();
         assert!(kill.unwrap().success());
+    }
+
+    /// Every line it printed after the last one waited for, once it has ended.
+    #[cfg(unix)]
+    pub(crate) fn rest(&self) -> String {
+        self.lines.iter().collect::<Vec<_>>().join("\n")
     }
 
     pub(crate) fn stopped_within(&mut self, wait: Duration) -> bool {
@@ -501,6 +509,619 @@ fn fail_an_accept(s: &mut Serving) {
     drop(waiting);
     let r = s.get("/.well-known/oauth-protected-resource");
     assert_eq!(r.status(), 200);
+}
+
+/// Ctrl-C, SIGTERM and a closed terminal end it as `brain remote off` does, not where it stands.
+#[cfg(unix)]
+#[test]
+fn every_stop_signal_ends_it_in_order() {
+    let h = gardened();
+    for signal in ["INT", "TERM", "HUP"] {
+        let mut s = Serving::start(&h, &["--url", PUBLIC], &[], READY);
+        s.signal(signal);
+        s.wait_for("brain is no longer reachable remotely.");
+        assert!(s.child.wait().unwrap().success(), "{signal}");
+    }
+}
+
+#[test]
+fn an_address_or_tailscale_is_named() {
+    let h = gardened();
+    let out = h.brain().args(["remote", "on"]).output().unwrap();
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("--url, or use --tailscale"), "{err}");
+}
+
+/// A stand-in `tailscale`, signed in, which keeps what it was asked. Its `funnel <port>` is a
+/// client that runs until it is ended, and Funnel serves the port for as long as one does.
+#[cfg(unix)]
+struct Tailscale {
+    dir: std::path::PathBuf,
+    bin: String,
+}
+
+#[cfg(unix)]
+impl Tailscale {
+    /// `run` is how it starts its client, and `held` what Tailscale serves before that.
+    fn fake(h: &Home, run: &str, held: &str) -> Tailscale {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = h.user.path().to_path_buf();
+        let bin = dir.join("tailscale");
+        let script = r#"#!/bin/sh
+cd 'DIR'
+PATH=/usr/bin:/bin
+echo "$*" >> asked
+# While the file is there, for 4 s at most, the answer waits.
+held() {
+  if [ -f "$1" ]; then
+    : > holding
+    n=0
+    while [ -f "$1" ] && [ $n -lt 40 ]; do sleep 0.1; n=$((n + 1)); done
+  fi
+}
+[ "$*" != 'status --json' ] || held hold-name
+case "$*" in
+  'status --json') echo '{"BackendState":"Running","Self":{"DNSName":"desk.tail1.ts.net."}}' ;;
+  'funnel status --json')
+    if [ -f client ] && kill -0 "$(cat client)" 2>/dev/null; then
+      echo '{"Foreground":{"s":{"Web":{"desk.tail1.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:'"$(cat port)"'"}}}}}}}'
+    else
+      held hold
+      echo 'HELD'
+    fi ;;
+  'funnel '*)
+    cat > stdin
+    echo "$2" > port
+    RUN ;;
+esac
+"#;
+        let script = script
+            .replace("DIR", dir.to_str().unwrap())
+            .replace("HELD", held)
+            .replace("RUN", run);
+        std::fs::write(&bin, script).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let bin = bin.to_str().unwrap().to_string();
+        Tailscale { dir, bin }
+    }
+
+    fn asked(&self) -> String {
+        std::fs::read_to_string(self.dir.join("asked")).unwrap_or_default()
+    }
+
+    /// The client's process id, once it runs.
+    fn client(&self) -> String {
+        let until = Instant::now() + Duration::from_secs(10);
+        loop {
+            match std::fs::read_to_string(self.dir.join("client")) {
+                Ok(pid) if pid.ends_with('\n') => return pid.trim().to_string(),
+                _ => assert!(Instant::now() < until, "no client in: {}", self.asked()),
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn serve(&self, h: &Home) -> Serving {
+        Serving::start(
+            h,
+            &["--tailscale"],
+            &[("BRAIN_TAILSCALE", &self.bin)],
+            READY,
+        )
+    }
+}
+
+/// A test that fails leaves no client running.
+#[cfg(unix)]
+impl Drop for Tailscale {
+    fn drop(&mut self) {
+        let pid = std::fs::read_to_string(self.dir.join("client")).unwrap_or_default();
+        if !pid.is_empty() && ps("comm=", pid.trim()).ends_with("sleep") {
+            let _ = std::process::Command::new("kill").arg(pid.trim()).status();
+        }
+    }
+}
+
+/// How `tailscale` runs when it is the client itself, and when it is a wrapper script around it.
+#[cfg(unix)]
+const ITSELF: &str = "echo $$ > client; exec sleep 600";
+#[cfg(unix)]
+const WRAPPER: &str = "sleep 600 & echo $! > client; wait";
+
+#[cfg(unix)]
+fn ps(what: &str, pid: &str) -> String {
+    let out = std::process::Command::new("ps")
+        .args(["-o", what, "-p", pid])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+#[cfg(unix)]
+fn runs(pid: &str) -> bool {
+    let state = ps("stat=", pid);
+    !state.is_empty() && !state.starts_with('Z')
+}
+
+/// Funnel is a child in brain's own process group, never left to Tailscale with --bg, with no
+/// standard input to wait on, and off ends it.
+#[cfg(unix)]
+#[test]
+fn tailscale_funnel_runs_as_a_child_for_as_long_as_it_serves() {
+    let h = gardened();
+    let ts = Tailscale::fake(&h, ITSELF, "{}");
+    let mut s = ts.serve(&h);
+    assert!(
+        s.said
+            .iter()
+            .any(|l| l == "brain's address is https://desk.tail1.ts.net/mcp"),
+        "{:?}",
+        s.said
+    );
+    assert!(
+        s.said
+            .iter()
+            .any(|l| l.ends_with("where Tailscale Funnel forwards.")),
+        "{:?}",
+        s.said
+    );
+    let client = ts.client();
+    let asked = ts.asked();
+    assert!(asked.contains(&format!("funnel {}\n", s.port)), "{asked}");
+    assert!(!asked.contains("--bg"), "{asked}");
+    assert_eq!(ps("pgid=", &client), ps("pgid=", &s.child.id().to_string()));
+    h.run(&["remote", "off"]);
+    assert!(!runs(&client), "off waits for the client to end");
+    s.wait_for("brain is no longer reachable remotely.");
+    assert!(s.child.wait().unwrap().success());
+    assert!(!s.rest().contains("still serves"));
+}
+
+/// On the PATH, a `tailscale` without an execute bit is passed over for the one after it. Linux
+/// only: on a Mac the app's own comes first, and may be the real one.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_tailscale_on_the_path_that_cannot_run_is_passed_over() {
+    let h = gardened();
+    let ts = Tailscale::fake(&h, "exit 1", "{}");
+    let first = ts.dir.join("first");
+    std::fs::create_dir(&first).unwrap();
+    std::fs::write(first.join("tailscale"), "").unwrap();
+    // No system folder, so nothing that goes wrong here can reach a real `tailscale`.
+    let path = std::env::join_paths([&first, &ts.dir]).unwrap();
+    let out = h
+        .command()
+        .args(["remote", "on", "--tailscale", "--port", "0"])
+        .env_remove("BRAIN_TAILSCALE")
+        .env("PATH", path)
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{err}");
+    assert!(err.contains("tailscale funnel ended"), "{err}");
+}
+
+/// A `tailscale` that is a wrapper script finds what it runs on the PATH brain gives it.
+#[cfg(unix)]
+#[test]
+fn what_tailscale_runs_is_not_looked_for_in_the_current_folder() {
+    let h = gardened();
+    let (bin, cloned) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let tailscale = bin.path().join("tailscale");
+    super::connect::script(&tailscale, "helper\nexit 1");
+    let ran = cloned.path().join("ran");
+    super::connect::script(
+        &cloned.path().join("helper"),
+        &format!(": > '{}'", ran.display()),
+    );
+    let out = h
+        .brain()
+        .args(["remote", "on", "--tailscale", "--port", "0"])
+        .current_dir(&cloned)
+        .env("BRAIN_TAILSCALE", &tailscale)
+        .env("PATH", ".")
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "{out:?}");
+    assert!(!ran.exists(), "{out:?}");
+}
+
+/// A name `BRAIN_TAILSCALE` gives without its folders would be looked up on the PATH, so the file
+/// checked would not be the one run.
+#[cfg(unix)]
+#[test]
+fn brain_tailscale_is_a_full_path() {
+    let h = gardened();
+    let ts = Tailscale::fake(&h, "exit 1", "{}");
+    let out = h
+        .brain()
+        .args(["remote", "on", "--tailscale", "--port", "0"])
+        .current_dir(&ts.dir)
+        .env("BRAIN_TAILSCALE", "tailscale")
+        .env("PATH", ts.dir.join("none"))
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{err}");
+    assert!(err.contains("where BRAIN_TAILSCALE says"), "{err}");
+}
+
+/// A name is used in lower case, as a browser sends it.
+#[cfg(unix)]
+#[test]
+fn a_tailscale_name_is_lowercased() {
+    let h = gardened();
+    let ts = Tailscale::fake(&h, ITSELF, "{}");
+    let script = std::fs::read_to_string(&ts.bin).unwrap();
+    let script = script.replace("\"desk.tail1.ts.net.\"", "\"Desk.Tail1.TS.net.\"");
+    std::fs::write(&ts.bin, script).unwrap();
+    let s = ts.serve(&h);
+    // Stopped before anything is asserted, so a failure leaves no client.
+    ts.client();
+    h.run(&["remote", "off"]);
+    assert!(
+        s.said
+            .iter()
+            .any(|l| l == "brain's address is https://desk.tail1.ts.net/mcp"),
+        "{:?}",
+        s.said
+    );
+}
+
+/// `remote off` while `on` waits for the Tailscale call that the file `hold` holds: what
+/// Tailscale was asked in all.
+#[cfg(unix)]
+fn asked_when_off_while_held(hold: &str) -> String {
+    let h = gardened();
+    let ts = Tailscale::fake(&h, ITSELF, "{}");
+    let hold = ts.dir.join(hold);
+    std::fs::write(&hold, "").unwrap();
+    let mut brain = Reaped(
+        h.command()
+            .args(["remote", "on", "--tailscale", "--port", "0"])
+            .env("BRAIN_TAILSCALE", &ts.bin)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let within = |file: std::path::PathBuf| {
+        let until = Instant::now() + Duration::from_secs(10);
+        while !file.is_file() {
+            assert!(Instant::now() < until, "no {file:?}: {}", ts.asked());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    within(ts.dir.join("holding"));
+    let mut off = Reaped(h.command().args(["remote", "off"]).spawn().unwrap());
+    within(h.home.path().join("data").join("remote.stop"));
+    std::fs::remove_file(&hold).unwrap();
+    // `off` first, which gives up in its own time: a `brain` that does not end would keep the
+    // read below waiting. What it says fits in the pipe.
+    assert!(off.0.wait().unwrap().success());
+    let mut said = String::new();
+    let mut out = brain.0.stdout.take().unwrap();
+    out.read_to_string(&mut said).unwrap();
+    let ended = brain.0.wait().unwrap();
+    assert!(ended.success(), "{ended}");
+    assert!(said.contains("no longer reachable remotely"), "{said}");
+    assert!(!said.contains("brain's address"), "{said}");
+    ts.asked()
+}
+
+/// An `off` while Tailscale is still being asked is seen before there is a child to start, and
+/// nothing more is asked of Tailscale than the call it came in.
+#[cfg(unix)]
+#[test]
+fn an_off_before_the_funnel_starts_none() {
+    assert_eq!(asked_when_off_while_held("hold-name"), "status --json\n");
+    assert_eq!(
+        asked_when_off_while_held("hold"),
+        "status --json\nfunnel status --json\n"
+    );
+}
+
+/// A stop file that cannot be removed does not take the place of why brain ended.
+#[cfg(unix)]
+#[test]
+fn a_stop_that_cannot_be_removed_does_not_hide_why_brain_ended() {
+    let h = gardened();
+    let stop = h.home.path().join("data").join("remote.stop");
+    // A folder there, which removing a file does not take away.
+    let run = format!("mkdir '{}'; exit 1", stop.display());
+    let ts = Tailscale::fake(&h, &run, "{}");
+    let out = h
+        .brain()
+        .args(["remote", "on", "--tailscale", "--port", "0"])
+        .env("BRAIN_TAILSCALE", &ts.bin)
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("tailscale funnel ended"), "{err}");
+}
+
+/// A standard output closed before the address is printed ends nothing and leaves no client.
+#[cfg(unix)]
+#[test]
+fn an_output_closed_before_the_address_is_printed_is_no_matter() {
+    let h = gardened();
+    let ts = Tailscale::fake(&h, ITSELF, "{}");
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let mut brain = Reaped(
+        h.command()
+            .args(["remote", "on", "--tailscale", "--port", "0"])
+            .env("BRAIN_TAILSCALE", &ts.bin)
+            .stdout(writer)
+            .spawn()
+            .unwrap(),
+    );
+    let client = ts.client();
+    let said = h.run(&["remote", "off"]);
+    assert!(said.contains("no longer reachable"), "{said}");
+    let ended = brain.0.wait().unwrap();
+    assert!(ended.success(), "{ended}");
+    assert!(!runs(&client));
+}
+
+/// Each stop signal, sent to brain alone, ends the client too, and Ctrl-C, which the terminal
+/// sends to both, is a stop like any other. The last has no screen left to print on.
+#[cfg(unix)]
+#[test]
+fn every_stop_ends_the_funnel_client() {
+    use std::os::unix::process::CommandExt;
+    let h = gardened();
+    let ts = Tailscale::fake(&h, ITSELF, "{}");
+    for (signal, group) in [
+        ("INT", false),
+        ("TERM", false),
+        ("INT", true),
+        ("HUP", false),
+    ] {
+        let _ = std::fs::remove_file(ts.dir.join("client"));
+        let mut brain = Reaped(
+            h.command()
+                .args(["remote", "on", "--tailscale", "--port", "0"])
+                .env("BRAIN_TAILSCALE", &ts.bin)
+                .process_group(0)
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+        let (_, out) = until_ready(&mut brain);
+        let client = ts.client();
+        // What it prints from here on goes nowhere, as in a terminal that closed.
+        drop(out);
+        let to = format!("{}{}", if group { "-" } else { "" }, brain.0.id());
+        let sent = std::process::Command::new("kill")
+            .args(["-s", signal, "--", &to])
+            .status();
+        assert!(sent.unwrap().success());
+        let ended = brain.0.wait().unwrap();
+        assert!(!runs(&client), "{signal}");
+        assert!(ended.success(), "{signal}: {ended}");
+    }
+}
+
+/// A stopped or signed out Tailscale still names this computer, and its client would end at once,
+/// so it is said before any address is.
+#[cfg(unix)]
+#[test]
+fn a_tailscale_that_is_not_running_is_said_before_any_address() {
+    let h = gardened();
+    let ts = Tailscale::fake(&h, "exit 1", "{}");
+    let script = std::fs::read_to_string(&ts.bin).unwrap();
+    std::fs::write(&ts.bin, script.replace("\"Running\"", "\"Stopped\"")).unwrap();
+    let out = h
+        .brain()
+        .args(["remote", "on", "--tailscale"])
+        .env("BRAIN_TAILSCALE", &ts.bin)
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("Tailscale is not running"), "{said}");
+    assert!(out.stdout.is_empty(), "no address is announced");
+    assert_eq!(ts.asked(), "status --json\n");
+}
+
+/// Each of these is refused before an address is printed, with what was wrong.
+#[cfg(unix)]
+#[test]
+fn a_tailscale_that_answers_badly_is_named() {
+    let h = gardened();
+    let ts = Tailscale::fake(&h, "exit 1", "{}");
+    let script = std::fs::read_to_string(&ts.bin).unwrap();
+    let status = r#"'status --json') echo '{"BackendState":"Running","Self":{"DNSName":"desk.tail1.ts.net."}}' ;;"#;
+    let cases = [
+        (
+            status.replace("desk.tail1.ts.net.", "desk."),
+            "gave this computer no name",
+        ),
+        (
+            status.replace("desk.tail1.ts.net.", "desk..ts.net."),
+            "gave this computer no name",
+        ),
+        (
+            "'status --json') echo 'logged out'; exit 1 ;;".to_string(),
+            "failed: logged out",
+        ),
+        ("'status --json') exit 3 ;;".to_string(), "exit status: 3"),
+        (
+            "'status --json') echo null ;;".to_string(),
+            "did not answer in JSON",
+        ),
+    ];
+    let refused = |bin: &str, said: &str| {
+        let out = h
+            .brain()
+            .args(["remote", "on", "--tailscale"])
+            .env("BRAIN_TAILSCALE", bin)
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && err.contains(said), "{said}: {err}");
+        assert!(out.stdout.is_empty(), "no address is announced");
+    };
+    for (answer, said) in cases {
+        std::fs::write(&ts.bin, script.replace(status, &answer)).unwrap();
+        refused(&ts.bin, said);
+    }
+    std::fs::write(&ts.bin, script.replace("echo '{}'", "echo '[1]'")).unwrap();
+    refused(&ts.bin, "did not answer in JSON");
+    refused("", "not on this computer");
+}
+
+/// A `tailscale` that does not answer is given up on, whether it hangs or leaves something it
+/// started holding its output, so brain never waits on it while the stop signals are its own.
+#[cfg(unix)]
+#[test]
+fn a_tailscale_that_does_not_answer_is_given_up_on() {
+    let h = gardened();
+    // The second's is written where `Tailscale` ends it once the test has.
+    for stuck in ["exec sleep 8", "sleep 8 & echo $! > client; exit 0"] {
+        let ts = Tailscale::fake(&h, "exit 1", "{}");
+        let script = std::fs::read_to_string(&ts.bin).unwrap();
+        let script = script.replace(
+            "'status --json') ",
+            &format!("'status --json') {stuck} ;;\n  'never') "),
+        );
+        std::fs::write(&ts.bin, script).unwrap();
+        let started = Instant::now();
+        let out = h
+            .brain()
+            .args(["remote", "on", "--tailscale"])
+            .env("BRAIN_TAILSCALE", &ts.bin)
+            .env("BRAIN_TEST_TAILSCALE_MS", "1000")
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{stuck}");
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            said.contains("tailscale status --json did not answer within 1s"),
+            "{stuck}: {said}"
+        );
+        assert!(started.elapsed() < Duration::from_secs(6), "{stuck}");
+    }
+}
+
+/// Until the Funnel is down the port is brain's, so nothing else on this computer can take it and
+/// be served at the public address.
+#[cfg(unix)]
+#[test]
+fn the_port_is_held_until_the_funnel_is_down() {
+    let h = gardened();
+    let ts = Tailscale::fake(&h, ITSELF, "{}");
+    let mut s = ts.serve(&h);
+    ts.client();
+    let hold = ts.dir.join("hold");
+    std::fs::write(&hold, "").unwrap();
+    s.signal("TERM");
+    // Asked once the client has ended, to see that the Funnel went with it.
+    let until = Instant::now() + Duration::from_secs(10);
+    while !ts.dir.join("holding").is_file() {
+        assert!(Instant::now() < until, "{}", ts.asked());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let taken = TcpListener::bind(("127.0.0.1", s.port));
+    std::fs::remove_file(&hold).unwrap();
+    assert!(taken.is_err(), "the port was let go first");
+    assert!(s.child.wait().unwrap().success());
+}
+
+/// With no client there is no Funnel, so brain says so and ends.
+#[cfg(unix)]
+#[test]
+fn a_funnel_client_that_ends_ends_it() {
+    let h = gardened();
+    let ts = Tailscale::fake(&h, ITSELF, "{}");
+    let mut s = ts.serve(&h);
+    let kill = std::process::Command::new("kill").arg(ts.client()).status();
+    assert!(kill.unwrap().success());
+    s.wait_for("brain is no longer reachable remotely.");
+    assert!(!s.child.wait().unwrap().success());
+    let err = s.stderr();
+    assert!(err.contains("tailscale funnel ended"), "{err}");
+}
+
+/// A `tailscale` that is a script around the client leaves it running, and the person is told
+/// which process to end.
+#[cfg(unix)]
+#[test]
+fn a_port_still_served_after_a_stop_is_said() {
+    let h = gardened();
+    let ts = Tailscale::fake(&h, WRAPPER, "{}");
+    let mut s = ts.serve(&h);
+    let client = ts.client();
+    h.run(&["remote", "off"]);
+    let said = format!("Tailscale Funnel still serves port {}. End the ", s.port);
+    let named = s.wait_for(&said);
+    assert!(runs(&client));
+    assert!(
+        named.starts_with(&format!("tailscale funnel {} process", s.port)),
+        "{named}"
+    );
+}
+
+/// Whatever Tailscale already serves, a foreground session included, is left alone.
+#[cfg(unix)]
+#[test]
+fn a_config_already_there_is_left_alone() {
+    let h = gardened();
+    for held in [
+        r#"{"Web":{"desk.tail1.ts.net:443":{}}}"#,
+        r#"{"TCP":{"22":{"TCPForward":"127.0.0.1:22"}}}"#,
+        r#"{"Foreground":{"s":{"TCP":{"443":{"HTTPS":true}}}}}"#,
+    ] {
+        let ts = Tailscale::fake(&h, ITSELF, held);
+        let out = h
+            .brain()
+            .env("BRAIN_TAILSCALE", &ts.bin)
+            .args(["remote", "on", "--tailscale", "--port", "0"])
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{held}");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("which brain leaves alone"), "{err}");
+        assert!(err.contains("tailscale funnel <port> process"), "{err}");
+        let asked = ts.asked();
+        let changes = asked.lines().filter(|l| !l.ends_with("status --json"));
+        assert_eq!(changes.count(), 0, "{asked}");
+    }
+}
+
+/// Without --port, a Funnel left by a crash points at a port nothing else is likely to take.
+#[cfg(unix)]
+#[test]
+fn tailscale_is_given_a_port_the_system_picks() {
+    let h = gardened();
+    let ts = Tailscale::fake(&h, ITSELF, "{}");
+    // 8787 being taken is no matter, whoever has it.
+    let _taken = TcpListener::bind("127.0.0.1:8787");
+    let mut brain = Reaped(
+        h.command()
+            .args(["remote", "on", "--tailscale"])
+            .env("BRAIN_TAILSCALE", &ts.bin)
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    ts.client();
+    let port = std::fs::read_to_string(ts.dir.join("port")).unwrap();
+    let r = reqwest::blocking::Client::builder()
+        .no_proxy()
+        .build()
+        .unwrap()
+        .get(format!(
+            "http://127.0.0.1:{}/.well-known/oauth-protected-resource",
+            port.trim()
+        ))
+        .send();
+    h.run(&["remote", "off"]);
+    assert!(brain.0.wait().unwrap().success());
+    assert_ne!(port.trim(), "8787");
+    assert_eq!(r.unwrap().status(), 200);
 }
 
 /// The listener is this computer's alone: all of 127/8 is local on Linux, and only .1 is taken.

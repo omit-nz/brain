@@ -550,6 +550,7 @@ dependencies = [
  "rustix",
  "serde",
  "tempfile",
+ "tokio",
  "windows",
  "windows-native-keyring-store",
  "windows-sys 0.61.2",

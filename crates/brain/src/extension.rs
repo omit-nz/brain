@@ -55,14 +55,13 @@ pub fn run(
     for folder in [&notes, &work] {
         fs::create_dir_private(folder).with_context(|| format!("creating {}", folder.display()))?;
     }
-    let failed = process::replace_with(
-        &program,
-        &args,
-        &[
-            ("BRAIN_NOTES", notes.into()),
-            ("BRAIN_WORK", work.into()),
-            ("BRAIN_ME", config.me.into()),
-        ],
-    );
+    let mut envs = vec![
+        ("BRAIN_NOTES", notes.into()),
+        ("BRAIN_WORK", work.into()),
+        ("BRAIN_ME", config.me.into()),
+    ];
+    // An extension may be a script, or start one, which looks for what it runs by name.
+    envs.extend(process::child_env());
+    let failed = process::replace_with(&program, &args, &envs);
     Err(anyhow::Error::new(failed).context(format!("starting {}", program.display())))
 }

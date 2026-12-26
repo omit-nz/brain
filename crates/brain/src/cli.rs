@@ -543,11 +543,15 @@ enum RemoteAction {
     /// Listen for your tunnel for as long as this runs.
     On {
         /// The public https address your own tunnel serves (host name only, port 443).
+        #[arg(long, conflicts_with = "tailscale")]
+        url: Option<String>,
+        /// Turn Tailscale Funnel on while this runs, and serve at this computer's ts.net name.
         #[arg(long)]
-        url: String,
-        /// The port on 127.0.0.1 the tunnel forwards to.
-        #[arg(long, default_value_t = crate::remote::PORT)]
-        port: u16,
+        tailscale: bool,
+        /// The port on 127.0.0.1 the tunnel forwards to: 8787 unless given, and with --tailscale
+        /// one the system picks.
+        #[arg(long)]
+        port: Option<u16>,
     },
     /// Stop serving.
     Off,
@@ -928,9 +932,18 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             Ok(())
         }
         Command::Remote { action } => match action.unwrap_or(RemoteAction::Status) {
-            RemoteAction::On { url, port } => {
-                crate::remote::on(dirs, crate::remote::On { url, port })
-            }
+            RemoteAction::On {
+                url,
+                tailscale,
+                port,
+            } => crate::remote::on(
+                dirs,
+                crate::remote::On {
+                    url,
+                    tailscale,
+                    port,
+                },
+            ),
             RemoteAction::Off => {
                 println!("{}", terminal(&crate::remote::off(dirs)?));
                 Ok(())
@@ -2169,11 +2182,24 @@ fn floor(dirs: &Dirs, action: FloorAction) -> anyhow::Result<()> {
     }
 }
 
+/// The system's `launchctl`, or the one named, which must be a full path.
+fn launchctl_program(named: Option<std::ffi::OsString>) -> anyhow::Result<PathBuf> {
+    let Some(named) = named.map(PathBuf::from) else {
+        return Ok(PathBuf::from("/bin/launchctl"));
+    };
+    anyhow::ensure!(
+        named.is_absolute(),
+        "BRAIN_LAUNCHCTL must be a full path: {}",
+        named.display()
+    );
+    Ok(named)
+}
+
 /// `launchctl` as `BRAIN_LAUNCHCTL` names it, so a test can hand brain a stub.
 fn launchctl() -> anyhow::Result<Launchctl> {
+    let program = launchctl_program(std::env::var_os("BRAIN_LAUNCHCTL"))?;
     Ok(Launchctl {
-        program: std::env::var_os("BRAIN_LAUNCHCTL")
-            .map_or_else(|| PathBuf::from("/bin/launchctl"), PathBuf::from),
+        program,
         home: std::env::home_dir().context("no home folder for the launch agent")?,
         brain_home: std::env::var_os("BRAIN_HOME").map(PathBuf::from),
     })
@@ -2889,6 +2915,13 @@ fn clear_review_dates(
 
 #[cfg(test)]
 mod tests {
+    /// On Windows the default is not a full path, and was refused as one.
+    #[test]
+    fn the_default_launchctl_is_not_held_to_a_full_path() {
+        assert!(super::launchctl_program(None).is_ok());
+        assert!(super::launchctl_program(Some("launchctl".into())).is_err());
+    }
+
     use clap::CommandFactory;
 
     use super::*;

@@ -65,6 +65,111 @@ fn connect_to(
         .unwrap()
 }
 
+/// A folder someone else filled, such as a clone, is not where a tool is looked for: not through
+/// a relative `PATH` entry, nor through a name `BRAIN_AGY` gives without its folders.
+#[test]
+fn a_tool_in_the_current_folder_is_not_run() {
+    let (codex, agy) = (stub("codex"), stub("agy"));
+    for (dir, tool, named) in [
+        (&codex, "codex", None),
+        (&agy, "antigravity", None),
+        (&agy, "antigravity", Some("agy")),
+    ] {
+        let h = Home::new();
+        h.init();
+        let home = tempfile::tempdir().unwrap();
+        let mut brain = h.brain();
+        brain
+            .current_dir(dir.path())
+            .env("PATH", ".")
+            .env("HOME", home.path())
+            .env_remove("BRAIN_AGY")
+            .args(["connect", tool, "--remove"]);
+        if let Some(named) = named {
+            brain.env("BRAIN_AGY", named);
+        }
+        brain.output().unwrap();
+        assert!(!dir.path().join("calls").exists(), "{tool} {named:?}");
+    }
+}
+
+/// A tool that is a script finds what it runs on the PATH brain gives it.
+#[test]
+fn what_a_tool_runs_is_not_looked_for_in_the_current_folder() {
+    let h = Home::new();
+    h.init();
+    let (home, bin, cloned) = (
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+    );
+    let agy = bin.path().join("agy");
+    script(&agy, "helper");
+    let ran = cloned.path().join("ran");
+    script(
+        &cloned.path().join("helper"),
+        &format!(": > '{}'", ran.display()),
+    );
+    h.brain()
+        .current_dir(cloned.path())
+        .env("PATH", ".")
+        .env("HOME", home.path())
+        .env("BRAIN_AGY", &agy)
+        .args(["connect", "antigravity", "--remove"])
+        .output()
+        .unwrap();
+    assert!(!ran.exists());
+}
+
+/// Nor is `id` or `git`, which setup asks for the person's name.
+#[test]
+fn a_name_is_not_asked_of_a_program_in_the_current_folder() {
+    let h = Home::new();
+    let (home, cloned) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let ran = cloned.path().join("ran");
+    for program in ["id", "git", "getent"] {
+        script(
+            &cloned.path().join(program),
+            &format!(": > '{}'", ran.display()),
+        );
+    }
+    h.brain()
+        .current_dir(cloned.path())
+        .env("PATH", ".")
+        .env("HOME", home.path())
+        .env("USER", "someone")
+        .args(["setup", "--auto"])
+        .write_stdin("")
+        .output()
+        .unwrap();
+    assert!(!ran.exists());
+}
+
+/// A name `BRAIN_LAUNCHCTL` gives without its folders would be looked up on the PATH.
+#[cfg(target_os = "macos")]
+#[test]
+fn brain_launchctl_is_a_full_path() {
+    let h = Home::new();
+    h.init();
+    let (home, cloned) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let ran = cloned.path().join("ran");
+    script(
+        &cloned.path().join("launchctl"),
+        &format!(": > '{}'", ran.display()),
+    );
+    let out = h
+        .brain()
+        .current_dir(cloned.path())
+        .env("PATH", ".")
+        .env("HOME", home.path())
+        .env("BRAIN_LAUNCHCTL", "launchctl")
+        .arg("stop")
+        .output()
+        .unwrap();
+    assert!(!ran.exists(), "{out:?}");
+    assert!(stderr(&out).contains("must be a full path"), "{out:?}");
+}
+
 fn connect(h: &Home, path: &Path, home: &Path) -> std::process::Output {
     connect_to(h, path, home, "claude-code", &[])
 }
@@ -1981,6 +2086,56 @@ fn a_refresh_runs_agy_only_for_a_plugin_that_differs_and_is_listed() {
             format!("plugin install {}", staged(&h).display()),
         ]
     );
+}
+
+/// The connect and the refresh run `agy` too, not only the remove.
+#[test]
+fn what_agy_runs_at_a_connect_or_refresh_is_not_looked_for_in_the_current_folder() {
+    let h = Home::new();
+    install_antigravity_ready(&h);
+    let (dir, cloned) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let ran = cloned.path().join("ran");
+    script(
+        &cloned.path().join("helper"),
+        &format!(": > '{}'", ran.display()),
+    );
+    let calls_file = dir.path().join("calls");
+    let agy = dir.path().join("agy");
+    script(
+        &agy,
+        &format!(
+            "helper\necho \"$@\" >> '{}'\nif [ \"$2\" = list ]; then echo '[{{\"name\":\"brain\"}}]'; fi",
+            calls_file.display()
+        ),
+    );
+    let brain = |args: &[&str]| {
+        h.brain()
+            .current_dir(cloned.path())
+            .env("PATH", ".")
+            .env("BRAIN_AGY", &agy)
+            .env_remove("XDG_DATA_HOME")
+            .env_remove("XDG_CONFIG_HOME")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let out = brain(&["connect", "antigravity"]);
+    assert!(out.status.success(), "{out:?}");
+    let connected = calls(dir.path());
+    assert!(
+        connected.iter().any(|c| c.starts_with("mcp add")),
+        "{connected:?}"
+    );
+    let installed = format!("plugin install {}", staged(&h).display());
+    assert_eq!(connected.last(), Some(&installed));
+
+    fs::write(installed_copy(&h).join("hooks.json"), "{}").unwrap();
+    brain(&["plugin-refresh"]);
+    assert_eq!(
+        calls(dir.path())[connected.len()..],
+        ["plugin list --json".to_string(), installed]
+    );
+    assert!(!ran.exists());
 }
 
 #[test]

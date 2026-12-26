@@ -939,7 +939,7 @@ fn brain_update_says_what_it_is_waiting_for() {
         let mut c = h.command();
         c.env("BRAIN_TEST_RELEASE_KEY", &hex)
             // The real one would restart the daemon of whoever runs the tests.
-            .env("BRAIN_LAUNCHCTL", "no-launchctl")
+            .env("BRAIN_LAUNCHCTL", releases.path().join("no-launchctl"))
             .args(["update", "--from-dir"])
             .arg(releases.path());
         c

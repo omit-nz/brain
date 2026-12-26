@@ -5,6 +5,7 @@
 #[path = "source/screen_read.rs"]
 mod screen_read;
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -328,6 +329,97 @@ fn connection_openers(sources: &[Source]) -> Vec<String> {
         .filter(|s| s.path != DB_RS && s.text.contains("Connection::open"))
         .map(|s| format!("{}: Connection::open outside {DB_RS}", s.path))
         .collect()
+}
+
+/// Where a program is started by a value rather than a literal full path, and how often. Each
+/// value is a full path: `process::full` refuses any other, or the caller checked it.
+const STARTS: &[(&str, &str, usize)] = &[
+    (
+        "crates/brain-platform/src/dialog.rs",
+        "crate::process::full(program",
+        1,
+    ),
+    (
+        "crates/brain-platform/src/editor.rs",
+        "crate::process::full(program",
+        1,
+    ),
+    ("crates/brain-platform/src/process.rs", "full(program", 2),
+    ("crates/brain-platform/src/service.rs", "&self.program", 1),
+    ("crates/brain/src/cli.rs", "new", 1),
+    ("crates/brain/src/connect.rs", "&exe", 1),
+    ("crates/brain/src/connect.rs", "exe", 1),
+    ("crates/brain/src/mcp.rs", "exe", 1),
+];
+
+/// A program named without its folders is looked up on the PATH, the current folder included
+/// where an entry says so. `brain_platform::process::tool` finds it instead.
+fn bare_programs(sources: &[Source]) -> Vec<String> {
+    let mut found = Vec::new();
+    for source in sources {
+        // Another name for `Command` would start a program this rule does not see.
+        if source.text.contains("Command as ") {
+            found.push(format!("{}: Command under another name", source.path));
+        }
+        let mut seen = BTreeMap::new();
+        for started in source.text.split("Command::new(").skip(1) {
+            let program = started.split(')').next().unwrap_or_default().trim();
+            // `env` looks its argument up on the PATH.
+            if !program.starts_with("\"/") || program.ends_with("/env\"") {
+                *seen.entry(program).or_insert(0) += 1;
+            }
+        }
+        for &(path, value, _) in STARTS {
+            if path == source.path && !seen.contains_key(value) {
+                found.push(format!("{path}: Command::new({value}) listed, not found"));
+            }
+        }
+        for (program, times) in seen {
+            let listed = STARTS
+                .iter()
+                .any(|&(path, value, n)| (path, value, n) == (&source.path, program, times));
+            if !listed {
+                found.push(format!("{}: Command::new({program}) x{times}", source.path));
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn a_program_is_started_by_a_full_path_only() {
+    let fixture = [
+        src(
+            "brain",
+            "a.rs",
+            "Command::new(\"/bin/sh\")\nCommand::new(program)\nCommand::new(\n    \"curl\")",
+        ),
+        // One more start than is listed for this file.
+        src(
+            "brain",
+            "crates/brain/src/mcp.rs",
+            "Command::new(exe)\nCommand::new(exe)",
+        ),
+        // Its listed start is gone.
+        src("brain", "crates/brain/src/cli.rs", ""),
+        src(
+            "brain",
+            "b.rs",
+            "use std::process::Command as Run;\nCommand::new(\"/usr/bin/env\")",
+        ),
+    ];
+    assert_eq!(
+        bare_programs(&fixture),
+        [
+            "a.rs: Command::new(\"curl\") x1",
+            "a.rs: Command::new(program) x1",
+            "crates/brain/src/mcp.rs: Command::new(exe) x2",
+            "crates/brain/src/cli.rs: Command::new(new) listed, not found",
+            "b.rs: Command under another name",
+            "b.rs: Command::new(\"/usr/bin/env\") x1"
+        ]
+    );
+    assert_eq!(bare_programs(&repo_sources()), Vec::<String>::new());
 }
 
 #[test]

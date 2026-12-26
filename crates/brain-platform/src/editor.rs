@@ -8,6 +8,7 @@ const OPEN: &str = "/usr/bin/open";
 
 /// Opens `file` in TextEdit, named because the default app for markdown can be an editor with an
 /// AI of its own. `instead` is run with the same arguments in place of macOS's `open`.
+/// Panics on an `instead` that is not a full path.
 pub fn open_text(instead: Option<&Path>, file: &Path) -> io::Result<()> {
     let program = match instead {
         Some(program) => program,
@@ -19,7 +20,7 @@ pub fn open_text(instead: Option<&Path>, file: &Path) -> io::Result<()> {
             ));
         }
     };
-    let status = Command::new(program)
+    let status = Command::new(crate::process::full(program))
         .args(["-a", "TextEdit"])
         .arg(file)
         .status()?;

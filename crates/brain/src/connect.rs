@@ -504,11 +504,13 @@ pub fn disconnect_codex(dirs: &Dirs) -> anyhow::Result<()> {
 }
 
 fn remove_codex_server() -> anyhow::Result<()> {
-    let why = match process::tool("codex")
-        .args(["mcp", "remove", "brain"])
-        .stdout(Stdio::null())
-        .output()
-    {
+    let removed = process::tool("codex").and_then(|mut codex| {
+        codex
+            .args(["mcp", "remove", "brain"])
+            .stdout(Stdio::null())
+            .output()
+    });
+    let why = match removed {
         Ok(out) if out.status.success() => return Ok(()),
         Ok(out) => format!(
             "{}: {}",
@@ -841,11 +843,13 @@ fn gemini_config() -> anyhow::Result<PathBuf> {
 /// `brain connect gemini --remove`, offered with floors on: the server out of Gemini CLI, and
 /// its seat revoked.
 pub fn disconnect_gemini(dirs: &Dirs) -> anyhow::Result<()> {
-    let _ = process::tool("gemini")
-        .args(["mcp", "remove", "--scope", "user", "brain"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
+    if let Ok(mut gemini) = process::tool("gemini") {
+        let _ = gemini
+            .args(["mcp", "remove", "--scope", "user", "brain"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
     callers::revoke_seat(dirs, &gemini_config()?)?;
     println!("Gemini CLI no longer runs brain.");
     Ok(())
@@ -906,7 +910,8 @@ pub fn antigravity(
     });
     caller.settle(dirs, registered.is_ok())?;
     let folder = registered?;
-    let status = Command::new(&agy)
+    let status = process::tool(&agy)
+        .context("running agy")?
         .args(["plugin", "install"])
         .arg(folder)
         .status()
@@ -924,12 +929,14 @@ pub fn antigravity(
 pub fn disconnect_antigravity(dirs: &Dirs) -> anyhow::Result<()> {
     if let Some(agy) = find_agy(std::env::home_dir().as_deref()) {
         for args in [["mcp", "remove"], ["plugin", "uninstall"]] {
-            let _ = Command::new(&agy)
-                .args(args)
-                .arg("brain")
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
+            if let Ok(mut agy) = process::tool(&agy) {
+                let _ = agy
+                    .args(args)
+                    .arg("brain")
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+            }
         }
     }
     brain_platform::fs::remove_any(&dirs.data.join(plugin::AGY_FOLDER))?;
@@ -942,14 +949,15 @@ pub fn disconnect_antigravity(dirs: &Dirs) -> anyhow::Result<()> {
 /// on the PATH, else where its installer puts it.
 pub(crate) fn find_agy(home: Option<&Path>) -> Option<PathBuf> {
     if let Some(named) = std::env::var_os("BRAIN_AGY") {
-        return Some(PathBuf::from(named)).filter(|p| p.is_file());
+        return Some(PathBuf::from(named)).filter(|p| p.is_absolute() && process::runnable(p));
     }
     let path = std::env::var_os("PATH").unwrap_or_default();
     let local = home.map(|h| h.join(".local/bin"));
     std::env::split_paths(&path)
         .chain(local)
         .flat_map(|dir| [dir.join("agy"), dir.join("agy.exe")])
-        .find(|p| p.is_file())
+        // A path that is not full would be read against the current folder.
+        .find(|p| p.is_absolute() && process::runnable(p))
 }
 
 /// Whether Antigravity is on this computer: its `agy`, or a folder one of its apps keeps.
@@ -997,17 +1005,17 @@ fn register(
     secret: Option<&str>,
     entry: impl FnOnce(&mut Command),
 ) -> std::io::Result<ExitStatus> {
-    let mcp = |verb| {
-        let mut command = process::tool(program.as_ref());
+    let mcp = |verb| -> std::io::Result<Command> {
+        let mut command = process::tool(program.as_ref())?;
         command.args(["mcp", verb]).args(scope);
-        command
+        Ok(command)
     };
-    let _ = mcp("remove")
+    let _ = mcp("remove")?
         .arg("brain")
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
-    let mut add = mcp("add");
+    let mut add = mcp("add")?;
     entry(&mut add);
     // With no id there is nothing to leave out, and the tool speaks for itself.
     let Some(id) = secret else {
@@ -1054,14 +1062,15 @@ fn hooks(dirs: &Dirs, exe: &Path, caller: Option<&str>) -> anyhow::Result<()> {
     plugin::quotable(exe)?;
     knows_hooks(exe)?;
     let folder = plugin::write(dirs, exe, caller)?;
-    let _ = process::tool("claude")
+    let cli = || process::tool("claude").context("running claude");
+    let _ = cli()?
         .args(["plugin", "marketplace", "remove", "brain"])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
     let add = ["plugin", "marketplace", "add"];
-    claude(process::tool("claude").args(add).arg(folder))?;
-    claude(process::tool("claude").args(["plugin", "install", "brain@brain"]))
+    claude(cli()?.args(add).arg(folder))?;
+    claude(cli()?.args(["plugin", "install", "brain@brain"]))
 }
 
 /// An installed brain from before `hook` exits 2 on it, which blocks every prompt.
