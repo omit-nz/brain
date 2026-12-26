@@ -214,7 +214,7 @@ pub fn confirm(
 pub fn accept_fence_loss(data: &Path) -> anyhow::Result<&'static str> {
     ensure!(
         acknowledge_loss(&Store::open(data)?)?,
-        "no fence_loss notice is waiting for a yes"
+        crate::fence_loss::NONE_WAITING
     );
     Ok(
         "Noted: brain may record people again, apart from those it knows said no. \

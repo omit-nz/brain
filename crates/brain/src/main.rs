@@ -11,6 +11,7 @@ mod config;
 mod connect;
 mod daemon;
 mod extension;
+mod fence_loss;
 mod floor_cmd;
 mod gaps;
 mod held_watch;

@@ -76,6 +76,9 @@ pub(crate) fn said_key(kind: &str, door: Door) -> String {
     format!("{}.said.{door}", notice_key(kind))
 }
 
+/// The `meta` key of what tells one raising of the `fence_loss` notice from the next.
+pub(crate) const FENCE_LOSS_ID: &str = "notice.fence_loss.id";
+
 /// Forgets that either door said the notice `kind`, so each says it again.
 pub(crate) fn unsay(conn: &Connection, kind: &str) -> rusqlite::Result<()> {
     conn.execute(
@@ -492,6 +495,15 @@ impl Store {
         self.conn.execute(
             "INSERT INTO meta(key, value) VALUES (?1, ?2)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            [key, value],
+        )?;
+        Ok(())
+    }
+
+    /// Forgets `key` while it still holds `value`, and leaves one set since.
+    pub fn clear_meta(&self, key: &str, value: &str) -> anyhow::Result<()> {
+        self.conn.execute(
+            "DELETE FROM meta WHERE key = ?1 AND value = ?2",
             [key, value],
         )?;
         Ok(())

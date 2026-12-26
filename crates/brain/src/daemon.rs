@@ -40,6 +40,7 @@ use notify::{EventKind, EventKindMask, RecursiveMode};
 use notify_debouncer_full::{DebounceEventResult, Debouncer, NoCache};
 
 use crate::config::Config;
+use crate::fence_loss;
 use crate::held_watch::Held;
 use crate::import::wait_at_gate;
 use crate::import::{self, Archive, Followed, Written};
@@ -644,6 +645,8 @@ fn serve(
     let mut last_follow: Option<Instant> = None;
     let mut follow_said = None;
     let mut trimmer = Trimmer::default();
+    let mut fence = fence_loss::Turn::default();
+    let mut fence_said = None;
     let mut trim_said = None;
     let mut hours = hours_cmd::Turn::default();
     let mut hours_said = None;
@@ -665,6 +668,7 @@ fn serve(
     let mut last_request: Option<Instant> = None;
     let mut asking = None;
     say_unanswered(dirs, clock.now());
+    report(fence_loss::say_lost(dirs).context("fence_loss"));
     // The next pass is the routine one, and nothing has asked for it sooner.
     let mut routine = false;
     let mut took_before = Duration::ZERO;
@@ -699,7 +703,8 @@ fn serve(
         let polled = last_request.is_none_or(|t: Instant| t.elapsed() >= requests_every());
         // A window says how many notes a folder holds, so a waiting request gets a pass of its
         // own first: a note saved a moment ago is counted.
-        let request = polled && asking.is_none() && share::waiting(dirs);
+        // Not while the fence window is open: one window at a time.
+        let request = polled && asking.is_none() && !fence.is_asking() && share::waiting(dirs);
         due |= request;
         routine &= !request;
         if due {
@@ -866,7 +871,11 @@ fn serve(
             }
             follow_said = said;
             let said = trimmer
-                .turn(dirs, clock.now(), asking.is_some() || hours.is_asking())
+                .turn(
+                    dirs,
+                    clock.now(),
+                    asking.is_some() || hours.is_asking() || fence.is_asking(),
+                )
                 .unwrap_or_else(|e| Some(format!("memory trim: {e:#}")));
             if said.is_some() && said != trim_said {
                 eprintln!("{}", terminal(said.as_deref().unwrap_or_default()));
@@ -893,7 +902,10 @@ fn serve(
             // taken from its window and not kept would be asked for again.
             if bridging.is_none() {
                 let said = hours
-                    .turn(dirs, asking.is_some() || trimmer.is_asking())
+                    .turn(
+                        dirs,
+                        asking.is_some() || trimmer.is_asking() || fence.is_asking(),
+                    )
                     .err()
                     .map(|e| format!("{e:#}"));
                 if said.is_some() && said != hours_said {
@@ -908,6 +920,14 @@ fn serve(
             if request || asking.is_some() {
                 share_turn(dirs, &vault, &idx, clock.now(), &mut asking);
             }
+            // After the share's turn, so a share window it just opened holds the fence's back.
+            let others = asking.is_some() || trimmer.is_asking() || hours.is_asking();
+            let said = fence.turn(dirs, clock.now(), others);
+            let said = said.unwrap_or_else(|e| Some(format!("{e:#}")));
+            if said.is_some() && said != fence_said {
+                eprintln!("{}", terminal(said.as_deref().unwrap_or_default()));
+            }
+            fence_said = said;
         }
         if Instant::now() >= next_sessions {
             next_sessions = Instant::now() + read_sessions(dirs, &**clock, &mut sessions_said);

@@ -29,6 +29,7 @@ use crate::clients_cmd;
 use crate::config::Config;
 use crate::connect;
 use crate::daemon::{self, writer_lock};
+use crate::fence_loss;
 use crate::floor_cmd;
 use crate::gaps;
 use crate::hours_bridge;
@@ -141,7 +142,7 @@ enum Command {
     /// Record that a note is still true, so it is asked about later. Only when the person says so.
     Confirm {
         /// The note's id, its path in the vault, or its title; or `fence_loss` for
-        /// that notice.
+        /// that notice, whose yes is taken at a terminal and otherwise only in brain's window.
         target: String,
     },
     /// Asks posted for someone who was never shown them or never answered, newest first; or
@@ -883,9 +884,10 @@ pub fn run(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
 }
 
 fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
-    let clock: Box<dyn Clock> = match cli.now {
-        Some(t) => Box::new(FixedClock(t)),
-        None => Box::new(SystemClock),
+    let clock: Box<dyn Clock> = match (cli.now, brain_platform::clock::moved_by_test()) {
+        (Some(t), _) => Box::new(FixedClock(t)),
+        (None, Some(moved)) => Box::new(moved),
+        (None, None) => Box::new(SystemClock),
     };
     // A launcher's variable names the caller of a command; a server or listener takes only its flag.
     let flag = cli.caller;
@@ -942,8 +944,20 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             usage::count(&dirs.data, today, Event::Correction, Some(Door::Cli));
             Ok(())
         }
+        // Only a person's yes: typed by them at a terminal, or else their click in the daemon's
+        // window. A caller id or a session at a terminal is not the person.
         Command::Confirm { target } if target == store::FENCE_LOSS => {
-            println!("{}", capture::accept_fence_loss(&dirs.data)?);
+            let said = if callers::person_typing(asking) {
+                capture::accept_fence_loss(&dirs.data)?.to_string()
+            } else {
+                let no_window = if callers::at_terminal() {
+                    fence_loss::NOT_THEIR_TERMINAL
+                } else {
+                    fence_loss::NO_WINDOW
+                };
+                fence_loss::ask(dirs, no_window, || fence_loss::NO_DAEMON.to_string())?
+            };
+            println!("{said}");
             Ok(())
         }
         Command::Confirm { target } => {
@@ -2594,6 +2608,9 @@ fn status(
     lines.extend(aside_store_lines);
     // A store that cannot be read is named further down.
     lines.extend(share::last_failure(dirs).ok().flatten());
+    // Said until the person has seen it typed: what came of the last fence_loss request.
+    let seen = callers::person_typing(asking);
+    lines.extend(fence_loss::said(dirs, seen).map(|said| format!("fence_loss: {said}")));
     lines.extend(mark);
     for (reason, n) in &s.skipped {
         lines.push(format!("skipped, {reason}: {n}"));

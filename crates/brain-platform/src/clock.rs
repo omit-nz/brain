@@ -34,6 +34,32 @@ impl Clock for FixedClock {
     }
 }
 
+/// A clock that reads its time from a file each time it is asked, so a test can move a running
+/// daemon's clock. Only a debug build makes one (`moved_by_test`); a file that does not read as a
+/// time reads as the system's.
+pub struct FileClock(pub std::path::PathBuf);
+
+impl Clock for FileClock {
+    fn now(&self) -> Timestamp {
+        std::fs::read_to_string(&self.0)
+            .ok()
+            .and_then(|t| t.trim().parse().ok())
+            .unwrap_or_else(|| SystemClock.now())
+    }
+
+    fn today(&self) -> Date {
+        self.now().to_zoned(TimeZone::system()).date()
+    }
+}
+
+/// The clock a debug build with `BRAIN_TEST_CLOCK_FILE=<file>` reads; release builds never do.
+pub fn moved_by_test() -> Option<FileClock> {
+    cfg!(debug_assertions)
+        .then(|| std::env::var_os("BRAIN_TEST_CLOCK_FILE"))
+        .flatten()
+        .map(|file| FileClock(file.into()))
+}
+
 /// The hour a day of work starts: work past midnight belongs to the day before.
 const DAY_STARTS: i8 = 4;
 
