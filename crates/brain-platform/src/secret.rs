@@ -70,6 +70,7 @@ fn refused(e: Error) -> io::Error {
         Error::NoEntry => io::ErrorKind::NotFound,
         Error::NoStorageAccess(_) => io::ErrorKind::PermissionDenied,
         Error::NotSupportedByStore(_) => io::ErrorKind::Unsupported,
+        Error::BadEncoding(_) | Error::BadDataFormat(..) => io::ErrorKind::InvalidData,
         _ => io::ErrorKind::Other,
     };
     let why = match &e {
@@ -156,6 +157,15 @@ mod tests {
 
     fn dirs() -> Dirs {
         Dirs::from_home(std::path::Path::new("/nowhere/brain-home"))
+    }
+
+    /// Only an item that is there and cannot be read lets a connect go on and replace it.
+    #[test]
+    fn an_item_that_cannot_be_read_is_told_from_a_store_that_failed() {
+        let e = refused(Error::BadEncoding(vec![0]));
+        assert_eq!(e.kind(), io::ErrorKind::InvalidData);
+        let e = refused(Error::PlatformFailure("no logon session".into()));
+        assert_eq!(e.kind(), io::ErrorKind::Other);
     }
 
     #[test]

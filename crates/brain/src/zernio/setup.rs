@@ -129,7 +129,11 @@ pub(crate) fn connect(
              may not use it now. Unlock your keychain or keyring, let brain use it, and connect \
              again"
         ),
-        Err(e) => Before::Unreadable(e.to_string()),
+        Err(e) if e.kind() == io::ErrorKind::InvalidData => Before::Unreadable(e.to_string()),
+        Err(e) => anyhow::bail!(
+            "{e}. No key was asked for: brain keeps one only in this computer's secret store, and \
+             could not read it now. Connect again once the store works"
+        ),
     };
     writeln!(
         out,

@@ -2,6 +2,7 @@
 //! own slot, a caption that would tag the note, a ticked id that would be a link, and posts with
 //! no time on some platforms. Every value is invented, as in `tests`.
 
+use brain_platform::fs::{Privacy, write_atomic};
 use jiff::Timestamp;
 use jiff::civil::date;
 use jiff::tz::TimeZone;
@@ -14,6 +15,7 @@ use super::tests::{
     ACCOUNTS, ALL_READ, API, Fake, N1_NUMBERS, NATIVE_IG, NONE_V2, P1_NUMBERS, POSTS_1, chosen,
     fake, note_text, run, save, test_key,
 };
+use crate::import::provider::{id_of, note};
 
 const PAGE_1: &str = "/posts?limit=100&page=1&includeHidden=true";
 
@@ -198,6 +200,44 @@ fn counted_week() -> (tempfile::TempDir, std::path::PathBuf, String) {
     let path = vault.path().join("feeds/zernio/2026-W51.md");
     let text = std::fs::read_to_string(&path).unwrap();
     (vault, path, text)
+}
+
+/// A note that holds only the count of its numbers, as one from `main` or an earlier build does.
+fn a_note_that_only_counts(path: &std::path::Path, read: usize) {
+    let text = note(
+        &id_of("zernio:2026-W51"),
+        &[("numbers_read", &read.to_string())],
+        "me",
+        "# Zernio posts, week 2026-W51\n",
+    )
+    .unwrap();
+    let (dir, name) = (path.parent().unwrap(), path.file_name().unwrap());
+    write_atomic(dir, name.as_ref(), text.as_bytes(), Privacy::Private).unwrap();
+}
+
+#[test]
+fn a_note_with_only_a_count_goes_by_the_count() {
+    let (vault, path, full) = counted_week();
+    let p = run(
+        &fake().on("/analytics?postId=p2", 200, P1_NUMBERS),
+        &chosen(),
+    );
+    a_note_that_only_counts(&path, ALL_READ + 1);
+    assert!(matches!(save(vault.path(), &p).unwrap(), Saved::KeptFuller));
+    a_note_that_only_counts(&path, ALL_READ);
+    assert!(matches!(save(vault.path(), &p).unwrap(), Saved::Written(_)));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), full);
+}
+
+/// `main` reads `numbers_read` as a count, so a note must still say it.
+#[test]
+fn a_note_still_counts_its_numbers_beside_the_marks() {
+    let (_vault, _path, text) = counted_week();
+    let held = brain_note::Split::parse(&text).fm.unwrap().unwrap();
+    assert_eq!(held.words("numbers_read"), Some(ALL_READ.to_string()));
+    let marks = held.words("cells_read").unwrap();
+    assert_eq!(marks.split_whitespace().count(), ALL_READ);
+    assert!(marks.split_whitespace().all(|m| m.len() == 16), "{marks}");
 }
 
 #[test]

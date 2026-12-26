@@ -393,7 +393,8 @@ pub(crate) fn pull(ask: &Ask) -> anyhow::Result<Pulled> {
                     if value.is_some() {
                         let of = format!("{}\n{}\n{}\n{metric}", item.id, t.platform, t.account);
                         // Short and of one alphabet, whatever Zernio put in its ids.
-                        read.insert(id_of(&of)[..8].to_string());
+                        let mark = id_of(&of).replace('-', "");
+                        read.insert(mark[..16].to_string());
                     }
                 }
             }
