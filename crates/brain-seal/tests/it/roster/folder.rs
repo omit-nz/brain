@@ -590,6 +590,41 @@ fn a_pinned_create_is_taken_only_from_an_admin_it_lists() {
     assert_eq!(by(1), Ok(()));
 }
 
+/// Its end would leave the folder with no recovery key, and no entry would say so.
+#[test]
+fn a_recovery_key_with_an_end_date_is_refused() {
+    let ending = Member {
+        not_after: Some(0),
+        ..member(99, Held::Recover)
+    };
+    let team = TeamLog::new().team;
+    let mut listed = members();
+    listed[3] = ending.clone();
+    let made = start(1, listed, &Anchor::Team(&team)).map(drop);
+    assert_eq!(made, rule("right"));
+    let mut log = FolderLog::new();
+    let grant = FolderOp::Grant { member: ending };
+    assert_eq!(log.send(1, grant, 0), rule("right"));
+}
+
+/// Or no `NewEpoch` could be made while it is listed.
+#[test]
+fn a_member_no_key_can_be_wrapped_to_is_refused() {
+    let team = TeamLog::new().team;
+    for wrap in no_wrap_keys() {
+        let member = Member {
+            wrap,
+            ..member(5, Held::Read)
+        };
+        let listed = [members(), vec![member.clone()]].concat();
+        let made = start(1, listed, &Anchor::Team(&team)).map(drop);
+        assert_eq!(made, rule("wrap key"));
+        let mut log = FolderLog::new();
+        let grant = FolderOp::Grant { member };
+        assert_eq!(log.send(1, grant, 1), rule("wrap key"));
+    }
+}
+
 #[test]
 fn a_folder_lists_no_more_than_it_can_rotate_for() {
     let mut log = FolderLog::new();
@@ -598,7 +633,7 @@ fn a_folder_lists_no_more_than_it_can_rotate_for() {
         let mut new = member(5, Held::Read);
         new.device[..2].copy_from_slice(&tag);
         new.identity.ed25519[..2].copy_from_slice(&tag);
-        new.wrap.0[..2].copy_from_slice(&tag);
+        new.wrap.0[1152..1154].copy_from_slice(&tag);
         new.access[..2].copy_from_slice(&tag);
         FolderOp::Grant { member: new }
     };

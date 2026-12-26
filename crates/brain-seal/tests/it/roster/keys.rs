@@ -241,6 +241,10 @@ fn a_new_epoch_whose_back_link_holds_another_key_is_refused_by_a_holder_of_the_l
     served.keys.push((2, key));
     served.put(1, Op::Team(TeamOp::NewEpoch { epoch: 2 }), clear);
     assert_eq!(served.read(1, &pinned()).unwrap(), served.made(1));
+    // The refused one began nothing: the real one takes its number.
+    served.keys.pop();
+    rotate_team(&mut served, &[1, 99, 2]);
+    assert_eq!(served.read(1, &pinned()).unwrap(), served.made(2));
 }
 
 #[test]
@@ -421,4 +425,7 @@ fn a_new_epoch_whose_link_is_junk_is_skipped_in_a_folder() {
     served.keys.push((2, key));
     served.put(1, Op::Folder(FolderOp::NewEpoch { epoch: 2 }), clear);
     assert_eq!(served.read(1, &folder_pin()).unwrap(), served.made(1));
+    served.keys.pop();
+    rotate_folder(&mut served, &[1, 99]);
+    assert_eq!(served.read(1, &folder_pin()).unwrap(), served.made(2));
 }

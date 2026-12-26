@@ -386,6 +386,9 @@ Who may write:
 - `confirm`: a confirmed owner computer confirms another. The first computer and those the kit adds
   are born confirmed.
 - `listed`: no id or key is listed twice, or again after it was removed.
+- `wrap key`: a key can be wrapped to every computer and kit listed, here and in a folder: its
+  ML-KEM half reads as a key and its X25519 half is not of small order. Else no `NewEpoch` could be
+  made while it is listed.
 - `full`, `unknown computer`, `unknown person`, `last owner`: 200 computers at most, a removal or a
   role names one the team has, and the last owner is neither demoted nor left
   without a computer.
@@ -399,7 +402,9 @@ A second yes:
   refused where that is so when its turn comes. It holds at most 32 changes,
   and one computer has at most 8 pending.
 - `approver`: a computer of an owner who did not propose it and whom none of its changes
-  is about, or the recovery kit where the team has no such owner.
+  is about, or the recovery kit where the team has no such owner. Each proposal of an `Approve` is
+  judged when its turn comes. A proposal can name every other owner, and the kit then approves it.
+  That gives whoever holds the kit nothing new: the kit alone adds a confirmed computer to any owner.
 - `withdrawer`: the proposer, or an owner whom none of its changes is about.
 - A computer added by an approved proposal is unconfirmed, and its adder is the proposer.
 
@@ -425,7 +430,8 @@ no view of the team log after its first entry.
   asks one thing more: that admin is not one the team has removed. So before the team removes the
   only one, another is granted with no end date. After the removal only an admin with an end date can
   still do that, until that date, and nobody where there is none. A new kit is granted before the old is revoked.
-- A right in a `Create` or a `Grant` is one a computer holds (`right`), never a removal, and no two
+- A right in a `Create` or a `Grant` is one a computer holds (`right`), never a removal, and a
+  recovery key has no end date, as the relay asks too. No two
   computers of a folder share an id or a key, a revoked one's included (`listed`).
 - The state keeps an end date and does not judge whether it has passed, since a log has no clock a reader can trust.
   Only the relay does, by refusing the requests of a computer past its date.

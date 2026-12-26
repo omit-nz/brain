@@ -45,6 +45,16 @@ fn is_listed(member: &Member) -> bool {
     !matches!(member.right, Held::Removed { .. })
 }
 
+/// Refuses a record no entry may list: a removal, a recovery key with an end date, which would
+/// leave the folder without one and no entry to say so, and one no key can be wrapped to.
+fn listable(member: &Member) -> Result<(), Refused> {
+    let ends = member.right == Held::Recover && member.not_after.is_some();
+    if !is_listed(member) || ends {
+        return rule("right");
+    }
+    check::wrap_key(&member.wrap)
+}
+
 /// An admin with no end date: once the last one ended nobody could change the folder, and the relay
 /// takes no list without one.
 fn stays_admin(member: &Member) -> bool {
@@ -113,9 +123,7 @@ impl Folder {
         }
         check::wraps(clear, members.len())?;
         for (at, member) in members.iter().enumerate() {
-            if !is_listed(member) {
-                return rule("right");
-            }
+            listable(member)?;
             if members[..at].iter().any(|other| shares(other, member)) {
                 return rule("listed");
             }
@@ -213,9 +221,7 @@ impl Folder {
     /// Lists a computer, or replaces the right of one listed. Its keys are the ones it was first
     /// listed with, and only a computer with no key of the log's gets a wrap.
     fn grant(&mut self, member: &Member) -> Result<usize, Refused> {
-        if !is_listed(member) {
-            return rule("right");
-        }
+        listable(member)?;
         let at = self.members.iter().position(|m| m.device == member.device);
         let others = self
             .members

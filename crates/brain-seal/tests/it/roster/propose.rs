@@ -191,6 +191,22 @@ fn a_proposal_is_not_made_after_one_that_took_its_proposers_authority() {
     }
 }
 
+/// The first makes an owner who could say yes to the second, as it would in an entry before it.
+#[test]
+fn the_kit_approves_no_proposal_after_one_that_made_an_owner_who_could() {
+    let mut log = owners(false);
+    let first = [add(BO, &pc(4)), role(CY, Role::Owner)];
+    let first = log.ok(&pc(1), propose(&first), 0);
+    let second = log.ok(&pc(1), propose(&[remove(&pc(2))]), 0);
+    assert_eq!(
+        log.send(&pc(99), approve(&[first, second]), 1),
+        refused("approver")
+    );
+    assert!(has(&log, 2) && !has(&log, 4));
+    log.ok(&pc(99), approve(&[second, first]), 1);
+    assert!(!has(&log, 2) && has(&log, 4));
+}
+
 /// The kit stands in for an owner who could say yes, and one with no confirmed computer cannot.
 #[test]
 fn the_kit_approves_where_the_only_other_owner_has_no_confirmed_computer() {

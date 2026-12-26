@@ -321,6 +321,8 @@ fn check_access(
     let sound = write.keys.iter().all(|listed| {
         let reaches = match listed.right {
             Right::Removed { until_seq, .. } => until_seq <= most_seq,
+            // It would leave the list without its recovery key once the end passed.
+            Right::Recover => listed.not_after.is_none(),
             _ => true,
         };
         reaches && listed.not_after.is_none_or(|end| end <= MOST_INTEGER) && seen.insert(listed.key)

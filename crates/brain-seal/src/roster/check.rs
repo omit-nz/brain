@@ -1,10 +1,18 @@
 //! What every control entry is held to, in a team log and in a folder log alike: its place in the
 //! log, its epoch, and the shape of its clear part.
 
-use crate::{Clear, Id, Position, Refused};
+use crate::{Clear, Id, Position, Refused, WrapPublic};
 
 pub(super) fn rule<T>(name: &'static str) -> Result<T, Refused> {
     Err(Refused::Rule(name))
+}
+
+/// Refuses a wrap key nothing can be sealed to: while one is listed no `NewEpoch` can be made.
+pub(super) fn wrap_key(key: &WrapPublic) -> Result<(), Refused> {
+    match crate::seal::recipient(key) {
+        Ok(_) => Ok(()),
+        Err(_) => rule("wrap key"),
+    }
 }
 
 /// The highest epoch a `NewEpoch` may start from any lower one, which leaves as many again.

@@ -35,8 +35,11 @@ pub fn cut(db: &dyn Sql, now_ms: u64, cut: &Cut) -> Result<()> {
         "INSERT OR REPLACE INTO cut(key, head_seq, version, restored, at) VALUES(?, ?, ?, ?, ?)",
         &args,
     )?;
-    let recovers = store::listed(db, &cut.key)?.is_some_and(|l| l.right == Right::Recover);
-    if !cut.restore && at > 0 && !recovers {
+    // A member listed while its cut was on the way reads nothing, and was still taken out.
+    let listed = store::listed(db, &cut.key)?;
+    let recovers = listed.as_ref().is_some_and(|l| l.right == Right::Recover);
+    let member = listed.is_some_and(|l| live(&l, now_ms) && is_member(Some(&l.right)));
+    if !cut.restore && !recovers && (at > 0 || member) {
         store::note_removed(db, now_ms, &cut.key, at)?;
     }
     // The team object's index holds what this log last said.

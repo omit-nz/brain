@@ -1,6 +1,6 @@
 //! Who may change the computers and people of a team, and what each change leaves behind.
 
-use brain_seal::{Held, MOST_DEVICES, Role, TeamOp};
+use brain_seal::{Held, MOST_DEVICES, Refused, Role, Team, TeamOp};
 
 use super::support::*;
 
@@ -165,6 +165,24 @@ fn the_last_owner_cannot_be_demoted() {
     );
 }
 
+/// Or no key could be made for the others while it is listed.
+#[test]
+fn a_computer_or_kit_no_key_can_be_wrapped_to_is_refused() {
+    for wrap in no_wrap_keys() {
+        let mut bad = pc(5);
+        bad.device.wrap = wrap;
+        let mut log = TeamLog::new();
+        for op in [add(CY, &bad), kit(&bad)] {
+            assert_eq!(log.send(&pc(1), change(op), 1), refused("wrap key"));
+        }
+        for (first, kit) in [(&bad, &pc(99)), (&pc(1), &bad)] {
+            let e = genesis(first, kit);
+            let made = Team::from_genesis(&e.op, &e.position, &e.clear, e.hash, e.author);
+            assert_eq!(made.map(drop), Err(Refused::Rule("wrap key")));
+        }
+    }
+}
+
 #[test]
 fn the_two_hundred_and_first_device_is_refused() {
     let mut log = TeamLog::new();
@@ -173,7 +191,7 @@ fn the_two_hundred_and_first_device_is_refused() {
         let tag = u16::try_from(n).unwrap().to_be_bytes();
         new.device.id[..2].copy_from_slice(&tag);
         new.device.identity.ed25519[..2].copy_from_slice(&tag);
-        new.device.wrap.0[..2].copy_from_slice(&tag);
+        new.device.wrap.0[1152..1154].copy_from_slice(&tag);
         new.device.access[..2].copy_from_slice(&tag);
         new
     };

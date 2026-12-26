@@ -127,6 +127,8 @@ impl Team {
         if shares(recovery, first) {
             return rule("listed");
         }
+        check::wrap_key(&recovery.wrap)?;
+        check::wrap_key(&first.wrap)?;
         Ok(Team {
             org: position.org,
             epoch: 1,
@@ -395,7 +397,8 @@ impl Team {
         }
     }
 
-    /// Refuses a record sharing an id or a key with one the team lists or ever listed.
+    /// Refuses a record sharing an id or a key with one the team lists or ever listed, and one no
+    /// key can be wrapped to.
     fn unlisted(&self, new: &Device) -> Result<(), Refused> {
         let listed = self.computers.iter().map(|c| &c.device);
         if listed
@@ -405,7 +408,7 @@ impl Team {
         {
             return rule("listed");
         }
-        Ok(())
+        check::wrap_key(&new.wrap)
     }
 
     /// A computer that was ever an owner's, which may have made a folder.

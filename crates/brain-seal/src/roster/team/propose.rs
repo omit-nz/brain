@@ -43,8 +43,13 @@ impl Team {
         hashes: &[[u8; 32]],
         seq: u64,
     ) -> Result<usize, Refused> {
-        let proposals = self.named(hashes)?;
-        for proposal in &proposals {
+        let mut recipients = 0;
+        // Each is judged as in an entry of its own: one made before it may have taken its
+        // proposer's right, or made an owner who can say yes where the kit was to.
+        for proposal in &self.named(hashes)? {
+            if !self.stands(proposal) {
+                return rule("proposal");
+            }
             let may = match signer {
                 Signer::Owner { person, .. } => self.may_approve(person, proposal),
                 Signer::Kit => !self.computers.iter().any(|c| {
@@ -56,13 +61,6 @@ impl Team {
             };
             if !may {
                 return rule("approver");
-            }
-        }
-        let mut recipients = 0;
-        for proposal in &proposals {
-            // One made before it in this entry may have taken its proposer's right.
-            if !self.stands(proposal) {
-                return rule("proposal");
             }
             for op in &proposal.ops {
                 recipients += self.change(op, Some(proposal.by), seq)?;

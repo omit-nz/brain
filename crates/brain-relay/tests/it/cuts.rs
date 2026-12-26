@@ -4,7 +4,7 @@ use std::cell::Cell;
 
 use brain_relay::sql::{Row, Value};
 use brain_relay::{Sql, What, acked, cut, pending, prove, take_report, visible};
-use brain_wire::{Cut, Head, Id, Listed, Method, Page, Prove, Report, Right, Want, Wire};
+use brain_wire::{Cut, Head, Id, KeyAt, Listed, Method, Page, Prove, Report, Right, Want, Wire};
 
 use crate::receipts::{post, receipts};
 use crate::support::{FOLDER, Log, NOW, ORG, body, key, listed, public, status, write};
@@ -302,6 +302,10 @@ fn a_key_first_listed_while_its_cut_is_on_the_way_keeps_nothing() {
         all.deliver();
         assert_eq!(writes(&all.folder, 2), 403);
         assert_eq!(reads(&all.folder, 2), Ok(0));
+        // What it is refused as removed for, an owner sees as a removal.
+        let marks = receipts(&all.folder, 1);
+        let at = |marks: &[KeyAt]| marks.iter().any(|m| (m.key, m.until_seq) == (public(2), 0));
+        assert!(at(&marks.first_refused) && at(&marks.removed));
         // A member again, it has what the folder gives it.
         all.team_write(2, &[listed(2, Right::Read)]);
         all.deliver();
@@ -498,6 +502,21 @@ fn a_folder_keeps_an_admin_whose_row_has_no_end() {
     assert_eq!(folder.commit(1, Vec::new(), access), 400);
     let access = Some(write(1, 1, &[ending, listed(2, Right::Admin)]));
     assert_eq!(folder.commit(1, Vec::new(), access), 200);
+}
+
+/// Nor would it list a recovery key once that one's end passed.
+#[test]
+fn a_recovery_key_is_listed_with_no_end() {
+    let kit = |not_after| Listed {
+        not_after,
+        ..listed(3, Right::Recover)
+    };
+    let folder = Log::new(FOLDER);
+    folder.make(1, &[]);
+    let list = |kit| Some(write(1, 1, &[listed(1, Right::Admin), kit]));
+    let ending = list(kit(Some(NOW + 10)));
+    assert_eq!(folder.commit(1, Vec::new(), ending), 400);
+    assert_eq!(folder.commit(1, Vec::new(), list(kit(None))), 200);
 }
 
 #[test]

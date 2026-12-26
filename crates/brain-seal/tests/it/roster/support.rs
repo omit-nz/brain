@@ -3,7 +3,7 @@
 
 use brain_seal::{
     Clear, Device, DeviceSeed, Id, IdentityKey, Op, Position, Proposable, Refused, Role, SignedOp,
-    Team, TeamOp,
+    Team, TeamOp, WrapPublic,
 };
 use sha2::{Digest, Sha256};
 
@@ -26,6 +26,14 @@ pub fn pc(n: u8) -> Pc {
         access: seed.access(ORG).verifying_key().to_bytes(),
     };
     Pc { seed, key, device }
+}
+
+/// Wrap keys nothing can be sealed to: no ML-KEM key, and an X25519 point of small order.
+pub fn no_wrap_keys() -> [WrapPublic; 2] {
+    let junk = WrapPublic(Box::new([0xff; 1216]));
+    let mut small = pc(5).device.wrap;
+    small.0[1184..].fill(0);
+    [junk, small]
 }
 
 pub const ADA: Id = [0xa0; 16];
