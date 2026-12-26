@@ -22,10 +22,10 @@ use crate::sync_log::{
     Computer, ORG, Relay, World, commit, get, now_ms, opened, put, raise_alone, send,
 };
 
-const BEA: [u8; 16] = [5; 16];
+pub(crate) const BEA: [u8; 16] = [5; 16];
 const CY: [u8; 16] = [8; 16];
 
-fn party<'a>(world: &'a World, by: &'a Computer) -> Party<'a> {
+pub(crate) fn party<'a>(world: &'a World, by: &'a Computer) -> Party<'a> {
     party_on(&world.relay, by)
 }
 
@@ -46,7 +46,7 @@ fn ticket(org: Id) -> String {
     ticket.sign(&SigningKey::from_bytes(&[4; 32]))
 }
 
-fn position(entry: &Entry) -> Position {
+pub(crate) fn position(entry: &Entry) -> Position {
     Position {
         org: entry.org.0,
         log: entry.log.0,
@@ -57,7 +57,7 @@ fn position(entry: &Entry) -> Position {
 }
 
 /// The team as the whole log the relay holds says it is, read with the first computer's key.
-fn team(world: &World) -> Team {
+pub(crate) fn team(world: &World) -> Team {
     let page: Page = get(&world.relay, &world.first, ORG, "entries?after=0");
     let read: Vec<(Vec<u8>, Payload)> = page
         .entries
@@ -99,7 +99,7 @@ fn team(world: &World) -> Team {
 }
 
 /// Writes one team operation as the first computer, with the access list it leaves.
-fn by_hand(world: &World, op: TeamOp, wraps: &[Device]) {
+pub(crate) fn by_hand(world: &World, op: TeamOp, wraps: &[Device]) {
     let by = &world.first;
     let page: Page = get(&world.relay, by, ORG, "entries?after=0");
     let before = page.entries.last().unwrap();
@@ -138,14 +138,14 @@ fn by_hand(world: &World, op: TeamOp, wraps: &[Device]) {
 }
 
 /// A computer of the team other than the first two, with the world's genesis.
-fn teammate(world: &World, n: u8) -> Computer {
+pub(crate) fn teammate(world: &World, n: u8) -> Computer {
     let mut computer = Computer::new(n);
     computer.keys.genesis = world.first.keys.genesis;
     computer
 }
 
 /// Adds `computer` to the team for `person`, confirmed.
-fn add(world: &World, person: [u8; 16], name: &str, computer: &Computer) {
+pub(crate) fn add(world: &World, person: [u8; 16], name: &str, computer: &Computer) {
     let device = computer.device();
     let added = Proposable::AddDevice {
         person,
@@ -164,14 +164,14 @@ fn add(world: &World, person: [u8; 16], name: &str, computer: &Computer) {
 
 /// The world's team with the owner's second computer confirmed, Bea with two computers and Cy
 /// with one, every one of them a member, and the first computer having read both logs.
-struct Team3 {
-    world: World,
-    bea: Computer,
-    bea2: Computer,
+pub(crate) struct Team3 {
+    pub(crate) world: World,
+    pub(crate) bea: Computer,
+    pub(crate) bea2: Computer,
     cy: Computer,
 }
 
-fn team3() -> Team3 {
+pub(crate) fn team3() -> Team3 {
     let world = World::new();
     by_hand(
         &world,
@@ -196,11 +196,11 @@ fn team3() -> Team3 {
 }
 
 /// What the relay lists on `log`, each key with its right.
-fn access(world: &World, log: Id) -> AccessState {
+pub(crate) fn access(world: &World, log: Id) -> AccessState {
     get(&world.relay, &world.first, log, "access")
 }
 
-fn right_of(world: &World, log: Id, computer: &Computer) -> Option<Right> {
+pub(crate) fn right_of(world: &World, log: Id, computer: &Computer) -> Option<Right> {
     let key = computer.access.key.verifying_key().to_bytes();
     access(world, log)
         .keys
@@ -209,7 +209,7 @@ fn right_of(world: &World, log: Id, computer: &Computer) -> Option<Right> {
         .map(|l| l.right)
 }
 
-fn posts(relay: &Relay) -> usize {
+pub(crate) fn posts(relay: &Relay) -> usize {
     relay
         .sent
         .lock()
@@ -219,7 +219,7 @@ fn posts(relay: &Relay) -> usize {
         .count()
 }
 
-fn share(t: &Team3, people: &[&str]) -> (Id, tempfile::TempDir) {
+pub(crate) fn share(t: &Team3, people: &[&str]) -> (Id, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let people: Vec<String> = people.iter().map(|p| p.to_string()).collect();
     let log = team::share(
@@ -233,7 +233,7 @@ fn share(t: &Team3, people: &[&str]) -> (Id, tempfile::TempDir) {
 }
 
 /// Reads the team log then `log` on `by`, as the daemon does when the socket names it.
-fn reads(world: &World, by: &Computer, log: Id) -> Result<(), SyncError> {
+pub(crate) fn reads(world: &World, by: &Computer, log: Id) -> Result<(), SyncError> {
     let team = by.pull_log(&world.relay, ORG)?;
     by.state.written(ORG, &[], Some(team.cursor)).unwrap();
     pull(&by.state, &world.relay, &by.access, log, &by.keys).map(drop)
@@ -250,7 +250,19 @@ fn founding_sends_nothing_until_commit_and_the_kit_is_in_no_file() {
     assert_eq!(kit.relay, "https://relay.invalid");
     assert_eq!(kit.ticket, ticket);
     let kit_seed = kit.seed.to_bytes();
-    let kit_text = founding.kit().replace('-', "");
+    let kit_text = founding.kit().to_owned();
+    // The kit in any grouping, or its seed.
+    let holds_kit = |bytes: &[u8]| {
+        let plain =
+            |text: &[u8]| -> Vec<u8> { text.iter().copied().filter(|b| *b != b'-').collect() };
+        let start = plain(&kit_text.as_bytes()[..19]);
+        bytes.windows(32).any(|w| w == &kit_seed[..])
+            || plain(bytes).windows(start.len()).any(|w| w == start)
+    };
+    for planted in [kit_text.clone(), kit_text.replace('-', "")] {
+        assert!(holds_kit(format!("a line\n{planted}\n").as_bytes()));
+    }
+    assert!(holds_kit(&kit_seed[..]));
 
     let dir = tempfile::tempdir().unwrap();
     let state = State::open(&dir.path().join(brain_index::files::SYNC)).unwrap();
@@ -295,8 +307,7 @@ fn founding_sends_nothing_until_commit_and_the_kit_is_in_no_file() {
     // Neither the kit's seed nor its text is in any file the founding wrote.
     for file in std::fs::read_dir(dir.path()).unwrap() {
         let bytes = std::fs::read(file.unwrap().path()).unwrap();
-        assert!(!bytes.windows(32).any(|w| w == &kit_seed[..]));
-        assert!(!bytes.windows(16).any(|w| w == &kit_text.as_bytes()[..16]));
+        assert!(!holds_kit(&bytes));
     }
 }
 
@@ -449,7 +460,7 @@ fn keys_opened_by(world: &World, log: Id, computer: &Computer) -> Vec<(u32, Epoc
 }
 
 /// Revokes `computer` from `log` alone, as the first computer, by hand.
-fn revoke_from_folder(world: &World, log: Id, computer: &Computer) {
+pub(crate) fn revoke_from_folder(world: &World, log: Id, computer: &Computer) {
     let gone = computer.access.key.verifying_key().to_bytes();
     let op = FolderOp::Revoke {
         device: computer.id,
@@ -466,7 +477,7 @@ fn revoke_from_folder(world: &World, log: Id, computer: &Computer) {
 
 /// Writes one folder operation as the first computer, its key wrapped to `to`, `list` changing
 /// the relay's list of keys to match.
-fn folder_by_hand(
+pub(crate) fn folder_by_hand(
     world: &World,
     log: Id,
     op: FolderOp,
@@ -732,8 +743,14 @@ fn a_folder_only_a_former_owners_computer_vouches_for_is_not_offered() {
     assert_eq!(taken, Err(SyncError::Refused(404)));
     assert_eq!(state.folder(log).unwrap(), None);
 
-    // An owner's pass takes the computer out of it, and is a word for the folder.
+    // An owner's pass takes the computer out of it, and is nobody's word for the folder.
     reads(w, &w.first, log).unwrap();
+    team::owner_pass(&party(w, &w.first)).unwrap();
+    reads(w, &t.bea, log).unwrap();
+    assert_eq!(team::offered(&party(w, &t.bea)).unwrap(), []);
+    // An owner who takes it gives theirs.
+    let owners = tempfile::tempdir().unwrap();
+    team::accept(&w.first.state, &w.first.keys, log, owners.path()).unwrap();
     team::owner_pass(&party(w, &w.first)).unwrap();
     reads(w, &t.bea, log).unwrap();
     assert_eq!(team::offered(&party(w, &t.bea)).unwrap().len(), 1);
@@ -959,7 +976,7 @@ fn a_persons_new_computer_is_given_no_more_than_their_other_one_has() {
 }
 
 /// The relay, taking the first `most` commits to `log` and out of reach for every one after them.
-struct CutAfter<'a> {
+pub(crate) struct CutAfter<'a> {
     relay: &'a Relay,
     log: Id,
     most: usize,
@@ -967,7 +984,7 @@ struct CutAfter<'a> {
 }
 
 impl<'a> CutAfter<'a> {
-    fn new(relay: &'a Relay, log: Id, most: usize) -> CutAfter<'a> {
+    pub(crate) fn new(relay: &'a Relay, log: Id, most: usize) -> CutAfter<'a> {
         let commits = AtomicUsize::new(0);
         CutAfter {
             relay,
@@ -1053,7 +1070,7 @@ fn an_owner_pass_cut_short_leaves_no_removed_computer_receiving() {
 }
 
 /// The epochs of `log` whose key `computer` can open.
-fn epochs_opened_by(world: &World, log: Id, computer: &Computer) -> Vec<u32> {
+pub(crate) fn epochs_opened_by(world: &World, log: Id, computer: &Computer) -> Vec<u32> {
     let keys = keys_opened_by(world, log, computer);
     keys.into_iter().map(|(epoch, _)| epoch).collect()
 }
@@ -1231,8 +1248,12 @@ fn a_grant_whose_reply_is_lost_is_not_made_twice() {
     assert_eq!(posts(&w.relay), before);
 }
 
-/// Adds `computers` for one person, confirmed, many entries a commit.
-fn add_many(world: &World, person: [u8; 16], name: &str, computers: &[Computer]) {
+/// Adds `computers`, confirmed, many entries a commit, each for the person `whose` says.
+pub(crate) fn add_many(
+    world: &World,
+    computers: &[Computer],
+    whose: impl Fn(&Computer) -> ([u8; 16], String),
+) {
     let by = &world.first;
     let page: Page = get(&world.relay, by, ORG, "entries?after=0");
     let mut before = page.entries.last().unwrap().clone();
@@ -1241,9 +1262,10 @@ fn add_many(world: &World, person: [u8; 16], name: &str, computers: &[Computer])
         let mut entries = Vec::new();
         for computer in batch {
             let device = computer.device();
+            let (person, name) = whose(computer);
             let added = Proposable::AddDevice {
                 person,
-                name: name.into(),
+                name,
                 device: device.clone(),
             };
             let confirm = TeamOp::Confirm {
@@ -1289,7 +1311,7 @@ fn a_folder_shared_with_over_a_hundred_computers_reaches_every_one() {
     let t = team3();
     let w = &t.world;
     let many: Vec<Computer> = (100..200).map(|n| teammate(w, n)).collect();
-    add_many(w, [30; 16], "Eli", &many);
+    add_many(w, &many, |_| ([30; 16], "Eli".into()));
     let (log, _dir) = share(&t, &["Eli"]);
     for computer in &many {
         assert_eq!(right_of(w, log, computer), Some(Right::Write));

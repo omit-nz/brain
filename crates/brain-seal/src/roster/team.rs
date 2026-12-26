@@ -416,12 +416,14 @@ impl Team {
     }
 
     /// Refuses a computer for `person`, called `name` if new, whose name is that of someone else
-    /// with a computer: people are named, not numbered, when a folder is shared.
+    /// with a computer, capitals aside: people are named, not numbered, when a folder is shared.
     fn name_is_free(&self, person: Id, name: &str) -> Result<(), Refused> {
         let held = self.people.iter().find(|p| p.id == person);
-        let name = held.map_or(name, |p| p.name.as_str());
+        let name = held.map_or(name, |p| p.name.as_str()).to_lowercase();
         let taken = self.people.iter().any(|p| {
-            p.id != person && p.name == name && self.computers.iter().any(|c| c.person == p.id)
+            p.id != person
+                && p.name.to_lowercase() == name
+                && self.computers.iter().any(|c| c.person == p.id)
         });
         if taken {
             return rule("name");

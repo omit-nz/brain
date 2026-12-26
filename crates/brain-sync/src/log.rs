@@ -8,10 +8,11 @@ mod recipients;
 mod relay;
 mod replay;
 
-pub(crate) use recipients::recipients;
+pub(crate) use push::listed;
+pub(crate) use recipients::{is_known, is_listed, recipients};
 pub use relay::{MOST, Most};
 pub(crate) use relay::{Relay, now_ms};
-pub(crate) use replay::Roster;
+pub(crate) use replay::{ListedBy, Replay, Roster, position};
 
 use brain_seal::{ActorKind, Change, Op, Team};
 use brain_wire::Id;

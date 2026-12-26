@@ -3,8 +3,8 @@
 
 use brain_seal::{
     Act, Canonical, Change, Changes, Clear, EpochKey, FileCtx, FolderOp, Held, IdentityKey,
-    MOST_CHANGES, MOST_EPOCH, MOST_EPOCHS_AHEAD, Op, Payload, Sealed, SignedChanges, SignedOp,
-    Team, TeamOp, seal_file, seal_payload,
+    Listing, MOST_CHANGES, MOST_EPOCH, MOST_EPOCHS_AHEAD, Op, Payload, Sealed, SignedChanges,
+    SignedOp, Team, TeamOp, seal_file, seal_payload,
 };
 use brain_wire::{
     AccessState, AccessWrite, Blobs, Commit, Entry, Head, Id, Listed, MOST_BLOB_BYTES, MOST_BLOBS,
@@ -204,6 +204,17 @@ fn access(roster: &Roster, held: &[Entry], new: &[Entry]) -> Result<Vec<Listed>,
         Roster::Team(team) => team.access_list(),
         Roster::Folder(folder) => folder.access_list(),
     };
+    listed(list, |seq| {
+        let last = held.iter().chain(new).find(|e| e.seq == seq);
+        last.map(Entry::hash)
+    })
+}
+
+/// `list` as the relay holds it. `hash_at` gives the hash of the entry at a sequence.
+pub(crate) fn listed(
+    list: Vec<Listing>,
+    hash_at: impl Fn(u64) -> Option<[u8; 32]>,
+) -> Result<Vec<Listed>, SyncError> {
     list.into_iter()
         .map(|listing| {
             let right = match listing.right {
@@ -211,13 +222,10 @@ fn access(roster: &Roster, held: &[Entry], new: &[Entry]) -> Result<Vec<Listed>,
                 Held::Write => Right::Write,
                 Held::Admin => Right::Admin,
                 Held::Recover => Right::Recover,
-                Held::Removed { until_seq } => {
-                    let last = held.iter().chain(new).find(|e| e.seq == until_seq);
-                    Right::Removed {
-                        until_seq,
-                        hash: last.ok_or(SyncError::Conflict)?.hash(),
-                    }
-                }
+                Held::Removed { until_seq } => Right::Removed {
+                    until_seq,
+                    hash: hash_at(until_seq).ok_or(SyncError::Conflict)?,
+                },
             };
             Ok(Listed {
                 key: listing.key,

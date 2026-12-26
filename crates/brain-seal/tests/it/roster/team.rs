@@ -78,6 +78,11 @@ fn two_people_with_a_computer_never_have_one_name() {
         refused("name")
     );
     log.ok(&pc(1), named(CY, "Cy", &pc(3)), 1);
+    // Nor one that only its capitals tell apart.
+    assert_eq!(
+        log.send(&pc(1), named(BO, "cY", &pc(4)), 1),
+        refused("name")
+    );
     assert_eq!(
         log.send(&pc(1), named(BO, "Cy", &pc(4)), 1),
         refused("name")

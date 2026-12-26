@@ -49,6 +49,15 @@ fn a_kit_reads_back_however_it_is_typed() {
 }
 
 #[test]
+fn a_kit_reads_back_with_any_dash_an_editor_writes() {
+    for dash in "\u{2010}\u{2011}\u{2012}\u{2013}\u{2014}\u{2015}\u{2212}".chars() {
+        let typed = text("kit").replace('-', &dash.to_string());
+        let read = RecoveryCode::parse(&typed);
+        assert!(read.is_ok_and(|read| same(&read, &kit())), "{dash:?}");
+    }
+}
+
+#[test]
 fn a_kit_with_a_mistake_is_refused() {
     let good = text("kit");
     let plain = good.replace('-', "");
@@ -58,6 +67,17 @@ fn a_kit_with_a_mistake_is_refused() {
         wrong[at] = if wrong[at] == b'A' { b'B' } else { b'A' };
         let wrong = String::from_utf8(wrong).unwrap();
         assert!(RecoveryCode::parse(&wrong).is_err(), "at {at}");
+    }
+    // Two neighbours swapped, each place.
+    for at in 1..plain.len() {
+        let mut wrong = plain.clone().into_bytes();
+        wrong.swap(at - 1, at);
+        let wrong = String::from_utf8(wrong).unwrap();
+        assert_eq!(
+            RecoveryCode::parse(&wrong).is_ok(),
+            wrong == plain,
+            "at {at}"
+        );
     }
     for wrong in [
         String::new(),

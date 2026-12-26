@@ -11,15 +11,17 @@ use std::path::Path;
 use brain_seal::codes::{RecoveryCode, check_name, computer_name};
 use brain_seal::{
     Anchor, Canonical, Clear, Device, DeviceSeed, EpochKey, Folder, FolderOp, Held, Listing,
-    Logged, Member, Op, Payload, Person, Position, Role, Sealed, SignedOp, Team, TeamOp, log_keys,
-    open_payload, seal_payload,
+    MOST_CREATED, Member, Op, Payload, Person, Position, Role, Sealed, SignedOp, Team, TeamOp,
+    seal_payload,
 };
-use brain_wire::{AccessWrite, Commit, Entry, Head, Id, Listed, Page, Right, SUITE, Ticket};
+use brain_wire::{AccessWrite, Commit, Entry, Head, Id, Listed, Page, SUITE, Ticket};
 use ed25519_dalek::SigningKey;
 use zeroize::Zeroizing;
 
 use crate::keys::{Access, Keys};
-use crate::log::{self, MOST, Relay, SyncError, now_ms};
+use crate::log::{
+    self, ListedBy, MOST, Relay, Replay, Roster, SyncError, is_known, is_listed, now_ms, position,
+};
 use crate::state::State;
 use crate::transport::Transport;
 
@@ -27,10 +29,6 @@ mod pass;
 
 pub(crate) use pass::folder_pass;
 pub use pass::owner_pass;
-
-/// The most members a `Create` lists, as `brain_seal` holds it: the rest are granted by the
-/// owner pass, one an entry.
-const MOST_CREATED: usize = 100;
 
 /// The name the recovery kit's computer has in the team log.
 const KIT_NAME: &str = "recovery-kit";
@@ -93,16 +91,6 @@ fn member(device: &Device, right: Held) -> Member {
     }
 }
 
-fn position(entry: &Entry) -> Position {
-    Position {
-        org: entry.org.0,
-        log: entry.log.0,
-        seq: entry.seq,
-        prev: entry.prev,
-        epoch: entry.epoch,
-    }
-}
-
 /// The first entry of a log: `op`, signed by `by`, sealed under `key` and framed by `access`.
 fn first_entry(
     org: Id,
@@ -137,22 +125,7 @@ fn first_entry(
 
 /// The relay's list for a log's first commit, which removes no one yet.
 fn first_list(list: Vec<Listing>) -> Result<Vec<Listed>, SyncError> {
-    list.into_iter()
-        .map(|listing| {
-            let right = match listing.right {
-                Held::Read => Right::Read,
-                Held::Write => Right::Write,
-                Held::Admin => Right::Admin,
-                Held::Recover => Right::Recover,
-                Held::Removed { .. } => return Err(BAD_INPUT),
-            };
-            Ok(Listed {
-                key: listing.key,
-                right,
-                not_after: listing.not_after,
-            })
-        })
-        .collect()
+    log::listed(list, |_| None)
 }
 
 /// Sends a log's first commit and keeps it as read: the entry, the head and the cursor past it.
@@ -343,7 +316,8 @@ fn is_owners(team: &Team, device: brain_seal::Id) -> bool {
 /// Makes a folder log for the folder at `path`, named `name`, granting every computer of each of
 /// `people` (person names as the team log holds them) besides the owners, in one commit, and maps
 /// it to `path` here. Returns the new log. A `Create` holds at most 100 computers: past that this
-/// call grants the rest after it, and what it cannot is left to the next owner pass.
+/// call grants the rest after it, and what it cannot is left to the next owner pass. More people
+/// than one `Create` holds a computer of are refused.
 pub fn share(p: &Party<'_>, path: &Path, name: &str, people: &[String]) -> Result<Id, SyncError> {
     let team = read_team(p)?;
     let me = owner_computer(&team, p.keys).ok_or(NOT_ALLOWED)?;
@@ -397,6 +371,10 @@ pub fn share(p: &Party<'_>, path: &Path, name: &str, people: &[String]) -> Resul
             rest.push(member(&c.device, right));
         }
     }
+    // One person left out would never be told.
+    if members.len() > MOST_CREATED {
+        return Err(BAD_INPUT);
+    }
     members.extend(rest);
     let past_the_cap = members.len() > MOST_CREATED;
     members.truncate(MOST_CREATED);
@@ -444,85 +422,58 @@ pub fn share(p: &Party<'_>, path: &Path, name: &str, people: &[String]) -> Resul
 }
 
 /// The folder `log` as the control entries held here say it is, judged against the team log, or
-/// behind a pin for a partner. None where it does not open to this computer.
-pub(crate) fn folder_of(
+/// behind a pin for a partner, with who listed each of its computers. None where it does not open
+/// to this computer.
+fn read_folder(
     state: &State,
     keys: &Keys,
     team: Option<&Team>,
     log: Id,
-) -> Option<Folder> {
-    signed_folder(state, keys, team, log).map(|(folder, _)| folder)
-}
-
-/// `folder_of`, with the computers that signed what it is made of.
-fn signed_folder(
-    state: &State,
-    keys: &Keys,
-    team: Option<&Team>,
-    log: Id,
-) -> Option<(Folder, Vec<brain_seal::Id>)> {
+) -> Option<(Folder, ListedBy)> {
     let held = state.control(log).ok()?;
-    let read: Vec<(&Entry, Vec<u8>, Payload)> = held
-        .iter()
-        .filter(|entry| entry.verify().is_ok())
-        .filter_map(|entry| {
-            let payload = Payload::from_bytes(&entry.payload).ok()?;
-            Some((entry, entry.header_bytes(), payload))
-        })
-        .collect();
-    let logged: Vec<Logged> = read
-        .iter()
-        .map(|(entry, header, payload)| Logged {
-            position: position(entry),
-            hash: entry.hash(),
-            author: entry.author,
-            header,
-            payload,
-        })
-        .collect();
+    let held: Vec<&Entry> = held.iter().collect();
     let anchor = match team {
         Some(team) => Anchor::Team(team),
         None => Anchor::Pinned(keys.genesis),
     };
-    let epochs = log_keys(&logged, &keys.seed, keys.org.0, &anchor).ok()?;
-    let mut folder: Option<Folder> = None;
-    let mut signers = Vec::new();
-    for at in &logged {
-        let Some((_, key)) = epochs.iter().find(|(e, _)| *e == at.position.epoch) else {
-            continue;
-        };
-        let Ok(plain) = open_payload(key, at.header, &at.payload.sealed) else {
-            continue;
-        };
-        let Ok(Sealed::Op(op)) = Sealed::from_bytes(&plain) else {
-            continue;
-        };
-        let clear = &at.payload.clear;
-        // A refused entry changes nothing, as it does for every reader.
-        let taken = match &mut folder {
-            None => {
-                folder = Folder::create(&op, &at.position, clear, at.hash, at.author, &anchor).ok();
-                folder.is_some()
-            }
-            Some(folder) => folder
-                .apply(&op, &at.position, clear, at.hash, at.author)
-                .is_ok(),
-        };
-        if taken {
-            signers.push(op.by);
-        }
+    let mut replay = Replay::new(&held, &keys.seed, keys.org, anchor).ok()??;
+    for entry in held {
+        replay.step(entry);
     }
-    let folder = folder.filter(|f| keys.device_in_folder(f).is_some())?;
-    Some((folder, signers))
+    let Some(Roster::Folder(folder)) = replay.roster else {
+        return None;
+    };
+    keys.device_in_folder(&folder)?;
+    Some((*folder, replay.listed_by))
 }
 
-/// The folder `log` where this computer may take it: it is listed, and an owner of now signed
-/// something in it. A computer the team let go can still make a folder a relay will serve, and
-/// would hold its key. A partner has no team log and trusts the folder's first entry by its hash.
+/// Whether an owner of now listed `device`. It goes by the access key that sent the entry, which
+/// nobody else can sign with: a folder's admin can list keys of its own under any id.
+fn vouched(team: &Team, listed_by: &ListedBy, device: brain_seal::Id) -> bool {
+    let by = listed_by.iter().find(|(listed, _)| *listed == device);
+    by.is_some_and(|(_, access)| {
+        let computers = team.computers();
+        let sender = computers.iter().find(|c| c.device.access == *access);
+        sender.is_some_and(|c| is_owners(team, c.device.id))
+    })
+}
+
+/// The folder `log` where this computer may take it: it is listed, by an owner of now, and so far
+/// the folder lists nobody but the team's own computers and its kit. A computer the team let go can
+/// still make a folder a relay will serve, and would hold its key. An owner is offered every folder
+/// of the team's own: their yes is what vouches for one whose maker has gone. A partner has no team
+/// log and trusts the folder's first entry by its hash.
 fn offer(state: &State, keys: &Keys, team: Option<&Team>, log: Id) -> Option<Folder> {
-    let (folder, signers) = signed_folder(state, keys, team, log)?;
-    let vouched = team.is_none_or(|team| signers.iter().any(|by| is_owners(team, *by)));
-    (vouched && lists_still(&folder, keys)).then_some(folder)
+    let (folder, listed_by) = read_folder(state, keys, team, log)?;
+    let ours = team.is_none_or(|team| {
+        let mine = keys.device_in_folder(&folder);
+        let members = folder.members();
+        let mut listed = members.iter().filter(|m| is_listed(m.right));
+        listed.all(|m| is_known(team, m))
+            && (owner_computer(team, keys).is_some()
+                || mine.is_some_and(|mine| vouched(team, &listed_by, mine)))
+    });
+    (ours && lists_still(&folder, keys)).then_some(folder)
 }
 
 /// Whether `folder` lists this computer and has not removed it.
@@ -531,7 +482,7 @@ fn lists_still(folder: &Folder, keys: &Keys) -> bool {
     folder
         .members()
         .iter()
-        .any(|m| Some(m.device) == mine && !matches!(m.right, Held::Removed { .. }))
+        .any(|m| Some(m.device) == mine && is_listed(m.right))
 }
 
 /// The folder logs this computer is granted and has no folder for yet, each with its name. A log
@@ -577,6 +528,8 @@ pub fn accept(state: &State, keys: &Keys, log: Id, path: &Path) -> Result<(), Sy
     if offer(state, keys, team.as_ref(), log).is_none() {
         return Err(NO_SUCH);
     }
-    state.set_folder(log, path).map_err(store)?;
-    state.record_consent(log, now_ms()).map_err(store)
+    // The yes first: a death between the two leaves a folder still offered, and none taken with no
+    // yes kept.
+    state.record_consent(log, now_ms()).map_err(store)?;
+    state.set_folder(log, path).map_err(store)
 }

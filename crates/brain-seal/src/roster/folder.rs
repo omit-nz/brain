@@ -8,7 +8,7 @@ use crate::{Clear, Id, IdentityPublic, Position, Refused, SignedChanges, SignedO
 
 /// The most members a `Create` lists: each is about 4.5 KB of its entry, record and wrap, and the
 /// relay takes no entry over 524288 bytes. The rest are granted one an entry.
-const MOST_CREATED: usize = 100;
+pub const MOST_CREATED: usize = 100;
 
 /// The most computers a folder lists at once, but for the `KIT_PLACES`. A `NewEpoch` wraps to each
 /// in one entry, 1173 bytes a wrap, so past both the folder could no longer rotate and a `Revoke`

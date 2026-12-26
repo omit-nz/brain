@@ -396,8 +396,8 @@ Who may write:
 - `wrap key`: a key can be wrapped to every computer and kit listed, here and in a folder: its
   ML-KEM half reads as a key and its X25519 half is not of small order. Else brain could make no
   `NewEpoch` while it is listed.
-- `name`: no two people who have a computer have one name. A person with none left keeps no name
-  from another.
+- `name`: no two people who have a computer have one name, whatever the capitals. A person with
+  none left keeps no name from another.
 - `full`, `unknown computer`, `unknown person`, `last owner`: 200 computers at most, and 8 more that
   only a change the recovery kit writes itself adds, not one it approves, since it lets an owner
   back in and can remove no one; a removal or a role names one the team has; and the last owner is
