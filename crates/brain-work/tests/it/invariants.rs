@@ -972,6 +972,68 @@ fn a_graph_in_use_loses_nothing_as_its_nodes_table_is_made_again() {
     assert!(broke(&gone, ffi::SQLITE_CONSTRAINT_FOREIGNKEY), "{gone:?}");
 }
 
+/// Every row, table, index and recorded step that `path` holds.
+fn whole(path: &Path) -> (Vec<Vec<Value>>, Vec<String>) {
+    let conn = Connection::open(path).unwrap();
+    let mut held = strings(
+        &conn,
+        "SELECT type || ' ' || name || ' ' || ifnull(sql, '') FROM sqlite_master
+          ORDER BY type, name",
+    );
+    let steps = "SELECT namespace || ' ' || id || ' ' || applied_at FROM schema_migrations
+                  ORDER BY namespace, id";
+    held.extend(strings(&conn, steps));
+    let count = "SELECT value FROM meta WHERE key = 'schema_version'";
+    held.extend(strings(&conn, count));
+    (told(&conn, &columns(&conn)), held)
+}
+
+/// The upgrade is one transaction: stopped anywhere in the step that makes the nodes' table
+/// again, it leaves the graph as it was, and the next open does the step whole.
+#[test]
+fn a_step_stopped_half_way_leaves_the_graph_as_it_was() {
+    let (_data, path) = dated(IN_USE);
+    let names = columns(&Connection::open(&path).unwrap());
+    let before = whole(&path);
+    let [first, (name, sql)] = [0, 1].map(|i| BRAIN_WORK_MIGRATIONS.steps[i]);
+    // Once the rows are set aside, with the table gone, with them back, and at the very end.
+    for after in [
+        "'' AS waits_on FROM work_nodes;",
+        "DROP TABLE work_nodes;",
+        "INSERT INTO work_nodes SELECT * FROM work_nodes_kept;",
+        "WHERE state NOT IN ('done', 'dropped');",
+    ] {
+        assert!(sql.contains(after), "{after}");
+        let fails = format!("{after}\nSELECT * FROM stopped_here;");
+        let stopped = sql.replacen(after, &fails, 1);
+        let migrations = Migrations {
+            namespace: BRAIN_WORK_MIGRATIONS.namespace,
+            steps: &[first, (name, &stopped)],
+        };
+        let err = db::open(&path, &migrations, Durability::Full).expect_err(after);
+        let said = format!("{err:#}");
+        assert!(said.contains("no such table: stopped_here"), "{said}");
+        assert_eq!(whole(&path), before, "stopped after {after}");
+    }
+    let through = BRAIN_WORK_MIGRATIONS.first(2);
+    drop(db::open(&path, &through, Durability::Full).unwrap());
+    let conn = Connection::open(&path).unwrap();
+    let steps = "SELECT id FROM schema_migrations WHERE namespace = 'work' ORDER BY id";
+    assert_eq!(strings(&conn, steps), ["0001_work", "0002_waits"]);
+    assert_eq!(
+        strings(&conn, "SELECT DISTINCT waits_on FROM work_nodes"),
+        [""]
+    );
+    assert_eq!(
+        strings(&conn, "SELECT \"table\" FROM pragma_foreign_key_check"),
+        Vec::<String>::new()
+    );
+    // Every row as it was told, ids and links with it, and the index back.
+    assert_eq!(told(&conn, &names), before.0);
+    let index = "SELECT name FROM sqlite_master WHERE name = 'work_nodes_open'";
+    assert_eq!(strings(&conn, index), ["work_nodes_open"]);
+}
+
 /// A release logged by the first step alone says nothing of a wait, and still undoes.
 #[test]
 fn a_release_logged_before_the_upgrade_is_undone_after_it() {

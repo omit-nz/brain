@@ -787,9 +787,15 @@ mod tests {
 
     type Steps = Vec<(String, String)>;
 
+    /// The one step that writes rows and is no backfill: it makes the work graph's nodes table
+    /// again from its own rows, and a fold brings the work graph none.
+    const REMADE: &str = "brain-work/migrations/brain_work/0002_waits.sql";
+
     /// The `later` steps that write rows, or say so in a comment, and are not among `fills`.
     fn unfilled<'a>(later: &'a Steps, fills: &[&str]) -> Vec<&'a str> {
-        let beside = later.iter().filter(|(_, sql)| writes_beside(sql, fills));
+        let beside = later
+            .iter()
+            .filter(|(name, sql)| !Path::new(name).ends_with(REMADE) && writes_beside(sql, fills));
         beside.map(|(name, _)| name.as_str()).collect()
     }
 
@@ -823,6 +829,35 @@ mod tests {
             (folder("../brain-money/migrations/brain_money"), &[]),
             (folder("../brain-work/migrations/brain_work"), &[]),
         ]
+    }
+
+    #[test]
+    fn only_the_named_step_writes_rows_without_being_a_backfill() {
+        let waits = "../brain-work/migrations/brain_work/0002_waits.sql";
+        let sql = std::fs::read_to_string(waits).unwrap();
+        assert!(writes_beside(&sql, &[]));
+        let alone = |name: &str, sql: &str| vec![(name.to_string(), sql.to_string())];
+        assert_eq!(unfilled(&alone(waits, &sql), &[]), Vec::<&str>::new());
+        // The same statements in any other step, and another table made again.
+        let another = "CREATE TABLE slips_kept AS SELECT * FROM slips;
+            DROP TABLE slips;
+            CREATE TABLE slips(id TEXT PRIMARY KEY);
+            INSERT INTO slips SELECT * FROM slips_kept;
+            DROP TABLE slips_kept;";
+        for (other, sql) in [
+            ("../brain-work/migrations/brain_work/0003_waits.sql", &*sql),
+            ("../brain-work/migrations/brain_work/10002_waits.sql", &*sql),
+            (
+                "../brain-money/migrations/brain_money/0002_waits.sql",
+                &*sql,
+            ),
+            (
+                "../brain-work/migrations/brain_work/0003_another.sql",
+                another,
+            ),
+        ] {
+            assert_eq!(unfilled(&alone(other, sql), &[]), [other]);
+        }
     }
 
     #[test]

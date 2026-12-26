@@ -3,9 +3,12 @@
 use std::fs;
 use std::path::PathBuf;
 
+use brain_index::db::{self, Durability};
 use brain_index::files;
 use brain_platform::clock::{Clock, SystemClock};
-use rusqlite::Connection;
+use brain_work::BRAIN_WORK_MIGRATIONS;
+use rusqlite::types::Value;
+use rusqlite::{Connection, OpenFlags};
 
 use super::Home;
 use super::daemon::{Daemon, until};
@@ -741,4 +744,74 @@ fn sam_sees_only_the_two_steps_still_open() {
     for closed in [&answered, &printed, &ordered] {
         assert!(!left.contains(closed.as_str()), "{left}");
     }
+}
+
+/// The work graph `conn` holds: its tables as declared, the steps run for it, and every row.
+fn work_held(conn: &Connection) -> (Vec<String>, Vec<Vec<Value>>) {
+    let texts = |sql: &str| -> Vec<String> {
+        let mut st = conn.prepare(sql).unwrap();
+        let found = st.query_map([], |r| r.get(0)).unwrap();
+        found.map(Result::unwrap).collect()
+    };
+    let mut declared = texts(
+        "SELECT sql FROM sqlite_master WHERE tbl_name LIKE 'work!_%' ESCAPE '!'
+            AND sql IS NOT NULL ORDER BY name",
+    );
+    declared.extend(texts(
+        "SELECT id FROM schema_migrations WHERE namespace = 'work' ORDER BY id",
+    ));
+    let mut rows = Vec::new();
+    for table in ["pools", "nodes", "edges", "moves", "clears"] {
+        let sql = format!("SELECT * FROM work_{table} ORDER BY 1");
+        let mut st = conn.prepare(&sql).unwrap();
+        let n = st.column_count();
+        let found = st.query_map([], |r| (0..n).map(|i| r.get(i)).collect());
+        let before = rows.len();
+        rows.extend(found.unwrap().map(Result::<Vec<Value>, _>::unwrap));
+        assert!(rows.len() > before, "work_{table} holds no row");
+    }
+    (declared, rows)
+}
+
+/// A writer's start keeps a copy of `brain.db` before it makes the nodes' table again.
+#[test]
+fn the_upgrade_that_remakes_the_nodes_leaves_a_copy_of_them_as_they_were() {
+    let h = home();
+    let brain = data(&h).join(files::BRAIN);
+    // The work graph as the first step alone leaves it, in use.
+    db(&h)
+        .execute_batch(
+            "DROP TABLE work_clears; DROP TABLE work_moves; DROP TABLE work_edges;
+             DROP TABLE work_nodes; DROP TABLE work_pools;
+             DELETE FROM schema_migrations WHERE namespace = 'work';",
+        )
+        .unwrap();
+    drop(db::open(&brain, &BRAIN_WORK_MIGRATIONS.first(1), Durability::Full).unwrap());
+    db(&h)
+        .execute_batch(
+            "INSERT INTO work_pools VALUES ('p', 'reviewers', 'human', 3);
+             INSERT INTO work_nodes(id, title, state, pool, owner, target, target_date,
+                                    done_check, version, created_at)
+             VALUES ('oven', 'which oven', 'locked', 'p', 'noor', 'the new oven', 10,
+                     'an answer', 3, 1);
+             INSERT INTO work_nodes(id, title, created_at) VALUES ('menu', 'print the menu', 2);
+             INSERT INTO work_edges VALUES ('e', 'oven', 'menu', 'blocks');
+             INSERT INTO work_moves(id, node, from_state, to_state, at, batch)
+             VALUES ('m', 'oven', 'queued', 'locked', 5, 'b');
+             INSERT INTO work_clears VALUES ('oven', 'bakery', 'noor', 7);",
+        )
+        .unwrap();
+    let before = work_held(&db(&h));
+    let count = "SELECT count(*) FROM schema_migrations";
+    let ran: i64 = db(&h).query_row(count, [], |r| r.get(0)).unwrap();
+
+    h.run(&["index"]);
+
+    let copy = data(&h).join(format!("{}.v{ran}", files::BRAIN));
+    let copy = Connection::open_with_flags(&copy, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    assert_eq!(work_held(&copy), before);
+    // And the graph itself was upgraded.
+    let (declared, rows) = work_held(&db(&h));
+    assert_eq!(declared.last().unwrap(), "0002_waits");
+    assert_eq!(rows.len(), before.1.len());
 }

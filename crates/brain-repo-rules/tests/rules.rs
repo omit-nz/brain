@@ -2855,6 +2855,40 @@ const BRAIN_DB_MIGRATIONS: &[&str] = &[
     "crates/brain-work/migrations/brain_work",
 ];
 
+/// Steps that make a table again to drop a CHECK it no longer asks. Each keeps every row, which an
+/// upgrade test over a graph in use holds it to.
+const REMADE: &[&str] = &["crates/brain-work/migrations/brain_work/0002_waits.sql"];
+
+/// Whether the step at `path` does more than add and is not one let by name.
+fn removes_unasked(path: &Path, sql: &str) -> bool {
+    !REMADE.iter().any(|step| path.ends_with(step)) && removes_told(sql)
+}
+
+#[test]
+fn only_the_named_step_may_make_a_table_again() {
+    let dir = "crates/brain-work/migrations/brain_work";
+    let waits = root().join(dir).join("0002_waits.sql");
+    let sql = fs::read_to_string(&waits).unwrap();
+    assert!(removes_told(&sql));
+    assert!(!removes_unasked(&waits, &sql));
+    // The same statements in any other step.
+    for other in [
+        "crates/brain-work/migrations/brain_work/0003_waits.sql",
+        "crates/brain-work/migrations/brain_work/10002_waits.sql",
+        "crates/brain-money/migrations/brain_money/0002_waits.sql",
+    ] {
+        assert!(removes_unasked(&root().join(other), &sql), "{other}");
+    }
+    // Another table made again.
+    let edges = "CREATE TABLE work_edges_kept AS SELECT * FROM work_edges;
+        DROP TABLE work_edges;
+        CREATE TABLE work_edges(id TEXT PRIMARY KEY);
+        INSERT INTO work_edges SELECT * FROM work_edges_kept;
+        DROP TABLE work_edges_kept;";
+    let next = root().join(dir).join("0003_edges.sql");
+    assert!(removes_unasked(&next, edges));
+}
+
 #[test]
 fn store_migrations_only_add() {
     for dir in BRAIN_DB_MIGRATIONS {
@@ -2863,7 +2897,7 @@ fn store_migrations_only_add() {
             let path = entry.unwrap().path();
             let sql = fs::read_to_string(&path).unwrap();
             assert!(
-                !removes_told(&sql),
+                !removes_unasked(&path, &sql),
                 "{} removes what was told",
                 path.display()
             );
