@@ -5,7 +5,7 @@
 use rusqlite::{Connection, Row, TransactionBehavior, params};
 use uuid::Uuid;
 
-use crate::store::Work;
+use crate::store::{Names, Work};
 
 /// A post not known to be made.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -90,6 +90,24 @@ pub fn owed(work: &Work) -> rusqlite::Result<Vec<Owed>> {
         .collect()
 }
 
+/// The nodes whose owner is on no list, and each of the others with why. Each call of `refuse`
+/// reads every list, under the write lock at times, so the owners are asked of at once, and one by
+/// one only when that is refused: one owner's name must not keep the others from being told.
+fn unlisted(names: &dyn Names, nodes: Vec<LateNode>) -> (Vec<LateNode>, Vec<(String, String)>) {
+    let owners: Vec<&str> = nodes.iter().map(|n| n.owner.as_str()).collect();
+    if owners.is_empty() || names.refuse(&owners).is_ok() {
+        return (nodes, Vec::new());
+    }
+    let (mut told, mut refused) = (Vec::new(), Vec::new());
+    for node in nodes {
+        match names.refuse(&[&node.owner]) {
+            Ok(()) => told.push(node),
+            Err(why) => refused.push((node.node, format!("{why:#}"))),
+        }
+    }
+    (told, refused)
+}
+
 /// Writes down one post in `room` for all the dates passed by `now_ms` that none tells of. What is
 /// owed in another room of this vault, named before, is told in this one; what is owed in another
 /// vault waits for it. What is owed in this room is told in the new post with the rest, but for the
@@ -107,18 +125,7 @@ pub fn look(
     names.refuse(&[room])?;
     let elsewhere = "posted_at IS NULL AND room <> ?1 AND vault = ?2";
     let left = format!("SELECT 1 FROM work_late_posts WHERE {elsewhere}");
-    let sift = |untold: Vec<LateNode>| {
-        let (mut told, mut refused) = (Vec::new(), Vec::new());
-        for node in untold {
-            // One owner's name must not keep the others from being told.
-            match names.refuse(&[&node.owner]) {
-                Ok(()) => told.push(node),
-                Err(why) => refused.push((node.node, format!("{why:#}"))),
-            }
-        }
-        (told, refused)
-    };
-    let (told, refused) = sift(untold(conn, now_ms)?);
+    let (told, refused) = unlisted(&**names, untold(conn, now_ms)?);
     if told.is_empty() && !conn.prepare(&left)?.exists([room, vault])? {
         return Ok(refused);
     }
@@ -137,7 +144,7 @@ pub fn look(
         &format!("DELETE FROM work_late_posts WHERE {folded}"),
         [room, vault, &unsure],
     )?;
-    let (told, refused) = sift(untold(&tx, now_ms)?);
+    let (told, refused) = unlisted(&**names, untold(&tx, now_ms)?);
     if !told.is_empty() {
         let post = Uuid::now_v7().to_string();
         tx.execute(
@@ -161,8 +168,7 @@ pub fn look(
 pub fn still(work: &mut Work, id: &str, now_ms: i64) -> anyhow::Result<Vec<LateNode>> {
     let Work { conn, names, .. } = work;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let mut nodes = told_by(&tx, id, now_ms)?;
-    nodes.retain(|n| names.refuse(&[&n.owner]).is_ok());
+    let (nodes, _) = unlisted(&**names, told_by(&tx, id, now_ms)?);
     let kept = serde_json::to_string(&nodes.iter().map(|n| (&n.node, n.date)).collect::<Vec<_>>())?;
     tx.execute(
         "DELETE FROM work_late WHERE post = ?1

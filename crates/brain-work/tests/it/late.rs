@@ -1,6 +1,9 @@
 //! Open nodes past a date, told once for each date in the room the person names. Every name here is
 //! made up.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use brain_index::records::Writer;
 use brain_work::late::{LateNode, Owed, look, owed, still};
 use brain_work::verbs::{self, Claim};
@@ -319,4 +322,31 @@ fn a_post_that_may_be_made_already_is_left_as_it_is() {
     assert_eq!(owed[0], first);
     assert_eq!(owed[1].nodes.len(), 1);
     assert_eq!(owed[1].nodes[0].node, two);
+}
+
+/// Lists no name, and counts how often the lists are read.
+struct Counted(Arc<AtomicUsize>);
+
+impl Names for Counted {
+    fn refuse(&self, _: &[&str]) -> anyhow::Result<()> {
+        self.0.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    }
+}
+
+#[test]
+fn the_name_lists_are_not_read_once_for_each_late_node() {
+    let mut g = graph();
+    for owner in ["sam", "noor", "ana"] {
+        g.add(owner, Some(TARGET), None);
+    }
+    let reads = Arc::new(AtomicUsize::new(0));
+    let names = Box::new(Counted(reads.clone()));
+    let mut work = Work::open_in(g.data.path(), names).unwrap();
+    look(&mut work, ROOM, &[], TARGET + 1).unwrap();
+    // The room, then the owners before the write lock and under it.
+    assert_eq!(reads.swap(0, Ordering::Relaxed), 3);
+    let post = owed(&work).unwrap().remove(0);
+    assert_eq!(still(&mut work, &post.id, TARGET + 1).unwrap().len(), 3);
+    assert_eq!(reads.load(Ordering::Relaxed), 1);
 }

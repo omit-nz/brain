@@ -481,14 +481,10 @@ fn show_reply(view: &NodeView, closed: &[String]) -> String {
         line("closed", said);
     }
     let edges = view.edges.iter().map(|e| {
-        let (how, other) = match (e.from == n.id, e.kind.as_str()) {
-            (true, kind) => (kind, &e.to),
-            (false, "blocks") => ("blocked by", &e.from),
-            (false, _) => ("served by", &e.from),
-        };
+        let (how, other) = e.seen_from(&n.id);
         (how, other, &e.state, &e.title)
     });
-    let chain = (view.chain.iter()).map(|c| ("part of", &c.id, &c.state, &c.title));
+    let chain = (view.chain.iter()).map(|c| ("part of", c.id.as_str(), &c.state, &c.title));
     let others: Vec<_> = edges.chain(chain).collect();
     let mut shown = 0;
     for (how, other, state, title) in &others {

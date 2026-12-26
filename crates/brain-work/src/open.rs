@@ -63,6 +63,17 @@ pub struct Edge {
     pub state: String,
 }
 
+impl Edge {
+    /// How the edge reads from `node`, one of its ends, and the other end.
+    pub fn seen_from<'a>(&'a self, node: &str) -> (&'a str, &'a str) {
+        match (self.from == node, self.kind.as_str()) {
+            (true, kind) => (kind, &self.to),
+            (false, "blocks") => ("blocked by", &self.from),
+            (false, _) => ("served by", &self.from),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChainNode {
     pub id: String,

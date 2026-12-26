@@ -73,6 +73,14 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as root:
     (folder.data / "other.json").write_text("{}")
     red("added data/other.json", check.same, "it", before, folder.files())
     (folder.data / "other.json").unlink()
+    # The copy of a new day is no change; one that was there and differs, or is gone, is.
+    copy = folder.data / "store-copies/store-2.db"
+    copy.parent.mkdir()
+    copy.write_bytes(b"")
+    check.same("a new day", before, folder.files())
+    held = folder.files()
+    copy.unlink()
+    red("removed data/store-copies/store-2.db", check.same, "it", held, folder.files())
     (folder.data / "store.made").unlink()
     red("removed data/store.made", check.same, "it", before, folder.files())
 

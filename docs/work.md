@@ -55,7 +55,9 @@ the follow-up room: `For sam: work:<yours> is free because work:<the blocker> is
 is taken back. When the blocker is dropped, or its target date or due date passes while yours is
 still blocked on it, the owner gets one post that says so, and yours stays blocked with its
 follow-up. A date already past when you blocked is not told. If both dates pass between two looks,
-that is one post.
+that is one post. These posts make the follow-up room again if you have moved or removed it since.
+An earlier release reads such a post as any other; after 12 hours with no answer it may list it in
+its own record as `unanswered`, and tells nobody.
 
 The daemon makes these posts, within about 30 seconds. With none running, each is kept and posted
 when one next starts. One that cannot be posted, such as in a room that cannot be written, is said
@@ -134,9 +136,10 @@ by an agent, not answered by you", and so does each open node it released. A clo
 consent.
 
 Each post says how it was written, as `written_by` in its frontmatter: `agent` for one made over MCP
-or by a command an agent ran, `terminal` for one typed at a terminal. Only a `terminal` post closes a
-node as a post under a name. Any other, or one that does not say, such as a post from an earlier
-release, closes it as an agent does.
+or by a command an agent ran, `terminal` for one typed at a terminal. A post that is not `terminal`, or
+does not say, such as one from an earlier release, closes its node as an agent does. Only a decision
+reads differently for that: any other node reads "closed by a post under the name" either way. When
+both kinds answer, the one typed at a terminal closes the node.
 
 ## Undo
 

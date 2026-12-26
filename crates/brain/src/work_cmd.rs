@@ -556,11 +556,7 @@ fn print_node(conn: &Connection, view: &NodeView, tz: &TimeZone) -> anyhow::Resu
         println!("{decision}: {UNANSWERED}");
     }
     for e in &view.edges {
-        let (how, other) = match (e.from == n.id, e.kind.as_str()) {
-            (true, kind) => (kind, &e.to),
-            (false, "blocks") => ("blocked by", &e.from),
-            (false, _) => ("served by", &e.from),
-        };
+        let (how, other) = e.seen_from(&n.id);
         println!("{how} {other}, {}: {}", e.state, one_line(&e.title));
     }
     for c in &view.chain {

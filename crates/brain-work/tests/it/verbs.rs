@@ -1,7 +1,7 @@
 //! What each verb writes, refuses and gives back when it is undone.
 
 use brain_index::records::{BatchId, WriteError, Writer};
-use brain_work::open::{open_for, show};
+use brain_work::open::{Edge, open_for, show};
 use brain_work::verbs::{self, Blocker, Claim, FollowUp, Outcome};
 use brain_work::{Work, set_follow_up_post};
 use rusqlite::{Connection, OptionalExtension};
@@ -1675,4 +1675,19 @@ fn a_reason_with_a_control_character_is_refused() {
         }
     }
     g.block(&id, "tooling_ci", "no oven\n").unwrap();
+}
+
+#[test]
+fn an_edge_reads_from_both_of_its_ends() {
+    let edge = |kind: &str| Edge {
+        kind: kind.into(),
+        from: "a".into(),
+        to: "b".into(),
+        title: String::new(),
+        state: String::new(),
+    };
+    for (kind, back) in [("blocks", "blocked by"), ("serves", "served by")] {
+        assert_eq!(edge(kind).seen_from("a"), (kind, "b"));
+        assert_eq!(edge(kind).seen_from("b"), (back, "a"));
+    }
 }

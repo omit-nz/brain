@@ -191,6 +191,9 @@ def same(what, before, after):
             gone = [r for t in tables for r in was.get(t, []) if r not in now.get(t, [])]
             new = [r for t in tables for r in now.get(t, []) if r not in was.get(t, [])]
             fail(f"{what} changed {name}, {tables}:\n  was {gone}\n  now {new}")
+        # A daemon that starts on the next day, UTC, makes that day's copy.
+        if was is None and name.startswith("data/store-copies/"):
+            continue
         did = "added" if was is None else "removed" if now is None else "changed"
         fail(f"{what} {did} {name}")
 
@@ -299,6 +302,23 @@ def check(old, new, folder):
     folder.run(old, "index")
     if "ask again about" not in folder.run(old, "room", "read", "--room", "ops"):
         fail("the released brain does not read a post that was held")
+
+    print("the released brain meets the post that says a node is free", flush=True)
+    first, at = node_of(folder.run(new, "work", "add", "order the paper", *claim))
+    _, at = node_of(folder.run(new, "work", "lock", first, "--version", at))
+    then, on = node_of(folder.run(new, "work", "add", "print the flyer", *claim))
+    _, on = node_of(folder.run(new, "work", "start", then, "--version", on))
+    later = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=1)
+    folder.run(new, "work", "block", then, "--version", on, "--class", "dependency", "--by", first,
+               "--follow-up", later.strftime("%Y-%m-%dT%H:%M:%SZ"), "--follow-up-room", "ops")
+    # The block wrote the blocking node too.
+    folder.run(new, "work", "done", first, "--version", str(int(at) + 1))
+    with folder.daemon(new) as until:
+        until("wake", lambda _: folder.posts("is free because"))
+    with folder.daemon(old) as until:
+        until("pass", lambda said: any(line.startswith("pass ") for line in said))
+    if "is free because" not in folder.run(old, "room", "read", "--room", "ops"):
+        fail("the released brain does not read a wake")
     if not embeds:
         print("  the released brain had no embedding model here, so its search used words alone")
     print("way back check: the released brain uses the folder as if the graph were not there")
