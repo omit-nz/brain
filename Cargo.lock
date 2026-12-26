@@ -472,6 +472,7 @@ dependencies = [
  "tungstenite",
  "unicode-normalization",
  "uuid",
+ "zeroize",
  "zip",
  "zipsign-api",
 ]
@@ -554,6 +555,7 @@ dependencies = [
  "objc2-foundation",
  "rustix",
  "serde",
+ "sha2 0.11.1",
  "tempfile",
  "windows",
  "windows-native-keyring-store",

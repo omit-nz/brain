@@ -85,6 +85,21 @@ if section jobs pkg | grep -vxF "$pkg_if" | grep -E "^ {4,}(- )?[\"']?if[\"']? *
   echo "a pkg step has a condition: pkg would pass the queue without asking how the tests ended" >&2
   exit 1
 fi
+# A pull request's run checks out its merge commit, so the first parent is the base it was merged into. The event's
+# base.sha stays where it was while main moves, and main's own changes would then count as the pull request's.
+# shellcheck disable=SC2016
+base_line="          BASE: \${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.merge_group.base_sha || github.event.before }}"
+grep -qxF "$base_line" <<<"$(section jobs changes)" \
+  || { echo "the changes job does not diff a pull request against HEAD^1" >&2; exit 1; }
+# HEAD^1 is in the checkout only with its history: without it the diff cannot be made.
+grep -qxF '          fetch-depth: 0' <<<"$(section jobs changes)" \
+  || { echo "the changes job does not fetch the history HEAD^1 is in" >&2; exit 1; }
+
+if grep -qE "(^|[ {,])[\"']?ref[\"']? *:" <<<"$(section jobs changes)"; then
+  echo "the changes job checks out a ref of its own: HEAD^1 would not be the base" >&2
+  exit 1
+fi
+
 # shellcheck disable=SC2016
 for line in '    needs: test' '    runs-on: ubuntu-24.04' '      - run: test "${{ needs.test.result }}" = success'; do
   grep -qxF "$line" <<<"$(section jobs pkg)" || { echo "pkg does not report the test matrix: $line" >&2; exit 1; }
@@ -109,7 +124,8 @@ if ! awk '/run: cargo build --locked -p brain$/{b=1} /scripts\/build-pkg.sh "\$r
   echo "brain.pkg is packaged before brain is built again" >&2
   exit 1
 fi
-if ! awk '/nextest .*--features team-sync( |$)/{t=1; late=late||b} /run: cargo build --locked -p brain$/{b=1} END{exit !(t && b && !late)}' <<<"$(section jobs test)"; then
+# A --no-run line builds that brain too, so it may not come late either, but it tests nothing.
+if ! awk '/nextest .*--features team-sync( |$)/{late=late||b; if (!/ --no-run( |$)/) t=1} /run: cargo build --locked -p brain$/{b=1} END{exit !(t && b && !late)}' <<<"$(section jobs test)"; then
   echo "brain is built for the package before team sync's tests replace it" >&2
   exit 1
 fi
@@ -129,29 +145,157 @@ if [ "$(grep -cE "^    [\"']?if[\"']? *:" "$ci")" != 3 ]; then
   exit 1
 fi
 
+# A push to main carries the commit the queue tested, so the test job may ask the queue's run and leave
+# the tests out. It asks on a push alone: on a pull request and in the queue there is no answer, and no
+# answer runs every test. A step of the job carries a condition below or names a system.
+test_job=$(section jobs test | grep -v '^ *$')
+asks=$(cat <<'STEP'
+      - id: queue
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: echo "proved=$(sh scripts/queue-proved.sh "$GITHUB_SHA" "test (${{ matrix.os }})")" | tee -a "$GITHUB_OUTPUT"
+STEP
+)
+# The next step starts straight after it, so nothing is added to the command.
+[[ "$test_job" == *"$asks"$'\n      - '* ]] || { echo "the test job does not ask the queue the one way it may" >&2; exit 1; }
+# A line that is a comment and nothing else answers nothing. One after a command is still counted: whether
+# a # in a script starts a comment is not read here.
+if [ "$(grep -v '^ *#' "$ci" | grep -c 'proved=')" != 1 ]; then
+  echo "something else answers for the queue" >&2
+  exit 1
+fi
+# Each line of the job's steps as its step's condition, $sep and the line, a blank line before each step.
+# $sep is a control character that no YAML line can hold, so neither side can hold it.
+# The next key of the job ends them.
+# The key may be quoted or spaced, and a condition that goes on over more lines is read whole. A step
+# whose keys are written any other way (a flow mapping, an anchor, an escape) is marked, to be refused.
+# An id below the step's own keys, an action's input or a script's line, is no step's id: marked as within.
+sep=$'\037'
+steps=$(section jobs test | awk -v sep="$sep" '
+  function close_step(  i) {
+    if (n) print ""
+    for (i = 1; i <= n; i++) print cond sep lines[i]
+    n = col = in_if = 0
+    cond = ""
+  }
+  /^    steps:/ {on=1; next}
+  /^    [^ -]/ {on=0}
+  !on {next}
+  /^ ? ? ? ? ? ?-( |$)/ {close_step(); sub(/-/, " ")}
+  !match($0, /[^ ]/) {next}
+  {
+    if (!col) col = RSTART
+    text = substr($0, RSTART)
+    sub(/ +$/, "", text)
+    if (RSTART <= col) in_if = 0
+    if (RSTART <= col && text !~ /^["\047]?[a-z-]+["\047]? *:( |$)/) text = "unread: " text
+    if (RSTART > col && text ~ /^["\047]?id["\047]? *:/) text = "within: " text
+    if (RSTART == col && text ~ /^["\047]?if["\047]? *:/) {
+      in_if = 1
+      sub(/^[^:]*: */, "", text)
+      cond = cond text
+    } else if (in_if) cond = cond " " text
+    else lines[++n] = text
+  }
+  END {close_step()}')
+if grep -F "${sep}unread: " <<<"$steps" >&2; then
+  echo "a step of the test job has a key this check does not read" >&2
+  exit 1
+fi
+# An id is written plainly, and the two the conditions read are one step's each: the one that asks the
+# queue and the compile cache.
+ids=$(awk -v sep="$sep" '{text = substr($0, index($0, sep) + 1)} text ~ /^["\047]?id["\047]? *:/ {print text}' <<<"$steps")
+if grep -vxE 'id: [a-z][a-z0-9_-]*' <<<"$ids" >&2 ||
+  [ "$(grep -cxF 'id: queue' <<<"$ids")" != 1 ] || [ "$(grep -cxF 'id: rust' <<<"$ids")" != 1 ]; then
+  echo "a step id is not plain, or queue or rust is not one step's id" >&2
+  exit 1
+fi
+[[ "$test_job" == *$'\n      - id: rust\n        uses: Swatinem/rust-cache@'* ]] \
+  || { echo "the compile cache does not answer as rust" >&2; exit 1; }
+# A reused run may build no brain, so a step that reads one is left out with the tests or comes after a
+# build that runs wherever it does: the package's own build is for the macOS entry alone.
+unbuilt=$(awk -v sep="$sep" '
+  {cond = substr($0, 1, index($0, sep) - 1); text = substr($0, index($0, sep) + 1)}
+  text == "run: cargo build --locked -p brain" {built[cond]=1}
+  cond ~ /^(matrix\.os [!=]= \047[a-z0-9.-]+\047 && )?steps\.queue\.outputs\.proved != \047true\047$/ {next}
+  /target[\/\\]+debug/ && !built[cond] && !built[""]' <<<"$steps")
+[ -z "$unbuilt" ] || { echo "a reused run has no brain to read: ${unbuilt//"$sep"/ => }" >&2; exit 1; }
+# Every step with a condition, by its first line, and every test command, each with the condition it
+# must carry. A step that gains, loses or changes one, or a test that goes, is a difference.
+expected=$(cat <<'ROWS'
+github.event_name == 'push' => id: queue
+steps.queue.outputs.proved != 'true' || steps.rust.outputs.cache-hit != 'true' => name: cargo-nextest
+steps.queue.outputs.proved != 'true' => name: ONNX Runtime
+matrix.os == 'windows-2025' => name: Temporary files on D
+matrix.os == 'windows-2025' => name: Perl for OpenSSL
+steps.queue.outputs.proved == 'true' && steps.rust.outputs.cache-hit != 'true' => name: What the compile cache lacks
+steps.queue.outputs.proved == 'true' && steps.rust.outputs.cache-hit != 'true' => cargo nextest run --workspace --locked --no-run
+steps.queue.outputs.proved == 'true' && steps.rust.outputs.cache-hit != 'true' => cargo nextest run -p brain --locked --features team-sync --no-run
+steps.queue.outputs.proved != 'true' => run: cargo nextest run --workspace --locked
+matrix.os == 'ubuntu-24.04' && steps.queue.outputs.proved != 'true' => name: Desktop packages
+matrix.os == 'ubuntu-24.04' && steps.queue.outputs.proved != 'true' => name: Screen tests under X11
+matrix.os == 'ubuntu-24.04' && steps.queue.outputs.proved != 'true' => cargo nextest run --workspace --locked -E "package(brain-platform) & test(/^screen_/)"
+matrix.os == 'ubuntu-24.04' && steps.queue.outputs.proved != 'true' => name: Screen tests under headless GNOME
+matrix.os == 'ubuntu-24.04' && steps.queue.outputs.proved != 'true' => cargo nextest run --workspace --locked -E "package(brain-platform) & test(/^screen_/)"
+steps.queue.outputs.proved != 'true' => run: cargo nextest run -p brain --locked --features team-sync ${{ github.event_name == 'pull_request' && matrix.os != 'ubuntu-24.04' && '-E "test(#sync*)"' || '' }}
+matrix.os != 'windows-2025' && steps.queue.outputs.proved != 'true' => run: python3 -I scripts/slips-replay.test.py target/debug/brain
+steps.queue.outputs.proved != 'true' => run: cargo test --doc --workspace --locked
+matrix.os == 'ubuntu-24.04' => run: cargo check --locked --manifest-path crates/brain-seal/fuzz/Cargo.toml
+matrix.os == 'windows-2025' && steps.queue.outputs.proved != 'true' => run: |
+matrix.os == 'windows-2025' && steps.queue.outputs.proved != 'true' => python3 -I scripts/windows-runtime.py "$dir"
+matrix.os == 'macos-15' => run: cargo build --locked -p brain
+matrix.os == 'macos-15' => name: Build, check and install brain.pkg
+matrix.os == 'macos-15' => run: bash scripts/sign-macos.test.sh
+ROWS
+)
+found=$(awk -v sep="$sep" '
+  /^$/ {first=1; next}
+  {conditioned = index($0, sep) > 1; sub(sep, " => ")}
+  (first && conditioned) || /cargo (nextest|test)( |$)|\.test\.(py|sh)|scripts\/windows-runtime\.py/
+  {first=0}' <<<"$steps")
+if [ "$found" != "$expected" ]; then
+  echo "a test step does not carry its own condition (< expected, > found):" >&2
+  diff <(echo "$expected") <(echo "$found") >&2 || true
+  exit 1
+fi
+# Reused, the run still builds what the cache lacks, or no push to main would ever save it.
+builds=$(cat <<'STEP'
+        if: steps.queue.outputs.proved == 'true' && steps.rust.outputs.cache-hit != 'true'
+        run: |
+          cargo nextest run --workspace --locked --no-run
+          cargo nextest run -p brain --locked --features team-sync --no-run
+STEP
+)
+[[ "$test_job" == *"$builds"* ]] || { echo "a reused run does not build what the cache lacks" >&2; exit 1; }
 for job in test pkg wasm semver scripts repo gitleaks; do
-  grep -qx "  $job:" "$ci" || { echo "ci.yml has no job $job" >&2; exit 1; }
+  [ -n "$(section jobs "$job")" ] || { echo "ci.yml has no job $job" >&2; exit 1; }
 done
 grep -q 'os: \[macos-15, ubuntu-24.04, windows-2025\]' "$ci" || { echo "the test matrix is not the three required systems" >&2; exit 1; }
 
 # A pull request's macOS and Windows jobs run the team sync pass on the tests the feature adds alone: the
-# rest have just run there without it. Linux, the queue and main run the whole pass, and an event this
-# line does not name runs the whole pass too. brain-repo-rules holds the tests to the name it filters by.
+# rest have just run there without it. Linux and the queue run the whole pass, so does main when the queue
+# has not passed the job, and an event this line does not name runs the whole pass too. brain-repo-rules
+# holds the tests to the name it filters by. A reused run's build of that pass leaves nothing out either.
 # shellcheck disable=SC2016
-team_sync='      - run: cargo nextest run -p brain --locked --features team-sync ${{ github.event_name == '"'pull_request'"' && matrix.os != '"'ubuntu-24.04'"' && '"'-E \"test(#sync*)\"'"' || '"''"' }}'
-[ "$(section jobs test | grep -F 'cargo nextest run -p brain ')" = "$team_sync" ] \
+team_sync='        run: cargo nextest run -p brain --locked --features team-sync ${{ github.event_name == '"'pull_request'"' && matrix.os != '"'ubuntu-24.04'"' && '"'-E \"test(#sync*)\"'"' || '"''"' }}'
+[ "$(section jobs test | grep -F 'cargo nextest run -p brain ')" = "          cargo nextest run -p brain --locked --features team-sync --no-run
+$team_sync" ] \
   || { echo "the team sync pass is not whole on Linux, in the queue and on main" >&2; exit 1; }
-[ "$(section jobs test | grep -cxF '      - run: cargo nextest run --workspace --locked')" = 1 ] \
+[ "$(section jobs test | grep -cxF '        run: cargo nextest run --workspace --locked')" = 1 ] \
   || { echo "the default pass does not run every test on every system" >&2; exit 1; }
-# Each of those two steps holds its run line and an env block at most: a condition would skip it, and a
-# more indented line would go on with the command.
+# Each of those two steps opens with the one condition it may carry, that the queue has not passed the job,
+# then holds its run line and an env block at most: another condition would skip it, and a more indented
+# line would go on with the command.
 if ! section jobs test | awk -v sync="$team_sync" '
-  /^ ? ? ? ? ? ?[^ ]/ {on = $0 == sync || $0 == "      - run: cargo nextest run --workspace --locked"; env = 0; steps += on; next}
-  !on || /^ *$/ {next}
+  /^ *$/ {next}
+  /^ ? ? ? ? ? ?[^ ]/ {asks = $0 == "      - if: steps.queue.outputs.proved != \047true\047"; on = env = 0; next}
+  asks {asks = 0; on = $0 == sync || $0 == "        run: cargo nextest run --workspace --locked"; steps += on; next}
+  !on {next}
   /^        [^ ]/ {env = /^        env:( |$)/}
   !env {print; more = 1}
   END {exit steps != 2 || more}' >&2; then
-  echo "a nextest step of the test job holds more than its run line and an env block" >&2
+  echo "a nextest step of the test job holds more than its condition, its run line and an env block" >&2
   exit 1
 fi
 
@@ -187,7 +331,7 @@ if [ -z "${CI_YML:-}" ]; then
     's/^          test "$("$HOME.*install-dir.*$/          true/' \
     '/^    needs: test$/,/runs-on/s/runs-on: ubuntu-24.04/runs-on: macos-15/' \
     '/run: cargo build --locked -p brain$/d' \
-    '/^      - run: cargo nextest run -p brain --locked --features team-sync /d' \
+    '/^        run: cargo nextest run -p brain --locked --features team-sync /d' \
     's/= success$/!= failure/' \
     '/scripts\/build-pkg.sh/d' \
     "s/^      - if: matrix.os == 'macos-15'\$/      - if: matrix.os == 'macos-15' \&\& github.event_name == 'pull_request'/" \
@@ -199,11 +343,15 @@ if [ -z "${CI_YML:-}" ]; then
         run: cargo build --locked -p brain/' \
     's/^        run: bash scripts\/sign-macos.test.sh$/&\
       - run: cargo nextest run -p brain --locked --features team-sync/' \
-    '/^      - run: .*--features team-sync /{h;d;}; /^        run: bash scripts\/sign-macos.test.sh$/{p;x;}' \
+    "/^      - if: steps.queue.outputs.proved != 'true'\$/{N;/--features team-sync /{h;d;};}; /^        run: bash scripts\/sign-macos.test.sh\$/{p;x;}" \
     '/^          if lsbom /d' \
     '/^          grep -q .added by brain.pkg. /d' \
     's/^      meet: .*/      meet: false/' \
     's/changed.sh "$BASE" meet/changed.sh "$BASE" pkg/' \
+    "s/github.event_name == 'pull_request' \&\& 'HEAD^1'/github.event.pull_request.base.sha/" \
+    '/^  changes:$/,/fetch-depth: 0/s/^          fetch-depth: 0$/&\
+          ref: ${{ github.event.pull_request.head.sha }}/' \
+    '/^  changes:$/,/^  meet:$/{/fetch-depth: 0/d;}' \
     's/, ready_for_review\]/]/' \
     '/^        exclude: /d' \
     's/{"os":"macos-15"},//' \
@@ -234,29 +382,122 @@ if [ -z "${CI_YML:-}" ]; then
   wasm:/' \
     's/^  wasm:$/  extra: {runs-on: macos-15, steps: []}\
   wasm:/' \
+    "/id: queue$/,/env:/s/github.event_name == 'push'/github.event_name != 'pull_request'/" \
+    '/id: queue$/{n;d;}' \
+    's/queue-proved.sh "$GITHUB_SHA"/queue-proved.sh "${{ github.event.before }}"/' \
+    's/"test (${{ matrix.os }})"/"test (ubuntu-24.04)"/' \
+    's/echo "proved=$(.*)" |/echo "proved=true" |/' \
+    "s/- if: steps.queue.outputs.proved != 'true'/- if: github.event_name != 'merge_group'/" \
+    "s/- if: steps.queue.outputs.proved != 'true'/- if: github.event_name == 'push'/" \
+    "s/- if: steps.queue.outputs.proved != 'true'/- if: steps.queue.outputs.proved == 'true'/" \
+    '/--features team-sync --no-run$/d' \
+    's/--features team-sync --no-run$/& -E "test(#sync*)"/' \
+    "/- if: steps.queue.outputs.proved != 'true'\$/{N;s/if: .*\(\n *run: cargo nextest run -p brain \)/if: github.event_name != 'push'\1/;}" \
+    "/- if: steps.queue.outputs.proved != 'true'\$/{N;s/- if: .*\n *\(run: cargo nextest run -p brain \)/- \1/;}" \
+    "/team-sync /s/event_name == 'pull_request'/event_name != 'merge_group'/" \
+    "/- if: steps.queue.outputs.proved != 'true'\$/{N;s/if: .*\(\n *run: cargo nextest run --workspace --locked\)\$/if: matrix.os == 'macos-15'\1/;}" \
+    "/- if: steps.queue.outputs.proved != 'true'\$/{N;s/if: .*\(\n *run: cargo test --doc --workspace --locked\)\$/if: matrix.os == 'ubuntu-24.04'\1/;}" \
+    "/- if: steps.queue.outputs.proved != 'true'\$/{N;s/if: .*\(\n *run: cargo nextest run --workspace --locked\)\$/\"if\": false\1/;}" \
+    "/- if: steps.queue.outputs.proved != 'true'\$/{N;s/if: .*\(\n *run: cargo nextest run --workspace --locked\)\$/'if' : false\1/;}" \
+    "/- if: steps.queue.outputs.proved != 'true'\$/{N;s/\(\n *run: cargo nextest run --workspace --locked\)\$/\\
+          \&\& false\1/;}" \
+    's/^      - run: cargo fmt --all --check$/      - "if" : false\
+        run: cargo fmt --all --check/' \
+    "s/^      - run: cargo fmt --all --check\$/      - if: matrix.os == 'macos-15'\\
+        run: cargo fmt --all --check/" \
+    's/^        run: cargo nextest run --workspace --locked$/& --no-run/' \
+    's/^      - run: cargo fmt --all --check$/      - run: cargo test/' \
+    's/^        run: bash scripts\/sign-macos.test.sh$/&\
+      - run: cargo nextest run -p brain --locked --features team-sync --no-run/' \
+    's/^        run: bash scripts\/sign-macos.test.sh$/&\
+      - run: target\/debug\/brain --version/' \
+    "s/^        run: bash scripts\/sign-macos.test.sh\$/&\\
+      - if: matrix.os == 'ubuntu-24.04'\\
+        run: target\/debug\/brain --version/" \
+    "s/^        run: bash scripts\/sign-macos.test.sh\$/&\\
+      - if: matrix.os == 'windows-2025'\\
+        run: target\\\\debug\\\\brain.exe --version/" \
+    "s/if: matrix.os == 'windows-2025' \&\& steps.queue.outputs.proved != 'true'/if: matrix.os == 'windows-2025'/" \
+    "s/proved == 'true' \&\& steps.rust.outputs.cache-hit != 'true'/proved == 'true' \&\& false/" \
+    's/^      - run: cargo fmt --all --check$/      - "id": queue\
+        run: |\
+          {\
+            echo "proved=true"\
+          } >>"$GITHUB_OUTPUT"\
+&/' \
+    's/^      - run: cargo fmt --all --check$/      - run: |\
+          {\
+            echo "proved=true"\
+          } >>"$GITHUB_OUTPUT"\
+&/' \
+    's/^      - run: cargo fmt --all --check$/      - "id": queue\
+        run: |\
+          printf "%s=true" proved >>"$GITHUB_OUTPUT"\
+&/' \
+    's/^      - run: cargo fmt --all --check$/      - id: '"'"'queue'"'"'\
+        run: |\
+          printf "%s=true" proved >>"$GITHUB_OUTPUT"\
+&/' \
+    's/^      - run: cargo fmt --all --check$/      - id: queue # again\
+        run: |\
+          printf "%s=true" proved >>"$GITHUB_OUTPUT"\
+&/' \
+    's/^      - run: cargo fmt --all --check$/      - id: Queue\
+        run: |\
+          printf "%s=true" proved >>"$GITHUB_OUTPUT"\
+&/' \
+    's/^      - run: cargo fmt --all --check$/      - "\\x69d": queue\
+        run: |\
+          printf "%s=true" proved >>"$GITHUB_OUTPUT"\
+&/' \
+    's/^      - run: cargo fmt --all --check$/      - {id: queue, run: "true"}\
+&/' \
+    's/^      - run: cargo fmt --all --check$/      - "id": rust\
+        run: echo cache-hit=true >>"$GITHUB_OUTPUT"\
+&/' \
+    's/^      - run: cargo fmt --all --check$/      - id: rust\
+        run: echo cache-hit=true >>"$GITHUB_OUTPUT"\
+&/' \
+    's/^        run: echo "proved=.*/&\
+          ; printf "%s=true" proved >>"$GITHUB_OUTPUT"/' \
+    's/^      - run: cargo fmt --all --check$/      - if: github.actor != '"'"' => '"'"'\
+        id: queue\
+        run: |\
+          printf "%s=true" proved >>"$GITHUB_OUTPUT"\
+&/' \
+    's/^      - run: cargo fmt --all --check$/      - run: echo "proved=true" >>"$GITHUB_OUTPUT" # proved\
+&/' \
+    '/^      - name: ONNX Runtime$/{n;d;}' \
+    "/^      - name: ONNX Runtime\$/{n;s/!= 'true'/== 'true'/;}" \
+    '/^      - name: cargo-nextest$/{n;d;}' \
+    "/^      - name: cargo-nextest\$/{n;s/ || .*//;}" \
+    's/^      - id: rust$/      - name: Compile cache/' \
+    's/^      - id: rust$/      - id: cache/' \
+    '/^      - id: rust$/{N;s/.*\n  *uses/      - uses/;}; s/^      - name: cargo-nextest$/      - id: rust\
+        name: cargo-nextest/' \
     "/team-sync /s/event_name == 'pull_request'/event_name != 'push'/" \
     "/team-sync /s/event_name == 'pull_request' \&\& //" \
     "/team-sync /s/matrix.os != 'ubuntu-24.04' \&\& //" \
     '/team-sync /s/#sync\*/#none*/' \
-    's/^      - run: cargo nextest run --workspace --locked$/& -E "test(#sync*)"/' \
-    "s/^      - run: cargo nextest run --workspace --locked\$/&\\
+    's/^        run: cargo nextest run --workspace --locked$/& -E "test(#sync*)"/' \
+    "s/^        run: cargo nextest run --workspace --locked\$/&\\
         if: matrix.os == 'ubuntu-24.04'/" \
-    's/^      - run: cargo nextest run --workspace --locked$/&\
+    's/^        run: cargo nextest run --workspace --locked$/&\
           -E "test(#sync*)"/' \
-    "s/^      - run: cargo nextest run -p brain --locked --features team-sync .*/&\\
+    "s/^        run: cargo nextest run -p brain --locked --features team-sync .*/&\\
         if: matrix.os == 'ubuntu-24.04'/" \
-    's/^      - run: cargo nextest run -p brain --locked --features team-sync .*/&\
+    's/^        run: cargo nextest run -p brain --locked --features team-sync .*/&\
           -E "test(#sync*)"/' \
-    's/^      - run: cargo nextest run -p brain --locked --features team-sync .*/&\
+    's/^        run: cargo nextest run -p brain --locked --features team-sync .*/&\
       - run: cargo nextest run -p brain --locked/' \
-    "s/^      - run: cargo nextest run -p brain --locked --features team-sync .*/&\\
+    "s/^        run: cargo nextest run -p brain --locked --features team-sync .*/&\\
         env:\\
           A: b\\
         \"if\": github.event_name == 'pull_request'/" \
-    's/^      - run: cargo nextest run --workspace --locked$/&\
+    's/^        run: cargo nextest run --workspace --locked$/&\
         env:\
           NEXTEST_PROFILE: narrow/' \
-    's/^      - run: cargo nextest run -p brain --locked --features team-sync .*/&\
+    's/^        run: cargo nextest run -p brain --locked --features team-sync .*/&\
         env:\
           NEXTEST_NO_TESTS: pass/' \
     's/^    if: .*outputs.meet != .*/  extra_2:\
@@ -286,6 +527,18 @@ if [ -z "${CI_YML:-}" ]; then
       exit 1
     fi
   done
+  # A condition that holds an arrow itself hides no id: the id check is what refuses this one.
+  # shellcheck disable=SC2016  # a sed program naming the workflow's own $GITHUB_OUTPUT
+  sed 's/^      - run: cargo fmt --all --check$/      - if: github.actor != '"'"' => '"'"'\
+        id: rust\
+        run: echo cache-hit=true >>"$GITHUB_OUTPUT"\
+&/' "$ci" >"$planted"
+  ! cmp -s "$ci" "$planted" || { echo "nothing to plant a hidden id on" >&2; exit 1; }
+  if refusal=$(CI_YML="$planted" bash scripts/ci-queue.test.sh 2>&1) ||
+    ! grep -qxF "a step id is not plain, or queue or rust is not one step's id" <<<"$refusal"; then
+    echo "the id check misses a second id behind an arrow in its condition: $refusal" >&2
+    exit 1
+  fi
   # And an edit that loses no check is let through.
   # shellcheck disable=SC2016  # a sed program on the last line
   for keeps in 's/^  changes:$/  extra_2:\
@@ -306,13 +559,31 @@ defaults:\
     working-directory: macos-15/' \
     's/^  push:$/&\
     # main alone/' \
-    's/^      - run: cargo nextest run .*/&\
+    's/^        run: cargo nextest run .*/&\
         # why\
         env:\
           NEXTEST_TEST_THREADS: 8/' \
-    's/^      - run: cargo nextest run --workspace --locked$/& # every system/' \
+    's/^        run: cargo nextest run --workspace --locked$/& # every system/' \
     's/^jobs:$/jobs: # all/' \
-    's/^      - run: cargo nextest run -p brain .*/&\
+    's/^  test:$/  test: # the tests/' \
+    's/^      - name: Models$/      # The tests load them.\
+      - id: models\
+        name: Models/' \
+    's/^          tool: cargo-nextest$/&\
+          id: The Runner/' \
+    's/^          lib=$(scripts\/fetch-ort.sh .*/&\
+          id: Not a step/' \
+    's/^      - run: cargo fmt --all --check$/&\
+      - run: echo " => id: The Runner"/' \
+    's/^      - id: queue$/      # It writes proved=true or proved=false.\
+&/' \
+    "s/^      - if: matrix.os == 'ubuntu-24.04'\$/      - \"if\" : matrix.os == 'ubuntu-24.04'/" \
+    's/^          "$HOME\/.local\/bin\/brain" --version$/&\
+          target\/debug\/brain --version/' \
+    's/^        run: bash scripts\/sign-macos.test.sh$/&\
+    outputs:\
+      id: ${{ steps.queue.outputs.proved }}/' \
+    's/^        run: cargo nextest run -p brain .*/&\
       # cargo nextest run -p brain runs once more in the queue/' \
     's/^jobs:$/# test alone runs cargo nextest run -p brain twice\
 &/' \
