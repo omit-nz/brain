@@ -8,5 +8,5 @@ pub mod open;
 mod store;
 pub mod verbs;
 
-pub use applier::set_follow_up_post;
+pub use applier::{drop_follow_up_post, set_follow_up_post};
 pub use store::{FILE, MIGRATIONS, Names, Work, copy_today, set_aside};

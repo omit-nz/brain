@@ -1122,3 +1122,28 @@ fn a_follow_up_no_node_waits_for_is_not_posted() {
     assert!(!h.vault.path().join("rooms").join(ROOM).exists());
     assert!(h.run(&["room", "scheduled"]).contains(why));
 }
+
+/// A graph this brain cannot read holds no reminder back.
+#[test]
+fn a_follow_up_is_posted_while_the_graph_cannot_be_read() {
+    let h = home();
+    let mut g = graph_of(&h);
+    let id = step(&mut g.work, "sam", "print the menu");
+    let v = version(g.conn(), &id);
+    verbs::start(&mut g.work, me(), NOW, &id, v, Claim::default()).unwrap();
+    let v = version(g.conn(), &id).to_string();
+    let mut args = vec!["--now", POSTED, "work", "block", &id, "--version", &v];
+    args.extend(["--class", "tooling_ci", "--by", "red"]);
+    args.extend([
+        "--follow-up",
+        "2026-01-05T08:00:30Z",
+        "--follow-up-room",
+        ROOM,
+    ]);
+    h.run(&args);
+    let newer = "UPDATE meta SET value = '99' WHERE key = 'schema_version'";
+    g.conn().execute(newer, []).unwrap();
+    let d = Daemon::start_at(&h, DAEMON, &[EVERY, TEST_EMBEDDER]);
+    let room = h.vault.path().join("rooms").join(ROOM);
+    until("the post", || room.exists(), || d.stderr());
+}

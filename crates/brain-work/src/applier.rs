@@ -443,6 +443,16 @@ impl Applier for WorkApplier<'_> {
     }
 }
 
+/// Takes a cancelled post off the node that held it, so it reads as not scheduled. Like the
+/// record of one, it makes no batch and leaves the version.
+pub fn drop_follow_up_post(work: &Work, post_id: &str) -> rusqlite::Result<()> {
+    work.conn.execute(
+        "UPDATE work_nodes SET follow_up_post = '' WHERE follow_up_post = ?1",
+        [post_id],
+    )?;
+    Ok(())
+}
+
 /// Records where the nudge of a node blocked at `version` is held. It is no change to the node:
 /// it makes no batch and leaves the version, so the block can still be undone. An error means
 /// the node has moved since or has a post held already, and this one is the caller's to cancel.
