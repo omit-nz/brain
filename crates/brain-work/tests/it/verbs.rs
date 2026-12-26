@@ -18,12 +18,18 @@ const WHOLE: Claim = Claim {
     target: Some("the bakery menu"),
     target_date: Some(DATE),
     done_check: Some("the menu is printed"),
+    guess_minutes: Some(90),
+    waits_on: Some("person:noor"),
+    work_kind: Some("printing"),
 };
 const KEPT: Claim = Claim {
     owner: None,
     target: None,
     target_date: None,
     done_check: None,
+    guess_minutes: None,
+    waits_on: None,
+    work_kind: None,
 };
 const HAND: &str = "hand:s1";
 const STATES: [&str; 6] = ["queued", "locked", "active", "blocked", "done", "dropped"];
@@ -131,6 +137,7 @@ impl Graph {
     /// The node as the tables hold it: every column a verb writes, its wait and its edges.
     fn row(&mut self, id: &str) -> Vec<Option<String>> {
         let columns = "title, tier, state, owner, target, target_date, due, done_check, \
+                       guess_minutes, waits_on, work_kind, \
                        blocker_class, blocker_ref, follow_up_at, follow_up_post, \
                        (SELECT room || author || since FROM work_clears WHERE node = n.id), \
                        (SELECT group_concat(id, ' ' ORDER BY id) FROM work_edges \
@@ -1170,8 +1177,8 @@ fn expecting_a_version_of_a_removed_record_puts_it_back() {
     assert_eq!(g.waits(&id), Vec::<String>::new());
 }
 
-/// No verb writes these yet, so none may lose them either: not on its way through the states, not
-/// when it is undone, and not when a removed node is put back from the log.
+/// No verb loses what a claim said beside its date: not on its way through the states, not when it
+/// is undone, and not when a removed node is put back from the log.
 #[test]
 fn the_guess_and_the_words_beside_it_outlive_every_write() {
     let kept = |g: &Graph, id: &str| -> (Option<i64>, String, String) {
@@ -1181,15 +1188,8 @@ fn the_guess_and_the_words_beside_it_outlive_every_write() {
     };
     let mut g = graph();
     let id = g.add("a node");
-    assert_eq!(kept(&g, &id), (None, String::new(), String::new()));
-    let sql = "UPDATE work_nodes SET guess_minutes = 90, waits_on = 'the oven maker',
-                      work_kind = 'fitting' WHERE id = ?1";
-    g.conn().execute(sql, [&id]).unwrap();
-    let whole = (
-        Some(90),
-        "the oven maker".to_string(),
-        "fitting".to_string(),
-    );
+    let whole = (Some(90), "person:noor".to_string(), "printing".to_string());
+    assert_eq!(kept(&g, &id), whole);
     let on = g.add("another node");
     let steps: [fn(&mut Graph, &str, &str) -> Written; 9] = [
         |g, id, _| g.lock(id),
@@ -1253,11 +1253,16 @@ fn add_stores_tier_due_and_claim_fields() {
     assert_eq!(view.target, "the bakery menu");
     assert_eq!(view.target_date, Some(DATE));
     assert_eq!(view.done_check, "the menu is printed");
+    assert_eq!(view.guess_minutes, Some(90));
+    assert_eq!(view.waits_on_text, "person:noor");
+    assert_eq!(view.work_kind, "printing");
 
     let bare = verbs::add(&mut g.work, me(), NOW, "bare", None, None, KEPT).unwrap();
     let view = show(g.conn(), &bare.node, NOW).unwrap().unwrap();
     assert_eq!((view.tier.as_str(), view.due), ("brief", None));
     assert_eq!((view.node.owner.as_str(), view.target_date), ("", None));
+    assert_eq!(view.guess_minutes, None);
+    assert_eq!((&*view.waits_on_text, &*view.work_kind), ("", ""));
 
     let said = g.refuses(|g| verbs::add(&mut g.work, me(), NOW, "x", Some("huge"), None, KEPT));
     assert!(said.contains("tier"), "{said}");
@@ -1269,6 +1274,8 @@ fn what_a_verb_stores_is_trimmed() {
     let claim = Claim {
         owner: Some(" sam\t"),
         target: Some("\n the bakery menu "),
+        waits_on: Some(" person:noor\n"),
+        work_kind: Some("\tprinting "),
         ..WHOLE
     };
     let id = verbs::add(
@@ -1285,6 +1292,8 @@ fn what_a_verb_stores_is_trimmed() {
     assert_eq!(g.text(&id, "title").as_deref(), Some("print the menu"));
     assert_eq!(g.text(&id, "owner").as_deref(), Some("sam"));
     assert_eq!(g.text(&id, "target").as_deref(), WHOLE.target);
+    assert_eq!(g.text(&id, "waits_on").as_deref(), WHOLE.waits_on);
+    assert_eq!(g.text(&id, "work_kind").as_deref(), WHOLE.work_kind);
     g.start(&id).unwrap();
     let version = g.version(&id);
     verbs::wait_for(&mut g.work, me(), NOW, &id, version, " bakery ", "noor\n").unwrap();

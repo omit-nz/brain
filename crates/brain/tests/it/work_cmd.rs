@@ -138,6 +138,10 @@ fn add(h: &Home, title: &str, owner: &str) -> String {
             DATE,
             "--done-check",
             "the menu is printed",
+            "--guess",
+            "1.5",
+            "--waits-on",
+            "person:noor",
         ],
     ))
     .node
@@ -235,6 +239,12 @@ fn add_and_show_round_trip_every_field() {
             DATE,
             "--done-check",
             "the menu is printed",
+            "--guess",
+            "1.5",
+            "--waits-on",
+            "client:the florist",
+            "--kind",
+            "printing",
         ],
     ))
     .node;
@@ -247,11 +257,86 @@ fn add_and_show_round_trip_every_field() {
         "tier: full",
         "target: the bakery menu",
         "done when: the menu is printed",
+        "guess: 1.5 h",
+        "waits for: client:the florist",
+        "kind: printing",
         "due: ",
         "target date: ",
     ] {
         assert!(shown.contains(said), "{said} in {shown}");
     }
+}
+
+#[test]
+fn a_claim_with_no_guess_or_wait_is_refused_and_add_is_not() {
+    let h = home();
+    let bare = [
+        "--owner",
+        "sam",
+        "--target",
+        "the menu",
+        "--done-check",
+        "it is printed",
+    ];
+    let dates = ["--due", DATE, "--target-date", DATE];
+    let node = wrote(&work(&h, &[&["add", "a node"][..], &bare, &dates].concat())).node;
+    for verb in ["lock", "start"] {
+        let on = [verb, &node, "--version", "0"];
+        let said = refused(&h, &on);
+        assert!(said.contains("a guess of the hours"), "{said}");
+        let said = refused(&h, &[&on[..], &["--guess", "2"]].concat());
+        assert!(said.contains("both missing"), "{said}");
+        for guess in ["0", "0.001", "soon", "inf", "NaN"] {
+            let said = refused(&h, &[&on[..], &["--guess", guess]].concat());
+            assert!(said.contains("a number of hours above none"), "{said}");
+        }
+    }
+    assert_eq!(version(&h, &node), "0");
+    change(
+        &h,
+        "start",
+        &node,
+        &["--guess", "2", "--waits-on", "ci:nightly"],
+    );
+}
+
+#[test]
+fn guesses_prints_each_kind_of_finished_work() {
+    let h = home();
+    assert_eq!(work(&h, &["guesses"]), "0 finished\n");
+    let at = |time: &str, args: &[&str]| {
+        let out = run_at(&h, ME, time, args);
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        wrote(&String::from_utf8(out.stdout).unwrap()).node
+    };
+    let node = add(&h, "print the menu", "sam");
+    at(
+        NOW,
+        &["start", &node, "--version", "0", "--kind", "printing"],
+    );
+    let block = ["--class", "tooling_ci", "--by", "red", "--follow-up", SOON];
+    let on = [
+        "block",
+        &node,
+        "--version",
+        "2",
+        "--follow-up-room",
+        "review",
+    ];
+    at("2026-11-26T09:00:00Z", &[&on[..], &block].concat());
+    at(
+        "2026-11-26T09:45:00Z",
+        &["unblock", &node, "--version", "3"],
+    );
+    at("2026-11-26T11:00:00Z", &["done", &node, "--version", "4"]);
+    let unstarted = step(&h, "order paper", "sam");
+    change(&h, "done", &unstarted, &[]);
+    assert_eq!(
+        work(&h, &["guesses"]),
+        "no kind: 1 finished, 1 not counted: no guess or never started\n\
+         printing: 1 finished, guess 1.5 h, real 3 h, real/guess 2.00, blocked 0.75 h \
+         (tooling_ci 0.75 h)\n"
+    );
 }
 
 #[test]
@@ -857,7 +942,13 @@ fn a_listed_name_is_refused_in_every_field_a_command_takes() {
     list_a_client(&h);
     let named = "the zorblat-widgets job";
     refused_for_the_name(&h, &["add", named]);
-    for flag in ["--owner", "--target", "--done-check"] {
+    for flag in [
+        "--owner",
+        "--target",
+        "--done-check",
+        "--waits-on",
+        "--kind",
+    ] {
         refused_for_the_name(&h, &["add", "a node", flag, named]);
     }
     let at = version(&h, &node);

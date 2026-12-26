@@ -9,6 +9,7 @@ use brain_index::records::{BatchId, Writer};
 use brain_index::store::Updating;
 use brain_note::Vault;
 use brain_platform::dirs::Dirs;
+use brain_work::guesses::{Kind, guesses};
 use brain_work::open::{
     NodeView, OpenNode, UNANSWERED, asked_by, closed_by, open_for, show, unanswered,
 };
@@ -50,7 +51,9 @@ pub(crate) enum Action {
         #[arg(long)]
         all: bool,
     },
-    /// Claim a queued node: it needs an owner, a target, a date and a done check.
+    /// Finished work by kind: the guess against the real hours, and the hours blocked.
+    Guesses,
+    /// Claim a queued node: it needs an owner, a target, a date, a done check and a guess.
     Lock {
         #[command(flatten)]
         on: On,
@@ -59,7 +62,7 @@ pub(crate) enum Action {
     },
     /// Give a locked node back to the queue.
     Release(On),
-    /// Set a queued or locked node going.
+    /// Set a queued or locked node going: it needs what `lock` needs, unless it holds it already.
     Start {
         #[command(flatten)]
         on: On,
@@ -136,6 +139,25 @@ pub(crate) struct ClaimArgs {
     target_date: Option<String>,
     #[arg(long)]
     done_check: Option<String>,
+    /// Your guess of the hours the work takes, as in 1.5. Only `add` goes without.
+    #[arg(long, value_name = "HOURS", value_parser = guess_minutes)]
+    guess: Option<i64>,
+    /// person:<who>, lane:<who> (another agent session), ci:<which> or client:<who>. Needed when
+    /// the target date is more than an hour past the guess; "" takes it off.
+    #[arg(long)]
+    waits_on: Option<String>,
+    /// The kind of work, in a few words, for `guesses` to sort by.
+    #[arg(long)]
+    kind: Option<String>,
+}
+
+/// Hours as typed, in whole minutes.
+fn guess_minutes(hours: &str) -> Result<i64, String> {
+    let minutes = hours.trim().parse::<f64>().map(|h| (h * 60.0).round());
+    match minutes {
+        Ok(m) if m.is_finite() && m >= 1.0 => Ok(m as i64),
+        _ => Err("a guess is a number of hours above none, as in 1.5".into()),
+    }
 }
 
 impl ClaimArgs {
@@ -145,6 +167,9 @@ impl ClaimArgs {
             target: self.target.as_deref(),
             target_date: date(self.target_date.as_deref(), tz)?,
             done_check: self.done_check.as_deref(),
+            guess_minutes: self.guess,
+            waits_on: self.waits_on.as_deref(),
+            work_kind: self.kind.as_deref(),
         })
     }
 }
@@ -269,6 +294,10 @@ pub(crate) fn run(dirs: &Dirs, now: Timestamp, action: Action) -> anyhow::Result
         }
         Action::Open { owner, all: _ } => {
             return print_open(work.conn(), owner.as_deref(), now_ms, &tz);
+        }
+        Action::Guesses => {
+            print_guesses(&guesses(work.conn())?);
+            return Ok(());
         }
         Action::Add {
             title,
@@ -528,6 +557,48 @@ fn print_open(
     Ok(())
 }
 
+/// Hours to two places.
+fn hours(ms: i64) -> String {
+    format!("{} h", (ms as f64 / 36_000.0).round() / 100.0)
+}
+
+/// A guess as it is shown.
+pub(crate) fn guessed(minutes: i64) -> String {
+    hours(minutes.saturating_mul(60_000))
+}
+
+fn print_guesses(kinds: &[Kind]) {
+    if kinds.is_empty() {
+        println!("0 finished");
+    }
+    for k in kinds {
+        let kind = match one_line(&k.kind) {
+            kind if kind.is_empty() => "no kind".to_string(),
+            kind => kind,
+        };
+        let mut said = format!("{kind}: {} finished", k.finished);
+        if let Some(ratio) = k.ratio() {
+            said += &format!(
+                ", guess {}, real {}, real/guess {:.2}, blocked {}",
+                hours(k.guess_ms),
+                hours(k.real_ms),
+                ratio,
+                hours(k.blocked_ms.values().sum())
+            );
+            let classes: Vec<String> = (k.blocked_ms.iter())
+                .map(|(class, ms)| format!("{class} {}", hours(*ms)))
+                .collect();
+            if !classes.is_empty() {
+                said += &format!(" ({})", classes.join(", "));
+            }
+        }
+        if k.left_out > 0 {
+            said += &format!(", {} not counted: no guess or never started", k.left_out);
+        }
+        println!("{said}");
+    }
+}
+
 fn print_node(conn: &Connection, view: &NodeView, tz: &TimeZone) -> anyhow::Result<()> {
     let n = &view.node;
     println!("{}", node_line(n));
@@ -543,6 +614,10 @@ fn print_node(conn: &Connection, view: &NodeView, tz: &TimeZone) -> anyhow::Resu
     line("target date", &date(view.target_date));
     line("due", &date(view.due));
     line("done when", &view.done_check);
+    let guess = view.guess_minutes.map(guessed);
+    line("guess", &guess.unwrap_or_default());
+    line("waits for", &view.waits_on_text);
+    line("kind", &view.work_kind);
     line("last moved", &when(n.last_moved, tz));
     line("follow up", &date(n.follow_up_at));
     if let Some(closed) = closed_by(conn, &n.id)? {

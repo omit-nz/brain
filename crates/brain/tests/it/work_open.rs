@@ -71,6 +71,9 @@ fn step(work: &mut Work, owner: &str, title: &str) -> String {
         target: Some("the bakery menu"),
         target_date: Some(NOW + 86_400_000),
         done_check: Some("the menu is printed"),
+        guess_minutes: Some(90),
+        waits_on: Some("person:noor"),
+        work_kind: Some("printing"),
     };
     let id = verbs::add(work, me(), NOW, title, None, None, claim)
         .unwrap()
@@ -806,10 +809,13 @@ pub(crate) fn flood_work(h: &Home, count: usize) -> String {
     Work::make_in(&data(h), jiff::Timestamp::UNIX_EPOCH).unwrap();
     let mut g = graph_of(h);
     let long = "&".repeat(9_000);
+    let wait = format!("person:{long}");
     let claim = Claim {
         owner: Some("sam"),
         target: Some(&long),
         done_check: Some(&long),
+        waits_on: Some(&wait),
+        work_kind: Some(&long),
         ..Claim::default()
     };
     let mut add = || {
@@ -886,6 +892,9 @@ fn work_tool_says_what_a_node_holds() {
         "target: the bakery menu",
         "target date: 2026-01-06T08:00:00Z",
         "done when: the menu is printed",
+        "guess: 1.5 h",
+        "waits for: person:noor",
+        "kind: printing",
         &format!("blocked by {decision}, locked: choose the cover"),
         &format!("serves {menu}, queued: the menu"),
         &format!("part of {menu}, queued: the menu"),

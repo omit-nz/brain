@@ -242,7 +242,7 @@ def check(old, new, folder):
     print("the candidate uses the graph", flush=True)
     asks = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=8)
     claim = ("--owner", "sam", "--target", "the menu", "--target-date", "2027-01-30T17:00:00Z",
-             "--done-check", "the menu is printed")
+             "--done-check", "the menu is printed", "--guess", "2", "--waits-on", "person:noor")
     waits, at = node_of(folder.run(new, "work", "add", "print the menu", *claim))
     _, at = node_of(folder.run(new, "work", "start", waits, "--version", at))
     folder.run(new, "work", "block", waits, "--version", at, "--class", "tooling_access",

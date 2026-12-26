@@ -11,23 +11,26 @@ from the newest copy that reads. After an update, restart the daemon: until then
 brain work add "print the menu" --owner sam --target "the bakery menu" \
     --target-date 2026-12-30T17:00:00+13:00 --done-check "the menu is printed"
 brain work open --owner sam
+brain work start <node> --version 0 --guess 2 --waits-on person:noor --kind printing
 brain work show <node>
+brain work guesses
 ```
 
-A node goes `queued`, `locked` (claimed: it needs an owner, a target, a date and a done check),
-`active`, then `done` or `dropped`. `blocked` is an active node that waits.
+A node goes `queued`, `locked` (claimed: it needs an owner, a target, a date, a done check and a
+[guess](#guesses)), `active`, then `done` or `dropped`. `blocked` is an active node that waits.
 
 | Command | What it does |
 | --- | --- |
-| `add <title>` | a queued node; `--tier`, `--due`, `--owner`, `--target`, `--target-date`, `--done-check` |
-| `lock`, `release` | claim a queued node, or give it back |
-| `start` | set a node going; refused behind an open blocker |
+| `add <title>` | a queued node; `--tier`, `--due`, `--owner`, `--target`, `--target-date`, `--done-check`, `--guess`, `--waits-on`, `--kind`, none of them needed |
+| `lock`, `release` | claim a queued node, or give it back; `lock` takes what `add` does from `--owner` on |
+| `start` | set a node going, claiming it with the same flags if it is queued; refused behind an open blocker |
 | `block`, `unblock` | stop an active node on a blocker, with a time to ask again |
 | `await` | let an answer posted in a room close the node |
 | `done`, `drop` | close it, or give it up |
 | `link --serves <node>`, `--blocks <node>` | join two open nodes |
 | `open --owner <name>`, `--all` | what is neither done nor dropped, oldest moved first |
 | `show <node>` | one node, its edges, what it is part of and who closed it |
+| `guesses` | finished work by kind: the guess against the real hours |
 | `undo <batch>` | take one change back |
 
 Every command that changes a node takes `--version <n>`, the version you read from `open` or
@@ -38,6 +41,27 @@ node, its new version and a batch id.
 
 Times are `"YYYY-MM-DD HH:MM"` in this computer's time zone, or RFC 3339 with an offset. A due date
 or target date may be past. A follow-up time may not.
+
+## Guesses
+
+Claiming a node (`lock`, or `start`) or moving its target date needs a guess of the hours the work
+takes: `--guess 1.5`. A node that holds one keeps it, so it is not given again.
+
+When the target date is more than an hour further off than the guess, the node must also say what it
+waits for, with who: `--waits-on person:noor`, `lane:<who>` for another agent session, `ci:<which>`
+or `client:<who>`. The refusal says which part is missing. `--waits-on ""` takes it off. It is only
+words on the node: `block` and `await` are what stop it and let it go on.
+
+`add` asks for neither, whatever dates it is given: the guess belongs to whoever takes the work.
+Nothing turns these rules off. A node claimed before there were guesses can still be read, finished,
+blocked, given back, dropped and undone.
+
+`--kind` says what kind of work it is, in a few words of your own. `guesses` prints a line for each
+kind, spelled as it was given, over its finished nodes: the guess, the real hours from the first
+start to done, real divided by guess, and how much of the real hours was spent blocked, by blocker
+class. A node with no guess, or closed without being started, is counted as finished and left out of
+the hours. All of it is read from the moves the graph already keeps, so an undone move counts for
+nothing.
 
 ## Blocking
 
@@ -68,7 +92,8 @@ one), and then `await` again.
 ## Client names
 
 When `rooms-guard.toml` lists client names ([rooms](rooms.md)), no change may put one on a node,
-whatever rooms it guards: in a title, owner, target, done check, reason, room, author or evidence.
+whatever rooms it guards: in a title, owner, target, done check, wait, kind, reason, room, author or
+evidence.
 The refusal does not say the name. A list brain cannot read refuses every change, and reading the
 graph still works. A held post is checked again when it is due, and stays held if a name in it has
 been listed since.
@@ -83,8 +108,9 @@ what was answered while none ran.
 
 ## Your AI
 
-The read only `work` tool gives your AI what is open, or one node with its target, done check and what
-it joins, so those words go to the model you connected. It changes nothing. See
+The read only `work` tool gives your AI what is open, or one node with its target, done check,
+guess, wait, kind and what it joins, so those words go to the model you connected. It changes nothing.
+See
 [what leaves](other-tools.md#what-leaves-and-who-can-reach-it).
 
 ## Who closed it

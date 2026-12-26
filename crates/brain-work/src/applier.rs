@@ -14,6 +14,14 @@ pub(crate) const KIND: &str = "work";
 /// The blocker classes that name a node. The others give a reason.
 pub(crate) const NODE_CLASSES: [&str; 3] = ["owner_decision", "external_wait", "dependency"];
 
+/// What a node may be said to wait for, each with who: `person:noor`.
+const WAITS: [&str; 4] = ["person", "lane", "ci", "client"];
+
+const MINUTE_MS: i64 = 60_000;
+
+/// How far past the guess the owner's own date may be before the node must say what it waits for.
+const SLACK_MS: i64 = 60 * MINUTE_MS;
+
 /// What a verb was given that is not in the node it writes.
 #[derive(Default)]
 pub(crate) struct Given {
@@ -110,9 +118,77 @@ fn lacks(id: &str, node: &Value) -> String {
                       waits on"
             .into(),
         state => {
-            format!("{id} is {state} only with an owner, a target, a target date and a done check")
+            format!(
+                "{id} is {state} only with an owner, a target, a target date, a done check and a \
+                 guess"
+            )
         }
     }
+}
+
+/// The part of a named wait that `wait` does not say, `None` when it is whole.
+fn wait_lacks(wait: &str) -> Option<&'static str> {
+    let (kind, who) = wait.split_once(':').unwrap_or((wait, ""));
+    let known = WAITS.iter().any(|k| kind.trim().eq_ignore_ascii_case(k));
+    match (known, who.trim().is_empty()) {
+        (true, false) => None,
+        (true, true) => Some("who it waits for is missing"),
+        (false, _) if wait.trim_matches([':', ' ']).is_empty() => {
+            Some("what it waits for and who are both missing")
+        }
+        (false, _) => Some("which of the four it waits for is missing"),
+    }
+}
+
+/// Refuses a claim on the owner's own date with no guess, or with a date far past the guess and no
+/// named wait. A claim is a node taken from the queue or set going, or its date changed. A new node
+/// is not one: its guess belongs to whoever takes it.
+fn refuse_unguessed(
+    id: &str,
+    before: &Value,
+    after: &Value,
+    now_ms: i64,
+) -> Result<(), WriteError> {
+    let refuse = |why: String| Err(WriteError::Refused(why));
+    let guess = after["guess_minutes"].as_i64();
+    if guess.is_some_and(|minutes| minutes <= 0) {
+        return refuse("a guess is more than no time".into());
+    }
+    let wait = after["waits_on_text"].as_str().unwrap_or_default();
+    let named = "a wait is person:<who>, lane:<who>, ci:<which> or client:<who>";
+    if !wait.is_empty()
+        && before["waits_on_text"] != after["waits_on_text"]
+        && let Some(lacks) = wait_lacks(wait)
+    {
+        return refuse(format!("{lacks}: {named}"));
+    }
+    let state = |node: &Value, of: [&str; 2]| of.iter().any(|s| node["state"] == *s);
+    let taken = before["state"] != after["state"]
+        && state(before, ["queued", "locked"])
+        && state(after, ["locked", "active"]);
+    let moved = before["target_date"] != after["target_date"];
+    // With no date the tables refuse it.
+    let Some(date) = after["target_date"].as_i64() else {
+        return Ok(());
+    };
+    if before.is_null() || !(taken || moved) {
+        return Ok(());
+    }
+    let Some(guess) = guess else {
+        return refuse(format!(
+            "{id} is claimed on a target date only with a guess of the hours it takes"
+        ));
+    };
+    let most = guess.saturating_mul(MINUTE_MS).saturating_add(SLACK_MS);
+    if date.saturating_sub(now_ms) > most
+        && let Some(lacks) = wait_lacks(wait)
+    {
+        return refuse(format!(
+            "the target date of {id} is more than an hour past its guess, so it says what it waits \
+             for, and {lacks}: {named}"
+        ));
+    }
+    Ok(())
 }
 
 impl<'a> WorkApplier<'a> {
@@ -239,8 +315,11 @@ impl Applier for WorkApplier<'_> {
         let held = |body: &Option<String>| body.as_deref().map_or(Ok(Value::Null), parse);
         let (before, after) = (held(&change.before)?, held(&change.after)?);
         self.refuse_names(&before, &after)?;
-        if batch.undoes.is_none() && self.left.is_empty() {
-            self.may(tx, change, &before)?;
+        if batch.undoes.is_none() {
+            if self.left.is_empty() {
+                self.may(tx, change, &before)?;
+            }
+            refuse_unguessed(id, &before, &after, self.now_ms)?;
         }
         if before["state"] == "blocked" && after["state"] != "blocked" {
             let post: String = tx.query_row(
@@ -294,6 +373,9 @@ impl Applier for WorkApplier<'_> {
                         blocker_class = ?3 ->> 'blocker_class',
                         blocker_ref = ?3 ->> 'blocker_ref',
                         follow_up_at = ?3 ->> 'follow_up_at',
+                        guess_minutes = ?3 ->> 'guess_minutes',
+                        waits_on = coalesce(?3 ->> 'waits_on_text', ''),
+                        work_kind = coalesce(?3 ->> 'work_kind', ''),
                         follow_up_post = iif(state = 'blocked' AND ?3 ->> 'state' = 'blocked',
                                              follow_up_post, ''),
                         version = version + 1
@@ -530,6 +612,53 @@ mod tests {
             assert_eq!((record.as_str(), current.as_ref()), ("n", Some(&now)));
             assert_eq!(read(&tx, "n").unwrap().as_ref(), Some(&now));
             assert_eq!(applier.left, []);
+        }
+    }
+
+    /// No verb moves the date of a node that is going yet. One that does is asked as a claim is.
+    #[test]
+    fn a_date_moved_by_any_verb_needs_a_guess_and_its_wait() {
+        let data = tempfile::tempdir().unwrap();
+        let path = data.path().join("work.db");
+        let mut conn = db::open(&path, MIGRATIONS, Durability::Full).unwrap();
+        conn.execute(
+            "INSERT INTO work_nodes(id, title, state, owner, target, target_date, done_check,
+                                    created_at)
+             VALUES ('n', 'a node', 'active', 'sam', 'the menu', 1, 'it is printed', 1)",
+            [],
+        )
+        .unwrap();
+        let day = 24 * 60 * MINUTE_MS;
+        for (date, guess, wait, refused) in [
+            (day, None, "person:noor", Some("a guess of the hours")),
+            (day, Some(60), "", Some("both missing")),
+            (day, Some(60), "person:noor", None),
+            (1, None, "", None),
+        ] {
+            let tx = conn.transaction().unwrap();
+            let before = read(&tx, "n").unwrap().unwrap().body;
+            let mut after = parse(&before).unwrap();
+            after["target_date"] = date.into();
+            after["guess_minutes"] = guess.into();
+            after["waits_on_text"] = wait.into();
+            let change = Change {
+                record_kind: KIND.into(),
+                record: "n".into(),
+                verb: "edit".into(),
+                expect_version: Some(0),
+                before: Some(before),
+                after: Some(after.to_string()),
+            };
+            let batch = Batch {
+                id: BatchId("b".into()),
+                undoes: None,
+            };
+            let done = WorkApplier::new(&AnyName, 0, Given::default()).apply(&tx, &batch, &change);
+            match (refused, &done) {
+                (None, Ok(())) => {}
+                (Some(why), Err(WriteError::Refused(said))) if said.contains(why) => {}
+                _ => panic!("{date}, {guess:?}, {wait:?}: {done:?}"),
+            }
         }
     }
 }
