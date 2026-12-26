@@ -118,7 +118,22 @@ pub(crate) fn connect(
     let before = match secrets.load() {
         Ok(None) => Before::None,
         Ok(Some(k)) => Before::Kept(k),
-        Err(e) => Before::Unreadable(e.to_string()),
+        // With no store to keep a key in, one is not asked for.
+        Err(e) if e.kind() == io::ErrorKind::Unsupported => anyhow::bail!(
+            "{e}. No key was asked for: brain keeps one only in this computer's secret store, and \
+             found none it can use. Turn one on (on Linux a keyring that speaks the Secret \
+             Service, such as GNOME Keyring), and connect again"
+        ),
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => anyhow::bail!(
+            "{e}. No key was asked for: brain keeps one only in this computer's secret store, and \
+             may not use it now. Unlock your keychain or keyring, let brain use it, and connect \
+             again"
+        ),
+        Err(e) if e.kind() == io::ErrorKind::InvalidData => Before::Unreadable(e.to_string()),
+        Err(e) => anyhow::bail!(
+            "{e}. No key was asked for: brain keeps one only in this computer's secret store, and \
+             could not read it now. Connect again once the store works"
+        ),
     };
     writeln!(
         out,

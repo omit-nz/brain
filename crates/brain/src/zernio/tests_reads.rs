@@ -183,10 +183,9 @@ fn a_post_out_after_midnight_with_no_times_of_its_own_is_in_the_week_it_went_out
 #[test]
 fn a_reset_time_of_null_is_an_unknown_time() {
     let quota = r#"{"details":{"quotaExhausted":true,"resetsAt":null}}"#;
-    let p = run(&Fake::default().on("/accounts", 429, quota), &chosen());
     assert_eq!(
-        p.lines,
-        ["Zernio's quota is used up; try again after an unknown time."]
+        super::tests_list::stopped(&Fake::default().on("/accounts", 429, quota)),
+        "Zernio's quota is used up; try again after an unknown time."
     );
 }
 
@@ -394,10 +393,9 @@ fn an_empty_post_id_hides_no_native_post() {
 fn a_reset_time_that_is_empty_or_spaces_is_an_unknown_time() {
     for at in [r#""""#, r#""   ""#] {
         let quota = format!(r#"{{"details":{{"quotaExhausted":true,"resetsAt":{at}}}}}"#);
-        let p = run(&Fake::default().on("/accounts", 429, &quota), &chosen());
         assert_eq!(
-            p.lines,
-            ["Zernio's quota is used up; try again after an unknown time."],
+            super::tests_list::stopped(&Fake::default().on("/accounts", 429, &quota)),
+            "Zernio's quota is used up; try again after an unknown time.",
             "{at}"
         );
     }
