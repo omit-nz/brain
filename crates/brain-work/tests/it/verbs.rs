@@ -25,7 +25,6 @@ const KEPT: Claim = Claim {
     target_date: None,
     done_check: None,
 };
-const WAIT: &str = "the printer proof";
 const HAND: &str = "hand:s1";
 const STATES: [&str; 6] = ["queued", "locked", "active", "blocked", "done", "dropped"];
 
@@ -81,7 +80,7 @@ impl Graph {
 
     fn lock(&mut self, id: &str) -> Written {
         let version = self.version(id);
-        verbs::lock(&mut self.work, me(), NOW, id, version, KEPT, WAIT)
+        verbs::lock(&mut self.work, me(), NOW, id, version, KEPT)
     }
 
     fn release(&mut self, id: &str) -> Written {
@@ -132,7 +131,7 @@ impl Graph {
     /// The node as the tables hold it: every column a verb writes, its wait and its edges.
     fn row(&mut self, id: &str) -> Vec<Option<String>> {
         let columns = "title, tier, state, owner, target, target_date, due, done_check, \
-                       blocker_class, blocker_ref, follow_up_at, follow_up_post, waits_on, \
+                       blocker_class, blocker_ref, follow_up_at, follow_up_post, \
                        (SELECT room || author || since FROM work_clears WHERE node = n.id), \
                        (SELECT group_concat(id, ' ' ORDER BY id) FROM work_edges \
                          WHERE from_node = n.id OR to_node = n.id)";
@@ -288,7 +287,7 @@ fn stale_version_write_is_refused_with_current_row() {
     };
     let c = &mut g.work;
     let stale = [
-        verbs::lock(c, me(), NOW, &id, read, KEPT, WAIT),
+        verbs::lock(c, me(), NOW, &id, read, KEPT),
         verbs::release(c, me(), NOW, &id, read),
         verbs::start(c, me(), NOW, &id, read, KEPT),
         verbs::block(c, me(), NOW, &id, read, on, ASK_AGAIN),
@@ -485,6 +484,10 @@ fn lock_without_a_done_check_is_refused() {
             target: None,
             ..WHOLE
         },
+        Claim {
+            target_date: None,
+            ..WHOLE
+        },
     ] {
         let id = verbs::add(&mut g.work, me(), NOW, "a node", None, None, lacks)
             .unwrap()
@@ -492,104 +495,6 @@ fn lock_without_a_done_check_is_refused() {
         let said = g.refuses(|g| g.lock(&id));
         assert!(said.contains("done check"), "{said}");
         g.refuses(|g| g.start(&id));
-    }
-}
-
-#[test]
-fn lock_with_no_wait_is_refused() {
-    let mut g = graph();
-    let id = g.add("print the menu");
-    let version = g.version(&id);
-    for wait in [""].into_iter().chain(BLANK) {
-        let said = g.refuses(|g| verbs::lock(&mut g.work, me(), NOW, &id, version, KEPT, wait));
-        assert_eq!(
-            said,
-            format!("name what {id} waits for to lock it"),
-            "{wait:?}"
-        );
-    }
-}
-
-/// A node with all a claim takes but a date.
-fn undated(g: &mut Graph) -> String {
-    let claim = Claim {
-        target_date: None,
-        ..WHOLE
-    };
-    verbs::add(&mut g.work, me(), NOW, "print the menu", None, None, claim)
-        .unwrap()
-        .node
-}
-
-#[test]
-fn lock_with_a_wait_and_no_date_is_listed_and_shown_with_it() {
-    let mut g = graph();
-    let id = undated(&mut g);
-    g.lock(&id).unwrap();
-    // A year on, a node with no date is still past none.
-    let later = NOW + 365 * 86_400_000;
-    let listed = open_for(g.conn(), Some("sam"), later).unwrap().nodes;
-    let view = show(g.conn(), &id, later).unwrap().unwrap();
-    assert_eq!(view.target_date, None);
-    for node in [&listed[0], &view.node] {
-        assert_eq!(node.state, "locked");
-        assert_eq!(node.waits_on_text, WAIT);
-        assert!(!node.past_date);
-    }
-}
-
-#[test]
-fn start_from_queued_needs_no_wait_and_no_date() {
-    let mut g = graph();
-    let id = undated(&mut g);
-    g.start(&id).unwrap();
-    assert_eq!(g.state(&id), "active");
-    assert_eq!(g.text(&id, "waits_on").as_deref(), Some(""));
-    assert_eq!(g.text(&id, "target_date"), None);
-}
-
-#[test]
-fn leaving_locked_clears_the_wait_and_undo_brings_it_back() {
-    type Verb = fn(&mut Graph, &str) -> Written;
-    let out: [Verb; 4] = [
-        |g, id| g.release(id),
-        |g, id| g.start(id),
-        |g, id| g.done(id),
-        |g, id| g.drop(id),
-    ];
-    for (i, verb) in out.into_iter().enumerate() {
-        let mut g = graph();
-        let id = g.node_in("locked");
-        // A write that leaves it locked keeps the wait.
-        g.wait(&id).unwrap();
-        assert_eq!(g.text(&id, "waits_on").as_deref(), Some(WAIT), "{i}");
-        let left = verb(&mut g, &id).unwrap();
-        assert_eq!(g.text(&id, "waits_on").as_deref(), Some(""), "{i}");
-        g.undo(&left).unwrap();
-        assert_eq!(g.text(&id, "waits_on").as_deref(), Some(WAIT), "{i}");
-    }
-}
-
-/// A node locked before a wait was asked for has none, and is not stuck for it.
-#[test]
-fn a_node_locked_with_no_wait_still_moves() {
-    type Verb = fn(&mut Graph, &str) -> Written;
-    let verbs: [Verb; 5] = [
-        |g, id| g.wait(id),
-        |g, id| g.start(id),
-        |g, id| g.release(id),
-        |g, id| g.done(id),
-        |g, id| g.drop(id),
-    ];
-    for (i, verb) in verbs.into_iter().enumerate() {
-        let mut g = graph();
-        let id = g.node_in("locked");
-        let bare = "UPDATE work_nodes SET waits_on = '' WHERE id = ?1";
-        g.conn().execute(bare, [&id]).unwrap();
-        let made = verb(&mut g, &id).unwrap();
-        g.undo(&made).unwrap();
-        assert_eq!(g.state(&id), "locked", "{i}");
-        assert_eq!(g.text(&id, "waits_on").as_deref(), Some(""), "{i}");
     }
 }
 
@@ -1208,7 +1113,7 @@ fn a_second_follow_up_post_is_refused() {
 fn done_without_an_owner_is_refused_by_the_database() {
     let mut g = graph();
     let id = g.node_in("done");
-    for missing in ["owner = ' '", "target = ''"] {
+    for missing in ["owner = ' '", "target = ''", "target_date = NULL"] {
         let sql = format!("UPDATE work_nodes SET {missing} WHERE id = ?1");
         let done = g.conn().execute(&sql, [&id]);
         assert!(
@@ -1271,18 +1176,23 @@ fn expecting_a_version_of_a_removed_record_puts_it_back() {
 /// No verb writes these yet, so none may lose them either: not on its way through the states, not
 /// when it is undone, and not when a removed node is put back from the log.
 #[test]
-fn the_guess_and_the_kind_of_work_outlive_every_write() {
-    let kept = |g: &Graph, id: &str| -> (Option<i64>, String) {
-        let sql = "SELECT guess_minutes, work_kind FROM work_nodes WHERE id = ?1";
-        let row = |r: &rusqlite::Row| Ok((r.get(0)?, r.get(1)?));
+fn the_guess_and_the_words_beside_it_outlive_every_write() {
+    let kept = |g: &Graph, id: &str| -> (Option<i64>, String, String) {
+        let sql = "SELECT guess_minutes, waits_on, work_kind FROM work_nodes WHERE id = ?1";
+        let row = |r: &rusqlite::Row| Ok((r.get(0)?, r.get(1)?, r.get(2)?));
         g.conn().query_row(sql, [id], row).unwrap()
     };
     let mut g = graph();
     let id = g.add("a node");
-    assert_eq!(kept(&g, &id), (None, String::new()));
-    let sql = "UPDATE work_nodes SET guess_minutes = 90, work_kind = 'fitting' WHERE id = ?1";
+    assert_eq!(kept(&g, &id), (None, String::new(), String::new()));
+    let sql = "UPDATE work_nodes SET guess_minutes = 90, waits_on = 'the oven maker',
+                      work_kind = 'fitting' WHERE id = ?1";
     g.conn().execute(sql, [&id]).unwrap();
-    let whole = (Some(90), "fitting".to_string());
+    let whole = (
+        Some(90),
+        "the oven maker".to_string(),
+        "fitting".to_string(),
+    );
     let on = g.add("another node");
     let steps: [fn(&mut Graph, &str, &str) -> Written; 9] = [
         |g, id, _| g.lock(id),
@@ -1388,11 +1298,6 @@ fn what_a_verb_stores_is_trimmed() {
         g.text(&id, "blocker_ref").as_deref(),
         Some("no key to the oven")
     );
-    let other = g.add("order the flour");
-    let version = g.version(&other);
-    let wait = "  the printer proof\n";
-    verbs::lock(&mut g.work, me(), NOW, &other, version, KEPT, wait).unwrap();
-    assert_eq!(g.text(&other, "waits_on").as_deref(), Some(WAIT));
 }
 
 /// Text that is there and says nothing. The tables' own checks do not know the last for a space.
@@ -1423,8 +1328,7 @@ fn a_blank_owner_or_target_claims_nothing() {
                 ..KEPT
             },
         ] {
-            let said =
-                g.refuses(|g| verbs::lock(&mut g.work, me(), NOW, &id, version, claim, WAIT));
+            let said = g.refuses(|g| verbs::lock(&mut g.work, me(), NOW, &id, version, claim));
             assert!(said.contains("an owner, a target"), "{blank:?}: {said}");
         }
     }
@@ -1496,7 +1400,7 @@ fn undo_restores_node_and_removes_its_move() {
                 owner: Some("noor"),
                 ..KEPT
             };
-            verbs::lock(&mut g.work, me(), NOW, id, version, claim, WAIT)
+            verbs::lock(&mut g.work, me(), NOW, id, version, claim)
         }),
         ("locked", |g, id| g.release(id)),
         ("queued", |g, id| g.start(id)),
@@ -1749,15 +1653,15 @@ fn an_owner_with_a_control_character_is_refused_wherever_it_is_claimed() {
             ..Claim::default()
         };
         g.refuses(|g| verbs::add(&mut g.work, me(), NOW, "a node", None, None, claim));
-        g.refuses(|g| verbs::lock(&mut g.work, me(), NOW, &id, version, claim, WAIT));
+        g.refuses(|g| verbs::lock(&mut g.work, me(), NOW, &id, version, claim));
         g.refuses(|g| verbs::start(&mut g.work, me(), NOW, &id, version, claim));
     }
     // White space at its ends is trimmed, as it is of every word.
     let claim = Claim {
         owner: Some("sam\n"),
-        ..KEPT
+        ..Claim::default()
     };
-    verbs::lock(&mut g.work, me(), NOW, &id, version, claim, WAIT).unwrap();
+    verbs::lock(&mut g.work, me(), NOW, &id, version, claim).unwrap();
 }
 
 #[test]
@@ -1774,24 +1678,4 @@ fn a_reason_with_a_control_character_is_refused() {
         }
     }
     g.block(&id, "tooling_ci", "no oven\n").unwrap();
-}
-
-/// A lock from before a wait was asked holds none, and an undo may put it back so.
-#[test]
-fn undo_puts_back_a_lock_that_named_no_wait() {
-    let mut g = graph();
-    let id = g.add("print the menu");
-    g.work
-        .conn()
-        .execute(
-            "UPDATE work_nodes SET state = 'locked', owner = 'sam', target = 'the menu',
-                    done_check = 'it is printed' WHERE id = ?1",
-            [&id],
-        )
-        .unwrap();
-    let version = g.version(&id);
-    let released = verbs::release(&mut g.work, me(), NOW, &id, version).unwrap();
-    verbs::undo(&mut g.work, me(), NOW, &released.batch).unwrap();
-    assert_eq!(g.state(&id), "locked");
-    assert_eq!(g.text(&id, "waits_on").as_deref(), Some(""));
 }

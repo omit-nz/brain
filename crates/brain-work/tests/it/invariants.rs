@@ -126,40 +126,12 @@ fn locked_without_owner_is_refused_by_the_database() {
     );
     assert!(is_check(&bare), "{bare:?}");
     g.plant("n", "queued");
-    for missing in ["owner = ''", "target = ''"] {
+    for missing in ["owner = ''", "target = ''", "target_date = NULL"] {
         for state in ["locked", "active"] {
             g.refused("n", &format!("state = '{state}', {missing}"));
         }
     }
     assert_eq!(g.set("n", "state = 'locked'").unwrap(), 1);
-}
-
-#[test]
-fn a_claim_needs_no_date_at_the_database() {
-    let mut g = graph();
-    for state in ["locked", "active", "blocked", "done"] {
-        g.plant(state, state);
-        assert_eq!(g.set(state, "target_date = NULL").unwrap(), 1, "{state}");
-    }
-    let open = open_for(g.conn(), Some("sam"), i64::MAX).unwrap().nodes;
-    assert_eq!(open.len(), 3);
-    assert!(open.iter().all(|n| !n.past_date), "{open:?}");
-}
-
-#[test]
-fn a_blank_wait_or_one_on_a_node_not_locked_is_refused() {
-    let mut g = graph();
-    g.plant("locked", "locked");
-    for blank in BLANK {
-        g.refused("locked", &format!("waits_on = {blank}"));
-    }
-    g.set("locked", "waits_on = 'the printer proof'").unwrap();
-    assert_eq!(g.open(Some("sam"))[0].waits_on_text, "the printer proof");
-    assert_eq!(g.view("locked").node.waits_on_text, "the printer proof");
-    for state in ["queued", "active", "blocked", "done", "dropped"] {
-        g.plant(state, state);
-        g.refused(state, "waits_on = 'the printer proof'");
-    }
 }
 
 #[test]
@@ -728,7 +700,7 @@ fn open_and_show_say_who_an_armed_node_waits_on() {
 }
 
 #[test]
-fn open_marks_a_node_past_a_date() {
+fn open_marks_a_node_past_its_target_date() {
     let mut g = graph();
     for (id, date) in [
         ("a", (NOW - 1).to_string()),
@@ -738,15 +710,12 @@ fn open_marks_a_node_past_a_date() {
         g.plant(id, "queued");
         g.set(id, &format!("target_date = {date}")).unwrap();
     }
-    // A promise past its due date is past a date with no target date at all.
-    g.plant("d", "queued");
-    g.set("d", &format!("due = {}", NOW - 1)).unwrap();
     let past: Vec<bool> = g
         .open(Some("sam"))
         .into_iter()
         .map(|n| n.past_date)
         .collect();
-    assert_eq!(past, [true, false, false, true]);
+    assert_eq!(past, [true, false, false]);
 }
 
 #[test]
@@ -835,8 +804,7 @@ fn told(conn: &Connection, columns: &[(&str, String)]) -> Vec<Vec<Value>> {
 }
 
 /// Whether what `fixture` was told is still as it was once this crate's steps and `later` have
-/// run, but for words on a wait of a node not locked, which go. A column `later` adds was told
-/// nothing.
+/// run. A column `later` adds was told nothing.
 fn keeps_what_it_was_told(fixture: &Path, later: &[&str]) -> bool {
     let data = TempDir::new().unwrap();
     let path = data.path().join(FILE);
@@ -844,10 +812,7 @@ fn keeps_what_it_was_told(fixture: &Path, later: &[&str]) -> bool {
     conn.execute_batch(&fs::read_to_string(fixture).unwrap())
         .unwrap();
     let columns = columns(&conn);
-    conn.execute_batch("BEGIN; UPDATE work_nodes SET waits_on = '' WHERE state <> 'locked';")
-        .unwrap();
     let before = told(&conn, &columns);
-    conn.execute_batch("ROLLBACK").unwrap();
     drop(conn);
     let conn = db::open(&path, &[MIGRATIONS, later].concat(), Durability::Full).unwrap();
     told(&conn, &columns) == before
@@ -873,116 +838,6 @@ fn every_work_schema_upgrades_with_what_it_was_told() {
     // The check goes red when a migration loses what was told.
     let loses = "UPDATE work_nodes SET title = 'lost';";
     assert!(!keeps_what_it_was_told(&fixtures[0], &[adds, loses]));
-}
-
-/// How many of `MIGRATIONS` a graph had run before a claim stopped needing a date: the steps up
-/// to `0004_late.sql`.
-const DATED: usize = 5;
-
-/// A graph in use as those steps leave it, with a row in every table and each claimed state dated.
-const IN_USE: &str = "
-    INSERT INTO work_pools VALUES ('p', 'reviewers', 'human', 3);
-    INSERT INTO work_nodes(id, title, state, pool, owner, target, target_date, due, done_check,
-                           extensions, guess_minutes, work_kind, version, created_at)
-    VALUES ('oven', 'which oven', 'locked', 'p', 'noor', 'the new oven', 10, 20, 'an answer',
-            '{\"page\":2}', 90, 'decision', 3, 1),
-           ('flour', 'order the flour', 'done', NULL, 'sam', 'the pantry', 11, NULL, 'it is in',
-            '{}', NULL, '', 2, 2);
-    UPDATE work_nodes SET waits_on = 'the oven maker' WHERE id = 'oven';
-    INSERT INTO work_nodes(id, title, created_at) VALUES ('new', 'a queued one', 4);
-    INSERT INTO work_nodes(id, title, state, owner, target, target_date, done_check, created_at)
-    VALUES ('going', 'an active one', 'active', 'sam', 'the oven', 13, 'it is hot', 5),
-           ('gone', 'a dropped one', 'dropped', '', '', NULL, '', 6);
-    INSERT INTO work_nodes(id, title, state, owner, target, target_date, done_check,
-                           blocker_class, blocker_ref, follow_up_at, follow_up_post,
-                           follow_up_room, follow_up_vault, adapter_kind, adapter_ref, version,
-                           created_at)
-    VALUES ('menu', 'print the menu', 'blocked', 'sam', 'the bakery menu', 12, 'it is printed',
-            'owner_decision', 'oven', 30, 'held', 'bakery', 'vault', 'shop', '17', 4, 3);
-    INSERT INTO work_edges VALUES ('e1', 'oven', 'menu', 'blocks'),
-                                  ('e2', 'flour', 'menu', 'serves');
-    INSERT INTO batches(id, seq, writer_kind, writer, at, label)
-    VALUES ('b1', 1, 'person', '', 1, 'done');
-    INSERT INTO changes(batch, record_kind, record, verb, before, after)
-    VALUES ('b1', 'work', 'flour', 'done', '{}', '{}');
-    INSERT INTO work_moves(id, node, from_state, to_state, at, evidence, batch)
-    VALUES ('m1', 'flour', 'locked', 'done', 5, 'hand:s1', 'b1'),
-           ('m2', 'menu', 'active', 'blocked', 6, '', 'b1');
-    INSERT INTO work_clears VALUES ('oven', 'bakery', 'noor', 7);
-    INSERT INTO work_wakes(id, node, blocker, kind, room, vault, at, passed, batch)
-    VALUES ('w1', 'menu', 'oven', 'late', 'bakery', 'vault', 8, 10, NULL),
-           ('w2', 'menu', 'flour', 'done', 'bakery', 'vault', 9, NULL, 'b1');
-    INSERT INTO work_late_posts VALUES ('lp', 'bakery', 'vault', 8, NULL);
-    INSERT INTO work_late VALUES ('menu', 12, 'lp');
-";
-
-fn strings(conn: &Connection, sql: &str) -> Vec<String> {
-    conn.prepare(sql)
-        .unwrap()
-        .query_map([], |r| r.get(0))
-        .unwrap()
-        .map(Result::unwrap)
-        .collect()
-}
-
-/// Each column of each table as it is declared, and each index.
-fn declared(conn: &Connection) -> (Vec<String>, Vec<String>) {
-    let columns = "SELECT t.name || ' ' || c.cid || ' ' || c.name || ' ' || c.type || ' '
-                          || c.\"notnull\" || ' ' || ifnull(c.dflt_value, '') || ' ' || c.pk
-                     FROM sqlite_master t, pragma_table_info(t.name) c
-                    WHERE t.type = 'table' ORDER BY t.name, c.cid";
-    let indexes = "SELECT name || ' ' || ifnull(sql, '') FROM sqlite_master
-                    WHERE type = 'index' ORDER BY name";
-    (strings(conn, columns), strings(conn, indexes))
-}
-
-/// A graph in a data folder, made by the steps before the last and then given `rows`.
-fn dated(rows: &str) -> (TempDir, PathBuf) {
-    let data = TempDir::new().unwrap();
-    let path = data.path().join(FILE);
-    let conn = db::open(&path, &MIGRATIONS[..DATED], Durability::Full).unwrap();
-    conn.execute_batch(rows).unwrap();
-    (data, path)
-}
-
-/// The nodes' table is made again on a graph that is in use: nothing of it may go.
-#[test]
-fn a_graph_in_use_loses_nothing_as_its_nodes_table_is_made_again() {
-    let (data, path) = dated(IN_USE);
-    let conn = Connection::open(&path).unwrap();
-    let names = columns(&conn);
-    let before = (told(&conn, &names), declared(&conn));
-    drop(conn);
-    Work::make_in(data.path(), jiff::Timestamp::UNIX_EPOCH).unwrap();
-    let work = crate::open(data.path()).unwrap();
-    let conn = work.conn();
-    assert_eq!(columns(conn), names);
-    assert_eq!((told(conn, &names), declared(conn)), before);
-    assert_eq!(
-        strings(conn, "SELECT \"table\" FROM pragma_foreign_key_check"),
-        Vec::<String>::new()
-    );
-    // The step ran: a claim needs no date now.
-    let undated = conn.execute("UPDATE work_nodes SET target_date = NULL", []);
-    assert_eq!(undated.unwrap(), 6);
-    // And what points at a node still holds it.
-    let gone = conn.execute("DELETE FROM work_nodes WHERE id = 'menu'", []);
-    assert!(broke(&gone, ffi::SQLITE_CONSTRAINT_FOREIGNKEY), "{gone:?}");
-}
-
-/// No verb wrote words on a node that is not locked, so a hand did: they go, and the graph opens.
-#[test]
-fn words_on_a_node_not_locked_are_cleared_as_the_graph_upgrades() {
-    let (data, _) = dated(
-        "INSERT INTO work_nodes(id, title, waits_on, created_at)
-         VALUES ('n', 'a node', 'the oven maker', 1)",
-    );
-    Work::make_in(data.path(), jiff::Timestamp::UNIX_EPOCH).unwrap();
-    let work = crate::open(data.path()).unwrap();
-    let sql = "SELECT waits_on FROM work_nodes
-                UNION ALL
-               SELECT name FROM sqlite_master WHERE name = 'work_nodes_kept'";
-    assert_eq!(strings(work.conn(), sql), [""]);
 }
 
 /// What a file holds, by name: the text each table and index was made with.

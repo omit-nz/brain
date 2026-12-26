@@ -69,7 +69,7 @@ impl Graph {
             target_date: Some(date),
             ..Claim::default()
         };
-        verbs::lock(&mut self.work, me(), NOW, id, v, claim, "the oven maker").unwrap();
+        verbs::lock(&mut self.work, me(), NOW, id, v, claim).unwrap();
         verbs::release(&mut self.work, me(), NOW, id, v + 1).unwrap();
     }
 
@@ -490,7 +490,7 @@ fn a_post_owed_to_an_owner_stays_theirs_until_the_node_is_anothers() {
         owner: Some("noor"),
         ..Claim::default()
     };
-    verbs::lock(&mut g.work, me(), NOW, &one, v, claim, "the proof").unwrap();
+    verbs::lock(&mut g.work, me(), NOW, &one, v, claim).unwrap();
     look(&mut g.work, ROOM, Some(&RING), &[], TARGET + 3).unwrap();
     let rooms: Vec<String> = owed(&g.work).unwrap().into_iter().map(|o| o.room).collect();
     assert_eq!(rooms, [ROOM]);
@@ -515,44 +515,4 @@ fn an_owners_post_never_made_is_forgotten_as_the_named_room_takes_it_over() {
     look(&mut g.work, ROOM, Some(&RING), &[], TARGET + 1 + HOUR).unwrap();
     let rooms: Vec<String> = owed(&g.work).unwrap().into_iter().map(|o| o.room).collect();
     assert_eq!(rooms, [ROOM]);
-}
-
-#[test]
-fn what_an_owed_post_carries_to_the_named_room_is_asked_about_again() {
-    let mut g = graph();
-    let dropped = g.add("sam", Some(TARGET), None);
-    let listed = g.add("Zorblat", Some(TARGET), None);
-    look(&mut g.work, ROOM, Some(&RING), &[], TARGET + 1).unwrap();
-    let batch = g.drop_it(&dropped).batch;
-    g.work = Work::open_in(g.data.path(), Box::new(List)).unwrap();
-    let refused = look(&mut g.work, ROOM, None, &[], TARGET + 2).unwrap();
-    assert_eq!(refused, [(listed, "refused: names a client".to_string())]);
-    assert_eq!(owed(&g.work).unwrap(), []);
-    verbs::undo(&mut g.work, me(), NOW, &batch).unwrap();
-    look(&mut g.work, ROOM, None, &[], TARGET + 3).unwrap();
-    let again = g.unposted(TARGET + 3);
-    assert_eq!(again.len(), 1);
-    assert_eq!(again[0].nodes.len(), 1);
-    assert_eq!(again[0].nodes[0].node, dropped);
-}
-
-#[test]
-fn the_named_rooms_owed_post_keeps_its_id_while_only_owners_are_rung() {
-    let mut g = graph();
-    g.add(" ", Some(TARGET), None);
-    look(&mut g.work, ROOM, Some(&RING), &[], TARGET + 1).unwrap();
-    let first = owed(&g.work).unwrap().remove(0);
-    g.add("sam", Some(TARGET + 1), None);
-    look(&mut g.work, ROOM, Some(&RING), &[], TARGET + 2).unwrap();
-    let now = owed(&g.work).unwrap();
-    assert_eq!(now.len(), 2);
-    assert!(now.contains(&first));
-}
-
-#[test]
-fn an_owners_room_that_is_now_the_named_one_is_not_told_twice() {
-    let mut g = graph();
-    let one = g.add("sam", Some(TARGET), None);
-    assert_eq!(rung(&mut g, TARGET + 1), [post("lane-sam", &[&one])]);
-    assert_eq!(told(&mut g, "lane-sam", Some(&RING), TARGET + 1 + HOUR), []);
 }
