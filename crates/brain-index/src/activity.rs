@@ -794,9 +794,9 @@ mod tests {
     }
 
     /// Every namespace of `brain.db`: its steps after those that what a fold brings in already
-    /// went through, and what a fold runs of them. The hours' and the work graph's steps are
+    /// went through, and what a fold runs of them. The hours', money's and the work graph's steps are
     /// read from their files: their crates are built on this one.
-    fn namespaces() -> [(Steps, &'static [&'static str]); 5] {
+    fn namespaces() -> [(Steps, &'static [&'static str]); 6] {
         let after = |m: &db::Migrations, carried: usize| -> Steps {
             let owned = |(n, sql): &(&str, &str)| (n.to_string(), sql.to_string());
             m.steps[carried..].iter().map(owned).collect()
@@ -820,6 +820,7 @@ mod tests {
             (after(crate::sessions::BRAIN_SESSIONS_MIGRATIONS, 1), &[]),
             (after(BRAIN_ACTIVITY_MIGRATIONS, 1), FILLS),
             (hours, &[]),
+            (folder("../brain-money/migrations/brain_money"), &[]),
             (folder("../brain-work/migrations/brain_work"), &[]),
         ]
     }

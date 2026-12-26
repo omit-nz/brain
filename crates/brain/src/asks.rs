@@ -47,6 +47,13 @@ pub fn first_line(body: &str) -> Option<&str> {
 /// sender) and is split on `,`, `&` and " and ". What a bracket holds is an aside, and names
 /// nobody. The person's own name, `me`, is never one.
 pub fn addressees(body: &str, me: &str) -> Vec<String> {
+    // The person is not a session that can be gone: asks for them travel through `due`.
+    let me = name(me);
+    distinct(parts(body).iter().map(|p| named(p)), &me)
+}
+
+/// The address's parts, lowercased, as written.
+fn parts(body: &str) -> Vec<String> {
     let Some(rest) = first_line(body).and_then(|l| {
         l.get(..4)
             .filter(|f| f.eq_ignore_ascii_case("for "))
@@ -75,27 +82,67 @@ pub fn addressees(body: &str, me: &str) -> Vec<String> {
         .flatten()
         .min()
         .unwrap_or(rest.len());
-    let mut names: Vec<String> = Vec::new();
-    // The person is not a session that can be gone: asks for them travel through `due`.
-    let me = name(me);
-    let parts = rest[..end].split([',', '&']).flat_map(|p| p.split(" and "));
-    // An aside before a name leaves its bracket there, with or without a "the" before it, which
-    // is not where the name is cut.
-    let opening = |c: char| c.is_whitespace() || "([".contains(c);
-    let named = |p: &str| {
-        let p = p.trim_start_matches(opening);
-        name(
-            p.strip_prefix("the ")
-                .unwrap_or(p)
-                .trim_start_matches(opening),
-        )
-    };
-    for n in parts.map(named) {
-        if !n.is_empty() && n != me && !names.contains(&n) {
-            names.push(n);
+    rest[..end]
+        .split([',', '&'])
+        .flat_map(|p| p.split(" and "))
+        .map(str::to_string)
+        .collect()
+}
+
+// An aside before a name leaves its bracket there, with or without a "the" before it, which
+// is not where the name is cut.
+fn opening(c: char) -> bool {
+    c.is_whitespace() || "([".contains(c)
+}
+
+fn unarticled(part: &str) -> &str {
+    let p = part.trim_start_matches(opening);
+    p.strip_prefix("the ")
+        .unwrap_or(p)
+        .trim_start_matches(opening)
+}
+
+fn named(part: &str) -> String {
+    name(unarticled(part))
+}
+
+fn distinct(names: impl Iterator<Item = String>, me: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for n in names {
+        if !n.is_empty() && n != me && !out.contains(&n) {
+            out.push(n);
         }
     }
-    names
+    out
+}
+
+/// A body's address split at its first "cc" or "copy to": who it is to, and who is copied.
+pub fn address(body: &str) -> (Vec<String>, Vec<String>) {
+    // What follows a part's copy marker, read before the part is made a name: "lane" after one is
+    // the reader of that name, not a trailing word.
+    fn copied(part: &str) -> Option<&str> {
+        fn word<'a>(p: &'a str, w: &str) -> Option<&'a str> {
+            p.strip_prefix(w)
+                .filter(|rest| {
+                    rest.chars()
+                        .next()
+                        .is_none_or(|c| !c.is_alphanumeric() && c != '-')
+                })
+                .map(trimmed)
+        }
+        let p = trimmed(unarticled(part));
+        word(p, "cc").or_else(|| word(p, "copy").and_then(|rest| word(rest, "to")))
+    }
+    let parts = parts(body);
+    let at = parts
+        .iter()
+        .position(|p| copied(p).is_some())
+        .unwrap_or(parts.len());
+    let (to, cc) = parts.split_at(at);
+    (
+        distinct(to.iter().map(|p| named(p)), ""),
+        distinct(cc.iter().map(|p| named(copied(p).unwrap_or(p))), ""),
+    )
 }
 
 /// How long since its last read a reader still counts as there.
@@ -163,6 +210,11 @@ impl Readers {
         }
         let rooms = room::room_names(vault)?;
         Ok(Readers { stamps, rooms })
+    }
+
+    /// Whether `name` has read a room or has a lane room of its own.
+    pub fn knows(&self, data: &Path, name: &str) -> bool {
+        self.rooms.contains(&room::lane_room(&self::name(name))) || !self.of(data, name).is_empty()
     }
 
     /// The rooms `name` reads, the most recently read first. A reader that left only its lock is
@@ -621,6 +673,70 @@ mod tests {
     fn authors_normalise_the_same() {
         assert_eq!(name("bo [c4e2a9]"), name("The BO"));
         assert_eq!(name("ana"), "ana");
+    }
+
+    #[test]
+    fn a_name_is_known_by_its_lane_room_or_a_room_it_read() {
+        let (dir, data) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let vault = Vault::open(dir.path()).unwrap();
+        create_dir_private(&vault.root.join("rooms/lane-kiln-desk")).unwrap();
+        create_dir_private(&data.path().join(room::READERS)).unwrap();
+        write_atomic(
+            data.path(),
+            &room::reader_file("squads", "carol", "read"),
+            b"2026-11-26T08:00:00Z\nsquads\ncarol",
+            Privacy::Private,
+        )
+        .unwrap();
+        let readers = Readers::load(&vault, data.path()).unwrap();
+        for known in ["kiln desk", "carol"] {
+            assert!(readers.knows(data.path(), known), "{known}");
+        }
+        assert!(!readers.knows(data.path(), "now"));
+    }
+
+    #[test]
+    fn address_splits_off_cc() {
+        let body = "For ana, cc the bo, carol: x";
+        assert_eq!(
+            address(body),
+            (vec!["ana".into()], vec!["bo".into(), "carol".into()])
+        );
+        assert_eq!(addressees(body, ""), ["ana", "cc the bo", "carol"]);
+        assert_eq!(address("For ana, copy to bo: x").1, ["bo"]);
+        assert_eq!(address("For ana, cc bo, cc carol: x").1, ["bo", "carol"]);
+        assert_eq!(
+            address("For ana, copy to, bo: x"),
+            (vec!["ana".into()], vec!["bo".into()])
+        );
+        assert_eq!(address("For ana and cc: x").1, Vec::<String>::new());
+        assert_eq!(
+            address("For ana, cc, bo: x"),
+            (vec!["ana".into()], vec!["bo".into()])
+        );
+        // A reader named "lane" is not the " lane" a name may trail.
+        for body in [
+            "For ana, cc lane: x",
+            "For ana, copy to lane: x",
+            "For ana, cc the lane: x",
+            "For ana, copy to the lane: x",
+            "For ana, cc  lane: x",
+            "For ana, cc the  lane: x",
+            "For ana, cc  the lane: x",
+            "For ana, copy  to  lane: x",
+        ] {
+            assert_eq!(
+                address(body),
+                (vec!["ana".into()], vec!["lane".into()]),
+                "{body}"
+            );
+        }
+        // "cc" is a name like any other until it marks a copy.
+        assert_eq!(name("the CC lane"), "cc");
+        assert_eq!(name("copy to lane"), "copy to");
+        assert_eq!(address("For copy desk: x").0, ["copy desk"]);
+        assert_eq!(address("For cc-desk: x").0, ["cc-desk"]);
+        assert_eq!(address("hello"), (Vec::new(), Vec::new()));
     }
 
     #[test]

@@ -26,6 +26,7 @@ mod mcp;
 mod meetings;
 mod memory_trim;
 mod misses;
+mod money;
 mod offer;
 mod people_cli;
 mod post_write;
@@ -39,6 +40,9 @@ mod scheduled;
 mod service;
 mod sessions;
 mod setup;
+// The windows in the tests are shell scripts.
+#[cfg(unix)]
+mod setup_window;
 mod share;
 mod slips;
 mod tls;
@@ -108,6 +112,8 @@ pub(crate) fn confined(program: &Path, user: &Path) -> std::process::Command {
         .env("BRAIN_LAUNCHCTL", user.join("no-launchctl"))
         // No test opens an app of whoever runs it.
         .env("BRAIN_OPEN", user.join("no-open"))
+        // Nor a real window: a test that asks names its stand-in.
+        .env("BRAIN_TEST_DIALOG", "")
         // Nor the `agy` of whoever runs them.
         .env("BRAIN_AGY", user.join("no-agy"))
         // Nor ask a browser of whoever runs them for its address.

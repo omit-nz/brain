@@ -3,7 +3,7 @@
 a cases file, and runs the search gate on that copy, so the new case's result shows end to end.
 
     scripts/miss-e2e.py --cases <cases.jsonl> --query <q> --source <note path in the vault>
-        [--expected <e>] [--truth <t>] [--vault <dir>] [--data <dir>] [--binary <path>]
+        --vault <dir> [--expected <e>] [--truth <t>] [--data <dir>] [--binary <path>]
 
 The throwaway brain is the search gate's own (`home()` in eval-search.py): a copy of the vault and
 a backup of the installed index. Besides `target/` when it builds brain, nothing outside its
@@ -35,7 +35,7 @@ def main():
         args.add_argument(name, required=True)
     args.add_argument("--expected", default="what the search missed")
     args.add_argument("--truth", default="see the source")
-    args.add_argument("--vault", type=pathlib.Path, default=gate.HOME / "omit-brain")
+    args.add_argument("--vault", type=pathlib.Path, required=True)
     args.add_argument("--data", type=pathlib.Path, default=gate.DATA)
     args.add_argument("--binary")
     args = args.parse_args()

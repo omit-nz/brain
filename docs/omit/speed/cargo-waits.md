@@ -2,7 +2,7 @@
 
 **Incremental dev builds are off, as on main.** This branch had turned them on and that is reverted, because their state costs disk in each worktree. So the report claims no faster clippy or test build after an edit.
 
-The Linux build times are from 2026-12-25, on the branch as it is now: 4 cores, Rust 1.99.1. The test times are from 2026-12-23, on another Linux machine and an earlier state of the branch. The Mac was measured on 2026-12-24; see "On the Mac".
+The Linux build times are from 2026-12-25, on the branch before it took in main on 2026-12-26: 4 cores, Rust 1.99.1. The test times are from 2026-12-23, on another Linux machine and an earlier state of the branch. The Mac was measured on 2026-12-24; see "On the Mac".
 
 ## Result
 
@@ -67,9 +67,9 @@ A 15 core MacBook with sccache, one heavy slot for each step, other sessions run
 
 ## Checks run
 
-On the branch as it is now, on Linux: the repo rules, the model tests of the `brain` crate, `scripts/test.test.sh`, clippy with warnings refused for the workspace, with and without `team-sync`, and for wasm32 the clippy and release build of `brain-usage`. The pull request has the counts.
+On the branch before it took in main on 2026-12-26, on Linux: the repo rules, the model tests of the `brain` crate, `scripts/test.test.sh`, clippy with warnings refused for the workspace, with and without `team-sync`, and for wasm32 the clippy and release build of `brain-usage`. The pull request has the counts, and says what ran again after that merge.
 
-Not run on it: the whole suite, the screen tests on a desktop, and anything on macOS or Windows. CI runs those once the pull request is no longer a draft. The whole suite last passed on 2026-12-23, on an earlier state: 3,474 tests, and 1,836 for `brain` with `team-sync`.
+Not run by hand, before that merge or after it: the whole suite, the screen tests on a desktop, and anything on macOS or Windows. CI runs the first two on Linux while the pull request is a draft, and macOS and Windows once it is not. The whole suite last passed on 2026-12-23, on an earlier state: 3,474 tests, and 1,836 for `brain` with `team-sync`.
 
 The normal dependencies of the shipped `brain` differ by one feature: `limits` of `rusqlite`, which adds calls that brain does not make.
 

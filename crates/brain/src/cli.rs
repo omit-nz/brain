@@ -39,6 +39,7 @@ use crate::mcp;
 use crate::meetings;
 use crate::memory_trim;
 use crate::misses;
+use crate::money_cmd;
 use crate::offer;
 use crate::open;
 use crate::out::terminal;
@@ -51,6 +52,7 @@ use crate::share;
 use crate::slips;
 use crate::usage;
 use crate::work_cmd;
+use crate::zernio;
 
 #[derive(Parser)]
 #[command(
@@ -182,6 +184,12 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Money from your bank's CSV exports, kept on this computer: turn it on, import, remove.
+    #[command(hide = true)]
+    Money {
+        #[command(subcommand)]
+        action: MoneyAction,
+    },
     /// What brain counts about its own use, and whether the day's counts go to omit.
     Usage {
         #[command(subcommand)]
@@ -194,6 +202,14 @@ enum Command {
         args: SetupArgs,
         #[command(subcommand)]
         action: Option<SetupAction>,
+    },
+    /// The setup window of Claude Desktop's extension, in a process of its own, which chooses
+    /// the name and folder it shows: the setup tool starts it, the extension's copy with
+    /// `--installer`.
+    #[command(hide = true)]
+    SetupWindow {
+        #[arg(long)]
+        installer: bool,
     },
     /// Serve brain to an AI tool over MCP on stdin and stdout.
     Mcp {
@@ -262,6 +278,11 @@ enum Command {
     },
     /// Print a note, by its id, its path in the vault, or its title.
     Show { target: String },
+    /// Read a service you use on your own account, such as Zernio for your social posts.
+    Feed {
+        #[command(subcommand)]
+        from: FeedFrom,
+    },
     /// Copy another brain's notes into this vault.
     Import {
         #[command(subcommand)]
@@ -332,6 +353,28 @@ struct SearchArgs {
     /// Include room posts in search results.
     #[arg(long)]
     rooms: bool,
+}
+
+#[derive(Subcommand)]
+enum FeedFrom {
+    /// Your Zernio account: which posts went out and how they did. Read only.
+    Zernio {
+        #[command(subcommand)]
+        action: ZernioAction,
+    },
+}
+
+#[derive(Subcommand)]
+enum ZernioAction {
+    /// Paste your Zernio key (read from standard input, never an argument), check it, and tick
+    /// which accounts brain reads. Again, it replaces the key and the choice.
+    Connect,
+    /// Write a week's posts and their numbers into a note under feeds/zernio/.
+    Pull {
+        /// A day in the week to read, as 2026-12-14: the last whole week unless given.
+        #[arg(long)]
+        week: Option<jiff::civil::Date>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -501,7 +544,23 @@ enum RoomAction {
         /// with a missing or unknown kind is an ask. With none given, every post is heard.
         #[arg(long, value_enum)]
         kind: Vec<room::Kind>,
+        /// Wake only for a post that needs the reader: hold posts until one for it has waited this
+        /// long, so those that arrive together come as one wake.
+        #[arg(long, value_name = "SECONDS", value_parser = clap::value_parser!(u32).range(1..=3600))]
+        batch: Option<u32>,
+        /// With `--batch`, whose `red` posts go through at once; give it again for more. With none
+        /// given, anyone's do.
+        #[arg(long = "red-from", value_name = "NAME", requires = "batch", value_parser = sender)]
+        red_from: Vec<String>,
     },
+}
+
+/// A sender's name, refused when nothing of it is left once read as names are compared.
+fn sender(raw: &str) -> Result<String, String> {
+    match crate::asks::name(raw).as_str() {
+        "" | "the" => Err("it names nobody".to_string()),
+        _ => Ok(raw.to_string()),
+    }
 }
 
 #[derive(Subcommand)]
@@ -540,6 +599,66 @@ enum HoursAction {
     Off,
     /// Count hours now from the capture's file the config names; the daemon does this hourly.
     Bridge,
+}
+
+#[derive(Subcommand)]
+enum MoneyAction {
+    /// Ask, in a window, whether to keep money records.
+    On,
+    /// Stop importing; your assistant reads no totals; what was imported stays until removed.
+    Off,
+    /// Read one bank CSV export; name its columns the first time brain meets its layout.
+    Import(Box<MoneyImport>),
+    /// Whether your AI assistant may read money's totals, asked in a window of its own.
+    Assistant {
+        #[arg(value_enum)]
+        state: Switch,
+    },
+    /// Remove records, here and from brain's daily copies.
+    Remove {
+        #[arg(long)]
+        account: Option<String>,
+        #[arg(long)]
+        all: bool,
+    },
+}
+
+#[derive(clap::Args)]
+struct MoneyImport {
+    file: PathBuf,
+    /// The label these records go under, as everyday: never the account number. Every import
+    /// names it, and a layout is mapped once for each account.
+    #[arg(long)]
+    account: String,
+    /// The date's column, by its header.
+    #[arg(long)]
+    date: Option<String>,
+    /// d/m/y, d/m/yy, d-m-y, y-m-d or y/m/d.
+    #[arg(long)]
+    date_format: Option<String>,
+    /// The signed amount's column, money in positive.
+    #[arg(long)]
+    amount: Option<String>,
+    /// The amount's column prints spending positive, as a card export does.
+    #[arg(long)]
+    spend_positive: bool,
+    /// The debit's column, in place of --amount, with --credit.
+    #[arg(long)]
+    debit: Option<String>,
+    #[arg(long)]
+    credit: Option<String>,
+    /// The description's column, by its header: given again for each further one.
+    #[arg(long)]
+    description: Vec<String>,
+    /// The column of the bank's own transaction id, where the export has one.
+    #[arg(long)]
+    id: Option<String>,
+    /// The ISO 4217 code of the file's amounts, as NZD.
+    #[arg(long)]
+    currency: Option<String>,
+    /// The column and the word by which the bank marks a row pending, as Status=Pending.
+    #[arg(long)]
+    pending: Option<String>,
 }
 
 #[derive(Subcommand)]
@@ -841,6 +960,13 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
     let asking = asking.as_deref();
     match cli.command {
         Command::Init { me, vault } => init(dirs, me, vault),
+        Command::SetupWindow { installer } => {
+            if installer {
+                crate::setup_window::run_installer(dirs)
+            } else {
+                crate::setup_window::run(dirs)
+            }
+        }
         Command::Index => reindex(dirs, &*clock),
         Command::Hook { .. } => anyhow::bail!("`brain hook` takes no option before it"),
         Command::Daemon { from_dir } => daemon::run(dirs, clock.into(), from_dir.as_deref()),
@@ -925,6 +1051,11 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
                     hours_bridge::pass(dirs, &vault, clock.now())?.said()
                 }
             };
+            println!("{}", terminal(&said));
+            Ok(())
+        }
+        Command::Money { action } => {
+            let said = money(dirs, &*clock, action)?;
             println!("{}", terminal(&said));
             Ok(())
         }
@@ -1041,6 +1172,12 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             Ok(())
         }
         Command::PluginRefresh => plugin::refresh(dirs),
+        Command::Feed {
+            from: FeedFrom::Zernio { action },
+        } => match action {
+            ZernioAction::Connect => zernio::run_connect(dirs),
+            ZernioAction::Pull { week } => zernio::run_pull(dirs, clock.as_ref(), week),
+        },
         Command::Import {
             from: ImportFrom::LearningLoop(args),
         } => import_learning_loop(dirs, clock.today(), args),
@@ -1684,6 +1821,47 @@ fn post_lines(page: &room::Page) -> Vec<String> {
     lines.iter().map(|l| terminal(l)).collect()
 }
 
+/// `brain money` and its actions.
+fn money(dirs: &Dirs, clock: &dyn Clock, action: MoneyAction) -> anyhow::Result<String> {
+    match action {
+        MoneyAction::On => money_cmd::on(dirs),
+        MoneyAction::Off => money_cmd::off(dirs),
+        MoneyAction::Import(import) => {
+            let MoneyImport {
+                file,
+                account,
+                date,
+                date_format,
+                amount,
+                spend_positive,
+                debit,
+                credit,
+                description,
+                id,
+                currency,
+                pending,
+            } = *import;
+            let columns = money_cmd::Columns {
+                date,
+                date_format,
+                amount,
+                spend_positive,
+                debit,
+                credit,
+                description,
+                id,
+                currency,
+                pending,
+            };
+            let now = clock.now().as_millisecond();
+            money_cmd::import(dirs, now, &file, &account, columns)
+        }
+        MoneyAction::Assistant { state: Switch::On } => money_cmd::assistant_on(dirs),
+        MoneyAction::Assistant { state: Switch::Off } => money_cmd::assistant_off(dirs),
+        MoneyAction::Remove { account, all } => money_cmd::remove(dirs, account.as_deref(), all),
+    }
+}
+
 fn clients_action(action: ClientsAction) -> clients_cmd::Action {
     use clients_cmd::Action;
     match action {
@@ -1894,6 +2072,8 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
             peek,
             ignore,
             kind,
+            batch,
+            red_from,
         } => {
             let watching = crate::room_watch::Watching {
                 rooms: &rooms,
@@ -1903,6 +2083,10 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
                 peek,
                 ignore: &ignore,
                 kinds: &kind,
+                batch: batch.map(|seconds| crate::wake::Batch {
+                    window: jiff::SignedDuration::from_secs(seconds.into()),
+                    red_from,
+                }),
             };
             crate::room_watch::watch(
                 &vault,
