@@ -568,6 +568,269 @@ fn release_builds_without_a_compile_cache() {
     assert_eq!(missed, Vec::<String>::new());
 }
 
+/// The whole script of the step that decides trust. Any change to it is a change to who may
+/// start a job that writes, so it is compared whole, not searched.
+const TRUST_DECIDES: &str = concat!(
+    "set -euo pipefail\n",
+    "if permission=$(sh scripts/gh-retry.sh \"repos/$REPO/collaborators/$LOGIN/permission\" --jq .permission); then\n",
+    "  :\n",
+    "else\n",
+    "  status=$?\n",
+    "  [ \"$status\" = 4 ] || exit \"$status\"\n",
+    "  permission=none\n",
+    "fi\n",
+    "echo \"$LOGIN has $permission permission on $REPO\"\n",
+    "case \"$permission\" in\n",
+    "  admin | write) ;;\n",
+    "  *) echo \"a comment by $LOGIN is left alone\"; exit 0 ;;\n",
+    "esac\n",
+    "head=$(sh scripts/gh-retry.sh \"repos/$REPO/pulls/$NUMBER\" --jq '.head.repo.full_name // \"\"')\n",
+    "if [ \"$head\" != \"$REPO\" ]; then\n",
+    "  echo \"a comment on a fork's pull request is left alone\"\n",
+    "  exit 0\n",
+    "fi\n",
+    "echo \"strip=true\" >>\"$GITHUB_OUTPUT\"\n",
+);
+
+/// The footer strip on a public repository: only the two jobs that edit may write; a comment is
+/// trusted by its author's permission on the repository, found by a read-only job the writing job
+/// needs; every job runs the default branch's scripts; forks are skipped; and no event text
+/// reaches a `run:` line.
+fn strip_footer_is_gated(workflow: &str) -> Result<(), String> {
+    let docs = YamlLoader::load_from_str(workflow).map_err(|e| e.to_string())?;
+    let doc = &docs[0];
+    fn mentions(node: &Yaml, what: &str) -> bool {
+        match node {
+            Yaml::String(s) => s.contains(what),
+            Yaml::Array(items) => items.iter().any(|v| mentions(v, what)),
+            Yaml::Hash(map) => map.values().any(|v| mentions(v, what)),
+            _ => false,
+        }
+    }
+    if mentions(doc, "author_association") {
+        return Err("trust read from author_association".into());
+    }
+    if !doc["permissions"].as_hash().is_some_and(|p| p.is_empty()) {
+        return Err("the workflow's own permissions are not {}".into());
+    }
+    let jobs = doc["jobs"].as_hash().ok_or("no jobs")?;
+    for (name, job) in jobs {
+        let name = name.as_str().unwrap_or("?");
+        // A string grants every scope at once: only read-all grants no write.
+        let writes = match &job["permissions"] {
+            Yaml::Hash(p) => p.values().any(|v| v.as_str() == Some("write")),
+            Yaml::String(all) => all != "read-all",
+            _ => false,
+        };
+        if writes && name != "body" && name != "comment" {
+            return Err(format!("{name} can write"));
+        }
+        for step in job["steps"].as_vec().into_iter().flatten() {
+            if step["run"].as_str().is_some_and(|r| r.contains("${{")) {
+                return Err(format!("{name} puts an expression in a run: line"));
+            }
+        }
+    }
+    let fork = "github.event.pull_request.head.repo.full_name == github.repository";
+    for name in ["body", "trust"] {
+        if !doc["jobs"][name]["if"]
+            .as_str()
+            .is_some_and(|c| c.contains(fork))
+        {
+            return Err(format!("{name} does not skip a fork"));
+        }
+    }
+    let trust = &doc["jobs"]["trust"];
+    // continue-on-error would turn a failed decision into a green job that strips nothing.
+    let steps = trust["steps"].as_vec().ok_or("trust has no steps")?;
+    if !matches!(trust["continue-on-error"], Yaml::BadValue)
+        || steps
+            .iter()
+            .any(|step| !matches!(step["continue-on-error"], Yaml::BadValue))
+    {
+        return Err("trust may fail and pass".into());
+    }
+    // The job's strip output is its deciding step's, and that step runs exactly TRUST_DECIDES.
+    let id = trust["outputs"]["strip"]
+        .as_str()
+        .and_then(|o| o.strip_prefix("${{ steps."))
+        .and_then(|o| o.strip_suffix(".outputs.strip }}"))
+        .ok_or("trust's strip output is not a step's strip output")?;
+    let decider = steps
+        .iter()
+        .find(|step| step["id"].as_str() == Some(id))
+        .ok_or("trust's strip output names no step")?;
+    // The whole step, not its script alone: what it runs, what it runs in, when, and with what.
+    let expected: [(&str, &str); 4] = [
+        ("name", "Who wrote it"),
+        ("id", id),
+        ("if", "steps.ready.outputs.ready == 'true'"),
+        ("run", TRUST_DECIDES),
+    ];
+    let env: [(&str, &str); 4] = [
+        ("GH_TOKEN", "${{ github.token }}"),
+        ("REPO", "${{ github.repository }}"),
+        ("LOGIN", "${{ github.event.comment.user.login }}"),
+        (
+            "NUMBER",
+            "${{ github.event.issue.number || github.event.pull_request.number }}",
+        ),
+    ];
+    let fields = decider
+        .as_hash()
+        .ok_or("trust's deciding step is not a mapping")?;
+    let env_has = decider["env"]
+        .as_hash()
+        .ok_or("trust's deciding step has no env")?;
+    let same = fields.len() == expected.len() + 1
+        && expected
+            .iter()
+            .all(|(key, value)| decider[*key].as_str() == Some(*value))
+        && env_has.len() == env.len()
+        && env
+            .iter()
+            .all(|(key, value)| decider["env"][*key].as_str() == Some(*value));
+    if !same {
+        return Err("trust's deciding step is not the step that decides trust".into());
+    }
+    let comment = &doc["jobs"]["comment"];
+    // --comment keeps read: and mark: comments whole and an empty comment unwritten.
+    let marked = comment["steps"].as_vec().into_iter().flatten().any(|step| {
+        step["run"].as_str().is_some_and(|r| {
+            r.starts_with("sh scripts/strip-footer-write.sh ")
+                && r.trim_end().ends_with(" --comment")
+        })
+    });
+    if !marked {
+        return Err("comment strips without --comment".into());
+    }
+    if comment["needs"].as_str() != Some("trust")
+        || comment["if"].as_str() != Some("needs.trust.outputs.strip == 'true'")
+    {
+        return Err("comment starts without trust".into());
+    }
+    for name in ["body", "trust", "comment"] {
+        let steps = doc["jobs"][name]["steps"].as_vec().ok_or("no steps")?;
+        for step in steps {
+            let checkout = step["uses"]
+                .as_str()
+                .is_some_and(|u| u.starts_with("actions/checkout@"));
+            if checkout
+                && step["with"]["ref"].as_str()
+                    != Some("${{ github.event.repository.default_branch }}")
+            {
+                return Err(format!("{name} checks out the pull request"));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn strip_footer_writes_only_for_trusted_comments() {
+    let workflow = fs::read_to_string(root().join(".github/workflows/strip-footer.yml")).unwrap();
+    assert_eq!(strip_footer_is_gated(&workflow), Ok(()));
+    let missed: Vec<&str> = [
+        ("no needs", "    needs: trust\n", ""),
+        ("any trust", "if: needs.trust.outputs.strip == 'true'", "if: always()"),
+        ("association", "LOGIN: ${{ github.event.comment.user.login }}", "LOGIN: ${{ github.event.comment.author_association }}"),
+        ("no permission", "admin | write) ;;", "admin | write | read) ;;"),
+        ("trust writes", "      pull-requests: read\n", "      pull-requests: write\n"),
+        ("workflow writes", "permissions: {}\n", "permissions:\n  pull-requests: write\n"),
+        ("text in run", "run: sh scripts/strip-footer-write.sh \"repos/$REPO/$KIND/comments/$ID\"", "run: sh scripts/strip-footer-write.sh \"repos/$REPO/$KIND/comments/${{ github.event.comment.id }}\""),
+        ("fork body", "    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository\n", "    if: github.event_name == 'pull_request'\n"),
+        ("trust write-all", "    permissions:\n      contents: read\n      pull-requests: read\n", "    permissions: write-all\n"),
+        ("comment fork", "          if [ \"$head\" != \"$REPO\" ]; then\n            echo \"a comment on a fork's pull request is left alone\"\n            exit 0\n          fi\n", ""),
+        ("no permission refusal", "*) echo \"a comment by $LOGIN is left alone\"; exit 0 ;;", "*) echo \"a comment by $LOGIN is left alone\" ;;"),
+        ("no fork refusal", "            echo \"a comment on a fork's pull request is left alone\"\n            exit 0\n", "            echo \"a comment on a fork's pull request is left alone\"\n"),
+        ("no --comment", "\"$REPO\" \"$NUMBER\" --comment\n", "\"$REPO\" \"$NUMBER\"\n"),
+        ("output from ready", "strip: ${{ steps.who.outputs.strip }}", "strip: ${{ steps.ready.outputs.ready }}"),
+        ("output from another step", "strip: ${{ steps.who.outputs.strip }}", "strip: ${{ steps.ready.outputs.strip }}"),
+        ("output renamed", "strip: ${{ steps.who.outputs.strip }}", "strip: ${{ steps.who.outputs.allow }}"),
+        ("decider unnamed", "        id: who\n", ""),
+        ("comment reads another", "if: needs.trust.outputs.strip == 'true'", "if: needs.trust.outputs.ready == 'true'"),
+        ("no pipefail", "          set -euo pipefail\n", "          set -eu\n"),
+        ("no errexit", "          set -euo pipefail\n", "          set -uo pipefail\n"),
+        ("any failure is none", "[ \"$status\" = 4 ] || exit \"$status\"", "[ \"$status\" = 4 ] || true"),
+        ("public reads as read", "            admin | write) ;;\n", "            read | admin | write) ;;\n"),
+        ("early strip", "          set -euo pipefail\n", "          set -euo pipefail\n          echo 'strip=true' >>\"$GITHUB_OUTPUT\"\n"),
+        ("status of echo", "            status=$?\n", "            echo \"the lookup failed\"\n            status=$?\n"),
+        ("exit commented", "            [ \"$status\" = 4 ] || exit \"$status\"\n", "            # [ \"$status\" = 4 ] || exit \"$status\"\n"),
+        ("errexit off", "          set -euo pipefail\n", "          set -euo pipefail\n          set +e\n"),
+        ("trust may fail", "  trust:\n", "  trust:\n    continue-on-error: true\n"),
+        ("decider may fail", "      - name: Who wrote it\n", "      - name: Who wrote it\n        continue-on-error: true\n"),
+        ("ready continue-on-error false", "      - name: Who wrote it\n", "        continue-on-error: false\n      - name: Who wrote it\n"),
+        ("no strip line", "          echo \"strip=true\" >>\"$GITHUB_OUTPUT\"\n", ""),
+        ("another REPO", "          REPO: ${{ github.repository }}\n          LOGIN:", "          REPO: ${{ github.event.pull_request.head.repo.full_name }}\n          LOGIN:"),
+        ("no LOGIN", "          LOGIN: ${{ github.event.comment.user.login }}\n", ""),
+        ("added shell", "      - name: Who wrote it\n", "      - name: Who wrote it\n        shell: sh {0}\n"),
+        ("added if", "        id: who\n        if: steps.ready.outputs.ready == 'true'\n", "        id: who\n        if: always()\n"),
+        ("extra env", "          LOGIN: ${{ github.event.comment.user.login }}\n", "          LOGIN: ${{ github.event.comment.user.login }}\n          GH_HOST: example.invalid\n"),
+    ]
+    .into_iter()
+    .filter(|(_, from, to)| strip_footer_is_gated(&planted(&workflow, from, to)).is_ok())
+    .map(|(name, ..)| name)
+    .collect();
+    assert_eq!(missed, Vec::<&str>::new());
+    // Each job's checkout alone back on the pull request's own ref.
+    let pin = "          ref: ${{ github.event.repository.default_branch }}\n";
+    let pins: Vec<usize> = workflow.match_indices(pin).map(|(at, _)| at).collect();
+    assert_eq!(pins.len(), 3, "one pinned checkout per job");
+    for at in pins {
+        let unpinned = format!("{}{}", &workflow[..at], &workflow[at + pin.len()..]);
+        assert!(
+            strip_footer_is_gated(&unpinned).is_err(),
+            "a checkout of the pull request at byte {at} passes"
+        );
+    }
+}
+
+/// The paths under `scripts/` that a workflow's `run:` lines name and the tree does not have. A
+/// strip job passes with one line while its scripts are missing, so a moved or renamed script
+/// would leave it green for good.
+fn missing_scripts(workflow: &str) -> Result<Vec<String>, String> {
+    let docs = YamlLoader::load_from_str(workflow).map_err(|e| e.to_string())?;
+    let mut missing = Vec::new();
+    let mut named = 0;
+    for (_, job) in docs[0]["jobs"].as_hash().ok_or("no jobs")? {
+        for step in job["steps"].as_vec().into_iter().flatten() {
+            let run = step["run"].as_str().unwrap_or("");
+            let words = run.split(|c: char| !(c.is_ascii_alphanumeric() || "_./-".contains(c)));
+            for path in words.filter(|w| w.starts_with("scripts/")) {
+                named += 1;
+                if !root().join(path).is_file() && !missing.contains(&path.to_string()) {
+                    missing.push(path.to_string());
+                }
+            }
+        }
+    }
+    if named == 0 {
+        return Err("no script named".into());
+    }
+    Ok(missing)
+}
+
+#[test]
+fn strip_footer_runs_scripts_the_tree_has() {
+    let workflow = fs::read_to_string(root().join(".github/workflows/strip-footer.yml")).unwrap();
+    assert_eq!(missing_scripts(&workflow), Ok(Vec::new()));
+    for script in [
+        "scripts/strip-footer.py",
+        "scripts/strip-footer-write.sh",
+        "scripts/gh-retry.sh",
+    ] {
+        assert!(
+            workflow.contains(&format!("[ -f {script} ]")),
+            "the ready step does not check {script}"
+        );
+        let moved = workflow.replace(script, &script.replace("scripts/", "scripts/moved/"));
+        assert_eq!(
+            missing_scripts(&moved),
+            Ok(vec![script.replace("scripts/", "scripts/moved/")]),
+        );
+    }
+}
+
 /// Whether any value under `node` reads the `secrets` context.
 fn reads_a_secret(node: &Yaml) -> bool {
     match node {

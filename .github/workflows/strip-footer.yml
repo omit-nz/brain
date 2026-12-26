@@ -1,0 +1,143 @@
+name: strip-footer
+
+# An agent harness puts its footer back on every body or comment it writes. These jobs take it out
+# with scripts/strip-footer.py and write the text back only if it changed. A write made with the
+# workflow's own token starts no workflow, so a strip never runs itself again.
+#
+# Text from a pull request reaches the script through a file or env, never through a run: line,
+# and only a job that edits gets write permission. A pull request from a fork is skipped, and a
+# comment starts a job that can write only once a read-only job has found its author may write here.
+# Every API call goes through scripts/gh-retry.sh, so a failed try's error body is never read as
+# an answer, and scripts/strip-footer-write.sh reads the text again before each try at writing it.
+#
+# Every job checks out the default branch, never the pull request: the pull request's own scripts
+# would decide trust and run with write permission. Until the scripts are on the default branch, a
+# job logs one line and passes.
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened, ready_for_review]
+  issue_comment:
+    types: [created, edited]
+  pull_request_review_comment:
+    types: [created, edited]
+
+permissions: {}
+
+jobs:
+  body:
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    concurrency:
+      group: strip-footer-body-${{ github.event.pull_request.number }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - name: Scripts on the default branch
+        id: ready
+        run: |
+          if [ -f scripts/strip-footer.py ] && [ -f scripts/strip-footer-write.sh ] && [ -f scripts/gh-retry.sh ]; then
+            echo "ready=true" >>"$GITHUB_OUTPUT"
+          else
+            echo "the strip scripts are not on the default branch yet, so nothing is stripped"
+          fi
+      # The body is read from the API, not taken from the event, so a newer edit is not overwritten.
+      # The issues endpoint holds a pull request's body too, and answers when pulls/<n> is down.
+      - name: Strip the body
+        if: steps.ready.outputs.ready == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ github.event.pull_request.number }}
+          STRIP_FOOTER_TEXT: ${{ runner.temp }}/body
+        run: sh scripts/strip-footer-write.sh "repos/$REPO/issues/$NUMBER" "$REPO" "$NUMBER"
+      # A check of the pull request body belongs here, after the strip, reading "$RUNNER_TEMP/body".
+
+  # Whether a comment's author may write to this repository, with read access only. The event's
+  # author_association can say CONTRIBUTOR for a private member of the organization, so the answer
+  # comes from the author's permission on the repository: admin or write.
+  trust:
+    if: >-
+      github.event.comment.user.type == 'User' && (
+        (github.event_name == 'issue_comment' && github.event.issue.pull_request) ||
+        (github.event_name == 'pull_request_review_comment' &&
+          github.event.pull_request.head.repo.full_name == github.repository))
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      strip: ${{ steps.who.outputs.strip }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - name: Scripts on the default branch
+        id: ready
+        run: |
+          if [ -f scripts/strip-footer.py ] && [ -f scripts/strip-footer-write.sh ] && [ -f scripts/gh-retry.sh ]; then
+            echo "ready=true" >>"$GITHUB_OUTPUT"
+          else
+            echo "the strip scripts are not on the default branch yet, so nothing is stripped"
+          fi
+      # gh-retry.sh exits 4 on a 404 alone: a login that is no collaborator has no permission. Any
+      # other failure, a refused token or a rate limit that outlasts the retries, fails the job, so a
+      # skip is never silent.
+      - name: Who wrote it
+        id: who
+        if: steps.ready.outputs.ready == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          LOGIN: ${{ github.event.comment.user.login }}
+          NUMBER: ${{ github.event.issue.number || github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          if permission=$(sh scripts/gh-retry.sh "repos/$REPO/collaborators/$LOGIN/permission" --jq .permission); then
+            :
+          else
+            status=$?
+            [ "$status" = 4 ] || exit "$status"
+            permission=none
+          fi
+          echo "$LOGIN has $permission permission on $REPO"
+          case "$permission" in
+            admin | write) ;;
+            *) echo "a comment by $LOGIN is left alone"; exit 0 ;;
+          esac
+          head=$(sh scripts/gh-retry.sh "repos/$REPO/pulls/$NUMBER" --jq '.head.repo.full_name // ""')
+          if [ "$head" != "$REPO" ]; then
+            echo "a comment on a fork's pull request is left alone"
+            exit 0
+          fi
+          echo "strip=true" >>"$GITHUB_OUTPUT"
+
+  comment:
+    needs: trust
+    if: needs.trust.outputs.strip == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      # Read from the API for the same reason as the body. strip-footer.py --comment leaves a comment
+      # whose first line starts "read:" or "mark:" exactly as it is.
+      - name: Strip the comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ github.event.issue.number || github.event.pull_request.number }}
+          ID: ${{ github.event.comment.id }}
+          KIND: ${{ github.event_name == 'issue_comment' && 'issues' || 'pulls' }}
+        run: sh scripts/strip-footer-write.sh "repos/$REPO/$KIND/comments/$ID" "$REPO" "$NUMBER" --comment
