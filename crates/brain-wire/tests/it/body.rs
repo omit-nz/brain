@@ -95,8 +95,9 @@ fn every_access_body_has_one_encoding() {
             key: A,
             restore: true,
             version: 6,
+            held: true,
         },
-        &[&A, &[1], &long(6)],
+        &[&A, &[1], &long(6), &[1]],
     );
     one(
         Report {
