@@ -150,8 +150,8 @@ pub fn visible(db: &dyn Sql, now_ms: u64, proven: [u8; 32]) -> Result<Vec<(Id, H
     let Some((_, team)) = store::ids(db)? else {
         return Ok(Vec::new());
     };
-    // Whether the key left the team is asked before whether its entry has ended: a removed key
-    // is told of no other log, ended or not.
+    // Whether the key left the team is asked before whether its entry has ended: once it has, only
+    // being listed to recover lets it be told of another log.
     let listed = store::listed(db, &proven)?.map(|listed| listed.right);
     let gone = matches!(listed, Some(Right::Removed { .. })) || cut::holds(db, &proven)?;
     let right = right_of(db, now_ms, &proven)?;

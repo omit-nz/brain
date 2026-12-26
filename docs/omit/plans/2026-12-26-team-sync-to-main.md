@@ -74,8 +74,6 @@ Every task runs the same steps:
 
 **Files:** `crates/brain-seal/src/roster/`, its tests, `crates/brain-seal/fuzz/`. About 1,100 and 2,000, and the fuzz targets of #318.
 
-**Rule added:** no rotation uses up the epoch numbers later ones need. test: `an_epoch_that_leaves_no_room_to_rotate_is_refused`
-
 **Proof:** the roster tests, and each fuzz target run clean for two minutes.
 
 ### Task 3: Two computers agree on one log
@@ -138,12 +136,12 @@ Every task runs the same steps:
   - Approving shows which computer asks, since when and for which invite, before anything is added, and says what is proven (the code) and what the computer only claims (its name).
   - Copying an invite leaves it open. One not used yet can be copied again until it is used or runs out.
   - The relay's address and ticket are asked for in one window, so copying one never costs the person the other.
-  - The press on Join also accepts the folders already shared and says where they are kept, as decided on 22 December 2026.
+  - The press on Join also accepts the folders already shared, as decided on 22 December 2026. Its window says where they are kept and that a removal deletes the received copies, since that press is the consent to it. A folder shared later arrives in the same place without another press.
   - The menu bar item makes and copies an invite, shows who waits for approval and accepts a folder. It says whether this computer is up to date, when it last synced and with whom each folder is shared. The commands stay.
 - **Task 10c, no terminal.** The installed brain runs team sync by itself and comes back after a restart or a crash, on every system a team runs on. Task 19b of the plan of 18 December.
 - **Task 11, removal.** `remove.rs`, `wipe.rs`, receipts; about 600 and 1,500. Holds #350. Release condition: what the docs say of a removed computer's copies is what the code does, with a test.
 - **Task 12, key stores on Windows and Linux.** #367, then #439.
-- **Task 13, owner rules.** `feat/sync-owner-rules-2`, after the five critical findings of its cold read are fixed. Cut the same way when its turn comes.
+- **Task 13, owner rules.** `feat/sync-owner-rules-2`, after its cold read is folded in. Cut the same way when its turn comes.
 - **Task 14, signed mandates: a client shares one folder.** Five pieces: a join on a folder's own log; a read grant with an end date chosen in the window; how that computer learns of a change; a click that takes it back and rotates the key; one test from invite to nothing new arriving. The window says that the reader sees the folder's whole history, deleted notes too.
 
 ## Review Focus

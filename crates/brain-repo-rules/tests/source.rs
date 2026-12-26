@@ -755,6 +755,7 @@ fn a_testing_feature_is_for_dev_dependencies_alone() {
         "[features]\ndefault = [\"testing\"]\ntesting = []\n".into(),
         "[dependencies]\nbrain-relay = { path = \"../brain-relay\", features = [\"testing\"] }\n"
             .into(),
+        "[dependencies]\nbrain = { path = \"../brain\", features = [\"testing\"] }\n".into(),
     ] {
         let seal = text.contains("testing = []");
         let name = if seal { SEAL } else { "brain-sync" };
