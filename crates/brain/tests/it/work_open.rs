@@ -495,6 +495,29 @@ fn two_answers_close_with_the_earliest() {
     assert_eq!(g.closed_by(&id).unwrap().0, "room:p2");
 }
 
+/// The person did answer, so an agent's earlier post under their name is not what closes it.
+#[test]
+fn an_answer_typed_at_a_terminal_is_chosen_over_an_earlier_one_of_an_agent() {
+    let mut g = graph();
+    let id = g.waiting("choose the cover");
+    let agents = RoomPost {
+        uuid: "p1".into(),
+        at_s: SINCE + 1,
+        at_terminal: false,
+        ..answer(&id)
+    };
+    let typed = RoomPost {
+        uuid: "p2".into(),
+        at_s: SINCE + 2,
+        ..answer(&id)
+    };
+    assert_eq!(
+        closed(&g.sweep(&rooms(ROOM, vec![agents, typed]))),
+        [id.as_str()]
+    );
+    assert_eq!(g.closed_by(&id).unwrap().0, "room:p2");
+}
+
 #[test]
 fn a_swept_close_writes_its_move_in_milliseconds() {
     let mut g = graph();
