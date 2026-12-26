@@ -2,7 +2,7 @@
 //! until the room's folder changes, so it starts nothing on a timer; a re-read every minute
 //! catches an event the operating system dropped.
 
-use std::cell::Cell;
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::io::{self, Write};
@@ -13,13 +13,16 @@ use std::time::{Duration, Instant};
 use brain_note::Vault;
 use brain_platform::clock::Clock;
 use brain_platform::fs::{Privacy, create_dir_private, write_atomic};
+use jiff::Timestamp;
 use notify::{EventKindMask, RecursiveMode, Watcher};
 
+use crate::asks;
 use crate::daemon::test_ms;
 use crate::held_watch::Held;
-use crate::mcp::fence_post;
+use crate::mcp::fence_posts;
 use crate::room::{self, Post};
 use crate::slips;
+use crate::wake::{self, Batch};
 
 /// How long a watch sleeps with no event before it reads the room again.
 const REREAD: Duration = Duration::from_secs(60);
@@ -79,6 +82,14 @@ pub(crate) fn keep(p: &Post, reader: &str, named: bool) -> bool {
     }
 }
 
+/// `posts` as the lines they are said in, a line each.
+fn said_as(posts: &[&Post]) -> Vec<String> {
+    #[cfg(test)]
+    tests::FENCED.with(|n| n.set(n.get() + posts.len()));
+    let fenced = fence_posts(posts).into_iter();
+    fenced.map(|f| f.replace('\n', "&#10;")).collect()
+}
+
 /// Whether a post read cleanly, or has stood unread long enough that its write is done. A file
 /// with no time, or one dated ahead, has nothing to wait for.
 fn settled(vault: &Vault, p: &Post) -> bool {
@@ -115,6 +126,74 @@ pub(crate) struct Follow {
     pub reader: String,
     pub named: bool,
     pub mark: Option<String>,
+    /// Its posts are held until one is due.
+    pub batch: Option<Batch>,
+}
+
+/// Whether the follow's watch mark is still its own.
+fn holds_mark(data: &Path, f: &Follow) -> bool {
+    f.mark.as_ref().is_none_or(|mark| {
+        let marked = room::reader_file(&f.room, &f.reader, "watch");
+        fs::read(data.join(marked)).ok().as_deref() == Some(mark.as_bytes())
+    })
+}
+
+/// Whether brain knows a name. The readers are listed only when a verdict asks, and once a pass.
+/// A lookup that fails knows nobody, which wakes the reader and holds nothing back.
+fn lookup<'a>(vault: &'a Vault, data: &'a Path) -> impl Fn(&str) -> bool + 'a {
+    let readers = OnceCell::new();
+    let seen = RefCell::new(HashMap::new());
+    move |name| {
+        *seen
+            .borrow_mut()
+            .entry(name.to_string())
+            .or_insert_with(|| {
+                let loaded = readers.get_or_init(|| asks::Readers::load(vault, data).ok());
+                loaded.as_ref().is_some_and(|r| r.knows(data, name))
+            })
+    }
+}
+
+/// When each post a batched follow would print now is due, and when to look again at one still
+/// being written: the pass that prints may find it written.
+fn dues(
+    vault: &Vault,
+    data: &Path,
+    f: &Follow,
+    pass: Pass,
+    peeked: &std::collections::HashSet<PathBuf>,
+    now: Timestamp,
+    known: &dyn Fn(&str) -> bool,
+) -> Vec<Timestamp> {
+    let Some(batch) = f.batch.as_ref().filter(|_| holds_mark(data, f)) else {
+        return Vec::new();
+    };
+    let folder = room::folder(&f.room);
+    let writing = Cell::new(false);
+    let page = room::peek_new(
+        vault,
+        data,
+        &f.room,
+        &f.reader,
+        |file| peeked.contains(&folder.join(file)),
+        |p| {
+            let wait = !settled(vault, p);
+            writing.set(writing.get() || wait);
+            !wait && keep(p, &f.reader, f.named)
+        },
+        usize::MAX,
+    );
+    // A room that does not read is said by the read that follows.
+    let Ok(page) = page else {
+        return Vec::new();
+    };
+    let again = writing.get().then(|| now + SETTLE);
+    page.posts
+        .iter()
+        .filter(|p| !ignored(p, pass) && !own(p, &f.reader))
+        .filter_map(|p| wake::due_at(p, &f.room, &f.reader, batch, known))
+        .chain(again)
+        .collect()
 }
 
 /// The longest a watch goes between writing its liveness stamps while events keep arriving.
@@ -369,6 +448,8 @@ pub struct Watching<'a> {
     pub ignore: &'a [String],
     /// Posts of any other kind are not given; none given means every kind.
     pub kinds: &'a [room::Kind],
+    /// Hold posts until one is due.
+    pub batch: Option<Batch>,
 }
 
 /// Writes each unseen post `keep` takes to `out` as one line, then again on every change to its
@@ -411,6 +492,7 @@ pub fn watch(
             reader: w.reader.to_string(),
             named: w.named,
             mark: mark.clone(),
+            batch: w.batch.clone(),
         })
         .collect();
     hear(
@@ -547,6 +629,8 @@ pub(crate) fn hear(
     // A test that names the re-read gap gets that gap throughout.
     let mut rereads = if named_reread.is_some() { u32::MAX } else { 0 };
     let mut next_reread = Instant::now() + reread_gap(rereads, reread);
+    // When a post held by a batch comes due.
+    let mut batch_at: Option<Instant>;
     // When the watch was last armed, and whether an error event asked for it again.
     let mut armed = Instant::now();
     let mut errored = false;
@@ -575,11 +659,30 @@ pub(crate) fn hear(
             errored = false;
             rearm = false;
         }
-        let indices = to_read(
+        let mut indices = to_read(
             std::mem::replace(&mut pending, Pending::Rooms(BTreeSet::new())),
             &by_room,
             current.len(),
         );
+        // A batched follow is read on every pass, whichever room changed.
+        indices.extend((0..current.len()).filter(|&i| current[i].batch.is_some()));
+        indices.sort_unstable();
+        indices.dedup();
+        // One gate for every batched follow: a due post in any prints what all of them hold.
+        let known = lookup(vault, data);
+        // One reading of the clock: a step back between two would open the gate on a post still
+        // being written.
+        let now = clock.now();
+        let opens = wake::opens_in(
+            current
+                .iter()
+                .flat_map(|f| dues(vault, data, f, pass, &peeked, now, &known)),
+            now,
+        );
+        let shut = opens != Some(Duration::ZERO);
+        batch_at = opens
+            .filter(|wait| !wait.is_zero())
+            .map(|wait| Instant::now() + wait.min(reread));
         // Follows whose first read is still to come on this pass.
         let mut to_read = indices.len();
         let mut scanned_rooms: BTreeSet<String> = BTreeSet::new();
@@ -594,12 +697,10 @@ pub(crate) fn hear(
             let mut want_stamp = f.mark.is_some()
                 && should_stamp(last_stamp.get(&key).copied(), Instant::now(), reread);
             let mut first = true;
-            let marked = room::reader_file(&f.room, &f.reader, "watch");
-            let ours = || {
-                f.mark.as_ref().is_none_or(|mark| {
-                    fs::read(data.join(&marked)).ok().as_deref() == Some(mark.as_bytes())
-                })
-            };
+            let ours = || holds_mark(data, f);
+            let held = shut && f.batch.is_some();
+            // A held post is never marked seen, so a held pass cut to a page would find it for ever.
+            let limit = if held { usize::MAX } else { room::PAGE };
             let gave_way =
                 |said: &mut std::collections::HashSet<(String, String, &'static str)>| {
                     if matches!(lost, Lost::Stop)
@@ -630,16 +731,23 @@ pub(crate) fn hear(
                     !wait && keep(p, &f.reader, f.named)
                 };
                 let lines = |page: &room::Page| {
+                    let shown = |p: &Post| !ignored(p, pass) && !own(p, &f.reader);
+                    let said: Vec<&Post> =
+                        page.posts.iter().filter(|p| !held && shown(p)).collect();
+                    let mut said_as = said_as(&said).into_iter();
                     let lines: Vec<_> = page
                         .posts
                         .iter()
                         .map(|p| {
                             let skipped = ignored(p, pass);
-                            let line = (!skipped && !own(p, &f.reader))
-                                .then(|| fence_post(p).replace('\n', "&#10;"));
+                            let line = shown(p).then(|| said_as.next()).flatten();
                             let ask = slips::asked_of(p, &f.reader).filter(|_| !skipped);
                             (p.file.clone(), line, ask)
                         })
+                        // A held post is neither printed nor marked seen.
+                        .zip(&page.posts)
+                        .filter(|(_, p)| !held || !shown(p))
+                        .map(|(entry, _)| entry)
                         .collect();
                     (lines, page.more)
                 };
@@ -652,6 +760,7 @@ pub(crate) fn hear(
                         clock.now(),
                         want_stamp,
                         wanted,
+                        limit,
                         |page| (lines(page), 0),
                     ),
                     None => room::peek_new(
@@ -661,6 +770,7 @@ pub(crate) fn hear(
                         &f.reader,
                         |file| peeked.contains(&room::folder(&f.room).join(file)),
                         wanted,
+                        limit,
                     )
                     .map(|page| lines(&page)),
                 };
@@ -793,13 +903,14 @@ pub(crate) fn hear(
                 settle_at = None;
                 due.extend(std::mem::take(&mut unsettled_rooms));
             }
-            if !due.is_empty() {
+            if !due.is_empty() || batch_at.is_some_and(|b| now >= b) {
                 pending = Pending::Rooms(due);
                 break;
             }
             let until = next_reread
                 .min(settle_at.unwrap_or(next_reread))
-                .min(next_dir_due(&dir_due).unwrap_or(next_reread));
+                .min(next_dir_due(&dir_due).unwrap_or(next_reread))
+                .min(batch_at.unwrap_or(next_reread));
             match rx.recv_timeout(until.saturating_duration_since(now)) {
                 Ok(_) if deaf => {
                     if let Some(cost) = event_cost {
@@ -929,6 +1040,7 @@ pub(crate) fn poll_follows(
         room: name,
         reader,
         named,
+        ..
     } in follows
     {
         let ours = fs::read(data.join(room::reader_file(name, reader, "watch"))).ok();
@@ -951,46 +1063,59 @@ pub(crate) fn poll_follows(
             files: Vec::new(),
             asked: Vec::new(),
         };
-        // Each post's file and line, and the ask it puts to the reader, and how many posts wait
-        // past the page.
-        let page = |page: &room::Page| {
-            let posts: Vec<_> = page
-                .posts
-                .iter()
-                .map(|p| {
-                    let line = (!own(p, reader)).then(|| fence_post(p).replace('\n', "&#10;"));
-                    (p.file.clone(), line, slips::asked_of(p, reader))
-                })
-                .collect();
-            (posts, page.more)
-        };
-        let mut read =
-            room::read_new_stamped(vault, data, name, reader, clock.now(), stamp, wanted, |p| {
-                (page(p), 0)
-            });
+        // The posts taken, own ones among them, and the lines of the others. All are fenced afresh
+        // with each page, so a mark stands for what is said together and for nothing left out.
+        let (mut taken, mut lines) = (Vec::<Post>::new(), Vec::new());
+        let page = |page: &room::Page| (page.posts.clone(), page.more);
+        let mut read = room::read_new_stamped(
+            vault,
+            data,
+            name,
+            reader,
+            clock.now(),
+            stamp,
+            wanted,
+            room::PAGE,
+            |p| (page(p), 0),
+        );
         loop {
             let Ok((posts, more)) = read else { break };
-            let mut full = false;
-            for (file, line, ask) in posts {
-                if let Some(line) = line {
-                    if bytes > 0 && bytes + line.len() > max_bytes {
-                        full = true;
-                        break;
-                    }
-                    bytes += line.len();
-                    said.push(line);
+            taken.extend(posts);
+            let all = taken.len();
+            // The whole first, then one post fewer at a time until it fits.
+            loop {
+                let others: Vec<&Post> = taken.iter().filter(|p| !own(p, reader)).collect();
+                lines = said_as(&others);
+                let size = bytes + lines.iter().map(String::len).sum::<usize>();
+                let first = bytes == 0 && lines.len() == 1;
+                if size <= max_bytes || first || lines.is_empty() {
+                    break;
                 }
-                now.files.push(file);
-                now.asked.extend(ask);
+                taken.pop();
             }
-            if full || more == 0 {
+            if taken.len() < all || more == 0 {
                 break;
             }
             // More than a page of posts: the rest are peeked at, apart from those taken so far.
-            let taken: std::collections::HashSet<_> = now.files.iter().cloned().collect();
-            read = room::peek_new(vault, data, name, reader, |f| taken.contains(f), wanted)
-                .map(|p| page(&p));
+            let files: std::collections::HashSet<_> = taken.iter().map(|p| &*p.file).collect();
+            read = room::peek_new(
+                vault,
+                data,
+                name,
+                reader,
+                |f| files.contains(f),
+                wanted,
+                room::PAGE,
+            )
+            .map(|p| page(&p));
         }
+        bytes += lines.iter().map(String::len).sum::<usize>();
+        said.extend(lines);
+        now.asked = taken
+            .iter()
+            .filter_map(|p| slips::asked_of(p, reader))
+            .collect();
+        now.files = taken.into_iter().map(|p| p.file).collect();
         heard.push(now);
     }
     (said, heard)
@@ -1045,6 +1170,198 @@ mod tests {
     use super::*;
     use brain_platform::clock::SystemClock;
 
+    fn put(home: &Path, rel: impl AsRef<Path>, bytes: &[u8]) {
+        write_atomic(home, rel.as_ref(), bytes, Privacy::Private).unwrap();
+    }
+
+    /// The dues of `bo`, batched at five minutes, over one post in `squads`.
+    fn dues_of(post: &[u8], prepare: impl FnOnce(&Path)) -> (Vec<Timestamp>, Timestamp) {
+        let home = tempfile::tempdir().unwrap();
+        let folder = home.path().join("vault/rooms/squads");
+        create_dir_private(&folder).unwrap();
+        put(
+            home.path(),
+            "vault/rooms/squads/20261126T080000Z-x.md",
+            post,
+        );
+        prepare(home.path());
+        let vault = Vault::open(&home.path().join("vault")).unwrap();
+        let data = home.path().join("data");
+        let follow = Follow {
+            room: "squads".into(),
+            reader: "bo".into(),
+            named: false,
+            mark: None,
+            batch: Some(Batch {
+                window: jiff::SignedDuration::from_mins(5),
+                red_from: Vec::new(),
+            }),
+        };
+        let now = SystemClock.now();
+        let known = lookup(&vault, &data);
+        let due = dues(
+            &vault,
+            &data,
+            &follow,
+            Pass::default(),
+            &Default::default(),
+            now,
+            &known,
+        );
+        (due, now)
+    }
+
+    thread_local! {
+        pub(super) static FENCED: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// A clock that steps back ten seconds at every reading.
+    struct Backwards(std::sync::Mutex<Timestamp>);
+
+    impl Clock for Backwards {
+        fn now(&self) -> Timestamp {
+            let mut at = self.0.lock().unwrap();
+            *at -= jiff::SignedDuration::from_secs(10);
+            *at
+        }
+
+        fn today(&self) -> jiff::civil::Date {
+            SystemClock.today()
+        }
+    }
+
+    /// Keeps the lines; as the first line past a page arrives, counts what is still unseen.
+    #[derive(Default)]
+    struct Lines {
+        got: Vec<u8>,
+        home: PathBuf,
+        unseen_past_a_page: Option<usize>,
+    }
+
+    impl Write for Lines {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            if self.unseen_past_a_page.is_none() && lines(self) == room::PAGE {
+                let vault = Vault::open(&self.home.join("vault")).unwrap();
+                let data = self.home.join("data");
+                let unseen = room::peek_new(
+                    &vault,
+                    &data,
+                    "squads",
+                    "bo",
+                    |_| false,
+                    |_| true,
+                    usize::MAX,
+                );
+                self.unseen_past_a_page = Some(unseen.unwrap().posts.len());
+            }
+            self.got.extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn squads_post(home: &Path, slug: &str, body: &[u8]) {
+        create_dir_private(&home.join("vault/rooms/squads")).unwrap();
+        let at = SystemClock.now().strftime("%Y%m%dT%H%M%SZ");
+        put(home, format!("vault/rooms/squads/{at}-{slug}.md"), body);
+    }
+
+    /// `bo`'s batched watch of `squads`, until its first wake.
+    fn watch_once(
+        home: &Path,
+        window: i64,
+        clock: &dyn Clock,
+        out: &mut Lines,
+    ) -> anyhow::Result<()> {
+        let vault = Vault::open(&home.join("vault")).unwrap();
+        let rooms = ["squads".to_string()];
+        let w = Watching {
+            rooms: &rooms,
+            reader: "bo",
+            named: false,
+            once: true,
+            peek: false,
+            ignore: &[],
+            kinds: &[],
+            batch: Some(Batch {
+                window: jiff::SignedDuration::from_secs(window),
+                red_from: Vec::new(),
+            }),
+        };
+        out.home = home.to_path_buf();
+        watch(&vault, &home.join("data"), &w, clock, out)
+    }
+
+    fn lines(out: &Lines) -> usize {
+        out.got.iter().filter(|&&b| b == b'\n').count()
+    }
+
+    #[test]
+    fn a_clock_that_steps_back_does_not_open_the_gate_on_a_half_written_post() {
+        let home = tempfile::tempdir().unwrap();
+        squads_post(home.path(), "held", b"For ana: x\n");
+        squads_post(home.path(), "half", &[0xff, 0xfe]);
+        let clock = Backwards(std::sync::Mutex::new(SystemClock.now()));
+        let mut out = Lines::default();
+        watch_once(home.path(), 600, &clock, &mut out).unwrap();
+        assert_eq!(lines(&out), 2);
+    }
+
+    #[test]
+    fn an_open_gate_marks_each_page_seen_as_it_is_printed() {
+        let home = tempfile::tempdir().unwrap();
+        for i in 0..=room::PAGE {
+            squads_post(home.path(), &format!("p{i:03}"), b"For bo: x\n");
+        }
+        let mut out = Lines::default();
+        // The window is over by the time the watch looks.
+        watch_once(home.path(), 0, &SystemClock, &mut out).unwrap();
+        assert_eq!(out.unseen_past_a_page, Some(1));
+    }
+
+    #[test]
+    fn a_held_pass_fences_nothing() {
+        let home = tempfile::tempdir().unwrap();
+        squads_post(home.path(), "soon", b"For bo: x\n");
+        FENCED.with(|n| n.set(0));
+        let mut out = Lines::default();
+        watch_once(home.path(), 3, &SystemClock, &mut out).unwrap();
+        assert_eq!((lines(&out), FENCED.with(Cell::get)), (1, 1));
+    }
+
+    #[test]
+    fn a_post_still_being_written_is_looked_at_again_once_it_settles() {
+        let (due, now) = dues_of(&[0xff, 0xfe], |_| {});
+        assert_eq!(due, [now + SETTLE]);
+    }
+
+    #[test]
+    fn a_readers_list_that_does_not_read_knows_nobody() {
+        let (due, _) = dues_of(b"For carol: x\n", |home| {
+            create_dir_private(&home.join("vault/rooms/lane-carol")).unwrap();
+            put(home, Path::new("data").join(room::READERS), b"not a folder");
+        });
+        let window: Timestamp = "2026-11-26T08:05:00Z".parse().unwrap();
+        assert_eq!(due, [window]);
+    }
+
+    #[test]
+    fn a_verdict_that_needs_no_name_lists_no_reader() {
+        asks::STAMP_READS.with(|n| n.set(0));
+        let (due, _) = dues_of(b"For bo: x\n", |home| {
+            put(
+                home,
+                Path::new("data").join(room::READERS).join("a.read"),
+                b"2026-11-26T08:00:00Z\nsquads\ncarol",
+            );
+        });
+        assert_eq!(due.len(), 1);
+        assert_eq!(asks::STAMP_READS.with(|n| n.get()), 0);
+    }
+
     #[test]
     fn a_watch_looks_again_at_once_then_less_often_up_to_the_re_read() {
         let r = Duration::from_secs(60);
@@ -1083,6 +1400,7 @@ mod tests {
             peek: false,
             ignore: &[],
             kinds: &[],
+            batch: None,
         };
         watch(vault, data, &watching, &SystemClock, &mut OneLine(false)).unwrap();
     }
@@ -1133,12 +1451,87 @@ mod tests {
         assert_eq!(left, ["two", "three"]);
     }
 
+    /// What a hook says, in `max_bytes`, of a room with `posts`: each its file and its text.
+    fn hooked(posts: &[(String, String)], max_bytes: usize) -> Vec<String> {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::open(dir.path()).unwrap();
+        let data = tempfile::tempdir().unwrap();
+        create_dir_private(&dir.path().join("rooms/r")).unwrap();
+        for (file, text) in posts {
+            let at = Path::new("rooms/r").join(file);
+            write_atomic(dir.path(), &at, text.as_bytes(), Privacy::Normal).unwrap();
+        }
+        let mark = room::reader_file("r", "cy", "watch");
+        write_atomic(data.path(), &mark, b"m", Privacy::Private).unwrap();
+        let follow = crate::push::Follow::Room {
+            room: "r".into(),
+            reader: "cy".into(),
+            named: false,
+            batch_minutes: None,
+        };
+        poll_follows(&vault, data.path(), &SystemClock, &[follow], "m", max_bytes).0
+    }
+
+    /// Post `n` of a minute, with `keys` in its frontmatter.
+    fn nth(n: usize, keys: &str, body: &str) -> (String, String) {
+        (
+            format!("20261126T1200{n:02}Z-t.md"),
+            format!(
+                "---\n{keys}author: ana\nposted: 2026-11-26T12:00:{n:02}Z\ntitle: t\n---\n{body}\n"
+            ),
+        )
+    }
+
+    /// What a hook says marks a post only when the one that replaced it is said too.
+    #[test]
+    fn a_hook_marks_a_post_only_beside_the_one_that_replaced_it() {
+        let posts = [
+            nth(1, "id: p1\n", "one"),
+            nth(2, "id: p2\n", &"x".repeat(1_000)),
+            nth(3, "id: p3\nsupersedes: p1\n", "two"),
+        ];
+        let all = hooked(&posts, 9_000);
+        assert_eq!(all.len(), 3);
+        assert!(all[0].contains(" overtaken_by=\"p3\""), "{}", all[0]);
+        let cut = hooked(&posts, 500);
+        assert_eq!(cut.len(), 1);
+        assert!(!cut[0].contains("overtaken_by"), "{}", cut[0]);
+    }
+
+    #[test]
+    fn a_hook_marks_a_post_replaced_on_a_later_page() {
+        let last = room::PAGE + 5;
+        let mut posts: Vec<_> = (1..last)
+            .map(|n| nth(n, &format!("id: p{n}\n"), "words"))
+            .collect();
+        posts.push(nth(last, "id: new\nsupersedes: p1\n", "words"));
+        let all = hooked(&posts, 100_000);
+        assert_eq!(all.len(), last);
+        assert!(all[0].contains(" overtaken_by=\"new\""), "{}", all[0]);
+        assert_eq!(all.concat().matches("overtaken_by").count(), 1);
+    }
+
+    /// The first two alone are longer than all three, whose mark is a short id and not a path.
+    #[test]
+    fn a_hook_says_all_that_fits_together() {
+        let (_, second) = nth(2, "supersedes: p1\n", "two");
+        let posts = [
+            nth(1, "id: p1\n", "one"),
+            (format!("20261126T120002Z-{}.md", "&".repeat(120)), second),
+            nth(3, "id: p3\nsupersedes: p1\n", "three"),
+        ];
+        let all = hooked(&posts, 700);
+        assert_eq!(all.len(), 3, "{all:?}");
+        assert!(hooked(&posts[..2], 700).len() == 1);
+    }
+
     fn follow_for(room: &str, reader: &str) -> Follow {
         Follow {
             room: room.to_string(),
             reader: reader.to_string(),
             named: false,
             mark: Some("m".to_string()),
+            batch: None,
         }
     }
 

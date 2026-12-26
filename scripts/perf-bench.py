@@ -214,7 +214,6 @@ def assert_isolated_dir(path: Path) -> None:
     if resolved == real_home:
         raise RuntimeError(f"refusing user home path: {resolved}")
     live_brain_dirs = (
-        real_home / "omit-brain",
         real_home / "Library" / "Application Support" / "nz.omit.brain",
         real_home / ".local" / "share" / "brain",
         real_home / ".config" / "brain",

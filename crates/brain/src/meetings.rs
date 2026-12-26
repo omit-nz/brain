@@ -24,10 +24,8 @@ pub const NAME: &str = "meet";
 /// The folder of meeting notes in the vault, which a person's AI may read.
 const FOLDER: &str = "meetings";
 
-/// What brain-meet is asked to do besides record. None of these starts a call, so none asks.
-const NOT_RECORDING: [&str; 3] = ["check", "retry", "drop"];
-
-const QUESTION: &str = "Is anyone on this call an omit client? [y/n] ";
+const QUESTION: &str =
+    "Is there anyone on this call whose words should stay away from your AI? [y/n] ";
 
 pub fn held(dirs: &Dirs) -> PathBuf {
     extension::home(dirs, NAME).join("notes")
@@ -46,12 +44,12 @@ pub fn notes_dir(
 ) -> anyhow::Result<PathBuf> {
     let given = args.len();
     args.retain(|a| a != "--no-ai");
+    // brain-meet records only when it is given nothing else, so with anything left there is no
+    // call to ask about.
     let held_back = args.len() < given
-        || args
-            .first()
-            .is_some_and(|a| NOT_RECORDING.iter().any(|w| a == w))
+        || !args.is_empty()
         || !config.meetings.ai
-        || client(&mut std::io::stdin().lock())?;
+        || keep_from_ai(&mut std::io::stdin().lock())?;
     Ok(if held_back {
         held(dirs)
     } else {
@@ -59,9 +57,9 @@ pub fn notes_dir(
     })
 }
 
-/// Asks whether a client is on the call. Only a person at a terminal answers, and only a yes or a
-/// no is an answer: running out of input is neither.
-fn client(input: &mut impl BufRead) -> anyhow::Result<bool> {
+/// Asks whether this call is to be kept from the person's AI. Only a person at a terminal answers,
+/// and only a yes or a no is an answer: running out of input is neither.
+fn keep_from_ai(input: &mut impl BufRead) -> anyhow::Result<bool> {
     // A test types into a pipe.
     let faked = cfg!(debug_assertions) && std::env::var_os("BRAIN_TEST_TERMINAL").is_some();
     if !faked && !std::io::stdin().is_terminal() {
@@ -163,10 +161,5 @@ pub fn open(dirs: &Dirs, config: &Config, n: u32) -> anyhow::Result<()> {
         .ok()
         .and_then(|n| meetings.get(n.checked_sub(1)?))
         .with_context(|| format!("there is no meeting {n}; `brain meetings` lists them"))?;
-    // Debug builds only, so no installed brain can be told to run something on a transcript.
-    let instead = cfg!(debug_assertions)
-        .then(|| std::env::var_os("BRAIN_OPEN"))
-        .flatten()
-        .map(PathBuf::from);
-    editor::open_text(instead.as_deref(), &meeting.path).context("opening the meeting")
+    editor::open_text(&meeting.path).context("opening the meeting")
 }
