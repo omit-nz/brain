@@ -91,7 +91,7 @@ Each gets its own plan when it starts. No release is cut between 1 and 2: alone,
 
 **Interfaces:**
 - Consumes: Task 1's `Store::open_current`, Task 2.
-- Produces: `brain people may-record` and `brain people note-decline`, the contract in spec Q3. Busy timeout 300 ms for `may-record`, 5 seconds for `note-decline`. Exit 0 allow or written, 1 deny, 2 usage, 3 no answer. Failures print one fixed line that holds nothing the caller sent.
+- Produces: `brain people may-record` and `brain people note-decline`, the contract in spec Q3. Busy timeout 300 ms for `may-record`, 4 seconds for `note-decline`. Exit 0 allow or written, 1 deny, 2 usage, 3 no answer. Failures print one fixed line that holds nothing the caller sent.
 
 - [ ] **Step 1: Write the failing tests**, with the contract bodies written out: `the_recorders_question_about_a_stranger_is_allowed`, `a_declined_guest_is_denied_by_pid`, `a_no_told_by_note_decline_denies_the_next_question`, `a_batch_names_only_the_declined`, `a_denied_name_with_no_pid_still_denies`, `no_answer_is_a_deny` (missing store, bad JSON, unknown field, unknown scope or source, a name that folds to nothing: exit 3, no `verdict`), `an_unreadable_store_exits_3_with_no_verdict`, `a_bad_question_is_refused_without_echoing_it`, `an_argument_is_refused_and_not_echoed`, `a_question_with_a_bad_entry_writes_nothing`, `a_locked_store_is_no_answer_within_a_second`, `a_store_behind_is_no_answer_and_stays_behind`, `an_extension_named_people_is_not_run`.
 - [ ] **Step 2: Run them.** `cargo nextest run -p brain people_cli`. Expected: FAIL.

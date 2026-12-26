@@ -232,15 +232,17 @@ fn a_locked_store_is_no_answer_within_the_recorders_second() {
 fn a_no_outlasts_a_store_held_for_a_moment() {
     let home = home();
     // A first launch can be slow enough to outlast the hold, so it is not the one that is timed.
-    people(&home, "may-record", &asking(&[(SAM, "Sam Example")]));
+    let first = people(&home, "may-record", &asking(&[(SAM, "Sam Example")]));
+    assert_eq!(first.status.code(), Some(0), "{first:?}");
     let holder = Connection::open(store_path(&home)).unwrap();
     holder.execute_batch("BEGIN IMMEDIATE").unwrap();
-    let held = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(1500));
-        holder.execute_batch("COMMIT").unwrap();
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            std::thread::sleep(Duration::from_millis(1500));
+            holder.execute_batch("COMMIT").unwrap();
+        });
+        note_lee(&home);
     });
-    note_lee(&home);
-    held.join().unwrap();
     assert_eq!(facts(&home), 1);
 }
 

@@ -16,9 +16,10 @@ use serde::{Deserialize, Serialize};
 /// The recorder gives a question a second, so a locked store is given up on well before that.
 const BUSY: Duration = Duration::from_millis(300);
 const _: () = assert!(BUSY.as_millis() < 1000);
-/// A no is a write, and one given up on is lost. The recorder waits ten seconds for it.
-const KEEPING: Duration = Duration::from_secs(5);
-const _: () = assert!(KEEPING.as_secs() < 10);
+/// A no is a write, and one given up on is lost. The recorder waits ten seconds for it, and the
+/// lock is taken twice: once to keep the no, once to copy it beside the words.
+const KEEPING: Duration = Duration::from_secs(4);
+const _: () = assert!(KEEPING.as_secs() * 2 < 10);
 
 const DENY: u8 = 1;
 const USAGE: u8 = 2;
