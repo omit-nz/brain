@@ -32,6 +32,7 @@ mod record;
 mod room;
 mod room_guard;
 mod room_watch;
+mod scheduled;
 mod service;
 mod sessions;
 mod setup;
@@ -43,6 +44,10 @@ mod uninstall;
 mod update;
 mod usage;
 mod vault;
+mod work_cmd;
+mod work_late;
+mod work_open;
+mod work_wake;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -79,7 +84,13 @@ pub(crate) fn confined(program: &Path, user: &Path) -> std::process::Command {
         .env("BRAIN_LAUNCHCTL", user.join("no-launchctl"))
         .env("LL_ORT_DIR", built().join("no-runtime"))
         // No test opens an app of whoever runs it.
-        .env("BRAIN_OPEN", user.join("no-open"));
+        .env("BRAIN_OPEN", user.join("no-open"))
+        // Nor what says an agent is running the tests.
+        .env_remove("CLAUDECODE")
+        .env_remove("CLAUDE_CODE_SESSION_ID")
+        .env_remove("CODEX_SANDBOX")
+        .env_remove("CODEX_SESSION_ID")
+        .env_remove("CODEX_THREAD_ID");
     c
 }
 
@@ -908,4 +919,26 @@ fn set_changed(path: &std::path::Path, at: &str) -> String {
 fn changed_at(path: &std::path::Path) -> i64 {
     let modified = std::fs::metadata(path).unwrap().modified().unwrap();
     jiff::Timestamp::try_from(modified).unwrap().as_second()
+}
+
+/// Posts with `post` and gives the line holding `want`, for a watch with no timed re-read to fall
+/// back on. A post made while the watch is being armed has no event, so each two quiet seconds
+/// another post is made: its event reads both. A watch that hears no event gives nothing.
+fn woken(
+    next: &dyn Fn(std::time::Duration) -> Option<String>,
+    post: &dyn Fn(&str),
+    text: &str,
+    want: &str,
+) -> String {
+    post(text);
+    for nudges in 0..10 {
+        while let Some(line) = next(std::time::Duration::from_secs(2)) {
+            if line.contains(want) {
+                while nudges > 0 && next(std::time::Duration::from_secs(1)).is_some() {}
+                return line;
+            }
+        }
+        post("nudge");
+    }
+    panic!("no event woke the watch for {want}");
 }

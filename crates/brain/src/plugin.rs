@@ -2,11 +2,14 @@
 //! hooks that each make one `brain hook <point>` call. Claude Code reads the folder where it is,
 //! so an update only has to rewrite it.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use brain_platform::dirs::Dirs;
-use brain_platform::fs::{Privacy, create_dir_private, write_atomic};
+use brain_platform::fs::{
+    Privacy, create_dir_private, is_link, remove, remove_empty, write_atomic,
+};
 
 use crate::connect;
 
@@ -97,6 +100,28 @@ pub fn write(dirs: &Dirs, exe: &Path) -> anyhow::Result<PathBuf> {
     Ok(folder(dirs))
 }
 
+/// Removes the files `write` makes, and the folders that leaves empty. No link is followed, and
+/// nothing else in `folder` is touched.
+pub fn unwrite(folder: &Path) -> std::io::Result<()> {
+    let mut folders = BTreeSet::new();
+    for (rel, _) in FILES {
+        let within = Path::new(rel)
+            .ancestors()
+            .skip(1)
+            .filter(|a| !a.as_os_str().is_empty());
+        if within.clone().any(|a| is_link(&folder.join(a))) {
+            continue;
+        }
+        remove(&folder.join(rel))?;
+        folders.extend(within.map(|a| folder.join(a)));
+    }
+    // Backwards, a folder comes before the one it is in.
+    folders
+        .iter()
+        .rev()
+        .try_for_each(|inner| remove_empty(inner))
+}
+
 /// Whether `brain connect claude-code` has written the plugin.
 pub fn written(dirs: &Dirs) -> bool {
     folder(dirs).is_dir()
@@ -113,6 +138,14 @@ pub fn refresh(dirs: &Dirs) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unwrite_takes_away_all_that_write_makes() {
+        let home = tempfile::tempdir().unwrap();
+        let folder = write(&Dirs::from_home(home.path()), Path::new("/brain")).unwrap();
+        unwrite(&folder).unwrap();
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
+    }
 
     #[test]
     fn a_command_file_names_the_exe_as_it_is() {
