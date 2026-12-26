@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
-use brain_platform::fs::{create_dir_private, remove, rename_within, wait_at_gate};
+use brain_platform::fs::{create_dir_private, is_folder, remove, rename_within, wait_at_gate};
 use jiff::Timestamp;
 use jiff::civil::Date;
 use rusqlite::{Connection, ErrorCode};
@@ -53,11 +53,8 @@ pub fn copy_today(
 ) -> anyhow::Result<bool> {
     let dir = data.join(spec.dir);
     create_dir_private(&dir)?;
-    for entry in fs::read_dir(&dir)? {
-        let entry = entry?;
-        if entry.file_name().to_string_lossy().contains(".tmp.") {
-            remove(&entry.path())?;
-        }
+    for half in half_made(&dir)? {
+        remove(&half)?;
     }
     let newest = list(&dir)?.into_iter().next();
     let made = !newest.as_ref().is_some_and(|c| c.day == today);
@@ -73,6 +70,22 @@ pub fn copy_today(
     }
     wait_at_gate(GATE);
     Ok(made)
+}
+
+/// The copies in `dir` still being made, or left so by a cut run; none when there is no such
+/// folder, or it is a link.
+pub(crate) fn half_made(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
+    if !is_folder(dir) {
+        return Ok(Vec::new());
+    }
+    let mut found = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        if entry.file_name().to_string_lossy().contains(".tmp.") {
+            found.push(entry.path());
+        }
+    }
+    Ok(found)
 }
 
 /// A test acts here, with today's copy in place and the oldest gone, before the caller lets go of
