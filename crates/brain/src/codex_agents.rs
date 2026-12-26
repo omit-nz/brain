@@ -118,10 +118,8 @@ pub fn connect() -> anyhow::Result<()> {
         Privacy::Normal,
     )
     .with_context(|| format!("writing {}", file.display()))?;
-    println!(
-        "Added brain's instructions to {}; brain connect codex --remove takes them out.",
-        file.display()
-    );
+    let shown = out::terminal(&file.display().to_string());
+    println!("Added brain's instructions to {shown}; brain connect codex --remove takes them out.");
     Ok(())
 }
 

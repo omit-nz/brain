@@ -9,7 +9,7 @@ use std::process::{Output, Stdio};
 use anyhow::Context;
 use brain::{out, update};
 use brain_platform::dirs::Dirs;
-use brain_platform::fs::{Privacy, is_link, remove, remove_any, write_atomic};
+use brain_platform::fs::{Privacy, is_link, remove, remove_any, remove_empty, write_atomic};
 use brain_platform::process;
 use brain_platform::service::{self, LoginItem};
 
@@ -136,6 +136,10 @@ fn login_item(dirs: &Dirs) -> anyhow::Result<()> {
             "Removed this home's login item. The one running is {}, so it is left running.",
             other.display()
         )),
+        LoginItem::Unasked(why) => anyhow::bail!(
+            "the login item is kept, as launchd could not be asked whether it runs ({why}); \
+             run this again from a Terminal window on the desktop"
+        ),
         LoginItem::Absent => {}
     }
     Ok(())
@@ -168,8 +172,12 @@ enum Server {
 /// `program args`, run from `/`, which has no settings of its own: a server set for one folder
 /// alone would answer ahead of the one `brain connect` added. `None` when there is no such program.
 fn tool(program: &str, args: &[&str]) -> anyhow::Result<Option<Output>> {
+    // What they print is read: colour codes round a folder would hide it.
     let ran = process::tool(program)
         .args(args)
+        .env("NO_COLOR", "1")
+        .env_remove("FORCE_COLOR")
+        .env_remove("CLICOLOR_FORCE")
         .current_dir("/")
         .stdin(Stdio::null())
         .output();
@@ -275,6 +283,40 @@ fn gone(program: &str, dirs: &Dirs) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Whether `said`, what `claude plugin marketplace list` prints, has the `brain` marketplace
+/// coming from `folder`. Each entry is a line ending in its name, then its source under it.
+fn brains_marketplace(said: &str, folder: &Path) -> bool {
+    let mut name = None;
+    said.lines().map(str::trim).any(|line| {
+        let Some(source) = line.strip_prefix("Source:") else {
+            name = line.split_whitespace().last();
+            return false;
+        };
+        let from = source
+            .split_once('(')
+            .and_then(|(_, rest)| rest.rsplit_once(')'));
+        name == Some("brain")
+            && from
+                .is_some_and(|(from, _)| either(Path::new(unquoted(from)), folder, |a, b| a == b))
+    })
+}
+
+/// Claude Code puts curly quotes round a folder with a space in it; straight ones come off too.
+fn unquoted(from: &str) -> &str {
+    [('\u{201c}', '\u{201d}'), ('"', '"'), ('\'', '\'')]
+        .into_iter()
+        .find_map(|(open, close)| from.strip_prefix(open)?.strip_suffix(close))
+        .unwrap_or(from)
+}
+
+/// Whether `said` holds `folder` other than as the start of a longer name.
+fn names(said: &str, folder: &Path) -> bool {
+    let folder = folder.to_string_lossy();
+    said.match_indices(folder.as_ref()).any(|(at, found)| {
+        !said[at + found.len()..].starts_with(|c: char| c.is_alphanumeric() || c == '-' || c == '_')
+    })
+}
+
 /// The MCP server, then the plugin and its marketplace when that is this brain's own folder.
 /// Each piece of advice sits on the call it is for, so none is given before brain has looked.
 fn claude(dirs: &Dirs) -> anyhow::Result<()> {
@@ -303,27 +345,27 @@ fn claude(dirs: &Dirs) -> anyhow::Result<()> {
     if !plugin::written(dirs) {
         return Ok(());
     }
-    let listed = || {
-        worked("claude", &["plugin", "marketplace", "list"])
-            .map(|said| {
-                said.lines()
-                    .filter_map(|line| line.split_once('(')?.1.rsplit_once(')'))
-                    // Claude Code puts curly quotes round a folder with a space in it.
-                    .map(|(from, _)| {
-                        let quoted = from.strip_prefix('\u{201c}');
-                        quoted
-                            .and_then(|f| f.strip_suffix('\u{201d}'))
-                            .unwrap_or(from)
-                    })
-                    .any(|from| either(Path::new(from), &folder, |a, b| a == b))
-            })
-            .context(
-                "Claude Code; get `claude plugin marketplace list` working and run this again, \
-                 or see \"Removing brain\" in docs/install.md",
-            )
+    // A list that names the folder in a way brain cannot read is not one without it.
+    let listed = || -> anyhow::Result<bool> {
+        let said = worked("claude", &["plugin", "marketplace", "list"]).context(
+            "Claude Code; get `claude plugin marketplace list` working and run this again, \
+             or see \"Removing brain\" in docs/install.md",
+        )?;
+        if brains_marketplace(&said, &folder) {
+            return Ok(true);
+        }
+        anyhow::ensure!(
+            !names(&said, &folder) && !names(&said, &resolved(&folder)),
+            "Claude Code: `claude plugin marketplace list` names {}, but brain could not read it \
+             there as its own marketplace, so it kept the folder; remove the marketplace that \
+             comes from it, then run this again",
+            folder.display()
+        );
+        Ok(false)
     };
     if listed()? {
-        // Fails when they took the plugin out themselves; the marketplace still goes.
+        // Its exit is not read: it fails when they took the plugin out themselves, and removing
+        // the marketplace uninstalls its plugin anyway (checked with Claude Code 2.1.358).
         let _ = tool("claude", &["plugin", "uninstall", "brain@brain"])?;
         worked("claude", &["plugin", "marketplace", "remove", "brain"]).context(
             "Claude Code; run `claude plugin uninstall brain@brain` \
@@ -342,7 +384,14 @@ fn claude(dirs: &Dirs) -> anyhow::Result<()> {
             folder.display()
         ));
     }
-    delete(&folder).context("Claude Code")
+    // A linked folder is the person's arrangement: the link goes and what it leads to stays.
+    if is_link(&folder) {
+        return delete(&folder).context("Claude Code");
+    }
+    plugin::unwrite(&folder)
+        .with_context(|| format!("delete brain's files in {} yourself", folder.display()))
+        .and_then(|()| emptied(&folder))
+        .context("Claude Code")
 }
 
 /// The MCP server and the block in AGENTS.md, both left when the server is another brain's.
@@ -460,7 +509,7 @@ fn path_line(home: &Path) -> anyhow::Result<()> {
 /// The call recorder's program; its notes beside it are records. Refuses first where the release
 /// folders cannot go, before the link and the PATH line that lead to them do.
 fn recorder(dirs: &Dirs) -> anyhow::Result<()> {
-    // Removing a link would leave the releases where they are.
+    // Through a link, the releases are in a folder that may not be brain's to empty.
     anyhow::ensure!(
         !is_link(&dirs.bin),
         "{0} is a link; if the folder it points to holds only this brain's programs, \
@@ -470,18 +519,53 @@ fn recorder(dirs: &Dirs) -> anyhow::Result<()> {
     delete(&extension::home(dirs, meetings::NAME).join("brain-meet"))
 }
 
-/// The release folders, the one that runs last: whatever else cannot go, it can be run again.
+/// The release folders and nothing else in `bin`. The one that runs goes last: whatever else
+/// cannot go, it can be run again.
 fn programs(dirs: &Dirs) -> anyhow::Result<()> {
-    let running = update::install_dir(&dirs.bin);
-    if let Ok(entries) = std::fs::read_dir(&dirs.bin) {
-        for entry in entries {
-            let path = entry?.path();
-            if path != running {
-                remove_any(&path).with_context(|| format!("delete {} yourself", path.display()))?;
-            }
+    let entries = match std::fs::read_dir(&dirs.bin) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        entries => entries.with_context(|| format!("look at {}", dirs.bin.display()))?,
+    };
+    let mut releases = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        if entry.file_type()?.is_dir()
+            && entry
+                .file_name()
+                .to_str()
+                .is_some_and(update::holds_release)
+        {
+            releases.push(entry.path());
         }
     }
-    delete(&dirs.bin)
+    releases.push(update::install_dir(&dirs.bin));
+    releases.push(dirs.bin.join(update::UPDATE_LOCK));
+    for path in releases {
+        remove_any(&path).with_context(|| format!("delete {} yourself", path.display()))?;
+    }
+    emptied(&dirs.bin)
+}
+
+/// Removes `folder` when brain's own files were all it held. Anything else stays and is named.
+fn emptied(folder: &Path) -> anyhow::Result<()> {
+    let names = || -> std::io::Result<Vec<String>> {
+        std::fs::read_dir(folder)?
+            .map(|entry| Ok(entry?.file_name().to_string_lossy().into_owned()))
+            .collect()
+    };
+    let mut left = names().with_context(|| format!("look at {}", folder.display()))?;
+    if left.is_empty() {
+        remove_empty(folder).with_context(|| format!("delete {} yourself", folder.display()))?;
+        say(&format!("Removed {}.", folder.display()));
+    } else {
+        left.sort();
+        say(&format!(
+            "Kept {}: brain's own files are gone from it, and these stay: {}",
+            folder.display(),
+            left.join(", ")
+        ));
+    }
+    Ok(())
 }
 
 fn delete(path: &Path) -> anyhow::Result<()> {

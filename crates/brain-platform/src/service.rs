@@ -27,9 +27,10 @@ pub const HOW_TO_START: &str = if SUPPORTED {
     "run brain daemon in a terminal"
 };
 
-/// What precedes `BRAIN_HOME` in the property list, written by `plist` and read back by
-/// `Launchctl::check_owner`.
-const HOME_KEY: &str = "<key>BRAIN_HOME</key>\n    <string>";
+/// The key of `BRAIN_HOME` in the property list, and what stands between it and its value:
+/// written by `plist`, read back by `Launchctl`.
+const HOME_KEY: &str = "<key>BRAIN_HOME</key>";
+const HOME_VALUE: &str = "\n    <string>";
 
 /// `launchctl print`'s exit status for a service it has not loaded.
 const NOT_LOADED: i32 = 113;
@@ -47,7 +48,7 @@ pub fn plist(exe: &Path, log: &Path, brain_home: Option<&Path>) -> String {
     let s = |p: &Path| xml(&p.to_string_lossy());
     let env = brain_home.map_or(String::new(), |h| {
         format!(
-            "  <key>EnvironmentVariables</key>\n  <dict>\n    {HOME_KEY}{}</string>\n  </dict>\n",
+            "  <key>EnvironmentVariables</key>\n  <dict>\n    {HOME_KEY}{HOME_VALUE}{}</string>\n  </dict>\n",
             s(h)
         )
     });
@@ -95,6 +96,8 @@ pub enum LoginItem {
     Anothers,
     /// This home's was deleted, and launchd left alone: what it has loaded is this other file.
     LoadedElsewhere(PathBuf),
+    /// launchd could not be asked whether it is loaded, for this reason, so it was kept.
+    Unasked(io::Error),
 }
 
 /// The person's one login item and the `launchctl` that loads it, named by the paths the caller
@@ -134,7 +137,8 @@ impl Launchctl {
         let mine = xml(&brain_home.to_string_lossy());
         let theirs = found
             .split_once(HOME_KEY)
-            .and_then(|(_, rest)| rest.split_once("</string>"));
+            .and_then(|(_, rest)| rest.strip_prefix(HOME_VALUE))
+            .and_then(|rest| rest.split_once("</string>"));
         // As paths, so a trailing slash or `.` is the same brain.
         Ok(!theirs.is_some_and(|(theirs, _)| Path::new(theirs) == Path::new(&mine)))
     }
@@ -179,8 +183,7 @@ impl Launchctl {
         // written for another brain. The key alone is looked for, so a property list laid out
         // again is still another's.
         let theirs = self.anothers()?
-            || (self.brain_home.is_none()
-                && std::fs::read_to_string(&path)?.contains("<key>BRAIN_HOME</key>"));
+            || (self.brain_home.is_none() && std::fs::read_to_string(&path)?.contains(HOME_KEY));
         if theirs {
             return Ok(LoginItem::Anothers);
         }
@@ -205,7 +208,7 @@ impl Launchctl {
             self.run(&["bootout", &service])?;
         } else if loaded.status.code() != Some(NOT_LOADED) {
             // It may be loaded, and the property list is how a later run finds it.
-            return Err(failed(&["print", &service], &loaded));
+            return Ok(LoginItem::Unasked(failed(&["print", &service], &loaded)));
         }
         crate::fs::remove(&path)?;
         Ok(LoginItem::Removed)

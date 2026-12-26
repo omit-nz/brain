@@ -23,14 +23,18 @@ mod mac {
 
     mod edges;
 
-    /// The line `claude plugin marketplace list` gives a folder. Claude Code puts curly quotes
-    /// round one with a space in it, as brain's is on every Mac.
+    /// brain's entry in `claude plugin marketplace list`: the name, then the folder under it.
+    /// Claude Code puts curly quotes round a folder with a space in it, as brain's is on every Mac.
     fn source(folder: &Path) -> String {
         let folder = folder.display().to_string();
         match folder.contains(' ') {
-            true => format!("    Source: Folder (\u{201c}{folder}\u{201d})"),
-            false => format!("    Source: Folder ({folder})"),
+            true => entry(&format!("\u{201c}{folder}\u{201d}")),
+            false => entry(&folder),
         }
+    }
+
+    fn entry(from: &str) -> String {
+        format!("  \u{276f} brain\n    Source: Folder ({from})")
     }
 
     const PATH_LINE: &str = r#"export PATH="$HOME/.local/bin:$PATH" # added by brain.pkg"#;
@@ -58,7 +62,9 @@ mod mac {
             put(&s.h.vault.path().join("note.md"), "mine");
             put(&s.data("record"), "kept");
             put(&s.data("plugins/meet/notes/call.md"), "held");
-            put(&s.data("claude-plugin/marker"), "plugin");
+            for written in [".claude-plugin/marketplace.json", "brain/hooks/hooks.json"] {
+                put(&s.data("claude-plugin").join(written), "plugin");
+            }
             s.login_item(s.h.home.path());
             fs::create_dir_all(s.link().parent().unwrap()).unwrap();
             symlink(s.exe(), s.link()).unwrap();
@@ -112,7 +118,8 @@ mod mac {
                 &path,
                 &format!(
                     "#!/bin/sh\necho \"$*\" >> '{dir}/{program}.calls'\n\
-                     pwd >> '{dir}/{program}.pwd'\ncase \"$1 $2\" in\n{also}\n\
+                     pwd >> '{dir}/{program}.pwd'\n\
+                     echo \"${{NO_COLOR-unset}} ${{FORCE_COLOR-unset}} ${{CLICOLOR_FORCE-unset}}\" >> '{dir}/{program}.env'\ncase \"$1 $2\" in\n{also}\n\
                      'mcp get') if [ -e '{dir}/{program}.gone' ]; then echo 'No MCP server named brain' >&2; exit 1; fi\n\
                      echo '  Command: {}' ;;\n\
                      'mcp remove') : > '{dir}/{program}.gone' ;;\n\
@@ -411,8 +418,8 @@ mod mac {
     fn a_plugin_still_listed_after_removal_is_not_done() {
         let s = Installed::new();
         let also = format!(
-            "'plugin marketplace') echo 'Directory ({})' ;;",
-            s.data("claude-plugin").display()
+            "'plugin marketplace') echo '{}' ;;",
+            source(&s.data("claude-plugin"))
         );
         s.tool("claude", &s.exe(), &also);
         let out = s.uninstall("y\n");
@@ -687,7 +694,7 @@ mod mac {
         let out = s.uninstall("y\n");
         mode(0o700);
         assert_eq!(out.status.code(), Some(1), "{}", said(&out));
-        let way = format!("delete {} yourself", folder.display());
+        let way = format!("delete brain's files in {} yourself", folder.display());
         assert!(said(&out).contains(&way), "{}", said(&out));
         for removal in ["mcp remove", "marketplace remove", "plugin uninstall"] {
             assert!(!said(&out).contains(removal), "{}", said(&out));
@@ -698,8 +705,8 @@ mod mac {
     fn a_plugin_that_will_not_go_says_how_to_take_it_out() {
         let s = Installed::new();
         let also = format!(
-            "'plugin marketplace') [ \"$3\" = list ] || exit 3; echo 'Directory ({})' ;;",
-            s.data("claude-plugin").display()
+            "'plugin marketplace') [ \"$3\" = list ] || exit 3; echo '{}' ;;",
+            source(&s.data("claude-plugin"))
         );
         s.tool("claude", &s.exe(), &also);
         let out = s.uninstall("y\n");
@@ -831,6 +838,112 @@ mod mac {
         assert!(said(&out).contains(&only), "{}", said(&out));
         assert!(!said(&out).contains("brain stop"), "{}", said(&out));
         assert!(s.plist().exists() && s.exe().exists());
+    }
+
+    /// Every folder that is not brain's, inside its folders, beside them and outside its home.
+    #[test]
+    fn folders_that_are_not_brains_survive() {
+        let s = Installed::new();
+        let outside = tempfile::tempdir().unwrap();
+        let mine = [
+            ("in bin", s.data("bin/tax/return.pdf")),
+            ("a file in bin", s.data("bin/notes.txt")),
+            ("in claude-plugin", s.data("claude-plugin/notes/mine.md")),
+            (
+                "in a folder brain writes",
+                s.data("claude-plugin/brain/mine.md"),
+            ),
+            ("beside data", s.h.home.path().join("tax/return.pdf")),
+            ("beside bin", s.data("tax/return.pdf")),
+            (
+                "outside brain's home",
+                outside.path().join("tax/return.pdf"),
+            ),
+            ("in the user's home", s.h.user.path().join("tax/return.pdf")),
+        ];
+        for (_, path) in &mine {
+            put(path, "mine");
+        }
+        let out = s.uninstall("y\n");
+        let deleted: Vec<&str> = mine
+            .iter()
+            .filter(|(_, path)| !path.exists())
+            .map(|(place, _)| *place)
+            .collect();
+        assert!(deleted.is_empty(), "deleted: {deleted:?}\n{}", said(&out));
+        assert!(out.status.success(), "{}", said(&out));
+        assert!(!s.data("bin/brain-current").exists());
+        assert!(
+            !s.data("claude-plugin/.claude-plugin").exists()
+                && !s.data("claude-plugin/brain/hooks").exists()
+        );
+        for (folder, left) in [("bin", "notes.txt, tax"), ("claude-plugin", "brain, notes")] {
+            let kept = format!(
+                "Kept {}: brain's own files are gone from it, and these stay: {left}",
+                s.data(folder).display()
+            );
+            assert!(said(&out).contains(&kept), "{kept}: {}", said(&out));
+        }
+    }
+
+    /// An older release, and what an update or an install that stopped part way leaves.
+    #[test]
+    fn every_release_folder_goes_with_the_bin_folder() {
+        let s = Installed::new();
+        for left in [
+            "brain-0.13.2/brain",
+            "brain-1.0.0-rc.1/brain",
+            ".tmpAb12Cd/brain-1.0.0/brain",
+            ".brain-new.x1y2z3/old/brain",
+            "update.lock",
+        ] {
+            put(&s.data("bin").join(left), "release");
+        }
+        let out = s.uninstall("y\n");
+        assert!(out.status.success(), "{}", said(&out));
+        assert!(!s.data("bin").exists(), "{}", said(&out));
+    }
+
+    /// Names close to a release folder's, a file with one's name and a link with one's name.
+    #[test]
+    fn what_only_looks_like_a_release_stays() {
+        let s = Installed::new();
+        let like = ["brain-notes/a", ".tmpmine/a", ".tmpmy-doc/a", "brain-9.9.9"];
+        for name in like {
+            put(&s.data("bin").join(name), "mine");
+        }
+        let elsewhere = s.h.user.path().join("elsewhere");
+        put(&elsewhere.join("a"), "mine");
+        symlink(&elsewhere, s.data("bin/brain-8.8.8")).unwrap();
+        let out = s.uninstall("y\n");
+        assert!(out.status.success(), "{}", said(&out));
+        for name in like {
+            assert!(s.data("bin").join(name).exists(), "{name}: {}", said(&out));
+        }
+        assert!(s.data("bin/brain-8.8.8").symlink_metadata().is_ok());
+    }
+
+    /// Colour codes in a list would hide brain's marketplace while its folder is deleted.
+    #[test]
+    fn the_ai_tools_are_asked_for_no_colour() {
+        let s = Installed::new();
+        let out = s
+            .command("empty")
+            .env_remove("NO_COLOR")
+            .env("FORCE_COLOR", "1")
+            .env("CLICOLOR_FORCE", "1")
+            .write_stdin("y\n")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", said(&out));
+        for program in ["claude", "codex"] {
+            let env = s.tools.path().join(format!("{program}.env"));
+            let ran_with = fs::read_to_string(env).unwrap();
+            assert!(
+                ran_with.lines().all(|line| line == "1 unset unset"),
+                "{program}: {ran_with}"
+            );
+        }
     }
 
     #[test]
