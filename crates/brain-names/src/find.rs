@@ -149,10 +149,14 @@ impl Names {
     }
 
     pub fn is_in(&self, text: &[u8], edge: Edge) -> Result<bool, &'static str> {
-        let readings = variants(text)?;
-        Ok(readings
+        Ok(self.any_reads(&variants(text)?, edge))
+    }
+
+    /// Whether any reading of one text holds an entry.
+    pub(crate) fn any_reads(&self, readings: &[Folded], edge: Edge) -> bool {
+        readings
             .iter()
-            .any(|reading| self.lines_in(reading, edge).next().is_some()))
+            .any(|reading| self.lines_in(reading, edge).next().is_some())
     }
 }
 

@@ -54,11 +54,10 @@ impl Listed {
 
     pub fn is_in(&self, said: &Said) -> bool {
         said.seen.iter().any(|s| self.old.is_match(s))
-            || self.new.as_ref().is_some_and(|names| {
-                said.folded
-                    .iter()
-                    .any(|reading| names.lines_in(reading, Edge::Word).next().is_some())
-            })
+            || self
+                .new
+                .as_ref()
+                .is_some_and(|names| names.any_reads(&said.folded, Edge::Word))
     }
 }
 
@@ -202,6 +201,9 @@ mod tests {
         // A comment to the newer rule, a name to 0.13.0, alone or beside another.
         assert!(hits("#Zorb", "see #zorb"));
         assert!(hits("#Zorb\nQuillon", "see #zorb"));
+        // A sign to the newer rule, the letters it spells to 0.13.0.
+        assert!(hits("No 5", "\u{2116} 5"));
+        assert!(hits("\u{2116} 5", "No 5"));
         // 0.13.0 split the sign off and refused the bare letter.
         assert!(hits("A+", "a job"));
         for sign in ["\u{2013}", "\u{2014}", "\u{2212}", "\u{2019}"] {

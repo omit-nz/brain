@@ -283,18 +283,21 @@ fn nothing_is_kept_before_a_name_crosses_a_gap() {
 /// A guard has a list for each client, and each walks every reading of a post.
 #[test]
 fn a_post_near_the_cap_is_quick_against_many_lists() {
-    let lists: Vec<Names> = (0..20)
+    let lists: Vec<Names> = (0..5)
         .map(|n| names(&format!("Zorb{n}\nAcme Widgets {n}")))
         .collect();
-    let chars = vec!['-'; 2 << 20];
+    // Names begun and never finished, so each list walks from many places.
+    let chars: Vec<char> = "acme - widgets - zorb - "
+        .chars()
+        .cycle()
+        .take(2 << 20)
+        .collect();
     let lines = vec![1; chars.len()];
     let post = Folded { chars, lines };
     let began = Instant::now();
     for list in &lists {
         assert_eq!(list.lines_in(&post, Edge::Word).next(), None);
     }
-    // In a debug build this took 6 s, and 77 s when each list kept a state for every
-    // character, so the bound sits well clear of both.
     assert!(began.elapsed().as_secs() < 30, "{:?}", began.elapsed());
 }
 
