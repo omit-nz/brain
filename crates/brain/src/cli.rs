@@ -165,6 +165,12 @@ enum Command {
         #[command(subcommand)]
         action: Option<ClientsAction>,
     },
+    /// For a web chat app such as claude.ai, through a tunnel you own: on, off, or whether it is
+    /// on. Not usable yet: no app can sign in or search.
+    Remote {
+        #[command(subcommand)]
+        action: Option<RemoteAction>,
+    },
     /// Hours per client, kept from what is in front of you: a week's, or turn them on or off.
     Hours {
         #[command(subcommand)]
@@ -530,6 +536,23 @@ enum HoursAction {
     Off,
     /// Count hours now from the capture's file the config names; the daemon does this hourly.
     Bridge,
+}
+
+#[derive(Subcommand)]
+enum RemoteAction {
+    /// Listen for your tunnel for as long as this runs.
+    On {
+        /// The public https address your own tunnel serves (host name only, port 443).
+        #[arg(long)]
+        url: String,
+        /// The port on 127.0.0.1 the tunnel forwards to.
+        #[arg(long, default_value_t = crate::remote::PORT)]
+        port: u16,
+    },
+    /// Stop serving.
+    Off,
+    /// Whether brain remote is running now.
+    Status,
 }
 
 #[derive(Subcommand)]
@@ -904,6 +927,19 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             println!("{}", terminal(&said));
             Ok(())
         }
+        Command::Remote { action } => match action.unwrap_or(RemoteAction::Status) {
+            RemoteAction::On { url, port } => {
+                crate::remote::on(dirs, crate::remote::On { url, port })
+            }
+            RemoteAction::Off => {
+                println!("{}", terminal(&crate::remote::off(dirs)?));
+                Ok(())
+            }
+            RemoteAction::Status => {
+                println!("{}", terminal(&crate::remote::status(dirs)));
+                Ok(())
+            }
+        },
         Command::Hours { action, week, json } => {
             let said = match action {
                 None => hours_cmd::show(dirs, clock.now(), week.flatten().as_deref(), json)?,

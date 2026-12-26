@@ -1137,10 +1137,11 @@ fn models_load_in_their_two_homes() {
 }
 
 /// Crates that speak HTTP as a client.
-const HTTP_CLIENTS: [&str; 8] = [
+const HTTP_CLIENTS: [&str; 9] = [
     "reqwest",
     "ureq",
     "hyper",
+    "hyper-util",
     "isahc",
     "attohttpc",
     "minreq",
@@ -1150,9 +1151,22 @@ const HTTP_CLIENTS: [&str; 8] = [
 
 /// Only `brain` lists an HTTP client, and only the one its usage report is held to, by its name
 /// or renamed, in its own manifest or the workspace's table. A client another dependency brings
-/// along (self_update's, in `brain`) is not read here.
+/// along (self_update's, in `brain`) is not read here. `hyper` or `hyper-util` with its defaults
+/// off and no client feature, asked for where it is listed, in the workspace's table or by a
+/// feature of the crate's own, is a server only (`brain remote`'s), so it is not a client. Under
+/// another name it is one: `hyper_clients` would not read what it reaches.
 fn http_clients(workspace: &toml::Table, manifests: &[(String, toml::Table)]) -> Vec<String> {
-    fn listed(workspace: &toml::Table, table: &toml::Table, out: &mut Vec<String>) {
+    /// Whether the feature `asked` of hyper or hyper-util can turn a client on: `full` does, and
+    /// `default` may come to.
+    fn client(asked: &str) -> bool {
+        asked.contains("client") || asked == "full" || asked == "default"
+    }
+    fn listed(
+        workspace: &toml::Table,
+        table: &toml::Table,
+        own: &[&str],
+        out: &mut Vec<(String, bool)>,
+    ) {
         for (key, value) in table {
             let Some(inner) = value.as_table() else {
                 continue;
@@ -1166,19 +1180,43 @@ fn http_clients(workspace: &toml::Table, manifests: &[(String, toml::Table)]) ->
                         _ => spec,
                     };
                     let package = declared.get("package").and_then(toml::Value::as_str);
-                    package.unwrap_or(dep).to_string()
+                    let package = package.unwrap_or(dep);
+                    let defaults =
+                        |s: &toml::Value| s.get("default-features").and_then(toml::Value::as_bool);
+                    let asked = [declared, spec].into_iter().flat_map(|s| {
+                        let features = s.get("features").and_then(toml::Value::as_array);
+                        features.into_iter().flatten().filter_map(|f| f.as_str())
+                    });
+                    let forwarded = own.iter().filter_map(|f| {
+                        let (of, feature) = f.split_once('/')?;
+                        (of.trim_end_matches('?') == dep).then_some(feature)
+                    });
+                    // Not renamed: the scan of the sources reads these two names alone.
+                    let server_only = ["hyper", "hyper-util"].contains(&package)
+                        && package == dep
+                        && defaults(declared) == Some(false)
+                        && defaults(spec) != Some(true)
+                        && !asked.chain(forwarded).any(client);
+                    (package.to_string(), server_only)
                 }));
             } else {
-                listed(workspace, inner, out);
+                listed(workspace, inner, own, out);
             }
         }
     }
     let mut out = Vec::new();
     for (name, m) in manifests {
         let mut deps = Vec::new();
-        listed(workspace, m, &mut deps);
-        for dep in deps.iter().filter(|d| HTTP_CLIENTS.contains(&d.as_str())) {
-            if name != "brain" || dep != "reqwest" {
+        let own = m.get("features").and_then(toml::Value::as_table);
+        let own: Vec<&str> = (own.into_iter().flat_map(|t| t.values()))
+            .filter_map(toml::Value::as_array)
+            .flatten()
+            .filter_map(toml::Value::as_str)
+            .collect();
+        listed(workspace, m, &own, &mut deps);
+        for (dep, server_only) in deps {
+            let listed = HTTP_CLIENTS.contains(&dep.as_str());
+            if listed && (name != "brain" || !(dep == "reqwest" || server_only)) {
                 out.push(format!("{name}: lists the HTTP client {dep}"));
             }
         }
@@ -1213,11 +1251,199 @@ fn only_brain_lists_an_http_client() {
         manifest("brain-index", "[dependencies]\nweb.workspace = true"),
     ];
     assert_eq!(http_clients(&workspace, &planted).len(), 6);
-    let kept = [manifest(
-        "brain",
-        "[dependencies]\nreqwest.workspace = true\nserde = \"1\"",
-    )];
+    // Listed as brain lists them: a server, with the workspace's table giving the features.
+    let workspace: toml::Table = "reqwest = \"0.13\"\nhyper = { version = \"1\", default-features = false, features = [\"server\"] }\nhyper-util = { version = \"0.1\", default-features = false, features = [\"tokio\"] }"
+        .parse()
+        .unwrap();
+    let servers = "[dependencies]\nreqwest.workspace = true\nserde = \"1\"\nhyper.workspace = true\nhyper-util.workspace = true";
+    let kept = [manifest("brain", servers)];
     assert_eq!(http_clients(&workspace, &kept), Vec::<String>::new());
+    // No other crate lists even a server.
+    let elsewhere = [manifest("brain-hours", servers)];
+    assert_eq!(http_clients(&workspace, &elsewhere).len(), 3);
+    for package in ["hyper", "hyper-util"] {
+        // A default feature is whatever a later release puts in it.
+        let by_default = format!(
+            "[dependencies]\n{package} = {{ version = \"1\", default-features = false, features = [\"default\"] }}"
+        );
+        assert_eq!(
+            http_clients(&workspace, &[manifest("brain", &by_default)]),
+            [format!("brain: lists the HTTP client {package}")],
+        );
+        // Under another name its client side would pass the scan of the sources.
+        let renamed = format!(
+            "[dependencies]\nweb = {{ package = \"{package}\", version = \"1\", default-features = false, features = [\"server\"] }}"
+        );
+        assert_eq!(
+            http_clients(&workspace, &[manifest("brain", &renamed)]),
+            [format!("brain: lists the HTTP client {package}")],
+            "{renamed}"
+        );
+        for asked in [
+            "{ version = \"1\", features = [\"server\"] }",
+            "{ version = \"1\", default-features = false, features = [\"server\", \"client\"] }",
+            "{ version = \"1\", default-features = false, features = [\"client-legacy\"] }",
+            "{ version = \"1\", default-features = false, features = [\"full\"] }",
+            "{ workspace = true, features = [\"client-proxy\"] }",
+            "{ workspace = true, default-features = true }",
+            "{ workspace = true }\n[features]\nout = [\"DEP?/client\"]",
+        ] {
+            let text = format!("[dependencies]\n{package} = {asked}").replace("DEP", package);
+            assert_eq!(
+                http_clients(&workspace, &[manifest("brain", &text)]),
+                [format!("brain: lists the HTTP client {package}")],
+                "{text}"
+            );
+        }
+    }
+}
+
+/// `text` with each comment, line or block (nested too), as one space. What a string or a
+/// character literal holds is kept, so a `//` in an address cuts nothing.
+fn without_comments(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let at = |i: usize| chars.get(i).copied();
+    let in_name = |c: char| c.is_alphanumeric() || c == '_';
+    let mut out = String::new();
+    let mut i = 0;
+    while let Some(c) = at(i) {
+        let from = i;
+        match c {
+            '/' if at(i + 1) == Some('/') => {
+                while at(i).is_some_and(|c| c != '\n') {
+                    i += 1;
+                }
+                out.push(' ');
+                continue;
+            }
+            '/' if at(i + 1) == Some('*') => {
+                let mut depth = 1;
+                i += 2;
+                while depth > 0 && at(i).is_some() {
+                    match (at(i), at(i + 1)) {
+                        (Some('/'), Some('*')) => (depth, i) = (depth + 1, i + 2),
+                        (Some('*'), Some('/')) => (depth, i) = (depth - 1, i + 2),
+                        _ => i += 1,
+                    }
+                }
+                out.push(' ');
+                continue;
+            }
+            // A raw string, `br` and `cr` among them: it ends at a quote and as many `#`.
+            'r' if i == 0 || !in_name(chars[i - 1]) || "bc".contains(chars[i - 1]) => {
+                let hashes = (i + 1..).take_while(|&j| at(j) == Some('#')).count();
+                i += 1;
+                if at(i + hashes) == Some('"') {
+                    i += hashes + 1;
+                    while at(i).is_some()
+                        && !(at(i) == Some('"') && (1..=hashes).all(|n| at(i + n) == Some('#')))
+                    {
+                        i += 1;
+                    }
+                    i += hashes + 1;
+                }
+            }
+            '"' => {
+                i += 1;
+                while at(i).is_some_and(|c| c != '"') {
+                    i += if at(i) == Some('\\') { 2 } else { 1 };
+                }
+                i += 1;
+            }
+            // A character, not a lifetime: escaped, or one long.
+            '\'' if at(i + 1) == Some('\\') => {
+                i += 3;
+                while at(i).is_some_and(|c| c != '\'') {
+                    i += 1;
+                }
+                i += 1;
+            }
+            '\'' if at(i + 2) == Some('\'') => i += 3,
+            _ => i += 1,
+        }
+        out.extend(&chars[from..i.min(chars.len())]);
+    }
+    out
+}
+
+/// No source reaches the client side of hyper or hyper-util. The manifests alone cannot say so:
+/// `reqwest` turns the client features on for the whole build. A glob or another name for either
+/// crate would hide the reach, so those are refused too.
+fn hyper_clients(sources: &[Source]) -> Vec<String> {
+    let reaches = |text: &str, krate: &str| {
+        let grouped = text.match_indices(&format!("{krate}::{{")).any(|(at, _)| {
+            // `foo_hyper::{` is another crate's.
+            if text[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_') {
+                return false;
+            }
+            let group = text[at..].split(';').next().unwrap_or_default();
+            ["client", "self as", "*"].iter().any(|n| names(group, n))
+        });
+        grouped
+            || ["::client", "::*", " as "]
+                .iter()
+                .any(|n| names(text, &format!("{krate}{n}")))
+    };
+    sources
+        .iter()
+        .filter(|s| {
+            // However it is spaced or broken into lines, comments aside.
+            let code = without_comments(&s.text);
+            let mut text = code.split_whitespace().collect::<Vec<_>>().join(" ");
+            for (spaced, tight) in [(" ::", "::"), (":: ", "::")] {
+                text = text.replace(spaced, tight);
+            }
+            // A raw identifier names the same module.
+            text = text.replace("r#", "");
+            reaches(&text, "hyper") || reaches(&text, "hyper_util")
+        })
+        .map(|s| format!("{}: reaches a hyper client", s.path))
+        .collect()
+}
+
+#[test]
+fn no_source_reaches_a_hyper_client() {
+    assert_eq!(hyper_clients(&repo_sources()), Vec::<String>::new());
+    let planted = |text| [src("brain", "crates/brain/src/a.rs", text)];
+    for reaching in [
+        "let c = hyper::client::conn::http1::handshake(io).await?;",
+        "use hyper_util::client::legacy::Client;",
+        "use hyper_util::r#client::legacy::Client;",
+        "use r#hyper::{client};",
+        "use ::hyper ::\n    client::conn;",
+        "use hyper::{\n    Method,\n    client::conn::http1,\n};",
+        "use hyper_util::{rt::{TokioIo, TokioTimer}, client::legacy::Client};",
+        "use hyper::*;",
+        "use hyper as web;",
+        "use hyper_util::{self as util, rt::TokioIo};",
+        "use hyper::{\n    // The server's; and\n    client::conn::http1,\n};",
+        "use hyper::{\n    Method, // the server's; only\n    client::conn::http1,\n};",
+        "use hyper::{Method, /* a; /* nested; */ b; */ client::conn::http1};",
+        "use hyper::/* between */client::conn;",
+        "let u = \"http://a.example\"; use hyper::client::conn;",
+        "let q = '\"'; let l: &'a str = r#\"/*\"#; use hyper::client::conn;",
+    ] {
+        assert_eq!(hyper_clients(&planted(reaching)).len(), 1, "{reaching}");
+    }
+    let fine = "use hyper::{Method, body::Bytes};\nuse hyper_util::rt::{TokioIo, TokioTimer};\nhyper::server::conn::http1::Builder::new();\nlet client = other::client::new();\nuse foo_hyper::{client};";
+    assert_eq!(hyper_clients(&planted(fine)), Vec::<String>::new());
+    let said =
+        "/// Built on hyper as a server only.\n    //! Never hyper::client.\n// Nor hyper_util::*.";
+    assert_eq!(hyper_clients(&planted(said)), Vec::<String>::new());
+    for said in [
+        "let a = 1; // Never hyper::client.",
+        "use hyper::{\n    Method, // not client\n    body::Bytes,\n};",
+        "/* hyper::*\n   hyper as web */ let b = 2;",
+        "use hyper::{Method /* no client, /* nor */ self as */};",
+        "let q = '\"'; // hyper::client",
+        "let e = \"\\\"\"; /* hyper::client */",
+    ] {
+        assert_eq!(
+            hyper_clients(&planted(said)),
+            Vec::<String>::new(),
+            "{said}"
+        );
+    }
 }
 
 #[test]

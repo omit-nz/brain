@@ -436,6 +436,8 @@ struct State {
     clock: Box<dyn Clock>,
     records: calls::Records,
     gaps: Mutex<Vec<usage::Logged>>,
+    /// What the AI is told of brain when it connects.
+    instructions: String,
 }
 
 impl State {
@@ -1926,7 +1928,7 @@ impl ServerHandler for Server {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("brain", env!("CARGO_PKG_VERSION")))
-            .with_instructions(INSTRUCTIONS.to_string())
+            .with_instructions(self.state.instructions.clone())
     }
 
     /// The newer brain's tools after an update, asked again when it goes mid-list, which changes
@@ -2190,30 +2192,19 @@ pub fn run(
         Ok(stamp) if update::runs_from(&install) => Some((exe, stamp)),
         _ => None,
     };
-    let state = State {
-        ledger: Mutex::new(None),
-        infer: InferClient::new(&dirs.data),
-        fell_back_for: Mutex::new(None),
-        dirs: Dirs {
-            config: dirs.config.clone(),
-            data: dirs.data.clone(),
-            models: dirs.models.clone(),
-            bin: dirs.bin.clone(),
-        },
-        name,
-        caller,
-        data: dirs.data.clone(),
-        activity: dirs.data.clone(),
-        door,
-        door_name,
-        brief_sent: AtomicBool::new(no_brief),
-        installed_exe,
-        upgrade_failures: Mutex::new(None),
-        upgraded: Mutex::new(None),
+    let state = open_state(
+        dirs,
         clock,
-        records: calls::Records::start()?,
-        gaps: Mutex::default(),
-    };
+        Opened {
+            door,
+            door_name,
+            name,
+            no_brief,
+            caller,
+            installed_exe,
+            instructions: INSTRUCTIONS.to_string(),
+        },
+    )?;
     let server = Server {
         state: Arc::new(state),
         tool_router: Server::tool_router(),
@@ -2242,11 +2233,94 @@ pub fn run(
     Ok(())
 }
 
+/// Who a server answers and what it tells them, beside the folders and the clock: the door and
+/// its name, the session's name, whether the brief was already given, the caller's id, the
+/// installed brain calls may be handed to, and the instructions `get_info` answers with.
+struct Opened {
+    door: Door,
+    door_name: String,
+    name: Option<String>,
+    no_brief: bool,
+    caller: Option<String>,
+    installed_exe: Option<(PathBuf, FileStamp)>,
+    instructions: String,
+}
+
+/// A server's state over `dirs` and `clock`, answering as `o` says, with no ledger, gap, record
+/// or newer brain yet; fails only when the calls' record cannot start.
+fn open_state(dirs: &Dirs, clock: Box<dyn Clock>, o: Opened) -> anyhow::Result<State> {
+    let Opened {
+        door,
+        door_name,
+        name,
+        no_brief,
+        caller,
+        installed_exe,
+        instructions,
+    } = o;
+    Ok(State {
+        ledger: Mutex::new(None),
+        infer: InferClient::new(&dirs.data),
+        fell_back_for: Mutex::new(None),
+        dirs: Dirs {
+            config: dirs.config.clone(),
+            data: dirs.data.clone(),
+            models: dirs.models.clone(),
+            bin: dirs.bin.clone(),
+        },
+        name,
+        caller,
+        data: dirs.data.clone(),
+        activity: dirs.data.clone(),
+        door,
+        door_name,
+        brief_sent: AtomicBool::new(no_brief),
+        installed_exe,
+        upgrade_failures: Mutex::new(None),
+        upgraded: Mutex::new(None),
+        clock,
+        records: calls::Records::start()?,
+        gaps: Mutex::default(),
+        instructions,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use brain_index::Written;
 
     use super::*;
+
+    /// A server tells the AI the instructions it was opened with, not a constant of its own.
+    #[test]
+    fn a_server_gives_the_instructions_it_was_opened_with() {
+        let home = tempfile::tempdir().unwrap();
+        let dirs = Dirs {
+            config: home.path().join("config"),
+            data: home.path().join("data"),
+            models: home.path().join("models"),
+            bin: home.path().join("bin"),
+        };
+        let state = open_state(
+            &dirs,
+            Box::new(brain_platform::clock::SystemClock),
+            Opened {
+                door: Door::Other,
+                door_name: "other".into(),
+                name: None,
+                no_brief: true,
+                caller: None,
+                installed_exe: None,
+                instructions: "x".into(),
+            },
+        )
+        .unwrap();
+        let server = Server {
+            state: Arc::new(state),
+            tool_router: Server::tool_router(),
+        };
+        assert_eq!(server.get_info().instructions.as_deref(), Some("x"));
+    }
 
     /// Linux can only be made to say this by replacing a running binary, so the name is built here.
     #[test]
