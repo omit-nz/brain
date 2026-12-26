@@ -13,7 +13,8 @@ pub(super) struct Chain {
     high: Option<Head>,
     /// The sequence the next entry has.
     next: u64,
-    /// The head of what was taken; unknown until the first entry when the run starts past one.
+    /// The head of what was taken; unknown until the first entry when the run starts past one and
+    /// not at the highest head seen.
     head: Option<Head>,
     entries: Vec<Entry>,
     bytes: usize,
@@ -27,7 +28,10 @@ impl Chain {
             log: relay.log,
             high,
             next: after + 1,
-            head: (after == 0).then(Head::default),
+            head: match high {
+                Some(high) if high.seq == after => Some(high),
+                _ => (after == 0).then(Head::default),
+            },
             entries: Vec::new(),
             bytes: 0,
         }
@@ -43,7 +47,7 @@ impl Chain {
     }
 
     /// Moves past the next entry. The first one's back hash is not checked when the run starts past
-    /// one, so a run is the log's only once it has reached the high water, whose hash commits to
+    /// one below the high water, so a run is the log's only once it has reached the high water, whose hash commits to
     /// every entry before.
     fn follow(&mut self, entry: &Entry) -> Result<(), SyncError> {
         let seq = self.next;
@@ -82,6 +86,11 @@ impl Chain {
         self.head
     }
 
+    /// The bytes the last batch held.
+    pub fn bytes(&self) -> usize {
+        self.bytes
+    }
+
     fn page(&self, relay: &Relay<'_>) -> Result<Page, SyncError> {
         let last = self.next - 1;
         let page: Page = relay.get(&format!("entries?after={last}"))?;
@@ -101,7 +110,7 @@ impl Chain {
         loop {
             let page = self.page(relay)?;
             for entry in page.entries {
-                if self.entries.len() >= relay.most.entries || self.bytes >= relay.most.bytes {
+                if relay.most.is_full(self.entries.len(), self.bytes) {
                     return Ok((std::mem::take(&mut self.entries), true));
                 }
                 self.follow(&entry)?;
@@ -130,7 +139,10 @@ impl Chain {
         }
         while self.next <= high.seq {
             let page = self.page(relay)?;
-            for entry in page.entries.iter().take_while(|e| e.seq <= high.seq) {
+            for entry in &page.entries {
+                if self.next > high.seq {
+                    break;
+                }
                 self.follow(entry)?;
             }
             if !page.more {

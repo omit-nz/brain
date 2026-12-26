@@ -22,6 +22,13 @@ pub struct Most {
     pub bodies: usize,
 }
 
+impl Most {
+    /// Whether a batch of so many entries and bytes takes no further one.
+    pub(super) fn is_full(&self, entries: usize, bytes: usize) -> bool {
+        entries >= self.entries || bytes >= self.bytes
+    }
+}
+
 pub const MOST: Most = Most {
     entries: 100_000,
     bytes: 256 * 1024 * 1024,

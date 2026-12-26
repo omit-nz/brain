@@ -121,6 +121,27 @@ fn a_batch_after_which_the_log_ends_too_soon_is_not_applied() {
     assert_eq!(bodies(&by.sync(&w.relay).unwrap()).len(), 5);
 }
 
+/// Such an answer must not be asked for again and again.
+#[test]
+fn a_page_past_the_high_water_does_not_keep_a_pull_waiting() {
+    let w = World::new();
+    w.second.sync(&w.relay).unwrap();
+    for file in 1..=6 {
+        write_one(&w, &w.first, file, "sent");
+    }
+    w.second.pull_log(&w.relay, FOLDER).unwrap();
+    let past = Page {
+        entries: vec![made_up(&w.entries(FOLDER)[6], &w.first)],
+        more: true,
+    };
+    let lying = Lying(&w.relay, vec![(4, past)]);
+    let by = &w.second;
+
+    let pulled = pull_within(&by.state, &lying, &by.access, FOLDER, &by.keys, FEW);
+
+    assert_eq!(pulled.unwrap_err(), SyncError::Forked);
+}
+
 /// The same on a log not read before: the batch and the log's end are two answers of one relay.
 #[test]
 fn a_first_batch_that_does_not_lead_to_the_logs_end_is_not_applied() {
@@ -195,19 +216,21 @@ fn an_entry_of_a_revoked_computer_is_not_kept_and_stops_no_push() {
     assert_eq!(pulled.cursor, 5);
 }
 
-/// What is past the bound may be a member's.
+/// A reader stops at a batch that no member signed in, so what stood after it would be lost.
 #[test]
-fn a_push_that_could_not_read_to_the_logs_end_is_a_conflict() {
+fn a_push_onto_a_whole_batch_that_no_reader_takes_is_a_conflict() {
     let w = World::new();
     w.first.sync(&w.relay).unwrap();
     revoke_second(&w);
-    for file in 1..=4 {
+    for file in 1..=3 {
         write_one(&w, &w.second, file, "one more");
     }
     w.first.sync(&w.relay).unwrap();
     raise_alone(&w, FOLDER, 2);
     let by = &w.first;
     let change = [put(6, "f.md", "six")];
+    let entries = w.entries(FOLDER);
+    let junk = entries[2..].iter().map(|e| e.payload.len() + 32).sum();
     let within = |most| {
         push_within(
             &by.state, &w.relay, &by.access, FOLDER, &by.keys, &change, most,
@@ -215,10 +238,45 @@ fn a_push_that_could_not_read_to_the_logs_end_is_a_conflict() {
     };
 
     w.relay.sent.lock().unwrap().clear();
-    assert_eq!(within(FEW).unwrap_err(), SyncError::Conflict);
+    let bytes = Most {
+        bytes: junk,
+        ..MOST
+    };
+    for most in [FEW, bytes] {
+        assert_eq!(within(most).unwrap_err(), SyncError::Conflict);
+    }
     let only_read = |(method, _): &(Method, String)| *method == Method::Get;
     assert!(w.relay.sent.lock().unwrap().iter().all(only_read));
-    assert_eq!(within(MOST).unwrap().seqs, [7, 8]);
+    let room = Most {
+        bytes: junk + 1,
+        ..MOST
+    };
+    assert_eq!(within(room).unwrap().seqs, [6, 7]);
+    // Every reader gets past them, wherever its batches start.
+    by.state.written(FOLDER, &[], Some(2)).unwrap();
+    let pulled = pull_within(&by.state, &w.relay, &by.access, FOLDER, &by.keys, room).unwrap();
+    assert!(pulled.cursor >= 5, "{}", pulled.cursor);
+}
+
+/// Else this computer would sign for a history that is not the one it has seen.
+#[test]
+fn a_push_is_not_chained_onto_an_end_that_does_not_follow_what_was_seen() {
+    let w = World::new();
+    write_one(&w, &w.first, 1, "one");
+    w.first.sync(&w.relay).unwrap();
+    let mut elsewhere = made_up(&w.entries(FOLDER)[1], &Computer::new(42));
+    elsewhere.prev = [5; 32];
+    let end = Page {
+        entries: vec![elsewhere],
+        more: false,
+    };
+    let lying = Lying(&w.relay, vec![(2, end)]);
+    let by = &w.first;
+
+    let change = [put(2, "b.md", "two")];
+    let pushed = push(&by.state, &lying, &by.access, FOLDER, &by.keys, &change);
+
+    assert_eq!(pushed.unwrap_err(), SyncError::Forked);
 }
 
 #[test]

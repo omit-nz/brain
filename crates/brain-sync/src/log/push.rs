@@ -49,7 +49,8 @@ type Run<'a, T> = dyn FnMut(&mut Writer<'_>, &mut Replay<'_>) -> Result<T, SyncE
 /// Reads what is held of the log, and runs `run` where this computer is listed on it and nobody the
 /// log lists has written past the highest head seen. What others left there is read and refused by
 /// every computer, and the next entry is chained onto it, or one such entry would stop the log.
-/// It is not kept: the high water moves once an entry of this computer's stands on it.
+/// It is not kept: the high water moves once an entry of this computer's stands on it. Where it
+/// fills a batch nothing is written, since a reader stops at a batch that no member signed in.
 fn on_log<T>(
     state: &State,
     relay: &Relay<'_>,
@@ -89,13 +90,13 @@ fn on_log<T>(
     if !replay.lists(keys) {
         return Err(SyncError::Removed);
     }
-    let mut chain = Chain::new(relay, high.seq - 1, Some(high));
-    let (tail, more) = chain.batch(relay)?;
-    for entry in tail.iter().filter(|entry| entry.seq > high.seq) {
+    let mut chain = Chain::new(relay, high.seq, Some(high));
+    let (tail, _) = chain.batch(relay)?;
+    for entry in &tail {
         replay.step(entry);
     }
     let theirs = replay.vouched.is_some_and(|last| last.seq > high.seq);
-    if more || theirs {
+    if theirs || relay.most.is_full(tail.len(), chain.bytes()) {
         return Err(SyncError::Conflict);
     }
     let mut writer = Writer {
