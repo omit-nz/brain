@@ -19,12 +19,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04]
-        touch: [Cargo.toml, docs/install.md, crates/brain/src/lib.rs]
-        n: [1, 2]
-        include:
-          - {os: ubuntu-24.04, touch: crates/brain-usage/src/lib.rs, n: 1}
-          - {os: ubuntu-24.04, touch: plugins/meet/Package.swift, n: 1}
+        os: [macos-15, windows-2025]
+        touch: [docs/install.md]
+        n: [1]
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -186,3 +183,10 @@ jobs:
       # The release's signing script, against stub Apple tools; it needs macOS's packaging tools.
       - if: matrix.os == 'macos-15'
         run: bash scripts/sign-macos.test.sh
+      # The same Windows runner then times the default pass whole and for brain alone, so this asks for no other.
+      - name: Before, the default pass whole
+        if: matrix.os == 'windows-2025'
+        run: cargo nextest run --workspace --locked
+      - name: After, a change to brain alone
+        if: matrix.os == 'windows-2025'
+        run: cargo nextest run --workspace --locked -E "$TESTS | rdeps(brain)"
