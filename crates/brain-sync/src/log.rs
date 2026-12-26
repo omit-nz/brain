@@ -8,10 +8,12 @@ mod recipients;
 mod relay;
 mod replay;
 
-use relay::Relay;
+pub(crate) use recipients::recipients;
 pub use relay::{MOST, Most};
+pub(crate) use relay::{Relay, now_ms};
+pub(crate) use replay::Roster;
 
-use brain_seal::{ActorKind, Change};
+use brain_seal::{ActorKind, Change, Op, Team};
 use brain_wire::Id;
 
 use crate::keys::{Access, Keys};
@@ -209,6 +211,37 @@ pub(crate) fn push_within(
         most,
     };
     counted(state, log, || push::push(state, &relay, keys, changes))
+}
+
+/// Says what the control operations of a commit are, given the state the first is made on.
+pub(crate) type Make<'a> = dyn Fn(&Roster) -> Result<Vec<Op>, SyncError> + 'a;
+
+/// The team log as held, once read.
+pub(crate) fn team(state: &State, keys: &Keys) -> Result<Option<Team>, SyncError> {
+    pull::team(state, keys)
+}
+
+/// Control operations on `log`, with the access list they leave, in one commit; see
+/// `push::control`. The log is pulled first by the caller.
+pub(crate) fn commit_control(
+    state: &State,
+    transport: &dyn Transport,
+    access: &Access,
+    log: Id,
+    keys: &Keys,
+    rotate: bool,
+    make: &Make<'_>,
+) -> Result<(), SyncError> {
+    let relay = Relay {
+        transport,
+        access,
+        org: keys.org,
+        log,
+        most: MOST,
+    };
+    counted(state, log, || {
+        push::control(state, &relay, keys, rotate, make)
+    })
 }
 
 /// `sync.db` could not be read or written: said as that, with every cause.

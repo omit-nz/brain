@@ -357,6 +357,7 @@ impl Team {
                     return rule("full");
                 }
                 self.unlisted(device)?;
+                self.name_is_free(*person, name)?;
                 if self.role(*person).is_none() {
                     self.people.push(Person {
                         id: *person,
@@ -412,6 +413,20 @@ impl Team {
                 Ok(1)
             }
         }
+    }
+
+    /// Refuses a computer for `person`, called `name` if new, whose name is that of someone else
+    /// with a computer: people are named, not numbered, when a folder is shared.
+    fn name_is_free(&self, person: Id, name: &str) -> Result<(), Refused> {
+        let held = self.people.iter().find(|p| p.id == person);
+        let name = held.map_or(name, |p| p.name.as_str());
+        let taken = self.people.iter().any(|p| {
+            p.id != person && p.name == name && self.computers.iter().any(|c| c.person == p.id)
+        });
+        if taken {
+            return rule("name");
+        }
+        Ok(())
     }
 
     /// Refuses a record sharing an id or a key with one the team lists or ever listed, and one no

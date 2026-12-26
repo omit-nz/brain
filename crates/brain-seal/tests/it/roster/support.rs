@@ -43,7 +43,7 @@ pub const CY: Id = [0xc0; 16];
 pub fn add(person: Id, pc: &Pc) -> Proposable {
     Proposable::AddDevice {
         person,
-        name: "name".into(),
+        name: format!("person {:x}", person[0]),
         device: pc.device.clone(),
     }
 }

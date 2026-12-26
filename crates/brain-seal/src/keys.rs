@@ -155,8 +155,9 @@ impl fmt::Debug for IdentityKey {
     }
 }
 
-/// What Ed25519 signs: the domain's length, the domain and the message.
-fn framed(domain: &[u8], msg: &[u8]) -> Vec<u8> {
+/// The domain's length, the domain and the message: what Ed25519 signs, and what the kit's check is
+/// made over.
+pub(crate) fn framed(domain: &[u8], msg: &[u8]) -> Vec<u8> {
     let len = u8::try_from(domain.len()).expect("a domain is under 256 bytes");
     [&[len][..], domain, msg].concat()
 }
