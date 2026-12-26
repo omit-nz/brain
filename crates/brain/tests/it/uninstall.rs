@@ -429,13 +429,77 @@ mod mac {
     #[test]
     fn a_server_for_the_home_folder_alone_is_not_done() {
         let s = Installed::new();
-        let local = "'mcp get') echo '  Scope: Local config'; echo '  Command: x' ;;";
-        s.tool("claude", &s.exe(), local);
+        for (shown, flag) in [("Local", "local"), ("Project", "project")] {
+            let answer =
+                format!("'mcp get') echo '  Scope: {shown} config'; echo '  Command: x' ;;");
+            s.tool("claude", &s.exe(), &answer);
+            let out = s.uninstall("y\n");
+            assert_eq!(out.status.code(), Some(1), "{}", said(&out));
+            let way = format!("mcp remove --scope {flag} brain");
+            assert!(said(&out).contains(&way), "{}", said(&out));
+            assert!(!said(&out).contains("--scope user"), "{}", said(&out));
+            assert!(!s.calls("claude").contains("mcp remove"));
+            assert!(s.exe().exists());
+        }
+        s.tool("claude", &s.exe(), "");
+        let again = s.uninstall("y\n");
+        assert!(again.status.success(), "{}", said(&again));
+    }
+
+    #[test]
+    fn a_server_turned_off_is_not_called_anothers() {
+        let s = Installed::new();
+        s.tool("codex", &s.exe(), "'mcp get') echo 'brain (disabled)' ;;");
         let out = s.uninstall("y\n");
         assert_eq!(out.status.code(), Some(1), "{}", said(&out));
-        assert!(said(&out).contains("home folder alone"), "{}", said(&out));
-        assert!(!s.calls("claude").contains("mcp remove"));
+        assert!(said(&out).contains("turned off"), "{}", said(&out));
+        assert!(!said(&out).contains("another program"), "{}", said(&out));
+        assert!(!said(&out).contains("mcp remove brain"), "{}", said(&out));
         assert!(s.exe().exists());
+    }
+
+    #[test]
+    fn a_removal_that_leaves_the_server_is_not_done() {
+        let s = Installed::new();
+        s.tool("codex", &s.exe(), "'mcp remove') ;;");
+        let out = s.uninstall("y\n");
+        assert_eq!(out.status.code(), Some(1), "{}", said(&out));
+        assert!(said(&out).contains("still has"), "{}", said(&out));
+        assert!(!said(&out).contains("Removed brain's MCP server from Codex"));
+        assert!(s.exe().exists());
+    }
+
+    #[test]
+    fn a_leftover_that_cannot_go_keeps_the_program() {
+        let s = Installed::new();
+        let stuck = s.data("bin/.brain-new.stuck");
+        put(&stuck.join("file"), "x");
+        let mode = |m| fs::set_permissions(&stuck, fs::Permissions::from_mode(m)).unwrap();
+        mode(0o500);
+        let out = s.uninstall("y\n");
+        assert_eq!(out.status.code(), Some(1), "{}", said(&out));
+        assert!(s.exe().exists());
+        mode(0o700);
+        let again = s.uninstall("y\n");
+        assert!(again.status.success(), "{}", said(&again));
+        assert!(!s.exe().exists());
+    }
+
+    /// The everyday install: no `BRAIN_HOME` here or in the login item.
+    #[test]
+    fn the_default_brain_removes_its_own_login_item() {
+        let s = Installed::new();
+        let plist = brain_platform::service::plist(&s.exe(), Path::new("/log"), None);
+        put(&s.plist(), &plist);
+        let launchctl = brain_platform::service::Launchctl {
+            program: s.launchctl.path(),
+            home: s.h.user.path().to_path_buf(),
+            brain_home: None,
+        };
+        let found = launchctl.uninstall().unwrap();
+        assert!(matches!(found, brain_platform::service::LoginItem::Removed));
+        assert!(!s.plist().exists());
+        assert!(!s.launchctl.calls().is_empty());
     }
 
     /// A brain run with no `BRAIN_HOME`, against an item written for one that has it.

@@ -53,12 +53,16 @@ pub fn run(dirs: &Dirs) -> anyhow::Result<()> {
         || step(link(dirs, &home))
         || step(path_line(&home))
         || step(programs(dirs));
-    anyhow::ensure!(
-        !kept,
-        "some of brain is still here; deal with the lines that start with Not done, then run `\"{}\" uninstall` again",
-        installed(dirs).display()
-    );
-    Ok(())
+    if !kept {
+        return Ok(());
+    }
+    let exe = installed(dirs);
+    let then = if exe.exists() {
+        format!(", then run `\"{}\" uninstall` again", exe.display())
+    } else {
+        String::new()
+    };
+    anyhow::bail!("some of brain is still here; deal with the lines that start with Not done{then}")
 }
 
 fn say(text: &str) {
@@ -212,22 +216,42 @@ fn server(program: &str, dirs: &Dirs, home: &Path) -> anyhow::Result<Server> {
             key.eq_ignore_ascii_case(name).then(|| value.trim())
         })
     };
-    // Resolved, so a server added by hand through ~/.local/bin/brain is ours too.
-    let ours = value("command")
-        .is_some_and(|command| resolved(&found(Path::new(command))) == resolved(&exe));
     // One set for the home folder alone answers ahead of the one `brain connect` added, so
     // removing that one could take another brain's.
+    if let Some(scope) = value("scope") {
+        for (shown, flag) in [("Local", "local"), ("Project", "project")] {
+            anyhow::ensure!(
+                !scope.starts_with(shown),
+                "{program} has a brain server set for your home folder alone; run `{program} mcp remove --scope {flag} brain` in your home folder first"
+            );
+        }
+    }
+    // Resolved, so a server added by hand through ~/.local/bin/brain is ours too.
+    match value("command") {
+        Some(command) if resolved(&found(Path::new(command))) == resolved(&exe) => Ok(Server::Ours),
+        Some(_) => Ok(Server::Theirs),
+        None if value("url").is_some() => Ok(Server::Theirs),
+        // Codex shows no command for a server that is turned off.
+        None => anyhow::bail!(
+            "`{program} mcp get brain` does not say what the server runs; if it is turned off, turn it on"
+        ),
+    }
+}
+
+/// A removal that exits 0 can still have left the server there.
+fn gone(program: &str, dirs: &Dirs, home: &Path) -> anyhow::Result<()> {
     anyhow::ensure!(
-        !value("scope").is_some_and(|s| s.starts_with("Local") || s.starts_with("Project")),
-        "{program} has a brain server set for your home folder alone; run `{program} mcp remove brain` there first"
+        server(program, dirs, home)? != Server::Ours,
+        "{program} still has brain's server after removing it"
     );
-    Ok(if ours { Server::Ours } else { Server::Theirs })
+    Ok(())
 }
 
 /// The MCP server, then the plugin and its marketplace when that is this brain's own folder.
 fn claude(dirs: &Dirs, home: &Path) -> anyhow::Result<()> {
+    let answer = server("claude", dirs, home).context("Claude Code")?;
     let remove_them = || -> anyhow::Result<()> {
-        match server("claude", dirs, home)? {
+        match answer {
             Server::NoTool => {
                 anyhow::ensure!(
                     !plugin::written(dirs),
@@ -242,6 +266,7 @@ fn claude(dirs: &Dirs, home: &Path) -> anyhow::Result<()> {
                     &["mcp", "remove", "--scope", "user", "brain"],
                     home,
                 )?;
+                gone("claude", dirs, home)?;
                 say("Removed brain's MCP server from Claude Code.");
             }
             Server::Theirs => say("Left Claude Code's brain server: it runs another program."),
@@ -264,21 +289,29 @@ fn claude(dirs: &Dirs, home: &Path) -> anyhow::Result<()> {
         }
         Ok(remove_any(&folder)?)
     };
-    remove_them().context(
-        "Claude Code; run `claude mcp remove --scope user brain`, `claude plugin uninstall brain@brain` and `claude plugin marketplace remove brain`",
-    )
+    // Another brain's server is never in the advice.
+    let server_too = if answer == Server::Theirs {
+        ""
+    } else {
+        "`claude mcp remove --scope user brain`, "
+    };
+    remove_them().with_context(|| {
+        format!("Claude Code; run {server_too}`claude plugin uninstall brain@brain` and `claude plugin marketplace remove brain`")
+    })
 }
 
 /// The MCP server and the block in AGENTS.md, both left when the server is another brain's.
 fn codex(dirs: &Dirs, home: &Path) -> anyhow::Result<()> {
+    let answer = server("codex", dirs, home).context("Codex")?;
     let remove_them = || -> anyhow::Result<()> {
-        match server("codex", dirs, home)? {
+        match answer {
             Server::Theirs => {
                 say("Left Codex's brain server: it runs another program.");
                 return Ok(());
             }
             Server::Ours => {
                 worked("codex", &["mcp", "remove", "brain"], home)?;
+                gone("codex", dirs, home)?;
                 say("Removed brain's MCP server from Codex.");
             }
             // The block stays: it is all that says the server may still be there.
@@ -301,13 +334,18 @@ fn codex(dirs: &Dirs, home: &Path) -> anyhow::Result<()> {
     )
 }
 
-/// Only `feed zernio connect` keeps a secret, and it saves the accounts ticked.
+/// Only `feed zernio connect` keeps a secret. It saves the accounts ticked, but a connect that
+/// stopped part way can leave the key with none.
 fn feed(config: anyhow::Result<Option<Config>>, secrets: &dyn Secrets) -> anyhow::Result<()> {
     match config {
         Ok(Some(c)) if !c.feed.zernio.accounts.is_empty() => feed_key(secrets),
         // A config that cannot be read may have had an account, so the key is looked for.
         Err(_) => feed_key(secrets),
-        Ok(_) => Ok(()),
+        // With no account to go by, the key is looked for and a store that fails stops nothing.
+        Ok(_) => {
+            let _ = feed_key(secrets);
+            Ok(())
+        }
     }
 }
 
@@ -384,8 +422,17 @@ fn recorder(dirs: &Dirs) -> anyhow::Result<()> {
     delete(&extension::home(dirs, meetings::NAME).join("brain-meet"))
 }
 
-/// The release folders.
+/// The release folders, the one that runs last: whatever else cannot go, it can be run again.
 fn programs(dirs: &Dirs) -> anyhow::Result<()> {
+    let running = update::install_dir(&dirs.bin);
+    if let Ok(entries) = std::fs::read_dir(&dirs.bin) {
+        for entry in entries {
+            let path = entry?.path();
+            if path != running {
+                remove_any(&path).with_context(|| format!("delete {} yourself", path.display()))?;
+            }
+        }
+    }
     delete(&dirs.bin)
 }
 
@@ -428,7 +475,14 @@ mod tests {
             Ok(Some(config))
         };
         feed(config(&[]), &kept).unwrap();
-        assert!(kept.0.get(), "no account, so no key to look for");
+        assert!(
+            !kept.0.get(),
+            "a connect that stopped part way keeps a key and no account"
+        );
+        kept.0.set(true);
+        feed(Ok(None), &kept).unwrap();
+        assert!(!kept.0.get(), "a config made again may have had an account");
+        kept.0.set(true);
         feed(config(&["one"]), &kept).unwrap();
         assert!(!kept.0.get());
         feed(config(&["one"]), &kept).unwrap();
