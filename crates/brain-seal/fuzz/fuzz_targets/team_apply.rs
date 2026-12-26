@@ -142,12 +142,16 @@ libfuzzer_sys::fuzz_target!(|steps: Vec<Step>| {
         let taken = team.apply(&signed, &at, &part, hash, author);
         // Only an owner's computer or the kit may ever have an entry taken.
         let signer = POOL.device(step.by).access;
-        let right = |key| before.listed.iter().find(|l| l.key == key).map(|l| l.right);
-        let held = right(signer);
+        let held = before.listed.iter().find(|l| l.key == signer).map(|l| l.right);
         assert!(taken.is_err() || matches!(held, Some(Held::Admin | Held::Recover)));
-        // It is sent by its signer, or for the kit by an owner's computer.
-        let sent = author == signer
-            || (held == Some(Held::Recover) && matches!(right(author), Some(Held::Admin | Held::Read)));
+        // It is sent by its signer, but an approval of the kit's by an owner's computer.
+        let owner = |person| before.people.iter().any(|p| p.id == person && p.role == Role::Owner);
+        let sent = match (held, &step.kind) {
+            (Some(Held::Recover), Kind::Approve(_)) => {
+                before.computers.iter().any(|c| c.device.access == author && owner(c.person))
+            }
+            _ => author == signer,
+        };
         assert!(taken.is_err() || sent);
         if taken.is_err() {
             assert_eq!(before, state(&team));

@@ -416,8 +416,8 @@ no view of the team log after its first entry.
 - A `Grant` to a listed computer replaces its right and has no wrap. To a new or revoked one it has
   one. A computer's keys never change under its id (`listed`).
 - A `NewEpoch` wraps to every computer not revoked.
-- A batch of changes is taken from a computer with `Write` or `Admin` (`not a writer`), under the
-  log's epoch, with an empty clear part.
+- A batch of changes is taken from a computer with `Write` or `Admin` (`not a writer`), in an entry
+  that computer sent (`author`), under the log's epoch, with an empty clear part.
 
 A computer rebuilds a log's keys from its seed and the log's control entries, in order from entry 1
 (`position`). File entries may be left out; neighbouring entries are held to the hash chain, and the

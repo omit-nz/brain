@@ -330,6 +330,21 @@ fn a_key_whose_row_had_ended_when_it_was_removed_keeps_nothing() {
     assert_eq!(reads(&all.folder, 2), Ok(0));
 }
 
+#[test]
+fn a_key_whose_row_had_not_ended_when_it_was_removed_reads_up_to_there() {
+    let all = Team::new();
+    let dated = Listed {
+        not_after: Some(NOW + 10),
+        ..listed(2, Right::Read)
+    };
+    let access = Some(write(1, 1, &[listed(1, Right::Admin), dated]));
+    assert_eq!(all.folder.commit(1, Vec::new(), access), 200);
+    all.deliver();
+    all.remove();
+    all.deliver();
+    assert_eq!(reads(&all.folder, 2), Ok(1));
+}
+
 /// The team first hears of the folder after it removed one of its writers. The writer then reads
 /// nothing there, and what it wrote while it was a member stays for the others.
 #[test]
