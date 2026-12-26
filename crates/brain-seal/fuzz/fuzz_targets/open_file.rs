@@ -1,8 +1,8 @@
 #![no_main]
 
+use arbitrary::Arbitrary;
 use brain_seal::testing;
 use brain_seal::{EpochKey, Error, FileCtx, open_file, pad};
-use arbitrary::Arbitrary;
 use sha2::{Digest, Sha256};
 
 #[path = "../mutated.rs"]
