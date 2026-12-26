@@ -283,9 +283,43 @@ fn a_post_with_nothing_late_left_goes_though_its_room_cannot_be_read() {
         "late_room = \"late\"\nlate_owner_room = \"lane-{owner}\"\n",
     );
     let d = daemon(&h, AFTER);
-    until("the post owed", || rows(&h) == (0, 1), || d.stderr());
+    // Said once the room was found shut, not only once the post was owed.
+    let said = || d.stderr().contains("is not posted");
+    until("the room said", said, || d.stderr());
     change(&h, "drop", &node, &[]);
     until("the post let go", || rows(&h) == (0, 0), || d.stderr());
+    mode(0o700);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_post_that_may_be_made_keeps_every_date_until_none_is_late() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let h = home();
+    let one = step(&h, "print the menu", "sam");
+    let two = step(&h, "order the flour", "sam");
+    let room = h.vault.path().join("rooms/lane-sam");
+    fs::create_dir_all(&room).unwrap();
+    let mode = |mode| fs::set_permissions(&room, fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o000);
+    name(
+        &h,
+        "late_room = \"late\"\nlate_owner_room = \"lane-{owner}\"\n",
+    );
+    let d = daemon(&h, AFTER);
+    let held = || -> i64 {
+        let sql = "SELECT count(*) FROM work_late WHERE node IN (?1, ?2)";
+        db(&h).query_row(sql, [&one, &two], |r| r.get(0)).unwrap()
+    };
+    let said = || d.stderr().contains("is not posted");
+    until("the room said", said, || d.stderr());
+    assert_eq!(held(), 2);
+    change(&h, "drop", &one, &[]);
+    witness(&h, &d);
+    assert_eq!(held(), 2);
+    change(&h, "drop", &two, &[]);
+    until("the post let go", || held() == 0, || d.stderr());
     mode(0o700);
 }
 

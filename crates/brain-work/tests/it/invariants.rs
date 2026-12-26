@@ -5,6 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use brain_index::db::{self, Durability};
+use brain_index::records::{BatchId, Writer};
 use brain_index::store::Updating;
 use brain_work::open::{NodeView, OpenNode, WaitsOn, open_for, show};
 use brain_work::{FILE, MIGRATIONS, Work};
@@ -739,14 +740,17 @@ fn open_marks_a_node_past_a_date() {
         g.set(id, &format!("target_date = {date}")).unwrap();
     }
     // A promise past its due date is past a date with no target date at all.
-    g.plant("d", "queued");
-    g.set("d", &format!("due = {}", NOW - 1)).unwrap();
+    for (id, due) in [("d", NOW - 1), ("e", NOW + 1)] {
+        g.plant(id, "queued");
+        g.set(id, &format!("target_date = NULL, due = {due}"))
+            .unwrap();
+    }
     let past: Vec<bool> = g
         .open(Some("sam"))
         .into_iter()
         .map(|n| n.past_date)
         .collect();
-    assert_eq!(past, [true, false, false, true]);
+    assert_eq!(past, [true, false, false, true, false]);
 }
 
 #[test]
@@ -948,14 +952,13 @@ fn dated(rows: &str) -> (TempDir, PathBuf) {
 /// The nodes' table is made again on a graph that is in use: nothing of it may go.
 #[test]
 fn a_graph_in_use_loses_nothing_as_its_nodes_table_is_made_again() {
-    let (data, path) = dated(IN_USE);
+    let (_data, path) = dated(IN_USE);
     let conn = Connection::open(&path).unwrap();
     let names = columns(&conn);
     let before = (told(&conn, &names), declared(&conn));
     drop(conn);
-    Work::make_in(data.path(), jiff::Timestamp::UNIX_EPOCH).unwrap();
-    let work = crate::open(data.path()).unwrap();
-    let conn = work.conn();
+    // Only as far as the step under test: a later one may add to what is declared.
+    let conn = &db::open(&path, &MIGRATIONS[..=DATED], Durability::Full).unwrap();
     assert_eq!(columns(conn), names);
     assert_eq!((told(conn, &names), declared(conn)), before);
     assert_eq!(
@@ -968,6 +971,51 @@ fn a_graph_in_use_loses_nothing_as_its_nodes_table_is_made_again() {
     // And what points at a node still holds it.
     let gone = conn.execute("DELETE FROM work_nodes WHERE id = 'menu'", []);
     assert!(broke(&gone, ffi::SQLITE_CONSTRAINT_FOREIGNKEY), "{gone:?}");
+}
+
+/// Blank words name no wait, on a locked node as on any.
+#[test]
+fn blank_wait_words_on_a_locked_node_are_cleared_as_the_graph_upgrades() {
+    let (data, _) = dated(
+        "INSERT INTO work_nodes(id, title, state, owner, target, target_date, done_check,
+                                waits_on, created_at)
+         VALUES ('n', 'a node', 'locked', 'sam', 'the oven', 10, 'it is hot', '  ', 1)",
+    );
+    Work::make_in(data.path(), jiff::Timestamp::UNIX_EPOCH).unwrap();
+    let work = crate::open(data.path()).unwrap();
+    assert_eq!(
+        strings(work.conn(), "SELECT waits_on FROM work_nodes"),
+        [""]
+    );
+}
+
+/// A release logged by the steps before still undoes: the lock comes back with no wait.
+#[test]
+fn a_release_logged_before_the_upgrade_is_undone_after_it() {
+    let (data, _) = dated(
+        r#"INSERT INTO work_nodes(id, title, state, owner, target, target_date, done_check,
+                                  version, created_at)
+           VALUES ('n', 'a node', 'queued', 'sam', 'the oven', 10, 'it is hot', 2, 1);
+           INSERT INTO batches(id, seq, writer_kind, writer, at, label)
+           VALUES ('b', 1, 'agent', 's1', 1, 'release');
+           INSERT INTO changes(batch, record_kind, record, verb, version, before, after)
+           SELECT 'b', 'work', 'n', 'release', 1,
+                  json_set(node, '$.state', 'locked'), node
+             FROM (SELECT json_object(
+                       'title', title, 'tier', tier, 'state', state, 'owner', owner,
+                       'target', target, 'target_date', target_date, 'due', due,
+                       'done_check', done_check, 'blocker_class', NULL, 'blocker_ref', '',
+                       'follow_up_at', NULL, 'follow_up_room', '', 'follow_up_vault', '',
+                       'created_at', created_at, 'guess_minutes', NULL, 'waits_on_text', '',
+                       'work_kind', '', 'waits_on', NULL, 'edges', json('[]')) AS node
+                     FROM work_nodes WHERE id = 'n')"#,
+    );
+    Work::make_in(data.path(), jiff::Timestamp::UNIX_EPOCH).unwrap();
+    let mut work = crate::open(data.path()).unwrap();
+    let writer = Writer::Agent(Some("s1".into()));
+    brain_work::verbs::undo(&mut work, writer, 2, &BatchId("b".into())).unwrap();
+    let sql = "SELECT state || ':' || waits_on FROM work_nodes";
+    assert_eq!(strings(work.conn(), sql), ["locked:"]);
 }
 
 /// No verb wrote words on a node that is not locked, so a hand did: they go, and the graph opens.

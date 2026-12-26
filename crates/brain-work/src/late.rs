@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use rusqlite::{Connection, Row, TransactionBehavior, params};
 use uuid::Uuid;
 
-use crate::store::Work;
+use crate::store::{Names, Work};
 
 /// A post not known to be made.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -294,14 +294,30 @@ fn forget(conn: &Connection, id: &str) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// What the post `id` tells of that is still so, but for an owner listed since.
+fn tellable(
+    conn: &Connection,
+    names: &dyn Names,
+    id: &str,
+    now_ms: i64,
+) -> rusqlite::Result<Vec<LateNode>> {
+    let mut nodes = told_by(conn, id, now_ms)?;
+    nodes.retain(|n| names.refuse(&[&n.owner]).is_ok());
+    Ok(nodes)
+}
+
+/// Whether [`still`] would give the owed post `id` anything. It changes nothing.
+pub fn any_late(work: &Work, id: &str, now_ms: i64) -> rusqlite::Result<bool> {
+    Ok(!tellable(&work.conn, work.names.as_ref(), id, now_ms)?.is_empty())
+}
+
 /// What the owed post `id` tells of, longest past first. What is no longer so, or has an owner
 /// listed since, is let go before this is given, so the post says all it is kept as telling; with
 /// nothing left, the post goes too. Ask just before each post.
 pub fn still(work: &mut Work, id: &str, now_ms: i64) -> anyhow::Result<Vec<LateNode>> {
     let Work { conn, names, .. } = work;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let mut nodes = told_by(&tx, id, now_ms)?;
-    nodes.retain(|n| names.refuse(&[&n.owner]).is_ok());
+    let nodes = tellable(&tx, names.as_ref(), id, now_ms)?;
     let kept = serde_json::to_string(&nodes.iter().map(|n| (&n.node, n.date)).collect::<Vec<_>>())?;
     tx.execute(
         "DELETE FROM work_late WHERE post = ?1

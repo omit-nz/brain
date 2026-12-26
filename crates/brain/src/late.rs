@@ -129,12 +129,16 @@ pub(crate) fn post(
         if at > now {
             continue;
         }
-        // With nothing late left it goes, even while its room cannot be read.
+        // A post that may be made already keeps every date it holds, until none is late.
+        if failed.contains_key(&owed.id) && late::any_late(work, &owed.id, now_ms)? {
+            continue;
+        }
         let nodes = late::still(work, &owed.id, now_ms)?;
         if nodes.is_empty() {
             failed.remove(&owed.id);
             continue;
         }
+        // A node undone since the question was asked gives a date again: it still is not posted.
         if failed.contains_key(&owed.id) {
             continue;
         }
