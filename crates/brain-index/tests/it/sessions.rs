@@ -1001,30 +1001,29 @@ fn decline(data: &Path) -> anyhow::Result<()> {
     note_decline(&held, &[name], Scope::Record, Source::Told, "", at(28))
 }
 
-/// Once a no is kept, its copy beside the words does not spend the writer's patience: a lock
-/// taken in between leaves the copy to the next pass. The writer waits as long as before after.
-#[test]
-fn a_no_kept_does_not_wait_long_to_be_copied() {
-    let t = Store::new();
-    let data = t.path();
-    let held = store::Store::open_current(&data, Duration::from_secs(30)).unwrap();
-    let decline = |name: &str| {
-        let name = [Name::new(name).unwrap()];
-        note_decline(&held, &name, Scope::Record, Source::Told, "", at(28))
-    };
+fn decline_as(held: &store::Store, name: &str) -> anyhow::Result<()> {
+    let name = [Name::new(name).unwrap()];
+    note_decline(held, &name, Scope::Record, Source::Told, "", at(28))
+}
+
+/// Keeps a no for Sam while `brain.db` is locked from the moment it is committed, and says how
+/// long the writer was then held.
+fn held_after_a_no(data: &Path, held: &store::Store) -> Duration {
     let gates = tempfile::tempdir().unwrap();
     let gate = gates.path().join("open");
     std::fs::write(&gate, b"").unwrap();
     let waiting = gate.with_extension("waiting");
     let _gated = brain_platform::fs::gate_this_thread("BRAIN_TEST_FENCED_COMMITTED_GATE", &gate);
-    let holder = sql(&data, files::BRAIN);
+    let holder = sql(data, files::BRAIN);
     let (release, released) = std::sync::mpsc::channel::<()>();
-    let waited = std::thread::scope(|scope| {
+    std::thread::scope(|scope| {
         let holding = scope.spawn(move || {
-            let began = Instant::now();
             while !waiting.exists() {
-                assert!(began.elapsed() < Duration::from_secs(60), "no gate");
-                std::thread::sleep(Duration::from_millis(10));
+                // A writer that failed before the gate says so itself.
+                if released.try_recv().is_ok() {
+                    return None;
+                }
+                std::thread::sleep(Duration::from_millis(1));
             }
             holder.execute_batch("BEGIN IMMEDIATE").unwrap();
             let locked = Instant::now();
@@ -1032,13 +1031,26 @@ fn a_no_kept_does_not_wait_long_to_be_copied() {
             // Held until the no is back, or past any wait brain makes.
             let _ = released.recv_timeout(Duration::from_secs(40));
             holder.execute_batch("COMMIT").unwrap();
-            locked
+            Some(locked)
         });
-        decline("Sam Potter").unwrap();
+        let declined = decline_as(held, "Sam Potter");
         let back = Instant::now();
-        release.send(()).unwrap();
-        back - holding.join().unwrap()
-    });
+        // The holder may be gone already; what the writer said matters more.
+        let _ = release.send(());
+        let locked = holding.join().unwrap();
+        declined.unwrap();
+        back - locked.expect("the no never reached its gate")
+    })
+}
+
+/// Once a no is kept, its copy beside the words does not spend the writer's patience: a lock
+/// taken in between leaves the copy to the next pass. The writer waits as long as before after.
+#[test]
+fn a_no_kept_does_not_wait_long_to_be_copied() {
+    let t = Store::new();
+    let data = t.path();
+    let held = store::Store::open_current(&data, Duration::from_secs(30)).unwrap();
+    let waited = held_after_a_no(&data, &held);
     assert!(waited < Duration::from_secs(10), "{waited:?}");
     let sam = [Name::new("Sam Potter").unwrap()];
     assert_eq!(may_record(&held, &sam, Scope::Record), Verdict::Declined);
@@ -1052,8 +1064,24 @@ fn a_no_kept_does_not_wait_long_to_be_copied() {
             std::thread::sleep(Duration::from_secs(1));
             holder.execute_batch("COMMIT").unwrap();
         });
-        decline("Lee Potter").unwrap();
+        decline_as(&held, "Lee Potter").unwrap();
     });
+}
+
+/// A writer that asked to wait less than the copy's tenth of a second is not made to wait it.
+#[test]
+fn a_nos_copy_waits_no_longer_than_its_writer() {
+    // The fastest of a few, so a busy machine cannot fail it; a wait of a tenth is never under it.
+    let fastest = (0..5)
+        .map(|_| {
+            let t = Store::new();
+            let data = t.path();
+            let held = store::Store::open_current(&data, Duration::ZERO).unwrap();
+            held_after_a_no(&data, &held)
+        })
+        .min()
+        .unwrap();
+    assert!(fastest < Duration::from_millis(90), "{fastest:?}");
 }
 
 /// A no heard after a cut delete does not mark as done the scrub that delete still owes.

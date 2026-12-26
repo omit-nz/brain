@@ -1302,12 +1302,14 @@ pub(crate) fn fenced<T>(
     tx.commit()?;
     wait_at_gate("BRAIN_TEST_FENCED_COMMITTED_GATE");
     if let Some(mut cache) = cache {
-        // The change is committed: its copy is not worth the caller's patience, which is put back.
+        // The change is committed: its copy is not worth the caller's patience, so it waits the
+        // shorter of the two, and the caller's own is put back.
         let copied = truth
             .pragma_query_value(None, "busy_timeout", |r| r.get::<_, u32>(0))
             .map_err(anyhow::Error::from)
-            .and_then(|patience| {
-                truth.busy_timeout(DOOR_BUSY)?;
+            .and_then(|millis| {
+                let patience = Duration::from_millis(millis.into());
+                truth.busy_timeout(DOOR_BUSY.min(patience))?;
                 let copied = Transaction::new_unchecked(truth, TransactionBehavior::Immediate)
                     .map_err(anyhow::Error::from)
                     .and_then(|truth| {
@@ -1323,7 +1325,7 @@ pub(crate) fn fenced<T>(
                         }
                         Ok(())
                     });
-                truth.busy_timeout(Duration::from_millis(patience.into()))?;
+                truth.busy_timeout(patience)?;
                 copied
             });
         if let Err(e) = copied {
