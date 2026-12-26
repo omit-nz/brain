@@ -16,6 +16,9 @@ use serde::{Deserialize, Serialize};
 /// The recorder gives a question a second, so a locked store is given up on well before that.
 const BUSY: Duration = Duration::from_millis(300);
 const _: () = assert!(BUSY.as_millis() < 1000);
+/// A no is a write, and one given up on is lost. The recorder waits ten seconds for it.
+const KEEPING: Duration = Duration::from_secs(5);
+const _: () = assert!(KEEPING.as_secs() < 10);
 
 const DENY: u8 = 1;
 const USAGE: u8 = 2;
@@ -95,7 +98,7 @@ fn ask(input: &str) -> Result<ExitCode, Failed> {
     let question: Question = serde_json::from_str(input).map_err(|_| Failed::Question)?;
     let scope: Scope = question.scope.parse().map_err(|_| Failed::Question)?;
     let who = named(question.who)?;
-    let store = store()?;
+    let store = store(BUSY)?;
     let mut declined = false;
     let mut pids = Vec::new();
     for (pid, names) in who {
@@ -127,7 +130,7 @@ fn tell(input: &str) -> Result<ExitCode, Failed> {
     if names.is_empty() {
         return Err(Failed::Question);
     }
-    let store = store()?;
+    let store = store(KEEPING)?;
     note_decline(
         &store,
         &names,
@@ -152,9 +155,9 @@ fn named(who: Vec<Who>) -> Result<Entries, Failed> {
         .collect()
 }
 
-fn store() -> Result<Store, Failed> {
+fn store(busy: Duration) -> Result<Store, Failed> {
     Dirs::resolve()
-        .and_then(|dirs| Store::open_current(&dirs.data, BUSY))
+        .and_then(|dirs| Store::open_current(&dirs.data, busy))
         .map_err(|_| Failed::Record)
 }
 

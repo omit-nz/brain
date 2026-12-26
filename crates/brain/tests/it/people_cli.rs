@@ -227,6 +227,23 @@ fn a_locked_store_is_no_answer_within_the_recorders_second() {
     assert!(took < Duration::from_secs(4), "{took:?}");
 }
 
+/// A no is a write the recorder waits longer for, so a store held for a moment does not lose it.
+#[test]
+fn a_no_outlasts_a_store_held_for_a_moment() {
+    let home = home();
+    // A first launch can be slow enough to outlast the hold, so it is not the one that is timed.
+    people(&home, "may-record", &asking(&[(SAM, "Sam Example")]));
+    let holder = Connection::open(store_path(&home)).unwrap();
+    holder.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let held = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(1500));
+        holder.execute_batch("COMMIT").unwrap();
+    });
+    note_lee(&home);
+    held.join().unwrap();
+    assert_eq!(facts(&home), 1);
+}
+
 #[test]
 fn a_store_behind_is_no_answer_and_stays_behind() {
     let home = home_at(2);
