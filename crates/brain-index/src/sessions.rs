@@ -1302,20 +1302,29 @@ pub(crate) fn fenced<T>(
     tx.commit()?;
     wait_at_gate("BRAIN_TEST_FENCED_COMMITTED_GATE");
     if let Some(mut cache) = cache {
-        let copied = Transaction::new_unchecked(truth, TransactionBehavior::Immediate)
+        // The change is committed: its copy is not worth the caller's patience, which is put back.
+        let copied = truth
+            .pragma_query_value(None, "busy_timeout", |r| r.get::<_, u32>(0))
             .map_err(anyhow::Error::from)
-            .and_then(|truth| {
-                mirror(&mut cache, &truth, false)?;
-                if mine {
-                    cache.execute(
-                        "UPDATE fence_meta SET value = '1' WHERE key = ?1 AND value = ?2",
-                        [MARK, &token],
-                    )?;
-                }
-                if !owed {
-                    mirror_written(data);
-                }
-                Ok(())
+            .and_then(|patience| {
+                truth.busy_timeout(DOOR_BUSY)?;
+                let copied = Transaction::new_unchecked(truth, TransactionBehavior::Immediate)
+                    .map_err(anyhow::Error::from)
+                    .and_then(|truth| {
+                        mirror(&mut cache, &truth, false)?;
+                        if mine {
+                            cache.execute(
+                                "UPDATE fence_meta SET value = '1' WHERE key = ?1 AND value = ?2",
+                                [MARK, &token],
+                            )?;
+                        }
+                        if !owed {
+                            mirror_written(data);
+                        }
+                        Ok(())
+                    });
+                truth.busy_timeout(Duration::from_millis(patience.into()))?;
+                copied
             });
         if let Err(e) = copied {
             eprintln!("brain: {e:#}; the next pass copies it beside the words");

@@ -1,10 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use brain_index::db::{self, Durability};
 use brain_index::files;
-use brain_index::people::{Name, Scope, Source, note_decline};
+use brain_index::people::{Name, Scope, Source, Verdict, may_record, note_decline};
 use brain_index::sessions::{
     BRAIN_SESSIONS_MIGRATIONS, CACHE_SESSIONS_MIGRATIONS, Exchange, Hit,
     LEGACY_SESSIONS_MIGRATIONS, Parsed, Sessions, Switch, Taken, Which, project_name,
@@ -998,6 +999,61 @@ fn decline(data: &Path) -> anyhow::Result<()> {
     let held = store::Store::open(data)?;
     let name = Name::new("Sam Potter").unwrap();
     note_decline(&held, &[name], Scope::Record, Source::Told, "", at(28))
+}
+
+/// Once a no is kept, its copy beside the words does not spend the writer's patience: a lock
+/// taken in between leaves the copy to the next pass. The writer waits as long as before after.
+#[test]
+fn a_no_kept_does_not_wait_long_to_be_copied() {
+    let t = Store::new();
+    let data = t.path();
+    let held = store::Store::open_current(&data, Duration::from_secs(30)).unwrap();
+    let decline = |name: &str| {
+        let name = [Name::new(name).unwrap()];
+        note_decline(&held, &name, Scope::Record, Source::Told, "", at(28))
+    };
+    let gates = tempfile::tempdir().unwrap();
+    let gate = gates.path().join("open");
+    std::fs::write(&gate, b"").unwrap();
+    let waiting = gate.with_extension("waiting");
+    let _gated = brain_platform::fs::gate_this_thread("BRAIN_TEST_FENCED_COMMITTED_GATE", &gate);
+    let holder = sql(&data, files::BRAIN);
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let waited = std::thread::scope(|scope| {
+        let holding = scope.spawn(move || {
+            let began = Instant::now();
+            while !waiting.exists() {
+                assert!(began.elapsed() < Duration::from_secs(60), "no gate");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            holder.execute_batch("BEGIN IMMEDIATE").unwrap();
+            let locked = Instant::now();
+            std::fs::remove_file(&waiting).unwrap();
+            // Held until the no is back, or past any wait brain makes.
+            let _ = released.recv_timeout(Duration::from_secs(40));
+            holder.execute_batch("COMMIT").unwrap();
+            locked
+        });
+        decline("Sam Potter").unwrap();
+        let back = Instant::now();
+        release.send(()).unwrap();
+        back - holding.join().unwrap()
+    });
+    assert!(waited < Duration::from_secs(10), "{waited:?}");
+    let sam = [Name::new("Sam Potter").unwrap()];
+    assert_eq!(may_record(&held, &sam, Scope::Record), Verdict::Declined);
+    assert!(data.join(files::MIRROR_OWED).exists());
+    assert!(!mirror_complete(&data));
+
+    let holder = sql(&data, files::BRAIN);
+    holder.execute_batch("BEGIN IMMEDIATE").unwrap();
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            std::thread::sleep(Duration::from_secs(1));
+            holder.execute_batch("COMMIT").unwrap();
+        });
+        decline("Lee Potter").unwrap();
+    });
 }
 
 /// A no heard after a cut delete does not mark as done the scrub that delete still owes.
