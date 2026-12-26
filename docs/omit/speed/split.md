@@ -11,7 +11,7 @@ Branch `speed/split`, from `ci/drafts-linux-only`, with `main` and then `speed/s
 - Linux, push to verdict: **18.0 min before, 8.8 min after**, both in one workflow run on an idle queue: [run 51691075775](https://github.com/omit-nz/brain/actions/runs/51691075775). One sample each.
 - A draft, which runs Linux alone: from a median 17.2 min to about 9 or 10. This is most pull request runs now: 13 of the last 15 green ones.
 - A merge queue run: **0 min saved**. macOS or Windows finishes last.
-- A ready pull request: 0 min saved when macOS ran both passes whole and finished last. With `speed/per-os` in, macOS took 15.1 min and Windows 13.6 in one sample each, and the unsplit Linux job a median 16.5, so the split may now save a little there. That is not measured.
+- A ready pull request: 0 min saved when macOS ran both passes whole and finished last. With `speed/per-os` in `ci.yml`, one ready run took 17.45 min on macOS, 14.3 on Windows and 16.4 on the unsplit Linux job: [run 51849651368](https://github.com/omit-nz/brain/actions/runs/51849651368), from before `speed/slow-tests`. macOS ran longest and finished last there too, so a shorter Linux job would not have ended that run sooner. The split has not run with `speed/per-os` on a ready pull request.
 - Windows and macOS are not split and were not measured. The reasons are below.
 
 ## The change
@@ -79,7 +79,7 @@ Do not split it. Five macOS jobs run at once for the whole account, so three sha
 
 ## Risk
 
-- **The new `ci.yml` with `speed/per-os` merged in had not run on GitHub when this was written.** Before that merge, with no thread count set, it ran on a draft only, and it passed, in [run 51862156052](https://github.com/omit-nz/brain/actions/runs/51862156052). `test (ubuntu-24.04)` and `lint (ubuntu-24.04)` reported under those names, and `linux-build` restored the model cache. A draft leaves out macOS and Windows. Their names from the `test` matrix's new `name` were seen in a ready run with eight threads on the shards, [run 51855197275](https://github.com/omit-nz/brain/actions/runs/51855197275), which passed. A wrong name would hold a pull request back, not let one through.
+- **The new `ci.yml` with `speed/per-os` merged in has run on a draft only.** It passed, at 75fa115e, in [run 51868049401](https://github.com/omit-nz/brain/actions/runs/51868049401). `linux-build`, the three shards and `lint (ubuntu-24.04)` ran and passed, and so did the waiting check, `test (ubuntu-24.04)`. `linux-build` restored the model cache. A draft leaves out macOS and Windows, so neither ran, and `pkg`, `meet` and `install-windows` were skipped. The macOS and Windows names from the `test` matrix's new `name` were seen before that merge, in a ready run with eight threads on the shards, [run 51855197275](https://github.com/omit-nz/brain/actions/runs/51855197275), which passed. A wrong name would hold a pull request back, not let one through.
 - On a draft, `test (ubuntu-24.04)` can be green with `lint (ubuntu-24.04)` red. A ready pull request and the queue still stop: `pkg` is required and fails with any entry of the matrix. `scripts/ci-queue.test.sh` fails if `pkg` stops asking for the whole matrix. Whoever changes that must make `lint (ubuntu-24.04)` a required check first. To show it on a draft too, the Linux lint must be a job of its own that the waiting job needs. That leaves the test matrix empty on a draft, which GitHub has not been shown to accept. The whole matrix would then have to be skipped on a draft, which the queue check and the compile cache rule both refuse today, or keep a Linux entry that does nothing.
 - `slow-tests.md` says CI has the "same jobs, thread counts and required checks". That is about its own branch. This one adds `linux-build`, `linux-shard` and `linux`, which always runs, and renames the Linux matrix entry. The required checks keep their names.
 - `linux-build` has a compile cache of its own, which only `main` saves. Until the first push to `main` after this lands it builds from nothing, a few minutes more.
@@ -89,7 +89,7 @@ Do not split it. Five macOS jobs run at once for the whole account, so three sha
 
 ## What needs machines
 
-A ready pull request under 15 min needs macOS under 15 min with no wait for a runner. In the last 15 queue runs a macOS job waited a median 5.1 min and ran 24.4. On a pull request `speed/per-os` has since cut the macOS job to 15.1 min in one sample. The work can be cut without buying anything. The wait can only be made rarer, by asking for fewer macOS minutes.
+A ready pull request under 15 min needs macOS under 15 min with no wait for a runner. In the last 15 queue runs a macOS job waited a median 5.1 min and ran 24.4. In the one ready pull request run read with `speed/per-os` in `ci.yml`, [run 51849651368](https://github.com/omit-nz/brain/actions/runs/51849651368), it waited 21.1 min and ran 17.45, so that run met neither. The work can be cut without buying anything. The wait can only be made rarer, by asking for fewer macOS minutes.
 
 ## Tests
 
