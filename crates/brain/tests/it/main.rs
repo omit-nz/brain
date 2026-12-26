@@ -1,4 +1,5 @@
 mod brief;
+mod bundle;
 #[cfg(unix)]
 mod callers;
 mod calls;
