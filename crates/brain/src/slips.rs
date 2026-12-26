@@ -132,8 +132,6 @@ pub fn due(
                     p.0 > *at
                         && p.4.slip_of.is_none()
                         && p.4.copy_of.is_none()
-                        // Its words were written before the ask it would seem to answer.
-                        && p.4.scheduled_id.is_none()
                         && asks::name(&p.4.author) == owes
                         && to.is_none_or(|t| asks::addressees(&p.4.body, "").iter().any(|n| n == t))
                 })
@@ -152,11 +150,7 @@ pub fn due(
             let shown = seen_shown || unread;
             let kind = if !shown {
                 UNSHOWN
-            } else if seen_shown
-                && !m.only_tells
-                && now.duration_since(*at) >= UNANSWERED_AFTER
-                && !replied(None)
-            {
+            } else if seen_shown && now.duration_since(*at) >= UNANSWERED_AFTER && !replied(None) {
                 UNANSWERED
             } else {
                 continue;
@@ -580,7 +574,6 @@ mod tests {
             ts(at),
             text,
             None,
-            room::By::Agent,
         )
         .unwrap();
     }
@@ -734,67 +727,6 @@ mod tests {
         );
         let shadow = due_of(&vault, data.path(), ts("2026-12-06T17:13:43Z"), since).unwrap();
         assert_eq!(kinds(&shadow), [("unanswered", "ana", "lane-bo")]);
-    }
-
-    /// A wake of the work graph, and beside it a post that asks again: each is raised while it is
-    /// not shown, and only the one that asks is owed an answer.
-    #[test]
-    fn a_wake_is_raised_while_unshown_and_never_as_unanswered() {
-        let (dir, data, vault) = home();
-        let mark = brain_note::mark::Mark {
-            id: uuid::Uuid::now_v7(),
-            made: false,
-        };
-        brain_note::mark::write(dir.path(), &mark).unwrap();
-        let start = "2026-12-06T04:44:29Z";
-        reads(&vault, data.path(), "lane-ana", "ana", start);
-        let made = ts("2026-12-06T05:00:00Z");
-        crate::scheduled::post_owed(
-            data.path(),
-            dir.path(),
-            &Config::new(dir.path().to_path_buf(), "riley".into()),
-            made,
-            "brain work",
-            ("", "lane-ana"),
-            "For ana: work:a is free because work:b is done.",
-            uuid::Uuid::now_v7(),
-            made,
-        )
-        .unwrap();
-        room::write(
-            &vault,
-            &Default::default(),
-            "lane-ana",
-            "brain work (scheduled)",
-            made,
-            "For ana: ask again about work:c.",
-            None,
-            &[(crate::scheduled::SCHEDULED_ID, "held")],
-        )
-        .unwrap();
-        let raised = |now: &str| {
-            let due = due_of(&vault, data.path(), ts(now), ts(start)).unwrap();
-            let raised = due.into_iter().map(|d| (d.kind, d.title));
-            raised.collect::<Vec<_>>()
-        };
-        let unshown = raised("2026-12-06T07:30:00Z");
-        assert_eq!(unshown.len(), 2, "{unshown:?}");
-        assert!(unshown.iter().all(|(kind, _)| *kind == UNSHOWN));
-        room::read_new(
-            &vault,
-            data.path(),
-            "lane-ana",
-            "ana",
-            ts("2026-12-06T07:31:00Z"),
-            room::keep_all,
-            |p| ((), p.posts.len()),
-        )
-        .unwrap();
-        let unanswered = raised("2026-12-06T18:00:00Z");
-        assert_eq!(
-            unanswered,
-            [(UNANSWERED, "For ana: ask again about work:c.".to_string())]
-        );
     }
 
     #[test]

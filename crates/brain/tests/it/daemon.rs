@@ -61,18 +61,8 @@ impl Daemon {
     }
 
     pub(crate) fn start_with(h: &Home, env: &[(&str, &str)]) -> Daemon {
-        Daemon::spawn(h, &[], env)
-    }
-
-    /// `brain --now <now> daemon`: a daemon whose clock stands at `now`.
-    pub(crate) fn start_at(h: &Home, now: &str, env: &[(&str, &str)]) -> Daemon {
-        Daemon::spawn(h, &["--now", now], env)
-    }
-
-    fn spawn(h: &Home, before: &[&str], env: &[(&str, &str)]) -> Daemon {
         crate::seed_models_for_runtime(h.home.path(), env);
         let mut child = crate::confined(&crate::built(), h.user.path())
-            .args(before)
             .arg("daemon")
             // A watch can be dead from the start, so a test that is not about the watcher
             // does not wait on it alone.
@@ -799,8 +789,6 @@ fn a_purge_that_was_done_asks_for_nothing_again() {
     d.wait_for_passes(1);
     h.share_all();
     let stopped = || d.stderr().matches("embedding stopped").count();
-    // The first pass says it some time after its pass line: on a slow machine, later than any sleep.
-    until("the first stop", || stopped() > 0, || d.stderr());
     std::thread::sleep(Duration::from_secs(2));
     let before = stopped();
     make_unreadable(&h, "a.md");
@@ -1632,7 +1620,7 @@ fn an_update_alone_follows_nothing() {
 // A notes folder that moved while brain runs, or while it did not.
 
 /// A Trash of the home's own, which brain never follows a folder into.
-pub(crate) fn trash(h: &Home) -> PathBuf {
+fn trash(h: &Home) -> PathBuf {
     let trash = h.user.path().join(".Trash");
     fs::create_dir_all(&trash).unwrap();
     trash

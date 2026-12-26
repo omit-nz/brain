@@ -40,14 +40,12 @@ use crate::open;
 use crate::out::terminal;
 use crate::plugin;
 use crate::room;
-use crate::scheduled;
 use crate::sessions::{self, TranscriptsAction};
 use crate::setup::{self, SetupArgs};
 use crate::share;
 use crate::slips;
 use crate::uninstall;
 use crate::usage;
-use crate::work_cmd;
 use crate::zernio;
 
 #[derive(Parser)]
@@ -142,11 +140,6 @@ enum Command {
     Room {
         #[command(subcommand)]
         action: RoomAction,
-    },
-    /// The work graph: what is owed, who owns it and what it waits on.
-    Work {
-        #[command(subcommand)]
-        action: work_cmd::Action,
     },
     /// The clients your hours are placed on: who they are, and how their work is told apart.
     Clients {
@@ -416,17 +409,6 @@ enum RoomAction {
         #[arg(long = "as")]
         author: Option<String>,
     },
-    /// The posts held for a time, soonest first, and why the last try failed for any that did.
-    Scheduled {
-        /// Only those held for this room.
-        #[arg(long)]
-        room: Option<String>,
-        /// As JSON, for other programs.
-        #[arg(long)]
-        json: bool,
-    },
-    /// Take back a post held for a time, by the id `scheduled` shows, before it is posted.
-    Cancel { id: String },
     /// The posts this reader has not been shown yet, oldest first.
     New {
         #[arg(long, default_value = room::DEFAULT_ROOM)]
@@ -751,7 +733,6 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             Ok(())
         }
         Command::Room { action } => room_cmd(dirs, &*clock, action),
-        Command::Work { action } => work_cmd::run(dirs, clock.now(), action),
         Command::Listen => crate::push::listen(dirs, &*clock, &mut std::io::stdout().lock()),
         Command::Slips { json, action } => slips_cmd(dirs, &*clock, json, action),
         Command::Clients { action } => {
@@ -1517,19 +1498,6 @@ fn post_text(text: Option<String>) -> anyhow::Result<String> {
 
 fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Result<()> {
     let config = Config::load(dirs)?;
-    // Held posts live in the data folder, so they can be listed while the vault is away.
-    match &action {
-        RoomAction::Scheduled { room, json } => {
-            return list_scheduled(dirs, &config, room.as_deref(), *json);
-        }
-        RoomAction::Cancel { id } => {
-            scheduled::cancel(&dirs.data, &config.vault, id)?;
-            work_cmd::unask(&dirs.data, id.strip_suffix(".json").unwrap_or(id));
-            println!("cancelled {}", terminal(id));
-            return Ok(());
-        }
-        _ => {}
-    }
     let vault = Vault::open(&config.vault)?;
     match action {
         RoomAction::Post {
@@ -1551,7 +1519,6 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
                 clock.now(),
                 &text,
                 title.as_deref(),
-                work_cmd::written_by(),
             )?;
             println!("{}", terminal(&p.rel));
             for to in &p.copies {
@@ -1605,9 +1572,6 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
                 slips::read_by(&dirs.data, &reader, &page.posts);
             }
         }
-        RoomAction::Scheduled { .. } | RoomAction::Cancel { .. } => {
-            unreachable!("done before the vault is opened")
-        }
         RoomAction::List => {
             let rooms = room::list(&vault)?;
             if rooms.is_empty() {
@@ -1640,74 +1604,6 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
                 &mut std::io::stdout().lock(),
             )?;
         }
-    }
-    Ok(())
-}
-
-/// The held posts, each with why it is not posted yet when there is a reason beyond its time.
-fn list_scheduled(
-    dirs: &Dirs,
-    config: &Config,
-    room: Option<&str>,
-    as_json: bool,
-) -> anyhow::Result<()> {
-    let tz = jiff::tz::TimeZone::system();
-    // The vault a daemon would post into now.
-    let here = brain_platform::fs::is_folder(&config.vault)
-        .then(|| brain_note::mark::read(&config.vault).ok().flatten());
-    // Another vault first: a daemon serving it never tries the post, so a stored error is old.
-    let state = |h: &scheduled::Held| -> Option<String> {
-        match (&here, &h.error) {
-            (Some(Some(m)), _) if m.id != h.vault => Some(format!("waits for vault {}", h.vault)),
-            (_, Some(error)) => Some(error.clone()),
-            (None, None) => Some("the vault is missing".to_string()),
-            (Some(None), None) => Some("the vault has no readable .brain".to_string()),
-            (Some(Some(_)), None) => None,
-        }
-    };
-    let all = scheduled::list(&dirs.data)?;
-    let mut out = Vec::new();
-    let mut lines = Vec::new();
-    for entry in all {
-        match entry {
-            Ok(h) if room.is_none_or(|r| r == h.room) => {
-                let state = state(&h);
-                let title = h
-                    .title
-                    .clone()
-                    .unwrap_or_else(|| crate::asks::first_line(&h.text).unwrap_or("").to_string());
-                let mut line = format!(
-                    "{}  {}  {}  {}  {title}",
-                    h.id,
-                    scheduled::local(h.at, &tz),
-                    h.room,
-                    h.author
-                );
-                if let Some(s) = &state {
-                    line.push_str(&format!("  ({s})"));
-                }
-                lines.push(line);
-                let mut v = serde_json::to_value(&h)?;
-                v["state"] = json!(state);
-                out.push(v);
-            }
-            Ok(_) => {}
-            Err((name, why)) if room.is_none() => {
-                lines.push(format!("{name}  unreadable: {why}"));
-                out.push(json!({ "file": name, "unreadable": why }));
-            }
-            Err(_) => {}
-        }
-    }
-    if as_json {
-        println!("{}", serde_json::to_string_pretty(&out)?);
-        return Ok(());
-    }
-    if lines.is_empty() {
-        println!("nothing held");
-    }
-    for line in lines {
-        println!("{}", terminal(&line));
     }
     Ok(())
 }
@@ -2022,7 +1918,6 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
     let unsaid = idx.notices(store::Door::Status)?;
     let notices: Vec<&String> = unsaid.iter().map(|(_, text)| text).collect();
     let aside_stores = store::set_aside(&dirs.data);
-    let aside_graphs = brain_work::set_aside(&dirs.data);
     let aside_store_lines: Vec<String> = aside_stores
         .iter()
         .map(|name| {
@@ -2033,14 +1928,6 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
                 dirs.data.display()
             )
         })
-        .chain(aside_graphs.iter().map(|name| {
-            format!(
-                "brain could not read the work graph and set it aside as {name}; it went on from \
-                 the newest copy that read, or a fresh one; once you do not need it, delete the \
-                 files in {} whose names start with {name}",
-                dirs.data.display()
-            )
-        }))
         .collect();
     // Marked once it is printed; if that cannot be written it is only said again.
     let said = || {
@@ -2091,7 +1978,6 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
                 "notices": notices,
                 "setup_unreadable": aside,
                 "store_unreadable": aside_stores,
-                "graph_unreadable": aside_graphs,
                 "vault": config.vault,
                 "version": version,
             });
@@ -2135,7 +2021,6 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
             "notices": notices,
             "setup_unreadable": aside,
             "store_unreadable": aside_stores,
-            "graph_unreadable": aside_graphs,
             "vault": config.vault,
             "version": version,
         });

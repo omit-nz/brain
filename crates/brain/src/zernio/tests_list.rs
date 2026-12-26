@@ -156,7 +156,7 @@ fn an_answer_too_large_is_not_read() {
 }
 
 /// Why a pull against `t` stopped.
-pub(super) fn stopped(t: &Fake) -> String {
+fn stopped(t: &Fake) -> String {
     let key = Key::parse(&test_key()).unwrap();
     super::pull::pull(&super::pull::Ask {
         client: Client::new(t, API, &key, t),

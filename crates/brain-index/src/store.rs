@@ -484,142 +484,33 @@ fn hashed(path: &str) -> String {
 /// How many daily copies are kept.
 const KEPT: usize = 7;
 
-/// A file that holds what cannot be rebuilt, so it is copied each day and comes back from a copy.
-pub struct Kept {
-    pub file: &'static str,
-    /// The folder of its copies.
-    pub copies: &'static str,
-    pub migrations: &'static [&'static str],
-}
-
-const STORE: Kept = Kept {
-    file: files::STORE,
-    copies: files::COPIES,
-    migrations: MIGRATIONS,
-};
-
-/// `Kept::copy_today` of the store.
+/// Makes a copy of the store in `store-copies/`, numbered one above the highest there, unless that
+/// one is dated `today`; then removes all but the `KEPT` highest numbered, and any a cut run left
+/// half made. `true` when it made one. The number orders them, so a clock set wrong deletes none.
 pub fn copy_today(data: &Path, today: Date) -> anyhow::Result<bool> {
-    STORE
-        .copy_today(data, today, || Ok(Store::open(data)?.conn))
-        .context("copying brain's record of your notes")
+    let dir = data.join(files::COPIES);
+    create_dir_private(&dir)?;
+    for entry in fs::read_dir(&dir)? {
+        let entry = entry?;
+        if entry.file_name().to_string_lossy().contains(".tmp.") {
+            remove(&entry.path())?;
+        }
+    }
+    let newest = copies(&dir)?.into_iter().next();
+    let made = !newest.as_ref().is_some_and(|c| c.day == today);
+    if made {
+        let number = newest.map_or(1, |c| c.number + 1);
+        let to = dir.join(format!("{number}.{today}.db"));
+        db::vacuum_into(&Store::open(data)?.conn, &to)
+            .context("copying brain's record of your notes")?;
+    }
+    for old in copies(&dir)?.into_iter().skip(KEPT) {
+        remove(&old.path)?;
+    }
+    Ok(made)
 }
 
-impl Kept {
-    /// Makes a copy of the file `open` opens, numbered one above the highest there, unless that one
-    /// is dated `today`; then removes all but the `KEPT` highest numbered, and any a cut run left
-    /// half made. `true` when it made one. The number orders them, so a clock set wrong deletes none.
-    pub fn copy_today(
-        &self,
-        data: &Path,
-        today: Date,
-        open: impl FnOnce() -> anyhow::Result<Connection>,
-    ) -> anyhow::Result<bool> {
-        let dir = data.join(self.copies);
-        create_dir_private(&dir)?;
-        for entry in fs::read_dir(&dir)? {
-            let entry = entry?;
-            if entry.file_name().to_string_lossy().contains(".tmp.") {
-                remove(&entry.path())?;
-            }
-        }
-        let newest = copies(&dir)?.into_iter().next();
-        let made = !newest.as_ref().is_some_and(|c| c.day == today);
-        if made {
-            let number = newest.map_or(1, |c| c.number + 1);
-            let to = dir.join(format!("{number}.{today}.db"));
-            db::vacuum_into(&open()?, &to)?;
-        }
-        for old in copies(&dir)?.into_iter().skip(KEPT) {
-            remove(&old.path)?;
-        }
-        Ok(made)
-    }
-
-    /// What the name of an unreadable file set aside starts with.
-    fn aside_prefix(&self) -> String {
-        format!("{}.unreadable-", self.file)
-    }
-
-    /// Renames the file, when SQLite cannot read it whole, with its `-wal` and `-shm`, to a name of its own, so
-    /// a copy can take its place and nothing of it is lost.
-    pub fn move_unreadable_aside(&self, data: &Path, now: Timestamp) -> anyhow::Result<()> {
-        if !unreadable(&data.join(self.file)) {
-            return Ok(());
-        }
-        // The logs go first: a log left beside a missing file is deleted when another takes its place.
-        const ENDS: [&str; 3] = ["-wal", "-shm", ""];
-        let mut second = now.as_second();
-        let name = loop {
-            let name = format!("{}{second}", self.aside_prefix());
-            let taken = ENDS
-                .iter()
-                .any(|end| fs::symlink_metadata(data.join(format!("{name}{end}"))).is_ok());
-            if !taken {
-                break name;
-            }
-            second += 1;
-        };
-        for end in ENDS {
-            let from = format!("{}{end}", self.file);
-            let to = format!("{name}{end}");
-            match rename_within(data, Path::new(&from), Path::new(&to)) {
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                moved => moved.with_context(|| format!("setting {from} aside"))?,
-            }
-        }
-        Ok(())
-    }
-
-    /// The unreadable ones set aside in `data`, by name.
-    pub fn set_aside(&self, data: &Path) -> Vec<String> {
-        let prefix = self.aside_prefix();
-        let mut names: Vec<String> = fs::read_dir(data)
-            .into_iter()
-            .flatten()
-            .filter_map(|e| e.ok()?.file_name().into_string().ok())
-            .filter(|name| {
-                name.strip_prefix(&prefix)
-                    .is_some_and(|second| second.bytes().all(|b| b.is_ascii_digit()))
-            })
-            .collect();
-        names.sort();
-        names
-    }
-
-    /// Puts the highest numbered copy that reads whole in place of a lost file, migrated to this
-    /// release's schema beside the file and never among its copies, once `ready` has changed what may
-    /// not come back. `ready` is given the copy's day.
-    pub fn restore(
-        &self,
-        data: &Path,
-        ready: impl Fn(&Connection, Date) -> anyhow::Result<()>,
-    ) -> anyhow::Result<Restored> {
-        let built = data.join(files::building(self.file));
-        for copy in copies(&data.join(self.copies))? {
-            let Some(conn) = whole(&copy.path) else {
-                continue;
-            };
-            db::clear(&built)?;
-            db::vacuum_into(&conn, &built)?;
-            drop(conn);
-            let conn = db::open(&built, self.migrations, Durability::Full)?;
-            ready(&conn, copy.day)?;
-            db::seal(conn, &built, &data.join(self.file))?;
-            let migrated = format!("{}.v", files::building(self.file));
-            for entry in fs::read_dir(data)? {
-                let entry = entry?;
-                if entry.file_name().to_string_lossy().starts_with(&migrated) {
-                    remove(&entry.path())?;
-                }
-            }
-            return Ok(Restored::FromCopy(copy.day));
-        }
-        Ok(Restored::Fresh)
-    }
-}
-
-/// A daily copy, named `<number>.<day>.db`.
+/// A copy of the store, named `<number>.<day>.db`.
 struct Daily {
     number: u64,
     day: Date,
@@ -657,6 +548,42 @@ pub enum Restored {
     Fresh,
 }
 
+/// What the name of an unreadable store set aside starts with.
+fn aside_prefix() -> String {
+    format!("{}.unreadable-", files::STORE)
+}
+
+/// Renames a store SQLite cannot read whole, with its `-wal` and `-shm`, to a name of its own, so
+/// a copy can take its place and nothing of it is lost.
+pub(crate) fn move_unreadable_aside(data: &Path, now: Timestamp) -> anyhow::Result<()> {
+    let store = data.join(files::STORE);
+    if !unreadable(&store) {
+        return Ok(());
+    }
+    // The logs go first: a log left beside a missing store is deleted when another takes its place.
+    const ENDS: [&str; 3] = ["-wal", "-shm", ""];
+    let mut second = now.as_second();
+    let name = loop {
+        let name = format!("{}{second}", aside_prefix());
+        let taken = ENDS
+            .iter()
+            .any(|end| fs::symlink_metadata(data.join(format!("{name}{end}"))).is_ok());
+        if !taken {
+            break name;
+        }
+        second += 1;
+    };
+    for end in ENDS {
+        let from = format!("{}{end}", files::STORE);
+        let to = format!("{name}{end}");
+        match rename_within(data, Path::new(&from), Path::new(&to)) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            moved => moved.with_context(|| format!("setting {from} aside"))?,
+        }
+    }
+    Ok(())
+}
+
 /// Whether SQLite says the file at `path` is not a database it can read whole. Any other failure
 /// says nothing of what it holds, and is left to the open that follows.
 fn unreadable(path: &Path) -> bool {
@@ -669,36 +596,56 @@ fn unreadable(path: &Path) -> bool {
     }
 }
 
-/// Renames a store SQLite cannot read whole to a name of its own.
-pub(crate) fn move_unreadable_aside(data: &Path, now: Timestamp) -> anyhow::Result<()> {
-    STORE.move_unreadable_aside(data, now)
-}
-
 /// The unreadable stores set aside in `data`, by name.
 pub fn set_aside(data: &Path) -> Vec<String> {
-    STORE.set_aside(data)
+    let prefix = aside_prefix();
+    let mut names: Vec<String> = fs::read_dir(data)
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .filter(|name| {
+            name.strip_prefix(&prefix)
+                .is_some_and(|second| second.bytes().all(|b| b.is_ascii_digit()))
+        })
+        .collect();
+    names.sort();
+    names
 }
 
-/// `Kept::restore` of a lost store, with no shared folder (spec: "never restored from a copy"). The
-/// index is kept: a pass drops every row whose record the copy lacks.
+/// Puts the highest numbered copy that reads whole in place of a lost store, migrated to this release's
+/// schema beside the store and never in `store-copies/`, and with no shared folder (spec: "never
+/// restored from a copy"). The index is kept: a pass drops every row whose record the copy lacks.
 pub fn restore(data: &Path, today: Date) -> anyhow::Result<Restored> {
-    STORE.restore(data, |conn, copied| {
+    let built = data.join(files::building(files::STORE));
+    for copy in copies(&data.join(files::COPIES))? {
+        let Some(conn) = whole(&copy.path) else {
+            continue;
+        };
+        db::clear(&built)?;
+        db::vacuum_into(&conn, &built)?;
+        drop(conn);
+        let conn = db::open(&built, MIGRATIONS, Durability::Full)?;
         conn.execute("UPDATE vaults SET shared_folder = NULL", [])?;
         conn.execute(
             "INSERT INTO meta(key, value) VALUES (?1, ?2)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            params![RESTORED_GAP, format!("{} {today}", copied)],
+            params![RESTORED_GAP, format!("{} {today}", copy.day)],
         )?;
-        Ok(())
-    })
+        db::seal(conn, &built, &data.join(files::STORE))?;
+        let migrated = format!("{}.v", files::building(files::STORE));
+        for entry in fs::read_dir(data)? {
+            let entry = entry?;
+            if entry.file_name().to_string_lossy().starts_with(&migrated) {
+                remove(&entry.path())?;
+            }
+        }
+        return Ok(Restored::FromCopy(copy.day));
+    }
+    Ok(Restored::Fresh)
 }
 
-/// A copy opened to read, when SQLite finds it whole. It finds one cut to nothing whole too, and
-/// that one holds nothing.
+/// A copy opened to read, when SQLite finds it whole.
 fn whole(path: &Path) -> Option<Connection> {
-    if fs::metadata(path).ok()?.len() == 0 {
-        return None;
-    }
     let conn = db::open_read_only(path).ok()??;
     let check: String = conn
         .query_row("PRAGMA integrity_check", [], |r| r.get(0))

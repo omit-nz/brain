@@ -434,7 +434,6 @@ mod tests {
             now,
             "For ana and bo: x",
             None,
-            room::By::Agent,
         )
         .unwrap();
         assert_eq!(STAMP_READS.with(|n| n.get()), 2);

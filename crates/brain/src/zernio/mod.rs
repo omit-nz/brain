@@ -98,11 +98,6 @@ pub(crate) trait Secrets {
     fn forget(&self) -> io::Result<bool>;
 }
 
-/// A kept item that is there and cannot be used: a connect may replace it.
-fn unusable(why: &str) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, why)
-}
-
 /// The system's own store, through `brain_platform::secret`. With none, both refuse.
 pub(crate) struct SystemSecrets<'a>(pub &'a Dirs);
 
@@ -115,11 +110,11 @@ impl Secrets for SystemSecrets<'_> {
         let Some(bytes) = secret::load_in(STORED_UNDER, self.0, SECRET)? else {
             return Ok(None);
         };
-        let text =
-            std::str::from_utf8(&bytes).map_err(|_| unusable("the kept Zernio key is not text"))?;
+        let text = std::str::from_utf8(&bytes)
+            .map_err(|_| io::Error::other("the kept Zernio key is not text"))?;
         Key::parse(text)
             .map(Some)
-            .map_err(|_| unusable("the kept Zernio key is not one brain can use"))
+            .map_err(|_| io::Error::other("the kept Zernio key is not one brain can use"))
     }
 
     fn forget(&self) -> io::Result<bool> {
@@ -276,16 +271,17 @@ pub(crate) fn pull_and_save(
             of(pull::Origin::Native)
         )?;
     }
-    let rendered = &pulled.note;
+    let Some(rendered) = &pulled.note else {
+        return Ok(());
+    };
     let lock = Lock::try_acquire(&writer_lock(dirs))?;
     let shown = brain_note::rel_key(&rendered.rel);
     // Only a note new or updated is announced as going to the index.
     let (said, changed) = match note::save(&vault.root, rendered, &pulled)? {
         note::Saved::KeptFuller => (
             format!(
-                "{shown}: kept as it was; it holds a number this pull did not read; to take this \
-                 pull instead, delete the note and pull again; numbers only that note holds are \
-                 lost with it"
+                "{shown}: kept as it was; it holds more numbers than this pull read; to take this \
+                 pull instead, delete the note and pull again, and lines you added to it go too"
             ),
             false,
         ),

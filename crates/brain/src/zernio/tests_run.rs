@@ -105,7 +105,7 @@ fn a_note_kept_as_it_was_is_not_indexed() {
     let ran = home.pull(&fake().on("/analytics?postId=p1", 429, QUOTA));
     assert!(
         ran.said
-            .contains("kept as it was; it holds a number this pull did not read"),
+            .contains("kept as it was; it holds more numbers than this pull read"),
         "{}",
         ran.said
     );
@@ -123,10 +123,8 @@ fn a_note_kept_as_it_was_says_how_to_take_this_pull() {
     let cut = fake().on("/analytics?postId=p1", 429, QUOTA);
     let ran = home.pull(&cut);
     assert!(
-        ran.said.contains(
-            "; to take this pull instead, delete the note and pull again; numbers only that \
-                 note holds are lost with it"
-        ),
+        ran.said
+            .contains("; to take this pull instead, delete the note and pull again, and lines you added to it go too"),
         "{}",
         ran.said
     );
@@ -179,49 +177,6 @@ fn a_note_the_person_changed_is_left_and_not_indexed() {
 }
 
 #[test]
-fn a_note_written_in_is_theirs_however_little_a_pull_read() {
-    let folder = |home: &Home| home.note().parent().unwrap().to_path_buf();
-    let put = |home: &Home, text: &str| {
-        let name = std::path::Path::new("2026-W51.md");
-        write_atomic(&folder(home), name, text.as_bytes(), Privacy::Normal).unwrap();
-    };
-    // Fewer numbers than either file says it holds.
-    let fewer = || full().on("/analytics?postId=p1", 500, "{}");
-    let written_in = Home::new(true);
-    written_in.pull(&full()).result.unwrap();
-    let text = std::fs::read_to_string(written_in.note()).unwrap();
-    put(&written_in, &format!("{text}\nMy own line.\n"));
-    let own = Home::new(true);
-    create_dir_private(folder(&own).parent().unwrap()).unwrap();
-    create_dir_private(&folder(&own)).unwrap();
-    put(&own, "---\ntitle: Mine\nnumbers_read: 99\n---\nMy week.\n");
-    for home in [written_in, own] {
-        let before = std::fs::read_to_string(home.note()).unwrap();
-        let ran = home.pull(&fewer());
-        assert!(
-            ran.said.contains("2026-W51.md: left as you changed it"),
-            "{}",
-            ran.said
-        );
-        assert!(!ran.said.contains("delete the note"), "{}", ran.said);
-        assert_eq!(std::fs::read_to_string(home.note()).unwrap(), before);
-    }
-    // One nobody wrote in is kept, with the way to take the pull and no word on their lines.
-    let home = Home::new(true);
-    home.pull(&full()).result.unwrap();
-    let ran = home.pull(&fewer());
-    assert!(
-        ran.said.ends_with(
-            "2026-W51.md: kept as it was; it holds a number this pull did not read; to take \
-             this pull instead, delete the note and pull again; numbers only that note holds are \
-             lost with it\n"
-        ),
-        "{}",
-        ran.said
-    );
-}
-
-#[test]
 fn a_file_brain_did_not_write_is_left_as_it_is() {
     // A file of the person's own at the note's path says nothing of numbers: it is theirs, not a
     // fuller note, whatever this pull read.
@@ -243,7 +198,7 @@ fn a_file_brain_did_not_write_is_left_as_it_is() {
         "{}",
         ran.said
     );
-    assert!(!ran.said.contains("kept as it was"), "{}", ran.said);
+    assert!(!ran.said.contains("more numbers"), "{}", ran.said);
     assert_eq!(std::fs::read_to_string(home.note()).unwrap(), own);
     assert!(ran.indexed.is_empty());
 }
@@ -267,7 +222,7 @@ fn a_note_that_looks_like_a_secret_is_not_written_or_indexed() {
 
 #[test]
 fn unticking_an_account_keeps_the_counted_note() {
-    // An account unticked is not read: brain cannot tell that from numbers lost, so the
+    // Fewer accounts read fewer numbers: brain cannot tell that from numbers lost, so the
     // counted note stays, and the way to take the new pull is said.
     let home = Home::new(true);
     home.pull(&full()).result.unwrap();
@@ -279,9 +234,8 @@ fn unticking_an_account_keeps_the_counted_note() {
     let ran = home.pull(&full());
     assert!(
         ran.said.contains(
-            "2026-W51.md: kept as it was; it holds a number this pull did not read; to take \
-             this pull instead, delete the note and pull again; numbers only that note holds are \
-             lost with it"
+            "2026-W51.md: kept as it was; it holds more numbers than this pull read; to take \
+             this pull instead, delete the note and pull again"
         ),
         "{}",
         ran.said
@@ -299,38 +253,18 @@ fn a_pull_with_no_key_says_connect_first() {
 
 #[test]
 fn a_pull_zernio_stops_writes_nothing() {
-    let native = "/accounts/acc_ig/external-posts?limit=100";
-    let posts = "/posts?limit=100&page=1&includeHidden=true";
-    let mut stops = Vec::new();
-    for (status, body, line) in [
-        (
-            429,
-            QUOTA,
-            "Zernio's quota is used up; try again after 2026-12-22T00:00:00Z.",
-        ),
-        (202, "{}", "Zernio is still getting ready; try again soon."),
-        (
-            424,
-            "{}",
-            "Zernio answered that it could not; try again later.",
-        ),
-    ] {
-        stops.push((fake().on("/accounts", status, body), line));
-        stops.push((fake().on(posts, status, body), line));
-        stops.push((fake().on_v2(native, status, body), line));
-    }
-    for (t, line) in stops {
-        let home = Home::new(true);
-        let ran = home.pull(&t);
-        // The command gives an error's words on the error output, and a status that is not 0.
-        let Err(e) = ran.result else {
-            panic!("a pull that read nothing was a success: {}", ran.said);
-        };
-        assert_eq!(e.to_string(), line);
-        assert_eq!(ran.said, "");
-        assert!(ran.indexed.is_empty());
-        assert!(!home.dir.path().join("vault/feeds").exists());
-    }
+    let home = Home::new(true);
+    let ran = home.pull(&Fake::default().on("/accounts", 429, QUOTA));
+    ran.result.unwrap();
+    assert!(
+        ran.said
+            .contains("Zernio's quota is used up; try again after"),
+        "{}",
+        ran.said
+    );
+    assert!(!ran.said.contains("written"), "{}", ran.said);
+    assert!(ran.indexed.is_empty());
+    assert!(!home.dir.path().join("vault/feeds").exists());
 }
 
 #[test]

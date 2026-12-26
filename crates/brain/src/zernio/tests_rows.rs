@@ -2,7 +2,6 @@
 //! own slot, a caption that would tag the note, a ticked id that would be a link, and posts with
 //! no time on some platforms. Every value is invented, as in `tests`.
 
-use brain_platform::fs::{Privacy, write_atomic};
 use jiff::Timestamp;
 use jiff::civil::date;
 use jiff::tz::TimeZone;
@@ -12,10 +11,9 @@ use super::client::Client;
 use super::note::Saved;
 use super::pull::{Ask, Got, Pulled, Week, pull};
 use super::tests::{
-    ACCOUNTS, ALL_READ, API, Fake, N1_NUMBERS, NATIVE_IG, NONE_V2, P1_NUMBERS, POSTS_1, chosen,
-    fake, note_text, run, save, test_key,
+    ALL_READ, API, Fake, N1_NUMBERS, NATIVE_IG, NONE_V2, P1_NUMBERS, POSTS_1, chosen, fake,
+    note_text, run, save, test_key,
 };
-use crate::import::provider::{id_of, note};
 
 const PAGE_1: &str = "/posts?limit=100&page=1&includeHidden=true";
 
@@ -175,16 +173,6 @@ fn a_post_with_no_time_on_some_platforms_says_some() {
     assert!(!note_text(&p).contains("Some platforms"));
 }
 
-/// The native list once n1 is deleted in the Instagram app: its id is another's, a week back.
-fn without_n1() -> String {
-    NATIVE_IG
-        .replace(r#""id":"n1""#, r#""id":"n_gone""#)
-        .replace(
-            r#""publishedAt":"2026-12-18T07:15:00.000Z""#,
-            r#""publishedAt":"2026-11-18T07:15:00.000Z""#,
-        )
-}
-
 /// A vault holding the note of a pull that read all four numbers, the note's path and its text.
 fn counted_week() -> (tempfile::TempDir, std::path::PathBuf, String) {
     let vault = tempfile::tempdir().unwrap();
@@ -192,7 +180,7 @@ fn counted_week() -> (tempfile::TempDir, std::path::PathBuf, String) {
         &fake().on("/analytics?postId=p2", 200, P1_NUMBERS),
         &chosen(),
     );
-    assert_eq!(full.read.len(), ALL_READ, "{:?}", full.rows);
+    assert_eq!(full.read, ALL_READ, "{:?}", full.rows);
     assert!(matches!(
         save(vault.path(), &full).unwrap(),
         Saved::Written(_)
@@ -202,87 +190,25 @@ fn counted_week() -> (tempfile::TempDir, std::path::PathBuf, String) {
     (vault, path, text)
 }
 
-/// A note that holds only the count of its numbers, as one from `main` or an earlier build does.
-fn a_note_that_only_counts(path: &std::path::Path, read: usize) {
-    let text = note(
-        &id_of("zernio:2026-W51"),
-        &[("numbers_read", &read.to_string())],
-        "me",
-        "# Zernio posts, week 2026-W51\n",
-    )
-    .unwrap();
-    let (dir, name) = (path.parent().unwrap(), path.file_name().unwrap());
-    write_atomic(dir, name.as_ref(), text.as_bytes(), Privacy::Private).unwrap();
-}
-
-#[test]
-fn a_note_with_only_a_count_goes_by_the_count() {
-    let (vault, path, full) = counted_week();
-    let p = run(
-        &fake().on("/analytics?postId=p2", 200, P1_NUMBERS),
-        &chosen(),
-    );
-    a_note_that_only_counts(&path, ALL_READ + 1);
-    assert!(matches!(save(vault.path(), &p).unwrap(), Saved::KeptFuller));
-    a_note_that_only_counts(&path, ALL_READ);
-    assert!(matches!(save(vault.path(), &p).unwrap(), Saved::Written(_)));
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), full);
-}
-
-/// `main` reads `numbers_read` as a count, so a note must still say it.
-#[test]
-fn a_note_still_counts_its_numbers_beside_the_marks() {
-    let (_vault, _path, text) = counted_week();
-    let held = brain_note::Split::parse(&text).fm.unwrap().unwrap();
-    assert_eq!(held.words("numbers_read"), Some(ALL_READ.to_string()));
-    let marks = held.words("cells_read").unwrap();
-    assert_eq!(marks.split_whitespace().count(), ALL_READ);
-    assert!(marks.split_whitespace().all(|m| m.len() == 16), "{marks}");
-}
-
 #[test]
 fn a_native_post_deleted_in_the_app_never_loses_its_numbers() {
     let (vault, path, before) = counted_week();
     // Deleted in the Instagram app: Zernio's list of native posts no longer holds it, and every
     // row left is read.
+    let without_n1 = NATIVE_IG
+        .replace(r#""id":"n1""#, r#""id":"n_gone""#)
+        .replace(
+            r#""publishedAt":"2026-12-18T07:15:00.000Z""#,
+            r#""publishedAt":"2026-11-18T07:15:00.000Z""#,
+        );
     let t = fake().on("/analytics?postId=p2", 200, P1_NUMBERS).on_v2(
         "/accounts/acc_ig/external-posts?limit=100",
         200,
-        &without_n1(),
+        &without_n1,
     );
     let p = run(&t, &chosen());
     assert!(p.rows.iter().all(|r| r.post != "n1"), "{:?}", p.rows);
-    assert_eq!(p.read.len(), ALL_READ - 3);
-    assert!(matches!(save(vault.path(), &p).unwrap(), Saved::KeptFuller));
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
-}
-
-#[test]
-fn a_pull_that_gains_elsewhere_never_drops_a_counted_row() {
-    let vault = tempfile::tempdir().unwrap();
-    // Zernio is still counting p2: the note holds the numbers of p1 and n1.
-    let first = run(&fake(), &chosen());
-    assert!(matches!(
-        save(vault.path(), &first).unwrap(),
-        Saved::Written(_)
-    ));
-    let path = vault.path().join("feeds/zernio/2026-W51.md");
-    let before = std::fs::read_to_string(&path).unwrap();
-    // p2's numbers are in and n1 is deleted: more numbers than the note holds, none of them n1's.
-    let t = fake().on("/analytics?postId=p2", 200, P1_NUMBERS).on_v2(
-        "/accounts/acc_ig/external-posts?limit=100",
-        200,
-        &without_n1(),
-    );
-    let p = run(&t, &chosen());
-    assert!(p.rows.iter().all(|r| r.post != "n1"), "{:?}", p.rows);
-    assert!(
-        p.rows
-            .iter()
-            .any(|r| r.post == "p2" && matches!(r.got, Got::Numbers(_))),
-        "{:?}",
-        p.rows
-    );
+    assert_eq!(p.read, ALL_READ - 3);
     assert!(matches!(save(vault.path(), &p).unwrap(), Saved::KeptFuller));
     assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
 }
@@ -296,11 +222,7 @@ fn another_account_with_fewer_numbers_never_replaces_a_counted_week() {
         .on(PAGE_1, 200, r#"{"posts":[],"pagination":{"pages":1}}"#)
         .on("/analytics?postId=n_dup", 200, N1_NUMBERS);
     let p = run(&t, &chosen());
-    assert!(
-        p.read.len() < ALL_READ && !p.read.is_empty(),
-        "{:?}",
-        p.rows
-    );
+    assert!(p.read < ALL_READ && p.read > 0, "{:?}", p.rows);
     assert!(matches!(save(vault.path(), &p).unwrap(), Saved::KeptFuller));
     assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
 }
@@ -310,7 +232,7 @@ fn a_note_holding_no_numbers_is_replaced_by_any_pull() {
     let vault = tempfile::tempdir().unwrap();
     let refused = fake().on("/analytics?postId=p1", 402, r#"{"error":"no analytics"}"#);
     let first = run(&refused, &chosen());
-    assert!(first.read.is_empty(), "{:?}", first.rows);
+    assert_eq!(first.read, 0);
     assert!(matches!(
         save(vault.path(), &first).unwrap(),
         Saved::Written(_)
@@ -319,7 +241,7 @@ fn a_note_holding_no_numbers_is_replaced_by_any_pull() {
     let before = std::fs::read_to_string(&path).unwrap();
     let quota = r#"{"details":{"quotaExhausted":true,"resetsAt":"2026-12-22T00:00:00Z"}}"#;
     let second = run(&fake().on("/analytics?postId=p1", 429, quota), &chosen());
-    assert!(second.read.is_empty(), "{:?}", second.rows);
+    assert_eq!(second.read, 0);
     assert!(matches!(
         save(vault.path(), &second).unwrap(),
         Saved::Written(_)
@@ -342,76 +264,8 @@ fn a_row_that_lost_a_metric_never_replaces_a_fuller_one() {
         "{:?}",
         p.rows
     );
-    assert_eq!(p.read.len(), ALL_READ - 1);
+    assert_eq!(p.read, ALL_READ - 1);
     assert!(p.lines[0].ends_with("numbers for 4 rows."), "{:?}", p.lines);
     assert!(matches!(save(vault.path(), &p).unwrap(), Saved::KeptFuller));
     assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
-}
-
-/// Post q7 on two targets, each a platform and an account, with the same one metric. A later pull
-/// has numbers for the second only: the first's are in the note alone, so the note stays.
-fn losing_the_first_of_two_targets_keeps_the_note(targets: [(&str, &str); 2], ticked: &[String]) {
-    let booked = targets
-        .map(|(platform, account)| {
-            format!(r#"{{"platform":"{platform}","status":"published","accountId":"{account}"}}"#)
-        })
-        .join(",");
-    let post = format!(
-        r#"{{"_id":"q7","content":"Twice over","status":"published",
-            "scheduledFor":"2026-12-16T09:00:00.000Z","platforms":[{booked}]}}"#
-    );
-    let entries = targets.map(|(platform, account)| {
-        format!(
-            r#"{{"platform":"{platform}","status":"published","syncStatus":"synced",
-                "accountId":"{account}","analytics":{{"likes":5}}}}"#
-        )
-    });
-    let zernio = |entries: &[String]| {
-        let numbers = format!(
-            r#"{{"postId":"q7","platformAnalytics":[{}]}}"#,
-            entries.join(",")
-        );
-        only(&post)
-            .on(
-                "/accounts",
-                200,
-                &ACCOUNTS.replace("\"acc_other\"", "\"acc_ig2\""),
-            )
-            .on_v2("/accounts/acc_ig2/external-posts?limit=100", 200, NONE_V2)
-            .on("/analytics?postId=q7", 200, &numbers)
-    };
-    let vault = tempfile::tempdir().unwrap();
-    let both = run(&zernio(&entries), ticked);
-    assert_eq!(both.rows.len(), 2, "{:?}", both.rows);
-    assert!(
-        matches!(save(vault.path(), &both).unwrap(), Saved::Written(_)),
-        "{:?}",
-        both.rows
-    );
-    let path = vault.path().join("feeds/zernio/2026-W51.md");
-    let before = std::fs::read_to_string(&path).unwrap();
-    let second = run(&zernio(&entries[1..]), ticked);
-    assert!(
-        matches!(save(vault.path(), &second).unwrap(), Saved::KeptFuller),
-        "{:?}",
-        second.rows
-    );
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
-}
-
-#[test]
-fn one_accounts_numbers_never_stand_in_for_anothers() {
-    losing_the_first_of_two_targets_keeps_the_note(
-        [("instagram", "acc_ig"), ("instagram", "acc_ig2")],
-        &["acc_ig".into(), "acc_ig2".into()],
-    );
-}
-
-#[test]
-fn one_platforms_numbers_never_stand_in_for_anothers() {
-    // One account id on both platforms, so only the platform tells the two apart.
-    losing_the_first_of_two_targets_keeps_the_note(
-        [("instagram", "acc_ig"), ("youtube", "acc_ig")],
-        &chosen(),
-    );
 }

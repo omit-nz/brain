@@ -2,8 +2,7 @@
 //! watches the vault and brings the index up to date after any change that can matter, so a
 //! saved note is searchable seconds later. `brain index` and `brain import` defer to it.
 
-use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::ffi::OsString;
 use std::io;
 use std::path::{Component, Path, PathBuf};
@@ -17,9 +16,8 @@ use anyhow::{Context, ensure};
 use brain::update;
 use brain_index::activity::Activity;
 use brain_index::infer::{InferHost, Limits};
-use brain_index::records::WriteError;
 use brain_index::rerank::{self, LocalReranker, Reranker, WordOverlap};
-use brain_index::store::{DOUBT, MOVED, Restored, Store, Updating};
+use brain_index::store::{DOUBT, MOVED, Store, Updating};
 use brain_index::vaults::Doubted;
 use brain_index::{Index, Reindexed, Scores, embed};
 use brain_note::{Vault, mark};
@@ -30,9 +28,6 @@ use brain_platform::fs::{DirId, Lock, is_folder};
 use brain_platform::ipc;
 use brain_platform::process;
 use brain_report::Event;
-use brain_work::clears::{RoomPost, RoomPosts, sweep};
-use brain_work::open::show;
-use brain_work::{Work, set_wake_posted, wakes};
 use ll_core::embed::EmbeddingProvider;
 use notify::event::ModifyKind;
 use notify::{EventKind, EventKindMask, RecursiveMode};
@@ -47,7 +42,7 @@ use crate::out::terminal;
 use crate::sessions;
 use crate::setup::resolved;
 use crate::share;
-use crate::{gaps, hours_bridge, hours_cmd, late, plugin, room, scheduled, slips, usage, work_cmd};
+use crate::{gaps, hours_bridge, hours_cmd, plugin, slips, usage};
 
 /// A routine full pass comes this long after the last at the latest, for whatever the watcher
 /// missed. A watch can be dead from the moment it starts, so it comes sooner where a pass is
@@ -75,8 +70,6 @@ const REQUESTS_EVERY: Duration = Duration::from_secs(1);
 const BATCH_APART: Duration = Duration::from_secs(1);
 const UPDATE_EVERY: Duration = Duration::from_secs(24 * 3600);
 const BRIDGE_EVERY: Duration = Duration::from_secs(3600);
-/// How often held room posts are looked at, and the rooms where a node's answer is waited for.
-const SCHEDULED_EVERY: Duration = Duration::from_secs(30);
 
 pub fn writer_lock(dirs: &Dirs) -> PathBuf {
     dirs.data.join(brain_index::files::WRITER_LOCK)
@@ -347,26 +340,13 @@ fn deaf_watch() -> bool {
 }
 
 /// The index, for the holder of `writer.lock`: the store and the index are made, or upgraded from
-/// an older release's, before it opens. The work graph's own file is made beside them.
+/// an older release's, before it opens.
 pub fn writer_index(dirs: &Dirs, vault: &Vault, now: jiff::Timestamp) -> anyhow::Result<Index> {
     if let Some(u) = brain_index::upgrade::ready(&dirs.data, vault, now)? {
         eprintln!(
             "brain upgraded its record of your notes: {} notes, {} ids kept, {} vectors kept",
             u.records, u.ids_kept, u.vectors_kept
         );
-    }
-    // Nothing of the notes is in it, so one that cannot be opened stops no pass.
-    match Work::make_in(&dirs.data, now) {
-        Ok(None) => {}
-        Ok(Some(Restored::FromCopy(day))) => {
-            eprintln!("brain restored the work graph from its copy of {day}");
-        }
-        Ok(Some(Restored::Fresh)) => {
-            eprintln!(
-                "brain could not read the work graph or a copy of it, and started a fresh one"
-            );
-        }
-        Err(e) => eprintln!("{}", terminal(&format!("the work graph is off: {e:#}"))),
     }
     Index::open(&dirs.data)
 }
@@ -633,11 +613,6 @@ fn serve(
     let mut mark_said = None;
     let mut next_sessions = Instant::now();
     let mut sessions_said = HashSet::new();
-    // Wall clock decides what is due; this is only how often to look, so a sleep makes a post
-    // late by at most one look once the machine wakes.
-    let scheduled_every = test_ms("BRAIN_TEST_SCHEDULED_EVERY_MS").unwrap_or(SCHEDULED_EVERY);
-    let mut next_scheduled = Instant::now();
-    let mut looking: Option<JoinHandle<Said>> = None;
     let mut next = Instant::now();
     let mut last_request: Option<Instant> = None;
     let mut asking = None;
@@ -782,9 +757,6 @@ fn serve(
                 if let Err(e) = brain_index::store::copy_today(&dirs.data, clock.today()) {
                     eprintln!("{}", terminal(&format!("{e:#}")));
                 }
-                if let Err(e) = brain_work::copy_today(&dirs.data, clock.today()) {
-                    eprintln!("{}", terminal(&format!("{e:#}")));
-                }
                 match usage::send_due(dirs, &idx, &**clock) {
                     Ok(s) => eprintln!("{}", s.line()),
                     Err(e) => eprintln!("{}", terminal(&format!("usage: sending failed: {e:#}"))),
@@ -917,15 +889,6 @@ fn serve(
                 &dirs.data, &store, provider, scorer, waiting, clock, scores,
             ));
         }
-        // While the vault is away too: a post due then is held with why.
-        if Instant::now() >= next_scheduled {
-            next_scheduled = Instant::now() + scheduled_every;
-            if looking.as_ref().is_none_or(JoinHandle::is_finished) {
-                let said = looking.take().and_then(|l| l.join().ok());
-                let said = said.unwrap_or_default();
-                looking = Some(look_in_rooms(dirs, &vault.root, clock.clone(), said));
-            }
-        }
         if last_slips.is_none_or(|t: Instant| t.elapsed() >= slips_every)
             && slipping.as_ref().is_none_or(JoinHandle::is_finished)
         {
@@ -945,7 +908,6 @@ fn serve(
                 .min(followed.unwrap_or_default())
                 .min(asked.unwrap_or_default())
                 .min(next_sessions.saturating_duration_since(Instant::now()))
-                .min(next_scheduled.saturating_duration_since(Instant::now()))
                 .min(slipped.unwrap_or(Duration::MAX))
         };
         let mut events = Vec::new();
@@ -1104,243 +1066,6 @@ fn recheck(
             Err(e) => eprintln!("{}", terminal(&format!("recheck failed: {e:#}"))),
         }
     })
-}
-
-/// One look for held room posts that are due. What failed as a whole is returned, to be said
-/// once; a post that fails is said by `scheduled::fire` itself.
-fn post_scheduled(
-    dirs: &Dirs,
-    root: &Path,
-    clock: &dyn Clock,
-    unsent: &mut HashSet<String>,
-) -> Option<String> {
-    let fired = Config::load(dirs).and_then(|config| {
-        scheduled::fire(
-            &dirs.data,
-            root,
-            &config,
-            clock.now(),
-            &jiff::tz::TimeZone::system(),
-            unsent,
-        )
-    });
-    match fired {
-        Ok(0) => None,
-        Ok(n) => {
-            eprintln!("scheduled posts: {n} posted");
-            None
-        }
-        Err(e) => Some(format!("scheduled posts: {e:#}")),
-    }
-}
-
-/// What the looks in rooms have said, so what stays wrong is said once.
-#[derive(Default)]
-struct Said {
-    /// Each node whose close was refused, with the state it was then in and why.
-    refused: HashMap<String, String>,
-    /// What the last sweep could not read.
-    unread: HashSet<String>,
-    /// What the last look said of held posts it could not read, or that wait for another vault.
-    unsent: HashSet<String>,
-    /// Why the held posts could not be looked at.
-    unposted: Option<String>,
-    /// Each wake that could not be posted, or written down, and why.
-    owed: HashMap<String, String>,
-    /// The same of nodes past a date.
-    late: HashMap<String, String>,
-}
-
-/// Closes each node whose answer is posted, then posts the held posts that are due and what each
-/// owner is owed, then what is past a date, beside the daemon's loop: it reads every room a node waits in, which no save
-/// should wait on. In that order, so nothing is asked again that was answered while no daemon ran.
-fn look_in_rooms(
-    dirs: &Dirs,
-    root: &Path,
-    clock: Arc<dyn Clock>,
-    mut said: Said,
-) -> JoinHandle<Said> {
-    let (dirs, root) = (dirs.clone(), root.to_path_buf());
-    std::thread::spawn(move || {
-        let swept =
-            is_folder(&root).then(|| close_answered(&dirs, &root, &*clock, &mut said.refused));
-        // A folder that is away, or went meanwhile, is waited for and said once by the loop.
-        if let Some(swept) = swept
-            && is_folder(&root)
-        {
-            let unread = swept.unwrap_or_else(|e| [format!("{e:#}")].into());
-            for why in unread.difference(&said.unread) {
-                eprintln!("{}", terminal(&format!("answers: {why}")));
-            }
-            said.unread = unread;
-        }
-        let unposted = post_scheduled(&dirs, &root, &*clock, &mut said.unsent);
-        if let Some(why) = &unposted
-            && unposted != said.unposted
-        {
-            eprintln!("{}", terminal(why));
-        }
-        said.unposted = unposted;
-        // Of a graph that cannot be opened the sweep has said why.
-        if is_folder(&root)
-            && let Ok(mut work) = work_cmd::graph_of(&dirs, Some(&root))
-        {
-            let owed = post_wakes(&dirs, &root, &*clock, &work)
-                .unwrap_or_else(|e| [(String::new(), format!("{e:#}"))].into());
-            for (wake, why) in &owed {
-                if said.owed.get(wake) != Some(why) {
-                    eprintln!("{}", terminal(&format!("wakes: {why}")));
-                }
-            }
-            said.owed = owed;
-            said.late = late::look(&dirs, &root, clock.now(), &mut work, &said.late);
-        }
-        said
-    })
-}
-
-/// Tells each node's owner what became of its blocker, one post for each wake owed; gives each
-/// that could not be posted, with why. That one stays owed and stops no other. This is the one
-/// place a wake is posted, so one written with no daemon running waits here, and one posted by a
-/// daemon that died before it said so is found in its room and not posted again.
-fn post_wakes(
-    dirs: &Dirs,
-    root: &Path,
-    clock: &dyn Clock,
-    work: &Work,
-) -> anyhow::Result<HashMap<String, String>> {
-    let now = clock.now();
-    let mut failed: HashMap<_, _> = wakes::look(work, now.as_millisecond())?
-        .into_iter()
-        .map(|(node, why)| {
-            let said = format!("the owner of {node} is not told of its blocker: {why}");
-            (node, said)
-        })
-        .collect();
-    let mut config = None;
-    let mut after = String::new();
-    while let Some(wake) = wakes::next(work, &after)? {
-        after.clone_from(&wake.id);
-        // To the second, as a post's time is, or its room would seem not to hold it.
-        let at = jiff::Timestamp::from_second(wake.at_ms.div_euclid(1000))?;
-        // A clock set back: a post made now would be dated before it was owed, and not found.
-        if at > now {
-            continue;
-        }
-        // No try can post it, so it is said of its node and left.
-        if wake.room.is_empty() {
-            let said = format!(
-                "the owner of {} is not told of its blocker: it was blocked by an earlier release, \
-                 which kept no room, or its room holds a listed name",
-                wake.node
-            );
-            failed.insert(wake.id, said);
-            continue;
-        }
-        let config = match &mut config {
-            Some(config) => config,
-            none => none.insert(Config::load(dirs)?),
-        };
-        let posted = scheduled::post_owed(
-            &dirs.data,
-            root,
-            config,
-            now,
-            work_cmd::AUTHOR,
-            (&wake.vault, &wake.room),
-            &wake.text,
-            wake.id.parse()?,
-            at,
-        );
-        match posted {
-            Ok(()) => set_wake_posted(work, &wake.id, now.as_millisecond())?,
-            Err(why) => {
-                let said = format!("{} is not posted, and is tried again: {why}", wake.id);
-                failed.insert(wake.id, said);
-            }
-        }
-    }
-    Ok(failed)
-}
-
-/// One sweep; gives each room and post that could not be read, with why.
-fn close_answered(
-    dirs: &Dirs,
-    root: &Path,
-    clock: &dyn Clock,
-    refused: &mut HashMap<String, String>,
-) -> anyhow::Result<HashSet<String>> {
-    let vault = Vault::open(root)?;
-    let rooms = VaultRooms {
-        vault: &vault,
-        unread: RefCell::default(),
-    };
-    let mut work = work_cmd::graph_of(dirs, Some(root))?;
-    let now_ms = clock.now().as_millisecond();
-    let swept = sweep(&mut work, &rooms, now_ms)?;
-    for (node, close) in swept.closes {
-        match close {
-            Ok(done) => {
-                refused.remove(&node);
-                for post in done.cancel_follow_ups {
-                    if let Err(e) = scheduled::cancel(&dirs.data, root, &post)
-                        && !e.is::<scheduled::AlreadyPosted>()
-                    {
-                        let said = format!("answers: the follow-up {post} is not cancelled: {e:#}");
-                        eprintln!("{}", terminal(&said));
-                    }
-                }
-            }
-            // Someone else changed the node while its room was read; the next sweep reads anew.
-            Err(WriteError::Stale { .. }) => {}
-            Err(why) => {
-                let now = show(work.conn(), &node, now_ms).ok().flatten();
-                let state = now.map(|view| view.node.state).unwrap_or_default();
-                let state = format!("{state}: {why}");
-                if refused.get(&node) != Some(&state) {
-                    let said = format!("answers: {node} stays open: {why}");
-                    eprintln!("{}", terminal(&said));
-                    refused.insert(node, state);
-                }
-            }
-        }
-    }
-    let mut unread = rooms.unread.into_inner();
-    let shut = swept.unread.into_iter();
-    unread.extend(shut.map(|(room, why)| format!("room {room}: {why:#}")));
-    Ok(unread)
-}
-
-/// The rooms of the vault, for the sweep.
-struct VaultRooms<'a> {
-    vault: &'a Vault,
-    /// Each post that could not be read, and why.
-    unread: RefCell<HashSet<String>>,
-}
-
-impl RoomPosts for VaultRooms<'_> {
-    fn posts_since(&self, room: &str, since_s: i64) -> anyhow::Result<Vec<RoomPost>> {
-        let from = jiff::Timestamp::from_second(since_s)?;
-        let posts = room::posts_since(self.vault, room, from)?.into_iter();
-        Ok(posts
-            .filter_map(|p| match p.read {
-                Ok(m) => Some(RoomPost {
-                    uuid: m.id,
-                    author: m.author,
-                    text: m.body,
-                    // The time the room is read by; a file with none is no post.
-                    at_s: room::posted_at(&p.file)?.as_second(),
-                    copy_of: m.copy_of,
-                    at_terminal: m.at_terminal,
-                }),
-                Err(why) => {
-                    let said = format!("{}: {why}", p.rel);
-                    self.unread.borrow_mut().insert(said);
-                    None
-                }
-            })
-            .collect())
-    }
 }
 
 /// Raises the asks nobody was shown beside the daemon's loop: a tick reads a week of rooms and

@@ -248,18 +248,21 @@ pub(super) fn run(t: &Fake, chosen: &[String]) -> super::pull::Pulled {
 
 /// Saves the note of a pull that made one.
 pub(super) fn save(root: &Path, p: &super::pull::Pulled) -> anyhow::Result<super::note::Saved> {
-    super::note::save(root, &p.note, p)
+    super::note::save(root, p.note.as_ref().unwrap(), p)
 }
 
 pub(super) fn note_text(p: &super::pull::Pulled) -> String {
-    p.note.text.clone()
+    p.note.as_ref().unwrap().text.clone()
 }
 
 #[test]
 fn pull_maps_posts_and_numbers_from_recorded_responses() {
     let p = run(&fake(), &chosen());
     let text = note_text(&p);
-    assert_eq!(p.note.rel, Path::new("feeds/zernio/2026-W51.md"));
+    assert_eq!(
+        p.note.as_ref().unwrap().rel,
+        Path::new("feeds/zernio/2026-W51.md")
+    );
     assert!(
         text.contains("title: Zernio posts, week 2026-W51"),
         "{text}"
@@ -316,9 +319,11 @@ fn unsynced_analytics_say_pending_not_zero() {
 fn quota_exhausted_says_try_again_after_reset() {
     let quota =
         r#"{"error":"quota","details":{"quotaExhausted":true,"resetsAt":"2026-12-22T00:00:00Z"}}"#;
+    let p = run(&Fake::default().on("/accounts", 429, quota), &chosen());
+    assert!(p.note.is_none());
     assert_eq!(
-        super::tests_list::stopped(&Fake::default().on("/accounts", 429, quota)),
-        "Zernio's quota is used up; try again after 2026-12-22T00:00:00Z."
+        p.lines,
+        ["Zernio's quota is used up; try again after 2026-12-22T00:00:00Z."]
     );
 
     let mid = fake().on("/analytics?postId=p1", 429, quota);
@@ -374,10 +379,10 @@ fn accounts_not_ticked_are_never_read() {
 fn rerun_replaces_the_weeks_note() {
     let vault = tempfile::tempdir().unwrap();
     let first = run(&fake(), &chosen());
-    write(vault.path(), &[first.note]).unwrap();
+    write(vault.path(), &[first.note.unwrap()]).unwrap();
     let counted = fake().on("/analytics?postId=p2", 200, P1_NUMBERS);
     let again = run(&counted, &chosen());
-    let out = write(vault.path(), &[again.note]).unwrap();
+    let out = write(vault.path(), &[again.note.unwrap()]).unwrap();
     assert_eq!(out.updated.len(), 1, "{out:?}");
     let dir = vault.path().join("feeds/zernio");
     let names: Vec<_> = std::fs::read_dir(&dir)
