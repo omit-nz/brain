@@ -176,14 +176,14 @@ impl Index {
         Ok(false)
     }
 
-    /// The path and title of every indexed note, and whether it is a room post, whether or not
-    /// the caller may be shown it.
-    pub(crate) fn every_name(&self) -> anyhow::Result<Vec<(String, String, bool)>> {
-        let mut st = self
-            .conn
-            .prepare("SELECT path, title, path LIKE 'rooms/%' FROM main.notes")?;
+    /// The path and title of every indexed note, whether it is a room post and whether it
+    /// corrects a note, whether or not the caller may be shown it.
+    pub(crate) fn every_name(&self) -> anyhow::Result<Vec<(String, String, bool, bool)>> {
+        let mut st = self.conn.prepare(
+            "SELECT path, title, path LIKE 'rooms/%', corrects IS NOT NULL FROM main.notes",
+        )?;
         let names = st
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
             .collect::<Result<_, _>>()?;
         Ok(names)
     }
@@ -219,7 +219,8 @@ impl Index {
             .prepare("SELECT 1 FROM main.meta WHERE key = 'rules' AND value = ?1")?
             .exists([brain_note::RULES.to_string()])?;
         let model = Model {
-            root: root.map(PathBuf::from),
+            // A vault whose path another took is at none.
+            root: root.filter(|p| !p.is_empty()).map(PathBuf::from),
             rules_now,
         };
         self.hidden.write().unwrap_or_else(|e| e.into_inner()).model = Some(model);

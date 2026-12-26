@@ -202,14 +202,23 @@ fn open_existing_opens_a_read_only_file_to_write_and_owner_only() {
 /// Every row of what a person told brain, in a fixed order, each column as SQLite holds it.
 fn told(path: &Path) -> Vec<Vec<Value>> {
     let conn = Connection::open(path).unwrap();
+    // A store from before the filters holds none, and an upgrade leaves its notes so.
+    let filtered: bool = conn
+        .query_row(
+            "SELECT count(*) > 0 FROM pragma_table_info('notes') WHERE name = 'filters'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let notes = format!(
+        "SELECT id, owner, confirmed, confirmed_hash, confirmed_for, review, kept, status,
+                status_at, {}
+         FROM notes ORDER BY id",
+        if filtered { "filters" } else { "NULL" }
+    );
     // Each with the table it reads: an older fixture does not hold the later ones.
     let queries = [
-        (
-            "notes",
-            "SELECT id, owner, confirmed, confirmed_hash, confirmed_for, review, kept, status,
-                    status_at
-             FROM notes ORDER BY id",
-        ),
+        ("notes", notes.as_str()),
         ("ids", "SELECT id, note FROM ids ORDER BY id"),
         (
             "history",
@@ -315,6 +324,15 @@ fn every_released_store_upgrades_with_what_it_was_told() {
         drop(db::open(&data.join(files::BRAIN), &losing, Durability::Full).unwrap())
     });
     assert!(!kept, "a migration that clears owners is caught");
+    let filtered = fixtures.iter().find(|f| f.ends_with("8.sql")).unwrap();
+    for lost in ["NULL", "'[]'"] {
+        let sql = format!("UPDATE notes SET filters = {lost} WHERE filters IS NOT NULL;");
+        let kept = keeps_what_it_was_told(filtered, |data| {
+            let conn = Connection::open(data.join(files::BRAIN)).unwrap();
+            conn.execute_batch(&sql).unwrap();
+        });
+        assert!(!kept, "a migration that sets filters to {lost} is caught");
+    }
     let logged = fixtures.iter().find(|f| f.ends_with("7.sql")).unwrap();
     let kept = keeps_what_it_was_told(logged, |data| {
         let conn = Connection::open(data.join(files::BRAIN)).unwrap();

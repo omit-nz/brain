@@ -142,8 +142,10 @@ fn written_to(
     let found = index.resolve_given(target, today, read)?;
     // Nothing given of a file that did not read: only a model is refused one.
     let doubt = index.all_going_by(target)?.iter().any(|path| {
-        let gone = matches!(vault.root.join(path).try_exists(), Ok(false));
         let got = vault.read(Path::new(path));
+        // A link is there whatever it leads to, the note's own or a folder's on the way to it.
+        let gone = !matches!(got, Err(Skip::Link))
+            && matches!(vault.root.join(path).try_exists(), Ok(false));
         !gone && got.is_err() && index.given(got).is_none()
     });
     if doubt {

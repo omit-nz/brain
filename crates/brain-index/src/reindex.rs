@@ -402,18 +402,15 @@ impl Index {
         let unread: HashSet<FileId> = (out.skipped.iter())
             .filter_map(|(path, _)| file_id(&vault.root.join(path)).ok().flatten())
             .collect();
-        for (i, r) in records.iter().enumerate() {
-            if untouched.contains(&i) || r.file.is_some_and(|f| unread.contains(&f)) {
-                let id = r.id.to_string();
-                tx.execute(
-                    "UPDATE store.notes SET filters = NULL WHERE id = ?1 AND filters IS NOT NULL",
-                    [&id],
-                )?;
-                tx.execute(
-                    "UPDATE main.notes SET filters = NULL WHERE note = ?1 AND filters IS NOT NULL",
-                    [&id],
-                )?;
-            }
+        let unjudged: Vec<String> = (records.iter().enumerate())
+            .filter(|(i, r)| untouched.contains(i) || r.file.is_some_and(|f| unread.contains(&f)))
+            .map(|(_, r)| r.id.to_string())
+            .collect();
+        for id in &unjudged {
+            tx.execute(
+                "UPDATE store.notes SET filters = NULL WHERE id = ?1 AND filters IS NOT NULL",
+                [id],
+            )?;
         }
         for &i in &missed {
             let (rec, id) = (&records[i], records[i].id.to_string());
@@ -514,6 +511,13 @@ impl Index {
             .chain(moved)
         {
             tx.execute("DELETE FROM main.notes WHERE note = ?1", [id.to_string()])?;
+        }
+        // The row loses the verdict after its record has: a pass cut between the two is mended.
+        for id in &unjudged {
+            tx.execute(
+                "UPDATE main.notes SET filters = NULL WHERE note = ?1 AND filters IS NOT NULL",
+                [id],
+            )?;
         }
         tx.commit()?;
         // A note's words and path leave the WAL too, not only its table.
@@ -737,15 +741,22 @@ impl Index {
     }
 
     /// Drops every index row its record does not stand behind (P4): no record, one gone or
-    /// missed, or one at another path or with another size or time. A pass cut after the store's
-    /// commit leaves such rows, and this is where they mend.
+    /// missed, or one at another path, with another size or time, or with another verdict of the
+    /// filters. A pass cut after the store's commit leaves such rows, and this is where they mend.
+    /// A record with no verdict takes its row's first, so that row stays for the person where its
+    /// note still cannot be read.
     fn mend(&mut self) -> anyhow::Result<()> {
+        self.conn.execute(
+            "UPDATE main.notes SET filters = NULL WHERE filters IS NOT NULL AND EXISTS (
+                 SELECT 1 FROM store.notes s WHERE s.id = main.notes.note AND s.filters IS NULL)",
+            [],
+        )?;
         self.conn.execute(
             "DELETE FROM main.notes WHERE NOT EXISTS (
                  SELECT 1 FROM store.notes s
                  WHERE s.id = main.notes.note AND s.here = 1 AND s.missed = 0
                    AND s.path = main.notes.path AND s.size = main.notes.size
-                   AND s.mtime_ns = main.notes.mtime_ns)",
+                   AND s.mtime_ns = main.notes.mtime_ns AND s.filters IS main.notes.filters)",
             [],
         )?;
         Ok(())

@@ -392,6 +392,10 @@ fn a_model_writes_to_no_note_where_one_by_that_name_cannot_be_read() {
         assert_eq!(saved(), 0, "{when}");
     };
     mode(0o000);
+    // Root opens any file, so there this says nothing.
+    if fs::File::open(h.vault.path().join(new)).is_ok() {
+        return;
+    }
     writes_nothing("before a pass");
     // The person is told why the file did not read, with no miss in its place.
     let theirs = said(&at_terminal(&h, &["confirm", new]));
@@ -410,6 +414,38 @@ fn a_model_writes_to_no_note_where_one_by_that_name_cannot_be_read() {
     let out = piped(&h, &["correct", "Rate", "it moved"]);
     assert!(out.status.success(), "{}", said(&out));
     assert_eq!(saved(), 1);
+}
+
+/// A link that leads nowhere is there all the same, as the note or as a folder on the way to it:
+/// what it stands for is not known, so no model writes to another note by that name.
+#[cfg(unix)]
+#[test]
+fn a_model_writes_to_no_note_where_one_by_that_name_is_a_link_to_nothing() {
+    for folder in [false, true] {
+        let h = released();
+        let (old, new) = ("retainers/old.md", "retainers/newer/new.md");
+        let before = format!("{DUE}# Rate\n\nthe old rate.\n");
+        h.put(old, &before);
+        h.put(
+            new,
+            &format!("---\nowner: riley\ncorrects: {old}\n---\n# Rate\n\nthe new rate.\n"),
+        );
+        h.run(&["index"]);
+        let mut at = h.vault.path().join(new);
+        if folder {
+            at.pop();
+            fs::remove_dir_all(&at).unwrap();
+        } else {
+            fs::remove_file(&at).unwrap();
+        }
+        std::os::unix::fs::symlink(h.vault.path().join("nowhere"), &at).unwrap();
+        let out = piped(&h, &["correct", "Rate", "it moved"]);
+        assert!(!out.status.success(), "{folder}: {}", said(&out));
+        let out = piped(&h, &["confirm", "Rate"]);
+        assert!(!out.status.success(), "{folder}: {}", said(&out));
+        let kept = fs::read_to_string(h.vault.path().join(old)).unwrap();
+        assert_eq!(kept, before, "{folder}");
+    }
 }
 
 /// The notes left open are read from their files, so a tag written there unseen is met too.
@@ -570,8 +606,15 @@ fn a_deleted_no_ai_note_is_named_to_the_person_alone() {
 fn briefs(folders: &[&Path]) -> [String; 2] {
     let h = super::brief::brain(folders);
     let mut m = Mcp::through(&h, "antigravity", &[], &[]);
-    // JSON writes a line's end as two characters, and a backslash of a path as two.
-    let session = session_start(&h).replace("\\n", "\n").replace("\\\\", "\\");
+    // A session with nothing to say is given no reply at all.
+    let session = match session_start(&h).trim() {
+        "" => String::new(),
+        reply => {
+            let reply: Value = serde_json::from_str(reply).unwrap();
+            let said = &reply["hookSpecificOutput"]["additionalContext"];
+            said.as_str().unwrap().to_string()
+        }
+    };
     [session, search(&mut m, PLAIN)]
 }
 
@@ -621,6 +664,16 @@ fn assert_left_out(folder: &Path, case: &str) {
             assert!(!rest.contains(word), "{case}: {word}: {brief}");
         }
     }
+}
+
+/// A hook's reply is JSON, which writes a backslash as two, so a path with one before an `n` is
+/// read back as it is only by reading the reply as JSON.
+#[test]
+fn a_brief_left_out_says_a_path_with_a_backslash_as_it_is() {
+    let claude = super::brief::Claude::new();
+    let folder = claude.memory(r"-work\notes", "- [b](ok.md): the peonyentry\n");
+    fs::write(folder.join("quokkaheld.md"), "words #no-ai\n").unwrap();
+    assert_left_out(&folder, "backslash");
 }
 
 /// One memory under an index's folder that says `no-ai`, or that cannot be read to tell, and the

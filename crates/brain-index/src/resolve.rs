@@ -106,7 +106,10 @@ impl Index {
     pub fn all_going_by(&self, target: &str) -> anyhow::Result<Vec<String>> {
         let wanted = fold(target);
         let mut names = self.every_name()?;
-        names.retain(|(path, title, post)| goes_by(&wanted, path, title, *post).is_some());
+        // By its title less an old label only where it corrects a note, as `resolve_without`.
+        names.retain(|(path, title, post, corrects)| {
+            goes_by(&wanted, path, title, *post).is_some_and(|labelled| !labelled || *corrects)
+        });
         Ok(names.into_iter().map(|(path, ..)| path).collect())
     }
 
@@ -161,30 +164,34 @@ impl Index {
             });
             same = recent::standing(&history, &same);
         }
-        if let [path] = same[..] {
-            if let Some(noted) = self.lookup(path)? {
-                return Ok(noted);
-            }
-            // Gone or held by a filter since the names were read: as though it were never there.
-            let without = [without, &[path.to_string()]].concat();
-            return self.resolve_without(target, today, &without);
-        }
-        let near = if same.is_empty() {
-            near(&notes, &wanted)
-        } else {
-            Vec::new()
-        };
-        let named = |paths: Vec<&str>| -> anyhow::Result<Vec<Noted>> {
+        let named = |paths: &[&str]| -> anyhow::Result<Vec<Noted>> {
             let mut out = Vec::new();
             for path in paths {
                 out.extend(self.lookup(path)?);
             }
             Ok(out)
         };
+        let mut listed = named(&same)?;
+        // Gone or held by a filter since the names were read: as though it were never there.
+        if listed.len() < same.len() {
+            let dropped = same
+                .iter()
+                .filter(|path| listed.iter().all(|n| n.path != **path));
+            let dropped: Vec<String> = dropped.map(|path| path.to_string()).collect();
+            return self.resolve_without(target, today, &[without, &dropped].concat());
+        }
+        if listed.len() == 1 {
+            return Ok(listed.remove(0));
+        }
+        let near = if same.is_empty() {
+            named(&near(&notes, &wanted))?
+        } else {
+            Vec::new()
+        };
         Err(Unresolved {
             target: target.to_string(),
-            same: named(same)?,
-            near: named(near)?,
+            same: listed,
+            near,
         }
         .into())
     }
@@ -282,5 +289,39 @@ mod tests {
         );
         assert!(miss.downcast_ref::<Unresolved>().is_some(), "{miss}");
         assert!(!miss.to_string().contains("ledger.md"), "{miss}");
+    }
+
+    /// One of two notes of a name held between the read of the names and the read of each: the
+    /// other is the note that name means, as though the held one were never there.
+    #[test]
+    fn the_one_note_left_of_a_name_is_taken_once_the_other_is_held() {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, data) = (dir.path().join("vault"), dir.path().join("data"));
+        create_dir_private(&root).unwrap();
+        create_dir_private(&data).unwrap();
+        let text = b"---\ntitle: Ledger\n---\nwords\n";
+        for name in ["first.md", "second.md"] {
+            write_atomic(&root, name.as_ref(), text, Privacy::Normal).unwrap();
+        }
+        let vault = Vault::open(&root).unwrap();
+        upgrade::ready(&data, &vault, SystemClock.now()).unwrap();
+        let mut idx = Index::open(&data).unwrap();
+        idx.reindex(&vault, SystemClock.now()).unwrap();
+        idx.as_model().unwrap();
+        // Lets `second.md` by for both reads of the names, and holds it from then on.
+        let looks = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&looks);
+        idx.conn
+            .create_scalar_function("kept_back", 4, FunctionFlags::SQLITE_UTF8, move |ctx| {
+                let second = ctx.get::<String>(0)? == "second.md";
+                Ok(second && counted.fetch_add(1, Ordering::Relaxed) >= 2)
+            })
+            .unwrap();
+        let noted = idx.resolve_without("Ledger", SystemClock.today(), &[]);
+        assert!(
+            looks.load(Ordering::Relaxed) > 2,
+            "the note was held after its name was read"
+        );
+        assert_eq!(noted.map(|n| n.path).unwrap(), "first.md");
     }
 }
