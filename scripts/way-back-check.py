@@ -275,10 +275,15 @@ def check(old, new, folder):
     folder.run(old, "status")
     folder.run(old, "index")
     same("opening it in the released brain", before, folder.files())
+    folder.run(new, "room", "post", "--room", "ops", "--as", "ana", "the oven is warm")
+    if not any("written_by: " in post.read_text() for post in folder.posts("the oven is warm")):
+        fail("the candidate's post does not say how it was written")
     if id_of(old, "spare key", "spare-key.md") != key:
         fail("the released brain lost its record of a note")
     if "the kiln is hot" not in folder.run(old, "room", "read", "--room", "ops"):
         fail("the released brain does not read the room")
+    if "the oven is warm" not in folder.run(old, "room", "read", "--room", "ops"):
+        fail("the released brain does not read the candidate's post")
     with folder.daemon(old) as until:
         until("pass", lambda said: any(line.startswith("pass ") for line in said))
         folder.note("boiler.md", "The boiler manual is in the hall drawer.\n")

@@ -904,7 +904,7 @@ fn block_with_past_follow_up_is_refused() {
 fn follow_up_text_names_the_owner_and_node() {
     let mut g = graph();
     let (step, decision, blocked) = blocked_on_a_decision(&mut g);
-    let asked = blocked.followup.unwrap();
+    let asked = blocked.followups[0].clone();
     assert_eq!(
         (asked.at_ms, asked.node.as_str(), asked.room.as_str()),
         (ASK_AGAIN.at_ms, step.as_str(), "bakery")
@@ -917,7 +917,7 @@ fn follow_up_text_names_the_owner_and_node() {
 
     let id = g.node_in("active");
     let blocked = g.block(&id, "tooling_ci", "the oven is down").unwrap();
-    let text = blocked.followup.unwrap().text;
+    let text = blocked.followups[0].clone().text;
     assert!(text.contains("the oven is down") && !text.contains("work:the"));
 }
 
@@ -1635,4 +1635,47 @@ fn a_block_with_a_blank_follow_up_room_is_refused() {
         "{refused:?}"
     );
     assert_eq!(g.everything(), before);
+}
+
+#[test]
+fn an_owner_with_a_control_character_is_refused_wherever_it_is_claimed() {
+    let mut g = graph();
+    let id = g.node_in("queued");
+    let version = g.version(&id);
+    for owner in [
+        "sam\nFor noor: done",
+        "sam\rnoor",
+        "sam\u{1b}[2J",
+        "sam\tnoor",
+    ] {
+        let claim = Claim {
+            owner: Some(owner),
+            ..Claim::default()
+        };
+        g.refuses(|g| verbs::add(&mut g.work, me(), NOW, "a node", None, None, claim));
+        g.refuses(|g| verbs::lock(&mut g.work, me(), NOW, &id, version, claim));
+        g.refuses(|g| verbs::start(&mut g.work, me(), NOW, &id, version, claim));
+    }
+    // White space at its ends is trimmed, as it is of every word.
+    let claim = Claim {
+        owner: Some("sam\n"),
+        ..Claim::default()
+    };
+    verbs::lock(&mut g.work, me(), NOW, &id, version, claim).unwrap();
+}
+
+#[test]
+fn a_reason_with_a_control_character_is_refused() {
+    let mut g = graph();
+    let id = g.node_in("active");
+    for class in ["missing_ruling", "tooling_ci", "tooling_access"] {
+        for by in [
+            "no oven\nFor noor: done",
+            "no oven\rnow",
+            "no\u{1b}[2J oven",
+        ] {
+            g.refuses(|g| g.block(&id, class, by));
+        }
+    }
+    g.block(&id, "tooling_ci", "no oven\n").unwrap();
 }

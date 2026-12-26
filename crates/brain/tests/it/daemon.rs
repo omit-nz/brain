@@ -799,6 +799,8 @@ fn a_purge_that_was_done_asks_for_nothing_again() {
     d.wait_for_passes(1);
     h.share_all();
     let stopped = || d.stderr().matches("embedding stopped").count();
+    // The first pass says it some time after its pass line: on a slow machine, later than any sleep.
+    until("the first stop", || stopped() > 0, || d.stderr());
     std::thread::sleep(Duration::from_secs(2));
     let before = stopped();
     make_unreadable(&h, "a.md");

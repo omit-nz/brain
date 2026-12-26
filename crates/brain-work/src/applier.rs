@@ -1,4 +1,4 @@
-//! The only code that writes the `work_*` tables: what the write door asks to have each change of
+//! The only code that writes the `work_*` tables, but for the late posts' own (`late`): what the write door asks to have each change of
 //! a node made, and what it may not leave behind.
 
 use brain_index::records::{Applier, Batch, BatchId, Change, RecordState, WriteError};
@@ -7,6 +7,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::store::{Names, Work};
+use crate::wakes;
 
 /// The `record_kind` of a node.
 pub(crate) const KIND: &str = "work";
@@ -21,8 +22,6 @@ pub(crate) struct Given {
     pub other: Option<String>,
     /// What closed the node a `done` was called on.
     pub evidence: String,
-    /// The room a `block` asks again in.
-    pub follow_up_room: String,
 }
 
 /// Holds one write: a verb makes a new one each time.
@@ -34,6 +33,8 @@ pub(crate) struct WorkApplier<'a> {
     pub left: Vec<(String, Option<i64>)>,
     /// The held post of each node taken out of `blocked`.
     pub cancel_follow_ups: Vec<String>,
+    /// Each node taken into `blocked`.
+    pub blocked: Vec<String>,
 }
 
 /// A node with the edges and the wait that hang off it, as the log keeps it. The column `waits_on`
@@ -46,6 +47,7 @@ pub(crate) fn read(conn: &Connection, id: &str) -> rusqlite::Result<Option<Recor
                     'target', n.target, 'target_date', n.target_date, 'due', n.due,
                     'done_check', n.done_check, 'blocker_class', n.blocker_class,
                     'blocker_ref', n.blocker_ref, 'follow_up_at', n.follow_up_at,
+                    'follow_up_room', n.follow_up_room, 'follow_up_vault', n.follow_up_vault,
                     'created_at', n.created_at, 'guess_minutes', n.guess_minutes,
                     'waits_on_text', n.waits_on, 'work_kind', n.work_kind,
                     'waits_on', json((SELECT json_object('room', c.room, 'author', c.author,
@@ -80,6 +82,8 @@ pub(crate) fn move_to(node: &mut Value, state: &str) {
         node["blocker_class"] = Value::Null;
         node["blocker_ref"] = "".into();
         node["follow_up_at"] = Value::Null;
+        node["follow_up_room"] = "".into();
+        node["follow_up_vault"] = "".into();
     }
     // An answer can close a node from these two alone.
     if state != "locked" && state != "active" {
@@ -99,6 +103,12 @@ fn refused(err: rusqlite::Error, why: impl FnOnce() -> String) -> WriteError {
         Some(ErrorCode::ConstraintViolation) => WriteError::Refused(why()),
         _ => err.into(),
     }
+}
+
+/// `text` of a node on one line, for a post: a node written before these had to be one line may
+/// hold more.
+pub(crate) fn one_line(text: &str) -> String {
+    text.replace(char::is_control, " ")
 }
 
 /// What the tables ask of `node` that it does not have.
@@ -123,6 +133,7 @@ impl<'a> WorkApplier<'a> {
             given,
             left: Vec::new(),
             cancel_follow_ups: Vec::new(),
+            blocked: Vec::new(),
         }
     }
 
@@ -136,6 +147,7 @@ impl<'a> WorkApplier<'a> {
             "target",
             "done_check",
             "blocker_ref",
+            "follow_up_room",
             "waits_on_text",
             "work_kind",
         ]
@@ -146,7 +158,6 @@ impl<'a> WorkApplier<'a> {
             .filter_map(|(_, is)| is.as_str())
             .chain([
                 self.given.evidence.as_str(),
-                self.given.follow_up_room.as_str(),
                 // One that is no node is repeated in the refusal for that.
                 self.given.other.as_deref().unwrap_or_default(),
             ])
@@ -241,6 +252,17 @@ impl Applier for WorkApplier<'_> {
         let held = |body: &Option<String>| body.as_deref().map_or(Ok(Value::Null), parse);
         let (before, after) = (held(&change.before)?, held(&change.after)?);
         self.refuse_names(&before, &after)?;
+        // Both are in the posts about the node, which they must not add a line to.
+        for word in ["owner", "blocker_ref"] {
+            let said = after[word].as_str().unwrap_or_default();
+            if after[word] != before[word] && said.contains(char::is_control) {
+                return Err(WriteError::Refused(
+                    "an owner, and what a node is blocked on, is one line with no control \
+                     characters"
+                        .into(),
+                ));
+            }
+        }
         if batch.undoes.is_none() && self.left.is_empty() {
             self.may(tx, change, &before)?;
         }
@@ -255,6 +277,10 @@ impl Applier for WorkApplier<'_> {
             }
         }
 
+        if before["state"] != "blocked" && after["state"] == "blocked" {
+            self.blocked.push(id.clone());
+        }
+
         // What hangs off the node goes before the node can.
         if after["waits_on"].is_null() {
             tx.execute("DELETE FROM work_clears WHERE node = ?1", [id])?;
@@ -265,9 +291,16 @@ impl Applier for WorkApplier<'_> {
                 [edge["id"].as_str()],
             )?;
         }
+        if change.after.is_none() {
+            tx.execute("DELETE FROM work_late WHERE node = ?1", [id])?;
+        }
         if let Some(BatchId(undone)) = &batch.undoes {
             tx.execute(
                 "DELETE FROM work_moves WHERE node = ?1 AND batch = ?2",
+                [id, undone],
+            )?;
+            tx.execute(
+                "DELETE FROM work_wakes WHERE node = ?1 AND batch = ?2",
                 [id, undone],
             )?;
         }
@@ -278,12 +311,15 @@ impl Applier for WorkApplier<'_> {
             (None, body) => tx.execute(
                 "INSERT INTO work_nodes(id, title, tier, state, owner, target, target_date, due,
                                         done_check, blocker_class, blocker_ref, follow_up_at,
-                                        guess_minutes, waits_on, work_kind, version,
-                                        created_at)
+                                        follow_up_room, follow_up_vault, guess_minutes,
+                                        waits_on, work_kind,
+                                        version, created_at)
                  VALUES (?1, ?2 ->> 'title', ?2 ->> 'tier', ?2 ->> 'state', ?2 ->> 'owner',
                          ?2 ->> 'target', ?2 ->> 'target_date', ?2 ->> 'due',
                          ?2 ->> 'done_check', ?2 ->> 'blocker_class', ?2 ->> 'blocker_ref',
-                         ?2 ->> 'follow_up_at', ?2 ->> 'guess_minutes',
+                         ?2 ->> 'follow_up_at', coalesce(?2 ->> 'follow_up_room', ''),
+                         coalesce(?2 ->> 'follow_up_vault', ''),
+                         ?2 ->> 'guess_minutes',
                          coalesce(?2 ->> 'waits_on_text', ''), coalesce(?2 ->> 'work_kind', ''),
                          ?3, ?2 ->> 'created_at')",
                 params![id, body, version],
@@ -296,6 +332,8 @@ impl Applier for WorkApplier<'_> {
                         blocker_class = ?3 ->> 'blocker_class',
                         blocker_ref = ?3 ->> 'blocker_ref',
                         follow_up_at = ?3 ->> 'follow_up_at',
+                        follow_up_room = coalesce(?3 ->> 'follow_up_room', ''),
+                        follow_up_vault = coalesce(?3 ->> 'follow_up_vault', ''),
                         follow_up_post = iif(state = 'blocked' AND ?3 ->> 'state' = 'blocked',
                                              follow_up_post, ''),
                         version = version + 1
@@ -356,6 +394,30 @@ impl Applier for WorkApplier<'_> {
                     } else {
                         ""
                     },
+                    batch.id.0,
+                ],
+            )?;
+        }
+        // Only a node its blocker's `done` sets free: whoever unblocks one by hand knows it is.
+        if batch.undoes.is_none()
+            && change.verb == "done"
+            && before["state"] == "blocked"
+            && after["state"] == "active"
+        {
+            let room = before["follow_up_room"].as_str().unwrap_or_default();
+            // One listed since the block is not written again. The node is free all the same, and a
+            // wake with no room is said and not posted.
+            let room = self.names.refuse(&[room]).map_or("", |()| room);
+            tx.execute(
+                "INSERT INTO work_wakes(id, node, blocker, kind, room, vault, at, batch)
+                 VALUES (?1, ?2, ?3, 'done', ?4, ?5, ?6, ?7)",
+                params![
+                    Uuid::now_v7().to_string(),
+                    id,
+                    before["blocker_ref"].as_str(),
+                    room,
+                    before["follow_up_vault"].as_str().unwrap_or_default(),
+                    self.now_ms,
                     batch.id.0,
                 ],
             )?;
@@ -477,6 +539,50 @@ pub fn set_follow_up_post(
             current: read(conn, id)?,
         });
     }
+    Ok(())
+}
+
+/// Writes down each wake `wakes` finds owed at `now_ms`, and lets go of each owed one that no
+/// longer holds. Neither is a change to a node. Gives each node whose wake may not be written, as
+/// its room holds a listed name, with why. It takes no write lock when there is nothing to write.
+/// One written as its node moves on no longer holds, so it is not posted and goes at the next look.
+pub(crate) fn owe(work: &Work, now_ms: i64) -> rusqlite::Result<Vec<(String, String)>> {
+    let conn = &work.conn;
+    let mut refused = Vec::new();
+    for owed in wakes::unwritten(conn, now_ms)? {
+        if let Err(why) = work.names.refuse(&[&owed.room]) {
+            refused.push((owed.node, format!("{why:#}")));
+            continue;
+        }
+        conn.execute(
+            "INSERT INTO work_wakes(id, node, blocker, kind, room, vault, at, passed)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) ON CONFLICT DO NOTHING",
+            params![
+                Uuid::now_v7().to_string(),
+                owed.node,
+                owed.blocker,
+                owed.kind,
+                owed.room,
+                owed.vault,
+                now_ms,
+                owed.passed,
+            ],
+        )?;
+    }
+    let stale = wakes::stale_sql();
+    if conn.prepare(&stale)?.exists([])? {
+        // Judged again as it is deleted: an undo may have made it hold meanwhile.
+        conn.execute(&format!("DELETE FROM work_wakes WHERE id IN ({stale})"), [])?;
+    }
+    Ok(refused)
+}
+
+/// Records that the post of the wake `id` is made.
+pub fn set_wake_posted(work: &Work, id: &str, now_ms: i64) -> rusqlite::Result<()> {
+    work.conn.execute(
+        "UPDATE work_wakes SET posted_at = ?2 WHERE id = ?1",
+        params![id, now_ms],
+    )?;
     Ok(())
 }
 

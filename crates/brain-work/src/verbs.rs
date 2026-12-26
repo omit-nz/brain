@@ -7,7 +7,7 @@ use rusqlite::Transaction;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::applier::{Given, KIND, NODE_CLASSES, WorkApplier, move_to, parse, read};
+use crate::applier::{Given, KIND, NODE_CLASSES, WorkApplier, move_to, one_line, parse, read};
 use crate::store::Work;
 
 /// What a write did. The node is the one the verb was called on.
@@ -19,15 +19,20 @@ pub struct Outcome {
     pub version: Option<i64>,
     /// The held posts that nudge for a node no longer blocked, for the caller to cancel.
     pub cancel_follow_ups: Vec<String>,
-    /// The post a block asks its caller to hold, and then to record with `set_follow_up_post`.
-    pub followup: Option<Followup>,
+    /// A post for each node a block or an undo left blocked with none held, for the caller to hold
+    /// and then to record with `set_follow_up_post`.
+    pub followups: Vec<Followup>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Followup {
     pub at_ms: i64,
     pub node: String,
+    /// The node's version, which it is recorded at.
+    pub version: i64,
     pub room: String,
+    /// The id of the vault the room is in, '' when it was not known.
+    pub vault: String,
     pub text: String,
 }
 
@@ -181,12 +186,11 @@ pub fn block(
         ..on
     };
     let by_node = NODE_CLASSES.contains(&on.class);
+    let vault = work.vault.clone();
     let given = Given {
         other: by_node.then(|| on.by.to_string()),
-        follow_up_room: follow_up.room.to_string(),
         ..Given::default()
     };
-    let mut text = String::new();
     let mut outcome = write(work, writer, "block", now_ms, given, |tx| {
         let (_, before) = node(tx, id)?;
         let mut after = before.clone();
@@ -194,13 +198,8 @@ pub fn block(
         after["blocker_class"] = on.class.into();
         after["blocker_ref"] = on.by.into();
         after["follow_up_at"] = follow_up.at_ms.into();
-        let named = if by_node { "work:" } else { "" };
-        text = format!(
-            "For {}: ask again about work:{id}, blocked on {} {named}{}.",
-            before["owner"].as_str().unwrap_or_default(),
-            on.class,
-            on.by,
-        );
+        after["follow_up_room"] = follow_up.room.into();
+        after["follow_up_vault"] = vault.as_str().into();
         let mut changes = Vec::new();
         if by_node && let Some((version, blocker)) = found(tx, on.by)? {
             let mut blocking = blocker.clone();
@@ -220,12 +219,7 @@ pub fn block(
         );
         Ok(changes)
     })?;
-    outcome.followup = Some(Followup {
-        at_ms: follow_up.at_ms,
-        node: id.to_string(),
-        room: follow_up.room.to_string(),
-        text,
-    });
+    outcome.followups = unasked(work, &[id.to_string()])?;
     Ok(outcome)
 }
 
@@ -290,8 +284,9 @@ pub fn answer_line(id: &str) -> String {
     format!("answered work:{id}")
 }
 
-/// Closes a node, and sets each node blocked on it going again. `evidence` is what closed it:
-/// `room:<post id>`, `adapter:<name>:<ref>` or `hand:<session id>`.
+/// Closes a node, and sets each node blocked on it going again, with a wake owed to its owner
+/// (`wakes`). `evidence` is what closed it: `room:<post id>`, `adapter:<name>:<ref>` or
+/// `hand:<session id>`.
 pub fn done(
     work: &mut Work,
     writer: Writer,
@@ -384,6 +379,38 @@ pub fn link(
     })
 }
 
+/// The post each of `ids` that is blocked with none held asks again with, in order and each once.
+fn unasked(work: &Work, ids: &[String]) -> Result<Vec<Followup>, WriteError> {
+    let mut asked = Vec::new();
+    for (at, id) in ids.iter().enumerate() {
+        let none_held = "SELECT 1 FROM work_nodes
+                          WHERE id = ?1 AND state = 'blocked' AND follow_up_post = ''";
+        if ids[..at].contains(id) || !work.conn.prepare(none_held)?.exists([id])? {
+            continue;
+        }
+        let Some(RecordState { version, body }) = read(&work.conn, id)? else {
+            continue;
+        };
+        let node = parse(&body)?;
+        let word = |key: &str| node[key].as_str().unwrap_or_default();
+        let named = if on_a_node(&node) { "work:" } else { "" };
+        asked.push(Followup {
+            at_ms: node["follow_up_at"].as_i64().unwrap_or_default(),
+            node: id.clone(),
+            version,
+            room: word("follow_up_room").to_string(),
+            vault: word("follow_up_vault").to_string(),
+            text: one_line(&format!(
+                "For {}: ask again about work:{id}, blocked on {} {named}{}.",
+                word("owner"),
+                word("blocker_class"),
+                word("blocker_ref"),
+            )),
+        });
+    }
+    Ok(asked)
+}
+
 /// Takes a batch back, by the door's rule of who may. The node is the one its verb was called on.
 pub fn undo(
     work: &mut Work,
@@ -391,12 +418,16 @@ pub fn undo(
     now_ms: i64,
     batch: &BatchId,
 ) -> Result<Outcome, WriteError> {
-    let Work { conn, names } = work;
+    let Work { conn, names, .. } = work;
     let mut applier = WorkApplier::new(&**names, now_ms, Given::default());
     let undone = records::undo(conn, &mut applier, now_ms, batch, writer)?;
     // The first change of a batch is taken back last.
     let first = applier.left.last().map(|(node, _)| node.clone());
-    outcome(undone, applier, first)
+    // Only what this undo blocked again: a post cancelled on a node it merely wrote stays cancelled.
+    let blocked = std::mem::take(&mut applier.blocked);
+    let mut outcome = outcome(undone, applier, first)?;
+    outcome.followups = unasked(work, &blocked)?;
+    Ok(outcome)
 }
 
 impl Claim<'_> {
@@ -424,7 +455,7 @@ fn write(
     given: Given,
     changes: impl FnOnce(&Transaction) -> Result<Vec<Change>, WriteError>,
 ) -> Result<Outcome, WriteError> {
-    let Work { conn, names } = work;
+    let Work { conn, names, .. } = work;
     let mut applier = WorkApplier::new(&**names, now_ms, given);
     let batch = records::write(conn, &mut applier, now_ms, writer, verb, changes)?;
     let first = applier.left.first().map(|(node, _)| node.clone());
@@ -470,7 +501,7 @@ fn outcome(
         node,
         version,
         cancel_follow_ups: applier.cancel_follow_ups,
-        followup: None,
+        followups: Vec::new(),
     })
 }
 
