@@ -4,7 +4,9 @@
 use brain_seal::{Device, Folder, FolderOp, Held, Member, Op, Role, Team};
 use brain_wire::Id;
 
-use super::{NOT_ALLOWED, Party, member, owner_computer, read_folder, read_team, store, vouched};
+use super::{
+    NOT_ALLOWED, Party, listings, member, owner_computer, read_folder, read_team, store, vouched,
+};
 use crate::log::{self, ListedBy, Roster, SyncError, is_known, is_listed};
 
 /// How many times one log's pass pulls again after the relay says it moved on.
@@ -21,6 +23,8 @@ struct Plan {
     ops: Vec<Op>,
     /// A removal, which rotates the folder's key in the same commit.
     rotate: bool,
+    /// Whether the folder lacks a computer or kit of the team's that it can never list.
+    lacks: bool,
 }
 
 fn grant(device: &Device, right: Held) -> Plan {
@@ -31,6 +35,7 @@ fn lists(member: Member) -> Plan {
     Plan {
         ops: vec![Op::Folder(FolderOp::Grant { member })],
         rotate: false,
+        lacks: false,
     }
 }
 
@@ -39,10 +44,11 @@ struct Ours<'a> {
     team: &'a Team,
     /// This computer.
     me: brain_seal::Id,
-    /// Who listed each computer, where the person has this folder here. Only then does this
-    /// computer let a member in, or stand for one let in by somebody who is no owner any more:
-    /// that is an owner's word for the folder, and one its person never took has none.
-    taken: Option<&'a ListedBy>,
+    /// Who listed each computer.
+    listed_by: &'a [ListedBy],
+    /// The computers an owner let in, as this computer saw. Only for these does it let another of
+    /// the same person's in, or stand once who listed them is an owner no more.
+    let_in: &'a [brain_seal::Id],
 }
 
 /// The next commit `folder` needs to match the team. This computer is first made an admin with no
@@ -51,8 +57,9 @@ struct Ours<'a> {
 /// revoked, all in one commit: one it let go, and one it never knew, which only a computer that was
 /// an admin here can have listed. None is given a key before that, as `log::recipients` holds. Then
 /// each owner computer is an admin, and each member's computer never listed is granted where
-/// another of that person's is listed, with no more than that one has, and an admin right is
-/// lowered to writing. A computer revoked from the folder alone stays out.
+/// another of that person's was let in, with no more than that one has, and an admin right is
+/// lowered to writing. A computer revoked from the folder alone stays out. A grant the folder can
+/// never take is left out and holds up nothing: an admin can have listed any key under another id.
 fn plan(ours: &Ours<'_>, folder: &Folder) -> Plan {
     let team = ours.team;
     let members = folder.members();
@@ -69,10 +76,14 @@ fn plan(ours: &Ours<'_>, folder: &Folder) -> Plan {
     // the removal, and a relay chooses how old.
     let kit = team.kit();
     let listed = held(kit.id).filter(|m| is_known(team, m));
+    let mut lacks = false;
     if held(kit.id).is_none()
         || listed.is_some_and(|m| is_listed(m.right) && m.right != Held::Recover)
     {
-        return grant(kit, Held::Recover);
+        if folder.can_list(&member(kit, Held::Recover)) {
+            return grant(kit, Held::Recover);
+        }
+        lacks = true;
     }
     // Where the team's kit cannot be listed the last recovery key cannot be revoked either. It is
     // given no key, and must not keep the rest here.
@@ -84,7 +95,11 @@ fn plan(ours: &Ours<'_>, folder: &Folder) -> Plan {
         .map(|m| Op::Folder(FolderOp::Revoke { device: m.device }))
         .collect();
     if !ops.is_empty() {
-        return Plan { ops, rotate: true };
+        return Plan {
+            ops,
+            rotate: true,
+            lacks,
+        };
     }
     let people = team.people();
     let role = |person| people.iter().find(|p| p.id == person).map(|p| p.role);
@@ -97,12 +112,15 @@ fn plan(ours: &Ours<'_>, folder: &Folder) -> Plan {
         let at = held(c.device.id);
         match role(c.person) {
             Some(Role::Owner) if at.is_none_or(|m| is_listed(m.right) && !lasting(m)) => {
-                return grant(&c.device, Held::Admin);
+                if folder.can_list(&member(&c.device, Held::Admin)) {
+                    return grant(&c.device, Held::Admin);
+                }
+                lacks = true;
             }
             Some(Role::Member) => {
                 let mut others = computers
                     .iter()
-                    .filter(|o| o.person == c.person && o.device.id != c.device.id);
+                    .filter(|o| o.person == c.person && ours.let_in.contains(&o.device.id));
                 let theirs = others.find_map(|o| {
                     let listed = held(o.device.id)?;
                     let right = match listed.right {
@@ -113,11 +131,15 @@ fn plan(ours: &Ours<'_>, folder: &Folder) -> Plan {
                     Some((right, listed.not_after))
                 });
                 match (at, theirs) {
-                    (None, Some((right, not_after))) if ours.taken.is_some() => {
-                        return lists(Member {
+                    (None, Some((right, not_after))) => {
+                        let new = Member {
                             not_after,
                             ..member(&c.device, right)
-                        });
+                        };
+                        if folder.can_list(&new) {
+                            return lists(new);
+                        }
+                        lacks = true;
                     }
                     (Some(m), _) if m.right == Held::Admin => {
                         return lists(Member {
@@ -135,23 +157,41 @@ fn plan(ours: &Ours<'_>, folder: &Folder) -> Plan {
         let theirs = computers.iter().find(|c| c.device.id == m.device);
         is_listed(m.right)
             && theirs.is_some_and(|c| role(c.person) == Some(Role::Member))
-            && ours.taken.is_some_and(|by| !vouched(team, by, m.device))
+            && ours.let_in.contains(&m.device)
+            && !vouched(team, ours.listed_by, m.device)
     });
     let again = |m: &Member| Op::Folder(FolderOp::Grant { member: m.clone() });
     Plan {
         ops: orphans.take(MOST_RELISTED).map(again).collect(),
         rotate: false,
+        lacks,
     }
 }
 
+/// The computers an owner let into `log`, as this computer saw: listed when its person took the
+/// folder, or by an owner of the team as it read it then. What an owner let in stays let in once
+/// they are one no more, and what they list after that never counts.
+fn let_in(
+    p: &Party<'_>,
+    team: &Team,
+    folder: &Folder,
+    listed_by: &[ListedBy],
+) -> Result<Vec<brain_seal::Id>, SyncError> {
+    let log = Id(folder.log());
+    let held = p.state.let_in(log).map_err(store)?;
+    let mut now = listings(folder, listed_by);
+    now.retain(|l| held.contains(l) || vouched(team, listed_by, l.0));
+    p.state.set_let_in(log, &now).map_err(store)?;
+    Ok(now.into_iter().map(|(device, _)| device).collect())
+}
+
 /// Makes each commit `log` needs, at most five times over a log that moved on. A folder that goes
-/// on listing a recovery key the team does not know, since nothing can take it out, is
-/// `Refused(403)` once all else is done.
+/// on listing a recovery key the team does not know, since nothing can take it out, or that can
+/// never list a computer or the kit of the team, is `Refused(403)` once all else is done.
 /// The folder's control entries are pulled before the team log, so that the team a plan is made
 /// from is no older than what the folder says, and a computer it does not know is not a new one.
 pub(crate) fn folder_pass(p: &Party<'_>, log: Id) -> Result<(), SyncError> {
     let mut conflicts = 0;
-    let taken = p.state.folder(log).map_err(store)?.is_some();
     loop {
         let pull = || log::pull_control(p.state, p.transport, p.access, log, p.keys);
         if pull()? {
@@ -159,6 +199,9 @@ pub(crate) fn folder_pass(p: &Party<'_>, log: Id) -> Result<(), SyncError> {
             pull()?;
         }
         let team = read_team(p)?;
+        if owner_computer(&team, p.keys).is_none() {
+            return Ok(());
+        }
         let Some((folder, listed_by)) = read_folder(p.state, p.keys, Some(&team), log) else {
             return Ok(());
         };
@@ -173,7 +216,8 @@ pub(crate) fn folder_pass(p: &Party<'_>, log: Id) -> Result<(), SyncError> {
         let ours = Ours {
             team: &team,
             me: me.device,
-            taken: taken.then_some(&listed_by),
+            listed_by: &listed_by,
+            let_in: &let_in(p, &team, &folder, &listed_by)?,
         };
         let wanted = plan(&ours, &folder);
         // The state the commit is chained onto may be newer, and then the team is read again too.
@@ -193,7 +237,7 @@ pub(crate) fn folder_pass(p: &Party<'_>, log: Id) -> Result<(), SyncError> {
         match done {
             Ok(()) if wanted.ops.is_empty() => {
                 let ours = |m: &Member| !is_listed(m.right) || is_known(&team, m);
-                return if members.iter().all(ours) {
+                return if !wanted.lacks && members.iter().all(ours) {
                     Ok(())
                 } else {
                     Err(NOT_ALLOWED)

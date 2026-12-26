@@ -65,7 +65,7 @@ fn the_state_is_the_sync_namespace_of_its_own_file() {
         .collect::<Result<_, _>>()
         .unwrap();
     ids.sort();
-    assert_eq!(ids, ["0001_sync", "0002_state_machines"]);
+    assert_eq!(ids, ["0001_sync", "0002_state_machines", "0003_let_in"]);
     assert_eq!(MIGRATIONS.namespace, "sync");
 }
 

@@ -23,7 +23,7 @@ use crate::sync_log::{
 };
 
 pub(crate) const BEA: [u8; 16] = [5; 16];
-const CY: [u8; 16] = [8; 16];
+pub(crate) const CY: [u8; 16] = [8; 16];
 
 pub(crate) fn party<'a>(world: &'a World, by: &'a Computer) -> Party<'a> {
     party_on(&world.relay, by)
@@ -100,11 +100,16 @@ pub(crate) fn team(world: &World) -> Team {
 
 /// Writes one team operation as the first computer, with the access list it leaves.
 pub(crate) fn by_hand(world: &World, op: TeamOp, wraps: &[Device]) {
+    by_hand_of(world, op, &world.first, wraps);
+}
+
+/// `by_hand`, the operation signed by `signer` and still sent by the first computer.
+pub(crate) fn by_hand_of(world: &World, op: TeamOp, signer: &Computer, wraps: &[Device]) {
     let by = &world.first;
     let page: Page = get(&world.relay, by, ORG, "entries?after=0");
     let before = page.entries.last().unwrap();
     let mut after = team(world);
-    let made = world.control(before, Op::Team(op), by, by, wraps);
+    let made = world.control(before, Op::Team(op), signer, by, wraps);
     let (signed, clear) = opened(&world.team_key, &made);
     after
         .apply(&signed, &position(&made), &clear, made.hash(), made.author)
@@ -168,7 +173,7 @@ pub(crate) struct Team3 {
     pub(crate) world: World,
     pub(crate) bea: Computer,
     pub(crate) bea2: Computer,
-    cy: Computer,
+    pub(crate) cy: Computer,
 }
 
 pub(crate) fn team3() -> Team3 {
@@ -484,8 +489,19 @@ pub(crate) fn folder_by_hand(
     to: &[WrapPublic],
     list: impl Fn(&mut Vec<Listed>, &Entry),
 ) {
-    let first = &world.first;
-    let page: Page = get(&world.relay, first, log, "entries?after=0");
+    folder_by_hand_of(world, log, &world.first, op, to, list);
+}
+
+/// `folder_by_hand`, by `by`.
+pub(crate) fn folder_by_hand_of(
+    world: &World,
+    log: Id,
+    by: &Computer,
+    op: FolderOp,
+    to: &[WrapPublic],
+    list: impl Fn(&mut Vec<Listed>, &Entry),
+) {
+    let page: Page = get(&world.relay, by, log, "entries?after=0");
     let before = page.entries.last().unwrap();
     let keys = keys_of(world, log);
     let (epoch, key) = keys.iter().max_by_key(|(epoch, _)| *epoch).unwrap();
@@ -503,8 +519,8 @@ pub(crate) fn folder_by_hand(
     };
     let op = SignedOp::new(
         Op::Folder(op),
-        first.id,
-        &first.keys.seed.identity(ORG.0),
+        by.id,
+        &by.keys.seed.identity(ORG.0),
         &position,
         &clear,
     );
@@ -515,7 +531,7 @@ pub(crate) fn folder_by_hand(
         seq: position.seq,
         prev: position.prev,
         epoch: position.epoch,
-        author: first.access.key.verifying_key().to_bytes(),
+        author: by.access.key.verifying_key().to_bytes(),
         blobs: Vec::new(),
         payload: Vec::new(),
         signature: [0; 64],
@@ -526,13 +542,13 @@ pub(crate) fn folder_by_hand(
         clear,
     }
     .to_bytes();
-    made.sign(&first.access.key);
+    made.sign(&by.access.key);
     let now = access(world, log);
     let mut keys = now.keys;
     list(&mut keys, &made);
     commit(
         &world.relay,
-        first,
+        by,
         vec![made],
         Some((now.version, now.epoch, keys)),
     );
@@ -1340,7 +1356,7 @@ fn an_owner_pass_sees_a_grant_it_has_not_pulled_and_revokes_it() {
 }
 
 /// Lists `device` with `right` in `log`, as an owner's computer that has been taken over would.
-fn slip_in(world: &World, log: Id, device: Device, right: Held) {
+pub(crate) fn slip_in(world: &World, log: Id, device: Device, right: Held) {
     let (key, wrap) = (device.access, device.wrap.clone());
     let listed = match right {
         Held::Recover => Right::Recover,

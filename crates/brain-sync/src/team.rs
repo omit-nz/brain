@@ -413,6 +413,8 @@ pub fn share(p: &Party<'_>, path: &Path, name: &str, people: &[String]) -> Resul
         most: MOST,
     };
     send_first(p.state, &relay, entry, first_list(folder.access_list())?)?;
+    let let_in: Vec<_> = folder.members().iter().map(|m| (m.device, 1)).collect();
+    p.state.set_let_in(log, &let_in).map_err(store)?;
     p.state.set_folder(log, path).map_err(store)?;
     // The folder stands and is mapped: a grant that fails here is made by the next owner pass.
     if past_the_cap {
@@ -429,7 +431,7 @@ fn read_folder(
     keys: &Keys,
     team: Option<&Team>,
     log: Id,
-) -> Option<(Folder, ListedBy)> {
+) -> Option<(Folder, Vec<ListedBy>)> {
     let held = state.control(log).ok()?;
     let held: Vec<&Entry> = held.iter().collect();
     let anchor = match team {
@@ -449,13 +451,23 @@ fn read_folder(
 
 /// Whether an owner of now listed `device`. It goes by the access key that sent the entry, which
 /// nobody else can sign with: a folder's admin can list keys of its own under any id.
-fn vouched(team: &Team, listed_by: &ListedBy, device: brain_seal::Id) -> bool {
-    let by = listed_by.iter().find(|(listed, _)| *listed == device);
-    by.is_some_and(|(_, access)| {
+fn vouched(team: &Team, listed_by: &[ListedBy], device: brain_seal::Id) -> bool {
+    let listed = listed_by.iter().find(|l| l.device == device);
+    listed.and_then(|l| l.by).is_some_and(|access| {
         let computers = team.computers();
-        let sender = computers.iter().find(|c| c.device.access == *access);
+        let sender = computers.iter().find(|c| c.device.access == access);
         sender.is_some_and(|c| is_owners(team, c.device.id))
     })
+}
+
+/// Each computer `folder` lists, with the entry it has been listed since.
+fn listings(folder: &Folder, listed_by: &[ListedBy]) -> Vec<(brain_seal::Id, u64)> {
+    let members = folder.members();
+    let since = |m: &Member| listed_by.iter().find(|l| l.device == m.device);
+    let listed = members.iter().filter(|m| is_listed(m.right));
+    listed
+        .filter_map(|m| Some((m.device, since(m)?.since)))
+        .collect()
 }
 
 /// The folder `log` where this computer may take it: it is listed, by an owner of now, and so far
@@ -463,7 +475,12 @@ fn vouched(team: &Team, listed_by: &ListedBy, device: brain_seal::Id) -> bool {
 /// still make a folder a relay will serve, and would hold its key. An owner is offered every folder
 /// of the team's own: their yes is what vouches for one whose maker has gone. A partner has no team
 /// log and trusts the folder's first entry by its hash.
-fn offer(state: &State, keys: &Keys, team: Option<&Team>, log: Id) -> Option<Folder> {
+fn offer(
+    state: &State,
+    keys: &Keys,
+    team: Option<&Team>,
+    log: Id,
+) -> Option<(Folder, Vec<ListedBy>)> {
     let (folder, listed_by) = read_folder(state, keys, team, log)?;
     let ours = team.is_none_or(|team| {
         let mine = keys.device_in_folder(&folder);
@@ -473,7 +490,7 @@ fn offer(state: &State, keys: &Keys, team: Option<&Team>, log: Id) -> Option<Fol
             && (owner_computer(team, keys).is_some()
                 || mine.is_some_and(|mine| vouched(team, &listed_by, mine)))
     });
-    (ours && lists_still(&folder, keys)).then_some(folder)
+    (ours && lists_still(&folder, keys)).then_some((folder, listed_by))
 }
 
 /// Whether `folder` lists this computer and has not removed it.
@@ -499,7 +516,7 @@ pub fn offered(p: &Party<'_>) -> Result<Vec<(Id, String)>, SyncError> {
         if p.state.wipe(log).map_err(store)?.is_some() {
             continue;
         }
-        if let Some(folder) = offer(p.state, p.keys, team.as_ref(), log) {
+        if let Some((folder, _)) = offer(p.state, p.keys, team.as_ref(), log) {
             offered.push((log, folder.name().to_string()));
         }
     }
@@ -525,8 +542,11 @@ pub fn accept(state: &State, keys: &Keys, log: Id, path: &Path) -> Result<(), Sy
         None => {}
     }
     let team = log::team(state, keys)?;
-    if offer(state, keys, team.as_ref(), log).is_none() {
-        return Err(NO_SUCH);
+    let (folder, listed_by) = offer(state, keys, team.as_ref(), log).ok_or(NO_SUCH)?;
+    // An owner who takes a folder says yes to everyone it lists.
+    if team.is_some_and(|team| owner_computer(&team, keys).is_some()) {
+        let let_in = listings(&folder, &listed_by);
+        state.set_let_in(log, &let_in).map_err(store)?;
     }
     // The yes first: a death between the two leaves a folder still offered, and none taken with no
     // yes kept.

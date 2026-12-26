@@ -272,6 +272,12 @@ impl Folder {
         Ok(recipients)
     }
 
+    /// Whether a `Grant` of `member` fits the folder: a key it ever listed under another id can
+    /// never be listed again, and a full folder lists no one new.
+    pub fn can_list(&self, member: &Member) -> bool {
+        self.clone().grant(Held::Admin, member).is_ok()
+    }
+
     fn has_kit(&self) -> bool {
         self.members.iter().any(|m| m.right == Held::Recover)
     }
