@@ -69,8 +69,9 @@ fn is_shape(shape: &str) -> bool {
 
 /// Posts what is owed of nodes past a date; gives what could not be posted, or written down, with
 /// why. It stays owed and stops no other. A post a daemon made before it died is found in its room
-/// first, so it is not made again whatever its nodes did since. While its room cannot be read it
-/// is left as it is, unless another room is named: its nodes are then told of there.
+/// first, so it is not made again whatever its nodes did since. While its room cannot be read, a
+/// post with a date still late is left as it is, unless another room is named: its nodes are then
+/// told of there. An owner's post also goes to the named room an hour after it was owed.
 pub(crate) fn post(
     dirs: &Dirs,
     root: &Path,
@@ -120,7 +121,7 @@ pub(crate) fn post(
     }
     let mut config = None;
     for owed in late::owed(work)? {
-        if failed.contains_key(&owed.id) {
+        if owed.vault != work.vault() {
             continue;
         }
         let at = second(owed.at_ms)?;
@@ -128,8 +129,13 @@ pub(crate) fn post(
         if at > now {
             continue;
         }
+        // With nothing late left it goes, even while its room cannot be read.
         let nodes = late::still(work, &owed.id, now_ms)?;
         if nodes.is_empty() {
+            failed.remove(&owed.id);
+            continue;
+        }
+        if failed.contains_key(&owed.id) {
             continue;
         }
         let config = match &mut config {

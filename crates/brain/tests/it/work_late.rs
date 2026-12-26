@@ -267,6 +267,28 @@ fn a_post_owed_in_a_room_that_cannot_be_read_is_kept_when_more_is_late() {
     assert!(ids().contains(&first));
 }
 
+#[cfg(unix)]
+#[test]
+fn a_post_with_nothing_late_left_goes_though_its_room_cannot_be_read() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let h = home();
+    let node = step(&h, "print the menu", "sam");
+    let room = h.vault.path().join("rooms/lane-sam");
+    fs::create_dir_all(&room).unwrap();
+    let mode = |mode| fs::set_permissions(&room, fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o000);
+    name(
+        &h,
+        "late_room = \"late\"\nlate_owner_room = \"lane-{owner}\"\n",
+    );
+    let d = daemon(&h, AFTER);
+    until("the post owed", || rows(&h) == (0, 1), || d.stderr());
+    change(&h, "drop", &node, &[]);
+    until("the post let go", || rows(&h) == (0, 0), || d.stderr());
+    mode(0o700);
+}
+
 #[test]
 fn the_owner_is_rung_in_their_own_room_before_the_named_one() {
     let h = home();

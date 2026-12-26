@@ -149,27 +149,34 @@ fn owed_to_named(
     Ok(over)
 }
 
-/// The dates an owner was told [`RING_MS`] ago, or has been owed that long and never told, that the
-/// named room has not been, and that are passed still.
-fn unheeded(conn: &Connection, vault: &str, now_ms: i64) -> rusqlite::Result<Vec<LateNode>> {
+/// The dates an owner was told [`RING_MS`] ago, or has been owed that long and never told, in a
+/// room that is not the named `room`, and that are passed still.
+fn unheeded(
+    conn: &Connection,
+    vault: &str,
+    room: &str,
+    now_ms: i64,
+) -> rusqlite::Result<Vec<LateNode>> {
     conn.prepare(&format!(
         "SELECT p.* FROM ({PASSED}) p
            JOIN work_late t ON t.node = p.node AND t.date = p.date
            JOIN work_late_posts l ON l.id = t.post
            JOIN meta m ON m.key = '{RUNG}' || l.id
-          WHERE l.vault = ?2 AND coalesce(l.posted_at, l.at) <= ?1 - {RING_MS}
+          WHERE l.vault = ?2 AND l.room <> ?3 AND coalesce(l.posted_at, l.at) <= ?1 - {RING_MS}
           ORDER BY p.date, p.node"
     ))?
-    .query_map(params![now_ms, vault], late_node)?
+    .query_map(params![now_ms, vault, room], late_node)?
     .collect()
 }
 
 /// Writes down the posts owed for the dates passed by `now_ms`: one in each owner's room `ring`
 /// gives for those none tells of, and one in `room` for the rest of them and for those an owner's
 /// room did not clear. What is owed in another room of this vault, named before, is told in this
-/// one; what is owed in another vault waits for it. What is owed in this room is told in the new
-/// post with the rest, but for the posts `unsure` names, which may be made already. Gives each node
-/// left out for a listed name, with why. It takes no write lock when there is nothing to write.
+/// one; what is owed in another vault waits for it. What is owed in this room keeps its post, id and
+/// time, until the room has a date more: it is then told in the new post with the rest, but for the
+/// posts `unsure` names, which may be made already. An owner's post moves here when the room is no
+/// longer theirs, `unsure` or not. Gives each node left out for a listed name, with why. It takes no
+/// write lock when there is nothing to write.
 pub fn look(
     work: &mut Work,
     room: &str,
@@ -198,7 +205,7 @@ pub fn look(
             .filter(|at| names.refuse(&[at]).is_ok())
     };
     let (new, mut refused) = sift(untold(conn, now_ms)?);
-    let (again, unsaid) = sift(unheeded(conn, vault, now_ms)?);
+    let (again, unsaid) = sift(unheeded(conn, vault, room, now_ms)?);
     if new.is_empty()
         && again.is_empty()
         && owed_to_named(conn, vault, &rings)?
@@ -210,7 +217,7 @@ pub fn look(
     }
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let (new, mut refused) = sift(untold(&tx, now_ms)?);
-    let (again, unsaid) = sift(unheeded(&tx, vault, now_ms)?);
+    let (again, unsaid) = sift(unheeded(&tx, vault, room, now_ms)?);
     refused.extend(unsaid);
     let mut folded = owed_to_named(&tx, vault, &rings)?;
     folded.retain(|(id, at)| at != room || !unsure.contains(id));
@@ -220,16 +227,29 @@ pub fn look(
         let at = rings(&node.owner).unwrap_or_else(|| room.to_string());
         posts.entry(at).or_default().push((node.node, node.date));
     }
-    let mut named: Vec<(String, i64)> = again.into_iter().map(|n| (n.node, n.date)).collect();
-    for (id, _) in &folded {
-        let dates = tx
-            .prepare("SELECT node, date FROM work_late WHERE post = ?1")?
-            .query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        named.extend(dates);
+    // What an owed post carries over is asked what a new date is: late still, its owner not listed.
+    let carried = |from: &[(String, String)]| -> rusqlite::Result<_> {
+        let mut all = Vec::new();
+        for (id, _) in from {
+            all.extend(told_by(&tx, id, now_ms)?);
+        }
+        Ok(sift(all))
+    };
+    let (own, mut folded): (Vec<_>, Vec<_>) = folded.into_iter().partition(|(_, at)| at == room);
+    let mut named = again;
+    let (moved, unsaid) = carried(&folded)?;
+    named.extend(moved);
+    refused.extend(unsaid);
+    // The named room's own posts are made anew only for a date more.
+    if !named.is_empty() || posts.contains_key(room) {
+        let (kept, unsaid) = carried(&own)?;
+        named.extend(kept);
+        refused.extend(unsaid);
+        folded.extend(own);
     }
     if !named.is_empty() {
-        posts.entry(room.to_string()).or_default().extend(named);
+        let dates = named.into_iter().map(|n| (n.node, n.date));
+        posts.entry(room.to_string()).or_default().extend(dates);
     }
     for (at, dates) in posts {
         let post = Uuid::now_v7().to_string();
@@ -266,7 +286,9 @@ pub fn look(
     Ok(refused)
 }
 
+/// Lets the owed post `id` go, and with it the dates it still holds, to be told if late again.
 fn forget(conn: &Connection, id: &str) -> rusqlite::Result<()> {
+    conn.execute("DELETE FROM work_late WHERE post = ?1", [id])?;
     conn.execute("DELETE FROM work_late_posts WHERE id = ?1", [id])?;
     conn.execute("DELETE FROM meta WHERE key = ?1", [format!("{RUNG}{id}")])?;
     Ok(())
