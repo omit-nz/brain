@@ -18,8 +18,10 @@ use std::time::{Duration, Instant};
 use brain_platform::dialog::{self, Answer, Ask};
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::{Lock, Privacy, write_atomic};
+use brain_platform::service;
 
 use crate::config::Config;
+use crate::mcp::{ANOTHER_BRAINS, updating_refused};
 
 const TITLE: &str = "brain";
 const YES: &str = "Set up brain";
@@ -106,6 +108,10 @@ fn said(dirs: &Dirs, desktop: bool) -> Option<String> {
     }
     let config = Config::find(dirs).ok()?;
     if let Some(said) = outcome_for(&outcome, config.as_ref()) {
+        // The window's process has no log, so this server asks again and keeps why in its own.
+        if said.contains(ANOTHER_BRAINS) {
+            updating_refused();
+        }
         return Some(said);
     }
     if config.is_some() {
@@ -296,6 +302,12 @@ fn ask_and_set_up(dirs: &Dirs, name: &str, folder: &Path, state: &Path) -> (Stri
         }
     }
     let counted = format!("Usage counts are {usage}.");
+    // Where `brain start` is refused no daemon can come, so none is waited for or offered. One run
+    // by hand is answered as any other.
+    if service::SUPPORTED && !crate::daemon::running(dirs) && updating_refused() {
+        let said = format!("brain is set up for {name}. {counted} {ANOTHER_BRAINS}");
+        return (folder, said);
+    }
     let status = settled();
     let said = match running_and_built(&status) {
         (true, true) => {

@@ -1495,6 +1495,10 @@ const NO_DAEMON: &str = "brain's background updating is not running, so notes ad
 #[cfg(target_os = "macos")]
 const NOT_FROM_HERE: &str = "brain cannot turn it back on from here: do not offer to, do not start it yourself, and give no command. If they ask for it back, call turn_updating_on with agreed true.";
 
+/// How the reply to a refused yes ends where a search can answer.
+#[cfg(target_os = "macos")]
+const SEARCH_AGAIN: &str = " brain's record of their notes is up to date for this release, so a search can be asked again.";
+
 /// A brain home whose install is in place and whose `launchctl` is a stub, so a server can turn
 /// updating on without reaching the real launchd.
 #[cfg(target_os = "macos")]
@@ -1620,8 +1624,9 @@ fn a_yes_for_a_daemon_that_is_not_this_brains_says_so_and_no_more() {
         let (text, err) = m.text("turn_updating_on", json!({"agreed": true}));
         assert!(err, "{text}");
         assert!(text.contains("not this brain's to turn on"), "{text}");
+        let said = text.strip_suffix(SEARCH_AGAIN).expect(&text);
         assert!(
-            text.ends_with("do not try again unless they ask."),
+            said.ends_with("do not try again unless they ask."),
             "{text}"
         );
         // No command, which would be false in a new terminal, and no path.
@@ -1668,10 +1673,61 @@ fn a_refused_yes_still_brings_an_old_record_up_to_date() {
     let (text, err) = m.text("turn_updating_on", json!({"agreed": true}));
     assert!(err, "{text}");
     assert!(text.contains("not this brain's to turn on"), "{text}");
+    assert!(text.ends_with(SEARCH_AGAIN), "{text}");
     assert!(stub.calls().is_empty(), "{:?}", stub.calls());
     let (said, _) = m.text("search_my_brain", json!({"query": "quince"}));
     assert!(!said.contains("needs to update its record"), "{said}");
     assert!(said.contains("quince plan"), "{said}");
+}
+
+/// Two brains a refused yes leaves no better able to search: an old record while another writer
+/// holds the lock, and an index of another notes folder, which only a pass rebuilds.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_refused_yes_offers_no_search_that_could_not_answer() {
+    let account = tempfile::tempdir().unwrap();
+    for held in [true, false] {
+        let (h, _lock) = if held {
+            let h = super::record::old_home();
+            let lock = h
+                .home
+                .path()
+                .join("data")
+                .join(brain_index::files::WRITER_LOCK);
+            let lock = brain_platform::fs::Lock::acquire(&lock).unwrap();
+            (h, Some(lock))
+        } else {
+            let h = indexed(&[("a.md", "quince\n")]);
+            let other = h.user.path().join("other-notes");
+            fs::create_dir(&other).unwrap();
+            let config = h.home.path().join("config/config.toml");
+            let text = fs::read_to_string(&config).unwrap();
+            let mut text: toml::Table = text.parse().unwrap();
+            text["vault"] = other.to_str().unwrap().into();
+            fs::write(&config, text.to_string()).unwrap();
+            (h, None)
+        };
+        h.install();
+        let stub = super::service::Stub::new();
+        let mut env = with_stub(&stub);
+        env.push((
+            "BRAIN_TEST_ACCOUNT_HOME",
+            account.path().display().to_string(),
+        ));
+        let mut m = server(&h, &env);
+        let (text, err) = m.text("turn_updating_on", json!({"agreed": true}));
+        assert!(err, "{text}");
+        assert!(text.contains("not this brain's to turn on"), "{text}");
+        assert!(!text.contains("up to date"), "{text}");
+        assert!(!text.contains("search"), "{text}");
+        let (said, _) = m.text("search_my_brain", json!({"query": "quince"}));
+        let why = if held {
+            "is updating its record of your notes"
+        } else {
+            "still holds"
+        };
+        assert!(said.contains(why), "{said}");
+    }
 }
 
 #[cfg(target_os = "macos")]
