@@ -411,7 +411,13 @@ no view of the team log after its first entry.
   a confirmed owner's computer there. A signer the reader does not yet see as one holds the log.
   An owner's computer that has since been removed or demoted passes too, or its older folders would not open on a
   new computer. So a taken `Create` does not say that the folder is the team's now: before a
-  computer joins one it has not held, the caller asks that a computer of an owner of now signed in it. A partner instead pins the entry's hash
+  computer joins one it has not held, the caller asks two things. Every
+  computer and kit the folder lists is one the team has, with the keys the team log has for it. And
+  the entry that listed this computer was sent under the access key the team log has for a confirmed
+  computer of an owner of now, or this is itself an owner's. An id alone proves nothing: an admin can
+  list keys of its own under the id of any computer. So a folder that lists a partner, who is on no
+  team log, takes no new computer yet: sharing with a partner is not built, and brings a rule of its
+  own. A partner instead pins the entry's hash
   (`pinned`).
 - `not an admin`: only an admin writes control entries, and the recovery key only a `Grant` or a
   `NewEpoch` (`recovery key`). A folder that lists a recovery key keeps one, and every folder
