@@ -27,6 +27,8 @@ const NOW: i64 = SINCE * 1000 + 999;
 /// When the sweeps look.
 const LATER: i64 = NOW + 60_000;
 const ROOM: &str = "review";
+/// What every locked node here waits for. It has what a reply must escape and put on one line.
+const WAIT: &str = "the <printer>\nproof";
 
 struct Graph {
     work: Work,
@@ -70,7 +72,7 @@ fn step(conn: &mut Connection, owner: &str, title: &str) -> String {
     let id = verbs::add(conn, me(), NOW, title, None, None, claim)
         .unwrap()
         .node;
-    verbs::lock(conn, me(), NOW, &id, 0, Claim::default()).unwrap();
+    verbs::lock(conn, me(), NOW, &id, 0, Claim::default(), WAIT).unwrap();
     id
 }
 
@@ -870,7 +872,8 @@ fn work_tool_says_what_a_node_holds() {
     assert!(all.starts_with("3 open, "), "{all}");
     let waits = format!(
         "<node id=\"{decision}\" version=\"{on}\" state=\"locked\" owner=\"noor\" \
-         last_moved=\"2026-01-05T08:00:00Z\" past_date=\"true\" waits_on=\"noor\" in_room=\"review\">\
+         last_moved=\"2026-01-05T08:00:00Z\" past_date=\"true\" waits_for=\"the &lt;printer&gt; proof\" \
+         waits_on=\"noor\" in_room=\"review\">\
          choose the cover</node>"
     );
     assert!(all.contains(&waits), "{all}");
@@ -905,6 +908,31 @@ fn work_tool_says_what_a_node_holds() {
         (said.as_str(), err),
         ("drop is not an action: open or show", true)
     );
+}
+
+/// A tag attribute is cut to a title's length, so the wait has a line of its own too.
+#[test]
+fn work_tool_shows_the_whole_of_a_long_wait_on_one_line() {
+    let h = home();
+    let mut g = graph_of(&h);
+    let claim = Claim {
+        owner: Some("sam"),
+        target: Some("the bakery menu"),
+        done_check: Some("the menu is printed"),
+        ..Claim::default()
+    };
+    let id = verbs::add(g.conn(), me(), NOW, "print the menu", None, None, claim)
+        .unwrap()
+        .node;
+    let long = "a proof from the printer, ".repeat(12);
+    let at = version(g.conn(), &id);
+    let wait = format!("{long}\nadded: the last word");
+    verbs::lock(g.conn(), me(), NOW, &id, at, Claim::default(), &wait).unwrap();
+    let mut m = Mcp::start(&h);
+    let (said, err) = m.text("work", json!({"action": "show", "node": id}));
+    assert!(!err, "{said}");
+    let line = format!("\nwaits for: {long} added: the last word");
+    assert!(said.contains(&line), "{said}");
 }
 
 #[test]

@@ -10,10 +10,16 @@ use rusqlite::Connection;
 /// The work namespace of `files::BRAIN`.
 pub const BRAIN_WORK_MIGRATIONS: &db::Migrations = &db::Migrations {
     namespace: "work",
-    steps: &[(
-        "0001_work",
-        include_str!("../migrations/brain_work/0001_work.sql"),
-    )],
+    steps: &[
+        (
+            "0001_work",
+            include_str!("../migrations/brain_work/0001_work.sql"),
+        ),
+        (
+            "0002_waits",
+            include_str!("../migrations/brain_work/0002_waits.sql"),
+        ),
+    ],
 };
 
 /// How long a change waits for another, as a writer's open does.

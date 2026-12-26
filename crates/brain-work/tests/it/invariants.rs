@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use brain_index::db::{self, Durability, Migrations};
 use brain_index::files;
+use brain_index::records::{BatchId, Writer};
 use brain_index::store::Updating;
 use brain_work::open::{NodeView, OpenNode, WaitsOn, open_for, show};
 use brain_work::{BRAIN_WORK_MIGRATIONS, Work};
@@ -127,12 +128,40 @@ fn locked_without_owner_is_refused_by_the_database() {
     );
     assert!(is_check(&bare), "{bare:?}");
     g.plant("n", "queued");
-    for missing in ["owner = ''", "target = ''", "target_date = NULL"] {
+    for missing in ["owner = ''", "target = ''"] {
         for state in ["locked", "active"] {
             g.refused("n", &format!("state = '{state}', {missing}"));
         }
     }
     assert_eq!(g.set("n", "state = 'locked'").unwrap(), 1);
+}
+
+#[test]
+fn a_claim_needs_no_date_at_the_database() {
+    let mut g = graph();
+    for state in ["locked", "active", "blocked", "done"] {
+        g.plant(state, state);
+        assert_eq!(g.set(state, "target_date = NULL").unwrap(), 1, "{state}");
+    }
+    let open = open_for(g.conn(), Some("sam"), i64::MAX).unwrap().nodes;
+    assert_eq!(open.len(), 3);
+    assert!(open.iter().all(|n| !n.past_date), "{open:?}");
+}
+
+#[test]
+fn a_blank_wait_or_one_on_a_node_not_locked_is_refused() {
+    let mut g = graph();
+    g.plant("locked", "locked");
+    for blank in BLANK {
+        g.refused("locked", &format!("waits_on = {blank}"));
+    }
+    g.set("locked", "waits_on = 'the printer proof'").unwrap();
+    assert_eq!(g.open(Some("sam"))[0].waits_on_text, "the printer proof");
+    assert_eq!(g.view("locked").node.waits_on_text, "the printer proof");
+    for state in ["queued", "active", "blocked", "done", "dropped"] {
+        g.plant(state, state);
+        g.refused(state, "waits_on = 'the printer proof'");
+    }
 }
 
 #[test]
@@ -700,7 +729,7 @@ fn open_and_show_say_who_an_armed_node_waits_on() {
 }
 
 #[test]
-fn open_marks_a_node_past_its_target_date() {
+fn open_marks_a_node_past_a_date() {
     let mut g = graph();
     for (id, date) in [
         ("a", (NOW - 1).to_string()),
@@ -710,12 +739,18 @@ fn open_marks_a_node_past_its_target_date() {
         g.plant(id, "queued");
         g.set(id, &format!("target_date = {date}")).unwrap();
     }
+    // A promise past its due date is past a date with no target date at all.
+    for (id, due) in [("d", NOW - 1), ("e", NOW + 1)] {
+        g.plant(id, "queued");
+        g.set(id, &format!("target_date = NULL, due = {due}"))
+            .unwrap();
+    }
     let past: Vec<bool> = g
         .open(Some("sam"))
         .into_iter()
         .map(|n| n.past_date)
         .collect();
-    assert_eq!(past, [true, false, false]);
+    assert_eq!(past, [true, false, false, true, false]);
 }
 
 #[test]
@@ -840,4 +875,127 @@ fn every_work_schema_upgrades_with_what_it_was_told() {
     // The check goes red when a migration loses what was told.
     let loses = ("9999_lose_titles", "UPDATE work_nodes SET title = 'lost';");
     assert!(!keeps_what_it_was_told(&fixtures[0], &[adds, loses]));
+}
+
+/// A graph in use as the first step leaves it: a node in every state, each claimed one dated, and
+/// a row in every table that points at a node.
+const IN_USE: &str = r#"
+    INSERT INTO work_pools VALUES ('p', 'reviewers', 'human', 3);
+    INSERT INTO work_nodes(id, title, state, pool, owner, target, target_date, due, done_check,
+                           extensions, version, created_at)
+    VALUES ('oven', 'which oven', 'locked', 'p', 'noor', 'the new oven', 10, 20, 'an answer',
+            '{"page":2}', 3, 1),
+           ('flour', 'order the flour', 'done', NULL, 'sam', 'the pantry', 11, NULL, 'it is in',
+            '{}', 2, 2);
+    INSERT INTO work_nodes(id, title, created_at) VALUES ('new', 'a queued one', 4);
+    INSERT INTO work_nodes(id, title, state, owner, target, target_date, done_check, created_at)
+    VALUES ('going', 'an active one', 'active', 'sam', 'the oven', 13, 'it is hot', 5),
+           ('gone', 'a dropped one', 'dropped', '', '', NULL, '', 6);
+    INSERT INTO work_nodes(id, title, state, owner, target, target_date, done_check,
+                           blocker_class, blocker_ref, follow_up_at, follow_up_post,
+                           adapter_kind, adapter_ref, version, created_at)
+    VALUES ('menu', 'print the menu', 'blocked', 'sam', 'the bakery menu', 12, 'it is printed',
+            'owner_decision', 'oven', 30, 'held', 'shop', '17', 4, 3);
+    INSERT INTO work_edges VALUES ('e1', 'oven', 'menu', 'blocks'),
+                                  ('e2', 'flour', 'menu', 'serves');
+    INSERT INTO work_moves(id, node, from_state, to_state, at, evidence, batch)
+    VALUES ('m1', 'flour', 'locked', 'done', 5, 'hand:s1', 'b1'),
+           ('m2', 'menu', 'active', 'blocked', 6, '', 'b1');
+    INSERT INTO work_clears VALUES ('oven', 'bakery', 'noor', 7);
+"#;
+
+fn strings(conn: &Connection, sql: &str) -> Vec<String> {
+    conn.prepare(sql)
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+/// Each column of each table as it is declared, and each index.
+fn declared(conn: &Connection) -> (Vec<String>, Vec<String>) {
+    let columns = "SELECT t.name || ' ' || c.cid || ' ' || c.name || ' ' || c.type || ' '
+                          || c.\"notnull\" || ' ' || ifnull(c.dflt_value, '') || ' ' || c.pk
+                     FROM sqlite_master t, pragma_table_info(t.name) c
+                    WHERE t.type = 'table' AND t.name LIKE 'work!_%' ESCAPE '!'
+                    ORDER BY t.name, c.cid";
+    let indexes = "SELECT name || ' ' || ifnull(sql, '') FROM sqlite_master
+                    WHERE type = 'index' AND tbl_name LIKE 'work!_%' ESCAPE '!'
+                    ORDER BY name";
+    (strings(conn, columns), strings(conn, indexes))
+}
+
+/// A data folder whose work was made by the first step alone and then given `rows`.
+fn dated(rows: &str) -> (TempDir, PathBuf) {
+    let data = crate::data_with(&BRAIN_WORK_MIGRATIONS.first(1));
+    let path = data.path().join(files::BRAIN);
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch(rows)
+        .unwrap();
+    (data, path)
+}
+
+/// The nodes' table is made again on a graph that is in use: nothing of it may go.
+#[test]
+fn a_graph_in_use_loses_nothing_as_its_nodes_table_is_made_again() {
+    let (_data, path) = dated(IN_USE);
+    let conn = Connection::open(&path).unwrap();
+    let names = columns(&conn);
+    let (rows, (mut declared_before, indexes)) = (told(&conn, &names), declared(&conn));
+    drop(conn);
+    // Only as far as the step under test: a later one may add to what is declared.
+    let through = BRAIN_WORK_MIGRATIONS.first(2);
+    let conn = &db::open(&path, &through, Durability::Full).unwrap();
+    assert_eq!(told(conn, &names), rows);
+    let (mut declared_after, indexes_after) = declared(conn);
+    assert_eq!(indexes_after, indexes);
+    declared_after.retain(|c| c != "work_nodes 19 waits_on TEXT 1 '' 0");
+    declared_before.sort();
+    declared_after.sort();
+    assert_eq!(declared_after, declared_before);
+    // No node had words to wait with, and no copy of the table is left.
+    let words = "SELECT DISTINCT waits_on FROM work_nodes
+                  UNION ALL
+                 SELECT name FROM sqlite_master WHERE name = 'work_nodes_kept'";
+    assert_eq!(strings(conn, words), [""]);
+    assert_eq!(
+        strings(conn, "SELECT \"table\" FROM pragma_foreign_key_check"),
+        Vec::<String>::new()
+    );
+    // The step ran: a claim needs no date now.
+    let undated = conn.execute("UPDATE work_nodes SET target_date = NULL", []);
+    assert_eq!(undated.unwrap(), 6);
+    // And what points at a node still holds it.
+    let gone = conn.execute("DELETE FROM work_nodes WHERE id = 'menu'", []);
+    assert!(broke(&gone, ffi::SQLITE_CONSTRAINT_FOREIGNKEY), "{gone:?}");
+}
+
+/// A release logged by the first step alone says nothing of a wait, and still undoes.
+#[test]
+fn a_release_logged_before_the_upgrade_is_undone_after_it() {
+    let (data, path) = dated(
+        r#"INSERT INTO work_nodes(id, title, state, owner, target, target_date, done_check,
+                                  version, created_at)
+           VALUES ('n', 'a node', 'queued', 'sam', 'the oven', 10, 'it is hot', 2, 1);
+           INSERT INTO batches(id, seq, writer_kind, writer, at, label)
+           VALUES ('b', 1, 'agent', 's1', 1, 'release');
+           INSERT INTO changes(batch, record_kind, record, verb, version, before, after)
+           SELECT 'b', 'work', 'n', 'release', 1,
+                  json_set(node, '$.state', 'locked'), node
+             FROM (SELECT json_object(
+                       'title', title, 'tier', tier, 'state', state, 'owner', owner,
+                       'target', target, 'target_date', target_date, 'due', due,
+                       'done_check', done_check, 'blocker_class', NULL, 'blocker_ref', '',
+                       'follow_up_at', NULL, 'created_at', created_at, 'waits_on', NULL,
+                       'edges', json('[]')) AS node
+                     FROM work_nodes WHERE id = 'n')"#,
+    );
+    drop(db::open(&path, BRAIN_WORK_MIGRATIONS, Durability::Full).unwrap());
+    let mut work = Work::open_in(data.path()).unwrap();
+    let writer = Writer::Agent(Some("s1".into()));
+    brain_work::verbs::undo(work.conn(), writer, 2, &BatchId("b".into())).unwrap();
+    let sql = "SELECT state || ':' || waits_on FROM work_nodes";
+    assert_eq!(strings(work.conn(), sql), ["locked:"]);
 }

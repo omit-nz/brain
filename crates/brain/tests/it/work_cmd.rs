@@ -13,6 +13,7 @@ use super::daemon::{Daemon, until};
 const NOW: &str = "2026-11-26T08:00:00Z";
 const SOON: &str = "2026-11-27T08:00:00Z";
 const DATE: &str = "2026-11-30T08:00:00Z";
+const WAIT: &str = "the printer proof";
 
 /// Who types a command.
 #[derive(Clone, Copy)]
@@ -145,7 +146,7 @@ fn add(h: &Home, title: &str, owner: &str) -> String {
 /// A locked node of `owner`.
 fn step(h: &Home, title: &str, owner: &str) -> String {
     let node = add(h, title, owner);
-    change(h, "lock", &node, &[]);
+    change(h, "lock", &node, &["--waits-for", WAIT]);
     node
 }
 
@@ -250,6 +251,35 @@ fn add_and_show_round_trip_every_field() {
         "target date: ",
     ] {
         assert!(shown.contains(said), "{said} in {shown}");
+    }
+}
+
+#[test]
+fn a_lock_with_no_date_says_what_it_waits_for_on_one_line() {
+    let h = home();
+    let node = wrote(&work(
+        &h,
+        &[
+            "add",
+            "print the menu",
+            "--owner",
+            "sam",
+            "--target",
+            "the bakery menu",
+            "--done-check",
+            "the menu is printed",
+        ],
+    ))
+    .node;
+    let err = refused(&h, &["lock", &node, "--version", "0"]);
+    assert!(err.contains("--waits-for"), "{err}");
+    change(&h, "lock", &node, &["--waits-for", "the printer\nproof"]);
+    for shown in [work(&h, &["open", "--all"]), work(&h, &["show", &node])] {
+        assert!(shown.contains("[waits for the printer proof]"), "{shown}");
+        assert!(
+            !shown.contains("past its date") && !shown.contains("target date"),
+            "{shown}"
+        );
     }
 }
 
@@ -495,7 +525,7 @@ fn a_wrong_room_is_taken_back_by_release_lock_await() {
     let other = step(&h, "order paper", "sam");
     change(&h, "link", &other, &["--blocks", &node]);
     change(&h, "release", &node, &[]);
-    change(&h, "lock", &node, &[]);
+    change(&h, "lock", &node, &["--waits-for", WAIT]);
     change(
         &h,
         "await",
@@ -586,7 +616,7 @@ fn an_agents_close_of_a_decision_reads_not_answered_by_you() {
 fn a_session_cannot_undo_another_sessions_batch() {
     let h = home();
     let node = add(&h, "print the menu", "sam");
-    let batch = change(&h, "lock", &node, &[]).batch;
+    let batch = change(&h, "lock", &node, &["--waits-for", WAIT]).batch;
     refused_as(&h, As::Session("s2"), &["undo", &batch]);
     work(&h, &["undo", &batch]);
 }
