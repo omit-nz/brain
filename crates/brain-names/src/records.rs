@@ -5,7 +5,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::fold::fold_compatible_keeping_accents;
+use crate::fold::{UNSEEN, fold_compatible_keeping_accents};
 use crate::list::{parts, unbulleted};
 
 /// What one client record holds, each value as it is stored.
@@ -107,8 +107,13 @@ fn short(name: &str) -> &str {
 }
 
 /// A mail address, wherever it stands in a contact.
-const ADDRESS: &str =
-    r"[\p{L}\p{M}\p{N}._%+'\x{2019}\-]+@[\p{L}\p{M}\p{N}\-]+(?:\.[\p{L}\p{M}\p{N}\-]+)+";
+const ADDRESS: &str = concat!(
+    r"[\p{L}\p{M}\p{N}._%+'\x{2019}\-]+@",
+    // Each part of the domain starts and ends with a letter or digit, its marks with it.
+    r"(?:[\p{L}\p{N}](?:[\p{L}\p{M}\p{N}\-]*[\p{L}\p{M}\p{N}])?\.)+",
+    // The last is letters, or an encoded one, so a role written after a hyphen is left off.
+    r"(?:[xX][nN]--[\p{L}\p{N}\-]*[\p{L}\p{N}]|\p{L}[\p{L}\p{M}]*)",
+);
 
 /// A word of a contact's name.
 const WORD: &str = r"['\x{2019}]?\p{L}[\p{L}\p{M}'\x{2019}.\-]*";
@@ -134,16 +139,26 @@ fn long_enough(value: &str) -> bool {
 }
 
 /// The name a contact gives, when it is written in the one form that has one.
-fn named(written: &str) -> Option<&str> {
-    let name = NAMED.captures(written.trim())?.get(1)?.as_str();
-    long_enough(name).then_some(name)
+fn named(written: &str) -> Option<String> {
+    let name = NAMED
+        .captures(&plain(written))?
+        .get(1)?
+        .as_str()
+        .to_string();
+    long_enough(&name).then_some(name)
+}
+
+/// A contact as it looks: what does not show dropped, and each run of spaces one space.
+fn plain(written: &str) -> String {
+    let shown = UNSEEN.replace_all(written, "");
+    shown.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// A contact is free text. Its mail addresses have a sure form, so each is taken with its domain;
 /// a name is taken only from a contact that is `Name <address>` and nothing else.
 fn contact(written: &str, into: &mut Vec<String>) {
-    into.extend(named(written).map(String::from));
-    for address in ADDRESSES.find_iter(written) {
+    into.extend(named(written));
+    for address in ADDRESSES.find_iter(&plain(written)) {
         let address = address.as_str().trim_start_matches(['\'', '\u{2019}', '.']);
         let Some((local, domain)) = address.rsplit_once('@') else {
             continue;
@@ -301,6 +316,23 @@ mod tests {
         }
     }
 
+    /// Each looks like the form to whoever wrote it.
+    #[test]
+    fn a_space_that_is_doubled_or_unseen_does_not_lose_the_name() {
+        for written in [
+            "Quill  Vantor <quill@vantor.example>",
+            "Quill\u{a0}Vantor\u{a0}<quill@vantor.example>",
+            "Quill Van\u{200b}tor <quill@vantor.example>",
+            "Quill Vantor \u{200b}<quill@vantor.example>\u{feff}",
+        ] {
+            assert_eq!(
+                given(written),
+                ["Quill Vantor", "quill@vantor.example", "vantor.example"],
+                "{written:?}"
+            );
+        }
+    }
+
     /// A name read out of free text was listed wrong, or missed, in ways no list of signs ends.
     #[test]
     fn a_contact_in_any_other_form_gives_its_addresses_alone() {
@@ -349,6 +381,33 @@ mod tests {
         ] {
             assert_eq!(given(written), Vec::<String>::new(), "{written}");
         }
+    }
+
+    /// A hyphen kept on a domain slips it past the free mail list, or lists one no text holds.
+    #[test]
+    fn an_address_ends_where_its_domain_does() {
+        assert_eq!(given("mo@gmail.com-"), ["mo@gmail.com"]);
+        let addressed = ["quill@vantor.example", "vantor.example"];
+        for written in [
+            "quill@vantor.example-CEO",
+            "quill@vantor.example-",
+            "-quill@vantor.example",
+        ] {
+            let found = given(written);
+            assert!(
+                found.iter().any(|e| e == "vantor.example"),
+                "{written}: {found:?}"
+            );
+        }
+        assert_eq!(given("quill@vantor.example-CEO"), addressed);
+        assert_eq!(
+            given("quill@xn--vantr-jua.xn--p1ai"),
+            ["quill@xn--vantr-jua.xn--p1ai", "xn--vantr-jua.xn--p1ai"]
+        );
+        assert_eq!(
+            given("quill@van-tor.example"),
+            ["quill@van-tor.example", "van-tor.example"]
+        );
     }
 
     /// An entry of one or two signs would be found in most texts, in any Latin spelling.

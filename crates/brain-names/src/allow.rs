@@ -191,13 +191,12 @@ impl<'a> Judge<'a> {
         }
         for entry in listed.allowed {
             let names = &self.allowed[&entry.key[..]];
+            // Clearing adds no name, so one not there needs no second reading.
+            if !names.any_reads(&readings, self.edge) {
+                continue;
+            }
             let blanked = blank(content, &entry.lines);
-            let named = if blanked == content {
-                names.any_reads(&readings, self.edge)
-            } else {
-                names.any_reads(&readings_of(&blanked), self.edge)
-            };
-            if named {
+            if blanked == content || names.any_reads(&readings_of(&blanked), self.edge) {
                 return Ok(true);
             }
         }

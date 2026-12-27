@@ -175,4 +175,23 @@ mod tests {
         assert_eq!(quick_check(&path).unwrap(), "ok");
         kept("quick_check");
     }
+
+    /// The scrub's targets are copies and files put away, which the read-only door never opens.
+    #[test]
+    fn a_scrub_of_a_file_put_away_leaves_no_log_beside_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.db");
+        drop(open(&path, crate::store::MIGRATIONS, Durability::Full).unwrap());
+        for end in LOGS {
+            let _ = brain_platform::fs::remove(&dir.path().join(format!("t.db{end}")));
+        }
+        let PlainTarget::Open(conn) = open_plain_for_scrub(&path).unwrap() else {
+            panic!("a store to scrub");
+        };
+        conn.execute_batch("CREATE TABLE zorblat(x)").unwrap();
+        drop(conn);
+        for end in LOGS {
+            assert!(!dir.path().join(format!("t.db{end}")).exists(), "{end}");
+        }
+    }
 }

@@ -358,30 +358,40 @@ fn no_output_names_an_entry_or_a_folder() {
     // A file that is named, and one that cannot be read.
     let named = h.home.path().join("zorblat.txt");
     fs::write(&named, "Ysolde Partners").unwrap();
-    for text in [
-        format!("{}\0", named.display()),
-        format!("{}\0", h.home.path().join("ysolde-gone").display()),
+    for (text, code) in [
+        (format!("{}\0", named.display()), 1),
+        (
+            format!("{}\0", h.home.path().join("ysolde-gone").display()),
+            3,
+        ),
     ] {
         toml(&h, records);
         let ran = check(&h, &["--paths"], &text);
+        assert_eq!(ran.code, code, "{}", ran.err);
         said.push(ran.out + &ran.err);
     }
-    for text in [
-        batch(&[("zorblat", "Ysolde Partners")]),
-        "9 zorblat\n".into(),
+    for (text, code) in [
+        (batch(&[("zorblat", "Ysolde Partners")]), 1),
+        ("9 zorblat\n".into(), 3),
     ] {
         let ran = check(&h, &["--batch"], &text);
+        assert_eq!(ran.code, code, "{}", ran.err);
         said.push(ran.out + &ran.err);
     }
     // An allow file that is used, one of another shape and one that is not there.
     let allow = h.home.path().join("zorblat-allow.txt");
-    for text in [Some("ysolde\tYsolde Partners\n"), Some("ysolde"), None] {
+    for (text, code) in [
+        (Some("ysolde\tYsolde Partners\n"), 0),
+        (Some("ysolde"), 3),
+        (None, 3),
+    ] {
         match text {
             Some(text) => fs::write(&allow, text).unwrap(),
             None => fs::remove_file(&allow).unwrap(),
         }
         let args = ["--batch", "--allow", allow.to_str().unwrap()];
         let ran = check(&h, &args, &batch(&[("ysolde", "Ysolde Partners")]));
+        assert_eq!(ran.code, code, "{}", ran.err);
         said.push(ran.out + &ran.err);
     }
     for said in said {

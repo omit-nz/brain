@@ -161,13 +161,21 @@ fn configured(config: &Path) -> anyhow::Result<(Vec<Configured>, Vec<String>)> {
 }
 
 fn of_records(records: &[Record], except: &[String]) -> Result<Names, &'static str> {
+    // The values as stored: a contact that gives no entry must refuse as a list line does.
+    let nul = records.iter().any(|r| {
+        std::iter::once(&r.name)
+            .chain(&r.domains)
+            .chain(&r.contacts)
+            .chain(&r.projects)
+            .any(|value| value.contains('\0'))
+    });
+    if nul {
+        return Err("holds a NUL byte");
+    }
     let except: Vec<_> = except.iter().map(|name| key(name)).collect();
     let mut names = Names::empty();
     let mut any = false;
     for entry in entries(records) {
-        if entry.contains('\0') {
-            return Err("holds a NUL byte");
-        }
         if except.contains(&key(&entry)) {
             continue;
         }
@@ -396,4 +404,28 @@ fn matched<'a>(
             }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A contact with a NUL gives no name, so only the raw value can tell.
+    #[test]
+    fn a_nul_in_any_value_of_a_record_refuses_the_records() {
+        let given = |contact: &str| {
+            let record = Record {
+                name: "Zorblat".into(),
+                contacts: vec![contact.into()],
+                ..Record::default()
+            };
+            of_records(&[record], &[]).err()
+        };
+        assert_eq!(
+            given("Quill\0 Vantor <quill@vantor.example>"),
+            Some("holds a NUL byte")
+        );
+        assert_eq!(given("021 555\0"), Some("holds a NUL byte"));
+        assert_eq!(given("Quill Vantor <quill@vantor.example>"), None);
+    }
 }

@@ -383,9 +383,11 @@ fn a_directory_read_is_of_one_state() {
     hours.project_add("bluefin", "quillon", "Bluefin").unwrap();
     let store = dir.path().join(brain_index::files::BRAIN);
     let done = std::sync::atomic::AtomicBool::new(false);
+    let (wrote, first) = std::sync::mpsc::channel();
     std::thread::scope(|scope| {
-        scope.spawn(|| {
-            let writer = Connection::open(&store).unwrap();
+        let (store, done) = (&store, &done);
+        scope.spawn(move || {
+            let writer = Connection::open(store).unwrap();
             writer.busy_timeout(Duration::from_secs(5)).unwrap();
             while !done.load(std::sync::atomic::Ordering::Relaxed) {
                 writer
@@ -400,10 +402,13 @@ fn a_directory_read_is_of_one_state() {
                          COMMIT;",
                     )
                     .unwrap();
+                let _ = wrote.send(());
             }
         });
         // On a drop, so a panic in the read stops the writer too and the test cannot hang.
-        let _stop = Stop(&done);
+        let _stop = Stop(done);
+        // Read only once the writer has committed, or every read could be of the first state.
+        first.recv().expect("the writer committed");
         let torn = (0..2000).find(|_| {
             let read = brain_hours::read_directory(dir.path()).unwrap();
             !read
