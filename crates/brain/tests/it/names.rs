@@ -190,13 +190,64 @@ fn usage_is_exit_2() {
 }
 
 #[test]
+fn a_flag_is_not_taken_as_the_rev() {
+    let h = home();
+    let listed = h.home.path().join("repo");
+    fs::create_dir_all(&listed).unwrap();
+    repo(&listed, "Zorblat\n");
+    toml(&h, &from_git(&listed, "main"));
+    // With a git source a taken `--word` would be a rev no repo has, which is exit 3.
+    answers(&check(&h, &["--ref", "--word"], "a job"), 2, "");
+}
+
+#[test]
+fn an_extra_line_from_git_does_not_hide_that_a_repo_lacks_the_rev() {
+    let h = home();
+    let listed = h.home.path().join("repo");
+    fs::create_dir_all(&listed).unwrap();
+    repo(&listed, "Zorblat\n");
+    let other = h.home.path().join("other");
+    fs::create_dir_all(&other).unwrap();
+    repo(&other, "Quillon\n");
+    toml(
+        &h,
+        &format!("{}{}", from_git(&listed, "main"), from_git(&other, "main")),
+    );
+    let id = Command::new("git")
+        .arg("-C")
+        .arg(&listed)
+        .args(["rev-parse", "main"])
+        .output()
+        .unwrap();
+    let id = String::from_utf8(id.stdout).unwrap();
+    // git traces on stderr, as a shim or a config warning would add a line there.
+    let mut command = h.command();
+    command.env("GIT_TRACE", "1");
+    let ran = run(command, &["check", "--ref", id.trim()], "a job");
+    answers(&ran, 0, "clean\n");
+}
+
+#[test]
 fn rev_with_no_git_source_is_usage() {
     let h = home();
     answers(&check(&h, &["--ref", "main"], "a job"), 2, "");
 }
 
 fn git(repo: &Path, args: &[&str]) {
-    let ok = Command::new("git")
+    let mut command = Command::new("git");
+    // With nothing a hook hands down, or the tests fail inside one.
+    for name in [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_COMMON_DIR",
+        "GIT_PREFIX",
+        "GIT_NAMESPACE",
+    ] {
+        command.env_remove(name);
+    }
+    let ok = command
         .arg("-C")
         .arg(repo)
         .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])

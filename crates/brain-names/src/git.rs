@@ -15,24 +15,24 @@ pub(crate) struct Entry {
 /// What a hook hands down that says where the repo is or how git reads it, by git's own list, and
 /// the namespace, which that list leaves out.
 fn inherited() -> Option<&'static [String]> {
-    static NAMES: OnceLock<Option<Vec<String>>> = OnceLock::new();
-    NAMES
-        .get_or_init(|| {
-            let out = brain_platform::process::tool("git")
-                .args(["rev-parse", "--local-env-vars"])
-                .stdin(Stdio::null())
-                .output()
-                .ok()
-                .filter(|out| out.status.success())?;
-            let mut names: Vec<String> = String::from_utf8(out.stdout)
-                .ok()?
-                .lines()
-                .map(String::from)
-                .collect();
-            names.push("GIT_NAMESPACE".into());
-            Some(names)
-        })
-        .as_deref()
+    // Only an answer is kept, so a git that failed once is asked again.
+    static NAMES: OnceLock<Vec<String>> = OnceLock::new();
+    if let Some(names) = NAMES.get() {
+        return Some(names);
+    }
+    let out = brain_platform::process::tool("git")
+        .args(["rev-parse", "--local-env-vars"])
+        .stdin(Stdio::null())
+        .output()
+        .ok()
+        .filter(|out| out.status.success())?;
+    let mut names: Vec<String> = String::from_utf8(out.stdout)
+        .ok()?
+        .lines()
+        .map(String::from)
+        .collect();
+    names.push("GIT_NAMESPACE".into());
+    Some(NAMES.get_or_init(|| names))
 }
 
 /// `git -C repo args`, with nothing a hook handed down. It reads the commits as they are, with
@@ -77,8 +77,8 @@ pub(crate) enum NoCommit {
     Failed,
 }
 
-/// The commit `rev` names in `repo`.
-pub(crate) fn commit(repo: &Path, rev: &str) -> Result<String, NoCommit> {
+/// Refuses a folder that is not the top of a repo of its own.
+fn top(repo: &Path) -> Result<(), NoCommit> {
     // git looks above a folder that is no repo, and would read the one it finds there. Its prefix
     // is empty at a top and inside a git folder alike, so the folder holds `.git` or is bare.
     let held = repo.join(".git").exists();
@@ -88,25 +88,89 @@ pub(crate) fn commit(repo: &Path, rev: &str) -> Result<String, NoCommit> {
     let mut lines = out.lines();
     let dir = lines.next();
     let top = (held || dir == Some(".")) && lines.all(str::is_empty);
-    if rev.starts_with('-') || !top {
+    top.then_some(()).ok_or(NoCommit::Missing)
+}
+
+/// The commit a `--ref` names. It may be a commit id, or a branch, a tag or a remote's branch, with
+/// what follows from `^`, `~`, `:` or `@{`. Anything else is a rev the repo lacks: git would read
+/// a word such as `head` from the folder it runs in, which is not the caller's.
+pub(crate) fn callers_commit(repo: &Path, rev: &str) -> Result<String, NoCommit> {
+    top(repo)?;
+    // A branch name may hold `@` or `{`, but not the two together.
+    let end = [rev.find(['^', '~', ':']), rev.find("@{")]
+        .into_iter()
+        .flatten()
+        .min()
+        .unwrap_or(rev.len());
+    let (name, rest) = rev.split_at(end);
+    if name.is_empty() {
+        return Err(NoCommit::Missing);
+    }
+    const UNDER: [&str; 3] = ["refs/heads/", "refs/tags/", "refs/remotes/"];
+    let full: Vec<String> = if UNDER.iter().any(|under| name.starts_with(under)) {
+        vec![name.to_string()]
+    } else {
+        UNDER.iter().map(|under| format!("{under}{name}")).collect()
+    };
+    let mut found = Vec::new();
+    for full in full {
+        let asked = ["show-ref", "--verify", "--quiet", &full];
+        match run(repo, &asked).and_then(|out| out.status.code()) {
+            Some(0) => found.push(full),
+            Some(1) => {}
+            _ => return Err(NoCommit::Failed),
+        }
+    }
+    let id = name.len() >= 4 && name.bytes().all(|b| b.is_ascii_hexdigit());
+    match found.as_slice() {
+        // The ref by its full name, never the word as typed.
+        [full] => {
+            if id {
+                let asked = format!("--disambiguate={name}");
+                let objects = git(repo, &["rev-parse", &asked]).ok_or(NoCommit::Failed)?;
+                if !objects.is_empty() {
+                    return Err(NoCommit::Ambiguous);
+                }
+            }
+            commit(repo, &format!("{full}{rest}"))
+        }
+        [] if id => {
+            if !commit(repo, name)?.starts_with(&name.to_ascii_lowercase()) {
+                return Err(NoCommit::Missing);
+            }
+            commit(repo, rev)
+        }
+        [] => Err(NoCommit::Missing),
+        _ => Err(NoCommit::Ambiguous),
+    }
+}
+
+/// The commit `rev` names in `repo`.
+pub(crate) fn commit(repo: &Path, rev: &str) -> Result<String, NoCommit> {
+    top(repo)?;
+    if rev.starts_with('-') {
         return Err(NoCommit::Missing);
     }
     let rev = format!("{rev}^{{commit}}");
     let out =
         run(repo, &["rev-parse", "--verify", "--end-of-options", &rev]).ok_or(NoCommit::Failed)?;
     let said = String::from_utf8_lossy(&out.stderr);
-    if said.contains("ambiguous") {
+    if said.contains("is ambiguous") {
         return Err(NoCommit::Ambiguous);
     }
     if !out.status.success() {
-        // All git says of a rev it does not have. Anything more is a failure.
-        return Err(if said.trim() == "fatal: Needed a single revision" {
-            NoCommit::Missing
-        } else {
-            NoCommit::Failed
+        if said.contains("expected commit type") {
+            return Err(NoCommit::Failed);
+        }
+        // Git's exit code says a rev is not there, whatever lines git or a shim of it adds. It is
+        // asked apart, since `--quiet` also silences the warning of an ambiguous ref.
+        let asked = ["rev-parse", "--verify", "--quiet", "--end-of-options", &rev];
+        return Err(match run(repo, &asked).and_then(|out| out.status.code()) {
+            Some(1) => NoCommit::Missing,
+            _ => NoCommit::Failed,
         });
     }
-    let oid = String::from_utf8(out.stdout).map_err(|_| NoCommit::Missing)?;
+    let oid = String::from_utf8(out.stdout).map_err(|_| NoCommit::Failed)?;
     Ok(oid.trim().to_string())
 }
 

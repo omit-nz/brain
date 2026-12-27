@@ -180,11 +180,12 @@ pub fn load(wanted: &Wanted) -> anyhow::Result<Vec<Source>> {
 /// Whether `rev` starts from a ref each worktree has its own of. A source is read in the folder
 /// `names.toml` gives, so such a rev is not the caller's.
 fn differs_by_checkout(rev: &str) -> bool {
-    let base = rev
-        .split(['^', '~', '@', ':', '{'])
-        .next()
-        .unwrap_or_default();
-    base.is_empty() || base == "HEAD" || base.ends_with("_HEAD")
+    let base = rev.split(['^', '~', ':']).next().unwrap_or_default();
+    let base = base.split("@{").next().unwrap_or_default();
+    matches!(
+        base,
+        "" | "@" | "HEAD" | "FETCH_HEAD" | "ORIG_HEAD" | "MERGE_HEAD"
+    )
 }
 
 fn add(names: &mut Names, bytes: Vec<u8>) -> Result<(), &'static str> {
@@ -268,7 +269,7 @@ fn of_git(
         NoCommit::Ambiguous => AMBIGUOUS,
         NoCommit::Failed => GIT_FAILED,
     })?];
-    match also.map(|also| git::commit(repo, also)) {
+    match also.map(|also| git::callers_commit(repo, also)) {
         Some(Ok(also)) => {
             *had_also = true;
             if !commits.contains(&also) {

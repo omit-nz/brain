@@ -69,6 +69,7 @@ fn plain_git() -> Command {
     for name in String::from_utf8(listed.stdout).unwrap().lines() {
         command.env_remove(name);
     }
+    command.env_remove("GIT_NAMESPACE");
     command
 }
 
@@ -238,6 +239,20 @@ fn a_rev_no_repo_has_or_that_no_source_can_read_is_an_error() {
 }
 
 #[test]
+fn a_tag_on_a_file_named_ambiguous_is_not_called_ambiguous() {
+    let h = Home::new();
+    let repo = h.repo("repo", &[("names.txt", "Zorblat\n")]);
+    let file = blob(&repo, "x\n");
+    git(&repo, &["update-ref", "refs/tags/fix/ambiguous", &file]);
+    h.toml(&from_git(&repo, "main", "names.txt"));
+    let said = failures(h.load(&[], Some("fix/ambiguous")));
+    assert!(
+        format!("{said:?}").contains("cannot be read by git"),
+        "{said:?}"
+    );
+}
+
+#[test]
 fn a_rev_that_differs_by_checkout_is_refused() {
     let h = Home::new();
     let repo = h.repo("repo", &[("names.txt", "Zorblat\n")]);
@@ -245,6 +260,53 @@ fn a_rev_that_differs_by_checkout_is_refused() {
     for rev in ["HEAD", "@", "HEAD~1", "HEAD^", "@{1}", "FETCH_HEAD", ""] {
         let error = h.load(&[], Some(rev)).err().expect(rev);
         assert!(error.to_string().contains("git rev-parse HEAD"), "{error}");
+    }
+}
+
+#[test]
+fn a_rev_is_a_commit_id_or_a_branch_tag_or_remote_branch() {
+    let h = Home::new();
+    let repo = h.repo("repo", &[("names.txt", "Zorblat\n")]);
+    // A second commit, so `main~1` names one.
+    h.put("repo/more.txt", "x\n");
+    commit(&repo);
+    git(&repo, &["tag", "v1"]);
+    git(&repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    git(&repo, &["update-ref", "ORIG_HEAD", "HEAD"]);
+    git(&repo, &["update-ref", "refs/worktree/x", "HEAD"]);
+    git(&repo, &["update-ref", "AUTO_MERGE", "HEAD"]);
+    git(&repo, &["branch", "fix_HEAD"]);
+    git(&repo, &["branch", "@foo"]);
+    h.toml(&from_git(&repo, "main", "names.txt"));
+    // The lower case ones reach git's own HEAD files only on a disk that ignores case, so only
+    // there did the old refusal let them through.
+    for rev in [
+        "head",
+        "Head",
+        "head^0",
+        "orig_head",
+        "worktree/x",
+        "refs/worktree/x",
+        "AUTO_MERGE",
+        "auto_merge",
+        "main-worktree/HEAD",
+    ] {
+        assert!(h.load(&[], Some(rev)).is_err(), "{rev}");
+    }
+    let id = git(&repo, &["rev-parse", "main"]);
+    let short = git(&repo, &["rev-parse", "--short", "main"]);
+    for rev in [
+        "main",
+        "main~1",
+        "v1",
+        "origin/main",
+        "refs/heads/main",
+        "fix_HEAD",
+        "@foo",
+        &short,
+        &id,
+    ] {
+        assert!(h.load(&[], Some(rev)).is_ok(), "{rev}");
     }
 }
 
