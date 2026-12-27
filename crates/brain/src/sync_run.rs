@@ -7,16 +7,19 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Result, anyhow};
 use brain_index::files;
 use brain_index::store::Store;
+use brain_note::mark;
 use brain_platform::dirs::Dirs;
+use brain_platform::fs::{DirId, dir_id};
 use brain_sync::log::MOST;
 use brain_sync::pass::SyncPass;
 use brain_sync::threads::{Link, Threads, Waiters};
 use brain_sync::{Access, Keys, Offline, Pushes, State};
 use brain_wire::{Id, Prove};
 use sha2::{Digest, Sha256};
+use uuid::Uuid;
 
 use crate::out::terminal;
 use crate::sync::Net;
@@ -58,14 +61,30 @@ impl Link for RelaySocket {
 /// A hash of what the running threads were started with.
 type Stamp = [u8; 32];
 
-/// When `sync.db` and its log were written; None where there is no `sync.db`.
-type Written = Option<[Option<SystemTime>; 2]>;
+/// When `sync.db` and its log were written, and which folder is at the vault's path; None where
+/// there is no `sync.db`.
+type Written = Option<([Option<SystemTime>; 2], Option<DirId>)>;
 
-fn written(db: &Path) -> Written {
+fn written(db: &Path, vault: &Path) -> Written {
     let at = |path: &Path| path.metadata().and_then(|m| m.modified()).ok();
-    db.exists()
-        .then(|| [at(db), at(&db.with_extension("db-wal"))])
+    db.exists().then(|| {
+        let times = [at(db), at(&db.with_extension("db-wal"))];
+        (times, dir_id(vault).ok().flatten())
+    })
 }
+
+/// Brain's record does not name the folder at the vault's path yet: nothing to run, and nothing
+/// to say of it.
+#[derive(Debug)]
+struct Unsettled;
+
+impl std::fmt::Display for Unsettled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("brain's record does not name this folder yet")
+    }
+}
+
+impl std::error::Error for Unsettled {}
 
 /// How what a read found to run is started.
 type Start = Box<dyn FnOnce() -> Result<Threads> + Send>;
@@ -95,7 +114,7 @@ pub struct Running {
 
 impl Running {
     /// Called on the daemon's own wakes: it only looks at files, and has what this computer holds
-    /// read once `sync.db` changes.
+    /// read once `sync.db` changes or another folder is at the vault's path.
     pub fn turn(&mut self, dirs: &Dirs, vault: &Path) {
         let db = dirs.data.join(files::SYNC);
         // A failed try holds every read back until it is due again. Off does not wait for that,
@@ -104,7 +123,7 @@ impl Running {
         if self.failed && matches!(off(), Ok(true)) {
             self.end();
         }
-        let at = written(&db);
+        let at = written(&db, vault);
         let (dirs, root) = (dirs.clone(), vault.to_path_buf());
         let reads = move || -> Found {
             let wanted = read(&dirs, &root, &Net::of(&dirs))?;
@@ -189,6 +208,12 @@ impl Running {
             self.said = None;
             return None;
         };
+        if e.is::<Unsettled>() {
+            self.end();
+            // A pass of the index takes the folder, so the next turn reads again.
+            self.seen = None;
+            return None;
+        }
         (self.again, self.failed) = (Some(now + AGAIN), true);
         // Threads that run go on with what they were started with.
         let what = if self.held.is_some() {
@@ -237,10 +262,12 @@ struct Setup {
     keys: Keys,
     ticket: String,
     vault_id: String,
+    folder_id: Option<DirId>,
     save: PathBuf,
 }
 
-/// None for a computer in no team, or with sync off.
+/// None for a computer in no team, or with sync off. `Unsettled` while brain's record does not
+/// name the folder at the vault's path.
 fn read(dirs: &Dirs, vault: &Path, net: &Net) -> Result<Option<(Stamp, Setup)>> {
     // Never made here: one removed since it was looked for is a team just left.
     let Some(state) = State::open_existing(&dirs.data.join(files::SYNC))? else {
@@ -249,21 +276,19 @@ fn read(dirs: &Dirs, vault: &Path, net: &Net) -> Result<Option<(Stamp, Setup)>> 
     if state.is_off()? {
         return Ok(None);
     }
+    let store = Store::open(&dirs.data)?;
+    // Asked before the keys, so no secret is read to find that there is nothing to run yet.
+    let (vault_id, folder_id) = settled(&store, vault)?.ok_or(Unsettled)?;
     let Some(keys) = net.keys()? else {
         return Ok(None);
     };
     let ticket = net.access(&keys)?.ticket;
-    let store = Store::open(&dirs.data)?;
-    // Not the vault that only left this path: a folder put in its place is not that vault.
-    let vault_id = store
-        .vault_here(vault)?
-        .context("brain has no record of this vault")?;
     let save = store.save_folder(&vault_id)?;
     let folders = state.folders_of(&vault_id)?;
     let stamp = stamp(
         &keys.encode()?,
         &ticket,
-        (vault, &vault_id),
+        (vault, &vault_id, folder_id),
         &save,
         state.resets()?,
         &folders,
@@ -272,9 +297,29 @@ fn read(dirs: &Dirs, vault: &Path, net: &Net) -> Result<Option<(Stamp, Setup)>> 
         keys,
         ticket,
         vault_id,
+        folder_id,
         save,
     };
     Ok(Some((stamp, setup)))
+}
+
+/// The id of the vault brain's record names the folder at `vault` as, and that folder's identity.
+/// None until the record holds this very folder, which a pass of the index sees to, and for one
+/// whose `.brain` names another.
+fn settled(store: &Store, vault: &Path) -> Result<Option<(String, Option<DirId>)>> {
+    // Not the vault that only left this path: a folder put in its place is not that vault.
+    let Some(id) = store.vault_here(vault)? else {
+        return Ok(None);
+    };
+    let folder = dir_id(vault).ok().flatten();
+    if store.vault_identity(&id)? != folder.map(|folder| folder.to_string()) {
+        return Ok(None);
+    }
+    let marked = match mark::read(vault) {
+        Ok(mark) => mark.is_none_or(|mark| Uuid::parse_str(&id) == Ok(mark.id)),
+        Err(_) => false,
+    };
+    Ok(marked.then_some((id, folder)))
 }
 
 /// What the threads are started with: a change to any of it restarts them, and a restart is a full
@@ -282,7 +327,7 @@ fn read(dirs: &Dirs, vault: &Path, net: &Net) -> Result<Option<(Stamp, Setup)>> 
 fn stamp(
     keys: &[u8],
     ticket: &str,
-    (root, vault_id): (&Path, &str),
+    (root, vault_id, folder_id): (&Path, &str, Option<DirId>),
     save: &Path,
     resets: i64,
     folders: &[(Id, PathBuf)],
@@ -292,6 +337,9 @@ fn stamp(
     stamp.update(ticket);
     stamp.update(root.as_os_str().as_encoded_bytes());
     stamp.update(vault_id);
+    if let Some(folder) = folder_id {
+        stamp.update(folder.to_string());
+    }
     stamp.update(save.as_os_str().as_encoded_bytes());
     stamp.update(resets.to_le_bytes());
     for (log, folder) in folders {
@@ -306,6 +354,7 @@ fn start(dirs: &Dirs, vault: &Path, setup: Setup) -> Result<Threads> {
         keys,
         ticket,
         vault_id,
+        folder_id,
         save,
     } = setup;
     let access = || Access {
@@ -323,6 +372,7 @@ fn start(dirs: &Dirs, vault: &Path, setup: Setup) -> Result<Threads> {
         transport: Https::new(&keys.relay)?,
         access: access(),
         db: data.join(files::SYNC),
+        folder_id,
         vault: root.clone(),
         vault_id,
         save,
@@ -428,10 +478,8 @@ mod tests {
     }
 
     fn at(secs: u64) -> Written {
-        Some([
-            Some(SystemTime::UNIX_EPOCH + Duration::from_secs(secs)),
-            None,
-        ])
+        let time = SystemTime::UNIX_EPOCH + Duration::from_secs(secs);
+        Some(([Some(time), None], None))
     }
 
     fn vault() -> &'static Path {
@@ -676,6 +724,23 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_the_record_has_not_taken_ends_what_runs_and_is_read_again_at_once() {
+        let first = under();
+        let mut running = running(first.threads);
+        let now = Instant::now();
+        let said = looks(&mut running, at(1), now, || Err(Unsettled.into()));
+        assert_eq!(said, None);
+        assert!(running.held.is_none() && running.ending.is_some());
+        drop(first.release);
+        assert!(running.ending.as_ref().unwrap().ended_within(HUNG));
+        // Neither a write nor a minute on.
+        looks(&mut running, at(1), now, || Err(Unsettled.into()));
+        let second = under();
+        looks(&mut running, at(1), now, move || runs(1, second.threads));
+        assert_eq!(held_stamp(&running), Some([1; 32]));
+    }
+
+    #[test]
     fn off_written_after_a_failed_read_ends_the_threads_with_no_read() {
         let home = tempfile::tempdir().unwrap();
         let dirs = Dirs::from_home(home.path());
@@ -693,6 +758,26 @@ mod tests {
         running.turn(&dirs, home.path());
         assert!(running.held.is_none() && running.reading.is_none());
         drop(first.release);
+    }
+
+    #[test]
+    fn another_folder_at_the_path_is_read_again_though_sync_db_was_not_written() {
+        let home = tempfile::tempdir().unwrap();
+        let dirs = Dirs::from_home(home.path());
+        let root = home.path().join("vault");
+        for made in [&dirs.data, &root] {
+            create_dir_private(made).unwrap();
+        }
+        State::open(&dirs.data.join(files::SYNC)).unwrap();
+        let mut running = Running::default();
+        running.seen = written(&dirs.data.join(files::SYNC), &root);
+        running.turn(&dirs, &root);
+        assert!(running.reading.is_none(), "nothing changed");
+        // There is no store here, so this read stops before it would ask for a key.
+        rename_within(home.path(), Path::new("vault"), Path::new("moved")).unwrap();
+        create_dir_private(&root).unwrap();
+        running.turn(&dirs, &root);
+        assert!(running.reading.is_some(), "read");
     }
 
     #[test]
@@ -844,24 +929,40 @@ mod tests {
         write_atomic(&root, Path::new("a.md"), b"one\n", Privacy::Private).unwrap();
         let vault = Vault::open(&root).unwrap();
         brain_index::upgrade::ready(&dirs.data, &vault, SystemClock.now()).unwrap();
-        brain_index::Index::open(&dirs.data)
-            .unwrap()
-            .reindex(&vault, SystemClock.now())
-            .unwrap();
         let secrets = MemorySecrets::default();
         let held = keys("http://127.0.0.1:1").encode().unwrap();
         secrets.store("keys", &held).unwrap();
         secrets.store("ticket", b"a ticket").unwrap();
         State::open(&dirs.data.join(files::SYNC)).unwrap();
-        Joined {
+        let joined = Joined {
             _home: home,
             vault: vault.root,
             dirs,
             secrets,
-        }
+        };
+        joined.index();
+        joined
+    }
+
+    fn put(vault: &Path, rel: &str, text: &str) {
+        write_atomic(vault, Path::new(rel), text.as_bytes(), Privacy::Private).unwrap();
     }
 
     impl Joined {
+        /// A pass of the index over the vault.
+        fn index(&self) {
+            let vault = Vault::open(&self.vault).unwrap();
+            brain_index::Index::open(&self.dirs.data)
+                .unwrap()
+                .reindex(&vault, SystemClock.now())
+                .unwrap();
+        }
+
+        /// Whether a read finds that the record does not name this folder.
+        fn unsettled(&self) -> bool {
+            self.read().err().is_some_and(|e| e.is::<Unsettled>())
+        }
+
         fn read(&self) -> Result<Option<(Stamp, Setup)>> {
             let items = self.secrets.items.lock().unwrap().clone();
             let secrets = MemorySecrets {
@@ -932,11 +1033,17 @@ mod tests {
 
     #[test]
     fn the_vault_the_save_folder_and_which_log_a_folder_is_are_in_the_stamp() {
-        let of = |root: &str, id: &str, save: &str, log: u8| {
+        let with = |root: &str, id: &str, save: &str, log: u8, folder: Option<DirId>| {
             let folders = [(Id([log; 16]), PathBuf::from("f"))];
             let (root, save) = (Path::new(root), Path::new(save));
-            stamp(b"keys", "ticket", (root, id), save, 0, &folders)
+            stamp(b"keys", "ticket", (root, id, folder), save, 0, &folders)
         };
+        let of = |root, id, save, log| with(root, id, save, log, None);
+        let folder = |file| Some(DirId::Windows { volume: 1, file });
+        assert_ne!(
+            with("v", "1", "s", 1, folder(1)),
+            with("v", "1", "s", 1, folder(2))
+        );
         assert_ne!(of("v", "1", "s", 1), of("w", "1", "s", 1));
         assert_ne!(of("v", "1", "s", 1), of("v", "2", "s", 1));
         assert_ne!(of("v", "1", "s", 1), of("v", "1", "t", 1));
@@ -952,8 +1059,39 @@ mod tests {
         let id = store.vault_id(&here.vault).unwrap().expect("recorded");
         store.move_vault(&id, &parent.join("moved")).unwrap();
         create_dir_private(&here.vault).unwrap();
-        let why = here.read().err().expect("refused").to_string();
-        assert_eq!(why, "brain has no record of this vault");
+        assert!(here.unsettled());
+    }
+
+    #[test]
+    fn a_folder_the_record_does_not_name_yet_starts_nothing_until_a_pass_takes_it() {
+        let here = joined();
+        let first = here.stamp().expect("a team");
+        let parent = here.vault.parent().unwrap();
+        rename_within(parent, Path::new("vault"), Path::new("moved")).unwrap();
+        // Nothing at the path is no folder the record names.
+        assert!(here.unsettled());
+        create_dir_private(&here.vault).unwrap();
+        put(&here.vault, "b.md", "two\n");
+        // No key is asked for to find that out: a read that reached them would miss the ticket.
+        here.secrets.forget("ticket").unwrap();
+        assert!(here.unsettled());
+
+        here.index();
+        here.secrets.store("ticket", b"a ticket").unwrap();
+        // As after a disk is mounted again: the same vault, and threads started anew.
+        assert_ne!(here.stamp().expect("a team"), first);
+    }
+
+    #[test]
+    fn a_folder_whose_mark_does_not_name_the_vault_starts_nothing() {
+        let here = joined();
+        let other = "id = \"00000000-0000-7000-8000-000000000000\"\nmade = false\n";
+        for mark in [other, "not a mark"] {
+            put(&here.vault, ".brain", mark);
+            assert!(here.unsettled(), "{mark}");
+        }
+        remove(&here.vault.join(".brain")).unwrap();
+        assert!(here.stamp().is_some());
     }
 
     /// A write that is still in the log leaves `sync.db` itself as it was.
@@ -961,13 +1099,13 @@ mod tests {
     fn a_write_of_sync_db_or_of_its_log_is_seen() {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join(files::SYNC);
-        assert_eq!(written(&db), None);
+        assert_eq!(written(&db, dir.path()), None);
         write_atomic(dir.path(), Path::new(files::SYNC), b"", Privacy::Private).unwrap();
-        let alone = written(&db).expect("there");
+        let alone = written(&db, dir.path()).expect("there");
         let log = db.with_extension("db-wal");
         let log = log.strip_prefix(dir.path()).unwrap();
         write_atomic(dir.path(), log, b"", Privacy::Private).unwrap();
-        assert_ne!(written(&db), Some(alone));
+        assert_ne!(written(&db, dir.path()), Some(alone));
     }
 
     #[test]

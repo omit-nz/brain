@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+use brain_platform::fs::dir_id;
 use brain_sync::folder::Judged;
 use brain_sync::log::MOST;
 use brain_sync::pass::{SyncPass, Unsent, Work};
@@ -69,6 +70,7 @@ impl<'a> Home<'a> {
             keys,
             access,
             db: computer.dir().join(brain_index::files::SYNC),
+            folder_id: dir_id(&vault).unwrap(),
             vault,
             vault_id: "v".into(),
             save: "0-inbox".into(),

@@ -434,3 +434,54 @@ fn the_next_vaults_threads_start_only_once_the_old_ones_have_ended() {
         || d.stderr(),
     );
 }
+
+/// Two folders change places by two renames and a third. The first is parked in a Trash, which
+/// brain follows no vault into, should the daemon look in between.
+#[cfg(unix)]
+fn swap(first: &Path, second: &Path, park: &Path) {
+    let parked = park.join(".Trash/first");
+    fs::create_dir_all(parked.parent().unwrap()).unwrap();
+    fs::rename(first, &parked).unwrap();
+    fs::rename(second, first).unwrap();
+    fs::rename(&parked, second).unwrap();
+}
+
+/// Windows renames no folder the daemon watches.
+#[cfg(unix)]
+#[test]
+fn a_vault_swapped_in_while_the_daemon_runs_is_sent_nothing_of() {
+    let j = joined(&[("team/first.md", "first note\n")]);
+    // A second vault, with a note in a folder of the shared one's name, which this computer's
+    // choice lets be read. It is recorded before the choice, which so lands on it too.
+    let second = tempfile::tempdir().unwrap();
+    j.h.init_at(second.path());
+    fs::create_dir(second.path().join("team")).unwrap();
+    fs::write(second.path().join("team/other.md"), "of the second vault\n").unwrap();
+    j.h.run(&["index"]);
+    j.h.share(Some("team"));
+    j.h.init_at(j.h.vault.path());
+    // Passes by the clock alone, so both kinds of system see the same.
+    let d = j.start(&[
+        ("BRAIN_TEST_DEAF_WATCH", "1"),
+        ("BRAIN_TEST_BACKSTOP_MS", "1000"),
+    ]);
+    j.wait_for_note("first note\n", &d);
+    let before = j.arrived();
+    let park = tempfile::tempdir().unwrap();
+    swap(j.h.vault.path(), second.path(), park.path());
+    // News for a pass of the index, which tells sync of it.
+    let passes = d.passes();
+    j.h.put("team/later.md", "saved later\n");
+    d.wait_for_passes(passes + 1);
+    // Longer than a saved file is left to settle before a sync pass reads it.
+    thread::sleep(Duration::from_secs(8));
+    assert_eq!(j.arrived(), before, "{}", d.stderr());
+
+    swap(j.h.vault.path(), second.path(), park.path());
+    j.h.put("team/second.md", "second note\n");
+    j.wait_for_note("second note\n", &d);
+    let (texts, deletes) = j.arrived();
+    let of_the_second = |text: &String| text.contains("second vault") || text.contains("later");
+    assert!(!texts.iter().any(of_the_second), "{texts:?}");
+    assert_eq!(deletes, 0, "{}", d.stderr());
+}

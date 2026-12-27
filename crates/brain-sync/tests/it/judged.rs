@@ -1,13 +1,14 @@
 //! What the judge says by the time of a commit: `brain_sync::pass` for a computer that shares a
 //! folder, with a relay that keeps what it is sent and checks none of it.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+use brain_platform::fs::dir_id;
 use brain_seal::{ActorKind, MOST_CHANGES};
 use brain_sync::folder::{Judged, OwnedJudge};
 use brain_sync::log::MOST;
@@ -27,6 +28,7 @@ type Hook = Box<dyn FnOnce() + Send>;
 
 #[derive(Default)]
 struct Relay {
+    requests: AtomicUsize,
     logs: Mutex<HashMap<String, Vec<Entry>>>,
     access: Mutex<HashMap<String, AccessState>>,
     blobs: Mutex<HashMap<[u8; 32], Vec<u8>>>,
@@ -48,6 +50,7 @@ struct To(Arc<Relay>);
 
 impl Transport for To {
     fn send(&self, req: Request) -> Result<Response, Offline> {
+        self.0.requests.fetch_add(1, Ordering::SeqCst);
         let (_, at) = req.path.split_once("/l/").unwrap();
         let (log, what) = at.split_once('/').unwrap();
         let body = match (req.method, what) {
@@ -129,6 +132,7 @@ impl Home {
             keys,
             access,
             db: dir.path().join("sync.db"),
+            folder_id: dir_id(&vault).unwrap(),
             vault,
             vault_id: "v".into(),
             save: "0-inbox".into(),
@@ -626,6 +630,85 @@ fn a_folder_taken_in_one_vault_is_not_taken_again_in_another() {
     };
     let taken = team::share(&party, more, "more", &[]);
     assert_eq!(taken, Err(SyncError::Refused(409)));
+}
+
+/// The vault of `home` renamed away, which leaves nothing at its path.
+fn rename_away(vault: &Path) {
+    fs::rename(vault, vault.with_file_name("away")).unwrap();
+}
+
+/// Another folder put at the path of `vault`, with a note in a folder of the shared one's name.
+fn put_another_at(vault: &Path) {
+    rename_away(vault);
+    fs::create_dir_all(vault.join("team")).unwrap();
+    fs::write(vault.join("team/other.md"), "of another folder\n").unwrap();
+}
+
+#[test]
+fn another_folder_at_the_vaults_path_is_sent_nothing_of_and_written_nothing() {
+    let (relay, first, second) = world();
+    first.write("a.md", "one\n");
+    first.run().unwrap();
+    second.run().unwrap();
+    second.write("b.md", "two\n");
+    second.run().unwrap();
+    put_another_at(&first.pass.vault);
+    let (entries, requests) = (relay.entries(), relay.requests.load(Ordering::SeqCst));
+
+    assert_eq!(first.run(), Err(Unsent));
+
+    assert_eq!(relay.entries(), entries, "a put or a delete went");
+    assert_eq!(relay.requests.load(Ordering::SeqCst), requests);
+    assert_eq!(first.files(), ["other.md"]);
+}
+
+/// Away is not another folder: the team log is still read, as before.
+#[test]
+fn a_vault_that_is_away_is_not_another_folder() {
+    let (relay, first, _) = world();
+    first.run().unwrap();
+    rename_away(&first.pass.vault);
+    let requests = relay.requests.load(Ordering::SeqCst);
+
+    assert_eq!(first.run(), Err(Unsent));
+
+    assert!(relay.requests.load(Ordering::SeqCst) > requests);
+}
+
+thread_local! {
+    static SWAP: Cell<Option<PathBuf>> = const { Cell::new(None) };
+}
+
+/// The pull is applied by the time there is a second version to tell of, and nothing is read yet.
+#[test]
+fn a_folder_put_there_while_a_pull_is_applied_is_not_read() {
+    let (_, first, mut second) = world();
+    first.write("a.md", "one\n");
+    first.run().unwrap();
+    second.run().unwrap();
+    second.write("a.md", "three\n");
+    first.write("a.md", "two\n");
+    first.run().unwrap();
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let judged = Arc::clone(&asked);
+    second.pass.judge = Box::new(move |path, _| {
+        judged.lock().unwrap().push(path.to_path_buf());
+        Judged::Clear
+    });
+    SWAP.set(Some(second.pass.vault.clone()));
+    second.pass.say = |_| {
+        if let Some(vault) = SWAP.take() {
+            put_another_at(&vault);
+        }
+    };
+
+    assert_eq!(second.run(), Err(Unsent));
+
+    assert!(
+        second.pass.vault.join("team/other.md").exists(),
+        "not swapped"
+    );
+    assert_eq!(*asked.lock().unwrap(), Vec::<PathBuf>::new());
 }
 
 thread_local! {

@@ -8,7 +8,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use anyhow::{Context, Result, ensure};
 use brain_note::{Vault, rel_key};
-use brain_platform::fs::is_folder;
+use brain_platform::fs::{DirId, dir_id, is_folder};
 use brain_seal::ActorKind;
 use brain_wire::{Head, Id, Request, Response};
 use sha2::{Digest, Sha256};
@@ -44,6 +44,8 @@ pub struct SyncPass<T> {
     /// `sync.db`, opened for each pass.
     pub db: PathBuf,
     pub vault: PathBuf,
+    /// The identity of the folder at `vault` when this was made, none where the system gives none.
+    pub folder_id: Option<DirId>,
     /// The vault's id: a pass runs the folders `sync.db` holds of it and no other.
     pub vault_id: String,
     /// The save folder, relative to the vault, which is never sent.
@@ -59,20 +61,25 @@ pub struct SyncPass<T> {
     pub said: Mutex<BTreeSet<String>>,
 }
 
-/// Sends nothing once the threads are told to end, or once sync is off or left on this computer.
+/// Sends nothing once the threads are told to end, once sync is off or left on this computer, or
+/// once another folder is at the vault's path.
 struct Until<'a, T> {
     transport: &'a T,
     stop: &'a AtomicBool,
     db: &'a Path,
+    vault: &'a Path,
+    folder_id: Option<DirId>,
 }
 
 impl<T> Until<'_, T> {
-    /// Whether the pass is to end, which is no failure to tell of: told to, or sync is off or its
-    /// `sync.db` gone, by whichever process. What cannot be asked ends it too, and the next pass
-    /// says why where it cannot open `sync.db`.
+    /// Whether the pass is to end, which is no failure to tell of: told to, sync is off or its
+    /// `sync.db` gone, by whichever process, or another folder is at the vault's path. What cannot
+    /// be asked of `sync.db` ends it too, and the next pass says why where it cannot open it.
     fn ends(&self) -> bool {
         let off = State::open_for_mark(self.db).and_then(|state| state.is_off());
-        self.stop.load(Ordering::SeqCst) || !matches!(off, Ok(false))
+        // Nothing at the path is a vault that is away, not another folder.
+        let another = dir_id(self.vault).is_ok_and(|now| now != self.folder_id);
+        self.stop.load(Ordering::SeqCst) || another || !matches!(off, Ok(false))
     }
 }
 
@@ -94,6 +101,8 @@ impl<T: Transport> SyncPass<T> {
             transport: &self.transport,
             stop,
             db: &self.db,
+            vault: &self.vault,
+            folder_id: self.folder_id,
         };
         match self.pass(work, &relay) {
             Ok(true) => {
@@ -254,6 +263,11 @@ impl<T: Transport> SyncPass<T> {
             if !reads {
                 all_done(state, log, false)?;
                 return Ok(true);
+            }
+            // Asked again: applying a pull takes a while, and what is read next must be of the
+            // vault this pass was made for.
+            if relay.ends() {
+                return Ok(false);
             }
             // Each question opens the index, so a stop is not made to wait for them all.
             let judge = |path: &Path, text: [u8; 32]| match relay.stop.load(Ordering::SeqCst) {
