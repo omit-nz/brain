@@ -237,11 +237,11 @@ mod tests {
         let load = std::thread::spawn(move || {
             upgrade(&loading, || {
                 started.send(()).unwrap();
-                held.recv_timeout(Duration::from_secs(10))?;
+                held.recv()?;
                 Ok(Arc::new(Fixed(Some(2.0), "gpu")))
             })
         });
-        starts.recv_timeout(Duration::from_secs(10)).unwrap();
+        starts.recv().unwrap();
         let at = Instant::now();
         assert_eq!(asked(&slot), Some(1.0));
         assert!(at.elapsed() < Duration::from_secs(1));

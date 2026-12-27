@@ -592,7 +592,7 @@ fn what_cannot_be_read_as_a_note_is_held_back_unread() {
         let (tx, rx) = std::sync::mpsc::channel();
         let path = at(name);
         std::thread::spawn(move || tx.send(file_held(&path)));
-        let told = rx.recv_timeout(std::time::Duration::from_secs(5));
+        let told = rx.recv();
         assert_eq!(told, Ok(held), "{name}");
     }
 }

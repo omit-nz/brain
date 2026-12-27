@@ -36,10 +36,7 @@ fn an_alias_chain_is_no_words_and_is_never_expanded() {
     let raw = format!("---\n{other}\ndescription: >\n  one\n---\nx\n");
     let (done, answer) = std::sync::mpsc::channel();
     std::thread::spawn(move || done.send(words(&raw, "description")));
-    assert_eq!(
-        answer.recv_timeout(std::time::Duration::from_secs(10)),
-        Ok(None)
-    );
+    assert_eq!(answer.recv(), Ok(None));
 }
 
 #[test]

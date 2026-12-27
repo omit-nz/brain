@@ -251,17 +251,16 @@ pub(crate) fn at_gate<T: Send>(
     let gates = tempfile::tempdir().unwrap();
     let gate = gates.path().join("open");
     std::fs::write(&gate, b"").unwrap();
+    let (says, held) = std::sync::mpsc::channel();
     std::thread::scope(|scope| {
         // Gated on the opening thread alone: other tests share this process under `cargo test`.
         let opening = scope.spawn(|| {
+            brain_platform::fs::when_held(move || says.send(()).unwrap());
             let _gated = brain_platform::fs::gate_this_thread(var, &gate);
             open()
         });
         let waiting = gate.with_extension("waiting");
-        while !waiting.exists() {
-            assert!(!opening.is_finished(), "the open never reached its gate");
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
+        held.recv().expect("the open never reached its gate");
         meanwhile();
         std::fs::remove_file(&waiting).unwrap();
         opening.join().unwrap()

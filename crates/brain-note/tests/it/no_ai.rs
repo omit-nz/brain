@@ -155,10 +155,7 @@ fn an_alias_chain_is_doubt_and_never_expanded() {
     let raw = format!("---\n{fm}\n---\nx\n");
     let (done, answer) = std::sync::mpsc::channel();
     std::thread::spawn(move || done.send(kept(&raw)));
-    assert_eq!(
-        answer.recv_timeout(std::time::Duration::from_secs(10)),
-        Ok(true)
-    );
+    assert_eq!(answer.recv(), Ok(true));
 }
 
 /// Runs on a 2 MB stack, as a worker thread has, and must finish at once.

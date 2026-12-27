@@ -3832,29 +3832,16 @@ fn a_file_made_while_its_stub_is_placed_is_left_to_the_next_start() {
     let other = Fixture::new();
     drop(old(&other, "hours.db", 1));
     let held = run(&f);
-    let gate = other.data.path().join("gate");
-    fs::write(&gate, b"").unwrap();
-    let _gate = brain_platform::fs::gate_this_thread("BRAIN_TEST_STUB_GATE", &gate);
-    let (waiting, made, to) = (
-        gate.with_extension("waiting"),
+    let (made, to) = (
         other.data.path().join("hours.db"),
         f.data.path().join("hours.db"),
     );
-    let release = std::thread::spawn(move || {
-        for _ in 0..1000 {
-            if waiting.exists() {
-                fs::copy(&made, &to).unwrap();
-                fs::remove_file(&waiting).unwrap();
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        panic!("the stub was placed with no gate");
+    brain_platform::fs::call_at_gate("BRAIN_TEST_STUB_GATE", move || {
+        fs::copy(&made, &to).unwrap();
     });
 
     let done = fold::retire(f.data.path(), held, now()).unwrap();
 
-    release.join().unwrap();
     assert!(!done);
     assert_eq!(
         column(
@@ -3873,34 +3860,26 @@ fn a_log_made_while_a_stub_is_placed_is_not_removed() {
     let f = Fixture::new();
     drop(old(&f, "store.db", 3));
     let held = run(&f);
-    let gate = f.data.path().join("gate");
-    fs::write(&gate, b"").unwrap();
-    let _gate = brain_platform::fs::gate_this_thread("BRAIN_TEST_STUB_GATE", &gate);
-    let (waiting, to) = (
-        gate.with_extension("waiting"),
-        f.data.path().join("hours.db"),
-    );
-    let release = std::thread::spawn(move || {
-        for _ in 0..1000 {
-            if waiting.exists() {
-                let theirs = Connection::open(&to).unwrap();
-                theirs
-                    .execute_batch(
-                        "PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;
+    let to = f.data.path().join("hours.db");
+    let theirs = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let kept = theirs.clone();
+    brain_platform::fs::call_at_gate("BRAIN_TEST_STUB_GATE", move || {
+        let theirs = Connection::open(&to).unwrap();
+        theirs
+            .execute_batch(
+                "PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;
                          CREATE TABLE t(x); INSERT INTO t VALUES ('theirs')",
-                    )
-                    .unwrap();
-                fs::remove_file(&waiting).unwrap();
-                return theirs;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        panic!("the stub was placed with no gate");
+            )
+            .unwrap();
+        *kept.borrow_mut() = Some(theirs);
     });
 
     let done = fold::retire(f.data.path(), held, now()).unwrap();
 
-    let _theirs = release.join().unwrap();
+    assert!(
+        theirs.borrow().is_some(),
+        "the stub was placed with no gate"
+    );
     assert!(!done);
     assert_eq!(
         column(&open(&f.data.path().join("hours.db")), "SELECT x FROM t"),
@@ -3995,28 +3974,13 @@ fn a_file_gone_before_its_lock_is_left_to_the_next_start() {
     drop(old(&f, "store.db", 3));
     drop(old_verdicts(&f));
     let held = run(&f);
-    let gate = f.vault.path().join("gate");
-    fs::write(&gate, b"").unwrap();
-    let _gate = brain_platform::fs::gate_this_thread("BRAIN_TEST_OPEN_EXISTING_GATE", &gate);
-    let (waiting, verdicts) = (
-        gate.with_extension("waiting"),
-        f.data.path().join("verdicts.db"),
-    );
-    let release = std::thread::spawn(move || {
-        for _ in 0..1000 {
-            if waiting.exists() {
-                remove_db(&verdicts);
-                fs::remove_file(&waiting).unwrap();
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        panic!("no file was locked with the gate there");
+    let verdicts = f.data.path().join("verdicts.db");
+    brain_platform::fs::call_at_gate("BRAIN_TEST_OPEN_EXISTING_GATE", move || {
+        remove_db(&verdicts)
     });
 
     let done = fold::retire(f.data.path(), held, now()).unwrap();
 
-    release.join().unwrap();
     assert!(!done);
     upgrade_all(&f);
     assert!(is_stub(&f.data.path().join("verdicts.db")));

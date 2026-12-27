@@ -93,22 +93,6 @@ reason = "The step looks for the socket every half second. Xvfb says when it is 
 "Screen tests under X11" = 1
 
 [[fix]]
-file = "crates/brain-hours/tests/it/lines.rs"
-count = 2
-event = "the reply on the channel, which `recv` waits for"
-reason = "The number only bounds a hang, and nextest already ends a hung test after 120 s."
-[fix.in]
-a_long_post_costs_what_it_weighs = 2
-
-[[fix]]
-file = "crates/brain-index/src/coreml.rs"
-count = 2
-event = "the reply on the channel, which `recv` waits for"
-reason = "The number only bounds a hang, and nextest already ends a hung test after 120 s."
-[fix.in]
-a_search_during_a_slow_load_is_answered_by_the_pool = 2
-
-[[fix]]
 file = "crates/brain-index/src/matrix.rs"
 count = 1
 event = "the reply on the channel, which `recv` waits for"
@@ -131,17 +115,6 @@ event = "the flag being set, by a condvar, a barrier or a channel"
 reason = "The thread spins on a flag that another thread of the same test sets."
 [fix.in]
 settle = 1
-
-[[fix]]
-file = "crates/brain-index/src/rerank.rs"
-count = 6
-event = "the reply on the channel, which `recv` waits for"
-reason = "The number only bounds a hang, and nextest already ends a hung test after 120 s."
-[fix.in]
-pairs_that_finish_out_of_order_keep_their_places = 1
-a_call_does_not_wait_for_a_thread_busy_with_another = 3
-score = 1
-a_swap_waits_for_no_call_and_the_first_goes_with_its_last_call = 1
 
 [[fix]]
 file = "crates/brain-index/src/rerank.rs"
@@ -169,25 +142,6 @@ reason = "The thread spins on a flag that another thread of the same test sets."
 held = 1
 
 [[fix]]
-file = "crates/brain-index/tests/it/embed.rs"
-count = 2
-event = "the reply on the channel, which `recv` waits for"
-reason = "The number only bounds a hang, and nextest already ends a hung test after 120 s."
-[fix.in]
-a_runtime_that_cannot_be_loaded_is_named_not_waited_on = 1
-a_runtime_the_ort_crate_cannot_take_is_named_not_waited_on = 1
-
-[[fix]]
-file = "crates/brain-index/tests/it/fold.rs"
-count = 3
-event = "the gate saying that a run has reached it"
-reason = "The loop looks for the gate's `.waiting` file. A gate over a channel or a pipe wakes the test."
-[fix.in]
-a_file_made_while_its_stub_is_placed_is_left_to_the_next_start = 1
-a_log_made_while_a_stub_is_placed_is_not_removed = 1
-a_file_gone_before_its_lock_is_left_to_the_next_start = 1
-
-[[fix]]
 file = "crates/brain-index/tests/it/infer.rs"
 count = 1
 event = "the flag being set, by a condvar, a barrier or a channel"
@@ -202,22 +156,6 @@ event = "the clock reaching the time the code under test reads"
 reason = "The code under test keeps a delay or a deadline of its own, and the test lets the real clock run past it. It needs a clock passed in."
 [fix.in]
 a_host_that_is_restarting_is_given_one_more_try_before_the_client_goes_local = 1
-
-[[fix]]
-file = "crates/brain-index/tests/it/migrations.rs"
-count = 1
-event = "the gate saying that a run has reached it"
-reason = "The loop looks for the gate's `.waiting` file. A gate over a channel or a pipe wakes the test."
-[fix.in]
-at_gate = 1
-
-[[fix]]
-file = "crates/brain-index/tests/it/no_ai.rs"
-count = 1
-event = "the reply on the channel, which `recv` waits for"
-reason = "The number only bounds a hang, and nextest already ends a hung test after 120 s."
-[fix.in]
-what_cannot_be_read_as_a_note_is_held_back_unread = 1
 
 [[fix]]
 file = "crates/brain-index/tests/it/people_consent.rs"
@@ -237,45 +175,12 @@ handles = 1
 two_connections_racing_one_record_give_one_winner = 1
 
 [[fix]]
-file = "crates/brain-index/tests/it/vaults.rs"
-count = 2
-event = "the gate saying that a run has reached it"
-reason = "The loop looks for the gate's `.waiting` file. A gate over a channel or a pipe wakes the test."
-[fix.in]
-a_pass_answered_while_it_reads_the_folder_goes_through = 1
-a_new_folder_is_read_once_by_a_pass = 1
-
-[[fix]]
 file = "crates/brain-money/tests/it/money.rs"
 count = 2
 event = "the other thread or connection reaching the point the test needs"
 reason = "The pause guesses how long it takes to get there. A gate, a barrier or SQLite's busy handler says so."
 [fix.in]
 while_an_off_waits = 2
-
-[[fix]]
-file = "crates/brain-note/tests/it/no_ai.rs"
-count = 1
-event = "the reply on the channel, which `recv` waits for"
-reason = "The number only bounds a hang, and nextest already ends a hung test after 120 s."
-[fix.in]
-an_alias_chain_is_doubt_and_never_expanded = 1
-
-[[fix]]
-file = "crates/brain-note/tests/it/vault.rs"
-count = 1
-event = "the reply on the channel, which `recv` waits for"
-reason = "The number only bounds a hang, and nextest already ends a hung test after 120 s."
-[fix.in]
-a_pipe_is_refused_unread = 1
-
-[[fix]]
-file = "crates/brain-note/tests/it/words.rs"
-count = 1
-event = "the reply on the channel, which `recv` waits for"
-reason = "The number only bounds a hang, and nextest already ends a hung test after 120 s."
-[fix.in]
-an_alias_chain_is_no_words_and_is_never_expanded = 1
 
 [[fix]]
 file = "crates/brain-platform/tests/it/main.rs"
@@ -374,14 +279,6 @@ event = "the clock reaching the time the code under test reads"
 reason = "The code under test keeps a delay or a deadline of its own, and the test lets the real clock run past it. It needs a clock passed in."
 [fix.in]
 a_report_still_on_its_way_is_waited_for_and_no_longer = 1
-
-[[fix]]
-file = "crates/brain/src/mcp.rs"
-count = 2
-event = "the reply on the channel, which `recv` waits for"
-reason = "The number only bounds a hang, and nextest already ends a hung test after 120 s."
-[fix.in]
-notes_and_past_sessions_run_at_the_same_time = 2
 
 [[fix]]
 file = "crates/brain/src/push.rs"
@@ -669,14 +566,6 @@ event = "the child saying that it waits for the lock"
 reason = "The pause guesses that a child process has reached a held lock. A test gate in brain, or a line on its stderr, says so."
 [fix.in]
 cancel_waits_for_the_daemon_s_lock = 1
-
-[[fix]]
-file = "crates/brain/tests/it/tls.rs"
-count = 1
-event = "the reply on the channel, which `recv` waits for"
-reason = "The number only bounds a hang, and nextest already ends a hung test after 120 s."
-[fix.in]
-assert_hybrid = 1
 
 [[fix]]
 file = "plugins/meet/Tests/MeetCoreTests/FixTests.swift"

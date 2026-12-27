@@ -2690,7 +2690,6 @@ mod tests {
 #[cfg(test)]
 mod past_tests {
     use std::sync::mpsc;
-    use std::time::Duration;
 
     use super::*;
 
@@ -2704,17 +2703,16 @@ mod past_tests {
     fn notes_and_past_sessions_run_at_the_same_time() {
         let (find_tx, find_rx) = mpsc::channel();
         let (past_tx, past_rx) = mpsc::channel();
-        let wait = Duration::from_secs(5);
         let (found, past) = run_search(
             true,
             || {
                 find_tx.send(()).unwrap();
-                past_rx.recv_timeout(wait).expect("past must start");
+                past_rx.recv().expect("past must start");
                 Ok("notes")
             },
             move || {
                 past_tx.send(()).unwrap();
-                find_rx.recv_timeout(wait).expect("find must overlap");
+                find_rx.recv().expect("find must overlap");
                 vec!["session".into()]
             },
         )

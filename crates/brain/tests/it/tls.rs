@@ -5,7 +5,6 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::mpsc;
-use std::time::Duration;
 
 use super::Home;
 use super::usage::counted;
@@ -80,7 +79,7 @@ fn unproxied(h: &Home, args: &[&str]) -> std::process::Command {
 
 fn assert_hybrid(group: mpsc::Receiver<Option<u16>>, ran: std::process::Output) {
     let group = group
-        .recv_timeout(Duration::from_secs(10))
+        .recv()
         .unwrap_or_else(|e| panic!("no ClientHello reached the port ({e}): {ran:?}"));
     assert_eq!(group, Some(X25519MLKEM768));
 }

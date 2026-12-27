@@ -516,8 +516,6 @@ mod tests {
 
     use super::*;
 
-    const LONG: Duration = Duration::from_secs(10);
-
     /// A pool of `threads` that each score a passage as `score` does.
     fn pool(threads: usize, score: impl Fn(&str) -> Option<f64> + Send + Sync + 'static) -> Pool {
         let score = Arc::new(score);
@@ -545,7 +543,7 @@ mod tests {
         let pool = pool(2, move |passage| {
             if passage == "2" {
                 for _ in 0..3 {
-                    others.lock().unwrap().recv_timeout(LONG).ok()?;
+                    others.lock().unwrap().recv().ok()?;
                 }
             } else {
                 done.send(()).unwrap();
@@ -600,17 +598,17 @@ mod tests {
         let pool = Arc::new(pool(2, move |passage| {
             if passage == "held" {
                 started.send(()).unwrap();
-                held.lock().unwrap().recv_timeout(LONG).ok()?;
+                held.lock().unwrap().recv().ok()?;
             }
             Some(1.0)
         }));
         let other = Arc::clone(&pool);
         let slow = thread::spawn(move || other.score("q", &passages(&["held"])).unwrap());
-        starts.lock().unwrap().recv_timeout(LONG).unwrap();
+        starts.lock().unwrap().recv().unwrap();
         let (answered, answer) = channel();
         let quick = Arc::clone(&pool);
         thread::spawn(move || answered.send(quick.score("q", &passages(&["free"])).unwrap()));
-        let got = answer.recv_timeout(Duration::from_secs(2));
+        let got = answer.recv();
         release.send(()).unwrap();
         assert_eq!(got.expect("the free thread answers"), [Some(1.0)]);
         assert_eq!(slow.join().unwrap(), [Some(1.0)]);
@@ -640,7 +638,7 @@ mod tests {
         fn score(&self, _: &str, passages: &[String]) -> anyhow::Result<Vec<Option<f64>>> {
             if let Some((started, held)) = &self.2 {
                 started.send(()).unwrap();
-                held.lock().unwrap().recv_timeout(LONG)?;
+                held.lock().unwrap().recv()?;
             }
             Ok(passages.iter().map(|_| Some(self.0)).collect())
         }
@@ -689,7 +687,7 @@ mod tests {
         assert_eq!(dropped.load(Ordering::SeqCst), 1, "the first stays held");
         let running = Arc::clone(&slot);
         let call = thread::spawn(move || running.score("q", &passages(&["a"])).unwrap());
-        starts.recv_timeout(LONG).unwrap();
+        starts.recv().unwrap();
         // The swap returns while the call is still on the one it replaces.
         slot.swap(Arc::new(Marked(3.0, Arc::clone(&dropped), None)));
         assert_eq!(dropped.load(Ordering::SeqCst), 1, "dropped under a call");

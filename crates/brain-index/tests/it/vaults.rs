@@ -382,24 +382,15 @@ fn a_pass_answered_while_it_reads_the_folder_goes_through() {
     m.copy("old", "copy");
     fs::remove_file(m.at("copy").join(".brain")).unwrap();
     fs::remove_dir_all(m.at("old")).unwrap();
-    let gate = m.f.data.path().join("overlap-gate");
-    fs::write(&gate, "").unwrap();
-    let waiting = gate.with_extension("waiting");
     let (store, id, copy) = (m.store(), m.id(), m.at("copy"));
-    let (answered, passed) = std::thread::scope(|s| {
-        let pass = s.spawn(|| {
-            let _held = brain_platform::fs::gate_this_thread("BRAIN_TEST_OVERLAP_GATE", &gate);
-            m.try_pass("copy")
-        });
-        while !waiting.exists() {
-            assert!(!pass.is_finished(), "the pass never read the folder");
-            std::thread::yield_now();
-        }
-        // The pass is let go before a refused answer can panic: the scope joins it.
-        let answered = store.move_vault(&id, &copy);
-        fs::remove_file(&waiting).unwrap();
-        (answered, pass.join().unwrap())
+    let moved = id.clone();
+    let answered = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let kept = answered.clone();
+    brain_platform::fs::call_at_gate("BRAIN_TEST_OVERLAP_GATE", move || {
+        *kept.borrow_mut() = Some(store.move_vault(&moved, &copy));
     });
+    let passed = m.try_pass("copy");
+    let answered = answered.take().expect("the pass never read the folder");
     answered.expect("the pass holds the store's write while it reads the folder");
     passed.unwrap();
     assert_eq!(m.vaults().len(), 1);
@@ -417,22 +408,16 @@ fn a_new_folder_is_read_once_by_a_pass() {
     let gate = m.f.data.path().join("overlap-gate");
     fs::write(&gate, "").unwrap();
     let waiting = gate.with_extension("waiting");
-    let (passed, reads) = std::thread::scope(|s| {
-        let pass = s.spawn(|| {
-            let _held = brain_platform::fs::gate_this_thread("BRAIN_TEST_OVERLAP_GATE", &gate);
-            m.try_pass("fresh")
-        });
-        let mut reads = 0;
-        while !pass.is_finished() {
-            if waiting.exists() {
-                reads += 1;
-                fs::write(&gate, "").unwrap();
-                fs::remove_file(&waiting).unwrap();
-            }
-            std::thread::yield_now();
-        }
-        (pass.join().unwrap(), reads)
+    let reads = std::rc::Rc::new(std::cell::Cell::new(0));
+    let (counted, again) = (reads.clone(), gate.clone());
+    brain_platform::fs::when_held(move || {
+        counted.set(counted.get() + 1);
+        fs::write(&again, "").unwrap();
+        fs::remove_file(&waiting).unwrap();
     });
+    let _held = brain_platform::fs::gate_this_thread("BRAIN_TEST_OVERLAP_GATE", &gate);
+    let passed = m.try_pass("fresh");
+    let reads = reads.get();
     passed.unwrap();
     assert_eq!(reads, 1, "the folder's notes were read {reads} times");
     assert_eq!(m.vaults().len(), 2);

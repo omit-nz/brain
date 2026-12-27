@@ -335,6 +335,6 @@ fn a_pipe_is_refused_unread() {
     let vault = Vault::open(root.path()).unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || tx.send(vault.read(Path::new("pipe.md"))));
-    let read = rx.recv_timeout(std::time::Duration::from_secs(5));
+    let read = rx.recv();
     assert!(matches!(read, Ok(Err(Skip::Unreadable(_)))), "{read:?}");
 }
