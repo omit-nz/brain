@@ -14,7 +14,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, bail, ensure};
 use brain_note::Vault;
 use brain_platform::fs::{
-    Privacy, create_dir_private, create_new, is_folder, remove, rename_within, wait_at_gate,
+    Privacy, create_dir_private, create_new, is_folder, remove, rename_within,
+    tighten_private_file, wait_at_gate,
 };
 use jiff::Timestamp;
 use jiff::civil::Date;
@@ -160,6 +161,10 @@ fn fold(
     let brain_db = data.join(files::BRAIN);
     let archive = data.join(files::LEGACY_ARCHIVE);
     let upgraded = data.join(files::BRAIN_MADE).exists();
+    // Owner-only before anything reads it, as `db::open` makes it: one made read only since
+    // would refuse the fold.
+    tighten_private_file(&brain_db)
+        .with_context(|| format!("making {} owner-only", brain_db.display()))?;
     let folded = folded(&brain_db)?;
     let new = folded.is_none();
     let folded = folded.unwrap_or_default();
@@ -261,6 +266,9 @@ fn fold(
             }
         } else {
             take(&tx, &schema(i), l, false)?;
+            if l.file == files::ACTIVITY {
+                activity::backfill(&tx)?;
+            }
             tx.execute(
                 "INSERT OR REPLACE INTO meta(key, value) VALUES (?1, ?2)",
                 [&read, holds],
@@ -312,9 +320,8 @@ fn fold(
         sessions::owe_mirror(data);
     }
     // Waited on briefly, since `brain.db` is held: one skipped is covered by the note above.
-    if let Ok(cache) = db::open_current(
+    if let Ok(cache) = db::open_there(
         &cache,
-        sessions::CACHE_SESSIONS_MIGRATIONS,
         Durability::Normal,
         std::time::Duration::from_millis(100),
     ) {

@@ -1,5 +1,6 @@
 use std::fs;
 
+use brain_index::db::PlainTarget;
 use brain_index::{Index, db};
 
 use super::migrations::at_gate;
@@ -106,6 +107,37 @@ fn a_database_that_turns_writable_is_opened_writable() {
         [],
     )
     .unwrap();
+}
+
+/// A scrub waits for a database that is read only for a moment, as `open_copy` does.
+#[cfg(unix)]
+#[test]
+fn a_scrub_waits_for_a_database_that_turns_writable() {
+    let f = Fixture::new();
+    let Some(db) = with_mode(&f, 0o400) else {
+        return;
+    };
+    let opened = once_writable(&db, || db::open_plain_for_scrub(&db)).unwrap();
+    let PlainTarget::Open(copy) = opened else {
+        panic!("not opened");
+    };
+    copy.execute(
+        "UPDATE meta SET value = value WHERE key = 'schema_version'",
+        [],
+    )
+    .unwrap();
+}
+
+/// One that stays read only is still handed to the scrub, which may have nothing to take.
+#[cfg(unix)]
+#[test]
+fn a_scrub_is_handed_a_database_that_stays_read_only() {
+    let f = Fixture::new();
+    let Some(db) = with_mode(&f, 0o400) else {
+        return;
+    };
+    let opened = db::open_plain_for_scrub(&db).unwrap();
+    assert!(matches!(opened, PlainTarget::Open(_)));
 }
 
 /// SQLite refuses the `ATTACH` itself when there is a journal to roll back in a database it
@@ -246,7 +278,7 @@ fn racing_openers_share_one_migrated_index() {
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(v, "4");
+    assert_eq!(v, "5");
 }
 
 /// A changed note waits for a vector of its new text; the old text's vector is kept, so changing

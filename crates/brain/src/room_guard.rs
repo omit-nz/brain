@@ -1,40 +1,51 @@
 //! The rooms that must not see a client's name, and the lists that say which names those are:
-//! `rooms-guard.toml` beside the config. It is a file of its own because a release that does not
+//! `rooms-guard.toml` beside the config, and the sources of `names.toml` when that is there too.
+//! It is a file of its own because a release that does not
 //! know a key of `config.toml` drops it when it saves one, which would switch the guard off.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::ErrorKind;
-use std::path::{Component, Path, PathBuf};
-use std::sync::LazyLock;
+use std::path::{Path, PathBuf};
 
-use anyhow::{Context, bail};
-use brain_platform::fs::entries_but_files;
-use regex::{Regex, RegexBuilder};
+use anyhow::{anyhow, bail};
+use brain_names::{Listed, SOURCES_FILE, Said, Source, UNREAD, Wanted, error_line, expand, load};
 use serde::Deserialize;
-use unicode_normalization::UnicodeNormalization;
 
-use crate::room::{UNSEEN, check_room};
+use crate::room::check_room;
 
 pub(crate) const FILE: &str = "rooms-guard.toml";
-
-/// What may stand between the parts of a name, any number of times.
-const SEPARATOR: &str = r"[\s_\p{Pd}\p{Cc}\x{2212}./+'\x{2019}]";
-/// What may stand against either end of one: nothing that carries a word on.
-const EDGE: &str = r"[^\p{L}\p{N}\p{M}]";
-/// Room for a compiled list of some thousands of names.
-const PATTERN_BYTES: usize = 1 << 28;
-
-static SEPARATORS: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(&format!("{SEPARATOR}+")).expect("a fixed pattern"));
+const EMPTY: &str =
+    "guarded and names_lists each need an entry, or names.toml in place of names_lists";
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Rules {
     guarded: Vec<String>,
+    #[serde(default)]
     names_lists: Vec<PathBuf>,
+    /// Where `names.toml` is looked for, at each guarded post.
+    #[serde(skip)]
+    config: PathBuf,
 }
 
 impl Rules {
+    fn has_sources(&self) -> bool {
+        // Of the link itself, so a dangling one is a file that cannot be read, not no file.
+        !fs::symlink_metadata(self.config.join(SOURCES_FILE))
+            .is_err_and(|e| e.kind() == ErrorKind::NotFound)
+    }
+
+    /// The sources of `names.toml`, or why they cannot be told. Called only where the file was
+    /// seen, so one gone since is an error, never no source.
+    fn sources(&self) -> anyhow::Result<Vec<Source>> {
+        load(&Wanted {
+            config: Some(&self.config),
+            lists: &[],
+            rev: None,
+        })
+    }
+
     fn guards(&self, room: &str) -> bool {
         self.guarded.iter().any(|g| match g.strip_suffix('*') {
             Some(start) => room.starts_with(start),
@@ -72,28 +83,20 @@ impl Guard {
         let Ok(text) = fs::read_to_string(&path) else {
             return broken("it cannot be read");
         };
-        // The parser's own words quote the file, so only the line is passed on. A missing key is
-        // the whole file's fault and has no line.
-        let rules = match toml::from_str::<Rules>(&text) {
+        let mut rules = match toml::from_str::<Rules>(&text) {
             Ok(rules) => rules,
             Err(e) => {
-                let at = e
-                    .span()
-                    .filter(|_| !e.message().starts_with("missing field"));
-                let at = at.map_or(String::new(), |s| {
-                    format!(
-                        "line {} is not read: ",
-                        1 + text[..s.start].matches('\n').count()
-                    )
-                });
+                let at = error_line(&text, &e)
+                    .map_or(String::new(), |line| format!("line {line} is not read: "));
                 return broken(&format!(
                     "{at}it holds guarded and names_lists, each a list, and nothing else, and a \
                      Windows path goes in single quotes"
                 ));
             }
         };
-        if rules.guarded.is_empty() || rules.names_lists.is_empty() {
-            return broken("guarded and names_lists each need an entry");
+        rules.config = config_dir.to_path_buf();
+        if rules.guarded.is_empty() || (rules.names_lists.is_empty() && !rules.has_sources()) {
+            return broken(EMPTY);
         }
         let is_pattern = |g: &String| {
             let start = g.strip_suffix('*').unwrap_or(g);
@@ -105,27 +108,52 @@ impl Guard {
         Guard(State::Rules(rules.into()))
     }
 
-    /// What `brain status` says of the guard: which rooms it holds, each list it cannot use, by
-    /// its full path, or why it holds every room. Nothing without a guard file.
+    /// What `brain status` says of the guard: which rooms it holds, each list it cannot use, as
+    /// the guard file writes it, or why it holds every room. Nothing without a guard file.
     pub fn status(&self) -> Vec<String> {
         let rules = match &self.0 {
             State::Open => return Vec::new(),
             State::Broken(why) => return vec![format!("brain posts in no room: {why}")],
             State::Rules(rules) => rules,
         };
+        // Looked for once, so it cannot be there for one question and gone for the next.
+        let there = rules.has_sources();
+        if rules.names_lists.is_empty() && !there {
+            return vec![format!(
+                "brain posts in no room: {FILE} cannot be used: {EMPTY}"
+            )];
+        }
         let mut lines = vec![format!(
             "brain refuses listed names in: {}",
             rules.guarded.join(", ")
         )];
         for pattern in &rules.names_lists {
-            match lists(pattern) {
+            match expand(pattern) {
                 Err(e) => lines.push(e.to_string()),
-                Ok(found) => lines.extend(found.iter().filter_map(|list| {
-                    let why = names(list).err()?;
-                    Some(format!("no post goes into them: {} {why}", list.display()))
-                })),
+                Ok(found) => {
+                    let whys: BTreeSet<&str> =
+                        found.iter().filter_map(|list| listed(list).err()).collect();
+                    lines.extend(
+                        whys.iter().map(|why| {
+                            format!("no post goes into them: {} {why}", pattern.display())
+                        }),
+                    );
+                }
             }
         }
+        let unusable: Vec<String> = match there.then(|| rules.sources()) {
+            None => Vec::new(),
+            Some(Err(e)) => vec![e.to_string()],
+            Some(Ok(sources)) => sources
+                .iter()
+                .filter_map(|s| Some(format!("{} {}", s.shown, s.names.as_ref().err()?)))
+                .collect(),
+        };
+        lines.extend(
+            unusable
+                .iter()
+                .map(|why| format!("no post goes into them: {why}")),
+        );
         lines
             .iter()
             .map(|l| l.replace(char::is_control, " "))
@@ -140,181 +168,66 @@ impl Guard {
         let rules = match &self.0 {
             State::Open => return Ok(()),
             State::Broken(why) => bail!("refused: {why}"),
-            State::Rules(rules) if !rules.guards(room) => return Ok(()),
             State::Rules(rules) => rules,
         };
-        let said: Vec<String> = said.iter().flat_map(|s| seen(s)).collect();
+        // Looked for once, so it cannot be there for one question and gone for the next.
+        let there = rules.has_sources();
+        if rules.names_lists.is_empty() && !there {
+            bail!("refused: {FILE} cannot be used: {EMPTY}");
+        }
+        if !rules.guards(room) {
+            return Ok(());
+        }
+        let said = Said::new(said).map_err(|why| anyhow!("refused: {why}"))?;
         for pattern in &rules.names_lists {
             let shown = pattern.display();
-            for list in lists(pattern)? {
-                let names = match names(&list) {
+            for list in expand(pattern)? {
+                let names = match listed(&list) {
                     Ok(names) => names,
                     Err(why) => {
                         bail!("refused: a list of {shown} {why}")
                     }
                 };
-                if said.iter().any(|s| names.is_match(s)) {
+                if names.is_in(&said) {
                     bail!("refused: names a client in {shown}");
                 }
+            }
+        }
+        if !there {
+            return Ok(());
+        }
+        for source in rules.sources().map_err(|e| anyhow!("refused: {e}"))? {
+            let shown = source.shown;
+            match source.names {
+                Err(why) => bail!("refused: {shown} {why}"),
+                Ok(names) if said.holds(&names) => bail!("refused: names a client in {shown}"),
+                Ok(_) => {}
             }
         }
         Ok(())
     }
 }
 
-/// The pattern of the list at `list`, or why it has none.
-fn names(list: &Path) -> Result<Regex, &'static str> {
-    const UNREAD: &str = "is missing, empty or unreadable";
-    matcher(&fs::read_to_string(list).map_err(|_| UNREAD)?)
-}
-
-/// `text` as a reader sees it, without what does not show, in both normal forms: the composed
-/// one, and the one that also turns look-alike letters into plain ones. Neither is enough alone,
-/// since a sign such as a trade mark turns into letters that run on from the name.
-fn seen(text: &str) -> [String; 2] {
-    let shown = UNSEEN.replace_all(text, "");
-    [shown.nfc().collect(), shown.nfkc().collect()]
-}
-
-/// The files `pattern` names: itself, or with a `*` part, one for each entry there that is not a
-/// plain file, a link included.
-fn lists(pattern: &Path) -> anyhow::Result<Vec<PathBuf>> {
-    let shown = pattern.display();
-    anyhow::ensure!(
-        pattern.is_absolute(),
-        "refused: {shown} is not a full path, so no name is known"
-    );
-    let parts: Vec<Component> = pattern.components().collect();
-    let Some(star) = parts.iter().position(|p| p.as_os_str() == "*") else {
-        return Ok(vec![pattern.to_path_buf()]);
-    };
-    let before: PathBuf = parts[..star].iter().collect();
-    let after: PathBuf = parts[star + 1..].iter().collect();
-    let mut found = entries_but_files(&before)
-        .with_context(|| format!("refused: {shown} cannot be listed, so no name is known"))?;
-    anyhow::ensure!(
-        !found.is_empty(),
-        "refused: {shown} matches no folder, so no name is known"
-    );
-    found.sort();
-    Ok(found.into_iter().map(|at| at.join(&after)).collect())
-}
-
-/// One name as a pattern, its parts joined by any separators or by nothing. A name of two single
-/// letters needs one between them, or "I.T." would be the word "it". None for a line of
-/// separators alone.
-fn pattern_of(line: &str) -> Option<String> {
-    let parts: Vec<&str> = SEPARATORS.split(line).filter(|p| !p.is_empty()).collect();
-    let initials = parts.len() == 2 && parts.iter().all(|p| p.chars().count() == 1);
-    let join = format!("{SEPARATOR}{}", if initials { "+" } else { "*" });
-    let parts: Vec<String> = parts.iter().map(|p| regex::escape(p)).collect();
-    (!parts.is_empty()).then(|| parts.join(&join))
-}
-
-/// Every name of one list as one pattern. A name matches as a whole word in any case.
-fn matcher(list: &str) -> Result<Regex, &'static str> {
-    let mut names: Vec<String> = list
-        .lines()
-        .flat_map(seen)
-        .filter_map(|line| pattern_of(&line))
-        .collect();
-    names.sort();
-    names.dedup();
-    if names.is_empty() {
-        return Err("is missing, empty or unreadable");
-    }
-    RegexBuilder::new(&format!(
-        r"(?i)(?:\A|{EDGE})(?:{})(?:\z|{EDGE})",
-        names.join("|")
-    ))
-    .size_limit(PATTERN_BYTES)
-    .build()
-    .map_err(|_| "holds more names than brain can match")
+/// The names of the list at `list`, or why it has none.
+fn listed(list: &Path) -> Result<Listed, &'static str> {
+    Listed::from_list(&fs::read_to_string(list).map_err(|_| UNREAD)?)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[derive(Deserialize)]
-    struct Fixture {
-        names: Vec<String>,
-        #[serde(rename = "match")]
-        hit: Vec<String>,
-        miss: Vec<String>,
-    }
-
-    fn hits(list: &str, text: &str) -> bool {
-        let names = matcher(list).unwrap();
-        seen(text).iter().any(|s| names.is_match(s))
-    }
-
+    /// The file can go between the load and a later look, which no command can be made to do.
     #[test]
-    fn the_matcher_gives_the_fixtures_answers() {
-        let f: Fixture =
-            serde_json::from_str(include_str!("../tests/fixtures/client-names.json")).unwrap();
-        let list = f.names.join("\r\n");
-        for text in &f.hit {
-            assert!(hits(&list, text), "should match {text:?}");
+    fn a_names_toml_gone_after_load_refuses() {
+        let guard = Guard(State::Rules(std::sync::Arc::new(Rules {
+            guarded: vec!["bot-inbox".into()],
+            names_lists: Vec::new(),
+            config: PathBuf::from("no-such-folder"),
+        })));
+        for room in ["bot-inbox", "squads"] {
+            assert!(guard.check(room, &["a job"]).is_err(), "{room}");
         }
-        for text in &f.miss {
-            assert!(!hits(&list, text), "should not match {text:?}");
-        }
-    }
-
-    #[test]
-    fn the_matcher_reads_past_what_the_eye_does() {
-        let list = "acme widgets\n---\n";
-        for text in [
-            "ac\u{200b}me widgets",
-            "acme\u{2011}widgets",
-            "acme\u{2013}widgets",
-            "acme\u{2212}widgets",
-            "acme\u{1}widgets",
-            "acme\nwidgets",
-        ] {
-            assert!(hits(list, text), "should match {text:?}");
-        }
-        for text in [
-            "acme.widgets",
-            "acme/widgets",
-            "\u{ff21}\u{ff43}\u{ff4d}\u{ff45} widgets",
-        ] {
-            assert!(hits(list, text), "should match {text:?}");
-        }
-        assert!(hits("acme widgets", "acme+widgets"));
-        // A sign that turns into letters in one normal form does not carry the name's word on.
-        for text in [
-            "Zorblat\u{2122} order",
-            "Zorblat\u{2120}",
-            "\u{b4}Zorblat\u{b4}",
-            "\u{a8}zorblat",
-        ] {
-            assert!(hits("Zorblat", text), "should match {text:?}");
-        }
-        // Single letters are one name only with something between them, or "I.T." is "it".
-        assert!(hits("I.T.", "ask I.T today"));
-        assert!(!hits("I.T.", "leave it there"));
-        assert!(hits("J.S. Holdings", "for JS Holdings"));
-        assert!(hits("I.B.M.", "IBM rang"));
-        assert!(hits("Acme Co.", "for acme co today"));
-        assert!(hits("O'Brien", "O\u{2019}Brien rang"));
-        assert!(hits("O'Brien", "obrien.md"));
-        // A vowel sign belongs to its word, so the name is not whole inside a longer one.
-        assert!(!hits(
-            "\u{0930}\u{093e}\u{092e}",
-            "\u{0930}\u{093e}\u{092e}\u{0940}"
-        ));
-        // A line of punctuation alone is no name.
-        assert!(!hits(list, "a rule\n---\nand more"));
-        assert!(matcher("---\n \n").is_err());
-    }
-
-    #[test]
-    fn a_long_list_is_still_matched() {
-        let list: String = (0..3000)
-            .map(|n| format!("alpha{n} beta{n} gamma{n} delta{n}\n"))
-            .collect();
-        assert!(hits(&list, "alpha2999 beta2999 gamma2999 delta2999"));
+        assert!(guard.status()[0].contains("brain posts in no room"));
     }
 }
