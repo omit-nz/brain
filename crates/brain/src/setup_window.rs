@@ -11,14 +11,13 @@
 
 use std::ffi::OsStr;
 use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use brain_platform::dialog::{self, Answer, Ask};
 use brain_platform::dirs::Dirs;
-use brain_platform::fs::{Lock, Privacy, write_atomic};
+use brain_platform::fs::{Lock, Privacy, say_to_test, write_atomic};
 
 use crate::config::Config;
 
@@ -59,14 +58,8 @@ const FAILED: &str = "failed\n";
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// Tells a test how far a window process is, on the pipe it names.
-fn say_to_test(what: &str) {
-    if cfg!(debug_assertions)
-        && let Some(pipe) = std::env::var_os("BRAIN_TEST_WINDOW_SAYS")
-        // Opened both ways, so a test that has gone holds nothing up.
-        && let Ok(mut pipe) = std::fs::File::options().read(true).write(true).open(pipe)
-    {
-        let _ = writeln!(pipe, "{what}");
-    }
+fn say(what: &str) {
+    say_to_test("BRAIN_TEST_WINDOW_SAYS", what);
 }
 
 /// Says a window process has ended: declared first, so it is said once the lock is let go.
@@ -74,7 +67,7 @@ struct Ended;
 
 impl Drop for Ended {
     fn drop(&mut self) {
-        say_to_test("ended");
+        say("ended");
     }
 }
 
@@ -360,7 +353,7 @@ fn brain(args: &[&str]) -> Command {
 fn settled() -> serde_json::Value {
     let wait =
         crate::daemon::test_ms("BRAIN_TEST_SETUP_WAIT_MS").unwrap_or(Duration::from_secs(30));
-    say_to_test("settling");
+    say("settling");
     let until = Instant::now() + wait;
     loop {
         let read = brain(&["status", "--json"]).output().ok();

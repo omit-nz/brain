@@ -505,6 +505,17 @@ pub fn wait_at_gate(var: &str) {
     }
 }
 
+/// Tells a test how far a process is, on the pipe `var` names. A release build says nothing.
+pub fn say_to_test(var: &str, what: &str) {
+    if cfg!(debug_assertions)
+        && let Some(pipe) = std::env::var_os(var)
+        // Opened both ways, so a test that has gone holds nothing up.
+        && let Ok(mut pipe) = fs::File::options().read(true).write(true).open(pipe)
+    {
+        let _ = io::Write::write_fmt(&mut pipe, format_args!("{what}\n"));
+    }
+}
+
 /// A release build has no gates: the test seam compiles, and holds nothing.
 #[cfg(not(debug_assertions))]
 #[must_use]
