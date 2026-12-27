@@ -179,7 +179,13 @@ impl Running {
             return None;
         };
         (self.again, self.failed) = (Some(now + AGAIN), true);
-        let said = format!("sync did not start: {e:#}");
+        // Threads that run go on with what they were started with.
+        let what = if self.held.is_some() {
+            "restart"
+        } else {
+            "start"
+        };
+        let said = format!("sync did not {what}: {e:#}");
         if self.said.as_ref() == Some(&said) {
             return None;
         }
@@ -559,6 +565,18 @@ mod tests {
         looks(&mut running, at(3), now + AGAIN, || Ok(None));
         // It went through, so a write is looked at at once again.
         looks(&mut running, at(4), now + AGAIN, || Ok(None));
+    }
+
+    #[test]
+    fn a_read_that_fails_over_running_threads_is_said_as_no_restart() {
+        let first = under();
+        let mut running = running(first.threads);
+        let said = looks(&mut running, at(1), Instant::now(), || {
+            Err(anyhow!("no ticket"))
+        });
+        assert_eq!(said.as_deref(), Some("sync did not restart: no ticket"));
+        assert_eq!(held_stamp(&running), Some([1; 32]));
+        drop(first.release);
     }
 
     #[test]
