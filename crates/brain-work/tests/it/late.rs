@@ -2,7 +2,7 @@
 //! made up.
 
 use brain_index::records::Writer;
-use brain_work::late::{LateNode, Owed, look, owed, still};
+use brain_work::late::{LateNode, Owed, Ring, look, owed, still};
 use brain_work::verbs::{self, Claim};
 use brain_work::{Names, Work, set_late_posted};
 use tempfile::TempDir;
@@ -74,7 +74,7 @@ impl Graph {
     }
 
     fn owed(&mut self, room: &str, at: i64) -> Vec<LatePost> {
-        assert_eq!(look(&mut self.work, room, &[], at).unwrap(), []);
+        assert_eq!(look(&mut self.work, room, None, &[], at).unwrap(), []);
         self.unposted(at)
     }
 
@@ -261,7 +261,7 @@ fn an_owner_listed_since_is_left_out_and_the_others_are_told() {
     let left = g.unposted(DUE);
     assert_eq!(left[0].nodes.len(), 1);
     assert_eq!(left[0].nodes[0].node, other);
-    let refused = look(&mut g.work, ROOM, &[], DUE).unwrap();
+    let refused = look(&mut g.work, ROOM, None, &[], DUE).unwrap();
     assert_eq!(refused, [(listed, "refused: names a client".to_string())]);
     assert_eq!(g.unposted(DUE), left);
 }
@@ -271,7 +271,7 @@ fn a_listed_room_is_not_written() {
     let mut g = graph();
     g.add("sam", Some(TARGET), None);
     g.work = Work::open_in(g.data.path(), Box::new(List)).unwrap();
-    let why = look(&mut g.work, "Zorblat", &[], DUE).unwrap_err();
+    let why = look(&mut g.work, "Zorblat", None, &[], DUE).unwrap_err();
     assert_eq!(why.to_string(), "refused: names a client");
     let sql = "SELECT count(*) FROM work_late_posts";
     let rows: i64 = g.work.conn().query_row(sql, [], |r| r.get(0)).unwrap();
@@ -310,6 +310,7 @@ fn a_post_that_may_be_made_already_is_left_as_it_is() {
     look(
         &mut g.work,
         ROOM,
+        None,
         std::slice::from_ref(&first.owed.id),
         DUE + 1,
     )
@@ -319,4 +320,199 @@ fn a_post_that_may_be_made_already_is_left_as_it_is() {
     assert_eq!(owed[0], first);
     assert_eq!(owed[1].nodes.len(), 1);
     assert_eq!(owed[1].nodes[0].node, two);
+}
+
+const HOUR: i64 = 3_600_000;
+
+/// Every room is open but `lane-sam-gone` and one that is no room name.
+fn open(room: &str) -> bool {
+    room.is_ascii() && room != "lane-sam-gone"
+}
+
+const RING: Ring = Ring {
+    shape: "lane-{owner}",
+    open: &open,
+};
+
+/// Looks, and posts all that is owed: of each post, its room and its nodes.
+fn told(g: &mut Graph, named: &str, ring: Option<&Ring>, at: i64) -> Vec<(String, Vec<String>)> {
+    assert_eq!(look(&mut g.work, named, ring, &[], at).unwrap(), []);
+    let mut posts = Vec::new();
+    for post in g.unposted(at) {
+        set_late_posted(&g.work, &post.owed.id, at).unwrap();
+        let nodes = post.nodes.into_iter().map(|n| n.node).collect();
+        posts.push((post.owed.room, nodes));
+    }
+    posts.sort();
+    posts
+}
+
+fn rung(g: &mut Graph, at: i64) -> Vec<(String, Vec<String>)> {
+    told(g, ROOM, Some(&RING), at)
+}
+
+fn post(room: &str, nodes: &[&String]) -> (String, Vec<String>) {
+    (
+        room.to_string(),
+        nodes.iter().map(|n| n.to_string()).collect(),
+    )
+}
+
+#[test]
+fn the_owner_is_rung_first_and_the_named_room_an_hour_later_if_still_late() {
+    let mut g = graph();
+    let one = g.add("Sam Baker", Some(TARGET), None);
+    let two = g.add("noor", Some(TARGET), None);
+    let three = g.add("noor", Some(TARGET + 1), None);
+    let at = TARGET + 2;
+    assert_eq!(
+        rung(&mut g, at),
+        [
+            post("lane-noor", &[&two, &three]),
+            post("lane-sam-baker", &[&one]),
+        ]
+    );
+    assert_eq!(rung(&mut g, at + HOUR - 1), []);
+    g.drop_it(&two);
+    g.move_to(&three, DUE);
+    assert_eq!(rung(&mut g, at + HOUR), [post(ROOM, &[&one])]);
+    assert_eq!(rung(&mut g, at + 3 * HOUR), []);
+}
+
+#[test]
+fn an_owner_with_no_room_is_told_of_in_the_named_one_at_once() {
+    let mut g = graph();
+    let gone = g.add("sam gone", Some(TARGET), None);
+    let odd = g.add("Zoë", Some(TARGET + 1), None);
+    let none = g.add(" ", Some(TARGET + 2), None);
+    assert_eq!(rung(&mut g, DUE), [post(ROOM, &[&gone, &odd, &none])]);
+    assert_eq!(rung(&mut g, DUE + HOUR), []);
+}
+
+#[test]
+fn a_post_still_owed_to_the_named_room_does_not_ring_the_owner_again() {
+    let mut g = graph();
+    let one = g.add("sam", Some(TARGET), None);
+    assert_eq!(rung(&mut g, TARGET + 1), [post("lane-sam", &[&one])]);
+    let ring = Ring {
+        shape: "lane-{owner}",
+        open: &|_| true,
+    };
+    // Owed to the named room and never made, while something else turns late.
+    look(&mut g.work, ROOM, Some(&ring), &[], TARGET + 1 + HOUR).unwrap();
+    let none = g.add(" ", Some(TARGET + 1), None);
+    assert_eq!(
+        rung(&mut g, TARGET + 2 + HOUR),
+        [post(ROOM, &[&one, &none])]
+    );
+}
+
+#[test]
+fn an_owner_rung_is_followed_up_when_the_shape_is_changed_or_taken_out() {
+    let other = Ring {
+        shape: "desk-{owner}",
+        open: &open,
+    };
+    for ring in [None, Some(&other)] {
+        let mut g = graph();
+        let one = g.add("sam", Some(TARGET), None);
+        assert_eq!(rung(&mut g, TARGET + 1), [post("lane-sam", &[&one])]);
+        assert_eq!(
+            told(&mut g, ROOM, ring, TARGET + 1 + HOUR),
+            [post(ROOM, &[&one])]
+        );
+    }
+}
+
+#[test]
+fn what_the_named_room_was_told_is_not_told_again_in_a_room_shaped_like_an_owners() {
+    let mut g = graph();
+    g.add(" ", Some(TARGET), None);
+    assert_eq!(
+        told(&mut g, "lane-chiefs", Some(&RING), TARGET + 1).len(),
+        1
+    );
+    assert_eq!(told(&mut g, "bakery", Some(&RING), TARGET + 1 + HOUR), []);
+}
+
+#[test]
+fn a_post_owed_to_a_room_since_removed_goes_to_the_named_one() {
+    let mut g = graph();
+    let one = g.add("sam", Some(TARGET), None);
+    look(&mut g.work, ROOM, Some(&RING), &[], TARGET + 1).unwrap();
+    let gone = Ring {
+        shape: "lane-{owner}",
+        open: &|_| false,
+    };
+    assert_eq!(
+        told(&mut g, ROOM, Some(&gone), TARGET + 2),
+        [post(ROOM, &[&one])]
+    );
+}
+
+#[test]
+fn an_owner_listed_after_being_rung_is_said_to_be_left_out() {
+    let mut g = graph();
+    let listed = g.add("Zorblat", Some(TARGET), None);
+    assert_eq!(rung(&mut g, TARGET + 1).len(), 1);
+    g.work = Work::open_in(g.data.path(), Box::new(List)).unwrap();
+    let refused = look(&mut g.work, ROOM, Some(&RING), &[], TARGET + 1 + HOUR).unwrap();
+    assert_eq!(refused, [(listed, "refused: names a client".to_string())]);
+}
+
+#[test]
+fn an_owners_room_with_a_listed_name_is_not_written() {
+    let mut g = graph();
+    let one = g.add("sam", Some(TARGET), None);
+    g.work = Work::open_in(g.data.path(), Box::new(List)).unwrap();
+    let listed = Ring {
+        shape: "Zorblat-{owner}",
+        open: &open,
+    };
+    assert_eq!(
+        told(&mut g, ROOM, Some(&listed), TARGET + 1),
+        [post(ROOM, &[&one])]
+    );
+}
+
+#[test]
+fn a_post_owed_to_an_owner_stays_theirs_until_the_node_is_anothers() {
+    let mut g = graph();
+    let one = g.add("sam", Some(TARGET), None);
+    look(&mut g.work, ROOM, Some(&RING), &[], TARGET + 1).unwrap();
+    let first = owed(&g.work).unwrap();
+    // Something else turns late: the owner's post is left as it is.
+    g.add(" ", Some(TARGET + 1), None);
+    look(&mut g.work, ROOM, Some(&RING), &[], TARGET + 2).unwrap();
+    assert!(owed(&g.work).unwrap().contains(&first[0]));
+    let v = g.version(&one);
+    let claim = Claim {
+        owner: Some("noor"),
+        ..Claim::default()
+    };
+    verbs::lock(&mut g.work, me(), NOW, &one, v, claim).unwrap();
+    look(&mut g.work, ROOM, Some(&RING), &[], TARGET + 3).unwrap();
+    let rooms: Vec<String> = owed(&g.work).unwrap().into_iter().map(|o| o.room).collect();
+    assert_eq!(rooms, [ROOM]);
+}
+
+#[test]
+fn the_owners_hour_counts_from_when_they_were_told() {
+    let mut g = graph();
+    let one = g.add("sam", Some(TARGET), None);
+    look(&mut g.work, ROOM, Some(&RING), &[], TARGET + 1).unwrap();
+    let made = TARGET + HOUR;
+    set_late_posted(&g.work, &owed(&g.work).unwrap()[0].id, made).unwrap();
+    assert_eq!(rung(&mut g, made + HOUR - 1), []);
+    assert_eq!(rung(&mut g, made + HOUR), [post(ROOM, &[&one])]);
+}
+
+#[test]
+fn an_owners_post_never_made_is_forgotten_as_the_named_room_takes_it_over() {
+    let mut g = graph();
+    g.add("sam", Some(TARGET), None);
+    look(&mut g.work, ROOM, Some(&RING), &[], TARGET + 1).unwrap();
+    look(&mut g.work, ROOM, Some(&RING), &[], TARGET + 1 + HOUR).unwrap();
+    let rooms: Vec<String> = owed(&g.work).unwrap().into_iter().map(|o| o.room).collect();
+    assert_eq!(rooms, [ROOM]);
 }
