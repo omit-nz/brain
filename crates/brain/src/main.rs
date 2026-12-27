@@ -25,12 +25,14 @@ mod mcp;
 mod meetings;
 mod memory_trim;
 mod misses;
+mod money_cmd;
 mod offer;
 mod open;
 mod people;
 mod plugin;
 mod post_write;
 mod push;
+mod remote;
 mod room;
 mod room_guard;
 mod room_watch;
@@ -38,6 +40,7 @@ mod runtime;
 mod scheduled;
 mod sessions;
 mod setup;
+mod setup_window;
 mod share;
 mod slips;
 #[cfg(feature = "team-sync")]
@@ -54,6 +57,9 @@ mod sync_http;
 mod sync_verify;
 mod tutorial;
 mod usage;
+mod wake;
+mod work_cmd;
+mod zernio;
 
 use std::process::ExitCode;
 

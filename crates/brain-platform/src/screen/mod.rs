@@ -4,6 +4,8 @@
 mod catalogue;
 #[cfg(target_os = "linux")]
 pub mod linux;
+#[cfg(target_os = "macos")]
+pub mod mac;
 mod probe;
 #[cfg(windows)]
 mod windows;
