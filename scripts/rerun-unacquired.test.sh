@@ -330,6 +330,9 @@ rm "$work/all.77.page2"
 : >"$work/all.77.cut"
 reruns "a history whose next page cannot be read" none 1
 rm "$work/all.77" "$work/all.77.cut"
+echo '{"message":"x"}' >"$work/all.77"
+reruns "a history that is no job list" none 1
+rm "$work/all.77"
 listed "$(ci_run 77)"
 
 jobs 77 1
