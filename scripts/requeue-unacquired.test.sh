@@ -24,7 +24,7 @@ if [ "$1" = run ]; then
   echo "$3" >>"$here/cancelled"
   exit
 fi
-path='' filter='' query='' asked='' paged=''
+path='' filter='' query='' asked='' paged='' slurp=''
 shift
 while [ $# -gt 0 ]; do
   case $1 in
@@ -32,10 +32,13 @@ while [ $# -gt 0 ]; do
     -f | -F) case $2 in query=*) query=$2 ;; *) asked="$asked $2" ;; esac; shift ;;
     -R) shift ;;
     --paginate) paged=1 ;;
+    --slurp) slurp=1 ;;
     *) path=$1 ;;
   esac
   shift
 done
+# As gh does: it takes no filter beside --slurp, and --slurp only with --paginate.
+[ -z "$slurp" ] || { [ -z "$filter" ] && [ -n "$paged" ]; } || exit 1
 case $path in
   user) reply=$here/user.json ;;
   graphql)
@@ -60,8 +63,13 @@ case $path in
   */annotations*) id=${path%/annotations}; reply=$here/said.${id##*/} ;;
   *) exit 1 ;;
 esac
-jq -r "$filter" "$reply" || exit
-case $paged$path in 1*filter=all*) [ ! -f "$here/page2.json" ] || jq -r "$filter" "$here/page2.json" ;; esac
+pages=$reply
+case $paged$path in 1*filter=all*) [ ! -f "$here/page2.json" ] || pages="$reply $here/page2.json" ;; esac
+# A filter is asked of each page alone, and --slurp gives one list of the pages.
+# shellcheck disable=SC2086  # one word a page
+if [ -n "$slurp" ]; then jq -s . $pages; else jq -r "$filter" $pages; fi || exit
+# A page that cannot be read fails the call after the pages before it are printed.
+case $path in */jobs*) [ ! -f "$here/cut" ] ;; esac
 STUB
 chmod +x "$work/gh"
 
@@ -113,9 +121,13 @@ job() {
     10) echo '{"id":10,"name":"test","status":"in_progress","conclusion":null,"runner_name":null,"labels":["macos-15"]}' ;;
   esac
 }
+# jobs <[attempt:]job id>...: those beside one green and one skipped. The attempt is 1 where none is named.
 jobs() {
-  list='{"id":20,"name":"repo","status":"completed","conclusion":"success","runner_name":"r","labels":[]},{"id":21,"name":"meet","status":"completed","conclusion":"skipped","runner_name":null,"labels":[]}'
-  for id in "$@"; do list="$list,$(job "$id")"; done
+  list='{"id":20,"run_attempt":1,"name":"repo","status":"completed","conclusion":"success","runner_name":"r","labels":[]},{"id":21,"run_attempt":1,"name":"meet","status":"completed","conclusion":"skipped","runner_name":null,"labels":[]}'
+  for j in "$@"; do
+    case $j in *:*) of=${j%:*} ;; *) of=1 ;; esac
+    list="$list,$(job "${j#*:}" | jq -c --argjson a "$of" '. + {run_attempt: $a}')"
+  done
   echo "{\"jobs\":[$list]}" >"$work/jobs.json"
 }
 
@@ -193,6 +205,18 @@ jobs 30 32 34 6
 check "both macOS tests lost their runners" back
 jobs 30 31
 check "a first macOS test that lost its runner, made good by the second" leave "no job lost a runner"
+jobs 1:30 2:31
+check "a first macOS test lost in one attempt is not made good by a second that passed in the next" back
+jobs 31
+mv "$work/jobs.json" "$work/page2.json"
+jobs 30
+check "a macOS loss made good on the next page of jobs" leave "no job lost a runner"
+rm "$work/page2.json"
+jobs 1
+: >"$work/cut"
+check "a job list whose next page cannot be read" leave "could not be judged"
+[ "$status" != 0 ] || { echo "FAIL: a job list cut short must exit non-zero"; failed=1; }
+rm "$work/cut"
 jobs 30 31 17 12
 check "a macOS loss made good beside a lost shard" back
 jobs 30 33 34
@@ -271,13 +295,29 @@ pr OPEN "$added" "$(removed head)" "$added" "$(removed head failed_checks later)
 mv "$work/pr.json" "$work/meanwhile.json"
 pr OPEN "$added" "$(removed head)"
 check "put back and dropped again while this one read the jobs" leave "#5: changed while it was judged"
+pr OPEN "$added" "$(removed head failed_checks group 86000)" "$added" "$(removed head)"
+jq '.data.repository.pullRequest.timelineItems.nodes[1].createdAt |= (fromdate - 1000 | todate)' "$work/pr.json" >"$work/meanwhile.json"
+check "a drop that turned a day old while this one read the jobs" back "#5: put back"
+
+# refused_as <name> <exit> <words>: the queue refuses it, and after.json is what it is by then.
+refused_as() {
+  mv "$work/pr.json" "$work/after.json"
+  pr OPEN "$added" "$(removed head)"
+  : >"$work/refuse"
+  run 5
+  case "$status $out" in "$2 "*"#5: $3"*) ;; *) echo "FAIL: $1: expected exit $2 and '$3', got exit $status, $out"; failed=1 ;; esac
+  rm "$work/refuse"
+}
+queued=true
 put_back
-mv "$work/pr.json" "$work/after.json"
-pr OPEN "$added" "$(removed head)"
-: >"$work/refuse"
-run 5
-case "$status $out" in "0 "*"#5: another call put it back first"*) ;; *) echo "FAIL: two calls at once: exit $status, $out"; failed=1 ;; esac
-rm "$work/refuse"
+queued=false
+refused_as "two calls at once" 0 "another call put it back first"
+pr CLOSED "$added" "$(removed head)"
+refused_as "closed just before it was put back" 1 "the queue refused it"
+pr OPEN "$added" "$(removed old)"
+refused_as "a new head just before it was put back" 1 "the queue refused it"
+pr OPEN "$added" "$(removed head)" "$added" "$(removed head failed_checks later)"
+refused_as "put back by another call and dropped again" 1 "the queue refused it"
 pr OPEN "$added" "$(removed old)" "$added" "$(removed head)"
 check "a drop of an earlier head does not count" back
 pr OPEN "$added" "$(removed head)"

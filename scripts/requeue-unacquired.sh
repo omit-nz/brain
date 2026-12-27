@@ -2,6 +2,7 @@
 # requeue-unacquired.sh <pr>...: puts a pull request back in the merge queue when a runner that
 # never came is all that threw it out, then cancels the runs of groups the queue has replaced. Run by
 # hand, under the login that queued it: the queue starts no checks for what a workflow's token queues.
+# It needs jq.
 #
 # Back only if every job of the dropped group that did not pass never got a runner, the head is the one
 # that was queued, the same login queued it, and this is the head's first or second drop for failed checks in
@@ -22,12 +23,13 @@ history='query=query($owner:String!,$name:String!,$number:Int!){repository(owner
   id state isInMergeQueue headRefOid timelineItems(last:50,itemTypes:[ADDED_TO_MERGE_QUEUE_EVENT,REMOVED_FROM_MERGE_QUEUE_EVENT]){nodes{__typename
   ... on AddedToMergeQueueEvent{enqueuer{login}}
   ... on RemovedFromMergeQueueEvent{createdAt reason beforeCommit{oid parents(first:3){nodes{oid}}}}}}}}}'
-# The last queue event must be a drop of the head as it is now. Its drops of the last 24 hours are counted.
+# The last queue event must be a drop of the head as it is now. Its drops of the last 24 hours are counted, and
+# the count comes first: it can change with the clock alone.
 # shellcheck disable=SC2016
 dropped='.data.repository.pullRequest | .headRefOid as $head | .timelineItems.nodes as $events
   | def of_head: .reason == "failed_checks" and any(.beforeCommit.parents.nodes[]?; .oid == $head);
   if .state == "OPEN" and (.isInMergeQueue | not) and ($events | length > 0) and ($events | last | of_head) then
-    "\(.id) \($head) \($events | last | .beforeCommit.oid) \([$events[] | select(of_head and (.createdAt | fromdate) > now - 86400)] | length) \([$events[] | select(.__typename == "AddedToMergeQueueEvent")] | last | .enqueuer.login // "nobody GitHub names")"
+    "\([$events[] | select(of_head and (.createdAt | fromdate) > now - 86400)] | length) \(.id) \($head) \($events | last | .beforeCommit.oid) \([$events[] | select(.__typename == "AddedToMergeQueueEvent")] | last | .enqueuer.login // "nobody GitHub names")"
   else empty end'
 # The two macOS tests by the names GitHub gives them: it adds the matrix's value once a job starts, and leaves it
 # out of one that was skipped, or cancelled before it was asked for.
@@ -50,16 +52,17 @@ unpassed="$names"'[.jobs[] | select(mac_second and .conclusion == "success") | .
 
 failed=0
 
-# look <pr>: its id, head, dropped group, drops in a day and who queued it, or nothing if it is not to go back.
+# look <pr> [filter]: its drops in a day, id, head, dropped group and who queued it, or nothing if it is not to
+# go back. With a filter, what that says of it.
 look() {
-  gh api graphql -f "$history" -f owner="${repo%/*}" -f name="${repo#*/}" -F number="$1" -q "$dropped"
+  gh api graphql -f "$history" -f owner="${repo%/*}" -f name="${repo#*/}" -F number="$1" -q "${2:-$dropped}"
 }
 
 judge() {
   pr=$1
   found=$(look "$pr")
   [ -n "$found" ] || { echo "#$pr: in the queue, or not dropped for failed checks at its present head: left alone"; return; }
-  read -r id head group drops by <<FOUND
+  read -r drops id head group by <<FOUND
 $found
 FOUND
   [ "$by" = "$me" ] || { echo "#$pr: queued by $by, not $me: left alone"; return; }
@@ -68,7 +71,10 @@ FOUND
   runs=$(gh api "repos/$repo/actions/runs?head_sha=$group&event=merge_group&per_page=100" -q '.workflow_runs[].id')
   lost=''
   for run in $runs; do
-    jobs=$(gh api --paginate "repos/$repo/actions/runs/$run/jobs?filter=all&per_page=100" -q "$unpassed")
+    # A -q asks each page alone, and an attempt's two macOS tests can be on two. gh takes no --slurp beside it.
+    # Not one pipe: sh would lose a gh that failed.
+    pages=$(gh api --paginate --slurp "repos/$repo/actions/runs/$run/jobs?filter=all&per_page=100")
+    jobs=$(printf '%s\n' "$pages" | jq -r "{jobs: [.[].jobs[]]} | $unpassed")
     lost="$lost $jobs"
   done
   # shellcheck disable=SC2086,SC2116  # one line, one space between words
@@ -86,14 +92,15 @@ FOUND
     esac
   done
 
-  # Another call may have put it back, and the queue dropped it again, while this one read the jobs.
+  # Another call may have put it back, and the queue dropped it again, while this one read the jobs. The count
+  # is not compared: a drop that turned a day old in between changes nothing, and a new drop has a new group.
   now=$(look "$pr")
-  [ "$now" = "$found" ] || { echo "#$pr: changed while it was judged: left alone"; return; }
+  [ "${now#* }" = "${found#* }" ] || { echo "#$pr: changed while it was judged: left alone"; return; }
   # shellcheck disable=SC2016
   if ! gh api graphql -f 'query=mutation($id:ID!,$oid:GitObjectID!){enqueuePullRequest(input:{pullRequestId:$id,expectedHeadOid:$oid}){mergeQueueEntry{position}}}' \
     -f id="$id" -f oid="$head" >/dev/null; then
-    now=$(look "$pr")
-    [ "$now" = "$found" ] || { echo "#$pr: another call put it back first"; return; }
+    queued=$(look "$pr" .data.repository.pullRequest.isInMergeQueue)
+    [ "$queued" != true ] || { echo "#$pr: another call put it back first"; return; }
     echo "#$pr: the queue refused it"
     return 1
   fi
