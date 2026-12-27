@@ -22,8 +22,8 @@ const SLACK: usize = 150;
 /// The calls on brain's own databases a turn with no pass may make, and as many again for each look
 /// at the followed memory. With `SLACK` it is 250.
 const PAGES: usize = 100;
-/// The most calls SQLite makes to try again for a lock another thread holds, and how many times it
-/// tries before its five seconds are over. That many tries in a turn are not counted.
+/// The most calls SQLite makes to try for a lock it is refused, and how many times it tries before
+/// its five seconds are over. That many refused tries in a turn are not counted.
 const RETRY: usize = 4;
 const RETRIES: usize = 60;
 /// What the loop is known to do for each thing there is: a pass, for each note and each folder of
@@ -53,13 +53,16 @@ struct Size {
 struct Turn {
     passes: usize,
     follows: usize,
-    /// The trimmer's turns, which come when a look at the followed memory does, on any thread.
+    /// The memory trimmer's turns on the loop's thread. `serve` takes one when a look at the followed
+    /// memory is due, wherever the look itself runs.
     trims: usize,
     /// Calls that name a file or a folder, and those on brain's own databases.
     files: usize,
     pages: usize,
-    /// The calls on the databases with no other counted call since, and the tries not counted.
+    /// The calls on the databases since the last sleep or other counted call, whether one of them
+    /// was refused a lock, and the tries not counted.
     trying: usize,
+    refused: bool,
     retries: usize,
     /// Whether the import lock is held, with the followed folder not opened under it yet.
     held: bool,
@@ -95,13 +98,14 @@ impl Turn {
         // What the daemon prints of a pass.
         self.passes += usize::from(line.starts_with("write(2<") && line.contains("\"pass "));
         let call = line.split('(').next().unwrap();
-        // SQLite sleeps before it tries again for a lock.
+        // SQLite sleeps before it tries again for a lock it was refused. A job that sleeps after
+        // calls that were not refused has them counted.
         if call == "clock_nanosleep" {
-            if self.trying > 0 && self.retries < RETRIES {
+            if self.refused && self.retries < RETRIES {
                 self.retries += 1;
                 self.pages -= self.trying.min(RETRY);
             }
-            self.trying = 0;
+            (self.trying, self.refused) = (0, false);
             return;
         }
         self.trims += usize::from(call == "openat" && line.contains("/memory-trim.lock\""));
@@ -133,9 +137,10 @@ impl Turn {
         if is_database(path) {
             self.pages += 1;
             self.trying += 1;
+            self.refused |= line.contains(" = -1 EAGAIN ");
         } else {
             self.files += 1;
-            self.trying = 0;
+            (self.trying, self.refused) = (0, false);
         }
         if call == "openat" && SAVED.iter().any(|name| path.ends_with(name)) {
             self.saved
@@ -474,19 +479,16 @@ fn no_turn_of_the_loop_grows_at_full_size() {
 }
 
 /// `watch` over turns put in order by hand, the daemon's lines ahead of them as on a slow computer.
-/// `reading` is the turn that read the new session, and `after` the one after a save's pass.
-fn judge(reading: Turn, after: Turn) {
+/// `reading` is the turn that read the new session, and `after` the two after the last save's pass.
+/// A look comes between the session's line and `reading`, so a check that takes the line as proof
+/// that `reading` was judged ends at that look.
+fn judge(reading: Turn, after: [Turn; 2]) {
     let (send, seen) = channel();
     let turn = |turn| send.send(Seen::Turn(turn)).unwrap();
     let say = |line: &str| send.send(Seen::Said(line.to_string())).unwrap();
     let pass = |name: &str| Turn {
         passes: 1,
         saved: vec![name.to_string()],
-        ..Turn::default()
-    };
-    let look = || Turn {
-        follows: 1,
-        trims: 1,
         ..Turn::default()
     };
     let size = Size {
@@ -508,13 +510,24 @@ fn judge(reading: Turn, after: Turn) {
             "pass 3: 1 added"
         });
         turn(pass(name));
-        turn(if first { look() } else { after.take().unwrap() });
+        if !first {
+            after.take().unwrap().into_iter().for_each(turn);
+        }
         turn(look());
     };
     watch(&mut d, save, || {
         say("sessions: read 1 session file");
+        turn(look());
         turn(reading);
     });
+}
+
+fn look() -> Turn {
+    Turn {
+        follows: 1,
+        trims: 1,
+        ..Turn::default()
+    }
 }
 
 fn grown() -> Turn {
@@ -526,19 +539,36 @@ fn grown() -> Turn {
 
 #[test]
 fn turns_within_the_bound_are_let_through() {
-    judge(Turn::default(), Turn::default());
+    judge(Turn::default(), <[Turn; 2]>::default());
 }
 
 #[test]
 #[should_panic(expected = "one turn of the daemon's loop made 151 calls on files")]
 fn the_turn_that_read_a_session_is_judged_when_its_line_came_first() {
-    judge(grown(), Turn::default());
+    judge(grown(), <[Turn; 2]>::default());
 }
 
 #[test]
 #[should_panic(expected = "one turn of the daemon's loop made 151 calls on files")]
 fn the_turn_after_a_saves_pass_is_judged() {
-    judge(Turn::default(), grown());
+    judge(Turn::default(), [grown(), Turn::default()]);
+}
+
+/// The turn after the pass is a look, which would end the check if it read no turn past it.
+#[test]
+#[should_panic(expected = "one turn of the daemon's loop made 151 calls on files")]
+fn a_look_right_after_a_saves_pass_does_not_end_the_check() {
+    judge(Turn::default(), [look(), grown()]);
+}
+
+#[test]
+#[should_panic(expected = "and 101 on brain's databases where 100 are allowed")]
+fn a_turn_over_on_database_pages_alone_is_judged() {
+    let grown = Turn {
+        pages: PAGES + 1,
+        ..Turn::default()
+    };
+    judge(grown, <[Turn; 2]>::default());
 }
 
 const CONFIG: &str = "close(9</b/config/config.toml>) = 0\n";
@@ -612,17 +642,29 @@ fn a_lock_sqlite_tries_again_for_is_not_counted() {
     let lock = |kind: &str, end: &str| {
         format!("fcntl(6</b/data/store.db-shm>, F_SETLK, {{l_type={kind}}}) = {end}\n")
     };
-    let refused = [
-        lock("F_RDLCK", "0"),
-        "fstat(5</b/data/store.db>, {}) = 0\n".to_string(),
-        lock("F_WRLCK", "-1 EAGAIN (Resource temporarily unavailable)"),
-        lock("F_UNLCK", "0"),
-        "clock_nanosleep(CLOCK_REALTIME, 0, {tv_sec=0, tv_nsec=1000000}, NULL) = 0\n".to_string(),
-    ]
-    .concat();
-    let pages = |tries| turns_of(&(refused.repeat(tries) + &lock("F_WRLCK", "0")))[0].pages;
-    assert_eq!(pages(0), 1);
-    assert_eq!(pages(RETRIES), 1);
-    // A job that sleeps for each thing is still over.
-    assert_eq!(pages(RETRIES + 200), 1 + 200 * RETRY);
+    let asked = |end: &str| {
+        [
+            lock("F_RDLCK", "0"),
+            "fstat(5</b/data/store.db>, {}) = 0\n".to_string(),
+            lock("F_WRLCK", end),
+            lock("F_UNLCK", "0"),
+            "clock_nanosleep(CLOCK_REALTIME, 0, {tv_sec=0, tv_nsec=1000000}, NULL) = 0\n"
+                .to_string(),
+        ]
+        .concat()
+    };
+    let refused = asked("-1 EAGAIN (Resource temporarily unavailable)");
+    let pages = |lines: String| turns_of(&(lines + &lock("F_WRLCK", "0")))[0].pages;
+    assert_eq!(pages(String::new()), 1);
+    assert_eq!(pages(refused.repeat(RETRIES)), 1);
+    // A job refused a lock for each thing is still over.
+    assert_eq!(pages(refused.repeat(RETRIES + 200)), 1 + 200 * RETRY);
+    // One that sleeps for each thing with no lock refused has every call counted, those after a
+    // refused try included.
+    let granted = asked("0");
+    assert_eq!(pages(granted.repeat(RETRIES)), 1 + RETRIES * RETRY);
+    assert_eq!(pages(refused.clone() + &granted.repeat(9)), 1 + 9 * RETRY);
+    // A refusal before another job's file call is not the reason for the sleep after it.
+    let other = lock("F_WRLCK", "-1 EAGAIN (Resource temporarily unavailable)") + STAT;
+    assert_eq!(pages(other + &granted), 1 + 1 + RETRY);
 }
