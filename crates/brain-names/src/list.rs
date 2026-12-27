@@ -6,12 +6,22 @@ use regex::Regex;
 use crate::fold::fold_str;
 use crate::{SEPARATOR, SEPARATORS};
 
-/// What rules and bullets are drawn with, beyond the joining signs.
-const DRAWN: &str = r"=*~#|<>`\x{2500}-\x{259f}\x{2022}\x{2023}\x{2043}\x{25e6}\x{b7}";
+/// The signs a list's points are drawn with: the bullets and dashes, a sign of a font's own, an
+/// arrow, a guillemet, and the blocks of drawn marks. Not every sign or symbol, since a name may
+/// start with one, such as `& Sons` or `№ 5`.
+const POINTS: &str = r"*+\-\x{2022}\x{2023}\x{2043}\x{2219}\x{22c5}\x{b7}\x{2013}\x{2014}\x{2212}\p{Co}\x{bb}\x{203a}\x{2190}-\x{21ff}\x{25a0}-\x{27bf}\x{2b00}-\x{2bff}\x{1f300}-\x{1faff}";
 
-/// A line of joining signs, rules and bullets alone.
-static RULE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(&format!("^[{SEPARATOR}{DRAWN}]*$")).expect("a fixed pattern"));
+/// What rules are drawn with, beyond the joining signs and the points.
+const DRAWN: &str = r"=~#|<>`\x{2500}-\x{259f}";
+
+/// A line of joining signs, rules and points alone.
+static RULE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!("^[{SEPARATOR}{DRAWN}{POINTS}]*$")).expect("a fixed pattern")
+});
+
+/// The points at the start of a line, each with a space after it.
+static BULLET: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(&format!(r"^\s*(?:[{POINTS}]\s+)+")).expect("a fixed pattern"));
 
 static LETTER_OR_DIGIT: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"[\p{L}\p{N}]").expect("a fixed pattern"));
@@ -46,27 +56,44 @@ pub struct Names {
 impl Names {
     /// The entries of `text`, one a line.
     pub fn from_list(text: &str) -> Result<Names, Unusable> {
-        let mut names = Names {
+        let mut names = Names::empty();
+        names.add_list(text)?;
+        Ok(names)
+    }
+
+    /// No entry yet.
+    pub(crate) fn empty() -> Names {
+        Names {
             nodes: vec![Node::default()],
-        };
+        }
+    }
+
+    /// Adds the entries of `text`, which must give one, new or held already.
+    pub(crate) fn add_list(&mut self, text: &str) -> Result<(), Unusable> {
         if text.contains('\0') {
             return Err(Unusable::Nul);
         }
-        for line in text.split(['\n', '\r']) {
+        let mut any = false;
+        // Every break an editor shows, or two names would read as one.
+        let breaks = [
+            '\n', '\r', '\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}',
+        ];
+        for line in text.split(breaks) {
             let written = line.trim_start_matches(|c: char| c == '\u{feff}' || c.is_whitespace());
             if written.starts_with('#') {
                 continue;
             }
-            let folded = fold_str(line);
+            // A list kept as bullet points: the sign is no part of the name.
+            // Cut once folded, so a full width sign or one behind an unseen character is cut too.
+            let folded = fold_str(written);
+            let folded = BULLET.replace(&folded, "");
             if RULE.is_match(&folded) {
                 continue;
             }
-            names.add(&parts(&folded));
+            self.add(&parts(&folded));
+            any = true;
         }
-        if names.nodes.len() == 1 {
-            return Err(Unusable::NoEntry);
-        }
-        Ok(names)
+        any.then_some(()).ok_or(Unusable::NoEntry)
     }
 
     fn add(&mut self, parts: &[&str]) {
@@ -147,6 +174,71 @@ mod tests {
         );
         assert_in("a\rZorb", Edge::Word, &["a", "zorb"], &[]);
         assert_in("a\r\nZorb", Edge::Word, &["a", "zorb"], &[]);
+    }
+
+    #[test]
+    fn a_bullet_before_a_name_is_no_part_of_it() {
+        assert_in(
+            "* Zorblat\n  \u{2022} Quillon\n\u{b7}\tGlobex",
+            Edge::Word,
+            &["zorblat", "quillon", "globex"],
+            &[],
+        );
+        assert_in(
+            "\u{25cf} Zorblat\n\u{25aa} Quillon\n\u{200b}\u{2022} Globex\n\u{ff0a} Initech",
+            Edge::Word,
+            &["zorblat", "quillon", "globex", "initech"],
+            &[],
+        );
+        assert_in("- X\n+ A+", Edge::Word, &["x", "a+"], &[]);
+        assert_in(
+            "\u{2013} Q\n\u{2014} J\n\u{2212} V",
+            Edge::Word,
+            &["q", "j", "v"],
+            &[],
+        );
+        // A line of points alone is a divider, not a name.
+        assert_in(
+            "\u{25c6} \u{25c6} \u{25c6}\nZorb",
+            Edge::Inside,
+            &["zorb"],
+            &["\u{25c6}", "\u{25c6} \u{25c6} \u{25c6}"],
+        );
+        assert_in(
+            "\u{25c6} Zorblat\n\u{27a4} Quillon\n\u{2713} Globex\n\u{bb} Initech\n\u{2192} Umbrel\n\
+             \u{f0b7} Vantor\n- * Ysolde",
+            Edge::Word,
+            &[
+                "zorblat", "quillon", "globex", "initech", "umbrel", "vantor", "ysolde",
+            ],
+            &[],
+        );
+        // A name that starts with a sign is still found as written.
+        assert_in(
+            "& Sons\n.Zorb\n@ Quillon",
+            Edge::Word,
+            &["& sons", ".zorb", "@ quillon"],
+            &[],
+        );
+    }
+
+    /// A sign that begins a real entry is no point, or "\u{2116} 5" would be every "5".
+    #[test]
+    fn a_symbol_that_starts_a_name_is_kept() {
+        for (line, bare) in [
+            ("\u{2116} 5", "5"),
+            ("\u{b0} C", "C"),
+            ("\u{a9} Acme", "Acme"),
+            ("\u{2122} X", "X"),
+        ] {
+            assert_in(line, Edge::Word, &[line], &[bare]);
+        }
+        assert_in(
+            "\u{25fe} Zorblat\n\u{2b50} Quillon\n\u{1f449} Globex",
+            Edge::Word,
+            &["zorblat", "quillon", "globex"],
+            &[],
+        );
     }
 
     #[test]
