@@ -9,6 +9,8 @@ use jiff::civil::Date;
 use rusqlite::{Connection, ErrorCode};
 use tempfile::TempDir;
 
+use super::data;
+
 fn day(offset: i64) -> Date {
     Date::constant(2026, 12, 7)
         .checked_add(jiff::Span::new().days(offset))
@@ -362,4 +364,53 @@ fn hours_off_stays_off_in_brain_copies() {
     assert_eq!(h.switch().unwrap(), Switch::Off);
     let listed = h.directory().unwrap();
     assert_eq!(listed.client("acme").unwrap().name, "Acme Ltd");
+}
+
+struct Stop<'a>(&'a std::sync::atomic::AtomicBool);
+
+impl Drop for Stop<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// Every committed state lists the project, so a read that misses it mixed two states.
+#[test]
+fn a_directory_read_is_of_one_state() {
+    let dir = data();
+    let hours = Hours::open(dir.path()).unwrap();
+    hours.client_add(&client("quillon", "Quillon")).unwrap();
+    hours.project_add("bluefin", "quillon", "Bluefin").unwrap();
+    let store = dir.path().join(brain_index::files::BRAIN);
+    let done = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let writer = Connection::open(&store).unwrap();
+            writer.busy_timeout(Duration::from_secs(5)).unwrap();
+            while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                writer
+                    .execute_batch(
+                        "BEGIN IMMEDIATE;
+                         INSERT INTO clients(id, name, active) VALUES ('ysolde', 'Ysolde', 1);
+                         UPDATE projects SET client_id = 'ysolde';
+                         COMMIT;
+                         BEGIN IMMEDIATE;
+                         UPDATE projects SET client_id = 'quillon';
+                         DELETE FROM clients WHERE id = 'ysolde';
+                         COMMIT;",
+                    )
+                    .unwrap();
+            }
+        });
+        // On a drop, so a panic in the read stops the writer too and the test cannot hang.
+        let _stop = Stop(&done);
+        let torn = (0..2000).find(|_| {
+            let read = brain_hours::read_directory(dir.path()).unwrap();
+            !read
+                .projects
+                .iter()
+                .all(|p| read.clients.iter().any(|c| c.id == p.client_id))
+        });
+        assert_eq!(torn, None);
+    });
 }

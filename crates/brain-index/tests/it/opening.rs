@@ -95,6 +95,7 @@ fn an_open_that_fails_names_the_call_the_file_and_the_systems_error() {
     let path = dir.path().join("blocked.db");
     drop(db::open(&path, STEPS, Durability::Normal).unwrap());
     // SQLite cannot keep its log in a folder.
+    std::fs::remove_file(beside(&path, "-wal")).unwrap();
     std::fs::create_dir(beside(&path, "-wal")).unwrap();
 
     let said = format!(
