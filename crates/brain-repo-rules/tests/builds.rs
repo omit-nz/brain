@@ -3,6 +3,7 @@
 //! compiled again.
 
 use std::collections::BTreeSet;
+use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -40,21 +41,26 @@ fn crates() -> Vec<(String, toml::Table)> {
     out
 }
 
+/// Whether a shell's variable is one of cargo's settings that the scratch builds must not see.
+fn is_cargo_setting(name: &OsStr) -> bool {
+    // Windows takes a variable's name in any case.
+    let text = name.to_string_lossy().to_ascii_uppercase();
+    let set = [
+        "CARGO_PROFILE_",
+        "CARGO_BUILD_",
+        "CARGO_TERM_",
+        "CARGO_TARGET_",
+    ];
+    text == "CARGO_INCREMENTAL" || set.iter().any(|s| text.starts_with(s))
+}
+
 /// The cargo this test was built with: the name alone means another toolchain outside the checkout.
 fn cargo(dir: &Path, args: &[&str]) -> std::process::Output {
     let mut command = Command::new(env!("CARGO"));
     // The profile as Cargo.toml writes it: CI's compile cache turns incremental builds off. And the
     // target folder, the compiler and the lines the tests read, whatever the shell asks for.
     for (name, _) in std::env::vars_os() {
-        // Windows takes a variable's name in any case.
-        let text = name.to_string_lossy().to_ascii_uppercase();
-        let set = [
-            "CARGO_PROFILE_",
-            "CARGO_BUILD_",
-            "CARGO_TERM_",
-            "CARGO_TARGET_",
-        ];
-        if text == "CARGO_INCREMENTAL" || set.iter().any(|s| text.starts_with(s)) {
+        if is_cargo_setting(&name) {
             command.env_remove(&name);
         }
     }
@@ -354,6 +360,15 @@ fn a_switch_of_selection_compiles_nothing_and_a_change_is_seen() {
     }
 }
 
+#[test]
+fn a_cargo_setting_is_one_in_any_case() {
+    // Windows takes a variable's name in any case, and cargo reads some of them that way.
+    for name in ["Cargo_Incremental", "cargo_target_dir"] {
+        assert!(is_cargo_setting(name.as_ref()), "{name}");
+    }
+    assert!(!is_cargo_setting("CARGO_HOME".as_ref()));
+}
+
 /// A shell that names another cargo, target, target folder, profile or wrapper, or a quiet cargo,
 /// changes nothing the tests here read. The test runs itself again under such a shell, and there
 /// one cold build shows each of them.
@@ -415,7 +430,6 @@ fn the_shells_own_cargo_settings_reach_no_test_build() {
         .env("CARGO_BUILD_TARGET", "no-such-target")
         .env("CARGO_INCREMENTAL", "1")
         .env("CARGO_PROFILE_DEV_OPT_LEVEL", "no-such-level")
-        .env("Cargo_Profile_Dev_Codegen_Units", "no-such-number")
         .env("CARGO_TERM_QUIET", "true")
         // cargo run through rustup sets it, and a shard's tests are run by no cargo.
         .env_remove("RUSTUP_TOOLCHAIN")
