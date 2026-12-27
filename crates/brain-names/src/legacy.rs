@@ -7,6 +7,7 @@ use unicode_normalization::UnicodeNormalization;
 use crate::find::Edge;
 use crate::fold::{Folded, UNSEEN, variants};
 use crate::list::{Names, Unusable};
+use crate::sources::not_a_stand_in;
 use crate::{SEPARATOR, SEPARATORS};
 
 /// What may stand against either end of a name: nothing that carries a word on.
@@ -32,6 +33,11 @@ impl Said {
         let seen = parts.iter().flat_map(|part| seen(part)).collect();
         Ok(Said { seen, folded })
     }
+
+    /// Whether any part holds a name of `names` as whole words.
+    pub fn holds(&self, names: &Names) -> bool {
+        names.any_reads(&self.folded, Edge::Word)
+    }
 }
 
 /// One `names_lists` file, at whole words.
@@ -43,6 +49,7 @@ pub struct Listed {
 
 impl Listed {
     pub fn from_list(text: &str) -> Result<Listed, &'static str> {
+        not_a_stand_in(text)?;
         let old = matcher(text)?;
         let new = match Names::from_list(text) {
             Ok(names) => Some(names),
@@ -54,10 +61,7 @@ impl Listed {
 
     pub fn is_in(&self, said: &Said) -> bool {
         said.seen.iter().any(|s| self.old.is_match(s))
-            || self
-                .new
-                .as_ref()
-                .is_some_and(|names| names.any_reads(&said.folded, Edge::Word))
+            || self.new.as_ref().is_some_and(|names| said.holds(names))
     }
 }
 
@@ -224,6 +228,12 @@ mod tests {
     #[test]
     fn a_list_holding_a_nul_is_unreadable() {
         assert_eq!(unusable("Zorb\0"), Some("is missing, empty or unreadable"));
+    }
+
+    #[test]
+    fn a_stored_form_is_no_names_list() {
+        assert!(unusable("$ANSIBLE_VAULT;1.1;AES256\n00\n").is_some());
+        assert!(unusable("\u{feff}$ANSIBLE_VAULT;1.1;AES256\n00\n").is_some());
     }
 
     /// The newer rule has no limit, and its answer does not clear the older one's error.

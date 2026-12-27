@@ -496,6 +496,7 @@ name = "brain-index"
 version = "0.9.0"
 dependencies = [
  "anyhow",
+ "brain-names",
  "brain-note",
  "brain-platform",
  "brain-report",
@@ -541,6 +542,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "toml",
  "unicode-normalization",
 ]
 
