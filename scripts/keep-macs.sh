@@ -8,10 +8,11 @@
 #
 # Each cancelled run is noted in the name of its own artifact, keep-macs-<run>-<attempt>, which the workflow
 # uploads from the "runs" output. A note is written before its cancel so that none is lost; the price
-# is that a run whose cancel failed, and that a person later cancels, is rerun once. A run with a macOS
-# test that had already ended cancelled on its Mac gets no note: that test hung until GitHub stopped it, and
-# is not tried again. Nor is a run with a red job, on any system. A rerun here counts toward the three
-# attempts rerun-unacquired.sh allows a run.
+# is that a run whose cancel failed, and that a person later cancels, is rerun once. A run with a job, on
+# any system, that had already ended cancelled on its runner gets no new note: that is how a test that hung
+# until GitHub stopped it ends. A note the run has from an earlier call stays, and can still get it rerun. A
+# run with a red job, on any system, is not rerun, noted or not. A rerun here counts toward the three attempts
+# rerun-unacquired.sh allows a run.
 set -eu
 
 repo=${GITHUB_REPOSITORY:-omit-nz/brain}
@@ -24,25 +25,28 @@ trap 'rm -f "$err"' EXIT
 names='def mac_first: .name | IN("mac-first (macos-15)", "mac-first");
   def mac_second: .name | IN("mac-second (macos-15)", "mac-second");'
 
-# Whether the run waits for a Mac and holds none: "false", "true", or "stopped" when it does and one of its macOS
-# jobs had a Mac and has already ended cancelled, before any cancel here. A run whose mac-first never got a
-# runner asks for one again in mac-second, which is not listed until mac-missed has looked.
+# Whether the run waits for a Mac and holds none: "false", "true", or "stopped" when it does and one of its jobs,
+# on any system, had a runner or ran a step and has already ended cancelled, before the cancel here. A run whose
+# mac-first never got a runner asks for one again in mac-second, which is not listed until mac-missed has looked.
 # shellcheck disable=SC2016  # the filter's own name, not the shell's
 waits="$names"'([.jobs[] | select(mac_second)] == []
     and any(.jobs[]; mac_first and .status == "completed" and .conclusion != "skipped" and .conclusion != "success" and (.runner_name // "") == "")) as $again
+  | any(.jobs[]; .status == "completed" and .conclusion == "cancelled"
+      and ((.runner_name // "") != "" or (.steps // []) != [])) as $stopped
   | [.jobs[] | select(any(.labels[]; ascii_downcase | startswith("macos")))]
   | (($again or any(.status == "queued"))
     and all(.status == "completed" or (.status != "in_progress" and (.runner_name // "") == ""))) as $waiting
-  | if $waiting and any(.status == "completed" and .conclusion == "cancelled" and (.runner_name // "") != "")
-    then "stopped" else $waiting end'
+  | if $waiting and $stopped then "stopped" else $waiting end'
 
 # How many jobs went red: each that timed out, and each that failed and had a runner or ran a step. One that failed
 # with neither lost its runner. The Linux pkg and the checks that wait for the Linux shards and for the macOS test
-# are left out, as unwell in rerun-unacquired.sh leaves them out: they run in a cancelled run too, so the cancel
-# here turns them red. On a branch from before them those names are the tests, which count.
-red='[.jobs[] | select((.name != "pkg" or (.runner_name // "") == "" or .labels != ["ubuntu-24.04"])
-    and (.name != "test (ubuntu-24.04)" or (.runner_name // "") == "" or ([.steps[]?.name] | index("Every Linux shard passed") | not))
-    and (.name != "test (macos-15)" or (.runner_name // "") == "" or ([.steps[]?.name] | index("The macOS test passed") | not)))
+# are left out: they run in a cancelled run too, so the cancel here turns them red. On a branch from before them
+# those names are the tests, which count. Unlike unwell in rerun-unacquired.sh, these lines do not ask for a
+# runner's name: unwell looks for lost jobs, and a report with no runner is one, but here a report is no test
+# whether its runner is named or not.
+red='[.jobs[] | select((.name != "pkg" or .labels != ["ubuntu-24.04"])
+    and (.name != "test (ubuntu-24.04)" or ([.steps[]?.name] | index("Every Linux shard passed") | not))
+    and (.name != "test (macos-15)" or ([.steps[]?.name] | index("The macOS test passed") | not)))
   | select(.conclusion == "timed_out"
     or (.conclusion == "failure" and ((.runner_name // "") != "" or (.steps // []) != [])))] | length'
 
@@ -63,13 +67,17 @@ keep() {
       failed=1
       continue
     fi
-    [ "$waiting" != false ] || continue
+    case $waiting in
+      true | stopped) ;;
+      false) continue ;;
+      *) echo "run $run: no telling whether it waits for a Mac"; failed=1; continue ;;
+    esac
     # Once each: a cancel that was refused is asked for again.
     case $noted in
       *"\"$one\""*) ;;
       *)
         if [ "$waiting" = stopped ]; then
-          echo "run $run had a macOS test stopped on its Mac: no note, so no rerun"
+          echo "run $run had a job stopped on its runner: no new note"
         else
           noted="$noted${noted:+,}\"$one\""
           echo "runs=[$noted]" >>"$GITHUB_OUTPUT"
@@ -96,8 +104,8 @@ look() {
 
 # again <run> <the attempt that was noted>: non-zero while the note is still needed. A red test is never tried
 # again, on any system, and a rerun of the failed jobs would take it along, so its run is left as it is. A
-# macOS job cancelled on its Mac is no red test: it may be what the cancel here cost, since a run where one had
-# ended so before that cancel got no note.
+# job cancelled on its runner is no red test: it may be what the cancel here cost, since a run where one had
+# ended so before that cancel got no new note.
 again() {
   of=$(look "$1" 'select(.event == "pull_request" and .path == ".github/workflows/ci.yml")
     | "\(if .status != "completed" and .run_attempt > '"$2"' then "again" else .status end) \(.head_sha) \(.head_repository.full_name) \(.head_branch) \(.conclusion)"') || { failed=1; return 1; }

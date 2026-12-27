@@ -626,7 +626,7 @@ jobs 1 "$(mac "$first" completed cancelled r)" "$(job macos-26 queued)"
 jobs 2 "$(mac "$first" completed cancelled '')" "$(job macos-26 queued)"
 jobs 3 '{"status":"completed","conclusion":"cancelled","runner_name":"r","labels":["ubuntu-24.04"]}' "$(job macos-26 queued)"
 jobs 4 "$(mac "$first" completed cancelled r)" "$(job macos-26 in_progress)"
-check "only a stopped macOS test that had a Mac takes the note from its run" 0 "1 2 3" "" "" "[2,3]"
+check "only a job stopped on its runner, on any system, takes the note from its run" 0 "1 2 3" "" "" "[2]"
 reset
 queue 1
 runs in_progress 1
@@ -660,6 +660,33 @@ ended() {
   [ -z "${5:-}" ] || steps="{\"name\":\"$5\"}"
   echo "{\"name\":\"$1\",\"status\":\"completed\",\"conclusion\":\"$3\",\"runner_name\":\"$4\",\"labels\":[\"$2\"],\"steps\":[$steps]}"
 }
+# A job of any system that ended cancelled on its runner before the cancel here may have hung too. Its steps show
+# that it had a runner when no name does.
+for stopped in "$(ended 'linux-shard (1)' ubuntu-24.04 cancelled r 'Set up job')" \
+  "$(ended 'test (windows-2025)' windows-2025 cancelled r 'Set up job')" \
+  "$(ended 'linux-shard (1)' ubuntu-24.04 cancelled '' 'Set up job')" \
+  "$(ended "$first" macos-15 cancelled '' 'Set up job')"; do
+  reset
+  queue 1
+  runs in_progress 1
+  jobs 1 "$stopped" "$(job macos-26 queued)"
+  check "a run with a job already stopped on its runner is cancelled with no note: $stopped" 0 "1" "" "" ""
+done
+reset
+queue 1
+runs in_progress 1
+jobs 1 "$(ended 'linux-shard (1)' ubuntu-24.04 cancelled '')" "$(job macos-26 queued)"
+check "a job cancelled with no runner and no step does not take the note" 0 "1" "" "" "[1]"
+# An answer that is none of the filter's three words says nothing about the run: here no job list at all, and two.
+for answers in 0 2; do
+  reset
+  queue 1
+  runs queued 1 3
+  jobs 3 "$(job macos-15 queued)"
+  : >"$work/jobs.1"
+  [ "$answers" = 0 ] || cat "$work/jobs.3" "$work/jobs.3" >"$work/jobs.1"
+  check "a run with $answers answers about its Mac is left alone and fails, and the next is served" 1 "3" "" "" "[3]"
+done
 # beside <what> <rerun> <job>...: a noted run with those jobs beside a macOS test the cancel here stopped in the line.
 beside() {
   what=$1 rerun=$2
@@ -686,6 +713,12 @@ pkg=$(ended pkg ubuntu-24.04 failure r 'Set up job')
 linux=$(ended 'test (ubuntu-24.04)' ubuntu-24.04 failure r 'Every Linux shard passed')
 macos=$(ended 'test (macos-15)' ubuntu-24.04 failure r 'The macOS test passed')
 beside "a run where only the three reports are red is rerun" 1 "$pkg" "$linux" "$macos"
+# A report whose runner GitHub does not name is still a report.
+beside "a red pkg report with steps and no runner's name is no red test" 1 "$(ended pkg ubuntu-24.04 failure '' 'Set up job')"
+beside "a red Linux report with steps and no runner's name is no red test" 1 \
+  "$(ended 'test (ubuntu-24.04)' ubuntu-24.04 failure '' 'Every Linux shard passed')"
+beside "a red macOS report with steps and no runner's name is no red test" 1 \
+  "$(ended 'test (macos-15)' ubuntu-24.04 failure '' 'The macOS test passed')"
 beside "a red test beside the three reports is never tried again" "" "$pkg" "$linux" "$macos" \
   "$(ended 'linux-shard (1)' ubuntu-24.04 failure r 'Set up job')"
 # On a branch from before the reports, those names are the tests and the package build.

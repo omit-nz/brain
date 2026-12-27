@@ -1819,6 +1819,9 @@ fn a_name_or_a_matrix_that_cannot_be_read_is_refused() {
         names("  name: ${{ github.job }}\n"),
         Err("a works its name out".to_string())
     );
+    assert_eq!(names("  name: 5\n"), Err("a's name is no text".to_string()));
+    let docs = YamlLoader::load_from_str("a:\n  name: x\n").unwrap();
+    assert_eq!(reported_names(&docs[0], "b"), Err("no job b".to_string()));
 }
 
 /// Each script that looks for the two macOS tests knows them by the names GitHub reports, as ci.yml gives them:
@@ -1985,17 +1988,16 @@ fn a_reused_linux_run_is_proved_by_every_linux_job() {
     }
 }
 
-/// Both scripts leave the checks that wait for the shards and for the macOS test out by their names and their
+/// Three scripts leave the checks that wait for the shards and for the macOS test out by their names and their
 /// steps'. With another name on either, that check counts as a real failure, and a lost job is never rerun
-/// or put back. Each line that leaves one out is held whole, in the filter that lists the jobs which did not end
+/// or put back, nor a run `keep-macs.sh` cancelled. That script's `pkg` line is held too. Each line that leaves one out is held whole, in the filter that lists the jobs which did not end
 /// well: turned round, or in another filter, it would leave out every other job, or none.
 fn reruns_know_the_waiting_checks(workflow: &str, file: &str, script: &str) -> Result<(), String> {
     let docs = YamlLoader::load_from_str(workflow).map_err(|e| e.to_string())?;
-    let keeps_what_differs = file == "rerun-unacquired.sh";
-    let opens = if keeps_what_differs {
-        "\nunwell=\"$names\"'"
-    } else {
-        "\nunpassed=\"$names\"'"
+    let opens = match file {
+        "rerun-unacquired.sh" => "\nunwell=\"$names\"'",
+        "keep-macs.sh" => "\nred='",
+        _ => "\nunpassed=\"$names\"'",
     };
     let filter: Vec<&str> = script
         .split_once(opens)
@@ -2017,15 +2019,30 @@ fn reruns_know_the_waiting_checks(workflow: &str, file: &str, script: &str) -> R
             .and_then(|steps| steps.last())
             .and_then(|step| step["name"].as_str())
             .ok_or(format!("{job}'s last step has no name"))?;
-        wanted.push(if keeps_what_differs {
-            format!(
+        wanted.push(match file {
+            "rerun-unacquired.sh" => format!(
                 r#"and (.name != "{required}" or (.runner_name // "") == "" or ([.steps[]?.name] | index("{step}") | not))"#
-            )
-        } else {
-            format!(
+            ),
+            // The macOS line is the last, and closes the select.
+            "keep-macs.sh" => format!(
+                r#"and (.name != "{required}" or ([.steps[]?.name] | index("{step}") | not)){}"#,
+                if job == "mac" { ")" } else { "" }
+            ),
+            _ => format!(
                 r#"| select((.name == "{required}" and (.runner_name // "") != "" and ([.steps[]?.name] | index("{step}"))) | not)"#
-            )
+            ),
         });
+    }
+    if file == "keep-macs.sh" {
+        let (pkg, _) = reported_names(&docs[0]["jobs"], "pkg")?;
+        let label = docs[0]["jobs"]["pkg"]["runs-on"]
+            .as_str()
+            .ok_or("pkg runs on no one label")?;
+        wanted.push(format!(
+            r#"[.jobs[] | select((.name != "{pkg}" or .labels != ["{label}"])"#
+        ));
+        holds_each_once(file, &filter, &wanted)?;
+        return finds_the_macos_tests(workflow, file, script);
     }
     // A first macOS test that lost its runner is made good by a second that passed in the same attempt, and by
     // nothing else.
@@ -2034,26 +2051,35 @@ fn reruns_know_the_waiting_checks(workflow: &str, file: &str, script: &str) -> R
             .to_string(),
     );
     wanted.push(
-        if keeps_what_differs {
+        if file == "rerun-unacquired.sh" {
             r#"and ((mac_first | not) or (.runner_name // "") != "" or (.run_attempt | IN($made_good[]) | not)))"#
         } else {
             r#"| select((mac_first and (.runner_name // "") == "" and (.run_attempt | IN($made_good[]))) | not)"#
         }
         .to_string(),
     );
+    holds_each_once(file, &filter, &wanted)?;
+    finds_the_macos_tests(workflow, file, script)
+}
+
+fn holds_each_once(file: &str, filter: &[&str], wanted: &[String]) -> Result<(), String> {
     for line in wanted {
-        if filter.iter().filter(|held| **held == line).count() != 1 {
+        if filter.iter().filter(|held| *held == line).count() != 1 {
             return Err(format!("{file} does not hold once, in its place: {line}"));
         }
     }
-    finds_the_macos_tests(workflow, file, script)
+    Ok(())
 }
 
 #[test]
 fn reruns_find_the_waiting_checks_by_their_steps() {
     let workflow = fs::read_to_string(root().join(".github/workflows/ci.yml")).unwrap();
     let mut missed = Vec::new();
-    for file in ["rerun-unacquired.sh", "requeue-unacquired.sh"] {
+    for file in [
+        "rerun-unacquired.sh",
+        "requeue-unacquired.sh",
+        "keep-macs.sh",
+    ] {
         let script = fs::read_to_string(root().join("scripts").join(file)).unwrap();
         assert_eq!(
             reruns_know_the_waiting_checks(&workflow, file, &script),
@@ -2119,6 +2145,33 @@ fn reruns_find_the_waiting_checks_by_their_steps() {
                     missed.push(format!("{file}: {required} {fault}"));
                 }
             }
+        }
+        // It asks for red tests, not for lost ones, so no second try makes one good.
+        if file == "keep-macs.sh" {
+            for (from, to) in [
+                ("  pkg:\n", "  pkg:\n    name: package\n"),
+                ("  pkg:\n", "  package:\n"),
+            ] {
+                let renamed = planted(&workflow, from, to);
+                if reruns_know_the_waiting_checks(&renamed, file, &script).is_ok() {
+                    missed.push(format!("{file}: pkg made {to:?}"));
+                }
+            }
+            let moved = planted_in(&workflow, "pkg", "ubuntu-24.04", "ubuntu-26.04");
+            if reruns_know_the_waiting_checks(&moved, file, &script).is_ok() {
+                missed.push(format!("{file}: pkg on another system"));
+            }
+            for (from, to) in [
+                (r#".name != "pkg""#, r#".name == "pkg""#),
+                (r#".name != "pkg""#, r#".name != "package""#),
+                (r#" or .labels != ["ubuntu-24.04"]"#, ""),
+            ] {
+                let other = planted(&script, from, to);
+                if reruns_know_the_waiting_checks(&workflow, file, &other).is_ok() {
+                    missed.push(format!("{file}: {from} made {to:?}"));
+                }
+            }
+            continue;
         }
         let made_good = r#"[.jobs[] | select(mac_second and .conclusion == "success") | .run_attempt] as $made_good"#;
         for (from, to) in [
