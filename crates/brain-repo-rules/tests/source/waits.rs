@@ -1850,6 +1850,7 @@ fn test_code_is_found_wherever_it_is() {
     // Helpers and fixtures, by their folder; a script with no extension, by its first line.
     for (path, text) in [
         ("crates/a/tests/fixtures/stub.sh", "sl@eep 5"),
+        ("tools/fixtures/stub.sh", "sl@eep 5"),
         ("crates/a/tests/fixtures/stub", "#!/bin/sh\nsl@eep 5"),
         (
             "plugins/a/Tests/ATests/Fakes.swift",
