@@ -18,5 +18,5 @@ ci_name() {
         exit 1
       }
       print base (wide && how != "skipped" ? " (" value ")" : "")
-    }' "${CI_YML:-$(dirname "$0")/../.github/workflows/ci.yml}"
+    }' "$(dirname "$0")/../.github/workflows/ci.yml"
 }

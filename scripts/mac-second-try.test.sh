@@ -120,6 +120,35 @@ for first in failure cancelled skipped ''; do
     done
   done
 done
+# The stand-ins take a job's names from ci-names.sh, which refuses what it cannot read. It looks for ci.yml from
+# the script that sources it, so this one is run in a repository of its own.
+mkdir -p "$work/names/scripts" "$work/names/.github/workflows"
+printf '. "%s/ci-names.sh"\nci_name a\n' "$here" >"$work/names/scripts/ask.sh"
+# named <name> <the name, or refused>: ci.yml's one job is on stdin.
+named() {
+  { printf 'jobs:\n  a:\n'; cat; } >"$work/names/.github/workflows/ci.yml"
+  got=$(sh "$work/names/scripts/ask.sh" 2>/dev/null) || got=refused
+  [ "$got" = "$2" ] || { echo "FAIL: $1: expected $2, got $got"; failed=1; }
+}
+named "a matrix of one value" "a (x)" <<'YML'
+    strategy:
+      matrix:
+        os: [x]
+YML
+named "a matrix of two keys" refused <<'YML'
+    strategy:
+      matrix:
+        os: [x]
+        arch: [y]
+YML
+named "a matrix of two values" refused <<'YML'
+    strategy:
+      matrix:
+        os: [x, y]
+YML
+named "a name that is worked out" refused <<'YML'
+    name: ${{ github.job }}
+YML
 ! sh "$here/mac-second-try.sh" 2>/dev/null || { echo "FAIL: no word is no question"; failed=1; }
 ! (unset DRAFT FIRST MISSED SECOND; sh "$here/mac-second-try.sh" gate 2>/dev/null) || { echo "FAIL: a gate told nothing passed"; failed=1; }
 

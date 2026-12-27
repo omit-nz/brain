@@ -1796,6 +1796,31 @@ fn reported_names(jobs: &Yaml, job: &str) -> Result<(String, Vec<String>), Strin
     Ok((bare.to_string(), started))
 }
 
+#[test]
+fn a_name_or_a_matrix_that_cannot_be_read_is_refused() {
+    let names = |job: &str| {
+        let docs = YamlLoader::load_from_str(&format!("a:\n{job}")).unwrap();
+        reported_names(&docs[0], "a")
+    };
+    let matrix = |keys: &str| names(&format!("  strategy:\n    matrix:\n{keys}"));
+    assert_eq!(
+        matrix("      os: [x]\n"),
+        Ok(("a".to_string(), vec!["a (x)".to_string()]))
+    );
+    assert_eq!(
+        matrix("      os: [x]\n      arch: [y]\n"),
+        Err("a's matrix is not one list".to_string())
+    );
+    assert_eq!(
+        matrix("      os: [x, [y]]\n"),
+        Err("a's matrix holds more than words and numbers".to_string())
+    );
+    assert_eq!(
+        names("  name: ${{ github.job }}\n"),
+        Err("a works its name out".to_string())
+    );
+}
+
 /// Each script that looks for the two macOS tests knows them by the names GitHub reports, as ci.yml gives them:
 /// the one of a job that started, and the bare one of a job that was skipped.
 fn finds_the_macos_tests(workflow: &str, file: &str, script: &str) -> Result<(), String> {
