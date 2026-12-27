@@ -25,19 +25,18 @@ pub struct Said {
 
 impl Said {
     /// Each part is read on its own, so no name runs from one into the next.
-    pub fn new(parts: &[&str]) -> Said {
-        Said {
-            seen: parts.iter().flat_map(|part| seen(part)).collect(),
-            folded: parts
-                .iter()
-                .flat_map(|part| variants(part.as_bytes()))
-                .collect(),
+    pub fn new(parts: &[&str]) -> Result<Said, &'static str> {
+        let mut folded = Vec::new();
+        for part in parts {
+            folded.extend(variants(part.as_bytes())?);
         }
+        let seen = parts.iter().flat_map(|part| seen(part)).collect();
+        Ok(Said { seen, folded })
     }
 
     /// Whether any part holds a name of `names` as whole words.
     pub fn holds(&self, names: &Names) -> bool {
-        names.is_in_any(&self.folded, Edge::Word)
+        names.any_reads(&self.folded, Edge::Word)
     }
 }
 
@@ -125,7 +124,7 @@ mod tests {
     }
 
     fn hits(list: &str, text: &str) -> bool {
-        listed(list).is_in(&Said::new(&[text]))
+        listed(list).is_in(&Said::new(&[text]).expect("a short post"))
     }
 
     fn unusable(list: &str) -> Option<&'static str> {
@@ -206,6 +205,9 @@ mod tests {
         // A comment to the newer rule, a name to 0.13.0, alone or beside another.
         assert!(hits("#Zorb", "see #zorb"));
         assert!(hits("#Zorb\nQuillon", "see #zorb"));
+        // A sign to the newer rule, the letters it spells to 0.13.0.
+        assert!(hits("No 5", "\u{2116} 5"));
+        assert!(hits("\u{2116} 5", "No 5"));
         // 0.13.0 split the sign off and refused the bare letter.
         assert!(hits("A+", "a job"));
         for sign in ["\u{2013}", "\u{2014}", "\u{2212}", "\u{2019}"] {
@@ -218,6 +220,12 @@ mod tests {
     }
 
     #[test]
+    fn a_post_too_long_to_read_is_an_error() {
+        let long = "a".repeat(crate::MOST_BYTES + 1);
+        assert_eq!(Said::new(&["a job", &long]).err(), Some(crate::TOO_LONG));
+    }
+
+    #[test]
     fn a_list_holding_a_nul_is_unreadable() {
         assert_eq!(unusable("Zorb\0"), Some("is missing, empty or unreadable"));
     }
@@ -225,6 +233,7 @@ mod tests {
     #[test]
     fn a_stored_form_is_no_names_list() {
         assert!(unusable("$ANSIBLE_VAULT;1.1;AES256\n00\n").is_some());
+        assert!(unusable("\u{feff}$ANSIBLE_VAULT;1.1;AES256\n00\n").is_some());
     }
 
     /// The newer rule has no limit, and its answer does not clear the older one's error.
@@ -241,8 +250,9 @@ mod tests {
     #[test]
     fn a_post_is_read_part_by_part() {
         let list = listed("Zorb Sons");
-        assert!(list.is_in(&Said::new(&["a job", "zorb\\u0020sons"])));
+        let said = |parts: &[&str]| Said::new(parts).expect("a short post");
+        assert!(list.is_in(&said(&["a job", "zorb\\u0020sons"])));
         // No name runs from one part into the next.
-        assert!(!list.is_in(&Said::new(&["zorb", "sons"])));
+        assert!(!list.is_in(&said(&["zorb", "sons"])));
     }
 }

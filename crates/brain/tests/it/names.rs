@@ -131,6 +131,14 @@ fn every_source_that_cannot_be_used_exits_3() {
 }
 
 #[test]
+fn a_text_too_long_to_read_exits_3() {
+    let h = home();
+    let ran = check(&h, &[], &"a".repeat((8 << 20) + 1));
+    answers(&ran, 3, "");
+    assert!(ran.err.contains("8 MiB"), "{}", ran.err);
+}
+
+#[test]
 fn a_failed_write_exits_3() {
     let h = home();
     let mut child = h

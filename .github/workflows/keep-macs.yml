@@ -1,0 +1,53 @@
+name: keep-macs
+
+# While the merge queue has an entry, ci runs still waiting for a macOS runner give up their place; they
+# are rerun once the queue is empty. See scripts/keep-macs.sh.
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [requested, completed]
+  # pull_request_target runs main's copy, and nothing of the pull request's is checked out.
+  pull_request_target:
+    types: [dequeued]
+
+permissions:
+  contents: read
+  actions: write
+  pull-requests: read
+
+# One at a time, so that two calls never rerun the same note. A waiting call may be replaced by a newer
+# one, which does all it would have done.
+concurrency:
+  group: keep-macs
+  cancel-in-progress: false
+
+jobs:
+  # No condition: a skipped call would still take the waiting place of one that has work to do.
+  keep:
+    runs-on: ubuntu-24.04
+    outputs:
+      runs: ${{ steps.keep.outputs.runs }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - id: keep
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: sh scripts/keep-macs.sh
+
+  # One artifact for each cancelled run, so that each is given back and forgotten by itself. Also after
+  # a failure: what was cancelled before it still has to be noted.
+  note:
+    needs: keep
+    if: always() && needs.keep.outputs.runs != ''
+    strategy:
+      fail-fast: false
+      matrix:
+        run: ${{ fromJSON(needs.keep.outputs.runs) }}
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo kept >"$RUNNER_TEMP/kept"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: keep-macs-${{ matrix.run }}
+          path: ${{ runner.temp }}/kept
+          retention-days: 3

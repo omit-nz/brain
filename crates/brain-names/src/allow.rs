@@ -8,7 +8,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use crate::find::Edge;
-use crate::fold::{UNSEEN, variants};
+use crate::fold::{Folded, UNSEEN, variants};
 use crate::list::Names;
 use crate::records::key;
 use crate::sources::Source;
@@ -148,33 +148,40 @@ impl<'a> Judge<'a> {
         Cleared { rest, each }
     }
 
-    /// Whether an input names an entry, in its label or its content.
-    pub fn named(&self, label: &[u8], content: &[u8]) -> bool {
+    /// Whether an input names an entry, in its label or its content. A label or content too long
+    /// to read is an error, which a guard refuses on.
+    pub fn named(&self, label: &[u8], content: &[u8]) -> Result<bool, &'static str> {
         let listed = self.labels.get(label);
-        let any = |text: &[u8]| {
-            let readings = variants(text);
+        let any = |readings: &[Folded]| {
             self.sources
                 .iter()
-                .any(|names| names.is_in_any(&readings, self.edge))
+                .any(|names| names.any_reads(readings, self.edge))
         };
+        let in_label = any(&variants(label)?);
+        let readings = variants(content)?;
         // The label is matched against every entry: no allow line clears it.
         let Some(listed) = listed else {
-            return any(label) || any(content);
+            return Ok(in_label || any(&readings));
         };
-        if any(label) {
-            return true;
+        if in_label {
+            return Ok(true);
         }
         let cleared = listed.built.get_or_init(|| self.cleared(listed.allowed));
-        let readings = variants(content);
-        cleared.rest.is_in_any(&readings, self.edge)
-            || cleared.each.iter().any(|(names, lines)| {
-                let blanked = blank(content, lines);
-                if blanked == content {
-                    names.is_in_any(&readings, self.edge)
-                } else {
-                    names.is_in(&blanked, self.edge)
-                }
-            })
+        if cleared.rest.any_reads(&readings, self.edge) {
+            return Ok(true);
+        }
+        for (names, lines) in &cleared.each {
+            let blanked = blank(content, lines);
+            let named = if blanked == content {
+                names.any_reads(&readings, self.edge)
+            } else {
+                names.is_in(&blanked, self.edge)?
+            };
+            if named {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 }
 
@@ -249,6 +256,7 @@ fn last_first(mut bytes: &[u8]) -> impl Iterator<Item = char> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fold::{MOST_BYTES, TOO_LONG};
     use crate::list::Names;
 
     fn sources(list: &str) -> Vec<Source> {
@@ -267,7 +275,7 @@ mod tests {
         for (label, content, named) in inputs {
             assert_eq!(
                 judge.named(label.as_bytes(), content.as_bytes()),
-                *named,
+                Ok(*named),
                 "{label:?} {content:?}"
             );
         }
@@ -363,8 +371,12 @@ mod tests {
         let sources = sources("Zorb");
         let allow = Allow::parse("a\tZorb\n").expect("a usable allow file");
         let judge = Judge::new(&sources, &allow, Edge::Inside).expect("usable sources");
-        assert!(judge.named(b"a", b"Zorb\x96x"), "a byte that is no UTF-8");
-        assert!(!judge.named(b"a", b"Zorb\x00\n(Zorb)\x00"));
+        assert_eq!(
+            judge.named(b"a", b"Zorb\x96x"),
+            Ok(true),
+            "a byte that is no UTF-8"
+        );
+        assert_eq!(judge.named(b"a", b"Zorb\x00\n(Zorb)\x00"), Ok(false));
     }
 
     #[test]
@@ -386,6 +398,17 @@ mod tests {
     }
 
     #[test]
+    fn a_text_too_long_to_read_is_an_error_cleared_or_not() {
+        let sources = sources("Zorb");
+        let allow = Allow::parse("a\tZorb\n").expect("a usable allow file");
+        let judge = Judge::new(&sources, &allow, Edge::Inside).expect("usable sources");
+        let long = vec![b' '; MOST_BYTES + 1];
+        for label in [&b"a"[..], b"b"] {
+            assert_eq!(judge.named(label, &long), Err(TOO_LONG));
+        }
+    }
+
+    #[test]
     fn a_label_is_built_only_when_an_input_has_it() {
         let sources = sources("Zorb");
         let allow = Allow::parse("a\tZorb\nb\tZorb\n").expect("a usable allow file");
@@ -398,8 +421,8 @@ mod tests {
                 .count()
         };
         assert_eq!(built(), 0);
-        assert!(!judge.named(b"a", b"Zorb"));
-        assert!(!judge.named(b"c", b"a job"));
+        assert_eq!(judge.named(b"a", b"Zorb"), Ok(false));
+        assert_eq!(judge.named(b"c", b"a job"), Ok(false));
         assert_eq!(built(), 1);
     }
 }

@@ -272,6 +272,25 @@ fn a_removal_run_again_finishes_the_copies() {
     assert_eq!(names(&archived), ["Kept Co"]);
 }
 
+/// No client is in a store of past sessions or of traces, so neither keeps one from being removed.
+#[cfg(unix)]
+#[test]
+fn a_removal_waits_on_no_store_of_past_sessions() {
+    let dir = seeded();
+    let archived = archive_legacy(dir.path());
+    let outside = tempfile::tempdir().unwrap();
+    let elsewhere = outside.path().join("elsewhere");
+    fs::write(&elsewhere, "").unwrap();
+    for name in ["transcripts.db", "verdicts.db"] {
+        std::os::unix::fs::symlink(&elsewhere, archived.with_file_name(name)).unwrap();
+    }
+
+    let h = Hours::open(dir.path()).unwrap();
+    h.client_remove("acme").unwrap();
+
+    assert_eq!(names(&archived), ["Kept Co"]);
+}
+
 /// A kept value of the store at `path`.
 fn kept(path: &Path, key: &str) -> String {
     Connection::open(path)

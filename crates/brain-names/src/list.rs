@@ -84,15 +84,11 @@ impl Names {
 
     /// Adds one entry, a `#` at its start and all, and whether it is one.
     pub(crate) fn add_entry(&mut self, entry: &str) -> bool {
-        // A rule in one form is a rule: in another it may be look-alike signs, an entry that
-        // would leave a list of rules usable and match drawn lines.
-        let forms = fold_str(entry);
-        if forms.iter().any(|form| RULE.is_match(form)) {
+        let folded = fold_str(entry);
+        if RULE.is_match(&folded) {
             return false;
         }
-        for form in &forms {
-            self.add(&parts(form));
-        }
+        self.add(&parts(&folded));
         self.entries.push(entry.to_string());
         true
     }
@@ -198,21 +194,18 @@ mod tests {
             assert!(
                 !Names::from_list(&list)
                     .expect("Zorb is a name")
-                    .is_in(text.as_bytes(), Edge::Inside),
+                    .is_in(text.as_bytes(), Edge::Inside)
+                    .expect("a short text"),
                 "should not match {line:?}"
             );
         }
     }
 
-    /// A full width rule is one as written only in the compatibility form.
+    /// A full width rule is one once its signs are made plain.
     #[test]
-    fn each_folded_form_is_tested_for_being_a_rule() {
-        assert_in("Zorb\n\u{ff1d}\u{ff1d}", Edge::Inside, &[], &["a == b"]);
-    }
-
-    #[test]
-    fn a_line_that_is_a_rule_in_any_form_is_no_entry() {
+    fn a_line_of_look_alike_rules_is_no_entry() {
         assert_eq!(unusable("\u{ff1d}\u{ff1d}"), Some(Unusable::NoEntry));
+        assert_in("Zorb\n\u{ff1d}\u{ff1d}", Edge::Inside, &[], &["a == b"]);
     }
 
     #[test]

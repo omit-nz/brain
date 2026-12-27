@@ -134,10 +134,10 @@ fn check(asked: &Asked) -> Result<ExitCode, Failed> {
     let unsaid = |_| cannot("the answer cannot be written");
     let named = match asked.many {
         None => {
-            let lines: BTreeSet<u32> = matchers
-                .iter()
-                .flat_map(|names| names.find(&text, edge))
-                .collect();
+            let mut lines = BTreeSet::new();
+            for names in matchers {
+                lines.extend(names.find(&text, edge).map_err(cannot)?);
+            }
             say(&lines).map_err(unsaid)?;
             !lines.is_empty()
         }
@@ -148,10 +148,12 @@ fn check(asked: &Asked) -> Result<ExitCode, Failed> {
             }
             .map_err(cannot)?;
             let judge = Judge::new(&sources, &allow, edge).map_err(cannot)?;
-            let named: Vec<bool> = inputs
+            // Every input is judged before a line is printed: one too long to read ends the call.
+            let named = inputs
                 .iter()
                 .map(|input| judge.named(&input.label, &input.content))
-                .collect();
+                .collect::<Result<Vec<bool>, _>>()
+                .map_err(cannot)?;
             say_each(&named).map_err(unsaid)?;
             named.contains(&true)
         }

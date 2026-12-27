@@ -6,7 +6,7 @@
 # The revision and the SHA-256s are ll-core's (src/models/bge_small.rs). A file already there with
 # the right bytes is kept.
 #
-# Needs curl.
+# Needs curl, and sha256sum or shasum.
 #
 # Usage: fetch-models.sh <models dir>, the folder LL_MODELS_DIR names
 set -euo pipefail
@@ -18,18 +18,21 @@ sha_of() {
   if command -v sha256sum >/dev/null; then sha256sum <"$1" | cut -d' ' -f1; else shasum -a 256 <"$1" | cut -d' ' -f1; fi
 }
 
+# A download not moved into place is removed, however the script ends. Its name is this run's own.
+part=
+trap 'rm -f "$part"' EXIT
+
 place() {
-  local remote=$1 sha256=$2 to got part
+  local remote=$1 sha256=$2 to got
   to="$dir/$(basename "$remote")"
   if [ -f "$to" ] && [ "$(sha_of "$to")" = "$sha256" ]; then
     return
   fi
-  part="$to.part"
+  part="$to.part.$$"
   curl --retry 8 --retry-all-errors --connect-timeout 30 --speed-limit 1000 --speed-time 60 --proto '=https' -fsSL -o "$part" \
     "https://huggingface.co/Xenova/bge-small-en-v1.5/resolve/$revision/$remote"
   got=$(sha_of "$part")
   if [ "$got" != "$sha256" ]; then
-    rm -f "$part"
     echo "fetch-models.sh: $remote has SHA-256 $got, expected $sha256" >&2
     exit 1
   fi
