@@ -448,6 +448,21 @@ thread_local! {
     static CALLS: std::cell::RefCell<Vec<(String, Call)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
+#[cfg(debug_assertions)]
+thread_local! {
+    static HELD: std::cell::RefCell<Option<std::rc::Rc<dyn Fn()>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `call`, on this thread, each time a run of this thread is held at a gate, once the gate
+/// says so: a test hears that it got there.
+#[cfg(debug_assertions)]
+pub fn when_held(call: impl Fn() + 'static) {
+    HELD.set(Some(std::rc::Rc::new(call)));
+}
+
+#[cfg(not(debug_assertions))]
+pub fn when_held(_call: impl Fn() + 'static) {}
+
 /// Runs `call` once, on this thread, when a run next comes to the gate `var`: a test acts while
 /// the run is part-way with nothing to wait for.
 #[cfg(debug_assertions)]
@@ -499,6 +514,12 @@ pub fn wait_at_gate(var: &str) {
         return;
     };
     if rename_within(folder, Path::new(from), Path::new(to)).is_ok() {
+        if std::env::var_os("BRAIN_TEST_SAY_WAITS").is_some() {
+            eprintln!("at the gate {var}");
+        }
+        if let Some(held) = HELD.with(|h| h.borrow().clone()) {
+            held();
+        }
         while waiting.exists() {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
@@ -555,6 +576,7 @@ fn wait_if_denied(e: &io::Error, tries: &mut u32) -> bool {
         return false;
     }
     *tries += 1;
+    wait_at_gate("BRAIN_TEST_DENIED_GATE");
     std::thread::sleep(std::time::Duration::from_millis(100));
     true
 }
@@ -630,6 +652,18 @@ impl Lock {
     /// Waits for the lock.
     pub fn acquire(path: &Path) -> io::Result<Lock> {
         let file = lock_file(path)?;
+        #[cfg(debug_assertions)]
+        {
+            if file.try_lock().is_ok() {
+                return Ok(Lock { _file: file });
+            }
+            // A test hears that this one has to wait.
+            wait_at_gate("BRAIN_TEST_LOCK_WAIT");
+            if std::env::var_os("BRAIN_TEST_SAY_WAITS").is_some() {
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                eprintln!("waiting for the lock {name}");
+            }
+        }
         file.lock()?;
         Ok(Lock { _file: file })
     }

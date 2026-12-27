@@ -237,24 +237,6 @@ handles = 1
 two_connections_racing_one_record_give_one_winner = 1
 
 [[fix]]
-file = "crates/brain-index/tests/it/store.rs"
-count = 1
-event = "the gate saying that a run has reached it"
-reason = "The loop looks for the gate's `.waiting` file. A gate over a channel or a pipe wakes the test."
-[fix.in]
-a_copy_blocks_a_removal_until_it_is_in_place = 1
-
-[[fix]]
-file = "crates/brain-index/tests/it/store.rs"
-count = 4
-event = "the other thread or connection reaching the point the test needs"
-reason = "The pause guesses how long it takes to get there. A gate, a barrier or SQLite's busy handler says so."
-[fix.in]
-a_copy_waits_for_a_change_being_written = 1
-hashing_gone_paths_waits_for_another_writer = 1
-a_pass_waits_for_another_writer = 2
-
-[[fix]]
 file = "crates/brain-index/tests/it/vaults.rs"
 count = 2
 event = "the gate saying that a run has reached it"
@@ -298,44 +280,10 @@ an_alias_chain_is_no_words_and_is_never_expanded = 1
 [[fix]]
 file = "crates/brain-platform/tests/it/main.rs"
 count = 1
-event = "the parent ending the child, or closing its input"
-reason = "A helper process sleeps to stay alive. Reading its input until the end does that with no time in it."
-[fix.in]
-lock_holder_child = 1
-
-[[fix]]
-file = "crates/brain-platform/tests/it/main.rs"
-count = 2
-event = "the gate saying that a run has reached it"
-reason = "The loop looks for the gate's `.waiting` file. A gate over a channel or a pipe wakes the test."
-[fix.in]
-a_gate_set_for_a_thread_holds_no_other_thread = 1
-a_thread_gate_is_gone_once_its_guard_is_dropped = 1
-
-[[fix]]
-file = "crates/brain-platform/tests/it/main.rs"
-count = 1
-event = "the line, file or state brain writes when it gets there"
-reason = "The loop looks again and again for what another brain process has done. Its output is a pipe the test could block on."
-[fix.in]
-a_killed_holder_frees_the_lock = 1
-
-[[fix]]
-file = "crates/brain-platform/tests/it/main.rs"
-count = 1
 event = "a set number of rounds"
 reason = "The loop repeats for a set time to provoke a race. A count of rounds does the same work on every machine."
 [fix.in]
 a_probe_never_takes_the_lock_from_a_writer = 1
-
-[[fix]]
-file = "crates/brain-platform/tests/it/main.rs"
-count = 2
-event = "the other thread or connection reaching the point the test needs"
-reason = "The pause guesses how long it takes to get there. A gate, a barrier or SQLite's busy handler says so."
-[fix.in]
-write_atomic_waits_for_a_reader_to_let_go = 1
-a_save_made_while_a_replace_waits_stands = 1
 
 [[fix]]
 file = "crates/brain-platform/tests/it/screen_linux.rs"
@@ -460,22 +408,6 @@ reason = "The loop repeats for a set time to provoke a race. A count of rounds d
 a_room_removed_while_it_is_listed_holds_no_posts = 1
 
 [[fix]]
-file = "crates/brain/tests/it/connect.rs"
-count = 1
-event = "the child saying that it waits for the lock"
-reason = "The pause guesses that a child process has reached a held lock. A test gate in brain, or a line on its stderr, says so."
-[fix.in]
-connect_waits_for_the_config_lock = 1
-
-[[fix]]
-file = "crates/brain/tests/it/connect.rs"
-count = 1
-event = "the test letting the stand-in go, or ending it"
-reason = "A stand-in sleeps so as to hang. One that blocks on its input hangs with no time in it."
-[fix.in]
-a_refresh_does_not_wait_on_an_agy_that_hangs = 1
-
-[[fix]]
 file = "crates/brain/tests/it/daemon.rs"
 count = 19
 event = "the end of the work in which the wrong thing would have happened"
@@ -541,14 +473,6 @@ reason = "The pause guesses that a child process has reached a held lock. A test
 an_import_and_a_follow_never_write_the_ledger_at_once = 2
 
 [[fix]]
-file = "crates/brain/tests/it/follow/clearing.rs"
-count = 1
-event = "the child saying that it waits for the lock"
-reason = "The pause guesses that a child process has reached a held lock. A test gate in brain, or a line on its stderr, says so."
-[fix.in]
-a_follow_pass_started_during_a_clearing_waits = 1
-
-[[fix]]
 file = "crates/brain/tests/it/hook.rs"
 count = 2
 event = "a file time the test sets itself"
@@ -556,30 +480,6 @@ reason = "The pause makes a second write land on a later file time or name. The 
 [fix.in]
 antigravity_hook_points_emit_strict_protojson_handle_omitted_proto3_zeros_and_emit_empty_object_on_unknown_flag = 1
 a_step_writes_the_readers_stamp_at_most_every_thirty_seconds = 1
-
-[[fix]]
-file = "crates/brain/tests/it/import/clear.rs"
-count = 1
-event = "the child saying that it waits for the lock"
-reason = "The pause guesses that a child process has reached a held lock. A test gate in brain, or a line on its stderr, says so."
-[fix.in]
-clearing_waits_for_whoever_holds_the_import_lock = 1
-
-[[fix]]
-file = "crates/brain/tests/it/main.rs"
-count = 1
-event = "the gate saying that a run has reached it"
-reason = "The loop looks for the gate's `.waiting` file. A gate over a channel or a pipe wakes the test."
-[fix.in]
-held = 1
-
-[[fix]]
-file = "crates/brain/tests/it/main.rs"
-count = 1
-event = "the child saying that it waits for the lock"
-reason = "The pause guesses that a child process has reached a held lock. A test gate in brain, or a line on its stderr, says so."
-[fix.in]
-two_setup_writes_never_lose_a_key = 1
 
 [[fix]]
 file = "crates/brain/tests/it/mcp.rs"
@@ -771,78 +671,12 @@ reason = "The pause guesses that a child process has reached a held lock. A test
 cancel_waits_for_the_daemon_s_lock = 1
 
 [[fix]]
-file = "crates/brain/tests/it/sessions.rs"
-count = 2
-event = "the end of the work in which the wrong thing would have happened"
-reason = "The pause gives something that must not happen time to happen. A reply, a count of passes or a clock the test moves shows the work is over."
-[fix.in]
-one_unreadable_file_never_stops_the_pass = 1
-off_holds_while_a_daemon_runs = 1
-
-[[fix]]
-file = "crates/brain/tests/it/setup.rs"
-count = 1
-event = "the end of the work in which the wrong thing would have happened"
-reason = "The pause gives something that must not happen time to happen. A reply, a count of passes or a clock the test moves shows the work is over."
-[fix.in]
-an_update_alone_reads_no_session = 1
-
-[[fix]]
-file = "crates/brain/tests/it/setup.rs"
-count = 1
-event = "the child saying that it waits for the lock"
-reason = "The pause guesses that a child process has reached a held lock. A test gate in brain, or a line on its stderr, says so."
-[fix.in]
-setup_waits_for_the_setup_lock = 1
-
-[[fix]]
 file = "crates/brain/tests/it/tls.rs"
 count = 1
 event = "the reply on the channel, which `recv` waits for"
 reason = "The number only bounds a hang, and nextest already ends a hung test after 120 s."
 [fix.in]
 assert_hybrid = 1
-
-[[fix]]
-file = "crates/brain/tests/it/update.rs"
-count = 2
-event = "the end of the work in which the wrong thing would have happened"
-reason = "The pause gives something that must not happen time to happen. A reply, a count of passes or a clock the test moves shows the work is over."
-[fix.in]
-an_update_waits_for_one_already_running = 2
-
-[[fix]]
-file = "crates/brain/tests/it/update.rs"
-count = 1
-event = "the reply on the channel, which `recv` waits for"
-reason = "The number only bounds a hang, and nextest already ends a hung test after 120 s."
-[fix.in]
-a_silent_release_host_times_out = 1
-
-[[fix]]
-file = "crates/brain/tests/it/usage.rs"
-count = 1
-event = "the reply on the channel, which `recv` waits for"
-reason = "The number only bounds a hang, and nextest already ends a hung test after 120 s."
-[fix.in]
-a_silent_endpoint_times_out = 1
-
-[[fix]]
-file = "crates/brain/tests/it/usage.rs"
-count = 1
-event = "the line, file or state brain writes when it gets there"
-reason = "The loop looks again and again for what another brain process has done. Its output is a pipe the test could block on."
-[fix.in]
-daemon_until_sent = 1
-
-[[fix]]
-file = "crates/brain/tests/it/usage.rs"
-count = 2
-event = "the second caller arriving while the first is still held"
-reason = "A stand-in is slow on purpose so that two calls overlap. A gate the test opens holds it for as long as is needed."
-[fix.in]
-two_senders_send_one_body = 1
-a_second_sender_says_another_is_sending = 1
 
 [[fix]]
 file = "plugins/meet/Tests/MeetCoreTests/FixTests.swift"

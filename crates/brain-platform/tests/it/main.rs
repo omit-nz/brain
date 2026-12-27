@@ -492,9 +492,8 @@ fn lock_holder_child() {
     let _held = Lock::acquire(Path::new(&path)).unwrap();
     println!("held");
     std::io::Write::flush(&mut std::io::stdout()).unwrap();
-    loop {
-        std::thread::sleep(std::time::Duration::from_secs(60));
-    }
+    // Held until killed, or until the parent is gone and its end of the input with it.
+    std::io::Read::read_to_end(&mut std::io::stdin(), &mut Vec::new()).unwrap();
 }
 
 /// Another process holding the lock, until dropped or killed.
@@ -505,6 +504,7 @@ impl Holder {
         let mut child = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["lock_holder_child", "--exact", "--ignored", "--nocapture"])
             .env("BRAIN_TEST_LOCK", lock)
+            .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .spawn()
             .unwrap();
@@ -547,18 +547,7 @@ fn a_killed_holder_frees_the_lock() {
     holder.0.kill().unwrap();
     holder.0.wait().unwrap();
     // Windows releases a dead process's lock "depending upon available system resources".
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    let taken = loop {
-        if let Some(l) = Lock::try_acquire(&lock).unwrap() {
-            break l;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "still held 10 s after its holder died"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    };
-    drop(taken);
+    drop(Lock::acquire(&lock).unwrap());
     assert!(!Lock::is_held(&lock));
 }
 
@@ -991,12 +980,8 @@ fn write_atomic_waits_for_a_reader_to_let_go() {
     for open in [|p: &Path| fs::File::open(p).unwrap(), hold] {
         write_atomic(root.path(), rel, b"old", Privacy::Private).unwrap();
         let held = open(&path);
-        let reader = std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(500));
-            drop(held);
-        });
+        brain_platform::fs::call_at_gate("BRAIN_TEST_DENIED_GATE", move || drop(held));
         write_atomic(root.path(), rel, b"new", Privacy::Private).unwrap();
-        reader.join().unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"new");
     }
 }
@@ -1010,14 +995,12 @@ fn a_save_made_while_a_replace_waits_stands() {
     let path = root.path().join(rel);
     write_atomic(root.path(), rel, b"old", Privacy::Normal).unwrap();
     let mut held = hold(&path);
-    let person = std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(500));
+    brain_platform::fs::call_at_gate("BRAIN_TEST_DENIED_GATE", move || {
         held.set_len(0).unwrap();
         held.write_all(b"the person's save").unwrap();
     });
     let unchanged = |now: Option<&[u8]>| now == Some(b"old".as_slice());
     let done = replace_unchanged(root.path(), rel, unchanged, b"new", Privacy::Normal);
-    person.join().unwrap();
     let err = done.unwrap_err().to_string();
     assert!(err.contains("changed since it was read"), "{err}");
     assert_eq!(fs::read(&path).unwrap(), b"the person's save");
@@ -1088,17 +1071,16 @@ fn a_gate_set_for_a_thread_holds_no_other_thread() {
     let gate = dir.path().join("gate");
     fs::write(&gate, b"").unwrap();
     let waiting = gate.with_extension("waiting");
+    let (says, held) = std::sync::mpsc::channel();
     let gated = std::thread::spawn({
         let gate = gate.clone();
         move || {
+            brain_platform::fs::when_held(move || says.send(()).unwrap());
             let _gated = brain_platform::fs::gate_this_thread("BRAIN_TEST_THREAD_GATE", &gate);
             brain_platform::fs::wait_at_gate("BRAIN_TEST_THREAD_GATE");
         }
     });
-    while !waiting.exists() {
-        assert!(!gated.is_finished(), "the run never reached its gate");
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
+    held.recv().expect("the run never reached its gate");
     // Another thread's run at the same name goes straight on, and leaves the gate as it was.
     std::thread::spawn(|| brain_platform::fs::wait_at_gate("BRAIN_TEST_THREAD_GATE"))
         .join()
@@ -1117,32 +1099,23 @@ fn a_thread_gate_is_gone_once_its_guard_is_dropped() {
     let waiting = gate.with_extension("waiting");
     let var = "BRAIN_TEST_DROPPED_GATE";
     fs::write(&gate, b"").unwrap();
-    let used_again = std::thread::spawn({
-        let gate = gate.clone();
-        move || {
-            drop(brain_platform::fs::gate_this_thread(var, &gate));
-            brain_platform::fs::wait_at_gate(var);
-            let unwound = std::panic::catch_unwind(|| {
-                let _gated = brain_platform::fs::gate_this_thread(var, &gate);
-                panic!("a test failed at its gate");
-            });
-            assert!(unwound.is_err());
-            brain_platform::fs::wait_at_gate(var);
-        }
+    // A run held at a gate is let go and noted, so a gate that outlived its guard fails the test
+    // and never hangs it.
+    let held = std::rc::Rc::new(std::cell::Cell::new(false));
+    let noted = held.clone();
+    brain_platform::fs::when_held(move || {
+        noted.set(true);
+        fs::remove_file(&waiting).unwrap();
     });
-    // A run held at a gate says so by its `.waiting` file: let it go and note it, so a gate that
-    // outlived its guard fails the test and never hangs it.
-    let mut held = false;
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while !used_again.is_finished() && std::time::Instant::now() < until {
-        if waiting.exists() {
-            held = true;
-            let _ = fs::remove_file(&waiting);
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    used_again.join().unwrap();
-    assert!(!held, "a gate outlived its guard");
+    drop(brain_platform::fs::gate_this_thread(var, &gate));
+    brain_platform::fs::wait_at_gate(var);
+    let unwound = std::panic::catch_unwind(|| {
+        let _gated = brain_platform::fs::gate_this_thread(var, &gate);
+        panic!("a test failed at its gate");
+    });
+    assert!(unwound.is_err());
+    brain_platform::fs::wait_at_gate(var);
+    assert!(!held.get(), "a gate outlived its guard");
 }
 
 /// A guard truncates its own thread's gates, so it must never be dropped on another thread.

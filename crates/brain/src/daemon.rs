@@ -919,6 +919,9 @@ fn serve(
         }
         if Instant::now() >= next_sessions {
             next_sessions = Instant::now() + read_sessions(dirs, &**clock, &mut sessions_said);
+            if cfg!(debug_assertions) && std::env::var_os("BRAIN_TEST_PASS_PROGRESS").is_some() {
+                eprintln!("past sessions looked at");
+            }
         }
         // One batch a turn, so a save made during a long first embed waits for one batch only.
         if embedding && let Some(p) = &provider {

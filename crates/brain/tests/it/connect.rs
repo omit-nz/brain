@@ -255,10 +255,11 @@ fn connect_waits_for_the_config_lock() {
         .args(["connect", "claude-code", "--index"])
         .arg(folder.path())
         .stdout(std::process::Stdio::null())
+        .env("BRAIN_TEST_SAY_WAITS", "1")
+        .stderr(std::process::Stdio::piped())
         .spawn()
         .unwrap();
-    std::thread::sleep(std::time::Duration::from_secs(1));
-    assert!(child.try_wait().unwrap().is_none(), "it did not wait");
+    crate::until_said(&mut child, "waiting for the lock config.lock");
     drop(held);
     assert!(child.wait().unwrap().success());
     let saved = fs::read_to_string(config.join("config.toml")).unwrap();
@@ -1999,7 +2000,10 @@ fn a_refresh_does_not_wait_on_an_agy_that_hangs() {
     )
     .unwrap();
     let hung = dir.path().join("hung");
-    script(&hung, "exec sleep 30");
+    // Hangs on a pipe nothing is written to.
+    let never = dir.path().join("never");
+    let _open = crate::setup_window::pipe(&never);
+    script(&hung, &format!("exec cat '{}'", never.display()));
     let started = std::time::Instant::now();
     assert!(refresh(&h, &hung, "200").status.success());
     assert!(started.elapsed() < std::time::Duration::from_secs(10));

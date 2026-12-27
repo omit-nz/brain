@@ -441,11 +441,12 @@ fn setup_waits_for_the_setup_lock() {
     brain_platform::fs::create_dir_private(&data).unwrap();
     let held = brain_platform::fs::Lock::acquire(&data.join("setup.lock")).unwrap();
     let mut child = command(&h, &["--auto"])
+        .env("BRAIN_TEST_SAY_WAITS", "1")
         .stdout(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    std::thread::sleep(std::time::Duration::from_secs(1));
-    assert!(child.try_wait().unwrap().is_none(), "it did not wait");
+    crate::until_said(&mut child, "waiting for the lock setup.lock");
     assert!(!set_up(&h));
     drop(held);
     assert!(child.wait().unwrap().success());
@@ -1023,9 +1024,15 @@ fn an_update_alone_reads_no_session() {
     let mut m = super::mcp::Mcp::start(&h);
     m.text("search_my_brain", serde_json::json!({"query": "celadon"}));
     drop(m);
-    let d = super::daemon::Daemon::start_with(&h, &[("BRAIN_TEST_SESSIONS_EVERY_MS", "100")]);
+    let d = super::daemon::Daemon::start_with(
+        &h,
+        &[
+            ("BRAIN_TEST_SESSIONS_EVERY_MS", "100"),
+            ("BRAIN_TEST_PASS_PROGRESS", "1"),
+        ],
+    );
     super::daemon::until("pass 1", || d.stderr().contains("pass 1:"), || d.stderr());
-    std::thread::sleep(std::time::Duration::from_secs(1));
+    super::clients::more(&d, "past sessions looked at", 2);
     assert_eq!(held(&h), 0, "{}", d.stderr());
     assert_eq!(reading(&h), "off");
 }

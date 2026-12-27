@@ -3,7 +3,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 use brain_index::sessions::project_name;
 use brain_platform::clock::{Clock, SystemClock};
@@ -374,13 +374,19 @@ fn one_unreadable_file_never_stops_the_pass() {
     assert!(said.contains("0 still to read"), "{said}");
     assert!(found(&h, "celadon").contains("top shelf"));
     // The daemon tries it at each pass and says so once.
-    let d = Daemon::start_with(&h, &[("BRAIN_TEST_SESSIONS_EVERY_MS", "100")]);
+    let d = Daemon::start_with(
+        &h,
+        &[
+            ("BRAIN_TEST_SESSIONS_EVERY_MS", "100"),
+            ("BRAIN_TEST_PASS_PROGRESS", "1"),
+        ],
+    );
     until(
         "the failure said",
         || d.stderr().contains("s2.jsonl"),
         || d.stderr(),
     );
-    std::thread::sleep(Duration::from_secs(1));
+    crate::clients::more(&d, "past sessions looked at", 2);
     assert_eq!(d.stderr().matches("s2.jsonl").count(), 1, "{}", d.stderr());
 }
 
@@ -526,7 +532,13 @@ fn status_counts_sessions_and_what_was_left_out() {
 fn off_holds_while_a_daemon_runs() {
     let h = ready();
     session(&h, "-work-kiln", "s1", &glaze("s1", "celadon"));
-    let d = Daemon::start_with(&h, &[("BRAIN_TEST_SESSIONS_EVERY_MS", "100")]);
+    let d = Daemon::start_with(
+        &h,
+        &[
+            ("BRAIN_TEST_SESSIONS_EVERY_MS", "100"),
+            ("BRAIN_TEST_PASS_PROGRESS", "1"),
+        ],
+    );
     until(
         "the first session read",
         || exchanges(&h) == 1,
@@ -534,7 +546,7 @@ fn off_holds_while_a_daemon_runs() {
     );
     h.run(&["transcripts", "off"]);
     session(&h, "-work-kiln", "s2", &glaze("s2", "tenmoku"));
-    std::thread::sleep(Duration::from_secs(1));
+    crate::clients::more(&d, "past sessions looked at", 2);
     assert_eq!(sessions_json(&h)["exchanges"], 1, "{}", d.stderr());
 }
 

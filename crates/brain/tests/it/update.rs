@@ -671,9 +671,7 @@ fn a_silent_release_host_times_out() {
         );
         let _ = tx.send(r.is_err());
     });
-    let failed = rx
-        .recv_timeout(std::time::Duration::from_secs(20))
-        .expect("the download never timed out");
+    let failed = rx.recv().expect("the download never ended");
     assert!(failed);
 }
 
@@ -690,7 +688,9 @@ fn an_update_waits_for_one_already_running() {
     let url = format!("{}/{name}", serve(a.clone(), 4));
     let (tx, rx) = std::sync::mpsc::channel();
     let target = current.clone();
+    let (says, waiting) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
+        brain_platform::fs::call_at_gate("BRAIN_TEST_LOCK_WAIT", move || says.send(()).unwrap());
         let r = update::run(
             Local {
                 assets: vec![(name, url)],
@@ -701,12 +701,12 @@ fn an_update_waits_for_one_already_running() {
         );
         let _ = tx.send(r.map_err(|e| e.to_string()));
     });
-    assert!(
-        rx.recv_timeout(std::time::Duration::from_secs(2)).is_err(),
-        "an update ran while another held the install"
-    );
+    waiting
+        .recv()
+        .expect("an update ran while another held the install");
+    assert!(rx.try_recv().is_err());
     drop(held);
-    let r = rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap();
+    let r = rx.recv().unwrap();
     assert_eq!(r.unwrap(), NEW);
     assert_eq!(installed(root.path()).0, format!("binary {NEW}"));
 }

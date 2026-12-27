@@ -1878,14 +1878,14 @@ fn a_copy_waits_for_a_change_being_written() {
             "BEGIN IMMEDIATE; INSERT INTO meta(key, value) VALUES ('written', 'in the copy');",
         )
         .unwrap();
-    let copying = std::thread::spawn({
-        let data = f.data.path().to_path_buf();
-        move || store::copy_today(&data, day(0)).unwrap()
+    let waited = std::rc::Rc::new(std::cell::Cell::new(false));
+    let came = waited.clone();
+    brain_index::db::on_busy(move || {
+        writer.execute_batch("COMMIT").unwrap();
+        came.set(true);
     });
-    // Long enough for a copy that does not wait to have read.
-    std::thread::sleep(Duration::from_millis(200));
-    writer.execute_batch("COMMIT").unwrap();
-    assert!(copying.join().unwrap());
+    assert!(store::copy_today(f.data.path(), day(0)).unwrap());
+    assert!(waited.get(), "the copy did not wait");
     let copy = f
         .data
         .path()
@@ -1913,19 +1913,18 @@ fn a_copy_blocks_a_removal_until_it_is_in_place() {
     let gate = gates.path().join("copy");
     fs::write(&gate, b"").unwrap();
     // Gated on the copying thread alone: other tests share this process under `cargo test`.
+    let (says, held) = std::sync::mpsc::channel();
     let copying = std::thread::spawn({
         let data = f.data.path().to_path_buf();
         let gate = gate.clone();
         move || {
+            brain_platform::fs::when_held(move || says.send(()).unwrap());
             let _gated = brain_platform::fs::gate_this_thread("BRAIN_TEST_COPY_GATE", &gate);
             store::copy_today(&data, day(7)).unwrap()
         }
     });
     let waiting = gate.with_extension("waiting");
-    while !waiting.exists() {
-        assert!(!copying.is_finished(), "the copy never reached its gate");
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    held.recv().expect("the copy never reached its gate");
     let kept: Vec<String> = (2..=8).map(|k| copy_name(k, k as i64 - 1)).collect();
     assert_eq!(copy_names(&f), kept);
     let removal = f.store();
@@ -2626,17 +2625,21 @@ fn hashing_gone_paths_waits_for_another_writer() {
     drop(idx);
     let store = Store::open(f.data.path()).unwrap();
     store.mark_purged(&[id]).unwrap();
+    drop(store);
     let other = rusqlite::Connection::open(f.data.path().join(brain_index::files::BRAIN)).unwrap();
     other
         .execute_batch("BEGIN IMMEDIATE; INSERT INTO meta(key, value) VALUES ('held', '1');")
         .unwrap();
-    let writer = std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(500));
+    let waited = std::rc::Rc::new(std::cell::Cell::new(false));
+    let came = waited.clone();
+    brain_index::db::on_busy(move || {
         other.execute_batch("COMMIT").unwrap();
+        came.set(true);
     });
+    let store = Store::open(f.data.path()).unwrap();
     let later = crate::now() + jiff::SignedDuration::from_hours(24 * 8);
     assert_eq!(store.hash_gone_paths(&[id], later).unwrap(), 1);
-    writer.join().unwrap();
+    assert!(waited.get(), "it did not wait");
 }
 
 /// The files of the data folder, copies aside, that hold `secret`.
@@ -3356,21 +3359,23 @@ fn the_narrow_indexes_are_made() {
 fn a_pass_waits_for_another_writer() {
     let f = Fixture::new();
     f.put("a.md", "the gate code\n");
-    let mut idx = f.index();
-    f.pass(&mut idx);
+    f.pass(&mut f.index());
     let other = rusqlite::Connection::open(f.data.path().join(brain_index::files::BRAIN)).unwrap();
     other.execute_batch("BEGIN IMMEDIATE").unwrap();
-    let cache = rusqlite::Connection::open(f.data.path().join(brain_index::files::CACHE)).unwrap();
-    cache
-        .busy_timeout(std::time::Duration::from_millis(200))
-        .unwrap();
-    let writer = std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(500));
+    let mut cache =
+        rusqlite::Connection::open(f.data.path().join(brain_index::files::CACHE)).unwrap();
+    let waited = std::rc::Rc::new(std::cell::Cell::new(false));
+    let came = waited.clone();
+    brain_index::db::on_busy(move || {
+        // No handler: a held lock is an error at once.
+        cache.busy_handler(None::<fn(i32) -> bool>).unwrap();
         cache.execute_batch("BEGIN IMMEDIATE; COMMIT").unwrap();
         other.execute_batch("COMMIT").unwrap();
+        came.set(true);
     });
-    f.pass(&mut idx);
-    writer.join().unwrap();
+    // Opened now, so that its connections say when they would wait.
+    f.pass(&mut f.index());
+    assert!(waited.get(), "it did not wait");
 }
 
 // A lost `brain.db` brought back: what keeps things from being read or recorded comes back from

@@ -198,19 +198,12 @@ impl Home {
             .command()
             .args(args)
             .env("BRAIN_TEST_CLEAR_GATE", &gate)
+            .env("BRAIN_TEST_SAY_WAITS", "1")
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .spawn()
             .unwrap();
-        let started = std::time::Instant::now();
-        while !waiting.exists() {
-            assert!(child.try_wait().unwrap().is_none(), "it was not held");
-            assert!(
-                started.elapsed().as_secs() < 60,
-                "it never reached the gate"
-            );
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
+        until_said(&mut child, "at the gate BRAIN_TEST_CLEAR_GATE");
         (child, waiting)
     }
 
@@ -588,9 +581,14 @@ fn two_setup_writes_never_lose_a_key() {
         }
         let config = h.home.path().join("config");
         let held = brain_platform::fs::Lock::acquire(&config.join("config.lock")).unwrap();
-        let mut child = h.command().args(&args).spawn().unwrap();
-        std::thread::sleep(std::time::Duration::from_secs(1));
-        assert!(child.try_wait().unwrap().is_none(), "{args:?} did not wait");
+        let mut child = h
+            .command()
+            .args(&args)
+            .env("BRAIN_TEST_SAY_WAITS", "1")
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        until_said(&mut child, "waiting for the lock config.lock");
         fs::write(
             config.join("config.toml"),
             format!("{}\n[session]\nindexes = [\"kept\"]\n", config_of(&h)),
@@ -942,4 +940,18 @@ fn index_with_no_runtime_downloads_none() {
     assert!(out.status.success(), "{said}");
     assert!(!said.contains("Downloading"), "{said}");
     assert!(!staged.exists(), "it made a folder for a runtime: {said}");
+}
+
+/// Reads `child`'s piped stderr up to the line `said` and no further, so the rest is still there
+/// to be read. A child that ends without saying it did not wait.
+pub(crate) fn until_said(child: &mut std::process::Child, said: &str) {
+    let from = child.stderr.as_mut().expect("stderr is piped");
+    let mut heard = Vec::new();
+    for byte in std::io::Read::bytes(from) {
+        heard.push(byte.unwrap());
+        if heard.ends_with(format!("{said}\n").as_bytes()) {
+            return;
+        }
+    }
+    panic!("never {said:?}: {}", String::from_utf8_lossy(&heard));
 }

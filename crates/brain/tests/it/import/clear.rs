@@ -3,7 +3,6 @@
 
 use std::fs;
 use std::process::Output;
-use std::time::Duration;
 
 use brain_platform::fs::Lock;
 
@@ -333,11 +332,12 @@ fn clearing_waits_for_whoever_holds_the_import_lock() {
     command
         .args(CLEAR)
         .arg("--apply")
-        .stdout(std::process::Stdio::null());
+        .env("BRAIN_TEST_SAY_WAITS", "1")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped());
     let mut running = command.spawn().unwrap();
-    std::thread::sleep(Duration::from_secs(2));
+    crate::until_said(&mut running, "waiting for the lock import.lock");
     assert_eq!(i.dated(), 2);
-    assert!(running.try_wait().unwrap().is_none(), "it did not wait");
     // What the holder saves is what the run reads.
     let path = i.h.home.path().join("data/import-ledger.json");
     let mut ledger: serde_json::Value =

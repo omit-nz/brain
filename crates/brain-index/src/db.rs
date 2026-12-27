@@ -201,6 +201,33 @@ fn failed(
     e.context(said)
 }
 
+#[cfg(debug_assertions)]
+thread_local! {
+    static ON_BUSY: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `heard`, on this thread, when a connection opened from now on first finds a database
+/// locked elsewhere, which then tries once more: a test sees what was done before the wait, and
+/// ends it.
+#[cfg(debug_assertions)]
+pub fn on_busy(heard: impl FnOnce() + 'static) {
+    ON_BUSY.set(Some(Box::new(heard)));
+}
+
+#[cfg(debug_assertions)]
+fn heard_busy(_: i32) -> bool {
+    ON_BUSY.take().map(|heard| heard()).is_some()
+}
+
+/// Gives `conn` the handler a test asked for, in place of its wait.
+fn listen_for_busy(_conn: &mut Connection) -> rusqlite::Result<()> {
+    #[cfg(debug_assertions)]
+    if ON_BUSY.with(|h| h.borrow().is_some()) {
+        _conn.busy_handler(Some(heard_busy))?;
+    }
+    Ok(())
+}
+
 /// The pragmas `open` and `open_current` set.
 fn set_pragmas(conn: &Connection, path: &Path, durability: Durability) -> anyhow::Result<()> {
     let set = |name: &str, value: &str| {
@@ -223,6 +250,7 @@ fn settle(
     conn.pragma_update(None, "busy_timeout", BUSY_MS as i64)?;
     use_wal(&conn, path)?;
     set_pragmas(&conn, path, durability)?;
+    listen_for_busy(&mut conn)?;
     conn.create_scalar_function(
         "brain_stem",
         1,
@@ -319,11 +347,12 @@ pub fn open_current(
     current_there(path)?;
     wait_at_gate(GATE);
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let conn = match open_file(path, flags) {
+    let mut conn = match open_file(path, flags) {
         Err(e) if gone(&e.error, path) => return Err(crate::store::Updating.into()),
         result => opened(result, path)?,
     };
     conn.busy_timeout(busy)?;
+    listen_for_busy(&mut conn)?;
     set_pragmas(&conn, path, durability)?;
     if Applied::read_at(&conn, path, "main", migrations)?.behind() {
         return Err(crate::store::Updating.into());

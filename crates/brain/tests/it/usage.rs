@@ -317,6 +317,18 @@ impl Endpoint {
         Endpoint::with(answer, |_| {})
     }
 
+    /// An endpoint that says when a request arrives and answers none until what it returns last
+    /// is dropped.
+    fn held() -> (Endpoint, mpsc::Receiver<()>, mpsc::Sender<()>) {
+        let (says, arrived) = mpsc::channel();
+        let (release, held) = mpsc::channel::<()>();
+        let e = Endpoint::with(Answer::Status(204), move |_| {
+            let _ = says.send(());
+            let _ = held.recv();
+        });
+        (e, arrived, release)
+    }
+
     /// `during` runs when a request has arrived and before it is answered.
     fn with(answer: Answer, during: impl Fn(&Received) + Send + 'static) -> Endpoint {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -576,7 +588,6 @@ fn a_send_that_finds_sending_off_holds_back_the_days_before() {
 /// Runs `brain daemon` at today's fixed clock until it prints its send line, and returns its
 /// stderr.
 fn daemon_until_sent(h: &Home) -> String {
-    let err = h.home.path().join("daemon.err");
     let mut d = crate::confined(&crate::built(), h.user.path())
         .args(["--now", &at(TODAY), "daemon"])
         .env("BRAIN_HOME", h.home.path())
@@ -584,17 +595,18 @@ fn daemon_until_sent(h: &Home) -> String {
         .env("LL_ORT_DIR", crate::daemon::ort_dir(h))
         .env_remove("ORT_DYLIB_PATH")
         .env_remove("LL_MODELS_DIR")
-        .stderr(fs::File::create(&err).unwrap())
+        .stderr(std::process::Stdio::piped())
         .spawn()
         .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(30);
-    let text = loop {
-        let text = fs::read_to_string(&err).unwrap_or_default();
-        if text.contains("usage: ") || Instant::now() > deadline {
-            break text;
+    let mut text = String::new();
+    let said = std::io::BufReader::new(d.stderr.take().unwrap());
+    for line in std::io::BufRead::lines(said) {
+        text.push_str(&line.unwrap());
+        text.push('\n');
+        if text.contains("usage: ") {
+            break;
         }
-        std::thread::sleep(Duration::from_millis(50));
-    };
+    }
     let _ = d.kill();
     let _ = d.wait();
     assert!(text.contains("usage: "), "{text}");
@@ -626,7 +638,7 @@ fn a_silent_endpoint_times_out() {
     send(&h);
     // Timed from the request's arrival to the hang up, so a slow machine's own start and writes
     // are not counted. The sender allows ten seconds; the HTTP client's own default is thirty.
-    let (waited, hung_up) = e.waited.recv_timeout(Duration::from_secs(60)).unwrap();
+    let (waited, hung_up) = e.waited.recv().unwrap();
     assert!(waited < Duration::from_secs(15), "{waited:?}");
     // Having given up, the command ends too.
     let after = hung_up.elapsed();
@@ -715,9 +727,7 @@ fn the_ledger_row_exists_before_the_request() {
 #[test]
 fn two_senders_send_one_body() {
     let h = counted(&["2026-11-23", "2026-11-24"]);
-    let e = Endpoint::with(Answer::Status(204), |_| {
-        std::thread::sleep(Duration::from_millis(300))
-    });
+    let (e, arrived, release) = Endpoint::held();
     e.point(&h);
     let spawn = || {
         crate::confined(&crate::built(), h.user.path())
@@ -726,9 +736,12 @@ fn two_senders_send_one_body() {
             .spawn()
             .unwrap()
     };
-    let (mut a, mut b) = (spawn(), spawn());
+    let mut a = spawn();
+    // The first is held at the endpoint while the second runs to its end.
+    arrived.recv().unwrap();
+    assert!(spawn().wait().unwrap().success());
+    drop(release);
     assert!(a.wait().unwrap().success());
-    assert!(b.wait().unwrap().success());
     let days: Vec<String> = e.got().iter().map(Received::day).collect();
     assert_eq!(days, ["2026-11-23", "2026-11-24"]);
 }
@@ -898,9 +911,7 @@ fn a_wrong_endpoint_path_keeps_the_day() {
 #[test]
 fn a_second_sender_says_another_is_sending() {
     let h = counted(&["2026-11-24"]);
-    let e = Endpoint::with(Answer::Status(204), |_| {
-        std::thread::sleep(Duration::from_millis(1500))
-    });
+    let (e, arrived, release) = Endpoint::held();
     e.point(&h);
     let spawn = || {
         crate::confined(&crate::built(), h.user.path())
@@ -910,18 +921,21 @@ fn a_second_sender_says_another_is_sending() {
             .spawn()
             .unwrap()
     };
-    let (a, b) = (spawn(), spawn());
-    let outs = [a.wait_with_output().unwrap(), b.wait_with_output().unwrap()];
-    let said: Vec<String> = outs
-        .iter()
-        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-        .collect();
-    assert_eq!(
-        said.iter()
-            .filter(|s| s.contains("another brain is sending"))
-            .count(),
-        1,
-        "{said:?}"
+    let a = spawn();
+    arrived.recv().unwrap();
+    let b = spawn().wait_with_output().unwrap();
+    drop(release);
+    let a = a.wait_with_output().unwrap();
+    let said = |o: &std::process::Output| String::from_utf8_lossy(&o.stdout).into_owned();
+    assert!(
+        said(&b).contains("another brain is sending"),
+        "{}",
+        said(&b)
+    );
+    assert!(
+        !said(&a).contains("another brain is sending"),
+        "{}",
+        said(&a)
     );
 }
 
