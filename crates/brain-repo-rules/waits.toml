@@ -906,51 +906,6 @@ reason = "The pause guesses that a child process has reached a held lock. A test
 setup_waits_for_the_setup_lock = 1
 
 [[fix]]
-file = "crates/brain/tests/it/setup_window.rs"
-count = 10
-event = "the end of the work in which the wrong thing would have happened"
-reason = "The pause gives something that must not happen time to happen. A reply, a count of passes or a clock the test moves shows the work is over."
-[fix.in]
-one_window_after_a_server_restart = 1
-another_door_opens_no_window = 1
-a_quiet_offer_gives_no_command_where_the_window_opens = 1
-a_config_opens_no_window = 1
-a_no_opens_nothing = 1
-it_asks_once_however_often_it_is_started = 2
-it_asks_again_after_a_day = 1
-a_folder_of_their_own_notes_opens_no_window = 1
-a_folder_in_doubt_is_refused_and_never_asked = 1
-
-[[fix]]
-file = "crates/brain/tests/it/setup_window.rs"
-count = 14
-event = "the line, file or state brain writes when it gets there"
-reason = "The loop looks again and again for what another brain process has done. Its output is a pipe the test could block on."
-[fix.in]
-until_shown = 1
-outcome_marked = 1
-until_free = 1
-left = 1
-it_says_setting_up_after_the_last_answer = 1
-a_yes_counts_after_the_server_ended = 1
-an_old_outcome_is_dropped = 1
-the_ready_page_opens_only_when_everything_passed = 1
-an_extension_without_brain_says_to_open_the_installer = 1
-the_extension_exits_while_its_window_is_open = 1
-a_long_failure_is_cut = 1
-an_installer_window_that_failed_is_asked_again = 1
-a_failed_outcome_is_kept_a_day = 1
-a_failed_outcome_goes_with_a_config_after_ten_minutes = 1
-
-[[fix]]
-file = "crates/brain/tests/it/setup_window.rs"
-count = 1
-event = "the test letting the stand-in go, or ending it"
-reason = "A stand-in sleeps so as to hang. One that blocks on its input hangs with no time in it."
-[fix.in]
-new = 1
-
-[[fix]]
 file = "crates/brain/tests/it/share.rs"
 count = 2
 event = "the end of the work in which the wrong thing would have happened"

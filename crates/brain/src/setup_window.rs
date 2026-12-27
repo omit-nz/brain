@@ -11,6 +11,7 @@
 
 use std::ffi::OsStr;
 use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -56,6 +57,26 @@ const ASK_AGAIN: &str = "They can ask again, or write to us at hello@omit.nz wit
 /// Marks what a window process left as a failure.
 const FAILED: &str = "failed\n";
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Tells a test how far a window process is, on the pipe it names.
+fn say_to_test(what: &str) {
+    if cfg!(debug_assertions)
+        && let Some(pipe) = std::env::var_os("BRAIN_TEST_WINDOW_SAYS")
+        // Opened both ways, so a test that has gone holds nothing up.
+        && let Ok(mut pipe) = std::fs::File::options().read(true).write(true).open(pipe)
+    {
+        let _ = writeln!(pipe, "{what}");
+    }
+}
+
+/// Says a window process has ended: declared first, so it is said once the lock is let go.
+struct Ended;
+
+impl Drop for Ended {
+    fn drop(&mut self) {
+        say_to_test("ended");
+    }
+}
 
 /// A file of this brain's in the temporary folder.
 fn temp_file(dirs: &Dirs, name: &str) -> PathBuf {
@@ -194,6 +215,7 @@ fn detach(args: &[&OsStr]) -> std::io::Result<()> {
 /// `brain setup-window`: the window, under the name and folder it chooses itself, and setup on
 /// its yes.
 pub fn run(dirs: &Dirs) -> anyhow::Result<()> {
+    let _ended = Ended;
     let (state, outcome) = (
         temp_file(dirs, "setup-window.state"),
         temp_file(dirs, "setup-window.outcome"),
@@ -338,6 +360,7 @@ fn brain(args: &[&str]) -> Command {
 fn settled() -> serde_json::Value {
     let wait =
         crate::daemon::test_ms("BRAIN_TEST_SETUP_WAIT_MS").unwrap_or(Duration::from_secs(30));
+    say_to_test("settling");
     let until = Instant::now() + wait;
     loop {
         let read = brain(&["status", "--json"]).output().ok();
@@ -384,6 +407,7 @@ pub fn installer_first() {
 
 /// `brain setup-window --installer`.
 pub fn run_installer(dirs: &Dirs) -> anyhow::Result<()> {
+    let _ended = Ended;
     let Some(_held) = Lock::try_acquire(&temp_file(dirs, "installer-window.lock"))? else {
         return Ok(());
     };

@@ -2,7 +2,10 @@
 //! own screen sets brain up; nothing else does. The window runs in a process of its own, so these
 //! tests read what it leaves rather than wait on the server.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::fs;
+use std::io::{BufRead, BufReader};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
@@ -22,12 +25,36 @@ const INSTALLER_FIRST: &str =
 
 /// Stand-ins for the windows: each notes its process group, then the text it shows, answers the
 /// setup window `setup` and any other `counts` (0 a yes, 1 a no, 2 a window that failed), and
-/// waits for `release` before it answers a window whose button is `hold` (`*` for all). It gives
-/// up waiting once the test is gone, so no window is left behind. The window processes keep their
-/// files in a temporary folder of the test's own.
+/// waits for `release` before it answers a window whose button is `hold` (`*` for all). It waits
+/// on a pipe the test holds, so it goes on once the test is gone and no window is left behind.
+/// The stand-ins and the window processes say on another pipe how far they are. The window
+/// processes keep their files in a temporary folder of the test's own.
 struct Windows {
     path: String,
+    events: RefCell<Events>,
+    /// The test's end of the pipe a held window reads.
+    holder: RefCell<Option<fs::File>>,
     dir: tempfile::TempDir,
+}
+
+/// What has been said, and how often each.
+struct Events {
+    pipe: BufReader<fs::File>,
+    seen: HashMap<String, usize>,
+}
+
+/// A pipe at `path`, opened both ways so that neither end of it waits to be opened.
+fn pipe(path: &Path) -> fs::File {
+    let made = std::process::Command::new("mkfifo").arg(path).status();
+    assert!(made.unwrap().success());
+    let both = fs::File::options().read(true).write(true).open(path);
+    both.unwrap()
+}
+
+impl Drop for Windows {
+    fn drop(&mut self) {
+        self.release();
+    }
 }
 
 impl Windows {
@@ -38,18 +65,27 @@ impl Windows {
         let script = format!(
             "#!/bin/sh\nps -o pgid= -p $$ | tr -d ' ' >> '{d}/pgid'\n\
              printf '%s\\n---\\n' \"$2\" >> '{d}/shown'\n\
+             echo shown >> '{d}/events'\n\
              if [ '{hold}' = '*' ] || [ '{hold}' = \"$3\" ]; then\n\
-             until [ -e '{d}/release' ] || [ ! -d '{d}/tmp' ]; do sleep 0.1; done; fi\n\
+             [ ! -p '{d}/hold' ] || cat '{d}/hold' > /dev/null; fi\n\
              if [ \"$3\" = 'Set up brain' ]; then exit {setup}; fi\nexit {counts}\n"
         );
         let path = dir.path().join("window");
         fs::write(&path, script).unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
         let opened = dir.path().join("open");
-        fs::write(&opened, format!("#!/bin/sh\necho \"$@\" >> '{d}/opened'\n")).unwrap();
+        let script =
+            format!("#!/bin/sh\necho \"$@\" >> '{d}/opened'\necho opened >> '{d}/events'\n");
+        fs::write(&opened, script).unwrap();
         fs::set_permissions(&opened, fs::Permissions::from_mode(0o755)).unwrap();
+        let events = Events {
+            pipe: BufReader::new(pipe(&dir.path().join("events"))),
+            seen: HashMap::new(),
+        };
         Windows {
             path: path.to_str().unwrap().to_string(),
+            events: RefCell::new(events),
+            holder: RefCell::new(Some(pipe(&dir.path().join("hold")))),
             dir,
         }
     }
@@ -68,19 +104,35 @@ impl Windows {
     }
 
     fn release(&self) {
-        fs::write(self.dir.path().join("release"), "").unwrap();
+        // The name goes first, so no window waits from here on; then those waiting read its end.
+        let _ = fs::remove_file(self.dir.path().join("hold"));
+        self.holder.take();
+    }
+
+    /// Waits until `what` has been said `n` times in all. A test waiting for what never comes is
+    /// ended by the test runner.
+    fn until(&self, what: &str, n: usize) {
+        let mut events = self.events.borrow_mut();
+        while events.seen.get(what).copied().unwrap_or_default() < n {
+            let mut line = String::new();
+            assert!(events.pipe.read_line(&mut line).unwrap() > 0);
+            *events.seen.entry(line.trim().to_string()).or_default() += 1;
+        }
     }
 
     fn until_shown(&self, n: usize) {
-        let started = Instant::now();
-        while self.shown().len() < n {
-            assert!(
-                started.elapsed() < Duration::from_secs(30),
-                "{:?}",
-                self.shown()
-            );
-            std::thread::sleep(Duration::from_millis(50));
-        }
+        self.until("shown", n);
+    }
+
+    /// Waits until `n` window processes have ended, each having let go of its lock.
+    fn ended(&self, n: usize) {
+        self.until("ended", n);
+    }
+
+    /// Nothing was shown, and nothing was started that could show: a server writes its window's
+    /// state before it starts one and before it replies.
+    fn no_window(&self) -> bool {
+        self.shown().is_empty() && self.temp("brain-").is_none()
     }
 
     /// The file a window process left in the temporary folder whose name starts `prefix`.
@@ -100,6 +152,10 @@ impl Windows {
         let s = |p: &Path| p.to_str().unwrap().to_string();
         vec![
             ("BRAIN_TEST_DIALOG".into(), self.path.clone()),
+            (
+                "BRAIN_TEST_WINDOW_SAYS".into(),
+                s(&self.dir.path().join("events")),
+            ),
             ("BRAIN_OPEN".into(), s(&self.dir.path().join("open"))),
             ("GIT_CONFIG_GLOBAL".into(), s(&git)),
             ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
@@ -152,23 +208,15 @@ impl Windows {
     }
 }
 
-/// Calls setup until it says what came of the window.
-fn outcome(m: &mut Mcp) -> String {
-    outcome_marked(m).0
+/// What setup says came of the first window, once its process has ended.
+fn outcome(w: &Windows, m: &mut Mcp) -> String {
+    outcome_marked(w, m).0
 }
 
 /// `outcome`, with whether it came back as a failure of the tool.
-fn outcome_marked(m: &mut Mcp) -> (String, bool) {
-    let started = Instant::now();
-    loop {
-        let (said, failed) = m.text("setup", json!({}));
-        if !said.starts_with(OPENED) && !said.contains(STILL_OPEN) && !said.starts_with(SETTING_UP)
-        {
-            return (said, failed);
-        }
-        assert!(started.elapsed() < Duration::from_secs(120), "{said}");
-        std::thread::sleep(Duration::from_millis(100));
-    }
+fn outcome_marked(w: &Windows, m: &mut Mcp) -> (String, bool) {
+    w.ended(1);
+    m.text("setup", json!({}))
 }
 
 fn config(h: &Home) -> Option<toml::Table> {
@@ -208,31 +256,9 @@ fn set_time(path: &Path, at: SystemTime) {
     file.set_modified(at).unwrap();
 }
 
-/// Waits until the window process has let go of the lock in the temporary folder whose name
-/// starts `prefix`.
-fn until_free(w: &Windows, prefix: &str) {
-    let lock = left(w, prefix);
-    let started = Instant::now();
-    while brain_platform::fs::Lock::is_held(&lock) {
-        assert!(
-            started.elapsed() < Duration::from_secs(30),
-            "{prefix} still held"
-        );
-        std::thread::sleep(Duration::from_millis(50));
-    }
-}
-
-/// The file a window process left in the temporary folder whose name starts `prefix`, once it
-/// is there.
+/// The file a window process left in the temporary folder whose name starts `prefix`.
 fn left(w: &Windows, prefix: &str) -> PathBuf {
-    let started = Instant::now();
-    loop {
-        if let Some(path) = w.temp(prefix) {
-            return path;
-        }
-        assert!(started.elapsed() < Duration::from_secs(30), "no {prefix}");
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    w.temp(prefix).unwrap_or_else(|| panic!("no {prefix}"))
 }
 
 #[test]
@@ -242,7 +268,7 @@ fn a_no_writes_nothing() {
     let mut m = w.server(&h, "1000");
     let before = everything(&h);
     assert!(m.text("setup", json!({})).0.starts_with(OPENED));
-    let said_no = outcome(&mut m);
+    let said_no = outcome(&w, &mut m);
     assert!(said_no.starts_with(NO), "{said_no}");
     assert_eq!(everything(&h), before);
     assert_eq!(w.shown().len(), 1, "no counts window after a no");
@@ -265,7 +291,7 @@ fn a_yes_runs_setup() {
     let w = Windows::new(0, 1, "");
     let mut m = w.server(&h, "1000");
     m.text("setup", json!({}));
-    let said = outcome(&mut m);
+    let said = outcome(&w, &mut m);
     let vault = h.user.path().join("brain");
     assert!(said.contains("brain is set up for Test Person"), "{said}");
     let config = config(&h).unwrap();
@@ -281,7 +307,7 @@ fn setup_gets_the_name_and_folder_shown() {
     let w = Windows::new(0, 1, "");
     let mut m = w.server(&h, "1000");
     m.text("setup", json!({}));
-    outcome(&mut m);
+    outcome(&w, &mut m);
     let vault = h.user.path().join("brain");
     let shown = &w.shown()[0];
     assert_eq!(
@@ -313,7 +339,7 @@ fn a_yes_reads_no_sessions_and_follows_no_memory() {
     let w = Windows::new(0, 1, "");
     let mut m = w.server(&h, "1000");
     m.text("setup", json!({}));
-    outcome(&mut m);
+    outcome(&w, &mut m);
     let config = config(&h).unwrap();
     let memory = config.get("memory");
     assert!(memory.and_then(|m| m.get("projects")).is_none(), "{config}");
@@ -336,7 +362,7 @@ fn counts_are_off_without_their_own_yes() {
         let w = Windows::new(0, counts, "");
         let mut m = w.server(&h, "1000");
         m.text("setup", json!({}));
-        let said = outcome(&mut m);
+        let said = outcome(&w, &mut m);
         let shown = w.shown();
         assert_eq!(shown.len(), 2, "{shown:?}");
         assert!(
@@ -361,23 +387,13 @@ fn it_says_setting_up_after_the_last_answer() {
     w.until_shown(2);
     assert!(m.text("setup", json!({})).0.contains(STILL_OPEN));
     w.release();
-    let mut seen = Vec::new();
-    let said = loop {
+    // Setup has run and the window process waits for the daemon.
+    w.until("settling", 1);
+    for _ in 0..2 {
         let (said, _) = m.text("setup", json!({}));
-        if !said.contains(STILL_OPEN) && !said.starts_with(SETTING_UP) {
-            break said;
-        }
-        seen.push(said);
-        std::thread::sleep(Duration::from_millis(100));
-    };
-    let first = seen.iter().position(|s| s.starts_with(SETTING_UP));
-    assert!(first.is_some(), "{seen:?}");
-    assert!(
-        seen[first.unwrap()..]
-            .iter()
-            .all(|s| s.starts_with(SETTING_UP)),
-        "{seen:?}"
-    );
+        assert!(said.starts_with(SETTING_UP), "{said}");
+    }
+    let said = outcome(&w, &mut m);
     assert!(said.contains("brain is set up"), "{said}");
 }
 
@@ -421,7 +437,7 @@ fn two_calls_open_one_window() {
     w.until_shown(1);
     assert!(two.text("setup", json!({})).0.contains(STILL_OPEN));
     w.release();
-    assert!(outcome(&mut one).starts_with(NO));
+    assert!(outcome(&w, &mut one).starts_with(NO));
     assert_eq!(w.shown().len(), 1);
 }
 
@@ -441,10 +457,9 @@ fn one_window_after_a_server_restart() {
     drop(m);
     let mut again = w.server(&h, "1000");
     assert!(again.text("setup", json!({})).0.contains(STILL_OPEN));
-    std::thread::sleep(Duration::from_millis(500));
     assert_eq!(w.shown().len(), 1);
     w.release();
-    assert!(outcome(&mut again).starts_with(NO));
+    assert!(outcome(&w, &mut again).starts_with(NO));
     assert_eq!(w.shown().len(), 1);
 }
 
@@ -457,13 +472,10 @@ fn a_yes_counts_after_the_server_ended() {
     w.until_shown(1);
     drop(m);
     w.release();
-    let started = Instant::now();
-    while !config(&h).is_some_and(|c| c.get("setup").is_some_and(|s| s.get("ran").is_some())) {
-        assert!(started.elapsed() < Duration::from_secs(60));
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    w.ended(1);
+    assert!(config(&h).is_some_and(|c| c.get("setup").is_some_and(|s| s.get("ran").is_some())));
     let mut again = w.server(&h, "1000");
-    let said = outcome(&mut again);
+    let said = outcome(&w, &mut again);
     assert!(said.contains("brain is set up for Test Person"), "{said}");
 }
 
@@ -477,7 +489,7 @@ fn a_setup_made_meanwhile_is_left_alone() {
     h.init_without_setup();
     let before = fs::read_to_string(h.home.path().join("config/config.toml")).unwrap();
     w.release();
-    let said = outcome(&mut m);
+    let said = outcome(&w, &mut m);
     assert!(
         said.contains("set up another way while the window was open"),
         "{said}"
@@ -499,7 +511,7 @@ fn a_setup_that_fails_says_so() {
     fs::create_dir(&vault).unwrap();
     fs::write(vault.join("theirs.md"), "their own words\n").unwrap();
     w.release();
-    let said = outcome(&mut m);
+    let said = outcome(&w, &mut m);
     assert!(said.starts_with("brain setup did not finish: "), "{said}");
     assert!(config(&h).is_none());
 }
@@ -511,7 +523,7 @@ fn a_window_that_fails_says_so() {
     let mut m = w.server(&h, "1000");
     let before = everything(&h);
     m.text("setup", json!({}));
-    let (said, failed) = outcome_marked(&mut m);
+    let (said, failed) = outcome_marked(&w, &mut m);
     assert!(failed, "a failure of the tool: {said}");
     assert!(
         said.starts_with("brain could not show its window on their screen ("),
@@ -533,7 +545,7 @@ fn a_window_that_fails_says_so() {
     .unwrap();
     let mut m = w.server(&h, "1000");
     m.text("setup", json!({}));
-    let (said, failed) = outcome_marked(&mut m);
+    let (said, failed) = outcome_marked(&w, &mut m);
     assert!(failed, "{said}");
     assert!(said.len() <= 2_000, "{}", said.len());
     assert!(
@@ -574,14 +586,8 @@ fn an_old_outcome_is_dropped() {
     let w = Windows::new(1, 0, "");
     let mut m = w.server(&h, "1000");
     m.text("setup", json!({}));
-    let started = Instant::now();
-    let left = loop {
-        if let Some(path) = w.temp("brain-setup-window.outcome-") {
-            break path;
-        }
-        assert!(started.elapsed() < Duration::from_secs(30));
-        std::thread::sleep(Duration::from_millis(50));
-    };
+    w.ended(1);
+    let left = left(&w, "brain-setup-window.outcome-");
     set_age(&left, Duration::from_secs(11 * 60));
     // Not said: a new window opens instead.
     assert!(m.text("setup", json!({})).0.starts_with(OPENED));
@@ -594,7 +600,7 @@ fn a_daemon_that_did_not_start_names_no_command() {
     let w = Windows::new(0, 1, "");
     let mut m = w.server(&h, "500");
     m.text("setup", json!({}));
-    let said = outcome(&mut m);
+    let said = outcome(&w, &mut m);
     assert!(said.contains("background updating did not start"), "{said}");
     assert!(
         said.contains(
@@ -622,7 +628,7 @@ fn an_unusable_name_is_not_shown() {
     let (said, _) = m.text("setup", json!({}));
     // The account's full name stands in where it has one; this one has none.
     if said.starts_with(OPENED) {
-        outcome(&mut m);
+        outcome(&w, &mut m);
         assert!(!w.shown()[0].contains('\u{202e}'), "{:?}", w.shown());
     } else {
         assert!(said.contains("found no name on this computer"), "{said}");
@@ -653,7 +659,7 @@ fn a_folder_brain_did_not_make_is_left_alone() {
     let w = Windows::new(0, 1, "");
     let mut m = w.server(&h, "1000");
     m.text("setup", json!({}));
-    outcome(&mut m);
+    outcome(&w, &mut m);
     let notes = h.user.path().join("brain-notes");
     assert!(w.shown()[0].contains(&notes.display().to_string()));
     assert!(notes.join("0-inbox").is_dir());
@@ -672,7 +678,7 @@ fn the_ready_page_opens_only_when_everything_passed() {
     let w = Windows::new(0, 1, "");
     let mut m = w.server(&h, "500");
     m.text("setup", json!({}));
-    assert!(outcome(&mut m).contains("did not start"));
+    assert!(outcome(&w, &mut m).contains("did not start"));
     assert_eq!(w.opened(), "");
 
     // A daemon and its first index: the fixed page opens, and the reply says what to say.
@@ -680,18 +686,14 @@ fn the_ready_page_opens_only_when_everything_passed() {
     let w = Windows::new(0, 1, "");
     let mut m = w.server(&h, "60000");
     m.text("setup", json!({}));
-    let config = h.home.path().join("config/config.toml");
-    let started = Instant::now();
-    while !fs::read_to_string(&config).is_ok_and(|c| c.contains("ran")) {
-        assert!(started.elapsed() < Duration::from_secs(60));
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    w.until("settling", 1);
     let _daemon = Daemon::start_with(&h, &[]);
-    let said = outcome(&mut m);
+    let said = outcome(&w, &mut m);
     assert!(
         said.contains("brain is ready and they can save a first note"),
         "{said}"
     );
+    w.until("opened", 1);
     assert_eq!(w.opened().trim(), "https://brain.omit.nz/setup#ready");
 }
 
@@ -711,7 +713,7 @@ fn an_index_of_another_folder_is_said_from_the_real_status() {
     let w = Windows::new(0, 1, "");
     let mut m = w.server(&h, "0");
     m.text("setup", json!({}));
-    let (said, failed) = outcome_marked(&mut m);
+    let (said, failed) = outcome_marked(&w, &mut m);
     let status = h.json(&["status", "--json"]);
     assert!(!failed, "{said}");
     assert_eq!(status["daemon"], true, "{status}");
@@ -741,8 +743,7 @@ fn another_door_opens_no_window() {
             crate::mcp::INSTRUCTIONS,
             "{door}"
         );
-        std::thread::sleep(Duration::from_millis(300));
-        assert!(w.shown().is_empty(), "{door}");
+        assert!(w.no_window(), "{door}");
     }
 }
 
@@ -793,8 +794,7 @@ fn a_quiet_offer_gives_no_command_where_the_window_opens() {
             let w = Windows::new(0, 0, "");
             let mut m = w.server_on(&h, door, "1000", &[]);
             assert_eq!(m.text("due", json!({})).0, says, "{door} {state}");
-            std::thread::sleep(Duration::from_millis(300));
-            assert!(w.shown().is_empty(), "{door} {state}");
+            assert!(w.no_window(), "{door} {state}");
         }
     }
 }
@@ -807,8 +807,7 @@ fn a_config_opens_no_window() {
     let mut m = w.server(&h, "1000");
     assert_eq!(m.text("setup", json!({})).0, crate::mcp::OFFER);
     assert_eq!(m.init["result"]["instructions"], crate::mcp::INSTRUCTIONS);
-    std::thread::sleep(Duration::from_millis(300));
-    assert!(w.shown().is_empty());
+    assert!(w.no_window());
 }
 
 #[test]
@@ -838,7 +837,7 @@ fn nothing_but_the_protocol_is_written_to_stdout() {
     let mut m = w.server(&h, "1000");
     m.text("setup", json!({}));
     // Each line the server writes is read as JSON-RPC; a line setup printed would fail here.
-    outcome(&mut m);
+    outcome(&w, &mut m);
     for _ in 0..3 {
         m.request("tools/list", json!({}));
     }
@@ -886,11 +885,7 @@ fn an_extension_without_brain_says_to_open_the_installer() {
     w.extension_exits(&h);
     w.until_shown(1);
     assert_eq!(w.shown(), [INSTALLER_FIRST]);
-    let started = Instant::now();
-    while w.opened().is_empty() {
-        assert!(started.elapsed() < Duration::from_secs(30));
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    w.until("opened", 1);
     assert_eq!(w.opened().trim(), "https://brain.omit.nz/setup");
 }
 
@@ -902,11 +897,7 @@ fn the_extension_exits_while_its_window_is_open() {
     w.until_shown(1);
     // The extension is gone and the window still up: its yes still opens the page.
     w.release();
-    let started = Instant::now();
-    while w.opened().is_empty() {
-        assert!(started.elapsed() < Duration::from_secs(30));
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    w.until("opened", 1);
     assert_eq!(w.opened().trim(), "https://brain.omit.nz/setup");
 }
 
@@ -916,8 +907,7 @@ fn a_no_opens_nothing() {
     let before = everything(&h);
     let w = Windows::new(0, 1, "");
     w.extension_exits(&h);
-    w.until_shown(1);
-    std::thread::sleep(Duration::from_millis(500));
+    w.ended(1);
     assert_eq!(w.shown(), [INSTALLER_FIRST]);
     assert_eq!(w.opened(), "");
     assert_eq!(everything(&h), before, "nothing in brain's own folders");
@@ -937,12 +927,13 @@ fn it_asks_once_however_often_it_is_started() {
         Duration::from_secs(48 * 60 * 60),
     );
     w.extension_exits(&h);
-    std::thread::sleep(Duration::from_millis(500));
+    // Both later starts' window processes, while the first one's window is still open.
+    w.ended(2);
     assert_eq!(w.shown().len(), 1);
     w.release();
     // Started again after the answer, once its process has gone: none for a day from the answer,
     // though the window opened two days ago.
-    until_free(&w, "brain-installer-window.lock-");
+    w.ended(3);
     // The marker was written again on the answer: the test had set it two days back.
     let asked = left(&w, "brain-installer-window-asked-");
     let written = fs::metadata(&asked).unwrap().modified().unwrap();
@@ -953,7 +944,7 @@ fn it_asks_once_however_often_it_is_started() {
     for _ in 0..3 {
         w.extension_exits(&h);
     }
-    std::thread::sleep(Duration::from_millis(500));
+    w.ended(6);
     assert_eq!(w.shown().len(), 1);
 
     // Where no window can open, it exits as before.
@@ -976,10 +967,10 @@ fn it_asks_again_after_a_day() {
     let asked = left(&w, "brain-installer-window-asked-");
     // Its process is gone, the marker written on the answer, before the marker is aged and the
     // next start reads it.
-    until_free(&w, "brain-installer-window.lock-");
+    w.ended(1);
     set_age(&asked, Duration::from_secs(23 * 60 * 60));
     w.extension_exits(&h);
-    std::thread::sleep(Duration::from_millis(500));
+    w.ended(2);
     assert_eq!(w.shown().len(), 1, "within the day");
     set_age(&asked, Duration::from_secs(25 * 60 * 60));
     w.extension_exits(&h);
@@ -1024,7 +1015,7 @@ fn a_name_with_a_dash_reaches_setup() {
     let w = Windows::new(0, 1, "");
     let mut m = w.server(&h, "1000");
     m.text("setup", json!({}));
-    let said = outcome(&mut m);
+    let said = outcome(&w, &mut m);
     assert!(said.contains("brain is set up for -Test Person"), "{said}");
     assert_eq!(config(&h).unwrap()["me"].as_str(), Some("-Test Person"));
 }
@@ -1037,14 +1028,8 @@ fn a_long_failure_is_cut() {
     let w = Windows::new(1, 0, "");
     let mut m = w.server(&h, "1000");
     m.text("setup", json!({}));
-    let started = Instant::now();
-    let left = loop {
-        if let Some(path) = w.temp("brain-setup-window.outcome-") {
-            break path;
-        }
-        assert!(started.elapsed() < Duration::from_secs(30));
-        std::thread::sleep(Duration::from_millis(50));
-    };
+    w.ended(1);
+    let left = left(&w, "brain-setup-window.outcome-");
     let long = format!("brain setup did not finish: {}", "<x> ".repeat(5_000));
     fs::write(&left, format!("\nfailed\n{long}")).unwrap();
     let (said, failed) = m.text("setup", json!({}));
@@ -1069,7 +1054,7 @@ fn a_home_behind_a_link_still_hears_the_outcome() {
         &[("HOME", link.to_str().unwrap())],
     );
     assert!(m.text("setup", json!({})).0.starts_with(OPENED));
-    let said = outcome(&mut m);
+    let said = outcome(&w, &mut m);
     assert!(said.contains("brain is set up for Test Person"), "{said}");
     assert!(w.shown()[0].contains(&link.join("brain").display().to_string()));
 }
@@ -1089,7 +1074,7 @@ fn the_name_shown_is_the_name_set_up() {
     )
     .unwrap();
     w.release();
-    let said = outcome(&mut m);
+    let said = outcome(&w, &mut m);
     assert!(w.shown()[0].contains("for Test Person,"), "{:?}", w.shown());
     assert!(said.contains("brain is set up for Test Person"), "{said}");
     assert_eq!(config(&h).unwrap()["me"].as_str(), Some("Test Person"));
@@ -1103,7 +1088,7 @@ fn a_clock_set_back_holds_nothing_up() {
     w.extension_exits(&h);
     w.until_shown(1);
     let asked = left(&w, "brain-installer-window-asked-");
-    until_free(&w, "brain-installer-window.lock-");
+    w.ended(1);
     set_time(&asked, now() + Duration::from_secs(60 * 60));
     w.extension_exits(&h);
     w.until_shown(2);
@@ -1113,7 +1098,7 @@ fn a_clock_set_back_holds_nothing_up() {
     let w = Windows::new(1, 0, "");
     let mut m = w.server(&h, "1000");
     m.text("setup", json!({}));
-    assert!(outcome(&mut m).starts_with(NO));
+    assert!(outcome(&w, &mut m).starts_with(NO));
     let tmp = w.dir.path().join("tmp");
     let state = tmp.join(
         left(&w, "brain-setup-window.lock-")
@@ -1136,16 +1121,11 @@ fn an_installer_window_that_failed_is_asked_again() {
     let w = Windows::new(0, 2, "");
     w.extension_exits(&h);
     w.until_shown(1);
-    let started = Instant::now();
-    while w.temp("brain-installer-window-asked-").is_some() {
-        assert!(
-            started.elapsed() < Duration::from_secs(30),
-            "the marker stayed"
-        );
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    // The marker goes before the process lets go of the lock.
-    until_free(&w, "brain-installer-window.lock-");
+    w.ended(1);
+    assert!(
+        w.temp("brain-installer-window-asked-").is_none(),
+        "the marker stayed"
+    );
     w.extension_exits(&h);
     w.until_shown(2);
 }
@@ -1166,7 +1146,7 @@ fn an_existing_notes_folder_is_not_called_new() {
     let w = Windows::new(0, 1, "");
     let mut m = w.server(&h, "1000");
     m.text("setup", json!({}));
-    let said = outcome(&mut m);
+    let said = outcome(&w, &mut m);
     let shown = &w.shown()[0];
     assert!(shown.contains("with its notes folder at"), "{shown}");
     assert!(!shown.contains("new"), "{shown}");
@@ -1195,8 +1175,7 @@ fn a_folder_of_their_own_notes_opens_no_window() {
             vault.display()
         )
     );
-    std::thread::sleep(Duration::from_millis(300));
-    assert!(w.shown().is_empty());
+    assert!(w.no_window());
     assert_eq!(everything(&h), before);
 }
 
@@ -1207,13 +1186,9 @@ fn a_failed_outcome_is_kept_a_day() {
     let w = Windows::new(1, 0, "");
     let mut m = w.server(&h, "1000");
     m.text("setup", json!({}));
-    let left = left(&w, "brain-setup-window.outcome-");
     // Its process is gone before the outcome is made a failure.
-    let started = Instant::now();
-    while w.temp("brain-setup-window.state-").is_some() {
-        assert!(started.elapsed() < Duration::from_secs(30));
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    w.ended(1);
+    let left = left(&w, "brain-setup-window.outcome-");
     fs::write(
         &left,
         "\nfailed\nbrain setup did not finish: an invented reason. Say so plainly.",
@@ -1247,7 +1222,7 @@ fn the_window_has_a_process_group_of_its_own() {
     assert!(!server.trim().is_empty());
     assert_ne!(window.trim(), server.trim());
     w.release();
-    outcome(&mut m);
+    outcome(&w, &mut m);
 }
 
 /// A no left unread is not said once a config made another way is there: the tool answers as it
@@ -1258,6 +1233,7 @@ fn an_outcome_a_config_does_not_speak_of_is_dropped() {
     let w = Windows::new(1, 0, "");
     let mut m = w.server(&h, "1000");
     m.text("setup", json!({}));
+    w.ended(1);
     left(&w, "brain-setup-window.outcome-");
     h.init_without_setup();
     assert_eq!(m.text("setup", json!({})).0, crate::mcp::OFFER);
@@ -1322,8 +1298,7 @@ fn a_folder_in_doubt_is_refused_and_never_asked() {
     );
     assert_eq!(m.text("setup", json!({})).0, refusal);
     assert_eq!(m.text("setup", json!({})).0, refusal);
-    std::thread::sleep(Duration::from_millis(300));
-    assert!(w.shown().is_empty());
+    assert!(w.no_window());
     assert_eq!(everything(&h), before);
 }
 
@@ -1337,7 +1312,7 @@ fn the_folder_on_record_opens_the_window() {
     let w = Windows::new(1, 0, "");
     let mut m = w.server(&h, "1000");
     assert!(m.text("setup", json!({})).0.starts_with(OPENED));
-    assert!(outcome(&mut m).starts_with(NO));
+    assert!(outcome(&w, &mut m).starts_with(NO));
     assert_eq!(w.shown().len(), 1);
 }
 
@@ -1360,7 +1335,7 @@ fn a_store_behind_keeps_its_bytes_until_the_yes() {
     let w = Windows::new(1, 0, "");
     let mut m = w.server(&h, "1000");
     assert!(m.text("setup", json!({})).0.starts_with(OPENED));
-    assert!(outcome(&mut m).starts_with(NO));
+    assert!(outcome(&w, &mut m).starts_with(NO));
     assert_eq!(fs::read(&store).unwrap(), before);
 }
 
@@ -1372,12 +1347,8 @@ fn a_failed_outcome_goes_with_a_config_after_ten_minutes() {
     let w = Windows::new(1, 0, "");
     let mut m = w.server(&h, "1000");
     m.text("setup", json!({}));
+    w.ended(1);
     let left = left(&w, "brain-setup-window.outcome-");
-    let started = Instant::now();
-    while w.temp("brain-setup-window.state-").is_some() {
-        assert!(started.elapsed() < Duration::from_secs(30));
-        std::thread::sleep(Duration::from_millis(50));
-    }
     h.init_without_setup();
     fs::write(
         &left,
@@ -1407,6 +1378,6 @@ fn a_store_that_cannot_answer_opens_the_window() {
     let w = Windows::new(1, 0, "");
     let mut m = w.server(&h, "1000");
     assert!(m.text("setup", json!({})).0.starts_with(OPENED));
-    assert!(outcome(&mut m).starts_with(NO));
+    assert!(outcome(&w, &mut m).starts_with(NO));
     assert_eq!(w.shown().len(), 1);
 }
