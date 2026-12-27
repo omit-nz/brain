@@ -31,11 +31,11 @@ would have failed CI. Now:
 | X11 tests alone, five more runs, before the fix | 20 of 20 each time |
 | Screen tests under headless GNOME Wayland | 32 of 32 pass, with a private system bus |
 | `brain-platform` and `brain-repo-rules` | 298 of 298 pass |
-| Every crate but `brain` | 2302 of 2358 pass, 56 need the model |
+| Every crate but `brain` | 2303 of 2358 pass, 55 need the model |
 | `brain` | 2273 of 2303 pass, 30 need the model |
 | `cargo fmt`, and clippy on the workspace with and without `team-sync` | clean |
 
-- 20 of the passes (4 and 16) are tests of unreadable files. They fail as root, which reads everything,
+- 21 of the passes (5 and 16) are tests of unreadable files. They fail as root, which reads everything,
   and pass without that privilege.
 - The 30 in `brain` fail the same way on `prep/384` without the patches.
 - Clippy and the test builds used a blank stand-in for the reranker, so nothing here says the model works.
@@ -43,7 +43,7 @@ would have failed CI. Now:
 ## Not run
 
 - macOS and Windows: nothing was built or tested there.
-- The 86 tests that need the embedding model or the reranker; their host is refused here.
+- The 85 tests that need the embedding model or the reranker; their host is refused here.
 - The tests of the `team-sync` build (it was only linted), the doc tests and the fuzz target check.
 - CI. `ci.yml` has no `workflow_dispatch`, so it can't be dispatched on this branch. It runs on a pull
   request, in the merge queue or on a push to main.
