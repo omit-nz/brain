@@ -2,7 +2,7 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.omit-nz/brain",
   "title": "brain, by omit",
-  "description": "Your AI remembers your business, so you can give it more work. For Macs with Apple silicon.",
+  "description": "Your AI remembers your business, so you can give it more work. For Mac, Windows and Linux.",
   "websiteUrl": "https://github.com/omit-nz/brain/blob/main/docs/install.md",
   "repository": { "url": "https://github.com/omit-nz/brain", "source": "github" }
 }

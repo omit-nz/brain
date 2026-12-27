@@ -60,10 +60,10 @@ A release that fails any job is not published. Delete the draft, if one was made
 
 It does not run for a release tagged without the file (v0.14.0 and earlier among them), or one marked latest when it already was not a pre-release, and nothing shows that. Run it by hand then, and to retry a listing that failed: `gh workflow run registry.yml --repo omit-nz/brain -f tag=v<version>`. A run by hand takes the text from `main` and the bundle from the release, so first read `registry/server.json` against that release.
 
-A listing is permanent: the registry keeps every version, and none can be edited. A change to `registry/server.json`, or to a listed release's assets, reaches the registry with the next version only. A release that is withdrawn (see Rolling back) must be withdrawn there too, or the registry goes on offering its link. An owner of the `omit-nz` organisation does that with the registry's `mcp-publisher`, signed in with a classic token that has `read:org`:
+A listing is permanent: the registry keeps every version, and none can be edited. A change to `registry/server.json`, or to a listed release's assets, reaches the registry with the next version only. A release that is withdrawn (see Rolling back) must be withdrawn there too, or the registry goes on offering its link. An owner of the `omit-nz` organisation does that with the registry's `mcp-publisher`, signed in with a classic token that has `read:org`. The first line below waits for you to paste it and press Enter:
 
 ```bash
-read -rs MCP_GITHUB_TOKEN && export MCP_GITHUB_TOKEN  # paste the token, then Enter
+read -rs MCP_GITHUB_TOKEN && export MCP_GITHUB_TOKEN
 mcp-publisher login github
 mcp-publisher status --status deleted io.github.omit-nz/brain <version>
 ```

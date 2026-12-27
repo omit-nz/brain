@@ -144,6 +144,15 @@ edit ".assets[0].digest = \"sha256:$sum\""
 touch "$FIXTURES/unattested"
 refuses "an unattested bundle is never opened" v1.2.3 "not attested"
 
+release
+echo x >"$work/pack/other"
+rm "$FIXTURES/assets/brain-1.2.3.mcpb"
+(cd "$work/pack" && zip -q "$FIXTURES/assets/brain-1.2.3.mcpb" other)
+sum=$(sha "$FIXTURES/assets/brain-1.2.3.mcpb")
+echo "$sum  brain-1.2.3.mcpb" >"$FIXTURES/assets/SHA256SUMS"
+edit ".assets[0].digest = \"sha256:$sum\""
+refuses "a bundle with no manifest" v1.2.3 "has no manifest"
+
 for link in '' 'http://example.invalid/brain.mcpb'; do
   release
   edit ".assets[0].browser_download_url = \"$link\""
