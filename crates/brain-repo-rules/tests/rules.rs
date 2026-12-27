@@ -4831,6 +4831,72 @@ fn every_daemon_test_that_waits_on_a_report_runs_alone() {
     );
 }
 
+/// The wait check is a test of `brain-repo-rules`, so the required check that carries it is
+/// `test (ubuntu-24.04)`: it must run whatever a change touches, with the commit before at hand.
+fn wait_check_always_runs(workflow: &str) -> Result<(), String> {
+    let docs = YamlLoader::load_from_str(workflow).map_err(|e| e.to_string())?;
+    let events = docs[0]["on"].as_hash().ok_or("no events")?;
+    for event in ["push", "pull_request", "merge_group"] {
+        let filters = events
+            .get(&Yaml::String(event.into()))
+            .ok_or(format!("ci does not run on {event}"))?;
+        for filter in ["paths", "paths-ignore"] {
+            if !filters[filter].is_badvalue() {
+                return Err(format!("{event} leaves changes out by {filter}"));
+            }
+        }
+    }
+    let jobs = &docs[0]["jobs"];
+    for job in ["linux-build", "linux-shard"] {
+        if !jobs[job]["if"].is_badvalue() {
+            return Err(format!("{job} may be skipped"));
+        }
+    }
+    for job in ["test", "linux-shard"] {
+        let steps = jobs[job]["steps"].as_vec().ok_or("no steps")?;
+        let depth = steps
+            .iter()
+            .find(|s| action(s).is_some_and(|(name, _)| name == "actions/checkout"))
+            .map(|s| s["with"]["fetch-depth"].as_i64());
+        if depth != Some(Some(2)) {
+            return Err(format!("{job} does not check out the commit before"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_change_to_any_file_runs_the_wait_check() {
+    let read = |path: &str| fs::read_to_string(root().join(path)).unwrap();
+    let ci = read(".github/workflows/ci.yml");
+    wait_check_always_runs(&ci).unwrap();
+    for (from, to) in [
+        (
+            "    branches: [main]\n",
+            "    branches: [main]\n    paths: ['crates/**']\n",
+        ),
+        (
+            "ready_for_review]\n",
+            "ready_for_review]\n    paths-ignore: ['scripts/**']\n",
+        ),
+        ("  merge_group:\n", ""),
+        ("  linux-shard:\n", "  linux-shard:\n    if: false\n"),
+        ("  linux-build:\n", "  linux-build:\n    if: false\n"),
+    ] {
+        assert!(
+            wait_check_always_runs(&planted(&ci, from, to)).is_err(),
+            "{to}"
+        );
+    }
+    for job in ["test", "linux-shard"] {
+        let shallow = planted_in(&ci, job, "fetch-depth: 2", "fetch-depth: 1");
+        assert!(wait_check_always_runs(&shallow).is_err(), "{job}");
+    }
+    for hook in [".githooks/pre-commit", "lefthook.yml"] {
+        assert!(read(hook).contains("scripts/no-waits.sh"), "{hook}");
+    }
+}
+
 /// `word` as a version's first two numbers, where it has at least those.
 fn version(word: &str) -> Option<(u64, u64)> {
     let parts: Vec<u64> = word
