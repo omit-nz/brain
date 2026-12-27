@@ -31,7 +31,7 @@ if [ "$1" != api ]; then
   [ "$(wc -l <"$here/reran")" -gt "$(cat "$here/refusals" 2>/dev/null || echo 0)" ]
   exit
 fi
-path='' filter='' status='' branch='' event='' created='' head='' get='' fields='' paged=''
+path='' filter='' status='' branch='' event='' created='' head='' get='' fields='' paged='' slurp=''
 while [ $# -gt 0 ]; do
   case $1 in
     repos/*) path=$1 ;;
@@ -39,6 +39,7 @@ while [ $# -gt 0 ]; do
     -X) get=$2; shift ;;
     -f) fields=1 ;;
     --paginate) paged=1 ;;
+    --slurp) slurp=1 ;;
     status=*) status=${1#status=} ;;
     branch=*) branch=${1#branch=} ;;
     event=*) event=${1#event=} ;;
@@ -49,6 +50,8 @@ while [ $# -gt 0 ]; do
 done
 # gh posts whatever carries a field unless told to get.
 [ -z "$fields" ] || [ "$get" = GET ] || exit 1
+# It takes no filter beside --slurp, and --slurp only with --paginate.
+[ -z "$slurp" ] || { [ -z "$filter" ] && [ -n "$paged" ]; } || exit 1
 listing() {
   jq -s --arg s "$status" --arg b "$branch" --arg e "$event" --arg c "$created" '
     {workflow_runs: [.[].workflow_runs[] | select(($s == "" or .status == $s) and ($b == "" or .head_branch == $b)
@@ -58,7 +61,14 @@ case $path in
   */jobs\?filter=all*)
     # A run with many attempts holds more than a page of jobs.
     [ -n "$paged" ] || exit 1
-    id=${path%/jobs*}; reply=$here/all.${id##*/} ;;
+    id=${path%/jobs*}; reply=$here/all.${id##*/}
+    # As gh does: a filter is asked of each page alone, and --slurp gives one list of the pages.
+    pages=$reply
+    [ ! -f "$reply.page2" ] || pages="$reply $reply.page2"
+    # shellcheck disable=SC2086  # one word a page
+    if [ -n "$slurp" ]; then jq -s . $pages; else jq -r "$filter" $pages; fi || exit
+    # A page that cannot be read fails the call after the pages before it are printed.
+    [ ! -f "$reply.cut" ]; exit ;;
   */jobs*) id=${path%/jobs*}; reply=$here/jobs.${id##*/} ;;
   */annotations*) id=${path%/annotations}; reply=$here/said.${id##*/} ;;
   */workflows/ci.yml/runs)
@@ -312,7 +322,14 @@ listed "$(ci_run 77 completed failure 3)"
 reruns "two macOS losses in one attempt are one loss, and the third is the last" none
 history 77 1:20 1:21 2:20 2:22 2:24 3:20 3:22 3:24
 reruns "an attempt whose macOS loss was made good spends no rerun" 77
-rm "$work/all.77"
+history 77 1:21 2:20 2:22 2:24 3:20 3:22 3:24
+mv "$work/all.77" "$work/all.77.page2"
+history 77 1:20
+reruns "a macOS loss made good on the next page of jobs spends no rerun" 77
+rm "$work/all.77.page2"
+: >"$work/all.77.cut"
+reruns "a history whose next page cannot be read" none 1
+rm "$work/all.77" "$work/all.77.cut"
 listed "$(ci_run 77)"
 
 jobs 77 1

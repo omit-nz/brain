@@ -92,7 +92,10 @@ unacquired() {
 # runner is not one of them, so the attempt number alone does not say. 1: three or more. 2: could not
 # be read.
 may_rerun() {
-  every=$(gh api --paginate "$repo/actions/runs/$1/jobs?filter=all&per_page=100" -q "$unwell") || return 2
+  # A -q asks each page alone, and an attempt's two macOS tests can be on two. gh takes no --slurp beside it. Not
+  # one pipe: sh would lose a gh that failed.
+  pages=$(gh api --paginate --slurp "$repo/actions/runs/$1/jobs?filter=all&per_page=100") || return 2
+  every=$(printf '%s\n' "$pages" | jq -r "{jobs: [.[].jobs[]]} | $unwell") || return 2
   losses=0
   for of in $(printf '%s\n' "$every" | awk '{ print $1 }' | sort -un); do
     status=0
