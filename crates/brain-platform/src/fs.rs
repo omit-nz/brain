@@ -79,6 +79,18 @@ fn checked(root: &Path, rel: &Path) -> io::Result<PathBuf> {
     Ok(at)
 }
 
+/// Whether the file at `rel` is itself a link, asked only once no folder on the way is one, so a
+/// linked folder is an error here as it is in `read_in`, and nothing is looked at through it.
+pub fn is_link_in(root: &Path, rel: &Path) -> io::Result<bool> {
+    let (Some(parent), Some(name)) = (rel.parent(), rel.file_name()) else {
+        return Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            format!("{} names no file under its root", rel.display()),
+        ));
+    };
+    Ok(is_link(&checked(root, parent)?.join(name)))
+}
+
 /// The folder `path` goes in, made a level at a time below `root`. `root` itself is never made: a
 /// notes folder moved away a moment ago must stay away, not come back empty.
 fn parent_dirs<'a>(root: &Path, path: &'a Path) -> io::Result<&'a Path> {
@@ -110,6 +122,30 @@ pub fn set_modified(root: &Path, rel: &Path, at: SystemTime) -> io::Result<()> {
         open.write(true);
     }
     open.open(path)?.set_modified(at)
+}
+
+/// The bytes of the file at `rel`, or `None` when there is none, read only when no part of the
+/// path, the file included, is a link: a vault another app can write cannot point a read outside
+/// it.
+pub fn read_in(root: &Path, rel: &Path) -> io::Result<Option<Vec<u8>>> {
+    use std::io::Read;
+    let path = checked(root, rel)?;
+    let mut open = fs::File::options();
+    open.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // A link put there after the check is refused by the open itself.
+        open.custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32);
+    }
+    let mut file = match open.open(&path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    Ok(Some(bytes))
 }
 
 /// `write_atomic`, but only when `unchanged` accepts the file as it is (`None` when there is
@@ -478,6 +514,12 @@ fn rename_when_free(from: &Path, to: &Path, check: impl Fn() -> io::Result<()>) 
             r => return r,
         }
     }
+}
+
+/// Whether `e` refuses permission in a way that waiting does not change. Windows also refuses a file
+/// that another process is still letting go of, so there it may pass.
+pub fn denied_for_good(e: &io::Error) -> bool {
+    !cfg!(windows) && e.kind() == ErrorKind::PermissionDenied
 }
 
 /// Whether a Windows "access denied" is worth another try, waiting 100 ms before it, fifty at most.
@@ -957,6 +999,14 @@ mod tests {
 
     thread_local! {
         pub(super) static DENIALS: Cell<u32> = const { Cell::new(0) };
+    }
+
+    /// Everywhere but Windows, where a refusal may pass, and of no other error.
+    #[test]
+    fn only_a_refusal_off_windows_is_for_good() {
+        let denied = ErrorKind::PermissionDenied.into();
+        assert_eq!(denied_for_good(&denied), !cfg!(windows));
+        assert!(!denied_for_good(&ErrorKind::NotFound.into()));
     }
 
     /// A rename Windows denies for a moment (see `persist_new`) is waited out and lands.
