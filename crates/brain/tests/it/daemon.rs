@@ -457,9 +457,13 @@ fn the_watcher_does_not_walk_a_linked_folder() {
         }
     }
     link_dir(&folder(0), &h.vault.path().join("linked"));
-    // With routine passes: macOS can take longer than a test waits to report a save, and what a
-    // linked folder woke would print a pass all the same.
-    let d = Daemon::start(&h);
+    // macOS can take longer than a test waits to report a save, so routine passes find it there,
+    // and what a linked folder woke would print a pass all the same. Elsewhere the watcher does.
+    let d = if cfg!(target_os = "macos") {
+        Daemon::start(&h)
+    } else {
+        Daemon::watching(&h)
+    };
     d.wait_for_passes(1);
     assert_eq!(notes(&h), 0);
     // macOS reports nothing from behind a link either way; the Linux run is what holds this.
@@ -469,6 +473,12 @@ fn the_watcher_does_not_walk_a_linked_folder() {
     assert_eq!(d.passes(), settled, "{}", d.stderr());
     h.put("a.md", &note_with_id(1, "a note in the vault"));
     d.wait_for_passes(settled + 1);
+    // Or the watcher was never tried.
+    assert!(
+        !d.stderr().contains("could not open a watch"),
+        "{}",
+        d.stderr()
+    );
 }
 
 #[test]
