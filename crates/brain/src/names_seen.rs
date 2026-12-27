@@ -507,14 +507,12 @@ mod tests {
         assert!(!held(&dirs.data, &waiting).unwrap());
     }
 
-    /// A folder that is a file: whether it holds `names.toml` cannot be told. Windows calls a path
-    /// below a file not found.
-    #[cfg(unix)]
+    /// A folder no system can look in: whether it holds `names.toml` cannot be told. A path below
+    /// a file would not do, as Windows calls that not found.
     #[test]
     fn status_does_not_take_sources_it_cannot_look_for_as_none() {
         let home = tempfile::tempdir().unwrap();
-        put(home.path(), "config", "");
-        let lines = status_lines(&home.path().join("config"), &home.path().join("data"));
+        let lines = status_lines(&home.path().join("config\0"), &home.path().join("data"));
         assert_eq!(lines.len(), 1, "{lines:?}");
     }
 }
