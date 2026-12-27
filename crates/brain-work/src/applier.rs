@@ -35,7 +35,8 @@ pub(crate) fn read(conn: &Connection, id: &str) -> rusqlite::Result<Option<Recor
         "SELECT n.version, json_object(
                     'title', n.title, 'tier', n.tier, 'state', n.state, 'owner', n.owner,
                     'target', n.target, 'target_date', n.target_date, 'due', n.due,
-                    'done_check', n.done_check, 'blocker_class', n.blocker_class,
+                    'done_check', n.done_check, 'waits_on_text', n.waits_on,
+                    'blocker_class', n.blocker_class,
                     'blocker_ref', n.blocker_ref, 'follow_up_at', n.follow_up_at,
                     'follow_up_room', n.follow_up_room,
                     'created_at', n.created_at,
@@ -73,6 +74,9 @@ pub(crate) fn move_to(node: &mut Value, state: &str) {
         node["follow_up_at"] = Value::Null;
         node["follow_up_room"] = "".into();
     }
+    if state != "locked" {
+        node["waits_on_text"] = "".into();
+    }
     // An answer can close a node from these two alone.
     if state != "locked" && state != "active" {
         node["waits_on"] = Value::Null;
@@ -93,6 +97,13 @@ fn refused(err: rusqlite::Error, why: impl FnOnce() -> String) -> WriteError {
     }
 }
 
+/// Whether `wait` is something to read: it has a letter or a digit, and no control character but
+/// those that space text out, so it holds no terminal codes and no reply prints it as nothing.
+fn says_a_wait(wait: &str) -> bool {
+    wait.chars().any(char::is_alphanumeric)
+        && !wait.chars().any(|c| c.is_control() && !c.is_whitespace())
+}
+
 /// What the tables ask of `node` that it does not have.
 fn lacks(id: &str, node: &Value) -> String {
     match node["state"].as_str().unwrap_or_default() {
@@ -102,14 +113,20 @@ fn lacks(id: &str, node: &Value) -> String {
                       waits on"
             .into(),
         state => {
-            format!("{id} is {state} only with an owner, a target, a target date and a done check")
+            format!("{id} is {state} only with an owner, a target and a done check")
         }
     }
 }
 
 impl WorkApplier {
-    /// Refuses the verb on the node it was called on.
-    fn may(&self, tx: &Transaction, change: &Change, node: &Value) -> Result<(), WriteError> {
+    /// Refuses the verb on the node it was called on, `node` before the change and `after` it.
+    fn may(
+        &self,
+        tx: &Transaction,
+        change: &Change,
+        node: &Value,
+        after: &Value,
+    ) -> Result<(), WriteError> {
         let id = &change.record;
         let from: &[&str] = match change.verb.as_str() {
             "lock" => &["queued"],
@@ -127,6 +144,12 @@ impl WorkApplier {
                 "{id} is {state}, and {} takes a node that is {}",
                 change.verb,
                 from.join(" or ")
+            )));
+        }
+        // Asked here and not of the table, which holds nodes locked before a wait was.
+        if change.verb == "lock" && !after["waits_on_text"].as_str().is_some_and(says_a_wait) {
+            return Err(WriteError::Refused(format!(
+                "name what {id} waits for, in plain text, to lock it"
             )));
         }
         if let Some(other) = &self.other {
@@ -193,7 +216,7 @@ impl Applier for WorkApplier {
         let held = |body: &Option<String>| body.as_deref().map_or(Ok(Value::Null), parse);
         let (before, after) = (held(&change.before)?, held(&change.after)?);
         if batch.undoes.is_none() && self.left.is_empty() {
-            self.may(tx, change, &before)?;
+            self.may(tx, change, &before, &after)?;
         }
         if before["state"] == "blocked" && after["state"] != "blocked" {
             let post: String = tx.query_row(
@@ -232,11 +255,12 @@ impl Applier for WorkApplier {
             // New, or removed at the version it expects and put back above it.
             (None, body) => tx.execute(
                 "INSERT INTO work_nodes(id, title, tier, state, owner, target, target_date, due,
-                                        done_check, blocker_class, blocker_ref, follow_up_at,
-                                        follow_up_room, version, created_at)
+                                        done_check, waits_on, blocker_class, blocker_ref,
+                                        follow_up_at, follow_up_room, version, created_at)
                  VALUES (?1, ?2 ->> 'title', ?2 ->> 'tier', ?2 ->> 'state', ?2 ->> 'owner',
                          ?2 ->> 'target', ?2 ->> 'target_date', ?2 ->> 'due',
-                         ?2 ->> 'done_check', ?2 ->> 'blocker_class', ?2 ->> 'blocker_ref',
+                         ?2 ->> 'done_check', ?2 ->> 'waits_on_text',
+                         ?2 ->> 'blocker_class', ?2 ->> 'blocker_ref',
                          ?2 ->> 'follow_up_at', coalesce(?2 ->> 'follow_up_room', ''), ?3,
                          ?2 ->> 'created_at')",
                 params![id, body, version],
@@ -246,6 +270,8 @@ impl Applier for WorkApplier {
                 "UPDATE work_nodes
                     SET state = ?3 ->> 'state', owner = ?3 ->> 'owner', target = ?3 ->> 'target',
                         target_date = ?3 ->> 'target_date', done_check = ?3 ->> 'done_check',
+                        -- A body logged before waits were kept names none.
+                        waits_on = coalesce(?3 ->> 'waits_on_text', ''),
                         blocker_class = ?3 ->> 'blocker_class',
                         blocker_ref = ?3 ->> 'blocker_ref',
                         follow_up_at = ?3 ->> 'follow_up_at',
@@ -481,6 +507,95 @@ mod tests {
 
     use super::*;
     use crate::BRAIN_WORK_MIGRATIONS;
+
+    /// Only `add` and an undo insert a node, each with a whole body, so a direct call is what
+    /// reaches this: a body with no wait is not read as one that waits for nothing.
+    #[test]
+    fn a_node_put_in_names_its_wait() {
+        let data = tempfile::tempdir().unwrap();
+        let brain = data.path().join("brain.db");
+        let mut conn = db::open(&brain, BRAIN_WORK_MIGRATIONS, Durability::Full).unwrap();
+        let tx = conn.transaction().unwrap();
+        let batch = Batch {
+            id: BatchId("b".into()),
+            undoes: None,
+        };
+        let mut body = serde_json::json!({
+            "title": "a node", "tier": "brief", "state": "queued", "owner": "", "target": "",
+            "target_date": null, "due": null, "done_check": "", "blocker_class": null,
+            "blocker_ref": "", "follow_up_at": null, "created_at": 1, "waits_on": null,
+            "edges": [],
+        });
+        let add = |id: &str, body: &Value| Change {
+            record_kind: KIND.into(),
+            record: id.into(),
+            verb: "add".into(),
+            expect_version: None,
+            before: None,
+            after: Some(body.to_string()),
+        };
+        let mut applier = WorkApplier::default();
+        let done = applier.apply(&tx, &batch, &add("unnamed", &body));
+        assert!(matches!(done, Err(WriteError::Refused(_))), "{done:?}");
+        assert_eq!(read(&tx, "unnamed").unwrap(), None);
+        body["waits_on_text"] = "".into();
+        applier.apply(&tx, &batch, &add("named", &body)).unwrap();
+        assert!(read(&tx, "named").unwrap().is_some());
+    }
+
+    /// The update reads a body with no wait as one that waits for nothing, as a body logged
+    /// before waits were kept must read. So a lock is asked for its words before it gets there.
+    #[test]
+    fn a_lock_that_names_no_wait_is_refused() {
+        let data = tempfile::tempdir().unwrap();
+        let brain = data.path().join("brain.db");
+        let mut conn = db::open(&brain, BRAIN_WORK_MIGRATIONS, Durability::Full).unwrap();
+        conn.execute(
+            "INSERT INTO work_nodes(id, title, owner, target, done_check, created_at)
+             VALUES ('n', 'a node', 'sam', 'the oven', 'it is hot', 1)",
+            [],
+        )
+        .unwrap();
+        let tx = conn.transaction().unwrap();
+        let before = read(&tx, "n").unwrap().unwrap();
+        let batch = Batch {
+            id: BatchId("b".into()),
+            undoes: None,
+        };
+        let lock = |wait: Option<Value>| {
+            let mut after = parse(&before.body).unwrap();
+            after["state"] = "locked".into();
+            let held = after.as_object_mut().unwrap();
+            held.remove("waits_on_text");
+            held.extend(wait.map(|wait| ("waits_on_text".to_string(), wait)));
+            Change {
+                record_kind: KIND.into(),
+                record: "n".into(),
+                verb: "lock".into(),
+                expect_version: Some(0),
+                before: Some(before.body.clone()),
+                after: Some(after.to_string()),
+            }
+        };
+        for wait in [
+            None,
+            Some(Value::Null),
+            Some(5.into()),
+            Some("".into()),
+            Some(" \n ".into()),
+            Some("\u{b}".into()),
+        ] {
+            let done = WorkApplier::default().apply(&tx, &batch, &lock(wait.clone()));
+            let Err(WriteError::Refused(said)) = done else {
+                panic!("{wait:?}: {done:?}");
+            };
+            let asked = "name what n waits for, in plain text, to lock it";
+            assert_eq!(said, asked, "{wait:?}");
+            assert_eq!(read(&tx, "n").unwrap().as_ref(), Some(&before));
+        }
+        let named = lock(Some("the proof".into()));
+        WorkApplier::default().apply(&tx, &batch, &named).unwrap();
+    }
 
     /// The door compares versions before it calls `apply`, so only a direct call reaches these.
     #[test]

@@ -1,5 +1,7 @@
 //! The keys a log's entries give a computer, read from the log in order.
 
+use std::cell::LazyCell;
+
 use crate::codec::Canonical;
 use crate::roster::check::rule;
 use crate::roster::{Anchor, Folder, FolderOp, Op, Team, TeamOp};
@@ -211,26 +213,42 @@ fn links(entry: &Logged, new: &EpochKey, from: u32, known: &Keys, org: Id) -> bo
 /// authorised. A team log's anchor is `Pinned` on its genesis hash. A folder log's first entry
 /// signed by a computer the `Team` anchor does not list yet is `Refused::NotYet`, so the caller
 /// pulls the team log again and reads this log once more. `apply` holds no key, so this is the one
-/// place a back link is held to the key before it. The caller checks that each `hash` is of its
-/// header and payload, and that `author` signed it.
+/// place a back link is held to the key before it. The caller checks that the log is the one it
+/// asked for, that each `hash` is of its header and payload, and that `author` signed it.
 pub fn log_keys(
     entries: &[Logged],
     seed: &DeviceSeed,
     org: Id,
     anchor: &Anchor,
 ) -> Result<Vec<(u32, EpochKey)>, Refused> {
-    in_order(entries, org)?;
-    let secret = seed.wrap_key(org).0;
-    let candidates = candidates(entries, org, |ctx, wrapped| {
+    // Made at the first wrap tried, so a log refused before that costs none.
+    let secret = LazyCell::new(|| seed.wrap_key(org).0);
+    keys_opened(entries, org, anchor, |ctx, wrapped| {
         let bytes = unwrap(&secret, ctx, wrapped).ok()?;
         EpochKey::try_from(bytes.as_slice()).ok()
-    });
+    })
+}
+
+/// `log_keys` for a computer whose clear wraps `own` opens.
+fn keys_opened(
+    entries: &[Logged],
+    org: Id,
+    anchor: &Anchor,
+    own: impl FnMut(&WrapCtx, &[u8]) -> Option<EpochKey>,
+) -> Result<Vec<(u32, EpochKey)>, Refused> {
+    in_order(entries, org)?;
     let Some((first, rest)) = entries.split_first() else {
         return Ok(Vec::new());
     };
-    if matches!(anchor, Anchor::Pinned(pin) if *pin != first.hash) {
-        return Err(Refused::Rule("pinned"));
+    // Before a key is tried, each of which costs an X-Wing operation: a relay can serve any log.
+    match anchor {
+        Anchor::Pinned(pin) if *pin != first.hash => return rule("pinned"),
+        Anchor::Team(team) if team.org() != org || first.position.log == org => {
+            return rule("position");
+        }
+        _ => {}
     }
+    let candidates = candidates(entries, org, own);
     // With no key for the first entry this computer was never given the log.
     let mut known = Keys::default();
     let Some((key, op)) = open(first, &known, &candidates) else {
@@ -325,6 +343,18 @@ mod tests {
         });
         assert_eq!(keys.0.len(), 1);
         assert_eq!(opened, 1);
+    }
+
+    #[test]
+    fn no_wrap_of_a_log_behind_another_pin_is_opened() {
+        let payloads = [first(&EpochKey::random())];
+        let mut tried = 0;
+        let got = keys_opened(&logged(&payloads), ORG, &Anchor::Pinned([9; 32]), |_, _| {
+            tried += 1;
+            None
+        });
+        assert_eq!(got.err(), Some(Refused::Rule("pinned")));
+        assert_eq!(tried, 0);
     }
 
     /// The walk forward refuses such a key too. Here it is refused before it costs each later entry

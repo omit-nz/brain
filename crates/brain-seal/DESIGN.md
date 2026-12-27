@@ -389,9 +389,9 @@ Who may write:
 - `wrap key`: a key can be wrapped to every computer and kit listed, here and in a folder: its
   ML-KEM half reads as a key and its X25519 half is not of small order. Else brain could make no
   `NewEpoch` while it is listed.
-- `full`, `unknown computer`, `unknown person`, `last owner`: 200 computers at most, a removal or a
-  role names one the team has, and the last owner is neither demoted nor left
-  without a computer.
+- `full`, `unknown computer`, `unknown person`, `last owner`: 200 computers at most, and 8 more that
+  only the recovery kit adds, since it lets an owner back in and can remove no one; a removal or a
+  role names one the team has; and the last owner is neither demoted nor left without a computer.
 
 A second yes:
 
@@ -440,8 +440,9 @@ no view of the team log after its first entry.
   computers of a folder share an id or a key, a revoked one's included (`listed`).
 - The state keeps an end date and does not judge whether it has passed, since a log has no clock a reader can trust.
   Only the relay does, by refusing the requests of a computer past its date.
-- A folder lists at most 400 computers that are not revoked (`full`), so a `NewEpoch` fits one
-  entry.
+- A folder lists at most 400 computers that are not revoked (`full`), and 8 more that a recovery key
+  grants or that are one, so a `NewEpoch` fits one entry. A recovery key that an admin
+  makes an ordinary computer takes a computer's place, or is refused (`full`).
 - A `Grant` to a listed computer replaces its right and has no wrap. To a new or revoked one it has
   one. A computer's keys never change under its id (`listed`).
 - A `NewEpoch` wraps to every computer not revoked.
@@ -458,8 +459,9 @@ an entry's `SignedOp` and that operation is taken, and from then no other key is
 epoch. A `NewEpoch` whose back link does not open to the key of the epoch before is skipped. `apply`
 holds no key and does not check this, so a caller checks the link itself and does not give `apply` such
 an entry: else the state is an epoch ahead of the keys, and no later `NewEpoch` fits both. A log that
-does not start with the entry its reader pinned is refused (`pinned`), also where nothing opens. Any
-other whose first entry opens under no candidate was not given to the computer.
+does not start with the entry its reader pinned is refused (`pinned`), and so is a folder log read
+against the team log of another organisation, or one whose id is the organisation's, as only a
+team log's is (`position`), before any key is tried. Any other whose first entry opens under no candidate was not given to the computer.
 
 ## The receipt of a wipe
 

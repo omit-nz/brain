@@ -52,7 +52,16 @@ impl Graph {
         let id = verbs::add(self.conn(), me(), NOW, title, None, Some(DUE), claim)
             .unwrap()
             .node;
-        verbs::lock(self.conn(), me(), NOW, &id, 0, Claim::default()).unwrap();
+        verbs::lock(
+            self.conn(),
+            me(),
+            NOW,
+            &id,
+            0,
+            Claim::default(),
+            "the proof",
+        )
+        .unwrap();
         id
     }
 
