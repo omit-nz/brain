@@ -233,7 +233,14 @@ fn a_push_onto_a_whole_batch_that_no_reader_takes_is_a_conflict() {
     let junk = entries[2..].iter().map(|e| e.payload.len() + 32).sum();
     let within = |most| {
         push_within(
-            &by.state, &w.relay, &by.access, FOLDER, &by.keys, &change, most,
+            &by.state,
+            &w.relay,
+            &by.access,
+            FOLDER,
+            &by.keys,
+            &change,
+            &|_| true,
+            most,
         )
     };
 
@@ -274,7 +281,15 @@ fn a_push_is_not_chained_onto_an_end_that_does_not_follow_what_was_seen() {
     let by = &w.first;
 
     let change = [put(2, "b.md", "two")];
-    let pushed = push(&by.state, &lying, &by.access, FOLDER, &by.keys, &change);
+    let pushed = push(
+        &by.state,
+        &lying,
+        &by.access,
+        FOLDER,
+        &by.keys,
+        &change,
+        &|_| true,
+    );
 
     assert_eq!(pushed.unwrap_err(), SyncError::Forked);
 }
@@ -310,7 +325,14 @@ fn a_push_that_could_not_read_all_that_is_unapplied_is_a_conflict() {
     let change = [put(6, "f.md", "six")];
 
     let pushed = push_within(
-        &by.state, &w.relay, &by.access, FOLDER, &by.keys, &change, FEW,
+        &by.state,
+        &w.relay,
+        &by.access,
+        FOLDER,
+        &by.keys,
+        &change,
+        &|_| true,
+        FEW,
     );
 
     assert_eq!(pushed.unwrap_err(), SyncError::Conflict);

@@ -169,7 +169,7 @@ pub(crate) fn pull_control(
     counted(state, log, || pull::control(state, &relay, keys))
 }
 
-/// What a push made, and which of the changes passed to it the relay would not take.
+/// What a push made, and which of the changes passed to it were left out.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pushed {
     /// The sequence of each entry made.
@@ -177,6 +177,8 @@ pub struct Pushed {
     /// The file of each change left out because the relay answered 413 to it on its own, at the
     /// upload of its blob or at its commit.
     pub left_out: Vec<Id>,
+    /// The file of each put left out because its text might no longer go when its commit was made.
+    pub held_back: Vec<Id>,
 }
 
 /// Seals and sends `changes`. `Conflict` on a 409 or a new epoch, never resealing by itself. A
@@ -184,6 +186,11 @@ pub struct Pushed {
 /// committed, so that 413 is not `Refused(413)`. It is `Conflict` too while a computer removed from
 /// the folder, or let go by the team as its log was last pulled here, may hold the folder's key. A
 /// partner reads no team log, so for one only the folder's own removals count.
+///
+/// `may_go` says whether the text of a change may still go. It is asked right before the commit
+/// that would carry the change, and may be asked more than once. A put it says no to is named in
+/// `Pushed::held_back` and the rest are committed. A move it says no to is `Conflict`, with nothing
+/// of that commit sent. A delete is not asked.
 pub fn push(
     state: &State,
     transport: &dyn Transport,
@@ -191,10 +198,12 @@ pub fn push(
     log: Id,
     keys: &Keys,
     changes: &[Local],
+    may_go: &dyn Fn(Id) -> bool,
 ) -> Result<Pushed, SyncError> {
-    push_within(state, transport, access, log, keys, changes, MOST)
+    push_within(state, transport, access, log, keys, changes, may_go, MOST)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn push_within(
     state: &State,
     transport: &dyn Transport,
@@ -202,6 +211,7 @@ pub(crate) fn push_within(
     log: Id,
     keys: &Keys,
     changes: &[Local],
+    may_go: &dyn Fn(Id) -> bool,
     most: Most,
 ) -> Result<Pushed, SyncError> {
     let relay = Relay {
@@ -211,7 +221,9 @@ pub(crate) fn push_within(
         log,
         most,
     };
-    counted(state, log, || push::push(state, &relay, keys, changes))
+    counted(state, log, || {
+        push::push(state, &relay, keys, changes, may_go)
+    })
 }
 
 /// Says what the control operations of a commit are, given the state the first is made on.

@@ -7,8 +7,9 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use brain_index::db::{self, Durability, Migrations};
+use brain_note::norm::{normalise, within};
 use brain_wire::{Entry, Head, Id, Wire};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
@@ -21,6 +22,10 @@ pub const MIGRATIONS: &Migrations = &Migrations {
             include_str!("../migrations/0002_state_machines.sql"),
         ),
         ("0003_let_in", include_str!("../migrations/0003_let_in.sql")),
+        (
+            "0004_waiting",
+            include_str!("../migrations/0004_waiting.sql"),
+        ),
     ],
 };
 
@@ -37,7 +42,7 @@ const RESETS: &str = "resets";
 mod files;
 mod wipe;
 
-pub use files::{FileRow, Intent, Origin};
+pub use files::{FileRow, Intent, Origin, Word};
 pub use wipe::WipeRecord;
 
 pub struct State {
@@ -142,7 +147,7 @@ impl State {
 
     /// Moves the applied cursor forward to `seq`; it never goes back, it does not pass the high
     /// water (the caller raises that first) and it does not pass a file whose row is not marked
-    /// written.
+    /// written, unless what the log says of that file is kept in `waiting`.
     pub fn set_cursor(&self, log: Id, seq: u64) -> Result<()> {
         self.write(|tx| set_cursor(tx, log, seq))
     }
@@ -171,7 +176,7 @@ impl State {
     /// start (`reset`), and so is a removed computer's way back in.
     pub fn forget_log(&self, log: Id) -> Result<()> {
         self.write(|tx| {
-            for table in ["logs", "control", "files"] {
+            for table in ["logs", "control", "files", "waiting"] {
                 tx.execute(&format!("DELETE FROM {table} WHERE log = ?1"), [log.hex()])?;
             }
             Ok(())
@@ -200,8 +205,26 @@ impl State {
         rows.map(|log| id(&log?)).collect()
     }
 
-    /// Maps `log` to the folder it is on this computer, replacing the folder it had.
+    /// Whether `path` is, holds or is inside the folder of another log, there now or away: the notes
+    /// of one would go to the people of the other. Every spelling of a folder is that folder, and
+    /// a path with no one spelling, such as one with `..`, is taken.
+    pub fn is_taken(&self, log: Id, path: &Path) -> Result<bool> {
+        let Some(path) = normalise(path) else {
+            return Ok(true);
+        };
+        Ok(self.folders()?.iter().any(|(other, held)| {
+            *other != log
+                && normalise(held).is_none_or(|held| within(&path, &held) || within(&held, &path))
+        }))
+    }
+
+    /// Maps `log` to the folder it is on this computer, replacing the folder it had. A folder that
+    /// `is_taken` is refused.
     pub fn set_folder(&self, log: Id, path: &Path) -> Result<()> {
+        ensure!(
+            !self.is_taken(log, path)?,
+            "the folder is shared as another one"
+        );
         self.conn.execute(
             "INSERT INTO folders(log, path) VALUES (?1, ?2)
              ON CONFLICT(log) DO UPDATE SET path = excluded.path",
@@ -271,7 +294,7 @@ impl State {
     /// which keeps the control entries its receipt is sealed with.
     pub fn forget_files(&self, log: Id) -> Result<()> {
         self.write(|tx| {
-            for table in ["files", "folders", "let_in"] {
+            for table in ["files", "waiting", "folders", "let_in"] {
                 tx.execute(&format!("DELETE FROM {table} WHERE log = ?1"), [log.hex()])?;
             }
             Ok(())
@@ -401,7 +424,8 @@ fn set_cursor(tx: &Transaction<'_>, log: Id, seq: u64) -> Result<()> {
         bail!("the cursor of a log does not pass its high-water mark");
     }
     let unwritten: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM files WHERE log = ?1 AND written = 0 AND version <= ?2)",
+        "SELECT EXISTS(SELECT 1 FROM files WHERE log = ?1 AND written = 0 AND version <= ?2
+             AND file NOT IN (SELECT file FROM waiting WHERE log = ?1))",
         params![log.hex(), int(seq)?],
         |r| r.get(0),
     )?;

@@ -31,6 +31,7 @@ pub fn pull_within(
 }
 
 /// `push` held to bounds a test makes small.
+#[allow(clippy::too_many_arguments)]
 pub fn push_within(
     state: &State,
     transport: &dyn Transport,
@@ -38,9 +39,10 @@ pub fn push_within(
     log: Id,
     keys: &Keys,
     changes: &[Local],
+    may_go: &dyn Fn(Id) -> bool,
     most: Most,
 ) -> Result<Pushed, SyncError> {
-    crate::log::push_within(state, transport, access, log, keys, changes, most)
+    crate::log::push_within(state, transport, access, log, keys, changes, may_go, most)
 }
 
 /// Answers each request from a script and keeps every one it was sent, so a test can say what

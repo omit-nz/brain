@@ -1,7 +1,7 @@
 //! `State`, the file `sync.db`: where each log stands, its control entries and folder, whether sync is
 //! off, and the refusals that stop a log.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use brain_sync::state::{MIGRATIONS, STOP_AFTER, State};
 use brain_wire::{Entry, Head, Id, Wire};
@@ -52,6 +52,38 @@ fn a_state_keeps_what_it_was_told_across_a_reopen() {
     assert!(state.is_off().unwrap());
 }
 
+/// The same folder spelled another way is the same folder.
+#[test]
+fn a_folder_of_another_log_is_taken_by_any_spelling() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = open(dir.path());
+    let real = dir.path().join("real");
+    std::fs::create_dir_all(real.join("team")).unwrap();
+    std::fs::create_dir(dir.path().join("x")).unwrap();
+    state.set_folder(LOG, &real.join("team")).unwrap();
+    // One with `..` has no one spelling, so it is taken whether or not it leads there.
+    for path in ["x/../real/team", "gone/../elsewhere"] {
+        let path = dir.path().join(path);
+        assert!(state.is_taken(OTHER, &path).unwrap(), "{path:?}");
+        assert!(state.set_folder(OTHER, &path).is_err(), "{path:?}");
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&real, dir.path().join("linked")).unwrap();
+        for path in ["linked/team", "linked/team/sub", "linked"] {
+            let path = dir.path().join(path);
+            assert!(state.is_taken(OTHER, &path).unwrap(), "{path:?}");
+        }
+    }
+    assert!(!state.is_taken(OTHER, &dir.path().join("x")).unwrap());
+    // One held with no one spelling, which no call here records, takes everything.
+    Connection::open(dir.path().join("sync.db"))
+        .unwrap()
+        .execute("UPDATE folders SET path = 'a/../b'", [])
+        .unwrap();
+    assert!(state.is_taken(OTHER, &dir.path().join("x")).unwrap());
+}
+
 #[test]
 fn the_state_is_the_sync_namespace_of_its_own_file() {
     let dir = tempfile::tempdir().unwrap();
@@ -65,7 +97,15 @@ fn the_state_is_the_sync_namespace_of_its_own_file() {
         .collect::<Result<_, _>>()
         .unwrap();
     ids.sort();
-    assert_eq!(ids, ["0001_sync", "0002_state_machines", "0003_let_in"]);
+    assert_eq!(
+        ids,
+        [
+            "0001_sync",
+            "0002_state_machines",
+            "0003_let_in",
+            "0004_waiting"
+        ]
+    );
     assert_eq!(MIGRATIONS.namespace, "sync");
 }
 
@@ -277,6 +317,10 @@ fn the_cursor_does_not_pass_a_file_that_is_not_on_disk_yet() {
     assert_eq!(state.cursor(LOG).unwrap(), 3);
 }
 
+fn folder_of(log: Id) -> PathBuf {
+    Path::new("/notes").join(log.hex())
+}
+
 #[test]
 fn a_log_is_forgotten_whole_and_a_fork_is_driven_out() {
     let dir = tempfile::tempdir().unwrap();
@@ -285,7 +329,7 @@ fn a_log_is_forgotten_whole_and_a_fork_is_driven_out() {
         state.raise_high_water(log, head(5, 1)).unwrap();
         state.set_cursor(log, 4).unwrap();
         state.put_control(&entry(log, 1)).unwrap();
-        state.set_folder(log, Path::new("/notes/a")).unwrap();
+        state.set_folder(log, &folder_of(log)).unwrap();
     }
     unwritten_row(dir.path(), 3, 1);
     // The relay now serves another entry at seq 5: a fork the person resets.

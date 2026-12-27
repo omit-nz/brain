@@ -7,6 +7,7 @@ pub mod join;
 pub mod keys;
 pub mod log;
 pub mod merge;
+pub mod pass;
 pub mod recovery;
 pub mod remove;
 pub mod state;
@@ -17,6 +18,7 @@ mod transport;
 mod waiter;
 pub mod wipe;
 
+pub use folder::FolderError;
 pub use keys::{Access, Keys, Secrets, SystemSecrets};
 pub use log::{Applied, Local, Pulled, Pushed, SkipReason, Skipped, SyncError, pull, push};
 pub use state::{FileRow, Intent, Origin, State, WipeRecord};
