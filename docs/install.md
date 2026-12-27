@@ -76,6 +76,7 @@ Install and set up brain first (above), then pick your app; from the next releas
 - **You need:** Antigravity with its `agy` command, and the next brain release.
 - **Do this:** run `brain connect antigravity`, then start a new conversation.
 - **It worked when:** you see "Antigravity can now search your brain".
+- **On 0.14.0:** [add it by hand](other-tools.md#antigravity-by-hand). No connection has been seen that way yet.
 - **Undo:** run `brain connect antigravity --remove`.
 
 [How each connection works](connections.md): what brain adds to each app, its hooks and tools, and Gemini CLI.

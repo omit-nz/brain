@@ -82,6 +82,7 @@ Each tried once, in a new chat that did not name brain: a question was answered 
 
 - **What leaves.** What a tool call returns (matching notes, room posts and clients, and past sessions and hours where those are on; up to 32,000 bytes a reply) goes to OpenAI, as anything typed into ChatGPT does, and so does what ChatGPT hands brain to save. For ChatGPT it travels through OpenAI's tunnel. No server of omit's is involved.
 - **Who can reach it.** Codex: whoever is logged in to the computer. ChatGPT: brain asks for no sign in of its own, so whoever can use the tunnel or the plugin can do whatever brain's tools do: read all of the above, and change it, for example save or correct a note, post to a room, add or remove a client, move hours, stop sharing or turn background updating on. If ChatGPT asks for approval, it asks whoever is using it, not you. Leaving the plugin unpublished may not be enough, since the tunnel belongs to the organization and workspace. Use this only where you are the one person with Tunnels Use and the right to add a custom server, and keep the key private.
+- **Other apps.** For the apps under [Other apps](#other-apps), what a tool call returns goes to whoever runs the app's model, and whoever can use the app can do what brain's tools do.
 - **When it works.** While the computer is awake and `tunnel-client` is running. Closing its window or logging out stops it; brain does not start it for you.
 - **What OpenAI does with an answer.** Its pages do not say, for a custom server, whether answers are kept or trained on beyond your training data preferences.
 
@@ -115,6 +116,8 @@ brain 0.14.0 on Linux (x86_64), with made up notes, on 28 December 2026. None of
 
 ### Gemini CLI
 
+For brain 0.14.0. From the next release use `brain connect gemini`, which replaces this entry.
+
 ```bash
 gemini mcp add -s user brain "$HOME/.local/bin/brain" mcp --door other
 ```
@@ -141,7 +144,7 @@ If you use the command line tool, also run `cursor-agent mcp enable brain`.
 
 ### opencode
 
-In `~/.config/opencode/opencode.json`:
+In `~/.config/opencode/opencode.json`. This is the shape for opencode 1.x. It was not tried on 2.x, whose migration notes say the old shape is still read.
 
 ```json
 {"mcp": {"brain": {"type": "local", "command": ["FULL_PATH", "mcp", "--door", "other"], "enabled": true}}}
