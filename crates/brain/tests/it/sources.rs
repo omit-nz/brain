@@ -474,6 +474,16 @@ fn a_call_that_does_not_fit_is_told_the_field_and_no_word_that_was_sent() {
         ),
         (
             "source_add",
+            run("mail", &[with(good.clone(), "who", vec![word])]),
+            "items[0].who",
+        ),
+        (
+            "source_add",
+            run("mail", &[with(good.clone(), "text", Value::Null)]),
+            "items[0].text",
+        ),
+        (
+            "source_add",
             json!({"source": "mail", "items": [good], word: "x"}),
             "an argument",
         ),

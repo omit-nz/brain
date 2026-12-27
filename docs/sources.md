@@ -20,18 +20,19 @@ Do this for each source you can read. Use these names, the same every run: mail,
 
 1. Call source_since with the source name.
 2. If read_to is empty, first call source_add with an empty items list and read_to set to 24 hours ago.
-3. Fetch everything that arrived or was added after read_to. If the app lists the newest first, fetch all of it before you hand any over.
-4. Call source_add with the source name and the items, oldest first by when they arrived or were added, at most 100 a call. For each item give:
+3. List what arrived or was added after read_to, in every app, account, chat and folder under this name: only ids and times, where the app can.
+4. Fetch and hand over the listed items oldest first by when they arrived or were added, at most 100 a call, each batch as soon as you have fetched it, with source_add, the source name and the items. For each item give:
    ref: an id that no other item of this source has, the same every time you see it. Where the app's own id is only unique inside one chat, channel, folder or account, put that in front, such as family-chat/1234 or work@example.org/inbox/1234.
    link: an address that opens it, if there is one
    who: who wrote or sent it, if you know
    said_at: when it was written or sent, with its offset, such as 2026-12-27T09:30:00+13:00
-   text: its words, unchanged
-5. With every call that hands over items, give read_to: one second before the time the newest item in that call arrived or was added. Give it only if everything older has been handed over or is in that call.
+   text: its words, unchanged, and empty if it has none
+5. With every call that hands over items, give read_to: one hour before the time the newest item in that call arrived or was added, so that one which shows up late is still fetched. brain keeps one copy of what it gets twice. Give read_to only if everything older has been handed over or is in that call. If any app, account, chat or folder under this name could not be read, or the list was cut short, give no read_to for this name.
 6. If nothing is new, call source_add with an empty items list and no read_to.
 
 If source_add refuses a call, nothing of that call was kept. Never shorten or change an item's words to make it fit.
 - If you wrote the call or a time in it wrongly, correct that and send it again.
+- If it is a link or a who that is too long or wrong, leave that field out and send the call again.
 - If it is one item that brain will not take, such as items[3] (the fourth, as they count from 0): take it out, send the call again with the rest and the same read_to, even if the item you took out was the newest, and tell me which item and why. If it was the only item, send an empty items list with that read_to.
 - For anything else, such as brain holding all it may, stop, and tell me what brain said.
 ```

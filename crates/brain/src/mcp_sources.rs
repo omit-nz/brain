@@ -16,7 +16,6 @@ use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::model::{Implementation, JsonObject, ServerCapabilities, ServerConfig};
 use rmcp::{ServerHandler, ServiceExt, tool, tool_handler, tool_router};
 use schemars::JsonSchema;
-use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
@@ -61,8 +60,9 @@ fn misfit(field: &str) -> String {
 }
 
 /// Takes one argument out of `args`; one left out reads as `null`.
-fn take<T: DeserializeOwned>(args: &mut JsonObject, name: &str) -> Result<T, String> {
-    serde_json::from_value(args.remove(name).unwrap_or_default()).map_err(|_| misfit(name))
+fn take<T: DeserializeOwned>(args: &mut JsonObject, at: &str, name: &str) -> Result<T, String> {
+    serde_json::from_value(args.remove(name).unwrap_or_default())
+        .map_err(|_| misfit(&format!("{at}{name}")))
 }
 
 /// Refuses an argument that was not taken.
@@ -74,15 +74,36 @@ fn none_left(args: &JsonObject) -> Result<(), String> {
     }
 }
 
+/// The item at `n` of a call. A field of the schema is named when it is the one at fault.
+fn item(n: usize, value: Value) -> Result<Item, String> {
+    let at = format!("items[{n}]");
+    let Value::Object(mut of) = value else {
+        return Err(misfit(&at));
+    };
+    let field = format!("{at}.");
+    let item = Item {
+        reference: take(&mut of, &field, "ref")?,
+        link: take(&mut of, &field, "link")?,
+        who: take(&mut of, &field, "who")?,
+        said_at: take(&mut of, &field, "said_at")?,
+        text: take(&mut of, &field, "text")?,
+    };
+    if of.is_empty() {
+        Ok(item)
+    } else {
+        Err(misfit(&at))
+    }
+}
+
 impl AddArgs {
     fn read(mut args: JsonObject) -> Result<AddArgs, String> {
-        let source = take(&mut args, "source")?;
-        let items = take::<Vec<Value>>(&mut args, "items")?
+        let source = take(&mut args, "", "source")?;
+        let items = take::<Vec<Value>>(&mut args, "", "items")?
             .into_iter()
             .enumerate()
-            .map(|(n, item)| Item::deserialize(item).map_err(|_| misfit(&format!("items[{n}]"))))
+            .map(|(n, value)| item(n, value))
             .collect::<Result<_, _>>()?;
-        let read_to = take(&mut args, "read_to")?;
+        let read_to = take(&mut args, "", "read_to")?;
         none_left(&args)?;
         Ok(AddArgs {
             source,
@@ -94,7 +115,7 @@ impl AddArgs {
 
 impl SinceArgs {
     fn read(mut args: JsonObject) -> Result<SinceArgs, String> {
-        let source = take(&mut args, "source")?;
+        let source = take(&mut args, "", "source")?;
         none_left(&args)?;
         Ok(SinceArgs { source })
     }
