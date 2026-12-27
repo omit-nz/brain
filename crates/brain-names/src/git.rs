@@ -42,11 +42,19 @@ fn command(repo: &Path, args: &[&str]) -> Option<Command> {
     for name in inherited()? {
         command.env_remove(name);
     }
+    // A trace asked for in the caller's shell would read as git saying something went wrong.
+    for (name, _) in std::env::vars_os() {
+        if name.to_string_lossy().starts_with("GIT_TRACE") {
+            command.env_remove(name);
+        }
+    }
+    // A gitconfig can turn these on, and the variable overrules it.
+    for name in ["GIT_TRACE2", "GIT_TRACE2_PERF", "GIT_TRACE2_EVENT"] {
+        command.env(name, "0");
+    }
     command
         .env("GIT_NO_LAZY_FETCH", "1")
         .env("GIT_NO_REPLACE_OBJECTS", "1")
-        // A trace asked for in the caller's shell would read as git saying something went wrong.
-        .env("GIT_TRACE", "0")
         // So its warning of an ambiguous ref can be told.
         .env("LC_ALL", "C")
         .args(["-c", "core.warnAmbiguousRefs=true", "-C"])
@@ -163,5 +171,9 @@ mod tests {
         }
         let kept = ("GIT_NO_REPLACE_OBJECTS".as_ref(), Some("1".as_ref()));
         assert!(set.contains(&kept), "{set:?}");
+        // Over a gitconfig that turns a trace on.
+        for name in ["GIT_TRACE2", "GIT_TRACE2_PERF", "GIT_TRACE2_EVENT"] {
+            assert!(set.contains(&(name.as_ref(), Some("0".as_ref()))), "{name}");
+        }
     }
 }

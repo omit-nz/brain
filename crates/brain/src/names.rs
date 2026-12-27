@@ -69,7 +69,7 @@ fn asked(args: Vec<OsString>) -> Option<Asked> {
             "--list" => asked.lists.push(value(&mut args)?.into()),
             "--ref" if asked.rev.is_none() => {
                 let rev = value(&mut args)?.into_string().ok()?;
-                asked.rev = Some(Some(rev).filter(|rev| full_id(rev))?);
+                asked.rev = Some(full_id(&rev).then_some(rev)?);
             }
             _ => return None,
         }

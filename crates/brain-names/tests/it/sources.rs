@@ -124,6 +124,17 @@ fn commit_as(repo: &Path, mode: &str, path: &str, text: &str) {
     git(repo, &["commit", "-q", "-m", "c"]);
 }
 
+/// Puts bytes git cannot read where `repo` keeps the loose object `id`.
+fn corrupt(repo: &Path, id: &str) {
+    let object = repo.join(".git/objects").join(&id[..2]).join(&id[2..]);
+    fs::create_dir_all(object.parent().unwrap()).unwrap();
+    // git writes its objects read only.
+    if object.exists() {
+        fs::remove_file(&object).unwrap();
+    }
+    fs::write(&object, "not an object").unwrap();
+}
+
 fn files(pattern: &Path) -> String {
     format!("[[source]]\nfiles = '{}'\n", pattern.display())
 }
@@ -277,17 +288,12 @@ fn an_id_git_takes_elsewhere_or_cannot_read_is_an_error() {
     let tag = git(&repo, &["rev-parse", "v1"]);
     let said = format!("{:?}", failures(h.load(&[], Some(&tag))));
     assert!(said.contains("cannot be read by git"), "{said}");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let id = git(&repo, &["rev-parse", "main"]);
-        h.put("repo/x.txt", "x\n");
-        commit(&repo);
-        let object = repo.join(".git/objects").join(&id[..2]).join(&id[2..]);
-        fs::set_permissions(&object, fs::Permissions::from_mode(0o0)).unwrap();
-        let said = format!("{:?}", failures(h.load(&[], Some(&id))));
-        assert!(said.contains("cannot be read by git"), "{said}");
-    }
+    let id = git(&repo, &["rev-parse", "main"]);
+    h.put("repo/x.txt", "x\n");
+    commit(&repo);
+    corrupt(&repo, &id);
+    let said = format!("{:?}", failures(h.load(&[], Some(&id))));
+    assert!(said.contains("cannot be read by git"), "{said}");
 }
 
 #[test]
@@ -317,23 +323,24 @@ fn an_id_from_a_linked_worktree_reads_what_that_branch_added() {
 fn a_rev_git_cannot_read_in_one_repo_is_not_a_rev_it_lacks() {
     let h = Home::new();
     let good = h.repo("good", &[("names.txt", "Globex\n")]);
-    git(&good, &["branch", "8324"]);
-    // Two blobs whose ids both start 8324, the branch's name in the other repo.
+    let id = git(&good, &["rev-parse", "HEAD"]);
+    // A branch by the id's name, which git calls ambiguous, and an object by that id it cannot read.
     let unclear = h.repo("unclear", &[("names.txt", "Zorblat\n")]);
-    for text in ["142", "784"] {
-        assert!(blob(&unclear, text).starts_with("8324"));
-    }
+    git(&unclear, &["branch", &id]);
     let failing = h.repo("failing", &[("names.txt", "Zorblat\n")]);
-    let held = git(&failing, &["rev-parse", "HEAD:names.txt"]);
-    git(&failing, &["tag", "8324", &held]);
-    for second in [unclear, failing] {
+    corrupt(&failing, &id);
+    for (second, why) in [
+        (unclear, "more than one"),
+        (failing, "cannot be read by git"),
+    ] {
         h.toml(&format!(
             "{}{}",
             from_git(&good, "main", "names.txt"),
             from_git(&second, "main", "names.txt")
         ));
-        let said = failures(h.load(&[], Some("8324")));
+        let said = failures(h.load(&[], Some(&id)));
         assert_eq!(said.len(), 1, "{second:?}: {said:?}");
+        assert!(said[0].contains(why), "{second:?}: {said:?}");
     }
 }
 

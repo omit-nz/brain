@@ -6,10 +6,10 @@ use regex::Regex;
 use crate::fold::fold_str;
 use crate::{SEPARATOR, SEPARATORS};
 
-/// The signs a list's points are drawn with: the bullets and dashes, any other symbol, a sign of a
-/// font's own, an arrow and a guillemet. Not every sign, since a name may start with one, such as
-/// `& Sons`.
-const POINTS: &str = r"*+\-\x{2022}\x{2023}\x{2043}\x{2219}\x{22c5}\x{b7}\x{2013}\x{2014}\x{2212}\p{So}\p{Co}\x{bb}\x{203a}\x{2190}-\x{21ff}";
+/// The signs a list's points are drawn with: the bullets and dashes, a sign of a font's own, an
+/// arrow, a guillemet, and the blocks of drawn marks. Not every sign or symbol, since a name may
+/// start with one, such as `& Sons` or `№ 5`.
+const POINTS: &str = r"*+\-\x{2022}\x{2023}\x{2043}\x{2219}\x{22c5}\x{b7}\x{2013}\x{2014}\x{2212}\p{Co}\x{bb}\x{203a}\x{2190}-\x{21ff}\x{25a0}-\x{27bf}\x{2b00}-\x{2bff}\x{1f300}-\x{1faff}";
 
 /// What rules are drawn with, beyond the joining signs and the points.
 const DRAWN: &str = r"=~#|<>`\x{2500}-\x{259f}";
@@ -218,6 +218,25 @@ mod tests {
             "& Sons\n.Zorb\n@ Quillon",
             Edge::Word,
             &["& sons", ".zorb", "@ quillon"],
+            &[],
+        );
+    }
+
+    /// A sign that begins a real entry is no point, or "\u{2116} 5" would be every "5".
+    #[test]
+    fn a_symbol_that_starts_a_name_is_kept() {
+        for (line, bare) in [
+            ("\u{2116} 5", "5"),
+            ("\u{b0} C", "C"),
+            ("\u{a9} Acme", "Acme"),
+            ("\u{2122} X", "X"),
+        ] {
+            assert_in(line, Edge::Word, &[line], &[bare]);
+        }
+        assert_in(
+            "\u{25fe} Zorblat\n\u{2b50} Quillon\n\u{1f449} Globex",
+            Edge::Word,
+            &["zorblat", "quillon", "globex"],
             &[],
         );
     }
