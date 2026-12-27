@@ -642,26 +642,51 @@ fn a_member_no_key_can_be_wrapped_to_is_refused() {
 #[test]
 fn a_folder_lists_no_more_than_it_can_rotate_for() {
     let mut log = FolderLog::new();
-    let many = |n: u16| {
+    let with = |n: u16, right| {
         let tag = n.to_be_bytes();
-        let mut new = member(5, Held::Read);
+        let mut new = member(5, right);
         new.device[..2].copy_from_slice(&tag);
         new.identity.ed25519[..2].copy_from_slice(&tag);
         new.wrap.0[1152..1154].copy_from_slice(&tag);
         new.access[..2].copy_from_slice(&tag);
         FolderOp::Grant { member: new }
     };
+    let many = |n| with(n, Held::Read);
     let full = (1000..2000).find_map(|n| log.send(1, many(n), 1).err());
     assert_eq!(full, Some(Refused::Rule("full")));
     let listed = log.folder.members().len();
     assert_eq!(listed, 400);
-    assert_a_new_epoch_fits(listed);
     // One it lists already takes no more room.
     log.send(1, grant(3, Held::Write), 0).unwrap();
     log.send(1, revoke(3), 0).unwrap();
     log.send(1, many(2000), 1).unwrap();
     // One it revoked takes room again.
     assert_eq!(log.send(1, grant(3, Held::Read), 1), rule("full"));
+    // A recovery key takes none out, so it finds a place, and so does the one that replaces it.
+    log.send(1, with(3000, Held::Recover), 1).unwrap();
+    // It keeps that place only as a recovery key.
+    assert_eq!(log.send(1, with(3000, Held::Write), 0), rule("full"));
+    // What a recovery key grants has those places too, another recovery key made a computer as well.
+    log.send(99, with(3000, Held::Write), 0).unwrap();
+    log.send(1, with(3000, Held::Recover), 0).unwrap();
+    let FolderOp::Grant { member: one } = many(2000) else {
+        unreachable!()
+    };
+    let device = one.device;
+    log.send(1, FolderOp::Revoke { device }, 0).unwrap();
+    log.send(1, with(3000, Held::Write), 0).unwrap();
+    for n in 3001..3009 {
+        log.send(99, with(n, Held::Admin), 1).unwrap();
+    }
+    assert_eq!(log.send(99, with(3100, Held::Admin), 1), rule("full"));
+    assert_eq!(log.send(1, with(3100, Held::Recover), 1), rule("full"));
+    let rights = log.folder.access_list().into_iter().map(|l| l.right);
+    let listed = rights
+        .filter(|r| !matches!(r, Held::Removed { .. }))
+        .count();
+    assert_eq!(listed, 408);
+    log.send(1, with(3001, Held::Write), 0).unwrap();
+    assert_a_new_epoch_fits(listed);
 }
 
 /// With real keys and wraps, as for a `Create`, and room for the rest of the entry around them.
