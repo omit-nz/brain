@@ -3,9 +3,12 @@
 use std::fs;
 use std::path::PathBuf;
 
+use brain_index::db::{self, Durability};
 use brain_index::files;
 use brain_platform::clock::{Clock, SystemClock};
-use rusqlite::Connection;
+use brain_work::BRAIN_WORK_MIGRATIONS;
+use rusqlite::types::Value;
+use rusqlite::{Connection, OpenFlags};
 
 use super::Home;
 use super::daemon::{Daemon, until};
@@ -13,6 +16,7 @@ use super::daemon::{Daemon, until};
 const NOW: &str = "2026-11-26T08:00:00Z";
 const SOON: &str = "2026-11-27T08:00:00Z";
 const DATE: &str = "2026-11-30T08:00:00Z";
+const WAIT: &str = "the printer proof";
 
 /// Who types a command.
 #[derive(Clone, Copy)]
@@ -145,7 +149,7 @@ fn add(h: &Home, title: &str, owner: &str) -> String {
 /// A locked node of `owner`.
 fn step(h: &Home, title: &str, owner: &str) -> String {
     let node = add(h, title, owner);
-    change(h, "lock", &node, &[]);
+    change(h, "lock", &node, &["--waits-for", WAIT]);
     node
 }
 
@@ -250,6 +254,35 @@ fn add_and_show_round_trip_every_field() {
         "target date: ",
     ] {
         assert!(shown.contains(said), "{said} in {shown}");
+    }
+}
+
+#[test]
+fn a_lock_with_no_date_says_what_it_waits_for_on_one_line() {
+    let h = home();
+    let node = wrote(&work(
+        &h,
+        &[
+            "add",
+            "print the menu",
+            "--owner",
+            "sam",
+            "--target",
+            "the bakery menu",
+            "--done-check",
+            "the menu is printed",
+        ],
+    ))
+    .node;
+    let err = refused(&h, &["lock", &node, "--version", "0"]);
+    assert!(err.contains("--waits-for"), "{err}");
+    change(&h, "lock", &node, &["--waits-for", "the printer\nproof"]);
+    for shown in [work(&h, &["open", "--all"]), work(&h, &["show", &node])] {
+        assert!(shown.contains("[waits for the printer proof]"), "{shown}");
+        assert!(
+            !shown.contains("past its date") && !shown.contains("target date"),
+            "{shown}"
+        );
     }
 }
 
@@ -495,7 +528,7 @@ fn a_wrong_room_is_taken_back_by_release_lock_await() {
     let other = step(&h, "order paper", "sam");
     change(&h, "link", &other, &["--blocks", &node]);
     change(&h, "release", &node, &[]);
-    change(&h, "lock", &node, &[]);
+    change(&h, "lock", &node, &["--waits-for", WAIT]);
     change(
         &h,
         "await",
@@ -586,7 +619,7 @@ fn an_agents_close_of_a_decision_reads_not_answered_by_you() {
 fn a_session_cannot_undo_another_sessions_batch() {
     let h = home();
     let node = add(&h, "print the menu", "sam");
-    let batch = change(&h, "lock", &node, &[]).batch;
+    let batch = change(&h, "lock", &node, &["--waits-for", WAIT]).batch;
     refused_as(&h, As::Session("s2"), &["undo", &batch]);
     work(&h, &["undo", &batch]);
 }
@@ -711,4 +744,83 @@ fn sam_sees_only_the_two_steps_still_open() {
     for closed in [&answered, &printed, &ordered] {
         assert!(!left.contains(closed.as_str()), "{left}");
     }
+}
+
+/// The first column of each row of `sql`.
+fn texts(conn: &Connection, sql: &str) -> Vec<String> {
+    let mut st = conn.prepare(sql).unwrap();
+    let found = st.query_map([], |r| r.get(0)).unwrap();
+    found.map(Result::unwrap).collect()
+}
+
+/// The work graph `conn` holds: its tables as declared, the steps run for it, and every row.
+fn work_held(conn: &Connection) -> (Vec<String>, Vec<Vec<Value>>) {
+    let mut declared = texts(
+        conn,
+        "SELECT sql FROM sqlite_master WHERE tbl_name LIKE 'work!_%' ESCAPE '!'
+            AND sql IS NOT NULL ORDER BY name",
+    );
+    declared.extend(texts(
+        conn,
+        "SELECT id FROM schema_migrations WHERE namespace = 'work' ORDER BY id",
+    ));
+    let mut rows = Vec::new();
+    for table in ["pools", "nodes", "edges", "moves", "clears"] {
+        let sql = format!("SELECT * FROM work_{table} ORDER BY 1");
+        let mut st = conn.prepare(&sql).unwrap();
+        let n = st.column_count();
+        let found = st.query_map([], |r| (0..n).map(|i| r.get(i)).collect());
+        let before = rows.len();
+        rows.extend(found.unwrap().map(Result::<Vec<Value>, _>::unwrap));
+        assert!(rows.len() > before, "work_{table} holds no row");
+    }
+    (declared, rows)
+}
+
+/// A writer's start keeps a copy of `brain.db` before it makes the nodes' table again.
+#[test]
+fn the_upgrade_that_remakes_the_nodes_leaves_a_copy_of_them_as_they_were() {
+    let h = home();
+    let brain = data(&h).join(files::BRAIN);
+    // The work graph as the first step alone leaves it, in use. Every table of it goes, so that
+    // one a later step makes can be made again.
+    let tables = texts(
+        &db(&h),
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'work!_%' ESCAPE '!'",
+    );
+    let drops: String = tables.iter().map(|t| format!("DROP TABLE {t};")).collect();
+    db(&h)
+        .execute_batch(&format!(
+            "PRAGMA foreign_keys = OFF; {drops}
+             DELETE FROM schema_migrations WHERE namespace = 'work';"
+        ))
+        .unwrap();
+    drop(db::open(&brain, &BRAIN_WORK_MIGRATIONS.first(1), Durability::Full).unwrap());
+    db(&h)
+        .execute_batch(
+            "INSERT INTO work_pools VALUES ('p', 'reviewers', 'human', 3);
+             INSERT INTO work_nodes(id, title, state, pool, owner, target, target_date,
+                                    done_check, version, created_at)
+             VALUES ('oven', 'which oven', 'locked', 'p', 'noor', 'the new oven', 10,
+                     'an answer', 3, 1);
+             INSERT INTO work_nodes(id, title, created_at) VALUES ('menu', 'print the menu', 2);
+             INSERT INTO work_edges VALUES ('e', 'oven', 'menu', 'blocks');
+             INSERT INTO work_moves(id, node, from_state, to_state, at, batch)
+             VALUES ('m', 'oven', 'queued', 'locked', 5, 'b');
+             INSERT INTO work_clears VALUES ('oven', 'bakery', 'noor', 7);",
+        )
+        .unwrap();
+    let before = work_held(&db(&h));
+    let count = "SELECT count(*) FROM schema_migrations";
+    let ran: i64 = db(&h).query_row(count, [], |r| r.get(0)).unwrap();
+
+    h.run(&["index"]);
+
+    let copy = data(&h).join(format!("{}.v{ran}", files::BRAIN));
+    let copy = Connection::open_with_flags(&copy, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    assert_eq!(work_held(&copy), before);
+    // And the graph itself was upgraded.
+    let (declared, rows) = work_held(&db(&h));
+    assert!(declared.iter().any(|s| s == "0002_waits"), "{declared:?}");
+    assert_eq!(rows.len(), before.1.len());
 }
