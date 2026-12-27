@@ -2,59 +2,82 @@
 
 A test never waits a fixed time. A test about time uses a clock it controls. A test that waits for something waits for the event itself. How fast something is belongs in a benchmark. This page says what holds the rule, what it found when it was built, and what it cannot see.
 
-402 waits are listed: 22 stay, 380 are still to be fixed. None was fixed in this change.
+400 waits are listed: 22 stay, 378 are still to be fixed. The list had 402 before the check was mended. The two that went were no waits, and none was fixed. Beside them, the waits of 38 open pull requests are listed by number, 263 once those of the one each stands on are left out.
 
 ## What holds it
 
 - **The check** is `waits::no_test_waits_a_fixed_time` in `crates/brain-repo-rules/tests/source/waits.rs`, one more scan beside the source scans that were there.
-- **The list** is `crates/brain-repo-rules/waits.toml`. Each entry has the file, the count, the missing event, the reason, and how many waits each function has. `[[stays]]` holds the waits with no event to wait for, `[[fix]]` the ones still to be fixed.
-- **A new wait is red, and so is a fixed one that is still listed.** The count is held per function, so a wait taken out of one test pays for none in another.
-- **The list only shrinks.** `waits::the_list_of_waits_only_shrinks` compares it with the commit before: `HEAD^1` in CI, and where the branch left `origin/main` on a person's computer. A function may move to another file with its waits, and an entry may move from `fix` to `stays`. A renamed function counts as new.
+- **The list** is `crates/brain-repo-rules/waits.toml`. Each entry has the file, the count, the missing event, the reason, and how many waits each function has. `[[stays]]` holds the waits with no event to wait for, `[[fix]]` the ones still to be fixed, and `[pull.<number>]` those of the pull requests that were open when the check came.
+- **A new wait is red, and so is a fixed one that is still listed.** The count is held per file and function, so a wait taken out of one pays for none in another, not even in a function of the same name.
+- **The list only shrinks.** `waits::the_list_of_waits_only_shrinks` compares it with the commit the change started from. A file that git says was renamed keeps its waits, and an entry may move from `fix` to `stays`. A renamed function counts as new, and so does one moved to another file.
+- **A git that cannot answer is red.** Only a base that is there and has no list is taken for one without a list.
 - **A test in a language the check cannot read is red**, so a new language needs a detector first.
 - **A clock gets one real wait.** A `[[stays]]` entry with `because = "clock"` names its clock and holds one wait, and a second for the same clock is refused. There is none today. Such a test keeps the name of a test already listed, since the list may not grow.
+
+### Where a change starts, and which pull requests are in it
+
+| Run | Compared with | Pull requests that come in |
+|---|---|---|
+| A pull request | `HEAD^1`, the base it is merged into | its own number, from the event |
+| The merge queue | the group's `base_sha` | each one merged between there and `HEAD` |
+| A push to main | the commit main was on | each one merged between there and `HEAD` |
+| A person's computer | where the branch left `origin/main`, or `HEAD` without one | any, since a branch does not know its number |
+
+The queue and the push read the numbers from the first line of each merge on top of the base, `Merge pull request #<number> from`. Only merges into main are read, never a commit inside a pull request, so a branch cannot pose as another. The number in the queue's own branch name is not used: a batch carries the last one's.
+
+### Waits that open pull requests hold
+
+`[pull.<number>]` lets a wait in with that pull request and no other. Nothing in the pull request has to change.
+
+- **One that stands on another** says so with `on`, and brings the other's waits too. Its own entry holds only what it adds.
+- **Once one has merged**, its waits are on main and not yet in the first part. A listed wait the base already has is let through, so the next change is green whoever makes it. One more in the same place is red.
+- **The next change to the list moves them** to `[[fix]]` or `[[stays]]`, each with its event and reason, and takes them out of this part. The two parts together may not grow, so a wait is never in both.
+- **This part only shrinks.** No number, no wait and no `on` may be added.
+
+Five of the 38 also take out waits that the first part lists: #222, #391, #412, #440 and #482. All five conflict with main, and take those out of the list when they settle that, as any fix does.
 
 ### Which required check carries it
 
 `test (ubuntu-24.04)`. The check is an ordinary test of `brain-repo-rules`: `linux-build` builds it, a `linux-shard` runs it, and `test (ubuntu-24.04)` passes only when all of them did. On a pull request that is ready, and in the merge queue, `test (macos-15)` and `test (windows-2025)` run it too. No ruleset changed.
 
-It runs whatever a change touches. `ci.yml` has no path filter on `push`, `pull_request` or `merge_group`, `linux-build` and `linux-shard` have no condition, and a draft runs Linux. The one job with a filter of its own is `meet`, which the check does not use. So a change to a Swift, Python, shell, Node or PowerShell test alone runs the check as a Rust one does. `a_change_to_any_file_runs_the_wait_check` in `rules.rs` fails if a path filter, a condition or a shallower checkout is added.
+It runs whatever a change touches. `ci.yml` has no path filter on `push`, `pull_request` or `merge_group`, `linux-build` and `linux-shard` have no condition, and a draft runs Linux. The one job with a filter of its own is `meet`, which the check does not use. So a change to a Swift, Python, shell, Node or PowerShell test alone runs the check as a Rust one does. The jobs that run it check out all of history, since a batch of the queue is several merges long. `a_change_to_any_file_runs_the_wait_check` in `rules.rs` fails if a path filter, a condition or a shallower checkout is added.
 
 A push to main that the queue has passed on the same commit skips it, as it skips the other Linux tests.
 
 ### In the commit hook
 
-`.githooks/pre-commit` and `lefthook.yml` both run `scripts/no-waits.sh`, which runs the same test when a staged file is code in any language, a script with no extension, or the list. It takes about 2 seconds once built. The first run builds the crate, about a minute.
+`.githooks/pre-commit` and `lefthook.yml` both run `scripts/no-waits.sh`, which runs the same tests unless every staged file is data, such as Markdown or JSON. So a test in a language the check cannot read is refused here too. It takes about 2 seconds once built. The first run builds the crate, about a minute.
 
 ## What it finds
 
 | Language | Found |
 |---|---|
-| Rust | `sleep` by any path or alias, `park_timeout`, `recv_timeout`, `wait_timeout`, socket, SQLite and command timeouts, tokio's timers, `yield_now` and `spin_loop`, loops that ask the clock, `try_recv`, `try_wait` or a flag, and calls that hand a fixed time to a helper that waits |
+| Rust | `sleep` by any path or alias, `park_timeout`, `recv_timeout`, `wait_timeout`, socket, SQLite and command timeouts, tokio's timers, `yield_now` and `spin_loop`, loops that ask the clock, `try_recv`, `try_wait` or a flag, and calls that hand a fixed time, other than none, to a helper that waits |
 | Node | `setTimeout`, `setInterval`, `Atomics.wait`, `scheduler.wait`, `AbortSignal.timeout`, `timeout:` options, loops on `Date.now` |
-| Shell | `sleep`, `timeout`, `read -t`, empty `while` and `until` loops, in scripts and in `ci.yml` |
+| Shell | `sleep`, also by a path, as a condition or after `run:`, `timeout`, `read -t`, empty `while` and `until` loops that read no input, in scripts and in `ci.yml` |
 | Swift | `Task.sleep`, `Thread.sleep`, `usleep`, `asyncAfter`, `Timer`, `timeout:`, `Task.yield`, loops on the clock |
 | Python | `time.sleep` by any alias, `asyncio.sleep`, `timeout=`, `wait(5)`, `join(5)`, `threading.Timer`, `signal.alarm`, loops on the clock |
 | PowerShell | `Start-Sleep`, `Thread.Sleep`, `-Timeout`, `WaitForExit(5000)`, loops on the clock |
 
 It also reads the scripts that tests hold in strings, so a stand-in written by a Rust test that runs `sleep 60` is found.
 
-Test code is every file under a `tests`, `Tests`, `test`, `fixtures` or `fuzz` folder, every `*.test.*` and `*_test.*`, the parts of `src/` behind `#[cfg(test)]`, `#[test]` or the `testing` feature and the modules they declare, `ci.yml`, `upgrade-check.sh`, and `push-wake.py`, a proof with a pass and a fail. `perf-bench.py` and `room-wake.py` measure how long something takes, so they are benchmarks and are not read.
+Test code is every file under a `tests`, `test`, `__tests__`, `fixtures`, `fuzz` or `*Tests` folder, every `*.test.*`, `*.spec.*`, `*_test.*`, `*-e2e.*`, `test_*` and `conftest.*`, the parts of `src/` that are built only for `#[test]`, `cfg(test)` or the `testing` and `count-syncs` features and the modules they declare, `ci.yml`, `upgrade-check.sh`, and `push-wake.py`, a proof with a pass and a fail. `perf-bench.py` and `room-wake.py` measure how long something takes, so they are benchmarks and are not read.
 
 A wait on a controlled clock passes: tokio's timers under `start_paused` or `time::pause`, Node's timers after `mock.timers.enable` for that timer, and `sleep` on a clock that is passed in.
 
 ## The waits found
 
-Times are read from the source, not measured. *Spent in full* is a pause, or a limit where nothing may come; each is counted once, so one in a loop or a helper costs more. *Parked* is a helper process or stand-in that sleeps until the test ends it. *Bound* is a limit that ends when the event comes. 14 waits take their time from a variable and count as 0.
+Times are read from the source, not measured. These are the 400 in the first part. *Spent in full* is a pause, or a limit where nothing may come; each is counted once, so one in a loop or a helper costs more. *Parked* is a helper process or stand-in that sleeps until the test ends it. *Bound* is a limit that ends when the event comes. 14 waits take their time from a variable and count as 0.
 
 | Language | Waits | Spent in full | Parked | Bound | Poll with no pause |
 |---|---|---|---|---|---|
-| Rust | 366 | 218, 253.12 s | 12 | 123 | 13 |
-| Python | 28 | 14, 36.44 s | 3 | 11 | 0 |
-| Swift | 5 | 5, 5.18 s | 0 | 0 | 0 |
+| Rust | 364 | 219, 254.11 s | 10 | 123 | 12 |
+| Python | 28 | 15, 56.44 s | 2 | 11 | 0 |
+| Swift | 5 | 4, 0.18 s | 1 | 0 | 0 |
 | Shell and the workflow | 2 | 2, 1 s | 0 | 0 | 0 |
 | PowerShell | 1 | 0, 0 s | 0 | 1 | 0 |
 | Node | 0 | 0, 0 s | 0 | 0 | 0 |
-| All | 402 | 239, 295.74 s | 15 | 135 | 13 |
+| All | 400 | 240, 311.73 s | 13 | 135 | 12 |
 
 ### Per file, slowest first
 
@@ -62,14 +85,13 @@ Times are read from the source, not measured. *Spent in full* is a pause, or a l
 |---|---|---|---|---|---|---|
 | `crates/brain/tests/it/daemon.rs` | 34 | 3 | 82.47 s | 14 s | 0 s | 0.3 s |
 | `crates/brain/tests/it/room_watch.rs` | 90 | 0 | 71.6 s | 5 s | 0 s | 20 s |
-| `crates/brain/tests/it/listen.rs` | 66 | 0 | 42.3 s | 4 s | 0 s | 20 s |
-| `scripts/push-wake.py` | 10 | 10 | 36.3 s | 10 s | 20 s | 0 s |
+| `scripts/push-wake.py` | 10 | 10 | 56.3 s | 20 s | 0 s | 0 s |
+| `crates/brain/tests/it/listen.rs` | 65 | 0 | 42.3 s | 4 s | 0 s | 20 s |
 | `crates/brain/tests/it/calls.rs` | 4 | 0 | 6.54 s | 6 s | 0 s | 0 s |
-| `plugins/meet/Tests/MeetCoreTests/RecordTests.swift` | 2 | 0 | 5.02 s | 5 s | 0 s | 0 s |
-| `crates/brain/tests/it/setup_window.rs` | 25 | 0 | 4.85 s | 0.5 s | 0.1 s | 0 s |
+| `crates/brain/tests/it/setup_window.rs` | 25 | 0 | 4.95 s | 0.5 s | 0 s | 0 s |
 | `crates/brain-index/tests/it/sessions.rs` | 8 | 0 | 4.52 s | 3 s | 300 s | 0.2 s |
-| `crates/brain/src/calls.rs` | 1 | 0 | 4 s | 4 s | 0 s | 0 s |
 | `crates/brain/tests/it/memory_trim.rs` | 2 | 0 | 4 s | 2 s | 0 s | 0 s |
+| `crates/brain/src/calls.rs` | 1 | 0 | 3.85 s | 3.85 s | 0 s | 0 s |
 | `crates/brain/tests/it/clients.rs` | 5 | 0 | 3.1 s | 1 s | 0 s | 0 s |
 | `crates/brain/tests/it/hours_bridge.rs` | 2 | 0 | 3 s | 2 s | 0 s | 0 s |
 | `crates/brain/tests/it/gaps.rs` | 1 | 0 | 2.5 s | 2.5 s | 0 s | 0 s |
@@ -87,8 +109,9 @@ Times are read from the source, not measured. *Spent in full* is a pause, or a l
 | `.github/workflows/ci.yml` | 2 | 1 | 1 s | 0.5 s | 0 s | 0 s |
 | `crates/brain-reflex/tests/it/fire.rs` | 2 | 0 | 1 s | 0.5 s | 0 s | 0 s |
 | `crates/brain/tests/it/offer.rs` | 1 | 0 | 1 s | 1 s | 0 s | 0 s |
+| `crates/brain-platform/tests/it/screen_linux.rs` | 4 | 0 | 1 s | 1 s | 0 s | 0 s |
 | `crates/brain/tests/it/mcp.rs` | 12 | 4 | 0.72 s | 0.5 s | 60 s | 0 s |
-| `crates/brain/tests/it/follow.rs` | 2 | 0 | 0.7 s | 0.7 s | 0 s | 0 s |
+| `crates/brain/tests/it/follow.rs` | 1 | 0 | 0.7 s | 0.7 s | 0 s | 0 s |
 | `crates/brain/tests/it/scheduled.rs` | 2 | 0 | 0.55 s | 0.5 s | 0 s | 0 s |
 | `crates/brain-index/src/rerank.rs` | 8 | 0 | 0.3 s | 0.2 s | 0 s | 10 s |
 | `crates/brain-money/tests/it/money.rs` | 2 | 0 | 0.3 s | 0.3 s | 0 s | 30 s |
@@ -102,15 +125,15 @@ Times are read from the source, not measured. *Spent in full* is a pause, or a l
 | `crates/brain/src/asks.rs` | 1 | 0 | 0.05 s | 0.05 s | 0 s | 0 s |
 | `crates/brain/src/daemon.rs` | 1 | 0 | 0.05 s | 0.05 s | 0 s | 0 s |
 | `crates/brain/tests/it/hook.rs` | 2 | 0 | 0.05 s | 0.03 s | 0 s | 0 s |
+| `crates/brain-platform/tests/it/screen_mac/applescript.rs` | 2 | 0 | 0.05 s | 0.05 s | 60 s | 0 s |
 | `crates/brain-index/tests/it/infer.rs` | 2 | 0 | 0.04 s | 0.04 s | 0 s | 0 s |
 | `crates/brain-index/tests/it/fold.rs` | 3 | 0 | 0.03 s | 0.01 s | 0 s | 0 s |
+| `plugins/meet/Tests/MeetCoreTests/RecordTests.swift` | 2 | 0 | 0.02 s | 0.02 s | 5 s | 0 s |
 | `crates/brain/tests/it/room.rs` | 3 | 0 | 0.02 s | 0.02 s | 0 s | 20 s |
 | `crates/brain/src/push.rs` | 1 | 0 | 0.02 s | 0.02 s | 0 s | 0 s |
 | `crates/brain/tests/it/record.rs` | 1 | 0 | 0.02 s | 0.02 s | 0 s | 0 s |
 | `crates/brain-reflex/tests/it/carry.rs` | 2 | 0 | 0.01 s | 0.01 s | 0 s | 0 s |
 | `crates/brain-index/tests/it/migrations.rs` | 1 | 0 | 0.01 s | 0.01 s | 0 s | 0 s |
-| `crates/brain-platform/tests/it/screen_linux.rs` | 4 | 0 | 0 s | 0 s | 0 s | 0 s |
-| `crates/brain-platform/tests/it/screen_mac/applescript.rs` | 2 | 0 | 0 s | 0 s | 60 s | 0 s |
 | `scripts/slips-replay.test.py` | 2 | 0 | 0 s | 0 s | 0 s | 600 s |
 | `scripts/eval-search.test.py` | 2 | 0 | 0 s | 0 s | 0 s | 120 s |
 | `scripts/hide-link-spam.test.py` | 1 | 0 | 0 s | 0 s | 0 s | 120 s |
@@ -137,6 +160,7 @@ Times are read from the source, not measured. *Spent in full* is a pause, or a l
 
 | Time | Where | In |
 |---|---|---|
+| 20 s | `scripts/push-wake.py:308` | `main` |
 | 14 s | `crates/brain/tests/it/daemon.rs:2355` | `a_pass_that_cannot_tell_the_folder_is_the_vault_is_said_by_status_once` |
 | 10 s | `crates/brain/tests/it/daemon.rs:2023` | `a_folder_moved_into_the_trash_is_not_followed` |
 | 10 s | `scripts/push-wake.py:345` | `main` |
@@ -147,94 +171,104 @@ Times are read from the source, not measured. *Spent in full* is a pause, or a l
 | 5 s | `crates/brain/tests/it/daemon.rs:867` | `a_watch_that_reports_one_save_to_no_one_is_opened_again_once` |
 | 5 s | `crates/brain/tests/it/room_watch.rs:186` | `a_deaf_watch_hears_nothing_until_its_reread` |
 | 5 s | `crates/brain/tests/it/room_watch.rs:630` | `a_room_made_while_its_folder_is_being_armed_is_heard` |
-| 5 s | `plugins/meet/Tests/MeetCoreTests/RecordTests.swift:388` | `checkRefusesANonTerminalAndKeepsNoAudio` |
 | 5 s | `scripts/push-wake.py:242` | `idle_turns` |
-| 5 s | `scripts/push-wake.py:289` | `main` |
+| 5 to 20 s, at random | `scripts/push-wake.py:289` | `main` |
 | 5 s | `scripts/push-wake.py:330` | `main` |
-| 4 s | `crates/brain/src/calls.rs:358` | `no_try_starts_after_the_time_is_up` |
 | 4 s | `crates/brain/tests/it/listen.rs:178` | `a_listener_holds_a_status_post_until_one_is_due` |
 | 4 s | `crates/brain/tests/it/listen.rs:190` | `a_listener_counts_the_batch_in_minutes` |
 | 4 s | `crates/brain/tests/it/listen.rs:219` | `a_lost_batched_follow_opens_no_gate` |
 | 4 s | `crates/brain/tests/it/room_watch.rs:1259` | `a_gated_post_stays_unseen_and_prints_with_the_next_batch` |
 | 4 s | `crates/brain/tests/it/room_watch.rs:1278` | `the_window_batches_two_posts_into_one_wake` |
+| 4 s | `crates/brain/tests/it/room_watch.rs:1296` | `red_from_holds_a_red_post_from_a_sender_it_does_not_name` |
 
 ### The 22 that stay
 
 | Why | Waits | Where |
 |---|---|---|
-| Claude Code, another program, does not say when it is ready or idle | 10 | `scripts/push-wake.py` |
+| Claude Code, another program, does not say when it is ready or idle. One of the ten spaces the posts of the proof at random | 10 | `scripts/push-wake.py` |
 | The system does not say when its file clock has ticked, and not every system lets a creation time be set | 7 | `store.rs` in brain-index, `main.rs` in brain-platform, `mcp.rs` in brain |
 | macOS does not say when it has nothing more to report of a folder | 3 | `daemon.rs` in brain |
 | gnome-shell does not say when its socket is up or its window is active | 2 | `ci.yml`, `screen_wayland.rs` |
 
-## Proof
-
-Each wait below was planted in a real test file, in a scratch clone, and taken out again. None was committed to this branch.
-
-| Planted | What the check said |
-|---|---|
-| Rust, `thread::sleep` in `brain-names/tests/it/main.rs` | red: `in planted: 1 found, 0 listed: line 7 (rust sleep)` |
-| Rust, `recv_timeout` under `src/` in a `#[cfg(test)]` module | red: `line 32 (rust timed receive)` |
-| Node, `setTimeout` in a new `mcpb/tool/planted.test.mjs` | red: `line 3 (node timer)` |
-| Shell, `until ... sleep 0.1` in `scripts/changed.test.sh` | red: `line 82 (shell sleep)` |
-| Swift, `Task.sleep` in `LevelTests.swift` | red: `line 21 (swift sleep)` |
-| Python, a loop on `time.monotonic` in `scripts/miss-e2e.test.py` | red: `line 105 (python poll loop)` |
-| PowerShell, `Start-Sleep` in `scripts/install.test.ps1` | red: `line 158 (powershell sleep)` |
-| A shell fixture that sleeps | red: `line 2 (shell sleep)` |
-| A Ruby test | red: `no detector reads this language` |
-| A listed pause taken out of `brain-reflex/tests/it/carry.rs` | red: `a fixed wait still listed: ... 0 found, 1 listed` |
-
-**The commit hook** refused a commit with a wait in each of the six languages.
-
-**A controlled clock passes.** A Rust test that moves a day on with `FixedClock` and a `node:test` test that ticks a mocked `setTimeout` by an hour were planted. The check stayed green, and both tests ran and passed, in 0.00 s and 0.04 s. tokio's paused clock is shown on sample source only: no crate here turns on tokio's `time` feature.
-
-**The list cannot grow.** In a clone of depth 2 with `GITHUB_ACTIONS` set, a merge that added a wait and its entry was red: `waits.toml grew: planted had 0 waits listed, now 1`. At depth 1 the check fails and asks for `fetch-depth: 2`, so it never passes by being unable to look. The scratch commits for this one case were made with the scratch clone's hooks off, because the hook refuses such a wait.
-
-**The tests of the check fail when a detector is taken out.** Each of the 28 detectors was removed in turn, and each time `every_detector_finds_its_wait_and_no_other_does` failed. So did a test when a new wait, a fixed wait or a longer list was let through, and when the controlled clock excused everything or nothing.
-
-The message on a new wait:
-
-```
-a new wait: crates/brain-names/tests/it/main.rs, in planted: 1 found, 0 listed: line 7 (rust sleep)
-
-Do not wait a fixed time in a test.
-  - A test about time uses a clock it controls: brain_platform::clock::FixedClock or another passed-in clock, tokio's start_paused and advance, node:test's mock.timers.
-  - A test that waits for something waits for the event itself: a channel's recv, a join, a child's exit, a line it prints. The runner ends a test that hangs.
-  - How fast something is belongs in a benchmark.
-crates/brain-repo-rules/waits.toml lists the waits that are left. It may only shrink.
-```
-
 ## What the check cannot see
 
-- **A speed check.** An assertion that something took under a second is no pause, so it passes. About 48 lines in 25 files compare an elapsed time today, some of them the deadline of a listed poll.
+These are known limits. None of them changes what the check finds on main today.
+
+- **A speed check.** An assertion that something took under a second is no pause, so it passes.
 - **A wait swapped for another in the same function.** The count stays the same.
-- **A wait in the code under test**: a debounce, a retry, or a `BRAIN_TEST_..._MS` variable a test sets and then waits out.
-- **A helper's time outside Rust.** In Python, Swift, Node and shell a helper's own wait is found, but not the calls that hand it a number. In Rust a time that only reaches a loop's deadline is not followed to its callers.
-- **A wait by another name**: a macro, a dependency's own helper, a `sleep` method on a real clock kept in a variable, `PRAGMA busy_timeout`, `curl --max-time`, or `select` with a time.
-- **A poll with no clock in it**, such as a loop that reads a file until it changes.
-- **A test script whose name does not say so**, and the other workflows, which wait on GitHub and run no tests.
+- **A wait in the code under test**: a debounce, a retry, a limit the test hands to the program's own function, or a `BRAIN_TEST_..._MS` variable a test sets and then waits out. A part built with `any(test, target_os = "linux")` is the program's.
+- **A helper's time outside Rust.** In Python, Swift, Node and shell a helper's own wait is found, but not the calls that hand it a number. In Rust a time that only reaches a loop's deadline is not followed to its callers, nor one handed to a call with type parameters or to a parameter taken apart by a pattern.
+- **A wait by another name**: a macro, a dependency's own helper, a `sleep` method on a real clock kept in a variable, `PRAGMA busy_timeout`, `curl --max-time`, `select` with a time, `libc::usleep`, or Windows' `Sleep`.
+- **A spelling main does not use.** Each was looked for on main, and none is there:
+  - Rust: `::std::thread::sleep` from the root, an import over several lines, a bare `timeout` or `interval` after a `use`, a raw C string, a `where` clause with a comma before the body of a test in `src/`, a sleep named by a pair of strings.
+  - Python: `asyncio.timeout`, `wait_for`, `join` or `settimeout` with a name for its time, `select` with a bracket in it, an import over several lines, `trio` and `anyio` by alias. `wait(None)` would be found and is no wait.
+  - Node: another name for `setInterval`, `const wait = setTimeout`, code inside a template string, a pattern after `return`.
+  - Shell and PowerShell: `timeout -s TERM 5`, `read -p x -t 5`, an escaped quote before a comment, PowerShell's `sleep` alias and block comments.
+  - Swift: a call through its module, a `timeout:` that starts with a capital, a string inside a string.
+- **A poll with no clock in it**, such as a loop that reads a file until it changes, and a clock read on one line and compared on another. A `for` over a count that also watches a deadline is one more.
+- **A controlled clock that is trusted too far.** `start_paused` and `mock.timers` excuse every wait beside them in that test but `thread::` ones, also those they do not move, such as `recv_timeout` or `Atomics.wait`. A `reset` in `afterEach` turns a test that does control its clock red. No test here uses either clock yet.
+- **A test script whose name does not say so**, one with no extension in a language the check cannot read, and the other workflows, which wait on GitHub and run no tests.
 - **What is staged.** The hook reads the files in the checkout, as its lint does, so a wait staged and then removed is caught in CI and not in the hook.
+- **Which pull request a branch is, on a person's computer.** The hook lets in the waits of any listed one. CI does not.
+- **A merge whose first line was rewritten**, or a queue set to squash or rebase. The number is then unknown and the listed waits are red. They do not slip through.
+- **A closed pull request.** Its entry lets nothing in, and stays until someone takes it out.
 - **Whether a reason is true.** The check asks that each entry has one. The events in the list were read from each test's source and not tried.
 
-It can also be wrong the other way: it reads patterns, not types, so a method named `timeout` that waits for nothing would be red.
+It can also be wrong the other way. It reads patterns, not types, so a method named `timeout` that waits for nothing would be red. A command in a comment beside `Command::new` is read too, a wait imported twice by the same other name counts twice, and a fixture in a data format the check does not know, such as `.html`, is red until its ending is added to `DATA` and to `scripts/no-waits.sh`.
 
-## What was run, and what was not
+What `print_the_waits` prints is for reading only. It misreads the time of `usleep`, `WaitForExit` and a Node callback with a digit in its name.
 
-Run on Linux, and passed:
+## What the mend changed
 
-- all of `brain-repo-rules`, clippy over the whole workspace, `cargo fmt`, and shellcheck on the scripts changed here
-- every `scripts/*.test.sh` but the three below
-- every `scripts/*.test.py` but `slips-replay.test.py`
+The count went from 402 to 400 on main, and none of the list's 72 files gained a wait.
 
-Failed here, and fail the same way on main without this change:
+| Entry | Before | After | Why |
+|---|---|---|---|
+| `an_import_and_a_follow_never_write_the_ledger_at_once` in `follow.rs` | 2 | 1 | each child is asked once whether it still runs, which is no poll |
+| `two_joins_sent_together_both_land` in `listen.rs` | 1 | 0 | it tells the helper to wait no time |
+| `children` in `screen_mac.rs` | under `top` | 1 | the comma in the type it returns ended the function early |
 
-- `fetch-ort.test.sh` and `fetch-models.test.sh`: this machine's `rm` is not where their stubbed path can find it
-- `sign-macos.test.sh`: it needs macOS tools, `uuidgen` first
+In the open pull requests the count went from 478 to 431, of which 263 are left when those of the one each stands on are not counted again. Gone are 22 calls of a limit that is the program's own, 16 calls that say which wait to look for, 7 told to wait no time, 3 shell loops that read their input to the end, and 1 child asked once. Two are new, both `/bin/sleep 60` in a stand-in in #423.
 
-Not run:
+### Each point that was looked at
 
-- CI itself. A branch with no pull request starts none, so the required checks have not yet run on this change.
-- `slips-replay.test.py`, which needs a built brain
-- the PowerShell and Swift tests, whose tools are not on this machine
-- the other crates' tests, which this change does not touch
-- the check on macOS and Windows
+Decided by running the check with and without each change, over main and over all the open pull requests.
+
+| Point | Outcome |
+|---|---|
+| A comma in a type ends a function's body | mended |
+| `Duration::ZERO` handed to a helper, a count handed to a helper, `try_wait` in a `for` over children, `while read` with an empty body, `any(test, ...)` taken for test code | mended |
+| A parameter's text used as a pattern, which stopped the check | mended, escaped |
+| The slice of an indented Python loop, and a bracket never closed at the end of a file, which stopped it | mended |
+| `sleep` as a condition, after `!`, after a variable, by a path, or on one `run:` line | mended |
+| Waits counted by function name over all files | mended, by file and name |
+| A failing `git show` read as no list before | mended |
+| The queue and a push compared with the commit before `HEAD` | mended, with where they started |
+| Windows' verbatim path handed to git | mended, and shown on the path alone, not on Windows |
+| A git failure says nothing of why | mended |
+| No test held the comparison with the base | mended, on scratch repositories |
+| The hook skips languages it does not know | mended, it runs for all but data |
+| `scripts/no-waits.sh` cannot be run by its name | mended |
+| `.model-cache`, which CI fills, is read whole | mended, git ignores it |
+| The rule stood in the wrong part of `CODING_STANDARDS.md` | mended |
+| A deeper checkout is refused by the workflow's rule | mended, all of history is what it asks for |
+| Wrong reasons: `screen_linux.rs`, `applescript.rs`, `switch.rs`, `traits.rs`, `update.rs`, `clients.rs`, `share.rs`, `setup_window.rs`, `RecordTests.swift`, `perf-bench.test.py`, `push-wake.py` | mended |
+| Wrong times: `push-wake.py`, `RecordTests.swift`, `calls.rs`, `screen_linux.rs`, `applescript.rs`, `setup_window.rs`, and a sum that did not add up | mended |
+| What counts as test code was not told in full | mended |
+| The report spoke of one machine and of checks not yet run | mended, taken out |
+| The four creation time waits in `mcp.rs` | left as they are |
+| Clocks excused too far, patterns in JavaScript, template strings, C strings, nested quotes, comments, aliases, type parameters, polls without a clock, loops of other shapes, job names with a hyphen, the times it prints | left, a limit |
+| A file that cannot be read is passed over, a `[fix]` that is no list reads as empty, an unknown key in an entry is let by | left, a limit. An entry not read makes its waits red |
+| The workflow's rule does not see a job deleted, a checkout of another commit or a hook line commented out | left, a limit |
+| A poll loop on `exists` or a flag in the tree with no listed wait | wrong: the loops of that shape do work each round or block |
+
+## What was run
+
+- All of `brain-repo-rules`, clippy over the whole workspace, `cargo fmt`, and shellcheck on the two scripts changed here: passed, on Linux.
+- Each new test fails on the check as it was. The tests of where a change starts and what comes in were tried by breaking each rule in turn, and each break turned one red.
+- The check on the 17 open pull requests that merge with this branch, each merged into it as GitHub does: green under its own number. The five that hold waits were red under another number. #424 and #478 in one batch were green, and so was #478 on top of a merged #424.
+- 3 million files of the tree, cut and changed at random: none stopped the scan.
+- Every `scripts/*.test.sh`: 16 of 19 passed. `fetch-ort.test.sh` and `fetch-models.test.sh` fail because the container's `rm` is not where their stubbed path finds it, and `sign-macos.test.sh` because it needs macOS tools. All three fail the same way on main.
+- The `scripts/*.test.py` that CI runs: passed.
+
+Not run: CI itself, the check on macOS and Windows, a real merge queue, the Swift and PowerShell tests, `slips-replay.test.py`, which needs a built brain, and the other crates' tests, which this change does not touch.
