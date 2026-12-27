@@ -495,31 +495,6 @@ reason = "The loop repeats for a set time to provoke a race. A count of rounds d
 a_room_removed_while_it_is_listed_holds_no_posts = 1
 
 [[fix]]
-file = "crates/brain/tests/it/calls.rs"
-count = 1
-event = "the end of the work in which the wrong thing would have happened"
-reason = "The pause gives something that must not happen time to happen. A reply, a count of passes or a clock the test moves shows the work is over."
-[fix.in]
-a_client_that_quits_after_the_reply_still_leaves_the_call = 1
-
-[[fix]]
-file = "crates/brain/tests/it/calls.rs"
-count = 2
-event = "the line, file or state brain writes when it gets there"
-reason = "The loop looks again and again for what another brain process has done. Its output is a pipe the test could block on."
-[fix.in]
-wait = 1
-untraced = 1
-
-[[fix]]
-file = "crates/brain/tests/it/calls.rs"
-count = 1
-event = "the clock reaching the time the code under test reads"
-reason = "The code under test keeps a delay or a deadline of its own, and the test lets the real clock run past it. It needs a clock passed in."
-[fix.in]
-a_store_busy_past_its_wait_still_records_the_call = 1
-
-[[fix]]
 file = "crates/brain/tests/it/clients.rs"
 count = 3
 event = "the end of the work in which the wrong thing would have happened"

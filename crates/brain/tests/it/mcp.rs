@@ -6,6 +6,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::Receiver;
 
 use brain_platform::clock::{Clock, SystemClock};
 use serde_json::{Value, json};
@@ -34,6 +35,8 @@ pub(crate) struct Mcp {
     pub(crate) init: Value,
     /// The server's stderr, when it was given the runtime and so must load the models.
     modelled: Option<std::path::PathBuf>,
+    /// The server's stderr as it comes, and all of it so far, when the test hears it.
+    heard: Option<(Receiver<String>, String)>,
 }
 
 impl Mcp {
@@ -64,7 +67,34 @@ impl Mcp {
     /// `start_with`, the server's stderr going to `err` in the brain home so that servers started
     /// together each keep their own.
     pub(crate) fn start_logging(h: &Home, env: &[(&str, &str)], err: &str) -> Mcp {
-        Mcp::launch(&crate::built(), h, "claude-code", env, &[], err)
+        Mcp::launch(&crate::built(), h, "claude-code", env, &[], err, false)
+    }
+
+    /// `start`, the test hearing the server's stderr, where it also says how far its records are.
+    pub(crate) fn hearing(h: &Home) -> Mcp {
+        let env = [("BRAIN_TEST_SAY_RECORDS", "1")];
+        Mcp::launch(
+            &crate::built(),
+            h,
+            "claude-code",
+            &env,
+            &[],
+            "mcp.err",
+            true,
+        )
+    }
+
+    /// Waits until `n` lines holding `what` have been heard, and gives all heard so far. A server
+    /// that never says it and never ends is ended by the test runner.
+    pub(crate) fn hears(&mut self, what: &str, n: usize) -> String {
+        let (lines, said) = self.heard.as_mut().expect("started to be heard");
+        while said.lines().filter(|l| l.contains(what)).count() < n {
+            let line = lines.recv();
+            let line = line.unwrap_or_else(|_| panic!("the server ended without {what}: {said}"));
+            said.push_str(&line);
+            said.push('\n');
+        }
+        said.clone()
     }
 
     /// `through`, running the brain at `exe`.
@@ -75,7 +105,7 @@ impl Mcp {
         env: &[(&str, &str)],
         extra: &[&str],
     ) -> Mcp {
-        Mcp::launch(exe, h, door, env, extra, "mcp.err")
+        Mcp::launch(exe, h, door, env, extra, "mcp.err", false)
     }
 
     fn launch(
@@ -85,6 +115,7 @@ impl Mcp {
         env: &[(&str, &str)],
         extra: &[&str],
         err: &str,
+        hear: bool,
     ) -> Mcp {
         crate::seed_models_for_runtime(h.home.path(), env);
         let runtime = env.iter().any(|(k, _)| *k == "ORT_DYLIB_PATH");
@@ -105,11 +136,24 @@ impl Mcp {
             .envs(h.floors.then_some(("BRAIN_FLOORS_ON", "1")))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(fs::File::create(h.home.path().join(&err)).unwrap())
+            .stderr(if hear {
+                Stdio::piped()
+            } else {
+                fs::File::create(h.home.path().join(&err)).unwrap().into()
+            })
             .spawn()
             .unwrap();
         let stdin = child.stdin.take().unwrap();
         let stdout = BufReader::new(child.stdout.take().unwrap());
+        let heard = child.stderr.take().map(|pipe| {
+            let (tx, lines) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                for line in BufReader::new(pipe).lines().map_while(Result::ok) {
+                    let _ = tx.send(line);
+                }
+            });
+            (lines, String::new())
+        });
         let mut m = Mcp {
             child,
             stdin: Some(stdin),
@@ -117,6 +161,7 @@ impl Mcp {
             next: 1,
             init: Value::Null,
             modelled: runtime.then(|| h.home.path().join(&err)),
+            heard,
         };
         m.init = m.request(
             "initialize",

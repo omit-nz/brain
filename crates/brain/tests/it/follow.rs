@@ -879,9 +879,9 @@ fn a_call_that_named_an_archived_memory_says_so() {
     let (h, p) = following(&["one", "two"]);
     let text = copy(&h, "one").unwrap();
     let id = text.lines().find_map(|l| l.strip_prefix("id: ")).unwrap();
-    let mut m = super::mcp::Mcp::start(&h);
+    let mut m = super::mcp::Mcp::hearing(&h);
     m.text("search_my_brain", serde_json::json!({"query": "one first"}));
-    super::calls::written(&h, 1);
+    super::calls::written(&h, &mut m, 1);
     drop(m);
     let calls = || h.json(&["calls", "--json"])[0].clone();
     let before = calls();

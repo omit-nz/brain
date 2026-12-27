@@ -684,9 +684,9 @@ fn setup_in_the_new_place_keeps_the_record() {
 fn a_rebind_keeps_traces_and_the_ledger_records() {
     let h = Home::new();
     let root = init_over_old(&h);
-    let mut mcp = Mcp::start(&h);
+    let mut mcp = Mcp::hearing(&h);
     mcp.call("search_my_brain", json!({ "query": "gamma" }));
-    super::calls::written(&h, 1);
+    super::calls::written(&h, &mut mcp, 1);
     drop(mcp);
     let ledger = h.home.path().join("data/import-ledger.json");
     fs::write(&ledger, "{}").unwrap();

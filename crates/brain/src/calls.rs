@@ -150,6 +150,7 @@ impl Records {
             match run.finish() {
                 Ok(()) => {
                     unwritten.fetch_sub(1, Ordering::SeqCst);
+                    tell("call recorded");
                 }
                 Err(e) => say(format_args!("this {tool} call was not traced: {e}")),
             }
@@ -160,7 +161,9 @@ impl Records {
     /// Waits for the records still queued, for one bounded time in all, and says how many calls
     /// were left unwritten.
     pub fn flush(&self) {
-        let _ = self.queue(|_| {}).recv_timeout(LAST_WAIT);
+        let last = self.queue(|_| {});
+        tell("waiting for the records still queued");
+        let _ = last.recv_timeout(LAST_WAIT);
         let left = self.unwritten.load(Ordering::SeqCst);
         if left > 0 {
             say(format_args!("call records not written: {left}"));
@@ -172,6 +175,13 @@ impl Records {
 /// as `eprintln!` does.
 fn say(what: fmt::Arguments) {
     let _ = writeln!(std::io::stderr(), "brain: {what}");
+}
+
+/// Says how far the records are, for a test that waits to hear it.
+fn tell(what: &str) {
+    if cfg!(debug_assertions) && std::env::var_os("BRAIN_TEST_SAY_RECORDS").is_some() {
+        say(format_args!("{what}"));
+    }
 }
 
 /// The trace store at `path`, tried again for a bounded time when it will not open, or tried once
@@ -209,6 +219,7 @@ fn open_by<T>(
             *gave_up = true;
             return Err(e);
         }
+        tell("the trace store did not open, trying again");
         pause(PAUSE);
     }
 }
