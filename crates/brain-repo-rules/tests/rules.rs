@@ -1469,8 +1469,13 @@ fn runs_uncapped(workflow: &str, script: &dyn Fn(&str) -> Option<String>) -> Res
             .map(|run| with_scripts(run, script, &mut seen))
             .collect::<String>()
             .replace("\\\n", " ");
-        // `KEY:` sets nothing in a shell: it is workflow text a test script plants.
-        let names = |key: &str| ran.replace(&format!("{key}:"), "").contains(key);
+        // `KEY:` sets nothing in a shell: it is workflow text a test script plants. `${KEY:=6}`
+        // does set it.
+        let names = |key: &str| {
+            ran.split(key)
+                .skip(1)
+                .any(|after| !after.starts_with(':') || after.starts_with(":="))
+        };
         if CAPS.iter().any(|(key, _)| names(key)) {
             return Err(format!("{name:?} sets a cap in a script"));
         }
@@ -1566,6 +1571,7 @@ fn a_capped_runner_is_found() {
         ("a jobs flag", run, "run: cargo nextest run --workspace --locked -j 6"),
         ("an inline cap", run, "run: NEXTEST_TEST_THREADS=6 cargo nextest run --workspace --locked"),
         ("an exported cap", run, "run: echo CARGO_BUILD_JOBS=6 >>\"$GITHUB_ENV\""),
+        ("a cap set by default", run, "run: |\n          export \"${NEXTEST_TEST_THREADS:=6}\"\n          cargo nextest run --workspace --locked"),
         ("a wrapped flag", run, "run: |\n          cargo nextest run --workspace \\\n            --test-threads 6"),
         ("a threads flag", run, "run: cargo nextest run --workspace --locked --test-threads=6"),
         ("a script's cap", run, "run: bash scripts/planted-cap.sh"),
@@ -1609,10 +1615,13 @@ fn a_script_that_only_mentions_a_build_runs_none() {
         "scripts/planted-watch.sh" => {
             Some("gh api runs -q '.path == \".github/workflows/ci.yml\"'\n".into())
         }
+        "scripts/planted-comment.sh" => {
+            Some("# CARGO_BUILD_JOBS: and NEXTEST_TEST_THREADS: are the workflow's\n".into())
+        }
         "scripts/planted-yaml.sh" => Some("sed 's/$/ NEXTEST_TEST_THREADS: 8/' \"$1\"\n".into()),
         _ => repo_script(path),
     };
-    for name in ["planted-watch", "planted-yaml"] {
+    for name in ["planted-watch", "planted-comment", "planted-yaml"] {
         let workflow = format!("jobs:\n  t:\n    steps:\n      - run: sh scripts/{name}.sh\n");
         assert_eq!(runs_uncapped(&workflow, &script), Ok(()), "{name}");
     }
