@@ -206,8 +206,8 @@ impl Vault {
         rel.extension().is_some_and(|e| e == "md")
     }
 
-    /// Whether the walk gives a file at `rel` under this very name: a disk that ignores case, or
-    /// composes a letter another way, opens a file by more names than the walk has for it.
+    /// Whether the walk gives a file at `rel` under this very name, each part spelled as its
+    /// folder lists it.
     pub fn gives(&self, rel: &Path) -> bool {
         let mut at = self.root.clone();
         self.walks(rel)
