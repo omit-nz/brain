@@ -100,6 +100,21 @@ impl Index {
         ))
     }
 
+    /// Whether the shared readers are given the note at `path` as the text of hash `text`, for a
+    /// door that sends that text on. `None` where no pass has read that very text under the
+    /// filters, so nothing is known of it yet.
+    pub fn shares(&self, path: &str, text: [u8; 32]) -> anyhow::Result<Option<bool>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM shared_notes s WHERE s.id = n.id) FROM main.notes n
+                 WHERE n.path = ?1 AND n.hash = ?2 AND n.filters IS NOT NULL",
+                params![path, text],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
     /// How many notes would be shared were `folder` chosen.
     pub fn shared_count(&self, folder: &str) -> anyhow::Result<usize> {
         let n: i64 = self.conn.query_row(

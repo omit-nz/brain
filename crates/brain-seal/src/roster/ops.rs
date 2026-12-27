@@ -20,7 +20,7 @@ pub enum Held {
     Removed { until_seq: u64 },
 }
 
-/// Whether a brain hook or `capture` recorded a write, or nothing did.
+/// `Agent` says brain wrote the file last, not that it wrote each word; else `Unrecorded`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActorKind {
     Agent,

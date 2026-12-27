@@ -4,6 +4,8 @@ use std::fs;
 
 use brain_index::{Hit, Index, Query, Scope, store, upgrade};
 use brain_note::Disclosure;
+use rusqlite::Connection;
+use sha2::{Digest, Sha256};
 
 use super::Fixture;
 
@@ -223,6 +225,61 @@ fn shared_count_counts_by_the_same_rule() {
     f.share(Some("work"));
     assert_eq!(shared(&idx, "quokka").len(), counted);
     assert_eq!(counted, 2);
+}
+
+/// What `shares` says of the text the note at `rel` now holds.
+fn given(f: &Fixture, idx: &Index, rel: &str) -> Option<bool> {
+    idx.shares(rel, Sha256::digest(f.read(rel)).into()).unwrap()
+}
+
+#[test]
+fn a_text_is_given_on_only_from_the_shared_folder_and_past_every_filter() {
+    let f = Fixture::new();
+    f.put("team/a.md", "one\n");
+    f.put("mine/b.md", "two\n");
+    f.put("team/private.md", "---\nvisibility: private\n---\nthree\n");
+    f.put("team/no-ai.md", "---\ntags: [no-ai]\n---\nfour\n");
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    assert_eq!(
+        given(&f, &idx, "team/a.md"),
+        Some(false),
+        "nothing is shared"
+    );
+    f.share(Some("team"));
+    assert_eq!(given(&f, &idx, "team/a.md"), Some(true));
+    for held in ["mine/b.md", "team/private.md", "team/no-ai.md"] {
+        assert_eq!(given(&f, &idx, held), Some(false), "{held}");
+    }
+}
+
+#[test]
+fn a_text_no_pass_has_judged_is_not_known() {
+    let f = Fixture::new();
+    f.put("team/a.md", "one\n");
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    f.share(Some("team"));
+    f.put("team/new.md", "two\n");
+    assert_eq!(given(&f, &idx, "team/new.md"), None, "not read");
+    // The same size, so only the words tell the two apart.
+    f.put("team/a.md", "two\n");
+    assert_eq!(
+        given(&f, &idx, "team/a.md"),
+        None,
+        "newer than what was read"
+    );
+    f.pass(&mut idx);
+    assert_eq!(given(&f, &idx, "team/a.md"), Some(true));
+    Connection::open(f.db())
+        .unwrap()
+        .execute("UPDATE notes SET filters = NULL", [])
+        .unwrap();
+    assert_eq!(
+        given(&f, &idx, "team/a.md"),
+        None,
+        "no filter has judged it"
+    );
 }
 
 /// The records owed a purge, by path.
