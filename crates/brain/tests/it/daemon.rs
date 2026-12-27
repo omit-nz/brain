@@ -74,36 +74,18 @@ impl Daemon {
         Daemon::spawn(h, &[], env)
     }
 
-    /// `start_with`, with one variable the test harness sets left unset.
-    #[cfg(not(target_os = "macos"))]
-    pub(crate) fn start_without(h: &Home, unset: &str, env: &[(&str, &str)]) -> Daemon {
-        Daemon::spawn_without(h, &[], env, Some(unset))
-    }
-
     /// `brain --now <now> daemon`: a daemon whose clock stands at `now`.
     pub(crate) fn start_at(h: &Home, now: &str, env: &[(&str, &str)]) -> Daemon {
         Daemon::spawn(h, &["--now", now], env)
     }
 
     fn spawn(h: &Home, before: &[&str], env: &[(&str, &str)]) -> Daemon {
-        Daemon::spawn_without(h, before, env, None)
-    }
-
-    fn spawn_without(
-        h: &Home,
-        before: &[&str],
-        env: &[(&str, &str)],
-        unset: Option<&str>,
-    ) -> Daemon {
         crate::seed_models_for_runtime(h.home.path(), env);
         let mut cmd = crate::confined(&crate::built(), h.user.path());
         // With no runtime to load a model in, the test embedder and its word-overlap reranker
         // stand in, so no daemon test fetches the runtime or the model.
         if !env.iter().any(|(k, _)| *k == "ORT_DYLIB_PATH") {
             cmd.env("BRAIN_TEST_EMBEDDER", "1");
-        }
-        if let Some(unset) = unset {
-            cmd.env_remove(unset);
         }
         let mut child = cmd
             .args(before)
