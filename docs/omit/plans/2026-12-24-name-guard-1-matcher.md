@@ -2,6 +2,8 @@
 
 > **For agentic workers:** Execute this plan task by task with the skill chosen at handoff. Steps use checkbox (`- [ ]`) syntax for tracking.
 
+**Lost scratch (2026-12-24):** The review reports of this plan were restored after the scratch folder was deleted by mistake. Its task ledger is gone: the commits and the pull request are the record.
+
 **Goal:** Move name matching into a library crate, give it the spec's folding rule, and move the room guard onto it over `names_lists` alone.
 
 **Architecture:** A new crate, `crates/brain-names`, above `brain-platform`. It folds a text into variants that remember their source lines, and walks a trie of list entries over each. The 0.13.0 regex moves in unchanged and keeps running beside it on `names_lists`, so no post that was refused passes.
