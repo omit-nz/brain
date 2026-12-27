@@ -409,6 +409,7 @@ fn matched<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::find::Edge;
 
     /// A contact with a NUL gives no name, so only the raw value can tell.
     #[test]
@@ -427,5 +428,42 @@ mod tests {
         );
         assert_eq!(given("021 555\0"), Some("holds a NUL byte"));
         assert_eq!(given("Quill Vantor <quill@vantor.example>"), None);
+    }
+
+    fn refused(contact: &str, text: &str) -> bool {
+        let record = Record {
+            name: "Zorblat".into(),
+            contacts: vec![contact.into()],
+            ..Record::default()
+        };
+        let names = of_records(&[record], &[]).unwrap();
+        !names.find(text.as_bytes(), Edge::Word).unwrap().is_empty()
+    }
+
+    /// The listed entries are only as good as the texts they refuse.
+    #[test]
+    fn an_unseen_sign_in_a_contact_lets_no_text_through() {
+        for (contact, text) in [
+            (
+                "quill@vantor.example\u{200b}mobile 021",
+                "write to quill@vantor.example",
+            ),
+            (
+                "quill@vantor.example\u{200b}mobile 021",
+                "see vantor.example",
+            ),
+            (
+                "quill@vantor.example\u{feff}mo@ysolde.example",
+                "quill@vantor.example",
+            ),
+            ("quill@vantor.example\u{ad}Mobile", "see vantor.example"),
+            ("quill@vantor.example\u{2060}CEO", "see vantor.example"),
+            ("Email\u{200b}mo@gmail.com", "mo@gmail.com"),
+            ("mo@gmail.com\u{200b}quill@gmail.com", "quill@gmail.com"),
+            ("Ysolde\u{200b}Marr <ym@gmail.com>", "ask Ysolde Marr"),
+            ("Ysolde\u{200b}Marr <ym@gmail.com>", "ask YsoldeMarr"),
+        ] {
+            assert!(refused(contact, text), "{contact:?}: {text}");
+        }
     }
 }

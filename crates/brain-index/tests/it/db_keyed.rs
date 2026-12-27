@@ -67,7 +67,7 @@ fn a_keyed_store_is_unreadable_without_its_key() {
     assert_eq!(place, "the mill pond");
 }
 
-/// No statement runs before the key, the one that keeps a writer's log included.
+/// The statement that keeps a writer's log does not run on a keyed store, before its key or after.
 #[test]
 fn a_keyed_store_keeps_no_log_at_its_last_close() {
     let dir = tempfile::tempdir().unwrap();

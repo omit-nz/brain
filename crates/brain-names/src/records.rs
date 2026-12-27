@@ -106,13 +106,14 @@ fn short(name: &str) -> &str {
     kept
 }
 
-/// A mail address, wherever it stands in a contact.
+/// A mail address, wherever it stands in a contact, its domain a name or an IP address.
 const ADDRESS: &str = concat!(
     r"[\p{L}\p{M}\p{N}._%+'\x{2019}\-]+@",
+    r"(?:(?:[0-9]{1,3}\.){3}[0-9]{1,3}|",
     // Each part of the domain starts and ends with a letter or digit, its marks with it.
     r"(?:[\p{L}\p{N}](?:[\p{L}\p{M}\p{N}\-]*[\p{L}\p{M}\p{N}])?\.)+",
     // The last is letters, or an encoded one, so a role written after a hyphen is left off.
-    r"(?:[xX][nN]--[\p{L}\p{N}\-]*[\p{L}\p{N}]|\p{L}[\p{L}\p{M}]*)",
+    r"(?:[xX][nN]--[\p{L}\p{N}\-]*[\p{L}\p{N}]|\p{L}[\p{L}\p{M}]*))",
 );
 
 /// A word of a contact's name.
@@ -138,39 +139,57 @@ fn long_enough(value: &str) -> bool {
     signs().nth(needed - 1).is_some()
 }
 
-/// The name a contact gives, when it is written in the one form that has one.
-fn named(written: &str) -> Option<String> {
-    let name = NAMED
-        .captures(&plain(written))?
-        .get(1)?
-        .as_str()
-        .to_string();
-    long_enough(&name).then_some(name)
+/// A contact as it may look: what does not show dropped, or read as a space, since it may stand
+/// inside a word or between two. Each run of spaces is one space.
+fn readings(written: &str) -> [String; 2] {
+    ["", " "].map(|sign| {
+        let shown = UNSEEN.replace_all(written, sign);
+        shown.split_whitespace().collect::<Vec<_>>().join(" ")
+    })
 }
 
-/// A contact as it looks: what does not show dropped, and each run of spaces one space.
-fn plain(written: &str) -> String {
-    let shown = UNSEEN.replace_all(written, "");
-    shown.split_whitespace().collect::<Vec<_>>().join(" ")
+/// The names a contact gives, when it is one line written in the one form that has one.
+fn named(written: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    if written.trim().lines().count() > 1 {
+        return names;
+    }
+    for reading in readings(written) {
+        let Some(name) = NAMED.captures(&reading).and_then(|found| found.get(1)) else {
+            continue;
+        };
+        add(&mut names, name.as_str());
+    }
+    names.retain(|name| long_enough(name));
+    names
+}
+
+fn add(entries: &mut Vec<String>, entry: &str) {
+    if !entries.iter().any(|held| held == entry) {
+        entries.push(entry.into());
+    }
 }
 
 /// A contact is free text. Its mail addresses have a sure form, so each is taken with its domain;
 /// a name is taken only from a contact that is `Name <address>` and nothing else.
 fn contact(written: &str, into: &mut Vec<String>) {
-    into.extend(named(written));
-    for address in ADDRESSES.find_iter(&plain(written)) {
-        let address = address.as_str().trim_start_matches(['\'', '\u{2019}', '.']);
-        let Some((local, domain)) = address.rsplit_once('@') else {
-            continue;
-        };
-        if local.is_empty() {
-            continue;
-        }
-        into.push(address.into());
-        if long_enough(domain) && !FREE_MAIL.contains(&domain.to_lowercase().as_str()) {
-            into.push(domain.into());
+    let mut given = named(written);
+    for reading in readings(written) {
+        for address in ADDRESSES.find_iter(&reading) {
+            let address = address.as_str().trim_start_matches(['\'', '\u{2019}', '.']);
+            let Some((local, domain)) = address.rsplit_once('@') else {
+                continue;
+            };
+            if local.is_empty() {
+                continue;
+            }
+            add(&mut given, address);
+            if long_enough(domain) && !FREE_MAIL.contains(&domain.to_lowercase().as_str()) {
+                add(&mut given, domain);
+            }
         }
     }
+    into.append(&mut given);
 }
 
 /// How many contacts of `records` give no name.
@@ -178,7 +197,7 @@ pub(crate) fn unnamed(records: &[Record]) -> usize {
     records
         .iter()
         .flat_map(|record| &record.contacts)
-        .filter(|written| !written.trim().is_empty() && named(written).is_none())
+        .filter(|written| !written.trim().is_empty() && named(written).is_empty())
         .count()
 }
 
@@ -316,6 +335,57 @@ mod tests {
         }
     }
 
+    /// Dropping an unseen sign that stood between two words joins them.
+    #[test]
+    fn an_unseen_sign_beside_an_address_does_not_lose_it() {
+        for sign in ['\u{200b}', '\u{feff}', '\u{ad}', '\u{2060}', '\u{3164}'] {
+            for written in [
+                format!("quill@vantor.example{sign}mobile 021"),
+                format!("Email{sign}quill@vantor.example"),
+                format!("mo@ysolde.example{sign}quill@vantor.example"),
+            ] {
+                let found = given(&written);
+                for entry in ["quill@vantor.example", "vantor.example"] {
+                    assert!(found.iter().any(|e| e == entry), "{written:?}: {found:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_unseen_sign_between_the_words_of_a_name_does_not_join_them() {
+        for sign in ['\u{200b}', '\u{3164}'] {
+            let written = format!("Ysolde{sign}Marr <ym@vantor.example>");
+            let found = given(&written);
+            assert!(
+                found.iter().any(|e| e == "Ysolde Marr"),
+                "{written:?}: {found:?}"
+            );
+        }
+    }
+
+    /// Two lines are two things, and one name read across them is neither.
+    #[test]
+    fn a_contact_of_two_lines_gives_no_name() {
+        assert_eq!(
+            given("Quill Vantor\nMo Ysolde <mo@ysolde.example>"),
+            ["mo@ysolde.example", "ysolde.example"]
+        );
+        let two = Record {
+            contacts: vec!["Quill Vantor\nMo Ysolde <mo@ysolde.example>".into()],
+            ..record("Zorblat")
+        };
+        assert_eq!(unnamed(&[two]), 1);
+    }
+
+    #[test]
+    fn an_address_at_an_ip_address_is_one() {
+        assert_eq!(
+            given("Quill Vantor <quill@10.1.2.3>"),
+            ["Quill Vantor", "quill@10.1.2.3", "10.1.2.3"]
+        );
+    }
+
     /// Each looks like the form to whoever wrote it.
     #[test]
     fn a_space_that_is_doubled_or_unseen_does_not_lose_the_name() {
@@ -325,11 +395,11 @@ mod tests {
             "Quill Van\u{200b}tor <quill@vantor.example>",
             "Quill Vantor \u{200b}<quill@vantor.example>\u{feff}",
         ] {
-            assert_eq!(
-                given(written),
-                ["Quill Vantor", "quill@vantor.example", "vantor.example"],
-                "{written:?}"
-            );
+            let found = given(written);
+            // A sign inside a word also lists the word split there, which refuses no more than that.
+            for entry in ["Quill Vantor", "quill@vantor.example", "vantor.example"] {
+                assert!(found.iter().any(|e| e == entry), "{written:?}: {found:?}");
+            }
         }
     }
 
