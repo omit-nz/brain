@@ -70,7 +70,7 @@ Install and set up brain first (above), then pick your app; from the next releas
 
 - **You need:** a Mac or Linux, and an app that can run a local MCP server, such as Gemini CLI, Cursor, opencode or goose. This opens your whole brain to it.
 - **Do this:** follow [the steps for your app](other-tools.md#other-apps).
-- **It worked when:** the app answers a question that only your notes can answer.
+- **It worked when:** the app shows a call to brain's search while it answers from your notes.
 - **Undo:** remove the `brain` server from the app, as its steps say.
 
 ### Antigravity (next release)

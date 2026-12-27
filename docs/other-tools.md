@@ -80,7 +80,7 @@ Each tried once, in a new chat that did not name brain: a question was answered 
 
 ## What leaves, and who can reach it
 
-- **What leaves.** What a tool call returns (matching notes, room posts and clients, and past sessions and hours where those are on; up to 32,000 bytes a reply) goes to OpenAI, as anything typed into ChatGPT does, and so does what ChatGPT hands brain to save. For ChatGPT it travels through OpenAI's tunnel. No server of omit's is involved.
+- **What leaves.** What a tool call returns (matching notes, room posts and clients, past sessions and hours where those are on, your work graph, and from the next release the due notes, named memory indexes and money totals described under [Other apps](#other-apps); up to 32,000 bytes a reply) goes to OpenAI, as anything typed into ChatGPT does, and so does what ChatGPT hands brain to save. For ChatGPT it travels through OpenAI's tunnel. No server of omit's is involved.
 - **Who can reach it.** Codex: whoever is logged in to the computer. ChatGPT: brain asks for no sign in of its own, so whoever can use the tunnel or the plugin can do whatever brain's tools do: read all of the above, and change it, for example save or correct a note, post to a room, add or remove a client, move hours, stop sharing or turn background updating on. If ChatGPT asks for approval, it asks whoever is using it, not you. Leaving the plugin unpublished may not be enough, since the tunnel belongs to the organization and workspace. Use this only where you are the one person with Tunnels Use and the right to add a custom server, and keep the key private.
 - **When ChatGPT can reach it.** While the computer is awake and `tunnel-client` is running. Closing its window or logging out stops it; brain does not start it for you.
 - **What OpenAI does with an answer.** Its pages do not say, for a custom server, whether answers are kept or trained on beyond your training data preferences.
@@ -90,7 +90,7 @@ Each tried once, in a new chat that did not name brain: a question was answered 
 
 An app that can run a local MCP server can use brain today. First [install brain](install.md#install) and run `~/.local/bin/brain setup`. These steps are for Mac and Linux; nothing here covers Windows.
 
-**Read this before you connect one.** This opens your whole brain to the app: every note, private notes and client notes too, along with past sessions and hours where those are on, rooms, your client list and your work graph. From the next release the first call also brings the notes due for review and any memory indexes you have named, and money totals are open to it where you have turned them on. The app can change it: save and correct notes, post to rooms, edit clients and hours, stop sharing or turn background updating on. brain asks for no sign in of its own. What brain returns goes to whoever runs the app's model. An app that runs commands or reads files can also read your notes folder itself, `#no-ai` notes included: that tag holds notes back from brain's tools, not from the disk. See [what leaves, and who can reach it](#what-leaves-and-who-can-reach-it).
+**Read this before you connect one.** This opens your whole brain to the app: every note, private notes and client notes too, along with past sessions and hours where those are on, rooms, your client list and your work graph. From the next release the first call also brings the notes due for review and any memory indexes you have named, and money totals are open to it where you have turned them on. The app can change it: save and correct notes, post to rooms, edit clients and hours, stop sharing or turn background updating on. brain asks for no sign in of its own. What brain returns goes to whoever runs the app's model. An app that reads files can also read your notes folder itself, `#no-ai` notes included: that tag holds notes back from brain's tools, not from the disk. An app that runs commands can also change or delete those files and run `brain` itself. See [what leaves, and who can reach it](#what-leaves-and-who-can-reach-it).
 
 Every app is given the same command: the installed brain with the arguments `mcp --door other`. Where an app reads a settings file, write the path out in full, because `~` and `$HOME` are not expanded there. This prints it:
 
@@ -98,9 +98,9 @@ Every app is given the same command: the installed brain with the arguments `mcp
 echo "$HOME/.local/bin/brain"
 ```
 
-In the examples below, put that path where they say `FULL_PATH`. If a settings file already has other entries, add brain beside them and leave the rest. Restart the app, or start a new session, afterwards.
+In the examples below, put that path where they say `FULL_PATH`. If you have set `BRAIN_HOME`, `XDG_DATA_HOME` or `XDG_CONFIG_HOME`, these entries do not carry it, and the app may open a different brain. If a settings file already has other entries, add brain beside them and leave the rest. Restart the app, or start a new session, afterwards.
 
-It worked when the app answers a question that only your notes can answer, and names the note. To undo it, run the remove command under your app, or take the `brain` entry out of its settings file, then restart the app.
+It worked when the app shows a call to brain's search while it answers a question from your notes. An answer alone is not proof, since an app that reads files can find the note without brain. To undo it, run the remove command under your app, or take the `brain` entry out of its settings file, remove the instruction block below if you added it, then restart the app.
 
 These apps get brain's tools and the short instructions its server sends, and no hooks. Some apps may not show those instructions to the model. If yours does not search brain unasked, try the block from [the ChatGPT steps](#chatgpt), step 5, in its rules or custom instructions. That block has not been tried in these apps.
 
@@ -148,7 +148,7 @@ In `~/.cursor/mcp.json`:
 {"mcpServers": {"brain": {"type": "stdio", "command": "FULL_PATH", "args": ["mcp", "--door", "other"]}}}
 ```
 
-If you use the command line tool, also run `cursor-agent mcp enable brain`, and to undo it `cursor-agent mcp disable brain`.
+If you use the command line tool, also run `cursor-agent mcp enable brain`, and to undo it run `cursor-agent mcp disable brain` and take the `brain` entry out of the file.
 
 ### opencode
 
