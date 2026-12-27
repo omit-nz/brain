@@ -24,13 +24,21 @@ static MADE: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 
-/// Digits right beside a byte that is no text, as chance leaves them in a hash kept as bytes.
+/// Bytes that are no text, with the digits right beside them and between them. A hash kept as bytes
+/// can hold such digits by chance.
 static BROKEN: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\x{FFFD}[0-9]+|[0-9]+\x{FFFD}").unwrap());
+    LazyLock::new(|| Regex::new(r"[0-9]*\x{FFFD}[0-9\x{FFFD}]*").unwrap());
+
+/// The statement that made a search table.
+static FTS5: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"(?i)\busing\s+["'`\[]?fts5\b"#).unwrap());
+
+/// The column `walk` gives the words of a search table's index under. No table has one so named.
+const TERMS: &str = "(terms)";
 
 /// A word that is digits alone.
 fn bare(word: &str) -> bool {
-    word.bytes().all(|b| b.is_ascii_digit())
+    !word.is_empty() && word.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// A bare number so short that it turns up by chance in a binary file, an id or a hash. Nine
@@ -50,7 +58,12 @@ fn whole(text: &str, number: &str) -> bool {
 /// The `words` in `text`: a short bare number as a whole number outside ids and hashes, any other
 /// anywhere.
 fn in_text<'a>(text: &str, words: &[&'a str]) -> Vec<&'a str> {
-    let left = MADE.replace_all(text, " ");
+    // Only a short number needs it, and the bytes of a whole database are slow to go through.
+    let left = if words.iter().any(|w| chancy(w)) {
+        MADE.replace_all(text, " ")
+    } else {
+        Cow::Borrowed(text)
+    };
     words
         .iter()
         .copied()
@@ -65,7 +78,8 @@ fn in_text<'a>(text: &str, words: &[&'a str]) -> Vec<&'a str> {
 }
 
 /// The `words` in bytes a table holds, as `in_text` finds them. Where some of the bytes are no text,
-/// a short bare number right beside one of those is left out.
+/// a short bare number right beside one of those is left out. Chance can leave one elsewhere in a
+/// hash too, beside a control byte say, and that one is found.
 fn in_blob<'a>(value: &[u8], words: &[&'a str]) -> Vec<&'a str> {
     let text = match String::from_utf8_lossy(value) {
         Cow::Borrowed(text) => return in_text(text, words),
@@ -95,6 +109,8 @@ fn in_integer<'a>(value: i64, words: &[&'a str]) -> Vec<&'a str> {
 
 /// The bare numbers of `words` that `value` is, in cents or in dollars, plus or minus.
 fn in_real<'a>(value: f64, words: &[&'a str]) -> Vec<&'a str> {
+    // Wider than the gap between two stored numbers at eleven digits, and far under a cent.
+    let near = 1e-4;
     words
         .iter()
         .copied()
@@ -103,7 +119,7 @@ fn in_real<'a>(value: f64, words: &[&'a str]) -> Vec<&'a str> {
             let cents: f64 = w.parse().unwrap();
             [value, value * 100.0]
                 .iter()
-                .any(|v| (v.abs() - cents).abs() < 1e-6)
+                .any(|v| (v.abs() - cents).abs() < near)
         })
         .collect()
 }
@@ -117,19 +133,25 @@ pub(crate) struct Cell<'a> {
     pub(crate) value: ValueRef<'a>,
 }
 
-/// Gives `each` every value of every table of the database at `path`. It panics on a table it
-/// cannot read, and on a virtual table whose rows give no value at all.
+/// Gives `each` every value of every table of the database at `path`, and every word in the index of
+/// a search table, under `TERMS`. It panics on a table it cannot read, and on a virtual table whose
+/// rows give no value at all.
 pub(crate) fn walk(path: &Path, mut each: impl FnMut(Cell)) {
     let at = path.display();
     let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .unwrap_or_else(|e| panic!("{at}: {e}"));
-    let tables: Vec<(String, String)> = conn
+    let tables: Vec<(String, String, String)> = conn
         .prepare(
-            "SELECT name, type FROM pragma_table_list WHERE schema = 'main' AND type <> 'view'",
+            "SELECT l.name, l.type, ifnull(s.sql, '') FROM pragma_table_list l
+             LEFT JOIN main.sqlite_schema s ON s.type = 'table' AND s.name = l.name
+             WHERE l.schema = 'main' AND l.type <> 'view'",
         )
-        .and_then(|mut s| s.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())
+        .and_then(|mut s| {
+            s.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .collect()
+        })
         .unwrap_or_else(|e| panic!("{at}: {e}"));
-    for (table, kind) in &tables {
+    for (n, (table, kind, sql)) in tables.iter().enumerate() {
         let mut read = || -> rusqlite::Result<(usize, usize)> {
             let mut all = conn.prepare(&format!(
                 "SELECT * FROM main.\"{}\"",
@@ -158,6 +180,29 @@ pub(crate) fn walk(path: &Path, mut each: impl FnMut(Cell)) {
             kind != "virtual" || rows == 0 || held > 0,
             "{at}: {table} cannot be read: its {rows} rows give no value"
         );
+        if kind != "virtual" || !FTS5.is_match(sql) {
+            continue;
+        }
+        // The rows of a search table can be another table's, so its index is read as well. The
+        // table that lists its words is temporary: the file stays read only.
+        let mut read = || -> rusqlite::Result<()> {
+            conn.execute_batch(&format!(
+                "CREATE VIRTUAL TABLE temp.terms{n} USING fts5vocab(main, \"{}\", row)",
+                table.replace('"', "\"\"")
+            ))?;
+            let mut all = conn.prepare(&format!("SELECT term FROM temp.terms{n}"))?;
+            let mut found = all.query([])?;
+            while let Some(row) = found.next()? {
+                each(Cell {
+                    table,
+                    kind,
+                    column: TERMS,
+                    value: row.get_ref(0)?,
+                });
+            }
+            Ok(())
+        };
+        read().unwrap_or_else(|e| panic!("{at}: the index of {table} cannot be read: {e}"));
     }
 }
 
@@ -204,8 +249,8 @@ pub(crate) fn search(files: &[PathBuf], words: &[&str]) -> Vec<String> {
                 ValueRef::Integer(n) => in_integer(n, words),
                 ValueRef::Real(n) => in_real(n, words),
                 ValueRef::Text(t) => in_text(&String::from_utf8_lossy(t), words),
-                // Text kept as bytes. A search table's own pages cut an id into its groups, and
-                // the text they were made from is read from the search table itself.
+                // Text kept as bytes. A search table's own pages are left out: `walk` gives the
+                // words in them.
                 ValueRef::Blob(b) if cell.kind != "shadow" => in_blob(b, words),
                 ValueRef::Blob(_) | ValueRef::Null => Vec::new(),
             };
@@ -353,15 +398,20 @@ fn the_same_digits_in_an_id_a_hash_or_a_longer_time_are_not_an_amount() {
         );
         assert_eq!(found_in(&db), Vec::<String>::new(), "{text}");
     }
-    // Digits by chance in bytes that are no text, as in a hash kept as bytes.
-    let db = made(
-        dir.path(),
-        "bytes.db",
-        "CREATE TABLE t(hash BLOB, at INTEGER);
-         INSERT INTO t VALUES (x'ff3834323000', 1798363275678420396)",
-    );
-    assert!(money::holds(&String::from_utf8_lossy(&fs::read(&db).unwrap())).contains(&"8420"));
-    assert_eq!(found_in(&db), Vec::<String>::new());
+    // Digits by chance in bytes that are no text, as in a hash kept as bytes. In the second a digit
+    // stands before the broken byte too.
+    for (n, hash) in ["ff3834323000", "31ff3834323000"].iter().enumerate() {
+        let db = made(
+            dir.path(),
+            &format!("bytes{n}.db"),
+            &format!(
+                "CREATE TABLE t(hash BLOB, at INTEGER);
+                 INSERT INTO t VALUES (x'{hash}', 1798363275678420396)"
+            ),
+        );
+        assert!(money::holds(&String::from_utf8_lossy(&fs::read(&db).unwrap())).contains(&"8420"));
+        assert_eq!(found_in(&db), Vec::<String>::new(), "{hash}");
+    }
     // An id in such bytes is taken out whole, whatever stands beside it.
     let hex: String = ID.bytes().map(|b| format!("{b:02x}")).collect();
     let db = made(
@@ -488,6 +538,8 @@ fn an_odd_amount_is_found_as_a_number() {
         ("739182645.07", "73918264507"),
         ("-739182645.07", "73918264507"),
         ("73918264507.0", "73918264507"),
+        // The next number up that can be stored, as a sum can leave it.
+        ("73918264507.00002", "73918264507"),
     ]
     .iter()
     .enumerate()
@@ -506,7 +558,57 @@ fn an_odd_amount_is_found_as_a_number() {
     }
 }
 
-/// brain's own search tables keep no text of their own: a read of one gives the text it finds.
+#[test]
+fn a_word_with_nothing_in_it_is_no_number() {
+    assert!(!bare(""));
+    assert!(bare("8420"));
+}
+
+/// The rows of a search table can be read from another table, so a word left in its index alone is
+/// in no row. An amount with a point or a comma, and a name of two words, are cut there: not found.
+#[test]
+fn an_amount_left_only_in_a_search_index_is_found() {
+    let dir = tempfile::tempdir().unwrap();
+    for (n, (text, seen)) in [
+        ("paid 8420 in all", &["8420"][..]),
+        ("paid -73918264507 in all", &["739182645", "73918264507"]),
+        ("paid 1,250.00 at COFFEE CART", &[]),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let name = format!("{n}.db");
+        let db = made(
+            dir.path(),
+            &name,
+            &format!(
+                "PRAGMA secure_delete = ON;
+                 CREATE TABLE kept(id INTEGER PRIMARY KEY, body TEXT);
+                 CREATE VIRTUAL TABLE \"a \"\"b\" USING fts5(
+                     body, content = 'kept', content_rowid = 'id');
+                 INSERT INTO kept VALUES (1, '{text}');
+                 INSERT INTO \"a \"\"b\"(rowid, body) SELECT id, body FROM kept;
+                 UPDATE kept SET body = 'nothing here'"
+            ),
+        );
+        walk(&db, |cell| {
+            if cell.column == "body" {
+                assert_eq!(cell.value, ValueRef::Text(b"nothing here"));
+            }
+        });
+        let mut found = words_in(&db, &[HELD_BACK, ODD].concat());
+        // A long number is looked for in the bytes too, where the index's pages hold it.
+        found.retain(|line| line.contains(TERMS));
+        let want: Vec<String> = seen
+            .iter()
+            .map(|w| format!("{name}: a \"b.{TERMS}: {w}"))
+            .collect();
+        assert_eq!(found, want, "{text}");
+    }
+}
+
+/// brain's own search tables keep no text of their own: a read of one gives the text of the table
+/// it was made from, and its index is read beside it.
 #[test]
 fn the_search_tables_give_their_own_text() {
     let h = Home::new();
@@ -514,13 +616,17 @@ fn the_search_tables_give_their_own_text() {
     let conn = Connection::open(h.index_db()).unwrap();
     conn.execute_batch(
         "INSERT INTO session_exchanges(uuid, session, at, until, agent, text)
-         VALUES ('u', 's', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', 'main', 'paid 8420 in all')",
+         VALUES ('u', 's', 1767225600000, 1767225600000, 0, 'paid 8420 in all')",
     )
     .unwrap();
     drop(conn);
     let found = found_in(&h.index_db());
-    for table in ["session_exchanges", "session_exchanges_fts"] {
-        let line = format!("cache.db: {table}.text: 8420");
+    for (table, column) in [
+        ("session_exchanges", "text"),
+        ("session_exchanges_fts", "text"),
+        ("session_exchanges_fts", TERMS),
+    ] {
+        let line = format!("cache.db: {table}.{column}: 8420");
         assert!(found.contains(&line), "{line} not in {found:?}");
     }
 }

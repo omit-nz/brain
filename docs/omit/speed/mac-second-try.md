@@ -333,7 +333,7 @@ The search is now in `crates/brain/tests/it/figures.rs`:
 - A bare number (125000, 8420, 9215) is looked for as a whole number in a text file, with whole ids and hashes taken out first. In a database, told by its header, every value of every table is read. Text is searched as a text file is, and an integer is found when it is one of the numbers, plus or minus.
 - A failure names the file, and for a database the table and column.
 - A virtual table that cannot be read, or whose rows give no value at all, fails the test.
-- Beyond what was asked: a number with a fraction is found in cents or in dollars, and bytes that are valid text are searched as text, but for a search table's own pages. Those hold an id cut into its groups. A trace's 16 digit span id counts as an id.
+- Beyond what was asked: a number with a fraction is found in cents or in dollars, and bytes that are valid text are searched as text, but for a search table's own pages. Those hold an id cut into its groups. That is what held at this mend: bytes that are not all text are searched since the mends after a read of the money test, and the words of a search table's index since the mends after a second read. A trace's 16 digit span id counts as an id.
 - What `files_outside_the_record` leaves out is as it was. The checks of what brain prints still use the old search.
 
 Red on: 8420 put in a table of `cache.db` as an integer. The old check passed with it there. The new one fails with `cache.db: planted.cents: 8420`. `a_number_sqlite_stores_as_a_number_is_not_in_the_bytes` keeps that.
@@ -369,7 +369,10 @@ What it cannot see:
 - **Other ways to write an amount.** Zero padded (`0000008420`) or in a finer unit (`8420000`), in a coarser one (`1250` for 1250.00), with the last zero gone in text (`84.2`), with other marks (`125,000` for cents, `8 420`), with an exponent, or in words. A stored number with a fraction is read in cents and in dollars; a whole one only as it stands.
 - **An amount that is no plain text.** Compressed, encrypted, in base64 or hex, in UTF-16, or cut over two values.
 - **Figures nobody looks for.** The two of 5.50 in the same file, and any total or net made from the amounts.
-- **A short bare number in a blob right beside a byte that is no text**, or in a blob of a search table's own pages. The first is what chance leaves in a hash kept as bytes. The second is read from the search table itself.
+- **A short bare number in a blob right beside a byte that is no text.** Chance leaves digits there in a hash kept as bytes.
+- **A control byte beside a short bare number does not hide it**, so chance can still make the test red there. A given four digit number stands in 32 random bytes about 1 time in 150 million.
+- **What a search table's index cuts up.** brain's search tables give the rows of another table, so the words of the index are read as well, as SQLite lists them. Plain digits stay whole there. An amount with a point or a comma is cut in groups (`1,250.00` is `1`, `250` and `00`), and so is a name of two words. Left in the index alone, neither is found. An id is cut too: one in a note's text could leave `8420` or `9215` as a word by chance and make the test red. The real run indexes one fixed sentence, with no id.
+- **Names.** A figure in the name of a file, a folder, a table or a column is not looked for.
 - **A row's number**, when no column holds it: the walk reads columns.
 - **Digits inside what looks like an id or a hash**: a run of 16, 32, 40 or 64 hex digits that stands alone, or a whole id with hyphens.
 - **Files it does not read.** `brain.db` with the files beside it, and its copies, are the record and are left out. Only the test's home and vault are searched, once, at the end, so a file elsewhere, or one gone by then, is not.
@@ -402,6 +405,25 @@ The read was of 359d91f2f2 and found nothing that blocks and nothing important. 
 4. **The log.** A short bare number in the log beside a database is not looked for in bytes, on purpose. The list of what the test cannot see now says so, with the rest that is true. A case holds that the odd amount is found there.
 
 Run after these mends, on Linux, with `cargo test`, as `cargo nextest` is not in the container: the 31 money tests and the 11 of `figures.rs`, the 89 tests of `brain-money`, and all of `brain-repo-rules`, one of them ignored outside a release as before: passed. The real test 200 times over: all passed. `cargo fmt --all --check` and `cargo clippy --workspace --all-targets`, without the `team-sync` feature and with it: clean.
+
+Not run after these mends: the other tests of `brain` and of the other crates, the tests of any `team-sync` build, the `scripts/*.test.sh`, and anything on macOS or Windows.
+
+## Mends after a second read of the money test
+
+The read was of 970bf2954b. "Red on" says what each test failed on.
+
+1. **The index of a search table.** brain's search tables keep their text in another table, so reading one gives that table's text. A number left only in the index was seen by nobody. `walk` now lists the words of each search table's index in a temporary `fts5vocab` table and gives them under the column `(terms)`. The connection stays read only, and it takes the temporary table.
+   - Red with the index not read: `an_amount_left_only_in_a_search_index_is_found`, which changes the row under the index, and `the_search_tables_give_their_own_text`, on brain's own `cache.db`.
+2. **A digit before a broken byte.** `x'31ff3834323000'` gave a find: the rule took the `1` and the broken byte, and left 8420 standing free. It now takes the digits on both sides. Red on the old rule: that case, in `the_same_digits_in_an_id_a_hash_or_a_longer_time_are_not_an_amount`.
+3. **Control bytes.** The rule is as it was. The list of what the test cannot see now names them, with the odds.
+4. **The gap allowed at a stored fraction** is 0.0001, not 0.000001. Two numbers next to each other at 73918264507 are 0.000015 apart. Red on the old gap: `73918264507.00002`, in `an_odd_amount_is_found_as_a_number`.
+5. **An empty word is no number.** Red on the old rule: `a_word_with_nothing_in_it_is_no_number`.
+6. **Whole ids are taken out only when a short number is looked for.** Measured on the real run's files, 40 times each way in turn, in a debug build: the search took 20 ms before and 8 ms after, at the median. No test holds it, as the finds are the same.
+7. **Wording and data.** The planted row in `session_exchanges` has integers where the table does. The comments and the list say what is true of chance digits, of the search tables, and of names.
+
+The real run's index held six words, all from its one note, and no figure.
+
+Run after these mends, on Linux, with `cargo test`, as `cargo nextest` is not in the container: the 31 money tests and the 13 of `figures.rs`, the tests of `brain-money`, and all of `brain-repo-rules`, one of them ignored outside a release as before: passed. The real test 201 times over, in three runs side by side: all passed. `cargo fmt --all --check` and `cargo clippy --workspace --all-targets`, without the `team-sync` feature and with it: clean.
 
 Not run after these mends: the other tests of `brain` and of the other crates, the tests of any `team-sync` build, the `scripts/*.test.sh`, and anything on macOS or Windows.
 
@@ -464,4 +486,4 @@ Serves principle 4: the same test proves the work, and a runner that never came 
 
 ## Pushed head
 
-The pushed head of `ci/mac-second-try` is the one commit straight after 359d91f2f2f225cc65fa4bcc9538bfe619510941. It holds the mends after a read of the money test and this report: a commit cannot hold its own id. 359d91f2f2f225cc65fa4bcc9538bfe619510941 holds the figure chance cannot write. 680feed25c15e708b5bc079feb153ebb77f23629 holds the mend of the money test. 6a8c55314f4acd64e2436db8ba60918a8cbab952 holds the mends after the eighth review. 5621faa5068ffc53d3ad23a38bdd257cd2435afe holds the mends after the seventh review. bc05fa47876a72c1d0fb6fb0c0f5f95299776935 holds the mends after the sixth review, straight after the merge daf61a6fbbd575529c2f4156f71bc0ac4b80110f. The mends after the fifth review are b688678753c52197b2042d2474b3a27bf3a86890 and 18c18e726d541c7bced6fb68d6cec3456d94cdeb, which shortens `ARCHITECTURE.md` and corrects this report. Before them, 7d5b872c96bf0d5458d362aa00a831d10544e170 holds the mends after the fourth review. The mends after the third review end at 9015acab5d3ef3bab40255757304c5fdcb0d5fe6, with their report at d2150277. The mends after the second review end at 7f393d94f0cd3c7b19a469b1ccbf095d5ee37dbd. The mends after the first review end at 7f0e30318b4594227b38ad335eaec5f1599e3eac, and the four changes before it at 03337da13df307100fd695e25d5ef9ef519c6e4e.
+The pushed head of `ci/mac-second-try` is the one commit straight after 970bf2954b59f25649b7bbcb8899ec75f8cd216c. It holds the mends after a second read of the money test and this report: a commit cannot hold its own id. 970bf2954b59f25649b7bbcb8899ec75f8cd216c holds the mends after a read of the money test. 359d91f2f2f225cc65fa4bcc9538bfe619510941 holds the figure chance cannot write. 680feed25c15e708b5bc079feb153ebb77f23629 holds the mend of the money test. 6a8c55314f4acd64e2436db8ba60918a8cbab952 holds the mends after the eighth review. 5621faa5068ffc53d3ad23a38bdd257cd2435afe holds the mends after the seventh review. bc05fa47876a72c1d0fb6fb0c0f5f95299776935 holds the mends after the sixth review, straight after the merge daf61a6fbbd575529c2f4156f71bc0ac4b80110f. The mends after the fifth review are b688678753c52197b2042d2474b3a27bf3a86890 and 18c18e726d541c7bced6fb68d6cec3456d94cdeb, which shortens `ARCHITECTURE.md` and corrects this report. Before them, 7d5b872c96bf0d5458d362aa00a831d10544e170 holds the mends after the fourth review. The mends after the third review end at 9015acab5d3ef3bab40255757304c5fdcb0d5fe6, with their report at d2150277. The mends after the second review end at 7f393d94f0cd3c7b19a469b1ccbf095d5ee37dbd. The mends after the first review end at 7f0e30318b4594227b38ad335eaec5f1599e3eac, and the four changes before it at 03337da13df307100fd695e25d5ef9ef519c6e4e.
