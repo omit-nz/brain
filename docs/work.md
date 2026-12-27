@@ -1,6 +1,6 @@
 # Work
 
-From the next release `brain work` keeps what is owed, who owns it, what it waits on and when it
+From v0.14.0 `brain work` keeps what is owed, who owns it, what it waits on and when it
 moved. It lives in `work.db` in brain's data folder, made by `brain index` or a daemon's start. An
 earlier release never opens that file, so going back to one leaves the work as it is. A later change
 to the graph moves the file on, and a brain from before that change cannot open it: it says the file
@@ -108,10 +108,7 @@ of in that room, and in `late_room` only if it is still past that date an hour l
 no such room, or a node with no owner, is told of in `late_room` at once, as is one whose room is a
 link or has a listed name. brain does not make the room. A post still owed to an owner's room moves to
 `late_room` when that is no longer the room of its nodes' owner. It moves whole: one post for two
-nodes, of which one is given to another owner, takes both to `late_room` at once. A release that does
-not know `late_owner_room` cannot use the file at all and posts nothing, so take the line out before
-you go back to one. An owner told by then is still followed up in `late_room` by a release that knows
-the line, but not by an older one.
+nodes, of which one is given to another owner, takes both to `late_room` at once.
 
 The daemon posts within about 30 seconds, and what it could not post it says once in its log and
 tries again. A file it cannot use is said there too, and nothing is posted. A node whose owner is a

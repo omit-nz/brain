@@ -48,7 +48,7 @@ brain is pre-1.0 and early. Things still change between releases. [docs/install.
 Your notes, the search and the index.
 
 - Your notes are plain files in a folder you own. The search runs on your computer.
-- brain hands Claude what its tools and hooks return: notes a search or the due list finds, past sessions, room posts, the memory indexes you name, and your clients and hours. An AI that can read files can also open your notes folder itself.
+- brain hands Claude what its tools and hooks return: notes a search or the due list finds, past sessions, room posts, the memory indexes you name, your clients and hours, and the work graph (the titles, states, tiers, owners, targets, dates, done checks, waits and reasons of its nodes, who closed them, and the rooms and people they wait on). An AI that can read files can also open your notes folder itself.
 - omit looks at usage, never at notes. brain sends one report a day of counts of its own use, and never note text, titles, questions or paths. [docs/usage.md](docs/usage.md) lists every field and how to stop it. Sending is on by default.
 - `brain feed zernio connect` and `brain feed zernio pull` send your Zernio key and read requests to Zernio, only when you run them. Nothing else in brain starts a pull.
 - brain downloads the model that runs its search from Hugging Face on first use, and checks GitHub for updates.
@@ -70,6 +70,7 @@ Your notes, the search and the index.
 - [Auto-memory](docs/memory.md): copies of Claude Code's memory that follow their sources.
 - [Past sessions](docs/sessions.md): what brain reads of your earlier Claude Code sessions.
 - [Rooms](docs/rooms.md): messages between your Claude sessions on one computer. A post for a session reaches the room it reads, and an ask it was never shown is raised and listed by `brain slips`.
+- [Work](docs/work.md): what is owed, who owns it and what it waits on.
 - [Limits](docs/limits.md): what brain does not handle yet.
 - [What omit sees](docs/usage.md): every field of the daily count.
 - [What brain records about its own work](docs/traces.md), and when it is dropped.
