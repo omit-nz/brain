@@ -211,7 +211,9 @@ fn a_listener_holds_a_status_post_until_one_is_due() {
     let h = home();
     follow_batched(&h, "s1", &["squads"], "lane");
     let l = Listener::start(&h, Some("s1"), &OFTEN);
-    post_aged(&h, "squads", 0, &["For lane: green", "--kind", "status"]);
+    // Dated a little back, so it is named before the post that opens the gate: within one second
+    // the words of the two would order them.
+    post_aged(&h, "squads", 2, &["For lane: green", "--kind", "status"]);
     l.quiet();
     post_aged(&h, "squads", 0, &["For lane: broken", "--kind", "red"]);
     assert!(l.line().contains("green"));
