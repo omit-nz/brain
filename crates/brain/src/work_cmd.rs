@@ -50,12 +50,15 @@ pub(crate) enum Action {
         #[arg(long)]
         all: bool,
     },
-    /// Claim a queued node: it needs an owner, a target, a date and a done check.
+    /// Claim a queued node: it needs an owner, a target, a done check and what it waits for.
     Lock {
         #[command(flatten)]
         on: On,
         #[command(flatten)]
         claim: ClaimArgs,
+        /// What the node waits for, in words.
+        #[arg(long)]
+        waits_for: String,
     },
     /// Give a locked node back to the queue.
     Release(On),
@@ -131,7 +134,7 @@ pub(crate) struct ClaimArgs {
     /// What the work touches: a quote, an account, a document, a folder.
     #[arg(long)]
     target: Option<String>,
-    /// The owner's own date.
+    /// A date set outside the graph, never a made-up one.
     #[arg(long)]
     target_date: Option<String>,
     #[arg(long)]
@@ -301,13 +304,18 @@ pub(crate) fn run(dirs: &Dirs, now: Timestamp, action: Action) -> anyhow::Result
             date(due.as_deref(), &tz)?,
             claim.claim(&tz)?,
         )?,
-        Action::Lock { on, claim } => verbs::lock(
+        Action::Lock {
+            on,
+            claim,
+            waits_for,
+        } => verbs::lock(
             work,
             writer(),
             now_ms,
             &on.node,
             on.version,
             claim.claim(&tz)?,
+            &waits_for,
         )?,
         Action::Release(on) => verbs::release(work, writer(), now_ms, &on.node, on.version)?,
         Action::Start { on, claim } => verbs::start(
@@ -495,6 +503,9 @@ fn marks(n: &OpenNode) -> String {
         if n.follow_up_due {
             marks.push("follow-up past due".into());
         }
+    }
+    if !n.waits_on_text.is_empty() {
+        marks.push(format!("waits for {}", one_line(&n.waits_on_text)));
     }
     if let Some(waits) = &n.waits_on {
         marks.push(format!(

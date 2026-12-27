@@ -24,6 +24,8 @@ pub struct OpenNode {
     /// The blocking node's state, `None` when `blocker_ref` is a reason.
     pub blocker_state: Option<String>,
     pub waits_on: Option<WaitsOn>,
+    /// What a locked node waits for, in words; empty on any other.
+    pub waits_on_text: String,
     /// The newest move, or when the node was made if it never moved.
     pub last_moved: i64,
     pub past_date: bool,
@@ -75,9 +77,9 @@ fn select_node() -> String {
     let classes = NODE_CLASSES.map(|class| format!("'{class}'")).join(", ");
     format!(
         "SELECT n.id, n.version, n.owner, n.title, n.state, n.blocker_class, n.blocker_ref,
-           b.state AS blocker_state, c.room, c.author,
+           b.state AS blocker_state, c.room, c.author, n.waits_on AS waits_on_text,
            coalesce((SELECT max(at) FROM work_moves WHERE node = n.id), n.created_at) AS last_moved,
-           coalesce(n.target_date < ?1, 0) AS past_date,
+           coalesce(n.target_date < ?1, 0) OR coalesce(n.due < ?1, 0) AS past_date,
            n.follow_up_at, n.follow_up_post <> '' AS follow_up_scheduled,
            coalesce(n.follow_up_at <= ?1, 0) AS follow_up_due,
            n.tier, n.target, n.target_date, n.due, n.done_check
@@ -107,6 +109,7 @@ fn open_node(r: &Row) -> rusqlite::Result<OpenNode> {
         blocker_ref: r.get("blocker_ref")?,
         blocker_state: r.get("blocker_state")?,
         waits_on,
+        waits_on_text: r.get("waits_on_text")?,
         last_moved: r.get("last_moved")?,
         past_date: r.get("past_date")?,
         follow_up_at: r.get("follow_up_at")?,
