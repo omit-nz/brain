@@ -6,7 +6,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use crate::fold::{UNSEEN, fold_compatible_keeping_accents};
-use crate::list::{parts, unbulleted};
+use crate::list::{BREAKS, parts, unbulleted};
 
 /// What one client record holds, each value as it is stored.
 #[derive(Debug, Clone, Default)]
@@ -109,11 +109,13 @@ fn short(name: &str) -> &str {
 /// A mail address, wherever it stands in a contact, its domain a name or an IP address.
 const ADDRESS: &str = concat!(
     r"[\p{L}\p{M}\p{N}._%+'\x{2019}\-]+@",
-    r"(?:(?:[0-9]{1,3}\.){3}[0-9]{1,3}|",
+    // A name comes first, or one that starts with four numbers is cut to an IP address.
+    r"(?:",
     // Each part of the domain starts and ends with a letter or digit, its marks with it.
     r"(?:[\p{L}\p{N}](?:[\p{L}\p{M}\p{N}\-]*[\p{L}\p{M}\p{N}])?\.)+",
     // The last is letters, or an encoded one, so a role written after a hyphen is left off.
-    r"(?:[xX][nN]--[\p{L}\p{N}\-]*[\p{L}\p{N}]|\p{L}[\p{L}\p{M}]*))",
+    r"(?:[xX][nN]--[\p{L}\p{N}\-]*[\p{L}\p{N}]|\p{L}[\p{L}\p{M}]*)",
+    r"|(?:[0-9]{1,3}\.){3}[0-9]{1,3})",
 );
 
 /// A word of a contact's name.
@@ -151,7 +153,7 @@ fn readings(written: &str) -> [String; 2] {
 /// The names a contact gives, when it is one line written in the one form that has one.
 fn named(written: &str) -> Vec<String> {
     let mut names = Vec::new();
-    if written.trim().lines().count() > 1 {
+    if written.trim().contains(BREAKS) {
         return names;
     }
     for reading in readings(written) {
@@ -367,15 +369,21 @@ mod tests {
     /// Two lines are two things, and one name read across them is neither.
     #[test]
     fn a_contact_of_two_lines_gives_no_name() {
-        assert_eq!(
-            given("Quill Vantor\nMo Ysolde <mo@ysolde.example>"),
-            ["mo@ysolde.example", "ysolde.example"]
-        );
-        let two = Record {
-            contacts: vec!["Quill Vantor\nMo Ysolde <mo@ysolde.example>".into()],
-            ..record("Zorblat")
-        };
-        assert_eq!(unnamed(&[two]), 1);
+        for end in [
+            "\n", "\r", "\r\n", "\u{b}", "\u{c}", "\u{85}", "\u{2028}", "\u{2029}",
+        ] {
+            let written = format!("Quill Vantor{end}Mo Ysolde <mo@ysolde.example>");
+            assert_eq!(
+                given(&written),
+                ["mo@ysolde.example", "ysolde.example"],
+                "{written:?}"
+            );
+            let two = Record {
+                contacts: vec![written],
+                ..record("Zorblat")
+            };
+            assert_eq!(unnamed(&[two]), 1);
+        }
     }
 
     #[test]
@@ -384,6 +392,21 @@ mod tests {
             given("Quill Vantor <quill@10.1.2.3>"),
             ["Quill Vantor", "quill@10.1.2.3", "10.1.2.3"]
         );
+    }
+
+    /// The IP form stops at four numbers, so a name that starts so must be read as a name.
+    #[test]
+    fn a_domain_that_starts_with_four_numbers_is_listed_whole() {
+        for domain in [
+            "10.1.2.3456.example",
+            "123.45.67.89abc.example",
+            "10.1.2.3.vantor.example",
+        ] {
+            assert_eq!(
+                given(&format!("quill@{domain}")),
+                [format!("quill@{domain}"), domain.to_string()]
+            );
+        }
     }
 
     /// Each looks like the form to whoever wrote it.
