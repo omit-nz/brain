@@ -1,6 +1,7 @@
 //! The network side of team sync: requests over HTTPS and the one WebSocket to the team object,
 //! with the TLS settings every other request of brain uses. `https` only (loopback `http` in a
-//! debug build), no redirects, a 30 second timeout that grows with the body sent; the socket's TCP
+//! debug build), no redirects, 30 seconds for each wait on the relay and a deadline that grows
+//! with the bytes of a request and its reply; the socket's TCP
 //! keepalive is the kernel's, so a quiet socket wakes no thread. Neither goes through a proxy: the
 //! socket has no way to, and a computer whose requests arrived while its socket never did would
 //! read as half working.
@@ -15,8 +16,8 @@ use anyhow::{Context, Result, ensure};
 use brain_platform::clock::{Clock, SystemClock};
 use brain_sync::{Access, Offline, Pushes, Transport};
 use brain_wire::{
-    Id, Method, Prove, Request, Response, SIGNATURE_HEADER, ServerMsg, TICKET_HEADER, Wire,
-    sign_request,
+    Id, MOST_BLOB_BYTES, MOST_BLOBS, Method, Prove, Request, Response, SIGNATURE_HEADER, ServerMsg,
+    TICKET_HEADER, Wire, sign_request,
 };
 use reqwest::Url;
 use rustls::pki_types::ServerName;
@@ -28,9 +29,13 @@ use tungstenite::protocol::WebSocketConfig;
 use tungstenite::{Message, WebSocket};
 
 const TIMEOUT: Duration = Duration::from_secs(30);
-/// The slowest, in bytes a second, that one request's body is reckoned to go up. Twenty uploads
-/// run side by side, so this gives a full wave of them time on a link of about 1.3 Mbit/s.
+/// The slowest, in bytes a second, that one request or reply is reckoned to move. Twenty run side
+/// by side, so this gives a full wave of them time on a link of about 1.3 Mbit/s.
 const FLOOR_RATE: u64 = 8 * 1024;
+/// The longest body given no deadline of its own. It goes up well inside `TIMEOUT`, and the
+/// longest request for blobs is far under it.
+const SHORT_BODY: usize = 32 * 1024;
+const _: () = assert!(SHORT_BODY > MOST_BLOBS * 32 + 64);
 /// How long each of a relay's addresses is given to take the socket's connection.
 const CONNECT_EACH: Duration = Duration::from_secs(10);
 /// The most bytes taken of one reply; the relay's pages and blob batches are far under it.
@@ -66,7 +71,8 @@ pub(crate) fn origin(relay: &str) -> Result<Url> {
 pub struct Https {
     base: String,
     client: reqwest::blocking::Client,
-    /// The most a request with no body and its reply may take.
+    /// The most one wait for the relay takes, and the time a request and its reply are given
+    /// before their bytes.
     within: Duration,
 }
 
@@ -82,14 +88,22 @@ impl Https {
             client: reqwest::blocking::Client::builder()
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
+                // Of each wait, for the reply and then for each part of it, not of the whole.
+                .timeout(within)
                 .build()?,
             within,
         })
     }
 
-    /// The most a request with a body of `bytes` and its reply may take.
+    /// The time given to `bytes`, of a request's body and of its reply.
     fn limit(&self, bytes: usize) -> Duration {
         self.within + Duration::from_secs(bytes as u64 / FLOOR_RATE)
+    }
+
+    /// The most a request with a body of `sent` bytes may have taken once `got` bytes of its
+    /// reply are here, and never more than the largest upload is given.
+    fn reply_limit(&self, sent: usize, got: usize) -> Duration {
+        self.limit(sent + got).min(self.limit(MOST_BLOB_BYTES))
     }
 }
 
@@ -104,21 +118,33 @@ impl Transport for Https {
         if !req.path.starts_with('/') {
             return Err(Offline);
         }
-        // It runs from the connect to the last byte of the reply, however that is sent.
+        let sent = req.body.len();
         let mut out = self
             .client
-            .request(method, format!("{}{}", self.base, req.path))
-            .timeout(self.limit(req.body.len()));
+            .request(method, format!("{}{}", self.base, req.path));
+        // It runs from the connect to the last byte of the reply, however that is sent.
+        if sent > SHORT_BODY {
+            out = out.timeout(self.limit(sent));
+        }
         for (name, value) in &req.headers {
             out = out.header(name, value);
         }
+        let started = Instant::now();
         let reply = out.body(req.body).send().map_err(|_| Offline)?;
         let status = reply.status().as_u16();
+        let mut reply = reply.take(MOST_REPLY + 1);
         let mut body = Vec::new();
-        reply
-            .take(MOST_REPLY + 1)
-            .read_to_end(&mut body)
-            .map_err(|_| Offline)?;
+        let mut part = [0; 16 * 1024];
+        loop {
+            // A reply that drips is given up between two reads.
+            if started.elapsed() > self.reply_limit(sent, body.len()) {
+                return Err(Offline);
+            }
+            match reply.read(&mut part).map_err(|_| Offline)? {
+                0 => break,
+                n => body.extend_from_slice(&part[..n]),
+            }
+        }
         if body.len() as u64 > MOST_REPLY {
             return Err(Offline);
         }
@@ -472,6 +498,58 @@ mod tests {
         let relay = drips("HTTP/1.1 200 OK\r\ncontent-length: 40\r\n\r\n", 40);
         let https = Https::within(&relay, Duration::from_millis(500)).unwrap();
         assert_eq!(https.send(post()), Err(Offline));
+    }
+
+    /// A download on a slow line: longer than a request with no bytes is given, and taken.
+    #[test]
+    fn a_reply_that_is_slow_but_steady_is_taken() {
+        const PART: usize = 8 * 1024;
+        const PARTS: usize = 15;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let relay = format!("http://{}", listener.local_addr().unwrap());
+        thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut chunk = [0; 4096];
+            let _ = stream.read(&mut chunk).unwrap();
+            let named = PART * PARTS;
+            let head = format!("HTTP/1.1 200 OK\r\ncontent-length: {named}\r\n\r\n");
+            stream.write_all(head.as_bytes()).unwrap();
+            for _ in 0..PARTS {
+                thread::sleep(Duration::from_millis(100));
+                if stream.write_all(&[b'x'; PART]).is_err() {
+                    return;
+                }
+            }
+        });
+        let https = Https::within(&relay, Duration::from_secs(1)).unwrap();
+        let got = https.send(post()).map(|reply| reply.body.len());
+        assert_eq!(got, Ok(PART * PARTS));
+    }
+
+    #[test]
+    fn a_relay_that_says_nothing_is_given_up() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let relay = format!("http://{}", listener.local_addr().unwrap());
+        thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut chunk = [0; 4096];
+            while stream.read(&mut chunk).is_ok_and(|n| n > 0) {}
+        });
+        let https = Https::within(&relay, Duration::from_millis(500)).unwrap();
+        let started = Instant::now();
+        assert_eq!(https.send(post()), Err(Offline));
+        assert!(started.elapsed() < Duration::from_secs(10), "{started:?}");
+    }
+
+    #[test]
+    fn the_time_for_a_reply_grows_with_what_it_has_brought() {
+        let https = Https::new("https://relay.example").unwrap();
+        let after = |sent, got| https.reply_limit(sent, got).as_secs();
+        assert_eq!(after(0, 0), 30);
+        assert_eq!(after(0, 80 * 1024), 40);
+        assert_eq!(after(8 * 1024, 8 * 1024), 32);
+        // No more than the largest upload is given, however much has come.
+        assert_eq!(after(0, 8 * 1024 * 1024), 286);
     }
 
     #[test]
