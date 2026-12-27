@@ -5,6 +5,9 @@
 #
 # Each entry has the file, the count, the event that is missing, the reason, and under `in` how many
 # waits each function has (`top` is outside every function, and a workflow's place is its step).
+#
+# The last part, under `[pull.<number>]`, holds the waits of the pull requests that were open when the
+# check came. They come in with that pull request alone, and this part only shrinks too.
 
 # These stay. `because` says why there is no event: another `program` or the `system` gives none, or
 # it is the one short test that a `clock`, named beside it, is wired up to the real one.
@@ -71,7 +74,7 @@ a_note_rewritten_with_its_time_kept_is_not_redated = 1
 
 [[stays]]
 file = "scripts/push-wake.py"
-count = 10
+count = 9
 because = "program"
 event = "Claude Code saying it is ready, idle or done with a turn"
 reason = "A proof run by hand against a real Claude Code session, which is another program and gives a script no event. The idle window is the proof itself: nothing may wake the session in it."
@@ -80,7 +83,16 @@ _read = 1
 type = 1
 wait_for = 1
 idle_turns = 1
-main = 6
+main = 5
+
+[[stays]]
+file = "scripts/push-wake.py"
+count = 1
+because = "program"
+event = "Claude Code being at another moment of its idle time"
+reason = "The posts of that proof are spaced at random, so that each finds the session at another moment. The spacing is what is measured, and no event stands for it."
+[stays.in]
+main = 1
 
 # These are still to be fixed. `event` is what each could wait for.
 
@@ -374,11 +386,18 @@ a_save_made_while_a_replace_waits_stands = 1
 
 [[fix]]
 file = "crates/brain-platform/tests/it/screen_linux.rs"
-count = 4
+count = 1
+event = "the reply on the bus"
+reason = "The test's own client bounds each call as brain's does, so that a peer that never answers reads as one that cannot."
+[fix.in]
+one_peer = 1
+
+[[fix]]
+file = "crates/brain-platform/tests/it/screen_linux.rs"
+count = 3
 event = "the clock reaching the time the code under test reads"
 reason = "The code under test keeps a delay or a deadline of its own, and the test lets the real clock run past it. It needs a clock passed in."
 [fix.in]
-one_peer = 1
 an_atspi_password_text_role_gates = 1
 get_children = 1
 a_window_is_walked_within_its_lookup_deadline = 1
@@ -389,15 +408,23 @@ count = 1
 event = "the clock reaching the time the code under test reads"
 reason = "The code under test keeps a delay or a deadline of its own, and the test lets the real clock run past it. It needs a clock passed in."
 [fix.in]
-top = 1
+children = 1
 
 [[fix]]
 file = "crates/brain-platform/tests/it/screen_mac/applescript.rs"
-count = 2
+count = 1
 event = "the test letting the stand-in go, or ending it"
 reason = "A stand-in sleeps so as to hang. One that blocks on its input hangs with no time in it."
 [fix.in]
-a_hung_applescript_is_killed_and_gates = 2
+a_hung_applescript_is_killed_and_gates = 1
+
+[[fix]]
+file = "crates/brain-platform/tests/it/screen_mac/applescript.rs"
+count = 1
+event = "the exit of the stand-in's own child"
+reason = "The loop asks again and again whether the killed child is gone."
+[fix.in]
+a_hung_applescript_is_killed_and_gates = 1
 
 [[fix]]
 file = "crates/brain-reflex/tests/it/carry.rs"
@@ -427,24 +454,48 @@ embed_batch = 1
 
 [[fix]]
 file = "crates/brain-serve/tests/it/switch.rs"
-count = 6
+count = 1
+event = "the reply on the channel, which `recv` waits for"
+reason = "The number only bounds a hang, and nextest already ends a hung test after 120 s."
+[fix.in]
+finishing_while_a_release_is_taken_builds_nothing_more = 1
+
+[[fix]]
+file = "crates/brain-serve/tests/it/switch.rs"
+count = 5
 event = "the flag being set, by a condvar, a barrier or a channel"
 reason = "The thread spins on a flag that another thread of the same test sets."
 [fix.in]
 a_resend_of_the_release_being_built_is_building = 1
-finishing_while_a_release_is_taken_builds_nothing_more = 2
+finishing_while_a_release_is_taken_builds_nothing_more = 1
 a_resend_while_the_release_is_being_switched_is_never_refused_as_old = 1
 the_served_release_sent_again_is_current_while_another_builds = 1
 a_resend_of_the_release_finish_is_building_is_building = 1
 
 [[fix]]
 file = "crates/brain-sync/tests/it/traits.rs"
-count = 4
+count = 2
+event = "the reply on the channel, which `recv` waits for"
+reason = "The number only bounds a hang, and nextest already ends a hung test after 120 s."
+[fix.in]
+a_close_ends_a_next_that_is_blocked = 1
+a_close_that_lands_between_the_check_and_the_wait_still_ends_next = 1
+
+[[fix]]
+file = "crates/brain-sync/tests/it/traits.rs"
+count = 1
 event = "the flag being set, by a condvar, a barrier or a channel"
 reason = "The thread spins on a flag that another thread of the same test sets."
 [fix.in]
-a_close_ends_a_next_that_is_blocked = 2
-a_close_that_lands_between_the_check_and_the_wait_still_ends_next = 2
+a_close_ends_a_next_that_is_blocked = 1
+
+[[fix]]
+file = "crates/brain-sync/tests/it/traits.rs"
+count = 1
+event = "the end of the work in which the wrong thing would have happened"
+reason = "The pause gives something that must not happen time to happen. A reply, a count of passes or a clock the test moves shows the work is over."
+[fix.in]
+a_close_that_lands_between_the_check_and_the_wait_still_ends_next = 1
 
 [[fix]]
 file = "crates/brain/src/asks.rs"
@@ -538,8 +589,8 @@ the_switch_asks_once_when_there_is_something_to_count = 3
 [[fix]]
 file = "crates/brain/tests/it/clients.rs"
 count = 1
-event = "the gate saying that a run has reached it"
-reason = "The loop looks for the gate's `.waiting` file. A gate over a channel or a pipe wakes the test."
+event = "the test letting the stand-in go, by a pipe it reads"
+reason = "A stand-in window looks again and again for the file by which the test lets it answer."
 [fix.in]
 held = 1
 
@@ -626,11 +677,11 @@ the_daemon_follows_its_vault_away_and_back = 1
 
 [[fix]]
 file = "crates/brain/tests/it/follow.rs"
-count = 2
+count = 1
 event = "the child saying that it waits for the lock"
 reason = "The pause guesses that a child process has reached a held lock. A test gate in brain, or a line on its stderr, says so."
 [fix.in]
-an_import_and_a_follow_never_write_the_ledger_at_once = 2
+an_import_and_a_follow_never_write_the_ledger_at_once = 1
 
 [[fix]]
 file = "crates/brain/tests/it/follow/clearing.rs"
@@ -711,14 +762,6 @@ reason = "The pause makes a second write land on a later file time or name. The 
 [fix.in]
 a_read_inside_the_stamp_window_writes_no_stamp = 1
 a_burst_in_one_room_throttles_read_stamp_writes = 1
-
-[[fix]]
-file = "crates/brain/tests/it/listen.rs"
-count = 1
-event = "the second caller arriving while the first is still held"
-reason = "A stand-in is slow on purpose so that two calls overlap. A gate the test opens holds it for as long as is needed."
-[fix.in]
-two_joins_sent_together_both_land = 1
 
 [[fix]]
 file = "crates/brain/tests/it/listen.rs"
@@ -1048,8 +1091,8 @@ a_failed_outcome_goes_with_a_config_after_ten_minutes = 1
 [[fix]]
 file = "crates/brain/tests/it/setup_window.rs"
 count = 1
-event = "the test letting the stand-in go, or ending it"
-reason = "A stand-in sleeps so as to hang. One that blocks on its input hangs with no time in it."
+event = "the test letting the stand-in go, by a pipe it reads"
+reason = "A stand-in window looks again and again for the file by which the test lets it answer."
 [fix.in]
 new = 1
 
@@ -1064,8 +1107,8 @@ one_request_opens_one_window = 2
 [[fix]]
 file = "crates/brain/tests/it/share.rs"
 count = 1
-event = "the gate saying that a run has reached it"
-reason = "The loop looks for the gate's `.waiting` file. A gate over a channel or a pipe wakes the test."
+event = "the test letting the stand-in go, by a pipe it reads"
+reason = "A stand-in window looks again and again for the file by which the test lets it answer."
 [fix.in]
 held_window = 1
 
@@ -1088,19 +1131,20 @@ assert_hybrid = 1
 
 [[fix]]
 file = "crates/brain/tests/it/update.rs"
-count = 2
+count = 1
 event = "the end of the work in which the wrong thing would have happened"
 reason = "The pause gives something that must not happen time to happen. A reply, a count of passes or a clock the test moves shows the work is over."
 [fix.in]
-an_update_waits_for_one_already_running = 2
+an_update_waits_for_one_already_running = 1
 
 [[fix]]
 file = "crates/brain/tests/it/update.rs"
-count = 1
+count = 2
 event = "the reply on the channel, which `recv` waits for"
 reason = "The number only bounds a hang, and nextest already ends a hung test after 120 s."
 [fix.in]
 a_silent_release_host_times_out = 1
+an_update_waits_for_one_already_running = 1
 
 [[fix]]
 file = "crates/brain/tests/it/usage.rs"
@@ -1138,11 +1182,18 @@ aStoppedRevivalTriesNoMore = 2
 
 [[fix]]
 file = "plugins/meet/Tests/MeetCoreTests/RecordTests.swift"
-count = 2
-event = "the clock reaching the time the code under test reads"
-reason = "The code under test keeps a delay or a deadline of its own, and the test lets the real clock run past it. It needs a clock passed in."
+count = 1
+event = "the test letting the stand-in go, or ending it"
+reason = "The pause the test hands in only has to outlast the key, whose task cancels it. One that blocks until it is cancelled does that with no time in it."
 [fix.in]
 checkRefusesANonTerminalAndKeepsNoAudio = 1
+
+[[fix]]
+file = "plugins/meet/Tests/MeetCoreTests/RecordTests.swift"
+count = 1
+event = "the end of the work in which the wrong thing would have happened"
+reason = "The pause gives something that must not happen time to happen. A reply, a count of passes or a clock the test moves shows the work is over."
+[fix.in]
 enterDoesNotCutACheckShort = 1
 
 [[fix]]
@@ -1190,17 +1241,25 @@ top = 1
 
 [[fix]]
 file = "scripts/perf-bench.test.py"
-count = 2
+count = 1
+event = "the exit of the program it runs"
+reason = "The number only bounds a hang. The wait itself is for the exit, so the bound belongs to the runner."
+[fix.in]
+test_a_signalled_run_cleans_up = 1
+
+[[fix]]
+file = "scripts/perf-bench.test.py"
+count = 1
 event = "the line, file or state brain writes when it gets there"
 reason = "The loop looks again and again for what another brain process has done. Its output is a pipe the test could block on."
 [fix.in]
-test_a_signalled_run_cleans_up = 2
+test_a_signalled_run_cleans_up = 1
 
 [[fix]]
 file = "scripts/perf-bench.test.py"
 count = 3
-event = "the flag being set, by a condvar, a barrier or a channel"
-reason = "The thread spins on a flag that another thread of the same test sets."
+event = "the note or the post the harness writes, told over a pipe"
+reason = "A stand-in for brain, a process of its own, looks again and again in the folder the harness writes to."
 [fix.in]
 top = 3
 
@@ -1229,3 +1288,426 @@ reason = "The number only bounds a hang. The wait itself is for the exit, so the
 [fix.in]
 replay = 1
 top = 1
+
+# By pull request. `on` is the pull request one stands on, whose waits come with it; its own are what it
+# adds to those. Once one has merged its waits are on main, and the next change to this file moves them
+# to the parts above, each with its event and its reason. One that is closed is taken out.
+
+[pull.222.in."crates/brain-index/src/gpu.rs"]
+a_search_during_a_slow_load_is_answered_by_the_pool = 2
+
+[pull.246.in."crates/brain/tests/it/floor_doors.rs"]
+the_calls_list_is_told_to_the_person_alone = 1
+
+[pull.250.in."crates/brain-index/src/db.rs"]
+a_database_gone_before_its_open_to_read_is_not_there = 1
+
+[pull.250.in."crates/brain-index/tests/it/upgrade.rs"]
+at_gate = 1
+a_forget_waits_for_a_file_another_is_writing_briefly = 1
+
+[pull.255]
+on = 246
+
+[pull.255.in."crates/brain/tests/it/floor_closed.rs"]
+revoked_during = 1
+
+[pull.255.in."crates/brain/tests/it/floor_doors.rs"]
+the_words_of_the_calls_list_are_told_to_the_person_alone = 1
+
+[pull.256]
+on = 250
+
+[pull.256.in."crates/brain/tests/it/daemon.rs"]
+a_second_daemon_waits_while_the_first_tries_its_start_again = 1
+a_check_that_answered_waits_the_day_while_the_start_fails = 1
+a_failed_start_waits_before_it_is_tried_again = 1
+
+[pull.257]
+on = 256
+
+[pull.257.in."crates/brain-index/tests/it/sessions.rs"]
+a_log_owed_said_while_another_empties_it_stays_owed = 2
+emptying_a_log_waits_no_longer_than_its_connection_does = 1
+
+[pull.257.in."crates/brain-index/tests/it/upgrade.rs"]
+the_fold_looks_at_the_words_name_once = 1
+hold_checkpoint = 1
+a_log_is_waited_for_no_longer_than_one_busy_timeout = 3
+
+[pull.257.in."crates/brain-sync/tests/it/state.rs"]
+hold_checkpoint = 1
+
+[pull.257.in."scripts/upgrade-check.test.sh"]
+top = 1
+
+[pull.278.in."crates/brain/tests/it/desktop.rs"]
+a_while = 1
+
+[pull.285.in."crates/brain-platform/tests/it/gui.rs"]
+probe = 1
+
+[pull.285.in."crates/brain-tray/tests/it/binary.rs"]
+tray = 1
+
+[pull.285.in."crates/brain-tray/tests/it/clicks.rs"]
+wait = 1
+until_quit = 1
+
+[pull.285.in."crates/brain-tray/tests/it/installed.rs"]
+installed_does_not_wait_for_what_the_command_left_running = 1
+installed_does_not_read_on_after_a_failure = 1
+turning_off_waits_for_the_persons_answer = 1
+
+[pull.285.in."crates/brain-tray/tests/it/main.rs"]
+run = 1
+drive = 1
+a_slow_host_probe_does_not_stall_the_icon = 2
+settle = 1
+next_shown = 1
+
+[pull.290]
+on = 285
+
+[pull.290.in."crates/brain-tray/tests/it/shortcut.rs"]
+wait = 1
+
+[pull.353.in."crates/brain-sync/src/testing.rs"]
+await_wait = 1
+
+[pull.353.in."crates/brain-sync/tests/it/threads.rs"]
+next = 1
+settled = 1
+reading = 1
+an_idle_sync_makes_no_request_and_no_timer_wakeup = 1
+a_save_is_not_held_by_a_slow_pass = 1
+a_stop_closes_a_socket_still_being_opened = 2
+
+[pull.353.in."crates/brain/src/sync_http.rs"]
+the_socket_is_signed_proven_pushed_to_and_closed_from_another_thread = 1
+
+[pull.353.in."crates/brain/tests/it/sync.rs"]
+new = 1
+next = 1
+
+[pull.353.in."crates/brain/tests/it/sync_join.rs"]
+first_open = 1
+challenged = 1
+welcomed = 1
+a_challenge_the_inviter_did_not_sign_gets_no_reveal_and_the_wait_ends_with_the_request = 1
+a_swapped_reply_key_gives_a_code_mismatch = 1
+by_hand_joiner = 2
+
+[pull.353.in."crates/brain/tests/it/sync_log.rs"]
+send = 1
+
+[pull.367.in."crates/brain-platform/src/secret/deadline.rs"]
+a_call_that_never_answers_is_given_up_on_and_no_other_is_started_behind_it = 2
+hung = 1
+a_later_call_given_up_on_does_not_hide_an_earlier_one = 2
+
+[pull.367.in."crates/brain-platform/tests/it/secret_linux.rs"]
+a_secret_service_that_never_answers_is_given_up_on = 1
+
+[pull.368.in."crates/brain-index/src/db.rs"]
+a_wait_for_a_writable_database_is_time_not_tries = 1
+
+[pull.368.in."crates/brain-index/tests/it/edges.rs"]
+an_attach_refused_as_read_only_is_asked_again = 1
+
+[pull.379]
+on = 255
+
+[pull.379.in."crates/brain-index/tests/it/floor_view.rs"]
+a_pipe_a_device_or_a_link_to_nothing_is_held_back_unread = 1
+
+[pull.379.in."crates/brain/tests/it/daemon.rs"]
+start_up_is_not_over_while_passes_still_come = 1
+
+[pull.379.in."crates/brain/tests/it/follow/clearing.rs"]
+a_clearing_left_undone_is_not_said_to_be_cleared_to_a_model = 1
+
+[pull.379.in."crates/brain/tests/it/listen.rs"]
+a_post_tagged_no_ai_never_reaches_the_listener = 2
+unsettled_room_settles_while_another_room_is_busy = 2
+
+[pull.379.in."crates/brain/tests/it/room_watch.rs"]
+an_unreadable_post_dated_ahead_is_still_named = 1
+an_unreadable_post_is_fenced_and_the_watch_goes_on = 1
+
+[pull.384.in."crates/brain-platform/src/screen/linux/x11.rs"]
+a_slow_host_lookup_ends_by_the_deadline = 1
+
+[pull.384.in."crates/brain-platform/tests/it/screen_x11.rs"]
+open = 1
+x11_idle_is_read = 1
+a_grabbed_x11_server_gates_idle_on_a_fresh_connection = 1
+
+[pull.391.in."crates/brain/tests/it/fence_loss.rs"]
+a_while = 1
+a_second_request_while_the_window_is_open_opens_no_second_window = 1
+
+[pull.391.in."crates/brain/tests/it/share.rs"]
+held = 1
+
+[pull.392.in."crates/brain/tests/it/setup.rs"]
+setup_held_open = 1
+setup_at_a_terminal = 1
+
+[pull.393.in."crates/brain/tests/it/chatgpt.rs"]
+a_running_client_is_left_alone = 3
+on_windows_the_task_runs_the_tunnel_through_an_update_and_an_install_and_is_removed = 2
+
+[pull.409.in."crates/brain-sync/src/testing.rs"]
+await_wait = 1
+
+[pull.409.in."crates/brain-sync/tests/it/threads.rs"]
+next = 1
+settled = 1
+reading = 1
+an_idle_sync_makes_no_request_and_no_timer_wakeup = 1
+a_save_is_not_held_by_a_slow_pass = 1
+a_stop_closes_a_socket_still_being_opened = 2
+
+[pull.409.in."crates/brain/src/sync_http.rs"]
+the_socket_is_signed_proven_pushed_to_and_closed_from_another_thread = 1
+
+[pull.409.in."crates/brain/tests/it/daemon.rs"]
+a_daemon_started_by_an_old_login_item_points_it_at_the_bundle = 1
+
+[pull.409.in."crates/brain/tests/it/sync.rs"]
+asks_socket = 1
+push_heads = 1
+new = 1
+next = 1
+settled = 1
+arrives = 1
+asked_to_join = 1
+two_homes_share_a_folder_end_to_end = 2
+
+[pull.409.in."crates/brain/tests/it/sync_join.rs"]
+first_open = 1
+challenged = 1
+welcomed = 1
+a_challenge_the_inviter_did_not_sign_gets_no_reveal_and_the_wait_ends_with_the_request = 1
+a_swapped_reply_key_gives_a_code_mismatch = 1
+by_hand_joiner = 2
+
+[pull.409.in."crates/brain/tests/it/sync_log.rs"]
+send = 1
+
+[pull.412.in."crates/brain-platform/src/process.rs"]
+a_parent_that_looks_newer_than_its_child_is_not_watched = 1
+a_dropped_watch_ends_its_thread_at_once = 2
+
+[pull.412.in."crates/brain/tests/it/mcp.rs"]
+top = 2
+
+[pull.412.in."crates/brain/tests/it/parent_gone.rs"]
+ends_within = 1
+ends_with_its_parent = 1
+shell = 2
+child_of = 1
+a_listener_whose_apps_launcher_has_gone_listens_until_the_app_goes = 1
+a_helper_whose_parent_had_gone_before_it_looked_keeps_running = 1
+a_server_whose_parent_goes_still_writes_its_last_call_record = 1
+noted = 1
+calls_arriving_once_closing_take_no_thread = 1
+a_call_in_flight_when_the_parent_goes_is_answered_in_full = 1
+a_server_whose_replies_are_never_read_ends_when_its_parent_goes = 1
+a_list_handed_on_and_lost_as_the_server_closes_does_not_hold_it = 1
+closing = 1
+a_call_handed_on_is_answered_and_none_is_handed_on_once_closing = 3
+lines_held_by_a_full_stderr_are_dropped_until_it_drains = 2
+a_store_that_stayed_busy_with_stderr_full_does_not_hold_the_next_record = 1
+a_server_ends_at_its_bound_while_a_newer_brain_holds_a_call = 1
+a_stand_in_ends_when_its_app_goes = 2
+
+[pull.418.in."crates/brain-screen/tests/it/store.rs"]
+load = 1
+
+[pull.421]
+on = 418
+
+[pull.421.in."crates/brain-screen/src/store/forget.rs"]
+a_vacuum_a_writer_blocks_is_tried_again = 1
+
+[pull.421.in."crates/brain-screen/tests/it/forget.rs"]
+a_checkpoint_finishes_when_the_reader_leaves = 1
+a_write_after_a_delete_still_waits_for_the_lock = 1
+
+[pull.423.in."crates/brain-platform/src/clipboard.rs"]
+a_program_that_is_slow_to_start_is_not_waited_for = 1
+a_wait_no_longer_than_the_kill_starts_nothing = 1
+
+[pull.423.in."crates/brain/tests/it/hook.rs"]
+stub = 1
+a_hung_clipboard_is_killed = 1
+
+[pull.424.in."crates/brain/src/remote.rs"]
+a_connection_whose_replies_are_never_read_is_dropped = 2
+a_request_being_answered_is_not_cut_by_the_connections_life = 1
+
+[pull.424.in."crates/brain/tests/it/remote.rs"]
+start = 1
+wait_for = 1
+raw = 1
+stopped_within = 1
+another_host_or_origin_is_refused_on_every_path = 1
+a_target_that_names_another_host_is_refused = 1
+a_metadata_path_takes_get_and_head_alone = 1
+a_second_host_or_origin_is_not_passed_over = 1
+stalled_bodies_hold_their_connections_only_for_the_read_time = 5
+a_connection_gives_its_place_back_after_its_life = 3
+a_body_declared_past_the_cap_is_refused_before_it_is_read = 1
+fail_an_accept = 1
+until_ready = 1
+a_stop_left_behind_does_not_stop_the_next_on = 1
+a_request_with_no_host_header_is_refused = 1
+off_asks_again_where_its_stop_was_removed = 2
+a_body_that_is_cut_off_is_a_bad_request = 1
+
+[pull.426]
+on = 424
+
+[pull.426.in."crates/brain-platform/tests/it/stop.rs"]
+asked_listens_and_waits_until_something_asks = 1
+
+[pull.426.in."crates/brain/tests/it/remote.rs"]
+fake = 1
+client = 1
+top = 2
+asked_when_off_while_held = 1
+a_tailscale_that_does_not_answer_is_given_up_on = 2
+the_port_is_held_until_the_funnel_is_down = 1
+
+[pull.427]
+on = 426
+
+[pull.427.in."crates/brain/tests/it/remote.rs"]
+assert_head_is_get_without_its_body = 1
+
+[pull.429]
+on = 427
+
+[pull.430]
+on = 429
+
+[pull.430.in."crates/brain/src/mcp.rs"]
+a_remote_call_waits_for_a_place_and_says_nothing_of_a_panic = 2
+
+[pull.430.in."crates/brain/tests/it/remote.rs"]
+start_from = 1
+a_token_has_120_requests_a_minute_of_at_most_256_kib = 1
+capturing = 1
+a_stop_asks_about_the_funnel_after_the_calls_are_done_with = 2
+
+[pull.436.in."crates/brain/tests/it/daemon.rs"]
+a_save_after_a_missed_one_is_found_in_seconds = 1
+
+[pull.439]
+on = 367
+
+[pull.440.in."crates/brain/src/room_watch.rs"]
+heard = 1
+
+[pull.440.in."crates/brain/tests/it/daemon.rs"]
+a_save_is_heard_without_a_long_debounce = 2
+
+[pull.440.in."crates/brain/tests/it/main.rs"]
+woken = 2
+
+[pull.451.in."crates/brain-hours/tests/it/store.rs"]
+a_directory_read_is_of_one_state = 1
+
+[pull.453]
+on = 451
+
+[pull.453.in."crates/brain/tests/it/names.rs"]
+daemon_waiting = 1
+a_while = 1
+
+[pull.454]
+on = 453
+
+[pull.460.in."crates/brain/src/room_watch.rs"]
+heard = 1
+
+[pull.460.in."crates/brain/tests/it/daemon.rs"]
+a_save_is_heard_without_a_long_debounce = 2
+
+[pull.461.in."crates/brain-platform/src/process.rs"]
+a_program_past_its_time_is_killed = 1
+what_a_program_leaves_running_is_killed_and_holds_no_answer = 2
+
+[pull.461.in."crates/brain/tests/it/work_cmd.rs"]
+a_program_that_fails_or_hangs_closes_nothing_and_is_asked_again = 1
+
+[pull.472.in."crates/brain-platform/tests/it/browser.rs"]
+the_browser_holds_none_of_the_callers_streams = 1
+
+[pull.472.in."crates/brain-platform/tests/it/ipc.rs"]
+a_pipe_read_gives_up_at_its_deadline = 1
+a_control_answer_comes_whole_and_a_closed_peer_is_an_end = 1
+the_infer_pipe_still_waits_past_its_timeout = 1
+a_client_waiting_when_the_server_goes_finds_none = 1
+
+[pull.472.in."crates/brain-platform/tests/it/web.rs"]
+the_web_host_listens_on_loopback_alone = 2
+
+[pull.472.in."crates/brain/src/daemon.rs"]
+an_update_lets_go_of_the_endpoint_before_the_host = 2
+brains_page_at = 1
+answered_within = 1
+hands_over_within = 1
+a_silent_control_client_holds_up_neither_the_next_nor_an_update = 1
+a_dripping_control_client_is_cut_off = 1
+an_update_goes_on_when_the_endpoint_is_gone = 1
+
+[pull.472.in."crates/brain/tests/it/daemon.rs"]
+views_of = 1
+fetch = 1
+a_read_a_signal_ends_is_tried_again = 4
+a_daemon_over_a_config_it_cannot_read_says_so_and_ends = 1
+post_to = 1
+
+[pull.472.in."crates/brain/tests/it/open.rs"]
+fake = 1
+brain_open_prints_a_fresh_address_when_the_page_did_not_load = 1
+brain_open_opens_the_daemon_it_started = 1
+brain_open_does_not_call_a_daemon_it_started_older = 1
+brain_open_does_not_call_a_daemon_with_no_endpoint_older = 1
+brain_open_waits_for_a_full_queue = 1
+brain_open_finds_a_daemon_that_is_just_starting = 1
+brain_open_waits_for_a_new_daemons_endpoint = 1
+brain_open_says_why_views_are_off = 1
+the_fresh_ask_starts_no_daemon = 1
+a_waiting_daemon_looks_for_an_update_once = 1
+
+[pull.472.in."crates/brain/tests/it/web.rs"]
+connect = 1
+served = 1
+first_line_soon = 1
+a_cookie_line_at_its_cap_is_taken_however_it_is_split = 1
+a_head_at_the_cap_is_taken_when_a_cookie_name_is_split = 1
+a_head_just_inside_the_cap_is_taken_however_it_is_split = 1
+a_blank_line_is_found_however_it_is_split = 1
+a_slow_header_is_dropped = 1
+drip = 1
+a_slow_but_steady_reader_gets_it_all = 1
+a_change_does_not_run_once_the_host_is_dropped = 1
+a_head_that_ends_after_the_drop_asks_for_no_session = 1
+a_running_change_has_finished_when_the_host_is_dropped = 2
+connections_past_the_cap_are_refused = 1
+soon = 1
+a_code_ends_when_the_clock_goes_back = 1
+alive_answers_nothing_once_the_host_is_dropped = 1
+
+[pull.472.in."scripts/web-views.test.mjs"]
+test = 1
+
+[pull.478.in."crates/brain/tests/it/setup_window.rs"]
+a_brain_that_may_not_change_the_daemon_neither_waits_nor_offers = 1
+
+[pull.482]
+on = 440

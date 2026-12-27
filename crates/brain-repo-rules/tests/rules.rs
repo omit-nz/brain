@@ -4773,7 +4773,8 @@ fn every_daemon_test_that_waits_on_a_report_runs_alone() {
 }
 
 /// The wait check is a test of `brain-repo-rules`, so the required check that carries it is
-/// `test (ubuntu-24.04)`: it must run whatever a change touches, with the commit before at hand.
+/// `test (ubuntu-24.04)`: it must run whatever a change touches, with the commit it is compared with
+/// at hand, which for a batch of the queue is several merges back.
 fn wait_check_always_runs(workflow: &str) -> Result<(), String> {
     let docs = YamlLoader::load_from_str(workflow).map_err(|e| e.to_string())?;
     let events = docs[0]["on"].as_hash().ok_or("no events")?;
@@ -4799,8 +4800,8 @@ fn wait_check_always_runs(workflow: &str) -> Result<(), String> {
             .iter()
             .find(|s| action(s).is_some_and(|(name, _)| name == "actions/checkout"))
             .map(|s| s["with"]["fetch-depth"].as_i64());
-        if depth != Some(Some(2)) {
-            return Err(format!("{job} does not check out the commit before"));
+        if depth != Some(Some(0)) {
+            return Err(format!("{job} does not check out where the change started"));
         }
     }
     Ok(())
@@ -4830,8 +4831,10 @@ fn a_change_to_any_file_runs_the_wait_check() {
         );
     }
     for job in ["test", "linux-shard"] {
-        let shallow = planted_in(&ci, job, "fetch-depth: 2", "fetch-depth: 1");
-        assert!(wait_check_always_runs(&shallow).is_err(), "{job}");
+        for depth in ["fetch-depth: 1", "fetch-depth: 2"] {
+            let shallow = planted_in(&ci, job, "fetch-depth: 0", depth);
+            assert!(wait_check_always_runs(&shallow).is_err(), "{job}, {depth}");
+        }
     }
     for hook in [".githooks/pre-commit", "lefthook.yml"] {
         assert!(read(hook).contains("scripts/no-waits.sh"), "{hook}");

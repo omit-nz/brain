@@ -1,9 +1,13 @@
 //! No arbitrary waits in test code. Every pause, timed receive, time limit and poll loop in the
-//! tests of every language here is found and compared with `waits.toml`, which may only shrink.
+//! tests of every language here is found and compared with `waits.toml`, which may only shrink. The
+//! waits of the pull requests that were open when the check came are listed apart, by number, and
+//! come in with that pull request alone.
 //! The plants below spell a wait with `@` in its name, so this file holds none itself.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::process::Command;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::Mutex;
 
 use regex::Regex;
@@ -16,7 +20,7 @@ const WHAT_TO_DO: &str = "Do not wait a fixed time in a test.
   - A test about time uses a clock it controls: brain_platform::clock::FixedClock or another passed-in clock, tokio's start_paused and advance, node:test's mock.timers.
   - A test that waits for something waits for the event itself: a channel's recv, a join, a child's exit, a line it prints. The runner ends a test that hangs.
   - How fast something is belongs in a benchmark.
-crates/brain-repo-rules/waits.toml lists the waits that are left. It may only shrink.";
+crates/brain-repo-rules/waits.toml lists the waits that are left. It may only shrink, and what it lists under a pull request's number comes in with that one alone.";
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 enum Lang {
@@ -117,13 +121,13 @@ const DETECTORS: &[Detector] = &[
         "shell sleep",
         Lang::Shell,
         Kind::Pause,
-        r#"(?m)(?:^|[;&|({`'"]|\b(?:do|then|else|exec|command|nohup)\s)\s*(u?sleep)\s+["']?[\d.${]"#,
+        r#"(?m)(?:^|[;&|({`'"!]|\b(?:do|then|else|exec|command|nohup|if|elif|while|until|run:)\s)\s*(?:\w+=[^\s;&|]*\s+)*(?:/[\w./]*/)?(u?sleep)\s+["']?[\d.${]"#,
     ),
     detector(
         "shell time limit",
         Lang::Shell,
         Kind::Limit,
-        r#"(?m)(?:^|[;&|({`'"]|\b(?:do|then|else|exec|if|while|until|command)\s)\s*(g?timeout\s+(?:-\S+\s+)*["']?[\d.$]|read\s+(?:-\w+\s+)*-\w*t\s*[\d.$])"#,
+        r#"(?m)(?:^|[;&|({`'"]|\b(?:do|then|else|exec|if|while|until|command|run:)\s)\s*(g?timeout\s+(?:-\S+\s+)*["']?[\d.$]|read\s+(?:-\w+\s+)*-\w*t\s*[\d.$])"#,
     ),
     detector(
         "shell empty loop",
@@ -449,12 +453,24 @@ fn close(code: &str, open: usize) -> usize {
     code.len()
 }
 
-/// The first `{` from `from` that no bracket holds, or the `;` or `,` that comes before it.
+/// The first `{` from `from` that no bracket holds, or the `;` or `,` that comes before it. A `,`
+/// between the `<` and `>` of a type, as in `Result<Vec<usize>, Unread>`, ends nothing.
 fn body(code: &str, from: usize) -> Option<usize> {
     let b = code.as_bytes();
     let mut i = from;
+    let mut types = 0;
     while i < b.len() {
         match b[i] {
+            b'<' => {
+                types += 1;
+                i += 1;
+            }
+            // Not the end of `->` or `=>`.
+            b'>' if types > 0 && !matches!(b[i - 1], b'-' | b'=') => {
+                types -= 1;
+                i += 1;
+            }
+            b',' if types > 0 => i += 1,
             b'{' | b';' | b',' => return Some(i),
             b'(' | b'[' => i = close(code, i),
             b'}' | b')' | b']' => return None,
@@ -466,11 +482,30 @@ fn body(code: &str, from: usize) -> Option<usize> {
 
 /// Whether a `cfg` holds only in a test build.
 fn cfg_is_test(attribute: &str) -> bool {
-    if !regex(r"^#!?\[\s*cfg\s*\(").is_match(attribute) {
-        return regex(r"^#\[\s*(?:\w+::)*test\b").is_match(attribute);
+    match regex(r"^#!?\[\s*cfg\s*").find(attribute) {
+        Some(cfg) if attribute[cfg.end()..].starts_with('(') => {
+            needs_test(arguments(attribute, cfg.end()))
+        }
+        _ => regex(r"^#\[\s*(?:\w+::)*test\b").is_match(attribute),
     }
-    let named = regex(r#"\btest\b|feature\s*=\s*"(?:testing|count-syncs)""#);
-    named.is_match(&regex(r"not\s*\([^()]*\)").replace_all(attribute, ""))
+}
+
+/// Whether what a `cfg` asks holds in no build but a test one. `any(test, target_os = "linux")`
+/// holds in the program too, on Linux.
+fn needs_test(asked: &str) -> bool {
+    let asked = asked.trim().trim_end_matches(',');
+    let parts = |of: &str| {
+        let open = asked.strip_prefix(of)?.trim_start();
+        open.starts_with('(')
+            .then(|| split_arguments(arguments(open, 0)))
+    };
+    if let Some(all) = parts("all") {
+        return all.into_iter().any(needs_test);
+    }
+    if let Some(any) = parts("any") {
+        return any.into_iter().all(needs_test);
+    }
+    asked == "test" || regex(r#"^feature\s*=\s*"(?:testing|count-syncs)"$"#).is_match(asked)
 }
 
 /// The test parts of a Rust file, and the files its test parts name with `mod`.
@@ -640,8 +675,9 @@ fn arguments(code: &str, at: usize) -> &str {
     match code[at..].find(|c: char| !c.is_whitespace()) {
         Some(skip) if code[at + skip..].starts_with('(') => {
             let open = at + skip;
-            let end = close(code, open);
-            &code[open + 1..end.saturating_sub(1).max(open + 1)]
+            // One never closed runs to the end of the file, whose last byte is no bracket.
+            let inside = &code[open + 1..close(code, open)];
+            inside.strip_suffix([')', ']', '}']).unwrap_or(inside)
         }
         _ => "",
     }
@@ -773,8 +809,10 @@ fn loops(file: &Code) -> Vec<(std::ops::Range<usize>, String)> {
     for m in starts.find_iter(code) {
         if file.lang == Lang::Python {
             let end = block(code, m.end());
-            let head = code[m.start()..end].lines().next().unwrap_or("");
-            out.push((m.start()..end, head.trim().to_string()));
+            // From its keyword, so that the header is what the loop starts with.
+            let start = m.end() - m.as_str().trim_start().len();
+            let head = code[start..end].lines().next().unwrap_or("");
+            out.push((start..end, head.trim_end().to_string()));
             continue;
         }
         let Some(open) = body(code, m.end()).filter(|at| code.as_bytes()[*at] == b'{') else {
@@ -839,8 +877,11 @@ fn polls(file: &Code, found: &[usize]) -> Vec<(usize, &'static str)> {
             }
         }
         let bounded = !head.starts_with("for") && compared(&own);
-        // `while let Ok(x) = rx.try_recv()` takes what is there and ends.
-        let asks = !head.starts_with("while let") && ask.is_match(&own);
+        // `while let Ok(x) = rx.try_recv()` takes what is there and ends, and a `for` over things
+        // asks each of them once. One over a count asks again.
+        let once = head.starts_with("while let")
+            || (file.lang == Lang::Rust && head.starts_with("for") && !head.contains(".."));
+        let asks = !once && ask.is_match(&own);
         let empty = own.len() > head.len()
             && own[head.len()..]
                 .chars()
@@ -1079,9 +1120,18 @@ fn is_wait(file: &Code, at: usize, what: &str, end: usize) -> bool {
             !defined && !value.starts_with("None")
         }
         Lang::Swift if what.ends_with("sleep") => !line.trim_end().ends_with("func"),
-        Lang::Shell if what.ends_with("sleep") => !regex(r"^\s*sleep\s*\(\)").is_match(what),
+        // `while read x; do :; done` blocks on its input: it takes what comes until the end.
+        Lang::Shell if what.starts_with("do") => !reads(&file.code[..at]),
         _ => true,
     }
+}
+
+/// Whether the shell loop whose `do` follows `before` reads a line each round.
+fn reads(before: &str) -> bool {
+    regex(r"\b(?:while|until)\b")
+        .find_iter(before)
+        .last()
+        .is_some_and(|m| regex(r"^\s+(?:IFS=\S*\s+)?read\b").is_match(&before[m.end()..]))
 }
 
 /// The other names a file gives a sleep.
@@ -1136,6 +1186,8 @@ fn handed_on(
     let mut out: BTreeMap<(String, usize), Wait> = BTreeMap::new();
     let none = BTreeMap::new();
     let time = regex(r"Duration|from_(?:secs|millis)|Instant::now|\d|\b[A-Z][A-Z_]{2,}\b");
+    let nothing = regex(r"^(?:\w+::)*Duration::ZERO$");
+    let timed = regex(r"Duration|Instant|\b(?:[ui](?:8|16|32|64|128)|f32|f64)\b");
     loop {
         let before = helpers.len();
         for (path, at, kind, argument) in std::mem::take(&mut waits) {
@@ -1160,10 +1212,14 @@ fn handed_on(
             let parameters = split_arguments(parameters);
             let own = parameters.iter().filter(|p| !p.trim().ends_with("self"));
             for (n, p) in own.enumerate() {
-                let Some((p, _)) = p.split_once(':') else {
+                let Some((p, of)) = p.split_once(':') else {
                     continue;
                 };
-                let p = p.trim().trim_start_matches("mut ");
+                // A `usize` counts, and a text or a lock is no time either.
+                if !timed.is_match(of) {
+                    continue;
+                }
+                let p = regex::escape(p.trim().trim_start_matches("mut "));
                 if regex(&format!(r"\b{p}\b")).is_match(&argument) {
                     helpers.insert((scope.clone(), name.clone(), n), kind);
                 }
@@ -1192,7 +1248,7 @@ fn handed_on(
                         continue;
                     };
                     waits.push((file.path.clone(), at, *kind, argument.clone()));
-                    if time.is_match(&argument) {
+                    if time.is_match(&argument) && !nothing.is_match(&argument) {
                         let known = constants.get(&file.path).unwrap_or(&none);
                         out.insert(
                             (file.path.clone(), at),
@@ -1216,35 +1272,91 @@ fn handed_on(
     out.into_values().collect()
 }
 
-fn git(args: &[&str]) -> Option<String> {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(root())
-        .args(args)
-        .output()
-        .expect("git runs");
-    out.status
-        .success()
-        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+/// `path` as git takes it: Windows' verbatim forms, `\\?\C:\...` and `\\?\UNC\server\...`, which
+/// `canonicalize` gives, in their plain spelling.
+fn for_git(path: &str) -> String {
+    match (path.strip_prefix(r"\\?\UNC\"), path.strip_prefix(r"\\?\")) {
+        (Some(share), _) => format!(r"\\{share}"),
+        (None, Some(local)) => local.into(),
+        (None, None) => path.into(),
+    }
+}
+
+/// git in `repo`. Run from inside a hook, it would otherwise answer for what the hook set.
+fn git_in(repo: &Path, args: &[&str]) -> Command {
+    let mut git = Command::new("git");
+    git.arg("-C").arg(for_git(&repo.to_string_lossy()));
+    git.args(args);
+    for set in ["GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE", "GIT_PREFIX"] {
+        git.env_remove(set);
+    }
+    git
+}
+
+/// What git says to `args`, or why it failed.
+fn git(repo: &Path, args: &[&str]) -> Result<String, String> {
+    let out = git_in(repo, args).output().expect("git runs");
+    if out.status.success() {
+        return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
+    }
+    let why = String::from_utf8_lossy(&out.stderr);
+    Err(format!("git {}: {}", args.join(" "), why.trim()))
 }
 
 /// Every file git tracks or would track, with its text.
-fn repo_files() -> Vec<(String, String)> {
-    let listed = git(&[
+fn repo_files(repo: &Path) -> Vec<(String, String)> {
+    let args = [
         "ls-files",
         "-z",
         "--cached",
         "--others",
         "--exclude-standard",
-    ])
-    .expect("the checkout is a git repository");
+    ];
+    let listed = git(repo, &args).unwrap();
     let paths: BTreeSet<&str> = listed.split('\0').filter(|p| !p.is_empty()).collect();
     paths
         .into_iter()
         // A file taken away and not yet staged is not there.
-        .filter_map(|p| Some((p.to_string(), std::fs::read(root().join(p)).ok()?)))
+        .filter_map(|p| Some((p.to_string(), std::fs::read(repo.join(p)).ok()?)))
         .map(|(p, bytes)| (p, String::from_utf8_lossy(&bytes).into_owned()))
         .collect()
+}
+
+/// Every file of `commit`, with its text.
+fn files_at(repo: &Path, commit: &str) -> Vec<(String, String)> {
+    let listed = git(repo, &["ls-tree", "-r", "-z", commit]).unwrap();
+    // `<mode> blob <id>\t<path>`. A submodule is a commit, which holds no text here.
+    let blobs: Vec<(&str, &str)> = listed
+        .split('\0')
+        .filter_map(|l| l.split_once('\t'))
+        .filter_map(|(about, path)| Some((about.split_once(" blob ")?.1, path)))
+        .collect();
+    let mut git = git_in(repo, &["cat-file", "--batch"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("git runs");
+    let mut ask = git.stdin.take().unwrap();
+    let ids: String = blobs.iter().map(|(id, _)| format!("{id}\n")).collect();
+    let asking = std::thread::spawn(move || ask.write_all(ids.as_bytes()));
+    let mut told = BufReader::new(git.stdout.take().unwrap());
+    let mut out = Vec::new();
+    for (_, path) in blobs {
+        // `<id> blob <size>`, the content, and a line's end.
+        let mut head = String::new();
+        told.read_line(&mut head).unwrap();
+        let size = head.trim().rsplit(' ').next().and_then(|n| n.parse().ok());
+        let mut text = vec![0; size.unwrap_or_else(|| panic!("{path}: {head}"))];
+        told.read_exact(&mut text).unwrap();
+        told.read_exact(&mut [0]).unwrap();
+        out.push((
+            path.to_string(),
+            String::from_utf8_lossy(&text).into_owned(),
+        ));
+    }
+    asking.join().unwrap().unwrap();
+    assert!(git.wait().unwrap().success());
+    out
 }
 
 /// Prints every wait, for the report: `cargo test -p brain-repo-rules --test source -- --ignored
@@ -1252,7 +1364,7 @@ fn repo_files() -> Vec<(String, String)> {
 #[test]
 #[ignore = "prints, and checks nothing"]
 fn print_the_waits() {
-    for w in waits(&repo_files(), "") {
+    for w in waits(&repo_files(&root()), "") {
         println!(
             "{:?}\t{:?}\t{}\t{}:{}\t{}\t{}\t{}",
             w.lang,
@@ -1267,10 +1379,22 @@ fn print_the_waits() {
     }
 }
 
-/// What `waits.toml` allows: how many waits each place in each file may hold.
+/// How many waits each place in each file holds, or may hold.
+type Counts = BTreeMap<(String, String), i64>;
+
+/// The waits of a pull request that was open when the check came.
+#[derive(Default)]
+struct Pull {
+    /// The pull request it stands on, whose waits come with it.
+    on: Option<i64>,
+    holds: Counts,
+}
+
+/// What `waits.toml` allows.
 #[derive(Default)]
 struct List {
-    allowed: BTreeMap<(String, String), i64>,
+    allowed: Counts,
+    pulls: BTreeMap<i64, Pull>,
     /// How many of them stay, and how many are still to be fixed.
     stays: i64,
     fix: i64,
@@ -1283,10 +1407,13 @@ fn list(text: &str) -> Result<List, String> {
     let mut clocks = BTreeSet::new();
     if let Some(other) = table
         .keys()
-        .find(|k| !matches!(k.as_str(), "stays" | "fix"))
+        .find(|k| !matches!(k.as_str(), "stays" | "fix" | "pull"))
     {
-        return Err(format!("{LIST} holds [[stays]] and [[fix]], not {other}"));
+        return Err(format!(
+            "{LIST} holds [[stays]], [[fix]] and [pull], not {other}"
+        ));
     }
+    out.pulls = pulls(&table)?;
     for part in ["stays", "fix"] {
         let entries = table.get(part).and_then(|p| p.as_array());
         for entry in entries.into_iter().flatten() {
@@ -1347,8 +1474,100 @@ fn list(text: &str) -> Result<List, String> {
     Ok(out)
 }
 
-/// Where the waits found and the waits listed differ.
-fn differences(found: &[Wait], list: &List) -> Vec<String> {
+/// The part of the list that goes by pull request: `[pull.<number>]`, with the number it stands
+/// `on` if it stands on another, and `in`, which holds how many waits each function of each file has.
+fn pulls(table: &toml::Table) -> Result<BTreeMap<i64, Pull>, String> {
+    let mut out = BTreeMap::new();
+    let Some(part) = table.get("pull") else {
+        return Ok(out);
+    };
+    for (number, entry) in part.as_table().ok_or("[pull] holds pull requests")? {
+        let refuse = |why: &str| Err(format!("[pull.{number}]: {why}"));
+        let (Ok(n), Some(entry)) = (number.parse::<i64>(), entry.as_table()) else {
+            return refuse("a pull request goes by its number");
+        };
+        if let Some(other) = entry.keys().find(|k| !matches!(k.as_str(), "on" | "in")) {
+            return refuse(&format!("it holds `on` and `in`, not {other}"));
+        }
+        let mut pull = Pull::default();
+        if let Some(on) = entry.get("on") {
+            match on.as_integer() {
+                Some(on) if on != n => pull.on = Some(on),
+                _ => return refuse("`on` is another pull request's number"),
+            }
+        }
+        for (file, places) in entry
+            .get("in")
+            .and_then(|f| f.as_table())
+            .into_iter()
+            .flatten()
+        {
+            for (place, n) in places.as_table().into_iter().flatten() {
+                let Some(n) = n.as_integer().filter(|n| *n > 0) else {
+                    return refuse(&format!("{file}, {place} has no count"));
+                };
+                pull.holds.insert((file.clone(), place.clone()), n);
+            }
+        }
+        if pull.holds.is_empty() && pull.on.is_none() {
+            return refuse("it lists no wait and stands on no other");
+        }
+        out.insert(n, pull);
+    }
+    Ok(out)
+}
+
+impl List {
+    /// The waits listed under pull requests, added up: of those that `come`, and of the ones they
+    /// stand on, or of them all.
+    fn pulled(&self, come: &Come) -> Counts {
+        let mut numbers: BTreeSet<i64> = match come {
+            Come::Any => self.pulls.keys().copied().collect(),
+            Come::These(numbers) => numbers.clone(),
+        };
+        let mut next: Vec<i64> = numbers.iter().copied().collect();
+        while let Some(n) = next.pop() {
+            let on = self.pulls.get(&n).and_then(|p| p.on);
+            next.extend(on.filter(|on| numbers.insert(*on)));
+        }
+        let mut out = Counts::new();
+        for pull in numbers.iter().filter_map(|n| self.pulls.get(n)) {
+            for (at, n) in &pull.holds {
+                *out.entry(at.clone()).or_default() += n;
+            }
+        }
+        out
+    }
+
+    /// What each place may hold beside its count, by the part that goes by pull request: the waits
+    /// that are on the base already, since a pull request merges before its waits are moved to the
+    /// first part, and those of the pull requests that come in here.
+    fn beside(&self, base: &Counts, come: &Come) -> Counts {
+        let coming = self.pulled(come);
+        self.pulled(&Come::Any)
+            .into_iter()
+            .map(|(at, listed)| {
+                let of = |counts: &Counts| counts.get(&at).copied().unwrap_or(0);
+                let there = (of(base) - of(&self.allowed)).max(0);
+                let n = listed.min(there + of(&coming));
+                (at, n)
+            })
+            .collect()
+    }
+}
+
+fn counted(found: &[Wait]) -> Counts {
+    let mut out = Counts::new();
+    for wait in found {
+        *out.entry((wait.path.clone(), wait.place.clone()))
+            .or_default() += 1;
+    }
+    out
+}
+
+/// Where the waits found and the waits listed differ. `beside` is what the part by pull request
+/// adds: a wait it lists may be there, and need not.
+fn differences(found: &[Wait], list: &List, beside: &Counts) -> Vec<String> {
     let mut held: BTreeMap<(String, String), Vec<&Wait>> = BTreeMap::new();
     for wait in found {
         held.entry((wait.path.clone(), wait.place.clone()))
@@ -1362,7 +1581,8 @@ fn differences(found: &[Wait], list: &List) -> Vec<String> {
             .get(&(file.clone(), place.clone()))
             .copied()
             .unwrap_or(0);
-        if waits.len() as i64 > allowed {
+        let more = beside.get(&(file.clone(), place.clone())).copied();
+        if waits.len() as i64 > allowed + more.unwrap_or(0) {
             let at: Vec<String> = waits
                 .iter()
                 .map(|w| format!("line {} ({})", w.line, w.detector))
@@ -1388,47 +1608,202 @@ fn differences(found: &[Wait], list: &List) -> Vec<String> {
     out
 }
 
-/// Where a list allows more than the one before it. A function may move to another file, and an
-/// entry from `fix` to `stays`; neither adds a wait.
-fn grown(before: &List, now: &List) -> Vec<String> {
-    let by_place = |list: &List| {
-        let mut out: BTreeMap<String, i64> = BTreeMap::new();
-        for ((_, place), n) in &list.allowed {
-            *out.entry(place.clone()).or_default() += n;
+/// Where a list allows more than the one before it, whose files are named as they are now. An entry
+/// may go from `fix` to `stays`, and from a pull request to the first part once `beside` says that
+/// its waits are here; neither adds a wait. A wait taken out of one file pays for none in another.
+fn grown(before: &List, now: &List, beside: &Counts) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut compare = |whose: &str, had: &dyn Fn(&(String, String)) -> i64, now: &Counts| {
+        for (at, n) in now {
+            let (file, place) = at;
+            let had = had(at);
+            if *n > had {
+                out.push(format!(
+                    "{LIST} grew: {file}, in {place}{whose} had {had} waits listed, now {n}"
+                ));
+            }
         }
-        out
     };
-    let before = by_place(before);
-    by_place(now)
-        .into_iter()
-        .filter_map(|(place, n)| {
-            let had = before.get(&place).copied().unwrap_or(0);
-            (n > had).then(|| format!("{LIST} grew: {place} had {had} waits listed, now {n}"))
-        })
-        .collect()
+    let of = |counts: &Counts, at: &(String, String)| counts.get(at).copied().unwrap_or(0);
+    compare(
+        "",
+        &|at| of(&before.allowed, at) + of(beside, at),
+        &now.allowed,
+    );
+    let none = Pull::default();
+    for (number, pull) in &now.pulls {
+        let had = before.pulls.get(number).unwrap_or(&none);
+        let whose = format!(", under pull request {number},");
+        compare(&whose, &|at| of(&had.holds, at), &pull.holds);
+    }
+    // A wait moved to the first part leaves the other.
+    let all = |list: &List| {
+        let mut all = list.pulled(&Come::Any);
+        for (at, n) in &list.allowed {
+            *all.entry(at.clone()).or_default() += n;
+        }
+        all
+    };
+    let had = all(before);
+    compare(", in both parts,", &|at| of(&had, at), &all(now));
+    for (number, pull) in &now.pulls {
+        if pull.on.is_some() && before.pulls.get(number).is_none_or(|had| had.on != pull.on) {
+            out.push(format!(
+                "{LIST} grew: pull request {number} stands on another it did not stand on"
+            ));
+        }
+    }
+    out
 }
 
-/// The list as it was: on the commit a pull request, the queue or a push starts from in CI, and
-/// where this branch left main on a person's computer. None where that commit had no list.
-fn list_before() -> Option<String> {
+/// The pull requests whose waits come in with a change.
+#[derive(Debug, PartialEq)]
+enum Come {
+    /// A person's computer does not know the number of the branch it is on, so any may.
+    Any,
+    These(BTreeSet<i64>),
+}
+
+/// What is checked: the commit it is compared with, and the pull requests that come in on top of it.
+struct Change {
+    repo: PathBuf,
+    base: String,
+    come: Come,
+}
+
+/// The change in `repo` that `event` is about, by its name and what GitHub says of it, or on a
+/// person's computer the one since their branch left main.
+fn change(repo: &Path, event: Option<(&str, serde_json::Value)>) -> Change {
     let commit = |name: &str| {
-        git(&[
-            "rev-parse",
-            "--verify",
-            "--quiet",
-            &format!("{name}^{{commit}}"),
-        ])
+        git(
+            repo,
+            &["rev-parse", "--verify", &format!("{name}^{{commit}}")],
+        )
         .map(|c| c.trim().to_string())
     };
-    let base = if std::env::var_os("GITHUB_ACTIONS").is_some() {
-        commit("HEAD^1").expect("the checkout holds HEAD's first parent: `fetch-depth: 2`")
-    } else {
-        git(&["merge-base", "HEAD", "origin/main"])
-            .map(|c| c.trim().to_string())
-            .or_else(|| commit("HEAD"))
-            .expect("the checkout has a commit")
+    let of = |base: String, come: Come| Change {
+        repo: repo.into(),
+        base,
+        come,
     };
-    git(&["show", &format!("{base}:{LIST}")])
+    let Some((name, event)) = event else {
+        let base = git(repo, &["merge-base", "HEAD", "origin/main"])
+            .map(|c| c.trim().to_string())
+            .or_else(|_| commit("HEAD"));
+        return of(base.unwrap(), Come::Any);
+    };
+    if name == "pull_request" {
+        // HEAD is the pull request merged into its base. The event's own base goes stale.
+        let number = event["number"].as_i64().expect("the event has a number");
+        return of(commit("HEAD^1").unwrap(), Come::These([number].into()));
+    }
+    // The queue and a push bring in several at once, each by the merge that names it. A merge's
+    // first parent is what it was merged into, so no commit of a pull request is read here.
+    let base = match name {
+        "merge_group" => event["merge_group"]["base_sha"].as_str(),
+        "push" => event["before"].as_str(),
+        _ => panic!("no rule says what {name} is compared with"),
+    };
+    let base = commit(base.expect("the event says where it started")).unwrap();
+    let range = format!("{base}..HEAD");
+    let merges = git(repo, &["log", "--first-parent", "--format=%s", &range]).unwrap();
+    let merged = regex(r"(?m)^Merge pull request #(\d+) from ");
+    let come = merged
+        .captures_iter(&merges)
+        .map(|m| m[1].parse().unwrap())
+        .collect();
+    of(base, Come::These(come))
+}
+
+/// The change this run is about.
+fn this_change() -> Change {
+    if std::env::var_os("GITHUB_ACTIONS").is_none() {
+        return change(&root(), None);
+    }
+    let set = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("{name} is set"));
+    let event = std::fs::read_to_string(set("GITHUB_EVENT_PATH")).unwrap();
+    let event = serde_json::from_str(&event).unwrap();
+    change(&root(), Some((&set("GITHUB_EVENT_NAME"), event)))
+}
+
+impl Change {
+    /// What each file of the base is called now, where git says that it was renamed.
+    fn renamed(&self) -> BTreeMap<String, String> {
+        let args = ["diff", "--find-renames", "--diff-filter=R", "--name-status"];
+        let said = git(&self.repo, &[&args[..], &["-z", &self.base]].concat()).unwrap();
+        // `R<how alike>`, the old path and the new one, each ended by a NUL.
+        let words: Vec<&str> = said.split('\0').collect();
+        words
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|[_, old, new]| (old.to_string(), new.to_string()))
+            .collect()
+    }
+
+    /// `counts` of the base, with its files named as they are now.
+    fn as_now(&self, counts: Counts) -> Counts {
+        let renamed = self.renamed();
+        counts
+            .into_iter()
+            .map(|((file, place), n)| ((renamed.get(&file).cloned().unwrap_or(file), place), n))
+            .collect()
+    }
+
+    /// How many waits each place held on the base.
+    fn base_waits(&self) -> Counts {
+        self.as_now(counted(&waits(&files_at(&self.repo, &self.base), "")))
+    }
+
+    /// The list as it was on the base, or none where the base had no list. A git that cannot say
+    /// is no answer.
+    fn list_before(&self) -> Option<List> {
+        let there = git(
+            &self.repo,
+            &["ls-tree", "--name-only", &self.base, "--", LIST],
+        )
+        .unwrap();
+        if there.trim().is_empty() {
+            return None;
+        }
+        let text = git(&self.repo, &["show", &format!("{}:{LIST}", self.base)]).unwrap();
+        let mut list = list(&text).unwrap();
+        list.allowed = self.as_now(list.allowed);
+        for pull in list.pulls.values_mut() {
+            pull.holds = self.as_now(std::mem::take(&mut pull.holds));
+        }
+        Some(list)
+    }
+
+    fn list_now(&self) -> List {
+        list(&std::fs::read_to_string(self.repo.join(LIST)).unwrap()).unwrap()
+    }
+
+    /// The waits no part of the list lets in, and the listed ones that are gone.
+    fn new_waits(&self) -> Vec<String> {
+        let files = repo_files(&self.repo);
+        let (found, list) = (waits(&files, ""), self.list_now());
+        let mut bad = unread(&files);
+        let first = differences(&found, &list, &Counts::new());
+        if !first.is_empty() {
+            let beside = list.beside(&self.base_waits(), &self.come);
+            bad.extend(differences(&found, &list, &beside));
+        }
+        bad
+    }
+
+    /// Where the list allows more than it did.
+    fn growth(&self) -> Vec<String> {
+        let Some(before) = self.list_before() else {
+            return Vec::new();
+        };
+        let now = self.list_now();
+        if grown(&before, &now, &Counts::new()).is_empty() {
+            return Vec::new();
+        }
+        let beside = before.beside(&self.base_waits(), &self.come);
+        grown(&before, &now, &beside)
+    }
 }
 
 /// Test files in a language this check does not read, which could hold any wait unseen.
@@ -1449,20 +1824,13 @@ fn unread(files: &[(String, String)]) -> Vec<String> {
 
 #[test]
 fn no_test_waits_a_fixed_time() {
-    let files = repo_files();
-    let text = std::fs::read_to_string(root().join(LIST)).unwrap();
-    let mut bad = unread(&files);
-    bad.extend(differences(&waits(&files, ""), &list(&text).unwrap()));
+    let bad = this_change().new_waits();
     assert!(bad.is_empty(), "{}\n\n{WHAT_TO_DO}", bad.join("\n"));
 }
 
 #[test]
 fn the_list_of_waits_only_shrinks() {
-    let text = std::fs::read_to_string(root().join(LIST)).unwrap();
-    let Some(before) = list_before() else {
-        return;
-    };
-    let bad = grown(&list(&before).unwrap(), &list(&text).unwrap());
+    let bad = this_change().growth();
     assert!(bad.is_empty(), "{}\n\n{WHAT_TO_DO}", bad.join("\n"));
 }
 
@@ -1899,17 +2267,18 @@ fn a_new_wait_and_a_fixed_one_still_listed_are_both_red() {
         waits(&file(RS, &format!("fn t() {{ {nap}}}")), "")
     };
     let one = list(&entry("fix", 1, "")).unwrap();
-    assert_eq!(differences(&of(1), &one), Vec::<String>::new());
-    let more = differences(&of(2), &one).join("\n");
+    let none = Counts::new();
+    assert_eq!(differences(&of(1), &one, &none), Vec::<String>::new());
+    let more = differences(&of(2), &one, &none).join("\n");
     assert!(
         more.contains("a new wait") && more.contains("2 found, 1 listed"),
         "{more}"
     );
-    let fewer = differences(&of(0), &one).join("\n");
+    let fewer = differences(&of(0), &one, &none).join("\n");
     assert!(fewer.contains("a fixed wait still listed"), "{fewer}");
     // One taken out of a function pays for none put in another.
     let moved = waits(&file(RS, "fn u() { std::thread::sl@eep(D); }"), "");
-    assert_eq!(differences(&moved, &one).len(), 2);
+    assert_eq!(differences(&moved, &one, &none).len(), 2);
     for told in [
         "FixedClock",
         "start_paused",
@@ -1959,14 +2328,14 @@ fn a_list_that_grew_is_refused() {
     let system = "because = \"system\"";
     let of = |text: String| list(&text).unwrap();
     let two = of(entry("fix", 2, ""));
+    let none = Counts::new();
     for fine in [
         entry("fix", 1, ""),
         entry("stays", 2, system),
-        entry("fix", 2, "").replace("it/a.rs", "it/b.rs"),
         String::new(),
     ] {
         assert_eq!(
-            grown(&two, &of(fine.clone())),
+            grown(&two, &of(fine.clone()), &none),
             Vec::<String>::new(),
             "{fine}"
         );
@@ -1975,7 +2344,449 @@ fn a_list_that_grew_is_refused() {
         entry("fix", 3, ""),
         format!("{}{}", entry("fix", 2, ""), entry("stays", 1, system)),
         entry("fix", 1, "").replace("{ t = 1 }", "{ u = 1 }"),
+        // One of the same name in another file, which the one taken out here does not pay for.
+        entry("fix", 1, "").replace("it/a.rs", "it/b.rs"),
     ] {
-        assert_eq!(grown(&two, &of(more.clone())).len(), 1, "{more}");
+        // Once for the first part, and once for the two together.
+        assert_eq!(grown(&two, &of(more.clone()), &none).len(), 2, "{more}");
     }
+}
+
+/// `n` waits in `t` of the Rust plant's file, listed under pull request `number`.
+fn pull(number: i64, n: i64, on: &str) -> String {
+    format!("[pull.{number}]\n{on}\n[pull.{number}.in.\"{RS}\"]\nt = {n}\n")
+}
+
+#[test]
+fn the_part_by_pull_request_only_shrinks() {
+    let of = |text: String| list(&text).unwrap();
+    let before = of(format!("{}{}", pull(7, 2, ""), pull(8, 1, "on = 7")));
+    let none = Counts::new();
+    let there = Counts::from([((RS.to_string(), "t".to_string()), 2)]);
+    for (now, beside) in [
+        (format!("{}{}", pull(7, 1, ""), pull(8, 1, "on = 7")), &none),
+        (pull(8, 1, "on = 7"), &none),
+        (pull(8, 1, ""), &none),
+        (String::new(), &none),
+        // Its waits are on main, so they go to the first part.
+        (format!("{}{}", entry("fix", 2, ""), pull(8, 1, "")), &there),
+    ] {
+        let bad = grown(&before, &of(now.clone()), beside);
+        assert_eq!(bad, Vec::<String>::new(), "{now}");
+    }
+    for (now, beside) in [
+        (pull(7, 3, ""), &none),
+        (pull(9, 1, ""), &none),
+        (pull(8, 1, "on = 9"), &none),
+        (pull(7, 2, "on = 8"), &none),
+        // Not here yet, or left in the part they came from.
+        (entry("fix", 2, ""), &none),
+        (
+            format!(
+                "{}{}{}",
+                entry("fix", 2, ""),
+                pull(7, 2, ""),
+                pull(8, 1, "on = 7")
+            ),
+            &there,
+        ),
+    ] {
+        assert!(
+            !grown(&before, &of(now.clone()), beside).is_empty(),
+            "{now}"
+        );
+    }
+    for bad in [
+        pull(7, 0, ""),
+        pull(7, 1, "on = 7"),
+        pull(7, 1, "on = \"8\""),
+        pull(7, 1, "event = \"e\""),
+        pull(7, 1, "").replace("pull.7", "pull.seven"),
+        "[pull.7]\n".into(),
+        "[[pull]]\nin = 1\n".into(),
+    ] {
+        assert!(list(&bad).is_err(), "{bad}");
+    }
+}
+
+/// A repository of its own, whose main holds a list and what each test adds.
+struct Scratch(tempfile::TempDir);
+
+impl Scratch {
+    fn new(list: &str) -> Scratch {
+        let made = Scratch(tempfile::tempdir().unwrap());
+        made.git(&["init", "-q", "-b", "main"]);
+        for (name, value) in [
+            ("user.name", "t"),
+            ("user.email", "t@example.invalid"),
+            ("commit.gpgsign", "false"),
+            ("core.hooksPath", "/dev/null"),
+            ("core.autocrlf", "false"),
+        ] {
+            made.git(&["config", name, value]);
+        }
+        made.write("README", "");
+        made.write(LIST, list);
+        made.commit("one");
+        made
+    }
+
+    fn git(&self, args: &[&str]) -> String {
+        git(self.0.path(), args).unwrap().trim().into()
+    }
+
+    fn write(&self, path: &str, text: &str) {
+        let path = self.0.path().join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text.replace('@', "")).unwrap();
+    }
+
+    fn commit(&self, message: &str) {
+        self.git(&["add", "-A"]);
+        self.git(&["commit", "-q", "--allow-empty", "-m", message]);
+    }
+
+    fn head(&self) -> String {
+        self.git(&["rev-parse", "HEAD"])
+    }
+
+    /// Merges a branch off main that `makes` its change, as GitHub merges pull request `number`.
+    fn merge(&self, number: i64, makes: impl Fn(&Scratch)) {
+        self.git(&["checkout", "-q", "-b", "side", "main"]);
+        makes(self);
+        // A commit of the branch poses as the merge of another pull request.
+        self.commit("Merge pull request #7 from a/b");
+        self.git(&["checkout", "-q", "main"]);
+        let says = format!("Merge pull request #{number} from a/b");
+        self.git(&["merge", "-q", "--no-ff", "side", "-m", &says]);
+        self.git(&["branch", "-q", "-D", "side"]);
+    }
+
+    /// What the check says of main as it is now, on `event`.
+    fn says(&self, name: &str, event: serde_json::Value) -> Vec<String> {
+        let change = change(self.0.path(), Some((name, event)));
+        [change.new_waits(), change.growth()].concat()
+    }
+
+    fn pull_request(&self, number: i64) -> Vec<String> {
+        self.says("pull_request", serde_json::json!({ "number": number }))
+    }
+
+    /// The queue's own number is the last one of the batch, and the check does not read it.
+    fn queue(&self, base: &str) -> Vec<String> {
+        let event = serde_json::json!({ "merge_group": {
+            "base_sha": base, "head_ref": "refs/heads/gh-readonly-queue/main/pr-9-0" } });
+        self.says("merge_group", event)
+    }
+
+    fn push(&self, before: &str) -> Vec<String> {
+        self.says("push", serde_json::json!({ "before": before }))
+    }
+}
+
+/// A file whose `t` pauses `n` times.
+fn naps(n: usize) -> String {
+    format!("fn t() {{ {}}}\n", "std::thread::sl@eep(D); ".repeat(n))
+}
+
+const FINE: Vec<String> = Vec::new();
+
+#[test]
+fn a_listed_wait_comes_in_with_its_pull_request_alone() {
+    let naps_in = |n: usize| move |s: &Scratch| s.write(RS, &naps(n));
+    for (number, n, fine) in [(7, 1, true), (7, 2, false), (8, 1, false)] {
+        let s = Scratch::new(&pull(7, 1, ""));
+        s.merge(number, naps_in(n));
+        let bad = s.pull_request(number);
+        assert_eq!(bad.is_empty(), fine, "{number}, {n}: {bad:?}");
+    }
+    // One that stands on another brings the other's waits too, and no other brings any.
+    for (number, fine) in [(8, true), (7, false), (9, false)] {
+        let s = Scratch::new(&format!("{}{}", pull(7, 1, ""), pull(8, 1, "on = 7")));
+        s.merge(number, naps_in(2));
+        let bad = s.pull_request(number);
+        assert_eq!(bad.is_empty(), fine, "{number}: {bad:?}");
+    }
+}
+
+#[test]
+fn a_batch_of_the_queue_brings_in_the_waits_of_each_pull_request_in_it() {
+    let s = Scratch::new(&pull(7, 1, ""));
+    let base = s.head();
+    s.merge(7, |s| s.write(RS, &naps(1)));
+    s.merge(9, |s| s.write("b", ""));
+    assert_eq!(s.queue(&base), FINE);
+    // The push of the batch to main is the same commits.
+    assert_eq!(s.push(&base), FINE);
+
+    // The same wait from another of the batch, whose own commits name the listed one.
+    let s = Scratch::new(&pull(7, 1, ""));
+    let base = s.head();
+    s.merge(8, |s| s.write(RS, &naps(1)));
+    s.merge(9, |s| s.write("b", ""));
+    assert_eq!(s.queue(&base).len(), 1);
+}
+
+#[test]
+fn a_merged_pull_requests_waits_are_on_main_before_the_list_changes() {
+    let merged = || {
+        let s = Scratch::new(&pull(7, 1, ""));
+        s.merge(7, |s| s.write(RS, &naps(1)));
+        s
+    };
+    // Whatever comes next is green with nothing done, in its own run, the queue and the push.
+    let s = merged();
+    let base = s.head();
+    s.merge(9, |s| s.write("b", ""));
+    assert_eq!(s.pull_request(9), FINE);
+    assert_eq!(s.queue(&base), FINE);
+    assert_eq!(s.push(&base), FINE);
+    // On a person's computer too.
+    let here = change(s.0.path(), None);
+    assert_eq!([here.new_waits(), here.growth()].concat(), FINE);
+    // One more in the same place is new.
+    let s = merged();
+    s.merge(9, |s| s.write(RS, &naps(2)));
+    assert_eq!(s.pull_request(9).len(), 1);
+    // One that stands on the merged one brings its own, and the merged one's do not count twice.
+    for (n, fine) in [(2, true), (3, false)] {
+        let s = Scratch::new(&format!("{}{}", pull(7, 1, ""), pull(8, 1, "on = 7")));
+        s.merge(7, |s| s.write(RS, &naps(1)));
+        s.merge(8, |s| s.write(RS, &naps(n)));
+        assert_eq!(s.pull_request(8).is_empty(), fine, "{n}");
+    }
+    // The next pull request moves them to the first part, with none of its own among them.
+    let s = merged();
+    s.merge(9, |s| s.write(LIST, &entry("fix", 1, "")));
+    assert_eq!(s.pull_request(9), FINE);
+    let s = merged();
+    s.merge(9, |s| {
+        s.write(LIST, &entry("fix", 2, ""));
+        s.write(RS, &naps(2));
+    });
+    assert!(!s.pull_request(9).is_empty());
+    // Once taken out they do not come back.
+    let s = merged();
+    s.merge(9, |s| s.write(RS, &naps(0)));
+    s.merge(10, |s| s.write(RS, &naps(1)));
+    assert_eq!(s.pull_request(10).len(), 1);
+}
+
+#[test]
+fn the_queue_is_compared_with_where_it_started() {
+    let grows = |s: &Scratch| {
+        s.write(LIST, &entry("fix", 1, ""));
+        s.write(RS, &naps(1));
+    };
+    let s = Scratch::new("");
+    let base = s.head();
+    s.merge(8, grows);
+    s.merge(9, |s| s.write("b", ""));
+    // The list grew in the first of two, which the commit before HEAD already has.
+    assert!(!s.queue(&base).is_empty());
+    assert!(!s.push(&base).is_empty());
+}
+
+#[test]
+fn a_renamed_file_keeps_its_waits_and_another_gets_none() {
+    let text = |n: usize| format!("{}{}", naps(n), "// a line that stays\n".repeat(20));
+    let other = "crates/a/tests/it/b.rs";
+    let listed = entry("fix", 1, "");
+    let start = || {
+        let s = Scratch::new(&listed);
+        s.write(RS, &text(1));
+        s.commit("two");
+        s
+    };
+    let s = start();
+    s.merge(9, |s| {
+        s.git(&["mv", RS, other]);
+        s.write(LIST, &listed.replace(RS, other));
+    });
+    assert_eq!(s.pull_request(9), FINE);
+    // The wait is fixed in one file, and written in a function of that name in another.
+    let s = start();
+    s.merge(9, |s| {
+        s.write(RS, &text(0));
+        s.write(other, &naps(1));
+        s.write(LIST, &listed.replace(RS, other));
+    });
+    assert!(!s.pull_request(9).is_empty());
+}
+
+#[test]
+fn a_git_that_cannot_say_is_not_a_base_without_a_list() {
+    let s = Scratch::new("");
+    let at = |base: String| Change {
+        repo: s.0.path().into(),
+        base,
+        come: Come::Any,
+    };
+    assert!(at(s.head()).list_before().is_some());
+    s.git(&["rm", "-q", LIST]);
+    s.commit("no list");
+    assert!(at(s.head()).list_before().is_none());
+    let absent = std::panic::AssertUnwindSafe(at("0".repeat(40)));
+    assert!(std::panic::catch_unwind(|| absent.list_before().is_some()).is_err());
+}
+
+#[test]
+fn git_is_given_a_path_it_takes() {
+    for (path, plain) in [
+        (r"\\?\D:\a\brain", r"D:\a\brain"),
+        (r"\\?\UNC\host\a\brain", r"\\host\a\brain"),
+        ("/a/brain", "/a/brain"),
+    ] {
+        assert_eq!(for_git(path), plain);
+        let git = git_in(Path::new(path), &["status"]);
+        assert!(git.get_args().any(|a| a == plain), "{path}");
+    }
+}
+
+#[test]
+fn the_models_ci_keeps_in_the_checkout_are_not_read() {
+    git(
+        &root(),
+        &["check-ignore", "--no-index", ".model-cache/models/a.onnx"],
+    )
+    .unwrap();
+}
+
+#[test]
+fn odd_source_does_not_stop_the_scan() {
+    for (path, text) in [
+        // A parameter with an attribute, and one taken apart, whose name is no pattern.
+        (
+            RS,
+            "fn nap(#[allow(a::b)] d: Duration) { thread::sl@eep(d); }",
+        ),
+        (
+            RS,
+            "fn nap((Mod::Wrap(d), x): (Wrap, u64)) { thread::sl@eep(d); }",
+        ),
+        // The header ends inside a letter of two bytes when its indent is not counted.
+        (
+            PY,
+            "def f():\n  while a_\u{e9}:\n    pass\n  time.sl@eep(1)\n",
+        ),
+        // A bracket never closed, in a file that ends on such a letter.
+        (PY, "time.sl@eep(\u{e9}"),
+    ] {
+        assert_eq!(found(path, text).len(), 1, "{text}");
+    }
+}
+
+#[test]
+fn a_wait_is_held_by_the_function_it_is_in() {
+    let head = "fn children(&self, e: &usize) -> Result<Vec<usize>, Unread>";
+    for (path, text) in [
+        (RS, format!("{head} {{ std::thread::sl@eep(D); }}")),
+        (
+            RS,
+            "fn children<A, B>(a: A) { std::thread::sl@eep(D); }".into(),
+        ),
+    ] {
+        let waits = waits(&file(path, &text), "");
+        let places: Vec<&str> = waits.iter().map(|w| w.place.as_str()).collect();
+        assert_eq!(places, ["children"], "{text}");
+    }
+    // The body of a test in `src/` is read whatever it returns.
+    let test = "#[test]\nfn t() -> Result<(), E> { std::thread::sl@eep(D); }";
+    assert_eq!(found("crates/a/src/a.rs", test), ["rust sleep"]);
+}
+
+#[test]
+fn a_sleep_on_one_line_is_found() {
+    let yml = ".github/workflows/ci.yml";
+    for (path, text) in [
+        (yml, "      - run: sl@eep 5\n"),
+        (SH, "while sl@eep 1; do look; done"),
+        (SH, "until sl@eep 0.1 && look; do look; done"),
+        (SH, "if sl@eep 5; then look; fi"),
+        (SH, "! sl@eep 5"),
+        (SH, "A=1 sl@eep 5"),
+        (SH, "/bin/sl@eep 5"),
+        (RS, "fn t() { script(\"exec /bin/sl@eep 60\"); }"),
+    ] {
+        assert_eq!(found(path, text).len(), 1, "{text}");
+    }
+    assert_eq!(
+        found(yml, "      - run: time@out 5 ./cmd\n"),
+        ["shell time limit"]
+    );
+}
+
+#[test]
+fn what_waits_no_time_is_no_wait() {
+    let helper = "fn after(d: Duration) { std::thread::sl@eep(d); }\n";
+    for (path, text, expected) in [
+        // A helper told to wait no time, and told to wait some.
+        (
+            RS,
+            format!("{helper}fn t() {{ after(Duration::ZERO); }}"),
+            1,
+        ),
+        (
+            RS,
+            format!("{helper}fn t() {{ after(std::time::Duration::ZERO); }}"),
+            1,
+        ),
+        (RS, format!("{helper}fn t() {{ after(SECOND); }}"), 2),
+        // A parameter that says which wait to look for.
+        (
+            RS,
+            "fn nth(n: usize) { cv.wait_time@out_while(g, D, |g| g.at < n); }\nfn t() { nth(2); }"
+                .into(),
+            1,
+        ),
+        // Each child is asked once, that it still runs.
+        (
+            RS,
+            "fn t() { for c in &mut all { assert!(c.try_wait().unwrap().is_none()); } }".into(),
+            0,
+        ),
+        (
+            RS,
+            "fn t() { for _ in 0..900 { if rx.try_recv().is_ok() { break; } } }".into(),
+            1,
+        ),
+        // It takes what comes until its input ends.
+        (SH, "while read -r x; do@ :; done <\"$f\"".into(), 0),
+        (SH, "while IFS= read -r x; do@ :; done <\"$f\"".into(), 0),
+        (SH, "while [ -e \"$f\" ]; do@ :; done".into(), 1),
+    ] {
+        assert_eq!(found(path, &text).len(), expected, "{text}");
+    }
+}
+
+#[test]
+fn a_part_the_program_is_built_with_too_is_no_test() {
+    let of = |asked: &str| {
+        let text = format!("#[cfg({asked})]\nfn within() {{ std::thread::sl@eep(D); }}");
+        found("crates/a/src/a.rs", &text).len()
+    };
+    for asked in [
+        "any(target_os = \"linux\", test)",
+        "any(test, not(unix))",
+        "not(any(test, unix))",
+        "not(feature = \"testing\")",
+    ] {
+        assert_eq!(of(asked), 0, "{asked}");
+    }
+    for asked in [
+        "test",
+        "all(unix, test)",
+        "any(test, feature = \"testing\")",
+        "all(any(unix, windows), any(test, feature = \"count-syncs\"))",
+    ] {
+        assert_eq!(of(asked), 1, "{asked}");
+    }
+}
+
+#[test]
+fn the_commit_hook_passes_over_data_alone() {
+    let hook = std::fs::read_to_string(root().join("scripts/no-waits.sh")).unwrap();
+    let data = hook.lines().find_map(|l| l.strip_prefix("data='"));
+    let expected = format!(r"\.({})$'", DATA.join("|"));
+    assert_eq!(data, Some(expected.as_str()));
 }

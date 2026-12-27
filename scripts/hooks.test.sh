@@ -144,9 +144,12 @@ waits() {
   [ "$got" = "$want" ] || fail "no-waits: $got, not $want: $*"
   git rm -q --cached "$@"
 }
-waits 'not run' docs/a.md a.csv
+# The commit hook and lefthook.yml run it by `sh`, and a person by its name.
+[ -x "$here/no-waits.sh" ] || fail "no-waits.sh cannot be run by its name"
+waits 'not run' docs/a.md a.csv tests/fixtures/a.json
 for file in crates/a/tests/a.rs a.test.mjs a.test.ts a.test.sh a.test.py a.test.ps1 Tests/A.swift \
-  .github/workflows/ci.yml crates/a/tests/fixtures/stub crates/brain-repo-rules/waits.toml; do
+  .github/workflows/ci.yml crates/a/tests/fixtures/stub crates/brain-repo-rules/waits.toml \
+  a.test.rb crates/a/tests/helper.go "crates/a/tests/$(printf 'caf\303\251').rs"; do
   waits ran "$file" docs/a.md
 done
 # A test taken away leaves its waits on the list.
@@ -155,6 +158,10 @@ git add crates/gone.rs
 git commit -qm three
 git rm -q crates/gone.rs
 waits ran docs/b.md
+git commit -qm four
+rm -f "$work/cargo"
+PATH="$work/bin:$PATH" sh "$here/no-waits.sh" || fail "no-waits: a commit of nothing is refused"
+[ ! -f "$work/cargo" ] || fail "no-waits: a commit of nothing runs the check"
 
 [ "$failed" = 0 ] && echo "hooks: ok"
 exit "$failed"
