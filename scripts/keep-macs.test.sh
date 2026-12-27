@@ -71,6 +71,11 @@ case $path in
     reply=$here/pulls.json ;;
   */attempts/*/jobs*) id=${path%/attempts/*}; attempt=${path%/jobs*}; echo "${id##*/}-${attempt##*/}" >>"$here/asked_jobs"
     reply=$here/jobs.${id##*/} ;;
+  */actions/runs/*/jobs\?per_page=100)
+    [ ! -f "$here/flaky.latest" ] || exit 1
+    id=${path%/jobs*}
+    reply=$here/jobs.${id##*/}
+    [ -f "$reply" ] || { reply=$here/none.json; echo '{"jobs":[]}' >"$reply"; } ;;
   */actions/runs/*)
     echo "${path##*/}" >>"$here/looked"
     [ ! -f "$here/gone.${path##*/}" ] || { echo '{"message":"Not Found"}'; echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
@@ -599,6 +604,42 @@ newest 9
 : >"$work/refuse.9"
 check "a call whose every cancel was refused still retries an older note to the end" 1 "" "" "" "[1]"
 [ "$(wc -l <"$work/slept" | tr -d ' ')" = 10 ] || { echo "FAIL every nap is taken for the refused rerun"; failed=1; }
+
+# A red macOS test beside another macOS job that waits: the run gives up its place, and is not tried again.
+reset
+queue 1
+runs in_progress 1
+jobs 1 "$(mac "$first" completed failure r)" "$(job macos-26 queued)"
+check "a run with a red macOS test gives up its place" 0 "1" "" "" "[1]"
+for red in "$(mac "$first" completed failure r)" "$(mac "$first" completed timed_out r)" "$(mac "$second" completed failure r)" \
+  "$(mac 'test (macos-15)' completed failure r)" "$(mac meet completed failure r)"; do
+  reset
+  queue 0
+  noted keep-macs-1-1
+  run 1 completed cancelled
+  newest 1
+  jobs 1 "$red" "$(mac other completed cancelled '')"
+  check "a red macOS test is never tried again: $red" 0 "" "" "100" ""
+done
+for lost in "$(mac "$first" completed cancelled '')" "$(mac "$first" completed failure '')" "$(mac "$first" completed cancelled r)" \
+  "$(mac "$first" completed success r)" "$(job ubuntu-24.04 completed failure)"; do
+  reset
+  queue 0
+  noted keep-macs-1-1
+  run 1 completed cancelled
+  newest 1
+  jobs 1 "$lost" "$(mac other completed cancelled '')"
+  check "a run with no red macOS test is rerun: $lost" 0 "" "1" "100" ""
+done
+reset
+queue 0
+noted keep-macs-1-1
+run 1 completed cancelled
+newest 1
+: >"$work/flaky.latest"
+check "a run whose jobs cannot be read is not rerun, and keeps its note" 1 "" "" "" ""
+: >"$work/relents"
+check "a run whose jobs are read at the second try" 0 "" "1" "100" ""
 
 # The workflow uploads one note for each run the script names.
 yml=$here/../.github/workflows/keep-macs.yml

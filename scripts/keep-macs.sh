@@ -71,8 +71,10 @@ look() {
   fi
 }
 
-# again <run> <the attempt that was noted>: non-zero while the note is still needed. A real failure in a
-# noted run is rerun with the rest; the first attempt keeps its record.
+# again <run> <the attempt that was noted>: non-zero while the note is still needed. A red macOS
+# test is never tried again, and a rerun of the failed jobs would take it along, so its run is left as it is. A
+# macOS job cancelled on its Mac is no red test: it may be what the cancel here cost. A real failure on
+# another system is rerun with the rest; the first attempt keeps its record.
 again() {
   of=$(look "$1" 'select(.event == "pull_request" and .path == ".github/workflows/ci.yml")
     | "\(if .status != "completed" and .run_attempt > '"$2"' then "again" else .status end) \(.head_sha) \(.head_repository.full_name) \(.head_branch) \(.conclusion)"') || { failed=1; return 1; }
@@ -95,6 +97,10 @@ OF
   open=$(gh api -X GET "repos/$repo/pulls" -f state=open -f head="${from%/*}:$branch" \
     -q "[.[] | select(.head.sha == \"$sha\" and (.draft | not))] | length") || { failed=1; return 1; }
   [ "$open" != 0 ] || return 0
+  red=$(gh api "repos/$repo/actions/runs/$1/jobs?per_page=100" -q '[.jobs[]
+    | select(any(.labels[]; ascii_downcase | startswith("macos")) and (.runner_name // "") != ""
+      and (.conclusion == "failure" or .conclusion == "timed_out"))] | length') || { failed=1; return 1; }
+  [ "$red" = 0 ] || { echo "run $1 has a red macOS test: no rerun"; return 0; }
   gh run rerun "$1" --failed -R "$repo" || { failed=1; return 1; }
   echo "rerun run $1: the queue is empty"
 }
