@@ -46,18 +46,21 @@ fn refused(h: &Home, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stderr).into_owned()
 }
 
-/// `target` names the note to all three verbs.
-fn names_the_note(target: &str) {
-    let h = home(&[(NOTE, TEXT)]);
-    assert_eq!(h.run(&["show", target]), TEXT, "show {target}");
+/// `target` names the note at `rel` to all three verbs.
+fn names_the_note_at(rel: &str, text: &str, target: &str) {
+    let h = home(&[(rel, text)]);
+    assert_eq!(h.run(&["show", target]), text, "show {target}");
     let said = h.run(&["--now", TODAY, "confirm", target]);
     assert_eq!(
         said,
-        format!("Confirmed: {NOTE}. brain asks again on 2027-02-27.\n")
+        format!("Confirmed: {rel}. brain asks again on 2027-02-27.\n")
     );
-    let rel = h.run(&["correct", target, "Tuesday now"]);
-    let written = read(&h, rel.trim());
+    let written = read(&h, h.run(&["correct", target, "Tuesday now"]).trim());
     assert!(written.contains(&format!("corrects: {ID}")), "{written}");
+}
+
+fn names_the_note(target: &str) {
+    names_the_note_at(NOTE, TEXT, target);
 }
 
 #[test]
@@ -78,6 +81,53 @@ fn a_path_without_md_names_a_note() {
 #[test]
 fn a_title_names_a_note_whatever_its_case() {
     names_the_note("heron bins");
+}
+
+#[test]
+fn a_plain_sigma_names_a_note_written_with_a_final_one() {
+    let text = TEXT.replace("Heron Bins", "ΛΟΓΟΣ");
+    for target in ["3-permanent/οδοσ", "3-permanent/οδοσ.md", "λογοσ"] {
+        names_the_note_at("3-permanent/ΟΔΟΣ.md", &text, target);
+    }
+}
+
+#[test]
+fn a_plain_sigma_names_a_note_written_with_a_lowercase_final_one() {
+    let text = TEXT.replace("Heron Bins", "λογος");
+    for target in ["3-permanent/οδοσ", "3-permanent/οδοσ.md", "λογοσ"] {
+        names_the_note_at("3-permanent/οδος.md", &text, target);
+    }
+}
+
+#[test]
+fn a_final_sigma_names_a_note_written_with_a_plain_one() {
+    let text = TEXT.replace("Heron Bins", "λογοσ");
+    for target in ["3-permanent/οδος", "3-permanent/οδος.md", "ΛΟΓΟΣ", "λογος"] {
+        names_the_note_at("3-permanent/οδοσ.md", &text, target);
+    }
+}
+
+#[test]
+fn two_notes_that_differ_only_by_sigma_take_neither() {
+    let note = |title: &str, body: &str| format!("---\ntitle: {title}\n---\n{body}\n");
+    let (one, two) = (note("ΛΟΓΟΣ", "one"), note("λογοσ", "two"));
+    let h = home(&[("3-permanent/one.md", &one), ("3-permanent/two.md", &two)]);
+    let before = files(&h);
+    for target in ["ΛΟΓΟΣ", "λογοσ", "λογος"] {
+        for args in [
+            &["show", target][..],
+            &["confirm", target],
+            &["correct", target, "changed"],
+        ] {
+            let said = refused(&h, args);
+            assert!(said.contains(&format!("2 notes go by {target}")), "{said}");
+            assert!(said.contains("3-permanent/one.md"), "{said}");
+            assert!(said.contains("3-permanent/two.md"), "{said}");
+        }
+    }
+    assert_eq!(files(&h), before);
+    assert_eq!(read(&h, "3-permanent/one.md"), one);
+    assert_eq!(read(&h, "3-permanent/two.md"), two);
 }
 
 #[test]

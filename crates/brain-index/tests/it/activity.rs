@@ -1,5 +1,6 @@
 use brain_index::activity::{
-    Activity, BRAIN_ACTIVITY_MIGRATIONS, LEGACY_ACTIVITY_MIGRATIONS, NewSlip, Reported,
+    Activity, BRAIN_ACTIVITY_MIGRATIONS, LEGACY_ACTIVITY_MIGRATIONS, NewSlip, Reported, SendState,
+    SendState::*, SlipState,
 };
 use brain_index::db::{self, Durability};
 use brain_index::files;
@@ -386,6 +387,7 @@ fn slips_are_recorded_once() {
     assert_eq!(all[0].owes, "ana");
     let unposted = a.unposted_slips().unwrap();
     assert_eq!(unposted.len(), 1, "only unshown slips are posted");
+    a.mark_slip_posting(unposted[0].id, Some("room")).unwrap();
     a.mark_slip_posted(unposted[0].id, at).unwrap();
     assert!(a.unposted_slips().unwrap().is_empty());
 }
@@ -397,4 +399,205 @@ fn slips_since_is_set_once() {
     assert_eq!(a.slips_since(first).unwrap(), first);
     let later: Timestamp = "2026-12-07T05:00:00Z".parse().unwrap();
     assert_eq!(a.slips_since(later).unwrap(), first);
+}
+
+const SENT_ON: jiff::civil::Date = date(2026, 12, 19);
+const ANY: [SendState; 4] = [Pending, Sent, Refused, Failed];
+
+/// A store with `SENT_ON`'s report ledgered and each of `outcomes` recorded for it in turn.
+fn ledgered(outcomes: &[(SendState, &str)]) -> (tempfile::TempDir, Activity) {
+    let (dir, a) = store();
+    let at: Timestamp = "2026-12-20T01:00:00Z".parse().unwrap();
+    a.ledger(SENT_ON, at, b"{}", "sig").unwrap();
+    for (state, detail) in outcomes {
+        a.outcome(SENT_ON, *state, detail).unwrap();
+    }
+    (dir, a)
+}
+
+/// Holds `SENT_ON`, once `outcomes` are recorded, to `kept`: none of `later` changes its row.
+fn stays(outcomes: &[(SendState, &str)], kept: (SendState, &str), later: &[SendState]) {
+    let (_d, a) = ledgered(outcomes);
+    let row = a.send(SENT_ON).unwrap();
+    let stands = row.as_ref().map(|r| (r.state, r.outcome.as_str()));
+    assert_eq!(stands, Some(kept));
+    for to in later {
+        assert!(a.outcome(SENT_ON, *to, "503").is_err(), "{to:?}");
+        assert_eq!(a.send(SENT_ON).unwrap(), row, "{to:?}");
+    }
+}
+
+#[test]
+fn a_sent_day_cannot_become_failed() {
+    stays(&[(Sent, "")], (Sent, "sent"), &ANY);
+}
+
+#[test]
+fn a_refused_day_cannot_become_sent() {
+    stays(&[(Refused, "400")], (Refused, "refused: 400"), &ANY);
+}
+
+#[test]
+fn no_day_goes_back_to_pending() {
+    stays(&[], (Pending, "pending"), &[Pending]);
+    stays(&[(Failed, "503")], (Failed, "failed: 503"), &[Pending]);
+}
+
+#[test]
+fn a_failed_day_may_be_sent_on_a_retry() {
+    let (_d, a) = ledgered(&[(Failed, "503"), (Failed, "TimedOut"), (Sent, "")]);
+    assert_eq!(a.send(SENT_ON).unwrap().unwrap().state, Sent);
+    // A day never ledgered has no state to leave.
+    assert!(a.outcome(date(2026, 12, 18), Sent, "").is_err());
+}
+
+/// What `sql` reads in a store that held `rows` before it had states, once it is migrated.
+fn migrated(rows: &str, sql: &str) -> Vec<(String, String)> {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(files::BRAIN);
+    let old = BRAIN_ACTIVITY_MIGRATIONS.first(1);
+    let conn = db::open(&path, &old, Durability::Full).unwrap();
+    conn.execute_batch(rows).unwrap();
+    drop(conn);
+    let conn = db::open(&path, BRAIN_ACTIVITY_MIGRATIONS, Durability::Full).unwrap();
+    let mut st = conn.prepare(sql).unwrap();
+    let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+    rows.map(Result::unwrap).collect()
+}
+
+fn pairs(all: &[(&str, &str)]) -> Vec<(String, String)> {
+    all.iter()
+        .map(|(a, b)| (a.to_string(), b.to_string()))
+        .collect()
+}
+
+#[test]
+fn the_backfill_reads_each_old_outcome() {
+    let states = migrated(
+        "INSERT INTO activity_sends(day, at, body, signature, outcome) VALUES
+            ('2026-12-01', 't', x'00', 's', 'pending'),
+            ('2026-12-02', 't', x'00', 's', 'sent'),
+            ('2026-12-03', 't', x'00', 's', 'refused: 400'),
+            ('2026-12-04', 't', x'00', 's', 'failed: 503'),
+            ('2026-12-05', 't', x'00', 's', 'failed: TimedOut');",
+        "SELECT outcome, state FROM activity_sends ORDER BY day",
+    );
+    assert_eq!(
+        states,
+        pairs(&[
+            ("pending", "pending"),
+            ("sent", "sent"),
+            ("refused: 400", "refused"),
+            ("failed: 503", "failed"),
+            ("failed: TimedOut", "failed"),
+        ])
+    );
+}
+
+#[test]
+fn the_backfill_reads_each_old_slip() {
+    let states = migrated(
+        "INSERT INTO slips(at, source, kind, ask, room, asker, owes, asked_at, title, rel,
+                           posting, posted) VALUES
+            ('t', 'daemon', 'unshown', 'waiting', 'r', 'a', 'o', 't', 't', 'r', NULL, NULL),
+            ('t', 'daemon', 'unshown', 'cut', 'r', 'a', 'o', 't', 't', 'r', 'r', NULL),
+            ('t', 'daemon', 'unshown', 'done', 'r', 'a', 'o', 't', 't', 'r', 'r', 't'),
+            ('t', 'daemon', 'unanswered', 'shadow', 'r', 'a', 'o', 't', 't', 'r', NULL, NULL),
+            ('t', 'cli', 'reported', 'told', 'r', 'a', 'o', 't', 't', 'r', NULL, NULL);",
+        "SELECT ask, state FROM slips ORDER BY id",
+    );
+    assert_eq!(
+        states,
+        pairs(&[
+            ("waiting", "pending"),
+            ("cut", "posting"),
+            ("done", "posted"),
+            ("shadow", "kept"),
+            ("told", "kept"),
+        ])
+    );
+}
+
+#[test]
+fn an_unanswered_slip_cannot_be_marked_posted() {
+    let (_d, a) = store();
+    let at: Timestamp = "2026-12-06T07:30:00Z".parse().unwrap();
+    for kind in ["unanswered", "reported"] {
+        let id = a.record_slip(at, &slip("ask-1", kind)).unwrap().unwrap();
+        assert!(a.mark_slip_posted(id, at).is_err(), "{kind}");
+        assert!(a.mark_slip_posting(id, Some("room")).is_err(), "{kind}");
+    }
+    let kept = a.slips().unwrap();
+    assert!(
+        kept.iter()
+            .all(|s| s.posted.is_none() && s.posting.is_none())
+    );
+}
+
+#[test]
+fn a_posted_slip_cannot_go_back_to_posting() {
+    let (_d, a) = store();
+    let at: Timestamp = "2026-12-06T07:30:00Z".parse().unwrap();
+    let id = a
+        .record_slip(at, &slip("ask-1", "unshown"))
+        .unwrap()
+        .unwrap();
+    a.mark_slip_posting(id, Some("room")).unwrap();
+    a.mark_slip_posted(id, at).unwrap();
+    assert!(a.mark_slip_posting(id, Some("elsewhere")).is_err());
+    assert!(a.mark_slip_posting(id, None).is_err());
+    let slip = a.slips().unwrap().remove(0);
+    assert_eq!((slip.posting, slip.posted), (None, Some(at)));
+}
+
+#[test]
+fn a_waiting_slip_cannot_be_marked_posted() {
+    let (_d, a) = store();
+    let at: Timestamp = "2026-12-06T07:30:00Z".parse().unwrap();
+    let id = a
+        .record_slip(at, &slip("ask-1", "unshown"))
+        .unwrap()
+        .unwrap();
+    assert!(a.mark_slip_posted(id, at).is_err());
+    assert_eq!(a.slips().unwrap()[0].state, SlipState::Pending);
+}
+
+#[test]
+fn a_day_in_a_state_brain_does_not_know_is_an_error() {
+    let (dir, a) = ledgered(&[(Sent, "")]);
+    let raw = rusqlite::Connection::open(dir.path().join(files::BRAIN)).unwrap();
+    raw.execute_batch("PRAGMA ignore_check_constraints = ON")
+        .unwrap();
+    for unknown in ["lost", "Sent", "refused: 400", ""] {
+        raw.execute("UPDATE activity_sends SET state = ?1", [unknown])
+            .unwrap();
+        for read in [a.send(SENT_ON).map(drop), a.sends().map(drop)] {
+            let said = format!("{:#}", read.unwrap_err());
+            let why = format!("activity_sends.state holds {unknown:?}");
+            assert!(said.contains(&why), "{said}");
+        }
+    }
+}
+
+/// One in a state brain does not know is never posted, and is no reason to post no other.
+#[test]
+fn a_slip_in_a_state_brain_does_not_know_is_an_error() {
+    let (dir, a) = store();
+    let at: Timestamp = "2026-12-06T07:30:00Z".parse().unwrap();
+    for ask in ["ask-1", "ask-2"] {
+        a.record_slip(at, &slip(ask, "unshown")).unwrap();
+    }
+    let raw = rusqlite::Connection::open(dir.path().join(files::BRAIN)).unwrap();
+    raw.execute_batch("PRAGMA ignore_check_constraints = ON")
+        .unwrap();
+    for unknown in ["lost", "Posted", "failed", ""] {
+        raw.execute("UPDATE slips SET state = ?1 WHERE ask = 'ask-1'", [unknown])
+            .unwrap();
+        let said = format!("{:#}", a.slips().unwrap_err());
+        let why = format!("slips.state holds {unknown:?}");
+        assert!(said.contains(&why), "{said}");
+        let unposted = a.unposted_slips().unwrap();
+        let asks: Vec<&str> = unposted.iter().map(|s| s.ask.as_str()).collect();
+        assert_eq!(asks, ["ask-2"], "{unknown:?}");
+    }
 }

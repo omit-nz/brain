@@ -8,8 +8,10 @@ use std::time::Duration;
 use anyhow::{Context, ensure};
 use brain_index::people::acknowledge_loss;
 use brain_index::store::Store;
-use brain_index::{CORRECTION_LABEL, Index, Noted};
-use brain_note::{Frontmatter, Kind, MAX_NOTE_BYTES, Note, Place, Split, Vault, owner, rel_key};
+use brain_index::{CORRECTION_LABEL, Index, Noted, Unresolved};
+use brain_note::{
+    Frontmatter, Kind, MAX_NOTE_BYTES, Note, Place, Skip, Split, Vault, owner, rel_key,
+};
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::{Lock, Privacy, create_new, set_modified};
 use jiff::ToSpan;
@@ -126,7 +128,38 @@ pub fn write(
     unreachable!("a name is always free")
 }
 
-/// Writes a note correcting the indexed note `target` names (`Index::resolve`) with `text`;
+/// The note `target` names for a write (`Index::resolve_given`) and what its file gave: one whose
+/// file the asker may not have is answered for as though it were not there. A model writes to none
+/// where a note that goes by the name is there and cannot be read, since passing that one over
+/// would hand its name to a note it may overtake.
+fn written_to(
+    vault: &Vault,
+    index: &Index,
+    target: &str,
+    today: Date,
+) -> anyhow::Result<(Noted, Result<String, Skip>)> {
+    let read = |path: &str| index.given(vault.read(Path::new(path)));
+    let found = index.resolve_given(target, today, read)?;
+    // Nothing given of a file that did not read: only a model is refused one.
+    let doubt = index.all_going_by(target)?.iter().any(|path| {
+        let got = vault.read(Path::new(path));
+        // A link is there whatever it leads to, the note's own or a folder's on the way to it.
+        let gone = !matches!(got, Err(Skip::Link))
+            && matches!(vault.root.join(path).try_exists(), Ok(false));
+        !gone && got.is_err() && index.given(got).is_none()
+    });
+    if doubt {
+        return Err(Unresolved {
+            target: target.to_string(),
+            same: Vec::new(),
+            near: Vec::new(),
+        }
+        .into());
+    }
+    Ok(found)
+}
+
+/// Writes a note correcting the indexed note `target` names (`Index::resolve_given`) with `text`;
 /// the target itself is never edited.
 pub fn correct(
     vault: &Vault,
@@ -137,7 +170,7 @@ pub fn correct(
     target: &str,
     text: &str,
 ) -> anyhow::Result<(Written, Noted)> {
-    let noted = index.resolve(target, today)?;
+    let (noted, _) = written_to(vault, index, target, today)?;
     let stem = Path::new(&noted.path)
         .file_stem()
         .map(|s| s.to_string_lossy().to_string())
@@ -174,7 +207,8 @@ pub fn confirm(
     days: i64,
     target: &str,
 ) -> anyhow::Result<(Noted, Date)> {
-    let noted = index.resolve(target, today)?;
+    let _held = Lock::acquire(&dirs.data.join(import::LOCK))?;
+    let (noted, read) = written_to(vault, index, target, today)?;
     let rel = PathBuf::from(&noted.path);
     let place = vault.layout.place(&rel);
     ensure!(
@@ -195,10 +229,7 @@ pub fn confirm(
         "{} is a room post, another session's message",
         noted.path
     );
-    let _held = Lock::acquire(&dirs.data.join(import::LOCK))?;
-    let raw = vault
-        .read(&rel)
-        .map_err(|why| anyhow::anyhow!("{}: {}", noted.path, why.describe()))?;
+    let raw = read.map_err(|why| anyhow::anyhow!("{}: {}", noted.path, why.describe()))?;
     let review = today.checked_add(days.days())?;
     let text = confirmed(&raw, me, today, review).with_context(|| noted.path.clone())?;
     let changed = std::fs::metadata(vault.root.join(&rel))?.modified()?;

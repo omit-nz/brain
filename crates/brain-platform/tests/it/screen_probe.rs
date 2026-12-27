@@ -143,6 +143,74 @@ fn the_catalogue_turns_every_sensitive_kind_off() {
     assert_eq!(app_kind(Os::Mac, "com.intuit.Quick"), None);
     assert_eq!(app_kind(Os::Mac, "com.intuit.turbotax"), None);
 
+    // A browser's family is the browser and what follows it after a dot: its channels and its
+    // web apps, not another of its maker's apps that shares the start of its id. Opera names
+    // its channels with no dot.
+    let chromium = Some(AppKind::Browser(Engine::Chromium));
+    for id in [
+        "com.google.Chrome",
+        "org.chromium.Chromium",
+        "com.microsoft.edgemac",
+        "com.brave.Browser",
+        "com.vivaldi.Vivaldi",
+        "com.operasoftware.Opera",
+        "com.google.Chrome.dev",
+        "com.google.Chrome.app.abcdefghijklmnop",
+        "org.chromium.Chromium.app.abcdefghijklmnop",
+        "com.microsoft.edgemac.Beta",
+        "com.brave.Browser.nightly",
+        "com.vivaldi.Vivaldi.snapshot",
+        "com.operasoftware.OperaGX",
+        "com.operasoftware.OperaDeveloper",
+        "company.thebrowser.Browser",
+        "company.thebrowser.dia",
+    ] {
+        assert_eq!(app_kind(Os::Mac, id), chromium, "{id}");
+    }
+    // So Opera's family is wider than its browsers: any app of its maker whose id starts so is
+    // read as a Chromium browser, which gates it until it answers as one.
+    let not_a_browser = "com.operasoftware.OperaExampleTool";
+    assert_eq!(app_kind(Os::Mac, not_a_browser), chromium);
+    for id in [
+        "com.google.chromeremotedesktop.me2me-host",
+        "com.microsoft.edgemacHelper",
+        "com.brave.BrowserVPN",
+    ] {
+        assert_eq!(app_kind(Os::Mac, id), None, "{id}");
+    }
+
+    // The previews and the Firefox forks have no known private signal, so each must be known as
+    // a browser to gate. Thunderbird shares its maker's prefix and stays mail.
+    let other = Some(AppKind::Browser(Engine::Other));
+    for id in [
+        "org.mozilla.nightly",
+        "org.torproject.torbrowser",
+        "org.torproject.torbrowseralpha",
+        "com.apple.SafariTechnologyPreview",
+        "com.apple.Safari.WebApp.00000000-0000-0000-0000-000000000000",
+        "com.kagi.kagimacOS.RC",
+        "net.librewolf.librewolf",
+        "org.mozilla.librewolf",
+        "io.gitlab.librewolf-community.librewolf",
+        "net.mullvad.mullvadbrowser",
+        "net.waterfox.waterfox",
+    ] {
+        assert_eq!(app_kind(Os::Mac, id), other, "{id}");
+    }
+    // A chat app's channels are off by default as the app itself is.
+    for id in [
+        "org.whispersystems.signal-desktop-beta",
+        "com.hnc.DiscordCanary",
+        "com.hnc.DiscordPTB",
+        "com.hnc.DiscordDevelopment",
+        "com.tdesktop.Telegram",
+    ] {
+        let kind = app_kind(Os::Mac, id);
+        assert_eq!(kind, Some(AppKind::PersonalChat), "{id}");
+    }
+    let mail = app_kind(Os::Mac, "org.mozilla.thunderbird");
+    assert_eq!(mail, Some(AppKind::Mail));
+
     // An id belongs to its own OS, and an app that is not sensitive is on.
     assert_eq!(app_kind(Os::Windows, "com.apple.mail"), None);
     for (os, id) in [
