@@ -2,14 +2,14 @@
 
 A test never waits a fixed time. A test about time uses a clock it controls. A test that waits for something waits for the event itself. How fast something is belongs in a benchmark. This page says what holds the rule, what it found when it was built, and what it cannot see.
 
-400 waits are listed: 22 stay, 378 are still to be fixed. The list had 402 before the check was mended. The two that went were no waits, and none was fixed. Beside them, the waits of 38 open pull requests are listed by number, 263 once those of the one each stands on are left out.
+427 waits are listed: 18 stay, 409 are still to be fixed. The list had 402 before the check was mended the first time, 400 after it, and 427 since #424 merged and brought its 27. None was fixed. Beside them, the waits of 34 open pull requests are listed by number, 209 once those of the one each stands on are left out.
 
 ## What holds it
 
 - **The check** is `waits::no_test_waits_a_fixed_time` in `crates/brain-repo-rules/tests/source/waits.rs`, one more scan beside the source scans that were there.
 - **The list** is `crates/brain-repo-rules/waits.toml`. Each entry has the file, the count, the missing event, the reason, and how many waits each function has. `[[stays]]` holds the waits with no event to wait for, `[[fix]]` the ones still to be fixed, and `[pull.<number>]` those of the pull requests that were open when the check came.
 - **A new wait is red, and so is a fixed one that is still listed.** The count is held per file and function, so a wait taken out of one pays for none in another, not even in a function of the same name.
-- **The list only shrinks.** `waits::the_list_of_waits_only_shrinks` compares it with the commit the change started from. A file that git says was renamed keeps its waits, and an entry may move from `fix` to `stays`. A renamed function counts as new, and so does one moved to another file.
+- **The list only shrinks.** `waits::the_list_of_waits_only_shrinks` compares it with the commit the change started from. A file that git says was renamed keeps its waits, also those listed under a pull request, and its entries take the new path. One renamed onto another takes none of the other's. An entry may move from `fix` to `stays`. A renamed function counts as new, and so does one moved to another file.
 - **A git that cannot answer is red.** Only a base that is there and has no list is taken for one without a list.
 - **A test in a language the check cannot read is red**, so a new language needs a detector first.
 - **A clock gets one real wait.** A `[[stays]]` entry with `because = "clock"` names its clock and holds one wait, and a second for the same clock is refused. There is none today. Such a test keeps the name of a test already listed, since the list may not grow.
@@ -23,7 +23,7 @@ A test never waits a fixed time. A test about time uses a clock it controls. A t
 | A push to main | the commit main was on | each one merged between there and `HEAD` |
 | A person's computer | where the branch left `origin/main`, or `HEAD` without one | any, since a branch does not know its number |
 
-The queue and the push read the numbers from the first line of each merge on top of the base, `Merge pull request #<number> from`. Only merges into main are read, never a commit inside a pull request, so a branch cannot pose as another. The number in the queue's own branch name is not used: a batch carries the last one's.
+The queue and the push read the numbers from the first line of each merge on top of the base, `Merge pull request #<number> from`. Only merges into main are read, never a commit inside a pull request or one that is no merge, so a branch cannot pose as another. The number in the queue's own branch name is not used: a batch carries the last one's.
 
 ### Waits that open pull requests hold
 
@@ -31,10 +31,14 @@ The queue and the push read the numbers from the first line of each merge on top
 
 - **One that stands on another** says so with `on`, and brings the other's waits too. Its own entry holds only what it adds.
 - **Once one has merged**, its waits are on main and not yet in the first part. A listed wait the base already has is let through, so the next change is green whoever makes it. One more in the same place is red.
+- **A merged one's waits count once.** The merges on the base name the pull requests that are there. Those, and the ones they stand on, bring nothing more to one that stands on them.
+- **An entry of the first part covers its waits on the base also where a change lowers it.** What it no longer lists is not taken for a merged pull request's.
 - **The next change to the list moves them** to `[[fix]]` or `[[stays]]`, each with its event and reason, and takes them out of this part. The two parts together may not grow, so a wait is never in both.
 - **This part only shrinks.** No number, no wait and no `on` may be added.
+- **It holds only what can come into main.** #440, #460 and #482 go into the 0.13 release line and are not listed. #460 is no twin of #440 for main: it stands on `work-graph-0-13`, a branch of that line.
+- **A broken entry is refused**, never passed over: a number that is not above zero, an `in` that holds no files, a file with no counts.
 
-Five of the 38 also take out waits that the first part lists: #222, #391, #412, #440 and #482. All five conflict with main, and take those out of the list when they settle that, as any fix does.
+Three of the 34 also take out waits that the first part lists: #222, #391 and #412. All three conflict with main, and take those out of the list when they settle that, as any fix does.
 
 ### Which required check carries it
 
@@ -67,17 +71,17 @@ A wait on a controlled clock passes: tokio's timers under `start_paused` or `tim
 
 ## The waits found
 
-Times are read from the source, not measured. These are the 400 in the first part. *Spent in full* is a pause, or a limit where nothing may come; each is counted once, so one in a loop or a helper costs more. *Parked* is a helper process or stand-in that sleeps until the test ends it. *Bound* is a limit that ends when the event comes. 14 waits take their time from a variable and count as 0.
+Times are read from the source, not measured. These are the 427 in the first part. *Spent in full* is a pause, or a limit where nothing may come; each is counted once, so one in a loop or a helper costs more. *Parked* is a helper process or stand-in that sleeps until the test ends it. *Bound* is a limit that ends when the event comes. 17 waits take their time from a variable and count as 0.
 
 | Language | Waits | Spent in full | Parked | Bound | Poll with no pause |
 |---|---|---|---|---|---|
-| Rust | 364 | 219, 254.11 s | 10 | 123 | 12 |
+| Rust | 391 | 229, 258.37 s | 10 | 140 | 12 |
 | Python | 28 | 15, 56.44 s | 2 | 11 | 0 |
 | Swift | 5 | 4, 0.18 s | 1 | 0 | 0 |
 | Shell and the workflow | 2 | 2, 1 s | 0 | 0 | 0 |
 | PowerShell | 1 | 0, 0 s | 0 | 1 | 0 |
 | Node | 0 | 0, 0 s | 0 | 0 | 0 |
-| All | 400 | 240, 311.73 s | 13 | 135 | 12 |
+| All | 427 | 250, 315.99 s | 13 | 152 | 12 |
 
 ### Per file, slowest first
 
@@ -92,6 +96,7 @@ Times are read from the source, not measured. These are the 400 in the first par
 | `crates/brain-index/tests/it/sessions.rs` | 8 | 0 | 4.52 s | 3 s | 300 s | 0.2 s |
 | `crates/brain/tests/it/memory_trim.rs` | 2 | 0 | 4 s | 2 s | 0 s | 0 s |
 | `crates/brain/src/calls.rs` | 1 | 0 | 3.85 s | 3.85 s | 0 s | 0 s |
+| `crates/brain/tests/it/remote.rs` | 24 | 0 | 3.76 s | 1.5 s | 0 s | 30 s |
 | `crates/brain/tests/it/clients.rs` | 5 | 0 | 3.1 s | 1 s | 0 s | 0 s |
 | `crates/brain/tests/it/hours_bridge.rs` | 2 | 0 | 3 s | 2 s | 0 s | 0 s |
 | `crates/brain/tests/it/gaps.rs` | 1 | 0 | 2.5 s | 2.5 s | 0 s | 0 s |
@@ -110,9 +115,10 @@ Times are read from the source, not measured. These are the 400 in the first par
 | `crates/brain-reflex/tests/it/fire.rs` | 2 | 0 | 1 s | 0.5 s | 0 s | 0 s |
 | `crates/brain/tests/it/offer.rs` | 1 | 0 | 1 s | 1 s | 0 s | 0 s |
 | `crates/brain-platform/tests/it/screen_linux.rs` | 4 | 0 | 1 s | 1 s | 0 s | 0 s |
-| `crates/brain/tests/it/mcp.rs` | 12 | 4 | 0.72 s | 0.5 s | 60 s | 0 s |
+| `crates/brain/tests/it/mcp.rs` | 12 | 0 | 0.72 s | 0.5 s | 60 s | 0 s |
 | `crates/brain/tests/it/follow.rs` | 1 | 0 | 0.7 s | 0.7 s | 0 s | 0 s |
 | `crates/brain/tests/it/scheduled.rs` | 2 | 0 | 0.55 s | 0.5 s | 0 s | 0 s |
+| `crates/brain/src/remote.rs` | 3 | 0 | 0.5 s | 0.5 s | 0 s | 5 s |
 | `crates/brain-index/src/rerank.rs` | 8 | 0 | 0.3 s | 0.2 s | 0 s | 10 s |
 | `crates/brain-money/tests/it/money.rs` | 2 | 0 | 0.3 s | 0.3 s | 0 s | 30 s |
 | `crates/brain-index/src/search.rs` | 3 | 0 | 0.21 s | 0.2 s | 0 s | 0 s |
@@ -181,12 +187,12 @@ Times are read from the source, not measured. These are the 400 in the first par
 | 4 s | `crates/brain/tests/it/room_watch.rs:1278` | `the_window_batches_two_posts_into_one_wake` |
 | 4 s | `crates/brain/tests/it/room_watch.rs:1296` | `red_from_holds_a_red_post_from_a_sender_it_does_not_name` |
 
-### The 22 that stay
+### The 18 that stay
 
 | Why | Waits | Where |
 |---|---|---|
 | Claude Code, another program, does not say when it is ready or idle. One of the ten spaces the posts of the proof at random | 10 | `scripts/push-wake.py` |
-| The system does not say when its file clock has ticked, and not every system lets a creation time be set | 7 | `store.rs` in brain-index, `main.rs` in brain-platform, `mcp.rs` in brain |
+| The system does not say when its file clock has ticked, and not every system lets a creation time be set | 3 | `store.rs` in brain-index, `main.rs` in brain-platform |
 | macOS does not say when it has nothing more to report of a folder | 3 | `daemon.rs` in brain |
 | gnome-shell does not say when its socket is up or its window is active | 2 | `ci.yml`, `screen_wayland.rs` |
 
@@ -200,25 +206,34 @@ These are known limits. None of them changes what the check finds on main today.
 - **A helper's time outside Rust.** In Python, Swift, Node and shell a helper's own wait is found, but not the calls that hand it a number. In Rust a time that only reaches a loop's deadline is not followed to its callers, nor one handed to a call with type parameters or to a parameter taken apart by a pattern.
 - **A wait by another name**: a macro, a dependency's own helper, a `sleep` method on a real clock kept in a variable, `PRAGMA busy_timeout`, `curl --max-time`, `select` with a time, `libc::usleep`, or Windows' `Sleep`.
 - **A spelling main does not use.** Each was looked for on main, and none is there:
+  - Any other spelling the scan misses.
   - Rust: `::std::thread::sleep` from the root, an import over several lines, a bare `timeout` or `interval` after a `use`, a raw C string, a `where` clause with a comma before the body of a test in `src/`, a sleep named by a pair of strings.
+  - Rust, a closure bound that returns a tuple: a time handed to `fn held<F: Fn() -> (u8, u8)>(f: F, d: Duration)` is not followed to its callers.
+  - Rust, a match arm with `<`: `#[cfg(test)] n if n < 3 => a(),` in `src/` takes the arms after it for test code.
+  - Rust, a byte slice: `[b"sleep", b"60"]`. `b"sleep 60"` is found.
   - Python: `asyncio.timeout`, `wait_for`, `join` or `settimeout` with a name for its time, `select` with a bracket in it, an import over several lines, `trio` and `anyio` by alias. `wait(None)` would be found and is no wait.
   - Node: another name for `setInterval`, `const wait = setTimeout`, code inside a template string, a pattern after `return`.
+  - Shell, a `timeout` by its path: `/usr/bin/timeout 5`.
   - Shell and PowerShell: `timeout -s TERM 5`, `read -p x -t 5`, an escaped quote before a comment, PowerShell's `sleep` alias and block comments.
+  - Swift, a comma in a loop's condition: `while !done, Date() < end`.
   - Swift: a call through its module, a `timeout:` that starts with a capital, a string inside a string.
 - **A poll with no clock in it**, such as a loop that reads a file until it changes, and a clock read on one line and compared on another. A `for` over a count that also watches a deadline is one more.
 - **A controlled clock that is trusted too far.** `start_paused` and `mock.timers` excuse every wait beside them in that test but `thread::` ones, also those they do not move, such as `recv_timeout` or `Atomics.wait`. A `reset` in `afterEach` turns a test that does control its clock red. No test here uses either clock yet.
 - **A test script whose name does not say so**, one with no extension in a language the check cannot read, and the other workflows, which wait on GitHub and run no tests.
+- **A symlink.** It is read as the file it points to, and on the base as the path it holds. The repository has none.
+- **A small file renamed onto another.** Git does not tell a rename from a change when the file that was replaced is under 400 bytes, and then its count stands.
 - **What is staged.** The hook reads the files in the checkout, as its lint does, so a wait staged and then removed is caught in CI and not in the hook.
 - **Which pull request a branch is, on a person's computer.** The hook lets in the waits of any listed one. CI does not.
 - **A merge whose first line was rewritten**, or a queue set to squash or rebase. The number is then unknown and the listed waits are red. They do not slip through.
 - **A closed pull request.** Its entry lets nothing in, and stays until someone takes it out.
+- **A stack whose middle pull request is closed.** The ones above it lose what it brought. Their entry is then changed by hand, with a reviewer's word.
 - **Whether a reason is true.** The check asks that each entry has one. The events in the list were read from each test's source and not tried.
 
 It can also be wrong the other way. It reads patterns, not types, so a method named `timeout` that waits for nothing would be red. A command in a comment beside `Command::new` is read too, a wait imported twice by the same other name counts twice, and a fixture in a data format the check does not know, such as `.html`, is red until its ending is added to `DATA` and to `scripts/no-waits.sh`.
 
 What `print_the_waits` prints is for reading only. It misreads the time of `usleep`, `WaitForExit` and a Node callback with a digit in its name.
 
-## What the mend changed
+## What the first mend changed
 
 The count went from 402 to 400 on main, and none of the list's 72 files gained a wait.
 
@@ -228,7 +243,7 @@ The count went from 402 to 400 on main, and none of the list's 72 files gained a
 | `two_joins_sent_together_both_land` in `listen.rs` | 1 | 0 | it tells the helper to wait no time |
 | `children` in `screen_mac.rs` | under `top` | 1 | the comma in the type it returns ended the function early |
 
-In the open pull requests the count went from 478 to 431, of which 263 are left when those of the one each stands on are not counted again. Gone are 22 calls of a limit that is the program's own, 16 calls that say which wait to look for, 7 told to wait no time, 3 shell loops that read their input to the end, and 1 child asked once. Two are new, both `/bin/sleep 60` in a stand-in in #423.
+In the open pull requests of that day the count went from 478 to 431. Gone are 22 calls of a limit that is the program's own, 16 calls that say which wait to look for, 7 told to wait no time, 3 shell loops that read their input to the end, and 1 child asked once. Two are new, both `/bin/sleep 60` in a stand-in in #423.
 
 ### Each point that was looked at
 
@@ -256,13 +271,44 @@ Decided by running the check with and without each change, over main and over al
 | Wrong times: `push-wake.py`, `RecordTests.swift`, `calls.rs`, `screen_linux.rs`, `applescript.rs`, `setup_window.rs`, and a sum that did not add up | mended |
 | What counts as test code was not told in full | mended |
 | The report spoke of one machine and of checks not yet run | mended, taken out |
-| The four creation time waits in `mcp.rs` | left as they are |
+| The four file time waits in `mcp.rs` | left then, moved to `[[fix]]` by the second mend |
 | Clocks excused too far, patterns in JavaScript, template strings, C strings, nested quotes, comments, aliases, type parameters, polls without a clock, loops of other shapes, job names with a hyphen, the times it prints | left, a limit |
 | A file that cannot be read is passed over, a `[fix]` that is no list reads as empty, an unknown key in an entry is let by | left, a limit. An entry not read makes its waits red |
 | The workflow's rule does not see a job deleted, a checkout of another commit or a hook line commented out | left, a limit |
 | A poll loop on `exists` or a flag in the tree with no listed wait | wrong: the loops of that shape do work each round or block |
 
-## What was run
+## What the second mend changed
+
+Main was merged in with #424 and #483, as `c085ccb29b6e`, and the mend is the one commit on top of it. A file cannot name the commit it is in, so that merge is the last head this page can give.
+
+The first part went from 400 to 427 with #424's 27 waits, all under `[[fix]]`. Four waits in `mcp.rs` went from `[[stays]]` to `[[fix]]`. Two can set an older file time. The other two take their order from the time in the correction's id, so the test can write ids of its own or hand in the clock. The part by pull request went from 38 to 34, and from 263 waits to 209: #424's 27 merged, #440's 5 and #460's 3 never come into main, #482 listed none of its own, and 19 that #409 listed again are #353's, which it now stands on.
+
+Each test was red on the code without its mend, put back one at a time.
+
+| Test | Red on |
+|---|---|
+| `a_merged_pull_requests_waits_are_on_main_before_the_list_changes` | a merged pull request's waits counted on the base and again for the one that stands on it, and the same for one that came with it. Red also when only the list before is asked, and not the one now |
+| `a_commit_that_is_no_merge_brings_in_no_pull_request` | `git log` without `--merges` |
+| `an_entry_lowered_with_its_wait_left_borrows_no_pull_requests_room` | only the list as it is now asked for what the base holds |
+| `a_renamed_file_keeps_a_pull_requests_waits` | either rename step taken out: the one for the list's part by pull request, or the one for the waits on the base. That an entry left under the old path is red held before too, and is now tested |
+| `a_file_renamed_onto_another_takes_none_of_its_waits` | the replaced file's count standing in, and a rename onto it not seen. Its last case, a file that keeps its waits though its text moved to a new one, held before too |
+| `a_part_the_program_is_built_with_too_is_no_test` | `any(test, ...,)` with a comma at the end |
+| `the_part_by_pull_request_only_shrinks` | a number of zero or below, `07` for 7, `on = 0`, an `in` or a file in it that is no table or is empty |
+| `a_git_that_cannot_say_is_not_a_base_without_a_list` | an error that does not say `git show nope` |
+
+git is asked for the renames once a run, and no longer once an entry. No test holds that.
+
+Left out: the message that says "0 listed" where the part by pull request allows some, and `core.quotePath`.
+
+## What was run for the second mend
+
+- All of `brain-repo-rules`, clippy over the whole workspace and `cargo fmt`: passed, on Linux.
+- The check on the 34 listed pull requests, each merged into this branch as GitHub does. Four merge with no conflict, #368, #426, #472 and #478: each was green under its own number and red under another. The other 30 conflict and were not run that way. The waits listed for #409 and #353 were compared with #409's head as it is, and match.
+- Every `scripts/*.test.sh`: 16 of 19 passed. `fetch-ort.test.sh` and `fetch-models.test.sh` fail because the container's `rm` is not where their stubbed path finds it, and `sign-macos.test.sh` because the container has no `uuidgen`. All three fail the same way on main.
+
+Not run: CI, macOS and Windows, a real merge queue, shellcheck, the Swift, PowerShell, Node and Python tests, and the other crates' tests. No file they read changed but the list and this page.
+
+## What was run for the first mend
 
 - All of `brain-repo-rules`, clippy over the whole workspace, `cargo fmt`, and shellcheck on the two scripts changed here: passed, on Linux.
 - Each new test fails on the check as it was. The tests of where a change starts and what comes in were tried by breaking each rule in turn, and each break turned one red.

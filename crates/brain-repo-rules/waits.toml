@@ -61,18 +61,6 @@ unchanged_for = 1
 the_daemon_catches_up_after_a_burst_an_atomic_save_and_a_folder_rename = 1
 
 [[stays]]
-file = "crates/brain/tests/it/mcp.rs"
-count = 4
-because = "system"
-event = "the filesystem moving on to its next timestamp"
-reason = "Two files must be created on different clock ticks. Not every system lets a creation time be set, and the system does not say when its clock has ticked."
-[stays.in]
-ids_that_say_no_time_leave_one_days_notes_ordered_by_file_time = 1
-a_note_written_later_that_day_outranks_a_correction = 1
-a_file_time_is_the_earlier_of_made_and_last_written = 1
-a_note_rewritten_with_its_time_kept_is_not_redated = 1
-
-[[stays]]
 file = "scripts/push-wake.py"
 count = 9
 because = "program"
@@ -538,6 +526,23 @@ reason = "The pause makes a second write land on a later file time or name. The 
 touch_live_writes_once_an_hour_in_a_private_folder = 1
 
 [[fix]]
+file = "crates/brain/src/remote.rs"
+count = 2
+event = "tokio's own clock, paused and moved on by the test"
+reason = "The connection is a pipe in memory and its delays and limits are tokio's timers, so a paused clock passes them with no time spent."
+[fix.in]
+a_connection_whose_replies_are_never_read_is_dropped = 1
+a_request_being_answered_is_not_cut_by_the_connections_life = 1
+
+[[fix]]
+file = "crates/brain/src/remote.rs"
+count = 1
+event = "the end of the connection's task"
+reason = "The number only bounds a hang, and nextest already ends a hung test after 120 s."
+[fix.in]
+a_connection_whose_replies_are_never_read_is_dropped = 1
+
+[[fix]]
 file = "crates/brain/src/room.rs"
 count = 1
 event = "the reply on the channel, which `recv` waits for"
@@ -856,6 +861,24 @@ reason = "A stand-in sleeps so as to hang. One that blocks on its input hangs wi
 top = 3
 
 [[fix]]
+file = "crates/brain/tests/it/mcp.rs"
+count = 2
+event = "a file time the test sets itself"
+reason = "The pause gives the second note a later file time. The test can set an older time on the first."
+[fix.in]
+ids_that_say_no_time_leave_one_days_notes_ordered_by_file_time = 1
+a_note_rewritten_with_its_time_kept_is_not_redated = 1
+
+[[fix]]
+file = "crates/brain/tests/it/mcp.rs"
+count = 2
+event = "a time in the correction's id that the test sets itself"
+reason = "The order comes from the time in the correction's id. The test can write ids of its own, or hand in the clock that makes the id."
+[fix.in]
+a_note_written_later_that_day_outranks_a_correction = 1
+a_file_time_is_the_earlier_of_made_and_last_written = 1
+
+[[fix]]
 file = "crates/brain/tests/it/memory_trim.rs"
 count = 2
 event = "the end of the work in which the wrong thing would have happened"
@@ -879,6 +902,75 @@ event = "a file time the test sets itself"
 reason = "The pause makes a second write land on a later file time or name. The test can set the time, or pass the clock in."
 [fix.in]
 a_pass_writes_the_mark_once_and_never_again = 1
+
+[[fix]]
+file = "crates/brain/tests/it/remote.rs"
+count = 14
+event = "the reply on the connection, or its close"
+reason = "The number only bounds a hang, and nextest already ends a hung test after 120 s."
+[fix.in]
+start = 1
+raw = 1
+another_host_or_origin_is_refused_on_every_path = 1
+a_target_that_names_another_host_is_refused = 1
+a_metadata_path_takes_get_and_head_alone = 1
+a_second_host_or_origin_is_not_passed_over = 1
+stalled_bodies_hold_their_connections_only_for_the_read_time = 4
+a_connection_gives_its_place_back_after_its_life = 1
+a_body_declared_past_the_cap_is_refused_before_it_is_read = 1
+a_request_with_no_host_header_is_refused = 1
+a_body_that_is_cut_off_is_a_bad_request = 1
+
+[[fix]]
+file = "crates/brain/tests/it/remote.rs"
+count = 2
+event = "the reply on the channel, which `recv` waits for"
+reason = "The number only bounds a hang, and nextest already ends a hung test after 120 s."
+[fix.in]
+wait_for = 1
+until_ready = 1
+
+[[fix]]
+file = "crates/brain/tests/it/remote.rs"
+count = 1
+event = "the exit of the program it runs"
+reason = "The loop asks every 50 ms whether brain has ended. The wait itself is for the exit, so the bound belongs to the runner."
+[fix.in]
+stopped_within = 1
+
+[[fix]]
+file = "crates/brain/tests/it/remote.rs"
+count = 1
+event = "the server saying that it has taken all 32 connections"
+reason = "The pause guesses when the server has taken them. A test gate in brain, or a line on its stderr, says so."
+[fix.in]
+stalled_bodies_hold_their_connections_only_for_the_read_time = 1
+
+[[fix]]
+file = "crates/brain/tests/it/remote.rs"
+count = 2
+event = "the clock reaching the time the code under test reads"
+reason = "The code under test keeps a delay or a deadline of its own, and the test lets the real clock run past it. It needs a clock passed in."
+[fix.in]
+a_connection_gives_its_place_back_after_its_life = 2
+
+[[fix]]
+file = "crates/brain/tests/it/remote.rs"
+count = 3
+event = "the end of the work in which the wrong thing would have happened"
+reason = "The pause gives something that must not happen time to happen. A reply, a count of passes or a clock the test moves shows the work is over."
+[fix.in]
+fail_an_accept = 1
+a_stop_left_behind_does_not_stop_the_next_on = 1
+off_asks_again_where_its_stop_was_removed = 1
+
+[[fix]]
+file = "crates/brain/tests/it/remote.rs"
+count = 1
+event = "the line, file or state brain writes when it gets there"
+reason = "The loop looks every 10 ms for the stop that `brain remote off` writes. A test gate in brain, or a line on its stderr, says that it is written."
+[fix.in]
+off_asks_again_where_its_stop_was_removed = 1
 
 [[fix]]
 file = "crates/brain/tests/it/room.rs"
@@ -1291,7 +1383,8 @@ top = 1
 
 # By pull request. `on` is the pull request one stands on, whose waits come with it; its own are what it
 # adds to those. Once one has merged its waits are on main, and the next change to this file moves them
-# to the parts above, each with its event and its reason. One that is closed is taken out.
+# to the parts above, each with its event and its reason. Only one that can come into main is listed, so
+# one that is closed, or that goes into a release line, is taken out.
 
 [pull.222.in."crates/brain-index/src/gpu.rs"]
 a_search_during_a_slow_load_is_answered_by_the_pool = 2
@@ -1458,19 +1551,8 @@ setup_at_a_terminal = 1
 a_running_client_is_left_alone = 3
 on_windows_the_task_runs_the_tunnel_through_an_update_and_an_install_and_is_removed = 2
 
-[pull.409.in."crates/brain-sync/src/testing.rs"]
-await_wait = 1
-
-[pull.409.in."crates/brain-sync/tests/it/threads.rs"]
-next = 1
-settled = 1
-reading = 1
-an_idle_sync_makes_no_request_and_no_timer_wakeup = 1
-a_save_is_not_held_by_a_slow_pass = 1
-a_stop_closes_a_socket_still_being_opened = 2
-
-[pull.409.in."crates/brain/src/sync_http.rs"]
-the_socket_is_signed_proven_pushed_to_and_closed_from_another_thread = 1
+[pull.409]
+on = 353
 
 [pull.409.in."crates/brain/tests/it/daemon.rs"]
 a_daemon_started_by_an_old_login_item_points_it_at_the_bundle = 1
@@ -1478,23 +1560,10 @@ a_daemon_started_by_an_old_login_item_points_it_at_the_bundle = 1
 [pull.409.in."crates/brain/tests/it/sync.rs"]
 asks_socket = 1
 push_heads = 1
-new = 1
-next = 1
 settled = 1
 arrives = 1
 asked_to_join = 1
 two_homes_share_a_folder_end_to_end = 2
-
-[pull.409.in."crates/brain/tests/it/sync_join.rs"]
-first_open = 1
-challenged = 1
-welcomed = 1
-a_challenge_the_inviter_did_not_sign_gets_no_reveal_and_the_wait_ends_with_the_request = 1
-a_swapped_reply_key_gives_a_code_mismatch = 1
-by_hand_joiner = 2
-
-[pull.409.in."crates/brain/tests/it/sync_log.rs"]
-send = 1
 
 [pull.412.in."crates/brain-platform/src/process.rs"]
 a_parent_that_looks_newer_than_its_child_is_not_watched = 1
@@ -1544,32 +1613,6 @@ a_wait_no_longer_than_the_kill_starts_nothing = 1
 stub = 1
 a_hung_clipboard_is_killed = 1
 
-[pull.424.in."crates/brain/src/remote.rs"]
-a_connection_whose_replies_are_never_read_is_dropped = 2
-a_request_being_answered_is_not_cut_by_the_connections_life = 1
-
-[pull.424.in."crates/brain/tests/it/remote.rs"]
-start = 1
-wait_for = 1
-raw = 1
-stopped_within = 1
-another_host_or_origin_is_refused_on_every_path = 1
-a_target_that_names_another_host_is_refused = 1
-a_metadata_path_takes_get_and_head_alone = 1
-a_second_host_or_origin_is_not_passed_over = 1
-stalled_bodies_hold_their_connections_only_for_the_read_time = 5
-a_connection_gives_its_place_back_after_its_life = 3
-a_body_declared_past_the_cap_is_refused_before_it_is_read = 1
-fail_an_accept = 1
-until_ready = 1
-a_stop_left_behind_does_not_stop_the_next_on = 1
-a_request_with_no_host_header_is_refused = 1
-off_asks_again_where_its_stop_was_removed = 2
-a_body_that_is_cut_off_is_a_bad_request = 1
-
-[pull.426]
-on = 424
-
 [pull.426.in."crates/brain-platform/tests/it/stop.rs"]
 asked_listens_and_waits_until_something_asks = 1
 
@@ -1608,15 +1651,6 @@ a_save_after_a_missed_one_is_found_in_seconds = 1
 [pull.439]
 on = 367
 
-[pull.440.in."crates/brain/src/room_watch.rs"]
-heard = 1
-
-[pull.440.in."crates/brain/tests/it/daemon.rs"]
-a_save_is_heard_without_a_long_debounce = 2
-
-[pull.440.in."crates/brain/tests/it/main.rs"]
-woken = 2
-
 [pull.451.in."crates/brain-hours/tests/it/store.rs"]
 a_directory_read_is_of_one_state = 1
 
@@ -1629,12 +1663,6 @@ a_while = 1
 
 [pull.454]
 on = 453
-
-[pull.460.in."crates/brain/src/room_watch.rs"]
-heard = 1
-
-[pull.460.in."crates/brain/tests/it/daemon.rs"]
-a_save_is_heard_without_a_long_debounce = 2
 
 [pull.461.in."crates/brain-platform/src/process.rs"]
 a_program_past_its_time_is_killed = 1
@@ -1708,6 +1736,3 @@ test = 1
 
 [pull.478.in."crates/brain/tests/it/setup_window.rs"]
 a_brain_that_may_not_change_the_daemon_neither_waits_nor_offers = 1
-
-[pull.482]
-on = 440

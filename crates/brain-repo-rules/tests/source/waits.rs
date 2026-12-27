@@ -4,6 +4,7 @@
 //! come in with that pull request alone.
 //! The plants below spell a wait with `@` in its name, so this file holds none itself.
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -496,8 +497,11 @@ fn needs_test(asked: &str) -> bool {
     let asked = asked.trim().trim_end_matches(',');
     let parts = |of: &str| {
         let open = asked.strip_prefix(of)?.trim_start();
-        open.starts_with('(')
-            .then(|| split_arguments(arguments(open, 0)))
+        // rustfmt ends a list over several lines with a comma, which no part follows.
+        open.starts_with('(').then(|| {
+            let listed = arguments(open, 0).trim_end();
+            split_arguments(listed.strip_suffix(',').unwrap_or(listed))
+        })
     };
     if let Some(all) = parts("all") {
         return all.into_iter().any(needs_test);
@@ -1483,7 +1487,10 @@ fn pulls(table: &toml::Table) -> Result<BTreeMap<i64, Pull>, String> {
     };
     for (number, entry) in part.as_table().ok_or("[pull] holds pull requests")? {
         let refuse = |why: &str| Err(format!("[pull.{number}]: {why}"));
-        let (Ok(n), Some(entry)) = (number.parse::<i64>(), entry.as_table()) else {
+        // One spelling a number: 07 would be a second entry for 7.
+        let n = number.parse().ok();
+        let n = n.filter(|n: &i64| *n > 0 && n.to_string() == *number);
+        let (Some(n), Some(entry)) = (n, entry.as_table()) else {
             return refuse("a pull request goes by its number");
         };
         if let Some(other) = entry.keys().find(|k| !matches!(k.as_str(), "on" | "in")) {
@@ -1492,17 +1499,19 @@ fn pulls(table: &toml::Table) -> Result<BTreeMap<i64, Pull>, String> {
         let mut pull = Pull::default();
         if let Some(on) = entry.get("on") {
             match on.as_integer() {
-                Some(on) if on != n => pull.on = Some(on),
+                Some(on) if on > 0 && on != n => pull.on = Some(on),
                 _ => return refuse("`on` is another pull request's number"),
             }
         }
-        for (file, places) in entry
-            .get("in")
-            .and_then(|f| f.as_table())
-            .into_iter()
-            .flatten()
-        {
-            for (place, n) in places.as_table().into_iter().flatten() {
+        let none = toml::Value::Table(toml::Table::new());
+        let Some(files) = entry.get("in").unwrap_or(&none).as_table() else {
+            return refuse("`in` holds the files, each with how many waits its functions have");
+        };
+        for (file, places) in files {
+            let Some(places) = places.as_table().filter(|p| !p.is_empty()) else {
+                return refuse(&format!("{file} names no function with its count"));
+            };
+            for (place, n) in places {
                 let Some(n) = n.as_integer().filter(|n| *n > 0) else {
                     return refuse(&format!("{file}, {place} has no count"));
                 };
@@ -1518,18 +1527,23 @@ fn pulls(table: &toml::Table) -> Result<BTreeMap<i64, Pull>, String> {
 }
 
 impl List {
-    /// The waits listed under pull requests, added up: of those that `come`, and of the ones they
-    /// stand on, or of them all.
-    fn pulled(&self, come: &Come) -> Counts {
-        let mut numbers: BTreeSet<i64> = match come {
-            Come::Any => self.pulls.keys().copied().collect(),
-            Come::These(numbers) => numbers.clone(),
-        };
+    /// Every pull request listed.
+    fn numbers(&self) -> BTreeSet<i64> {
+        self.pulls.keys().copied().collect()
+    }
+
+    /// `numbers`, and the pull requests they stand on.
+    fn standing(&self, mut numbers: BTreeSet<i64>) -> BTreeSet<i64> {
         let mut next: Vec<i64> = numbers.iter().copied().collect();
         while let Some(n) = next.pop() {
             let on = self.pulls.get(&n).and_then(|p| p.on);
             next.extend(on.filter(|on| numbers.insert(*on)));
         }
+        numbers
+    }
+
+    /// The waits listed under `numbers`, added up.
+    fn pulled(&self, numbers: &BTreeSet<i64>) -> Counts {
         let mut out = Counts::new();
         for pull in numbers.iter().filter_map(|n| self.pulls.get(n)) {
             for (at, n) in &pull.holds {
@@ -1541,19 +1555,34 @@ impl List {
 
     /// What each place may hold beside its count, by the part that goes by pull request: the waits
     /// that are on the base already, since a pull request merges before its waits are moved to the
-    /// first part, and those of the pull requests that come in here.
-    fn beside(&self, base: &Counts, come: &Come) -> Counts {
-        let coming = self.pulled(come);
-        self.pulled(&Come::Any)
+    /// first part, and those of the pull requests that come in here. One that is on the base, or
+    /// that came with one that is, has its waits there and brings them no second time.
+    ///
+    /// `before` is the first part as it was on the base. A wait it listed is that part's, also where
+    /// the entry is lowered here.
+    fn beside(&self, before: &Counts, base: &Base, come: &Come) -> Counts {
+        let come = match come {
+            Come::Any => self.numbers(),
+            Come::These(numbers) => self.standing(numbers.clone()),
+        };
+        let coming = self.pulled(&(&come - &self.standing(base.merged.clone())));
+        self.pulled(&self.numbers())
             .into_iter()
             .map(|(at, listed)| {
                 let of = |counts: &Counts| counts.get(&at).copied().unwrap_or(0);
-                let there = (of(base) - of(&self.allowed)).max(0);
+                let first = of(before).max(of(&self.allowed));
+                let there = (of(&base.waits) - first).max(0);
                 let n = listed.min(there + of(&coming));
                 (at, n)
             })
             .collect()
     }
+}
+
+/// What a change starts from: how many waits each place held, and the pull requests merged by then.
+struct Base {
+    waits: Counts,
+    merged: BTreeSet<i64>,
 }
 
 fn counted(found: &[Wait]) -> Counts {
@@ -1638,7 +1667,7 @@ fn grown(before: &List, now: &List, beside: &Counts) -> Vec<String> {
     }
     // A wait moved to the first part leaves the other.
     let all = |list: &List| {
-        let mut all = list.pulled(&Come::Any);
+        let mut all = list.pulled(&list.numbers());
         for (at, n) in &list.allowed {
             *all.entry(at.clone()).or_default() += n;
         }
@@ -1669,6 +1698,18 @@ struct Change {
     repo: PathBuf,
     base: String,
     come: Come,
+    renamed: OnceCell<BTreeMap<String, String>>,
+}
+
+/// The pull requests merged in `range`, by the first line of each merge. A merge's first parent is
+/// what it was merged into, so no commit of a pull request is read here, and no commit that is not a
+/// merge is taken for one.
+fn merged(repo: &Path, range: &str) -> BTreeSet<i64> {
+    let args = ["log", "--first-parent", "--merges", "--format=%s", range];
+    regex(r"(?m)^Merge pull request #(\d+) from ")
+        .captures_iter(&git(repo, &args).unwrap())
+        .map(|m| m[1].parse().unwrap())
+        .collect()
 }
 
 /// The change in `repo` that `event` is about, by its name and what GitHub says of it, or on a
@@ -1685,6 +1726,7 @@ fn change(repo: &Path, event: Option<(&str, serde_json::Value)>) -> Change {
         repo: repo.into(),
         base,
         come,
+        renamed: OnceCell::new(),
     };
     let Some((name, event)) = event else {
         let base = git(repo, &["merge-base", "HEAD", "origin/main"])
@@ -1697,21 +1739,14 @@ fn change(repo: &Path, event: Option<(&str, serde_json::Value)>) -> Change {
         let number = event["number"].as_i64().expect("the event has a number");
         return of(commit("HEAD^1").unwrap(), Come::These([number].into()));
     }
-    // The queue and a push bring in several at once, each by the merge that names it. A merge's
-    // first parent is what it was merged into, so no commit of a pull request is read here.
+    // The queue and a push bring in several at once, each by the merge that names it.
     let base = match name {
         "merge_group" => event["merge_group"]["base_sha"].as_str(),
         "push" => event["before"].as_str(),
         _ => panic!("no rule says what {name} is compared with"),
     };
     let base = commit(base.expect("the event says where it started")).unwrap();
-    let range = format!("{base}..HEAD");
-    let merges = git(repo, &["log", "--first-parent", "--format=%s", &range]).unwrap();
-    let merged = regex(r"(?m)^Merge pull request #(\d+) from ");
-    let come = merged
-        .captures_iter(&merges)
-        .map(|m| m[1].parse().unwrap())
-        .collect();
+    let come = merged(repo, &format!("{base}..HEAD"));
     of(base, Come::These(come))
 }
 
@@ -1727,32 +1762,52 @@ fn this_change() -> Change {
 }
 
 impl Change {
-    /// What each file of the base is called now, where git says that it was renamed.
-    fn renamed(&self) -> BTreeMap<String, String> {
-        let args = ["diff", "--find-renames", "--diff-filter=R", "--name-status"];
-        let said = git(&self.repo, &[&args[..], &["-z", &self.base]].concat()).unwrap();
-        // `R<how alike>`, the old path and the new one, each ended by a NUL.
-        let words: Vec<&str> = said.split('\0').collect();
-        words
-            .as_chunks::<3>()
-            .0
-            .iter()
-            .map(|[_, old, new]| (old.to_string(), new.to_string()))
-            .collect()
+    /// What each file of the base is called now, where git says that it was renamed. Asked once.
+    fn renamed(&self) -> &BTreeMap<String, String> {
+        self.renamed.get_or_init(|| {
+            // Without `--break-rewrites` a file renamed onto another reads as that one changed.
+            let args = [
+                "diff",
+                "--find-renames",
+                "--break-rewrites",
+                "--diff-filter=R",
+                "--name-status",
+                "-z",
+                &self.base,
+            ];
+            // `R<how alike>`, the old path and the new one, each ended by a NUL.
+            let said = git(&self.repo, &args).unwrap();
+            let words: Vec<&str> = said.split('\0').collect();
+            words
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .map(|[_, old, new]| (old.to_string(), new.to_string()))
+                .collect()
+        })
     }
 
-    /// `counts` of the base, with its files named as they are now.
+    /// `counts` of the base, with its files named as they are now. One that another was renamed
+    /// onto is gone, and its count with it.
     fn as_now(&self, counts: Counts) -> Counts {
         let renamed = self.renamed();
+        let taken: BTreeSet<&String> = renamed.values().collect();
         counts
             .into_iter()
-            .map(|((file, place), n)| ((renamed.get(&file).cloned().unwrap_or(file), place), n))
+            .filter_map(|((file, place), n)| match renamed.get(&file) {
+                Some(new) => Some(((new.clone(), place), n)),
+                None if taken.contains(&file) => None,
+                None => Some(((file, place), n)),
+            })
             .collect()
     }
 
-    /// How many waits each place held on the base.
-    fn base_waits(&self) -> Counts {
-        self.as_now(counted(&waits(&files_at(&self.repo, &self.base), "")))
+    /// What the change starts from.
+    fn before(&self) -> Base {
+        Base {
+            waits: self.as_now(counted(&waits(&files_at(&self.repo, &self.base), ""))),
+            merged: merged(&self.repo, &self.base),
+        }
     }
 
     /// The list as it was on the base, or none where the base had no list. A git that cannot say
@@ -1786,7 +1841,8 @@ impl Change {
         let mut bad = unread(&files);
         let first = differences(&found, &list, &Counts::new());
         if !first.is_empty() {
-            let beside = list.beside(&self.base_waits(), &self.come);
+            let before = self.list_before().unwrap_or_default().allowed;
+            let beside = list.beside(&before, &self.before(), &self.come);
             bad.extend(differences(&found, &list, &beside));
         }
         bad
@@ -1801,7 +1857,7 @@ impl Change {
         if grown(&before, &now, &Counts::new()).is_empty() {
             return Vec::new();
         }
-        let beside = before.beside(&self.base_waits(), &self.come);
+        let beside = before.beside(&before.allowed, &self.before(), &self.come);
         grown(&before, &now, &beside)
     }
 }
@@ -2403,6 +2459,16 @@ fn the_part_by_pull_request_only_shrinks() {
         pull(7, 1, "event = \"e\""),
         pull(7, 1, "").replace("pull.7", "pull.seven"),
         "[pull.7]\n".into(),
+        pull(7, -1, ""),
+        pull(0, 1, ""),
+        pull(-7, 1, ""),
+        pull(7, 1, "on = 0"),
+        pull(7, 1, "").replace("pull.7", "pull.07"),
+        "[pull]\n7 = 1\n".into(),
+        // Broken beside what would stand without it.
+        "[pull.7]\non = 8\nin = 1\n".into(),
+        format!("[pull.7]\non = 8\n[pull.7.in]\n\"{RS}\" = 1\n"),
+        format!("[pull.7]\non = 8\n[pull.7.in.\"{RS}\"]\n"),
         "[[pull]]\nin = 1\n".into(),
     ] {
         assert!(list(&bad).is_err(), "{bad}");
@@ -2555,6 +2621,27 @@ fn a_merged_pull_requests_waits_are_on_main_before_the_list_changes() {
         s.merge(8, |s| s.write(RS, &naps(n)));
         assert_eq!(s.pull_request(8).is_empty(), fine, "{n}");
     }
+    // Nor where a third has room of its own in the same place.
+    for (n, fine) in [(2, true), (3, false)] {
+        let parts = [pull(7, 1, ""), pull(8, 1, "on = 7"), pull(9, 1, "")];
+        let s = Scratch::new(&parts.concat());
+        s.merge(7, |s| s.write(RS, &naps(1)));
+        s.merge(8, |s| s.write(RS, &naps(n)));
+        assert_eq!(s.pull_request(8).is_empty(), fine, "{n}");
+    }
+    // One that came with the merged one, which stood on it, is on main too.
+    for (n, fine) in [(3, true), (4, false)] {
+        let parts = [
+            pull(7, 1, ""),
+            pull(8, 1, "on = 7"),
+            pull(9, 1, ""),
+            pull(10, 1, "on = 8"),
+        ];
+        let s = Scratch::new(&parts.concat());
+        s.merge(8, |s| s.write(RS, &naps(2)));
+        s.merge(10, |s| s.write(RS, &naps(n)));
+        assert_eq!(s.pull_request(10).is_empty(), fine, "{n}");
+    }
     // The next pull request moves them to the first part, with none of its own among them.
     let s = merged();
     s.merge(9, |s| s.write(LIST, &entry("fix", 1, "")));
@@ -2565,11 +2652,37 @@ fn a_merged_pull_requests_waits_are_on_main_before_the_list_changes() {
         s.write(RS, &naps(2));
     });
     assert!(!s.pull_request(9).is_empty());
+    // Nor does the move leave another's room for one more.
+    let s = Scratch::new(&format!("{}{}", pull(7, 1, ""), pull(8, 1, "")));
+    s.merge(7, |s| s.write(RS, &naps(1)));
+    s.merge(9, |s| {
+        s.write(LIST, &format!("{}{}", entry("fix", 1, ""), pull(8, 1, "")));
+        s.write(RS, &naps(2));
+    });
+    assert_eq!(s.pull_request(9).len(), 1);
     // Once taken out they do not come back.
     let s = merged();
     s.merge(9, |s| s.write(RS, &naps(0)));
     s.merge(10, |s| s.write(RS, &naps(1)));
     assert_eq!(s.pull_request(10).len(), 1);
+}
+
+#[test]
+fn a_commit_that_is_no_merge_brings_in_no_pull_request() {
+    let s = Scratch::new(&pull(7, 1, ""));
+    let base = s.head();
+    s.write(RS, &naps(1));
+    s.commit("Merge pull request #7 from a/b");
+    assert_eq!(s.push(&base).len(), 1);
+}
+
+#[test]
+fn an_entry_lowered_with_its_wait_left_borrows_no_pull_requests_room() {
+    let s = Scratch::new(&format!("{}{}", entry("fix", 1, ""), pull(8, 1, "")));
+    s.write(RS, &naps(1));
+    s.commit("two");
+    s.merge(9, |s| s.write(LIST, &pull(8, 1, "")));
+    assert_eq!(s.pull_request(9).len(), 1);
 }
 
 #[test]
@@ -2615,13 +2728,80 @@ fn a_renamed_file_keeps_its_waits_and_another_gets_none() {
 }
 
 #[test]
+fn a_renamed_file_keeps_a_pull_requests_waits() {
+    let other = "crates/a/tests/it/b.rs";
+    let text = format!("{}{}", naps(1), "// a line that stays\n".repeat(20));
+    let listed = pull(7, 1, "");
+    for (list, fine) in [
+        (listed.replace(RS, other), true),
+        // Left behind under the old path.
+        (listed.clone(), false),
+    ] {
+        let s = Scratch::new(&listed);
+        s.merge(7, |s| s.write(RS, &text));
+        s.merge(7, |s| {
+            s.git(&["mv", RS, other]);
+            s.write(LIST, &list);
+        });
+        let bad = s.pull_request(7);
+        assert_eq!(bad.is_empty(), fine, "{list}: {bad:?}");
+    }
+    // Left behind by another, before the pull request that lists it has come.
+    for (list, fine) in [(listed.replace(RS, other), true), (listed.clone(), false)] {
+        let s = Scratch::new(&listed);
+        s.write(RS, &text.replace(&naps(1), &naps(0)));
+        s.commit("two");
+        s.merge(9, |s| {
+            s.git(&["mv", RS, other]);
+            s.write(LIST, &list);
+        });
+        let bad = s.pull_request(9);
+        assert_eq!(bad.is_empty(), fine, "{list}: {bad:?}");
+    }
+}
+
+#[test]
+fn a_file_renamed_onto_another_takes_none_of_its_waits() {
+    let other = "crates/a/tests/it/b.rs";
+    let text = |n: usize, line: &str| format!("{}{}", naps(n), line.repeat(40));
+    let (stays, goes) = ("// a line that stays\n", "let gone = with(its, file);\n");
+    let of = |path: &str, n: i64| entry("fix", n, "").replace(RS, path);
+    // How many waits the renamed file held, the one it replaces, and the renamed one after.
+    for (had, replaced, now, fine) in [(1, 3, 1, true), (1, 3, 3, false), (3, 1, 3, true)] {
+        let s = Scratch::new(&format!("{}{}", of(RS, had), of(other, replaced)));
+        s.write(RS, &text(had as usize, stays));
+        s.write(other, &text(replaced as usize, goes));
+        s.commit("two");
+        s.merge(9, |s| {
+            s.git(&["mv", "-f", RS, other]);
+            s.write(other, &text(now as usize, stays));
+            s.write(LIST, &of(other, now));
+        });
+        let bad = s.pull_request(9);
+        assert_eq!(bad.is_empty(), fine, "{had}, {replaced}, {now}: {bad:?}");
+    }
+    // A file that is still there keeps its waits, though all else in it moved to a new one.
+    let s = Scratch::new(&of(RS, 1));
+    s.write(RS, &text(1, stays));
+    s.commit("two");
+    s.merge(9, |s| {
+        s.write(other, &text(0, stays));
+        s.write(RS, &text(1, goes));
+    });
+    assert_eq!(s.pull_request(9), FINE);
+}
+
+#[test]
 fn a_git_that_cannot_say_is_not_a_base_without_a_list() {
     let s = Scratch::new("");
     let at = |base: String| Change {
         repo: s.0.path().into(),
         base,
         come: Come::Any,
+        renamed: OnceCell::new(),
     };
+    let why = git(s.0.path(), &["show", "nope"]).unwrap_err();
+    assert!(why.contains("git show nope"), "{why}");
     assert!(at(s.head()).list_before().is_some());
     s.git(&["rm", "-q", LIST]);
     s.commit("no list");
@@ -2770,6 +2950,8 @@ fn a_part_the_program_is_built_with_too_is_no_test() {
         "any(test, not(unix))",
         "not(any(test, unix))",
         "not(feature = \"testing\")",
+        "any(\n    test,\n    unix,\n)",
+        "any()",
     ] {
         assert_eq!(of(asked), 0, "{asked}");
     }
@@ -2777,6 +2959,8 @@ fn a_part_the_program_is_built_with_too_is_no_test() {
         "test",
         "all(unix, test)",
         "any(test, feature = \"testing\")",
+        "any(\n    test,\n    feature = \"testing\",\n)",
+        "all(\n    any(test, feature = \"testing\",),\n    unix,\n)",
         "all(any(unix, windows), any(test, feature = \"count-syncs\"))",
     ] {
         assert_eq!(of(asked), 1, "{asked}");
