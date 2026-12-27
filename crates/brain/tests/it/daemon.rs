@@ -4,9 +4,9 @@
 //! watches any.
 
 use std::fs;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::path::PathBuf;
-use std::process::{Child, Stdio};
+use std::process::{Child, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -170,13 +170,9 @@ impl Daemon {
                     .then(|| ms.parse().unwrap())
             })
         };
-        // Polled closer than `until` does: a test releases the daemon on this line while the report
-        // is still on its way to the loop.
-        until_stalled(
-            Duration::from_millis(5),
+        until(
             &format!("report of {name}"),
             || held().is_some(),
-            || "not watched",
             || self.stderr(),
         );
         held().unwrap()
@@ -623,6 +619,38 @@ fn a_second_daemon_waits_for_the_first() {
     wait_for_notes(&h, &second, 1);
 }
 
+/// `a_second_daemon_waits_for_the_first`, with the first's shared memory still mapped when the
+/// second takes over, as Windows can leave it for a moment after a kill.
+#[test]
+fn a_second_daemon_takes_over_while_the_firsts_shared_memory_is_mapped() {
+    let h = Home::new();
+    h.init();
+    let mut first = Daemon::start(&h);
+    first.wait_for_passes(1);
+    let second = Daemon::start(&h);
+    until(
+        "the wait line",
+        || second.stderr().contains("waiting for another brain writer"),
+        || second.stderr(),
+    );
+    let mapped = [h.store_db(), h.index_db()].map(|db| {
+        let mut name = db.into_os_string();
+        name.push("-shm");
+        let file = fs::File::options()
+            .read(true)
+            .write(true)
+            .open(&name)
+            .unwrap();
+        // SAFETY: the bytes are never read or written through the mapping.
+        unsafe { memmap2::MmapMut::map_mut(&file) }.unwrap()
+    });
+    first.kill();
+    second.wait_for_passes(1);
+    h.put("a.md", &note_with_id(1, "after the hand-over"));
+    wait_for_notes(&h, &second, 1);
+    drop(mapped);
+}
+
 #[test]
 fn a_killed_daemon_leaves_no_lock_behind() {
     let h = Home::new();
@@ -760,9 +788,6 @@ fn a_save_during_a_routine_pass_is_no_deaf_watch() {
             ("BRAIN_TEST_ROUTINE_GATE", gate.to_str().unwrap()),
             ("BRAIN_TEST_BACKSTOP_MS", "500"),
             ("BRAIN_TEST_SAY_REPORTS", "1"),
-            // The report is said, then reaches the loop 100 ms later: inside the wait it gives a
-            // queued report before judging the watch, and after a pass released when it was said.
-            ("BRAIN_TEST_LATE_REPORT_MS", "100"),
         ],
     );
     d.wait_for_passes(1);
@@ -770,7 +795,7 @@ fn a_save_during_a_routine_pass_is_no_deaf_watch() {
     let waiting = gate.with_extension("waiting");
     until("the held routine pass", || waiting.exists(), || d.stderr());
     h.put("a.md", &note_with_id(1, "a note about pelicans"));
-    // Released once the report is in, so the pass that finds the note has it to judge by,
+    // Released once the report is queued, so the pass that finds the note has it to judge by,
     // however long the system took to deliver it.
     d.wait_for_report("a.md");
     fs::remove_file(&waiting).unwrap();
@@ -2314,15 +2339,205 @@ fn a_pass_that_cannot_tell_the_folder_is_the_vault_is_said_by_status_once() {
         || d.stderr().contains("looks like your vault moved"),
         || d.stderr(),
     );
+    // What status says on stderr names a mark it could not write.
+    let out = h.brain().arg("status").output().unwrap();
+    let (said, told) = (
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    assert!(out.status.success(), "{told}");
+    assert_eq!(
+        said.matches("looks like your vault moved").count(),
+        1,
+        "{said}\n{told}"
+    );
+    // Two retries later, each failing the same way, it is not said again.
+    std::thread::sleep(Duration::from_secs(14));
+    let again = h.run(&["status"]);
+    assert!(
+        !again.contains("looks like your vault moved"),
+        "{again}\nthe first status said on stderr: {told}"
+    );
+}
+
+/// The daemon's first turn makes the day's copy of the store straight after the pass that failed,
+/// holding the store's write throughout, and here it is held there while `status` marks the doubt
+/// it printed. A session start made meanwhile gives up its own mark after its short wait. Status
+/// waits, so the next one does not say the doubt again.
+#[test]
+fn a_doubt_status_marks_while_the_daemon_copies_the_store_is_not_said_again() {
+    let (h, root) = movable();
+    h.run(&["index"]);
+    unmarked_copy_named_by_the_config(&h, &root);
+    let copying = h.user.path().join("copy-gate");
+    fs::write(&copying, "").unwrap();
+    let d = Daemon::start_with(&h, &[("BRAIN_TEST_COPY_GATE", copying.to_str().unwrap())]);
+    let copy_held = copying.with_extension("waiting");
+    // The line is said before the copy, but a thread of the harness reads it off the pipe.
+    until(
+        "the copy after the failed pass",
+        || copy_held.exists() && d.stderr().contains("looks like your vault moved"),
+        || d.stderr(),
+    );
+    // The copy holds the store's write: another writer is refused at once.
+    let other = rusqlite::Connection::open(h.store_db()).unwrap();
+    other.busy_timeout(Duration::ZERO).unwrap();
+    let refused = other
+        .execute_batch("BEGIN IMMEDIATE")
+        .expect_err("the daemon is held at the copy with no write held");
+    assert_eq!(
+        refused.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::DatabaseBusy),
+        "{refused}"
+    );
+    drop(other);
+    let (status, mark_held) = status_held_at_mark(&h, &[]);
+    // A session start gives up its mark of the same notice once its short wait is over. It runs
+    // before status marks, so however long it takes is not part of status's wait.
+    let session = doubt_session_start(&h, &root);
+    assert!(session.contains("looks like your vault moved"), "{session}");
+    fs::remove_file(&mark_held).unwrap();
+    // Status now marks while the copy still holds the store, for longer than a session start's
+    // 100 ms and far less than status's own wait.
+    let probe = rusqlite::Connection::open(h.store_db()).unwrap();
+    probe.busy_timeout(Duration::from_millis(300)).unwrap();
+    let still = probe
+        .execute_batch("BEGIN IMMEDIATE")
+        .expect_err("the copy let go of the store");
+    assert_eq!(
+        still.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::DatabaseBusy),
+        "{still}"
+    );
+    drop(probe);
+    fs::remove_file(&copy_held).unwrap();
+    let (exit, said, told) = ended(status);
+    assert!(exit.success(), "{told}");
+    assert!(said.contains("looks like your vault moved"), "{said}");
+    let again = h.run(&["status"]);
+    assert!(
+        !again.contains("looks like your vault moved"),
+        "{again}\nthe first status said on stderr: {told}"
+    );
+    // The mark the session start gave up was not written, and status's is not the session's.
+    let next = doubt_session_start(&h, &root);
+    assert!(next.contains("looks like your vault moved"), "{next}");
+}
+
+/// A store another writer holds past the wait of the first mark leaves every notice status
+/// printed to be said again, and status waits once, not once for each. Status's wait is cut to
+/// 300 ms here, so the test does not sit out the five seconds it waits for real.
+#[test]
+fn status_gives_up_its_marks_at_the_first_one_the_store_refuses() {
+    let (h, _) = movable();
+    h.run(&["index"]);
+    let store = brain_index::store::Store::open(&h.home.path().join("data")).unwrap();
+    store
+        .raise(brain_index::store::MOVED, "your vault moved to the copy")
+        .unwrap();
+    store
+        .raise(
+            brain_index::store::DOUBT,
+            "the copy looks like your vault moved",
+        )
+        .unwrap();
+    drop(store);
+    let (status, mark_held) = status_held_at_mark(&h, &[("BRAIN_TEST_STATUS_WAIT_MS", "300")]);
+    let held = rusqlite::Connection::open(h.store_db()).unwrap();
+    held.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let marking_from = Instant::now();
+    fs::remove_file(&mark_held).unwrap();
+    let (exit, said, told) = ended(status);
+    let marked_in = marking_from.elapsed();
+    held.execute_batch("COMMIT").unwrap();
+    assert!(exit.success(), "{told}");
+    // Well under the five seconds it waits for real, and one wait, not one for each notice.
+    assert!(marked_in < Duration::from_secs(3), "{marked_in:?}");
+    assert!(said.contains("your vault moved to the copy"), "{said}");
+    assert!(said.contains("looks like your vault moved"), "{said}");
+    let refused = told.lines().filter(|l| l.contains("database is locked"));
+    assert_eq!(refused.count(), 1, "{told}");
+    let again = h.run(&["status"]);
+    assert!(again.contains("your vault moved to the copy"), "{again}");
+    assert!(again.contains("looks like your vault moved"), "{again}");
+}
+
+/// A pass that fails the same way again is held while it reads the folder, and `status` is run
+/// twice meanwhile: the first marks the notice said, so the second does not say it.
+#[test]
+fn a_doubt_said_by_status_while_a_pass_reads_the_folder_is_not_said_again() {
+    let (h, root) = movable();
+    h.run(&["index"]);
+    unmarked_copy_named_by_the_config(&h, &root);
+    let gate = h.user.path().join("overlap-gate");
+    let d = Daemon::start_with(&h, &[("BRAIN_TEST_OVERLAP_GATE", gate.to_str().unwrap())]);
+    until(
+        "the failed pass",
+        || d.stderr().contains("looks like your vault moved"),
+        || d.stderr(),
+    );
+    fs::write(&gate, "").unwrap();
+    let waiting = gate.with_extension("waiting");
+    until(
+        "the retry held reading the folder",
+        || waiting.exists(),
+        || d.stderr(),
+    );
     let said = h.run(&["status"]);
     assert_eq!(
         said.matches("looks like your vault moved").count(),
         1,
         "{said}"
     );
-    // Two retries later, each failing the same way, it is not said again.
-    std::thread::sleep(Duration::from_secs(14));
-    assert!(!h.run(&["status"]).contains("looks like your vault moved"));
+    let again = h.run(&["status"]);
+    fs::remove_file(&waiting).unwrap();
+    assert!(!again.contains("looks like your vault moved"), "{again}");
+}
+
+/// `brain status`, held before it marks what it printed until the file returned is removed. It is
+/// at that mark when this returns.
+fn status_held_at_mark(h: &Home, env: &[(&str, &str)]) -> (Reaped, PathBuf) {
+    let marking = h.user.path().join("mark-gate");
+    fs::write(&marking, "").unwrap();
+    let mut status = h
+        .command()
+        .arg("status")
+        .env("BRAIN_TEST_STATUS_MARK_GATE", &marking)
+        .envs(env.iter().copied())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map(Reaped)
+        .unwrap();
+    let waiting = marking.with_extension("waiting");
+    let started = Instant::now();
+    while !waiting.exists() {
+        if status.try_wait().unwrap().is_some() {
+            panic!("status ended before its mark: {:?}", ended(status));
+        }
+        if started.elapsed() >= LIMIT {
+            let _ = status.kill();
+            panic!("status never reached its mark: {:?}", ended(status));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    (status, waiting)
+}
+
+/// How `child` ended, with what it printed to stdout and to stderr.
+fn ended(mut child: Reaped) -> (ExitStatus, String, String) {
+    // Both pipes at once: a child that fills one while the other is read never ends.
+    let stderr = child.stderr.take().unwrap();
+    let told = std::thread::spawn(move || lossy(stderr));
+    let said = lossy(child.stdout.take().unwrap());
+    (child.wait().unwrap(), said, told.join().unwrap())
+}
+
+/// All of `pipe`, whatever bytes a path in it holds.
+fn lossy(mut pipe: impl Read) -> String {
+    let mut bytes = Vec::new();
+    pipe.read_to_end(&mut bytes).unwrap();
+    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 /// What a session is given at its start, with its folder at `cwd`.
