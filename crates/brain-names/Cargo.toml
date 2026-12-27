@@ -1,0 +1,23 @@
+[package]
+name = "brain-names"
+description = "Which lines of a text name an entry of a list, however the name is spelled."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+brain-platform = { path = "../brain-platform" }
+regex.workspace = true
+unicode-normalization = "0.1"
+
+[dev-dependencies]
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
