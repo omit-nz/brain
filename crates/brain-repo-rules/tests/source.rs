@@ -4,6 +4,8 @@
 
 #[path = "source/screen_read.rs"]
 mod screen_read;
+#[path = "source/waits.rs"]
+mod waits;
 
 use std::fs;
 use std::path::{Path, PathBuf};

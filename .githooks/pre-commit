@@ -1,5 +1,5 @@
 #!/bin/sh
-# Format, lint and dash check, as CI runs them.
+# Format, lint, dash and wait checks, as CI runs them.
 # Turn it on once in a clone, and its worktrees share it: git config core.hooksPath .githooks
 set -eu
 
@@ -11,3 +11,4 @@ if git diff --cached --name-only | grep -qE "$built"; then
   cargo fmt --all --check
   cargo clippy --workspace --all-targets --locked -- -D warnings
 fi
+sh "$here/../scripts/no-waits.sh"
