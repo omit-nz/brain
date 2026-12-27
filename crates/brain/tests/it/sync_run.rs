@@ -395,3 +395,42 @@ fn another_vault_at_the_old_path_of_a_shared_one_sends_nothing() {
     thread::sleep(Duration::from_secs(5));
     assert_eq!(j.arrived(), before, "{}", d.stderr());
 }
+
+#[test]
+fn the_next_vaults_threads_start_only_once_the_old_ones_have_ended() {
+    let j = joined(&[("team/a.md", "a note\n")]);
+    j.seen.hold.store(true, Ordering::SeqCst);
+    let d = j.start(&[]);
+    until(
+        "the held upload",
+        || j.seen.holding.load(Ordering::SeqCst) && j.count(|s| &s.sockets) == 1,
+        || d.stderr(),
+    );
+    let next = tempfile::tempdir().unwrap();
+    j.h.init_at(next.path());
+    let over = "starting over on it";
+    until(
+        "the next vault",
+        || d.stderr().contains(over),
+        || d.stderr(),
+    );
+    fs::write(next.path().join("later.md"), "later\n").unwrap();
+    until(
+        "a pass of the next vault",
+        || {
+            let said = d.stderr();
+            said.split_once(over)
+                .is_some_and(|(_, after)| after.contains("\npass "))
+        },
+        || d.stderr(),
+    );
+    // Longer than a service that ends waits for a pass of its threads.
+    thread::sleep(Duration::from_secs(4));
+    assert_eq!(j.count(|s| &s.sockets), 1, "{}", d.stderr());
+    j.seen.hold.store(false, Ordering::SeqCst);
+    until(
+        "the next vault's socket",
+        || j.count(|s| &s.sockets) == 2,
+        || d.stderr(),
+    );
+}
