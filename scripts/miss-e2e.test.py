@@ -61,7 +61,7 @@ def run(source, cases):
             [sys.executable, str(SCRIPT), "--cases", str(held), "--query", "q", "--source",
              given, "--vault", str(vault), "--data", str(data),
              "--binary", str(brain)],
-            capture_output=True, text=True, timeout=120,
+            capture_output=True, text=True,
             env={**{k: v for k, v in os.environ.items() if not k.startswith(("BRAIN", "ORT_"))},
                  "ORT_DYLIB_PATH": "runtime"})
         kept = (vault / "notes/a.md").read_text() == "words\n" and \
@@ -94,7 +94,7 @@ code, said, _ = run("notes/a.md", old + old)
 check("a refused cases file fails the script", code != 0 and "id used twice" in said, said)
 done = subprocess.run([sys.executable, str(SCRIPT), "--cases", "c", "--query", "q", "--source", "s",
                        "--binary", "none", "--data", "none"],  # a default vault must not reach a build
-                      capture_output=True, text=True, timeout=120)
+                      capture_output=True, text=True)
 check("no vault is assumed", done.returncode == 2 and "--vault" in done.stderr, done.stderr)
 
 sys.exit(1 if failed else 0)

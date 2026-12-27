@@ -174,7 +174,7 @@ def run(cases, last, candidate, index=INDEXED, runtime=True, args=None, due=({},
             [sys.executable, str(SCRIPT), str(root / "cases.jsonl"), *given,
              "--candidate", bins[1], "--vault", str(root / "vault"), "--data", str(data),
              *extra_args],
-            capture_output=True, text=True, timeout=120,
+            capture_output=True, text=True,
             env={k: v for k, v in os.environ.items() if not k.startswith(("BRAIN", "ORT_"))})
         kept = (root / "vault/secret-note.md").read_text() == "words\n" and \
             [(data / name).read_bytes() for name in names] == installed
@@ -529,7 +529,7 @@ check("the gate reads as many due rows as the tool lists",
       f"const DUE_SHOWN: usize = {gate.DUE_SHOWN};" in rust)
 
 done = subprocess.run([sys.executable, str(SCRIPT), "cases", "--candidate", "c", "--last", "l"],
-                      capture_output=True, text=True, timeout=120)
+                      capture_output=True, text=True)
 check("no vault is assumed", done.returncode == 2 and "--vault" in done.stderr, done.stderr)
 
 sys.exit(1 if Check.failed else 0)

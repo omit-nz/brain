@@ -230,16 +230,14 @@ fn a_resend_of_the_release_being_built_is_building() {
         &[("france.md", "# Other\n\nSomething else.\n")],
         3100,
     );
-    entered.store(false, std::sync::atomic::Ordering::SeqCst);
-    hold.store(true, std::sync::atomic::Ordering::SeqCst);
+    while entered.try_recv().is_ok() {}
+    hold.set(true);
     std::thread::scope(|scope| {
         let taking = scope.spawn(|| service.take(second.clone(), at(3000)));
-        while !entered.load(std::sync::atomic::Ordering::SeqCst) {
-            std::thread::yield_now();
-        }
+        entered.recv().unwrap();
         let again = service.take(second.clone(), at(3010)).unwrap_err();
         let another = service.take(other, at(3110)).unwrap_err();
-        hold.store(false, std::sync::atomic::Ordering::SeqCst);
+        hold.set(false);
         assert!(matches!(again, TakeError::Busy { same: true }));
         assert!(matches!(another, TakeError::Busy { same: false }));
         assert_eq!(taking.join().unwrap().unwrap(), Taken::Switched(2));
@@ -355,25 +353,21 @@ fn finishing_while_a_release_is_taken_builds_nothing_more() {
     let first = release(&[("france.md", OLD)]);
     service.take(first.release().clone(), at(2000)).unwrap();
     let second = follow(&first, &[("france.md", NEW)], 3000);
-    entered.store(false, Ordering::SeqCst);
-    hold.store(true, Ordering::SeqCst);
+    while entered.try_recv().is_ok() {}
+    hold.set(true);
     let service = &service;
     std::thread::scope(|scope| {
         let second = &second;
         let taking = scope.spawn(move || service.take(second.clone(), at(3000)));
-        while !entered.load(Ordering::SeqCst) {
-            std::thread::yield_now();
-        }
+        entered.recv().unwrap();
         let (told, heard) = std::sync::mpsc::channel();
         let finishing = scope.spawn(move || {
             let done = service.finish(at(3010));
             told.send(()).unwrap();
             done
         });
-        let finished = heard
-            .recv_timeout(std::time::Duration::from_secs(2))
-            .is_ok();
-        hold.store(false, Ordering::SeqCst);
+        let finished = heard.recv().is_ok();
+        hold.set(false);
         assert!(finished, "finish waited on a build of its own");
         assert_eq!(finishing.join().unwrap().unwrap(), None);
         assert_eq!(taking.join().unwrap().unwrap(), Taken::Switched(2));
@@ -388,13 +382,11 @@ fn a_resend_while_the_release_is_being_switched_is_never_refused_as_old() {
     let first = release(&[("france.md", OLD)]);
     service.take(first.release().clone(), at(2000)).unwrap();
     let second = follow(&first, &[("france.md", NEW)], 3000);
-    entered.store(false, Ordering::SeqCst);
-    hold.store(true, Ordering::SeqCst);
+    while entered.try_recv().is_ok() {}
+    hold.set(true);
     std::thread::scope(|scope| {
         let taking = scope.spawn(|| service.take(second.clone(), at(3000)));
-        while !entered.load(Ordering::SeqCst) {
-            std::thread::yield_now();
-        }
+        entered.recv().unwrap();
         // The manifest of the release being built is kept before it is served.
         let kept = check(second.clone(), &key().verifying_key(), SERVICE).unwrap();
         fs::write(
@@ -405,7 +397,7 @@ fn a_resend_while_the_release_is_being_switched_is_never_refused_as_old() {
         )
         .unwrap();
         let again = service.take(second.clone(), at(3010)).unwrap_err();
-        hold.store(false, Ordering::SeqCst);
+        hold.set(false);
         assert!(matches!(again, TakeError::Busy { same: true }), "{again:?}");
         taking.join().unwrap().unwrap();
     });
@@ -474,17 +466,15 @@ fn the_served_release_sent_again_is_current_while_another_builds() {
     let first = release(&[("france.md", OLD)]);
     service.take(first.release().clone(), at(2000)).unwrap();
     let second = follow(&first, &[("france.md", NEW)], 3000);
-    entered.store(false, Ordering::SeqCst);
-    hold.store(true, Ordering::SeqCst);
+    while entered.try_recv().is_ok() {}
+    hold.set(true);
     let service = &service;
     std::thread::scope(|scope| {
         let second = &second;
         let taking = scope.spawn(move || service.take(second.clone(), at(3000)));
-        while !entered.load(Ordering::SeqCst) {
-            std::thread::yield_now();
-        }
+        entered.recv().unwrap();
         let again = service.take(first.release().clone(), at(3010));
-        hold.store(false, Ordering::SeqCst);
+        hold.set(false);
         assert_eq!(again.unwrap(), Taken::Current);
         taking.join().unwrap().unwrap();
     });
@@ -503,16 +493,14 @@ fn a_resend_of_the_release_finish_is_building_is_building() {
         serde_json::to_vec(&second).unwrap(),
     )
     .unwrap();
-    entered.store(false, Ordering::SeqCst);
-    hold.store(true, Ordering::SeqCst);
+    while entered.try_recv().is_ok() {}
+    hold.set(true);
     let service = &service;
     std::thread::scope(|scope| {
         let finishing = scope.spawn(move || service.finish(at(3000)));
-        while !entered.load(Ordering::SeqCst) {
-            std::thread::yield_now();
-        }
+        entered.recv().unwrap();
         let again = service.take(second.clone(), at(3010));
-        hold.store(false, Ordering::SeqCst);
+        hold.set(false);
         assert!(
             matches!(again, Err(TakeError::Busy { same: true })),
             "{again:?}"

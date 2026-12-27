@@ -2,8 +2,7 @@
 //! what carries a request. A thread holds each as a trait object, so each stays one and keeps its
 //! signatures. What a fake of each does is tested where the fakes are written (`testing`).
 
-use std::sync::atomic::Ordering;
-use std::sync::mpsc::{self, TryRecvError};
+use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -35,23 +34,19 @@ fn a_socket_can_be_closed_from_a_thread_that_does_not_hold_it_in_next() {
 #[test]
 fn a_close_ends_a_next_that_is_blocked() {
     let pushes = FakePushes::default();
-    let (ended, ends) = mpsc::channel();
+    // `None` once `next` is about to wait, then what it returns.
+    let (says, hears) = mpsc::channel();
+    let waiting = says.clone();
+    *pushes.in_window.lock().unwrap() = Some(Box::new(move |_| {
+        let _ = waiting.send(None);
+    }));
     let socket = &pushes;
     thread::scope(|scope| {
-        scope.spawn(move || ended.send(socket.next().map(|_| ())).unwrap());
-        while pushes.blocked.load(Ordering::SeqCst) == 0 {
-            assert_eq!(
-                ends.try_recv(),
-                Err(TryRecvError::Empty),
-                "next ended unblocked"
-            );
-            thread::yield_now();
-        }
+        scope.spawn(move || says.send(Some(socket.next().map(|_| ()))).unwrap());
+        assert_eq!(hears.recv(), Ok(None), "next ended unblocked");
+        // The queue's lock is held until `next` waits, so `close` cannot come before it does.
         pushes.close();
-        let end = ends.recv_timeout(Duration::from_secs(10));
-        // A close that did not wake the thread must fail here, not leave the scope waiting on it.
-        pushes.push(Err(Offline));
-        assert_eq!(end, Ok(Err(Offline)));
+        assert_eq!(hears.recv(), Ok(Some(Err(Offline))));
     });
 }
 
@@ -78,10 +73,8 @@ fn a_close_that_lands_between_the_check_and_the_wait_still_ends_next() {
             started.recv().unwrap();
             socket.close();
         });
-        let end = ends.recv_timeout(Duration::from_secs(10));
-        // A close that was lost must fail here, not leave the scope waiting on `next`.
-        pushes.push(Err(Offline));
-        assert_eq!(end, Ok(Err(Offline)));
+        // A close that was lost hangs here.
+        assert_eq!(ends.recv(), Ok(Err(Offline)));
     });
 }
 

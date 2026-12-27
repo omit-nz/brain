@@ -40,7 +40,7 @@ def scratch_env(user):
 
 def replay(user, *args):
     done = subprocess.run([sys.executable, "-I", str(SCRIPT), "--binary", BINARY, *args],
-                          env=scratch_env(user), capture_output=True, text=True, timeout=600)
+                          env=scratch_env(user), capture_output=True, text=True)
     return done.returncode, done.stdout + done.stderr
 
 
@@ -203,7 +203,7 @@ with tempfile.TemporaryDirectory() as tmp:
         tool.chmod(0o755)
     env = {**scratch_env(user), "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}"}
     done = subprocess.run([sys.executable, "-I", str(SCRIPT)], env=env, capture_output=True,
-                          text=True, timeout=600)
+                          text=True)
     check("without --binary it runs the brain cargo built",
           done.returncode == 0 and ran.exists(), done.stdout + done.stderr)
 

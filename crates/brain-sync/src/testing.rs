@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 use std::io;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex};
 use std::time::Duration;
 
@@ -36,8 +36,6 @@ impl Transport for FakeTransport {
 pub struct FakePushes {
     pub proved: Mutex<Vec<Prove>>,
     pub queue: Mutex<Vec<Result<ServerMsg, Offline>>>,
-    /// How many threads are blocked in `next`, so a test closes only once one is.
-    pub blocked: AtomicUsize,
     /// Run by `next` after it has found the queue empty and not closed and before it waits, so a
     /// test can land a `close` in the one place a lost wake could happen. It runs with the queue
     /// lock held, so it must not call `close` or `push` itself: it starts another thread that
@@ -80,9 +78,7 @@ impl Pushes for FakePushes {
             if let Some(window) = self.in_window.lock().expect("lock").as_ref() {
                 window(self);
             }
-            self.blocked.fetch_add(1, Ordering::SeqCst);
             queue = self.arrived.wait(queue).expect("lock");
-            self.blocked.fetch_sub(1, Ordering::SeqCst);
         }
     }
 

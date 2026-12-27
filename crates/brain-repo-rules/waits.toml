@@ -236,33 +236,12 @@ nothing_is_logged_as_said_while_the_trace_is_still_being_written = 1
 a_purge_waits_for_a_writer = 1
 
 [[fix]]
-file = "crates/brain-serve/tests/it/main.rs"
+file = "crates/brain-sync/tests/it/traits.rs"
 count = 1
 event = "the flag being set, by a condvar, a barrier or a channel"
-reason = "The thread spins on a flag that another thread of the same test sets."
+reason = "The hook gives a closer 200 ms to get past the queue's lock. Nothing says that a thread is blocked on a mutex."
 [fix.in]
-embed_batch = 1
-
-[[fix]]
-file = "crates/brain-serve/tests/it/switch.rs"
-count = 6
-event = "the flag being set, by a condvar, a barrier or a channel"
-reason = "The thread spins on a flag that another thread of the same test sets."
-[fix.in]
-a_resend_of_the_release_being_built_is_building = 1
-finishing_while_a_release_is_taken_builds_nothing_more = 2
-a_resend_while_the_release_is_being_switched_is_never_refused_as_old = 1
-the_served_release_sent_again_is_current_while_another_builds = 1
-a_resend_of_the_release_finish_is_building_is_building = 1
-
-[[fix]]
-file = "crates/brain-sync/tests/it/traits.rs"
-count = 4
-event = "the flag being set, by a condvar, a barrier or a channel"
-reason = "The thread spins on a flag that another thread of the same test sets."
-[fix.in]
-a_close_ends_a_next_that_is_blocked = 2
-a_close_that_lands_between_the_check_and_the_wait_still_ends_next = 2
+a_close_that_lands_between_the_check_and_the_wait_still_ends_next = 1
 
 [[fix]]
 file = "crates/brain/src/asks.rs"
@@ -422,23 +401,6 @@ reason = "The pause makes a second write land on a later file time or name. The 
 a_pass_writes_the_mark_once_and_never_again = 1
 
 [[fix]]
-file = "crates/brain/tests/it/room.rs"
-count = 2
-event = "the exit of the program it runs"
-reason = "The number only bounds a hang. The wait itself is for the exit, so the bound belongs to the runner."
-[fix.in]
-a_new_nobody_drains_holds_up_no_watch_and_no_new_for_ever = 1
-a_post_and_its_replacement_new_together_are_marked_as_read_marks_them = 1
-
-[[fix]]
-file = "crates/brain/tests/it/room.rs"
-count = 1
-event = "the line, file or state brain writes when it gets there"
-reason = "The loop looks again and again for what another brain process has done. Its output is a pipe the test could block on."
-[fix.in]
-room_post_stdin_stops_reading_at_the_cap = 1
-
-[[fix]]
 file = "crates/brain/tests/it/room_watch.rs"
 count = 2
 event = "the end of the work in which the wrong thing would have happened"
@@ -586,46 +548,11 @@ checkRefusesANonTerminalAndKeepsNoAudio = 1
 enterDoesNotCutACheckShort = 1
 
 [[fix]]
-file = "scripts/clearing-rollback-check.test.py"
-count = 3
-event = "the exit of the program it runs"
-reason = "The number only bounds a hang. The wait itself is for the exit, so the bound belongs to the runner."
-[fix.in]
-run = 1
-top = 2
-
-[[fix]]
-file = "scripts/eval-search.test.py"
-count = 2
-event = "the exit of the program it runs"
-reason = "The number only bounds a hang. The wait itself is for the exit, so the bound belongs to the runner."
-[fix.in]
-run = 1
-top = 1
-
-[[fix]]
-file = "scripts/hide-link-spam.test.py"
-count = 1
-event = "the exit of the program it runs"
-reason = "The number only bounds a hang. The wait itself is for the exit, so the bound belongs to the runner."
-[fix.in]
-__init__ = 1
-
-[[fix]]
 file = "scripts/install.test.ps1"
 count = 1
 event = "the clock reaching the time the code under test reads"
 reason = "The code under test keeps a delay or a deadline of its own, and the test lets the real clock run past it. It needs a clock passed in."
 [fix.in]
-top = 1
-
-[[fix]]
-file = "scripts/miss-e2e.test.py"
-count = 2
-event = "the exit of the program it runs"
-reason = "The number only bounds a hang. The wait itself is for the exit, so the bound belongs to the runner."
-[fix.in]
-run = 1
 top = 1
 
 [[fix]]
@@ -660,12 +587,3 @@ event = "the clock reaching the time the code under test reads"
 reason = "The code under test keeps a delay or a deadline of its own, and the test lets the real clock run past it. It needs a clock passed in."
 [fix.in]
 large_run = 1
-
-[[fix]]
-file = "scripts/slips-replay.test.py"
-count = 2
-event = "the exit of the program it runs"
-reason = "The number only bounds a hang. The wait itself is for the exit, so the bound belongs to the runner."
-[fix.in]
-replay = 1
-top = 1

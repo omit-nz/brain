@@ -53,7 +53,7 @@ def run(ledger, files, archive=(), locked=None, data_at="data", vault_at="vault"
             # A read that leaves the encoding to the machine fails here, whatever the machine.
             [sys.executable, "-I", "-X", "warn_default_encoding", "-W", "error::EncodingWarning",
              str(SCRIPT), "--data", str(root / data_at), "--config", str(root / "config.toml")],
-            capture_output=True, text=True, encoding="utf-8", timeout=60)
+            capture_output=True, text=True, encoding="utf-8")
         if locked:
             (vault / locked).chmod(0o700)
         same = before == {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
@@ -147,7 +147,7 @@ older = subprocess.run(
     [sys.executable, "-I", "-c",
      "import runpy, sys; sys.modules['tomllib'] = None; runpy.run_path(sys.argv[1], run_name='__main__')",
      str(SCRIPT)],
-    capture_output=True, text=True, timeout=60)
+    capture_output=True, text=True)
 check("a python without tomllib is told which it needs",
       older.returncode != 0 and "3.11" in older.stderr and "Traceback" not in older.stderr,
       older.stdout + older.stderr)
@@ -162,7 +162,7 @@ with tempfile.TemporaryDirectory() as tmp:
     (root / "import-ledger.json").write_text("not json")
     done = subprocess.run(
         [sys.executable, "-I", str(SCRIPT), "--data", str(root), "--config", str(root / "config.toml")],
-        capture_output=True, text=True, timeout=60)
+        capture_output=True, text=True)
     check("a ledger that cannot be read is never called safe",
           done.returncode != 0 and "safe" not in done.stdout, done.stdout + done.stderr)
 

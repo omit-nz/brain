@@ -106,7 +106,7 @@ class Run:
             else:
                 command = [sys.executable, "-I", str(SCRIPT)]
             done = subprocess.run(
-                command, capture_output=True, text=True, timeout=120,
+                command, capture_output=True, text=True,
                 env={"PATH": f"{state}/bin{os.pathsep}{os.environ['PATH']}", "STATE": tmp,
                      "SCRIPTS": str(HERE), "RUNNER_TEMP": tmp, "BRANCH": "main",
                      "GITHUB_EVENT_PATH": f"{tmp}/event.json", "GITHUB_REPOSITORY": "ana/brain",

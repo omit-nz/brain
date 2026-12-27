@@ -396,7 +396,6 @@ fn a_new_nobody_drains_holds_up_no_watch_and_no_new_for_ever() {
             .args(["--now", T, "room"])
             .args(args)
             .args(["--as", "manager"])
-            .timeout(std::time::Duration::from_secs(20))
             .output()
             .unwrap()
     };
@@ -1597,17 +1596,7 @@ fn room_post_stdin_stops_reading_at_the_cap() {
     stdin
         .write_all(&vec![b'a'; brain_note::MAX_NOTE_BYTES as usize + 1])
         .unwrap();
-    let started = std::time::Instant::now();
-    let status = loop {
-        if let Some(s) = child.try_wait().unwrap() {
-            break s;
-        }
-        if started.elapsed().as_secs() >= 30 {
-            let _ = child.kill();
-            panic!("it kept reading past the cap");
-        }
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    };
+    let status = child.wait().unwrap();
     drop(stdin);
     assert_eq!(status.code(), Some(1));
     assert!(files(&h.vault.path().join("rooms")).is_empty());
@@ -1910,7 +1899,6 @@ fn a_post_and_its_replacement_new_together_are_marked_as_read_marks_them() {
     let watch = h
         .brain()
         .args(["--now", T1, "room", "watch", "--once", "--as", "eli"])
-        .timeout(std::time::Duration::from_secs(20))
         .output()
         .unwrap();
     assert!(watch.status.success(), "{watch:?}");
