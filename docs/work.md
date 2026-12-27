@@ -1,6 +1,6 @@
 # Work
 
-From the next release `brain work` keeps what is owed, who owns it, what it waits on and when it
+From 0.14.0 `brain work` keeps what is owed, who owns it, what it waits on and when it
 moved. It lives in `work.db` in brain's data folder, made by `brain index` or a daemon's start. An
 earlier release never opens that file, so going back to one leaves the work as it is. A later change
 to the graph moves the file on, and a brain from before that change cannot open it: it says the file
