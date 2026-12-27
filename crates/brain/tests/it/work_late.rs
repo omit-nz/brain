@@ -8,8 +8,9 @@ use super::daemon::{Daemon, until};
 use super::work_cmd::{change, db, home, step, waiting_on_decision};
 use super::work_wake::vault_id;
 
-/// Before the date every step here has, 2026-11-30, and after it.
+/// Before the date every step here has, 2026-11-30, less than a day before it, and after it.
 const BEFORE: &str = "2026-11-26T08:01:00Z";
+const NEAR: &str = "2026-11-29T09:00:00Z";
 const AFTER: &str = "2026-12-01T08:00:00Z";
 const EVERY: (&str, &str) = ("BRAIN_TEST_SCHEDULED_EVERY_MS", "100");
 const UTC: (&str, &str) = ("TZ", "UTC");
@@ -98,6 +99,50 @@ fn a_node_past_its_date_is_told_once_and_names_no_words_of_it() {
     for secret in ["print the menu", "the bakery menu", "the menu is printed"] {
         assert!(!one[0].contains(secret), "{}", one[0]);
     }
+}
+
+#[test]
+fn a_node_due_within_a_day_is_told_of_ahead_and_again_once_late() {
+    let h = home();
+    let node = step(&h, "print the menu", "sam");
+    name(&h, "late_room = \"late\"\n");
+    let ahead = format!("work:{node} (owner sam) is due at 2026-11-30 08:00 +00:00.");
+    {
+        let d = daemon(&h, NEAR);
+        until(
+            "the notice ahead",
+            || !about(&told(&h), &node).is_empty(),
+            || d.stderr(),
+        );
+        witness(&h, &d);
+    }
+    let posts = told(&h);
+    let one = about(&posts, &node);
+    assert_eq!(one.len(), 1, "{posts:?}");
+    assert!(one[0].contains(&ahead), "{}", one[0]);
+    for secret in ["print the menu", "the bakery menu", "the menu is printed"] {
+        assert!(!one[0].contains(secret), "{}", one[0]);
+    }
+    let d = daemon(&h, AFTER);
+    let passed =
+        format!("work:{node} (owner sam) is past its target date, 2026-11-30 08:00 +00:00.");
+    until(
+        "the late post",
+        || told(&h).iter().any(|p| p.contains(&passed)),
+        || d.stderr(),
+    );
+    witness(&h, &d);
+    assert_eq!(about(&told(&h), &node).len(), 2);
+}
+
+#[test]
+fn with_no_room_named_nothing_is_posted_ahead_of_a_date() {
+    let h = home();
+    step(&h, "print the menu", "sam");
+    let d = daemon(&h, NEAR);
+    witness(&h, &d);
+    assert_eq!(rows(&h), (0, 0));
+    assert_eq!(told(&h), Vec::<String>::new());
 }
 
 #[test]

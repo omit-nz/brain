@@ -2,11 +2,13 @@
 
 use std::fs;
 use std::path::Path;
+use std::time::Duration;
 
+use brain_index::db::{self, Durability, Newer};
 use brain_index::records::Writer;
-use brain_index::store::Restored;
+use brain_index::store::{Kept, Restored};
 use brain_work::verbs::{self, Claim};
-use brain_work::{FILE, Work, copy_today, set_aside};
+use brain_work::{FILE, MIGRATIONS, Work, copy_today, set_aside};
 use jiff::Timestamp;
 use jiff::civil::{Date, date};
 use tempfile::TempDir;
@@ -145,4 +147,41 @@ fn no_graph_is_no_copy() {
     let data = TempDir::new().unwrap();
     assert!(!copy_today(data.path(), DAY).unwrap());
     assert!(!data.path().join("work-copies").exists());
+}
+
+/// Going back to 0.14.x, as `docs/work.md` tells it, with the six steps that release has standing
+/// for it: a copy made since the step for notices ahead stops the restore, and one made before it
+/// comes back.
+#[test]
+fn going_back_takes_a_copy_made_before_the_step_for_notices_ahead() {
+    let released = Kept {
+        file: FILE,
+        copies: "work-copies",
+        migrations: &MIGRATIONS[..6],
+    };
+    let data = TempDir::new().unwrap();
+    let path = data.path().join(FILE);
+    let old = db::open(&path, released.migrations, Durability::Full).unwrap();
+    old.execute_batch("INSERT INTO work_nodes(id, title, created_at) VALUES ('n', 'before', 1)")
+        .unwrap();
+    let open = || db::open_current(&path, released.migrations, Duration::from_secs(5));
+    assert!(released.copy_today(data.path(), DAY, open).unwrap());
+    drop(old);
+
+    Work::make_in(data.path(), at()).unwrap();
+    add(data.path(), "after");
+    assert!(copy_today(data.path(), DAY.tomorrow().unwrap()).unwrap());
+
+    lose(data.path());
+    let stopped = released.restore(data.path(), |_, _| Ok(())).unwrap_err();
+    assert!(stopped.downcast_ref::<Newer>().is_some(), "{stopped:#}");
+
+    fs::remove_file(data.path().join("work-copies/2.2026-12-25.db")).unwrap();
+    let back = released.restore(data.path(), |_, _| Ok(())).unwrap();
+    assert!(matches!(back, Restored::FromCopy(DAY)), "{back:?}");
+    let conn = db::open_current(&path, released.migrations, Duration::from_secs(5)).unwrap();
+    let title: String = conn
+        .query_row("SELECT title FROM work_nodes", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(title, "before");
 }

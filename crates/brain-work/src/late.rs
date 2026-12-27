@@ -1,7 +1,8 @@
-//! Open nodes past a date of their own, told in the one room the person names: each node once for
-//! each date. With a [`Ring`], the owner's room is told first, and the named one only if the date
-//! still stands [`RING_MS`] later. Each post is the caller's to make. The caller asks first whether
-//! an owed one was made (`owed`), then looks, then posts what of each is `still` so.
+//! Open nodes past a date of their own, or within [`SOON_MS`] of one, told in the one room the
+//! person names: each node once ahead of each date and once after it. With a [`Ring`], the owner's
+//! room is told first, and the named one only if a date passed still stands [`RING_MS`] later, or a
+//! notice ahead is still not made then. Each post is the caller's to make. The caller asks first
+//! whether an owed one was made (`owed`), then looks, then posts what of each is `still` so.
 
 use std::collections::BTreeMap;
 
@@ -25,6 +26,9 @@ pub struct Owed {
 /// How long an owner has before the named room is told.
 pub const RING_MS: i64 = 3_600_000;
 
+/// How long before a date a node is told of as coming to it.
+const SOON_MS: i64 = 86_400_000;
+
 /// The rooms owners are told in first.
 pub struct Ring<'a> {
     /// A room name with `{owner}` in it.
@@ -42,27 +46,42 @@ impl Ring<'_> {
     }
 }
 
-/// An open node and one date it has passed. It holds no title and no other words of the node.
+/// Where each date told of is kept: passed ones, then those still to come.
+pub(crate) const TABLES: [&str; 2] = ["work_late", "work_soon"];
+
+/// The two as one, each row saying which it came from.
+const TOLD: &str = "(SELECT node, date, post, 0 AS soon FROM work_late
+                     UNION ALL
+                     SELECT node, date, post, 1 FROM work_soon)";
+
+/// An open node and one date it has passed or is soon to. It holds no title and no other words of
+/// the node.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LateNode {
     pub node: String,
     /// Empty when it has none.
     pub owner: String,
     pub date: i64,
+    /// Whether `date` is still to come.
+    pub soon: bool,
     /// Whether `date` is its target date, and whether it is its due date. It can be both.
     pub is_target: bool,
     pub is_due: bool,
 }
 
-/// Each date an open node has passed by `?1`.
-const PASSED: &str = "SELECT n.id AS node, n.owner, d.date,
-                             d.date IS n.target_date AS is_target, d.date IS n.due AS is_due
-                        FROM (SELECT id, target_date AS date FROM work_nodes
-                               WHERE state NOT IN ('done', 'dropped') AND target_date < ?1
-                              UNION
-                              SELECT id, due FROM work_nodes
-                               WHERE state NOT IN ('done', 'dropped') AND due < ?1) d
-                        JOIN work_nodes n ON n.id = d.id";
+/// Each date an open node has passed by `?1`, or is within [`SOON_MS`] of.
+fn dates() -> String {
+    format!(
+        "SELECT n.id AS node, n.owner, d.date, d.date >= ?1 AS soon,
+                d.date IS n.target_date AS is_target, d.date IS n.due AS is_due
+           FROM (SELECT id, target_date AS date FROM work_nodes
+                  WHERE state NOT IN ('done', 'dropped') AND target_date <= ?1 + {SOON_MS}
+                 UNION
+                 SELECT id, due FROM work_nodes
+                  WHERE state NOT IN ('done', 'dropped') AND due <= ?1 + {SOON_MS}) d
+           JOIN work_nodes n ON n.id = d.id"
+    )
+}
 
 fn late_node(r: &Row) -> rusqlite::Result<LateNode> {
     let owner: String = r.get("owner")?;
@@ -70,17 +89,20 @@ fn late_node(r: &Row) -> rusqlite::Result<LateNode> {
         node: r.get("node")?,
         owner: owner.trim().to_string(),
         date: r.get("date")?,
+        soon: r.get("soon")?,
         is_target: r.get("is_target")?,
         is_due: r.get("is_due")?,
     })
 }
 
-/// The dates passed by `now_ms` that no post tells of, longest past first.
+/// The dates passed or soon at `now_ms` that no post tells of as such, earliest first.
 fn untold(conn: &Connection, now_ms: i64) -> rusqlite::Result<Vec<LateNode>> {
     conn.prepare(&format!(
-        "SELECT * FROM ({PASSED}) p
-          WHERE NOT EXISTS (SELECT 1 FROM work_late t WHERE t.node = p.node AND t.date = p.date)
-          ORDER BY date, node"
+        "SELECT * FROM ({}) p
+          WHERE NOT EXISTS (SELECT 1 FROM {TOLD} t
+                             WHERE t.node = p.node AND t.date = p.date AND t.soon = p.soon)
+          ORDER BY date, node",
+        dates()
     ))?
     .query_map([now_ms], late_node)?
     .collect()
@@ -89,8 +111,10 @@ fn untold(conn: &Connection, now_ms: i64) -> rusqlite::Result<Vec<LateNode>> {
 /// What the post `id` tells of that is still so at `now_ms`.
 fn told_by(conn: &Connection, id: &str, now_ms: i64) -> rusqlite::Result<Vec<LateNode>> {
     conn.prepare(&format!(
-        "SELECT p.* FROM ({PASSED}) p JOIN work_late t ON t.node = p.node AND t.date = p.date
-          WHERE t.post = ?2 ORDER BY p.date, p.node"
+        "SELECT p.* FROM ({}) p
+           JOIN {TOLD} t ON t.node = p.node AND t.date = p.date AND t.soon = p.soon
+          WHERE t.post = ?2 ORDER BY p.date, p.node",
+        dates()
     ))?
     .query_map(params![now_ms, id], late_node)?
     .collect()
@@ -131,9 +155,9 @@ fn owed_to_named(
         ))?
         .query_map([vault], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
         .collect::<rusqlite::Result<Vec<(String, String, bool)>>>()?;
-    let mut owners = conn.prepare(
-        "SELECT n.owner FROM work_late t JOIN work_nodes n ON n.id = t.node WHERE t.post = ?1",
-    )?;
+    let mut owners = conn.prepare(&format!(
+        "SELECT n.owner FROM {TOLD} t JOIN work_nodes n ON n.id = t.node WHERE t.post = ?1"
+    ))?;
     let mut over = Vec::new();
     for (id, at, rung) in posts {
         let theirs = rung
@@ -150,7 +174,8 @@ fn owed_to_named(
 }
 
 /// The dates an owner was told [`RING_MS`] ago, or has been owed that long and never told, in a
-/// room that is not the named `room`, and that are passed still.
+/// room that is not the named `room`, and that are passed still. A date still to come is among them
+/// only when never told: a node open before its date is as it should be.
 fn unheeded(
     conn: &Connection,
     vault: &str,
@@ -158,25 +183,27 @@ fn unheeded(
     now_ms: i64,
 ) -> rusqlite::Result<Vec<LateNode>> {
     conn.prepare(&format!(
-        "SELECT p.* FROM ({PASSED}) p
-           JOIN work_late t ON t.node = p.node AND t.date = p.date
+        "SELECT p.* FROM ({}) p
+           JOIN {TOLD} t ON t.node = p.node AND t.date = p.date AND t.soon = p.soon
            JOIN work_late_posts l ON l.id = t.post
            JOIN meta m ON m.key = '{RUNG}' || l.id
           WHERE l.vault = ?2 AND l.room <> ?3 AND coalesce(l.posted_at, l.at) <= ?1 - {RING_MS}
-          ORDER BY p.date, p.node"
+            AND (NOT p.soon OR l.posted_at IS NULL)
+          ORDER BY p.date, p.node",
+        dates()
     ))?
     .query_map(params![now_ms, vault, room], late_node)?
     .collect()
 }
 
-/// Writes down the posts owed for the dates passed by `now_ms`: one in each owner's room `ring`
-/// gives for those none tells of, and one in `room` for the rest of them and for those an owner's
-/// room did not clear. What is owed in another room of this vault, named before, is told in this
-/// one; what is owed in another vault waits for it. What is owed in this room keeps its post, id and
-/// time, until the room has a date more: it is then told in the new post with the rest, but for the
-/// posts `unsure` names, which may be made already. An owner's post moves here when the room is no
-/// longer theirs, `unsure` or not. Gives each node left out for a listed name, with why. It takes no
-/// write lock when there is nothing to write.
+/// Writes down the posts owed for the dates passed or soon at `now_ms`: one in each owner's room
+/// `ring` gives for those none tells of, and one in `room` for the rest of them and for those an
+/// owner's room did not clear. What is owed in another room of this vault, named before, is told in
+/// this one; what is owed in another vault waits for it. What is owed in this room keeps its post,
+/// id and time, until the room has a date more: it is then told in the new post with the rest, but
+/// for the posts `unsure` names, which may be made already. An owner's post moves here when the
+/// room is no longer theirs, `unsure` or not. Gives each node left out for a listed name, with why.
+/// It takes no write lock when there is nothing to write.
 pub fn look(
     work: &mut Work,
     room: &str,
@@ -222,12 +249,13 @@ pub fn look(
     let mut folded = owed_to_named(&tx, vault, &rings)?;
     folded.retain(|(id, at)| at != room || !unsure.contains(id));
     // Each room's post, with the dates it is to tell of.
-    let mut posts: BTreeMap<String, Vec<(String, i64)>> = BTreeMap::new();
+    let mut posts: BTreeMap<String, Vec<(String, i64, bool)>> = BTreeMap::new();
     for node in new {
         let at = rings(&node.owner).unwrap_or_else(|| room.to_string());
-        posts.entry(at).or_default().push((node.node, node.date));
+        let told = (node.node, node.date, node.soon);
+        posts.entry(at).or_default().push(told);
     }
-    // What an owed post carries over is asked what a new date is: late still, its owner not listed.
+    // What an owed post carries over is asked what a new date is: so still, its owner not listed.
     let carried = |from: &[(String, String)]| -> rusqlite::Result<_> {
         let mut all = Vec::new();
         for (id, _) in from {
@@ -248,7 +276,7 @@ pub fn look(
         folded.extend(own);
     }
     if !named.is_empty() {
-        let dates = named.into_iter().map(|n| (n.node, n.date));
+        let dates = named.into_iter().map(|n| (n.node, n.date, n.soon));
         posts.entry(room.to_string()).or_default().extend(dates);
     }
     for (at, dates) in posts {
@@ -263,20 +291,23 @@ pub fn look(
                 [format!("{RUNG}{post}")],
             )?;
         }
-        for (node, date) in dates {
+        for (node, date, soon) in dates {
+            let table = TABLES[usize::from(soon)];
             tx.execute(
-                "INSERT INTO work_late(node, date, post) VALUES (?1, ?2, ?3)
-                 ON CONFLICT(node, date) DO UPDATE SET post = excluded.post",
+                &format!(
+                    "INSERT INTO {table}(node, date, post) VALUES (?1, ?2, ?3)
+                     ON CONFLICT(node, date) DO UPDATE SET post = excluded.post"
+                ),
                 params![node, date, post],
             )?;
         }
     }
     // A post whose every date has moved to another tells of nothing.
     let emptied = tx
-        .prepare(
+        .prepare(&format!(
             "SELECT id FROM work_late_posts
-              WHERE posted_at IS NULL AND id NOT IN (SELECT post FROM work_late)",
-        )?
+              WHERE posted_at IS NULL AND id NOT IN (SELECT post FROM {TOLD})"
+        ))?
         .query_map([], |r| r.get(0))?
         .collect::<rusqlite::Result<Vec<String>>>()?;
     for id in folded.into_iter().map(|(id, _)| id).chain(emptied) {
@@ -286,9 +317,11 @@ pub fn look(
     Ok(refused)
 }
 
-/// Lets the owed post `id` go, and with it the dates it still holds, to be told if late again.
+/// Lets the owed post `id` go, and with it the dates it still holds, to be told if so again.
 fn forget(conn: &Connection, id: &str) -> rusqlite::Result<()> {
-    conn.execute("DELETE FROM work_late WHERE post = ?1", [id])?;
+    for table in TABLES {
+        conn.execute(&format!("DELETE FROM {table} WHERE post = ?1"), [id])?;
+    }
     conn.execute("DELETE FROM work_late_posts WHERE id = ?1", [id])?;
     conn.execute("DELETE FROM meta WHERE key = ?1", [format!("{RUNG}{id}")])?;
     Ok(())
@@ -307,11 +340,11 @@ fn tellable(
 }
 
 /// Whether [`still`] would give the owed post `id` anything. It changes nothing.
-pub fn any_late(work: &Work, id: &str, now_ms: i64) -> rusqlite::Result<bool> {
+pub fn any_still(work: &Work, id: &str, now_ms: i64) -> rusqlite::Result<bool> {
     Ok(!tellable(&work.conn, work.names.as_ref(), id, now_ms)?.is_empty())
 }
 
-/// What the owed post `id` tells of, longest past first. What is no longer so, or has an owner
+/// What the owed post `id` tells of, earliest date first. What is no longer so, or has an owner
 /// listed since, is let go before this is given, so the post says all it is kept as telling; with
 /// nothing left, the post goes too. Ask just before each post.
 pub fn still(work: &mut Work, id: &str, now_ms: i64) -> anyhow::Result<Vec<LateNode>> {
@@ -319,11 +352,16 @@ pub fn still(work: &mut Work, id: &str, now_ms: i64) -> anyhow::Result<Vec<LateN
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let nodes = tellable(&tx, names.as_ref(), id, now_ms)?;
     let kept = serde_json::to_string(&nodes.iter().map(|n| (&n.node, n.date)).collect::<Vec<_>>())?;
-    tx.execute(
-        "DELETE FROM work_late WHERE post = ?1
-            AND (node, date) NOT IN (SELECT value ->> 0, value ->> 1 FROM json_each(?2))",
-        [id, &kept],
-    )?;
+    // A post tells of a date as passed or as to come, never both, so node and date name its row.
+    for table in TABLES {
+        tx.execute(
+            &format!(
+                "DELETE FROM {table} WHERE post = ?1
+                    AND (node, date) NOT IN (SELECT value ->> 0, value ->> 1 FROM json_each(?2))"
+            ),
+            [id, &kept],
+        )?;
+    }
     if nodes.is_empty() {
         forget(&tx, id)?;
     }

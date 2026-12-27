@@ -284,6 +284,74 @@ fn a_lock_with_no_date_says_what_it_waits_for_on_one_line() {
 }
 
 #[test]
+fn refresh_can_park_a_node_and_change_only_its_due_date_later() {
+    let h = home();
+    let node = add(&h, "print the menu", "sam");
+    let parked = work(
+        &h,
+        &[
+            "refresh",
+            "--version",
+            "0",
+            "--title",
+            "print the lunch menu",
+            "--owner",
+            "noor",
+            "--done-check",
+            "",
+            "--due",
+            SOON,
+            &node,
+        ],
+    );
+    assert!(parked.starts_with(&format!("{node}  version 1  batch ")));
+    let view = || brain_work::open::show(&db(&h), &node, 0).unwrap().unwrap();
+    let mut expected = view();
+    assert_eq!(expected.node.title, "print the lunch menu");
+    assert_eq!(expected.node.owner, "noor");
+    assert!(expected.done_check.is_empty());
+    assert_eq!(
+        expected.due,
+        Some(SOON.parse::<jiff::Timestamp>().unwrap().as_millisecond())
+    );
+    assert_eq!(
+        expected.target_date,
+        Some(DATE.parse::<jiff::Timestamp>().unwrap().as_millisecond())
+    );
+    let err = refused(&h, &["lock", &node, "--version", "1", "--waits-for", WAIT]);
+    assert!(err.contains("done check"), "{err}");
+
+    let past = "2026-11-01 12:30";
+    let other = wrote(&work(&h, &["add", "order paper", "--due", past]));
+    let due = brain_work::open::show(&db(&h), &other.node, 0)
+        .unwrap()
+        .unwrap()
+        .due;
+    let changed = change(&h, "refresh", &node, &["--due", past]);
+    let original_due = expected.due;
+    expected.due = due;
+    expected.node.version = 2;
+    assert_eq!(view(), expected);
+    work(&h, &["undo", &changed.batch]);
+    expected.due = original_due;
+    expected.node.version = 3;
+    assert_eq!(view(), expected);
+}
+
+#[test]
+fn refresh_requires_a_version_and_valid_fields() {
+    let h = home();
+    let node = add(&h, "print the menu", "sam");
+    let before = everything(&h);
+    let err = refused(&h, &["refresh", &node, "--owner", "noor"]);
+    assert!(err.contains("--version"), "{err}");
+    let err = refused(&h, &["refresh", &node, "--version", "0"]);
+    assert!(err.contains("--title"), "{err}");
+    refused(&h, &["refresh", &node, "--version", "0", "--due", "soon"]);
+    assert_eq!(everything(&h), before);
+}
+
+#[test]
 fn open_prints_what_the_query_returns() {
     let h = home();
     let mine = step(&h, "print the menu", "sam");
@@ -871,6 +939,10 @@ fn a_listed_name_is_refused_in_every_field_a_command_takes() {
     change(&h, "start", &node, &[]);
     list_a_client(&h);
     let named = "the zorblat-widgets job";
+    let queued = add(&h, "order paper", "sam");
+    for flag in ["--title", "--owner", "--done-check"] {
+        refused_for_the_name(&h, &["refresh", &queued, "--version", "0", flag, named]);
+    }
     refused_for_the_name(&h, &["add", named]);
     for flag in ["--owner", "--target", "--done-check"] {
         refused_for_the_name(&h, &["add", "a node", flag, named]);

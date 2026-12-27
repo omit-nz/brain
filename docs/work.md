@@ -27,6 +27,7 @@ No node needs a due date or a target date. Give one only when it was set outside
 | Command | What it does |
 | --- | --- |
 | `add <title>` | a queued node; `--tier`, `--due`, `--owner`, `--target`, `--target-date`, `--done-check` |
+| `refresh <node>` | update a queued node with one or more of `--title`, `--owner`, `--done-check` and `--due` |
 | `lock`, `release` | claim a queued node with `--waits-for "<words>"`, or give it back |
 | `start` | set a node going; refused behind an open blocker |
 | `block`, `unblock` | stop an active node on a blocker, with a time to ask again |
@@ -40,6 +41,11 @@ No node needs a due date or a target date. Give one only when it was set outside
 Every command that changes a node takes `--version <n>`, the version you read from `open` or
 `show`. If the node changed since, it is refused and shows the node as it is. Each change prints the
 node, its new version and a batch id.
+
+`brain work refresh --version 2 --due "2026-12-31 17:00" <node>` changes only the due date.
+The node keeps its id, edges, target date and any other fields you leave out. For parked work,
+`--done-check ""` clears the check. Give it a new check before claiming it. `refresh` is not in a
+release yet.
 
 ## Times
 
@@ -81,7 +87,7 @@ edge.
 ## What is late
 
 Name one room in `work.toml`, beside `config.toml` in brain's config folder, and brain says there what is
-late:
+late, and what is due within a day:
 
 ```toml
 late_room = "late"
@@ -91,10 +97,17 @@ Only that file names it: no command, post, node or tool does. With no file, noth
 
 A node that is neither done nor dropped is told of once for each date it passes, its target date or
 its due date: `work:<id> (owner sam) is past its target date, 2026-11-30 08:00 +13:00.` The post holds
-no title and no other words of the node. A date you move is told again only when the new one passes.
-All that one look finds late is one post that lists it, as is what is late already when you first
-name the room. A date is told once, or twice with owners' rooms (below): naming another room does not
-tell it again.
+no title and no other words of the node.
+
+Within 24 hours before that date, the same node is told of once for it:
+`work:<id> (owner sam) is due at 2026-11-30 08:00 +13:00.` It is still told of as late once the date
+passes. A date already past gets the late line alone, and a notice that could not be posted before its
+date passed is dropped for the late one. This notice is not in a release yet.
+
+A date you move is told of again for the new one. All that one look finds, late or due, is one post
+that lists it, as is what is so already when you first name the room. The notice ahead is told once, and
+the late line once, or twice with owners' rooms (below): naming another room does not tell either
+again.
 
 To have the owner told first, name the shape of owners' rooms too:
 
@@ -104,18 +117,37 @@ late_owner_room = "lane-{owner}"
 ```
 
 `{owner}` is the node's owner in lowercase, with dashes for spaces. A node past a date is then told
-of in that room, and in `late_room` only if it is still past that date an hour later. An owner with
-no such room, or a node with no owner, is told of in `late_room` at once, as is one whose room is a
-link or has a listed name. brain does not make the room. A post still owed to an owner's room moves to
-`late_room` when that is no longer the room of its nodes' owner. It moves whole: one post for two
-nodes, of which one is given to another owner, takes both to `late_room` at once.
+of in that room, and in `late_room` only if it is still past that date an hour later. The notice
+ahead of a date is told once, in the owner's room: a node still open before its date is not told of
+again in `late_room`, which gets the notice only if it could not be posted to the owner within the
+hour. An owner with no such room, or a node with no owner, is told of in `late_room` at once, as is
+one whose room is a link or has a listed name. brain does not make the room. A post still owed to an
+owner's room moves to `late_room` when that is no longer the room of its nodes' owner. It moves
+whole: one post for two nodes, of which one is given to another owner, takes both to `late_room` at
+once.
 
 The daemon posts within about 30 seconds, and what it could not post it says once in its log and
 tries again. A file it cannot use is said there too, and nothing is posted. A node whose owner is a
 name on your lists is left out.
 
 A `work.db` that comes back from a copy in `work-copies` does not know what was posted since that
-copy, by a wake or about a late node, so some of it can be posted a second time.
+copy, by a wake or about a node late or due, so some of it can be posted a second time.
+
+Telling of a date ahead adds a table to `work.db`. Once a brain that does it has run, brain 0.14.x
+refuses that file: it says it is newer than it knows, and `brain work` does not work there. The way
+back is a copy in `work-copies` made before the update, so what changed in the graph since that copy
+is lost. Seven newer copies replace it, and then there is no way back. To go back:
+
+1. Stop the daemon (`brain stop` on macOS, elsewhere end `brain daemon`) and install brain 0.14.x.
+2. In brain's data folder, move `work.db`, with its `-wal` and `-shm` neighbours, somewhere else.
+3. Move out of `work-copies` every copy made since the update. A copy is named `<number>.<day>.db`:
+   take out those dated the day of the update or later. brain reads the highest number left, and one
+   made since the update stops it rather than being passed over.
+4. Start the daemon. It says which day's copy it restored. With no copy left it starts an empty
+   graph.
+
+The daemon also updates brain to the newest release by itself, so it stays on 0.14.x only while no
+newer release is offered to it.
 
 ## Answers
 

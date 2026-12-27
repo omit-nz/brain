@@ -7,7 +7,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::store::{Names, Work};
-use crate::wakes;
+use crate::{late, wakes};
 
 /// The `record_kind` of a node.
 pub(crate) const KIND: &str = "work";
@@ -180,7 +180,7 @@ impl<'a> WorkApplier<'a> {
     ) -> Result<(), WriteError> {
         let id = &change.record;
         let from: &[&str] = match change.verb.as_str() {
-            "lock" => &["queued"],
+            "refresh" | "lock" => &["queued"],
             "release" => &["locked"],
             "start" => &["queued", "locked"],
             "block" => &["active"],
@@ -307,7 +307,9 @@ impl Applier for WorkApplier<'_> {
             )?;
         }
         if change.after.is_none() {
-            tx.execute("DELETE FROM work_late WHERE node = ?1", [id])?;
+            for table in late::TABLES {
+                tx.execute(&format!("DELETE FROM {table} WHERE node = ?1"), [id])?;
+            }
         }
         if let Some(BatchId(undone)) = &batch.undoes {
             tx.execute(
@@ -342,7 +344,8 @@ impl Applier for WorkApplier<'_> {
             // A held post outlives any change that leaves the node blocked, and no other.
             (Some(_), Some(body)) => tx.execute(
                 "UPDATE work_nodes
-                    SET state = ?3 ->> 'state', owner = ?3 ->> 'owner', target = ?3 ->> 'target',
+                    SET title = ?3 ->> 'title', due = ?3 ->> 'due',
+                        state = ?3 ->> 'state', owner = ?3 ->> 'owner', target = ?3 ->> 'target',
                         target_date = ?3 ->> 'target_date', done_check = ?3 ->> 'done_check',
                         waits_on = coalesce(?3 ->> 'waits_on_text', ''),
                         blocker_class = ?3 ->> 'blocker_class',

@@ -3,8 +3,9 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
-use brain_index::db::{self, Durability};
+use brain_index::db::{self, Durability, Newer};
 use brain_index::records::{BatchId, Writer};
 use brain_index::store::Updating;
 use brain_work::open::{NodeView, OpenNode, WaitsOn, open_for, show};
@@ -789,7 +790,7 @@ fn the_work_store_is_never_made_by_opening_it() {
     assert!(!data.path().join(FILE).exists());
 }
 
-const TABLES: [&str; 10] = [
+const TABLES: [&str; 11] = [
     "batches",
     "changes",
     "work_pools",
@@ -800,6 +801,7 @@ const TABLES: [&str; 10] = [
     "work_wakes",
     "work_late_posts",
     "work_late",
+    "work_soon",
 ];
 
 /// The columns of each table as `conn` holds them now, less a table no step has made yet.
@@ -1031,6 +1033,37 @@ fn words_on_a_node_not_locked_are_cleared_as_the_graph_upgrades() {
                 UNION ALL
                SELECT name FROM sqlite_master WHERE name = 'work_nodes_kept'";
     assert_eq!(strings(work.conn(), sql), [""]);
+}
+
+/// How many of `MIGRATIONS` brain 0.14.0 has.
+const RELEASED: usize = 6;
+
+/// The step for notices ahead runs on a graph in use. It only adds: every table and index 0.14.0
+/// made is as it was, what was told as passed stays so, and 0.14.0 then refuses the graph.
+#[test]
+fn the_step_for_notices_ahead_only_adds_to_a_graph_in_use() {
+    let data = TempDir::new().unwrap();
+    let path = data.path().join(FILE);
+    let conn = db::open(&path, &MIGRATIONS[..RELEASED], Durability::Full).unwrap();
+    conn.execute_batch(
+        "INSERT INTO work_nodes(id, title, created_at) VALUES ('n', 'a node', 1);
+         INSERT INTO work_late_posts VALUES ('lp', 'bakery', 'vault', 8, 9);
+         INSERT INTO work_late VALUES ('n', 12, 'lp');",
+    )
+    .unwrap();
+    let made = schema(&conn);
+    drop(conn);
+    Work::make_in(data.path(), jiff::Timestamp::UNIX_EPOCH).unwrap();
+    let work = crate::open(data.path()).unwrap();
+    let now = schema(work.conn());
+    assert!(made.iter().all(|table| now.contains(table)), "{now:?}");
+    let sql = "SELECT node || ' ' || date || ' ' || post FROM work_late";
+    assert_eq!(strings(work.conn(), sql), ["n 12 lp"]);
+    let sql = "SELECT node FROM work_soon";
+    assert_eq!(strings(work.conn(), sql), Vec::<String>::new());
+    // 0.14.0 refuses the graph now, as it does any newer one.
+    let older = db::open_current(&path, &MIGRATIONS[..RELEASED], Duration::from_secs(5));
+    assert!(older.err().unwrap().downcast_ref::<Newer>().is_some());
 }
 
 /// What a file holds, by name: the text each table and index was made with.

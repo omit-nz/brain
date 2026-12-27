@@ -40,6 +40,23 @@ pub(crate) enum Action {
         #[command(flatten)]
         claim: ClaimArgs,
     },
+    /// Update a queued node, keeping any fields you leave out.
+    #[command(group(ArgGroup::new("fields").required(true).multiple(true)
+        .args(["title", "owner", "done_check", "due"])))]
+    Refresh {
+        #[command(flatten)]
+        on: On,
+        #[arg(long)]
+        title: Option<String>,
+        #[arg(long)]
+        owner: Option<String>,
+        /// Pass an empty string to clear the check for parked work.
+        #[arg(long)]
+        done_check: Option<String>,
+        /// A hard date owed, as for add.
+        #[arg(long)]
+        due: Option<String>,
+    },
     /// One node, its edges and what it is part of.
     Show { node: String },
     /// What is neither done nor dropped, oldest moved first.
@@ -303,6 +320,25 @@ pub(crate) fn run(dirs: &Dirs, now: Timestamp, action: Action) -> anyhow::Result
             tier.as_deref(),
             date(due.as_deref(), &tz)?,
             claim.claim(&tz)?,
+        )?,
+        Action::Refresh {
+            on,
+            title,
+            owner,
+            done_check,
+            due,
+        } => verbs::refresh(
+            work,
+            writer(),
+            now_ms,
+            &on.node,
+            on.version,
+            verbs::Refresh {
+                title: title.as_deref(),
+                owner: owner.as_deref(),
+                done_check: done_check.as_deref(),
+                due: date(due.as_deref(), &tz)?,
+            },
         )?,
         Action::Lock {
             on,

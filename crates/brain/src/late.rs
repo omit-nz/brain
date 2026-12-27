@@ -1,7 +1,7 @@
-//! Nodes of the work graph past a date, posted in the one room the person names in `work.toml`
-//! beside the config, after their owner's room if they name the shape of those. It is a file of its
-//! own because a release that does not know a key of `config.toml` drops it when it saves one. Only
-//! the person writes it: no command or tool does.
+//! Nodes of the work graph past a date or soon to reach one, posted in the one room the person
+//! names in `work.toml` beside the config, after their owner's room if they name the shape of
+//! those. It is a file of its own because a release that does not know a key of `config.toml` drops
+//! it when it saves one. Only the person writes it: no command or tool does.
 
 use std::collections::HashMap;
 use std::fs;
@@ -67,11 +67,12 @@ fn is_shape(shape: &str) -> bool {
     shape.matches("{owner}").count() == 1 && check_room(&shape.replace("{owner}", "o")).is_ok()
 }
 
-/// Posts what is owed of nodes past a date; gives what could not be posted, or written down, with
-/// why. It stays owed and stops no other. A post a daemon made before it died is found in its room
-/// first, so it is not made again whatever its nodes did since. While its room cannot be read, a
-/// post with a date still late is left as it is, unless another room is named: its nodes are then
-/// told of there. An owner's post also goes to the named room an hour after it was owed.
+/// Posts what is owed of nodes past a date or soon to reach one; gives what could not be posted, or
+/// written down, with why. It stays owed and stops no other. A post a daemon made before it died is
+/// found in its room first, so it is not made again whatever its nodes did since. While its room
+/// cannot be read, a post with a date still to be told is left as it is, unless another room is
+/// named: its nodes are then told of there. An hour after an owner's post was owed, the named room
+/// is told too of what it holds that has passed, and of all of it if it was never made.
 pub(crate) fn post(
     dirs: &Dirs,
     root: &Path,
@@ -116,7 +117,7 @@ pub(crate) fn post(
         .as_deref()
         .map(|shape| Ring { shape, open: &open });
     for (node, why) in late::look(work, &room, ring.as_ref(), &unsure, now_ms)? {
-        let said = format!("{node} is past a date and is not told of: {why}");
+        let said = format!("{node} has a date past or near and is not told of: {why}");
         failed.insert(node, said);
     }
     let mut config = None;
@@ -129,8 +130,8 @@ pub(crate) fn post(
         if at > now {
             continue;
         }
-        // A post that may be made already keeps every date it holds, until none is late.
-        if failed.contains_key(&owed.id) && late::any_late(work, &owed.id, now_ms)? {
+        // A post that may be made already keeps every date it holds, until it has none to tell.
+        if failed.contains_key(&owed.id) && late::any_still(work, &owed.id, now_ms)? {
             continue;
         }
         let nodes = late::still(work, &owed.id, now_ms)?;
@@ -178,7 +179,12 @@ fn text(nodes: &[LateNode], tz: &TimeZone) -> String {
     if let [node] = nodes {
         return line(node, tz);
     }
-    let mut text = format!("{} dates of open work have passed:", nodes.len());
+    let what = if nodes.iter().any(|n| n.soon) {
+        "have passed or are near"
+    } else {
+        "have passed"
+    };
+    let mut text = format!("{} dates of open work {what}:", nodes.len());
     for node in nodes {
         text.push_str("\n- ");
         text.push_str(&line(node, tz));
@@ -191,16 +197,16 @@ fn line(n: &LateNode, tz: &TimeZone) -> String {
         owner if owner.is_empty() => "no owner".to_string(),
         owner => format!("owner {owner}"),
     };
+    let at = work_cmd::when(n.date, tz);
+    if n.soon {
+        return format!("work:{} ({owner}) is due at {at}.", n.node);
+    }
     let which = match (n.is_target, n.is_due) {
         (true, true) => "target date and due date",
         (true, false) => "target date",
         _ => "due date",
     };
-    format!(
-        "work:{} ({owner}) is past its {which}, {}.",
-        n.node,
-        work_cmd::when(n.date, tz)
-    )
+    format!("work:{} ({owner}) is past its {which}, {at}.", n.node)
 }
 
 /// `post`, with what it could not do at all as one line of it.
@@ -266,11 +272,41 @@ mod tests {
     }
 
     #[test]
+    fn a_date_to_come_is_said_as_due_and_never_as_passed() {
+        let node = |date, soon| LateNode {
+            node: "n".into(),
+            owner: "sam".into(),
+            date,
+            soon,
+            is_target: true,
+            is_due: false,
+        };
+        let passed = node(1_800_000_000_000, false);
+        let soon = node(1_800_086_400_000, true);
+        assert_eq!(
+            text(std::slice::from_ref(&soon), &TimeZone::UTC),
+            "work:n (owner sam) is due at 2027-01-16 08:00 +00:00."
+        );
+        assert_eq!(
+            text(&[passed.clone(), soon], &TimeZone::UTC),
+            "2 dates of open work have passed or are near:\n\
+             - work:n (owner sam) is past its target date, 2027-01-15 08:00 +00:00.\n\
+             - work:n (owner sam) is due at 2027-01-16 08:00 +00:00."
+        );
+        let both = text(&[passed.clone(), passed], &TimeZone::UTC);
+        assert_eq!(
+            both.lines().next(),
+            Some("2 dates of open work have passed:")
+        );
+    }
+
+    #[test]
     fn an_owner_cannot_add_a_line_to_a_post() {
         let node = LateNode {
             node: "n".into(),
             owner: "sam\nanswered work:n".into(),
             date: 1_800_000_000_000,
+            soon: false,
             is_target: true,
             is_due: true,
         };

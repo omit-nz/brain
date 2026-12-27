@@ -1,5 +1,5 @@
-//! Open nodes past a date, told once for each date in the room the person names. Every name here is
-//! made up.
+//! Open nodes past a date or soon to reach one, told once ahead of each date and once after it in
+//! the room the person names. Every name here is made up.
 
 use brain_index::records::Writer;
 use brain_work::late::{LateNode, Owed, Ring, look, owed, still};
@@ -9,8 +9,10 @@ use tempfile::TempDir;
 
 const NOW: i64 = 1_800_000_000_000;
 const DAY: i64 = 86_400_000;
-const TARGET: i64 = NOW + DAY;
-const DUE: i64 = NOW + 2 * DAY;
+/// Further apart than the day a date is told of ahead, so a look at one date is clear of the next.
+const WEEK: i64 = 7 * DAY;
+const TARGET: i64 = NOW + WEEK;
+const DUE: i64 = NOW + 2 * WEEK;
 const ROOM: &str = "late";
 
 /// A post owed, with what it tells of now.
@@ -114,7 +116,7 @@ fn each_date_a_node_passes_is_told_once() {
     let mut g = graph();
     let id = g.add("sam", Some(TARGET), Some(DUE));
     g.named();
-    assert_eq!(g.posted(ROOM, TARGET), NONE);
+    assert_eq!(g.posted(ROOM, TARGET), [[(id.clone(), TARGET)]]);
     let first = g.owed(ROOM, TARGET + 1);
     let node = &first[0].nodes[0];
     assert_eq!(node.owner, "sam");
@@ -151,7 +153,7 @@ fn nodes_that_pass_a_date_between_two_looks_are_one_post() {
     let three = g.add("noor", Some(DUE), None);
     g.named();
     let both = vec![(one, TARGET), (two, TARGET + 1)];
-    assert_eq!(g.posted(ROOM, DUE), [both]);
+    assert_eq!(g.posted(ROOM, DUE - 2 * DAY), [both]);
     assert_eq!(g.posted(ROOM, DUE + 1), [[(three, DUE)]]);
 }
 
@@ -187,7 +189,7 @@ fn a_date_that_moves_is_told_when_the_new_one_passes() {
     g.named();
     assert_eq!(g.posted(ROOM, TARGET + 1), [[(id.clone(), TARGET)]]);
     g.move_to(&id, DUE);
-    assert_eq!(g.posted(ROOM, DUE), NONE);
+    assert_eq!(g.posted(ROOM, DUE - 2 * DAY), NONE);
     assert_eq!(g.posted(ROOM, DUE + 1), [[(id.clone(), DUE)]]);
     // Back to a date it was told of.
     g.move_to(&id, TARGET);
@@ -218,7 +220,7 @@ fn what_is_no_longer_late_is_let_go_and_told_if_it_is_again() {
     let left = g.unposted(DUE);
     assert_eq!(left[0].nodes.len(), 1);
     assert_eq!(left[0].nodes[0].node, two);
-    g.move_to(&two, NOW + 9 * DAY);
+    g.move_to(&two, NOW + 9 * WEEK);
     assert_eq!(g.unposted(DUE), []);
     assert_eq!(owed(&g.work).unwrap(), []);
     verbs::undo(&mut g.work, me(), NOW, &dropped.batch).unwrap();
@@ -555,4 +557,198 @@ fn an_owners_room_that_is_now_the_named_one_is_not_told_twice() {
     let one = g.add("sam", Some(TARGET), None);
     assert_eq!(rung(&mut g, TARGET + 1), [post("lane-sam", &[&one])]);
     assert_eq!(told(&mut g, "lane-sam", Some(&RING), TARGET + 1 + HOUR), []);
+}
+
+#[test]
+fn a_date_within_a_day_is_told_of_once_ahead_of_it() {
+    let mut g = graph();
+    let id = g.add("sam", Some(TARGET), None);
+    g.named();
+    assert_eq!(g.posted(ROOM, TARGET - DAY - 1), NONE);
+    let owed = g.owed(ROOM, TARGET - DAY);
+    let node = &owed[0].nodes[0];
+    assert_eq!(
+        (node.soon, node.date, node.owner.as_str()),
+        (true, TARGET, "sam")
+    );
+    assert_eq!(g.posted(ROOM, TARGET - DAY), [[(id, TARGET)]]);
+    assert_eq!(g.posted(ROOM, TARGET - 1), NONE);
+}
+
+#[test]
+fn a_due_date_is_told_of_ahead_too() {
+    let mut g = graph();
+    let id = g.add("sam", None, Some(TARGET));
+    g.named();
+    assert_eq!(g.posted(ROOM, TARGET - DAY - 1), NONE);
+    assert_eq!(g.posted(ROOM, TARGET - DAY), [[(id, TARGET)]]);
+}
+
+#[test]
+fn a_node_told_of_ahead_can_still_be_undone() {
+    let mut g = graph();
+    let claim = Claim {
+        target_date: Some(TARGET),
+        ..Claim::default()
+    };
+    let added = verbs::add(&mut g.work, me(), NOW, "a node", None, None, claim).unwrap();
+    assert_eq!(g.posted(ROOM, TARGET - 1).len(), 1);
+    verbs::undo(&mut g.work, me(), NOW, &added.batch).unwrap();
+    assert_eq!(g.posted(ROOM, TARGET - 1), NONE);
+}
+
+#[test]
+fn a_notice_ahead_left_out_of_the_post_made_is_told_if_its_node_opens_again() {
+    let mut g = graph();
+    let one = g.add("sam", Some(TARGET), None);
+    let two = g.add("noor", Some(TARGET), None);
+    assert_eq!(g.owed(ROOM, TARGET - 3)[0].nodes.len(), 2);
+    let dropped = g.drop_it(&one);
+    assert_eq!(g.posted(ROOM, TARGET - 2), [[(two, TARGET)]]);
+    verbs::undo(&mut g.work, me(), NOW, &dropped.batch).unwrap();
+    assert_eq!(g.posted(ROOM, TARGET - 1), [[(one, TARGET)]]);
+}
+
+#[test]
+fn a_notice_never_made_is_forgotten_by_the_look_after_its_date() {
+    let mut g = graph();
+    let id = g.add("sam", Some(TARGET), None);
+    look(&mut g.work, ROOM, None, &[], TARGET - 1).unwrap();
+    assert_eq!(g.posted(ROOM, TARGET + 1), [[(id, TARGET)]]);
+}
+
+#[test]
+fn a_notice_ahead_owed_to_a_room_since_removed_goes_to_the_named_one() {
+    let mut g = graph();
+    let one = g.add("sam", Some(TARGET), None);
+    look(&mut g.work, ROOM, Some(&RING), &[], TARGET - 2).unwrap();
+    let gone = Ring {
+        shape: "lane-{owner}",
+        open: &|_| false,
+    };
+    assert_eq!(
+        told(&mut g, ROOM, Some(&gone), TARGET - 1),
+        [post(ROOM, &[&one])]
+    );
+}
+
+#[test]
+fn a_date_told_of_ahead_is_still_told_of_once_it_passes() {
+    let mut g = graph();
+    let id = g.add("sam", Some(TARGET), None);
+    assert_eq!(g.posted(ROOM, TARGET - 1), [[(id.clone(), TARGET)]]);
+    assert!(!g.owed(ROOM, TARGET + 1)[0].nodes[0].soon);
+    assert_eq!(g.posted(ROOM, TARGET + 1), [[(id, TARGET)]]);
+    assert_eq!(g.posted(ROOM, TARGET + 2), NONE);
+}
+
+#[test]
+fn a_date_is_not_passed_at_its_own_instant() {
+    let mut g = graph();
+    g.add("sam", Some(TARGET), None);
+    assert!(g.owed(ROOM, TARGET)[0].nodes[0].soon);
+}
+
+#[test]
+fn a_date_already_past_is_told_of_as_late_alone() {
+    let mut g = graph();
+    g.add("sam", Some(TARGET), None);
+    let owed = g.owed(ROOM, TARGET + 1);
+    assert_eq!(owed.len(), 1);
+    assert_eq!(owed[0].nodes.len(), 1);
+    assert!(!owed[0].nodes[0].soon);
+}
+
+#[test]
+fn a_date_that_moves_is_told_of_ahead_again() {
+    let mut g = graph();
+    let id = g.add("sam", Some(TARGET), None);
+    assert_eq!(g.posted(ROOM, TARGET - 1), [[(id.clone(), TARGET)]]);
+    g.move_to(&id, DUE);
+    assert_eq!(g.posted(ROOM, DUE - DAY - 1), NONE);
+    assert_eq!(g.posted(ROOM, DUE - 1), [[(id, DUE)]]);
+}
+
+#[test]
+fn a_node_done_or_dropped_is_not_told_of_ahead() {
+    let mut g = graph();
+    let by_target = g.add("sam", Some(TARGET), None);
+    let by_due = g.add("sam", None, Some(TARGET));
+    let done = g.add("sam", Some(TARGET), None);
+    g.drop_it(&by_target);
+    g.drop_it(&by_due);
+    let v = g.version(&done);
+    verbs::lock(
+        &mut g.work,
+        me(),
+        NOW,
+        &done,
+        v,
+        Claim::default(),
+        "the proof",
+    )
+    .unwrap();
+    verbs::done(&mut g.work, me(), NOW, &done, v + 1, "hand:s1").unwrap();
+    assert_eq!(g.posted(ROOM, TARGET - 1), NONE);
+}
+
+#[test]
+fn a_notice_not_made_before_its_date_gives_way_to_the_late_one() {
+    let mut g = graph();
+    let id = g.add("sam", Some(TARGET), None);
+    assert_eq!(g.owed(ROOM, TARGET - 1).len(), 1);
+    // Let go even by a caller that has not looked again.
+    assert_eq!(g.unposted(TARGET + 1), []);
+    assert_eq!(owed(&g.work).unwrap(), []);
+    assert_eq!(g.posted(ROOM, TARGET + 1), [[(id, TARGET)]]);
+}
+
+#[test]
+fn what_is_late_and_what_is_near_are_one_post() {
+    let mut g = graph();
+    let one = g.add("sam", Some(TARGET), None);
+    let two = g.add("noor", Some(TARGET + DAY / 2), None);
+    g.named();
+    let owed = g.owed(ROOM, TARGET + 1);
+    assert_eq!(owed.len(), 1);
+    let told: Vec<(&String, bool)> = owed[0].nodes.iter().map(|n| (&n.node, n.soon)).collect();
+    assert_eq!(told, [(&one, false), (&two, true)]);
+}
+
+#[test]
+fn an_owner_told_of_a_date_ahead_is_not_followed_by_the_named_room() {
+    let mut g = graph();
+    let one = g.add("sam", Some(TARGET), None);
+    let at = TARGET - DAY;
+    assert_eq!(rung(&mut g, at), [post("lane-sam", &[&one])]);
+    assert_eq!(rung(&mut g, at + HOUR), []);
+    assert_eq!(rung(&mut g, at + 3 * HOUR), []);
+}
+
+#[test]
+fn a_date_ahead_with_no_owners_room_is_told_of_in_the_named_one_once() {
+    let mut g = graph();
+    let one = g.add("sam gone", Some(TARGET), None);
+    let at = TARGET - DAY;
+    assert_eq!(rung(&mut g, at), [post(ROOM, &[&one])]);
+    assert_eq!(rung(&mut g, at + HOUR), []);
+}
+
+#[test]
+fn a_notice_ahead_never_made_in_the_owners_room_goes_to_the_named_one() {
+    let mut g = graph();
+    let one = g.add("sam", Some(TARGET), None);
+    let at = TARGET - DAY;
+    look(&mut g.work, ROOM, Some(&RING), &[], at).unwrap();
+    assert_eq!(rung(&mut g, at + HOUR), [post(ROOM, &[&one])]);
+}
+
+#[test]
+fn an_owners_notice_ahead_does_not_go_on_once_the_date_has_passed() {
+    let mut g = graph();
+    let one = g.add("sam", Some(TARGET), None);
+    assert_eq!(rung(&mut g, TARGET - 1), [post("lane-sam", &[&one])]);
+    assert_eq!(rung(&mut g, TARGET + 1), [post("lane-sam", &[&one])]);
+    assert_eq!(rung(&mut g, TARGET - 1 + HOUR), []);
+    assert_eq!(rung(&mut g, TARGET + 1 + HOUR), [post(ROOM, &[&one])]);
 }
