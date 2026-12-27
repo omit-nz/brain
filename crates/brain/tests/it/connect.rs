@@ -104,7 +104,8 @@ fn what_a_tool_runs_is_not_looked_for_in_the_current_folder() {
         tempfile::tempdir().unwrap(),
     );
     let agy = bin.path().join("agy");
-    script(&agy, "helper");
+    let started = bin.path().join("started");
+    script(&agy, &format!(": > '{}'\nhelper", started.display()));
     let ran = cloned.path().join("ran");
     script(
         &cloned.path().join("helper"),
@@ -118,6 +119,7 @@ fn what_a_tool_runs_is_not_looked_for_in_the_current_folder() {
         .args(["connect", "antigravity", "--remove"])
         .output()
         .unwrap();
+    assert!(started.exists(), "agy was not run");
     assert!(!ran.exists());
 }
 

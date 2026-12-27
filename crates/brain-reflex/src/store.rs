@@ -256,10 +256,7 @@ impl Verdicts {
 /// Takes what holds one of `sources`' text out of every `verdicts.db` the upgrade kept a copy
 /// of, which Stage B and the way back read.
 pub(crate) fn purge_kept(data: &Path, sources: &[String]) -> anyhow::Result<()> {
-    scrub::in_every_target(data, |conn| {
-        if !db::has_table(conn, "verdict_sources")? {
-            return Ok(0);
-        }
+    scrub::in_targets_of(data, files::VERDICTS, &["verdict_sources"], |conn| {
         let mut gone = 0;
         for source in sources {
             gone += conn.execute(

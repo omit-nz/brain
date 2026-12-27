@@ -26,6 +26,8 @@ mod mcp;
 mod meetings;
 mod memory_trim;
 mod misses;
+mod money;
+mod no_ai_door;
 mod offer;
 mod people_cli;
 mod post_write;
@@ -40,6 +42,9 @@ mod scheduled;
 mod service;
 mod sessions;
 mod setup;
+// The windows in the tests are shell scripts.
+#[cfg(unix)]
+mod setup_window;
 mod share;
 mod slips;
 mod tls;
@@ -47,6 +52,8 @@ mod tutorial;
 mod update;
 mod usage;
 mod vault;
+mod work_cmd;
+mod work_open;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -107,10 +114,14 @@ pub(crate) fn confined(program: &Path, user: &Path) -> std::process::Command {
         .env("BRAIN_LAUNCHCTL", user.join("no-launchctl"))
         // No test opens an app of whoever runs it.
         .env("BRAIN_OPEN", user.join("no-open"))
+        // Nor a real window: a test that asks names its stand-in.
+        .env("BRAIN_TEST_DIALOG", "")
         // Nor the `agy` of whoever runs them.
         .env("BRAIN_AGY", user.join("no-agy"))
         // Nor their `tailscale`, which would open a Funnel on their computer.
         .env("BRAIN_TAILSCALE", user.join("no-tailscale"))
+        // Nor ask a browser of whoever runs them for its address.
+        .env("BRAIN_OSASCRIPT", user.join("no-osascript"))
         // Nor the session of a Claude Code that is running the tests.
         .env_remove("CLAUDE_CODE_SESSION_ID");
     c
@@ -292,6 +303,21 @@ impl Home {
         self.share(Some(""));
     }
 
+    /// The path in the vault of the post whose id `room post` said on its first line.
+    fn post_path(&self, said: &str) -> String {
+        let id = format!("id: {}", said.lines().next().unwrap());
+        for room in fs::read_dir(self.vault.path().join("rooms")).unwrap() {
+            for file in fs::read_dir(room.unwrap().path()).unwrap() {
+                let at = file.unwrap().path();
+                if fs::read_to_string(&at).unwrap().lines().any(|l| l == id) {
+                    let rel = at.strip_prefix(self.vault.path()).unwrap();
+                    return rel.to_string_lossy().replace('\\', "/");
+                }
+            }
+        }
+        panic!("no post has the id in {said}");
+    }
+
     fn json(&self, args: &[&str]) -> Value {
         serde_json::from_str(&self.run(args)).unwrap()
     }
@@ -378,6 +404,16 @@ fn a_shared_models_folder_is_linked_into_a_home() {
         b"model"
     );
     assert_eq!(fs::read(seeded.join("tokenizer.json")).unwrap(), b"tokens");
+}
+
+/// The script CI stages the model with fetches the revision ll-core reads: with another, every home
+/// finds the wrong bytes and downloads its own.
+#[test]
+fn the_staged_model_is_the_one_ll_core_reads() {
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/fetch-models.sh");
+    let script = fs::read_to_string(script).unwrap();
+    let pinned = script.lines().find_map(|l| l.strip_prefix("revision="));
+    assert_eq!(pinned, Some(ll_core::models::bge_small::BGE_SMALL_REVISION));
 }
 
 #[test]

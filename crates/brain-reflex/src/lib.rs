@@ -13,6 +13,7 @@ pub use store::{
     CACHE_VERDICTS_MIGRATIONS, LEGACY_VERDICTS_MIGRATIONS, PickRow, Row, Verdicts, carry,
 };
 
+use std::io::Write as _;
 use std::path::Path;
 
 use brain_index::files;
@@ -188,11 +189,13 @@ pub fn purge(data: &Path, sources: &[String]) -> anyhow::Result<()> {
 
 /// A run recorded in `data`'s trace store for a job that is not a hook, so has no budget to keep:
 /// one that records nothing when the store cannot be opened.
+#[deny(clippy::print_stderr)]
 pub fn record(data: &Path, name: &str) -> trace::Run {
     match Store::open(&data.join(TRACES)) {
         Ok(store) => trace::Run::record(&store, name),
         Err(e) => {
-            eprintln!("brain: {name} is not traced: {e}");
+            // Not `eprintln!`, which panics where stderr is closed.
+            let _ = writeln!(std::io::stderr(), "brain: {name} is not traced: {e}");
             trace::Run::off()
         }
     }

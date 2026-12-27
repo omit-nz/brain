@@ -3,7 +3,6 @@
 
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use crate::fs::{Privacy, create_dir_private, write_atomic};
 
@@ -172,7 +171,7 @@ impl Launchctl {
     }
 
     fn run(&self, args: &[&str]) -> io::Result<()> {
-        let out = Command::new(&self.program).args(args).output()?;
+        let out = crate::process::command(&self.program).args(args).output()?;
         if out.status.success() {
             Ok(())
         } else {
