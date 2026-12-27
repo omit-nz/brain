@@ -349,6 +349,7 @@ fn sessions_beside(
 ) -> JoinHandle<(Instant, HashSet<String>)> {
     let dirs = dirs.clone();
     std::thread::spawn(move || {
+        brain_platform::process::give_way();
         let wait = read_sessions(&dirs, &*clock, &mut said);
         (Instant::now() + wait, said)
     })
@@ -553,6 +554,18 @@ pub fn run(dirs: &Dirs, clock: Arc<dyn Clock>, from_dir: Option<&Path>) -> anyho
             "{}",
             terminal(&format!("the Claude Code plugin was not updated: {e:#}"))
         );
+    }
+    // An earlier release's login item runs this in the background, where a busy Mac barely lets
+    // it run.
+    if brain_platform::service::SUPPORTED {
+        let said = match crate::cli::launchctl().and_then(|agent| Ok(agent.raise_priority()?)) {
+            Ok(false) => None,
+            Ok(true) => Some("brain runs at normal priority from your next login".into()),
+            Err(e) => Some(format!("the login item was left as it is: {e:#}")),
+        };
+        if let Some(said) = said {
+            eprintln!("{}", terminal(&said));
+        }
     }
     // A `brain init` over another folder ends one service and starts the next on that vault.
     let v = loop {
@@ -1094,11 +1107,41 @@ fn open_watch(
                 .with_event_kinds(EventKindMask::CORE)
                 .with_follow_symlinks(false),
         );
+    let heard = move |result: DebounceEventResult| {
+        let lines = heard_lines(&result);
+        // Sent first, so a test that reads the line knows the loop has the report.
+        let _ = tx.send(result);
+        for line in lines {
+            eprintln!("{}", terminal(&line));
+        }
+    };
     let mut watcher = notify_debouncer_full::new_debouncer_opt::<_, notify::RecommendedWatcher, _>(
-        config, tx, NoCache,
+        config, heard, NoCache,
     )?;
     watcher.watch(root, RecursiveMode::Recursive)?;
     Ok(watcher)
+}
+
+/// For a test, in a debug build: one line for each path the watcher reports, with how long the
+/// debouncer held it.
+#[cfg(debug_assertions)]
+fn heard_lines(result: &DebounceEventResult) -> Vec<String> {
+    if std::env::var_os("BRAIN_TEST_SAY_REPORTS").is_none() {
+        return Vec::new();
+    }
+    let mut lines = Vec::new();
+    for event in result.iter().flatten() {
+        let held = event.time.elapsed().as_millis();
+        for path in &event.paths {
+            lines.push(format!("reported after {held} ms: {}", path.display()));
+        }
+    }
+    lines
+}
+
+#[cfg(not(debug_assertions))]
+fn heard_lines(_: &DebounceEventResult) -> Vec<String> {
+    Vec::new()
 }
 
 /// One pass of hours' bridge beside the daemon's loop, on its own read of the notes folder: over
@@ -1129,6 +1172,7 @@ fn recheck(
 ) -> JoinHandle<()> {
     let (data, store) = (data.to_path_buf(), store.to_path_buf());
     std::thread::spawn(move || {
+        brain_platform::process::give_way();
         // Taken out and put back, as only one recheck runs at a time: the lock is never held
         // across one, so a recheck that panics loses the memory and no more.
         let mut told = std::mem::take(&mut *scores.lock().unwrap());

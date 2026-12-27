@@ -498,6 +498,7 @@ dependencies = [
  "directories",
  "jiff",
  "keyring-core",
+ "libc",
  "rustix",
  "sha2 0.11.1",
  "tempfile",

@@ -580,6 +580,25 @@ fn plist_value<'a>(plist: &'a str, key: &str) -> &'a str {
     rest[..end].trim()
 }
 
+/// A scratch brain never rewrites the login item of the person's own.
+#[test]
+fn another_brains_login_item_keeps_its_priority() {
+    let home = tempfile::tempdir().unwrap();
+    let agents = home.path().join("Library/LaunchAgents");
+    fs::create_dir_all(&agents).unwrap();
+    let item = agents.join("nz.omit.brain.plist");
+    let theirs = plist(Path::new("/x/brain"), Path::new("/x/log"), None)
+        .replace("<string>Standard</string>", "<string>Background</string>");
+    fs::write(&item, &theirs).unwrap();
+    let agent = brain_platform::service::Launchctl {
+        program: "/nonexistent".into(),
+        home: home.path().into(),
+        brain_home: Some("/scratch".into()),
+    };
+    assert!(!agent.raise_priority().unwrap());
+    assert_eq!(fs::read_to_string(&item).unwrap(), theirs);
+}
+
 #[test]
 fn the_plist_runs_the_daemon_and_restarts_it_on_a_crash() {
     let p = plist(
@@ -606,10 +625,7 @@ fn the_plist_runs_the_daemon_and_restarts_it_on_a_crash() {
         flat.contains("<key>KeepAlive</key> <dict> <key>SuccessfulExit</key> <false/> </dict>"),
         "{p}"
     );
-    assert_eq!(
-        plist_value(&p, "ProcessType"),
-        "<string>Background</string>"
-    );
+    assert_eq!(plist_value(&p, "ProcessType"), "<string>Standard</string>");
     for key in ["StandardErrorPath", "StandardOutPath"] {
         assert_eq!(
             plist_value(&p, key),

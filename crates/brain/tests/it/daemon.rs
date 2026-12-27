@@ -60,6 +60,35 @@ impl Daemon {
         Daemon::start_with(h, &[("BRAIN_TEST_BACKSTOP_MS", "600000")])
     }
 
+    /// A watching daemon that says each report of its watcher.
+    fn reporting(h: &Home) -> Daemon {
+        Daemon::start_with(
+            h,
+            &[
+                ("BRAIN_TEST_BACKSTOP_MS", "600000"),
+                ("BRAIN_TEST_SAY_REPORTS", "1"),
+            ],
+        )
+    }
+
+    /// Waits for a report of `name`, and gives the milliseconds the debouncer held it.
+    fn wait_for_report(&self, name: &str) -> u64 {
+        let held = || {
+            self.stderr().lines().find_map(|l| {
+                let (ms, path) = l.strip_prefix("reported after ")?.split_once(" ms: ")?;
+                std::path::Path::new(path)
+                    .ends_with(name)
+                    .then(|| ms.parse().unwrap())
+            })
+        };
+        until(
+            &format!("report of {name}"),
+            || held().is_some(),
+            || self.stderr(),
+        );
+        held().unwrap()
+    }
+
     pub(crate) fn start_with(h: &Home, env: &[(&str, &str)]) -> Daemon {
         Daemon::spawn(h, &[], env)
     }
@@ -338,39 +367,24 @@ fn hidden_folders_do_not_wake_it() {
     d.wait_for_passes(settled + 1);
 }
 
-/// A debounce longer than the latency target would hide every other saving. The best of several
-/// saves, so a busy machine slows some and fails none: a debounce of 500 ms fails all of them.
+/// A debounce longer than the latency target would hide every other saving. The time the
+/// debouncer held each report is its own, whatever the system took to deliver it, and the best of
+/// several saves lets a busy machine slow some and fail none: a debounce of 500 ms fails all.
 #[test]
 fn a_save_is_heard_without_a_long_debounce() {
     let h = Home::new();
     h.init();
-    let d = Daemon::watching(&h);
-    d.settled();
-    let store = rusqlite::Connection::open(h.store_db()).unwrap();
-    let held = |path: &str| {
-        store
-            .query_row("SELECT count(*) FROM notes WHERE path = ?1", [path], |r| {
-                r.get::<_, i64>(0)
-            })
-            .unwrap()
-            == 1
-    };
+    let d = Daemon::reporting(&h);
+    d.wait_for_passes(1);
     let quickest = (0..10)
         .map(|n| {
-            let path = format!("n{n}.md");
-            let saved = Instant::now();
-            h.put(&path, "a save");
-            while !held(&path) {
-                assert!(saved.elapsed() < LIMIT, "{}", d.stderr());
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            let took = saved.elapsed();
-            std::thread::sleep(Duration::from_millis(200));
-            took
+            let name = format!("n{n}.md");
+            h.put(&name, "a save");
+            d.wait_for_report(&name)
         })
         .min()
         .unwrap();
-    assert!(quickest < Duration::from_millis(400), "{quickest:?}");
+    assert!(quickest < 400, "{quickest} ms:\n{}", d.stderr());
 }
 
 /// Editors that empty a note before writing it, or move it aside first, are read halfway by a
@@ -479,6 +493,31 @@ fn the_watcher_does_not_walk_a_linked_folder() {
         "{}",
         d.stderr()
     );
+}
+
+/// `brain update` only restarts the daemon, so a login item an earlier release wrote would keep it
+/// in the background, where a busy Mac barely lets it run.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_daemon_takes_its_login_item_out_of_the_background() {
+    let h = Home::new();
+    h.init();
+    let agents = h.user.path().join("Library/LaunchAgents");
+    fs::create_dir_all(&agents).unwrap();
+    let item = agents.join("nz.omit.brain.plist");
+    let written = brain_platform::service::plist(
+        std::path::Path::new("/x/brain"),
+        std::path::Path::new("/x/daemon.log"),
+        Some(h.home.path()),
+    );
+    let background = "<string>Background</string>";
+    let standard = "<string>Standard</string>";
+    let old = written.replace(standard, background);
+    fs::write(&item, &old).unwrap();
+    let d = Daemon::start(&h);
+    d.wait_for_passes(1);
+    let now = fs::read_to_string(&item).unwrap();
+    assert_eq!(now, old.replace(background, standard), "{}", d.stderr());
 }
 
 #[test]

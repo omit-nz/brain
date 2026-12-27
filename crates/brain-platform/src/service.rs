@@ -32,6 +32,10 @@ pub const HOW_TO_START: &str = if SUPPORTED {
 const HOME_KEY: &str = "<key>BRAIN_HOME</key>";
 const HOME_VALUE: &str = "\n    <string>";
 
+/// What stands before the priority class in the property list: written by `plist`, read back by
+/// `raise_priority`.
+const PROCESS_TYPE: &str = "<key>ProcessType</key>\n  <string>";
+
 /// `launchctl print`'s exit status for a service it has not loaded.
 const NOT_LOADED: i32 = 113;
 
@@ -71,8 +75,7 @@ pub fn plist(exe: &Path, log: &Path, brain_home: Option<&Path>) -> String {
     <key>SuccessfulExit</key>
     <false/>
   </dict>
-  <key>ProcessType</key>
-  <string>Background</string>
+  {PROCESS_TYPE}Standard</string>
   <key>StandardErrorPath</key>
   <string>{log}</string>
   <key>StandardOutPath</key>
@@ -141,6 +144,27 @@ impl Launchctl {
             .and_then(|rest| rest.split_once("</string>"));
         // As paths, so a trailing slash or `.` is the same brain.
         Ok(!theirs.is_some_and(|(theirs, _)| Path::new(theirs) == Path::new(&mine)))
+    }
+
+    /// Rewrites a login item an earlier release wrote to run in the background, which macOS
+    /// barely runs on a busy computer. Only the file: launchd reads it at the next login or
+    /// `start`, and loading it now would stop the daemon doing this. `Ok(false)` when there is
+    /// nothing to change, or the item is another brain's.
+    pub fn raise_priority(&self) -> io::Result<bool> {
+        let path = self.home.join(agent());
+        if !path.try_exists()? || self.anothers()? {
+            return Ok(false);
+        }
+        let written = std::fs::read_to_string(&path)?;
+        let raised = written.replace(
+            &format!("{PROCESS_TYPE}Background<"),
+            &format!("{PROCESS_TYPE}Standard<"),
+        );
+        if raised == written {
+            return Ok(false);
+        }
+        write_atomic(&self.home, &agent(), raised.as_bytes(), Privacy::Normal)?;
+        Ok(true)
     }
 
     /// Writes the agent and loads it, replacing any agent loaded before, and lets it start at
