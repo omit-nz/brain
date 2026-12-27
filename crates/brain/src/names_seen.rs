@@ -340,8 +340,6 @@ fn window(waiting: &Waiting) -> (&'static str, String, &'static str) {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use brain_platform::fs::create_dir_private;
 
     use super::*;
@@ -391,8 +389,8 @@ mod tests {
         assert!(hold(&dirs.data, &waiting).unwrap(), "nothing was held");
     }
 
-    /// The load is let go only once the step has returned: a step that loads by itself would be
-    /// let go by the deadline, which is there so that it fails and does not hang.
+    /// The load is let go only once the step has returned: a step that loads by itself hangs here,
+    /// and the test runner ends it.
     #[test]
     fn a_step_does_not_wait_for_the_sources_to_load() {
         let (_home, dirs, _) = one_gone();
@@ -402,7 +400,7 @@ mod tests {
         let gate = std::sync::Mutex::new(gate);
         let mut daemon = Turn {
             load: Arc::new(move |_: &Dirs| {
-                let freed = gate.lock().unwrap().recv_timeout(Duration::from_secs(10));
+                let freed = gate.lock().unwrap().recv();
                 tell.send(freed.is_ok()).unwrap();
                 // No source to use, so no window.
                 Err(Vec::new())
@@ -481,7 +479,7 @@ mod tests {
         assert!(held(&dirs.data, &waiting).unwrap());
     }
 
-    /// The deadline is there so that a step that waits for the lock fails and does not hang.
+    /// A step that waits for the lock hangs here, and the test runner ends it.
     #[test]
     fn an_owed_release_does_not_wait_for_the_lock() {
         let (_home, dirs, _) = one_gone();
@@ -495,7 +493,7 @@ mod tests {
             daemon.step(&dirs, false, false).unwrap();
             tell.send(daemon.owed).unwrap();
         });
-        let owed = told.recv_timeout(Duration::from_secs(10));
+        let owed = told.recv();
         drop(lock);
         assert_eq!(owed, Ok(true), "the step waited for the lock");
     }

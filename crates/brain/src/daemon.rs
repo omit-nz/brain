@@ -139,8 +139,6 @@ struct Asking {
     answer: Receiver<io::Result<Answer>>,
 }
 
-/// One look at the share requests, which never waits: the open window's answer, or else the next
-/// request's window. What came of either is kept for the person to be told.
 /// Tells a test what the daemon has just done, so that it waits for that and not for a time.
 pub(crate) fn told(what: &str) {
     if cfg!(debug_assertions) && std::env::var_os("BRAIN_TEST_LOOKS").is_some() {
@@ -148,6 +146,8 @@ pub(crate) fn told(what: &str) {
     }
 }
 
+/// One look at the share requests, which never waits: the open window's answer, or else the next
+/// request's window. What came of either is kept for the person to be told.
 fn share_turn(
     dirs: &Dirs,
     vault: &Vault,
