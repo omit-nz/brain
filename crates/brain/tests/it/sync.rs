@@ -4,12 +4,21 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use brain_sync::State;
+use brain_sync::{State, VaultFolder};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
 use super::Home;
 use super::mcp::Mcp;
+
+/// The folder `path` of the home's vault. The mark asks no row which vault it is of.
+fn in_vault<'a>(h: &'a Home, path: &'a str) -> VaultFolder<'a> {
+    VaultFolder {
+        vault: "v",
+        root: h.vault.path(),
+        path: Path::new(path),
+    }
+}
 
 /// A set up home and the `sync.db` a computer in a team has.
 fn in_a_team() -> (Home, PathBuf) {
@@ -21,7 +30,7 @@ fn in_a_team() -> (Home, PathBuf) {
     fs::create_dir_all(&shared).unwrap();
     State::open(&db)
         .unwrap()
-        .set_folder(brain_wire::Id([9; 16]), &shared)
+        .set_folder(brain_wire::Id([9; 16]), in_vault(&h, "plans"))
         .unwrap();
     (h, db)
 }
@@ -289,7 +298,7 @@ fn a_capture_kept_into_a_synced_folder_stays_an_agents() {
     fs::create_dir_all(&kept).unwrap();
     State::open(&db)
         .unwrap()
-        .set_folder(brain_wire::Id([8; 16]), &kept)
+        .set_folder(brain_wire::Id([8; 16]), in_vault(&h, "3-permanent"))
         .unwrap();
     let out = h.brain().args(["add", "kept for all"]).output().unwrap();
     let rel = String::from_utf8(out.stdout).unwrap().trim().to_string();

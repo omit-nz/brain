@@ -19,7 +19,7 @@ use brain_wire::{
     Wire, verify_request,
 };
 
-use crate::support::{LOG, open};
+use crate::support::{LOG, at, open};
 
 pub(crate) const ORG: Id = Id([9; 16]);
 pub(crate) const PLANS: Id = Id([7; 16]);
@@ -227,7 +227,7 @@ fn each_answer_that_is_no_page_has_its_own_error() {
 fn the_same_refusal_five_times_stops() {
     let dir = tempfile::tempdir().unwrap();
     let state = open(dir.path());
-    state.set_folder(LOG, dir.path()).unwrap();
+    state.set_folder(LOG, at(dir.path(), "")).unwrap();
     let transport = answering((0..5).map(|_| refusal(403, Code::Unlisted)).collect());
 
     for _ in 0..7 {
@@ -244,7 +244,7 @@ fn a_refusal_that_passes_never_stops_the_log() {
     for status in [404, 429] {
         let dir = tempfile::tempdir().unwrap();
         let state = open(dir.path());
-        state.set_folder(LOG, dir.path()).unwrap();
+        state.set_folder(LOG, at(dir.path(), "")).unwrap();
         let transport = answering((0..6).map(|_| refusal(status, Code::Unlisted)).collect());
 
         for _ in 0..6 {
@@ -280,7 +280,7 @@ fn a_request_is_signed_and_carries_the_ticket() {
 fn a_sync_db_that_fails_is_not_an_unreachable_relay() {
     let dir = tempfile::tempdir().unwrap();
     let state = open(dir.path());
-    state.set_folder(LOG, dir.path()).unwrap();
+    state.set_folder(LOG, at(dir.path(), "")).unwrap();
     let other = rusqlite::Connection::open(dir.path().join("sync.db")).unwrap();
     other.execute("DROP TABLE refusals", []).unwrap();
 

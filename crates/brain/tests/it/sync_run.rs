@@ -3,14 +3,16 @@
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread;
 use std::time::Duration;
 
 use brain_index::files;
+use brain_index::store::Store;
 use brain_seal::Act;
-use brain_sync::{State, Transport};
+use brain_sync::{State, Transport, VaultFolder};
 use brain_wire::{Method, Prove, Request, ServerMsg, Wire};
 use tungstenite::Message;
 
@@ -150,9 +152,17 @@ fn joined(notes: &[(&str, &str)]) -> Joined {
     fs::write(secrets.path().join("keys"), &*first.keys.encode().unwrap()).unwrap();
     fs::write(secrets.path().join("ticket"), "a ticket").unwrap();
     let root = fs::canonicalize(h.vault.path()).unwrap();
-    State::open(&h.home.path().join("data").join(files::SYNC))
+    let data = h.home.path().join("data");
+    let store = Store::open(&data).unwrap();
+    let id = store.vault_id(&root).unwrap().expect("recorded");
+    let team = VaultFolder {
+        vault: &id,
+        root: &root,
+        path: Path::new("team"),
+    };
+    State::open(&data.join(files::SYNC))
         .unwrap()
-        .set_folder(FOLDER, &root.join("team"))
+        .set_folder(FOLDER, team)
         .unwrap();
     Joined {
         h,
@@ -314,4 +324,73 @@ fn a_daemon_starting_over_on_another_vault_ends_the_threads_of_the_old_one() {
         || d.stderr(),
     );
     fs::remove_file(&waiting).unwrap();
+}
+
+/// The vault of `h` moved to a folder of its own, which the returned guard removes.
+fn moved_away(h: &Home) -> (tempfile::TempDir, PathBuf) {
+    let next = tempfile::tempdir().unwrap();
+    let to = next.path().join("moved");
+    fs::rename(h.vault.path(), &to).unwrap();
+    (next, to)
+}
+
+/// Only macOS follows a vault that is moved while the daemon runs.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_vault_the_daemon_follows_goes_on_syncing() {
+    let j = joined(&[("team/first.md", "first note\n")]);
+    let d = j.start(&[]);
+    j.wait_for_note("first note\n", &d);
+    let (_next, moved) = moved_away(&j.h);
+    until(
+        "the vault followed",
+        || d.stderr().contains("brain followed it"),
+        || d.stderr(),
+    );
+    fs::write(moved.join("team/second.md"), "second note\n").unwrap();
+    j.wait_for_note("second note\n", &d);
+}
+
+/// Moved while no daemon ran, then `brain init` in the new place, as on every system.
+#[test]
+fn a_vault_moved_by_hand_goes_on_syncing() {
+    let j = joined(&[("team/first.md", "first note\n")]);
+    let d = j.start(&[]);
+    j.wait_for_note("first note\n", &d);
+    drop(d);
+    let (_next, moved) = moved_away(&j.h);
+    // Every `brain` here is run from where the vault was, so an empty folder is left there.
+    fs::create_dir(j.h.vault.path()).unwrap();
+    j.h.init_at(&moved);
+    fs::write(moved.join("team/second.md"), "second note\n").unwrap();
+    let d = j.start(&[]);
+    j.wait_for_note("second note\n", &d);
+}
+
+#[test]
+fn another_vault_at_the_old_path_of_a_shared_one_sends_nothing() {
+    let j = joined(&[("team/first.md", "first note\n")]);
+    let d = j.start(&[]);
+    j.wait_for_note("first note\n", &d);
+    drop(d);
+    let (_next, moved) = moved_away(&j.h);
+    // Every `brain` here is run from where the vault was, so an empty folder is left there.
+    fs::create_dir(j.h.vault.path()).unwrap();
+    j.h.init_at(&moved);
+    // The empty folder becomes a vault of its own, with a folder of the shared one's name, which
+    // this computer's choice lets be read. `init` takes no folder that holds notes already.
+    j.h.init_at(j.h.vault.path());
+    j.h.put("team/other.md", "of another vault\n");
+    // A pass records the new vault, so the choice lands on it too.
+    j.h.run(&["index"]);
+    j.h.share(Some("team"));
+    let before = j.arrived();
+    let d = j.start(&[]);
+    until("the socket", || j.count(|s| &s.sockets) == 2, || d.stderr());
+    let passes = d.passes();
+    j.h.put("team/later.md", "saved later\n");
+    d.wait_for_passes(passes + 1);
+    // Longer than a saved file is left to settle before a sync pass reads it.
+    thread::sleep(Duration::from_secs(5));
+    assert_eq!(j.arrived(), before, "{}", d.stderr());
 }

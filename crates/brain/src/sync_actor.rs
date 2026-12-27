@@ -89,17 +89,20 @@ fn try_mark(dirs: &Dirs, vault: &Vault, rel: &Path) -> Result<()> {
         return Ok(());
     }
     let state = State::open_for_mark(&db)?;
-    if !under(rel, &vault.layout.inbox) && !synced(&state, &vault.root.join(rel))? {
+    if !under(rel, &vault.layout.inbox) && !synced(&state, &vault.root, &vault.root.join(rel))? {
         return Ok(());
     }
     let bytes = std::fs::read(vault.root.join(rel))?;
     state.record_agent_write(&rel_key(rel), Sha256::digest(bytes).into())
 }
 
-fn synced(state: &State, path: &Path) -> Result<bool> {
+/// Whether `path` is in a synced folder. Which vault a row is of is not asked, which would take
+/// the index and more than the hook's time: each is looked for in this one, and a mark is only a
+/// label.
+fn synced(state: &State, root: &Path, path: &Path) -> Result<bool> {
     let path = path.canonicalize()?;
-    Ok(state.folders()?.iter().any(|(_, folder)| {
-        folder
+    Ok(state.folders()?.iter().any(|(_, place)| {
+        root.join(&place.path)
             .canonicalize()
             .is_ok_and(|folder| path.starts_with(folder))
     }))

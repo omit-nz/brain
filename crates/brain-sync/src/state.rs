@@ -4,12 +4,13 @@
 //! its merge base, the person's yes, who an owner let into a folder, and the wipe and the refusals
 //! that must outlive a restart.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
 use brain_index::db::{self, Durability, Migrations};
 use brain_note::norm::{normalise, within};
+use brain_note::rel_key;
 use brain_wire::{Entry, Head, Id, Wire};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
@@ -25,6 +26,10 @@ pub const MIGRATIONS: &Migrations = &Migrations {
         (
             "0004_waiting",
             include_str!("../migrations/0004_waiting.sql"),
+        ),
+        (
+            "0005_vault_folders",
+            include_str!("../migrations/0005_vault_folders.sql"),
         ),
     ],
 };
@@ -47,6 +52,23 @@ pub use wipe::WipeRecord;
 
 pub struct State {
     conn: Connection,
+}
+
+/// A folder of a vault, as a caller gives it: the vault by its id, where that vault is now, and
+/// the folder in it, empty for the whole vault.
+#[derive(Debug, Clone, Copy)]
+pub struct VaultFolder<'a> {
+    pub vault: &'a str,
+    pub root: &'a Path,
+    pub path: &'a Path,
+}
+
+/// The folder a log is, as `sync.db` keeps it: the vault's id and the path in that vault. Where
+/// the vault is stays with brain's record, so a vault that moves changes nothing here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Place {
+    pub vault: String,
+    pub path: PathBuf,
 }
 
 pub(crate) fn int(n: u64) -> Result<i64> {
@@ -206,56 +228,70 @@ impl State {
         rows.map(|log| id(&log?)).collect()
     }
 
-    /// Whether `path` is, holds or is inside the folder of another log, there now or away: the notes
-    /// of one would go to the people of the other. Every spelling of a folder is that folder, and
-    /// a path with no one spelling, such as one with `..`, is taken.
-    pub fn is_taken(&self, log: Id, path: &Path) -> Result<bool> {
-        let Some(path) = normalise(path) else {
+    /// Whether the folder is, holds or is inside the folder of another log of the same vault,
+    /// there now or away: the notes of one would go to the people of the other. Every spelling of
+    /// a folder is that folder, and one with no one spelling is taken: with `..`, or not named
+    /// from the vault's root.
+    pub fn is_taken(&self, log: Id, at: VaultFolder<'_>) -> Result<bool> {
+        let whole = |path: &Path| normalise(&at.root.join(path));
+        let mut parts = at.path.components();
+        let down = parts.all(|part| matches!(part, Component::Normal(_) | Component::CurDir));
+        let Some(path) = whole(at.path).filter(|_| down) else {
             return Ok(true);
         };
-        Ok(self.folders()?.iter().any(|(other, held)| {
+        Ok(self.folders_of(at.vault)?.iter().any(|(other, held)| {
             *other != log
-                && normalise(held).is_none_or(|held| within(&path, &held) || within(&held, &path))
+                && whole(held).is_none_or(|held| within(&path, &held) || within(&held, &path))
         }))
     }
 
     /// Maps `log` to the folder it is on this computer, replacing the folder it had. A folder that
     /// `is_taken` is refused.
-    pub fn set_folder(&self, log: Id, path: &Path) -> Result<()> {
+    pub fn set_folder(&self, log: Id, at: VaultFolder<'_>) -> Result<()> {
         ensure!(
-            !self.is_taken(log, path)?,
+            !self.is_taken(log, at)?,
             "the folder is shared as another one"
         );
+        // Kept with `/` on every system.
+        let path = rel_key(Path::new(text(at.path)?));
         self.conn.execute(
-            "INSERT INTO folders(log, path) VALUES (?1, ?2)
-             ON CONFLICT(log) DO UPDATE SET path = excluded.path",
-            params![log.hex(), text(path)?],
+            "INSERT INTO folders(log, vault, path) VALUES (?1, ?2, ?3)
+             ON CONFLICT(log) DO UPDATE SET vault = excluded.vault, path = excluded.path",
+            params![log.hex(), at.vault, path],
         )?;
         Ok(())
     }
 
-    pub fn folder(&self, log: Id) -> Result<Option<PathBuf>> {
-        let path: Option<String> = self
-            .conn
-            .query_row(
-                "SELECT path FROM folders WHERE log = ?1",
-                [log.hex()],
-                |r| r.get(0),
-            )
-            .optional()?;
-        Ok(path.map(PathBuf::from))
+    pub fn folder(&self, log: Id) -> Result<Option<Place>> {
+        let mut folders = self.folders()?.into_iter();
+        Ok(folders
+            .find(|(held, _)| *held == log)
+            .map(|(_, place)| place))
     }
 
-    pub fn folders(&self) -> Result<Vec<(Id, PathBuf)>> {
+    /// The folder of each log that has one, in any vault.
+    pub fn folders(&self) -> Result<Vec<(Id, Place)>> {
         let mut stmt = self
             .conn
-            .prepare("SELECT log, path FROM folders ORDER BY log")?;
-        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+            .prepare("SELECT log, vault, path FROM folders ORDER BY log")?;
+        let rows = stmt.query_map([], |r| {
+            let log: String = r.get(0)?;
+            let (vault, path): (String, String) = (r.get(1)?, r.get(2)?);
+            Ok((log, vault, path))
+        })?;
         rows.map(|row| {
-            let (log, path) = row?;
-            Ok((id(&log)?, PathBuf::from(path)))
+            let (log, vault, path) = row?;
+            let path = PathBuf::from(path);
+            Ok((id(&log)?, Place { vault, path }))
         })
         .collect()
+    }
+
+    /// The folder of each log that has one in the vault `vault`, by its path there.
+    pub fn folders_of(&self, vault: &str) -> Result<Vec<(Id, PathBuf)>> {
+        let folders = self.folders()?.into_iter();
+        let here = folders.filter(|(_, place)| place.vault == vault);
+        Ok(here.map(|(log, place)| (log, place.path)).collect())
     }
 
     /// Replaces who an owner let into the folder `log`, each with the entry it is listed since.

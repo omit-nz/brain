@@ -43,6 +43,8 @@ pub struct SyncPass<T> {
     /// `sync.db`, opened for each pass.
     pub db: PathBuf,
     pub vault: PathBuf,
+    /// The vault's id: a pass runs the folders `sync.db` holds of it and no other.
+    pub vault_id: String,
     /// The save folder, relative to the vault, which is never sent.
     pub save: PathBuf,
     /// What the index says of a text, by its path in the vault and the hash of its bytes: only one
@@ -120,7 +122,7 @@ impl<T: Transport> SyncPass<T> {
                 done = self.told(relay, None, self.owners(&state, relay));
             }
         }
-        let folders = state.folders()?;
+        let folders = state.folders_of(&self.vault_id)?;
         // A head of a log with no folder here: read once, so that the folder can be offered.
         for log in work.moved.keys() {
             let mapped = folders.iter().any(|(held, _)| held == log);
@@ -128,7 +130,8 @@ impl<T: Transport> SyncPass<T> {
                 done &= self.told(relay, None, self.learn(&state, relay, *log));
             }
         }
-        for (log, folder) in folders {
+        for (log, path) in folders {
+            let folder = self.vault.join(path);
             if relay.stop.load(Ordering::SeqCst) {
                 return Ok(false);
             }

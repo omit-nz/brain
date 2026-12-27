@@ -5,8 +5,9 @@ mod chained;
 mod hostile;
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, AtomicU16, AtomicU32, AtomicUsize, Ordering};
-use std::sync::{Condvar, Mutex};
+use std::sync::{Condvar, LazyLock, Mutex};
 use std::time::Duration;
 
 use brain_platform::clock::{Clock, SystemClock};
@@ -20,8 +21,8 @@ use brain_seal::{
 };
 use brain_sync::testing::{MOST, Most, pull_within, push_within};
 use brain_sync::{
-    Access, Intent, Keys, Local, Offline, Origin, Pulled, SkipReason, State, SyncError, Transport,
-    pull, push,
+    Access, Intent, Keys, Local, Offline, Origin, Place, Pulled, SkipReason, State, SyncError,
+    Transport, VaultFolder, pull, push,
 };
 use brain_wire::{
     AccessState, AccessWrite, Code, Commit, Entry, Got, Head, Id, Listed, MOST_BLOB_BYTES, Method,
@@ -30,6 +31,26 @@ use brain_wire::{
 };
 use rusqlite::Connection;
 use sha2::{Digest, Sha256};
+
+/// The folder at `path` on this disk, as one of a vault `v` whose root holds every temporary
+/// folder, so that the folders of a test are compared with each other.
+pub(crate) fn folder_at(path: &Path) -> VaultFolder<'_> {
+    static ROOT: LazyLock<PathBuf> = LazyLock::new(std::env::temp_dir);
+    VaultFolder {
+        vault: "v",
+        root: &ROOT,
+        path: path.strip_prefix(&*ROOT).unwrap(),
+    }
+}
+
+/// What `sync.db` keeps of `folder_at(path)`.
+pub(crate) fn place_at(path: &Path) -> Place {
+    let at = folder_at(path);
+    Place {
+        vault: at.vault.into(),
+        path: at.path.into(),
+    }
+}
 
 pub(crate) const ORG: Id = Id([9; 16]);
 pub(crate) const FOLDER: Id = Id([7; 16]);

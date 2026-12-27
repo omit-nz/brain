@@ -11,7 +11,7 @@ use brain_sync::{Applied, Local, Pulled, State};
 use brain_wire::{Head, Id};
 use sha2::{Digest, Sha256};
 
-use crate::support::LOG;
+use crate::support::{LOG, at};
 
 /// 19 Dec 2026 12:34 UTC.
 pub const AT: u64 = 1_797_683_640_000;
@@ -45,7 +45,7 @@ pub fn fresh() -> Pass {
     let vault = Vault::open(&dir.path().join("vault")).unwrap();
     let state = State::open(&dir.path().join("sync.db")).unwrap();
     let folder = vault.root.join("team");
-    state.set_folder(LOG, &folder).unwrap();
+    state.set_folder(LOG, at(&vault.root, "team")).unwrap();
     let here = Here {
         save: "team/saved".into(),
         computer: "Desk".into(),

@@ -7,7 +7,7 @@ use brain_sync::folder::{Excluded, Why};
 use brain_wire::Id;
 
 use crate::pass::{Pass, deleted, moved, pass, put, sha};
-use crate::support::{FILE, FILE_2, LOG};
+use crate::support::{FILE, FILE_2, LOG, at};
 
 const FILE_3: Id = Id([30; 16]);
 
@@ -322,11 +322,11 @@ fn a_folder_that_is_away_is_given_to_no_other_log() {
     let p = pass();
     fs::remove_dir(&p.folder).unwrap();
     let other = Id([77; 16]);
-    let root = p.folder.parent().unwrap();
-    for path in [root.join("team"), root.join("Team/sub"), root.to_path_buf()] {
-        assert!(p.state.is_taken(other, &path).unwrap());
-        assert!(p.state.set_folder(other, &path).is_err());
+    let root = &p.vault.root;
+    for path in ["team", "Team/sub", ""] {
+        assert!(p.state.is_taken(other, at(root, path)).unwrap());
+        assert!(p.state.set_folder(other, at(root, path)).is_err());
     }
-    p.state.set_folder(other, &root.join("team 2")).unwrap();
-    p.state.set_folder(LOG, &p.folder).unwrap();
+    p.state.set_folder(other, at(root, "team 2")).unwrap();
+    p.state.set_folder(LOG, at(root, "team")).unwrap();
 }

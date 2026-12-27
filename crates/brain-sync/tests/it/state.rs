@@ -3,12 +3,13 @@
 
 use std::path::{Path, PathBuf};
 
-use brain_sync::state::{MIGRATIONS, STOP_AFTER, State};
+use brain_index::db::{self, Durability, Migrations};
+use brain_sync::state::{MIGRATIONS, Place, STOP_AFTER, State, VaultFolder};
 use brain_wire::{Entry, Head, Id, Wire};
 use ed25519_dalek::SigningKey;
 use rusqlite::Connection;
 
-use crate::support::{LOG, OTHER, open};
+use crate::support::{LOG, OTHER, at, open};
 
 fn entry(log: Id, seq: u64) -> Entry {
     other_entry(log, seq, seq as u8)
@@ -32,6 +33,18 @@ fn other_entry(log: Id, seq: u64, payload: u8) -> Entry {
     entry
 }
 
+/// The vault `v` of the tests that look at no disk.
+fn notes(path: &str) -> VaultFolder<'_> {
+    at(Path::new("/notes"), path)
+}
+
+fn placed(vault: &str, path: &str) -> Option<Place> {
+    Some(Place {
+        vault: vault.into(),
+        path: path.into(),
+    })
+}
+
 fn head(seq: u64, byte: u8) -> Head {
     Head {
         seq,
@@ -44,11 +57,11 @@ fn a_state_keeps_what_it_was_told_across_a_reopen() {
     let dir = tempfile::tempdir().unwrap();
     {
         let state = open(dir.path());
-        state.set_folder(LOG, Path::new("/notes/a")).unwrap();
+        state.set_folder(LOG, notes("a")).unwrap();
         state.set_off(true).unwrap();
     }
     let state = open(dir.path());
-    assert_eq!(state.folder(LOG).unwrap().unwrap(), Path::new("/notes/a"));
+    assert_eq!(state.folder(LOG).unwrap(), placed("v", "a"));
     assert!(state.is_off().unwrap());
 }
 
@@ -60,28 +73,31 @@ fn a_folder_of_another_log_is_taken_by_any_spelling() {
     let real = dir.path().join("real");
     std::fs::create_dir_all(real.join("team")).unwrap();
     std::fs::create_dir(dir.path().join("x")).unwrap();
-    state.set_folder(LOG, &real.join("team")).unwrap();
-    // One with `..` has no one spelling, so it is taken whether or not it leads there.
-    for path in ["x/../real/team", "gone/../elsewhere"] {
-        let path = dir.path().join(path);
-        assert!(state.is_taken(OTHER, &path).unwrap(), "{path:?}");
-        assert!(state.set_folder(OTHER, &path).is_err(), "{path:?}");
+    state.set_folder(LOG, at(dir.path(), "real/team")).unwrap();
+    // One with `..` has no one spelling, so it is taken whether or not it leads there. One not
+    // named from the vault's root could be anywhere.
+    let outside = dir.path().join("x");
+    let outside = outside.to_str().unwrap();
+    for path in ["x/../real/team", "gone/../elsewhere", outside] {
+        let path = at(dir.path(), path);
+        assert!(state.is_taken(OTHER, path).unwrap(), "{path:?}");
+        assert!(state.set_folder(OTHER, path).is_err(), "{path:?}");
     }
     #[cfg(unix)]
     {
         std::os::unix::fs::symlink(&real, dir.path().join("linked")).unwrap();
         for path in ["linked/team", "linked/team/sub", "linked"] {
-            let path = dir.path().join(path);
-            assert!(state.is_taken(OTHER, &path).unwrap(), "{path:?}");
+            let path = at(dir.path(), path);
+            assert!(state.is_taken(OTHER, path).unwrap(), "{path:?}");
         }
     }
-    assert!(!state.is_taken(OTHER, &dir.path().join("x")).unwrap());
+    assert!(!state.is_taken(OTHER, at(dir.path(), "x")).unwrap());
     // One held with no one spelling, which no call here records, takes everything.
     Connection::open(dir.path().join("sync.db"))
         .unwrap()
         .execute("UPDATE folders SET path = 'a/../b'", [])
         .unwrap();
-    assert!(state.is_taken(OTHER, &dir.path().join("x")).unwrap());
+    assert!(state.is_taken(OTHER, at(dir.path(), "x")).unwrap());
 }
 
 #[test]
@@ -103,7 +119,8 @@ fn the_state_is_the_sync_namespace_of_its_own_file() {
             "0001_sync",
             "0002_state_machines",
             "0003_let_in",
-            "0004_waiting"
+            "0004_waiting",
+            "0005_vault_folders"
         ]
     );
     assert_eq!(MIGRATIONS.namespace, "sync");
@@ -168,14 +185,14 @@ fn control_entries_come_back_in_log_order_once_each() {
 fn a_folder_is_mapped_to_one_log_and_forgotten_with_it() {
     let dir = tempfile::tempdir().unwrap();
     let state = open(dir.path());
-    state.set_folder(LOG, Path::new("/notes/a")).unwrap();
-    state.set_folder(OTHER, Path::new("/notes/b")).unwrap();
-    state.set_folder(LOG, Path::new("/notes/c")).unwrap();
-    assert_eq!(state.folder(LOG).unwrap().unwrap(), Path::new("/notes/c"));
+    state.set_folder(LOG, notes("a")).unwrap();
+    state.set_folder(OTHER, notes("b")).unwrap();
+    state.set_folder(LOG, notes("c")).unwrap();
+    assert_eq!(state.folder(LOG).unwrap(), placed("v", "c"));
     assert_eq!(state.folders().unwrap().len(), 2);
     state.forget_folder(LOG).unwrap();
     assert_eq!(state.folder(LOG).unwrap(), None);
-    assert_eq!(state.folder(OTHER).unwrap().unwrap(), Path::new("/notes/b"));
+    assert_eq!(state.folder(OTHER).unwrap(), placed("v", "b"));
 }
 
 #[test]
@@ -317,10 +334,6 @@ fn the_cursor_does_not_pass_a_file_that_is_not_on_disk_yet() {
     assert_eq!(state.cursor(LOG).unwrap(), 3);
 }
 
-fn folder_of(log: Id) -> PathBuf {
-    Path::new("/notes").join(log.hex())
-}
-
 #[test]
 fn a_log_is_forgotten_whole_and_a_fork_is_driven_out() {
     let dir = tempfile::tempdir().unwrap();
@@ -329,7 +342,7 @@ fn a_log_is_forgotten_whole_and_a_fork_is_driven_out() {
         state.raise_high_water(log, head(5, 1)).unwrap();
         state.set_cursor(log, 4).unwrap();
         state.put_control(&entry(log, 1)).unwrap();
-        state.set_folder(log, &folder_of(log)).unwrap();
+        state.set_folder(log, notes(&log.hex())).unwrap();
     }
     unwritten_row(dir.path(), 3, 1);
     // The relay now serves another entry at seq 5: a fork the person resets.
@@ -371,7 +384,7 @@ fn the_write_ahead_log_is_emptied_of_a_deleted_path_or_the_caller_is_told() {
     let state = open(dir.path());
     let marker = b"PLAINTEXT-MARKER-OF-A-PATH";
     state
-        .set_folder(LOG, Path::new("/notes/PLAINTEXT-MARKER-OF-A-PATH"))
+        .set_folder(LOG, notes("PLAINTEXT-MARKER-OF-A-PATH"))
         .unwrap();
     state.forget_folder(LOG).unwrap();
     assert!(
@@ -384,7 +397,7 @@ fn the_write_ahead_log_is_emptied_of_a_deleted_path_or_the_caller_is_told() {
     reader
         .execute_batch("BEGIN; SELECT count(*) FROM folders;")
         .unwrap();
-    state.set_folder(OTHER, Path::new("/notes/b")).unwrap();
+    state.set_folder(OTHER, notes("b")).unwrap();
     let held = state.forget_wal();
     assert!(
         held.is_err()
@@ -489,4 +502,93 @@ fn a_file_made_by_the_first_step_gets_the_phase_and_the_held_count() {
     assert_eq!(state.stopped(LOG).unwrap(), Some(5));
     assert_eq!(state.stopped(OTHER).unwrap(), Some(5));
     assert_eq!(state.record_refusal(OTHER, 429).unwrap(), 5);
+}
+
+/// The rows of the step before held where a folder was on this disk. None is carried.
+#[test]
+fn a_sync_db_of_the_step_before_starts_with_no_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sync.db");
+    let before = Migrations {
+        namespace: MIGRATIONS.namespace,
+        steps: &MIGRATIONS.steps[..4],
+    };
+    db::open(&path, &before, Durability::Full)
+        .unwrap()
+        .execute(
+            "INSERT INTO folders(log, path) VALUES (?1, '/notes/team')",
+            [LOG.hex()],
+        )
+        .unwrap();
+    assert!(State::open(&path).unwrap().folders().unwrap().is_empty());
+}
+
+#[test]
+fn folders_are_compared_and_listed_inside_one_vault() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = open(dir.path());
+    state.set_folder(LOG, notes("team")).unwrap();
+    assert!(state.is_taken(OTHER, notes("team/sub")).unwrap());
+    let elsewhere = VaultFolder {
+        vault: "w",
+        ..notes("team/sub")
+    };
+    state.set_folder(OTHER, elsewhere).unwrap();
+    let held = state.folders_of("v").unwrap();
+    assert_eq!(held, [(LOG, PathBuf::from("team"))]);
+    let held = state.folders_of("w").unwrap();
+    assert_eq!(held, [(OTHER, PathBuf::from("team/sub"))]);
+    assert_eq!(state.folder(OTHER).unwrap(), placed("w", "team/sub"));
+}
+
+#[test]
+fn a_folder_is_kept_by_its_path_in_the_vault_with_one_separator() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = open(dir.path());
+    let conn = Connection::open(dir.path().join("sync.db")).unwrap();
+    let kept = || -> String {
+        conn.query_row("SELECT path FROM folders", [], |r| r.get(0))
+            .unwrap()
+    };
+    state.set_folder(LOG, notes("./team//plans/")).unwrap();
+    assert_eq!(kept(), "team/plans");
+    // Named with this system's own separator.
+    let named = Path::new("team").join("more");
+    let named = VaultFolder {
+        path: &named,
+        ..notes("")
+    };
+    state.set_folder(LOG, named).unwrap();
+    assert_eq!(kept(), "team/more");
+}
+
+#[test]
+fn the_whole_vault_is_a_folder_and_takes_all_that_is_in_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = open(dir.path());
+    state.set_folder(LOG, notes("")).unwrap();
+    assert_eq!(state.folder(LOG).unwrap(), placed("v", ""));
+    assert!(state.is_taken(OTHER, notes("team")).unwrap());
+}
+
+#[test]
+fn a_folder_with_no_vault_or_no_name_that_can_be_kept_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = open(dir.path());
+    let nowhere = VaultFolder {
+        vault: "",
+        ..notes("team")
+    };
+    assert!(state.set_folder(LOG, nowhere).is_err());
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let unreadable = Path::new(std::ffi::OsStr::from_bytes(b"team\xff"));
+        let unreadable = VaultFolder {
+            path: unreadable,
+            ..notes("")
+        };
+        assert!(state.set_folder(LOG, unreadable).is_err());
+    }
+    assert!(state.folders().unwrap().is_empty());
 }

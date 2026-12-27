@@ -12,13 +12,15 @@ use brain_sync::folder::{Judged, OwnedJudge};
 use brain_sync::log::MOST;
 use brain_sync::pass::{SyncPass, Unsent, Work};
 use brain_sync::team::{self, Party};
-use brain_sync::{Access, Keys, Local, Offline, State, Transport, push};
+use brain_sync::{Access, Keys, Local, Offline, State, SyncError, Transport, VaultFolder, push};
 use brain_wire::{
     AccessState, Blobs, Code, Commit, Entry, Got, Id, Method, Page, Request, Response, Stored,
     Ticket, Want, Wire,
 };
 use ed25519_dalek::SigningKey;
 use sha2::{Digest, Sha256};
+
+use crate::support::at;
 
 type Hook = Box<dyn FnOnce() + Send>;
 
@@ -127,6 +129,7 @@ impl Home {
             access,
             db: dir.path().join("sync.db"),
             vault,
+            vault_id: "v".into(),
             save: "0-inbox".into(),
             judge: Box::new(|_, _| Judged::Clear),
             most: MOST,
@@ -137,6 +140,10 @@ impl Home {
             folder,
             _dir: dir,
         }
+    }
+
+    fn at(&self) -> VaultFolder<'_> {
+        at(&self.pass.vault, "team")
     }
 
     fn state(&self) -> State {
@@ -189,9 +196,9 @@ fn world() -> (Arc<Relay>, Home, Home) {
         access: &first.pass.access,
         keys: &first.pass.keys,
     };
-    let log = team::share(&party, &first.folder, "plans", &[]).unwrap();
+    let log = team::share(&party, first.at(), "plans", &[]).unwrap();
     let second = Home::new(&relay, &keys, &ticket);
-    second.state().set_folder(log, &second.folder).unwrap();
+    second.state().set_folder(log, second.at()).unwrap();
     (relay, first, second)
 }
 
@@ -537,4 +544,71 @@ fn a_pass_told_to_end_writes_nothing_it_has_just_brought() {
 #[test]
 fn a_pass_of_sync_turned_off_writes_nothing_it_has_just_brought() {
     ended_during_the_download(|_, db| State::open(&db).unwrap().set_off(true).unwrap());
+}
+
+/// The rows of another vault, one at the same path among them, are no folder of this one.
+#[test]
+fn a_pass_runs_the_folders_of_its_own_vault_alone() {
+    let (relay, mut first, _) = world();
+    first.write("a.md", "one\n");
+    first.pass.vault_id = "w".into();
+    let before = relay.entries();
+
+    first.run().unwrap();
+
+    assert_eq!(relay.entries(), before);
+}
+
+#[test]
+fn a_vault_that_moved_is_synced_from_where_it_is_now() {
+    let (_, mut first, second) = world();
+    let moved = first.pass.vault.with_file_name("moved");
+    fs::rename(&first.pass.vault, &moved).unwrap();
+    first.pass.vault = moved.clone();
+    fs::write(moved.join("team/a.md"), "one\n").unwrap();
+
+    first.run().unwrap();
+    second.run().unwrap();
+
+    assert_eq!(second.read("a.md"), "one\n");
+}
+
+#[test]
+fn a_folder_that_is_the_whole_vault_is_sent_and_written() {
+    let (_, first, second) = world();
+    for computer in [&first, &second] {
+        let state = computer.state();
+        let (log, _) = state.folders().unwrap().remove(0);
+        let whole = at(&computer.pass.vault, "");
+        state.set_folder(log, whole).unwrap();
+    }
+    fs::write(first.pass.vault.join("a.md"), "one\n").unwrap();
+
+    first.run().unwrap();
+    second.run().unwrap();
+
+    let written = fs::read_to_string(second.pass.vault.join("a.md")).unwrap();
+    assert_eq!(written, "one\n");
+}
+
+#[test]
+fn a_folder_taken_in_one_vault_is_not_taken_again_in_another() {
+    let (_, first, second) = world();
+    first.run().unwrap();
+    second.run().unwrap();
+    let state = second.state();
+    let (log, _) = state.folders().unwrap().remove(0);
+    // The very folder again is the same yes.
+    team::accept(&state, &second.pass.keys, log, second.at()).unwrap();
+
+    let other = VaultFolder {
+        vault: "w",
+        ..second.at()
+    };
+    let taken = team::accept(&state, &second.pass.keys, log, other);
+    assert_eq!(taken, Err(SyncError::Refused(409)));
+
+    let beside = at(&second.pass.vault, "beside");
+    let taken = team::accept(&state, &second.pass.keys, log, beside);
+    assert_eq!(taken, Err(SyncError::Refused(409)));
 }

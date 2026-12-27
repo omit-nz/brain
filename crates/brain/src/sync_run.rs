@@ -174,6 +174,7 @@ impl Drop for Running {
 struct Setup {
     keys: Keys,
     ticket: String,
+    vault_id: String,
     save: PathBuf,
 }
 
@@ -188,20 +189,26 @@ fn read(dirs: &Dirs, vault: &Path, net: &Net) -> Result<Option<(Stamp, Setup)>> 
     };
     let ticket = net.access(&keys)?.ticket;
     let store = Store::open(&dirs.data)?;
-    let id = store
-        .vault_id(vault)?
+    // Not the vault that only left this path: a folder put in its place is not that vault.
+    let vault_id = store
+        .vault_here(vault)?
         .context("brain has no record of this vault")?;
-    let save = store.save_folder(&id)?;
-    let folders = state.folders()?;
+    let save = store.save_folder(&vault_id)?;
+    let folders = state.folders_of(&vault_id)?;
     let stamp = stamp(
         &keys.encode()?,
         &ticket,
-        vault,
+        (vault, &vault_id),
         &save,
         state.resets()?,
         &folders,
     );
-    let setup = Setup { keys, ticket, save };
+    let setup = Setup {
+        keys,
+        ticket,
+        vault_id,
+        save,
+    };
     Ok(Some((stamp, setup)))
 }
 
@@ -210,7 +217,7 @@ fn read(dirs: &Dirs, vault: &Path, net: &Net) -> Result<Option<(Stamp, Setup)>> 
 fn stamp(
     keys: &[u8],
     ticket: &str,
-    vault: &Path,
+    (root, vault_id): (&Path, &str),
     save: &Path,
     resets: i64,
     folders: &[(Id, PathBuf)],
@@ -218,7 +225,8 @@ fn stamp(
     let mut stamp = Sha256::new();
     stamp.update(keys);
     stamp.update(ticket);
-    stamp.update(vault.as_os_str().as_encoded_bytes());
+    stamp.update(root.as_os_str().as_encoded_bytes());
+    stamp.update(vault_id);
     stamp.update(save.as_os_str().as_encoded_bytes());
     stamp.update(resets.to_le_bytes());
     for (log, folder) in folders {
@@ -229,7 +237,12 @@ fn stamp(
 }
 
 fn start(dirs: &Dirs, vault: &Path, setup: Setup) -> Result<Threads> {
-    let Setup { keys, ticket, save } = setup;
+    let Setup {
+        keys,
+        ticket,
+        vault_id,
+        save,
+    } = setup;
     let access = || Access {
         key: keys.seed.access(keys.org.0),
         ticket: ticket.clone(),
@@ -246,6 +259,7 @@ fn start(dirs: &Dirs, vault: &Path, setup: Setup) -> Result<Threads> {
         access: access(),
         db: data.join(files::SYNC),
         vault: root.clone(),
+        vault_id,
         save,
         judge: Box::new(move |rel, text| sync_judge::judge(&data, &root, rel, text)),
         most: MOST,
@@ -272,12 +286,12 @@ mod tests {
 
     use brain_note::Vault;
     use brain_platform::clock::{Clock, SystemClock};
-    use brain_platform::fs::{Privacy, create_dir_private, write_atomic};
+    use brain_platform::fs::{Privacy, create_dir_private, rename_within, write_atomic};
     use brain_seal::DeviceSeed;
-    use brain_sync::Secrets;
     use brain_sync::pass::{Unsent, Work};
     use brain_sync::testing::{InjectedWaiter, MemorySecrets};
     use brain_sync::threads::Passes;
+    use brain_sync::{Secrets, VaultFolder};
 
     use super::*;
 
@@ -633,6 +647,20 @@ mod tests {
         fn state(&self) -> State {
             State::open(&self.dirs.data.join(files::SYNC)).unwrap()
         }
+
+        fn id(&self) -> String {
+            let store = Store::open(&self.dirs.data).unwrap();
+            store.vault_here(&self.vault).unwrap().expect("recorded")
+        }
+
+        fn set_folder(&self, log: u8, vault: &str, path: &str) {
+            let at = VaultFolder {
+                vault,
+                root: &self.vault,
+                path: Path::new(path),
+            };
+            self.state().set_folder(Id([log; 16]), at).unwrap();
+        }
     }
 
     #[test]
@@ -657,26 +685,40 @@ mod tests {
         changed("the ticket");
         here.state().count_reset().unwrap();
         changed("a reset");
-        here.state()
-            .set_folder(Id([7; 16]), &here.vault.join("team"))
-            .unwrap();
+        here.set_folder(7, &here.id(), "team");
         changed("a folder");
-        here.state()
-            .set_folder(Id([7; 16]), &here.vault.join("plans"))
-            .unwrap();
+        here.set_folder(7, &here.id(), "plans");
         changed("where a folder is");
+        // The threads run the folders of their own vault alone.
+        let before = here.stamp();
+        here.set_folder(8, "another vault", "team");
+        assert_eq!(here.stamp(), before);
     }
 
     #[test]
     fn the_vault_the_save_folder_and_which_log_a_folder_is_are_in_the_stamp() {
-        let of = |vault: &str, save: &str, log: u8| {
+        let of = |root: &str, id: &str, save: &str, log: u8| {
             let folders = [(Id([log; 16]), PathBuf::from("f"))];
-            let (vault, save) = (Path::new(vault), Path::new(save));
-            stamp(b"keys", "ticket", vault, save, 0, &folders)
+            let (root, save) = (Path::new(root), Path::new(save));
+            stamp(b"keys", "ticket", (root, id), save, 0, &folders)
         };
-        assert_ne!(of("v", "s", 1), of("w", "s", 1));
-        assert_ne!(of("v", "s", 1), of("v", "t", 1));
-        assert_ne!(of("v", "s", 1), of("v", "s", 2));
+        assert_ne!(of("v", "1", "s", 1), of("w", "1", "s", 1));
+        assert_ne!(of("v", "1", "s", 1), of("v", "2", "s", 1));
+        assert_ne!(of("v", "1", "s", 1), of("v", "1", "t", 1));
+        assert_ne!(of("v", "1", "s", 1), of("v", "1", "s", 2));
+    }
+
+    #[test]
+    fn a_folder_put_where_a_vault_was_is_not_that_vault() {
+        let here = joined();
+        let parent = here.vault.parent().unwrap();
+        rename_within(parent, Path::new("vault"), Path::new("moved")).unwrap();
+        let store = Store::open(&here.dirs.data).unwrap();
+        let id = store.vault_id(&here.vault).unwrap().expect("recorded");
+        store.move_vault(&id, &parent.join("moved")).unwrap();
+        create_dir_private(&here.vault).unwrap();
+        let why = here.read().err().expect("refused").to_string();
+        assert_eq!(why, "brain has no record of this vault");
     }
 
     /// A write that is still in the log leaves `sync.db` itself as it was.

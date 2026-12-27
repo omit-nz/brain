@@ -25,7 +25,8 @@ use brain_wire::{
 };
 
 use crate::sync_log::{
-    Computer, FOLDER, ORG, PERSON, Relay, World, commit, get, listed, now_ms, opened, send,
+    Computer, FOLDER, ORG, PERSON, Relay, World, commit, folder_at, get, listed, now_ms, opened,
+    send,
 };
 use crate::sync_team::{
     BEA, CY, access, add, by_hand, folder_by_hand, folder_by_hand_of, position, right_of, team,
@@ -132,7 +133,10 @@ fn a_second_computer_joins_by_two_codes() {
     let world = World::new();
     let first = &world.first;
     first.sync(&world.relay).unwrap();
-    first.state.set_folder(FOLDER, first.dir()).unwrap();
+    first
+        .state
+        .set_folder(FOLDER, folder_at(first.dir()))
+        .unwrap();
     let invite = invite(&world);
     let (approve, finish, spoken) = pair();
     let (granted, wait_for_grant) = channel();
@@ -372,7 +376,10 @@ fn a_wrong_or_missing_done_removes_the_computer_again() {
     let world = World::new();
     let first = &world.first;
     first.sync(&world.relay).unwrap();
-    first.state.set_folder(FOLDER, first.dir()).unwrap();
+    first
+        .state
+        .set_folder(FOLDER, folder_at(first.dir()))
+        .unwrap();
     let relay = &world.relay;
     // A proof that is none, under the key that opened the request.
     unproved(&world, || {
@@ -984,7 +991,11 @@ fn shared() -> World {
     let world = World::new();
     world.first.sync(&world.relay).unwrap();
     let dir = world.first.dir();
-    world.first.state.set_folder(FOLDER, dir).unwrap();
+    world
+        .first
+        .state
+        .set_folder(FOLDER, folder_at(dir))
+        .unwrap();
     world
 }
 
@@ -2078,7 +2089,11 @@ fn a_folder_that_can_never_list_the_computer_counts_no_refusal() {
     let world = World::new();
     world.first.sync(&world.relay).unwrap();
     let dir = world.first.dir();
-    world.first.state.set_folder(FOLDER, dir).unwrap();
+    world
+        .first
+        .state
+        .set_folder(FOLDER, folder_at(dir))
+        .unwrap();
     // The folder holds the joining computer's keys under another id.
     let mut taken = Computer::new(SEED[0]);
     taken.id = [99; 16];

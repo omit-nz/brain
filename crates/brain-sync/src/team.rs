@@ -6,8 +6,6 @@
 //! in the team) is `SyncError::Refused(400)` or `Refused(404)` before any request is sent, and a
 //! computer that may not do what it asks is `Refused(403)`.
 
-use std::path::Path;
-
 use brain_seal::codes::{RecoveryCode, check_name, computer_name};
 use brain_seal::{
     Anchor, Canonical, Clear, Device, DeviceSeed, EpochKey, Folder, FolderOp, Held, Listing,
@@ -22,7 +20,7 @@ use crate::keys::{Access, Keys};
 use crate::log::{
     self, ListedBy, MOST, Relay, Replay, Roster, SyncError, is_known, is_listed, now_ms, position,
 };
-use crate::state::State;
+use crate::state::{State, VaultFolder};
 use crate::transport::Transport;
 
 mod pass;
@@ -313,16 +311,21 @@ fn is_owners(team: &Team, device: brain_seal::Id) -> bool {
     })
 }
 
-/// Makes a folder log for the folder at `path`, named `name`, granting every computer of each of
+/// Makes a folder log for the folder `at`, named `name`, granting every computer of each of
 /// `people` (person names as the team log holds them) besides the owners, in one commit, and maps
-/// it to `path` here. Returns the new log. A `Create` holds at most 100 computers: past that this
+/// it to that folder here. Returns the new log. A `Create` holds at most 100 computers: past that this
 /// call grants the rest after it, and what it cannot is left to the next owner pass. More people
 /// than one `Create` holds a computer of are refused.
-pub fn share(p: &Party<'_>, path: &Path, name: &str, people: &[String]) -> Result<Id, SyncError> {
+pub fn share(
+    p: &Party<'_>,
+    at: VaultFolder<'_>,
+    name: &str,
+    people: &[String],
+) -> Result<Id, SyncError> {
     let team = read_team(p)?;
     let me = owner_computer(&team, p.keys).ok_or(NOT_ALLOWED)?;
     let log = Id(random_id());
-    if p.state.is_taken(log, path).map_err(store)? {
+    if p.state.is_taken(log, at).map_err(store)? {
         return Err(TAKEN);
     }
     let mut everyone = team.people();
@@ -418,7 +421,7 @@ pub fn share(p: &Party<'_>, path: &Path, name: &str, people: &[String]) -> Resul
     send_first(p.state, &relay, entry, first_list(folder.access_list())?)?;
     let let_in: Vec<_> = folder.members().iter().map(|m| (m.device, 1)).collect();
     p.state.set_let_in(log, &let_in).map_err(store)?;
-    p.state.set_folder(log, path).map_err(store)?;
+    p.state.set_folder(log, at).map_err(store)?;
     // The folder stands and is mapped: a grant that fails here is made by the next owner pass.
     if past_the_cap {
         let _ = folder_pass(p, log);
@@ -526,11 +529,11 @@ pub fn offered(p: &Party<'_>) -> Result<Vec<(Id, String)>, SyncError> {
     Ok(offered)
 }
 
-/// Takes a folder a teammate shared into `path` here, and records the person's yes, which is also
+/// Takes a folder a teammate shared into the folder `at` here, and records the person's yes, which is also
 /// their consent to the wipe of what it received should this computer be removed. A log not read
 /// here, or that `offered` would not name, is `Refused(404)`. One already in another folder, or
 /// whose wipe still runs and would delete what the folder receives, is `Refused(409)`.
-pub fn accept(state: &State, keys: &Keys, log: Id, path: &Path) -> Result<(), SyncError> {
+pub fn accept(state: &State, keys: &Keys, log: Id, at: VaultFolder<'_>) -> Result<(), SyncError> {
     let held = state.control(log).map_err(store)?;
     // The team log is read here too, and is no folder.
     if held.first().is_none_or(|e| e.log == e.org) {
@@ -540,9 +543,9 @@ pub fn accept(state: &State, keys: &Keys, log: Id, path: &Path) -> Result<(), Sy
         return Err(TAKEN);
     }
     match state.folder(log).map_err(store)? {
-        Some(held) if held == path => return Ok(()),
+        Some(held) if held.vault == at.vault && held.path == at.path => return Ok(()),
         Some(_) => return Err(TAKEN),
-        None if state.is_taken(log, path).map_err(store)? => return Err(TAKEN),
+        None if state.is_taken(log, at).map_err(store)? => return Err(TAKEN),
         None => {}
     }
     let team = log::team(state, keys)?;
@@ -555,5 +558,5 @@ pub fn accept(state: &State, keys: &Keys, log: Id, path: &Path) -> Result<(), Sy
     // The yes first: a death between the two leaves a folder still offered, and none taken with no
     // yes kept.
     state.record_consent(log, now_ms()).map_err(store)?;
-    state.set_folder(log, path).map_err(store)
+    state.set_folder(log, at).map_err(store)
 }

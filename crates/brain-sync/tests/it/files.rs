@@ -7,7 +7,7 @@ use brain_sync::state::{FileRow, Intent, Origin};
 use brain_wire::{Head, Id};
 use rusqlite::Connection;
 
-use crate::support::{FILE, FILE_2, LOG, OTHER, open};
+use crate::support::{FILE, FILE_2, LOG, OTHER, at, open};
 
 fn intent(file: Id, path: &str, version: u64) -> Intent {
     Intent {
@@ -237,7 +237,9 @@ fn every_id_in_a_row_is_32_lowercase_hex() {
     let dir = tempfile::tempdir().unwrap();
     let state = open(dir.path());
     state.intend(LOG, &[intent(FILE, "a.md", 3)]).unwrap();
-    state.set_folder(LOG, Path::new("/notes/shared")).unwrap();
+    state
+        .set_folder(LOG, at(Path::new("/notes"), "shared"))
+        .unwrap();
     let conn = Connection::open(dir.path().join("sync.db")).unwrap();
     for sql in [
         "SELECT log FROM files",
