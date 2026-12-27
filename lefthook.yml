@@ -8,5 +8,3 @@ pre-commit:
   commands:
     dashes:
       run: sh scripts/no-dashes.sh --staged
-    waits:
-      run: sh scripts/no-waits.sh

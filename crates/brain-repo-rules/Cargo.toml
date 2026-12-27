@@ -10,7 +10,6 @@ repository.workspace = true
 
 [dev-dependencies]
 brain-platform = { path = "../brain-platform" }
-regex.workspace = true
 toml.workspace = true
 serde_json.workspace = true
 rusqlite.workspace = true

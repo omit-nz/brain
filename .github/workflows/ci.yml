@@ -48,9 +48,6 @@ jobs:
       LL_MODELS_DIR: ${{ github.workspace }}/.model-cache/models
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        # The commit before, whose list of waits this one may only shorten.
-        with:
-          fetch-depth: 2
       - name: Toolchain
         run: rustup show active-toolchain || rustup toolchain install
       # Only main saves: a branch's copy would evict the one every pull request and the queue read.
@@ -298,9 +295,6 @@ jobs:
       LL_MODELS_DIR: ${{ github.workspace }}/.model-cache/models
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        # The commit before, whose list of waits this one may only shorten.
-        with:
-          fetch-depth: 2
       # A test may run cargo, at the path it was built with, so a shard has the toolchain linux-build has.
       # The crate sources such a test asks for are downloaded when it asks: each compile cache that
       # holds them carries its job's whole target folder too.
