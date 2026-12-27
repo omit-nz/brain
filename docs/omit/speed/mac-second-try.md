@@ -5,7 +5,7 @@ Branch `ci/mac-second-try`, from `main` at c5fdd17, which holds `speed/split` (#
 ## Result
 
 - When GitHub never gives the macOS test a runner, the same run now tries it once more by itself. The required checks keep their names.
-- A test that had a runner is never tried again, whether it went red, hung, timed out or was cancelled.
+- Within a run, a test that had a runner is never tried again, whether it went red, hung, timed out or was cancelled. `keep-macs.sh` can rerun a macOS test that its own cancel stopped. See Risk.
 - **The new `ci.yml` has not run on GitHub.** The logic is tested against stand-ins. The first ready pull request shows most of the rest, and only a real miss shows the second try itself. See Unproven.
 - By the counts that led to this (46 of 213 macOS jobs missed, and 9 of 24 missed again on the next attempt), about 22 in 100 runs lose the check today and about 8 in 100 would lose both tries. That is arithmetic, not a measurement.
 
@@ -55,6 +55,7 @@ A draft still asks for no Mac, and `test (macos-15)` still never reports there. 
 - `rerun-unacquired.sh` and `requeue-unacquired.sh` leave the gate out by its name and its step, as they do the Linux one. They also leave out a lost `mac-first` when `mac-second` passed in the same attempt.
 - `rerun-unacquired.sh` and `keep-macs.sh` count a run as waiting for a Mac from the moment `mac-first` is lost, before `mac-second` is listed.
 - `keep-macs.sh` never reruns a run with a red macOS test. Such a run still gives up its place in the line for a Mac.
+- The same goes for a run with a macOS test that had a runner and had already ended cancelled when `keep-macs.sh` looked: a test that hung until GitHub stopped it looks like this. The run is cancelled as before, but gets no note, so nothing reruns it.
 - `queue-proved.sh` asks about both tries, not about the gate. Every try that had a runner must have passed, and one must have.
 
 ### Put back in the queue (change 2)
@@ -135,6 +136,30 @@ Run after these mends, on Linux in a cloud container:
 
 Not run after these mends: `cargo clippy`, as no Rust changed, the tests of the other crates, `slips-replay.test.py`, the PowerShell tests, anything on macOS or Windows, `ci.yml` on GitHub, and `requeue-unacquired.sh` against GitHub.
 
+## Mends after a third review
+
+The review read the branch at 253e366b9b. "Red on" says which code each test failed on.
+
+1. **A history that is no job list.** `may_rerun` in `rerun-unacquired.sh` already gave up when `jq` could not read the jobs of all attempts, and that holds the limit of two reruns. No test held it. The script is unchanged.
+   - `a history that is no job list` is red on a copy of the script without the `|| return 2` on the `jq` step: it reran the run, with exit 0.
+2. **A hung macOS test and `keep-macs.sh`.** A run with a macOS job that had a runner and had already ended cancelled before the cancel is still cancelled, but gets no note. When no run is noted, the script gives the workflow no list, so nothing is uploaded.
+   - Red on the old `keep-macs.sh`: three cases named `a run whose macOS test was already stopped on its Mac is cancelled with no note`, `only a stopped macOS test that had a Mac takes the note from its run`, and `a refused cancel of such a run is tried again, still with no note`.
+3. **`CI_YML` in `ci-names.sh`.** Nothing set it, so it is gone. `ci-queue.test.sh` has a variable of the same name, which it uses and keeps.
+4. **What the readers of names refuse.** Each refusal has a case now, and each case is red on a copy with only its own refusal taken out.
+   - `ci-names.sh`, in `mac-second-try.test.sh`: `a matrix of two keys`, `a matrix of two values` and `a name that is worked out`.
+   - `reported_names`, in the rule `a_name_or_a_matrix_that_cannot_be_read_is_refused`: a matrix of two keys, a matrix with a list in its list, and a name that is worked out.
+
+How `keep-macs.sh` treats a red Linux or Windows job is unchanged: that is an open ruling.
+
+Run after these mends, on Linux in a cloud container:
+
+- All of `brain-repo-rules`: passed, with one test ignored outside a release. Run with `cargo test`.
+- All 19 `scripts/*.test.sh`. 18 passed: `fetch-ort` and `fetch-models` with the system's `rm` first in the path, `verify-mcpb` after `npm ci` in `mcpb/tool`. `sign-macos` did not pass: the container has no `uuidgen` and no `ditto`. These mends do not touch it.
+- The six Python tests of the `scripts` job: passed.
+- `cargo fmt --all --check`, and `cargo clippy --workspace --all-targets` without the `team-sync` feature: clean. `shellcheck`: clean on every script these mends touch, with the same one warning each in `release-key.sh` and `sign-macos.sh`.
+
+Not run after these mends: `cargo clippy` with `team-sync`, the tests of the other crates, `slips-replay.test.py`, the PowerShell tests, anything on macOS or Windows, `ci.yml` and `keep-macs.yml` on GitHub.
+
 ## What was run before the review
 
 On Linux, in a cloud container:
@@ -178,7 +203,9 @@ Only a real miss can show:
 - When another job of such a run is rerun, GitHub reruns `mac-first` too, since it did not succeed. That asks for a Mac again.
 - After a miss a run asks for a second macOS runner while others wait. `keep-macs.sh` still takes it back for the queue on a pull request.
 
-- A macOS test that hung until GitHub stopped it ends as cancelled, not failed. `keep-macs.sh` cannot tell it from one its own cancel stopped, and would rerun it if another macOS job of that run was still waiting.
+- A macOS test that hung until GitHub stopped it ends as cancelled, not failed. `keep-macs.sh` tells it from one its own cancel stopped by when it ended, and can still rerun it in two rare cases:
+  - The test ends in the moment between the look at the run and the cancel.
+  - The run already has a note from an earlier call, because that cancel was refused or a person reran the run since. A note is not taken back.
 - `keep-macs.sh` still reruns a red Linux or Windows job with the rest of a run it cancelled, as before this branch.
 
 ## Extra jobs
@@ -191,4 +218,4 @@ Serves principle 4: the same test proves the work, and a runner that never came 
 
 ## Pushed head
 
-The mends after the second review end at 7f393d94f0cd3c7b19a469b1ccbf095d5ee37dbd. This report is the one commit after it, and that commit is the pushed head of `ci/mac-second-try`. The mends after the first review end at 7f0e30318b4594227b38ad335eaec5f1599e3eac, and the four changes before it at 03337da13df307100fd695e25d5ef9ef519c6e4e.
+The mends after the third review end at 9015acab5d3ef3bab40255757304c5fdcb0d5fe6. This report is the one commit after it, and that commit is the pushed head of `ci/mac-second-try`. The mends after the second review end at 7f393d94f0cd3c7b19a469b1ccbf095d5ee37dbd. The mends after the first review end at 7f0e30318b4594227b38ad335eaec5f1599e3eac, and the four changes before it at 03337da13df307100fd695e25d5ef9ef519c6e4e.
