@@ -11,7 +11,7 @@ use brain_index::files;
 use jiff::{SignedDuration, Timestamp};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 /// The sources namespace of `files::BRAIN`.
 pub const BRAIN_SOURCES_MIGRATIONS: &db::Migrations = &db::Migrations {
@@ -42,12 +42,13 @@ const KEPT: SignedDuration = SignedDuration::from_hours(30 * 24);
 /// daily copies of the record hold them too.
 const MAX_HELD: i64 = 200_000_000;
 
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
+// The schema alone: `mcp_sources` reads a call itself.
+#[derive(JsonSchema)]
+#[schemars(deny_unknown_fields)]
 pub struct Item {
     /// An id no other item of this source has, the same every time it is seen. Where the app's own
     /// id is only unique inside one chat, channel, folder or account, put that in front.
-    #[serde(rename = "ref")]
+    #[schemars(rename = "ref")]
     pub reference: String,
     /// An address that opens it.
     pub link: Option<String>,
