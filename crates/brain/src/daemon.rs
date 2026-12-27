@@ -334,6 +334,12 @@ fn answered(
 /// One batch of past sessions, and how long to wait for the next. Each failure is said once,
 /// and none stops anything else.
 fn read_sessions(dirs: &Dirs, clock: &dyn Clock, said: &mut HashSet<String>) -> Duration {
+    // A test holds one reading here, or stops it part-way.
+    wait_at_gate("BRAIN_TEST_SESSIONS_GATE");
+    let stop = std::env::var_os("BRAIN_TEST_SESSIONS_PANIC").filter(|_| cfg!(debug_assertions));
+    if stop.is_some_and(|file| Path::new(&file).exists()) {
+        panic!("a session reading a test stops part-way");
+    }
     let passed = sessions::sources()
         .and_then(|sources| sessions::pass(dirs, &sources, clock.now(), sessions::BATCH_BYTES));
     let (news, failures, left) = match &passed {
@@ -353,6 +359,35 @@ fn read_sessions(dirs: &Dirs, clock: &dyn Clock, said: &mut HashSet<String>) -> 
         BATCH_APART
     } else {
         sessions_every()
+    }
+}
+
+/// `read_sessions` beside the daemon's loop: listing the session files can take a busy computer
+/// many seconds, and every save would wait for it. What it gives back is when the next is due,
+/// counted from its end, and what has been said.
+fn sessions_beside(
+    dirs: &Dirs,
+    clock: Arc<dyn Clock>,
+    mut said: HashSet<String>,
+) -> JoinHandle<(Instant, HashSet<String>)> {
+    let dirs = dirs.clone();
+    std::thread::spawn(move || {
+        let wait = read_sessions(&dirs, &*clock, &mut said);
+        (Instant::now() + wait, said)
+    })
+}
+
+/// The reading of sessions beside the loop. `serve` waits for it as it returns: started over,
+/// or run as a new version, it would read beside this one.
+#[derive(Default)]
+struct Beside(Option<JoinHandle<(Instant, HashSet<String>)>>);
+
+impl Drop for Beside {
+    fn drop(&mut self) {
+        if let Some(read) = self.0.take() {
+            // What stopped it part-way it has said itself.
+            let _ = read.join();
+        }
     }
 }
 
@@ -806,6 +841,7 @@ fn serve(
     let mut mark_said = None;
     let mut next_sessions = Instant::now();
     let mut sessions_said = HashSet::new();
+    let mut sessions_read = Beside::default();
     // Wall clock decides what is due; this is only how often to look, so a sleep makes a post
     // late by at most one look once the machine wakes.
     let scheduled_every = test_ms("BRAIN_TEST_SCHEDULED_EVERY_MS").unwrap_or(SCHEDULED_EVERY);
@@ -1072,8 +1108,20 @@ fn serve(
                 open.iter().filter(|o| **o).count()
             ));
         }
-        if Instant::now() >= next_sessions {
-            next_sessions = Instant::now() + read_sessions(dirs, &**clock, &mut sessions_said);
+        if sessions_read
+            .0
+            .as_ref()
+            .is_some_and(JoinHandle::is_finished)
+            && let Some(read) = sessions_read.0.take()
+        {
+            // One that stopped part-way waits as a routine one does.
+            (next_sessions, sessions_said) = read
+                .join()
+                .unwrap_or_else(|_| (Instant::now() + sessions_every(), HashSet::new()));
+        }
+        if sessions_read.0.is_none() && Instant::now() >= next_sessions {
+            let said = std::mem::take(&mut sessions_said);
+            sessions_read.0 = Some(sessions_beside(dirs, clock.clone(), said));
         }
         // One batch a turn, so a save made during a long first embed waits for one batch only.
         if embedding && let Some(p) = &provider {
@@ -1146,10 +1194,15 @@ fn serve(
                 .map(|t| slips_every.saturating_sub(t.elapsed()));
             let followed = last_follow.map(|t| follow_every().saturating_sub(t.elapsed()));
             let asked = last_request.map(|t| requests_every().saturating_sub(t.elapsed()));
+            // Nor is a reading of sessions, which the next poll for requests finds done.
+            let sessions = sessions_read
+                .0
+                .is_none()
+                .then(|| next_sessions.saturating_duration_since(Instant::now()));
             next.saturating_duration_since(Instant::now())
                 .min(followed.unwrap_or_default())
                 .min(asked.unwrap_or_default())
-                .min(next_sessions.saturating_duration_since(Instant::now()))
+                .min(sessions.unwrap_or(Duration::MAX))
                 .min(next_scheduled.saturating_duration_since(Instant::now()))
                 .min(slipped.unwrap_or(Duration::MAX))
         };

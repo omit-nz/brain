@@ -201,6 +201,11 @@ impl Daemon {
         self.stderr.lock().unwrap().clone()
     }
 
+    #[cfg(target_os = "macos")]
+    pub(crate) fn id(&self) -> u32 {
+        self.child.id()
+    }
+
     pub(crate) fn passes(&self) -> usize {
         self.stderr()
             .lines()
