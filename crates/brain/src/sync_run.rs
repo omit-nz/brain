@@ -1129,20 +1129,18 @@ mod tests {
     }
 
     #[test]
-    fn keys_with_no_ticket_and_a_vault_brain_never_read_are_said() {
+    fn keys_with_no_ticket_are_said_and_a_folder_brain_never_read_is_not_yet_taken() {
         let here = joined();
-        let why = |read: Result<Option<(Stamp, Setup)>>| read.err().expect("refused").to_string();
         let net = Net {
             secrets: Box::new(MemorySecrets {
                 items: Mutex::new(here.secrets.items.lock().unwrap().clone()),
             }),
             test: true,
         };
-        assert_eq!(
-            why(read(&here.dirs, &here.vault.join("elsewhere"), &net)),
-            "brain has no record of this vault"
-        );
+        let elsewhere = read(&here.dirs, &here.vault.join("elsewhere"), &net);
+        assert!(elsewhere.is_err_and(|e| e.is::<Unsettled>()));
         here.secrets.forget("ticket").unwrap();
-        assert_eq!(why(here.read()), "this computer holds no ticket");
+        let why = here.read().err().expect("refused").to_string();
+        assert_eq!(why, "this computer holds no ticket");
     }
 }
