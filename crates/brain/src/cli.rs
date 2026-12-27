@@ -9,7 +9,7 @@ use brain_index::rerank::{self, Reranker};
 use brain_index::store::{self, Updating};
 use brain_index::{Index, NOTHING_SHARED, Query, Scope, Scores, Unresolved, embed, is_gap};
 use brain_note::floor::floors_enabled;
-use brain_note::{Audience, Kind, Split, Vault, held_from};
+use brain_note::{Audience, Kind, Split, Vault, held_from, rel_key};
 use brain_platform::clock::{Clock, FixedClock, SystemClock};
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::Lock;
@@ -2313,7 +2313,9 @@ fn show(dirs: &Dirs, clock: &dyn Clock, target: &str, asking: Option<&str>) -> a
         }
     };
     // Why the person's note cannot be read is the answer, and no other file is looked for.
+    let mut opened = None;
     let found = reader(dirs, &config, asking).and_then(|idx| {
+        let idx = opened.insert(idx);
         let (_, read) =
             idx.resolve_given(target, clock.today(), |path| read_out(path).transpose())?;
         Ok(read)
@@ -2337,9 +2339,13 @@ fn show(dirs: &Dirs, clock: &dyn Clock, target: &str, asking: Option<&str>) -> a
                 return Err(e);
             }
             // What the asker may not have answers as the miss does.
+            let beyond = match &opened {
+                Some(idx) if !person => idx.beyond_judging(&rel_key(Path::new(target)))?,
+                _ => false,
+            };
             match read_out(target)? {
-                Some(text) => text,
-                None => return Err(e),
+                Some(text) if !beyond => text,
+                _ => return Err(e),
             }
         }
     };

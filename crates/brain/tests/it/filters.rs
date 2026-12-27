@@ -257,6 +257,86 @@ fn a_file_name_cannot_write_lines_of_its_own() {
     assert!(out.contains(listed), "{out:?}");
 }
 
+/// A name takes nothing after it off the listing, whatever it holds.
+#[cfg(unix)]
+#[test]
+fn a_file_name_takes_no_later_line_with_it() {
+    let h = Home::new();
+    h.init();
+    for name in ["a\u{1b}]b", "c\u{9d}d", "z"] {
+        h.put(&format!("suppliers/{name}.md"), "quokka #no-ai\n");
+    }
+    for name in ["e\u{1b}]f", "y"] {
+        fs::write(
+            h.vault.path().join(format!("suppliers/{name}.md")),
+            b"\xff\n",
+        )
+        .unwrap();
+    }
+    h.run(&["index"]);
+    let (ok, out, err) = printed(&at_terminal(&h, &["filters"]));
+    assert!(ok, "{err}");
+    let listed = "  kept back: 3\n    \
+                  suppliers/a\n    \
+                  suppliers/c\n    \
+                  suppliers/z.md\n\
+                  could not be judged, so kept back: 2\n    \
+                  suppliers/e  (not UTF-8 text)\n    \
+                  suppliers/y.md  (not UTF-8 text)\n";
+    assert!(out.ends_with(listed), "{out:?}");
+}
+
+/// A piped caller is answered as for a miss for a note brain cannot judge, however its path is
+/// written. The person at a terminal reads it.
+#[test]
+fn show_answers_a_piped_caller_as_a_miss_for_a_note_brain_cannot_judge() {
+    let h = Home::new();
+    h.init();
+    let lists = [
+        ("garbled", "nonsense"),
+        ("mixed", "[\"another\",\"no-ai\"]"),
+        ("other", "[\"another\"]"),
+    ];
+    for (name, _) in lists {
+        h.put(&format!("suppliers/{name}.md"), "quokka\n");
+    }
+    h.put(OPEN, "quokka open\n");
+    h.put(LATE, "quokka late #no-ai\n");
+    h.run(&["index"]);
+    // A list brain can judge leaves the words to speak, and they hold no tag now.
+    h.put(LATE, "quokka late\n");
+    let index = rusqlite::Connection::open(h.index_db()).unwrap();
+    for (name, filters) in lists {
+        let rows = index.execute(
+            "UPDATE notes SET filters = ?1 WHERE path = ?2",
+            rusqlite::params![filters, format!("suppliers/{name}.md")],
+        );
+        assert_eq!(rows.unwrap(), 1, "{name}");
+    }
+    drop(index);
+    for (name, _) in lists {
+        for path in [
+            format!("suppliers/{name}.md"),
+            format!("suppliers//{name}.md"),
+            format!("suppliers/./{name}.md"),
+        ] {
+            let (ok, out, err) = printed(&piped(&h, &["show", &path]));
+            assert!(!ok && out.is_empty(), "{path}: {out}");
+            assert!(err.contains(&format!("no note is {path}:")), "{err}");
+            let (ok, out, err) = printed(&at_terminal(&h, &["show", &path]));
+            assert!(ok && out == "quokka\n", "{path}: {out}{err}");
+        }
+    }
+    for (path, words) in [(OPEN, "quokka open\n"), (LATE, "quokka late\n")] {
+        let (ok, out, err) = printed(&piped(&h, &["show", path]));
+        assert!(ok && out == words, "{path}: {out}{err}");
+    }
+    // With no record to ask, the file's words are all there is.
+    fs::remove_file(h.index_db()).unwrap();
+    let (ok, out, err) = printed(&piped(&h, &["show", OPEN]));
+    assert!(ok && out == "quokka open\n", "{out}{err}");
+}
+
 /// Every file of the folder `dir` and its bytes, but for the two SQLite keeps beside a database
 /// while it is open.
 fn held_in(dir: &Path, into: &mut BTreeMap<PathBuf, Vec<u8>>) {

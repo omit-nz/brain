@@ -137,6 +137,14 @@ fn row_held(filters: Option<&str>) -> Option<Held> {
     })
 }
 
+/// Whether the filters kept with a row are more than this brain can judge: a list it cannot read,
+/// or one naming a filter it does not know.
+fn beyond(names: &str) -> bool {
+    serde_json::from_str::<Vec<String>>(names).map_or(true, |names| {
+        names.iter().any(|n| FILTERS.iter().all(|f| f.name != n))
+    })
+}
+
 /// Whether the filters kept with a row hold its note from a model.
 fn filtered(filters: Option<&str>) -> bool {
     row_held(filters).is_some()
@@ -343,13 +351,20 @@ impl Index {
             .collect::<Result<HashMap<_, _>, _>>()?;
         for entry in vault.walk() {
             // What the walk skips is judged like any note, but for what it never opens: a link,
-            // and a folder it cannot list, under which nothing is named.
+            // and a folder it cannot list, under which nothing is named. A link is one of these only
+            // where it is named as a note or leads to a folder.
             let (rel, closed) = match entry {
                 Entry::Note { rel, .. } => (rel, None),
                 Entry::Skipped {
                     rel,
                     why: Skip::Link,
-                } => (rel, Some(Unjudged::Link)),
+                } => {
+                    let note = rel.extension().is_some_and(|e| e == "md");
+                    if !note && !vault.root.join(&rel).is_dir() {
+                        continue;
+                    }
+                    (rel, Some(Unjudged::Link))
+                }
                 Entry::Skipped { rel, .. } => {
                     let folder = vault.root.join(&rel).is_dir();
                     (rel, folder.then_some(Unjudged::Unreadable))
@@ -365,6 +380,19 @@ impl Index {
             kept.add(path, held);
         }
         Ok(kept)
+    }
+
+    /// Whether the row at `path`, if there is one, keeps filters this brain cannot judge.
+    pub fn beyond_judging(&self, path: &str) -> anyhow::Result<bool> {
+        let names: Option<Option<String>> = self
+            .conn
+            .query_row(
+                "SELECT filters FROM main.notes WHERE path = ?1",
+                [path],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(names.flatten().is_some_and(|names| beyond(&names)))
     }
 
     /// From now on this index answers a model, which is shown nothing the filters hold from one.

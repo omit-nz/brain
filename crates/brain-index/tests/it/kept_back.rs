@@ -162,6 +162,32 @@ fn what_brain_cannot_open_is_named() {
     assert_eq!(found, ["retainers/open.md"]);
 }
 
+/// A link is listed where it is named as a note or leads to a folder. Any other was never a note.
+#[cfg(unix)]
+#[test]
+fn a_link_is_listed_only_where_it_could_be_a_note_or_hold_one() {
+    let f = Fixture::new();
+    f.put("retainers/open.md", "quokka\n");
+    f.put("retainers/inner/note.md", "quokka\n");
+    f.put("attachments/logo.png", "png\n");
+    let at = |rel: &str| f.vault.path().join(rel);
+    for (to, link) in [
+        ("retainers/inner", "retainers/folder"),
+        ("retainers/open.md", "retainers/link.md"),
+        ("retainers/gone", "retainers/lost.md"),
+        ("attachments/logo.png", "attachments/picture.png"),
+        ("retainers/gone", "attachments/nowhere"),
+    ] {
+        std::os::unix::fs::symlink(at(to), at(link)).unwrap();
+    }
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    let expected: Vec<(String, Unjudged)> = ["folder", "link.md", "lost.md"]
+        .map(|name| (format!("retainers/{name}"), Unjudged::Link))
+        .into();
+    assert_eq!(unjudged(&f, &idx), expected);
+}
+
 /// A pass that cannot read a note drops its verdict and keeps its row, which a model's search then
 /// leaves out though the file opens again: it is listed as that, under no filter, until a pass
 /// reads it.

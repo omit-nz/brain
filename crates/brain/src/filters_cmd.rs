@@ -7,7 +7,7 @@ use serde_json::json;
 
 use crate::callers::{self, Asker};
 use crate::config::Config;
-use crate::out::terminal;
+use crate::out::one_line;
 
 pub fn run(dirs: &Dirs, as_json: bool, asking: Option<&str>) -> anyhow::Result<()> {
     // Before anything is read, so a refusal holds nothing of the vault.
@@ -25,7 +25,7 @@ pub fn run(dirs: &Dirs, as_json: bool, asking: Option<&str>) -> anyhow::Result<(
     if as_json {
         println!("{}", serde_json::to_string_pretty(&as_value(&kept))?);
     } else {
-        println!("{}", terminal(&lines(&kept).join("\n")));
+        println!("{}", lines(&kept).join("\n"));
     }
     Ok(())
 }
@@ -70,8 +70,7 @@ fn as_value(kept: &KeptBack) -> serde_json::Value {
 }
 
 fn lines(kept: &KeptBack) -> Vec<String> {
-    // A file name may hold a line break, which would pass for a line of brain's own.
-    let named = |path: &str| path.replace(['\n', '\r'], " ");
+    // Each name is cleaned by itself: the rest of each line is brain's own words.
     let mut lines = Vec::new();
     for (filter, paths) in &kept.by_filter {
         lines.push(filter.name.to_string());
@@ -81,14 +80,14 @@ fn lines(kept: &KeptBack) -> Vec<String> {
         ));
         lines.push(format!("  new notes: {}", filter.new_note));
         lines.push(format!("  kept back: {}", paths.len()));
-        lines.extend(paths.iter().map(|path| format!("    {}", named(path))));
+        lines.extend(paths.iter().map(|path| format!("    {}", one_line(path))));
     }
     lines.push(format!(
         "could not be judged, so kept back: {}",
         kept.unjudged.len()
     ));
     for (path, unjudged) in &kept.unjudged {
-        lines.push(format!("    {}  ({})", named(path), why(*unjudged)));
+        lines.push(format!("    {}  ({})", one_line(path), why(*unjudged)));
     }
     lines
 }
