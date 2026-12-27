@@ -5,8 +5,8 @@
 use crate::changes::SignedChanges;
 use crate::codec::{Canonical, Reader, Writer};
 use crate::roster::Op;
+use crate::{BackCtx, WrapCtx, WrapKind, WrapPublic, seal_back_link, verify_identity, wrap};
 use crate::{EpochKey, Error, Id, IdentityKey, IdentityPublic, IdentitySignature, Result};
-use crate::{WrapPublic, verify_identity};
 
 /// The domain of a signed control operation.
 pub const OP: &[u8] = b"brain op v1";
@@ -60,8 +60,19 @@ impl Clear {
         previous: Option<(u32, &EpochKey)>,
         to: &[WrapPublic],
     ) -> Result<Clear> {
-        let _ = (org, log, epoch, key, previous, to);
-        todo!("Task 3")
+        let ctx = WrapCtx {
+            kind: WrapKind::LogKey,
+            org,
+            log,
+            epoch,
+        };
+        let wraps = to
+            .iter()
+            .map(|to| wrap(to, &ctx, &key.to_bytes()[..]))
+            .collect::<Result<_>>()?;
+        let ctx = BackCtx { org, log, epoch };
+        let back = previous.map(|(from, old)| seal_back_link(key, &ctx, from, old));
+        Ok(Clear { wraps, back })
     }
 }
 

@@ -1,9 +1,10 @@
 //! Telling a vault moved from a vault copied.
 
 use std::fs;
+use std::time::{Duration, Instant};
 
 use brain_index::HashEmbedder;
-use brain_index::store::Store;
+use brain_index::store::{Door, MOVED, Store};
 use brain_index::vaults::{Doubt, Doubted, Recognised, Row, recognise};
 use brain_note::mark::Mark;
 use brain_platform::fs::dir_id;
@@ -373,6 +374,70 @@ fn a_pass_that_must_ask_changes_nothing() {
     assert!(!m.at("copy").join(".brain").exists());
 }
 
+/// The person answers while a pass that must ask reads the folder: the pass takes the answer
+/// rather than asking again.
+#[test]
+fn a_pass_answered_while_it_reads_the_folder_goes_through() {
+    let m = Moved::new(4);
+    m.copy("old", "copy");
+    fs::remove_file(m.at("copy").join(".brain")).unwrap();
+    fs::remove_dir_all(m.at("old")).unwrap();
+    let gate = m.f.data.path().join("overlap-gate");
+    fs::write(&gate, "").unwrap();
+    let waiting = gate.with_extension("waiting");
+    let (store, id, copy) = (m.store(), m.id(), m.at("copy"));
+    let (answered, passed) = std::thread::scope(|s| {
+        let pass = s.spawn(|| {
+            let _held = brain_platform::fs::gate_this_thread("BRAIN_TEST_OVERLAP_GATE", &gate);
+            m.try_pass("copy")
+        });
+        while !waiting.exists() {
+            assert!(!pass.is_finished(), "the pass never read the folder");
+            std::thread::yield_now();
+        }
+        // The pass is let go before a refused answer can panic: the scope joins it.
+        let answered = store.move_vault(&id, &copy);
+        fs::remove_file(&waiting).unwrap();
+        (answered, pass.join().unwrap())
+    });
+    answered.expect("the pass holds the store's write while it reads the folder");
+    passed.unwrap();
+    assert_eq!(m.vaults().len(), 1);
+    assert_eq!(m.at_path("copy"), Some(id));
+}
+
+/// A folder no row names and none overlaps reads its notes once in a pass, though it is looked at
+/// both before the write is had and under it.
+#[test]
+fn a_new_folder_is_read_once_by_a_pass() {
+    let m = Moved::new(2);
+    fs::remove_dir_all(m.at("old")).unwrap();
+    fs::create_dir(m.at("fresh")).unwrap();
+    fs::write(m.at("fresh").join("other.md"), "other words\n").unwrap();
+    let gate = m.f.data.path().join("overlap-gate");
+    fs::write(&gate, "").unwrap();
+    let waiting = gate.with_extension("waiting");
+    let (passed, reads) = std::thread::scope(|s| {
+        let pass = s.spawn(|| {
+            let _held = brain_platform::fs::gate_this_thread("BRAIN_TEST_OVERLAP_GATE", &gate);
+            m.try_pass("fresh")
+        });
+        let mut reads = 0;
+        while !pass.is_finished() {
+            if waiting.exists() {
+                reads += 1;
+                fs::write(&gate, "").unwrap();
+                fs::remove_file(&waiting).unwrap();
+            }
+            std::thread::yield_now();
+        }
+        (pass.join().unwrap(), reads)
+    });
+    passed.unwrap();
+    assert_eq!(reads, 1, "the folder's notes were read {reads} times");
+    assert_eq!(m.vaults().len(), 2);
+}
+
 #[test]
 fn a_pass_refreshes_a_stale_folder_identity() {
     let m = Moved::new(1);
@@ -673,4 +738,28 @@ fn a_raised_notice_is_said_once_until_its_words_change_or_it_is_withdrawn() {
     assert_eq!(said(), ["which folder, now?"]);
     store.withdraw(DOUBT).unwrap();
     assert!(said().is_empty());
+}
+
+/// A session start has five seconds in all, so its mark gives a held store up far sooner than a
+/// writer's wait.
+#[test]
+fn a_session_gives_up_its_mark_without_waiting_out_a_writer() {
+    let m = Moved::new(1);
+    let index = m.f.index();
+    let held = Connection::open(m.f.store_db()).unwrap();
+    held.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let from = Instant::now();
+    let refused = index
+        .said(MOVED, Door::Session, "moved")
+        .expect_err("the store is held");
+    let waited = from.elapsed();
+    assert_eq!(
+        refused
+            .downcast_ref::<rusqlite::Error>()
+            .and_then(rusqlite::Error::sqlite_error_code),
+        Some(rusqlite::ErrorCode::DatabaseBusy),
+        "{refused}"
+    );
+    // Under the five seconds a wait as long as any writer's would take.
+    assert!(waited < Duration::from_secs(4), "{waited:?}");
 }
