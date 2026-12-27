@@ -1,5 +1,5 @@
 #!/bin/sh
-# Tests commit-msg.sh and no-dashes.sh, the checks lefthook.yml runs. Both dashes are built from
+# Tests commit-msg.sh, no-dashes.sh and no-waits.sh, the checks lefthook.yml runs. Both dashes are built from
 # their bytes here, so none sits in the source.
 set -eu
 
@@ -120,6 +120,48 @@ git commit -qm two
 printf 'plain\n' >a.txt
 dashes pass "a dash taken out"
 dashes refuse "a file that is not there" missing.txt
+
+# waits <ran|not run> <file>...: whether a commit of those files runs the wait check, which a stub
+# cargo notes, and refuses the commit when it fails.
+mkdir "$work/bin"
+printf '#!/bin/sh\necho "$*" >>"%s/cargo"\nexit 1\n' "$work" >"$work/bin/cargo"
+chmod +x "$work/bin/cargo"
+waits() {
+  want=$1
+  shift
+  rm -f "$work/cargo"
+  for file in "$@"; do
+    mkdir -p "$(dirname "$file")"
+    echo x >"$file"
+    git add "$file"
+  done
+  got='not run'
+  PATH="$work/bin:$PATH" sh "$here/no-waits.sh" >/dev/null 2>&1 || got=refused
+  if [ -f "$work/cargo" ]; then
+    grep -q -- '-p brain-repo-rules --test source waits::' "$work/cargo" || got='another test'
+    [ "$got" = refused ] && got=ran
+  fi
+  [ "$got" = "$want" ] || fail "no-waits: $got, not $want: $*"
+  git rm -q --cached "$@"
+}
+# The commit hook and lefthook.yml run it by `sh`, and a person by its name.
+[ -x "$here/no-waits.sh" ] || fail "no-waits.sh cannot be run by its name"
+waits 'not run' docs/a.md a.csv tests/fixtures/a.json
+for file in crates/a/tests/a.rs a.test.mjs a.test.ts a.test.sh a.test.py a.test.ps1 Tests/A.swift \
+  .github/workflows/ci.yml crates/a/tests/fixtures/stub crates/brain-repo-rules/waits.toml \
+  a.test.rb crates/a/tests/helper.go "crates/a/tests/$(printf 'caf\303\251').rs"; do
+  waits ran "$file" docs/a.md
+done
+# A test taken away leaves its waits on the list.
+mkdir -p crates && echo x >crates/gone.rs
+git add crates/gone.rs
+git commit -qm three
+git rm -q crates/gone.rs
+waits ran docs/b.md
+git commit -qm four
+rm -f "$work/cargo"
+PATH="$work/bin:$PATH" sh "$here/no-waits.sh" || fail "no-waits: a commit of nothing is refused"
+[ ! -f "$work/cargo" ] || fail "no-waits: a commit of nothing runs the check"
 
 [ "$failed" = 0 ] && echo "hooks: ok"
 exit "$failed"

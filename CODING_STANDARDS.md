@@ -9,4 +9,5 @@ Rules a test cannot hold. What a test can hold lives in `crates/brain-repo-rules
 ## Working here
 
 - `scripts/test.sh` runs the tests of the checkout it is in.
-- `git config core.hooksPath .githooks`, once in a clone, checks format and lint before a commit.
+- `git config core.hooksPath .githooks`, once in a clone, checks format, lint, dashes and waits before a commit.
+- A test never waits a fixed time: `docs/no-arbitrary-waits.md`.

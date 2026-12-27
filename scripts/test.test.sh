@@ -12,7 +12,7 @@ box=$(cd "$box" && pwd -P)
 failed=0
 
 mkdir -p "$box/bin" "$box/repo/scripts" "$box/repo/.githooks" "$box/home" "$box/elsewhere"
-cp "$here/test.sh" "$here/no-dashes.sh" "$box/repo/scripts/"
+cp "$here/test.sh" "$here/no-dashes.sh" "$here/no-waits.sh" "$box/repo/scripts/"
 cp "$here/../.githooks/pre-commit" "$box/repo/.githooks/"
 
 # Each call is a line of where it ran, the runtime it was given and its arguments.
@@ -73,15 +73,23 @@ echo a >notes.md
 check "a commit of no Rust is made" committed "$(commit notes.md)"
 check "and nothing is run for it" "" "$(ran)"
 
-for file in a.rs Cargo.toml Cargo.lock clippy.toml; do
+linted="$box/repo||fmt --all --check
+$box/repo||clippy --workspace --all-targets --locked -- -D warnings"
+waits="$box/repo||test --quiet --locked -p brain-repo-rules --test source waits::"
+for file in Cargo.toml Cargo.lock clippy.toml; do
   echo a >"$file"
   check "$file is committed once it passes" committed "$(commit "$file")"
-  check "$file runs fmt and clippy" \
-    "$box/repo||fmt --all --check
-$box/repo||clippy --workspace --all-targets --locked -- -D warnings" "$(ran)"
+  check "$file runs fmt and clippy" "$linted" "$(ran)"
 done
+echo a >a.rs
+check "a.rs is committed once it passes" committed "$(commit a.rs)"
+check "a.rs runs fmt, clippy and the wait check" "$linted
+$waits" "$(ran)"
+echo a >a.test.py
+check "a test of no Rust is committed once it passes" committed "$(commit a.test.py)"
+check "a test of no Rust runs the wait check alone" "$waits" "$(ran)"
 
-for failing in fmt clippy; do
+for failing in fmt clippy test; do
   echo "$failing" >a.rs
   check "a failing $failing refuses the commit" refused "$(CARGO_FAIL=$failing commit a.rs)"
 done
