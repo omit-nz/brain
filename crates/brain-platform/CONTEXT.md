@@ -10,7 +10,7 @@ Folders, atomic and private file writes, moves that refuse links, archiving inst
 
 Secrets (`secret`, behind the feature of that name) live in the system's own store: the login keychain on macOS, Credential Manager on Windows, where an item stays on this computer, and the Secret Service on Linux. With no store it refuses; it never falls back to a file. A feed's items and team sync's are kept under separate services, and an item's name carries a hash of the data folder, so one `BRAIN_HOME` never reads another's.
 
-The daemon runs at normal priority, and an earlier login item that says background is rewritten when the daemon starts, where `brain start` would be let (`service`).
+The daemon's login item (`service`) asks for normal priority. An earlier one that says background is rewritten when the daemon starts, where `brain start` would be let, and macOS reads it at the next login or `brain start`; until then the daemon stays in the background.
 
 A line typed without being shown (`console::read_line_hidden`) puts the terminal back however the read ends; Ctrl-C ends it as an `Interrupted` error, not by stopping the process.
 
