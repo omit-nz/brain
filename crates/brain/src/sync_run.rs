@@ -97,7 +97,14 @@ impl Running {
     /// Called on the daemon's own wakes: it only looks at files, and has what this computer holds
     /// read once `sync.db` changes.
     pub fn turn(&mut self, dirs: &Dirs, vault: &Path) {
-        let at = written(&dirs.data.join(files::SYNC));
+        let db = dirs.data.join(files::SYNC);
+        // A failed try holds every read back until it is due again. Off does not wait for that,
+        // and `sync.db` alone says it, with no secret read.
+        let off = || State::open_for_mark(&db).and_then(|state| state.is_off());
+        if self.failed && matches!(off(), Ok(true)) {
+            self.end();
+        }
+        let at = written(&db);
         let (dirs, root) = (dirs.clone(), vault.to_path_buf());
         let reads = move || -> Found {
             let wanted = read(&dirs, &root, &Net::of(&dirs))?;
@@ -666,6 +673,26 @@ mod tests {
         let said = running.look(written, now, vault(), || Ok(None));
         assert_eq!(said, None);
         assert_eq!(out(running), before);
+    }
+
+    #[test]
+    fn off_written_after_a_failed_read_ends_the_threads_with_no_read() {
+        let home = tempfile::tempdir().unwrap();
+        let dirs = Dirs::from_home(home.path());
+        create_dir_private(&dirs.data).unwrap();
+        let state = State::open(&dirs.data.join(files::SYNC)).unwrap();
+        let first = under();
+        let mut running = running(first.threads);
+        looks(&mut running, at(1), Instant::now(), || {
+            Err(anyhow!("denied"))
+        });
+        state.set_off(false).unwrap();
+        running.turn(&dirs, home.path());
+        assert!(running.held.is_some() && running.reading.is_none());
+        state.set_off(true).unwrap();
+        running.turn(&dirs, home.path());
+        assert!(running.held.is_none() && running.reading.is_none());
+        drop(first.release);
     }
 
     #[test]
