@@ -72,7 +72,6 @@ x.XSync(display, 0)
 "#;
 
 #[test]
-#[ignore = "needs the zenity package, which the CI job does not install"]
 fn screen_return_on_a_zenity_window_is_no_yes() {
     if std::env::var_os("BRAIN_SCREEN_DESKTOP").is_none_or(|desktop| desktop != "x11") {
         return;
