@@ -227,7 +227,8 @@ fn a_listener_counts_the_batch_in_minutes() {
     let l = Listener::start(&h, Some("s1"), &UNPROMPTED);
     l.pass();
     post_aged(&h, "squads", 45, &["For lane: a question"]);
-    l.pass();
+    // A pass has had the post and printed nothing.
+    l.quiet();
     // Due a minute after it was made.
     assert!(l.line().contains("a question"));
 }
@@ -869,7 +870,7 @@ fn a_read_inside_the_stamp_window_writes_no_stamp() {
     );
     hold(&h, "beta", "lane", "s1");
     hold(&h, "alpha", "lane", "s1");
-    let l = Listener::start(&h, Some("s1"), &[]);
+    let l = Listener::start(&h, Some("s1"), &MARKED);
     // Once the listener has heard a post made after it started, what it was started with has
     // been taken in.
     post_in(&h, "alpha", "manager", "probe");
@@ -879,6 +880,14 @@ fn a_read_inside_the_stamp_window_writes_no_stamp() {
     post_in(&h, "alpha", "manager", "only alpha");
     let line = l.line();
     assert!(line.contains("only alpha"), "{line}");
+    // Two more reads of beta, so that one began after its stamp was set back.
+    for marked in l.lines.try_iter() {
+        assert!(marked.starts_with(MARK), "a line came: {marked}");
+    }
+    let mut read_again = 0;
+    while read_again < 2 {
+        read_again += usize::from(l.pass().contains("beta"));
+    }
     assert_eq!(
         modified(&read_stamp(&h, "beta", "lane")),
         beta_before,
