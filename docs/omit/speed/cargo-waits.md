@@ -7,7 +7,7 @@ The Linux build times are from 2026-12-25, on the branch before it took in main 
 ## Result
 
 - **Naming one crate no longer compiles OpenSSL again.** The test build of `-p brain-index` after a workspace build went from 97 s to 30 s.
-- **Going back to `--workspace` compiles nothing.** After `-p brain` it took 15 s and now takes 0.2 s. A crate named for the first time still compiles what only it needs; once each has been built, a switch compiles nothing. On Windows a switch still builds `brain.exe`, not the crates under it.
+- **Going back to `--workspace` compiles nothing.** After `-p brain` it took 15 s and now takes 0.2 s. A crate named for the first time still compiles what only it needs; once each has been built, a switch compiles nothing, with two exceptions. `brain-usage`, a `cdylib` nothing links, is built again on a switch to or from `-p brain-usage`. On Windows a switch also still builds `brain.exe`, not the crates under it.
 - **`target/` is smaller.** After the same five builds it held 6.2 GB, where main's held 10.8 GB.
 - **A cold build is not shown to be faster.** It took 156 s against 177 s, but from one run each, main first.
 
