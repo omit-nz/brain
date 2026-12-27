@@ -22,7 +22,7 @@ use super::mcp::Mcp;
 const LIMIT: Duration = Duration::from_secs(20);
 
 /// A child that ends with whoever holds it, so a test that fails leaves no daemon watching.
-struct Reaped(Child);
+pub(crate) struct Reaped(pub(crate) Child);
 
 impl std::ops::Deref for Reaped {
     type Target = Child;

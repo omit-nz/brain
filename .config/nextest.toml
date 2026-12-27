@@ -6,3 +6,8 @@ slow-timeout = { period = "30s", terminate-after = 4 }
 [[profile.default.overrides]]
 filter = 'test(=room::tests::a_room_removed_while_it_is_listed_holds_no_posts)'
 threads-required = "num-cpus"
+
+# The check of the daemon's loop at 80,000 notes, run by hand, takes minutes to make its notes.
+[[profile.default.overrides]]
+filter = 'test(=loop_work::no_turn_of_the_loop_grows_at_full_size)'
+slow-timeout = { period = "60s", terminate-after = 20 }
