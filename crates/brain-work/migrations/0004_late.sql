@@ -10,7 +10,8 @@ CREATE TABLE work_late_posts(
 ) STRICT;
 CREATE INDEX work_late_posts_owed ON work_late_posts(id) WHERE posted_at IS NULL;
 
--- Each date a node is told to have passed, once, whichever of its dates it was.
+-- Each date a node is told to have passed, once, whichever of its dates it was; a date told of ahead
+-- is a row too, moved below any real date (see late.rs).
 CREATE TABLE work_late(
     node TEXT NOT NULL REFERENCES work_nodes(id),
     date INTEGER NOT NULL,

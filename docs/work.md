@@ -140,7 +140,8 @@ copy, by a wake or about a node late or due, so some of it can be posted a secon
 
 Telling of a date ahead changes nothing in how `work.db` is laid out, so brain 0.14.x opens a graph
 this brain has written. A title or due date changed by `refresh` stays changed there, but 0.14.x
-does not know `refresh`, and its `undo` does not put them back: undo it before going back. The daemon
+does not know `refresh`: its `undo` says it worked, uses up the undo and puts neither back. So undo it
+before going back. The daemon
 also updates brain to the newest release by itself, so it stays on 0.14.x only while no newer release
 is offered to it.
 
