@@ -14,7 +14,7 @@ use serde::Deserialize;
 use crate::git::{self, NoCommit};
 use crate::list::{BREAKS, Names, Unusable};
 use crate::paths::expand;
-use crate::records::{Record, Records, entries, key};
+use crate::records::{Record, Records, entries, key, legal_alone};
 
 /// The file of brain's config folder that configures the sources.
 pub const SOURCES_FILE: &str = "names.toml";
@@ -155,7 +155,11 @@ fn of_records(records: &[Record], except: &[String]) -> Result<Names, &'static s
             continue;
         }
         for line in entry.split(BREAKS) {
-            any |= names.add_entry(line);
+            // A line cut from a longer value may be its "Ltd", found in half of all texts.
+            let cut = line != entry && legal_alone(line);
+            if !cut && !except.contains(&key(line)) {
+                any |= names.add_entry(line);
+            }
         }
     }
     any.then_some(names).ok_or("holds no name")

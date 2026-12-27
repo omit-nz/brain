@@ -702,6 +702,24 @@ fn except_clears_a_record_entry_and_no_list_line() {
 }
 
 #[test]
+fn except_clears_one_line_of_a_record_value() {
+    let h = Home::new();
+    h.toml("except = ['Quillon']\n[[source]]\nrecords = true\n");
+    let records = [client("Zorblat", &[], &["Quillon\nVantablue"])];
+    let sources = h.load_records(&records).unwrap();
+    assert_eq!(named(&sources, "quillon\nvantablue"), [2]);
+}
+
+#[test]
+fn a_legal_word_on_its_own_line_of_a_name_is_no_entry() {
+    let h = Home::new();
+    h.toml("[[source]]\nrecords = true\n");
+    let records = [client("Zorblat Widgets\nLtd", &[], &[])];
+    let sources = h.load_records(&records).unwrap();
+    assert_eq!(named(&sources, "ltd\nzorblat widgets"), [2]);
+}
+
+#[test]
 fn records_left_with_no_entry_are_an_empty_source() {
     let h = Home::new();
     h.toml("except = ['Zorblat']\n[[source]]\nrecords = true\n");

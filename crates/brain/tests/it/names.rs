@@ -523,6 +523,21 @@ fn batch_names_each_record() {
     );
 }
 
+/// The limit is on each input: a stream cut at it would pass over what came after.
+#[test]
+fn many_inputs_longer_than_one_text_together_are_all_read() {
+    let h = home();
+    let half = "a job\n".repeat(800_000);
+    let text = batch(&[
+        ("a.txt", &half),
+        ("b.txt", &half),
+        ("c.txt", "Zorblat Widgets"),
+    ]);
+    assert!(text.len() > brain_names::MOST_BYTES);
+    let ran = check(&h, &["--batch"], &text);
+    answers(&ran, 1, "0 clean\n1 clean\n2 named\nchecked 3\n");
+}
+
 #[test]
 fn an_input_that_cannot_be_checked_exits_3() {
     let h = home();

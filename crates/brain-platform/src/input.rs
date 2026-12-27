@@ -21,13 +21,18 @@ pub fn path(bytes: &[u8]) -> Option<PathBuf> {
 
 /// The content of the regular file at `path`, checked on the handle that is read.
 pub fn read_regular(path: &Path) -> io::Result<Vec<u8>> {
-    let mut file = open_itself(path)?;
+    read_regular_at_most(path, u64::MAX)
+}
+
+/// `read_regular`, reading no more than the first `most` bytes.
+pub fn read_regular_at_most(path: &Path, most: u64) -> io::Result<Vec<u8>> {
+    let file = open_itself(path)?;
     let meta = file.metadata()?;
     if !meta.is_file() || is_reparse_point(&meta) {
         return Err(io::Error::other("not a regular file"));
     }
     let mut content = Vec::new();
-    file.read_to_end(&mut content)?;
+    file.take(most).read_to_end(&mut content)?;
     Ok(content)
 }
 
@@ -41,4 +46,20 @@ fn is_reparse_point(meta: &std::fs::Metadata) -> bool {
     use std::os::windows::fs::MetadataExt;
     use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
     meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
+#[cfg(test)]
+mod at_most_tests {
+    use super::*;
+    use crate::fs::{Privacy, write_atomic};
+
+    #[test]
+    fn a_bounded_read_stops_at_its_bound() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = dir.path().join("a");
+        let name = Path::new("a");
+        write_atomic(dir.path(), name, b"0123456789", Privacy::Private).unwrap();
+        assert_eq!(read_regular_at_most(&at, 4).unwrap(), b"0123");
+        assert_eq!(read_regular(&at).unwrap(), b"0123456789");
+    }
 }

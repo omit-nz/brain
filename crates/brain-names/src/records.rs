@@ -2,7 +2,7 @@
 //! the records is the caller's, since this crate sits below the one that keeps them.
 
 use crate::fold::fold_compatible_keeping_accents;
-use crate::list::{parts, unbulleted};
+use crate::list::{BREAKS, parts, unbulleted};
 
 /// What one client record holds, each value as it is stored.
 #[derive(Debug, Clone, Default)]
@@ -103,28 +103,16 @@ fn short(name: &str) -> &str {
 }
 
 /// What ends one part of a contact and starts another.
-const BETWEEN: [char; 7] = ['<', '>', '(', ')', ',', ';', '|'];
+const BETWEEN: [char; 10] = ['<', '>', '(', ')', '[', ']', ',', ';', '|', ':'];
 
-/// A contact is one untyped string: a mail address, a name, or what is neither, a phone number
-/// among them. One that holds an address may hold several, with names around them.
-fn contact(written: &str, into: &mut Vec<String>) {
-    let written = written.trim();
-    if !written.contains('@') {
-        if written.chars().any(char::is_alphabetic) && !written.chars().any(char::is_numeric) {
-            into.push(written.into());
-        }
-        return;
-    }
-    let mut names: Vec<String> = Vec::new();
-    // What a mail client writes before `<` is a name, whatever signs it holds.
-    if let Some((before, _)) = written.split_once('<')
-        && !before.contains(['@', '(', ';'])
-        && !before.chars().any(char::is_numeric)
-    {
-        names.push(before.trim().trim_matches('"').trim().into());
-    }
-    for (place, part) in written.split(BETWEEN).enumerate() {
+/// The names between the signs of a contact.
+fn names_in(written: &str) -> Vec<String> {
+    // A dash with space on both sides starts a role; one inside a name has none.
+    let written = written.replace(" - ", ";").replace(" \u{2013} ", ";");
+    let mut names = Vec::new();
+    for (place, part) in written.split_inclusive(BETWEEN).enumerate() {
         let words: Vec<&str> = part
+            .trim_end_matches(BETWEEN)
             .split_whitespace()
             .filter(|word| !word.contains('@') && !word.chars().any(char::is_numeric))
             .collect();
@@ -132,14 +120,52 @@ fn contact(written: &str, into: &mut Vec<String>) {
         let name = name.trim_matches('"').trim();
         // After the first part a lone word is more often "work" or "mobile" than a name. A script
         // that writes a name unspaced is kept.
-        let label = name.ends_with(':')
-            || (place > 0 && words.len() == 1 && name.contains(|c: char| c.is_ascii_alphabetic()));
-        if !label {
+        let lone = words.len() == 1 && name.contains(|c: char| c.is_ascii_alphabetic());
+        // Before a colon stands a label such as "Work email", or a name, each word of it capital.
+        let labels = part.ends_with(':')
+            && (lone || words.iter().any(|w| w.starts_with(char::is_lowercase)));
+        if !(labels || lone && place > 0) {
             names.push(name.into());
         }
     }
+    names
+}
+
+/// Whether a contact's value is long enough to list: three letters or digits, or two where one is
+/// past the Latin alphabets, since a script may write a whole name so.
+fn long_enough(value: &str) -> bool {
+    let signs = || value.chars().filter(|c| c.is_alphanumeric());
+    let needed = if signs().any(|c| c > '\u{24f}') { 2 } else { 3 };
+    signs().nth(needed - 1).is_some()
+}
+
+/// A contact is one untyped string: a mail address, a name, or what is neither, a phone number
+/// among them. One that holds an address may hold several, with names around them.
+fn contact(written: &str, into: &mut Vec<String>) {
+    let written = written.trim();
+    let mut names: Vec<String> = Vec::new();
+    if !written.contains('@') {
+        if written.chars().any(char::is_numeric) {
+            return;
+        }
+        // Whole as written, unless it is a label alone, and each name in it.
+        if !written.ends_with(':') {
+            names.push(written.into());
+        }
+    } else if let Some((before, _)) = written.split_once('<')
+        && !before.contains(['@', '(', ';'])
+        && !before.chars().any(char::is_numeric)
+        && !before.trim_end().ends_with(':')
+    {
+        // What a mail client writes before `<` is a name, whatever signs it holds.
+        names.push(before.trim().trim_matches('"').trim().into());
+    }
+    names.extend(names_in(written));
     for (index, name) in names.iter().enumerate() {
-        if name.chars().any(char::is_alphabetic) && !names[..index].contains(name) {
+        if name.chars().any(char::is_alphabetic)
+            && long_enough(name)
+            && !names[..index].contains(name)
+        {
             into.push(name.clone());
         }
     }
@@ -147,17 +173,31 @@ fn contact(written: &str, into: &mut Vec<String>) {
         .split(|c: char| c.is_whitespace() || BETWEEN.contains(&c) || c == '"')
         .filter(|word| word.contains('@'));
     for address in addresses {
-        let address = address.trim_end_matches(['.', ':']);
-        let address = address.strip_prefix("mailto:").unwrap_or(address);
+        let address = address
+            .trim_start_matches(['\'', '`', '*', '{'])
+            .trim_end_matches(|c: char| c.is_ascii_punctuation() && c != '@');
+        // Nor is a sign alone, such as the `@` of "Quill @ Zorblat", an address.
+        if !long_enough(address) {
+            continue;
+        }
         into.push(address.into());
         if let Some((local, domain)) = address.rsplit_once('@')
             && !local.is_empty()
-            && !domain.is_empty()
+            && domain.contains('.')
+            && long_enough(domain)
             && !FREE_MAIL.contains(&domain.to_lowercase().as_str())
         {
             into.push(domain.into());
         }
     }
+}
+
+/// Whether `line` is nothing but words a company name ends in.
+pub(crate) fn legal_alone(line: &str) -> bool {
+    line.split_whitespace().all(|word| {
+        let bare: String = word.chars().filter(char::is_ascii_alphanumeric).collect();
+        LEGAL.contains(&bare.to_ascii_lowercase().as_str())
+    })
 }
 
 /// Every entry `records` give.
@@ -171,7 +211,9 @@ pub(crate) fn entries(records: &[Record]) -> Vec<String> {
         }
         entries.extend(record.domains.iter().cloned());
         for written in &record.contacts {
-            contact(written, &mut entries);
+            for line in written.split(BREAKS) {
+                contact(line, &mut entries);
+            }
         }
         entries.extend(record.projects.iter().cloned());
     }
@@ -316,6 +358,105 @@ mod tests {
                 "vantor.example",
             ]
         );
+    }
+
+    #[test]
+    fn a_contact_with_signs_around_it_gives_its_addresses_and_names() {
+        let given = |written: &str| {
+            let r = Record {
+                contacts: vec![written.into()],
+                ..record("Zorblat")
+            };
+            entries(&[r]).split_off(1)
+        };
+        for written in [
+            "[quill@vantor.example]",
+            "Quill Vantor [mailto:quill@vantor.example]",
+            "quill@vantor.example!",
+            "'quill@vantor.example'",
+            "MAILTO:quill@vantor.example",
+        ] {
+            let found = given(written);
+            for want in ["quill@vantor.example", "vantor.example"] {
+                assert!(found.iter().any(|e| e == want), "{written}: {found:?}");
+            }
+        }
+        assert_eq!(given("MAILTO:mo@gmail.com"), ["mo@gmail.com"]);
+        for written in [
+            "Quill Vantor; Mo Ysolde",
+            "Quill Vantor (CEO)",
+            "Quill Vantor, Director",
+            "Quill Vantor - CEO",
+            "Quill Vantor: quill@vantor.example",
+            "Accounts contact: Quill Vantor <quill@vantor.example>",
+        ] {
+            let found = given(written);
+            assert!(
+                found.iter().any(|e| e == "Quill Vantor"),
+                "{written}: {found:?}"
+            );
+        }
+        assert!(
+            given("Quill Vantor; Mo Ysolde")
+                .iter()
+                .any(|e| e == "Mo Ysolde")
+        );
+        for written in [
+            "Work email: quill@vantor.example",
+            "Email: quill@vantor.example",
+        ] {
+            assert_eq!(given(written), ["quill@vantor.example", "vantor.example"]);
+        }
+    }
+
+    /// A sign or a label listed as a name would refuse every text that holds it.
+    #[test]
+    fn a_contact_gives_no_bare_sign_or_label() {
+        let given = |written: &str| {
+            let r = Record {
+                contacts: vec![written.into()],
+                ..record("Zorblat")
+            };
+            entries(&[r]).split_off(1)
+        };
+        assert!(!given("Quill @ Zorblat").iter().any(|e| e == "@"));
+        assert_eq!(given("mailto:@."), Vec::<String>::new());
+        assert_eq!(given("Contact:"), Vec::<String>::new());
+        assert_eq!(
+            given("Email: <quill@vantor.example>"),
+            ["quill@vantor.example", "vantor.example"]
+        );
+    }
+
+    /// An entry of one or two signs would be found in most texts.
+    #[test]
+    fn a_contact_gives_no_entry_of_one_or_two_signs() {
+        let given = |written: &str| {
+            let r = Record {
+                contacts: vec![written.into()],
+                ..record("Zorblat")
+            };
+            entries(&[r]).split_off(1)
+        };
+        for written in ["J", "Jo", "N/A", "J.", "Jo;", "A <", "x@", "@b", "a@b"] {
+            assert_eq!(given(written), Vec::<String>::new(), "{written}");
+        }
+        assert_eq!(given("J (work)"), ["J (work)"]);
+        // A record's value is listed a line at a time, so each line must hold up on its own.
+        assert_eq!(given("Quill\nJ\u{2028}Jo"), ["Quill"]);
+        assert_eq!(
+            given("A <quill@vantor.example>"),
+            ["quill@vantor.example", "vantor.example"]
+        );
+        // A domain has a dot, or it is an ordinary word.
+        assert_eq!(given("quill@home"), ["quill@home"]);
+        assert_eq!(
+            given("x@vantor.example"),
+            ["x@vantor.example", "vantor.example"]
+        );
+        // Two signs are a whole name where a script writes one so.
+        assert_eq!(given("\u{5c71}\u{7530}"), ["\u{5c71}\u{7530}"]);
+        assert_eq!(given("\u{738b}"), Vec::<String>::new());
     }
 
     #[test]

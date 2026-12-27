@@ -137,9 +137,14 @@ fn check(asked: &Asked) -> Result<ExitCode, Failed> {
     }
     let allow = allowed(asked.allow.as_deref()).map_err(Failed::Cannot)?;
     let mut text = Vec::new();
-    // One byte past the most that is read, so a longer text is still refused as too long.
+    // One byte past the most that is read, so a longer text is still refused as too long. Many
+    // inputs are read whole: the limit is on each, and a stream cut at it would pass some over.
+    let most = match asked.many {
+        None => brain_names::MOST_BYTES as u64 + 1,
+        Some(_) => u64::MAX,
+    };
     std::io::stdin()
-        .take(brain_names::MOST_BYTES as u64 + 1)
+        .take(most)
         .read_to_end(&mut text)
         .map_err(|_| cannot("the text cannot be read"))?;
     let edge = if asked.word { Edge::Word } else { Edge::Inside };
@@ -154,16 +159,14 @@ fn check(asked: &Asked) -> Result<ExitCode, Failed> {
             !lines.is_empty()
         }
         Some(many) => {
-            let inputs = match many {
-                Many::Paths => from_paths(&text),
-                Many::Batch => from_batch(&text),
-            }
-            .map_err(cannot)?;
+            let inputs: Box<dyn Iterator<Item = _> + '_> = match many {
+                Many::Paths => Box::new(from_paths(&text)),
+                Many::Batch => Box::new(from_batch(&text).map_err(cannot)?.into_iter().map(Ok)),
+            };
             let judge = Judge::new(&sources, &allow, edge).map_err(cannot)?;
             // Every input is judged before a line is printed: one too long to read ends the call.
             let named = inputs
-                .iter()
-                .map(|input| judge.named(&input.label, &input.content))
+                .map(|input| input.and_then(|input| judge.named(&input.label, &input.content)))
                 .collect::<Result<Vec<bool>, _>>()
                 .map_err(cannot)?;
             say_each(&named).map_err(unsaid)?;

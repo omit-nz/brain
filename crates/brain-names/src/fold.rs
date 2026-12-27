@@ -272,12 +272,17 @@ pub(crate) fn variants(text: &[u8]) -> Result<Vec<Folded>, &'static str> {
     if text.len() > MOST_BYTES {
         return Err(TOO_LONG);
     }
+    Ok(readings(text))
+}
+
+/// `variants` of a text made from one already found short enough, which may run longer.
+pub(crate) fn readings(text: &[u8]) -> Vec<Folded> {
     let mut out = vec![folded(&lines_of(text))];
     let second = folded(&decoded(text));
     if second != out[0] {
         out.push(second);
     }
-    Ok(out)
+    out
 }
 
 #[cfg(test)]

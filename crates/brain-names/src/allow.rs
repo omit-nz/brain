@@ -8,7 +8,9 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use crate::find::Edge;
-use crate::fold::{Folded, UNSEEN, variants};
+use unicode_normalization::UnicodeNormalization;
+
+use crate::fold::{Folded, UNSEEN, readings as readings_of, variants};
 use crate::list::Names;
 use crate::records::key;
 use crate::sources::Source;
@@ -75,18 +77,9 @@ impl Allow {
     }
 }
 
-/// What matches the content of one label of the allow file.
-struct Cleared<'a> {
-    /// Every entry no allow line names, over the content as it is.
-    rest: Names,
-    /// The entries of each allowed name, over the content with that name's copies alone blanked.
-    each: Vec<(Names, &'a [Line])>,
-}
-
 /// One label of the allow file. A file may name far more labels than one call has.
 struct Label<'a> {
     allowed: &'a [Entry],
-    built: OnceCell<Cleared<'a>>,
 }
 
 /// The matchers of the sources and of an allow file, built once for every input of a call.
@@ -94,6 +87,10 @@ pub struct Judge<'a> {
     sources: Vec<&'a Names>,
     /// Every entry of every source, under the key an allow line names it by.
     entries: Vec<(Vec<String>, &'a str)>,
+    /// A matcher of each entry some line allows, by its key.
+    allowed: HashMap<&'a [String], Names>,
+    /// Every entry no line allows. Built once, since a build a label is slow over a long list.
+    unallowed: OnceCell<Names>,
     labels: HashMap<&'a [u8], Label<'a>>,
     edge: Edge,
 }
@@ -109,43 +106,47 @@ impl<'a> Judge<'a> {
             .iter()
             .map(|source| source.names.as_ref().map_err(|why| *why))
             .collect::<Result<_, _>>()?;
-        let entries = sources
+        let entries: Vec<_> = sources
             .iter()
             .flat_map(|names| &names.entries)
             .map(|entry| (key(entry), entry.as_str()))
             .collect();
+        let mut matchers: HashMap<&'a [String], Names> = allow
+            .labels
+            .values()
+            .flatten()
+            .map(|entry| (&entry.key[..], Names::empty()))
+            .collect();
+        for (key, entry) in &entries {
+            if let Some(names) = matchers.get_mut(&key[..]) {
+                names.add_entry(entry);
+            }
+        }
         let labels = allow
             .labels
             .iter()
-            .map(|(label, allowed)| {
-                let built = OnceCell::new();
-                (&label[..], Label { allowed, built })
-            })
+            .map(|(label, allowed)| (&label[..], Label { allowed }))
             .collect();
         Ok(Judge {
             sources,
             entries,
+            allowed: matchers,
+            unallowed: OnceCell::new(),
             labels,
             edge,
         })
     }
 
-    /// A matcher of the entries whose key `keep` takes.
-    fn matcher(&self, keep: impl Fn(&Vec<String>) -> bool) -> Names {
-        let mut names = Names::empty();
-        for (_, entry) in self.entries.iter().filter(|(key, _)| keep(key)) {
-            names.add_entry(entry);
-        }
-        names
-    }
-
-    fn cleared(&self, allowed: &'a [Entry]) -> Cleared<'a> {
-        let rest = self.matcher(|key| allowed.iter().all(|entry| entry.key != *key));
-        let each = allowed
-            .iter()
-            .map(|entry| (self.matcher(|key| entry.key == *key), &entry.lines[..]))
-            .collect();
-        Cleared { rest, each }
+    fn unallowed(&self) -> &Names {
+        self.unallowed.get_or_init(|| {
+            let mut names = Names::empty();
+            for (key, entry) in &self.entries {
+                if !self.allowed.contains_key(&key[..]) {
+                    names.add_entry(entry);
+                }
+            }
+            names
+        })
     }
 
     /// Whether an input names an entry, in its label or its content. A label or content too long
@@ -166,16 +167,25 @@ impl<'a> Judge<'a> {
         if in_label {
             return Ok(true);
         }
-        let cleared = listed.built.get_or_init(|| self.cleared(listed.allowed));
-        if cleared.rest.any_reads(&readings, self.edge) {
+        if self.unallowed().any_reads(&readings, self.edge) {
             return Ok(true);
         }
-        for (names, lines) in &cleared.each {
-            let blanked = blank(content, lines);
+        // An entry another label's lines allow and this one's do not.
+        let mine = |key: &[String]| listed.allowed.iter().any(|entry| entry.key == key);
+        if self
+            .allowed
+            .iter()
+            .any(|(key, names)| !mine(key) && names.any_reads(&readings, self.edge))
+        {
+            return Ok(true);
+        }
+        for entry in listed.allowed {
+            let names = &self.allowed[&entry.key[..]];
+            let blanked = blank(content, &entry.lines);
             let named = if blanked == content {
                 names.any_reads(&readings, self.edge)
             } else {
-                names.is_in(&blanked, self.edge)?
+                names.any_reads(&readings_of(&blanked), self.edge)
             };
             if named {
                 return Ok(true);
@@ -220,7 +230,9 @@ fn blank(content: &[u8], lines: &[Line]) -> Vec<u8> {
 /// Whether neither side of a copy touches it, passing over what does not show.
 fn alone(before: &[u8], after: &[u8]) -> bool {
     let shows = |c: &char| *c != '\0' && !UNSEEN.is_match(c.encode_utf8(&mut [0; 4]));
-    let free = |c: Option<char>| c.is_none_or(|c| !TOUCHES.is_match(c.encode_utf8(&mut [0; 4])));
+    // Read in its plain form, or a fullwidth dot would not touch.
+    let touches = |n: char| TOUCHES.is_match(n.encode_utf8(&mut [0; 4]));
+    let free = |c: Option<char>| c.is_none_or(|c| !std::iter::once(c).nfkc().any(touches));
     // `;` and `}` end an escape, so before a copy they may be the letter it runs on from.
     let before = last_first(before).find(shows);
     !matches!(before, Some(';' | '}')) && free(before) && free(first_first(after).find(shows))
@@ -233,10 +245,14 @@ const UNKNOWN: char = 'x';
 /// The characters of `bytes` from the start, decoded as they are asked for.
 fn first_first(mut bytes: &[u8]) -> impl Iterator<Item = char> {
     std::iter::from_fn(move || {
-        let chunk = bytes.utf8_chunks().next()?;
-        let c = chunk.valid().chars().next();
-        bytes = &bytes[c.map_or(chunk.invalid().len(), char::len_utf8)..];
-        Some(c.unwrap_or(UNKNOWN))
+        if bytes.is_empty() {
+            return None;
+        }
+        // Four bytes at most are looked at, or a long line would be read again for each sign.
+        let found = (1..=bytes.len().min(4))
+            .find_map(|long| str::from_utf8(&bytes[..long]).ok()?.chars().next());
+        bytes = &bytes[found.map_or(1, char::len_utf8)..];
+        Some(found.unwrap_or(UNKNOWN))
     })
 }
 
@@ -277,6 +293,63 @@ mod tests {
                 judge.named(label.as_bytes(), content.as_bytes()),
                 Ok(*named),
                 "{label:?} {content:?}"
+            );
+        }
+    }
+
+    /// Quadratic reading of what follows a copy runs past the test runner's time limit.
+    #[test]
+    fn a_long_line_after_an_allowed_name_is_read_once() {
+        let content = format!("Zorblat{}", "\0".repeat(2_000_000));
+        assert_named("Zorblat", "a.txt\tZorblat\n", &[("a.txt", &content, false)]);
+    }
+
+    /// The mark put over a cleared copy is longer than a short name.
+    #[test]
+    fn clearing_a_short_name_often_does_not_make_an_input_too_long() {
+        let content = "X ".repeat(2_200_000);
+        assert_named("X", "a.md\tX\n", &[("a.md", &content, false)]);
+    }
+
+    #[test]
+    fn a_fullwidth_dot_or_underscore_touches_as_a_plain_one_does() {
+        assert_named(
+            "Zorb",
+            "a.md\tZorb\n",
+            &[
+                ("a.md", "Zorb\u{ff0e}example", true),
+                ("a.md", "Zorb\u{ff3f}x", true),
+            ],
+        );
+    }
+
+    /// Chosen: an everyday word stands in paths and scopes. A web address refuses by its dot.
+    #[test]
+    fn a_word_is_cleared_beside_an_at_or_a_slash() {
+        assert_named(
+            "Zorb",
+            "a.md\tZorb\n",
+            &[("a.md", "@Zorb/kit and src/Zorb/a", false)],
+        );
+    }
+
+    /// A matcher of every other entry built for each label runs past the runner's time limit.
+    #[test]
+    fn many_allowed_labels_over_a_long_list_are_judged_in_time() {
+        let list: String = (0..3000)
+            .map(|n| format!("Zorblat{n} Widgets\nQuill{n} Vantor\n"))
+            .collect();
+        let allow: String = (0..3200)
+            .map(|n| format!("f{n}\tZorblat1 Widgets\n"))
+            .collect();
+        let sources = sources(&list);
+        let allow = Allow::parse(&allow).expect("a usable allow file");
+        let judge = Judge::new(&sources, &allow, Edge::Inside).expect("usable sources");
+        for n in 0..3200 {
+            let label = format!("f{n}");
+            assert_eq!(
+                judge.named(label.as_bytes(), b"Zorblat1 Widgets"),
+                Ok(false)
             );
         }
     }
@@ -409,20 +482,13 @@ mod tests {
     }
 
     #[test]
-    fn a_label_is_built_only_when_an_input_has_it() {
+    fn the_matcher_of_the_rest_is_built_only_when_an_input_has_a_listed_label() {
         let sources = sources("Zorb");
-        let allow = Allow::parse("a\tZorb\nb\tZorb\n").expect("a usable allow file");
+        let allow = Allow::parse("a\tZorb\n").expect("a usable allow file");
         let judge = Judge::new(&sources, &allow, Edge::Inside).expect("usable sources");
-        let built = || {
-            judge
-                .labels
-                .values()
-                .filter(|l| l.built.get().is_some())
-                .count()
-        };
-        assert_eq!(built(), 0);
-        assert_eq!(judge.named(b"a", b"Zorb"), Ok(false));
         assert_eq!(judge.named(b"c", b"a job"), Ok(false));
-        assert_eq!(built(), 1);
+        assert!(judge.unallowed.get().is_none());
+        assert_eq!(judge.named(b"a", b"Zorb"), Ok(false));
+        assert!(judge.unallowed.get().is_some());
     }
 }
