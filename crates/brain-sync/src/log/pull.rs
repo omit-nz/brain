@@ -13,8 +13,8 @@ use super::{Applied, Pulled, SkipReason, Skipped, SyncError, store};
 use crate::keys::Keys;
 use crate::state::State;
 
-/// How many batches a computer that holds no key of a log yet reads to look for one.
-const MOST_KEYLESS: usize = 100;
+/// How many batches a computer a log does not list reads on through, to find what lists it.
+const MOST_CARRIED: usize = 100;
 
 /// One change read from the log, not yet opened. Never a probe, which no computer sends.
 struct Written {
@@ -188,7 +188,7 @@ pub(super) fn control(state: &State, relay: &Relay<'_>, keys: &Keys) -> Result<b
     let mut chain = Chain::new(relay, high.map_or(0, |high| high.seq - 1), high);
     let mut end = 0;
     let mut kept: Vec<Entry> = Vec::new();
-    let mut keyless = 0;
+    let mut carried = 0;
     loop {
         let (new, more) = chain.batch(relay)?;
         kept.extend(new);
@@ -200,16 +200,18 @@ pub(super) fn control(state: &State, relay: &Relay<'_>, keys: &Keys) -> Result<b
         let Some(read) = judge(team.as_ref(), keys, &held, &kept, u64::MAX)? else {
             return Ok(true);
         };
-        if more && !read.replay.holds_a_key() {
-            // The entry that gives this computer the log may be further on, and is judged by the
-            // operations before it.
+        if more && !read.replay.lists(keys) {
+            // What lists this computer, or lists it again, may be further on, and is judged by
+            // the operations before it. Nothing is kept yet, so the high water passes no key
+            // change that did not open. The bound is on all that is carried, whatever a batch
+            // holds.
             drop(read);
             kept.retain(|entry| entry.blobs.is_empty());
             let bytes: usize = kept.iter().map(|entry| entry.payload.len()).sum();
-            keyless += 1;
-            if keyless >= MOST_KEYLESS
-                || kept.len() > relay.most.entries
-                || bytes > relay.most.bytes
+            carried += 1;
+            if carried >= MOST_CARRIED
+                || kept.len() > relay.most.carried_entries
+                || bytes > relay.most.carried_bytes
             {
                 return Err(SyncError::Refused(413));
             }

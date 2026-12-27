@@ -20,6 +20,10 @@ pub struct Most {
     pub bytes: usize,
     /// Bytes of files fetched. The last request may go past it.
     pub bodies: usize,
+    /// Entries, and the bytes of their payloads, that a computer a log does not list holds while
+    /// it reads on to find what lists it.
+    pub carried_entries: usize,
+    pub carried_bytes: usize,
 }
 
 impl Most {
@@ -33,6 +37,8 @@ pub const MOST: Most = Most {
     entries: 100_000,
     bytes: 256 * 1024 * 1024,
     bodies: 128 * 1024 * 1024,
+    carried_entries: 100_000,
+    carried_bytes: 256 * 1024 * 1024,
 };
 
 pub(crate) struct Relay<'a> {
