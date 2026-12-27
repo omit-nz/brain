@@ -26,7 +26,7 @@ pub use records::{Record, Records};
 pub use seen::{
     Damaged, Gone, SEEN_FILE, Waiting, accept, compare, hold, holds_all, release, remember,
 };
-pub use sources::{NoGitSource, SOURCES_FILE, Source, Wanted, error_line, load};
+pub use sources::{NoGitSource, SOURCES_FILE, Source, Wanted, error_line, full_id, load};
 
 /// What may stand between the parts of a name, and the only signs a name wraps over lines across.
 const SEPARATOR: &str = r"[\s_\p{Pd}\p{Cc}\x{2212}./+'\x{2019}]";

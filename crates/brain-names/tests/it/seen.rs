@@ -168,6 +168,7 @@ fn a_list_of_one_call_and_a_ref_are_not_remembered() {
             .output()
             .unwrap();
         assert!(out.status.success(), "git {args:?}: {out:?}");
+        String::from_utf8(out.stdout).unwrap()
     };
     let commit = |text: &str| {
         fs::write(repo.join("names.txt"), text).unwrap();
@@ -184,10 +185,11 @@ fn a_list_of_one_call_and_a_ref_are_not_remembered() {
         repo.display()
     ));
     let config = h.config();
+    let other = git(&["rev-parse", "other"]);
     let at_other = load(&Wanted {
         config: Some(&config),
         lists: &[],
-        rev: Some("other"),
+        rev: Some(other.trim()),
         records: &|| Err("x"),
     })
     .unwrap();

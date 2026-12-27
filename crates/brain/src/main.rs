@@ -35,6 +35,7 @@ mod plugin;
 mod post_write;
 mod push;
 mod records;
+mod remote;
 mod room;
 mod room_guard;
 mod room_watch;

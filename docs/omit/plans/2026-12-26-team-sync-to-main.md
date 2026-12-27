@@ -74,6 +74,8 @@ Every task runs the same steps:
 
 **Files:** `crates/brain-seal/src/roster/`, its tests, `crates/brain-seal/fuzz/`. About 1,100 and 2,000, and the fuzz targets of #318.
 
+**Rule added:** no rotation uses up the epoch numbers later ones need. test: `an_epoch_that_leaves_no_room_to_rotate_is_refused`. An entry counts only when the computer that sent it signed the operation in it, and the roster itself holds that.
+
 **Proof:** the roster tests, and each fuzz target run clean for two minutes.
 
 ### Task 3: Two computers agree on one log
@@ -89,6 +91,8 @@ Every task runs the same steps:
 **Fixes:** those the reads of this code named, kept by the lane until they are mended. Each comes with its test.
 
 ### Task 5: The note appears on the other side
+
+**Rule:** one file, name or entry that cannot be taken is set aside and shown, and the rest of the folder goes on both ways. test: past a path that cannot be written, a locked file and a read only file, every other file still goes out and comes in. A note that is not judged yet, or whose judging failed, is found by nothing. test: a search finds it only after it was judged.
 
 **Files:** `crates/brain-sync/src/folder/`, `src/pass.rs`, `src/merge.rs`, `crates/brain/tests/it/sync_pass.rs`. About 2,100 and 3,200. Holds #345.
 
@@ -109,6 +113,8 @@ Every task runs the same steps:
 **Files:** `crates/brain/src/sync.rs`, `src/sync_asks.rs`, `src/sync_run.rs`, `src/sync_http.rs`, `src/sync_actor.rs`, `crates/brain-sync/src/threads.rs`, `crates/brain/tests/it/sync.rs`. About 3,000 and 1,800. Holds #353.
 
 **Changed:** the window for the recovery kit, as decided on 22 December 2026. The window that shows the kit and asks for three of its groups by number does not land. The kit is never shown: one window offers to copy it into a password manager and paste it back, or to print it and type the check characters at its foot. brain clears the clipboard before it asks for the paste, and never writes the kit to a file. The copied and pasted invite takes the work of `fix/sync-join-window`: brain reads a pasted invite at once and names it, and clears a copied one.
+
+**Added:** two whole brains share a note through the relay's own code, and nothing the relay received, answered or stored holds a word of the note, a name of a file, folder or person, or a group of the kit. A line sent in the clear on purpose is found, so the search is known to work. test: `the_relay_never_holds_a_word_of_a_note`
 
 **Fixes:** those the reads of this code named, kept by the lane until they are mended. Each comes with its test.
 
@@ -137,11 +143,22 @@ Every task runs the same steps:
   - Copying an invite leaves it open. One not used yet can be copied again until it is used or runs out.
   - The relay's address and ticket are asked for in one window, so copying one never costs the person the other.
   - The press on Join also accepts the folders already shared, as decided on 22 December 2026. Its window says where they are kept and that a removal deletes the received copies, since that press is the consent to it. A folder shared later arrives in the same place without another press.
+  - An invite works once and for a day: the relay keeps a record of each, and the team's ticket is no longer in it but comes sealed in the welcome.
+  - An owner adds a new person, or another computer of someone in the team, themselves included.
+  - An invite not used yet can be cancelled. Its number is shown as proven only once the owner's computer has checked it against the invite it keeps.
+  - The kit's window promises recovery only once restoring from the kit works, and that comes before anyone outside the project makes a team.
   - The menu bar item makes and copies an invite, shows who waits for approval and accepts a folder. It says whether this computer is up to date, when it last synced and with whom each folder is shared. The commands stay.
 - **Task 10c, no terminal.** The installed brain runs team sync by itself and comes back after a restart or a crash, on every system a team runs on. Task 19b of the plan of 18 December.
+- **Task 10d, stress.** Before anyone outside the project makes a team, each with a shown result, against a local relay in the sandbox or on CI:
+  - A new computer reads a folder log of over 100,000 entries and 256 MiB.
+  - Ten computers write one folder at once, with the network cut and back, and all end with the same notes.
+  - The app is killed in the middle of a send and of a pull, and nothing is lost or sent twice.
+  - Every fault the reads and attacks found is listed beside the test that failed before its mend.
 - **Task 11, removal.** `remove.rs`, `wipe.rs`, receipts; about 600 and 1,500. Holds #350. Release condition: what the docs say of a removed computer's copies is what the code does, with a test.
 - **Task 12, key stores on Windows and Linux.** #367, then #439.
 - **Task 13, owner rules.** `feat/sync-owner-rules-2`, after its cold read is folded in. Cut the same way when its turn comes.
+- **Task 13b, managing a team.** One place in the menu bar item, no terminal: who is in the team, their computers and folders; invite, approve, remove a computer or a person, take someone out of a folder, make someone an owner. It starts from what a person wants to do, works with the keyboard alone and with a screen reader, and tells nothing by colour alone; someone who has not seen it walks the pictures before they are shown. On top of Tasks 11 and 13. Pictures first, then code on the maintainer's yes.
+- **Before anyone outside the project makes a team:** Tasks 7b, 10b, 10c, 10d, 11, 13 with restoring from the kit and removing a lost owner's computer, and 13b.
 - **Task 14, signed mandates: a client shares one folder.** Five pieces: a join on a folder's own log; a read grant with an end date chosen in the window; how that computer learns of a change; a click that takes it back and rotates the key; one test from invite to nothing new arriving. The window says that the reader sees the folder's whole history, deleted notes too.
 
 ## Review Focus
