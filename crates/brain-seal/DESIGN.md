@@ -380,7 +380,8 @@ Who may write:
   confirmed computer left included, replaces itself and approves. It is never removed, only replaced.
 - `second yes`: with two or more owners (as above), adding a computer, a
   new kit, a change of who is an owner and the removal of another owner's computer are not written
-  alone, unless the kit signs them. An adder takes back its unconfirmed computer alone.
+  alone, unless the kit signs them. An adder takes back its unconfirmed computer alone. For a change
+  of who is an owner and for a removal the role alone counts, with or without a confirmed computer.
 - `unconfirmed`: a computer nobody has confirmed writes nothing, so whoever was added cannot
   remove its adder or replace the kit before it is vouched for.
 - `confirm`: a confirmed owner computer confirms another. The first computer and those the kit adds

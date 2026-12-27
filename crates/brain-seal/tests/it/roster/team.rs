@@ -32,12 +32,11 @@ fn an_operation_the_roster_does_not_authorise_is_refused() {
     );
 }
 
-#[test]
-fn a_key_or_an_id_listed_once_is_never_listed_again() {
-    let mut log = TeamLog::new();
+/// Computer 4 with any one of `old`'s id and keys is not added.
+fn one_field_of_is_refused(log: &mut TeamLog, old: &Pc) {
     for copy in 0..4 {
         let mut new = pc(4).device;
-        let old = pc(1).device;
+        let old = old.device.clone();
         match copy {
             0 => new.id = old.id,
             1 => new.identity = old.identity,
@@ -51,9 +50,17 @@ fn a_key_or_an_id_listed_once_is_never_listed_again() {
         });
         assert_eq!(log.send(&pc(1), op, 1), refused("listed"), "{copy}");
     }
+}
+
+#[test]
+fn a_key_or_an_id_listed_once_is_never_listed_again() {
+    let mut log = TeamLog::new();
+    one_field_of_is_refused(&mut log, &pc(1));
     assert_eq!(log.send(&pc(1), change(kit(&pc(1))), 1), refused("listed"));
     log.ok(&pc(1), change(kit(&pc(98))), 1);
     assert_eq!(log.send(&pc(1), change(kit(&pc(99))), 1), refused("listed"));
+    // Nor any one field of the replaced kit.
+    one_field_of_is_refused(&mut log, &pc(99));
 }
 
 #[test]
@@ -234,6 +241,13 @@ fn an_unconfirmed_computer_writes_nothing() {
         (change(add(ADA, &pc(5))), 1),
         (change(role(CY, Role::Owner)), 0),
         (TeamOp::NewEpoch { epoch: 2 }, 4),
+        (
+            TeamOp::Propose {
+                ops: vec![add(CY, &pc(5))],
+            },
+            0,
+        ),
+        (TeamOp::Withdraw { proposals: vec![] }, 0),
     ];
     for (op, wraps) in ops {
         assert_eq!(log.send(&pc(4), op, wraps), refused("unconfirmed"));

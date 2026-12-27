@@ -1,8 +1,8 @@
 //! A folder log: who may start it, who may change it and who may write it.
 
 use brain_seal::{
-    Act, ActorKind, Anchor, Canonical, Change, Changes, Clear, EpochKey, Folder, FolderOp, Held,
-    Id, Member, Op, Payload, Refused, Sealed, SignedChanges, SignedOp, Team, TeamOp, seal_payload,
+    Anchor, Canonical, Clear, EpochKey, Folder, FolderOp, Held, Id, Member, Op, Payload, Position,
+    Refused, Sealed, SignedChanges, SignedOp, Team, TeamOp, seal_payload,
 };
 
 use super::support::*;
@@ -79,6 +79,17 @@ impl FolderLog {
         self.apply(&e)
     }
 
+    /// Where the next entry of the log sits, in the folder's epoch.
+    fn next_position(&self) -> Position {
+        Position {
+            org: ORG,
+            log: LOG,
+            seq: self.seq + 1,
+            prev: hash_of(LOG, self.seq),
+            epoch: self.folder.epoch(),
+        }
+    }
+
     /// A batch by `by`, as the next entry of the log.
     fn write(&self, by: u8) -> Result<(), Refused> {
         self.write_sent_by(by, by)
@@ -87,21 +98,8 @@ impl FolderLog {
     /// The same, in an entry the access key of `author` signed.
     fn write_sent_by(&self, by: u8, author: u8) -> Result<(), Refused> {
         let author = pc(author).device.access;
-        let e = self.entry(by, FolderOp::NewEpoch { epoch: 0 }, 0);
-        let mut position = e.position;
-        position.epoch = self.folder.epoch();
-        let changes = Changes {
-            device: pc(by).device.id,
-            at_ms: 1,
-            changes: vec![Change {
-                actor: ActorKind::Agent,
-                act: Act::Delete {
-                    file: [1; 16],
-                    base: 1,
-                },
-            }],
-        };
-        let signed = SignedChanges::new(changes, &pc(by).key, &position, &Clear::default());
+        let position = self.next_position();
+        let signed = SignedChanges::new(batch(by), &pc(by).key, &position, &Clear::default());
         self.folder
             .verify_changes(&signed, &position, &Clear::default(), author)
     }
@@ -221,6 +219,24 @@ fn a_create_is_checked_like_any_entry() {
     assert_eq!(take(&forged, &anchor), rule("signature"));
     let team_op = genesis(&pc(1), &pc(99));
     assert_eq!(take(&team_op, &anchor), rule("kind"));
+    let other_op = Op::Folder(FolderOp::NewEpoch { epoch: 1 });
+    let other_op = entry(LOG, 1, 1, &pc(1), other_op, clear(4, None));
+    assert_eq!(take(&other_op, &anchor), rule("kind"));
+    let extra = entry(LOG, 1, 1, &pc(1), create_op(members()), clear(5, None));
+    assert_eq!(take(&extra, &anchor), rule("wraps"));
+    let linked = entry(LOG, 1, 1, &pc(1), create_op(members()), clear(4, Some(0)));
+    assert_eq!(take(&linked, &anchor), rule("back link"));
+    for copy in 0..4 {
+        let (mut new, old) = (member(5, Held::Read), member(2, Held::Write));
+        match copy {
+            0 => new.device = old.device,
+            1 => new.identity = old.identity,
+            2 => new.wrap = old.wrap,
+            _ => new.access = old.access,
+        }
+        let made = start(1, [members(), vec![new]].concat(), &anchor);
+        assert_eq!(made.map(drop), rule("listed"), "{copy}");
+    }
     // A partner holds no team log and trusts the first entry by its hash.
     assert_eq!(take(&good, &Anchor::Pinned(good.hash)), Ok(()));
     assert_eq!(take(&good, &Anchor::Pinned([9; 32])), rule("pinned"));
@@ -261,7 +277,8 @@ fn a_create_of_a_hundred_members_fits_one_entry() {
         .is_ok()
     );
     let sealed = seal_payload(&key, &[0; 256], &Sealed::Op(e.op).to_bytes());
-    let bytes = Payload { clear, sealed }.to_bytes().len();
+    // With room for the rest of the entry around it.
+    let bytes = Payload { clear, sealed }.to_bytes().len() + 4096;
     assert!(bytes < 524_288, "{bytes}");
 }
 
@@ -270,6 +287,9 @@ fn an_operation_the_folder_does_not_authorise_is_refused() {
     let mut log = FolderLog::new();
     for by in [2, 3] {
         assert_eq!(log.send(by, grant(4, Held::Read), 1), rule("not an admin"));
+        assert_eq!(log.send(by, revoke(1), 0), rule("not an admin"));
+        let rotate = FolderOp::NewEpoch { epoch: 2 };
+        assert_eq!(log.send(by, rotate, 4), rule("not an admin"));
     }
     assert_eq!(log.send(4, grant(4, Held::Read), 1), rule("unlisted"));
     assert_eq!(log.send(99, revoke(3), 0), rule("recovery key"));
@@ -313,10 +333,12 @@ fn an_operation_the_folder_does_not_authorise_is_refused() {
 fn an_entry_after_the_revoke_in_log_order_is_refused_and_one_before_it_stands() {
     let mut log = FolderLog::new();
     assert_eq!(log.write(2), Ok(()));
+    // The batch is entry 2, so the revoke follows it.
+    log.seq += 1;
     log.send(1, revoke(2), 0).unwrap();
     assert_eq!(log.write(2), rule("unlisted"));
     let listed = log.folder.access_list()[1];
-    assert_eq!(listed.right, Held::Removed { until_seq: 2 });
+    assert_eq!(listed.right, Held::Removed { until_seq: 3 });
     assert_eq!(log.send(2, grant(4, Held::Read), 1), rule("unlisted"));
     assert_eq!(log.send(1, revoke(2), 0), rule("unknown computer"));
 }
@@ -353,6 +375,7 @@ fn a_computer_revoked_from_a_folder_can_be_granted_again() {
 #[test]
 fn a_grant_raises_and_lowers_a_right() {
     let mut log = FolderLog::new();
+    assert_eq!(log.write(1), Ok(()));
     assert_eq!(log.write(3), rule("not a writer"));
     log.send(1, grant(3, Held::Write), 0).unwrap();
     assert_eq!(log.write(3), Ok(()));
@@ -388,27 +411,16 @@ fn an_epoch_of_a_folder_that_leaves_no_room_to_rotate_is_refused() {
 #[test]
 fn a_batch_under_another_epoch_or_with_a_clear_part_is_refused() {
     let log = FolderLog::new();
-    let e = log.entry(2, FolderOp::NewEpoch { epoch: 2 }, 0);
-    let changes = Changes {
-        device: pc(2).device.id,
-        at_ms: 1,
-        changes: vec![Change {
-            actor: ActorKind::Agent,
-            act: Act::Delete {
-                file: [1; 16],
-                base: 1,
-            },
-        }],
-    };
     let check = |epoch, clear: Clear| {
-        let mut position = e.position;
+        let mut position = log.next_position();
         position.epoch = epoch;
-        let signed = SignedChanges::new(changes.clone(), &pc(2).key, &position, &clear);
+        let signed = SignedChanges::new(batch(2), &pc(2).key, &position, &clear);
         log.folder
             .verify_changes(&signed, &position, &clear, pc(2).device.access)
     };
     assert_eq!(check(2, Clear::default()), rule("epoch"));
     assert_eq!(check(1, clear(1, None)), rule("wraps"));
+    assert_eq!(check(1, clear(0, Some(1))), rule("back link"));
     assert_eq!(check(1, Clear::default()), Ok(()));
 }
 
@@ -438,22 +450,10 @@ fn a_create_is_entry_one_of_its_own_team_with_the_teams_keys() {
 #[test]
 fn a_batch_signed_by_another_key_or_out_of_its_place_is_refused() {
     let log = FolderLog::new();
-    let changes = Changes {
-        device: pc(2).device.id,
-        at_ms: 1,
-        changes: vec![Change {
-            actor: ActorKind::Agent,
-            act: Act::Delete {
-                file: [1; 16],
-                base: 1,
-            },
-        }],
-    };
-    let at = log.entry(2, FolderOp::NewEpoch { epoch: 2 }, 0).position;
-    let at = brain_seal::Position { epoch: 1, ..at };
+    let at = log.next_position();
     let none = Clear::default();
-    let sign = |by: u8, at| SignedChanges::new(changes.clone(), &pc(by).key, at, &none);
-    let check = |signed: &SignedChanges, at| {
+    let sign = |by: u8, at: &Position| SignedChanges::new(batch(2), &pc(by).key, at, &none);
+    let check = |signed: &SignedChanges, at: &Position| {
         log.folder
             .verify_changes(signed, at, &none, pc(2).device.access)
     };
@@ -467,10 +467,21 @@ fn a_batch_signed_by_another_key_or_out_of_its_place_is_refused() {
         }
         assert_eq!(check(&broken, &at), rule("signature"));
     }
-    let taken = brain_seal::Position { seq: 1, ..at };
-    assert_eq!(check(&sign(2, &taken), &taken), rule("position"));
-    let elsewhere = brain_seal::Position { log: [8; 16], ..at };
-    assert_eq!(check(&sign(2, &elsewhere), &elsewhere), rule("position"));
+    // Signed for one place, it is not taken at another.
+    let later = Position { seq: 3, ..at };
+    assert_eq!(check(&sign(2, &at), &later), rule("signature"));
+    let wrong = [
+        Position { seq: 1, ..at },
+        Position { log: [8; 16], ..at },
+        Position { org: [8; 16], ..at },
+        Position {
+            prev: [5; 32],
+            ..at
+        },
+    ];
+    for at in wrong {
+        assert_eq!(check(&sign(2, &at), &at), rule("position"), "{at:?}");
+    }
 }
 
 #[test]
@@ -619,6 +630,12 @@ fn an_end_date_the_relay_cannot_hold_is_refused() {
     let mut log = FolderLog::new();
     assert_eq!(log.send(1, ends(1 << 53), 0), rule("right"));
     log.send(1, ends((1 << 53) - 1), 0).unwrap();
+
+    let team = TeamLog::new().team;
+    let mut listed = members();
+    listed[1].not_after = Some(1 << 53);
+    let made = start(1, listed, &Anchor::Team(&team)).map(drop);
+    assert_eq!(made, rule("right"));
 }
 
 /// Or no `NewEpoch` could be made while it is listed.

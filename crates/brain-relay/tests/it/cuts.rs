@@ -347,7 +347,7 @@ fn removals(marks: &[KeyAt], n: u8) -> Vec<u64> {
 
 /// It is refused at 0, below what its new row says, and an owner sees both.
 #[test]
-fn a_key_a_folder_removes_after_its_row_ended_is_seen_by_an_owner_as_it_is_refused() {
+fn an_ending_or_recovery_key_a_folder_removes_is_seen_by_an_owner_as_it_is_refused() {
     let ending = Listed {
         not_after: Some(NOW + 10),
         ..listed(2, Right::Read)
@@ -366,8 +366,7 @@ fn a_key_a_folder_removes_after_its_row_ended_is_seen_by_an_owner_as_it_is_refus
         assert_eq!(writes(&all.folder, 2), 403);
         let marks = receipts(&all.folder, 1);
         assert_eq!(removals(&marks.removed, 2), [0, 1]);
-        let refused = marks.first_refused.iter();
-        assert_eq!(refused.map(|m| m.until_seq).collect::<Vec<_>>(), [0]);
+        assert_eq!(removals(&marks.first_refused, 2), [0]);
     }
 }
 

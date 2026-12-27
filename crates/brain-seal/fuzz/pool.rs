@@ -1,15 +1,31 @@
-//! Six computers with real keys, so a fuzzed operation is signed and gets past the signature to
-//! the rules.
+//! Computers with real keys, so a fuzzed operation is signed and gets past the signature to the
+//! rules. Their number leaves a long run some that were never listed.
 
+use arbitrary::{Arbitrary, Unstructured};
 use brain_seal::{Clear, Device, DeviceSeed, Id, IdentityKey, Op, Position, SignedOp};
 
 pub const ORG: Id = [2; 16];
+
+/// Steps until the bytes run out, or 32 of them. A `Vec` ends at a coin toss, so it seldom reaches
+/// a third step, and the rules here need several.
+#[derive(Debug)]
+pub struct Steps<T>(pub Vec<T>);
+
+impl<'a, T: Arbitrary<'a>> Arbitrary<'a> for Steps<T> {
+    fn arbitrary(bytes: &mut Unstructured<'a>) -> arbitrary::Result<Self> {
+        let mut steps = Vec::new();
+        while !bytes.is_empty() && steps.len() < 32 {
+            steps.push(bytes.arbitrary()?);
+        }
+        Ok(Steps(steps))
+    }
+}
 
 pub struct Pool(Vec<(IdentityKey, Device)>);
 
 impl Pool {
     pub fn new() -> Pool {
-        let computers = (0..6u8).map(|n| {
+        let computers = (0..16u8).map(|n| {
             let seed = DeviceSeed::from_bytes(&[n + 1; 32]);
             let key = seed.identity(ORG);
             let device = Device {
@@ -28,9 +44,50 @@ impl Pool {
         self.0[usize::from(n) % self.0.len()].1.clone()
     }
 
+    /// `n`'s computer with one field of another's, where `one` says which field and whose. A field
+    /// of 64 or more takes none, so that most computers are whole and can act.
+    pub fn device_with(&self, n: u8, one: Option<(u8, u8)>) -> Device {
+        let mut device = self.device(n);
+        if let Some((field, of)) = one.filter(|(field, _)| *field < 64) {
+            let other = self.device(of);
+            match field % 4 {
+                0 => device.id = other.id,
+                1 => device.identity = other.identity,
+                2 => device.wrap = other.wrap,
+                _ => device.access = other.access,
+            }
+        }
+        device
+    }
+
+    /// A computer to fill a list with: the first one's, stamped with `tag` so it shares nothing.
+    pub fn filler(&self, tag: u16) -> Device {
+        let mut device = self.device(0);
+        let tag = (1000 + tag).to_be_bytes();
+        device.id[..2].copy_from_slice(&tag);
+        device.identity.ed25519[..2].copy_from_slice(&tag);
+        // In the seed of the ML-KEM half, so it stays a key.
+        device.wrap.0[1152..1154].copy_from_slice(&tag);
+        device.access[..2].copy_from_slice(&tag);
+        device
+    }
+
     pub fn sign(&self, by: u8, op: Op, position: &Position, clear: &Clear) -> SignedOp {
         let (key, device) = &self.0[usize::from(by) % self.0.len()];
         SignedOp::new(op, device.id, key, position, clear)
+    }
+}
+
+/// The computer `n` stands for: below 32 the pool's own, listed or not, else one of the pool's
+/// among `listed`. A pool computer's id is its number, repeated.
+pub fn pick(n: u8, listed: &[Id]) -> u8 {
+    let own: Vec<&Id> = listed
+        .iter()
+        .filter(|id| id.iter().all(|byte| *byte == id[0]))
+        .collect();
+    match own.get(usize::from(n) % own.len().max(1)) {
+        Some(id) if n >= 32 => id[0],
+        _ => n,
     }
 }
 
