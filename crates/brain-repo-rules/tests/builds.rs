@@ -46,7 +46,8 @@ fn cargo(dir: &Path, args: &[&str]) -> std::process::Output {
     // The profile as Cargo.toml writes it: CI's compile cache turns incremental builds off. And the
     // target folder, the compiler and the lines the tests read, whatever the shell asks for.
     for (name, _) in std::env::vars_os() {
-        let text = name.to_string_lossy();
+        // Windows takes a variable's name in any case.
+        let text = name.to_string_lossy().to_ascii_uppercase();
         let set = [
             "CARGO_PROFILE_",
             "CARGO_BUILD_",
@@ -414,6 +415,7 @@ fn the_shells_own_cargo_settings_reach_no_test_build() {
         .env("CARGO_BUILD_TARGET", "no-such-target")
         .env("CARGO_INCREMENTAL", "1")
         .env("CARGO_PROFILE_DEV_OPT_LEVEL", "no-such-level")
+        .env("Cargo_Profile_Dev_Codegen_Units", "no-such-number")
         .env("CARGO_TERM_QUIET", "true")
         // cargo run through rustup sets it, and a shard's tests are run by no cargo.
         .env_remove("RUSTUP_TOOLCHAIN")
