@@ -2,7 +2,7 @@
 //! rules. Their number leaves a long run some that were never listed.
 
 use arbitrary::{Arbitrary, Unstructured};
-use brain_seal::{Clear, Device, DeviceSeed, Id, IdentityKey, Op, Position, SignedOp};
+use brain_seal::{Clear, Device, DeviceSeed, Id, IdentityKey, Op, Position, SignedOp, WrapPublic};
 
 pub const ORG: Id = [2; 16];
 
@@ -44,16 +44,18 @@ impl Pool {
         self.0[usize::from(n) % self.0.len()].1.clone()
     }
 
-    /// `device` with one field of another's, where `one` says which field and whose. A field of 64
-    /// or more takes none, so that most computers are whole and can act.
+    /// `device` with one field of another's, where `one` says which field and whose, or with a
+    /// wrap key nothing can be sealed to. A field of 64 or more takes none, so that most computers
+    /// are whole and can act.
     pub fn with_one(&self, mut device: Device, one: Option<(u8, u8)>) -> Device {
         if let Some((field, of)) = one.filter(|(field, _)| *field < 64) {
             let other = self.device(of);
-            match field % 4 {
+            match field % 5 {
                 0 => device.id = other.id,
                 1 => device.identity = other.identity,
                 2 => device.wrap = other.wrap,
-                _ => device.access = other.access,
+                3 => device.access = other.access,
+                _ => device.wrap.0[1184..].fill(0),
             }
         }
         device
@@ -86,13 +88,42 @@ impl Pool {
 /// The computer `n` stands for: below 32 the pool's own, listed or not, else one of the pool's
 /// among `listed`. A pool computer's id is its number, repeated.
 pub fn pick(n: u8, listed: &[Id]) -> u8 {
-    let own: Vec<&Id> = listed
-        .iter()
-        .filter(|id| id.iter().all(|byte| *byte == id[0]))
-        .collect();
-    match own.get(usize::from(n) % own.len().max(1)) {
-        Some(id) if n >= 32 => id[0],
-        _ => n,
+    if n < 32 {
+        return n;
+    }
+    let whole = |id: &&Id| id.iter().all(|byte| *byte == id[0]);
+    let own: Vec<&Id> = listed.iter().filter(whole).collect();
+    own.get(usize::from(n) % own.len().max(1))
+        .map_or(n, |id| id[0])
+}
+
+/// Whether a key can be wrapped to `wrap`, of those this pool makes: its X25519 half, the last 32
+/// bytes, is not zero, a point of small order.
+pub fn sealable(wrap: &WrapPublic) -> bool {
+    wrap.0[1184..] != [0; 32]
+}
+
+/// The hash a target gives entry `seq`, which no other entry has.
+pub fn hash(seq: u64) -> [u8; 32] {
+    std::array::from_fn(|at| seq.to_be_bytes()[at % 8])
+}
+
+pub fn position(log: Id, seq: u64, epoch: u32) -> Position {
+    Position {
+        org: ORG,
+        log,
+        seq,
+        prev: hash(seq.saturating_sub(1)),
+        epoch,
+    }
+}
+
+/// The epoch an entry is to have in a log at `now`, where `new` is the one it starts, if any: a
+/// new epoch is higher than the log's, and at most 2147483647 or at most 64 past the log's.
+pub fn epoch_of(now: u32, new: Option<u32>) -> Result<u32, &'static str> {
+    match new {
+        Some(new) if new <= now || new > 2_147_483_647 && new - now > 64 => Err("new epoch"),
+        new => Ok(new.unwrap_or(now)),
     }
 }
 

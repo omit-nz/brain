@@ -4,23 +4,25 @@ use std::collections::HashSet;
 use std::sync::LazyLock;
 
 use arbitrary::Arbitrary;
-use brain_seal::{Anchor, Device, Folder, FolderOp, Held, Id, Listing, Member, Op, Position};
+use brain_seal::{
+    Anchor, Clear, Device, Folder, FolderOp, Held, Id, Listing, Member, Op, Position,
+};
 
 #[path = "../pool.rs"]
 mod pool;
 
-use pool::{ORG, Pool, Steps, clear, pick};
+use pool::{Pool, Steps, clear, epoch_of, hash, pick, position, sealable};
 
 const LOG: [u8; 16] = [3; 16];
 
 static POOL: LazyLock<Pool> = LazyLock::new(Pool::new);
 
 /// A folder of an admin and a recovery key, made once for every input to copy.
-static START: LazyLock<Folder> = LazyLock::new(start);
+static START: LazyLock<Start> = LazyLock::new(Start::new);
 
 /// The same folder listing all an admin can: itself, the recovery key, two of the pool's computers,
 /// which can be revoked, and 396 more. The first of the two has been revoked and its place filled.
-static FULL: LazyLock<Folder> = LazyLock::new(full);
+static FULL: LazyLock<Start> = LazyLock::new(Start::full);
 
 #[derive(Debug, Arbitrary)]
 enum Kind {
@@ -46,8 +48,10 @@ struct Step {
     kind: Kind,
     /// The clear part, the one the operation asks for unless given.
     clear: Option<(u8, Option<u32>)>,
-    /// Whether `author` and `clear` are given, and an end date may be past the relay's, which is
-    /// seldom: most steps are shaped to be taken.
+    /// The entry's epoch, the one the operation asks for unless given.
+    epoch: Option<u32>,
+    /// Whether `author`, `clear` and `epoch` are given, and an end date may be past the relay's,
+    /// which is seldom: most steps are shaped to be taken.
     odd: u8,
 }
 
@@ -70,74 +74,76 @@ fn member(n: u8, keys: u8, one: Option<(u8, u8)>, right: Held, not_after: Option
     member_of(POOL.with_one(of, one), right, not_after)
 }
 
-fn position(seq: u64, epoch: u32) -> Position {
-    Position {
-        org: ORG,
-        log: LOG,
-        seq,
-        prev: [seq.saturating_sub(1) as u8; 32],
-        epoch,
-    }
+/// Where an input starts: a folder, the number of its next entry, and who was revoked since the
+/// epoch began and not granted again, by this target's own count.
+#[derive(Clone)]
+struct Start {
+    folder: Folder,
+    next: u64,
+    left: HashSet<Id>,
 }
 
-fn start() -> Folder {
-    let create = Op::Folder(FolderOp::Create {
-        name: "notes".into(),
-        members: vec![
+impl Start {
+    fn new() -> Start {
+        let members = vec![
             member(0, 0, None, Held::Admin, None),
             member(5, 5, None, Held::Recover, None),
-        ],
-    });
-    let (at, first) = (position(1, 1), clear(2, None));
-    let signed = POOL.sign(0, create, &at, &first);
-    let author = POOL.device(0).access;
-    let anchor = Anchor::Pinned([1; 32]);
-    let folder = Folder::create(&signed, &at, &first, [1; 32], author, &anchor).unwrap();
-    let members = vec![
-        member(0, 0, None, Held::Admin, None),
-        member(5, 5, None, Held::Recover, None),
-    ];
-    assert_eq!(state(&folder), State::of(members, 1, false));
-    folder
-}
-
-fn full() -> Folder {
-    let mut folder = start();
-    let pool = [1, 2].map(|n| member(n, n, None, Held::Read, None));
-    let filler = |tag| member_of(POOL.filler(tag), Held::Read, None);
-    let grant = |member| FolderOp::Grant { member };
-    let listed = pool.into_iter().chain((0..396).map(filler)).map(grant);
-    let revoke = FolderOp::Revoke {
-        device: POOL.device(1).id,
-    };
-    let mut left = HashSet::new();
-    for (seq, op) in (2..).zip(listed.chain([revoke, grant(filler(396))])) {
-        let before = state(&folder);
-        let wraps = usize::from(matches!(op, FolderOp::Grant { .. }));
-        let (at, part) = (position(seq, 1), clear(wraps, None));
-        let signed = POOL.sign(0, Op::Folder(op.clone()), &at, &part);
+        ];
+        let create = Op::Folder(FolderOp::Create {
+            name: "notes".into(),
+            members: members.clone(),
+        });
+        let (at, first) = (position(LOG, 1, 1), clear(2, None));
+        let signed = POOL.sign(0, create, &at, &first);
         let author = POOL.device(0).access;
-        folder
-            .apply(&signed, &at, &part, [seq as u8; 32], author)
-            .unwrap();
-        assert_eq!(state(&folder), taken(&before, &op, seq, &mut left));
+        let anchor = Anchor::Pinned(hash(1));
+        let folder = Folder::create(&signed, &at, &first, hash(1), author, &anchor).unwrap();
+        assert_eq!(state(&folder), State::of(members, 1, false));
+        Start {
+            folder,
+            next: 2,
+            left: HashSet::new(),
+        }
     }
-    folder
+
+    fn full() -> Start {
+        let mut start = Start::new();
+        let pool = [1, 2].map(|n| member(n, n, None, Held::Read, None));
+        let filler = |tag| member_of(POOL.filler(tag), Held::Read, None);
+        let grant = |member| FolderOp::Grant { member };
+        let listed = pool.into_iter().chain((0..396).map(filler)).map(grant);
+        let revoke = FolderOp::Revoke {
+            device: POOL.device(1).id,
+        };
+        for op in listed.chain([revoke, grant(filler(396))]) {
+            let part = due(&state(&start.folder), &op);
+            let taken = start.send(0, &op, POOL.device(0).access, 1, &part);
+            assert!(taken, "refused at a start");
+        }
+        start
+    }
+
+    /// Sends the next entry and holds the folder to this target: both take it and leave the same
+    /// state, or both refuse it and it changes nothing. Says whether it was taken.
+    fn send(&mut self, n: u8, op: &FolderOp, author: [u8; 32], epoch: u32, part: &Clear) -> bool {
+        let before = state(&self.folder);
+        let at = position(LOG, self.next, epoch);
+        let judged = judge(&before, n, op, author, &at, part, &mut self.left);
+        let signed = POOL.sign(n, Op::Folder(op.clone()), &at, part);
+        let got = self
+            .folder
+            .apply(&signed, &at, part, hash(self.next), author);
+        let taken = got.is_ok();
+        let why = (got.err(), judged.as_ref().err().copied());
+        let expected = judged.map_or((false, before), |after| (true, after));
+        assert_eq!((taken, state(&self.folder)), expected, "{why:?}");
+        self.next += 1;
+        taken
+    }
 }
 
 fn is_revoked(member: &Member) -> bool {
     matches!(member.right, Held::Removed { .. })
-}
-
-/// The wraps an operation asks for: one for each new recipient.
-fn wraps(folder: &Folder, op: &FolderOp) -> usize {
-    let members = folder.members();
-    let mut listed = members.iter().filter(|m| !is_revoked(m));
-    match op {
-        FolderOp::Grant { member } => usize::from(!listed.any(|m| m.device == member.device)),
-        FolderOp::NewEpoch { .. } => listed.count(),
-        _ => 0,
-    }
 }
 
 /// All a reader can ask of a folder: a refused entry changes none of it, and a taken one leaves
@@ -183,69 +189,156 @@ fn state(folder: &Folder) -> State {
     }
 }
 
-/// The state `op`, taken as entry `seq`, leaves, as this target writes it down itself. `left` is
-/// who was revoked since the epoch began and not granted again.
-fn taken(before: &State, op: &FolderOp, seq: u64, left: &mut HashSet<Id>) -> State {
-    let mut epoch = before.epoch;
+/// The epoch `op` starts, if it starts one.
+fn starts(op: &FolderOp) -> Option<u32> {
     match op {
-        // Only a new epoch moves the epoch, up and leaving room for later ones.
-        FolderOp::NewEpoch { epoch: new } => {
-            assert!(*new > before.epoch);
-            assert!(*new <= 2_147_483_647 || new - before.epoch <= 64);
-            epoch = *new;
-            left.clear();
-        }
-        FolderOp::Revoke { device } => {
-            left.insert(*device);
-        }
-        FolderOp::Grant { member } => {
-            left.remove(&member.device);
-        }
-        FolderOp::Create { .. } => {}
+        FolderOp::NewEpoch { epoch } => Some(*epoch),
+        _ => None,
     }
-    let members = left_by(before.members.clone(), op, seq);
-    State::of(members, epoch, !left.is_empty())
 }
 
-/// The members `op`, taken as entry `seq`, leaves, as this target writes it down itself.
-fn left_by(mut members: Vec<Member>, op: &FolderOp, seq: u64) -> Vec<Member> {
+/// The clear part an entry of `op` has: one wrap for each new recipient, and on a new epoch alone a
+/// back link to the epoch before.
+fn due(before: &State, op: &FolderOp) -> Clear {
+    let mut listed = before.members.iter().filter(|m| !is_revoked(m));
+    let wraps = match op {
+        FolderOp::Grant { member } => usize::from(!listed.any(|m| m.device == member.device)),
+        FolderOp::NewEpoch { .. } => listed.count(),
+        _ => 0,
+    };
+    clear(wraps, starts(op).map(|_| before.epoch))
+}
+
+/// The members a `Grant` of `member` by one with the right `by` leaves, from the rules of
+/// `DESIGN.md`, or why it is refused.
+fn granted(
+    mut members: Vec<Member>,
+    by: Held,
+    member: &Member,
+) -> Result<Vec<Member>, &'static str> {
+    // A right is one a computer holds, a recovery key has no end date and no other's is past what
+    // the relay holds, and a key can be wrapped to it.
+    let most = match member.right {
+        Held::Recover => None,
+        _ => Some(9_007_199_254_740_991),
+    };
+    if is_revoked(member) || member.not_after > most || !sealable(&member.wrap) {
+        return Err("right");
+    }
+    // At most 400 listed, and 8 more that a recovery key grants or that are one. A new or revoked
+    // computer takes a place, as does a recovery key made an ordinary one.
+    let recovers = |right| right == Held::Recover;
+    let has_one = |m: &Member| {
+        m.device == member.device
+            && !is_revoked(m)
+            && (!recovers(m.right) || recovers(member.right))
+    };
+    let others = |m: &&Member| !is_revoked(m) && m.device != member.device;
+    let places = if recovers(by) || recovers(member.right) {
+        408
+    } else {
+        400
+    };
+    if !members.iter().any(has_one) && members.iter().filter(others).count() >= places {
+        return Err("full");
+    }
+    // No two share an id or a key, a revoked one's included.
+    let mut other = members.iter().filter(|m| m.device != member.device);
+    if other.any(|m| {
+        m.identity == member.identity || m.wrap == member.wrap || m.access == member.access
+    }) {
+        return Err("listed");
+    }
+    match members.iter_mut().find(|m| m.device == member.device) {
+        Some(held) => {
+            // A computer's keys never change under its id.
+            let old = (&held.identity, &held.wrap, held.access);
+            if old != (&member.identity, &member.wrap, member.access) {
+                return Err("new keys under an id");
+            }
+            *held = member.clone();
+        }
+        None => members.push(member.clone()),
+    }
+    Ok(members)
+}
+
+/// What this target says of an entry: the state it leaves, or why it is refused. `n` is the pool's
+/// computer that signed it, `author` the key that sent it, and `left` changes only where the entry
+/// is taken.
+fn judge(
+    before: &State,
+    n: u8,
+    op: &FolderOp,
+    author: [u8; 32],
+    at: &Position,
+    part: &Clear,
+    left: &mut HashSet<Id>,
+) -> Result<State, &'static str> {
+    // Its signer is listed and not revoked, signed under the identity listed, and sent it.
+    let by = POOL.device(n).id;
+    let mut listed = before.members.iter().filter(|m| !is_revoked(m));
+    let signer = listed.find(|m| m.device == by).ok_or("unlisted")?;
+    if signer.identity != POOL.device(n).identity {
+        return Err("signed by another");
+    }
+    if signer.access != author {
+        return Err("sent by another");
+    }
+    // An admin writes anything, the recovery key only grants and new epochs.
+    match signer.right {
+        Held::Admin => {}
+        Held::Recover if !matches!(op, FolderOp::Revoke { .. }) => {}
+        _ => return Err("may not write it"),
+    }
+    let new = starts(op);
+    if at.epoch != epoch_of(before.epoch, new)? {
+        return Err("the entry's epoch");
+    }
+    if *part != due(before, op) {
+        return Err("the clear part");
+    }
+    let mut left_after = left.clone();
+    let mut members = before.members.clone();
     match op {
         FolderOp::Grant { member } => {
-            assert!(!is_revoked(member), "a grant of a removal");
-            match members.iter_mut().find(|m| m.device == member.device) {
-                Some(held) => {
-                    // A computer's keys never change under its id.
-                    let old = (&held.identity, &held.wrap, held.access);
-                    let new = (&member.identity, &member.wrap, member.access);
-                    assert!(old == new, "new keys under an id");
-                    *held = member.clone();
-                }
-                None => members.push(member.clone()),
-            }
+            members = granted(members, signer.right, member)?;
+            left_after.remove(&member.device);
         }
         FolderOp::Revoke { device } => {
-            let found = members.iter_mut().find(|m| m.device == *device);
-            let member = found.filter(|m| !is_revoked(m));
-            let member = member.expect("revoked one that was not listed");
-            member.right = Held::Removed { until_seq: seq };
+            let mut listed = members.iter_mut().filter(|m| !is_revoked(m));
+            let member = listed.find(|m| m.device == *device);
+            let member = member.ok_or("revokes none listed")?;
+            member.right = Held::Removed { until_seq: at.seq };
             member.not_after = None;
+            left_after.insert(*device);
         }
-        FolderOp::NewEpoch { .. } => {}
-        FolderOp::Create { .. } => panic!("a second create"),
+        FolderOp::NewEpoch { .. } => left_after.clear(),
+        FolderOp::Create { .. } => return Err("a second create"),
     }
-    members
+    // A folder that lists a recovery key keeps one, as every folder does an admin with no end date.
+    let kit = |m: &Member| m.right == Held::Recover;
+    if before.members.iter().any(kit) && !members.iter().any(kit) {
+        return Err("no recovery key left");
+    }
+    let stays = |m: &Member| m.right == Held::Admin && m.not_after.is_none();
+    if !members.iter().any(stays) {
+        return Err("no admin left");
+    }
+    *left = left_after;
+    let epoch = new.unwrap_or(before.epoch);
+    Ok(State::of(members, epoch, !left.is_empty()))
 }
 
 libfuzzer_sys::fuzz_target!(|input: (u8, Steps<Step>)| {
     let (from, steps) = input;
-    // Few start full, which is slow. The set is who was revoked since the epoch began and not
-    // granted again, by this target's own count.
-    let (mut folder, next, mut left) = match from {
-        252.. => (FULL.clone(), 402, HashSet::from([POOL.device(1).id])),
-        _ => (START.clone(), 2, HashSet::<Id>::new()),
+    // Few start full, which is slow.
+    let mut log = match from {
+        252.. => FULL.clone(),
+        _ => START.clone(),
     };
-    for (seq, step) in (next..).zip(steps.0) {
-        let before = state(&folder);
+    for step in steps.0 {
+        let before = state(&log.folder);
         let ids: Vec<Id> = before.members.iter().map(|m| m.device).collect();
         let listed = before.members.iter().filter(|m| !is_revoked(m));
         let listed: Vec<Id> = listed.map(|m| m.device).collect();
@@ -263,7 +356,9 @@ libfuzzer_sys::fuzz_target!(|input: (u8, Steps<Step>)| {
                     1 => Held::Write,
                     2 => Held::Admin,
                     3 => Held::Recover,
-                    _ => Held::Removed { until_seq: seq },
+                    _ => Held::Removed {
+                        until_seq: log.next,
+                    },
                 };
                 let n = pick(n, &ids);
                 let keys = keys.filter(|keys| *keys < 64).unwrap_or(n);
@@ -279,89 +374,18 @@ libfuzzer_sys::fuzz_target!(|input: (u8, Steps<Step>)| {
                 epoch: epoch.unwrap_or(before.epoch.saturating_add(1)),
             },
         };
-        let epoch = match op {
-            FolderOp::NewEpoch { epoch } => epoch,
-            _ => before.epoch,
-        };
-        // One wrap for each new recipient, and a back link from the epoch before on a new epoch
-        // alone.
-        let from = matches!(op, FolderOp::NewEpoch { .. }).then_some(before.epoch);
-        let due = clear(wraps(&folder, &op), from);
-        let part = match step.clear.filter(|_| odd) {
-            Some((wraps, from)) => clear(usize::from(wraps % 16), from),
-            None => due.clone(),
-        };
-        let at = position(seq, epoch);
+        let asked = starts(&op).unwrap_or(before.epoch);
+        let epoch = step.epoch.filter(|_| odd).unwrap_or(asked);
+        let part = step.clear.filter(|_| odd).map_or_else(
+            || due(&before, &op),
+            |(wraps, from)| clear(usize::from(wraps % 16), from),
+        );
         let n = pick(step.by, &listed);
-        let signed = POOL.sign(n, Op::Folder(op.clone()), &at, &part);
         let by = POOL.device(n).id;
         let signer = before.members.iter().find(|m| m.device == by);
         let own = signer.map_or(POOL.device(n).access, |m| m.access);
         let given = step.author.filter(|_| odd);
         let author = given.map_or(own, |n| POOL.device(n).access);
-        if folder
-            .apply(&signed, &at, &part, [seq as u8; 32], author)
-            .is_err()
-        {
-            assert_eq!(before, state(&folder));
-            continue;
-        }
-        let after = state(&folder);
-
-        // An admin writes anything, the recovery key only grants and new epochs, and each sends
-        // its own.
-        let allowed = match signer.map(|m| m.right) {
-            Some(Held::Admin) => true,
-            Some(Held::Recover) => !matches!(op, FolderOp::Revoke { .. }),
-            _ => false,
-        };
-        assert!(allowed, "taken from {:?}", signer.map(|m| m.right));
-        // Its signature holds under the identity listed for its signer.
-        let listed_as = signer.map(|m| &m.identity);
-        assert_eq!(
-            listed_as,
-            Some(&POOL.device(n).identity),
-            "signed by another"
-        );
-        assert_eq!(author, own);
-        assert_eq!(part, due, "the clear part");
-
-        assert_eq!(after, taken(&before, &op, seq, &mut left));
-
-        // At most 400 listed, and 8 more that a recovery key grants or that are one: whoever else
-        // gives a computer an ordinary place, one that was a recovery key too, finds it among the
-        // 400.
-        let count = after.members.iter().filter(|m| !is_revoked(m)).count();
-        if let FolderOp::Grant { ref member } = op {
-            let held = |m: &Member| {
-                m.device == member.device && !is_revoked(m) && m.right != Held::Recover
-            };
-            let takes = member.right != Held::Recover && !before.members.iter().any(held);
-            if takes && signer.map(|m| m.right) != Some(Held::Recover) {
-                assert!(count <= 400, "a place past the 400");
-            }
-        }
-        assert!(count <= 408);
-
-        // A recovery key and a revoked computer have no end date, and no other's is past what the
-        // relay holds.
-        for m in &after.members {
-            let ends = !matches!(m.right, Held::Recover | Held::Removed { .. });
-            assert!(m.not_after.is_none() || ends);
-            assert!(m.not_after <= Some(9_007_199_254_740_991));
-        }
-        // The folder had a recovery key and keeps one, as it does an admin with no end date, and no
-        // id or key is listed twice.
-        assert!(after.members.iter().any(|m| m.right == Held::Recover));
-        let stays = |m: &Member| m.right == Held::Admin && m.not_after.is_none();
-        assert!(after.members.iter().any(stays));
-        let members = &after.members;
-        assert!((1..members.len()).all(|at| members[..at].iter().all(|m| {
-            let new = &members[at];
-            m.device != new.device
-                && m.identity != new.identity
-                && m.wrap != new.wrap
-                && m.access != new.access
-        })));
+        log.send(n, &op, author, epoch, &part);
     }
 });

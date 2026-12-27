@@ -181,6 +181,21 @@ fn a_demoted_owners_folder_still_opens_on_a_new_computer() {
 }
 
 #[test]
+fn an_owner_made_by_an_approval_makes_folders() {
+    let mut team = TeamLog::new();
+    team.join(CY, &pc(3));
+    let ops = vec![role(CY, brain_seal::Role::Owner)];
+    let asked = team.ok(&pc(1), TeamOp::Propose { ops }, 0);
+    let made = |team: &TeamLog| {
+        start(3, vec![member(3, Held::Admin)], &Anchor::Team(&team.team)).map(drop)
+    };
+    assert_eq!(made(&team), Err(Refused::NotYet));
+    let proposals = vec![asked];
+    team.ok(&pc(99), TeamOp::Approve { proposals }, 0);
+    assert_eq!(made(&team), Ok(()));
+}
+
+#[test]
 fn a_create_must_list_its_signer_as_the_team_knows_it() {
     let team = TeamLog::new().team;
     let anchor = Anchor::Team(&team);

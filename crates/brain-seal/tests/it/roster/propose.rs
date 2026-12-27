@@ -292,7 +292,8 @@ fn an_owner_who_is_not_a_subject_withdraws_and_the_proposer_drops_its_own() {
     let asked = log.ok(&pc(1), propose(&[add(CY, &pc(4))]), 0);
     let own = log.ok(&pc(2), propose(&[add(BO, &pc(5))]), 0);
     log.ok(&pc(2), withdraw(&[asked]), 0);
-    assert_eq!(log.team.pending()[0].hash, own);
+    let pending: Vec<_> = log.team.pending().iter().map(|p| p.hash).collect();
+    assert_eq!(pending, [own]);
     log.ok(&pc(2), withdraw(&[own]), 0);
     assert!(log.team.pending().is_empty());
 }
@@ -410,5 +411,17 @@ fn proposals_are_few_and_small() {
         log.send(&pc(1), propose(std::slice::from_ref(&one)), 0),
         refused("proposal")
     );
-    log.ok(&pc(2), propose(&[one]), 0);
+    log.ok(&pc(2), propose(std::slice::from_ref(&one)), 0);
+    // The bound is a computer's, not its person's.
+    log.ok(&pc(99), change(add(ADA, &pc(4))), 1);
+    log.ok(&pc(4), propose(&[one]), 0);
+}
+
+#[test]
+fn a_proposal_about_its_proposer_is_withdrawn_from_their_other_computer() {
+    let mut log = owners(false);
+    log.ok(&pc(99), change(add(ADA, &pc(4))), 1);
+    let asked = log.ok(&pc(1), propose(&[add(ADA, &pc(5))]), 0);
+    log.ok(&pc(4), withdraw(&[asked]), 0);
+    assert!(log.team.pending().is_empty());
 }
