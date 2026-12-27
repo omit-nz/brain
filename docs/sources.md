@@ -6,10 +6,11 @@ An AI app that has its own connectors (mail, calendar, chat or anything else) an
 
 ## Set it up
 
-1. In the app, add an MCP server that runs `brain mcp --sources`.
-2. Run the task where brain is not otherwise connected. brain's ordinary server searches your notes, and the hooks of brain's plugin can put notes into a session, whatever servers the task has.
-3. Where the app lets you, give the task read access only to what it fetches. The server limits what brain offers, not what else the app can do.
-4. Paste the text below into a scheduled task.
+1. Answer one question: remove what was handed in 30 days after brain got it, yes or no? They are copies of what your mail or chat app still holds. Without removal brain keeps them until it holds 200 MB and then takes no more.
+2. In the app, add an MCP server that runs `brain mcp --sources`, or for a yes `brain mcp --sources --remove-after-30-days`.
+3. Run the task where brain is not otherwise connected. brain's ordinary server searches your notes, and the hooks of brain's plugin can put notes into a session, whatever servers the task has.
+4. Where the app lets you, give the task read access only to what it fetches. The server limits what brain offers, not what else the app can do.
+5. Paste the text below into a scheduled task.
 
 ```text
 Hand brain what is new. Read with your own connectors, and hand over with brain's source_since and source_add tools.
@@ -33,7 +34,7 @@ Do this for each source you can read. Use these names, the same every run: mail,
 If source_add refuses a call, nothing of that call was kept. Never shorten or change an item's words to make it fit.
 - If you wrote the call or a time in it wrongly, correct that and send it again.
 - If it is a link or a who that is too long or wrong, leave that field out and send the call again.
-- If it is one item that brain will not take, such as items[3] (the fourth, as they count from 0): take it out, send the call again with the rest and the same read_to, even if the item you took out was the newest, and tell me which item and why. If it was the only item, send an empty items list with that read_to.
+- If it is one item that brain will not take, such as items[3] (the fourth, as they count from 0): take it out, send the call again with the rest, and tell me which item and why. If the item you took out was the newest, give as read_to the time that item arrived or was added, so it is not fetched again. If it was the only item, send an empty items list with that read_to.
 - For anything else, such as brain holding all it may, stop, and tell me what brain said.
 ```
 
@@ -42,8 +43,8 @@ If source_add refuses a call, nothing of that call was kept. Never shorten or ch
 Items are kept in brain's record on this computer, as they were handed over. They are not notes: nothing reads, indexes or searches them yet. brain copies that record daily and keeps the last seven copies, which hold the items too.
 
 - One `ref` of one source is one item. A later copy changes nothing, so an edit or a deletion at the source is not followed.
-- At each hand over, brain removes the items it got more than 30 days ago. A daily copy made before then holds them until seven newer copies have been made.
-- The items held may take 200 MB between them, counting their words, ids, links and names. A call that would take them over is refused.
+- Nothing is removed unless the server runs with `--remove-after-30-days`. Then each hand over removes the items brain got more than 30 days ago, and a daily copy made before then holds them until seven newer copies have been made.
+- The items held may take 200 MB between them, counting their words, ids, links and names and 200 bytes for each. A call that would take them over is refused, and `brain status` says when the store is nearly full. The record on disk can be about twice the words, and each of the seven daily copies holds it, so a full store can take some 3 GB.
 - `read_to` only moves forward. A time more than five minutes ahead of this computer's clock is refused, and one ahead by less is kept as now.
 - A call that is over a limit is refused whole, and nothing of it is kept.
 
@@ -53,7 +54,8 @@ Items are kept in brain's record on this computer, as they were handed over. The
 | --- | --- |
 | Items in one call | 100 |
 | Items held, from every source | 200 MB |
-| How long an item is held | 30 days, then until the next hand over |
+| Source names | 32 |
+| How long an item is held | Until you ask for removal; then 30 days and until the next hand over |
 | `text` of one item | 100,000 bytes |
 | `ref` | 512 bytes, and not empty |
 | `link` | 2,048 bytes |

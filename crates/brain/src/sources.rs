@@ -31,16 +31,20 @@ const MAX_TEXT: usize = 100_000;
 const MAX_REF: usize = 512;
 const MAX_LINK: usize = 2_048;
 const MAX_WHO: usize = 512;
-const MAX_TIME: usize = 64;
+pub(crate) const MAX_TIME: usize = 64;
 const MAX_SOURCE: usize = 64;
 /// How far ahead of this computer's clock `read_to` may be. It only moves forward, so one far
 /// ahead would pass over everything until then.
 const AHEAD: SignedDuration = SignedDuration::from_mins(5);
-/// How long an item is held after brain got it; the next add then removes it.
+/// How long an item is held, where the person asked for removal; the next add then removes it.
 const KEPT: SignedDuration = SignedDuration::from_hours(30 * 24);
 /// The most bytes the words, ids, links and names of the items held may take between them: the
 /// daily copies of the record hold them too.
 const MAX_HELD: i64 = 200_000_000;
+/// What each item counts for beyond its words: the row and its two indexes take room on disk.
+const ROW: i64 = 200;
+/// The most source names there may be: none is ever removed.
+const MAX_SOURCES: i64 = 32;
 
 // The schema alone: `mcp_sources` reads a call itself.
 #[derive(JsonSchema)]
@@ -132,6 +136,18 @@ fn check_item(n: usize, item: &Item) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The bytes of the words, ids, links and names of the items held, and [`ROW`] for each.
+fn held(conn: &Connection) -> rusqlite::Result<i64> {
+    conn.query_row(
+        "SELECT coalesce(sum(octet_length(source) + octet_length(ref) + octet_length(said_at)
+             + octet_length(text) + coalesce(octet_length(link), 0)
+             + coalesce(octet_length(who), 0) + ?1), 0)
+         FROM source_items",
+        [ROW],
+        |r| r.get(0),
+    )
+}
+
 impl Sources {
     /// Never made or migrated here: until a writer has, `store::Updating`.
     pub fn open(data: &Path) -> anyhow::Result<Sources> {
@@ -145,14 +161,16 @@ impl Sources {
         Ok(Sources { conn })
     }
 
-    /// Removes the items held too long, keeps those of `items` that `source` does not already
-    /// have, and moves `read_to` forward to the one given. All of the call is done, or none of it.
+    /// Keeps those of `items` that `source` does not already have, and moves `read_to` forward to
+    /// the one given; with `remove_old` it first removes the items held too long. All of the call
+    /// is done, or none of it.
     pub fn add(
         &self,
         source: &str,
         items: &[Item],
         read_to: Option<&str>,
         now: Timestamp,
+        remove_old: bool,
     ) -> anyhow::Result<Vec<Added>> {
         check_source(source)?;
         ensure!(
@@ -173,10 +191,22 @@ impl Sources {
         let read_to = read_to.map(|t| t.min(now));
 
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
-        tx.execute(
-            "DELETE FROM source_items WHERE added_us < ?1",
-            [now.checked_sub(KEPT)?.as_microsecond()],
+        if remove_old {
+            tx.execute(
+                "DELETE FROM source_items WHERE added_us < ?1",
+                [now.checked_sub(KEPT)?.as_microsecond()],
+            )?;
+        }
+        let taken: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM source_runs WHERE source = ?1)
+                 OR (SELECT count(*) FROM source_runs) < ?2",
+            params![source, MAX_SOURCES],
+            |r| r.get(0),
         )?;
+        ensure!(
+            taken,
+            "brain takes at most {MAX_SOURCES} source names; use one it was given before"
+        );
         let mut added = Vec::with_capacity(items.len());
         for item in items {
             let kept = tx.execute(
@@ -199,19 +229,16 @@ impl Sources {
                 Added::AlreadyThere
             });
         }
-        let held: i64 = tx.query_row(
-            "SELECT coalesce(sum(octet_length(ref) + octet_length(said_at) + octet_length(text)
-                 + coalesce(octet_length(link), 0) + coalesce(octet_length(who), 0)), 0)
-             FROM source_items",
-            [],
-            |r| r.get(0),
-        )?;
+        // A call that kept nothing new has nothing to measure.
         ensure!(
-            held <= MAX_HELD,
-            "brain would hold more than {} MB of handed in items; each leaves {} days after brain \
-             got it",
+            !added.contains(&Added::New) || held(&tx)? <= MAX_HELD,
+            "brain would hold more than {} MB of handed in items; {}",
             MAX_HELD / 1_000_000,
-            KEPT.as_hours() / 24
+            if remove_old {
+                "each leaves 30 days after brain got it"
+            } else {
+                "none leaves unless the person adds --remove-after-30-days to this server"
+            }
         );
         tx.execute(
             "INSERT INTO source_runs(source, read_to_us, last_run_us) VALUES (?1, ?2, ?3)
@@ -227,6 +254,12 @@ impl Sources {
         )?;
         tx.commit()?;
         Ok(added)
+    }
+
+    /// Whether one more call at every bound could be over what may be held.
+    pub fn nearly_full(&self) -> rusqlite::Result<bool> {
+        let call = (MAX_ITEMS * MAX_TEXT) as i64;
+        Ok(held(&self.conn)? > MAX_HELD - call)
     }
 
     pub fn since(&self, source: &str) -> anyhow::Result<Since> {

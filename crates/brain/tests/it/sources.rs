@@ -21,6 +21,12 @@ fn sources(h: &Home) -> Mcp {
     sources_at(h, NOW)
 }
 
+/// A server the person added with removal of old items.
+fn removing_at(h: &Home, now: &str) -> Mcp {
+    let args = ["--sources", "--remove-after-30-days", "--now", now];
+    Mcp::spawn(h, &[], &args)
+}
+
 fn item(reference: &str, text: &str) -> Value {
     json!({"ref": reference, "said_at": "2026-12-20T09:00:00+13:00", "text": text})
 }
@@ -353,12 +359,20 @@ fn the_call_record_keeps_the_count_and_no_word_of_an_item() {
         json!({"source": "Wombat words", "items": [], "read_to": "potoroo"}),
     );
     refusal(&mut m, "source_since", json!({"source": "Echidna words"}));
+    refusal(&mut m, "source_since", json!({"source": ["Cassowary"]}));
     m.time_to_exit();
 
     let calls = h.json(&["calls", "--json"]);
     let said = calls.to_string();
     for word in [
-        "quokka", "numbat", "bilby", "dunnart", "Wombat", "potoroo", "Echidna",
+        "quokka",
+        "numbat",
+        "bilby",
+        "dunnart",
+        "Wombat",
+        "potoroo",
+        "Echidna",
+        "Cassowary",
     ] {
         assert!(!said.contains(word), "{word} in {said}");
     }
@@ -373,14 +387,14 @@ fn the_call_record_keeps_the_count_and_no_word_of_an_item() {
         args.contains(&&json!({"source": "mail", "items": 1, "read_to": null})),
         "{said}"
     );
-    // Newest first: the two refused calls, then the one that was taken.
+    // Newest first: the three refused calls, then the one that was taken.
     let failed: Vec<&Value> = calls
         .as_array()
         .unwrap()
         .iter()
         .map(|c| &c["error"])
         .collect();
-    assert_eq!(failed, [true, true, false], "{said}");
+    assert_eq!(failed, [true, true, true, false], "{said}");
 }
 
 /// The exit waits for the records still queued, and says which could not be written.
@@ -529,7 +543,7 @@ fn read_to_is_never_kept_ahead_of_now() {
 }
 
 #[test]
-fn an_item_brain_got_more_than_30_days_ago_leaves_at_the_next_add() {
+fn an_item_brain_got_more_than_30_days_ago_leaves_at_the_next_add_where_asked() {
     let h = indexed(&[]);
     // A second over 30 days before `NOW`, and 30 days to the second.
     let mut first = sources_at(&h, "2026-11-26T23:59:59Z");
@@ -546,12 +560,23 @@ fn an_item_brain_got_more_than_30_days_ago_leaves_at_the_next_add() {
              BEGIN SELECT RAISE(ABORT, 'refused here'); END",
         )
         .unwrap();
-    let mut m = sources(&h);
+    let mut m = removing_at(&h, NOW);
     refusal(&mut m, "source_add", run("drive", &[item("b", "x")]));
     assert_eq!(kept(&h), both);
 
     reply(&mut m, "source_add", run("drive", &[]));
     assert_eq!(kept(&h), owned(&[("chat", "held", "y")]));
+}
+
+#[test]
+fn nothing_is_removed_unless_the_person_asked() {
+    let h = indexed(&[]);
+    let mut then = sources_at(&h, "2026-01-01T00:00:00Z");
+    reply(&mut then, "source_add", run("mail", &[item("old", "x")]));
+    let mut m = sources(&h);
+    reply(&mut m, "source_add", run("mail", &[]));
+    assert_eq!(kept(&h), owned(&[("mail", "old", "x")]));
+    assert!(!h.run(&["status"]).contains("handed in items"));
 }
 
 /// Puts an item of `bytes` of text straight into the record, got at `NOW`, under the 6 byte ref
@@ -587,7 +612,8 @@ fn an_add_that_would_take_the_items_held_over_200_mb_is_refused() {
         let one = with(item("a", text), "link", "llll");
         run("mail", &[with(one, "who", "ww")])
     };
-    hold(&h, 200_000_000 - 6 - 42);
+    // A source name of 4 bytes and 200 for the row, on each.
+    hold(&h, 200_000_000 - (4 + 6 + 200) - (4 + 42 + 200));
 
     let mut over = one(&"x".repeat(11));
     over["read_to"] = NOW.into();
@@ -595,13 +621,14 @@ fn an_add_that_would_take_the_items_held_over_200_mb_is_refused() {
     assert_eq!(
         said,
         "nothing was kept: brain would hold more than 200 MB of handed in items; \
-         each leaves 30 days after brain got it"
+         none leaves unless the person adds --remove-after-30-days to this server"
     );
     assert_eq!(refs(&h), ["filler"]);
     assert_eq!(rows(&h, "source_runs"), Vec::<Vec<Sql>>::new());
 
     let said = reply(&mut m, "source_add", one(&"x".repeat(10)));
     assert_eq!(said, json!({"items": ["new"]}));
+    assert!(h.run(&["status"]).contains("holds nearly all it may"));
 
     // Full, what adds nothing still moves `read_to`.
     let mut again = one("x");
@@ -611,9 +638,65 @@ fn an_add_that_would_take_the_items_held_over_200_mb_is_refused() {
     assert_eq!(since(&mut m, "mail")["read_to"], NOW);
 
     // What has had its 30 days makes room in the call that needs it.
-    let mut later = sources_at(&h, "2027-01-27T00:00:00Z");
+    let mut later = removing_at(&h, "2027-01-27T00:00:00Z");
     reply(&mut later, "source_add", run("mail", &[item("b", "x")]));
     assert_eq!(refs(&h), ["b"]);
+}
+
+#[test]
+fn a_call_that_keeps_nothing_new_is_taken_whatever_is_held() {
+    let h = indexed(&[]);
+    let mut m = sources(&h);
+    hold(&h, 200_000_001);
+    let args = json!({"source": "mail", "items": [], "read_to": NOW});
+    reply(&mut m, "source_add", args);
+    assert_eq!(since(&mut m, "mail")["read_to"], NOW);
+}
+
+#[test]
+fn a_source_name_past_the_32nd_is_refused() {
+    let h = indexed(&[]);
+    let mut m = sources(&h);
+    for n in 0..32 {
+        reply(&mut m, "source_add", run(&format!("s{n}"), &[]));
+    }
+    let said = refusal(&mut m, "source_add", run("s32", &[item("a", "x")]));
+    assert!(said.contains("at most 32 source names"), "{said}");
+    assert_eq!(kept(&h), owned(&[]));
+    reply(&mut m, "source_add", run("s0", &[item("a", "x")]));
+}
+
+#[test]
+fn the_table_of_items_is_found_by_when_brain_got_them() {
+    let h = indexed(&[]);
+    sources(&h);
+    let db = db(&h);
+    let plan: String = db
+        .query_row(
+            "EXPLAIN QUERY PLAN DELETE FROM source_items WHERE added_us < 1",
+            [],
+            |r| r.get(3),
+        )
+        .unwrap();
+    assert!(plan.contains("source_items_added"), "{plan}");
+}
+
+#[test]
+fn the_task_text_moves_read_to_past_a_newest_item_brain_will_not_take() {
+    let doc = include_str!("../../../../docs/sources.md");
+    assert!(doc.contains("give as read_to the time that item arrived or was added"));
+}
+
+#[test]
+fn a_read_to_over_its_length_is_not_in_the_call_record() {
+    let h = indexed(&[]);
+    let mut m = sources(&h);
+    let long = format!("{NOW}{}", "[x-abcdefgh=ijklmnop]".repeat(3));
+    let args = json!({"source": "mail", "items": [], "read_to": long});
+    refusal(&mut m, "source_add", args);
+    m.time_to_exit();
+    let calls = h.json(&["calls", "--json"]);
+    assert_eq!(calls[0]["args"]["read_to"], Value::Null, "{calls}");
 }
 
 #[test]

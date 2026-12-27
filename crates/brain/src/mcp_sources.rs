@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 use crate::calls;
 use crate::config::Config;
 use crate::mcp;
-use crate::sources::{Item, Sources, is_source};
+use crate::sources::{Item, MAX_TIME, Sources, is_source};
 
 const INSTRUCTIONS: &str = "brain takes in new items here, from this person's mail, calendar, chat and other apps.
 For each source, call source_since, fetch what is newer with your own connectors, then call source_add.
@@ -126,6 +126,8 @@ struct State {
     clock: Box<dyn Clock>,
     door: Door,
     records: calls::Records,
+    /// Whether the person asked for old items to be removed.
+    remove_old: bool,
 }
 
 #[derive(Clone)]
@@ -194,9 +196,12 @@ impl Server {
         )
     )]
     async fn source_since(&self, args: JsonObject) -> Result<String, String> {
-        let a = SinceArgs::read(args)?;
-        let kept = json!({ "source": kept_name(&a.source) });
+        let a = SinceArgs::read(args);
+        let kept = a
+            .as_ref()
+            .map_or_else(|_| json!({}), |a| json!({ "source": kept_name(&a.source) }));
         self.blocking("source_since", kept, move |sources, _| {
+            let a = a.map_err(anyhow::Error::msg)?;
             Ok(serde_json::to_string(&sources.since(&a.source)?)?)
         })
         .await
@@ -208,15 +213,23 @@ impl Server {
         annotations(destructive_hint = false, open_world_hint = false)
     )]
     async fn source_add(&self, args: JsonObject) -> Result<String, String> {
-        let a = AddArgs::read(args)?;
-        let kept = json!({
-            "source": kept_name(&a.source),
-            "items": a.items.len(),
-            "read_to": a.read_to.as_deref().and_then(|t| t.parse::<Timestamp>().ok()),
-        });
+        let a = AddArgs::read(args);
+        let kept = a.as_ref().map_or_else(
+            |_| json!({}),
+            |a| {
+                let read_to = a.read_to.as_deref().filter(|t| t.len() <= MAX_TIME);
+                json!({
+                    "source": kept_name(&a.source),
+                    "items": a.items.len(),
+                    "read_to": read_to.and_then(|t| t.parse::<Timestamp>().ok()),
+                })
+            },
+        );
+        let remove_old = self.state.remove_old;
         self.blocking("source_add", kept, move |sources, now| {
+            let a = a.map_err(anyhow::Error::msg)?;
             let items = sources
-                .add(&a.source, &a.items, a.read_to.as_deref(), now)
+                .add(&a.source, &a.items, a.read_to.as_deref(), now, remove_old)
                 .context("nothing was kept")?;
             Ok(json!({ "items": items }).to_string())
         })
@@ -234,12 +247,13 @@ impl ServerHandler for Server {
 }
 
 /// Serves the two tools over stdin and stdout until the client goes.
-pub fn run(dirs: &Dirs, clock: Box<dyn Clock>, door: Door) -> anyhow::Result<()> {
+pub fn run(dirs: &Dirs, clock: Box<dyn Clock>, door: Door, remove_old: bool) -> anyhow::Result<()> {
     let state = Arc::new(State {
         dirs: dirs.clone(),
         clock,
         door,
         records: calls::Records::start()?,
+        remove_old,
     });
     let server = Server {
         state: state.clone(),

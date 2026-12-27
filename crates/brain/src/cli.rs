@@ -51,6 +51,7 @@ use crate::sessions::{self, TranscriptsAction};
 use crate::setup::{self, SetupArgs};
 use crate::share;
 use crate::slips;
+use crate::sources::Sources;
 use crate::usage;
 use crate::work_cmd;
 use crate::zernio;
@@ -238,6 +239,10 @@ enum Command {
         /// in new items, and no other tool.
         #[arg(long, conflicts_with_all = ["hand_over", "name", "no_brief"])]
         sources: bool,
+        /// With --sources: remove what was handed in 30 days after brain got it. Without this it
+        /// all stays.
+        #[arg(long = "remove-after-30-days", requires = "sources")]
+        remove_old: bool,
     },
     /// Connect an AI tool to the installed brain.
     Connect {
@@ -1128,9 +1133,10 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             name,
             no_brief,
             sources,
+            remove_old,
         } => {
             if sources {
-                return mcp_sources::run(dirs, clock, door.into());
+                return mcp_sources::run(dirs, clock, door.into(), remove_old);
             }
             let door_name = door
                 .to_possible_value()
@@ -2705,6 +2711,10 @@ fn status(
         callers::Asker::Person
     );
     let floors = floor_cmd::status_lines(&idx, person)?;
+    // No store before the first writer; status names what is wrong with a store elsewhere.
+    let full = Sources::open(&dirs.data)
+        .and_then(|sources| Ok(sources.nearly_full()?))
+        .unwrap_or(false);
     if as_json {
         let mut v = json!({
             "daemon": daemon,
@@ -2738,6 +2748,9 @@ fn status(
         if !floors.is_empty() {
             v["floors"] = json!(floors);
         }
+        if full {
+            v["handed_in_nearly_full"] = json!(true);
+        }
         println!("{}", serde_json::to_string_pretty(&v)?);
         said();
         return Ok(());
@@ -2770,6 +2783,13 @@ fn status(
     ];
     lines.push(shared_line(&config.vault, folder.as_deref()));
     lines.extend(notices.iter().map(|n| n.to_string()));
+    if full {
+        lines.push(
+            "handed in items: brain holds nearly all it may and takes no more once full; add \
+             --remove-after-30-days to the `brain mcp --sources` server to remove old ones"
+                .into(),
+        );
+    }
     lines.extend(aside_store_lines);
     // A store that cannot be read is named further down.
     lines.extend(share::last_failure(dirs).ok().flatten());

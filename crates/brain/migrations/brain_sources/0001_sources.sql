@@ -14,6 +14,7 @@ CREATE TABLE source_items(
     added_us INTEGER NOT NULL,
     PRIMARY KEY(source, ref)
 );
+CREATE INDEX source_items_added ON source_items(added_us);
 
 -- One row a source: up to when it was read, which only moves forward, and when it last handed
 -- over.
