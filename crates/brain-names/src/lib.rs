@@ -11,6 +11,7 @@ mod paths;
 mod records;
 mod seen;
 mod sources;
+mod tracked;
 
 use std::sync::LazyLock;
 
@@ -24,7 +25,7 @@ pub use list::{Names, Unusable};
 pub use paths::expand;
 pub use records::{Record, Records};
 pub use seen::{
-    Damaged, Gone, SEEN_FILE, Waiting, accept, compare, hold, holds_all, release, remember,
+    Damaged, Gone, SEEN_FILE, Waiting, accept, compare, held, hold, holds_all, release, remember,
 };
 pub use sources::{NoGitSource, SOURCES_FILE, Source, Wanted, error_line, full_id, load};
 

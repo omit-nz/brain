@@ -7,7 +7,8 @@ use std::fs;
 use std::io::{self, ErrorKind};
 use std::path::Path;
 
-use brain_platform::fs::{Lock, Privacy, create_dir_private, is_link, remove, write_atomic};
+use brain_platform::fs::{Lock, Privacy, create_dir_private, remove, write_atomic};
+use brain_platform::input::read_regular;
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::{Digest, Sha256};
 
@@ -139,12 +140,8 @@ impl Memory {
 }
 
 fn read(data: &Path) -> io::Result<Read> {
-    let at = data.join(SEEN_FILE);
-    // A read follows a link, so a dangling one would be no memory, and no write goes through one.
-    if is_link(&at) {
-        return Err(io::Error::other("the memory is a link"));
-    }
-    let bytes = match fs::read(at) {
+    // Takes no link, so a dangling one is not no memory, and waits on no pipe.
+    let bytes = match read_regular(&data.join(SEEN_FILE)) {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Read::Nothing),
         read => read?,
     };
@@ -206,12 +203,47 @@ pub fn holds_all(data: &Path, sources: &[Source]) -> io::Result<bool> {
 }
 
 fn locked(data: &Path) -> io::Result<Lock> {
+    if !data.is_dir() {
+        create_dir_private(data)?;
+    }
     Lock::acquire(&data.join(LOCK))
 }
 
-/// Adds the values not seen before. One that cannot lock or write leaves it to a later call.
+/// Takes into `memory` what `current` holds, while nothing waits: a value learned beside one that
+/// is gone would itself read as gone once the list is put back. True when that changed it.
+fn learn(memory: &mut Memory, current: BTreeMap<Print, usize>) -> bool {
+    if !memory.seen.keys().all(|print| current.contains_key(print)) {
+        return false;
+    }
+    // With every value back the set that was said no to is gone, and a later one is asked.
+    let mut changed = memory.held.take().is_some();
+    for (print, source) in current {
+        changed |= memory.seen.insert(print, source) != Some(source);
+    }
+    changed
+}
+
+/// Whether `remember` has anything to write or remove.
+fn unwritten(data: &Path, sources: &[Source]) -> io::Result<bool> {
+    let held = fs::symlink_metadata(data.join(HELD)).is_ok();
+    Ok(match read(data)? {
+        Read::Nothing => held || sources.iter().any(|source| !source.values.is_empty()),
+        Read::Damaged(_) => false,
+        Read::Memory(mut memory) => {
+            let current = current(sources, &memory.key)?;
+            held || learn(&mut memory, current)
+        }
+    })
+}
+
+/// Adds the values not seen before, while nothing waits. One that cannot lock or write leaves it
+/// to a later call.
 pub fn remember(data: &Path, sources: &[Source]) {
     let write = || -> io::Result<()> {
+        // Looked at without the lock first: a check with nothing to write writes nothing.
+        if !unwritten(data, sources)? {
+            return Ok(());
+        }
         // One that is there keeps its mode: a check changes nothing it did not write.
         if !data.is_dir() {
             create_dir_private(data)?;
@@ -219,24 +251,19 @@ pub fn remember(data: &Path, sources: &[Source]) {
         let Some(_lock) = Lock::try_acquire(&data.join(LOCK))? else {
             return Ok(());
         };
-        let (mut memory, mut changed) = match read(data)? {
+        let (mut memory, new) = match read(data)? {
             Read::Nothing => (Memory::new()?, true),
             Read::Damaged(_) => return Ok(()),
-            Read::Memory(memory) => {
-                // The file reads again, so a no about a damaged one is answered.
-                remove(&data.join(HELD))?;
-                (memory, false)
-            }
+            Read::Memory(memory) => (memory, false),
         };
+        // A no about a file that is gone or reads again is answered.
+        remove(&data.join(HELD))?;
         let current = current(sources, &memory.key)?;
-        // With every value back the set that was said no to is gone, and a later one is asked.
-        if memory.seen.keys().all(|print| current.contains_key(print)) {
-            changed |= memory.held.take().is_some();
+        // A memory of nothing is not made: one there is stops a machine with no `names.toml`.
+        if new && current.is_empty() {
+            return Ok(());
         }
-        for (print, source) in current {
-            changed |= memory.seen.insert(print, source) != Some(source);
-        }
-        if changed {
+        if learn(&mut memory, current) {
             memory.write(data)?;
         }
         Ok(())
@@ -244,29 +271,60 @@ pub fn remember(data: &Path, sources: &[Source]) {
     let _ = write();
 }
 
-/// Keeps what waits as not said yes to. False when that very set is kept already.
+/// The fingerprint of the set `gone` counts.
+fn set_of(key: &Print, gone: &Gone) -> Print {
+    keyed(key, gone.prints.as_flattened())
+}
+
+/// Whether that very set is kept as not said yes to. Reads only.
+pub fn held(data: &Path, waiting: &Waiting) -> io::Result<bool> {
+    Ok(match waiting {
+        Waiting::Nothing => false,
+        Waiting::Gone(gone) => match read(data)? {
+            Read::Memory(memory) => memory.held == Some(set_of(&memory.key, gone)),
+            _ => false,
+        },
+        Waiting::Damaged(Damaged(hash)) => {
+            let hash = hex(hash);
+            read_regular(&data.join(HELD)).is_ok_and(|held| held == hash.as_bytes())
+        }
+    })
+}
+
+/// Keeps what waits as not said yes to. False when that very set is kept already, or when the
+/// memory no longer holds what `waiting` was read from.
 pub fn hold(data: &Path, waiting: &Waiting) -> io::Result<bool> {
+    if matches!(waiting, Waiting::Nothing) {
+        return Ok(false);
+    }
     let _lock = locked(data)?;
+    if held(data, waiting)? {
+        return Ok(false);
+    }
     match waiting {
         Waiting::Nothing => Ok(false),
         Waiting::Gone(gone) => {
             let Read::Memory(mut memory) = read(data)? else {
                 return Ok(false);
             };
-            let set = keyed(&memory.key, gone.prints.as_flattened());
-            if memory.held == Some(set) {
+            // Said yes to meanwhile, or a new file under a new key.
+            if !gone.prints.iter().all(|p| memory.seen.contains_key(p)) {
                 return Ok(false);
             }
-            memory.held = Some(set);
+            memory.held = Some(set_of(&memory.key, gone));
             memory.write(data)?;
             Ok(true)
         }
         Waiting::Damaged(Damaged(hash)) => {
-            let hash = hex(hash);
-            if fs::read_to_string(data.join(HELD)).is_ok_and(|held| held == hash) {
+            if !matches!(read(data)?, Read::Damaged(there) if there == *hash) {
                 return Ok(false);
             }
-            write_atomic(data, Path::new(HELD), hash.as_bytes(), Privacy::Private)?;
+            write_atomic(
+                data,
+                Path::new(HELD),
+                hex(hash).as_bytes(),
+                Privacy::Private,
+            )?;
             Ok(true)
         }
     }

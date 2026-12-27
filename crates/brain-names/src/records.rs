@@ -173,25 +173,30 @@ fn add(entries: &mut Vec<String>, entry: &str) {
 }
 
 /// A contact is free text. Its mail addresses have a sure form, so each is taken with its domain;
-/// a name is taken only from a contact that is `Name <address>` and nothing else.
-fn contact(written: &str, into: &mut Vec<String>) {
-    let mut given = named(written);
+/// a name is taken only from a contact that is `Name <address>` and nothing else. Each is a value
+/// of its own, as written there, with the entries it gives: what else the field holds may change.
+fn contact(written: &str) -> Vec<(String, Vec<String>)> {
+    let mut given: Vec<(String, Vec<String>)> = named(written)
+        .into_iter()
+        .map(|name| (name.clone(), vec![name]))
+        .collect();
     for reading in readings(written) {
         for address in ADDRESSES.find_iter(&reading) {
             let address = address.as_str().trim_start_matches(['\'', '\u{2019}', '.']);
             let Some((local, domain)) = address.rsplit_once('@') else {
                 continue;
             };
-            if local.is_empty() {
+            if local.is_empty() || given.iter().any(|(value, _)| value == address) {
                 continue;
             }
-            add(&mut given, address);
+            let mut entries = vec![address.into()];
             if long_enough(domain) && !FREE_MAIL.contains(&domain.to_lowercase().as_str()) {
-                add(&mut given, domain);
+                entries.push(domain.into());
             }
+            given.push((address.into(), entries));
         }
     }
-    into.append(&mut given);
+    given
 }
 
 /// How many contacts of `records` give no name.
@@ -214,8 +219,8 @@ pub(crate) fn legal_alone(line: &str) -> bool {
         .all(|bare| bare.is_empty() || bare == "and" || LEGAL.contains(&bare.as_str()))
 }
 
-/// Each value of `records` with the entries it gives. An ignored contact gives none.
-pub(crate) fn by_value(records: &[Record]) -> Vec<(&str, Vec<String>)> {
+/// Each value of `records` with the entries it gives. An ignored contact holds none.
+pub(crate) fn by_value(records: &[Record]) -> Vec<(String, Vec<String>)> {
     let mut values = Vec::new();
     for record in records {
         let mut named = vec![record.name.clone()];
@@ -223,15 +228,11 @@ pub(crate) fn by_value(records: &[Record]) -> Vec<(&str, Vec<String>)> {
         if short != record.name.trim() {
             named.push(short.into());
         }
-        values.push((record.name.as_str(), named));
-        let as_written = |value: &'_ String| vec![value.clone()];
-        values.extend(record.domains.iter().map(|d| (d.as_str(), as_written(d))));
-        values.extend(record.contacts.iter().map(|written| {
-            let mut entries = Vec::new();
-            contact(written, &mut entries);
-            (written.as_str(), entries)
-        }));
-        values.extend(record.projects.iter().map(|p| (p.as_str(), as_written(p))));
+        values.push((record.name.clone(), named));
+        let as_written = |value: &String| (value.clone(), vec![value.clone()]);
+        values.extend(record.domains.iter().map(as_written));
+        values.extend(record.contacts.iter().flat_map(|written| contact(written)));
+        values.extend(record.projects.iter().map(as_written));
     }
     values
 }
@@ -239,7 +240,11 @@ pub(crate) fn by_value(records: &[Record]) -> Vec<(&str, Vec<String>)> {
 /// Every entry `records` give.
 #[cfg(test)]
 fn entries(records: &[Record]) -> Vec<String> {
-    by_value(records).into_iter().flat_map(|(_, e)| e).collect()
+    let mut entries = Vec::new();
+    for entry in by_value(records).into_iter().flat_map(|(_, e)| e) {
+        add(&mut entries, &entry);
+    }
+    entries
 }
 
 /// Two entries are the same name when these are equal: the parts of the entry with case,

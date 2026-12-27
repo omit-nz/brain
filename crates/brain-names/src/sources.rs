@@ -2,7 +2,6 @@
 //! Every file of a source is in its one matcher. What is said of a source that cannot be used
 //! holds the source as written, never a name, a folder a `*` stands for or a path found.
 
-use std::collections::HashMap;
 use std::fmt;
 use std::fs;
 use std::io::ErrorKind;
@@ -11,24 +10,21 @@ use std::path::{Component, Path, PathBuf};
 use anyhow::{anyhow, bail};
 use serde::Deserialize;
 
-use crate::git::{self, NoCommit};
 use crate::list::{BREAKS, Names, Unusable, entry_form};
 use crate::paths::expand;
 use crate::records::{Record, Records, by_value, key, legal_alone, unnamed};
+use crate::tracked::of_git;
 
 /// The file of brain's config folder that configures the sources.
 pub const SOURCES_FILE: &str = "names.toml";
 
 const NO_ENTRY: &str = "has a file that holds no name";
 const NUL: &str = "has a file that holds a NUL byte";
-const UNREADABLE: &str = "has a file that is missing or cannot be read as UTF-8";
+pub(crate) const UNREADABLE: &str = "has a file that is missing or cannot be read as UTF-8";
 const STAR: &str = "may hold one `*`, as a whole part that is not the last";
-const NOTHING: &str = "matches no folder, or its folder cannot be listed";
-const LINK: &str = "meets a link, a submodule or something that is not a plain file";
-const RELATIVE: &str = "is not a full path";
-const NO_COMMIT: &str = "has a ref that names no commit of a repo there";
-const GIT_FAILED: &str = "cannot be read by git";
-const AMBIGUOUS: &str = "has a ref or short id that more than one thing goes by";
+pub(crate) const NOTHING: &str = "matches no folder, or its folder cannot be listed";
+pub(crate) const LINK: &str = "meets a link, a submodule or something that is not a plain file";
+pub(crate) const RELATIVE: &str = "is not a full path";
 const STAND_IN: &str = "has a file that is a Git LFS pointer or encrypted, not the list";
 /// How a stored form that stands in for a file begins: a Git LFS pointer, then the encrypted
 /// forms of transcrypt (`Salted__` in base64), Ansible Vault, age and PGP. git-crypt's holds a NUL.
@@ -94,7 +90,7 @@ impl Source {
 }
 
 /// Names and the values they came from.
-type Loaded = Result<(Names, Vec<String>), &'static str>;
+pub(crate) type Loaded = Result<(Names, Vec<String>), &'static str>;
 
 fn trimmed(value: &str) -> String {
     value
@@ -102,7 +98,7 @@ fn trimmed(value: &str) -> String {
         .to_string()
 }
 
-fn values(names: &Names) -> Vec<String> {
+pub(crate) fn values(names: &Names) -> Vec<String> {
     names.entries.iter().map(|entry| trimmed(entry)).collect()
 }
 
@@ -222,7 +218,7 @@ fn of_records(records: &[Record], except: &[String]) -> Loaded {
             }
         }
         if gives {
-            values.push(trimmed(value));
+            values.push(trimmed(&value));
         }
     }
     any.then_some((names, values)).ok_or("holds no name")
@@ -293,7 +289,7 @@ pub fn full_id(rev: &str) -> bool {
     matches!(rev.len(), 40 | 64) && rev.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-fn add(names: &mut Names, bytes: Vec<u8>) -> Result<(), &'static str> {
+pub(crate) fn add(names: &mut Names, bytes: Vec<u8>) -> Result<(), &'static str> {
     let text = String::from_utf8(bytes).map_err(|_| UNREADABLE)?;
     // Its own three lines would be read as names, and none of the list's.
     not_a_stand_in(&text)?;
@@ -313,7 +309,7 @@ pub(crate) fn not_a_stand_in(text: &str) -> Result<(), &'static str> {
 }
 
 /// Where the `*` part of `parts` is, if it has one.
-fn star(parts: &[&str]) -> Result<Option<usize>, &'static str> {
+pub(crate) fn star(parts: &[&str]) -> Result<Option<usize>, &'static str> {
     let mut stars = parts.iter().enumerate().filter(|(_, p)| p.contains('*'));
     let Some((at, part)) = stars.next() else {
         return Ok(None);
@@ -352,98 +348,6 @@ fn of_files(pattern: &Path) -> Result<Names, &'static str> {
         add(&mut names, fs::read(&file).map_err(|_| UNREADABLE)?)?;
     }
     Ok(names)
-}
-
-fn of_git(repo: &Path, rev: &str, also: Option<&str>, files: &str, had_also: &mut bool) -> Loaded {
-    if !repo.is_absolute() {
-        return Err(RELATIVE);
-    }
-    let parts: Vec<&str> = files.split('/').collect();
-    if parts.iter().any(|p| matches!(*p, "" | "." | "..")) {
-        return Err("names files that are not a path under the repo root");
-    }
-    let star = star(&parts)?;
-    let mut commits = vec![git::commit(repo, rev).map_err(|why| match why {
-        NoCommit::Missing => NO_COMMIT,
-        NoCommit::Ambiguous => AMBIGUOUS,
-        NoCommit::Failed => GIT_FAILED,
-    })?];
-    match also.map(|id| (id, git::commit(repo, id))) {
-        // git takes the id of a tag, or of a ref by that name, to another commit.
-        Some((id, Ok(also))) if !also.eq_ignore_ascii_case(id) => return Err(GIT_FAILED),
-        Some((_, Ok(also))) => {
-            *had_also = true;
-            if !commits.contains(&also) {
-                commits.push(also);
-            }
-        }
-        Some((_, Err(NoCommit::Ambiguous))) => return Err(AMBIGUOUS),
-        Some((_, Err(NoCommit::Failed))) => return Err(GIT_FAILED),
-        Some((_, Err(NoCommit::Missing))) | None => {}
-    }
-    let mut names = Names::empty();
-    // The configured rev is first, and its values alone are remembered.
-    let mut configured = Vec::new();
-    for (place, commit) in commits.iter().enumerate() {
-        let tree = git::tree(repo, commit).ok_or(GIT_FAILED)?;
-        for oid in matched(&tree, &parts, star)? {
-            add(&mut names, git::blob(repo, oid).ok_or(GIT_FAILED)?)?;
-        }
-        if place == 0 {
-            configured = values(&names);
-        }
-    }
-    Ok((names, configured))
-}
-
-/// The blobs `parts` names in `tree`.
-fn matched<'a>(
-    tree: &'a [git::Entry],
-    parts: &[&str],
-    star: Option<usize>,
-) -> Result<Vec<&'a str>, &'static str> {
-    let modes: HashMap<&[u8], &git::Entry> = tree.iter().map(|e| (&e.path[..], e)).collect();
-    let folders: Vec<Vec<u8>> = match star {
-        None => vec![parts.join("/").into_bytes()],
-        Some(at) => {
-            let mut prefix = parts[..at].join("/").into_bytes();
-            if !prefix.is_empty() {
-                prefix.push(b'/');
-            }
-            let mut found = Vec::new();
-            for entry in tree {
-                let child = entry.path.strip_prefix(&prefix[..]);
-                if child.is_none_or(|name| name.contains(&b'/')) {
-                    continue;
-                }
-                match &entry.mode[..] {
-                    b"040000" => {
-                        let mut file = entry.path.clone();
-                        file.push(b'/');
-                        file.extend_from_slice(parts[at + 1..].join("/").as_bytes());
-                        found.push(file);
-                    }
-                    b"100644" | b"100755" => {}
-                    _ => return Err(LINK),
-                }
-            }
-            found
-        }
-    };
-    if folders.is_empty() {
-        return Err(NOTHING);
-    }
-    folders
-        .iter()
-        .map(|path| {
-            // A link or a submodule part way has nothing under it, so it reads as missing.
-            let entry = modes.get(&path[..]).ok_or(UNREADABLE)?;
-            match &entry.mode[..] {
-                b"100644" | b"100755" => Ok(entry.oid.as_str()),
-                _ => Err(LINK),
-            }
-        })
-        .collect()
 }
 
 #[cfg(test)]

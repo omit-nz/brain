@@ -437,3 +437,121 @@ fn no_file_the_guard_writes_holds_a_name() {
         }
     }
 }
+
+/// The whole name is excepted and each of its lines is too: it gave an entry, so it was seen.
+#[test]
+fn a_value_excepted_line_by_line_is_still_seen() {
+    let h = Home::new();
+    h.records.borrow_mut().push(Record {
+        name: "Zorblat Widgets".into(),
+        projects: vec!["Bluefin\nTern".into()],
+        ..Record::default()
+    });
+    h.toml("[[source]]\nrecords = true\n");
+    h.remember();
+    h.toml("except = [\"Bluefin\", \"Tern\"]\n[[source]]\nrecords = true\n");
+    h.nothing_waits();
+}
+
+/// A contact is free text, and only its addresses and its name are what was listed.
+#[test]
+fn a_contact_that_changes_around_its_names_asks_nothing() {
+    let h = Home::new();
+    let contacts = |written: &str| {
+        *h.records.borrow_mut() = vec![Record {
+            name: "Zorblat Widgets".into(),
+            contacts: vec![written.into()],
+            ..Record::default()
+        }];
+    };
+    h.toml("[[source]]\nrecords = true\n");
+    contacts("quill@vantor.example mo@ysolde.example");
+    h.remember();
+    contacts("mo@ysolde.example, 021 555 0100, quill@vantor.example");
+    h.nothing_waits();
+    contacts("quill@other.example mo@ysolde.example");
+    assert_eq!(h.gone().count, 1);
+    contacts("Quill Vantor <quill@vantor.example>");
+    fs::remove_file(h.data().join(SEEN_FILE)).unwrap();
+    h.remember();
+    contacts("Quill Vantor <quill@vantor.example> 021 555 0100");
+    // The name is read only from the one form, so it is gone and the address is not.
+    assert_eq!(h.gone().count, 1);
+    contacts("Quill Vantor <quill@vantor.example>");
+    h.nothing_waits();
+    contacts("Quill Vantor <quill@other.example>");
+    assert_eq!(h.gone().count, 1);
+}
+
+#[test]
+fn a_list_put_back_as_it_was_is_clean() {
+    let h = Home::new();
+    let list = h.list("a", "Zorblat Widgets\nQuill Vantor\n");
+    h.sources_are(&[&list]);
+    h.remember();
+    h.list("a", "Zorblat Wigdets\nQuill Vantor\n");
+    h.remember();
+    assert_eq!(h.gone().count, 1);
+    h.list("a", "Zorblat Widgets\nQuill Vantor\n");
+    h.nothing_waits();
+}
+
+#[test]
+fn a_check_with_nothing_to_write_takes_no_lock() {
+    let h = Home::new();
+    let list = h.list("a", "Zorblat Widgets\n");
+    h.sources_are(&[&list]);
+    h.remember();
+    let lock = h.data().join("names-seen.lock");
+    fs::remove_file(&lock).unwrap();
+    h.remember();
+    assert!(!lock.exists());
+}
+
+#[test]
+fn what_changed_under_a_question_is_not_held() {
+    let h = Home::new();
+    let list = h.list("a", "Zorblat Widgets\nQuill Vantor\n");
+    h.sources_are(&[&list]);
+    h.remember();
+    h.list("a", "Quill Vantor\n");
+    let asked = h.waiting();
+    fs::remove_file(h.data().join(SEEN_FILE)).unwrap();
+    h.remember();
+    assert!(!hold(&h.data(), &asked).unwrap(), "a new key");
+
+    fs::write(h.data().join(SEEN_FILE), "other").unwrap();
+    let asked = h.waiting();
+    fs::write(h.data().join(SEEN_FILE), "another").unwrap();
+    assert!(!hold(&h.data(), &asked).unwrap(), "other bytes");
+}
+
+#[test]
+fn a_memory_of_nothing_is_not_made_and_a_left_no_is_removed() {
+    let h = Home::new();
+    let list = h.list("a", "Zorblat Widgets\n");
+    remember(&h.data(), &[]);
+    assert!(!h.data().join(SEEN_FILE).exists());
+    assert!(!hold(&h.data(), &Waiting::Nothing).unwrap());
+    assert_eq!(fs::read_dir(h.data()).unwrap().count(), 0);
+
+    h.sources_are(&[&list]);
+    fs::write(h.data().join("names-seen.held"), "left").unwrap();
+    h.remember();
+    assert!(!h.data().join("names-seen.held").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_where_the_no_is_kept_keeps_nothing() {
+    let h = Home::new();
+    let list = h.list("a", "Zorblat Widgets\n");
+    h.sources_are(&[&list]);
+    fs::write(h.data().join(SEEN_FILE), "other").unwrap();
+    let asked = h.waiting();
+    assert!(hold(&h.data(), &asked).unwrap());
+    let elsewhere = h.dir.path().join("elsewhere");
+    fs::rename(h.data().join("names-seen.held"), &elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, h.data().join("names-seen.held")).unwrap();
+    assert!(hold(&h.data(), &asked).is_err(), "the link was read");
+}

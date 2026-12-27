@@ -463,6 +463,40 @@ fn a_contact_that_gives_no_name_is_counted_by_check_and_status() {
     }
 }
 
+/// The count of contacts with no name is of records that were read whole.
+#[test]
+fn the_no_name_count_stands_beside_a_memory_stop_and_not_beside_an_unusable_source() {
+    let h = records_home();
+    add_client(&h, "ysolde", "Ysolde Partners");
+    let hours = brain_hours::Hours::open(&h.home.path().join("data")).unwrap();
+    hours
+        .contact_add("ysolde", "Vantor quill@vantor.example")
+        .unwrap();
+    drop(hours);
+    let list = h.home.path().join("list");
+    let both = format!(
+        "[[source]]\nrecords = true\n[[source]]\nfiles = '{}'\n",
+        list.display()
+    );
+    toml(&h, &both);
+    put(
+        &h.home.path().join("config/rooms-guard.toml"),
+        "guarded = [\"bot-*\"]\n",
+    );
+    put(&list, "Zorblat Widgets\nQuill Vantor\n");
+    answers(&check(&h, &[], "a job"), 0, "clean\n");
+
+    put(&list, "Quill Vantor\n");
+    let status = h.run(&["status"]);
+    assert!(status.contains("waits for your answer"), "{status}");
+    assert!(status.contains("1 contact gave no name"), "{status}");
+
+    fs::remove_file(&list).unwrap();
+    let status = h.run(&["status"]);
+    assert!(status.contains("no post goes into them"), "{status}");
+    assert!(!status.contains("gave no name"), "{status}");
+}
+
 #[test]
 fn a_check_reads_records_with_no_daemon_and_a_read_only_data_folder() {
     let h = records_home();
@@ -941,7 +975,10 @@ fn brain_status_loads_the_sources_once_for_a_guard() {
 #[test]
 fn accept_where_no_window_opens_says_so() {
     let h = one_gone();
-    let ran = run(h.command(), &["accept"], "");
+    // Unset, so it is the system that opens none and not the test setting.
+    let mut command = h.command();
+    command.env_remove("BRAIN_TEST_DIALOG");
+    let ran = run(command, &["accept"], "");
     answers(&ran, 3, "");
     assert!(ran.err.contains("no window can open"), "{}", ran.err);
     assert!(!request_left(&h));
@@ -1216,6 +1253,18 @@ mod window {
         waits_for(&h, &gate, &d);
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_share_window_waits_for_the_names_window() {
+        another_waits_for_it(|h| {
+            h.put("work/a.md", "quokka\n");
+            let mut share = h.command();
+            share.env("BRAIN_TEST_DIALOG", h.home.path().join("window"));
+            let out = share.args(["share", "work"]).output().unwrap();
+            assert!(out.status.success(), "{out:?}");
+        });
+    }
+
     fn follow(h: &Home, claude: &Claude) {
         h.run(&["memory", "follow", claude.projects.path().to_str().unwrap()]);
     }
@@ -1279,7 +1328,11 @@ mod window {
     #[test]
     fn no_window_is_tried_where_none_opens() {
         let h = one_gone();
-        let d = Daemon::start_with(&h, &[("BRAIN_TEST_REQUEST_EVERY_MS", "50")]);
+        let d = Daemon::start_without(
+            &h,
+            "BRAIN_TEST_DIALOG",
+            &[("BRAIN_TEST_REQUEST_EVERY_MS", "50")],
+        );
         answers(&check(&h, &[], "a job"), 3, "");
         taken(&h, &d);
         a_while();

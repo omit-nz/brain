@@ -702,7 +702,10 @@ fn serve(
         let polled = last_request.is_none_or(|t: Instant| t.elapsed() >= requests_every());
         // A window says how many notes a folder holds, so a waiting request gets a pass of its
         // own first: a note saved a moment ago is counted.
-        let request = polled && asking.is_none() && share::waiting(dirs);
+        let request = polled
+            && asking.is_none()
+            && !(trimmer.is_asking() || hours.is_asking() || naming.is_asking())
+            && share::waiting(dirs);
         due |= request;
         routine &= !request;
         if due {
@@ -907,7 +910,8 @@ fn serve(
         if polled {
             last_request = Some(Instant::now());
             // A request left since the look above waits for the next poll, and its pass.
-            if request || asking.is_some() {
+            let opened = trimmer.is_asking() || hours.is_asking() || naming.is_asking();
+            if (request && !opened) || asking.is_some() {
                 share_turn(dirs, &vault, &idx, clock.now(), &mut asking);
             }
             let another = asking.is_some() || trimmer.is_asking() || hours.is_asking();
