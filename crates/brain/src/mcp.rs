@@ -33,7 +33,9 @@ use brain_note::guard::fix_dashes;
 use brain_note::{Kind, Vault};
 use brain_platform::clock::Clock;
 use brain_platform::dirs::Dirs;
-use brain_platform::fs::{FileStamp, Privacy, create_dir_private, file_stamp, write_atomic};
+use brain_platform::fs::{
+    FileStamp, Privacy, create_dir_private, file_stamp, test_step, wait_at_gate, write_atomic,
+};
 use brain_platform::{process, service};
 use brain_report::{Door, Event};
 use brain_work::Work;
@@ -644,9 +646,11 @@ impl Running {
     fn enter(running: &Arc<Running>) -> Option<Runs> {
         let mut now = running.now();
         if now.1 {
+            test_step(format_args!("call held"));
             return None;
         }
         now.0 += 1;
+        test_step(format_args!("call begun"));
         Some(Runs(Arc::clone(running)))
     }
 
@@ -659,10 +663,17 @@ impl Running {
         self.now().1 = true;
         calls::say_unheld(
             "brain: the app that started this server has gone; no new call starts".into(),
-            calls::SAID_WAIT,
+            calls::last_wait(calls::SAID_WAIT),
         );
         let now = self.now();
-        let _ = self.changed.wait_timeout_while(now, bound, |now| now.0 > 0);
+        // Said by the wait itself, as it finds a call to wait for.
+        let running = |now: &mut (usize, bool)| {
+            if now.0 > 0 {
+                test_step(format_args!("waiting for calls"));
+            }
+            now.0 > 0
+        };
+        let _ = self.changed.wait_timeout_while(now, bound, running);
     }
 }
 
@@ -700,10 +711,17 @@ impl Serving {
     /// request and writes the replies the calls that ended have given, for at most 2 s: it drops
     /// those of calls the client gave up on, and gives up at a write that fails.
     fn stop(&self, bound: Duration) {
+        // A test that reads the last replies does so here, before rmcp's 2 s begin.
+        wait_at_gate("BRAIN_TEST_STOPPING_GATE");
         let mut now = self.now();
         if let Some(stop) = now.0.take() {
             stop.cancel();
-            let _ = self.changed.wait_timeout_while(now, bound, |now| !now.1);
+            // Said by the wait itself, whether or not the service has already stopped.
+            let serving = |now: &mut (Option<_>, bool)| {
+                test_step(format_args!("waiting for the service"));
+                !now.1
+            };
+            let _ = self.changed.wait_timeout_while(now, bound, serving);
         }
     }
 }
@@ -726,6 +744,7 @@ impl State {
         if let Some(pause) = daemon::test_ms("BRAIN_TEST_JUDGING_PAUSE_MS") {
             std::thread::sleep(pause);
         }
+        wait_at_gate("BRAIN_TEST_JUDGING_GATE");
         let now = self.clock.now();
         let reranker = self
             .infer
@@ -2557,6 +2576,7 @@ impl Drop for UpgradedChild {
     /// is killed, so none outlives this server.
     fn drop(&mut self) {
         drop(self.to_stdin.take());
+        wait_at_gate("BRAIN_TEST_MCP_CHILD_GRACE_GATE");
         let grace =
             daemon::test_ms("BRAIN_TEST_MCP_CHILD_GRACE_MS").unwrap_or(Duration::from_millis(250));
         let until = Instant::now() + grace;
@@ -2673,8 +2693,8 @@ pub fn run(
         brain_platform::process::PARENT_EVERY,
         move || {
             if let Some(state) = ending.upgrade() {
-                state.running.close(LAST_CALLS_WAIT);
-                state.serving.stop(LAST_REPLIES_WAIT);
+                state.running.close(calls::last_wait(LAST_CALLS_WAIT));
+                state.serving.stop(calls::last_wait(LAST_REPLIES_WAIT));
                 state.records.flush();
                 state.let_go_upgraded();
             }

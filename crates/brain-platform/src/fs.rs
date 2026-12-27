@@ -497,6 +497,27 @@ pub fn gate_this_thread(_var: &str, _gate: &Path) -> ThreadGate {
 #[cfg(not(debug_assertions))]
 pub fn wait_at_gate(_var: &str) {}
 
+/// Says that this process has come to `step`, as a line `<process id> <step>` at the end of the
+/// file `BRAIN_TEST_STEPS` names, so a test waits for the step itself and not for a time it should
+/// have been reached by. With no such file asked for it does nothing.
+#[cfg(debug_assertions)]
+pub fn test_step(step: std::fmt::Arguments) {
+    use std::io::Write;
+    let Some(steps) = std::env::var_os("BRAIN_TEST_STEPS") else {
+        return;
+    };
+    let line = format!("{} {step}\n", std::process::id());
+    let _ = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(steps)
+        .and_then(|mut f| f.write_all(line.as_bytes()));
+}
+
+/// A release build says no steps.
+#[cfg(not(debug_assertions))]
+pub fn test_step(_step: std::fmt::Arguments) {}
+
 /// Puts `from` in place of `to`, replacing a file there: a reader sees the old file or the new
 /// one, never a mix. A link at `to` is replaced, never followed. On Windows a file another
 /// process holds open cannot be replaced, so the rename is tried again for up to five seconds.

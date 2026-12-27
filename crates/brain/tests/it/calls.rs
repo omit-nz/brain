@@ -42,7 +42,7 @@ fn begun(h: &Home, n: usize) -> Vec<Value> {
 }
 
 fn wait(h: &Home, n: usize, whole: bool) -> Vec<Value> {
-    let until = Instant::now() + Duration::from_secs(20);
+    let until = Instant::now() + super::parent_gone::STUCK;
     loop {
         let held = calls(h);
         let ready = held

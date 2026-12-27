@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use brain_index::Index;
 use brain_platform::dirs::Dirs;
-use brain_platform::fs::denied_for_good;
+use brain_platform::fs::{denied_for_good, test_step, wait_at_gate};
 use brain_reflex::TRACES;
 use brain_reflex::trace::{Call, Error, Kind, Reply, Run, Store};
 use jiff::Timestamp;
@@ -101,6 +101,7 @@ impl Records {
         // The writer lasts as long as `jobs`, so the send cannot fail.
         let _ = self.jobs.send(Box::new(move |gave_up| {
             job(gave_up);
+            test_step(format_args!("record done"));
             let _ = done.send(());
         }));
         waiting
@@ -133,6 +134,8 @@ impl Records {
         let unwritten = Arc::clone(&self.unwritten);
         unwritten.fetch_add(1, Ordering::SeqCst);
         let written = self.queue(move |gave_up| {
+            // A test that ends the server with a record still queued holds it here.
+            wait_at_gate("BRAIN_TEST_RECORD_GATE");
             let sources: Vec<&str> = sources.iter().map(String::as_str).collect();
             let mut call = Call::new(Kind::Tool, tool, &request);
             // Written with the request, so no row is ever without the notes a purge finds it by.
@@ -161,7 +164,9 @@ impl Records {
     /// were left unwritten. What it says is waited on for at most `SAID_WAIT`: the process is on
     /// its way out, and nothing must keep it from exiting.
     pub fn flush(&self) {
-        let _ = self.queue(|_| {}).recv_timeout(LAST_WAIT);
+        let queued = self.queue(|_| {});
+        test_step(format_args!("waiting for records"));
+        let _ = queued.recv_timeout(last_wait(LAST_WAIT));
         let left = self.unwritten.load(Ordering::SeqCst);
         if left > 0 {
             say(format_args!("call records not written: {left}"));
@@ -171,6 +176,12 @@ impl Records {
 
 /// How long a process on its way out waits for a line it says to be written.
 pub const SAID_WAIT: Duration = Duration::from_secs(1);
+
+/// How long a server on its way out waits for what it still has to do, `most`. A test that is not
+/// about that bound names a longer one, so a slow computer never runs into it.
+pub fn last_wait(most: Duration) -> Duration {
+    crate::daemon::test_ms("BRAIN_TEST_LAST_WAITS_MS").unwrap_or(most)
+}
 
 /// Writes `line` to stderr on the saying thread, waiting at most `wait` for it. Stderr can be a
 /// pipe that another process holds and nothing drains, and a write that never returns must not
@@ -199,8 +210,8 @@ struct Owed {
 }
 
 impl Sayer {
-    /// Starts the thread, which writes each line to `out`, after `pause` when there is one.
-    fn start(mut out: impl Write + Send + 'static, pause: Option<Duration>) -> Option<Sayer> {
+    /// Starts the thread, which writes each line to `out`.
+    fn start(mut out: impl Write + Send + 'static) -> Option<Sayer> {
         let (lines, given) = mpsc::channel::<(String, mpsc::Sender<()>)>();
         let owes = Arc::new(Mutex::new(Owed::default()));
         let paid = Arc::clone(&owes);
@@ -208,9 +219,7 @@ impl Sayer {
             .name("saying".into())
             .spawn(move || {
                 for (line, said) in given {
-                    if let Some(pause) = pause {
-                        thread::sleep(pause);
-                    }
+                    wait_at_gate("BRAIN_TEST_SAYING_GATE");
                     let _ = writeln!(out, "{line}");
                     let mut owed = paid.lock().unwrap_or_else(PoisonError::into_inner);
                     owed.lines -= 1;
@@ -242,6 +251,7 @@ impl Sayer {
         }
         owed.lines += 1;
         drop(owed);
+        test_step(format_args!("waiting for a line"));
         if written.recv_timeout(wait).is_err() {
             timed_out();
             let mut owed = self.owed();
@@ -257,10 +267,7 @@ impl Sayer {
 /// at the next line, so a process briefly at its thread limit still says what comes later.
 fn sayer() -> Option<&'static Sayer> {
     static SAYER: Started<Sayer> = Started::new();
-    SAYER.get_or_try(|| {
-        let pause = crate::daemon::test_ms("BRAIN_TEST_SAYING_PAUSE_MS");
-        Sayer::start(std::io::stderr(), pause)
-    })
+    SAYER.get_or_try(|| Sayer::start(std::io::stderr()))
 }
 
 /// A value made once it can be: unlike `OnceLock`, a make that fails is not kept, and the next
@@ -466,7 +473,7 @@ mod tests {
             let_go: Arc::new(Mutex::new(let_go)),
             line_start: true,
         };
-        let sayer = Arc::new(Sayer::start(gate, None).unwrap());
+        let sayer = Arc::new(Sayer::start(gate).unwrap());
         (sayer, Arc::new(Mutex::new(held)), go)
     }
 

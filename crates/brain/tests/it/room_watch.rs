@@ -221,7 +221,7 @@ fn a_once_watch_exits_when_its_parent_is_gone() {
     watch
         .args(["room", "watch", "--as", "orphan", "--once"])
         .env("BRAIN_TEST_REREAD_MS", "300");
-    super::parent_gone::Orphan::start(&watch).ends_with_its_parent("the watch", BOUND);
+    super::parent_gone::Orphan::start(&watch).ends_with_its_parent("the watch");
 }
 
 /// A watch that cannot start is said once, and the timed re-read carries on alone.

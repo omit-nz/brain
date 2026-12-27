@@ -191,6 +191,23 @@ impl Mcp {
         self.next
     }
 
+    /// The server's reply to request `id`, sent before, passing over the replies ahead of it.
+    #[cfg(unix)]
+    pub(crate) fn reply_to(&mut self, id: u64) -> Value {
+        loop {
+            let mut line = String::new();
+            assert_ne!(
+                self.out().read_line(&mut line).unwrap(),
+                0,
+                "the server closed before it answered request {id}"
+            );
+            let v: Value = serde_json::from_str(&line).unwrap();
+            if v["id"] == id {
+                return v;
+            }
+        }
+    }
+
     /// Every line the server writes from here until its output closes.
     #[cfg(unix)]
     pub(crate) fn read_until_closed(&mut self) -> Vec<Value> {
@@ -3462,10 +3479,11 @@ fn a_first_call_before_setup_carries_no_brief() {
 /// with "stand-in ok", writing what it was started with and asked into its own folder. Flags
 /// make it crash at start, refuse to start, exit at the lists and calls numbered in `FAIL_AT`,
 /// hang, stop reading, write a line that is not JSON or an error, ignore its stdin closing, or
-/// send a notification and a request of its own before it answers, or take `SLOW_CALL` seconds
-/// over each call.
+/// send a notification and a request of its own before it answers, or hold each list or call
+/// (`HOLD_LIST`, `HOLD_CALL`) until its folder has a file `go`, or is gone.
 #[cfg(unix)]
-const STAND_IN: &str = r#"echo "$$" > "$STAND_IN_DIR/child.pid"
+const STAND_IN: &str = r#"hold() { while [ -d "$STAND_IN_DIR" ] && [ ! -e "$STAND_IN_DIR/go" ]; do sleep 0.05; done; }
+echo "$$" > "$STAND_IN_DIR/child.pid"
 spawns=$(( $(cat "$STAND_IN_DIR/spawns.count" 2>/dev/null || echo 0) + 1 ))
 echo "$spawns" > "$STAND_IN_DIR/spawns.count"
 printf "%s\n" "$*" > "$STAND_IN_DIR/child.args"
@@ -3486,7 +3504,7 @@ while IFS= read -r line; do
     *\"tools/list\"*)
       n=$(( $(cat "$STAND_IN_DIR/calls.count" 2>/dev/null || echo 0) + 1 ))
       echo "$n" > "$STAND_IN_DIR/calls.count"
-      [ -n "${SLOW_LIST:-}" ] && sleep "$SLOW_LIST"
+      [ -n "${HOLD_LIST:-}" ] && hold
       case " ${FAIL_AT:-} " in *" $n "*) exit 1 ;; esac
       printf "%s\n" "$line" > "$STAND_IN_DIR/list.line"
       printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"room_own","description":"stand-in","inputSchema":{"type":"object"}}]}}\n' "$id"
@@ -3495,7 +3513,7 @@ while IFS= read -r line; do
       n=$(( $(cat "$STAND_IN_DIR/calls.count" 2>/dev/null || echo 0) + 1 ))
       echo "$n" > "$STAND_IN_DIR/calls.count"
       case " ${FAIL_AT:-} " in *" $n "*) exit 1 ;; esac
-      [ -n "${SLOW_CALL:-}" ] && sleep "$SLOW_CALL"
+      [ -n "${HOLD_CALL:-}" ] && hold
       [ "${HANG_CALL:-0}" = "1" ] && { trap "" TERM PIPE; exec sleep 60; }
       [ "${GARBAGE:-0}" = "1" ] && printf 'not json\n'
       if [ "${CALL_ERROR:-0}" = "1" ]; then

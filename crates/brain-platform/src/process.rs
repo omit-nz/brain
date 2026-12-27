@@ -123,7 +123,11 @@ impl Parent {
     /// already gone when `now` looked is never said gone, as on Unix, where this process was
     /// handed on before it could look.
     pub fn gone(&self) -> bool {
-        self.0.gone()
+        let gone = self.0.gone();
+        if !gone {
+            crate::fs::test_step(format_args!("parent there"));
+        }
+        gone
     }
 }
 
@@ -136,7 +140,8 @@ pub const PARENT_EVERY: Duration = Duration::from_secs(2);
 /// held. An AI app that quits or is killed does not always close what its helpers read, so a
 /// helper that waits only for its input to end can wait for ever.
 pub fn end_with_parent(every: Duration, last: impl FnOnce() + Send + 'static) -> io::Result<Watch> {
-    end_when_gone(Parent::now(), every, last)
+    let parent = Parent::now();
+    end_when(move || parent.gone(), every, last)
 }
 
 /// `end_with_parent`, ending also when the parent's own parent has gone: for a helper an app
@@ -145,7 +150,8 @@ pub fn end_with_grandparent(
     every: Duration,
     last: impl FnOnce() + Send + 'static,
 ) -> io::Result<Watch> {
-    end_when_gone(Parent::with_grandparent(), every, last)
+    let parent = Parent::with_grandparent();
+    end_when(move || parent.gone(), every, last)
 }
 
 /// A watch on the parent, which ends this process only while it is held. A helper drops it before
@@ -169,11 +175,13 @@ impl Drop for Watch {
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = true;
         self.0.changed.notify_all();
+        crate::fs::test_step(format_args!("parent no longer watched"));
     }
 }
 
-fn end_when_gone(
-    parent: Parent,
+/// `end_with_parent`, ending once `gone` says so.
+fn end_when(
+    gone: impl Fn() -> bool + Send + 'static,
     every: Duration,
     last: impl FnOnce() + Send + 'static,
 ) -> io::Result<Watch> {
@@ -192,7 +200,7 @@ fn end_when_gone(
                 if *stopped {
                     return;
                 }
-                if parent.gone() {
+                if gone() {
                     last();
                     std::process::exit(0)
                 }
@@ -375,11 +383,19 @@ mod sys {
         /// A process started after the one asking cannot be its parent: its id was taken since.
         #[test]
         fn a_parent_that_looks_newer_than_its_child_is_not_watched() {
-            // Past the clock's tick of about 16 ms, so the two starts cannot read the same.
-            std::thread::sleep(std::time::Duration::from_millis(50));
-            let mut newer = lasting();
             // SAFETY: the pseudo handle of this process needs no closing.
-            let held = hold(newer.id(), unsafe { GetCurrentProcess() });
+            let me = unsafe { GetCurrentProcess() };
+            // The clock ticks about every 16 ms, so two starts can read the same: one that reads
+            // later than this process's is what the test is about.
+            let mut newer = loop {
+                let mut newer = lasting();
+                if started(newer.as_raw_handle()) > started(me) {
+                    break newer;
+                }
+                let _ = newer.kill();
+                let _ = newer.wait();
+            };
+            let held = hold(newer.id(), me);
             let _ = newer.kill();
             let _ = newer.wait();
             assert!(held.is_none());
@@ -420,10 +436,11 @@ mod sys {
             assert!(hold(parent, child.as_raw_handle()).is_none());
         }
 
-        /// A process that runs for up to 30 s, alone: killing it leaves nothing running.
+        /// A process that runs for up to an hour, longer than any test, alone: killing it leaves
+        /// nothing running.
         fn lasting() -> std::process::Child {
             std::process::Command::new("ping")
-                .args(["-n", "30", "127.0.0.1"])
+                .args(["-n", "3600", "127.0.0.1"])
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
                 .spawn()
@@ -539,14 +556,22 @@ mod watch_tests {
     /// the parent open while it runs.
     #[test]
     fn a_dropped_watch_ends_its_thread_at_once() {
-        let (alive, gone) = std::sync::mpsc::channel::<()>();
-        // Dropped with the thread, which owns it until it ends.
-        let watch = end_with_parent(Duration::from_secs(60), move || drop(alive)).unwrap();
-        // Into its wait.
-        std::thread::sleep(Duration::from_millis(200));
+        let (alive, ended) = std::sync::mpsc::channel::<()>();
+        let (looked, looks) = std::sync::mpsc::channel();
+        let there = move || {
+            let _ = looked.send(());
+            false
+        };
+        // `alive` is dropped with the thread, which owns it until it ends. The next look is an hour
+        // off, so only the drop of the watch can end the thread while this test runs.
+        let watch = end_when(there, Duration::from_secs(3600), move || drop(alive)).unwrap();
+        // The thread lets go of what the drop below takes only in the wait after this look.
+        looks.recv().unwrap();
         drop(watch);
+        // Reached only by a thread that waits on for its next look.
+        let stuck = Duration::from_secs(90);
         assert_eq!(
-            gone.recv_timeout(Duration::from_secs(2)),
+            ended.recv_timeout(stuck),
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
         );
     }

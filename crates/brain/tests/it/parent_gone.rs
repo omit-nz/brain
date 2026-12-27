@@ -17,13 +17,61 @@ use super::mcp::{Mcp, indexed};
 #[cfg(unix)]
 use super::mcp::{alive as stand_in_alive, install_stand_in, read};
 
-/// A helper looks at its parent every 2 s, so a working one ends about 2 s after its parent and a
-/// broken one never does. 20 s is ten looks: a loaded runner has that much slack, and a run that
-/// takes it is still far short of the hours a leaked helper lives.
-const BOUND: Duration = Duration::from_secs(20);
+/// Every wait here is for a thing that happens, or for the helper to end without it. This is where
+/// a wait gives up on a helper that hangs, which is what a broken one does: no working one is
+/// meant to come near it, on a slow computer either, and nothing is told apart by it. Short of the
+/// 120 s at which the runner ends a test, so the test says what hung, and ends it.
+pub(crate) const STUCK: Duration = Duration::from_secs(90);
 
-/// Long enough for a helper to be past its start and in the wait it never leaves.
-const SETTLED: Duration = Duration::from_millis(1500);
+/// Set for a server so that it runs into none of its own bounds as it ends, in a test that is not
+/// about them: an hour, longer than any test.
+const UNBOUNDED: (&str, &str) = ("BRAIN_TEST_LAST_WAITS_MS", "3600000");
+
+/// What a helper says in its steps each time it looks and finds its parent there.
+const LOOKED: &str = "parent there";
+
+/// Waits for `done`, or gives up as `what` once `STUCK` has passed.
+fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
+    let end = Instant::now() + STUCK;
+    while !done() {
+        assert!(Instant::now() < end, "still waiting: {what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// A place a server waits at until the test lets it go on (`brain_platform::fs::wait_at_gate`).
+struct Gate(PathBuf);
+
+impl Gate {
+    /// A gate that holds nothing until it is shut.
+    fn open(h: &Home, name: &str) -> Gate {
+        Gate(h.home.path().join(name))
+    }
+
+    /// A gate that holds the first to come to it.
+    fn shut(h: &Home, name: &str) -> Gate {
+        let gate = Gate::open(h, name);
+        gate.shut_now();
+        gate
+    }
+
+    fn shut_now(&self) {
+        fs::write(&self.0, "").unwrap();
+    }
+
+    fn path(&self) -> &str {
+        self.0.to_str().unwrap()
+    }
+
+    /// Waits for `orphan`'s helper to be held here. False when it ended and never was.
+    fn holds(&self, orphan: &Orphan) -> bool {
+        orphan.comes_to("a gate", || self.0.with_extension("waiting").exists())
+    }
+
+    fn let_go(&self) {
+        fs::remove_file(self.0.with_extension("waiting")).unwrap();
+    }
+}
 
 /// A helper started by an intermediate parent (`sh` on Unix, `cmd` on Windows), whose input it
 /// shares. The test holds that input open, so only its parent going can end the helper.
@@ -38,6 +86,8 @@ pub(crate) struct Orphan {
     pid: u32,
     /// Held until the end, so the helper never reads the end of its input.
     _input: Option<ChildStdin>,
+    /// The folder of the file the helper says its steps in (`brain_platform::fs::test_step`).
+    steps: tempfile::TempDir,
 }
 
 /// How the helper is started.
@@ -101,7 +151,9 @@ impl Orphan {
         if let Some(dir) = command.get_current_dir() {
             parent.current_dir(dir);
         }
+        let steps = tempfile::tempdir().unwrap();
         let mut top = parent
+            .env("BRAIN_TEST_STEPS", steps.path().join("steps"))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(err)
@@ -116,6 +168,7 @@ impl Orphan {
             wrapper,
             pid,
             _input: None,
+            steps,
         };
         (orphan, top, input, output)
     }
@@ -142,9 +195,9 @@ impl Orphan {
         }
     }
 
-    /// Whether the helper ended within `bound`.
-    pub(crate) fn ends_within(&self, bound: Duration) -> bool {
-        let end = Instant::now() + bound;
+    /// Whether the helper ended, waited for until it hangs.
+    pub(crate) fn ends(&self) -> bool {
+        let end = Instant::now() + STUCK;
         while self.alive() {
             if Instant::now() >= end {
                 return false;
@@ -154,13 +207,60 @@ impl Orphan {
         true
     }
 
-    /// Asserts the helper outlives nothing but its parent: alive past its start, gone within
-    /// `bound` of its parent.
-    pub(crate) fn ends_with_its_parent(mut self, what: &str, bound: Duration) {
-        std::thread::sleep(SETTLED);
-        assert!(self.alive(), "{what} ended with its parent still there");
+    /// How often the process `pid` said `step`.
+    fn said_by(&self, pid: u32, step: &str) -> usize {
+        let line = format!("{pid} {step}");
+        fs::read_to_string(self.steps.path().join("steps"))
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| *l == line)
+            .count()
+    }
+
+    /// How often the helper said `step`.
+    fn said(&self, step: &str) -> usize {
+        self.said_by(self.pid, step)
+    }
+
+    /// Waits for `done`, which the helper brings about. False when it ended and had not.
+    fn comes_to(&self, what: &str, done: impl Fn() -> bool) -> bool {
+        let mut came = false;
+        wait_for(what, || {
+            // Asked in this order, so what it did just before it ended counts.
+            let ended = !self.alive();
+            came = done();
+            came || ended
+        });
+        came
+    }
+
+    /// Waits for the helper to have said `step` at least `times`. False when it ended first.
+    fn says(&self, step: &str, times: usize) -> bool {
+        self.comes_to(step, || self.said(step) >= times)
+    }
+
+    /// Waits for the server, which writes to `err`, to say on it that it is closing.
+    fn closes(&self, err: &Path) {
+        let closing = || {
+            fs::read_to_string(err)
+                .unwrap_or_default()
+                .contains("has gone; no new call starts")
+        };
+        assert!(
+            self.comes_to("the server to say it is closing", closing),
+            "the server never said it was closing"
+        );
+    }
+
+    /// Asserts the helper outlives nothing but its parent: there after it has looked at its parent
+    /// and gone on, and gone once its parent is.
+    pub(crate) fn ends_with_its_parent(mut self, what: &str) {
+        assert!(
+            self.says(LOOKED, 2) && self.alive(),
+            "{what} ended with its parent still there"
+        );
         self.lose_parent();
-        assert!(self.ends_within(bound), "{what} outlived its parent");
+        assert!(self.ends(), "{what} outlived its parent");
     }
 }
 
@@ -296,7 +396,7 @@ fn child_of(parent: u32, name: &str) -> u32 {
     let query = format!(
         "(Get-CimInstance Win32_Process -Filter \"ParentProcessId={parent} and Name='{name}'\").ProcessId"
     );
-    let end = Instant::now() + BOUND;
+    let end = Instant::now() + STUCK;
     loop {
         let out = powershell(&query);
         if let Ok(pid) = out.trim().parse() {
@@ -341,7 +441,7 @@ fn an_mcp_server_ends_when_its_parent_is_gone() {
     h.init();
     let mut mcp = h.command();
     mcp.args(["mcp", "--door", "claude-code"]);
-    Orphan::start(&mcp).ends_with_its_parent("brain mcp", BOUND);
+    Orphan::start(&mcp).ends_with_its_parent("brain mcp");
 }
 
 #[test]
@@ -350,7 +450,7 @@ fn a_listener_ends_when_its_parent_is_gone() {
     h.init();
     let mut listen = h.command();
     listen.arg("listen").env("CLAUDE_CODE_SESSION_ID", "s1");
-    Orphan::start(&listen).ends_with_its_parent("brain listen", BOUND);
+    Orphan::start(&listen).ends_with_its_parent("brain listen");
 }
 
 /// The plugin's monitor runs `brain listen` through a shell, which waits on it and outlives the
@@ -363,7 +463,7 @@ fn a_listener_started_through_a_shell_ends_when_the_app_is_gone() {
     h.init();
     let mut listen = h.command();
     listen.arg("listen").env("CLAUDE_CODE_SESSION_ID", "s1");
-    Orphan::through_a_shell(&listen).ends_with_its_parent("brain listen under a shell", BOUND);
+    Orphan::through_a_shell(&listen).ends_with_its_parent("brain listen under a shell");
 }
 
 /// An app's own parent can be gone before the app starts a listener, a launcher that has done its
@@ -376,13 +476,12 @@ fn a_listener_whose_apps_launcher_has_gone_listens_until_the_app_goes() {
     let mut listen = h.command();
     listen.arg("listen").env("CLAUDE_CODE_SESSION_ID", "s1");
     let orphan = Orphan::held(&listen, Shape::Launched);
-    std::thread::sleep(SETTLED);
     assert!(
-        orphan.alive(),
+        orphan.says(LOOKED, 2) && orphan.alive(),
         "brain listen ended with its app still there"
     );
     kill(orphan.wrapper.expect("the app"));
-    assert!(orphan.ends_within(BOUND), "brain listen outlived its app");
+    assert!(orphan.ends(), "brain listen outlived its app");
 }
 
 /// A helper whose parent ended before the helper first looked at it, while the process that
@@ -400,22 +499,15 @@ fn a_helper_whose_parent_had_gone_before_it_looked_keeps_running() {
     let mut listen = h.command();
     listen.arg("listen").env("CLAUDE_CODE_SESSION_ID", "s1");
     let orphan = Orphan::held(&listen, Shape::Orphaned);
-    std::thread::sleep(SETTLED + PARENT_LOOKS);
-    assert!(orphan.alive(), "brain listen ended as it began");
+    assert!(
+        orphan.says(LOOKED, 2) && orphan.alive(),
+        "brain listen ended as it began"
+    );
 }
 
 /// More than a pipe holds, on Linux and macOS.
 #[cfg(unix)]
 const BIG_REPLY: usize = 200_000;
-
-/// How long a test leaves a closing server's replies unread: less than the 2 s rmcp waits for
-/// them to be written.
-#[cfg(unix)]
-const UNREAD: Duration = Duration::from_millis(1000);
-
-/// More than the 2 s between a helper's looks at its parent.
-#[cfg(unix)]
-const PARENT_LOOKS: Duration = Duration::from_millis(2500);
 
 /// Before setup, with no session, a listener only waits for its reader, and still ends.
 #[test]
@@ -423,31 +515,32 @@ fn an_idle_listener_ends_when_its_parent_is_gone() {
     let h = Home::new();
     let mut listen = h.command();
     listen.arg("listen");
-    Orphan::start(&listen).ends_with_its_parent("an idle brain listen", BOUND);
+    Orphan::start(&listen).ends_with_its_parent("an idle brain listen");
 }
 
-/// The record of a call still queued for a busy store is written before a server whose client
+/// The record of a call still queued is written before a server whose client
 /// has gone exits, as it is at the end of its input.
 #[test]
 fn a_server_whose_parent_goes_still_writes_its_last_call_record() {
     let h = one_note();
+    let gate = Gate::open(&h, "record");
+    let env = [("BRAIN_TEST_RECORD_GATE", gate.path()), UNBOUNDED];
     let (command, err, modelled) =
-        Mcp::command(&crate::built(), &h, "claude-code", &[], &[], "mcp.err");
+        Mcp::command(&crate::built(), &h, "claude-code", &env, &[], "mcp.err");
     let (mut orphan, mut m) = Orphan::speaking(&command, &err, modelled);
     m.text("room_list", json!({}));
     written(&h, 1);
-    let held = db(&h);
-    held.execute_batch("BEGIN IMMEDIATE").unwrap();
+    gate.shut_now();
     m.text("due", json!({"within_days": 7}));
-    // The record waits up to 5 s for the store, and the reply comes 1 s into that wait
-    // (`calls::WAIT`), so the record gives up about 4 s after the reply. The server sees its parent
-    // gone within about 2 s of it. The store is let go 2.5 s after the reply: after a server that
-    // wrote no record on its way out would have gone, and 1.5 s before the record gives up.
-    let called = Instant::now();
+    assert!(gate.holds(&orphan), "the record was not queued");
     orphan.lose_parent();
-    std::thread::sleep(Duration::from_millis(2500).saturating_sub(called.elapsed()));
-    held.execute_batch("COMMIT").unwrap();
-    assert!(orphan.ends_within(BOUND), "brain mcp outlived its parent");
+    // Let go only once the server waits for it: one that does not ends with it held.
+    assert!(
+        orphan.says("waiting for records", 1),
+        "the server ended with a record queued"
+    );
+    gate.let_go();
+    assert!(orphan.ends(), "brain mcp outlived its parent");
     let listed = written(&h, 2);
     assert!(
         listed.iter().any(|c| c["args"]["within_days"] == 7),
@@ -462,10 +555,11 @@ fn a_save_in_flight_when_the_parent_goes_is_finished() {
     let h = indexed(&[]);
     let ort = std::env::var("ORT_DYLIB_PATH")
         .expect("set ORT_DYLIB_PATH (scripts/fetch-ort.sh); CI does");
-    // Longer than the server takes to see its parent gone.
+    let gate = Gate::shut(&h, "judging");
     let env = [
         ("ORT_DYLIB_PATH", ort.as_str()),
-        ("BRAIN_TEST_JUDGING_PAUSE_MS", "6000"),
+        ("BRAIN_TEST_JUDGING_GATE", gate.path()),
+        UNBOUNDED,
     ];
     let (command, err, modelled) =
         Mcp::command(&crate::built(), &h, "claude-code", &env, &[], "mcp.err");
@@ -477,31 +571,38 @@ fn a_save_in_flight_when_the_parent_goes_is_finished() {
         "capture",
         json!({"text": "The van goes to the garage on Friday."}),
     );
-    // Into the pause, with the note written and its gap still held. A fixed sleep can end before
-    // a loaded runner has begun the save, which a closing server then rightly never begins.
-    noted(&h);
+    // Its note written and its gap still held.
+    assert!(gate.holds(&orphan), "the save was not begun");
     orphan.lose_parent();
-    assert!(orphan.ends_within(BOUND), "brain mcp outlived its parent");
+    // Let go only once the server waits for it: one that does not ends with the gap open.
+    assert!(
+        orphan.says("waiting for calls", 1),
+        "the server ended with a save running"
+    );
+    gate.let_go();
+    assert!(orphan.ends(), "brain mcp outlived its parent");
     let gaps = h.run(&["gaps", "--json"]);
     assert!(!gaps.contains("garage"), "{gaps}");
 }
 
-/// Waits for the first save's note, which a save writes before it judges the gaps.
-fn noted(h: &Home) {
-    let end = Instant::now() + BOUND;
-    while h.inbox().is_empty() {
-        assert!(Instant::now() < end, "the save wrote no note");
-        std::thread::sleep(Duration::from_millis(20));
+/// A server spoken to through its parent, running a save held once its note is written, and what
+/// holds it. It runs into none of its bounds as it ends, unless `bounded`.
+fn saving(h: &Home, bounded: bool, env: &[(&str, &str)]) -> (Orphan, Mcp, PathBuf, Gate) {
+    let gate = Gate::shut(h, "judging");
+    let mut env = env.to_vec();
+    env.push(("BRAIN_TEST_JUDGING_GATE", gate.path()));
+    if !bounded {
+        env.push(UNBOUNDED);
     }
-}
-
-/// A server spoken to through its parent, whose saves pause for `pause_ms` after their note.
-fn pausing(h: &Home, pause_ms: &str) -> (Orphan, Mcp, PathBuf) {
-    let env = [("BRAIN_TEST_JUDGING_PAUSE_MS", pause_ms)];
     let (command, err, modelled) =
         Mcp::command(&crate::built(), h, "claude-code", &env, &[], "mcp.err");
-    let (orphan, m) = Orphan::speaking(&command, &err, modelled);
-    (orphan, m, err)
+    let (orphan, mut m) = Orphan::speaking(&command, &err, modelled);
+    m.send_call(
+        "capture",
+        json!({"text": "The van goes to the garage on Friday."}),
+    );
+    assert!(gate.holds(&orphan), "the save was not begun");
+    (orphan, m, err, gate)
 }
 
 /// A call that reaches a server once it has seen its parent gone is never begun, so the exit
@@ -509,33 +610,42 @@ fn pausing(h: &Home, pause_ms: &str) -> (Orphan, Mcp, PathBuf) {
 #[test]
 fn a_call_arriving_after_the_parent_is_gone_is_not_begun() {
     let h = indexed(&[]);
-    let (mut orphan, mut m, err) = pausing(&h, "6000");
-    m.send_call(
-        "capture",
-        json!({"text": "The van goes to the garage on Friday."}),
-    );
-    noted(&h);
+    let (mut orphan, mut m, err, gate) = saving(&h, false, &[]);
     orphan.lose_parent();
-    // Sent once the server says it is closing, not after a fixed time a loaded runner can
-    // outlast; the running save still has seconds of its pause left.
-    closing(&err);
+    orphan.closes(&err);
     m.send_call_if_open("capture", json!({"text": "Quotes hold for 30 days."}));
-    assert!(orphan.ends_within(BOUND), "brain mcp outlived its parent");
+    // The running save is let go once the server has said what it does with the late one.
+    assert!(late_calls_taken(&orphan, 1), "the server ended too soon");
+    gate.let_go();
+    assert!(orphan.ends(), "brain mcp outlived its parent");
     assert_eq!(h.inbox().len(), 1, "{:?}", h.inbox());
 }
 
+/// Waits for a server that began one call to have begun or held `late` more. False when it ended
+/// first.
+fn late_calls_taken(orphan: &Orphan, late: usize) -> bool {
+    orphan.comes_to("the server to take the late calls", || {
+        orphan.said("call begun") + orphan.said("call held") > late
+    })
+}
+
 /// An idle server whose parent goes says it is closing before it exits, though nothing is left
-/// to wait for. Its lines are slowed so that an exit that did not wait for one would come first.
+/// to wait for. Its line is held so that an exit that did not wait for it comes first.
 #[test]
 fn an_idle_server_says_it_is_closing_before_it_exits() {
     let h = indexed(&[]);
-    // Less than the 1 s a closing server waits for its line, more than its idle exit takes.
-    let env = [("BRAIN_TEST_SAYING_PAUSE_MS", "300")];
+    let gate = Gate::shut(&h, "saying");
+    let env = [("BRAIN_TEST_SAYING_GATE", gate.path()), UNBOUNDED];
     let (command, err, modelled) =
         Mcp::command(&crate::built(), &h, "claude-code", &env, &[], "mcp.err");
     let (mut orphan, _m) = Orphan::speaking(&command, &err, modelled);
     orphan.lose_parent();
-    assert!(orphan.ends_within(BOUND), "brain mcp outlived its parent");
+    assert!(
+        gate.holds(&orphan) && orphan.says("waiting for a line", 1),
+        "the server ended with its line unsaid"
+    );
+    gate.let_go();
+    assert!(orphan.ends(), "brain mcp outlived its parent");
     let said = fs::read_to_string(&err).unwrap();
     assert!(said.contains("has gone; no new call starts"), "{said:?}");
 }
@@ -546,28 +656,26 @@ fn an_idle_server_says_it_is_closing_before_it_exits() {
 #[test]
 fn calls_arriving_once_closing_take_no_thread() {
     let h = indexed(&[]);
-    // The save runs on well past the threads being counted, which is about 1 to 3 s into it.
-    let (mut orphan, mut m, err) = pausing(&h, "15000");
-    m.send_call(
-        "capture",
-        json!({"text": "The van goes to the garage on Friday."}),
-    );
-    noted(&h);
+    let (mut orphan, mut m, err, gate) = saving(&h, false, &[]);
     orphan.lose_parent();
-    closing(&err);
+    orphan.closes(&err);
     let threads = || threads_of(orphan.pid);
     let before = threads();
     for _ in 0..LATE_CALLS {
         m.send_call_if_open("due", json!({"within_days": 7}));
     }
-    // Time for each to have been given a thread, the save still in its pause.
-    std::thread::sleep(Duration::from_millis(1000));
+    // Each has been given a thread by now, if it is to have one.
+    assert!(
+        late_calls_taken(&orphan, LATE_CALLS),
+        "the server ended too soon"
+    );
     let after = threads();
+    gate.let_go();
     assert!(
         after < before + LATE_CALLS / 2,
         "{before} threads before {LATE_CALLS} late calls, {after} after"
     );
-    assert!(orphan.ends_within(BOUND), "brain mcp outlived its parent");
+    assert!(orphan.ends(), "brain mcp outlived its parent");
 }
 
 /// Calls sent to a closing server at once.
@@ -578,19 +686,11 @@ const LATE_CALLS: usize = 20;
 #[test]
 fn a_call_that_never_ends_does_not_hold_a_server_past_its_bound() {
     let h = indexed(&[]);
-    let (mut orphan, mut m, _) = pausing(&h, "60000");
-    m.send_call(
-        "capture",
-        json!({"text": "The van goes to the garage on Friday."}),
-    );
-    noted(&h);
+    // Never let go.
+    let (mut orphan, _m, _, _gate) = saving(&h, true, &[]);
     orphan.lose_parent();
-    // The server sees its parent gone within about 2 s and waits 30 s for the calls running, so
-    // it ends about 32 s on; held by the call it would end with the 60 s pause. 46 s is halfway.
-    assert!(
-        orphan.ends_within(Duration::from_secs(46)),
-        "a call held the server past its bound"
-    );
+    // About 30 s on. Held by the call it would never end.
+    assert!(orphan.ends(), "a call held the server past its bound");
 }
 
 /// A call running in this server when the parent goes is answered in full before the server
@@ -601,29 +701,35 @@ fn a_call_that_never_ends_does_not_hold_a_server_past_its_bound() {
 #[test]
 fn a_call_in_flight_when_the_parent_goes_is_answered_in_full() {
     let h = indexed(&[]);
-    let (mut orphan, mut m, err) = pausing(&h, "4000");
-    let saved = m.next_id();
-    m.send_call(
-        "capture",
-        json!({"text": "The van goes to the garage on Friday."}),
-    );
-    noted(&h);
+    let stopping = Gate::shut(&h, "stopping");
+    let env = [("BRAIN_TEST_STOPPING_GATE", stopping.path())];
+    let (mut orphan, mut m, _, gate) = saving(&h, false, &env);
+    let saved = m.next_id() - 1;
     for _ in 0..UNREAD_LISTS {
         m.send_list();
     }
     orphan.lose_parent();
-    closing(&err);
-    // The save has ended once its record is written.
-    crate::calls::written(&h, 1);
-    std::thread::sleep(UNREAD);
-    let said = m.read_until_closed();
     assert!(
-        said.iter()
-            .any(|r| r["id"] == saved && r["result"].is_object()),
-        "the save was not answered: {} lines",
-        said.len()
+        orphan.says("waiting for calls", 1),
+        "the server ended with a save running"
     );
-    assert!(orphan.ends_within(BOUND), "brain mcp outlived its parent");
+    gate.let_go();
+    // The save has ended, its reply behind the full pipe. A server that has nothing left to do
+    // for it ends here.
+    assert!(
+        stopping.holds(&orphan),
+        "the server ended with the save not answered"
+    );
+    let reply = m.reply_to(saved);
+    assert!(reply["result"].is_object(), "{reply}");
+    stopping.let_go();
+    // And what it still writes as it stops is waited for.
+    assert!(
+        orphan.says("waiting for the service", 1),
+        "the server ended with its replies being written"
+    );
+    m.read_until_closed();
+    assert!(orphan.ends(), "brain mcp outlived its parent");
 }
 
 /// A server whose client holds its output open and never reads it still ends when its parent
@@ -632,19 +738,25 @@ fn a_call_in_flight_when_the_parent_goes_is_answered_in_full() {
 #[test]
 fn a_server_whose_replies_are_never_read_ends_when_its_parent_goes() {
     let h = indexed(&[]);
+    let gate = Gate::shut(&h, "judging");
+    let env = [("BRAIN_TEST_JUDGING_GATE", gate.path())];
     let (command, err, modelled) =
-        Mcp::command(&crate::built(), &h, "claude-code", &[], &[], "mcp.err");
+        Mcp::command(&crate::built(), &h, "claude-code", &env, &[], "mcp.err");
     let (mut orphan, mut m) = Orphan::speaking(&command, &err, modelled);
     for _ in 0..UNREAD_LISTS {
         m.send_list();
     }
-    // Time for the replies to fill the pipe before the server can see its parent gone.
-    std::thread::sleep(SETTLED);
-    orphan.lose_parent();
-    assert!(
-        orphan.ends_within(BOUND),
-        "replies never read held the server"
+    // A server reads its input in order, so with this save begun it has every list to answer.
+    m.send_call(
+        "capture",
+        json!({"text": "The van goes to the garage on Friday."}),
     );
+    assert!(gate.holds(&orphan), "the save was not begun");
+    gate.let_go();
+    orphan.lose_parent();
+    assert!(orphan.ends(), "replies never read held the server");
+    let read = m.read_until_closed().len();
+    assert!(read < UNREAD_LISTS, "all {read} replies fitted the pipe");
 }
 
 /// Lists of the tools, unread, that fill the pipe to the client many times over.
@@ -657,22 +769,15 @@ const UNREAD_LISTS: usize = 40;
 #[test]
 fn a_call_given_up_on_does_not_hold_a_server_whose_parent_goes() {
     let h = indexed(&[]);
-    let (mut orphan, mut m, _) = pausing(&h, "1000");
-    let given_up = m.next_id();
-    m.send_call(
-        "capture",
-        json!({"text": "The van goes to the garage on Friday."}),
-    );
-    noted(&h);
-    m.cancel(given_up);
-    crate::calls::written(&h, 1);
+    let (mut orphan, mut m, _, gate) = saving(&h, false, &[]);
+    m.cancel(m.next_id() - 1);
+    // Answered after the cancel was read, so the save ends given up on.
+    m.request("tools/list", json!({}));
+    gate.let_go();
+    written(&h, 1);
     orphan.lose_parent();
-    // The server sees its parent gone within about 2 s; waiting on a reply never to be written,
-    // it would end at its 30 s bound.
-    assert!(
-        orphan.ends_within(BOUND),
-        "a call given up on held the server"
-    );
+    // Waiting on a reply never to be written, it would not end.
+    assert!(orphan.ends(), "a call given up on held the server");
 }
 
 /// A server whose replies cannot be written, its client killed, ends when its parent goes once
@@ -681,16 +786,16 @@ fn a_call_given_up_on_does_not_hold_a_server_whose_parent_goes() {
 #[test]
 fn a_server_whose_replies_cannot_be_written_ends_when_its_parent_goes() {
     let h = indexed(&[]);
-    let (mut orphan, mut m, _) = pausing(&h, "3000");
-    m.send_call(
-        "capture",
-        json!({"text": "The van goes to the garage on Friday."}),
-    );
-    noted(&h);
+    let (mut orphan, mut m, _, gate) = saving(&h, false, &[]);
     m.stop_reading();
     orphan.lose_parent();
     assert!(
-        orphan.ends_within(BOUND),
+        orphan.says("waiting for calls", 1),
+        "the server ended with a save running"
+    );
+    gate.let_go();
+    assert!(
+        orphan.ends(),
         "a reply that could not be written held the server"
     );
 }
@@ -701,35 +806,19 @@ fn a_server_whose_replies_cannot_be_written_ends_when_its_parent_goes() {
 #[test]
 fn a_list_handed_on_and_lost_as_the_server_closes_does_not_hold_it() {
     let h = indexed(&[("a.md", "mailbox\n")]);
-    let (mut orphan, mut m, bin, err) = installed(&h, &[]);
+    let (mut orphan, mut m, bin, err) = installed(&h, &[UNBOUNDED]);
     let newer = h.home.path().join("lost");
-    // Lost once the server has seen its parent gone.
-    install_stand_in(&bin, &newer, &[("SLOW_LIST", "4"), ("FAIL_AT", "1")]);
+    install_stand_in(&bin, &newer, &[("HOLD_LIST", "1"), ("FAIL_AT", "1")]);
     m.send_list();
-    let end = Instant::now() + BOUND;
-    while read(&newer, "calls.count") != "1" {
-        assert!(Instant::now() < end, "the list was not handed on");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    wait_for("the list to be handed on", || {
+        read(&newer, "calls.count") == "1"
+    });
     orphan.lose_parent();
-    closing(&err);
-    assert!(
-        orphan.ends_within(BOUND),
-        "a list lost as the server closed held it"
-    );
+    orphan.closes(&err);
+    // Lost now that the server is closing.
+    fs::write(newer.join("go"), "").unwrap();
+    assert!(orphan.ends(), "a list lost as the server closed held it");
     assert_eq!(read(&newer, "spawns.count"), "1");
-}
-
-/// Waits for the server writing to `err` to say it is closing.
-fn closing(err: &Path) {
-    let end = Instant::now() + BOUND;
-    while !fs::read_to_string(err)
-        .unwrap_or_default()
-        .contains("has gone; no new call starts")
-    {
-        assert!(Instant::now() < end, "the server never said it was closing");
-        std::thread::sleep(Duration::from_millis(20));
-    }
 }
 
 /// A server run from the installed brain and spoken to through its parent, the install's `bin`
@@ -753,7 +842,7 @@ fn a_newer_brain_calls_are_handed_to_ends_with_a_server_whose_parent_goes() {
     install_stand_in(&bin, &newer, &[("IGNORE_EOF", "1")]);
     assert_eq!(m.text("room_own", json!({})).0, "stand-in ok");
     orphan.lose_parent();
-    assert!(orphan.ends_within(BOUND), "brain mcp outlived its parent");
+    assert!(orphan.ends(), "brain mcp outlived its parent");
     assert!(
         !stand_in_alive(&newer),
         "the newer brain outlived the server"
@@ -766,14 +855,26 @@ fn a_newer_brain_calls_are_handed_to_ends_with_a_server_whose_parent_goes() {
 #[test]
 fn a_newer_brain_is_ended_when_input_ends_as_the_parent_goes() {
     let h = indexed(&[("a.md", "mailbox\n")]);
-    // Longer than the server takes to see its parent gone.
-    let (mut orphan, mut m, bin, _) = installed(&h, &[("BRAIN_TEST_MCP_CHILD_GRACE_MS", "6000")]);
+    let gate = Gate::shut(&h, "grace");
+    let (mut orphan, mut m, bin, _) =
+        installed(&h, &[("BRAIN_TEST_MCP_CHILD_GRACE_GATE", gate.path())]);
     let newer = h.home.path().join("stubborn");
     install_stand_in(&bin, &newer, &[("IGNORE_EOF", "1")]);
     assert_eq!(m.text("room_own", json!({})).0, "stand-in ok");
     m.hang_up();
+    // The server's own end has come to the newer brain, which has yet to go.
+    assert!(
+        gate.holds(&orphan),
+        "the server ended before the newer brain"
+    );
     orphan.lose_parent();
-    assert!(orphan.ends_within(BOUND), "brain mcp outlived its parent");
+    // A watch still on the parent now ends the server under that end.
+    assert!(
+        orphan.says("parent no longer watched", 1),
+        "the watch cut the server's own end short"
+    );
+    gate.let_go();
+    assert!(orphan.ends(), "brain mcp outlived its parent");
     assert!(
         !stand_in_alive(&newer),
         "the newer brain outlived the server"
@@ -789,42 +890,45 @@ fn a_newer_brain_is_ended_when_input_ends_as_the_parent_goes() {
 #[test]
 fn a_call_handed_on_is_answered_and_none_is_handed_on_once_closing() {
     let h = indexed(&[("a.md", "mailbox\n")]);
-    let (mut orphan, mut m, bin, err) = installed(&h, &[]);
+    let stopping = Gate::shut(&h, "stopping");
+    let env = [("BRAIN_TEST_STOPPING_GATE", stopping.path()), UNBOUNDED];
+    let (mut orphan, mut m, bin, err) = installed(&h, &env);
     let newer = h.home.path().join("slow");
-    // Longer than the server takes to see its parent gone.
     install_stand_in(
         &bin,
         &newer,
-        &[("SLOW_CALL", "4"), ("BIG_REPLY", &BIG_REPLY.to_string())],
+        &[("HOLD_CALL", "1"), ("BIG_REPLY", &BIG_REPLY.to_string())],
     );
     let first = m.next_id();
     m.send_call("room_own", json!({}));
-    let end = Instant::now() + BOUND;
-    while read(&newer, "calls.count") != "1" {
-        assert!(Instant::now() < end, "the call was not handed on");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    wait_for("the call to be handed on", || {
+        read(&newer, "calls.count") == "1"
+    });
     orphan.lose_parent();
-    closing(&err);
+    orphan.closes(&err);
     m.send_call_if_open("room_own", json!({}));
-    let end = Instant::now() + BOUND;
-    while read(&newer, "replied").is_empty() {
-        assert!(Instant::now() < end, "the newer brain did not reply");
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    // Time for a server that had ended its call to exit with the reply unwritten, and less than
-    // the replies of a closing server are waited on.
-    std::thread::sleep(UNREAD);
-    let said = m.read_until_closed();
-    let whole = "o".repeat(BIG_REPLY);
+    // The newer brain answers once the server has said what it does with the late call.
+    assert!(late_calls_taken(&orphan, 1), "the server ended too soon");
+    fs::write(newer.join("go"), "").unwrap();
+    wait_for("the newer brain to reply", || {
+        !read(&newer, "replied").is_empty()
+    });
+    // The call has ended, and its reply does not fit the pipe. A server that has nothing left to
+    // do for it ends here.
     assert!(
-        said.iter()
-            .any(|r| r["id"] == first && r["result"]["content"][0]["text"] == whole.as_str()),
-        "the reply was cut: {} lines, {} bytes",
-        said.len(),
-        said.iter().map(|r| r.to_string().len()).sum::<usize>()
+        stopping.holds(&orphan),
+        "the server ended with the reply unwritten"
     );
-    assert!(orphan.ends_within(BOUND), "brain mcp outlived its parent");
+    let reply = m.reply_to(first);
+    let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(
+        text == "o".repeat(BIG_REPLY),
+        "the reply was cut: {} bytes",
+        text.len()
+    );
+    stopping.let_go();
+    m.read_until_closed();
+    assert!(orphan.ends(), "brain mcp outlived its parent");
     assert_eq!(read(&newer, "calls.count"), "1");
 }
 
@@ -891,16 +995,23 @@ fn records_left_unwritten_with_stderr_full_hold_one_thread() {
     fs::create_dir_all(h.home.path().join("data").join(brain_reflex::TRACES)).unwrap();
     let threads = || threads_of(orphan.pid);
     m.text("room_list", json!({}));
+    // Said to be unwritten by then, on whatever thread says it.
+    assert!(orphan.says(RECORDED, 1), "brain mcp ended");
     let before = threads();
     for _ in 0..UNWRITTEN {
         m.text("room_list", json!({}));
     }
+    assert!(orphan.says(RECORDED, 1 + UNWRITTEN), "brain mcp ended");
     let after = threads();
     assert!(
         after < before + UNWRITTEN / 2,
         "{before} threads before {UNWRITTEN} records left unwritten, {after} after"
     );
 }
+
+/// What a server says in its steps once it is done with a call's record, written or not.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+const RECORDED: &str = "record done";
 
 /// Calls whose records are left unwritten.
 #[cfg(target_os = "linux")]
@@ -929,41 +1040,34 @@ fn lines_held_by_a_full_stderr_are_dropped_until_it_drains() {
     let err = FullErr::new(&h);
     let (command, _, modelled) =
         Mcp::command(&crate::built(), &h, "claude-code", &[], &[], "mcp.err");
-    let (_orphan, mut m) = Orphan::speaking_to(&command, err.stderr(), modelled);
+    let (orphan, mut m) = Orphan::speaking_to(&command, err.stderr(), modelled);
     err.fill();
     // A store that will not open records nothing, and says so.
     fs::create_dir_all(h.home.path().join("data").join(brain_reflex::TRACES)).unwrap();
     // Its line is held past its wait.
     m.text("room_list", json!({}));
-    let started = Instant::now();
+    assert!(orphan.says(RECORDED, 1), "brain mcp ended");
     for _ in 0..HELD_CALLS {
         m.text("room_list", json!({}));
     }
-    // About 1 s for each, had each waited for its line.
-    assert!(
-        started.elapsed() < Duration::from_millis(2500),
-        "{HELD_CALLS} calls took {:?}",
-        started.elapsed()
-    );
+    assert!(orphan.says(RECORDED, 1 + HELD_CALLS), "brain mcp ended");
+    // Only the held line was waited for.
+    assert_eq!(orphan.said("waiting for a line"), 1);
     // The held line, written once there is room.
     let mut read = String::new();
     let said = |read: &str| read.matches("was not traced").count();
-    let end = Instant::now() + BOUND;
-    while said(&read) == 0 {
-        assert!(Instant::now() < end, "the held line was never written");
+    wait_for("the held line", || {
         read.push_str(&err.drain());
-        std::thread::sleep(Duration::from_millis(20));
-    }
+        said(&read) > 0
+    });
     let held = said(&read);
     // The held line can be read before the thread has said it is free, so a call's line can
     // still be dropped just after: calls go on until one is said.
-    let end = Instant::now() + BOUND;
-    while said(&read) == held {
-        assert!(Instant::now() < end, "no line was said once stderr drained");
+    wait_for("a line said once stderr drained", || {
         m.text("room_list", json!({}));
-        std::thread::sleep(Duration::from_millis(100));
         read.push_str(&err.drain());
-    }
+        said(&read) > held
+    });
 }
 
 /// Calls whose lines come while one is held.
@@ -1066,10 +1170,7 @@ fn full_stderr_ends(h: &Home, busy: bool, end: End) {
         End::ParentGoes => orphan.lose_parent(),
         End::InputEnds => m.hang_up(),
     }
-    assert!(
-        orphan.ends_within(BOUND),
-        "brain mcp did not end, held by its stderr"
-    );
+    assert!(orphan.ends(), "brain mcp did not end, held by its stderr");
     drop(held);
 }
 
@@ -1098,26 +1199,24 @@ fn a_store_that_stayed_busy_with_stderr_full_does_not_hold_the_next_record() {
     let held = db(&h);
     next_record_written(&h, || {
         held.execute_batch("BEGIN IMMEDIATE").unwrap();
-        // Past the 5 s the record waits for the store, so it gives up and says so.
-        move || {
-            std::thread::sleep(Duration::from_secs(6));
-            held.execute_batch("COMMIT").unwrap();
-        }
+        move || held.execute_batch("COMMIT").unwrap()
     });
 }
 
 /// Speaks to a server whose stderr is full: one call while `refuse` keeps its record from being
-/// written, then, once what `refuse` gave has let the store be, a call whose record is written.
+/// written, then, once that record has been given up on and what `refuse` gave has let the store
+/// be, a call whose record is written.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn next_record_written<F: FnOnce()>(h: &Home, refuse: impl FnOnce() -> F) {
     let before = crate::calls::calls(h).len();
     let err = FullErr::new(h);
     let (command, _, modelled) =
         Mcp::command(&crate::built(), h, "claude-code", &[], &[], "mcp.err");
-    let (_orphan, mut m) = Orphan::speaking_to(&command, err.stderr(), modelled);
+    let (orphan, mut m) = Orphan::speaking_to(&command, err.stderr(), modelled);
     err.fill();
     let let_be = refuse();
     m.text("room_list", json!({}));
+    assert!(orphan.says(RECORDED, 1), "brain mcp ended");
     let_be();
     m.text("due", json!({"within_days": 7}));
     let listed = written(h, before + 1);
@@ -1134,18 +1233,16 @@ fn next_record_written<F: FnOnce()>(h: &Home, refuse: impl FnOnce() -> F) {
 fn a_server_ends_at_its_bound_while_a_newer_brain_holds_a_call() {
     let h = indexed(&[("a.md", "mailbox\n")]);
     let (mut orphan, mut m, bin, _) =
-        installed(&h, &[("BRAIN_TEST_MCP_CHILD_TIMEOUT_MS", "60000")]);
+        installed(&h, &[("BRAIN_TEST_MCP_CHILD_TIMEOUT_MS", "3600000")]);
     let newer = h.home.path().join("hung");
-    install_stand_in(&bin, &newer, &[("HANG_CALL", "1")]);
+    install_stand_in(&bin, &newer, &[("HOLD_CALL", "1")]);
     m.send_call("room_own", json!({}));
-    let end = Instant::now() + BOUND;
-    while read(&newer, "calls.count") != "1" {
-        assert!(Instant::now() < end, "the call was not handed on");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    wait_for("the call to be handed on", || {
+        read(&newer, "calls.count") == "1"
+    });
     orphan.lose_parent();
-    // About 32 s at the bound, against 60 s held by the call. 46 s is halfway.
-    let ended = orphan.ends_within(Duration::from_secs(46));
+    // About 30 s on. Held by the call, which is never let go, it would not end.
+    let ended = orphan.ends();
     kill(read(&newer, "child.pid").parse().unwrap());
     assert!(ended, "a newer brain's call held the server past its bound");
 }
@@ -1162,11 +1259,16 @@ fn a_stand_in_ends_when_its_app_goes() {
     mcp.args(["mcp", "--door", "claude-desktop", "--hand-over"]);
     let mut orphan = Orphan::start(&mcp);
     let served = child_of(orphan.pid, "brain.exe");
-    std::thread::sleep(SETTLED);
+    // Each has looked at its parent and gone on, or ended.
+    wait_for("the stand-in and the served brain to look", || {
+        [orphan.pid, served]
+            .iter()
+            .all(|pid| orphan.said_by(*pid, LOOKED) >= 2 || !alive(*pid))
+    });
     let both = orphan.alive() && alive(served);
     orphan.lose_parent();
-    let stand_in_ended = orphan.ends_within(BOUND);
-    let end = Instant::now() + BOUND;
+    let stand_in_ended = orphan.ends();
+    let end = Instant::now() + STUCK;
     while alive(served) && Instant::now() < end {
         std::thread::sleep(Duration::from_millis(50));
     }
