@@ -341,8 +341,8 @@ jobs:
             --partition "slice:$((${{ strategy.job-index }} + 1))/${{ strategy.job-total }}"
 
   # The required check. It always runs, because GitHub counts a skipped one as passed, and a shard that
-  # failed, was cancelled or was skipped is no success. rerun-unacquired.sh and
-  # requeue-unacquired.sh know it by its name and its step's.
+  # failed, was cancelled or was skipped is no success. rerun-unacquired.sh, requeue-unacquired.sh and
+  # keep-macs.sh know it by its name and its step's.
   linux:
     name: test (ubuntu-24.04)
     needs: [linux-build, linux-shard]
@@ -400,8 +400,8 @@ jobs:
     steps: *test_steps
 
   # The required check. It always runs, because GitHub counts a skipped one as passed. On a draft it takes
-  # another name, so the required one never reports there. rerun-unacquired.sh and requeue-unacquired.sh
-  # know it by its name and its step's.
+  # another name, so the required one never reports there. rerun-unacquired.sh, requeue-unacquired.sh and
+  # keep-macs.sh know it by its name and its step's.
   mac:
     name: ${{ github.event.pull_request.draft && 'no macOS on a draft' || 'test (macos-15)' }}
     needs: [mac-first, mac-missed, mac-second]

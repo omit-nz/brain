@@ -1832,21 +1832,30 @@ fn finds_the_macos_tests(workflow: &str, file: &str, script: &str) -> Result<(),
     }
     let any_of = |names: &[String]| format!(".name | IN(\"{}\")", names.join("\", \""));
     let wanted = match file {
-        "mac-second-try.sh" => format!("\nnever='[.jobs[] | select({})]\n", any_of(&names[0])),
-        "queue-proved.sh" => format!(
-            "\n[ \"$JOB\" != 'test (macos-15)' ] || JOB='{}'\n",
-            names.concat().join("|")
-        ),
-        _ => format!(
+        "mac-second-try.sh" => vec![format!(
+            "\nnever='[.jobs[] | select({})]\n",
+            any_of(&names[0])
+        )],
+        "queue-proved.sh" => vec![
+            format!(
+                "\n[ \"$JOB\" != 'test (macos-15)' ] || JOB='{}'\n",
+                names.concat().join("|")
+            ),
+            format!(
+                "\n      | select((({}) and .conclusion == \"skipped\") | not)\n",
+                any_of(&names[1])
+            ),
+        ],
+        _ => vec![format!(
             "\nnames='def mac_first: {};\n  def mac_second: {};'\n",
             any_of(&names[0]),
             any_of(&names[1])
-        ),
+        )],
     };
-    if !script.contains(&wanted) {
-        return Err(format!("{file} does not hold {wanted}"));
+    match wanted.iter().find(|held| !script.contains(*held)) {
+        Some(lacking) => Err(format!("{file} does not hold {lacking}")),
+        None => Ok(()),
     }
-    Ok(())
 }
 
 #[test]
@@ -1875,14 +1884,27 @@ fn the_scripts_find_the_macos_tests_by_the_names_github_reports() {
         for (job, from, to) in [
             ("mac-first", "os: [macos-15]", "os: [macos-26]"),
             ("mac-first", "    name: mac-first\n", "    name: first\n"),
+            ("mac-second", "os: [macos-15]", "os: [macos-26]"),
+            ("mac-second", "    name: mac-second\n", "    name: second\n"),
         ] {
+            // It asks about the first test alone.
+            if (file, job) == ("mac-second-try.sh", "mac-second") {
+                continue;
+            }
             let renamed = planted_in(&workflow, job, from, to);
             if finds_the_macos_tests(&renamed, file, &script).is_ok() {
-                missed.push(format!("{file}: {to}"));
+                missed.push(format!("{file}: {job}: {to}"));
             }
         }
         // Either name alone, as when the scripts knew only the bare one.
-        for name in ["mac-first (macos-15)", "\"mac-first\"", "|mac-first|"] {
+        for name in [
+            "mac-first (macos-15)",
+            "\"mac-first\"",
+            "|mac-first|",
+            "mac-second (macos-15)",
+            "\"mac-second\"",
+            "|mac-second'",
+        ] {
             if script.contains(name)
                 && finds_the_macos_tests(&workflow, file, &script.replace(name, "other")).is_ok()
             {
@@ -2005,7 +2027,12 @@ fn reruns_know_the_waiting_checks(workflow: &str, file: &str, script: &str) -> R
             )
         });
     }
-    // A first macOS test that lost its runner is made good by a second that passed, and by nothing else.
+    // A first macOS test that lost its runner is made good by a second that passed in the same attempt, and by
+    // nothing else.
+    wanted.push(
+        r#"[.jobs[] | select(mac_second and .conclusion == "success") | .run_attempt] as $made_good"#
+            .to_string(),
+    );
     wanted.push(
         if keeps_what_differs {
             r#"and ((mac_first | not) or (.runner_name // "") != "" or (.run_attempt | IN($made_good[]) | not)))"#
@@ -2091,6 +2118,19 @@ fn reruns_find_the_waiting_checks_by_their_steps() {
                 if reruns_know_the_waiting_checks(&workflow, file, &planted).is_ok() {
                     missed.push(format!("{file}: {required} {fault}"));
                 }
+            }
+        }
+        let made_good = r#"[.jobs[] | select(mac_second and .conclusion == "success") | .run_attempt] as $made_good"#;
+        for (from, to) in [
+            ("mac_second and", "mac_first and"),
+            ("mac_second and ", ""),
+            (r#"== "success""#, r#"!= "success""#),
+            (r#" and .conclusion == "success""#, ""),
+            ("[.jobs[]", "# [.jobs[]"),
+        ] {
+            let planted = planted(&script, made_good, &planted(made_good, from, to));
+            if reruns_know_the_waiting_checks(&workflow, file, &planted).is_ok() {
+                missed.push(format!("{file}: {from} made {to:?}"));
             }
         }
     }

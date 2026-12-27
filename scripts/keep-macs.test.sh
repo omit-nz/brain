@@ -654,6 +654,49 @@ for lost in "$(mac "$first" completed cancelled '')" "$(mac "$first" completed f
   jobs 1 "$lost" "$(mac other completed cancelled '')"
   check "a run with no red macOS test is rerun: $lost" 0 "" "1" "100" ""
 done
+# ended <name> <label> <conclusion> <runner> [step]: a job of any system that has ended.
+ended() {
+  steps=''
+  [ -z "${5:-}" ] || steps="{\"name\":\"$5\"}"
+  echo "{\"name\":\"$1\",\"status\":\"completed\",\"conclusion\":\"$3\",\"runner_name\":\"$4\",\"labels\":[\"$2\"],\"steps\":[$steps]}"
+}
+# beside <what> <rerun> <job>...: a noted run with those jobs beside a macOS test the cancel here stopped in the line.
+beside() {
+  what=$1 rerun=$2
+  shift 2
+  reset
+  queue 0
+  noted keep-macs-1-1
+  run 1 completed cancelled
+  newest 1
+  jobs 1 "$@" "$(mac "$first" completed cancelled '')"
+  check "$what" 0 "" "$rerun" "100" ""
+}
+beside "a red Linux shard is never tried again" "" "$(ended 'linux-shard (1)' ubuntu-24.04 failure r 'Set up job')"
+beside "a red Windows test is never tried again" "" "$(ended 'test (windows-2025)' windows-2025 failure r 'Set up job')"
+beside "a red lint is never tried again" "" "$(ended 'lint (ubuntu-24.04)' ubuntu-24.04 failure r 'Set up job')"
+beside "a red job on ubuntu-24.04 is never tried again" "" \
+  '{"status":"completed","conclusion":"failure","runner_name":"r","labels":["ubuntu-24.04"]}'
+beside "a job that timed out with no runner's name is red" "" "$(ended 'linux-shard (1)' ubuntu-24.04 timed_out '')"
+beside "a job that failed after a step is red with no runner's name" "" \
+  "$(ended 'linux-shard (1)' ubuntu-24.04 failure '' 'Set up job')"
+beside "a job that failed with no runner and no step lost its runner" 1 "$(ended 'linux-shard (1)' ubuntu-24.04 failure '')"
+# The three that only report run in a cancelled run too, and the cancel turned them red.
+pkg=$(ended pkg ubuntu-24.04 failure r 'Set up job')
+linux=$(ended 'test (ubuntu-24.04)' ubuntu-24.04 failure r 'Every Linux shard passed')
+macos=$(ended 'test (macos-15)' ubuntu-24.04 failure r 'The macOS test passed')
+beside "a run where only the three reports are red is rerun" 1 "$pkg" "$linux" "$macos"
+beside "a red test beside the three reports is never tried again" "" "$pkg" "$linux" "$macos" \
+  "$(ended 'linux-shard (1)' ubuntu-24.04 failure r 'Set up job')"
+# On a branch from before the reports, those names are the tests and the package build.
+beside "an older branch's red Linux tests are never tried again" "" "$(ended 'test (ubuntu-24.04)' ubuntu-24.04 failure r Toolchain)"
+beside "an older branch's red macOS tests are never tried again" "" "$(ended 'test (macos-15)' macos-15 failure r Toolchain)"
+beside "an older branch's red package build is never tried again" "" "$(ended pkg macos-15 failure r 'Set up job')"
+# The steps the reports are known by are those of ci.yml.
+for step in 'Every Linux shard passed' 'The macOS test passed'; do
+  grep -qxF -e "      - name: $step" "$here/../.github/workflows/ci.yml" || { echo "FAIL ci.yml has no step: $step"; failed=1; }
+done
+
 reset
 queue 0
 noted keep-macs-1-1

@@ -10,7 +10,8 @@
 # uploads from the "runs" output. A note is written before its cancel so that none is lost; the price
 # is that a run whose cancel failed, and that a person later cancels, is rerun once. A run with a macOS
 # test that had already ended cancelled on its Mac gets no note: that test hung until GitHub stopped it, and
-# is not tried again. A rerun here counts toward the three attempts rerun-unacquired.sh allows a run.
+# is not tried again. Nor is a run with a red job, on any system. A rerun here counts toward the three
+# attempts rerun-unacquired.sh allows a run.
 set -eu
 
 repo=${GITHUB_REPOSITORY:-omit-nz/brain}
@@ -34,6 +35,16 @@ waits="$names"'([.jobs[] | select(mac_second)] == []
     and all(.status == "completed" or (.status != "in_progress" and (.runner_name // "") == ""))) as $waiting
   | if $waiting and any(.status == "completed" and .conclusion == "cancelled" and (.runner_name // "") != "")
     then "stopped" else $waiting end'
+
+# How many jobs went red: each that timed out, and each that failed and had a runner or ran a step. One that failed
+# with neither lost its runner. The Linux pkg and the checks that wait for the Linux shards and for the macOS test
+# are left out, as unwell in rerun-unacquired.sh leaves them out: they run in a cancelled run too, so the cancel
+# here turns them red. On a branch from before them those names are the tests, which count.
+red='[.jobs[] | select((.name != "pkg" or (.runner_name // "") == "" or .labels != ["ubuntu-24.04"])
+    and (.name != "test (ubuntu-24.04)" or (.runner_name // "") == "" or ([.steps[]?.name] | index("Every Linux shard passed") | not))
+    and (.name != "test (macos-15)" or (.runner_name // "") == "" or ([.steps[]?.name] | index("The macOS test passed") | not)))
+  | select(.conclusion == "timed_out"
+    or (.conclusion == "failure" and ((.runner_name // "") != "" or (.steps // []) != [])))] | length'
 
 keep() {
   runs=''
@@ -83,11 +94,10 @@ look() {
   fi
 }
 
-# again <run> <the attempt that was noted>: non-zero while the note is still needed. A red macOS
-# test is never tried again, and a rerun of the failed jobs would take it along, so its run is left as it is. A
+# again <run> <the attempt that was noted>: non-zero while the note is still needed. A red test is never tried
+# again, on any system, and a rerun of the failed jobs would take it along, so its run is left as it is. A
 # macOS job cancelled on its Mac is no red test: it may be what the cancel here cost, since a run where one had
-# ended so before that cancel got no note. A real failure on
-# another system is rerun with the rest; the first attempt keeps its record.
+# ended so before that cancel got no note.
 again() {
   of=$(look "$1" 'select(.event == "pull_request" and .path == ".github/workflows/ci.yml")
     | "\(if .status != "completed" and .run_attempt > '"$2"' then "again" else .status end) \(.head_sha) \(.head_repository.full_name) \(.head_branch) \(.conclusion)"') || { failed=1; return 1; }
@@ -110,10 +120,8 @@ OF
   open=$(gh api -X GET "repos/$repo/pulls" -f state=open -f head="${from%/*}:$branch" \
     -q "[.[] | select(.head.sha == \"$sha\" and (.draft | not))] | length") || { failed=1; return 1; }
   [ "$open" != 0 ] || return 0
-  red=$(gh api "repos/$repo/actions/runs/$1/jobs?per_page=100" -q '[.jobs[]
-    | select(any(.labels[]; ascii_downcase | startswith("macos")) and (.runner_name // "") != ""
-      and (.conclusion == "failure" or .conclusion == "timed_out"))] | length') || { failed=1; return 1; }
-  [ "$red" = 0 ] || { echo "run $1 has a red macOS test: no rerun"; return 0; }
+  reds=$(gh api "repos/$repo/actions/runs/$1/jobs?per_page=100" -q "$red") || { failed=1; return 1; }
+  [ "$reds" = 0 ] || { echo "run $1 has a red job: no rerun"; return 0; }
   gh run rerun "$1" --failed -R "$repo" || { failed=1; return 1; }
   echo "rerun run $1: the queue is empty"
 }

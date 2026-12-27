@@ -322,6 +322,8 @@ listed "$(ci_run 77 completed failure 3)"
 reruns "two macOS losses in one attempt are one loss, and the third is the last" none
 history 77 1:20 1:21 2:20 2:22 2:24 3:20 3:22 3:24
 reruns "an attempt whose macOS loss was made good spends no rerun" 77
+history 77 1:20 1:24 2:20 2:21 2:1 3:1
+reruns "a macOS loss is not made good by a second try that passed in the next attempt" none
 history 77 1:21 2:20 2:22 2:24 3:20 3:22 3:24
 mv "$work/all.77" "$work/all.77.page2"
 history 77 1:20

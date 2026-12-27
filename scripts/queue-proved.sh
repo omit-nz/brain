@@ -48,7 +48,7 @@ for run in $runs; do
   # shellcheck disable=SC2016
   said=$(gh api "$repo/actions/runs/$run/jobs?filter=all&per_page=100" \
     -q '.total_count == (.jobs | length) and (.jobs as $ran | all($ENV.JOB | split("\n")[]; split("|") as $tries | [$ran[] | select(.name | IN($tries[]))
-      | select((.name == "mac-second" and .conclusion == "skipped") | not)
+      | select(((.name | IN("mac-second (macos-15)", "mac-second")) and .conclusion == "skipped") | not)
       | select(((.conclusion == "cancelled" or .conclusion == "failure") and (.runner_name // "") == ""
         and .steps == []) | not)
       | .conclusion] | length > 0 and all(. == "success")))') || said=''

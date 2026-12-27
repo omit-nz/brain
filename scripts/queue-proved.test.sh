@@ -147,6 +147,8 @@ tries .
 check "the first macOS test never got a runner and the second passed" true
 tries '.[0].runner_name = "r" | .[0].conclusion = "success" | .[1].conclusion = "skipped" | .[1].runner_name = "" | .[1].steps = []'
 check "the first macOS test passed and the second was skipped" true
+jq --arg second "$second" '.jobs[1].name = $second' "$work/jobs.json" >"$work/more" && mv "$work/more" "$work/jobs.json"
+check "the first macOS test passed and the second was skipped under the name of one that started" true
 tries '.[0].runner_name = "r" | .[0].conclusion = "failure" | .[1].conclusion = "skipped"'
 check "the first macOS test failed, beside a check that passed" false
 tries '.[0].runner_name = "r"'
