@@ -395,15 +395,7 @@ fn watch_once(h: &Home, args: &[&str]) -> String {
         .args(&all)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
-    let mut child = c.spawn().unwrap();
-    let start = std::time::Instant::now();
-    while child.try_wait().unwrap().is_none() {
-        if start.elapsed() > std::time::Duration::from_secs(20) {
-            let _ = child.kill();
-            panic!("brain {all:?} printed nothing");
-        }
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
+    let child = c.spawn().unwrap();
     let out = child.wait_with_output().unwrap();
     assert!(
         out.status.success(),
@@ -982,10 +974,11 @@ fn cancel_waits_for_the_daemon_s_lock() {
     let mut c = h.command();
     c.current_dir(h.vault.path())
         .args(["--now", T, "room", "cancel", &id])
-        .stdout(std::process::Stdio::piped());
+        .stdout(std::process::Stdio::piped())
+        .env("BRAIN_TEST_SAY_WAITS", "1")
+        .stderr(std::process::Stdio::piped());
     let mut child = c.spawn().unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(500));
-    assert!(child.try_wait().unwrap().is_none(), "cancel did not wait");
+    crate::until_said(&mut child, "waiting for the lock room-scheduled.lock");
     drop(lock);
     let out = child.wait_with_output().unwrap();
     assert!(out.status.success());

@@ -3,7 +3,6 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use brain_index::sessions::project_name;
 use brain_platform::fs::Lock;
@@ -405,13 +404,14 @@ fn an_import_and_a_follow_never_write_the_ledger_at_once() {
                 .env("BRAIN_HOME", h.home.path())
                 .env_remove("ORT_DYLIB_PATH")
                 .stdout(std::process::Stdio::null())
+                .env("BRAIN_TEST_SAY_WAITS", "1")
+                .stderr(std::process::Stdio::piped())
                 .spawn()
                 .unwrap()
         })
         .collect();
-    std::thread::sleep(Duration::from_millis(700));
     for child in &mut waiting {
-        assert!(child.try_wait().unwrap().is_none(), "ran under a held lock");
+        crate::until_said(child, "waiting for the lock import.lock");
     }
     drop(held);
     for child in &mut waiting {

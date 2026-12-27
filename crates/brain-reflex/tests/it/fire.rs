@@ -618,11 +618,13 @@ fn a_purge_waits_for_a_writer() {
     fire(Point::Prompt, payload, &[], &[SHADOW], &env).unwrap();
     let writer = rusqlite::Connection::open(env.data.join(files::CACHE)).unwrap();
     writer.execute_batch("BEGIN IMMEDIATE").unwrap();
-    let held = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(500));
+    let waited = std::rc::Rc::new(std::cell::Cell::new(false));
+    let came = waited.clone();
+    brain_index::db::on_busy(move || {
         writer.execute_batch("COMMIT").unwrap();
+        came.set(true);
     });
     brain_reflex::purge(&env.data, &["session:s-1".to_string()]).unwrap();
-    held.join().unwrap();
+    assert!(waited.get(), "it did not wait");
     assert_eq!(home.verdicts().rows().unwrap(), []);
 }

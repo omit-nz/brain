@@ -638,15 +638,16 @@ mod tests {
             )
             .unwrap();
         }
-        for room in ["a-room", "b-room"] {
-            std::thread::sleep(std::time::Duration::from_millis(50));
-            write_atomic(
-                data.path(),
-                &crate::room::reader_file(room, "bo", "lock"),
-                b"",
-                Privacy::Private,
-            )
-            .unwrap();
+        for (room, ago) in [("a-room", 20), ("b-room", 10)] {
+            let lock = crate::room::reader_file(room, "bo", "lock");
+            write_atomic(data.path(), &lock, b"", Privacy::Private).unwrap();
+            let lock = std::fs::File::options()
+                .write(true)
+                .open(data.path().join(lock))
+                .unwrap();
+            let made = lock.metadata().unwrap().modified().unwrap();
+            lock.set_modified(made - std::time::Duration::from_secs(ago))
+                .unwrap();
         }
         let rooms: Vec<String> = readers(&vault, data.path(), "bo")
             .unwrap()

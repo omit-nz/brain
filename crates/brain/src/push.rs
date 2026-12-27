@@ -396,9 +396,13 @@ mod tests {
         touch_live(data, "s1", now + HOUR / 2).unwrap();
         assert_eq!(modified(data, "s1"), first);
         // Past the hour it is written again.
-        std::thread::sleep(Duration::from_millis(20));
+        let old = first - HOUR;
+        let mark = fs::File::options()
+            .write(true)
+            .open(data.join(live_file("s1")));
+        mark.unwrap().set_modified(old).unwrap();
         touch_live(data, "s1", now + HOUR * 2).unwrap();
-        assert!(modified(data, "s1") > first);
+        assert!(modified(data, "s1") > old);
         for bad in ["", "../x", "a.b"] {
             assert!(touch_live(data, bad, now).is_err());
         }

@@ -335,7 +335,7 @@ mod tests {
         *matrix.pause.lock().unwrap() = Some((reached, resume));
         let asking = Arc::clone(&matrix);
         let asked = thread::spawn(move || asking.nearest("m", RECIPE, &QV, 5).unwrap());
-        paused.recv_timeout(Duration::from_secs(10)).unwrap();
+        paused.recv().unwrap();
         let readable = matrix.rows.try_read().is_ok();
         go.send(()).unwrap();
         assert_eq!(asked.join().unwrap().map(|near| near.len()), Some(2));

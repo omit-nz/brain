@@ -95,14 +95,6 @@ reason = "The step looks for the socket every half second. Xvfb says when it is 
 [[fix]]
 file = "crates/brain-index/src/matrix.rs"
 count = 1
-event = "the reply on the channel, which `recv` waits for"
-reason = "The number only bounds a hang, and nextest already ends a hung test after 120 s."
-[fix.in]
-a_catch_up_scores_under_a_read_lock = 1
-
-[[fix]]
-file = "crates/brain-index/src/matrix.rs"
-count = 1
 event = "the other thread or connection reaching the point the test needs"
 reason = "The pause guesses how long it takes to get there. A gate, a barrier or SQLite's busy handler says so."
 [fix.in]
@@ -158,14 +150,6 @@ reason = "The code under test keeps a delay or a deadline of its own, and the te
 a_host_that_is_restarting_is_given_one_more_try_before_the_client_goes_local = 1
 
 [[fix]]
-file = "crates/brain-index/tests/it/people_consent.rs"
-count = 1
-event = "the other thread or connection reaching the point the test needs"
-reason = "The pause guesses how long it takes to get there. A gate, a barrier or SQLite's busy handler says so."
-[fix.in]
-a_decline_waits_out_another_writer = 1
-
-[[fix]]
 file = "crates/brain-index/tests/it/records.rs"
 count = 2
 event = "the second caller arriving while the first is still held"
@@ -173,14 +157,6 @@ reason = "A stand-in is slow on purpose so that two calls overlap. A gate the te
 [fix.in]
 handles = 1
 two_connections_racing_one_record_give_one_winner = 1
-
-[[fix]]
-file = "crates/brain-money/tests/it/money.rs"
-count = 2
-event = "the other thread or connection reaching the point the test needs"
-reason = "The pause guesses how long it takes to get there. A gate, a barrier or SQLite's busy handler says so."
-[fix.in]
-while_an_off_waits = 2
 
 [[fix]]
 file = "crates/brain-platform/tests/it/main.rs"
@@ -218,22 +194,12 @@ reason = "A stand-in sleeps so as to hang. One that blocks on its input hangs wi
 a_hung_applescript_is_killed_and_gates = 2
 
 [[fix]]
-file = "crates/brain-reflex/tests/it/carry.rs"
-count = 2
-event = "the flag being set, by a condvar, a barrier or a channel"
-reason = "The thread spins on a flag that another thread of the same test sets."
-[fix.in]
-wait = 1
-a_carry_reads_every_table_at_one_moment = 1
-
-[[fix]]
 file = "crates/brain-reflex/tests/it/fire.rs"
-count = 2
+count = 1
 event = "the other thread or connection reaching the point the test needs"
 reason = "The pause guesses how long it takes to get there. A gate, a barrier or SQLite's busy handler says so."
 [fix.in]
 nothing_is_logged_as_said_while_the_trace_is_still_being_written = 1
-a_purge_waits_for_a_writer = 1
 
 [[fix]]
 file = "crates/brain-sync/tests/it/traits.rs"
@@ -244,28 +210,12 @@ reason = "The hook gives a closer 200 ms to get past the queue's lock. Nothing s
 a_close_that_lands_between_the_check_and_the_wait_still_ends_next = 1
 
 [[fix]]
-file = "crates/brain/src/asks.rs"
-count = 1
-event = "a file time the test sets itself"
-reason = "The pause makes a second write land on a later file time or name. The test can set the time, or pass the clock in."
-[fix.in]
-an_unstamped_reader_calls_its_last_locked_room_home = 1
-
-[[fix]]
 file = "crates/brain/src/daemon.rs"
 count = 1
 event = "the clock reaching the time the code under test reads"
 reason = "The code under test keeps a delay or a deadline of its own, and the test lets the real clock run past it. It needs a clock passed in."
 [fix.in]
 a_report_still_on_its_way_is_waited_for_and_no_longer = 1
-
-[[fix]]
-file = "crates/brain/src/push.rs"
-count = 1
-event = "a file time the test sets itself"
-reason = "The pause makes a second write land on a later file time or name. The test can set the time, or pass the clock in."
-[fix.in]
-touch_live_writes_once_an_hour_in_a_private_folder = 1
 
 [[fix]]
 file = "crates/brain/src/room.rs"
@@ -341,23 +291,6 @@ a_note_put_back_just_after_a_miss_is_not_called_gone = 1
 the_daemon_follows_its_vault_away_and_back = 1
 
 [[fix]]
-file = "crates/brain/tests/it/follow.rs"
-count = 2
-event = "the child saying that it waits for the lock"
-reason = "The pause guesses that a child process has reached a held lock. A test gate in brain, or a line on its stderr, says so."
-[fix.in]
-an_import_and_a_follow_never_write_the_ledger_at_once = 2
-
-[[fix]]
-file = "crates/brain/tests/it/hook.rs"
-count = 2
-event = "a file time the test sets itself"
-reason = "The pause makes a second write land on a later file time or name. The test can set the time, or pass the clock in."
-[fix.in]
-antigravity_hook_points_emit_strict_protojson_handle_omitted_proto3_zeros_and_emit_empty_object_on_unknown_flag = 1
-a_step_writes_the_readers_stamp_at_most_every_thirty_seconds = 1
-
-[[fix]]
 file = "crates/brain/tests/it/mcp.rs"
 count = 3
 event = "the line, file or state brain writes when it gets there"
@@ -383,22 +316,6 @@ event = "the test letting the stand-in go, or ending it"
 reason = "A stand-in sleeps so as to hang. One that blocks on its input hangs with no time in it."
 [fix.in]
 top = 3
-
-[[fix]]
-file = "crates/brain/tests/it/offer.rs"
-count = 1
-event = "the child saying that it waits for the lock"
-reason = "The pause guesses that a child process has reached a held lock. A test gate in brain, or a line on its stderr, says so."
-[fix.in]
-reminders_waits_for_the_setup_lock = 1
-
-[[fix]]
-file = "crates/brain/tests/it/record.rs"
-count = 1
-event = "a file time the test sets itself"
-reason = "The pause makes a second write land on a later file time or name. The test can set the time, or pass the clock in."
-[fix.in]
-a_pass_writes_the_mark_once_and_never_again = 1
 
 [[fix]]
 file = "crates/brain/tests/it/room_watch.rs"
@@ -512,22 +429,6 @@ a_post_a_named_batched_watch_would_not_print_wakes_nothing = 1
 a_post_a_batched_peek_has_given_wakes_nothing_again = 1
 a_due_post_in_one_room_prints_the_held_ones_of_another = 1
 a_post_with_no_frontmatter_is_batched = 3
-
-[[fix]]
-file = "crates/brain/tests/it/scheduled.rs"
-count = 1
-event = "the line, file or state brain writes when it gets there"
-reason = "The loop looks again and again for what another brain process has done. Its output is a pipe the test could block on."
-[fix.in]
-watch_once = 1
-
-[[fix]]
-file = "crates/brain/tests/it/scheduled.rs"
-count = 1
-event = "the child saying that it waits for the lock"
-reason = "The pause guesses that a child process has reached a held lock. A test gate in brain, or a line on its stderr, says so."
-[fix.in]
-cancel_waits_for_the_daemon_s_lock = 1
 
 [[fix]]
 file = "plugins/meet/Tests/MeetCoreTests/FixTests.swift"

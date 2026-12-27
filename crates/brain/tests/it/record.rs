@@ -460,8 +460,11 @@ fn a_pass_with_a_bad_mark_still_indexes_and_says_so() {
 #[test]
 fn a_pass_writes_the_mark_once_and_never_again() {
     let h = marked();
-    let first = fs::metadata(mark_path(&h)).unwrap().modified().unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(20));
+    // Set back, so any write of it would show.
+    let written = fs::metadata(mark_path(&h)).unwrap().modified().unwrap();
+    let first = written - std::time::Duration::from_secs(60);
+    let mark = fs::File::options().write(true).open(mark_path(&h)).unwrap();
+    mark.set_modified(first).unwrap();
     h.put("kept.md", "wombat after\n");
     h.run(&["index"]);
     assert_eq!(

@@ -1133,15 +1133,9 @@ fn a_file_is_read_before_the_write_lock_is_taken() {
     assert!(format!("{refused}").contains("UTF-16"), "{refused:#}");
 }
 
-/// Runs `work` on its own `Money` in another thread while a second connection holds the write
-/// lock with money's off written and not yet committed, then commits. A thread that looks at the
-/// switch inside its own change waits for the commit and sees the off. One that is slow to start
-/// sees it too, so the test can pass on a slow machine where the guard is gone, but never fail
-/// where it holds.
-fn while_an_off_waits<T: Send + 'static>(
-    data: &Path,
-    work: impl FnOnce(Money) -> T + Send + 'static,
-) -> T {
+/// `work` on money whose switch another writer is turning off: it waits for that change to be
+/// committed, and runs on after it.
+fn while_an_off_waits<T>(data: &Path, work: impl FnOnce(Money) -> T) -> T {
     let blocker = Connection::open(data.join(files::BRAIN)).unwrap();
     blocker.execute_batch("BEGIN IMMEDIATE").unwrap();
     blocker
@@ -1150,18 +1144,15 @@ fn while_an_off_waits<T: Send + 'static>(
             [],
         )
         .unwrap();
-    let (started, wait) = std::sync::mpsc::channel();
-    let path = data.to_path_buf();
-    let thread = std::thread::spawn(move || {
-        let money = Money::open(&path).unwrap();
-        started.send(()).unwrap();
-        work(money)
+    let waited = std::rc::Rc::new(std::cell::Cell::new(false));
+    let came = waited.clone();
+    brain_index::db::on_busy(move || {
+        blocker.execute_batch("COMMIT").unwrap();
+        came.set(true);
     });
-    wait.recv_timeout(std::time::Duration::from_secs(30))
-        .unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(300));
-    blocker.execute_batch("COMMIT").unwrap();
-    thread.join().unwrap()
+    let done = work(Money::open(data).unwrap());
+    assert!(waited.get(), "it did not wait for the off");
+    done
 }
 
 /// A yes that waits behind an off is refused: the switch is looked at in the change that

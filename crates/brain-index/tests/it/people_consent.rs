@@ -532,12 +532,14 @@ fn a_decline_waits_out_another_writer() {
     other
         .execute_batch("BEGIN IMMEDIATE; INSERT INTO meta(key, value) VALUES ('held', '1');")
         .unwrap();
-    std::thread::scope(|s| {
-        let writer = s.spawn(|| f.decline("Ana Example", Source::Meet, "room", NOON));
-        std::thread::sleep(Duration::from_millis(200));
+    let waited = std::rc::Rc::new(std::cell::Cell::new(false));
+    let came = waited.clone();
+    brain_index::db::on_busy(move || {
         other.execute_batch("COMMIT").unwrap();
-        writer.join().unwrap();
+        came.set(true);
     });
+    f.decline("Ana Example", Source::Meet, "room", NOON);
+    assert!(waited.get(), "it did not wait");
     assert_eq!(f.count("person_facts"), 1);
 }
 

@@ -1,17 +1,6 @@
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
-
 use brain_index::db::{self, Durability};
 use brain_reflex::{CACHE_VERDICTS_MIGRATIONS, carry};
 use rusqlite::Connection;
-
-static WAITING: AtomicBool = AtomicBool::new(false);
-
-fn wait(_: i32) -> bool {
-    WAITING.store(true, Ordering::SeqCst);
-    std::thread::sleep(Duration::from_millis(10));
-    true
-}
 
 /// A verdict written while the carry runs is not half carried: every table is read as it was at
 /// one moment. The carry is held at its first write, after its first read, by a lock on the
@@ -32,26 +21,25 @@ fn a_carry_reads_every_table_at_one_moment() {
         "INSERT INTO reflex_meta(key, value) VALUES ('k', 'v'); {verdict};"
     ))
     .unwrap();
-    let (new_path, mut new) = made("new.db");
+    // Registered before the rebuild is opened, so its connection says when it has to wait.
+    let new_path = dir.path().join("new.db");
+    drop(made("new.db"));
     let blocker = Connection::open(&new_path).unwrap();
     blocker.execute_batch("BEGIN IMMEDIATE").unwrap();
-    new.busy_handler(Some(wait)).unwrap();
+    let held = std::rc::Rc::new(std::cell::Cell::new(false));
+    let (came, path) = (held.clone(), old_path.clone());
+    db::on_busy(move || {
+        let meanwhile = Connection::open(&path).unwrap();
+        meanwhile.execute_batch(verdict).unwrap();
+        blocker.execute_batch("COMMIT").unwrap();
+        came.set(true);
+    });
+    let (_, new) = made("new.db");
+    carry(&old, &new).unwrap();
+    assert!(held.get(), "it was not held");
 
-    let carried = std::thread::spawn(move || carry(&old, &new));
-    let started = Instant::now();
-    while !WAITING.load(Ordering::SeqCst) {
-        assert!(!carried.is_finished(), "it was not held");
-        assert!(started.elapsed().as_secs() < 30, "it never wrote");
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    Connection::open(&old_path)
+    let ids: Vec<i64> = Connection::open(&new_path)
         .unwrap()
-        .execute_batch(verdict)
-        .unwrap();
-    blocker.execute_batch("COMMIT").unwrap();
-    carried.join().unwrap().unwrap();
-
-    let ids: Vec<i64> = blocker
         .prepare("SELECT id FROM reflex_verdicts ORDER BY id")
         .unwrap()
         .query_map([], |r| r.get(0))

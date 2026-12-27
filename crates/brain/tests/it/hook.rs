@@ -254,8 +254,10 @@ fn antigravity_hook_points_emit_strict_protojson_handle_omitted_proto3_zeros_and
         assert_eq!(fs::metadata(&push).unwrap().permissions().mode() & 0o077, 0);
     }
     // A second step within the hour leaves the mark as it was.
-    let before = fs::metadata(&live).unwrap().modified().unwrap();
-    std::thread::sleep(Duration::from_millis(20));
+    // Set back, within the hour, so any write of it would show.
+    let before = fs::metadata(&live).unwrap().modified().unwrap() - Duration::from_secs(600);
+    let mark = fs::File::options().write(true).open(&live).unwrap();
+    mark.set_modified(before).unwrap();
     for line in [1, 3] {
         said(&h, &["--door", "antigravity", "prompt"], &captured(line));
     }
@@ -697,8 +699,10 @@ fn a_step_writes_the_readers_stamp_at_most_every_thirty_seconds() {
     };
     let modified = |p: &std::path::Path| fs::metadata(p).unwrap().modified().unwrap();
     said(&h, &["--door", "antigravity", "prompt"], &step("conv-a", 1));
-    let first = modified(&stamp());
-    std::thread::sleep(Duration::from_millis(30));
+    // Set back, within the thirty seconds, so any write of it would show.
+    let first = modified(&stamp()) - Duration::from_secs(10);
+    let mark = fs::File::options().write(true).open(stamp()).unwrap();
+    mark.set_modified(first).unwrap();
     said(&h, &["--door", "antigravity", "prompt"], &step("conv-a", 2));
     assert_eq!(modified(&stamp()), first);
     let old = first - Duration::from_secs(60);

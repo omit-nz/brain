@@ -59,10 +59,11 @@ fn reminders_waits_for_the_setup_lock() {
         .command()
         .args(["setup", "reminders", "off"])
         .stdout(std::process::Stdio::null())
+        .env("BRAIN_TEST_SAY_WAITS", "1")
+        .stderr(std::process::Stdio::piped())
         .spawn()
         .unwrap();
-    std::thread::sleep(std::time::Duration::from_secs(1));
-    assert!(child.try_wait().unwrap().is_none(), "it did not wait");
+    crate::until_said(&mut child, "waiting for the lock setup.lock");
     drop(held);
     assert!(child.wait().unwrap().success());
 }
