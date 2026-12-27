@@ -205,6 +205,10 @@ reruns "a lost job spends a rerun however it is concluded" none
 history 77 1:1 2:1 3:1 4:1 5:1 6:1
 listed "$(ci_run 77 completed failure 6 main o/r push)"
 reruns "a push run on main has no limit of two" 77
+listed "$(ci_run 77 completed failure 49 main o/r push)"
+reruns "a push run on main one short of the last rerun GitHub allows" 77
+listed "$(ci_run 77 completed failure 50 main o/r push)"
+reruns "a push run on main with one rerun left, which is a person's" none
 listed "$(ci_run 77 completed failure 6 main o/r push 86000)"
 reruns "a push run on main late in its day" 77
 listed "$(ci_run 77 completed failure 6 main o/r push 90000)"

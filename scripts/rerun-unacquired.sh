@@ -6,7 +6,8 @@
 # (an attempt where any job ended another way is not counted), only of its branch's newest run, only
 # while its pull request is open, and only of a run made in the last day. A push run on main has no such
 # limit of two: nobody is there to run it again, and main stays red with no fault in the code. It ends
-# with the day, or with the next push.
+# with the day, with the next push, or one short of the 50 reruns GitHub allows a run, whole or in part: a
+# runner is given up after 15 minutes, so a day has room for more. The last one is left to a person.
 # Every finished ci or release run asks again. The token has 1,000 calls an hour, shared with
 # release.yml, so a held Mac ends the ask before anything else is read.
 set -eu
@@ -122,6 +123,8 @@ while read -r run attempt event branch from _; do
   unacquired "$run" || lost=$?
   [ "$lost" != 2 ] || { echo "run $run cannot be read"; failed=1; }
   [ "$lost" = 0 ] || continue
+  # Attempt 50 has had 49 reruns, whoever asked for them.
+  [ "$attempt" -lt 50 ] || { echo "run $run has one of GitHub's 50 reruns left: it is a person's"; continue; }
   if [ "$attempt" -ge 3 ] && [ "$event $from $branch" != "push $GITHUB_REPOSITORY main" ]; then
     may=0
     may_rerun "$run" || may=$?
