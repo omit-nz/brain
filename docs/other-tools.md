@@ -1,6 +1,6 @@
-# Codex and ChatGPT
+# Codex, ChatGPT and other apps
 
-Use your brain from OpenAI's tools as well as from Claude. Your notes stay where they are: connecting a tool moves nothing.
+Use your brain from other AI tools as well as from Claude. Your notes stay where they are: connecting a tool moves nothing.
 
 `brain connect codex` and the approval free search need brain 0.9.0 or later.
 
@@ -84,3 +84,99 @@ Each tried once, in a new chat that did not name brain: a question was answered 
 - **Who can reach it.** Codex: whoever is logged in to the computer. ChatGPT: brain asks for no sign in of its own, so whoever can use the tunnel or the plugin can do whatever brain's tools do: read all of the above, and change it, for example save or correct a note, post to a room, add or remove a client, move hours, stop sharing or turn background updating on. If ChatGPT asks for approval, it asks whoever is using it, not you. Leaving the plugin unpublished may not be enough, since the tunnel belongs to the organization and workspace. Use this only where you are the one person with Tunnels Use and the right to add a custom server, and keep the key private.
 - **When it works.** While the computer is awake and `tunnel-client` is running. Closing its window or logging out stops it; brain does not start it for you.
 - **What OpenAI does with an answer.** Its pages do not say, for a custom server, whether answers are kept or trained on beyond your training data preferences.
+
+## Other apps
+
+An app that can run a local MCP server can use brain today. First [install brain](install.md#install) and run `brain setup`.
+
+**Read this before you connect one.** This opens your whole brain to the app: every note, private notes and client notes too, and the app can change it. What brain returns goes to whoever runs the app's model.
+
+Every app is given the same command: the installed brain with the arguments `mcp --door other`. Where an app reads a settings file, write the path out in full, because `~` and `$HOME` are not expanded there. This prints it:
+
+```bash
+echo "$HOME/.local/bin/brain"
+```
+
+In the examples below, put that path where they say `FULL_PATH`.
+
+### What was tried
+
+brain 0.14.0 on Linux (x86_64), with made up notes, on 28 December 2026. None of these was tried on a Mac or on Windows. "Called brain" means the app ran brain's search and got the note back, driven by a stand-in model that always asks for the search. It shows that the connection works, not that a real model will choose to search.
+
+| App | Steps | What was seen | Still to try |
+| --- | --- | --- | --- |
+| Gemini CLI 0.74.1 | 2 | connected | a real model |
+| Antigravity CLI 1.6.4 | 1 | the server is saved and listed as enabled | a connection and a conversation |
+| Cursor CLI 2026.12.23 | 2 | connected, tools listed | a real model, the editor |
+| opencode 1.19.6 | 1 | called brain | a real model |
+| goose 1.64.0 | 1 | called brain | a real model |
+| Cline CLI 3.0.77 | 1 | called brain | a real model, the editor extension |
+| Continue CLI 1.5.47 | 1 | called brain | a real model, the editor extension |
+
+### Gemini CLI
+
+```bash
+gemini mcp add -s user brain "$HOME/.local/bin/brain" mcp --door other
+```
+
+Gemini CLI keeps the server off in a folder you have not trusted: `gemini mcp list` then says `Disabled`. Run `gemini` in the folder and trust it.
+
+### Antigravity
+
+```bash
+agy mcp add brain "$HOME/.local/bin/brain" mcp --door other
+```
+
+### Cursor
+
+In `~/.cursor/mcp.json`:
+
+```json
+{"mcpServers": {"brain": {"command": "FULL_PATH", "args": ["mcp", "--door", "other"]}}}
+```
+
+With the command line tool, then run `cursor-agent mcp enable brain`.
+
+### opencode
+
+In `~/.config/opencode/opencode.json`:
+
+```json
+{"mcp": {"brain": {"type": "local", "command": ["FULL_PATH", "mcp", "--door", "other"], "enabled": true}}}
+```
+
+### goose
+
+In `~/.config/goose/config.yaml`:
+
+```yaml
+extensions:
+  brain:
+    type: stdio
+    name: brain
+    enabled: true
+    cmd: FULL_PATH
+    args: [mcp, --door, other]
+    timeout: 300
+```
+
+### Cline
+
+```bash
+cline mcp add brain --yes -- "$HOME/.local/bin/brain" mcp --door other
+```
+
+### Continue
+
+In `~/.continue/config.yaml`:
+
+```yaml
+mcpServers:
+  - name: brain
+    command: FULL_PATH
+    args: [mcp, --door, other]
+```
+
+If a settings file already has other entries, add brain beside them and leave the rest.
+
+These apps get brain's tools and nothing else: no hooks and no instructions. To have one search brain without being asked, try the block from [the ChatGPT steps](#chatgpt), step 5, in its rules or custom instructions. That block has not been tried in these apps.

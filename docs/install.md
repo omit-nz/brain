@@ -66,6 +66,11 @@ Install and set up brain first (above), then pick your app; from the next releas
 - **It worked when:** a new chat answers a question from your notes.
 - **Undo:** stop `tunnel-client`, then remove the plugin and custom instructions in ChatGPT, delete the tunnel and key at OpenAI, and delete the saved key file.
 
+### Other apps
+
+- **You need:** an app that can run a local MCP server, such as Gemini CLI, Cursor, opencode or goose. This opens your whole brain to it.
+- **Do this:** follow [its settings](other-tools.md#other-apps).
+
 ### Antigravity (next release)
 
 - **You need:** Antigravity with its `agy` command, and the next brain release.
