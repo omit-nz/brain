@@ -32,20 +32,24 @@ trap 'rm -rf "$work"' EXIT
 gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern "$bundle" --pattern SHA256SUMS \
   --dir "$work"
 [ -f "$work/SHA256SUMS" ] || die "$tag has no SHA256SUMS"
+[ -f "$work/$bundle" ] || die "$bundle was not downloaded"
 
 if command -v sha256sum >/dev/null; then hash=(sha256sum); else hash=(shasum -a 256); fi
 sum=$("${hash[@]}" "$work/$bundle" | cut -d' ' -f1)
 listed=$(awk -v n="$bundle" '$2 == n { print $1 }' "$work/SHA256SUMS")
 digest=$(jq -r .digest <<<"$asset")
-inside=$(unzip -p "$work/$bundle" manifest.json | jq -r .version)
-[[ $listed = "$sum" && $digest = "sha256:$sum" && $inside = "$version" ]] ||
-  die "$bundle disagrees: file $sum, SHA256SUMS $listed, GitHub $digest, manifest $inside"
+[[ $listed = "$sum" && $digest = "sha256:$sum" ]] ||
+  die "$bundle disagrees: file $sum, SHA256SUMS $listed, GitHub $digest"
 gh attestation verify "$work/$bundle" --repo "$GITHUB_REPOSITORY" \
   --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" --source-ref "refs/tags/$tag" \
   --source-digest "$commit" ||
   die "$bundle is not attested as built by the release of $tag"
+# Opened only now: this job may sign in to the registry, so it parses no file it has not proved.
+inside=$(unzip -p "$work/$bundle" manifest.json | jq -r .version) || die "$bundle has no manifest"
+[ "$inside" = "$version" ] || die "$bundle disagrees: its manifest says $inside"
 
-url=$(jq -er .browser_download_url <<<"$asset") || die "$bundle has no download link"
+url=$(jq -er '.browser_download_url | select(type == "string" and startswith("https://"))' \
+  <<<"$asset") || die "$bundle has no download link"
 jq --arg v "$version" --arg url "$url" --arg sum "$sum" '
   .version = $v
   | .packages = [{ registryType: "mcpb", identifier: $url, fileSha256: $sum,

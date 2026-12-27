@@ -137,6 +137,24 @@ for answer in '' '{}' 'not json' '{"workflow_runs":[]}'; do
 done
 
 release
+echo 'not a zip' >"$FIXTURES/assets/brain-1.2.3.mcpb"
+sum=$(sha "$FIXTURES/assets/brain-1.2.3.mcpb")
+echo "$sum  brain-1.2.3.mcpb" >"$FIXTURES/assets/SHA256SUMS"
+edit ".assets[0].digest = \"sha256:$sum\""
+touch "$FIXTURES/unattested"
+refuses "an unattested bundle is never opened" v1.2.3 "not attested"
+
+for link in '' 'http://example.invalid/brain.mcpb'; do
+  release
+  edit ".assets[0].browser_download_url = \"$link\""
+  refuses "a download link of '$link'" v1.2.3 "no download link"
+done
+
+release
+rm "$FIXTURES/assets/brain-1.2.3.mcpb"
+refuses "a download that left the bundle out" v1.2.3 "was not downloaded"
+
+release
 edit '.assets = []'
 refuses "a release with no bundle" v1.2.3 "no brain-1.2.3.mcpb"
 

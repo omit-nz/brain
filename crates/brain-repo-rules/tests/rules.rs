@@ -1483,24 +1483,35 @@ fn publishes_from_release_or_main(workflow: &str) -> Result<(), String> {
         return Err("every job may ask for a token".into());
     }
     let guard = "github.event_name == 'release' || github.ref == 'refs/heads/main'";
+    let mut publishing = 0;
     for (name, job) in docs[0]["jobs"].as_hash().ok_or("no jobs")? {
         if !may_ask(&job["permissions"]) {
             continue;
         }
+        publishing += 1;
         if job["if"].as_str() != Some(guard) {
             return Err(format!("{name:?} publishes without the guard"));
         }
         if job["permissions"].as_str() == Some("write-all") {
             return Err(format!("{name:?} may write everything"));
         }
-        let checks = |step: &Yaml| {
-            step["run"]
-                .as_str()
-                .is_some_and(|run| run.contains("scripts/registry-entry.sh"))
+        let runs = |step: &Yaml, what: &str| step["run"].as_str().is_some_and(|r| r.contains(what));
+        let steps = job["steps"].as_vec().map_or(&[][..], Vec::as_slice);
+        let publishes = |step: &Yaml| {
+            runs(step, "mcp-publisher publish") || runs(step, "mcp-publisher\" publish")
         };
-        if !job["steps"].as_vec().is_some_and(|s| s.iter().any(checks)) {
+        // The check must be able to stop the publish: before it, never skipped, never forgiven.
+        let checked = steps.iter().take_while(|s| !publishes(s)).any(|s| {
+            runs(s, "scripts/registry-entry.sh")
+                && s["if"].is_badvalue()
+                && s["continue-on-error"].is_badvalue()
+        });
+        if !checked {
             return Err(format!("{name:?} publishes an unchecked entry"));
         }
+    }
+    if publishing == 0 {
+        return Err("no job publishes".into());
     }
     Ok(())
 }
@@ -1517,6 +1528,19 @@ fn the_registry_publishes_only_from_a_release_or_main() {
             "  pull_request:\n  workflow_dispatch:\n",
         ),
         ("scripts/registry-entry.sh", "scripts/other.sh"),
+        ("      id-token: write\n", ""),
+        (
+            "        run: bash scripts/registry-entry.sh",
+            "        if: false\n        run: bash scripts/registry-entry.sh",
+        ),
+        (
+            "        run: bash scripts/registry-entry.sh",
+            "        continue-on-error: true\n        run: bash scripts/registry-entry.sh",
+        ),
+        (
+            "        run: bash scripts/registry-entry.sh",
+            "        run: mcp-publisher publish early.json\n      - run: bash scripts/registry-entry.sh",
+        ),
         (
             "    permissions:\n      contents: read\n      actions: read\n      attestations: read\n      id-token: write\n",
             "    permissions: write-all\n",
