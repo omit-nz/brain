@@ -569,6 +569,8 @@ pub(crate) fn hear(
     let deaf = cfg!(debug_assertions) && std::env::var_os("BRAIN_TEST_DEAF_WATCH").is_some();
     let named_reread = test_ms("BRAIN_TEST_REREAD_MS");
     let reread = named_reread.unwrap_or(REREAD);
+    // A test reads where each pass ends, in order with the lines it printed.
+    let marks = cfg!(debug_assertions) && std::env::var_os("BRAIN_TEST_PASS_MARKS").is_some();
     // A test makes each event cost this long, as a busy host does.
     let event_cost = test_ms("BRAIN_TEST_EVENT_MS");
     let denied = |e: &anyhow::Error| {
@@ -861,6 +863,9 @@ pub(crate) fn hear(
                 still_unsettled.insert(f.room.to_ascii_lowercase());
             }
         }
+        if marks {
+            mark_pass(out, &scanned_rooms);
+        }
         // With nothing to follow, or a follow passed over before its read, there was no last read
         // to say it after.
         if !said_ready {
@@ -971,6 +976,12 @@ pub(crate) fn hear(
             return Ok(());
         }
     }
+}
+
+/// Says on `out` which rooms a pass read, for a test that waits for a pass.
+pub(crate) fn mark_pass(out: &mut impl Write, rooms: &BTreeSet<String>) {
+    let rooms: Vec<&str> = rooms.iter().map(String::as_str).collect();
+    let _ = writeln!(out, "pass read {}", rooms.join(",")).and_then(|()| out.flush());
 }
 
 /// Hands `each` the events already queued, at most `limit`, so a flood that never ends cannot hold

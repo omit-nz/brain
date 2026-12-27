@@ -5,7 +5,7 @@ use std::fs;
 use std::io::{BufRead, BufReader};
 use std::process::{Child, Stdio};
 use std::sync::mpsc::Receiver;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use brain_platform::clock::{Clock, SystemClock};
 use serde_json::json;
@@ -14,10 +14,20 @@ use sha2::{Digest, Sha256};
 use super::Home;
 
 const T: &str = "2026-11-26T08:00:00Z";
-/// What a loaded CI runner may take to wake a listener.
-const BOUND: Duration = Duration::from_secs(20);
-/// How long a test waits to be sure a line is not coming.
-const QUIET: Duration = Duration::from_secs(2);
+/// What a listener writes where a pass ends, before the rooms that pass read.
+const MARK: &str = "pass read ";
+/// A listener that marks its passes.
+const MARKED: [(&str, &str); 1] = [("BRAIN_TEST_PASS_MARKS", "1")];
+/// Marked, and passing on a short clock, so a test can wait for passes where no post wakes one.
+const OFTEN: [(&str, &str); 2] = [
+    ("BRAIN_TEST_PASS_MARKS", "1"),
+    ("BRAIN_TEST_REREAD_MS", "200"),
+];
+/// Marked, with no timed pass while a test runs: only an event or a timer of its own wakes one.
+const UNPROMPTED: [(&str, &str); 2] = [
+    ("BRAIN_TEST_PASS_MARKS", "1"),
+    ("BRAIN_TEST_REREAD_MS", "600000"),
+];
 
 fn home() -> Home {
     let h = Home::new();
@@ -120,8 +130,38 @@ impl Listener {
         Listener { child, lines, said }
     }
 
-    pub(crate) fn next(&self, within: Duration) -> Option<String> {
-        self.lines.recv_timeout(within).ok()
+    /// The next thing printed. A listener that never prints it is ended by the test runner.
+    fn printed(&self) -> String {
+        self.lines.recv().expect("the listener ended")
+    }
+
+    /// The next post's line.
+    fn line(&self) -> String {
+        loop {
+            let line = self.printed();
+            if !line.starts_with(MARK) {
+                return line;
+            }
+        }
+    }
+
+    /// The rooms the next pass read, when it printed no line.
+    fn pass(&self) -> String {
+        let line = self.printed();
+        let rooms = line.strip_prefix(MARK);
+        rooms
+            .unwrap_or_else(|| panic!("a line came: {line}"))
+            .to_string()
+    }
+
+    /// Waits for two more passes to end with no line. The second began after this call, so it had
+    /// whatever was there before it.
+    fn quiet(&self) {
+        for line in self.lines.try_iter() {
+            assert!(line.starts_with(MARK), "a line came: {line}");
+        }
+        self.pass();
+        self.pass();
     }
 }
 
@@ -137,13 +177,13 @@ fn a_post_in_a_followed_room_reaches_the_listener() {
     let h = home();
     follow(&h, "s1", "squads", "lane");
     hold(&h, "squads", "lane", "s1");
-    let l = Listener::start(&h, Some("s1"), &[]);
+    let l = Listener::start(&h, Some("s1"), &OFTEN);
     post_in(&h, "squads", "manager", "first line\nsecond line");
-    let line = l.next(BOUND).expect("the post reached the listener");
+    let line = l.line();
     assert!(line.starts_with("<post "), "{line}");
     assert!(line.contains("first line&#10;second line"), "{line}");
     post_in(&h, "board", "manager", "not followed");
-    assert_eq!(l.next(QUIET), None);
+    l.quiet();
 }
 
 /// As `follow`, for rooms whose posts are batched.
@@ -156,9 +196,6 @@ fn follow_batched(h: &Home, session: &str, rooms: &[&str], reader: &str) {
         hold(h, room, reader, session);
     }
 }
-
-/// How long a test waits to be sure a batch holds.
-const HELD: Duration = Duration::from_secs(4);
 
 /// A post made now, or `back` seconds ago, so a batch still has time to run.
 fn post_aged(h: &Home, room: &str, back: i64, args: &[&str]) {
@@ -173,26 +210,24 @@ fn post_aged(h: &Home, room: &str, back: i64, args: &[&str]) {
 fn a_listener_holds_a_status_post_until_one_is_due() {
     let h = home();
     follow_batched(&h, "s1", &["squads"], "lane");
-    let l = Listener::start(&h, Some("s1"), &[]);
+    let l = Listener::start(&h, Some("s1"), &OFTEN);
     post_aged(&h, "squads", 0, &["For lane: green", "--kind", "status"]);
-    assert_eq!(l.next(HELD), None);
+    l.quiet();
     post_aged(&h, "squads", 0, &["For lane: broken", "--kind", "red"]);
-    assert!(l.next(BOUND).expect("the held post").contains("green"));
-    assert!(l.next(BOUND).expect("the due post").contains("broken"));
+    assert!(l.line().contains("green"));
+    assert!(l.line().contains("broken"));
 }
 
 #[test]
 fn a_listener_counts_the_batch_in_minutes() {
     let h = home();
     follow_batched(&h, "s1", &["squads"], "lane");
-    let l = Listener::start(&h, Some("s1"), &[("BRAIN_TEST_REREAD_MS", "600000")]);
+    let l = Listener::start(&h, Some("s1"), &UNPROMPTED);
+    l.pass();
     post_aged(&h, "squads", 45, &["For lane: a question"]);
-    assert_eq!(l.next(HELD), None);
-    assert!(
-        l.next(BOUND)
-            .expect("due a minute after it was made")
-            .contains("a question")
-    );
+    l.pass();
+    // Due a minute after it was made.
+    assert!(l.line().contains("a question"));
 }
 
 #[test]
@@ -204,7 +239,7 @@ fn a_batch_longer_than_the_flag_allows_is_held_for_an_hour_at_most() {
     hold(&h, "squads", "lane", "s1");
     let l = Listener::start(&h, Some("s1"), &[]);
     post_aged(&h, "squads", 61 * 60, &["For lane: a question"]);
-    assert!(l.next(BOUND).expect("past the hour").contains("a question"));
+    assert!(l.line().contains("a question"));
 }
 
 #[test]
@@ -212,11 +247,11 @@ fn a_lost_batched_follow_opens_no_gate() {
     let h = home();
     follow_batched(&h, "s1", &["squads", "board"], "lane");
     hold(&h, "squads", "lane", "s2");
-    let l = Listener::start(&h, Some("s1"), &[("BRAIN_TEST_REREAD_MS", "500")]);
+    let l = Listener::start(&h, Some("s1"), &OFTEN);
     post_aged(&h, "board", 0, &["For lane: green", "--kind", "status"]);
     // It names nobody, so brain copies it to no room this session still holds.
     post_aged(&h, "squads", 0, &["broken", "--kind", "red"]);
-    assert_eq!(l.next(HELD), None);
+    l.quiet();
 }
 
 #[test]
@@ -226,19 +261,19 @@ fn a_follow_written_before_the_listener_starts_is_heard() {
     hold(&h, "squads", "lane", "s1");
     post_in(&h, "squads", "manager", "waiting already");
     let l = Listener::start(&h, Some("s1"), &[]);
-    assert!(l.next(BOUND).unwrap().contains("waiting already"));
+    assert!(l.line().contains("waiting already"));
 }
 
 #[test]
 fn a_follow_added_while_listening_is_heard() {
     let h = home();
-    let l = Listener::start(&h, Some("s1"), &[]);
+    let l = Listener::start(&h, Some("s1"), &MARKED);
     hold(&h, "squads", "lane", "s1");
     follow(&h, "s1", "squads", "lane");
-    // The follow is read on its file's event; a post made once it has had time to land is heard.
-    std::thread::sleep(Duration::from_millis(500));
+    // Posted once a pass has read the room, so the follow has landed.
+    while l.pass() != "squads" {}
     post_in(&h, "squads", "manager", "after the join");
-    let line = l.next(BOUND).expect("the new follow was heard");
+    let line = l.line();
     assert!(line.contains("after the join"), "{line}");
 }
 
@@ -247,12 +282,12 @@ fn a_room_held_by_another_session_is_skipped() {
     let h = home();
     follow(&h, "s1", "squads", "lane");
     hold(&h, "squads", "lane", "other");
-    let l = Listener::start(&h, Some("s1"), &[]);
+    let l = Listener::start(&h, Some("s1"), &OFTEN);
     post_in(&h, "squads", "manager", "for the other");
-    assert_eq!(l.next(QUIET), None);
+    l.quiet();
     hold(&h, "squads", "lane", "s1");
     post_in(&h, "squads", "manager", "for me again");
-    let line = l.next(BOUND).expect("a join of its own took the room back");
+    let line = l.line();
     assert!(
         line.contains("for the other") || line.contains("for me again"),
         "{line}"
@@ -264,7 +299,7 @@ fn a_room_watch_started_later_takes_the_room() {
     let h = home();
     follow(&h, "s1", "squads", "lane");
     hold(&h, "squads", "lane", "s1");
-    let l = Listener::start(&h, Some("s1"), &[]);
+    let l = Listener::start(&h, Some("s1"), &OFTEN);
     let mut watch = h
         .command()
         .args(["room", "watch", "--room", "squads", "--as", "lane"])
@@ -281,7 +316,7 @@ fn a_room_watch_started_later_takes_the_room() {
     let mut got = String::new();
     out.read_line(&mut got).unwrap();
     assert!(got.contains("to the newest"), "{got}");
-    assert_eq!(l.next(QUIET), None);
+    l.quiet();
     let _ = watch.kill();
     let _ = watch.wait();
 }
@@ -291,16 +326,15 @@ fn own_posts_are_not_pushed() {
     let h = home();
     follow(&h, "s1", "squads", "lane");
     hold(&h, "squads", "lane", "s1");
-    let l = Listener::start(&h, Some("s1"), &[]);
+    let l = Listener::start(&h, Some("s1"), &OFTEN);
     post_from(&h, "s1", "squads", "lane", "my own");
     // The listener prints a read's posts before it marks them, and reads one batch at a time:
     // once a later batch is printed, the batch that held the reader's own post is marked.
-    for after in ["one", "two"] {
+    for after in ["one", "two", "three"] {
         post_in(&h, "squads", "manager", after);
-        let line = l.next(BOUND).expect("the later post reached the listener");
+        let line = l.line();
         assert!(line.contains(&format!(">{after}</post>")), "{line}");
     }
-    assert_eq!(l.next(QUIET), None);
     let new = h.run(&["room", "new", "--as", "lane"]);
     assert!(!new.contains("my own"), "{new}");
 }
@@ -316,7 +350,7 @@ fn an_unknown_follow_kind_is_skipped() {
     hold(&h, "squads", "lane", "s1");
     let l = Listener::start(&h, Some("s1"), &[]);
     post_in(&h, "squads", "manager", "still heard");
-    assert!(l.next(BOUND).unwrap().contains("still heard"));
+    assert!(l.line().contains("still heard"));
 }
 
 #[test]
@@ -326,11 +360,11 @@ fn a_follows_file_that_does_not_parse_is_heard_once_fixed() {
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join("s1.json"), r#"[{"kind":"room""#).unwrap();
     hold(&h, "squads", "lane", "s1");
-    let l = Listener::start(&h, Some("s1"), &[]);
+    let l = Listener::start(&h, Some("s1"), &OFTEN);
     post_in(&h, "squads", "manager", "too early");
-    assert_eq!(l.next(QUIET), None);
+    l.quiet();
     follow(&h, "s1", "squads", "lane");
-    let line = l.next(BOUND).expect("the fixed file was read");
+    let line = l.line();
     assert!(line.contains("too early"), "{line}");
 }
 
@@ -347,12 +381,12 @@ fn two_follows_under_two_names_each_keep_their_own_rules() {
     );
     hold(&h, "front-desk", "office manager", "s1");
     hold(&h, "squads", "om", "s1");
-    let l = Listener::start(&h, Some("s1"), &[]);
+    let l = Listener::start(&h, Some("s1"), &OFTEN);
     post_from(&h, "s1", "squads", "om", "own in squads");
     post_in(&h, "front-desk", "om", "to the manager");
-    let line = l.next(BOUND).expect("the front-desk post");
+    let line = l.line();
     assert!(line.contains("to the manager"), "{line}");
-    assert_eq!(l.next(QUIET), None);
+    l.quiet();
 }
 
 #[test]
@@ -362,7 +396,7 @@ fn a_followed_room_made_after_the_listener_starts_is_heard() {
     hold(&h, "fresh", "lane", "s1");
     let l = Listener::start(&h, Some("s1"), &[]);
     post_in(&h, "fresh", "manager", "first ever");
-    assert!(l.next(BOUND).unwrap().contains("first ever"));
+    assert!(l.line().contains("first ever"));
 }
 
 #[test]
@@ -371,19 +405,14 @@ fn a_quiet_followed_room_still_counts_as_read() {
     post_in(&h, "squads", "manager", "make the room");
     follow(&h, "s1", "squads", "lane");
     hold(&h, "squads", "lane", "s1");
-    let l = Listener::start(&h, Some("s1"), &[("BRAIN_TEST_REREAD_MS", "1500")]);
-    assert!(l.next(BOUND).is_some());
+    let l = Listener::start(&h, Some("s1"), &OFTEN);
+    l.line();
     let read = watch_mark(&h, "squads", "lane").with_extension("read");
-    // None while the file cannot be read, which sorts below every time and so is waited out.
-    let stamp = || fs::metadata(&read).and_then(|m| m.modified()).ok();
-    let heard = stamp();
-    assert!(heard.is_some(), "no read stamp");
-    // Read again on the re-read, with nothing new to show: waited for, since a loaded runner takes
-    // longer than the interval.
-    let until = Instant::now() + BOUND;
-    while stamp() <= heard {
-        assert!(Instant::now() < until, "the quiet room was not read again");
-        std::thread::sleep(Duration::from_millis(50));
+    let old = age_file(&read);
+    // Read again on a re-read, with nothing new to show. None while the file cannot be read, which
+    // sorts below every time and so is waited out.
+    while fs::metadata(&read).and_then(|m| m.modified()).ok() <= Some(old) {
+        l.pass();
     }
 }
 
@@ -414,13 +443,12 @@ fn no_session_id_prints_nothing() {
     let h = home();
     follow(&h, "s1", "squads", "lane");
     hold(&h, "squads", "lane", "s1");
-    let l = Listener::start(&h, None, &[]);
+    let l = Listener::start(&h, None, &OFTEN);
     post_in(&h, "squads", "manager", "nobody listens");
-    assert_eq!(l.next(QUIET), None);
+    l.quiet();
     let (mut child, out) = unread(&h, None);
     drop(out);
-    let ended = ends_within(&mut child, BOUND);
-    assert!(ended.expect("it kept running").success());
+    assert!(child.wait().unwrap().success());
 }
 
 #[cfg(unix)]
@@ -430,10 +458,10 @@ fn a_second_listener_for_one_session_prints_nothing() {
     follow(&h, "s1", "squads", "lane");
     hold(&h, "squads", "lane", "s1");
     let first = Listener::start(&h, Some("s1"), &[]);
-    let second = Listener::start(&h, Some("s1"), &[]);
+    let second = Listener::start(&h, Some("s1"), &OFTEN);
     post_in(&h, "squads", "manager", "once only");
-    assert!(first.next(BOUND).unwrap().contains("once only"));
-    assert_eq!(second.next(QUIET), None);
+    assert!(first.line().contains("once only"));
+    second.quiet();
 }
 
 #[cfg(unix)]
@@ -443,22 +471,8 @@ fn a_closed_reader_ends_the_listener_and_keeps_its_follows() {
     follow(&h, "s1", "squads", "lane");
     let (mut child, out) = unread(&h, Some("s1"));
     drop(out);
-    let ended = ends_within(&mut child, BOUND);
-    assert!(ended.expect("it kept listening").success());
+    assert!(child.wait().unwrap().success());
     assert!(data(&h).join("push/s1.json").exists());
-}
-
-#[cfg(unix)]
-fn ends_within(child: &mut Child, within: Duration) -> Option<std::process::ExitStatus> {
-    let end = Instant::now() + within;
-    while Instant::now() < end {
-        if let Some(s) = child.try_wait().unwrap() {
-            return Some(s);
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    let _ = child.kill();
-    None
 }
 
 /// `brain mcp --as lane` in session `id`, as Claude Code starts it.
@@ -481,7 +495,7 @@ fn room_join_with_a_live_listener_pushes() {
     assert!(text.ends_with(JOINED), "{text}");
     assert!(!text.contains("room watch"), "{text}");
     post_in(&h, "squads", "manager", "pushed");
-    assert!(l.next(BOUND).unwrap().contains("pushed"));
+    assert!(l.line().contains("pushed"));
 }
 
 #[test]
@@ -495,15 +509,15 @@ fn room_join_with_no_listener_gives_the_command() {
 #[test]
 fn a_second_session_joining_takes_the_room() {
     let h = home();
-    let first = Listener::start(&h, Some("s1"), &[]);
+    let first = Listener::start(&h, Some("s1"), &OFTEN);
     let second = Listener::start(&h, Some("s2"), &[]);
     let (one, _) = server(&h, "s1").text("room_join", json!({"room": "squads"}));
     assert!(!one.contains(TOOK), "{one}");
     let (two, _) = server(&h, "s2").text("room_join", json!({"room": "squads"}));
     assert!(two.ends_with(&format!("{JOINED}\n{TOOK}")), "{two}");
     post_in(&h, "squads", "manager", "to the successor");
-    assert!(second.next(BOUND).unwrap().contains("to the successor"));
-    assert_eq!(first.next(QUIET), None);
+    assert!(second.line().contains("to the successor"));
+    first.quiet();
 }
 
 #[test]
@@ -564,10 +578,10 @@ fn a_join_with_a_batch_follows_in_batches() {
 fn two_joins_sent_together_both_land() {
     let h = home();
     let _l = Listener::start(&h, Some("s1"), &[]);
-    server(&h, "s1").call_together(
+    server(&h, "s1").call_both(
         "room_join",
         [json!({"room": "alpha"}), json!({"room": "beta"})],
-        Duration::ZERO,
+        || {},
     );
     let all: serde_json::Value =
         serde_json::from_slice(&fs::read(data(&h).join("push/s1.json")).unwrap()).unwrap();
@@ -584,14 +598,14 @@ fn two_joins_sent_together_both_land() {
 #[test]
 fn room_leave_stops_the_push() {
     let h = home();
-    let l = Listener::start(&h, Some("s1"), &[]);
+    let l = Listener::start(&h, Some("s1"), &OFTEN);
     let mut m = server(&h, "s1");
     m.text("room_join", json!({"room": "squads"}));
     let (left, _) = m.text("room_leave", json!({"room": "squads"}));
     assert_eq!(left, "Left squads.");
-    std::thread::sleep(Duration::from_millis(500));
+    l.quiet();
     post_in(&h, "squads", "manager", "after leaving");
-    assert_eq!(l.next(QUIET), None);
+    l.quiet();
     let (again, _) = m.text("room_leave", json!({"room": "squads"}));
     assert_eq!(again, "This session was not following squads.");
 }
@@ -602,11 +616,10 @@ fn a_post_during_the_join_is_never_lost() {
     let l = Listener::start(&h, Some("s1"), &[]);
     post_in(&h, "squads", "manager", "just before");
     let (text, _) = server(&h, "s1").text("room_join", json!({"room": "squads"}));
-    let pushed = l.next(QUIET).unwrap_or_default();
-    assert!(
-        text.contains("just before") || pushed.contains("just before"),
-        "{text}"
-    );
+    // In the join's reply, or else pushed.
+    if !text.contains("just before") {
+        assert!(l.line().contains("just before"), "{text}");
+    }
 }
 
 #[test]
@@ -649,30 +662,34 @@ fn a_room_gone_bad_leaves_the_others_heard() {
     hold(&h, "beta", "lane", "s1");
     post_in(&h, "alpha", "manager", "a");
     post_in(&h, "beta", "manager", "b");
-    let l = Listener::start(&h, Some("s1"), &[]);
-    assert!(l.next(BOUND).is_some());
-    assert!(l.next(BOUND).is_some());
+    let l = Listener::start(&h, Some("s1"), &OFTEN);
+    l.line();
+    l.line();
     // A file where the room's folder was cannot be read as a room.
     let beta = vault_rooms(&h).join("beta");
     fs::remove_dir_all(&beta).unwrap();
     fs::write(&beta, "not a room").unwrap();
-    std::thread::sleep(Duration::from_millis(500));
+    l.quiet();
     post_in(&h, "alpha", "manager", "still heard");
-    let line = l.next(BOUND).expect("the good room was still heard");
+    let line = l.line();
     assert!(line.contains("still heard"), "{line}");
 }
 
 /// Ages a file in brain's data folder by eight days.
 fn age(h: &Home, rel: &str) {
-    let at = data(h).join(rel);
-    let old = fs::metadata(&at).and_then(|m| m.modified()).unwrap()
-        - Duration::from_secs(8 * 24 * 60 * 60);
+    age_file(&data(h).join(rel));
+}
+
+/// Ages the file at `at` by eight days and says what time it then has.
+fn age_file(at: &std::path::Path) -> std::time::SystemTime {
+    let old = modified(at) - Duration::from_secs(8 * 24 * 60 * 60);
     fs::File::options()
         .write(true)
-        .open(&at)
+        .open(at)
         .unwrap()
         .set_modified(old)
         .unwrap();
+    old
 }
 
 #[test]
@@ -752,18 +769,34 @@ fn a_join_keeps_a_follow_of_a_later_kind() {
 #[test]
 fn another_sessions_follows_wake_nothing() {
     let h = home();
-    follow(&h, "s1", "squads", "lane");
+    follows(
+        &h,
+        "s1",
+        json!([
+            {"kind": "room", "room": "squads", "as": "lane", "named": false},
+            {"kind": "room", "room": "board", "as": "lane", "named": false},
+        ]),
+    );
     hold(&h, "squads", "lane", "s1");
+    hold(&h, "board", "lane", "s1");
     post_in(&h, "squads", "manager", "first");
-    let l = Listener::start(&h, Some("s1"), &[]);
-    assert!(l.next(BOUND).is_some());
-    let read = watch_mark(&h, "squads", "lane").with_extension("read");
-    let stamp = || fs::metadata(&read).and_then(|m| m.modified()).unwrap();
-    std::thread::sleep(Duration::from_millis(500));
-    let before = stamp();
+    let l = Listener::start(&h, Some("s1"), &UNPROMPTED);
+    l.line();
+    // A later post's pass ends once the reports of what was made before it are in.
+    post_in(&h, "squads", "manager", "settled");
+    l.line();
+    l.pass();
     follows(&h, "s2", json!([]));
-    std::thread::sleep(Duration::from_secs(1));
-    assert_eq!(stamp(), before, "another session's file made it read again");
+    post_in(&h, "squads", "manager", "after");
+    // Had the other session's file woken it, a pass would have read both rooms by now.
+    loop {
+        let printed = l.printed();
+        match printed.strip_prefix(MARK) {
+            Some(rooms) => assert_eq!(rooms, "squads", "another session's file made it read"),
+            None => break,
+        }
+    }
+    assert_eq!(l.pass(), "squads", "another session's file made it read");
 }
 
 #[test]
@@ -790,8 +823,7 @@ fn a_second_listener_ends_when_its_reader_goes() {
     let _first = Listener::start(&h, Some("s1"), &[]);
     let (mut child, out) = unread(&h, Some("s1"));
     drop(out);
-    let ended = ends_within(&mut child, BOUND);
-    assert!(ended.expect("it kept running").success());
+    assert!(child.wait().unwrap().success());
 }
 
 #[cfg(unix)]
@@ -805,8 +837,7 @@ fn a_closed_reader_after_a_post_ends_the_listener() {
     let mut line = String::new();
     BufReader::new(out).read_line(&mut line).unwrap();
     assert!(line.contains("one"), "{line}");
-    let ended = ends_within(&mut child, BOUND);
-    assert!(ended.expect("it kept listening").success());
+    assert!(child.wait().unwrap().success());
     assert!(data(&h).join("push/s1.json").exists());
 }
 
@@ -840,15 +871,11 @@ fn a_read_inside_the_stamp_window_writes_no_stamp() {
     // Once the listener has heard a post made after it started, what it was started with has
     // been taken in.
     post_in(&h, "alpha", "manager", "probe");
-    assert!(
-        l.next(BOUND)
-            .expect("the probe was heard")
-            .contains("probe")
-    );
-    let beta_before = modified(&read_stamp(&h, "beta", "lane"));
-    std::thread::sleep(Duration::from_millis(1100));
+    assert!(l.line().contains("probe"));
+    // Set back, so any write of it would show.
+    let beta_before = age_file(&read_stamp(&h, "beta", "lane"));
     post_in(&h, "alpha", "manager", "only alpha");
-    let line = l.next(BOUND).expect("alpha was heard");
+    let line = l.line();
     assert!(line.contains("only alpha"), "{line}");
     assert_eq!(
         modified(&read_stamp(&h, "beta", "lane")),
@@ -864,13 +891,13 @@ fn a_burst_in_one_room_throttles_read_stamp_writes() {
     hold(&h, "squads", "lane", "s1");
     let l = Listener::start(&h, Some("s1"), &[]);
     let read = read_stamp(&h, "squads", "lane");
-    let (before, text) = (modified(&read), fs::read_to_string(&read).unwrap());
-    std::thread::sleep(Duration::from_millis(1100));
+    // Set back, so any write of it would show.
+    let (before, text) = (age_file(&read), fs::read_to_string(&read).unwrap());
     for i in 0..5 {
         post_in(&h, "squads", "manager", &format!("burst {i}"));
     }
     for _ in 0..5 {
-        assert!(l.next(BOUND).is_some());
+        l.line();
     }
     assert_eq!(modified(&read), before, "a burst rewrote the read stamp");
     assert_eq!(fs::read_to_string(&read).unwrap(), text);
@@ -893,7 +920,7 @@ fn two_readers_following_one_room_both_hear_a_post() {
     let l = Listener::start(&h, Some("s1"), &[]);
     post_in(&h, "squads", "manager", "for both readers");
     for _ in 0..2 {
-        let line = l.next(BOUND).expect("each reader heard the post");
+        let line = l.line();
         assert!(line.contains("for both readers"), "{line}");
     }
     for reader in ["alpha", "beta"] {
@@ -917,9 +944,9 @@ fn a_new_room_created_after_startup_is_heard_alongside_existing_rooms() {
     hold(&h, "alpha", "lane", "s1");
     hold(&h, "beta", "lane", "s1");
     let l = Listener::start(&h, Some("s1"), &[]);
-    assert!(l.next(BOUND).unwrap().contains("seed"));
+    assert!(l.line().contains("seed"));
     post_in(&h, "beta", "manager", "fresh sibling");
-    let line = l.next(BOUND).expect("the new room was heard");
+    let line = l.line();
     assert!(line.contains("fresh sibling"), "{line}");
 }
 
@@ -940,13 +967,13 @@ fn a_linked_room_beside_a_normal_room_is_refused_without_breaking_the_normal_roo
     );
     hold(&h, "alpha", "lane", "s1");
     hold(&h, "evil", "lane", "s1");
-    let l = Listener::start(&h, Some("s1"), &[]);
-    assert!(l.next(BOUND).unwrap().contains("first"));
+    let l = Listener::start(&h, Some("s1"), &OFTEN);
+    assert!(l.line().contains("first"));
     assert!(l.said.contains("not hearing evil"), "{:?}", l.said);
     fs::write(away.path().join("20260101T000000Z-x.md"), "not heard").unwrap();
-    assert_eq!(l.next(QUIET), None);
+    l.quiet();
     post_in(&h, "alpha", "manager", "alpha still works");
-    let line = l.next(BOUND).expect("the normal room was still heard");
+    let line = l.line();
     assert!(line.contains("alpha still works"), "{line}");
 }
 
@@ -965,17 +992,14 @@ fn recreating_rooms_folder_with_multiple_follows_resumes_all_rooms() {
     hold(&h, "beta", "lane", "s1");
     post_in(&h, "alpha", "manager", "alpha before");
     post_in(&h, "beta", "manager", "beta before");
-    let l = Listener::start(&h, Some("s1"), &[]);
-    assert!(l.next(BOUND).is_some());
-    assert!(l.next(BOUND).is_some());
+    let l = Listener::start(&h, Some("s1"), &OFTEN);
+    l.line();
+    l.line();
     fs::remove_dir_all(vault_rooms(&h)).unwrap();
-    std::thread::sleep(Duration::from_millis(500));
+    l.quiet();
     post_in(&h, "beta", "manager", "beta after");
     post_in(&h, "alpha", "manager", "alpha after");
-    let heard = [
-        l.next(BOUND).expect("the first room was heard"),
-        l.next(BOUND).expect("the second room was heard"),
-    ];
+    let heard = [l.line(), l.line()];
     for text in ["alpha after", "beta after"] {
         assert!(heard.iter().any(|l| l.contains(text)), "{text}: {heard:?}");
     }
@@ -995,34 +1019,21 @@ fn unsettled_room_settles_while_another_room_is_busy() {
     );
     hold(&h, "alpha", "lane", "s1");
     hold(&h, "beta", "lane", "s1");
-    let l = Listener::start(&h, Some("s1"), &[]);
-    // Only the settle timer can name this post before the minute's re-read.
+    let l = Listener::start(&h, Some("s1"), &UNPROMPTED);
+    // With no timed re-read while this runs, only the settle timer can name this post.
     fs::write(
         vault_rooms(&h).join("alpha/20260101T000000Z-bad.md"),
         [0xff, 0xfe],
     )
     .unwrap();
-    let t0 = Instant::now();
-    let named = std::thread::scope(|s| {
-        // Beta posts every 400 ms for seven seconds, so it is never quiet.
-        s.spawn(|| {
-            for i in 0..17 {
-                post_in(&h, "beta", "manager", &format!("busy {i}"));
-                std::thread::sleep(Duration::from_millis(400));
-            }
-        });
-        let mut named = false;
-        while t0.elapsed() < Duration::from_secs(6) && !named {
-            named = l
-                .next(Duration::from_millis(100))
-                .is_some_and(|line| line.contains("unreadable="));
+    // Beta posts again as soon as its last post is heard, so it is never quiet. A settle timer
+    // that each event put off would never fire, and the test runner would end this.
+    for i in 0.. {
+        post_in(&h, "beta", "manager", &format!("busy {i}"));
+        if l.line().contains("unreadable=") {
+            break;
         }
-        named
-    });
-    assert!(
-        named,
-        "alpha's unreadable post was not named while beta was busy"
-    );
+    }
 }
 
 /// How many descriptors process `pid` holds open.
@@ -1060,16 +1071,19 @@ fn descriptors_of_a_listener_of(count: usize) -> usize {
     }
     // No timed re-read: each one drops the watch and opens another, and on macOS the watch's own
     // descriptors come and go with it.
-    let l = Listener::start(&h, Some("s1"), &[("BRAIN_TEST_REREAD_MS", "600000")]);
+    let l = Listener::start(&h, Some("s1"), &UNPROMPTED);
     // Each room's first read is done, and its descriptors closed, once its line is.
     for _ in 0..count {
-        assert!(l.next(BOUND).is_some());
+        l.line();
     }
     // A late report of what was made before the listener started opens the watch again, and its
-    // descriptors go and come with it, so what the listener holds is the most seen over a while.
-    (0..20)
-        .map(|_| {
-            std::thread::sleep(Duration::from_millis(100));
+    // descriptors go and come with it, so what the listener holds is the most seen at the ends of a
+    // few passes.
+    (0..5)
+        .map(|i| {
+            post_in(&h, &rooms[0], "manager", &format!("sample {i}"));
+            l.line();
+            l.pass();
             open_descriptors(l.child.id())
         })
         .max()
@@ -1098,14 +1112,14 @@ fn a_linked_rooms_folder_is_not_heard() {
     std::os::unix::fs::symlink(away.path(), vault_rooms(&h)).unwrap();
     follow(&h, "s1", "alpha", "lane");
     hold(&h, "alpha", "lane", "s1");
-    let l = Listener::start(&h, Some("s1"), &[]);
+    let l = Listener::start(&h, Some("s1"), &OFTEN);
     assert!(l.said.contains("not hearing alpha"), "{:?}", l.said);
     fs::write(
         away.path().join("alpha/20260101T000000Z-x.md"),
         "---\nid: x\n---\nnot heard",
     )
     .unwrap();
-    assert_eq!(l.next(QUIET), None);
+    l.quiet();
 }
 
 #[test]
@@ -1119,6 +1133,6 @@ fn a_rooms_folder_made_after_startup_is_heard() {
     );
     let l = Listener::start(&h, Some("s1"), &[]);
     post_in(&h, "alpha", "manager", "first of the folder");
-    let line = l.next(BOUND).expect("the post in the new folder was heard");
+    let line = l.line();
     assert!(line.contains("first of the folder"), "{line}");
 }

@@ -362,8 +362,12 @@ pub fn listen(
 fn idle(why: &str) -> anyhow::Result<()> {
     eprintln!("{why}");
     let every = test_ms("BRAIN_TEST_REREAD_MS").unwrap_or(Duration::from_secs(60));
+    let marks = cfg!(debug_assertions) && std::env::var_os("BRAIN_TEST_PASS_MARKS").is_some();
     while !brain_platform::process::reader_gone(io::stdout()) {
         std::thread::sleep(every);
+        if marks {
+            room_watch::mark_pass(&mut io::stdout(), &Default::default());
+        }
     }
     Ok(())
 }

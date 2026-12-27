@@ -185,11 +185,19 @@ impl Mcp {
         args: [Value; 2],
         apart: std::time::Duration,
     ) {
+        self.call_both(tool, args, || std::thread::sleep(apart));
+    }
+
+    /// `call_together`, doing `between` after the first call is sent and before the second.
+    pub(crate) fn call_both(&mut self, tool: &str, args: [Value; 2], between: impl FnOnce()) {
+        let mut between = Some(between);
         let first = self.next;
         let ids = args.map(|a| {
             let id = self.next;
-            if id != first {
-                std::thread::sleep(apart);
+            if id != first
+                && let Some(between) = between.take()
+            {
+                between();
             }
             self.next += 1;
             let params = json!({"name": tool, "arguments": a});
