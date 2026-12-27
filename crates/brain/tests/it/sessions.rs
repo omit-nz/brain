@@ -649,6 +649,8 @@ fn one_session_reading_runs_at_a_time_and_the_next_waits_from_its_end() {
     until("the next reading", || waiting.exists(), || d.stderr());
     let apart = let_go.elapsed();
     assert!(apart >= Duration::from_secs(3), "{apart:?}\n{}", d.stderr());
+    // The one before read its session: one that failed has not ended well.
+    assert_eq!(exchanges(&h), 1, "{}", d.stderr());
 }
 
 /// What `serve` began it waits for before it starts over or restarts on a new version, or a
