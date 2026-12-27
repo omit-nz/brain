@@ -863,9 +863,10 @@ mod tests {
         here.set_folder(7, &here.id(), "plans");
         changed("where a folder is");
         // The threads run the folders of their own vault alone.
-        let before = here.stamp();
+        here.state().forget_folder(Id([7; 16])).unwrap();
+        let none = here.stamp();
         here.set_folder(8, "another vault", "team");
-        assert_eq!(here.stamp(), before);
+        assert_eq!(here.stamp(), none);
     }
 
     #[test]

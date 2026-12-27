@@ -523,22 +523,38 @@ fn a_sync_db_of_the_step_before_starts_with_no_folder() {
     assert!(State::open(&path).unwrap().folders().unwrap().is_empty());
 }
 
+/// Two vaults may lie in one another, and where the other one is may not be known.
 #[test]
-fn folders_are_compared_and_listed_inside_one_vault() {
+fn a_folder_of_one_vault_takes_every_folder_of_another() {
     let dir = tempfile::tempdir().unwrap();
     let state = open(dir.path());
-    state.set_folder(LOG, notes("team")).unwrap();
-    assert!(state.is_taken(OTHER, notes("team/sub")).unwrap());
-    let elsewhere = VaultFolder {
+    let outer = at(Path::new("/x"), "sub/team");
+    state.set_folder(LOG, outer).unwrap();
+    let inner = VaultFolder {
         vault: "w",
-        ..notes("team/sub")
+        ..at(Path::new("/x/sub"), "team")
     };
-    state.set_folder(OTHER, elsewhere).unwrap();
-    let held = state.folders_of("v").unwrap();
-    assert_eq!(held, [(LOG, PathBuf::from("team"))]);
+    let apart = VaultFolder {
+        vault: "w",
+        ..at(Path::new("/y"), "elsewhere")
+    };
+    for other in [inner, apart] {
+        assert!(state.is_taken(OTHER, other).unwrap(), "{other:?}");
+        assert!(state.set_folder(OTHER, other).is_err(), "{other:?}");
+    }
+    // Nor does the log that holds it go over to another vault.
+    let moved = VaultFolder {
+        vault: "w",
+        ..outer
+    };
+    assert!(state.set_folder(LOG, moved).is_err());
+
+    state.forget_folder(LOG).unwrap();
+    state.set_folder(OTHER, inner).unwrap();
+    assert!(state.folders_of("v").unwrap().is_empty());
     let held = state.folders_of("w").unwrap();
-    assert_eq!(held, [(OTHER, PathBuf::from("team/sub"))]);
-    assert_eq!(state.folder(OTHER).unwrap(), placed("w", "team/sub"));
+    assert_eq!(held, [(OTHER, PathBuf::from("team"))]);
+    assert_eq!(state.folder(OTHER).unwrap(), placed("w", "team"));
 }
 
 #[test]

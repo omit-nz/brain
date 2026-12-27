@@ -235,10 +235,11 @@ impl State {
         rows.map(|log| id(&log?)).collect()
     }
 
-    /// Whether the folder is, holds or is inside the folder of another log of the same vault,
-    /// there now or away: the notes of one would go to the people of the other. Every spelling of
-    /// a folder is that folder, and one with no one spelling is taken: with `..`, or not named
-    /// from the vault's root.
+    /// Whether the folder is, holds or is inside the folder of another log, there now or away:
+    /// the notes of one would go to the people of the other. Every spelling of a folder is that
+    /// folder, and one with no one spelling is taken: with `..`, or not named from the vault's
+    /// root. Every folder is taken while a folder of another vault is shared: two vaults may lie in
+    /// one another, and where the other one is may not be known.
     pub fn is_taken(&self, log: Id, at: VaultFolder<'_>) -> Result<bool> {
         let whole = |path: &Path| normalise(&at.root.join(path));
         let mut parts = at.path.components();
@@ -246,9 +247,9 @@ impl State {
         let Some(path) = whole(at.path).filter(|_| down) else {
             return Ok(true);
         };
-        Ok(self.folders_of(at.vault)?.iter().any(|(other, held)| {
-            *other != log
-                && whole(held).is_none_or(|held| within(&path, &held) || within(&held, &path))
+        Ok(self.folders()?.iter().any(|(other, held)| {
+            let meet = |held: String| within(&path, &held) || within(&held, &path);
+            held.vault != at.vault || (*other != log && whole(&held.path).is_none_or(meet))
         }))
     }
 

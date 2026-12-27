@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -610,5 +610,18 @@ fn a_folder_taken_in_one_vault_is_not_taken_again_in_another() {
 
     let beside = at(&second.pass.vault, "beside");
     let taken = team::accept(&state, &second.pass.keys, log, beside);
+    assert_eq!(taken, Err(SyncError::Refused(409)));
+
+    let party = Party {
+        transport: &second.pass.transport,
+        state: &state,
+        access: &second.pass.access,
+        keys: &second.pass.keys,
+    };
+    let more = VaultFolder {
+        path: Path::new("more"),
+        ..other
+    };
+    let taken = team::share(&party, more, "more", &[]);
     assert_eq!(taken, Err(SyncError::Refused(409)));
 }
