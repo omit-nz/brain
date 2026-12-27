@@ -63,13 +63,20 @@ const FREE_MAIL: &[&str] = &[
 
 /// `name` without what may follow its last word: signs, and a part in brackets such as a country.
 fn untailed(name: &str) -> &str {
-    let signs = |c: char| c.is_whitespace() || ",&;:/+-".contains(c);
-    let mut kept = name.trim_end_matches(signs);
+    let signs = |text| TAIL.find(text).map_or(text, |tail| &text[..tail.start()]);
+    let mut kept = signs(name);
     while let Some((before, _)) = kept.strip_suffix(')').and_then(|k| k.rsplit_once('(')) {
-        kept = before.trim_end_matches(signs);
+        kept = signs(before);
     }
     kept
 }
+
+/// The signs a name may end in: all but letters, their marks, digits and a closing bracket.
+static TAIL: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"[^\p{L}\p{M}\p{N})]+$").expect("a fixed pattern"));
+
+/// Signs such as a trade mark, which fold into letters and would join the word before them.
+static SYMBOLS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\p{S}").expect("a fixed pattern"));
 
 /// `name` without its trailing legal words, while three letters or digits are left.
 fn short(name: &str) -> &str {
@@ -83,7 +90,7 @@ fn short(name: &str) -> &str {
         let word: String = bare[at..]
             .chars()
             .skip(1)
-            .filter(|&c| c != '.')
+            .filter(|c| c.is_alphanumeric())
             .flat_map(char::to_lowercase)
             .collect();
         let mut rest = untailed(&bare[..at]);
@@ -219,18 +226,49 @@ pub(crate) fn legal_alone(line: &str) -> bool {
         .all(|bare| bare.is_empty() || bare == "and" || LEGAL.contains(&bare.as_str()))
 }
 
+/// Adds the forms of `name` without its legal words: as written, and as the matcher reads it,
+/// since a sign that does not show or a wide letter may stand in the legal word or after it.
+fn shortened(name: &str, into: &mut Vec<String>) {
+    let written = short(name);
+    if written != name.trim() {
+        add(into, written);
+    }
+    for reading in readings(&SYMBOLS.replace_all(name, " ")) {
+        let folded = fold_compatible_keeping_accents(&reading);
+        let read = short(&folded);
+        if read != folded.trim() && !into.iter().any(|held| key(held) == key(read)) {
+            into.push(read.into());
+        }
+    }
+}
+
+/// A stored domain without the scheme, user, `www.`, port and path it may be written with.
+fn bare_host(stored: &str) -> String {
+    let lower = stored.trim().to_lowercase();
+    let after = lower
+        .split_once("://")
+        .map_or(lower.as_str(), |(_, rest)| rest);
+    let host = after.split(['/', ':', '?', '#']).next().unwrap_or_default();
+    let host = host.rsplit_once('@').map_or(host, |(_, host)| host);
+    host.strip_prefix("www.").unwrap_or(host).into()
+}
+
 /// Each value of `records` with the entries it gives. An ignored contact holds none.
 pub(crate) fn by_value(records: &[Record]) -> Vec<(String, Vec<String>)> {
     let mut values = Vec::new();
     for record in records {
         let mut named = vec![record.name.clone()];
-        let short = short(&record.name);
-        if short != record.name.trim() {
-            named.push(short.into());
-        }
+        shortened(&record.name, &mut named);
         values.push((record.name.clone(), named));
         let as_written = |value: &String| (value.clone(), vec![value.clone()]);
-        values.extend(record.domains.iter().map(as_written));
+        for stored in &record.domains {
+            let mut given = vec![stored.clone()];
+            let host = bare_host(stored);
+            if host != stored.to_lowercase() && host.contains('.') && long_enough(&host) {
+                given.push(host);
+            }
+            values.push((stored.clone(), given));
+        }
         values.extend(record.contacts.iter().flat_map(|written| contact(written)));
         values.extend(record.projects.iter().map(as_written));
     }
@@ -266,6 +304,47 @@ mod tests {
             domains: Vec::new(),
             contacts: Vec::new(),
             projects: Vec::new(),
+        }
+    }
+
+    fn gives(record: &Record, name: &str) -> bool {
+        entries(std::slice::from_ref(record))
+            .iter()
+            .any(|entry| key(entry) == key(name))
+    }
+
+    #[test]
+    fn the_short_name_is_given_however_the_legal_word_is_written() {
+        for written in [
+            "Zorblat Widgets Ltd\u{200b}",
+            "Zorblat Widgets Lt\u{ad}d",
+            "Zorblat Widgets \u{ff2c}\u{ff54}\u{ff44}",
+            "Zorblat Widgets Ltd\u{ae}",
+            "Zorblat Widgets Ltd\u{2122}",
+            "Zorblat Widgets Ltd (NZ).",
+        ] {
+            assert!(gives(&record(written), "Zorblat Widgets"), "{written:?}");
+        }
+        assert!(gives(
+            &record("Zorblat Caf\u{e9} Ltd."),
+            "Zorblat Caf\u{e9}"
+        ));
+    }
+
+    #[test]
+    fn a_domain_is_given_bare_as_well() {
+        for written in [
+            "https://zorblat.example/",
+            "http://www.zorblat.example:8080/about?x=1",
+            "www.zorblat.example",
+            "@zorblat.example",
+        ] {
+            let r = Record {
+                domains: vec![written.into()],
+                ..record("Quill")
+            };
+            let given = entries(std::slice::from_ref(&r));
+            assert!(given.iter().any(|e| e == "zorblat.example"), "{given:?}");
         }
     }
 
