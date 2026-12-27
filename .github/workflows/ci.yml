@@ -24,7 +24,11 @@ concurrency:
   cancel-in-progress: ${{ github.event_name != 'push' }}
 
 jobs:
+  # All of macOS and Windows. The Linux entry is what is left when the two full test runs move to
+  # the shards below, so it takes a name of its own: test (ubuntu-24.04) is the job that waits for them.
+  # If it fails, pkg does too, and nothing merges, but pkg says so only once macOS and Windows have ended.
   test:
+    name: ${{ matrix.os == 'ubuntu-24.04' && 'lint (ubuntu-24.04)' || format('test ({0})', matrix.os) }}
     strategy:
       fail-fast: false
       matrix:
@@ -53,7 +57,8 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       # main moves to the commit the queue tested, so a push asks what the queue's run said of this job
       # and leaves out the tests that passed there. It is still what saves the caches. A pull request
-      # and the queue never ask, and test everything.
+      # and the queue never ask, and test everything. test (ubuntu-24.04) stands for all of Linux: this
+      # job's lint entry, linux-build and every shard.
       - id: queue
         if: github.event_name == 'push'
         env:
@@ -64,7 +69,7 @@ jobs:
         if: steps.queue.outputs.proved != 'true' || steps.rust.outputs.cache-hit != 'true'
         uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2
         with:
-          tool: cargo-nextest
+          tool: cargo-nextest@0.9.152
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: .model-cache
@@ -76,13 +81,13 @@ jobs:
       # Once and with retries, whatever the cache held: a test that finds no model fetches its own.
       - name: Models
         run: scripts/fetch-models.sh "$LL_MODELS_DIR"
-      # The tests load it and no build reads it.
+      # The tests load it and no build reads it. Linux's tests that do are the shards': the lint entry
+      # runs none of them, and the slips replay gives brain no runtime.
       - name: ONNX Runtime
-        if: steps.queue.outputs.proved != 'true'
+        if: matrix.os != 'ubuntu-24.04' && steps.queue.outputs.proved != 'true'
         run: |
           case "${{ matrix.os }}" in
             macos-*) target=aarch64-apple-darwin ;;
-            ubuntu-*) target=x86_64-unknown-linux-gnu ;;
             windows-*) target=x86_64-pc-windows-msvc ;;
           esac
           lib=$(scripts/fetch-ort.sh "$target" "$RUNNER_TEMP/ort")
@@ -103,14 +108,23 @@ jobs:
         run: echo "OPENSSL_SRC_PERL=C:/Strawberry/perl/bin/perl.exe" >>"$GITHUB_ENV"
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      # Linux's two passes are linux-build's to build, and its own cache holds them.
       - name: What the compile cache lacks
-        if: steps.queue.outputs.proved == 'true' && steps.rust.outputs.cache-hit != 'true'
+        if: steps.queue.outputs.proved == 'true' && steps.rust.outputs.cache-hit != 'true' && matrix.os != 'ubuntu-24.04'
         run: |
           cargo nextest run --workspace --locked --no-run
           cargo nextest run -p brain --locked --features team-sync --no-run
-      - if: steps.queue.outputs.proved != 'true'
+      # The lint entry builds two crates by themselves, with features of their own, and the doc tests every
+      # crate with every dev dependency. --list builds what those need and runs none: cargo refuses --no-run.
+      - name: What the lint entry's compile cache lacks
+        if: matrix.os == 'ubuntu-24.04' && steps.queue.outputs.proved == 'true' && steps.rust.outputs.cache-hit != 'true'
+        run: |
+          cargo nextest run -p brain-platform --locked --no-run
+          cargo build -p brain --locked --features team-sync
+          cargo test --doc --workspace --locked -- --list
+      - if: matrix.os != 'ubuntu-24.04' && steps.queue.outputs.proved != 'true'
         run: cargo nextest run --workspace --locked
-      # The screen probe's Linux desktops, reusing the build above: a session bus with the
+      # The screen probe's Linux desktops: a session bus with the
       # accessibility bus switched on and an unlocked keyring, under Xvfb, then under a headless
       # GNOME Wayland session.
       - name: Desktop packages
@@ -131,7 +145,7 @@ jobs:
             dbus-send --session --print-reply --dest=org.a11y.Bus /org/a11y/bus \
               org.freedesktop.DBus.Properties.Set \
               string:org.a11y.Status string:IsEnabled variant:boolean:true >/dev/null
-            cargo nextest run --workspace --locked -E "package(brain-platform) & test(/^screen_/)"
+            cargo nextest run -p brain-platform --locked -E "test(/^screen_/)"
           '
       - name: Screen tests under headless GNOME
         if: matrix.os == 'ubuntu-24.04' && steps.queue.outputs.proved != 'true'
@@ -147,17 +161,21 @@ jobs:
             for _ in $(seq 60); do [ -S "$XDG_RUNTIME_DIR/wayland-0" ] && break; sleep 0.5; done
             [ -S "$XDG_RUNTIME_DIR/wayland-0" ] || { cat "$RUNNER_TEMP/gnome-shell.log"; exit 1; }
             export WAYLAND_DISPLAY=wayland-0 XDG_SESSION_TYPE=wayland BRAIN_SCREEN_DESKTOP=wayland
-            cargo nextest run --workspace --locked -E "package(brain-platform) & test(/^screen_/)"
+            cargo nextest run -p brain-platform --locked -E "test(/^screen_/)"
           '
       # Team sync is off by default until its review is recorded, so the feature is its own lint and
       # test, and the default build above is the one that ships.
       - run: cargo clippy --workspace --all-targets --locked --features team-sync -- -D warnings
       # On a pull request macOS and Windows run the tests the feature adds, whose modules have
       # names that start with sync: the rest have just run there without it. Linux and the queue run
-      # them all, and so does main when the queue has not passed this job on the same commit.
-      - if: steps.queue.outputs.proved != 'true'
-        run: cargo nextest run -p brain --locked --features team-sync ${{ github.event_name == 'pull_request' && matrix.os != 'ubuntu-24.04' && '-E "test(#sync*)"' || '' }}
-      # The dropped-asks proof needs the brain nextest just built, so it runs here, not in scripts.
+      # them all, Linux in its shards, and so does main when the queue has not passed this job on the
+      # same commit.
+      - if: matrix.os != 'ubuntu-24.04' && steps.queue.outputs.proved != 'true'
+        run: cargo nextest run -p brain --locked --features team-sync ${{ github.event_name == 'pull_request' && '-E "test(#sync*)"' || '' }}
+      # What the replay below reads, where the shards run the tests.
+      - if: matrix.os == 'ubuntu-24.04' && steps.queue.outputs.proved != 'true'
+        run: cargo build -p brain --locked --features team-sync
+      # The dropped-asks proof needs the brain just built, so it runs here, not in scripts.
       - if: matrix.os != 'windows-2025' && steps.queue.outputs.proved != 'true'
         run: python3 -I scripts/slips-replay.test.py target/debug/brain
       # Dev dependencies can turn a feature on for the tests alone, so ask what the shipped build has.
@@ -204,6 +222,132 @@ jobs:
       # The release's signing script, against stub Apple tools; it needs macOS's packaging tools.
       - if: matrix.os == 'macos-15'
         run: bash scripts/sign-macos.test.sh
+
+  # Linux's two full test runs, built once here and split over the shards.
+  linux-build:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      proved: ${{ steps.queue.outputs.proved }}
+    env:
+      LL_MODEL_CACHE_DIR: ${{ github.workspace }}/.model-cache
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      # Only main saves: a branch's copy would evict the one every pull request and the queue read.
+      - id: rust
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # As the test job asks: on a push the queue passed no archive is made.
+      - id: queue
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: echo "proved=$(sh scripts/queue-proved.sh "$GITHUB_SHA" "test (ubuntu-24.04)")" | tee -a "$GITHUB_OUTPUT"
+      - if: steps.queue.outputs.proved != 'true' || steps.rust.outputs.cache-hit != 'true'
+        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2
+        with:
+          tool: cargo-nextest@0.9.152
+      # The copy the test job saves on main, for the reranker the build compiles in.
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: .model-cache
+          key: ll-core-models-0.2.3-bge-small-${{ hashFiles('scripts/fetch-models.sh', 'crates/brain-index/build.rs') }}
+          restore-keys: ll-core-models-0.2.3-bge-small
+      # The build half of the two archives below, which is all the cache keeps of them.
+      - name: What the compile cache lacks
+        if: steps.queue.outputs.proved == 'true' && steps.rust.outputs.cache-hit != 'true'
+        run: |
+          cargo nextest run --workspace --locked --no-run
+          cargo nextest run -p brain --locked --features team-sync --no-run
+      - run: mkdir -p "$RUNNER_TEMP/tests"
+      - if: steps.queue.outputs.proved != 'true'
+        run: cargo nextest archive --workspace --locked --archive-file "$RUNNER_TEMP/tests/default.tar.zst"
+      - if: steps.queue.outputs.proved != 'true'
+        run: cargo nextest archive -p brain --locked --features team-sync --archive-file "$RUNNER_TEMP/tests/team-sync.tar.zst"
+      # A rerun builds again under the same name. The archives are compressed already.
+      - if: steps.queue.outputs.proved != 'true'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: linux-tests
+          path: ${{ runner.temp }}/tests
+          compression-level: 0
+          # rerun-unacquired.sh reruns a shard of a run up to a day old, and that rerun takes this copy.
+          retention-days: 3
+          if-no-files-found: error
+          overwrite: true
+
+  # Each shard runs its own part of both builds, and the parts are counted from the list, so every test
+  # is in one of them. On a push whose tests the queue passed the shards still start, with nothing to run:
+  # a skipped shard is no success to the check below.
+  linux-shard:
+    needs: linux-build
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    runs-on: ubuntu-24.04
+    env:
+      LL_MODELS_DIR: ${{ github.workspace }}/.model-cache/models
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      # A test may run cargo, at the path it was built with, so a shard has the toolchain linux-build has.
+      # The crate sources such a test asks for are downloaded when it asks: each compile cache that
+      # holds them carries its job's whole target folder too.
+      - name: Toolchain
+        if: needs.linux-build.outputs.proved != 'true'
+        run: rustup show active-toolchain || rustup toolchain install
+      - if: needs.linux-build.outputs.proved != 'true'
+        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2
+        with:
+          tool: cargo-nextest@0.9.152
+      # The copy the test job saves on main.
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: .model-cache
+          key: ll-core-models-0.2.3-bge-small-${{ hashFiles('scripts/fetch-models.sh', 'crates/brain-index/build.rs') }}
+          restore-keys: ll-core-models-0.2.3-bge-small
+      - name: Models
+        run: scripts/fetch-models.sh "$LL_MODELS_DIR"
+      - name: ONNX Runtime
+        if: needs.linux-build.outputs.proved != 'true'
+        run: |
+          lib=$(scripts/fetch-ort.sh x86_64-unknown-linux-gnu "$RUNNER_TEMP/ort")
+          echo "ORT_DYLIB_PATH=$lib" >>"$GITHUB_ENV"
+      - if: needs.linux-build.outputs.proved != 'true'
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: linux-tests
+          path: ${{ runner.temp }}/tests
+      # A test finds brain and its scratch folder at the path they were built at, so the archives are
+      # unpacked over the checkout, one build after the other. cargo-nextest is called by its own name,
+      # which brain-repo-rules takes for a run of an archive: it builds nothing of brain's, so a shard
+      # restores no compile cache.
+      - run: mkdir -p target/tmp
+      - if: needs.linux-build.outputs.proved != 'true'
+        run: |
+          cargo-nextest nextest run --archive-file "$RUNNER_TEMP/tests/default.tar.zst" --extract-to . --extract-overwrite \
+            --partition "slice:$((${{ strategy.job-index }} + 1))/${{ strategy.job-total }}"
+      - if: needs.linux-build.outputs.proved != 'true'
+        run: |
+          cargo-nextest nextest run --archive-file "$RUNNER_TEMP/tests/team-sync.tar.zst" --extract-to . --extract-overwrite \
+            --partition "slice:$((${{ strategy.job-index }} + 1))/${{ strategy.job-total }}"
+
+  # The required check. It always runs, because GitHub counts a skipped one as passed, and a shard that
+  # failed, was cancelled or was skipped is no success. rerun-unacquired.sh and
+  # requeue-unacquired.sh know it by its name and its step's.
+  linux:
+    name: test (ubuntu-24.04)
+    needs: [linux-build, linux-shard]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Every Linux shard passed
+        run: test "${{ needs.linux-build.result }} ${{ needs.linux-shard.result }}" = "success success"
 
   # The required check "pkg". The macOS test entry builds, installs and checks brain.pkg, so a run asks
   # for one Mac, not two; this reports how the test matrix ended. It runs however the matrix ended, cancelled

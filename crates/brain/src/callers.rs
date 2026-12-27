@@ -23,6 +23,9 @@ use crate::sessions::DEFAULT_ROOTS;
 pub enum Asker {
     /// The person at a terminal, who reads everything.
     Person,
+    /// Anyone else while floors are off: meets every floor, and is shown nothing a filter holds
+    /// from a model.
+    Model,
     /// A tool the person connected.
     Tool(Caller),
     /// No id, a revoked one or one brain never minted: meets only the open floor.
@@ -34,6 +37,7 @@ impl Asker {
     pub fn apply(&self, index: &Index) -> anyhow::Result<()> {
         match self {
             Asker::Person => Ok(()),
+            Asker::Model => index.as_model(),
             Asker::Tool(caller) => index.as_caller(Some(caller)),
             Asker::Unknown => index.as_caller(None),
         }
@@ -86,13 +90,17 @@ pub fn need_floors() -> anyhow::Result<()> {
 
 /// Who `id` is, for a process that carries it. No id at a terminal is the person; with no id and
 /// no terminal, or an id the store does not hold live, or one presented from another seat's config
-/// folder, it is no one in particular. While floors are off nothing is held back from anyone, so
-/// every asker is read as the person and no id is looked up.
+/// folder, it is no one in particular. While floors are off no folder is held back from anyone, so
+/// no id is looked up, and every asker but the person is read as a model.
 pub fn resolve(data: &Path, id: Option<&str>, terminal: bool) -> Asker {
+    let id = id.filter(|id| !id.is_empty());
     if !floors_enabled() {
-        return Asker::Person;
+        return match (id, terminal) {
+            (None, true) => Asker::Person,
+            _ => Asker::Model,
+        };
     }
-    let Some(id) = id.filter(|id| !id.is_empty()) else {
+    let Some(id) = id else {
         return if terminal {
             Asker::Person
         } else {
