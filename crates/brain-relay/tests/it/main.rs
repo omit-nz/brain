@@ -1,7 +1,15 @@
 //! The relay's interface as the plan freezes it. These pin names, signatures and the constants the
-//! plan states; the behaviour comes with Tasks 5, 6, 10, 14 and 16, and nothing here calls it.
+//! plan states; the modules beside it test what the relay does.
 
+mod access;
+mod commits;
+mod cuts;
 mod later;
+mod older;
+mod reads;
+mod receipts;
+mod routes;
+mod support;
 
 use brain_relay::handle::access::get_access;
 use brain_relay::handle::entries::{get_blobs, get_entries, post_blobs, post_entries};
@@ -73,7 +81,7 @@ fn join_step(what: What) -> Option<&'static str> {
 
 /// A compile check of the join steps: a route added to `What` does not compile in `join_step`
 /// until it is placed, and this list is the routes that are join steps, in the order the protocol
-/// runs them. `route` is `todo!` until Task 5, which sends a request per route through it.
+/// runs them.
 #[test]
 fn a_route_added_to_what_does_not_compile_until_it_is_placed_among_the_join_steps() {
     use What::*;
