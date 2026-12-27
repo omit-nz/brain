@@ -1,5 +1,5 @@
 //! A file someone asked to have read: a path as bytes, and its content only when it is a regular
-//! file, never what a link points at and never by waiting on a pipe.
+//! file, never what a link points at and, shown for Unix only, never by waiting on a pipe.
 
 use std::io::{self, Read};
 

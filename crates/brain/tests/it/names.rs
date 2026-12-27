@@ -412,6 +412,29 @@ fn add_client(h: &Home, id: &str, name: &str) {
 }
 
 #[test]
+fn a_contact_that_gives_no_name_is_counted_by_check_and_status() {
+    let h = records_home();
+    add_client(&h, "ysolde", "Ysolde Partners");
+    let hours = brain_hours::Hours::open(&h.home.path().join("data")).unwrap();
+    hours
+        .contact_add("ysolde", "Vantor quill@vantor.example")
+        .unwrap();
+    drop(hours);
+    put(
+        &h.home.path().join("config/rooms-guard.toml"),
+        "guarded = [\"bot-*\"]\n",
+    );
+    let ran = check(&h, &[], "a job");
+    answers(&ran, 0, "clean\n");
+    let status = h.run(&["status"]);
+    for said in [&ran.err, &status] {
+        assert!(said.contains("1 contact gave no name"), "{said}");
+        assert!(said.contains("Name <address>"), "{said}");
+        assert!(!said.contains("Vantor"), "{said}");
+    }
+}
+
+#[test]
 fn a_check_reads_records_with_no_daemon_and_a_read_only_data_folder() {
     let h = records_home();
     add_client(&h, "zorblat", "Zorblat Widgets");
@@ -467,14 +490,19 @@ fn records_that_were_never_made_exit_3() {
 fn a_store_from_a_newer_brain_exits_3() {
     let h = records_home();
     add_client(&h, "zorblat", "Zorblat Widgets");
-    rusqlite::Connection::open(h.home.path().join("data/brain.db"))
-        .unwrap()
-        .execute(
-            "INSERT INTO schema_migrations (namespace, id, applied_at) \
-             VALUES ('hours', '9999_future', '2026-12-11T00:00:00Z')",
-            [],
-        )
-        .unwrap();
+    // Opened as a brain opens it, so the store keeps its log files when this closes.
+    brain_index::db::open(
+        &h.home.path().join("data/brain.db"),
+        brain_hours::BRAIN_HOURS_MIGRATIONS,
+        brain_index::db::Durability::Full,
+    )
+    .unwrap()
+    .execute(
+        "INSERT INTO schema_migrations (namespace, id, applied_at) \
+         VALUES ('hours', '9999_future', '2026-12-11T00:00:00Z')",
+        [],
+    )
+    .unwrap();
     let ran = check(&h, &[], "a job");
     answers(&ran, 3, "");
     assert!(ran.err.contains("newer brain"), "{}", ran.err);

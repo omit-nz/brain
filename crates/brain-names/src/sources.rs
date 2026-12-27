@@ -14,7 +14,7 @@ use serde::Deserialize;
 use crate::git::{self, NoCommit};
 use crate::list::{BREAKS, Names, Unusable};
 use crate::paths::expand;
-use crate::records::{Record, Records, entries, key, legal_alone};
+use crate::records::{Record, Records, entries, key, legal_alone, unnamed};
 
 /// The file of brain's config folder that configures the sources.
 pub const SOURCES_FILE: &str = "names.toml";
@@ -58,6 +58,23 @@ pub struct Source {
     pub shown: String,
     /// Every name of every file of it, or why it cannot be used.
     pub names: Result<Names, &'static str>,
+    /// Contacts of client records that gave no name.
+    pub(crate) unnamed: usize,
+}
+
+impl Source {
+    /// What to say of the contacts that gave no name, without saying which.
+    pub fn gap(&self) -> Option<String> {
+        let count = self.unnamed;
+        let contacts = if count == 1 { "contact" } else { "contacts" };
+        (count > 0).then(|| {
+            format!(
+                "{}: {count} {contacts} gave no name; a name is read only from a contact written \
+                 as Name <address>",
+                self.shown
+            )
+        })
+    }
 }
 
 /// `--ref` was asked and no `git` source is configured.
@@ -185,17 +202,23 @@ pub fn load(wanted: &Wanted) -> anyhow::Result<Vec<Source>> {
     let mut sources: Vec<Source> = Vec::new();
     for source in &configured {
         sources.push(match source {
-            Configured::Records => Source {
-                shown: "records = true".into(),
-                names: (wanted.records)().and_then(|records| of_records(&records, &except)),
-            },
+            Configured::Records => {
+                let records = (wanted.records)();
+                Source {
+                    shown: "records = true".into(),
+                    unnamed: records.as_deref().map_or(0, unnamed),
+                    names: records.and_then(|records| of_records(&records, &except)),
+                }
+            }
             Configured::Files(files) => Source {
                 shown: format!("files = \"{files}\""),
                 names: of_files(Path::new(files)),
+                unnamed: 0,
             },
             Configured::Git { repo, rev, files } => Source {
                 shown: format!("git = \"{repo}\""),
                 names: of_git(Path::new(repo), rev, wanted.rev, files, &mut had_rev),
+                unnamed: 0,
             },
         });
     }
@@ -203,6 +226,7 @@ pub fn load(wanted: &Wanted) -> anyhow::Result<Vec<Source>> {
     sources.extend((1..).zip(wanted.lists).map(|(number, list)| Source {
         shown: format!("--list number {number}"),
         names: of_files(list),
+        unnamed: 0,
     }));
     if sources.is_empty() {
         bail!("no source is given, so no name is known");

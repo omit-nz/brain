@@ -147,19 +147,24 @@ impl Guard {
                 }
             }
         }
+        let mut gaps = Vec::new();
         let unusable: Vec<String> = match there.then(|| rules.sources()) {
             None => Vec::new(),
             Some(Err(e)) => vec![e.to_string()],
-            Some(Ok(sources)) => sources
-                .iter()
-                .filter_map(|s| Some(format!("{} {}", s.shown, s.names.as_ref().err()?)))
-                .collect(),
+            Some(Ok(sources)) => {
+                gaps.extend(sources.iter().filter_map(Source::gap));
+                sources
+                    .iter()
+                    .filter_map(|s| Some(format!("{} {}", s.shown, s.names.as_ref().err()?)))
+                    .collect()
+            }
         };
         lines.extend(
             unusable
                 .iter()
                 .map(|why| format!("no post goes into them: {why}")),
         );
+        lines.extend(gaps);
         lines
             .iter()
             .map(|l| l.replace(char::is_control, " "))

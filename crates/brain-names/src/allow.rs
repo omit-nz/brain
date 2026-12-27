@@ -106,7 +106,13 @@ impl<'a> Judge<'a> {
             .iter()
             .map(|source| source.names.as_ref().map_err(|why| *why))
             .collect::<Result<_, _>>()?;
-        let entries: Vec<_> = sources
+        // Only an allow line needs an entry's key.
+        let keyed = if allow.labels.is_empty() {
+            &[]
+        } else {
+            &sources[..]
+        };
+        let entries: Vec<_> = keyed
             .iter()
             .flat_map(|names| &names.entries)
             .map(|entry| (key(entry), entry.as_str()))
@@ -166,6 +172,10 @@ impl<'a> Judge<'a> {
         };
         if in_label {
             return Ok(true);
+        }
+        // Clearing a copy adds no name, so a clean input needs no matcher of its label.
+        if !any(&readings) {
+            return Ok(false);
         }
         if self.unallowed().any_reads(&readings, self.edge) {
             return Ok(true);
@@ -279,7 +289,26 @@ mod tests {
         vec![Source {
             shown: "test".into(),
             names: Names::from_list(list).map_err(|_| "holds no name"),
+            unnamed: 0,
         }]
+    }
+
+    #[test]
+    fn no_entry_is_keyed_without_an_allow_line() {
+        let sources = sources("Zorblat\n");
+        let none = Allow::parse("").unwrap();
+        let judge = Judge::new(&sources, &none, Edge::Inside).unwrap();
+        assert!(judge.entries.is_empty());
+        assert!(judge.named(b"a", b"Zorblat").unwrap());
+    }
+
+    #[test]
+    fn a_clean_input_of_an_allowed_label_builds_nothing() {
+        let sources = sources("Zorblat\nQuillon\n");
+        let allow = Allow::parse("a\tZorblat\n").unwrap();
+        let judge = Judge::new(&sources, &allow, Edge::Inside).unwrap();
+        assert!(!judge.named(b"a", b"a job").unwrap());
+        assert!(judge.unallowed.get().is_none());
     }
 
     /// Whether each content, under its label, is named.

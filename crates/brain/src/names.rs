@@ -135,6 +135,10 @@ fn check(asked: &Asked) -> Result<ExitCode, Failed> {
             .map_err(|why| Failed::Cannot(format!("{} {why}", source.shown)))?;
         matchers.push(names);
     }
+    for gap in sources.iter().filter_map(|source| source.gap()) {
+        // Beside the answer, which a guard reads: a pipe no one reads must not change it.
+        let _ = writeln!(std::io::stderr(), "{gap}");
+    }
     let allow = allowed(asked.allow.as_deref()).map_err(Failed::Cannot)?;
     let mut text = Vec::new();
     // One byte past the most that is read, so a longer text is still refused as too long. Many

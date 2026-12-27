@@ -3,6 +3,8 @@
 //! there, so a writer keeps them at its last close, the log emptied.
 
 use std::ffi::{CString, c_int};
+use std::fs::Metadata;
+use std::io::ErrorKind;
 use std::path::Path;
 use std::time::Duration;
 
@@ -32,8 +34,18 @@ pub(super) fn keep_log(conn: &Connection, schema: &str) -> rusqlite::Result<()> 
     conn.pragma_update(Some(schema), "journal_size_limit", 0)
 }
 
+/// The metadata of `path`, or None only where nothing is there: a path that cannot be looked at
+/// is an error of its own, which starting the daemon would not mend.
+fn found(path: &Path) -> std::io::Result<Option<Metadata>> {
+    match std::fs::metadata(path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        found => found.map(Some),
+    }
+}
+
 /// `open_made`, for a reader that may write nothing, the data folder's modes included: no store,
-/// or one behind `migrations`, is `Updating`, and one from a newer brain is `Newer`.
+/// one without its `-wal` or `-shm`, or one behind `migrations`, is `Updating`, and one from a
+/// newer brain is `Newer`.
 pub fn open_made_read_only(
     data: &Path,
     file: &str,
@@ -41,9 +53,18 @@ pub fn open_made_read_only(
     busy: Duration,
 ) -> anyhow::Result<Connection> {
     let path = data.join(file);
-    let there = std::fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() > 0);
-    if !data.join(crate::files::BRAIN_MADE).exists() || !there {
+    let made = found(&data.join(crate::files::BRAIN_MADE))?.is_some();
+    let there = found(&path)?.is_some_and(|m| m.is_file() && m.len() > 0);
+    if !made || !there {
         return Err(crate::store::Updating.into());
+    }
+    // Looked for before the open: SQLite would make `-shm` in a folder it can write.
+    for end in ["-wal", "-shm"] {
+        let mut beside = path.clone().into_os_string();
+        beside.push(end);
+        if found(Path::new(&beside))?.is_none() {
+            return Err(crate::store::Updating.into());
+        }
     }
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let conn = opened(open_file(&path, flags), &path)?;
@@ -84,6 +105,38 @@ mod tests {
         make_marker(dir.path());
         let wrote = door().unwrap().execute_batch("CREATE TABLE zorblat(x)");
         assert!(wrote.is_err());
+    }
+
+    /// A store last closed by 0.13 has neither, and SQLite would make `-shm` where it can.
+    #[test]
+    fn a_store_without_its_log_files_is_updating_and_is_left_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let steps = crate::store::MIGRATIONS;
+        make_marker(dir.path());
+        for gone in [&["-wal", "-shm"][..], &["-wal"], &["-shm"]] {
+            drop(open(&dir.path().join("t.db"), steps, Durability::Full).unwrap());
+            for end in gone {
+                brain_platform::fs::remove(&dir.path().join(format!("t.db{end}"))).unwrap();
+            }
+            let busy = Duration::from_secs(1);
+            let error = open_made_read_only(dir.path(), "t.db", steps, busy).expect_err("no log");
+            assert!(error.is::<crate::store::Updating>(), "{gone:?}: {error:#}");
+            for end in gone {
+                assert!(!dir.path().join(format!("t.db{end}")).exists(), "{gone:?}");
+            }
+        }
+    }
+
+    /// "Start the daemon" mends nothing where the store cannot be looked at. No system can look
+    /// at a path that holds a NUL.
+    #[test]
+    fn a_store_that_cannot_be_looked_at_is_not_updating() {
+        let dir = tempfile::tempdir().unwrap();
+        make_marker(dir.path());
+        let busy = Duration::from_secs(1);
+        let steps = crate::store::MIGRATIONS;
+        let error = open_made_read_only(dir.path(), "t\0.db", steps, busy).expect_err("no path");
+        assert!(!error.is::<crate::store::Updating>(), "{error:#}");
     }
 
     #[test]
