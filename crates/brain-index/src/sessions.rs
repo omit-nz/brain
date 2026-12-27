@@ -235,6 +235,27 @@ pub struct Sessions {
     now: Timestamp,
 }
 
+#[cfg(debug_assertions)]
+thread_local! {
+    static HEARD: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Tries again once what a test asked for has been run, and gives up after that.
+#[cfg(debug_assertions)]
+fn heard_busy(_: i32) -> bool {
+    HEARD.take().map(|heard| heard()).is_some()
+}
+
+#[cfg(debug_assertions)]
+impl Sessions {
+    /// Runs `heard`, on this thread, when this store next finds `brain.db` locked elsewhere, then
+    /// tries once more: a test sees what was done before the wait, and ends it.
+    pub fn on_truth_busy(&mut self, heard: impl FnOnce() + 'static) -> rusqlite::Result<()> {
+        HEARD.set(Some(Box::new(heard)));
+        self.truth.busy_handler(Some(heard_busy))
+    }
+}
+
 /// Ranks the top `JUDGED` exchange ids first without carrying full text through the sort, then
 /// joins `session_exchanges` and looks up each session's fallback title only for those cut rows.
 const SEARCH_SQL: &str = "WITH top AS MATERIALIZED (

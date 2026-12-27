@@ -441,6 +441,24 @@ impl Drop for ThreadGate {
 }
 
 #[cfg(debug_assertions)]
+type Call = Box<dyn FnOnce()>;
+
+#[cfg(debug_assertions)]
+thread_local! {
+    static CALLS: std::cell::RefCell<Vec<(String, Call)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Runs `call` once, on this thread, when a run next comes to the gate `var`: a test acts while
+/// the run is part-way with nothing to wait for.
+#[cfg(debug_assertions)]
+pub fn call_at_gate(var: &str, call: impl FnOnce() + 'static) {
+    CALLS.with(|c| c.borrow_mut().push((var.to_string(), Box::new(call))));
+}
+
+#[cfg(not(debug_assertions))]
+pub fn call_at_gate(_var: &str, _call: impl FnOnce() + 'static) {}
+
+#[cfg(debug_assertions)]
 /// Gates `var` for the calling thread only, to the file `gate`, so tests that share a process
 /// each hold their own run at a gate, where the environment would be every test's.
 pub fn gate_this_thread(var: &str, gate: &Path) -> ThreadGate {
@@ -456,6 +474,14 @@ pub fn gate_this_thread(var: &str, gate: &Path) -> ThreadGate {
 /// by `gate_this_thread` is the one a run on that thread meets; otherwise it is the environment's.
 #[cfg(debug_assertions)]
 pub fn wait_at_gate(var: &str) {
+    let call = CALLS.with(|c| {
+        let mut c = c.borrow_mut();
+        let at = c.iter().position(|(v, _)| v == var)?;
+        Some(c.remove(at).1)
+    });
+    if let Some(call) = call {
+        return call();
+    }
     let here = GATES.with(|g| {
         g.borrow()
             .iter()

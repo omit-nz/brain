@@ -237,41 +237,6 @@ handles = 1
 two_connections_racing_one_record_give_one_winner = 1
 
 [[fix]]
-file = "crates/brain-index/tests/it/sessions.rs"
-count = 1
-event = "the parent ending the child, or closing its input"
-reason = "A helper process sleeps to stay alive. Reading its input until the end does that with no time in it."
-[fix.in]
-the_held_reader_child = 1
-
-[[fix]]
-file = "crates/brain-index/tests/it/sessions.rs"
-count = 1
-event = "the gate saying that a run has reached it"
-reason = "The loop looks for the gate's `.waiting` file. A gate over a channel or a pipe wakes the test."
-[fix.in]
-a_kept_store_gone_before_it_is_opened_does_not_hold_up_a_delete = 1
-
-[[fix]]
-file = "crates/brain-index/tests/it/sessions.rs"
-count = 1
-event = "the line, file or state brain writes when it gets there"
-reason = "The loop looks again and again for what another brain process has done. Its output is a pipe the test could block on."
-[fix.in]
-holding = 1
-
-[[fix]]
-file = "crates/brain-index/tests/it/sessions.rs"
-count = 5
-event = "the other thread or connection reaching the point the test needs"
-reason = "The pause guesses how long it takes to get there. A gate, a barrier or SQLite's busy handler says so."
-[fix.in]
-a_no_does_not_wait_out_a_locked_cache = 1
-waits_for_the_truth = 1
-a_reconcile_waits_for_a_fence_change = 1
-a_take_waits_for_the_truth_before_it_locks_the_words = 2
-
-[[fix]]
 file = "crates/brain-index/tests/it/store.rs"
 count = 1
 event = "the gate saying that a run has reached it"

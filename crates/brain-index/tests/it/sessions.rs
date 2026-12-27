@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::io::{BufRead as _, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
 use brain_index::db::{self, Durability};
@@ -1048,14 +1049,12 @@ fn a_no_does_not_wait_out_a_locked_cache() {
     let data = t.path();
     let held = sql(&data, files::CACHE);
     held.execute_batch("BEGIN IMMEDIATE").unwrap();
-    std::thread::scope(|scope| {
-        let running = scope.spawn(|| decline(&data).unwrap());
-        std::thread::sleep(std::time::Duration::from_secs(3));
-        assert_eq!(facts(&data), 1);
-        assert!(running.is_finished());
-        held.execute_batch("ROLLBACK").unwrap();
-        running.join().unwrap();
-    });
+    let asked = std::time::Instant::now();
+    decline(&data).unwrap();
+    let took = asked.elapsed();
+    assert!(took < std::time::Duration::from_secs(3), "{took:?}");
+    assert_eq!(facts(&data), 1);
+    held.execute_batch("ROLLBACK").unwrap();
 }
 
 #[test]
@@ -1075,20 +1074,37 @@ fn a_no_is_kept_over_a_cache_that_cannot_be_read() {
     assert_eq!(facts(&data), 1);
 }
 
-/// Whether `run`, started while `brain.db`'s write lock is held elsewhere, leaves the mirror's
-/// mark as it finds it until the lock is let go.
-fn waits_for_the_truth(data: &Path, run: impl FnOnce(&mut Sessions) + Send) {
-    let mut s = Sessions::open(data, at(28), "1").unwrap();
-    let before = mirror_complete(data);
+/// Holds `brain.db`'s write lock until `s` finds it locked, then runs `seen` and lets it go.
+/// What it returns says whether `s` came to wait.
+fn held_until_waited_for(
+    s: &mut Sessions,
+    data: &Path,
+    seen: impl FnOnce() + 'static,
+) -> std::rc::Rc<std::cell::Cell<bool>> {
     let held = sql(data, files::BRAIN);
     held.execute_batch("BEGIN IMMEDIATE").unwrap();
-    std::thread::scope(|scope| {
-        let running = scope.spawn(move || run(&mut s));
-        std::thread::sleep(std::time::Duration::from_millis(500));
-        assert_eq!(mirror_complete(data), before);
+    let waited = std::rc::Rc::new(std::cell::Cell::new(false));
+    let came = waited.clone();
+    s.on_truth_busy(move || {
+        seen();
         held.execute_batch("ROLLBACK").unwrap();
-        running.join().unwrap();
+        came.set(true);
+    })
+    .unwrap();
+    waited
+}
+
+/// Whether `run`, started while `brain.db`'s write lock is held elsewhere, leaves the mirror's
+/// mark as it finds it until the lock is let go.
+fn waits_for_the_truth(data: &Path, run: impl FnOnce(&mut Sessions)) {
+    let mut s = Sessions::open(data, at(28), "1").unwrap();
+    let before = mirror_complete(data);
+    let path = data.to_path_buf();
+    let waited = held_until_waited_for(&mut s, data, move || {
+        assert_eq!(mirror_complete(&path), before)
     });
+    run(&mut s);
+    assert!(waited.get(), "it did not wait for brain.db");
 }
 
 /// Unmarking before the lock is had leaves a gap in which a reconcile marks the old truth.
@@ -1104,21 +1120,16 @@ fn a_reconcile_waits_for_a_fence_change() {
     let data = t.path();
     // Opened before the mark goes, so the open does not mark it again.
     let mut s = Sessions::open(&data, at(28), "1").unwrap();
-    let held = sql(&data, files::BRAIN);
-    held.execute_batch("BEGIN IMMEDIATE").unwrap();
     sql(&data, files::CACHE)
         .execute(
             "DELETE FROM fence_meta WHERE key = 'fence_mirror_complete'",
             [],
         )
         .unwrap();
-    std::thread::scope(|scope| {
-        let running = scope.spawn(move || s.reconcile().unwrap());
-        std::thread::sleep(std::time::Duration::from_millis(500));
-        assert!(!mirror_complete(&data));
-        held.execute_batch("ROLLBACK").unwrap();
-        running.join().unwrap();
-    });
+    let path = data.clone();
+    let waited = held_until_waited_for(&mut s, &data, move || assert!(!mirror_complete(&path)));
+    s.reconcile().unwrap();
+    assert!(waited.get(), "it did not wait for brain.db");
 }
 
 /// Waiting on `brain.db` with `cache.db` held would deadlock against a fence change, which
@@ -1127,20 +1138,15 @@ fn a_reconcile_waits_for_a_fence_change() {
 fn a_take_waits_for_the_truth_before_it_locks_the_words() {
     let mut t = Store::new();
     let data = t.path();
-    let held = sql(&data, files::BRAIN);
-    held.execute_batch("BEGIN IMMEDIATE").unwrap();
-    std::thread::scope(|scope| {
-        let running = scope.spawn(|| t.take("a.jsonl", vec![ex("u1", "s1", 20, "glaze shelf")]));
-        std::thread::sleep(std::time::Duration::from_millis(500));
-        assert!(!running.is_finished());
-        let cache = sql(&data, files::CACHE);
-        cache
-            .busy_timeout(std::time::Duration::from_millis(200))
-            .unwrap();
+    let path = data.clone();
+    let waited = held_until_waited_for(&mut t.s, &data, move || {
+        let mut cache = sql(&path, files::CACHE);
+        // No handler: a held lock is an error at once.
+        cache.busy_handler(None::<fn(i32) -> bool>).unwrap();
         cache.execute_batch("BEGIN IMMEDIATE; COMMIT").unwrap();
-        held.execute_batch("ROLLBACK").unwrap();
-        running.join().unwrap();
     });
+    t.take("a.jsonl", vec![ex("u1", "s1", 20, "glaze shelf")]);
+    assert!(waited.get(), "it did not wait for brain.db");
 }
 
 /// A kept file the scrub fails on stops nothing else: the live words and their log go, and the
@@ -1422,23 +1428,12 @@ fn a_delete_reads_a_kept_stores_log_and_leaves_it() {
 fn a_kept_store_gone_before_it_is_opened_does_not_hold_up_a_delete() {
     let mut t = split_between_stores();
     let aside = t.path().join(ASIDE);
-    let gate = t.path().join("gate");
-    fs::write(&gate, "").unwrap();
-    let waiting = gate.with_extension("waiting");
-    std::thread::scope(|scope| {
-        let deleting = scope.spawn(|| {
-            let var = "BRAIN_TEST_OPEN_EXISTING_GATE";
-            let _gated = brain_platform::fs::gate_this_thread(var, &gate);
-            delete_s1(&mut t.s)
-        });
-        while !waiting.exists() {
-            assert!(!deleting.is_finished(), "the delete never reached its gate");
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        fs::remove_file(&aside).unwrap();
-        fs::remove_file(&waiting).unwrap();
-        deleting.join().unwrap().unwrap();
+    let going = aside.clone();
+    brain_platform::fs::call_at_gate("BRAIN_TEST_OPEN_EXISTING_GATE", move || {
+        fs::remove_file(going).unwrap()
     });
+    delete_s1(&mut t.s).unwrap();
+    assert!(!aside.exists(), "the delete never reached its gate");
 }
 
 /// A delete of a folder's days refuses the records it names, wherever they are read from later.
@@ -1844,8 +1839,10 @@ fn the_held_reader_child() {
         reader.execute_batch("BEGIN").unwrap();
         let held = "SELECT count(*) FROM session_exchanges";
         let _: i64 = reader.query_row(held, [], |r| r.get(0)).unwrap();
-        fs::write(format!("{store}.held"), "").unwrap();
-        std::thread::sleep(std::time::Duration::from_secs(300));
+        // Written past the test harness, which holds back only what the print macros say.
+        writeln!(std::io::stdout(), "\nreader-is-in").unwrap();
+        // Held until killed, or until the parent is gone and its end of the input with it.
+        std::io::stdin().read_to_end(&mut Vec::new()).unwrap();
     }
 }
 
@@ -1857,14 +1854,16 @@ impl Reader {
         let child = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["sessions::the_held_reader_child", "--exact"])
             .env("BRAIN_TEST_HELD_READER", store)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
             .spawn()
             .unwrap();
         let mut reader = Reader(child);
-        let held = format!("{}.held", store.display());
-        while !Path::new(&held).exists() {
-            assert_eq!(reader.0.try_wait().unwrap(), None, "the reader stopped");
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
+        let said = std::io::BufReader::new(reader.0.stdout.take().unwrap());
+        let mut lines = said.lines().map(Result::unwrap);
+        assert!(lines.any(|l| l == "reader-is-in"), "the reader stopped");
+        // Its end of the pipe stays open for what the harness says as it ends.
+        std::thread::spawn(move || lines.for_each(drop));
         reader
     }
 }
