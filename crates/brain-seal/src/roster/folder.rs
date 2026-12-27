@@ -2,6 +2,7 @@
 //! entry, in log order.
 
 use crate::roster::check::{self, Last, rule};
+use crate::roster::team::KIT_PLACES;
 use crate::roster::{FolderOp, Held, Listing, Member, Op, Team};
 use crate::{Clear, Id, IdentityPublic, Position, Refused, SignedChanges, SignedOp};
 
@@ -9,8 +10,9 @@ use crate::{Clear, Id, IdentityPublic, Position, Refused, SignedChanges, SignedO
 /// relay takes no entry over 524288 bytes. The rest are granted one an entry.
 const MOST_CREATED: usize = 100;
 
-/// The most computers a folder lists at once. A `NewEpoch` wraps to each in one entry, 1173 bytes
-/// a wrap, so past this the folder could no longer rotate and a `Revoke` would shut no one out.
+/// The most computers a folder lists at once, but for the `KIT_PLACES`. A `NewEpoch` wraps to each
+/// in one entry, 1173 bytes a wrap, so past both the folder could no longer rotate and a `Revoke`
+/// would shut no one out.
 const MOST_LISTED: usize = 400;
 
 /// The latest end date a relay holds: a list with a later one it refuses whole.
@@ -187,7 +189,7 @@ impl Folder {
 
         // Checked whole on a copy, so a refused entry changes nothing.
         let mut next = self.clone();
-        let recipients = next.take(folder_op, position.seq)?;
+        let recipients = next.take(signer.right, folder_op, position.seq)?;
         check::wraps(clear, recipients)?;
         if self.has_kit() && !next.has_kit() {
             return rule("recovery key");
@@ -204,9 +206,9 @@ impl Folder {
     }
 
     /// Writes an authorised operation into the state and says how many new recipients it has.
-    fn take(&mut self, op: &FolderOp, seq: u64) -> Result<usize, Refused> {
+    fn take(&mut self, by: Held, op: &FolderOp, seq: u64) -> Result<usize, Refused> {
         match op {
-            FolderOp::Grant { member } => self.grant(member),
+            FolderOp::Grant { member } => self.grant(by, member),
             FolderOp::Revoke { device } => {
                 let found = self.members.iter_mut().find(|m| m.device == *device);
                 let Some(member) = found.filter(|m| is_listed(m)) else {
@@ -226,8 +228,9 @@ impl Folder {
     }
 
     /// Lists a computer, or replaces the right of one listed. Its keys are the ones it was first
-    /// listed with, and only a computer with no key of the log's gets a wrap.
-    fn grant(&mut self, member: &Member) -> Result<usize, Refused> {
+    /// listed with, and only a computer with no key of the log's gets a wrap. What a recovery key
+    /// lists, and a recovery key itself, has the `KIT_PLACES` too.
+    fn grant(&mut self, by: Held, member: &Member) -> Result<usize, Refused> {
         listable(member)?;
         let at = self.members.iter().position(|m| m.device == member.device);
         let others = self
@@ -238,8 +241,20 @@ impl Folder {
         if others.into_iter().any(|(_, other)| shares(other, member)) {
             return rule("listed");
         }
-        let new = !at.is_some_and(|at| is_listed(&self.members[at]));
-        if new && self.members.iter().filter(|m| is_listed(m)).count() >= MOST_LISTED {
+        let recovers = |right| right == Held::Recover;
+        // A recovery key made a computer takes a computer's place.
+        let keeps = |m: &Member| is_listed(m) && (!recovers(m.right) || recovers(member.right));
+        let takes = !at.is_some_and(|at| keeps(&self.members[at]));
+        let kits = if recovers(by) || recovers(member.right) {
+            KIT_PLACES
+        } else {
+            0
+        };
+        let beside = self
+            .members
+            .iter()
+            .filter(|m| is_listed(m) && m.device != member.device);
+        if takes && beside.count() >= MOST_LISTED + kits {
             return rule("full");
         }
         let Some(at) = at else {

@@ -108,20 +108,21 @@ pub(crate) fn after_cut(
     if !store::made(db)? {
         return Ok(listed);
     }
-    let Some(at) = applied(db, key)?
-        .filter(|a| !a.restored)
-        .map(|a| a.head_seq)
-    else {
+    let Some(until_seq) = cut_to(db, key, listed.as_ref())? else {
         return Ok(listed);
     };
-    Ok(Some(match listed {
-        None if at == 0 => return Ok(None),
-        Some(Right::Recover) => Right::Recover,
-        Some(right @ Right::Removed { until_seq, .. }) if until_seq <= at => right,
-        _ => Right::Removed {
-            until_seq: at,
-            hash: hashes.at(at, || store::hash_at(db, at))?,
-        },
+    let hash = hashes.at(until_seq, || store::hash_at(db, until_seq))?;
+    Ok(Some(Right::Removed { until_seq, hash }))
+}
+
+/// The last entry a cut leaves `key` listed as `listed`, none where no cut lowers what that says.
+fn cut_to(db: &dyn Sql, key: &[u8; 32], listed: Option<&Right>) -> Result<Option<u64>> {
+    let applied = applied(db, key)?.filter(|a| !a.restored);
+    Ok(applied.map(|a| a.head_seq).filter(|at| match listed {
+        None => *at > 0,
+        Some(Right::Recover) => false,
+        Some(Right::Removed { until_seq, .. }) => until_seq > at,
+        Some(_) => true,
     }))
 }
 
@@ -163,14 +164,17 @@ pub(crate) fn committed(
     take_report(db, &report)
 }
 
-/// Records each key the new list makes a member though its cut is here: it reads no further than
-/// the cut, so an owner sees it as removed, as `cut` records one listed before the cut came.
+/// Records each key the new list says something of though its cut is here, as removed where it is
+/// refused: it reads no further than the cut, whatever its row, and an owner sees that.
 fn note_listed_since(db: &dyn Sql, now_ms: u64) -> Result<()> {
-    for row in db.exec("SELECT key, head_seq FROM cut WHERE restored = 0", &[])? {
+    for row in db.exec("SELECT key FROM cut WHERE restored = 0", &[])? {
         let key = store::as_array(&row[0])?;
         let listed = store::listed(db, &key)?;
-        if listed.is_some_and(|l| live(&l, now_ms) && is_member(Some(&l.right))) {
-            store::note_removed(db, now_ms, &key, store::as_u64(&row[1])?)?;
+        if listed.as_ref().is_some_and(|listed| !live(listed, now_ms)) {
+            continue;
+        }
+        if let Some(at) = cut_to(db, &key, listed.as_ref().map(|l| &l.right))? {
+            store::note_removed(db, now_ms, &key, at)?;
         }
     }
     Ok(())

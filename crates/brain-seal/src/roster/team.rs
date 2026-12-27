@@ -7,11 +7,17 @@ use crate::roster::check::{self, Last, rule};
 use crate::roster::{Device, Held, Op, Proposable, Role, TeamOp};
 use crate::{Clear, Id, IdentityPublic, Position, Refused, SignedOp};
 
-/// The most computers a team holds, removed ones not counted. `AddDevice` refuses the next one.
+/// The most computers a team holds, removed ones not counted, but for the `KIT_PLACES`. `AddDevice`
+/// refuses the next one unless the recovery kit signs it.
 /// It caps the computers of a team (the roster's `AddDevice`) and nothing more: it bounds no entry
 /// size. A folder `FolderOp::Create` carries every `Member` whole and has its own size bound,
 /// which Task 3 enforces.
 pub const MOST_DEVICES: usize = 200;
+
+/// The places past the most a team or a folder lists, for what a recovery key adds and in a folder
+/// for the key itself. It lets an owner back in and can take no one out, so without them a full
+/// list would shut out for good an owner who lost every computer.
+pub(super) const KIT_PLACES: usize = 8;
 
 /// A key the relay lists for a log, with what it may do there and until when (the relay's clock).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -346,7 +352,8 @@ impl Team {
                 name,
                 device,
             } => {
-                if self.computers.len() >= MOST_DEVICES {
+                let kits = if adder.is_none() { KIT_PLACES } else { 0 };
+                if self.computers.len() >= MOST_DEVICES + kits {
                     return rule("full");
                 }
                 self.unlisted(device)?;

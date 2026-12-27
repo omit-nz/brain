@@ -202,7 +202,22 @@ fn the_two_hundred_and_first_device_is_refused() {
         log.send(&pc(1), change(add(CY, &many(2000))), 1),
         refused("full")
     );
-    log.ok(&pc(1), change(remove(&many(1001))), 0);
+    // An owner who lost every computer is let back in by the kit, which can take none out.
+    for n in 3000..3008 {
+        log.ok(&pc(99), change(add(ADA, &many(n))), 1);
+    }
+    assert_eq!(
+        log.send(&pc(99), change(add(ADA, &many(4000))), 1),
+        refused("full")
+    );
+    for n in 1001..1009 {
+        log.ok(&pc(1), change(remove(&many(n))), 0);
+        assert_eq!(
+            log.send(&pc(1), change(add(CY, &many(2000))), 1),
+            refused("full")
+        );
+    }
+    log.ok(&pc(1), change(remove(&many(1009))), 0);
     log.ok(&pc(1), change(add(CY, &many(2000))), 1);
 }
 
