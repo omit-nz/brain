@@ -154,13 +154,17 @@ impl Guard {
             }
         }
         let mut stops = Vec::new();
+        let mut gaps = Vec::new();
         if there {
             match names_seen::usable(&rules.config, &rules.data) {
-                Ok(sources) => match names_seen::memory_line(&rules.data, &sources) {
-                    Some((line, true)) => stops.push(line),
-                    Some((line, false)) => lines.push(line),
-                    None => {}
-                },
+                Ok(sources) => {
+                    gaps.extend(sources.iter().filter_map(Source::gap));
+                    match names_seen::memory_line(&rules.data, &sources) {
+                        Some((line, true)) => stops.push(line),
+                        Some((line, false)) => lines.push(line),
+                        None => {}
+                    }
+                }
                 Err(unusable) => stops = unusable,
             }
         } else if names_seen::remembered(&rules.data) {
@@ -171,6 +175,7 @@ impl Guard {
                 .iter()
                 .map(|why| format!("no post goes into them: {why}")),
         );
+        lines.extend(gaps);
         lines
             .iter()
             .map(|l| l.replace(char::is_control, " "))

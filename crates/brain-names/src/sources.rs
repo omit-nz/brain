@@ -14,7 +14,7 @@ use serde::Deserialize;
 use crate::git::{self, NoCommit};
 use crate::list::{BREAKS, Names, Unusable, entry_form};
 use crate::paths::expand;
-use crate::records::{Record, Records, by_value, key};
+use crate::records::{Record, Records, by_value, key, legal_alone, unnamed};
 
 /// The file of brain's config folder that configures the sources.
 pub const SOURCES_FILE: &str = "names.toml";
@@ -61,6 +61,8 @@ pub struct Source {
     /// Each configured value that gives an entry, before `except`, as the source holds it and
     /// trimmed. None for a `--list` path, and none from the rev `--ref` adds.
     pub values: Vec<String>,
+    /// Contacts of client records that gave no name.
+    pub(crate) unnamed: usize,
 }
 
 impl Source {
@@ -73,7 +75,21 @@ impl Source {
             shown,
             names,
             values,
+            unnamed: 0,
         }
+    }
+
+    /// What to say of the contacts that gave no name, without saying which.
+    pub fn gap(&self) -> Option<String> {
+        let count = self.unnamed;
+        let contacts = if count == 1 { "contact" } else { "contacts" };
+        (count > 0).then(|| {
+            format!(
+                "{}: {count} {contacts} gave no name; a name is read only from a contact written \
+                 as Name <address>",
+                self.shown
+            )
+        })
     }
 }
 
@@ -174,6 +190,17 @@ fn configured(config: &Path) -> anyhow::Result<(Vec<Configured>, Vec<String>)> {
 }
 
 fn of_records(records: &[Record], except: &[String]) -> Loaded {
+    // The values as stored: a contact that gives no entry must refuse as a list line does.
+    let nul = records.iter().any(|r| {
+        std::iter::once(&r.name)
+            .chain(&r.domains)
+            .chain(&r.contacts)
+            .chain(&r.projects)
+            .any(|value| value.contains('\0'))
+    });
+    if nul {
+        return Err("holds a NUL byte");
+    }
     let except: Vec<_> = except.iter().map(|name| key(name)).collect();
     let mut names = Names::empty();
     let mut values = Vec::new();
@@ -181,12 +208,13 @@ fn of_records(records: &[Record], except: &[String]) -> Loaded {
     for (value, entries) in by_value(records) {
         let mut gives = false;
         for entry in entries {
-            if entry.contains('\0') {
-                return Err("holds a NUL byte");
-            }
             let excepted = except.contains(&key(&entry));
             for line in entry.split(BREAKS) {
-                if excepted {
+                // A line cut from a longer value may be its "Ltd", found in half of all texts.
+                if line != entry && legal_alone(line) {
+                    continue;
+                }
+                if excepted || except.contains(&key(line)) {
                     gives |= entry_form(line).is_some();
                 } else if names.add_entry(line) {
                     (any, gives) = (true, true);
@@ -220,10 +248,15 @@ pub fn load(wanted: &Wanted) -> anyhow::Result<Vec<Source>> {
     let mut sources: Vec<Source> = Vec::new();
     for source in &configured {
         sources.push(match source {
-            Configured::Records => Source::new(
-                "records = true".into(),
-                (wanted.records)().and_then(|records| of_records(&records, &except)),
-            ),
+            Configured::Records => {
+                let records = (wanted.records)();
+                let unnamed = records.as_deref().map_or(0, unnamed);
+                let loaded = records.and_then(|records| of_records(&records, &except));
+                Source {
+                    unnamed,
+                    ..Source::new("records = true".into(), loaded)
+                }
+            }
             Configured::Files(files) => Source::new(
                 format!("files = \"{files}\""),
                 of_files(Path::new(files)).map(|names| {
@@ -242,6 +275,7 @@ pub fn load(wanted: &Wanted) -> anyhow::Result<Vec<Source>> {
         shown: format!("--list number {number}"),
         names: of_files(list),
         values: Vec::new(),
+        unnamed: 0,
     }));
     if sources.is_empty() {
         bail!("no source is given, so no name is known");
@@ -410,4 +444,66 @@ fn matched<'a>(
             }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::find::Edge;
+
+    /// A contact with a NUL gives no name, so only the raw value can tell.
+    #[test]
+    fn a_nul_in_any_value_of_a_record_refuses_the_records() {
+        let given = |contact: &str| {
+            let record = Record {
+                name: "Zorblat".into(),
+                contacts: vec![contact.into()],
+                ..Record::default()
+            };
+            of_records(&[record], &[]).err()
+        };
+        assert_eq!(
+            given("Quill\0 Vantor <quill@vantor.example>"),
+            Some("holds a NUL byte")
+        );
+        assert_eq!(given("021 555\0"), Some("holds a NUL byte"));
+        assert_eq!(given("Quill Vantor <quill@vantor.example>"), None);
+    }
+
+    fn refused(contact: &str, text: &str) -> bool {
+        let record = Record {
+            name: "Zorblat".into(),
+            contacts: vec![contact.into()],
+            ..Record::default()
+        };
+        let (names, _) = of_records(&[record], &[]).unwrap();
+        !names.find(text.as_bytes(), Edge::Word).unwrap().is_empty()
+    }
+
+    /// The listed entries are only as good as the texts they refuse.
+    #[test]
+    fn an_unseen_sign_in_a_contact_lets_no_text_through() {
+        for (contact, text) in [
+            (
+                "quill@vantor.example\u{200b}mobile 021",
+                "write to quill@vantor.example",
+            ),
+            (
+                "quill@vantor.example\u{200b}mobile 021",
+                "see vantor.example",
+            ),
+            (
+                "quill@vantor.example\u{feff}mo@ysolde.example",
+                "quill@vantor.example",
+            ),
+            ("quill@vantor.example\u{ad}Mobile", "see vantor.example"),
+            ("quill@vantor.example\u{2060}CEO", "see vantor.example"),
+            ("Email\u{200b}mo@gmail.com", "mo@gmail.com"),
+            ("mo@gmail.com\u{200b}quill@gmail.com", "quill@gmail.com"),
+            ("Ysolde\u{200b}Marr <ym@gmail.com>", "ask Ysolde Marr"),
+            ("Ysolde\u{200b}Marr <ym@gmail.com>", "ask YsoldeMarr"),
+        ] {
+            assert!(refused(contact, text), "{contact:?}: {text}");
+        }
+    }
 }

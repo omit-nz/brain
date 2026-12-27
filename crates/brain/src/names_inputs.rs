@@ -1,6 +1,7 @@
 //! What `--paths` and `--batch` read from stdin: many inputs, each a label and a content. One
 //! that cannot be read fails them all, so no input is passed over. No message holds a path.
 
+use brain_names::MOST_BYTES;
 use brain_platform::input;
 
 pub struct Input {
@@ -12,24 +13,24 @@ const UNREADABLE: &str = "a path cannot be read as a regular file";
 const CUT: &str = "a batch record is cut off or its first line is not two lengths";
 
 /// The files of NUL separated paths, each labelled with its path as given.
-pub fn from_paths(stdin: &[u8]) -> Result<Vec<Input>, &'static str> {
-    if stdin.is_empty() {
-        return Ok(Vec::new());
-    }
+/// Each is read as it is asked for, so one file at a time is held.
+pub fn from_paths(stdin: &[u8]) -> impl Iterator<Item = Result<Input, &'static str>> {
     let paths = stdin.strip_suffix(b"\0").unwrap_or(stdin);
-    paths
-        .split(|&byte| byte == 0)
+    (!stdin.is_empty())
+        .then(|| paths.split(|&byte| byte == 0))
+        .into_iter()
+        .flatten()
         .map(|label| {
             // An empty path cannot be read, so two NULs together are an error here.
+            // One byte past the most that is judged, so a longer file is refused as too long.
             let content = input::path(label)
-                .and_then(|path| input::read_regular(&path).ok())
+                .and_then(|path| input::read_regular_at_most(&path, MOST_BYTES as u64 + 1).ok())
                 .ok_or(UNREADABLE)?;
             Ok(Input {
                 label: label.to_vec(),
                 content,
             })
         })
-        .collect()
 }
 
 /// Records of `<label bytes> <content bytes>\n`, the label and the content.

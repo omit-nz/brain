@@ -361,31 +361,41 @@ fn no_output_names_an_entry_or_a_folder() {
     // A file that is named, and one that cannot be read.
     let named = h.home.path().join("zorblat.txt");
     fs::write(&named, "Ysolde Partners").unwrap();
-    for text in [
-        format!("{}\0", named.display()),
-        format!("{}\0", h.home.path().join("ysolde-gone").display()),
+    for (text, code) in [
+        (format!("{}\0", named.display()), 1),
+        (
+            format!("{}\0", h.home.path().join("ysolde-gone").display()),
+            3,
+        ),
     ] {
         toml(&h, records);
         forget(&h);
         let ran = check(&h, &["--paths"], &text);
+        assert_eq!(ran.code, code, "{}", ran.err);
         said.push(ran.out + &ran.err);
     }
-    for text in [
-        batch(&[("zorblat", "Ysolde Partners")]),
-        "9 zorblat\n".into(),
+    for (text, code) in [
+        (batch(&[("zorblat", "Ysolde Partners")]), 1),
+        ("9 zorblat\n".into(), 3),
     ] {
         let ran = check(&h, &["--batch"], &text);
+        assert_eq!(ran.code, code, "{}", ran.err);
         said.push(ran.out + &ran.err);
     }
     // An allow file that is used, one of another shape and one that is not there.
     let allow = h.home.path().join("zorblat-allow.txt");
-    for text in [Some("ysolde\tYsolde Partners\n"), Some("ysolde"), None] {
+    for (text, code) in [
+        (Some("ysolde\tYsolde Partners\n"), 0),
+        (Some("ysolde"), 3),
+        (None, 3),
+    ] {
         match text {
             Some(text) => fs::write(&allow, text).unwrap(),
             None => fs::remove_file(&allow).unwrap(),
         }
         let args = ["--batch", "--allow", allow.to_str().unwrap()];
         let ran = check(&h, &args, &batch(&[("ysolde", "Ysolde Partners")]));
+        assert_eq!(ran.code, code, "{}", ran.err);
         said.push(ran.out + &ran.err);
     }
     // A name gone from a list, and what each door says of it.
@@ -428,6 +438,29 @@ fn add_client(h: &Home, id: &str, name: &str) {
             active: true,
         })
         .unwrap();
+}
+
+#[test]
+fn a_contact_that_gives_no_name_is_counted_by_check_and_status() {
+    let h = records_home();
+    add_client(&h, "ysolde", "Ysolde Partners");
+    let hours = brain_hours::Hours::open(&h.home.path().join("data")).unwrap();
+    hours
+        .contact_add("ysolde", "Vantor quill@vantor.example")
+        .unwrap();
+    drop(hours);
+    put(
+        &h.home.path().join("config/rooms-guard.toml"),
+        "guarded = [\"bot-*\"]\n",
+    );
+    let ran = check(&h, &[], "a job");
+    answers(&ran, 0, "clean\n");
+    let status = h.run(&["status"]);
+    for said in [&ran.err, &status] {
+        assert!(said.contains("1 contact gave no name"), "{said}");
+        assert!(said.contains("Name <address>"), "{said}");
+        assert!(!said.contains("Vantor"), "{said}");
+    }
 }
 
 #[test]
@@ -486,14 +519,19 @@ fn records_that_were_never_made_exit_3() {
 fn a_store_from_a_newer_brain_exits_3() {
     let h = records_home();
     add_client(&h, "zorblat", "Zorblat Widgets");
-    rusqlite::Connection::open(h.home.path().join("data/brain.db"))
-        .unwrap()
-        .execute(
-            "INSERT INTO schema_migrations (namespace, id, applied_at) \
-             VALUES ('hours', '9999_future', '2026-12-11T00:00:00Z')",
-            [],
-        )
-        .unwrap();
+    // Opened as a brain opens it, so the store keeps its log files when this closes.
+    brain_index::db::open(
+        &h.home.path().join("data/brain.db"),
+        brain_hours::BRAIN_HOURS_MIGRATIONS,
+        brain_index::db::Durability::Full,
+    )
+    .unwrap()
+    .execute(
+        "INSERT INTO schema_migrations (namespace, id, applied_at) \
+         VALUES ('hours', '9999_future', '2026-12-11T00:00:00Z')",
+        [],
+    )
+    .unwrap();
     let ran = check(&h, &[], "a job");
     answers(&ran, 3, "");
     assert!(ran.err.contains("newer brain"), "{}", ran.err);
@@ -540,6 +578,21 @@ fn batch_names_each_record() {
         0,
         "0 clean\n1 clean\nchecked 2\n",
     );
+}
+
+/// The limit is on each input: a stream cut at it would pass over what came after.
+#[test]
+fn many_inputs_longer_than_one_text_together_are_all_read() {
+    let h = home();
+    let half = "a job\n".repeat(800_000);
+    let text = batch(&[
+        ("a.txt", &half),
+        ("b.txt", &half),
+        ("c.txt", "Zorblat Widgets"),
+    ]);
+    assert!(text.len() > brain_names::MOST_BYTES);
+    let ran = check(&h, &["--batch"], &text);
+    answers(&ran, 1, "0 clean\n1 clean\n2 named\nchecked 3\n");
 }
 
 #[test]
