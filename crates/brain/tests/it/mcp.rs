@@ -290,19 +290,13 @@ impl Mcp {
 impl Drop for Mcp {
     fn drop(&mut self) {
         // Hung up on, not killed: a server asked to go finishes the records it is still writing,
-        // and a test reads them next. One that will not go is killed.
+        // and a test reads them next. One that will not go is ended by the test runner; a test
+        // already failing kills it here.
         self.hang_up();
-        let gone = (0..500).any(|_| {
-            let gone = !matches!(self.child.try_wait(), Ok(None));
-            if !gone {
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            }
-            gone
-        });
-        if !gone {
+        if std::thread::panicking() {
             let _ = self.child.kill();
-            let _ = self.child.wait();
         }
+        let _ = self.child.wait();
         let Some(said) = &self.modelled else { return };
         let err = fs::read_to_string(said).unwrap_or_default();
         if err.contains(crate::WORDS_ONLY) {
@@ -1313,14 +1307,13 @@ fn a_search_without_the_daemon_says_the_index_may_be_behind() {
     assert!(text.starts_with(notice), "{text}");
     drop(writer);
     let daemon = super::daemon::Daemon::start_with(&h, &[]);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    while h.json(&["status", "--json"])["daemon"] != true {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the daemon never took the lock"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    }
+    // It holds the lock before its first pass.
+    super::daemon::until(
+        "a pass",
+        || daemon.stderr().contains("pass 1:"),
+        || daemon.stderr(),
+    );
+    assert_eq!(h.json(&["status", "--json"])["daemon"], true);
     let (text, _) = m.text("search_my_brain", json!({"query": "mailbox"}));
     drop(daemon);
     assert!(!text.contains(notice), "{text}");
@@ -1342,13 +1335,14 @@ fn the_mcp_server_never_writes_the_index() {
 #[test]
 fn mcp_reads_replaced_index_on_next_call_without_holding_idle_handle() {
     let h = indexed(&[("a.md", "mailbox\n")]);
-    let mut m = Mcp::start(&h);
+    let mut m = Mcp::hearing(&h);
     let (text, _) = m.text("search_my_brain", json!({"query": "celadon"}));
     assert!(!text.contains("kiln.md"), "{text}");
     let data = h.home.path().join("data");
     #[cfg(target_os = "linux")]
     {
-        // The call's record is written a moment after its reply, so the fds are read until clear.
+        // The call's record is written a moment after its reply.
+        m.hears("call recorded", 1);
         let fds = format!("/proc/{}/fd", m.pid());
         let held = || -> Vec<PathBuf> {
             fs::read_dir(&fds)
@@ -1357,10 +1351,6 @@ fn mcp_reads_replaced_index_on_next_call_without_holding_idle_handle() {
                 .filter(|p| p.starts_with(&data))
                 .collect()
         };
-        let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        while !held().is_empty() && std::time::Instant::now() < until {
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
         assert_eq!(held(), Vec::<PathBuf>::new());
     }
     let index = brain_index::files::CACHE;
@@ -3442,7 +3432,7 @@ while IFS= read -r line; do
       printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"brain","version":"99.0.0"}}}\n' "$id"
       ;;
     *\"notifications/initialized\"*)
-      [ "${STOP_READING:-0}" = "1" ] && { trap "" TERM PIPE; exec sleep 60; }
+      [ "${STOP_READING:-0}" = "1" ] && { trap "" TERM PIPE; exec cat "$STAND_IN_DIR/never"; }
       ;;
     *\"tools/list\"*)
       n=$(( $(cat "$STAND_IN_DIR/calls.count" 2>/dev/null || echo 0) + 1 ))
@@ -3455,7 +3445,7 @@ while IFS= read -r line; do
       n=$(( $(cat "$STAND_IN_DIR/calls.count" 2>/dev/null || echo 0) + 1 ))
       echo "$n" > "$STAND_IN_DIR/calls.count"
       case " ${FAIL_AT:-} " in *" $n "*) exit 1 ;; esac
-      [ "${HANG_CALL:-0}" = "1" ] && { trap "" TERM PIPE; exec sleep 60; }
+      [ "${HANG_CALL:-0}" = "1" ] && { trap "" TERM PIPE; exec cat "$STAND_IN_DIR/never"; }
       [ "${GARBAGE:-0}" = "1" ] && printf 'not json\n'
       if [ "${CALL_ERROR:-0}" = "1" ]; then
         printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32602,"message":"bad args"}}\n' "$id"
@@ -3471,7 +3461,7 @@ while IFS= read -r line; do
       ;;
   esac
 done
-[ "${IGNORE_EOF:-0}" = "1" ] && { trap "" TERM PIPE; exec sleep 60; }
+[ "${IGNORE_EOF:-0}" = "1" ] && { trap "" TERM PIPE; exec cat "$STAND_IN_DIR/never"; }
 echo done > "$STAND_IN_DIR/eof"
 exit 0
 "#;
@@ -3479,9 +3469,19 @@ exit 0
 /// Puts the stand-in in place of the installed brain the way an update does, renamed over it
 /// whole, with its folder and flags written into it so each version keeps its own.
 #[cfg(unix)]
+static PIPES: std::sync::Mutex<Vec<fs::File>> = std::sync::Mutex::new(Vec::new());
+
+#[cfg(unix)]
 fn install_stand_in(bin: &Path, state: &Path, flags: &[(&str, &str)]) {
     use std::os::unix::fs::PermissionsExt;
     fs::create_dir_all(state).unwrap();
+    let never = state.join("never");
+    if !never.exists() {
+        PIPES
+            .lock()
+            .unwrap()
+            .push(crate::setup_window::pipe(&never));
+    }
     let mut script = format!("#!/bin/sh\nSTAND_IN_DIR='{}'\n", state.display());
     for (key, value) in flags {
         script.push_str(&format!("{key}='{value}'\n"));

@@ -292,30 +292,12 @@ the_daemon_follows_its_vault_away_and_back = 1
 
 [[fix]]
 file = "crates/brain/tests/it/mcp.rs"
-count = 3
-event = "the line, file or state brain writes when it gets there"
-reason = "The loop looks again and again for what another brain process has done. Its output is a pipe the test could block on."
-[fix.in]
-drop = 1
-a_search_without_the_daemon_says_the_index_may_be_behind = 1
-mcp_reads_replaced_index_on_next_call_without_holding_idle_handle = 1
-
-[[fix]]
-file = "crates/brain/tests/it/mcp.rs"
 count = 2
 event = "the second caller arriving while the first is still held"
 reason = "A stand-in is slow on purpose so that two calls overlap. A gate the test opens holds it for as long as is needed."
 [fix.in]
 call_together = 1
 a_save_sent_while_another_judges_still_takes_its_gap_back = 1
-
-[[fix]]
-file = "crates/brain/tests/it/mcp.rs"
-count = 3
-event = "the test letting the stand-in go, or ending it"
-reason = "A stand-in sleeps so as to hang. One that blocks on its input hangs with no time in it."
-[fix.in]
-top = 3
 
 [[fix]]
 file = "crates/brain/tests/it/room_watch.rs"
