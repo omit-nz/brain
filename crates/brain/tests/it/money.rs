@@ -250,7 +250,7 @@ fn money_turns_on_only_with_the_yes_in_a_window() {
     use crate::clients::window::{shown, stub};
     let h = Home::new();
     h.init();
-    let no = stub(&h, 1, 0);
+    let no = stub(&h, 1);
     let said = h
         .brain()
         .args(["money", "on"])
@@ -262,7 +262,7 @@ fn money_turns_on_only_with_the_yes_in_a_window() {
         "money: nothing changed"
     );
     assert!(!import(&h).status.success());
-    let yes = stub(&h, 0, 0);
+    let yes = stub(&h, 0);
     let said = h
         .brain()
         .args(["money", "on"])
@@ -311,7 +311,7 @@ fn a_no_leaves_a_yes_given_meanwhile() {
         let asking = std::thread::spawn(move || asking.output().unwrap());
         until("the window", || shown(&h).len() == 1, String::new);
         turn_on(&h, key);
-        fs::write(&release, "").unwrap();
+        release.one();
         let out = asking.join().unwrap();
         assert!(out.status.success(), "{out:?}");
         let kept: String = rusqlite::Connection::open(h.store_db())
@@ -346,7 +346,7 @@ fn a_no_asks_nothing_of_a_copy() {
         sql(&h, &format!("VACUUM INTO '{}'", copy.display()));
         let lock = rusqlite::Connection::open(&copy).unwrap();
         lock.execute_batch("BEGIN EXCLUSIVE").unwrap();
-        let no = stub(&h, 1, 0);
+        let no = stub(&h, 1);
         let out = h
             .brain()
             .args(args)
@@ -1002,7 +1002,7 @@ fn the_money_question_names_no_assistant() {
     use crate::clients::window::{shown, stub};
     let h = Home::new();
     h.init();
-    let yes = stub(&h, 0, 0);
+    let yes = stub(&h, 0);
     let out = h
         .brain()
         .args(["money", "on"])
@@ -1048,7 +1048,7 @@ fn the_assistant_reads_no_total_without_its_own_yes() {
         assert!(!said.contains("months"), "{said}");
     };
     closed(&mut m);
-    let no = stub(&h, 1, 0);
+    let no = stub(&h, 1);
     let out = h
         .brain()
         .args(["money", "assistant", "on"])
@@ -1060,7 +1060,7 @@ fn the_assistant_reads_no_total_without_its_own_yes() {
         "money: nothing changed"
     );
     closed(&mut m);
-    let yes = stub(&h, 0, 0);
+    let yes = stub(&h, 0);
     let out = h
         .brain()
         .args(["money", "assistant", "on"])
@@ -1084,7 +1084,7 @@ fn the_assistant_yes_ends_with_money_off() {
     let h = on();
     assert!(import(&h).status.success());
     h.run(&["money", "off"]);
-    let yes = stub(&h, 0, 0);
+    let yes = stub(&h, 0);
     let out = h
         .brain()
         .args(["money", "assistant", "on"])
@@ -1196,7 +1196,7 @@ fn no_window_is_asked_for_in_a_synced_folder() {
     let synced = h.user.path().join("Dropbox");
     fs::create_dir(&synced).unwrap();
     std::os::unix::fs::symlink(h.home.path(), synced.join("brain")).unwrap();
-    let yes = stub(&h, 0, 0);
+    let yes = stub(&h, 0);
     let run = |args: &[&str]| {
         h.brain()
             .env("BRAIN_HOME", synced.join("brain"))

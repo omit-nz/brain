@@ -24,6 +24,11 @@ pub fn area(hits: &[Hit]) -> Option<String> {
 
 /// A test that needs a long recheck sets this.
 fn pause() {
+    // A test that acts while a recheck is held says on standard input when it has.
+    if cfg!(debug_assertions) && std::env::var_os("BRAIN_TEST_RECHECK_HOLD").is_some() {
+        eprintln!("recheck: held");
+        let _ = std::io::stdin().read_line(&mut String::new());
+    }
     if let Some(pause) = test_ms("BRAIN_TEST_RECHECK_PAUSE_MS") {
         std::thread::sleep(pause);
     }

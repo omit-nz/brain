@@ -902,6 +902,10 @@ fn serve(
                 }
                 hours_said = said;
             }
+            #[cfg(debug_assertions)]
+            if std::env::var_os("BRAIN_TEST_PASS_PROGRESS").is_some() {
+                eprintln!("followed folder looked at");
+            }
         }
         if polled {
             last_request = Some(Instant::now());

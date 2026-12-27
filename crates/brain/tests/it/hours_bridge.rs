@@ -1009,6 +1009,7 @@ fn the_daemon_bridges_on_its_own() {
     let every = [
         ("BRAIN_TEST_FOLLOW_EVERY_MS", "100"),
         ("BRAIN_TEST_BRIDGE_EVERY_MS", "300"),
+        ("BRAIN_TEST_PASS_PROGRESS", "1"),
     ];
     let d = Daemon::start_with(&b.h, &every);
     until("the first pass", || b.spans().len() == 1, || d.stderr());
@@ -1027,7 +1028,8 @@ fn the_daemon_bridges_on_its_own() {
     );
     let gap = "hours: nothing counted: the capture's file is not there";
     until("the gap said", || d.stderr().contains(gap), || d.stderr());
-    std::thread::sleep(std::time::Duration::from_secs(2));
+    // Several passes, each finding the same gap.
+    crate::clients::looks(&d, 20);
     assert_eq!(d.stderr().matches(gap).count(), 1, "{}", d.stderr());
 }
 
@@ -1039,6 +1041,7 @@ fn held(b: &Bridge, more: &[(&str, &str)]) -> (Daemon, PathBuf) {
         ("BRAIN_TEST_FOLLOW_EVERY_MS", "100"),
         ("BRAIN_TEST_BRIDGE_EVERY_MS", "300"),
         ("BRAIN_TEST_BRIDGE_GATE", gate.to_str().unwrap()),
+        ("BRAIN_TEST_PASS_PROGRESS", "1"),
     ];
     env.extend_from_slice(more);
     let d = Daemon::start_with(&b.h, &env);
@@ -1076,9 +1079,9 @@ fn hours_windows_wait_for_a_running_pass() {
              INSERT INTO settings(key, value) VALUES ('reopen', '2026-11-02');",
         )
         .unwrap();
-    let yes = stub(&b.h, 0, 0);
+    let yes = stub(&b.h, 0);
     let (d, waiting) = held(&b, &[("BRAIN_TEST_DIALOG", &yes)]);
-    std::thread::sleep(std::time::Duration::from_secs(1));
+    crate::clients::looks(&d, 10);
     assert_eq!(shown(&b.h), Vec::<String>::new(), "{}", d.stderr());
     fs::remove_file(&waiting).unwrap();
     until("the window", || shown(&b.h).len() == 1, || d.stderr());

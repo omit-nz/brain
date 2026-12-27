@@ -44,7 +44,7 @@ struct Events {
 }
 
 /// A pipe at `path`, opened both ways so that neither end of it waits to be opened.
-fn pipe(path: &Path) -> fs::File {
+pub(crate) fn pipe(path: &Path) -> fs::File {
     let made = std::process::Command::new("mkfifo").arg(path).status();
     assert!(made.unwrap().success());
     let both = fs::File::options().read(true).write(true).open(path);

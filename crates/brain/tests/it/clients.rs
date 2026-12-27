@@ -6,7 +6,16 @@ use std::fs;
 use serde_json::json;
 
 use crate::Home;
+use crate::daemon::{Daemon, until};
 use crate::mcp::Mcp;
+
+/// Waits for `n` more of `d`'s looks at the followed folder, for what must not happen in them.
+/// `d` must report its progress.
+pub(crate) fn looks(d: &Daemon, n: usize) {
+    let seen = || d.stderr().matches("followed folder looked at").count();
+    let target = seen() + n;
+    until("more looks", || seen() >= target, || d.stderr());
+}
 
 #[test]
 fn the_list_round_trips_through_the_command() {
@@ -121,30 +130,37 @@ fn nothing_marks_a_client() {
 
 #[cfg(unix)]
 pub(crate) mod window {
+    use std::io::Write as _;
     use std::os::unix::fs::PermissionsExt;
-    use std::path::PathBuf;
-    use std::time::Duration;
 
     use super::*;
-    use crate::daemon::{Daemon, until};
+    use crate::setup_window::pipe;
 
-    /// A stand-in for the window that notes each text it shows, takes `secs` to answer, and
-    /// answers `code`; while it is open a folder says so, made in one step so that two opened
-    /// together cannot both miss it, and a second one open at once is noted.
-    pub(crate) fn stub(h: &Home, code: u8, secs: u32) -> String {
-        window(h, code, &format!("sleep {secs}"))
+    /// A stand-in for the window that notes each text it shows and answers `code`; while it is
+    /// open a folder says so, made in one step so that two opened together cannot both miss it,
+    /// and a second one open at once is noted.
+    pub(crate) fn stub(h: &Home, code: u8) -> String {
+        window(h, code, "")
     }
 
-    /// A stand-in like `stub` that answers only once `release` is there, and takes it away; it
-    /// gives up once the home is gone, so a failed test leaves no window waiting.
-    pub(crate) fn held(h: &Home, code: u8) -> (String, PathBuf) {
+    /// The test's end of the pipe a held window reads.
+    pub(crate) struct Release(fs::File);
+
+    impl Release {
+        /// Lets one window, open now or next, answer.
+        pub(crate) fn one(&self) {
+            writeln!(&self.0).unwrap();
+        }
+    }
+
+    /// A stand-in like `stub` that answers only once it is released; it waits on a pipe the test
+    /// holds, so a failed test leaves no window waiting.
+    pub(crate) fn held(h: &Home, code: u8) -> (String, Release) {
         let release = h.home.path().join("release");
-        let wait = format!(
-            "until [ -e '{0}' ] || [ ! -d '{1}' ]; do sleep 0.1; done; rm -f '{0}'",
-            release.display(),
-            h.home.path().display()
-        );
-        (window(h, code, &wait), release)
+        let _ = fs::remove_file(&release);
+        let held = Release(pipe(&release));
+        let wait = format!("read -r _ < '{}'", release.display());
+        (window(h, code, &wait), held)
     }
 
     fn window(h: &Home, code: u8, wait: &str) -> String {
@@ -185,6 +201,7 @@ pub(crate) mod window {
             &[
                 ("BRAIN_TEST_DIALOG", stub),
                 ("BRAIN_TEST_FOLLOW_EVERY_MS", "100"),
+                ("BRAIN_TEST_PASS_PROGRESS", "1"),
             ],
         )
     }
@@ -205,7 +222,7 @@ pub(crate) mod window {
         let h = Home::new();
         h.init();
         name_a_capture(&h);
-        let slow = stub(&h, 1, 2);
+        let (slow, release) = held(&h, 1);
         h.run(&["clients"]);
         rusqlite::Connection::open(h.home.path().join("data/brain.db"))
             .unwrap()
@@ -218,6 +235,11 @@ pub(crate) mod window {
         let (said, err) = m.text("hours", json!({"action": "reopen", "week": "2026-11-02"}));
         assert!(!err && said.contains("a window asks"), "{said}");
         let d = daemon(&h, &slow);
+        until("a window", || shown(&h).len() == 1, || d.stderr());
+        // Held open over several looks, in which the other window must wait.
+        looks(&d, 20);
+        assert_eq!(shown(&h).len(), 1);
+        release.one();
         until("both windows shown", || shown(&h).len() == 2, || d.stderr());
         assert!(
             !h.home.path().join("overlap").exists(),
@@ -225,15 +247,16 @@ pub(crate) mod window {
         );
         let second = &shown(&h)[1];
         assert!(second.starts_with("Let brain keep track"), "{second}");
+        release.one();
     }
 
     #[test]
     fn the_switch_asks_once_when_there_is_something_to_count() {
         let h = Home::new();
         h.init();
-        let no = stub(&h, 1, 0);
+        let no = stub(&h, 1);
         let d = daemon(&h, &no);
-        std::thread::sleep(Duration::from_secs(1));
+        looks(&d, 10);
         assert!(shown(&h).is_empty(), "no source, no question");
         drop(d);
 
@@ -241,7 +264,7 @@ pub(crate) mod window {
 
         let d = daemon(&h, &no);
         until("the switch asked", || shown(&h).len() == 1, || d.stderr());
-        std::thread::sleep(Duration::from_secs(1));
+        looks(&d, 10);
         drop(d);
         assert_eq!(
             shown(&h),
@@ -251,11 +274,11 @@ pub(crate) mod window {
             "asked once, and a no is not asked again"
         );
         let d = daemon(&h, &no);
-        std::thread::sleep(Duration::from_secs(1));
+        looks(&d, 10);
         drop(d);
         assert_eq!(shown(&h).len(), 1);
 
-        let yes = stub(&h, 0, 0);
+        let yes = stub(&h, 0);
         let out = h
             .brain()
             .args(["hours", "on"])

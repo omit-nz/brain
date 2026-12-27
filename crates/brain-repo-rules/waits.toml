@@ -495,30 +495,6 @@ reason = "The loop repeats for a set time to provoke a race. A count of rounds d
 a_room_removed_while_it_is_listed_holds_no_posts = 1
 
 [[fix]]
-file = "crates/brain/tests/it/clients.rs"
-count = 3
-event = "the end of the work in which the wrong thing would have happened"
-reason = "The pause gives something that must not happen time to happen. A reply, a count of passes or a clock the test moves shows the work is over."
-[fix.in]
-the_switch_asks_once_when_there_is_something_to_count = 3
-
-[[fix]]
-file = "crates/brain/tests/it/clients.rs"
-count = 1
-event = "the gate saying that a run has reached it"
-reason = "The loop looks for the gate's `.waiting` file. A gate over a channel or a pipe wakes the test."
-[fix.in]
-held = 1
-
-[[fix]]
-file = "crates/brain/tests/it/clients.rs"
-count = 1
-event = "the test letting the stand-in go, or ending it"
-reason = "A stand-in sleeps so as to hang. One that blocks on its input hangs with no time in it."
-[fix.in]
-stub = 1
-
-[[fix]]
 file = "crates/brain/tests/it/connect.rs"
 count = 1
 event = "the child saying that it waits for the lock"
@@ -608,14 +584,6 @@ reason = "The pause guesses that a child process has reached a held lock. A test
 a_follow_pass_started_during_a_clearing_waits = 1
 
 [[fix]]
-file = "crates/brain/tests/it/gaps.rs"
-count = 1
-event = "the other thread or connection reaching the point the test needs"
-reason = "The pause guesses how long it takes to get there. A gate, a barrier or SQLite's busy handler says so."
-[fix.in]
-a_gap_taken_back_while_a_recheck_holds_it_is_not_counted_filled = 1
-
-[[fix]]
 file = "crates/brain/tests/it/hook.rs"
 count = 2
 event = "a file time the test sets itself"
@@ -623,15 +591,6 @@ reason = "The pause makes a second write land on a later file time or name. The 
 [fix.in]
 antigravity_hook_points_emit_strict_protojson_handle_omitted_proto3_zeros_and_emit_empty_object_on_unknown_flag = 1
 a_step_writes_the_readers_stamp_at_most_every_thirty_seconds = 1
-
-[[fix]]
-file = "crates/brain/tests/it/hours_bridge.rs"
-count = 2
-event = "the end of the work in which the wrong thing would have happened"
-reason = "The pause gives something that must not happen time to happen. A reply, a count of passes or a clock the test moves shows the work is over."
-[fix.in]
-the_daemon_bridges_on_its_own = 1
-hours_windows_wait_for_a_running_pass = 1
 
 [[fix]]
 file = "crates/brain/tests/it/import/clear.rs"
@@ -683,15 +642,6 @@ event = "the test letting the stand-in go, or ending it"
 reason = "A stand-in sleeps so as to hang. One that blocks on its input hangs with no time in it."
 [fix.in]
 top = 3
-
-[[fix]]
-file = "crates/brain/tests/it/memory_trim.rs"
-count = 2
-event = "the end of the work in which the wrong thing would have happened"
-reason = "The pause gives something that must not happen time to happen. A reply, a count of passes or a clock the test moves shows the work is over."
-[fix.in]
-where_no_window_opens_the_daemon_tries_none_and_says_nothing = 1
-a_while = 1
 
 [[fix]]
 file = "crates/brain/tests/it/offer.rs"

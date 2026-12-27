@@ -144,8 +144,6 @@ fn a_linked_memory_keeps_its_line() {
 
 #[cfg(not(target_os = "macos"))]
 mod windowless {
-    use std::time::Duration;
-
     use super::*;
     use crate::daemon::Daemon;
 
@@ -153,10 +151,16 @@ mod windowless {
     fn where_no_window_opens_the_daemon_tries_none_and_says_nothing() {
         let claude = Claude::new(200);
         let h = claude.followed();
-        let d = Daemon::start_with(&h, &[("BRAIN_TEST_FOLLOW_EVERY_MS", "100")]);
+        let d = Daemon::start_with(
+            &h,
+            &[
+                ("BRAIN_TEST_FOLLOW_EVERY_MS", "100"),
+                ("BRAIN_TEST_PASS_PROGRESS", "1"),
+            ],
+        );
         d.wait_for_passes(1);
         // Several looks, for what must not happen in them.
-        std::thread::sleep(Duration::from_secs(2));
+        crate::clients::looks(&d, 20);
         assert!(!d.stderr().contains("memory trim"), "{}", d.stderr());
         assert!(!h.home.path().join("data/memory-trim.json").exists());
     }
@@ -275,11 +279,9 @@ fn a_linked_memory_folder_is_not_touched() {
 
 #[cfg(unix)]
 mod window {
-    use std::os::unix::fs::PermissionsExt;
-    use std::time::Duration;
-
     use super::*;
     use crate::daemon::{Daemon, until};
+    use std::os::unix::fs::PermissionsExt;
 
     /// A stand-in for the window that notes each time it opens and answers `code`.
     fn stub(h: &Home, code: u8) -> String {
@@ -305,13 +307,14 @@ mod window {
             &[
                 ("BRAIN_TEST_DIALOG", &stub),
                 ("BRAIN_TEST_FOLLOW_EVERY_MS", "100"),
+                ("BRAIN_TEST_PASS_PROGRESS", "1"),
             ],
         )
     }
 
-    /// Several looks of a daemon, for what must not happen in them.
-    fn a_while() {
-        std::thread::sleep(Duration::from_secs(2));
+    /// Several looks of `d`, for what must not happen in them.
+    fn a_while(d: &Daemon) {
+        crate::clients::looks(d, 20);
     }
 
     #[test]
@@ -334,10 +337,10 @@ mod window {
         let h = claude.followed();
         let first = daemon(&h, 1);
         until("the window", || opened(&h) == 1, || first.stderr());
-        a_while();
+        a_while(&first);
         drop(first);
-        let _second = daemon(&h, 0);
-        a_while();
+        let second = daemon(&h, 0);
+        a_while(&second);
         assert_eq!(opened(&h), 1);
         assert_eq!(claude.read("MEMORY.md").unwrap(), claude.index);
     }
@@ -352,7 +355,7 @@ mod window {
             || first.stderr().contains("did not open"),
             || first.stderr(),
         );
-        a_while();
+        a_while(&first);
         assert_eq!(opened(&h), 1);
         drop(first);
         let second = daemon(&h, 2);
@@ -364,8 +367,8 @@ mod window {
         let claude = Claude::new(200);
         let h = claude.followed();
         h.run(&["memory", "trim", "off"]);
-        let _d = daemon(&h, 0);
-        a_while();
+        let d = daemon(&h, 0);
+        a_while(&d);
         assert_eq!(opened(&h), 0);
         assert_eq!(claude.read("MEMORY.md").unwrap(), claude.index);
     }
@@ -374,8 +377,8 @@ mod window {
     fn a_short_index_asks_nothing() {
         let claude = Claude::new(100);
         let h = claude.followed();
-        let _d = daemon(&h, 0);
-        a_while();
+        let d = daemon(&h, 0);
+        a_while(&d);
         assert_eq!(opened(&h), 0);
     }
 
@@ -386,7 +389,7 @@ mod window {
         let h = claude.followed();
         let d = daemon(&h, 0);
         d.wait_for_passes(1);
-        a_while();
+        a_while(&d);
         assert_eq!(opened(&h), 0);
     }
 
@@ -399,7 +402,7 @@ mod window {
         let h = claude.followed();
         let d = daemon(&h, 0);
         d.wait_for_passes(1);
-        a_while();
+        a_while(&d);
         assert_eq!(opened(&h), 0);
         assert_eq!(claude.read("_brain_feedback.md").unwrap(), stale);
     }

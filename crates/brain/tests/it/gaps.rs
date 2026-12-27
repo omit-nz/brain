@@ -1,6 +1,8 @@
 //! What a search means: a question no note answers is logged as a gap, against the nearest
 //! area, and filled once a note answers it.
 
+use std::io::BufRead as _;
+
 use brain_index::activity::Activity;
 use brain_index::{NEAR_FLOOR, RERANK_FLOOR};
 use brain_platform::clock::{Clock, SystemClock};
@@ -302,20 +304,26 @@ fn a_gap_taken_back_while_a_recheck_holds_it_is_not_counted_filled() {
     h.run(&["index"]);
     h.run(&["search", "zeppelin"]);
     h.put("z.md", "the zeppelin is moored at the north field\n");
-    let rechecking = crate::confined(&crate::built(), h.user.path())
+    let mut rechecking = crate::confined(&crate::built(), h.user.path())
         .arg("index")
         .env("BRAIN_HOME", h.home.path())
         .env_remove("ORT_DYLIB_PATH")
-        .env("BRAIN_TEST_RECHECK_PAUSE_MS", "5000")
+        .env("BRAIN_TEST_RECHECK_HOLD", "1")
+        .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
         .spawn()
         .unwrap();
     // The recheck has read the gap and is held before it searches.
-    std::thread::sleep(std::time::Duration::from_millis(2500));
+    let mut said = std::io::BufReader::new(rechecking.stderr.take().unwrap()).lines();
+    assert!(said.any(|line| line.unwrap() == "recheck: held"));
     let activity = Activity::open(&h.home.path().join("data")).unwrap();
     let today = SystemClock.today();
     let gap = activity.open_gaps(1).unwrap().remove(0);
     activity.withdraw_gap(gap.id, today, gap.door).unwrap();
+    // The end of its input lets it go on; what it says from here is drained so it never blocks.
+    drop(rechecking.stdin.take());
+    said.for_each(drop);
     let out = rechecking.wait_with_output().unwrap();
     assert!(out.status.success());
     let filled = activity.day(today).unwrap();

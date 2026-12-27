@@ -235,8 +235,8 @@ fn reopen_needs_the_window() {
     use crate::daemon::until;
 
     let b = counted();
-    let no = stub(&b.h, 1, 0);
-    let yes = stub(&b.h, 0, 0);
+    let no = stub(&b.h, 1);
+    let yes = stub(&b.h, 0);
     let reopen = |window: &str| {
         let mut m = Mcp::start_with(&b.h, &[UTC, ("BRAIN_TEST_DIALOG", window)]);
         m.text("hours", json!({"action": "reopen", "week": WEEK}))
@@ -333,7 +333,7 @@ fn a_reopen_window_answers_for_the_week_it_showed() {
     assert!(shown(&b.h)[0].contains("2 November 2026"));
     reopen(NEXT);
     // The later week is asked for while the first window is still open, and then answered.
-    fs::write(&release, "").unwrap();
+    release.one();
     until(
         "the second window",
         || shown(&b.h).len() == 2,
@@ -345,7 +345,7 @@ fn a_reopen_window_answers_for_the_week_it_showed() {
         "nobody has answered for the week of 9 November"
     );
     // The week asked for while the window was open gets a window of its own.
-    fs::write(&release, "").unwrap();
+    release.one();
     assert!(
         shown(&b.h)[1].contains("9 November 2026"),
         "{:?}",
