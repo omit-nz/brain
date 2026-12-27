@@ -9,7 +9,8 @@ brain keeps a folder of your Markdown notes searchable on your own computer, and
 - A background daemon indexes a note soon after you save it (macOS; on Linux you run `brain daemon` yourself).
 - Rooms, so AI sessions on one computer can leave each other messages, hear a room live, and have a post for a session reach the room it reads; an ask that session was never shown is raised (`brain slips`) ([rooms.md](rooms.md)).
 - A work graph: what is owed, who owns it, what it waits on and when it moved ([work.md](work.md)).
-- Room posts held for a time, such as a follow-up on blocked work, which you can list and take back ([work.md](work.md)).
+- Follow-up posts on blocked work, held until their time, which you can list and take back ([work.md](work.md)).
+- Your own Zernio account, read only: after `brain feed zernio connect`, `brain feed zernio pull` writes a week of your Instagram and YouTube posts and their numbers as a note ([commands.md](commands.md)).
 - Sharing: nothing is shared until you choose one folder, which a window asks you to confirm (macOS only at first); `search_company` finds only what is in it. Nothing is sent to anyone yet.
 - What a search missed or showed wrong, reported by a session or by you (`brain misses`).
 - Your clients, and a week's hours per client (`brain clients`, `brain hours`). Hours turn on only on macOS for now, and are counted from the file an earlier app on this computer kept, once you name it as `[hours] old_capture` in `config.toml`: brain records no time itself yet. Your AI can put any stretch of time on a client, or take it out of the count.
