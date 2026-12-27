@@ -217,12 +217,12 @@ Left on purpose: a rule that `keep-macs.sh` and the other readers share one spel
 
 Run after these mends, on Linux in a cloud container:
 
-- All of `brain-repo-rules`: passed, with one test ignored outside a release. Run with `cargo test`, as `cargo nextest` is not in the container.
+- All of `brain-repo-rules`: passed, with one test ignored outside a release. Run with `cargo test`, as `cargo nextest` is not in the container. At b688678753, the first of the two commits, two of its tests were red: `the_architecture_router_and_each_contract_stay_small` and `what_a_contract_imports_counts_toward_its_size`, because `ARCHITECTURE.md` was 9069 bytes. The second commit makes it shorter.
 - All 19 `scripts/*.test.sh`, with the system's `rm` ahead of the container's own in the path, and `verify-mcpb` after `npm ci` in `mcpb/tool`. 18 passed. `sign-macos` did not: the container has no `uuidgen`. These mends do not touch it.
 - The six Python tests of the `scripts` job: passed.
-- `cargo fmt --all --check`, and `cargo clippy -p brain-repo-rules --all-targets`: clean. `shellcheck` on every script: clean but for the same one warning each in `release-key.sh` and `sign-macos.sh`.
+- `cargo fmt --all --check`, and `cargo clippy --workspace --all-targets` without the `team-sync` feature: clean. `shellcheck` on every script: clean but for the same one warning each in `release-key.sh` and `sign-macos.sh`.
 
-Not run after these mends: `cargo clippy` on the other crates, their tests, `slips-replay.test.py`, the PowerShell tests, `actionlint`, anything on macOS or Windows, `ci.yml` and `keep-macs.yml` on GitHub.
+Not run after these mends: `cargo clippy` with `team-sync`, the tests of the other crates, `slips-replay.test.py`, the PowerShell tests, `actionlint`, anything on macOS or Windows, `ci.yml` and `keep-macs.yml` on GitHub.
 
 ## What was run before the review
 
@@ -283,4 +283,4 @@ Serves principle 4: the same test proves the work, and a runner that never came 
 
 ## Pushed head
 
-The mends after the fifth review are one commit, this report with them, and that commit is the pushed head of `ci/mac-second-try`. A commit cannot hold its own id: it is the one straight after 7d5b872c96bf0d5458d362aa00a831d10544e170, which holds the mends after the fourth review. The mends after the third review end at 9015acab5d3ef3bab40255757304c5fdcb0d5fe6, with their report at d2150277. The mends after the second review end at 7f393d94f0cd3c7b19a469b1ccbf095d5ee37dbd. The mends after the first review end at 7f0e30318b4594227b38ad335eaec5f1599e3eac, and the four changes before it at 03337da13df307100fd695e25d5ef9ef519c6e4e.
+The mends after the fifth review are b688678753c52197b2042d2474b3a27bf3a86890 and the one commit straight after it, which shortens `ARCHITECTURE.md` and corrects this report. That second commit is the pushed head of `ci/mac-second-try`: a commit cannot hold its own id. Before them, 7d5b872c96bf0d5458d362aa00a831d10544e170 holds the mends after the fourth review. The mends after the third review end at 9015acab5d3ef3bab40255757304c5fdcb0d5fe6, with their report at d2150277. The mends after the second review end at 7f393d94f0cd3c7b19a469b1ccbf095d5ee37dbd. The mends after the first review end at 7f0e30318b4594227b38ad335eaec5f1599e3eac, and the four changes before it at 03337da13df307100fd695e25d5ef9ef519c6e4e.
