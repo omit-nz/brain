@@ -399,6 +399,12 @@ fn another_vault_at_the_old_path_of_a_shared_one_sends_nothing() {
 #[test]
 fn the_next_vaults_threads_start_only_once_the_old_ones_have_ended() {
     let j = joined(&[("team/a.md", "a note\n")]);
+    // Recorded before the daemon runs, so that nothing but the old threads keeps its own from
+    // starting at once.
+    let next = tempfile::tempdir().unwrap();
+    j.h.init_at(next.path());
+    j.h.run(&["index"]);
+    j.h.init_at(j.h.vault.path());
     j.seen.hold.store(true, Ordering::SeqCst);
     let d = j.start(&[]);
     until(
@@ -406,7 +412,6 @@ fn the_next_vaults_threads_start_only_once_the_old_ones_have_ended() {
         || j.seen.holding.load(Ordering::SeqCst) && j.count(|s| &s.sockets) == 1,
         || d.stderr(),
     );
-    let next = tempfile::tempdir().unwrap();
     j.h.init_at(next.path());
     let over = "starting over on it";
     until(
