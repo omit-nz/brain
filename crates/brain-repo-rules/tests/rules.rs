@@ -1509,6 +1509,11 @@ fn publishes_from_release_or_main(workflow: &str) -> Result<(), String> {
         if !checked {
             return Err(format!("{name:?} publishes an unchecked entry"));
         }
+        // A publish step with a condition of its own, such as always(), runs after a refusal.
+        let publishing_steps: Vec<_> = steps.iter().filter(|s| publishes(s)).collect();
+        if publishing_steps.is_empty() || publishing_steps.iter().any(|s| !s["if"].is_badvalue()) {
+            return Err(format!("{name:?} may publish after a refusal"));
+        }
     }
     if publishing == 0 {
         return Err("no job publishes".into());
@@ -1541,6 +1546,11 @@ fn the_registry_publishes_only_from_a_release_or_main() {
             "        run: bash scripts/registry-entry.sh",
             "        run: mcp-publisher publish early.json\n      - run: bash scripts/registry-entry.sh",
         ),
+        (
+            "      - name: Publish\n",
+            "      - name: Publish\n        if: always()\n",
+        ),
+        ("mcp-publisher\" publish", "mcp-publisher\" send"),
         (
             "    permissions:\n      contents: read\n      actions: read\n      attestations: read\n      id-token: write\n",
             "    permissions: write-all\n",
