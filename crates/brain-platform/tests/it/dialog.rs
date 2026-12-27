@@ -283,14 +283,21 @@ mod frozen {
 
 /// What runs a form on a runner.
 mod runner {
+    use std::ffi::OsString;
     use std::io::{Read, Write};
     use std::process::{Command, Output, Stdio};
     use std::time::{Duration, Instant};
 
-    /// Whether this is a CI runner, whose screen and clipboard nobody is using. Developer tools
-    /// set `CI` on a desktop too.
+    /// Whether this is a CI runner, whose screen and clipboard nobody is using.
+    #[cfg(windows)]
     pub fn on_a_runner() -> bool {
-        std::env::var_os("GITHUB_ACTIONS").is_some()
+        is_runner(|name| std::env::var_os(name))
+    }
+
+    /// The same, from what `var` says each variable holds. Developer tools set `CI` on a desktop
+    /// too.
+    fn is_runner(var: impl Fn(&str) -> Option<OsString>) -> bool {
+        var("GITHUB_ACTIONS").is_some()
     }
 
     /// Runs `command` with `input` on its standard input, and fails the test if it has not ended
@@ -333,14 +340,9 @@ mod runner {
 
     #[test]
     fn a_developer_tool_that_sets_ci_is_no_runner() {
-        // SAFETY: nothing else in this process reads or writes the environment.
-        unsafe {
-            std::env::set_var("CI", "true");
-            std::env::remove_var("GITHUB_ACTIONS");
-        }
-        assert!(!on_a_runner());
-        unsafe { std::env::set_var("GITHUB_ACTIONS", "true") };
-        assert!(on_a_runner());
+        let only = |set: &'static str| move |name: &str| (name == set).then(|| "true".into());
+        assert!(!is_runner(only("CI")));
+        assert!(is_runner(only("GITHUB_ACTIONS")));
     }
 
     #[cfg(unix)]
@@ -670,7 +672,8 @@ foreach ($n in 'ExcludeClipboardContentFromMonitorProcessing', 'CanIncludeInClip
         within(
             std::process::Command::new(&window.program)
                 .args(["-NoProfile", "-NonInteractive", "-Sta", "-EncodedCommand"])
-                .arg(encoded(script)),
+                .arg(encoded(script))
+                .env_remove("PSModulePath"),
             input,
             std::time::Duration::from_secs(45),
         )
@@ -866,6 +869,18 @@ foreach ($n in 'ExcludeClipboardContentFromMonitorProcessing', 'CanIncludeInClip
         assert!(script.contains("$ok.Select()"), "{script}");
     }
 
+    /// A cmdlet is named `Verb-Noun` and is looked for in a module, so a form's script names none.
+    #[test]
+    fn a_windows_form_s_script_calls_no_cmdlet() {
+        for ask in asks(TITLE, TEXT) {
+            let script = decoded(powershell_window(&ask).args.last().unwrap());
+            let cmdlet = script
+                .split(|c: char| !c.is_ascii_alphabetic() && c != '-')
+                .find(|word| !word.starts_with('-') && word.contains('-'));
+            assert_eq!(cmdlet, None, "{script}");
+        }
+    }
+
     #[cfg(windows)]
     fn encoded(script: &str) -> String {
         const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -971,8 +986,8 @@ foreach ($n in 'ExcludeClipboardContentFromMonitorProcessing', 'CanIncludeInClip
     }
 }
 
-/// The terminal prompt refuses when standard input or output is not a terminal, such as a tool
-/// call's pipes, before it prints a word or reads a byte. The test runs itself again as a child
+/// The terminal prompt refuses when standard input or output is not a terminal, such as a pipe,
+/// before it prints a word or reads a byte. The test runs itself again as a child
 /// whose standard input and output are pipes, with a code waiting on standard input.
 mod terminal {
     use std::io::{Read, Write};

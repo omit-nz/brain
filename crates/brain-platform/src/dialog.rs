@@ -337,8 +337,9 @@ fn open(window: &Window, ask: &Ask<'_>, stub: bool) -> io::Result<Option<Zeroizi
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
     }
-    // A window's script runs as written: its shell takes no options or functions from what this
-    // process inherited.
+    // A window's script runs as written: from what this process inherited, its shell takes no
+    // options or functions and PowerShell no folder of modules.
+    command.env_remove("PSModulePath");
     for (name, _) in std::env::vars_os() {
         if name == "SHELLOPTS" || name.as_encoded_bytes().starts_with(b"BASH_FUNC_") {
             command.env_remove(name);
@@ -360,8 +361,10 @@ fn open(window: &Window, ask: &Ask<'_>, stub: bool) -> io::Result<Option<Zeroizi
     }
 }
 
-/// A window's process, killed and waited for when this is let go, so no way out leaves a window
-/// open or a process behind.
+/// A window's process, killed and waited for when this is let go, so no way out leaves it running.
+/// `osascript` and PowerShell hold their window themselves. On Linux the process is the shell and
+/// `zenity` is its child, which the kill does not reach: a `zenity` window then stays until it is
+/// answered or its own time is up.
 struct Running(Child);
 
 impl Drop for Running {
@@ -415,7 +418,7 @@ fn answer(ask: &Ask<'_>, said: &[u8]) -> io::Result<Option<Zeroizing<String>>> {
 
 /// The same question at a terminal, answered as `typed` is. It refuses (`Unsupported`) unless
 /// standard input and output are both a terminal, before it prints a word or reads a byte, so a
-/// tool call, whose input and output are pipes, cannot show or take a code.
+/// call whose input and output are pipes cannot show or take a code.
 pub fn terminal_prompt(ask: &Ask<'_>) -> io::Result<Option<Zeroizing<String>>> {
     if !(io::stdin().is_terminal() && io::stdout().is_terminal()) {
         return Err(io::Error::new(
@@ -595,16 +598,17 @@ defaultButton: w[2], cancelButton: 'Not now', defaultAnswer: '', givingUpAfter: 
 }
 
 /// PowerShell that reads the words of a window on standard input into a form.
-/// What is added for each kind is fixed too, so the script holds no word of the window.
+/// What is added for each kind is fixed too, so the script holds no word of the window. It calls
+/// .NET and no cmdlet, so no module is looked for.
 const PS_HEAD: &str = r#"$ErrorActionPreference = 'Stop'
 $in = [Console]::OpenStandardInput()
-$buf = New-Object IO.MemoryStream
+$buf = [IO.MemoryStream]::new()
 $in.CopyTo($buf)
 $w = [Text.Encoding]::UTF8.GetString($buf.ToArray()).Split([char]0x1f)
-Add-Type -AssemblyName System.Windows.Forms
-Add-Type -AssemblyName System.Drawing
+[void][Reflection.Assembly]::LoadWithPartialName('System.Windows.Forms')
+[void][Reflection.Assembly]::LoadWithPartialName('System.Drawing')
 [Windows.Forms.Application]::EnableVisualStyles()
-$f = New-Object Windows.Forms.Form
+$f = [Windows.Forms.Form]::new()
 $f.Text = $w[0]
 $f.StartPosition = 'CenterScreen'
 $f.TopMost = $true
@@ -613,33 +617,33 @@ $f.MaximizeBox = $false
 $f.MinimizeBox = $false
 $f.AutoSize = $true
 $f.AutoSizeMode = 'GrowAndShrink'
-$f.Padding = New-Object Windows.Forms.Padding 12
-$p = New-Object Windows.Forms.FlowLayoutPanel
+$f.Padding = [Windows.Forms.Padding]::new(12)
+$p = [Windows.Forms.FlowLayoutPanel]::new()
 $p.FlowDirection = 'TopDown'
 $p.WrapContents = $false
 $p.AutoSize = $true
 $f.Controls.Add($p)
-$l = New-Object Windows.Forms.Label
+$l = [Windows.Forms.Label]::new()
 $l.Text = $w[1]
 $l.UseMnemonic = $false
 $l.AutoSize = $true
-$l.MaximumSize = New-Object Drawing.Size 480, 0
-$l.Margin = New-Object Windows.Forms.Padding 0, 0, 0, 12
+$l.MaximumSize = [Drawing.Size]::new(480, 0)
+$l.Margin = [Windows.Forms.Padding]::new(0, 0, 0, 12)
 $p.Controls.Add($l)
 "#;
 
-const PS_ENTRY: &str = r#"$e = New-Object Windows.Forms.TextBox
+const PS_ENTRY: &str = r#"$e = [Windows.Forms.TextBox]::new()
 $e.Width = 480
-$e.Margin = New-Object Windows.Forms.Padding 0, 0, 0, 12
+$e.Margin = [Windows.Forms.Padding]::new(0, 0, 0, 12)
 $p.Controls.Add($e)
 "#;
 
-const PS_BUTTONS: &str = r#"$row = New-Object Windows.Forms.FlowLayoutPanel
+const PS_BUTTONS: &str = r#"$row = [Windows.Forms.FlowLayoutPanel]::new()
 $row.FlowDirection = 'RightToLeft'
 $row.AutoSize = $true
 $row.Width = 480
 $p.Controls.Add($row)
-$ok = New-Object Windows.Forms.Button
+$ok = [Windows.Forms.Button]::new()
 $ok.Text = $w[2]
 $ok.UseMnemonic = $false
 $ok.AutoSize = $true
@@ -647,7 +651,7 @@ $ok.DialogResult = 'OK'
 $row.Controls.Add($ok)
 "#;
 
-const PS_NOT_NOW: &str = r#"$no = New-Object Windows.Forms.Button
+const PS_NOT_NOW: &str = r#"$no = [Windows.Forms.Button]::new()
 $no.Text = 'Not now'
 $no.AutoSize = $true
 $no.DialogResult = 'Cancel'
@@ -678,24 +682,24 @@ $f.Add_Shown({ $ok.Select() })
 "#;
 
 /// The value of a `Copy` in a field it can be selected in.
-const PS_VALUE: &str = r#"$e = New-Object Windows.Forms.TextBox
+const PS_VALUE: &str = r#"$e = [Windows.Forms.TextBox]::new()
 $e.ReadOnly = $true
 $e.Text = $w[3]
 $e.Width = 480
-$e.Margin = New-Object Windows.Forms.Padding 0, 0, 0, 12
+$e.Margin = [Windows.Forms.Padding]::new(0, 0, 0, 12)
 $p.Controls.Add($e)
 "#;
 
-const PS_COPY: &str = r#"$c = New-Object Windows.Forms.Button
+const PS_COPY: &str = r#"$c = [Windows.Forms.Button]::new()
 $c.Text = 'Copy'
 $c.AutoSize = $true
 $c.DialogResult = 'OK'
 $c.Add_Click({
     try {
-        $d = New-Object Windows.Forms.DataObject
+        $d = [Windows.Forms.DataObject]::new()
         $d.SetText($w[3])
         foreach ($n in 'ExcludeClipboardContentFromMonitorProcessing', 'CanIncludeInClipboardHistory', 'CanUploadToCloudClipboard') {
-            $d.SetData($n, (New-Object IO.MemoryStream (,(New-Object byte[] 4))))
+            $d.SetData($n, [IO.MemoryStream]::new([byte[]]::new(4)))
         }
         [Windows.Forms.Clipboard]::SetDataObject($d, $true)
     } catch { $script:failed = $true }
@@ -706,7 +710,7 @@ $f.Add_Shown({ $c.Select() })
 "#;
 
 /// Not now, a close and the give-up all leave with `NO`; a script error leaves with 1.
-const PS_SHOW: &str = r#"$t = New-Object Windows.Forms.Timer
+const PS_SHOW: &str = r#"$t = [Windows.Forms.Timer]::new()
 $t.Interval = [int]$giveUp * 1000
 $t.Add_Tick({ $t.Stop(); $f.DialogResult = 'Cancel'; $f.Close() })
 $t.Start()
@@ -1038,11 +1042,11 @@ mod tests {
         );
     }
 
-    /// A window's script runs as written under a shell that could take an option or a function
-    /// from the environment. The test runs itself again with each set.
+    /// A window's script runs as written: the environment gives its shell no option or function
+    /// and PowerShell no folder of modules. The test runs itself again with each set.
     #[cfg(unix)]
     #[test]
-    fn a_window_s_shell_takes_no_options_or_functions_from_the_environment() {
+    fn a_window_takes_no_options_functions_or_modules_from_the_environment() {
         const CHILD: &str = "BRAIN_TEST_SHELL_ENV";
         if std::env::var_os(CHILD).is_some() {
             let ask = Ask::Confirm {
@@ -1052,16 +1056,23 @@ mod tests {
             };
             let window = Window {
                 program: "/bin/sh".into(),
-                args: vec!["-c".into(), "[ a = b ] && exit 0; exit 3".into()],
+                args: vec![
+                    "-c".into(),
+                    "[ -z \"${PSModulePath+x}\" ] || exit 1; [ a = b ] && exit 0; exit 3".into(),
+                ],
                 stdin: Vec::new(),
             };
             assert!(open(&window, &ask, false).unwrap().is_none());
             return;
         }
-        for (name, value) in [("SHELLOPTS", "noexec"), ("BASH_FUNC_[%%", "() { true; }")] {
+        for (name, value) in [
+            ("SHELLOPTS", "noexec"),
+            ("BASH_FUNC_[%%", "() { true; }"),
+            ("PSModulePath", "/nonexistent/modules"),
+        ] {
             let out = Command::new(std::env::current_exe().unwrap())
                 .args([
-                    "dialog::tests::a_window_s_shell_takes_no_options_or_functions_from_the_environment",
+                    "dialog::tests::a_window_takes_no_options_functions_or_modules_from_the_environment",
                     "--exact",
                 ])
                 .env(CHILD, "1")
@@ -1130,8 +1141,9 @@ mod tests {
         assert_eq!(words(&ask), b"a b\x1fc\x1fJoin");
     }
 
-    /// A window left unanswered gives up after 300 seconds; osascript then says -128, as for a
-    /// close, and that is a no, never a yes or an error.
+    /// A window left unanswered gives up after `GIVE_UP` seconds, which the two fixed scripts
+    /// spell out themselves; osascript then says -128, as for a close, and that is a no, never a
+    /// yes or an error.
     #[cfg(unix)]
     #[test]
     fn a_window_that_gives_up_is_a_no() {
@@ -1149,7 +1161,8 @@ mod tests {
             },
         ] {
             let args = osascript_args(&ask).unwrap();
-            assert!(args[1].contains("giving up after 300"), "{}", args[1]);
+            let gives_up = format!("giving up after {GIVE_UP}\n");
+            assert!(args[1].contains(&gives_up), "{}", args[1]);
             assert!(
                 args[1].contains("if gave up of the result then error number -128"),
                 "{}",
