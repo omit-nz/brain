@@ -438,6 +438,7 @@ pub(crate) fn make(data: &Path) {
         brain_hours::BRAIN_HOURS_MIGRATIONS,
         brain_money::BRAIN_MONEY_MIGRATIONS,
         brain_work::BRAIN_WORK_MIGRATIONS,
+        crate::sources::BRAIN_SOURCES_MIGRATIONS,
     ] {
         drop(db::open(&brain, migrations, db::Durability::Full).unwrap());
     }

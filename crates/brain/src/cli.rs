@@ -36,6 +36,7 @@ use crate::hours_cmd;
 use crate::import::{self, Archive, Blocklist, Ledger, Left, VaultId, Written};
 use crate::inbox::{self, Dest};
 use crate::mcp;
+use crate::mcp_sources;
 use crate::meetings;
 use crate::memory_trim;
 use crate::misses;
@@ -233,6 +234,10 @@ enum Command {
         /// The session has had its brief from the server this one takes over from.
         #[arg(long, hide = true)]
         no_brief: bool,
+        /// Serve only source_add and source_since, through which your own scheduled agent hands
+        /// in new items, and no other tool.
+        #[arg(long, conflicts_with_all = ["hand_over", "name", "no_brief"])]
+        sources: bool,
     },
     /// Connect an AI tool to the installed brain.
     Connect {
@@ -1122,7 +1127,11 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             hand_over,
             name,
             no_brief,
+            sources,
         } => {
+            if sources {
+                return mcp_sources::run(dirs, clock, door.into());
+            }
             let door_name = door
                 .to_possible_value()
                 .expect("every door has a name")

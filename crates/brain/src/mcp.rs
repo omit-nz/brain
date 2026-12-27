@@ -2469,7 +2469,7 @@ fn open(state: &Arc<State>) -> anyhow::Result<Option<Index>> {
 
 /// A database a newer brain migrated, said as the update it is: the files moved on while this
 /// server kept running the binary it started with, and a reload starts the new one.
-fn newer_message(e: &anyhow::Error) -> Option<String> {
+pub(crate) fn newer_message(e: &anyhow::Error) -> Option<String> {
     let newer = e.downcast_ref::<Newer>()?;
     Some(format!(
         "brain was updated on disk (this MCP server is v{}, and this database {}). Reload MCP servers or start a new session.",

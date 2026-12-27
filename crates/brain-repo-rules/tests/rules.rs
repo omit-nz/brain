@@ -3672,6 +3672,8 @@ const TOLD: &[&str] = &[
     "work_edges",
     "work_moves",
     "work_clears",
+    "source_items",
+    "source_runs",
 ];
 
 /// Whether a store migration does anything but add: a statement may only create, add a column,
@@ -3769,6 +3771,7 @@ const BRAIN_DB_MIGRATIONS: &[&str] = &[
     "crates/brain-hours/migrations/brain_hours",
     "crates/brain-money/migrations/brain_money",
     "crates/brain-work/migrations/brain_work",
+    "crates/brain/migrations/brain_sources",
 ];
 
 /// The one step that makes a table again, to drop a CHECK it no longer asks, and the statements of
@@ -3985,6 +3988,8 @@ fn a_migration_that_loses_what_was_told_is_caught() {
         "work_edges",
         "work_moves",
         "work_clears",
+        "source_items",
+        "source_runs",
     ] {
         let planted = format!("UPDATE {table} SET x = 0;");
         assert!(removes_told(&planted), "{planted}");
@@ -4204,6 +4209,7 @@ const BRAIN_DIRS: &[&str] = &[
     "crates/brain-hours/migrations/brain_hours",
     "crates/brain-money/migrations/brain_money",
     "crates/brain-work/migrations/brain_work",
+    "crates/brain/migrations/brain_sources",
 ];
 
 const CACHE_DIRS: &[&str] = &[

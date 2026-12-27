@@ -21,6 +21,7 @@ mod hours_lines;
 mod import;
 mod inbox;
 mod mcp;
+mod mcp_sources;
 mod meetings;
 mod memory_trim;
 mod misses;
@@ -42,6 +43,7 @@ mod setup;
 mod setup_window;
 mod share;
 mod slips;
+mod sources;
 #[cfg(feature = "team-sync")]
 #[allow(dead_code)] // until Task 11 calls it
 mod sync;

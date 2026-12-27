@@ -47,6 +47,7 @@ mod setup;
 mod setup_window;
 mod share;
 mod slips;
+mod sources;
 mod tls;
 mod tutorial;
 mod update;
