@@ -1,6 +1,8 @@
 //! Writing a log: catch its epoch up, seal each file, upload the blobs, then commit the changes and
 //! record what each accepted commit made.
 
+use std::cmp::Reverse;
+
 use brain_seal::{
     Act, Canonical, Change, Changes, Clear, EpochKey, FileCtx, FolderOp, Held, IdentityKey,
     Listing, MOST_CHANGES, MOST_EPOCH, MOST_EPOCHS_AHEAD, Op, Payload, Sealed, SignedChanges,
@@ -8,7 +10,7 @@ use brain_seal::{
 };
 use brain_wire::{
     AccessState, AccessWrite, Blobs, Commit, Entry, Head, Id, Listed, MOST_BLOB_BYTES, MOST_BLOBS,
-    MOST_ENTRY_BYTES, Right, SUITE, Stored, Wire,
+    MOST_ENTRY_BYTES, MOST_KEYS, Right, SUITE, Stored, Wire,
 };
 use sha2::{Digest, Sha256};
 
@@ -204,10 +206,22 @@ fn access(roster: &Roster, held: &[Entry], new: &[Entry]) -> Result<Vec<Listed>,
         Roster::Team(team) => team.access_list(),
         Roster::Folder(folder) => folder.access_list(),
     };
-    listed(list, |seq| {
+    listed(newest(list), |seq| {
         let last = held.iter().chain(new).find(|e| e.seq == seq);
         last.map(Entry::hash)
     })
+}
+
+/// `list` without the computers removed longest ago, where it is more than the relay holds. One left
+/// out is shut out all the same, by the relay for a key it does not list. One removed from this
+/// folder alone is then not told so, and not led to delete its copy.
+fn newest(mut list: Vec<Listing>) -> Vec<Listing> {
+    list.sort_by_key(|listing| match listing.right {
+        Held::Removed { until_seq } => Reverse(until_seq),
+        _ => Reverse(u64::MAX),
+    });
+    list.truncate(MOST_KEYS);
+    list
 }
 
 /// `list` as the relay holds it. `hash_at` gives the hash of the entry at a sequence.
@@ -671,5 +685,35 @@ impl Writer<'_> {
         let files: Vec<Id> = rows.iter().map(|row| row.file).collect();
         self.state.intend(log, &rows).map_err(store)?;
         self.state.written(log, &files, None).map_err(store)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_list_past_what_the_relay_holds_leaves_out_who_was_removed_longest_ago() {
+        let listing = |n: usize, right| Listing {
+            key: std::array::from_fn(|at| n.to_be_bytes().get(at).copied().unwrap_or(0)),
+            right,
+            not_after: None,
+        };
+        // The last entry's removals come first, and the ones still listed last.
+        let removed = (1..=MOST_KEYS).rev().map(|n| {
+            let until_seq = u64::try_from(n).unwrap();
+            listing(n, Held::Removed { until_seq })
+        });
+        let live = [Held::Admin, Held::Read, Held::Recover];
+        let live = (MOST_KEYS + 1..)
+            .zip(live)
+            .map(|(n, right)| listing(n, right));
+        let live: Vec<_> = live.collect();
+        let kept = newest(removed.chain(live.clone()).collect());
+        assert_eq!(kept.len(), MOST_KEYS);
+        assert_eq!(kept[..3], live[..]);
+        let right = |until_seq| Held::Removed { until_seq };
+        assert_eq!(kept[3].right, right(u64::try_from(MOST_KEYS).unwrap()));
+        assert_eq!(kept[MOST_KEYS - 1].right, right(4));
     }
 }
