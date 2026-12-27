@@ -6,24 +6,20 @@ use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::panic::{UnwindSafe, catch_unwind};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use brain::out;
-use brain_names::{Allow, Edge, Judge, NoGitSource, Wanted, full_id, load};
+use brain_names::{Edge, NoGitSource, Wanted, full_id, load};
 use brain_platform::dirs::Dirs;
-use brain_platform::input;
-
-use crate::names_inputs::{from_batch, from_paths};
-use crate::records::records;
 
 const NAMED: u8 = 1;
 const USAGE: u8 = 2;
 const NO_ANSWER: u8 = 3;
 
 /// Fixed, since an argument may be a folder the shell wrote out from a `*`.
-const HOW: &str = "usage: brain names check [--paths | --batch] [--word] [--list <path>]... \
-                   [--allow <file>] [--ref \"$(git rev-parse <branch>)\"] [--only-lists], with the text, paths or records on stdin";
+const HOW: &str = "usage: brain names check [--word] [--list <path>]... \
+                   [--ref \"$(git rev-parse <branch>)\"] [--only-lists], with the text on stdin";
 
 #[derive(Default)]
 struct Asked {
@@ -31,14 +27,6 @@ struct Asked {
     lists: Vec<PathBuf>,
     rev: Option<String>,
     only_lists: bool,
-    many: Option<Many>,
-    allow: Option<PathBuf>,
-}
-
-#[derive(Clone, Copy)]
-enum Many {
-    Paths,
-    Batch,
 }
 
 enum Failed {
@@ -78,10 +66,7 @@ fn asked(args: Vec<OsString>) -> Option<Asked> {
         match arg.to_str()? {
             "--word" => asked.word = true,
             "--only-lists" => asked.only_lists = true,
-            "--paths" if asked.many.is_none() => asked.many = Some(Many::Paths),
-            "--batch" if asked.many.is_none() => asked.many = Some(Many::Batch),
             "--list" => asked.lists.push(value(&mut args)?.into()),
-            "--allow" if asked.allow.is_none() => asked.allow = Some(value(&mut args)?.into()),
             "--ref" if asked.rev.is_none() => {
                 let rev = value(&mut args)?.into_string().ok()?;
                 asked.rev = Some(full_id(&rev).then_some(rev)?);
@@ -89,10 +74,7 @@ fn asked(args: Vec<OsString>) -> Option<Asked> {
             _ => return None,
         }
     }
-    let lists = !asked.only_lists || !asked.lists.is_empty();
-    // One text on stdin has no label for an allow line to name.
-    let labelled = asked.allow.is_none() || asked.many.is_some();
-    (lists && labelled).then_some(asked)
+    (!asked.only_lists || !asked.lists.is_empty()).then_some(asked)
 }
 
 /// The value of an option. One that starts like an option is a value left out, and taking it
@@ -104,21 +86,19 @@ fn value(args: &mut impl Iterator<Item = OsString>) -> Option<OsString> {
 
 fn check(asked: &Asked) -> Result<ExitCode, Failed> {
     let cannot = |why: &str| Failed::Cannot(why.to_string());
-    let dirs = if asked.only_lists {
+    let config = if asked.only_lists {
         None
     } else {
-        Some(Dirs::resolve().map_err(|_| cannot("brain's folders cannot be told"))?)
-    };
-    let config = dirs.as_ref().map(|dirs| dirs.config.clone());
-    let read = || {
-        let dirs = dirs.as_ref().ok_or("cannot read the client records")?;
-        records(&dirs.data)
+        Some(
+            Dirs::resolve()
+                .map_err(|_| cannot("brain's folders cannot be told"))?
+                .config,
+        )
     };
     let wanted = Wanted {
         config: config.as_deref(),
         lists: &asked.lists,
         rev: asked.rev.as_deref(),
-        records: &read,
     };
     let sources = load(&wanted).map_err(|e| {
         if e.is::<NoGitSource>() {
@@ -135,73 +115,23 @@ fn check(asked: &Asked) -> Result<ExitCode, Failed> {
             .map_err(|why| Failed::Cannot(format!("{} {why}", source.shown)))?;
         matchers.push(names);
     }
-    for gap in sources.iter().filter_map(|source| source.gap()) {
-        // Beside the answer, which a guard reads: a pipe no one reads must not change it.
-        let _ = writeln!(std::io::stderr(), "{gap}");
-    }
-    let allow = allowed(asked.allow.as_deref()).map_err(Failed::Cannot)?;
     let mut text = Vec::new();
-    // One byte past the most that is read, so a longer text is still refused as too long. Many
-    // inputs are read whole: the limit is on each, and a stream cut at it would pass some over.
-    let most = match asked.many {
-        None => brain_names::MOST_BYTES as u64 + 1,
-        Some(_) => u64::MAX,
-    };
+    // One byte past the most that is read, so a longer text is still refused as too long.
     std::io::stdin()
-        .take(most)
+        .take(brain_names::MOST_BYTES as u64 + 1)
         .read_to_end(&mut text)
         .map_err(|_| cannot("the text cannot be read"))?;
     let edge = if asked.word { Edge::Word } else { Edge::Inside };
-    let unsaid = |_| cannot("the answer cannot be written");
-    let named = match asked.many {
-        None => {
-            let mut lines = BTreeSet::new();
-            for names in matchers {
-                lines.extend(names.find(&text, edge).map_err(cannot)?);
-            }
-            say(&lines).map_err(unsaid)?;
-            !lines.is_empty()
-        }
-        Some(many) => {
-            let inputs: Box<dyn Iterator<Item = _> + '_> = match many {
-                Many::Paths => Box::new(from_paths(&text)),
-                Many::Batch => Box::new(from_batch(&text).map_err(cannot)?.into_iter().map(Ok)),
-            };
-            let judge = Judge::new(&sources, &allow, edge).map_err(cannot)?;
-            // Every input is judged before a line is printed: one too long to read ends the call.
-            let named = inputs
-                .map(|input| input.and_then(|input| judge.named(&input.label, &input.content)))
-                .collect::<Result<Vec<bool>, _>>()
-                .map_err(cannot)?;
-            say_each(&named).map_err(unsaid)?;
-            named.contains(&true)
-        }
-    };
-    Ok(if named {
-        ExitCode::from(NAMED)
-    } else {
-        ExitCode::SUCCESS
-    })
-}
-
-/// The allow file of a call, or one that allows nothing.
-fn allowed(file: Option<&Path>) -> Result<Allow, String> {
-    let Some(file) = file else {
-        return Allow::parse("").map_err(String::from);
-    };
-    let bytes = input::read_regular(file).map_err(|_| "the --allow file cannot be read")?;
-    let text = String::from_utf8(bytes).map_err(|_| "the --allow file is not UTF-8")?;
-    Allow::parse(&text).map_err(|why| format!("the --allow file {why}"))
-}
-
-fn say_each(named: &[bool]) -> std::io::Result<()> {
-    let mut out = std::io::stdout().lock();
-    for (index, named) in named.iter().enumerate() {
-        let how = if *named { "named" } else { "clean" };
-        writeln!(out, "{index} {how}")?;
+    let mut lines = BTreeSet::new();
+    for names in matchers {
+        lines.extend(names.find(&text, edge).map_err(cannot)?);
     }
-    writeln!(out, "checked {}", named.len())?;
-    out.flush()
+    say(&lines).map_err(|_| cannot("the answer cannot be written"))?;
+    Ok(if lines.is_empty() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(NAMED)
+    })
 }
 
 fn say(lines: &BTreeSet<u32>) -> std::io::Result<()> {
