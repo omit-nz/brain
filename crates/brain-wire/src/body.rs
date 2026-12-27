@@ -180,12 +180,14 @@ record! {
 record! {
     /// What the team object tells a log when a key leaves the team, or with `restore` when it is
     /// listed again. `version` is the team log's access version: a log ignores one older than the
-    /// last it applied for the key.
+    /// last it applied for the key. `held` says the team object knew the log to list the key as a
+    /// member when it left: a log that lists it since then lets it keep nothing.
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct Cut {
         pub key: [u8; 32],
         pub restore: bool,
         pub version: u64,
+        pub held: bool,
     }
 }
 
