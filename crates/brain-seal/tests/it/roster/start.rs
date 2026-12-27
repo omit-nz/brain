@@ -48,7 +48,18 @@ fn a_genesis_that_is_not_the_start_of_a_team_is_refused() {
             .map(drop)
             .unwrap_err()
     };
-    assert_eq!(take(genesis(&pc(1), &pc(1))), Refused::Rule("listed"));
+    // Nor do the first computer and the kit share an id or any one key.
+    for copy in 0..4 {
+        let (mut kit, first) = (pc(99), pc(1).device);
+        match copy {
+            0 => kit.device.id = first.id,
+            1 => kit.device.identity = first.identity,
+            2 => kit.device.wrap = first.wrap,
+            _ => kit.device.access = first.access,
+        }
+        let shared = take(genesis(&pc(1), &kit));
+        assert_eq!(shared, Refused::Rule("listed"), "{copy}");
+    }
     let good = genesis(&pc(1), &pc(99));
     let at = |log, epoch, by: u8, wraps| {
         let op = good.op.op.clone();
