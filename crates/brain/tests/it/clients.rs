@@ -12,9 +12,14 @@ use crate::mcp::Mcp;
 /// Waits for `n` more of `d`'s looks at the followed folder, for what must not happen in them.
 /// `d` must report its progress.
 pub(crate) fn looks(d: &Daemon, n: usize) {
-    let seen = || d.stderr().matches("followed folder looked at").count();
+    more(d, "followed folder looked at", n);
+}
+
+/// Waits for `d` to say `line` `n` more times.
+pub(crate) fn more(d: &Daemon, line: &str, n: usize) {
+    let seen = || d.stderr().matches(line).count();
     let target = seen() + n;
-    until("more looks", || seen() >= target, || d.stderr());
+    until(line, || seen() >= target, || d.stderr());
 }
 
 #[test]
@@ -147,6 +152,12 @@ pub(crate) mod window {
     pub(crate) struct Release(fs::File);
 
     impl Release {
+        /// A new pipe at `path` for a stand-in to read, and this end of it.
+        pub(crate) fn at(path: &std::path::Path) -> Release {
+            let _ = fs::remove_file(path);
+            Release(pipe(path))
+        }
+
         /// Lets one window, open now or next, answer.
         pub(crate) fn one(&self) {
             writeln!(&self.0).unwrap();
@@ -157,8 +168,7 @@ pub(crate) mod window {
     /// holds, so a failed test leaves no window waiting.
     pub(crate) fn held(h: &Home, code: u8) -> (String, Release) {
         let release = h.home.path().join("release");
-        let _ = fs::remove_file(&release);
-        let held = Release(pipe(&release));
+        let held = Release::at(&release);
         let wait = format!("read -r _ < '{}'", release.display());
         (window(h, code, &wait), held)
     }

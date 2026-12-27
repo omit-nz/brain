@@ -9,6 +9,10 @@ use serde_json::{Value, json};
 
 use crate::Home;
 #[cfg(unix)]
+use crate::clients::more;
+#[cfg(unix)]
+use crate::clients::window::Release;
+#[cfg(unix)]
 use crate::daemon::{Daemon, until};
 use crate::mcp::Mcp;
 
@@ -325,15 +329,13 @@ fn window(h: &Home, then: &str) -> String {
     stub.to_str().unwrap().to_string()
 }
 
-/// A window that says yes once the file returned is there, and waits half a minute for it at most.
+/// A window that says yes once it is released. It waits on a pipe the test holds, so it goes on
+/// once the test is gone.
 #[cfg(unix)]
-fn held_window(h: &Home) -> (std::path::PathBuf, String) {
+fn held_window(h: &Home) -> (Release, String) {
     let gate = h.home.path().join("answer");
-    let then = format!(
-        "n=0; while [ ! -f '{}' ] && [ $n -lt 600 ]; do sleep 0.05; n=$((n+1)); done; exit 0",
-        gate.display()
-    );
-    (gate, window(h, &then))
+    let then = format!("read -r _ < '{}'; exit 0", gate.display());
+    (Release::at(&gate), window(h, &then))
 }
 
 #[cfg(unix)]
@@ -350,6 +352,7 @@ fn asking(h: &Home, stub: &str, more: &[(&str, &str)]) -> Daemon {
     let mut env = vec![
         ("BRAIN_TEST_DIALOG", stub),
         ("BRAIN_TEST_REQUEST_EVERY_MS", "50"),
+        ("BRAIN_TEST_PASS_PROGRESS", "1"),
     ];
     env.extend(more);
     Daemon::start_with(h, &env)
@@ -540,7 +543,7 @@ fn a_yes_after_share_off_is_ignored() {
     leave(&h, "work", SystemClock.now());
     until("the window", || !shown(&h).is_empty(), || d.stderr());
     h.run(&["share", "off"]);
-    fs::write(gate, "").unwrap();
+    gate.one();
     wait_result(&h, &d, "no");
     assert_eq!(shared_folder(&h), None);
 }
@@ -549,7 +552,8 @@ fn a_yes_after_share_off_is_ignored() {
 #[test]
 fn a_killed_daemon_leaves_nothing_shared() {
     let h = two();
-    let d = asking(&h, &window(&h, "exec sleep 20"), &[]);
+    let (_unanswered, stub) = held_window(&h);
+    let d = asking(&h, &stub, &[]);
     leave(&h, "work", SystemClock.now());
     until("the window", || !shown(&h).is_empty(), || d.stderr());
     drop(d);
@@ -674,15 +678,15 @@ fn one_request_opens_one_window() {
     until("the window", || !shown(&h).is_empty(), || d.stderr());
     leave(&h, "other", SystemClock.now());
     // Twenty polls with the first window still open.
-    std::thread::sleep(std::time::Duration::from_secs(1));
+    more(&d, "requests looked at", 20);
     assert_eq!(shown(&h).len(), 1, "{:?}", shown(&h));
-    fs::write(gate, "").unwrap();
+    gate.one();
     until(
         "the second yes",
         || shared_folder(&h).as_deref() == Some("other"),
         || d.stderr(),
     );
-    std::thread::sleep(std::time::Duration::from_secs(1));
+    more(&d, "requests looked at", 20);
     assert_eq!(shown(&h).len(), 2, "{:?}", shown(&h));
     assert!(!requests(&h).join("share.json").exists());
 }
@@ -833,7 +837,7 @@ fn a_folder_where_a_request_goes_does_not_stop_sharing() {
 #[test]
 fn a_window_left_unanswered_is_said_after_a_restart() {
     let h = two();
-    let stub = window(&h, "exec sleep 20");
+    let (_unanswered, stub) = held_window(&h);
     let d = asking(&h, &stub, &[]);
     leave(&h, "work", SystemClock.now());
     until("the window", || !shown(&h).is_empty(), || d.stderr());
@@ -885,7 +889,7 @@ fn a_yes_after_share_off_is_ignored_though_the_clock_went_back() {
     until("the window", || !shown(&h).is_empty(), || d.stderr());
     let earlier = (SystemClock.now() - jiff::SignedDuration::from_mins(2)).to_string();
     h.run(&["--now", &earlier, "share", "off"]);
-    fs::write(gate, "").unwrap();
+    gate.one();
     wait_result(&h, &d, "no");
     assert_eq!(shared_folder(&h), None);
 }

@@ -831,31 +831,6 @@ reason = "The pause guesses that a child process has reached a held lock. A test
 setup_waits_for_the_setup_lock = 1
 
 [[fix]]
-file = "crates/brain/tests/it/share.rs"
-count = 2
-event = "the end of the work in which the wrong thing would have happened"
-reason = "The pause gives something that must not happen time to happen. A reply, a count of passes or a clock the test moves shows the work is over."
-[fix.in]
-one_request_opens_one_window = 2
-
-[[fix]]
-file = "crates/brain/tests/it/share.rs"
-count = 1
-event = "the gate saying that a run has reached it"
-reason = "The loop looks for the gate's `.waiting` file. A gate over a channel or a pipe wakes the test."
-[fix.in]
-held_window = 1
-
-[[fix]]
-file = "crates/brain/tests/it/share.rs"
-count = 2
-event = "the test letting the stand-in go, or ending it"
-reason = "A stand-in sleeps so as to hang. One that blocks on its input hangs with no time in it."
-[fix.in]
-a_killed_daemon_leaves_nothing_shared = 1
-a_window_left_unanswered_is_said_after_a_restart = 1
-
-[[fix]]
 file = "crates/brain/tests/it/tls.rs"
 count = 1
 event = "the reply on the channel, which `recv` waits for"

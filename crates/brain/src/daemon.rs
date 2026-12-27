@@ -913,6 +913,9 @@ fn serve(
             if request || asking.is_some() {
                 share_turn(dirs, &vault, &idx, clock.now(), &mut asking);
             }
+            if cfg!(debug_assertions) && std::env::var_os("BRAIN_TEST_PASS_PROGRESS").is_some() {
+                eprintln!("requests looked at");
+            }
         }
         if Instant::now() >= next_sessions {
             next_sessions = Instant::now() + read_sessions(dirs, &**clock, &mut sessions_said);
