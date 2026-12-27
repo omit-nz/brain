@@ -98,6 +98,16 @@ fn an_unconfirmed_computer_approves_nothing() {
 }
 
 #[test]
+fn an_approval_wraps_to_a_computer_it_also_removes() {
+    let mut log = owners(false);
+    let passing = propose(&[add(CY, &pc(4)), remove(&pc(4))]);
+    let asked = log.ok(&pc(1), passing, 0);
+    assert_eq!(log.send(&pc(2), approve(&[asked]), 0), refused("wraps"));
+    log.ok(&pc(2), approve(&[asked]), 1);
+    assert!(!has(&log, 4));
+}
+
+#[test]
 fn the_kit_approves_only_where_no_other_owner_can() {
     let mut log = owners(false);
     let asked = log.ok(&pc(1), propose(&[add(CY, &pc(4))]), 0);

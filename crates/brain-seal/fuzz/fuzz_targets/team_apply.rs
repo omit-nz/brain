@@ -5,14 +5,16 @@ use std::sync::LazyLock;
 
 use arbitrary::Arbitrary;
 use brain_seal::{
-    Clear, Computer, Device, Held, Id, Listing, Op, Person, Position, Proposable, Proposal,
-    Removed, Role, Team, TeamOp,
+    Anchor, Clear, Computer, Device, Folder, FolderOp, Held, Id, Listing, Member, Op, Person,
+    Position, Proposable, Proposal, Refused, Removed, Role, Team, TeamOp,
 };
 
 #[path = "../pool.rs"]
 mod pool;
 
-use pool::{ORG, Pool, Steps, clear, epoch_of, hash, pick, position, sealable};
+use pool::{
+    ORG, Part, Pool, Steps, clear, epoch_of, hash, is_wrong, near, pick, position, sealable,
+};
 
 static POOL: LazyLock<Pool> = LazyLock::new(Pool::new);
 
@@ -23,8 +25,9 @@ static STARTS: LazyLock<[Start; 3]> =
     LazyLock::new(|| [Start::asking(), Start::two_owners(), Start::waiting()]);
 
 /// A team of one owner with all the computers an owner can add, a member's one of the pool's among
-/// them, which can be removed. Another has been removed and its place filled.
-static FULL: LazyLock<Start> = LazyLock::new(Start::full);
+/// them, which can be removed. Another has been removed and its place filled. And the same team
+/// with all but one of the places that only the kit fills taken too.
+static FULL: LazyLock<[Start; 2]> = LazyLock::new(|| [Start::full(0), Start::full(7)]);
 
 #[derive(Debug, Arbitrary)]
 enum Change {
@@ -59,8 +62,8 @@ struct Step {
     clear: Option<(u8, Option<u32>)>,
     /// The entry's epoch, the one the operation asks for unless given.
     epoch: Option<u32>,
-    /// Whether `author`, `clear` and `epoch` are given, which is seldom: most steps are shaped to
-    /// be taken.
+    /// Which of `author`, `clear` and `epoch` are given. Seldom any: most steps are shaped to be
+    /// taken.
     odd: u8,
 }
 
@@ -93,6 +96,8 @@ struct Start {
     adders: HashMap<Id, Id>,
     /// The hashes a step can name.
     asked: Vec<[u8; 32]>,
+    /// Each computer that was an owner's and confirmed after some entry, in the team still or not.
+    owned: Vec<Device>,
 }
 
 impl Start {
@@ -130,6 +135,7 @@ impl Start {
             next: 2,
             adders: HashMap::new(),
             asked: Vec::new(),
+            owned: vec![POOL.device(0)],
         }
     }
 
@@ -148,8 +154,44 @@ impl Start {
         if taken && matches!(op, TeamOp::Propose { .. }) {
             self.asked.push(hash(self.next));
         }
+        let now = Roster::of(&state(&self.team));
+        for c in now.computers.iter().filter(|c| now.owners_computer(c)) {
+            if !self.owned.contains(&c.device) {
+                self.owned.push(c.device.clone());
+            }
+        }
         self.next += 1;
         taken
+    }
+
+    /// A folder made by the pool's computer `n` is taken where that was ever an owner's, and waits
+    /// else.
+    fn makes_a_folder(&self, n: u8) {
+        let of = POOL.device(n);
+        let member = Member {
+            device: of.id,
+            computer: String::new(),
+            identity: of.identity.clone(),
+            wrap: of.wrap.clone(),
+            access: of.access,
+            right: Held::Admin,
+            not_after: None,
+        };
+        let create = Op::Folder(FolderOp::Create {
+            name: String::new(),
+            members: vec![member],
+        });
+        let (at, part) = (position([3; 16], 1, 1), clear(1, None));
+        let signed = POOL.sign(n, create, &at, &part);
+        let anchor = Anchor::Team(&self.team);
+        let made = Folder::create(&signed, &at, &part, hash(1), of.access, &anchor).map(drop);
+        if self.owned.contains(&of) {
+            assert_eq!(made, Ok(()), "{n} was an owner's");
+        } else if !self.owned.iter().any(|d| d.id == of.id) {
+            assert_eq!(made, Err(Refused::NotYet), "{n} never was");
+        } else {
+            assert!(made.is_err(), "{n} has other keys than the owner's");
+        }
     }
 
     /// Writes `op` by the pool's computer `n`, which is to be taken, and gives its hash.
@@ -210,28 +252,32 @@ impl Start {
         // Its adder may take this one back. Only the kit can say yes to it.
         let new = start.write(0, ask(Change::Add(1, 7, None)));
         start.write(5, yes(new));
-        let adds = start.write(0, ask(Change::Add(2, 4, None)));
-        let promotes = start.write(1, ask(Change::Role(2, true)));
-        start.asked = vec![adds, promotes];
+        start.write(0, ask(Change::Add(2, 4, None)));
+        start.write(1, ask(Change::Role(2, true)));
+        // Those that still wait come first.
+        start.asked.rotate_left(2);
         start
     }
 
-    fn full() -> Start {
+    fn full(by_kit: u16) -> Start {
         let mut start = Start::one_owner();
-        let add = |tag| {
+        let add = |person, tag| {
             TeamOp::Change(Proposable::AddDevice {
-                person: [2; 16],
+                person: [person; 16],
                 name: String::new(),
                 device: POOL.filler(tag),
             })
         };
         for tag in 0..198 {
-            start.write(0, add(tag));
+            start.write(0, add(2, tag));
         }
         let left = POOL.filler(0);
         let remove = Proposable::RemoveDevice { device: left.id };
         start.write(0, TeamOp::Change(remove));
-        start.write(0, add(198));
+        start.write(0, add(2, 198));
+        for tag in 199..199 + by_kit {
+            start.write(5, add(0, tag));
+        }
         start
     }
 }
@@ -524,6 +570,7 @@ impl Roster {
                 // The kit is not among the computers, so it is not removed either.
                 let at = self.computers.iter().position(|c| c.device.id == *device);
                 let left = self.computers.remove(at.ok_or("no such computer")?);
+                self.adders.remove(device);
                 self.retired.push(left.device.clone());
                 self.removed.push(left);
             }
@@ -591,6 +638,7 @@ fn judge(
     }
     let mut pending = before.pending.clone();
     match op {
+        // Not sent here: a plain test does.
         TeamOp::Genesis { .. } => return Err("a second genesis"),
         TeamOp::Change(change) => {
             if !by_kit && roster.owners().len() >= 2 && roster.waits(change, by) {
@@ -678,16 +726,21 @@ libfuzzer_sys::fuzz_target!(|input: (u8, Steps<Step>)| {
     let (from, steps) = input;
     // Few start full, which is slow.
     let mut log = match from {
-        252.. => FULL.clone(),
+        252.. => FULL[usize::from(from) % 2].clone(),
         _ => STARTS[usize::from(from) % 3].clone(),
     };
     for step in steps.0 {
         let before = state(&log.team);
         let computers: Vec<Id> = before.computers.iter().map(|c| c.device.id).collect();
         let listed = [&computers[..], &[before.kit.id]].concat();
-        // Below 32 any that was ever asked, else one still pending.
+        // Below 32 any that was ever asked, 254 none, 255 one nobody asked, else one still pending.
         let chosen = |first: &u8, more: &[u8]| {
             let of = |pick: &u8| {
+                match *pick {
+                    254 => return None,
+                    255 => return Some([255; 32]),
+                    _ => {}
+                }
                 let at = usize::from(*pick);
                 match before.pending.get(at % before.pending.len().max(1)) {
                     Some(pending) if at >= 32 => Some(pending.hash),
@@ -720,17 +773,21 @@ libfuzzer_sys::fuzz_target!(|input: (u8, Steps<Step>)| {
                 device: POOL.device(pick(*n, &computers)).id,
             },
         };
-        let odd = step.odd >= 224;
+        let odd = |part| is_wrong(step.odd, part);
         let asked = starts(&op).unwrap_or(before.epoch);
-        let epoch = step.epoch.filter(|_| odd).unwrap_or(asked);
-        let part = step.clear.filter(|_| odd).map_or_else(
-            || due(&before, &op),
-            |(wraps, from)| clear(usize::from(wraps % 16), from),
-        );
+        let epoch = step.epoch.filter(|_| odd(Part::Epoch)).unwrap_or(asked);
+        let part = due(&before, &op);
+        let wrong = step.clear.filter(|_| odd(Part::Clear));
+        let part = wrong.map_or(part.clone(), |(wraps, from)| near(&part, wraps, from));
         let n = pick(step.by, &listed);
-        let given = step.author.filter(|_| odd).map(|n| POOL.device(n).access);
+        let given = step
+            .author
+            .filter(|_| odd(Part::Author))
+            .map(|n| POOL.device(n).access);
         let choice = step.author.unwrap_or(0);
         let author = given.unwrap_or_else(|| sender(&before, n, &op, choice));
         log.send(n, &op, author, epoch, &part);
     }
+    // One is enough for an input, and signing is slow.
+    log.makes_a_folder(from / 3 % 16);
 });

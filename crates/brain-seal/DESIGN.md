@@ -390,6 +390,8 @@ Who may write:
   remove its adder or replace the kit before it is vouched for.
 - `confirm`: a confirmed owner computer confirms one not yet confirmed. The first computer and those
   the kit adds are born confirmed.
+- A computer added for a person the team does not have makes them a member, under the name given.
+  One added for a person it has changes neither their role nor their name.
 - `listed`: no id or key is listed twice, or again after it was removed or replaced.
 - `wrap key`: a key can be wrapped to every computer and kit listed, here and in a folder: its
   ML-KEM half reads as a key and its X25519 half is not of small order. Else brain could make no
@@ -398,6 +400,7 @@ Who may write:
   only a change the recovery kit writes itself adds, not one it approves, since it lets an owner
   back in and can remove no one; a removal or a role names one the team has; and the last owner is
   neither demoted nor left without a computer.
+- One removed, and a kit replaced, holds the team's key until a `NewEpoch` follows.
 
 A second yes:
 
@@ -450,7 +453,7 @@ no view of the team log after its first entry.
 - A folder lists at most 400 computers that are not revoked (`full`), and 8 more that a recovery key
   grants or that are one, so a `NewEpoch` fits one entry. A recovery key that an admin
   makes an ordinary computer takes a computer's place, or is refused (`full`). Any other `Grant`
-  to a computer not revoked takes no new place and is never `full`.
+  to a computer listed and not revoked takes no new place and is never `full`.
 - A `Revoke` names a computer listed and not revoked (`unknown computer`), and leaves it removed
   up to this entry, with no end date.
 - A `Grant` to a listed computer replaces its right and has no wrap. To a new or revoked one it has

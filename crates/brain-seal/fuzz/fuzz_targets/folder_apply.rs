@@ -11,18 +11,20 @@ use brain_seal::{
 #[path = "../pool.rs"]
 mod pool;
 
-use pool::{Pool, Steps, clear, epoch_of, hash, pick, position, sealable};
+use pool::{Part, Pool, Steps, clear, epoch_of, hash, is_wrong, near, pick, position, sealable};
 
 const LOG: [u8; 16] = [3; 16];
 
 static POOL: LazyLock<Pool> = LazyLock::new(Pool::new);
 
-/// A folder of an admin and a recovery key, made once for every input to copy.
-static START: LazyLock<Start> = LazyLock::new(Start::new);
+/// A folder of an admin and a recovery key, and one of an admin alone, made once for every input to
+/// copy.
+static STARTS: LazyLock<[Start; 2]> = LazyLock::new(|| [Start::new(true), Start::new(false)]);
 
-/// The same folder listing all an admin can: itself, the recovery key, two of the pool's computers,
+/// The first folder listing all an admin can: itself, the recovery key, two of the pool's computers,
 /// which can be revoked, and 396 more. The first of the two has been revoked and its place filled.
-static FULL: LazyLock<Start> = LazyLock::new(Start::full);
+/// And the same folder with all but one of the places that only a recovery key fills taken too.
+static FULL: LazyLock<[Start; 2]> = LazyLock::new(|| [Start::full(0), Start::full(7)]);
 
 #[derive(Debug, Arbitrary)]
 enum Kind {
@@ -50,8 +52,8 @@ struct Step {
     clear: Option<(u8, Option<u32>)>,
     /// The entry's epoch, the one the operation asks for unless given.
     epoch: Option<u32>,
-    /// Whether `author`, `clear` and `epoch` are given, and an end date may be past the relay's,
-    /// which is seldom: most steps are shaped to be taken.
+    /// Which of `author`, `clear` and `epoch` are given, and whether an end date may be past the
+    /// relay's. Seldom any: most steps are shaped to be taken.
     odd: u8,
 }
 
@@ -84,16 +86,14 @@ struct Start {
 }
 
 impl Start {
-    fn new() -> Start {
-        let members = vec![
-            member(0, 0, None, Held::Admin, None),
-            member(5, 5, None, Held::Recover, None),
-        ];
+    fn new(kit: bool) -> Start {
+        let mut members = vec![member(0, 0, None, Held::Admin, None)];
+        members.extend(kit.then(|| member(5, 5, None, Held::Recover, None)));
         let create = Op::Folder(FolderOp::Create {
             name: "notes".into(),
             members: members.clone(),
         });
-        let (at, first) = (position(LOG, 1, 1), clear(2, None));
+        let (at, first) = (position(LOG, 1, 1), clear(members.len(), None));
         let signed = POOL.sign(0, create, &at, &first);
         let author = POOL.device(0).access;
         let anchor = Anchor::Pinned(hash(1));
@@ -106,8 +106,8 @@ impl Start {
         }
     }
 
-    fn full() -> Start {
-        let mut start = Start::new();
+    fn full(by_kit: u16) -> Start {
+        let mut start = Start::new(true);
         let pool = [1, 2].map(|n| member(n, n, None, Held::Read, None));
         let filler = |tag| member_of(POOL.filler(tag), Held::Read, None);
         let grant = |member| FolderOp::Grant { member };
@@ -115,9 +115,11 @@ impl Start {
         let revoke = FolderOp::Revoke {
             device: POOL.device(1).id,
         };
-        for op in listed.chain([revoke, grant(filler(396))]) {
+        let ops = listed.chain([revoke, grant(filler(396))]).map(|op| (0, op));
+        let extra = (397..397 + by_kit).map(filler).map(|m| (5, grant(m)));
+        for (by, op) in ops.chain(extra) {
             let part = due(&state(&start.folder), &op);
-            let taken = start.send(0, &op, POOL.device(0).access, 1, &part);
+            let taken = start.send(by, &op, POOL.device(by).access, 1, &part);
             assert!(taken, "refused at a start");
         }
         start
@@ -314,6 +316,7 @@ fn judge(
             left_after.insert(*device);
         }
         FolderOp::NewEpoch { .. } => left_after.clear(),
+        // Not sent here: a plain test does.
         FolderOp::Create { .. } => return Err("a second create"),
     }
     // A folder that lists a recovery key keeps one, as every folder does an admin with no end date.
@@ -334,15 +337,15 @@ libfuzzer_sys::fuzz_target!(|input: (u8, Steps<Step>)| {
     let (from, steps) = input;
     // Few start full, which is slow.
     let mut log = match from {
-        252.. => FULL.clone(),
-        _ => START.clone(),
+        252.. => FULL[usize::from(from) % 2].clone(),
+        _ => STARTS[usize::from(from) % 2].clone(),
     };
     for step in steps.0 {
         let before = state(&log.folder);
         let ids: Vec<Id> = before.members.iter().map(|m| m.device).collect();
         let listed = before.members.iter().filter(|m| !is_revoked(m));
         let listed: Vec<Id> = listed.map(|m| m.device).collect();
-        let odd = step.odd >= 224;
+        let odd = |part| is_wrong(step.odd, part);
         let op = match step.kind {
             Kind::Grant {
                 n,
@@ -362,7 +365,7 @@ libfuzzer_sys::fuzz_target!(|input: (u8, Steps<Step>)| {
                 };
                 let n = pick(n, &ids);
                 let keys = keys.filter(|keys| *keys < 64).unwrap_or(n);
-                let ends = ends.map(|at| if odd { at } else { at >> 11 });
+                let ends = ends.map(|at| if odd(Part::Ends) { at } else { at >> 11 });
                 FolderOp::Grant {
                     member: member(n, keys, one, right, ends),
                 }
@@ -375,16 +378,15 @@ libfuzzer_sys::fuzz_target!(|input: (u8, Steps<Step>)| {
             },
         };
         let asked = starts(&op).unwrap_or(before.epoch);
-        let epoch = step.epoch.filter(|_| odd).unwrap_or(asked);
-        let part = step.clear.filter(|_| odd).map_or_else(
-            || due(&before, &op),
-            |(wraps, from)| clear(usize::from(wraps % 16), from),
-        );
+        let epoch = step.epoch.filter(|_| odd(Part::Epoch)).unwrap_or(asked);
+        let part = due(&before, &op);
+        let wrong = step.clear.filter(|_| odd(Part::Clear));
+        let part = wrong.map_or(part.clone(), |(wraps, from)| near(&part, wraps, from));
         let n = pick(step.by, &listed);
         let by = POOL.device(n).id;
         let signer = before.members.iter().find(|m| m.device == by);
         let own = signer.map_or(POOL.device(n).access, |m| m.access);
-        let given = step.author.filter(|_| odd);
+        let given = step.author.filter(|_| odd(Part::Author));
         let author = given.map_or(own, |n| POOL.device(n).access);
         log.send(n, &op, author, epoch, &part);
     }

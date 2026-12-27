@@ -6,6 +6,13 @@ use brain_seal::{Clear, Device, DeviceSeed, Id, IdentityKey, Op, Position, Signe
 
 pub const ORG: Id = [2; 16];
 
+/// The X25519 point 1, little end first.
+const ONE: [u8; 32] = {
+    let mut one = [0; 32];
+    one[0] = 1;
+    one
+};
+
 /// Steps until the bytes run out, or 32 of them. A `Vec` ends at a coin toss, so it seldom reaches
 /// a third step, and the rules here need several.
 #[derive(Debug)]
@@ -50,12 +57,14 @@ impl Pool {
     pub fn with_one(&self, mut device: Device, one: Option<(u8, u8)>) -> Device {
         if let Some((field, of)) = one.filter(|(field, _)| *field < 64) {
             let other = self.device(of);
-            match field % 5 {
+            match field % 7 {
                 0 => device.id = other.id,
                 1 => device.identity = other.identity,
                 2 => device.wrap = other.wrap,
                 3 => device.access = other.access,
-                _ => device.wrap.0[1184..].fill(0),
+                4 => device.wrap.0[1184..].fill(0),
+                5 => device.wrap.0[1184..].copy_from_slice(&ONE),
+                _ => device.wrap.0[..3].fill(255),
             }
         }
         device
@@ -98,9 +107,31 @@ pub fn pick(n: u8, listed: &[Id]) -> u8 {
 }
 
 /// Whether a key can be wrapped to `wrap`, of those this pool makes: its X25519 half, the last 32
-/// bytes, is not zero, a point of small order.
+/// bytes, is neither 0 nor 1, points of small order, and its ML-KEM half does not start with a
+/// number past that key's modulus.
 pub fn sealable(wrap: &WrapPublic) -> bool {
-    wrap.0[1184..] != [0; 32]
+    let (kem, point) = wrap.0.split_at(1184);
+    kem[..3] != [255; 3] && *point != [0; 32] && *point != ONE
+}
+
+/// The part of an entry a step gets wrong where its `odd` is 224 or more: one alone, so that no
+/// other hides it, or all of them.
+#[derive(Clone, Copy)]
+pub enum Part {
+    Author,
+    Clear,
+    Epoch,
+    Ends,
+}
+
+pub fn is_wrong(odd: u8, part: Part) -> bool {
+    odd >= 224 && (odd % 5 == part as u8 || odd % 5 == 4)
+}
+
+/// A clear part near the `due` one: at most 8 wraps fewer and 7 more, and `from` for its back link.
+pub fn near(due: &Clear, wraps: u8, from: Option<u32>) -> Clear {
+    let wraps = due.wraps.len() + usize::from(wraps % 16);
+    clear(wraps.saturating_sub(8), from)
 }
 
 /// The hash a target gives entry `seq`, which no other entry has.
