@@ -296,7 +296,7 @@ fn ended(data: &Path, did: anyhow::Result<()>) -> Done {
 }
 
 /// Acts on a window's answer. A no leaves the set held. An error is a yes that was not carried
-/// out, after which nothing may stay held.
+/// out, or a no that could not be held, and after either nothing may stay held.
 fn answered(dirs: &Dirs, load: &Load, waiting: &Waiting, answer: Answer) -> anyhow::Result<()> {
     if answer == Answer::No {
         // `accept`, run while the window was open, let go of the set.
@@ -507,7 +507,9 @@ mod tests {
         assert!(!held(&dirs.data, &waiting).unwrap());
     }
 
-    /// A folder that is a file: whether it holds `names.toml` cannot be told.
+    /// A folder that is a file: whether it holds `names.toml` cannot be told. Windows calls a path
+    /// below a file not found.
+    #[cfg(unix)]
     #[test]
     fn status_does_not_take_sources_it_cannot_look_for_as_none() {
         let home = tempfile::tempdir().unwrap();

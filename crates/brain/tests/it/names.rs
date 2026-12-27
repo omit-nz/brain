@@ -1215,6 +1215,12 @@ mod window {
         listed(&h, "Quill Vantor\n");
         answers(&check(&h, &[], "a job"), 3, "");
         windows(&h, &d, 1);
+        // The second is the window's own end, which `handled` must not count as its request's.
+        until(
+            "the no taken",
+            || count(&d, "looked: names done") >= 2,
+            || d.stderr(),
+        );
         answers(&check(&h, &[], "a job"), 3, "");
         handled(&h, &d);
         assert_eq!(shown(&h).len(), 1, "{:?}", shown(&h));
