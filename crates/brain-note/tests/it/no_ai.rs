@@ -280,6 +280,27 @@ fn a_tag_in_the_body_is_read_whatever_is_joined_before_it() {
     assert_eq!(kept_of(&open), [""; 0]);
 }
 
+/// A double hyphen is a dash typed with two keys, so it ends the tag and begins the next word.
+#[test]
+fn a_double_hyphen_beside_the_tag_is_no_part_of_it() {
+    let held = [
+        "#no-ai--held for the client\n",
+        "#no-ai--\n",
+        "words--#no-ai\n",
+        "words---#no-ai---words\n",
+        "#a--b/no-ai\n",
+        "---\ntitle: t\n# client--no-ai--more\n---\nx\n",
+    ];
+    assert_eq!(kept_of(&held), held);
+    let open = [
+        "#no-airline--x\n",
+        "words --no-ai\n",
+        "pass--no-ai\n",
+        "#no-ai-policy\n",
+    ];
+    assert_eq!(kept_of(&open), [""; 0]);
+}
+
 /// A tag key with no space after its colon is no key to YAML, which reads the line as a string.
 #[test]
 fn a_tag_key_with_no_space_after_it_is_doubt() {
