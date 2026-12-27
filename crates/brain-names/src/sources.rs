@@ -12,9 +12,9 @@ use anyhow::{anyhow, bail};
 use serde::Deserialize;
 
 use crate::git::{self, NoCommit};
-use crate::list::{BREAKS, Names, Unusable};
+use crate::list::{BREAKS, Names, Unusable, entry_form};
 use crate::paths::expand;
-use crate::records::{Record, Records, entries, key, legal_alone, unnamed};
+use crate::records::{Record, Records, by_value, key, legal_alone, unnamed};
 
 /// The file of brain's config folder that configures the sources.
 pub const SOURCES_FILE: &str = "names.toml";
@@ -58,11 +58,27 @@ pub struct Source {
     pub shown: String,
     /// Every name of every file of it, or why it cannot be used.
     pub names: Result<Names, &'static str>,
+    /// Each configured value that gives an entry, before `except`, as the source holds it and
+    /// trimmed. None for a `--list` path, and none from the rev `--ref` adds.
+    pub values: Vec<String>,
     /// Contacts of client records that gave no name.
     pub(crate) unnamed: usize,
 }
 
 impl Source {
+    fn new(shown: String, loaded: Loaded) -> Source {
+        let (names, values) = match loaded {
+            Ok((names, values)) => (Ok(names), values),
+            Err(why) => (Err(why), Vec::new()),
+        };
+        Source {
+            shown,
+            names,
+            values,
+            unnamed: 0,
+        }
+    }
+
     /// What to say of the contacts that gave no name, without saying which.
     pub fn gap(&self) -> Option<String> {
         let count = self.unnamed;
@@ -75,6 +91,19 @@ impl Source {
             )
         })
     }
+}
+
+/// Names and the values they came from.
+type Loaded = Result<(Names, Vec<String>), &'static str>;
+
+fn trimmed(value: &str) -> String {
+    value
+        .trim_matches(|c: char| c == '\u{feff}' || c.is_whitespace())
+        .to_string()
+}
+
+fn values(names: &Names) -> Vec<String> {
+    names.entries.iter().map(|entry| trimmed(entry)).collect()
 }
 
 /// `--ref` was asked and no `git` source is configured.
@@ -160,7 +189,7 @@ fn configured(config: &Path) -> anyhow::Result<(Vec<Configured>, Vec<String>)> {
     Ok((sources, file.except))
 }
 
-fn of_records(records: &[Record], except: &[String]) -> Result<Names, &'static str> {
+fn of_records(records: &[Record], except: &[String]) -> Loaded {
     // The values as stored: a contact that gives no entry must refuse as a list line does.
     let nul = records.iter().any(|r| {
         std::iter::once(&r.name)
@@ -174,20 +203,29 @@ fn of_records(records: &[Record], except: &[String]) -> Result<Names, &'static s
     }
     let except: Vec<_> = except.iter().map(|name| key(name)).collect();
     let mut names = Names::empty();
+    let mut values = Vec::new();
     let mut any = false;
-    for entry in entries(records) {
-        if except.contains(&key(&entry)) {
-            continue;
-        }
-        for line in entry.split(BREAKS) {
-            // A line cut from a longer value may be its "Ltd", found in half of all texts.
-            let cut = line != entry && legal_alone(line);
-            if !cut && !except.contains(&key(line)) {
-                any |= names.add_entry(line);
+    for (value, entries) in by_value(records) {
+        let mut gives = false;
+        for entry in entries {
+            let excepted = except.contains(&key(&entry));
+            for line in entry.split(BREAKS) {
+                // A line cut from a longer value may be its "Ltd", found in half of all texts.
+                if line != entry && legal_alone(line) {
+                    continue;
+                }
+                if excepted || except.contains(&key(line)) {
+                    gives |= entry_form(line).is_some();
+                } else if names.add_entry(line) {
+                    (any, gives) = (true, true);
+                }
             }
         }
+        if gives {
+            values.push(trimmed(value));
+        }
     }
-    any.then_some(names).ok_or("holds no name")
+    any.then_some((names, values)).ok_or("holds no name")
 }
 
 /// The sources of one call. The error is what belongs to no one source.
@@ -212,28 +250,31 @@ pub fn load(wanted: &Wanted) -> anyhow::Result<Vec<Source>> {
         sources.push(match source {
             Configured::Records => {
                 let records = (wanted.records)();
+                let unnamed = records.as_deref().map_or(0, unnamed);
+                let loaded = records.and_then(|records| of_records(&records, &except));
                 Source {
-                    shown: "records = true".into(),
-                    unnamed: records.as_deref().map_or(0, unnamed),
-                    names: records.and_then(|records| of_records(&records, &except)),
+                    unnamed,
+                    ..Source::new("records = true".into(), loaded)
                 }
             }
-            Configured::Files(files) => Source {
-                shown: format!("files = \"{files}\""),
-                names: of_files(Path::new(files)),
-                unnamed: 0,
-            },
-            Configured::Git { repo, rev, files } => Source {
-                shown: format!("git = \"{repo}\""),
-                names: of_git(Path::new(repo), rev, wanted.rev, files, &mut had_rev),
-                unnamed: 0,
-            },
+            Configured::Files(files) => Source::new(
+                format!("files = \"{files}\""),
+                of_files(Path::new(files)).map(|names| {
+                    let values = values(&names);
+                    (names, values)
+                }),
+            ),
+            Configured::Git { repo, rev, files } => Source::new(
+                format!("git = \"{repo}\""),
+                of_git(Path::new(repo), rev, wanted.rev, files, &mut had_rev),
+            ),
         });
     }
     // By its place, since the shell may have written the path out from a `*`.
     sources.extend((1..).zip(wanted.lists).map(|(number, list)| Source {
         shown: format!("--list number {number}"),
         names: of_files(list),
+        values: Vec::new(),
         unnamed: 0,
     }));
     if sources.is_empty() {
@@ -313,13 +354,7 @@ fn of_files(pattern: &Path) -> Result<Names, &'static str> {
     Ok(names)
 }
 
-fn of_git(
-    repo: &Path,
-    rev: &str,
-    also: Option<&str>,
-    files: &str,
-    had_also: &mut bool,
-) -> Result<Names, &'static str> {
+fn of_git(repo: &Path, rev: &str, also: Option<&str>, files: &str, had_also: &mut bool) -> Loaded {
     if !repo.is_absolute() {
         return Err(RELATIVE);
     }
@@ -347,13 +382,18 @@ fn of_git(
         Some((_, Err(NoCommit::Missing))) | None => {}
     }
     let mut names = Names::empty();
-    for commit in commits {
-        let tree = git::tree(repo, &commit).ok_or(GIT_FAILED)?;
+    // The configured rev is first, and its values alone are remembered.
+    let mut configured = Vec::new();
+    for (place, commit) in commits.iter().enumerate() {
+        let tree = git::tree(repo, commit).ok_or(GIT_FAILED)?;
         for oid in matched(&tree, &parts, star)? {
             add(&mut names, git::blob(repo, oid).ok_or(GIT_FAILED)?)?;
         }
+        if place == 0 {
+            configured = values(&names);
+        }
     }
-    Ok(names)
+    Ok((names, configured))
 }
 
 /// The blobs `parts` names in `tree`.
@@ -436,7 +476,7 @@ mod tests {
             contacts: vec![contact.into()],
             ..Record::default()
         };
-        let names = of_records(&[record], &[]).unwrap();
+        let (names, _) = of_records(&[record], &[]).unwrap();
         !names.find(text.as_bytes(), Edge::Word).unwrap().is_empty()
     }
 
