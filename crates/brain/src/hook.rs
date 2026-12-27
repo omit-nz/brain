@@ -25,6 +25,7 @@ use crate::daemon::test_ms;
 use crate::offer;
 use crate::out::terminal;
 use crate::post_write;
+use crate::pre_write;
 use crate::push;
 use crate::room_watch;
 
@@ -124,7 +125,10 @@ pub fn main(args: Vec<OsString>) -> ExitCode {
         }),
         // Nothing here records anything yet, and a hook that did not speak is no failure.
         (Format::Antigravity, _) => within("unknown", format, || Ok((None, None))),
-        // Not a point of the reflex engine: it records nothing.
+        // Neither is a point of the reflex engine: they record nothing.
+        (Format::ClaudeCode, Some("pre-write")) => {
+            within("pre-write", format, || Ok((pre_write()?, None)))
+        }
         (Format::ClaudeCode, Some("post-write")) => {
             within("post-write", format, || Ok((post_write()?, None)))
         }
@@ -185,6 +189,17 @@ fn payload() -> std::io::Result<String> {
 fn post_write() -> anyhow::Result<Option<String>> {
     let dirs = Dirs::resolve()?;
     post_write::say(&dirs, &payload()?)
+}
+
+fn pre_write() -> anyhow::Result<Option<String>> {
+    let dirs = Dirs::resolve()?;
+    // A config that cannot be read still leaves the memory folders kept.
+    let config = Config::find(&dirs).unwrap_or_else(|e| {
+        eprintln!("{}", terminal(&format!("brain: hook pre-write: {e:#}")));
+        None
+    });
+    let home = std::env::home_dir().context("this computer names no home folder")?;
+    pre_write::say(&home, config.as_ref(), &payload()?)
 }
 
 fn run(point: Point) -> anyhow::Result<Option<String>> {

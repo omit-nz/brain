@@ -31,6 +31,7 @@ mod no_ai_door;
 mod offer;
 mod people_cli;
 mod post_write;
+mod pre_write;
 mod provider_import;
 mod record;
 mod remote;
