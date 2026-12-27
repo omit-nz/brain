@@ -773,6 +773,14 @@ noted keep-macs-1-1
 run 1 completed cancelled
 newest '"x1"'
 check "a newest run whose id is no number is no answer, and the note is kept" 1 "" "" "" ""
+for id in null false; do
+  reset
+  queue 0
+  noted keep-macs-1-1
+  run 1 completed cancelled
+  newest "$id"
+  check "a newest run whose id is $id is not taken for no run, and the note is kept" 1 "" "" "" ""
+done
 reset
 queue 0
 noted keep-macs-1-1

@@ -16,17 +16,31 @@ second_skipped=$(ci_name mac-second skipped)
 cat >"$work/gh" <<'STUB'
 #!/bin/sh
 here=$(dirname "$0")
-echo "$*" >>"$here/calls"
+# While "unread" is there, a call whose words match "asked" gets 0 or 2 answers, as it says, in place of one; "once"
+# ends that with the first such call.
+if [ -z "${again:-}" ]; then
+  echo "$*" >>"$here/calls"
+  if [ -f "$here/unread" ]; then
+    case $* in
+      *"$(cat "$here/asked")"*)
+        answers=$(cat "$here/unread")
+        [ ! -f "$here/once" ] || rm "$here/unread" "$here/once"
+        [ "$answers" = 0 ] || { again=1 "$0" "$@" && again=1 "$0" "$@"; }
+        exit ;;
+    esac
+  fi
+fi
 # A call whose words match the broken file fails.
 [ ! -f "$here/broken" ] || case $* in *"$(cat "$here/broken")"*) exit 1 ;; esac
-# A rerun fails while the refusals file counts down; what "later", "later.jobs", "later.closed" and
-# "later.broken" hold appears on the first one. A run named in "stuck" is always refused.
+# A rerun fails while the refusals file counts down; what "later", "later.jobs", "later.closed",
+# "later.broken" and "later.unread" hold appears on the first one. A run named in "stuck" is always refused.
 if [ "$1" != api ]; then
   echo "$*" >>"$here/reran"
   [ ! -f "$here/later" ] || mv "$here/later" "$here/runs.json"
   [ ! -f "$here/later.jobs" ] || mv "$here/later.jobs" "$here/jobs.77"
   [ ! -f "$here/later.closed" ] || mv "$here/later.closed" "$here/closed"
   [ ! -f "$here/later.broken" ] || mv "$here/later.broken" "$here/broken"
+  [ ! -f "$here/later.unread" ] || mv "$here/later.unread" "$here/unread"
   [ ! -f "$here/stuck" ] || [ "$3" != "$(cat "$here/stuck")" ] || exit 1
   [ "$(wc -l <"$here/reran")" -gt "$(cat "$here/refusals" 2>/dev/null || echo 0)" ]
   exit
@@ -80,12 +94,6 @@ case $path in
     pulls='[{"draft":false}]'
     ! grep -qx "$head" "$here/drafts" 2>/dev/null || pulls='[{"draft":true}]'
     ! grep -qx "$head" "$here/closed" 2>/dev/null || pulls='[]'
-    # While "unread" is there, its count of answers comes back in place of one; "once" ends that with the first.
-    if [ -f "$here/unread" ]; then
-      [ "$(cat "$here/unread")" = 0 ] || pulls="$pulls $pulls"
-      [ "$(cat "$here/unread")" != 0 ] || pulls=''
-      [ ! -f "$here/once" ] || rm "$here/unread" "$here/once"
-    fi
     echo "$pulls" | jq -r "$filter"; exit ;;
   *) exit 1 ;;
 esac
@@ -443,15 +451,34 @@ listed "$(ci_run 77)" "$(ci_run 66 completed cancelled 1 c)"
 echo actions/runs/66/jobs >"$work/broken"
 reruns "an unreadable run does not hold up a lost run" 77 1
 rm "$work/broken"
-# Nor does an answer that is no one number count as an open pull request: it is asked for again.
+# Nor does an answer that is not one of its kind count as an open pull request or a newest run: it is asked for again.
+# asked_times <name> <times>: how often the call in "asked" was made.
+asked_times() {
+  times=$(grep -cF -- "$(cat "$work/asked")" "$work/calls" || true)
+  [ "$times" = "$2" ] || { echo "FAIL: $1: expected $2 calls, got $times"; failed=1; }
+}
 listed "$(ci_run 77)"
+for about in "the pull request:/pulls" "the newest run:event=pull_request"; do
+  echo "${about#*:}" >"$work/asked"
+  for answers in 0 2; do
+    echo "$answers" >"$work/unread"
+    name="$answers answers about ${about%%:*}"
+    reruns "$name, at every try" none 1
+    asked_times "$name, at every try" 5
+    : >"$work/once"
+    reruns "$name, then one" 77
+    asked_times "$name, then one" 2
+    rm -f "$work/unread" "$work/once"
+  done
+done
+# Nor does one count as a held Mac.
+echo '{"jobs":[]}' >"$work/jobs.90"
+listed "$(ci_run 90 in_progress '' 1 other)" "$(ci_run 77)"
+echo actions/runs/90/jobs >"$work/asked"
 for answers in 0 2; do
   echo "$answers" >"$work/unread"
-  reruns "$answers answers about the pull request, at every try" none 1
-  [ "$(grep -c /pulls "$work/calls")" = 5 ] || { echo "FAIL: $answers answers about the pull request are asked for at each of five tries"; failed=1; }
-  : >"$work/once"
-  reruns "$answers answers about the pull request, then one" 77
-  rm -f "$work/unread" "$work/once"
+  reruns "$answers answers about a running run's Mac jobs" none 1
+  rm "$work/unread"
 done
 
 # GitHub answers a rerun with a 500 for minutes at a time.
@@ -479,6 +506,35 @@ jobs 77 1
 listed "$(ci_run 77)" "$(ci_run 66 completed cancelled 1 c)"
 printf '%s\n' "$(ci_run 77)" "$(ci_run 66 completed cancelled 2 c)" | jq -s '{workflow_runs: .}' >"$work/later"
 refused "a landed rerun with no job yet ends the ask" 99 66 0
+
+# later_unread <answers> <words>: from the first rerun on, the next call with those words gets that many answers.
+later_unread() {
+  echo "$1" >"$work/later.unread"
+  echo "$2" >"$work/asked"
+  : >"$work/once"
+}
+for answers in 0 2; do
+  listed "$(ci_run 77)" "$(ci_run 66 completed cancelled 1 c)"
+  printf '%s\n' "$(ci_run 77)" "$(ci_run 66 completed cancelled 2 c)" | jq -s '{workflow_runs: .}' >"$work/later"
+  later_unread "$answers" event=pull_request
+  refused "a landed rerun ends the ask after $answers answers about the newest run" 99 66 0
+  rm -f "$work/unread" "$work/once"
+
+  listed "$(ci_run 90 in_progress '' 1 other)" "$(ci_run 77)"
+  later_unread "$answers" actions/runs/90/jobs
+  refused "$answers answers between tries about a running run's Mac jobs, then one" 1 "77 77" 0
+  rm -f "$work/unread" "$work/once"
+done
+
+listed "$(ci_run 77)"
+echo '{"workflow_runs":[]}' >"$work/later"
+refused "a run that is listed no more between tries" 99 77 0
+
+for newer in "$(ci_run null completed success)" "$(ci_run 90 completed success null)"; do
+  listed "$(ci_run 77)"
+  printf '%s\n' "$newer" "$(ci_run 77)" | jq -s '{workflow_runs: .}' >"$work/later"
+  refused "a newest run whose id or attempt is no number is no answer: $newer" 99 77 1
+done
 
 jobs 77 1
 listed "$(ci_run 77)"

@@ -47,6 +47,10 @@ holder() {
     for other in $live; do
       case $other in first:*) echo "${other#first:}"; return 0 ;; esac
       macs=$(gh api "$repo/actions/runs/$other/jobs?per_page=100" -q "$to_go") || return 1
+      # Said aside: what is printed here is a run.
+      case $macs in
+        '' | *[!0-9]*) echo "run $other: no telling whether it has a Mac job to go" >&2; return 1 ;;
+      esac
       [ "$macs" = 0 ] || { echo "$other"; return 0; }
     done
   done
@@ -150,9 +154,18 @@ while read -r run attempt event branch from _; do
     fi
     held=$(holder) || continue
     [ -z "$held" ] || { echo "run $held comes first: no rerun yet"; exit "$failed"; }
-    # A rerun joins its branch's concurrency group and would cancel a newer run there.
+    # A rerun joins its branch's concurrency group and would cancel a newer run there. No run at all is said in a
+    # word, since an empty line is what no answer looks like.
     newest=$(gh api -X GET "$ci" -f event="$event" -f branch="$branch" -f per_page=100 \
-      -q "[.workflow_runs[] | select(.head_repository.full_name == \"$from\")][0] | \"\(.id) \(.run_attempt)\"") || continue
+      -q "[.workflow_runs[] | select(.head_repository.full_name == \"$from\")] | if . == [] then \"none\" else \"\(.[0].id) \(.[0].run_attempt)\" end") || continue
+    # Only that word, or one number, a space and one number.
+    case $newest in
+      none) ;;
+      *[!0-9\ ]* | \ * | *\  | *\ *\ *) newest='' ;;
+      *\ *) ;;
+      *) newest='' ;;
+    esac
+    [ -n "$newest" ] || { echo "run $run: no telling which run is the newest on $branch"; continue; }
     if [ "$newest" != "$run $attempt" ]; then
       echo "the newest run and attempt on $branch is $newest: no rerun"
       # This run at a later attempt is the rerun that reported failure and landed.

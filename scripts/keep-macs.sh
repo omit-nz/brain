@@ -122,12 +122,12 @@ OF
   [ "$status" = completed ] || { echo "run $1 has not ended"; unended=1; return 1; }
   [ "$conclusion" = cancelled ] || return 0
   # A newer run of the commit, or a pull request that has moved on or closed, leaves nothing to redo.
-  # Another branch or fork at the same commit has runs of its own. gh prints a null as an empty line, which is
-  # also what no answer looks like, so no run at all is said in a word.
+  # Another branch or fork at the same commit has runs of its own. No run at all is said in a word, and only
+  # for an empty list: a listed run with no number for an id is no answer.
   newest=$(gh api -X GET "$ci" -f event=pull_request -f head_sha="$sha" -f branch="$branch" -f per_page=100 \
-    -q "[.workflow_runs[] | select(.head_repository.full_name == \"$from\")][0].id // \"null\"") || { failed=1; return 1; }
+    -q "[.workflow_runs[] | select(.head_repository.full_name == \"$from\")] | if . == [] then \"none\" else .[0].id end") || { failed=1; return 1; }
   case $newest in
-    null) ;;
+    none) ;;
     '' | *[!0-9]*) echo "run $1: no telling which run is its commit's newest"; failed=1; return 1 ;;
   esac
   [ "$newest" = "$1" ] || return 0
