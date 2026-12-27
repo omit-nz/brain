@@ -1399,9 +1399,10 @@ fn release_builds_without_a_compile_cache() {
 }
 
 /// Actions known to run no build. Any other action could run cargo with caps of its own.
-const ACTIONS_THAT_DO_NOT_BUILD: [&str; 7] = [
+const ACTIONS_THAT_DO_NOT_BUILD: [&str; 8] = [
     "actions/attest",
     "actions/cache",
+    "actions/cache/restore",
     "actions/checkout",
     "actions/download-artifact",
     "actions/upload-artifact",
@@ -1468,15 +1469,31 @@ fn runs_uncapped(workflow: &str, script: &dyn Fn(&str) -> Option<String>) -> Res
             .map(|run| with_scripts(run, script, &mut seen))
             .collect::<String>()
             .replace("\\\n", " ");
-        if CAPS.iter().any(|(key, _)| ran.contains(key)) {
+        // `KEY:` sets nothing in a shell: it is workflow text a test script plants.
+        let names = |key: &str| ran.replace(&format!("{key}:"), "").contains(key);
+        if CAPS.iter().any(|(key, _)| names(key)) {
             return Err(format!("{name:?} sets a cap in a script"));
         }
-        // A line that names a script which runs cargo may pass flags on to it.
-        let reaches_cargo = |line: &&str| {
-            let reached = with_scripts(line, script, &mut Vec::new());
-            reached.contains("cargo ") || reached.contains("worker-build ")
+        // A step's line that names a script which runs cargo may pass flags on to it. A script's
+        // own line is judged by what it says: the paths in it are not followed.
+        let called = steps
+            .iter()
+            .filter_map(|step| step["run"].as_str())
+            .flat_map(|run| {
+                let joined = run.replace("\\\n", " ");
+                joined.lines().map(str::to_string).collect::<Vec<_>>()
+            })
+            .map(|line| {
+                let reached = with_scripts(&line, script, &mut Vec::new());
+                (line, reached)
+            });
+        let written = ran.lines().map(|line| (line.to_string(), line.to_string()));
+        let reaches_cargo = |(_, reached): &(String, String)| {
+            ["cargo ", "cargo-nextest ", "worker-build "]
+                .iter()
+                .any(|call| reached.contains(call))
         };
-        for line in ran.lines().filter(reaches_cargo) {
+        for (line, _) in called.chain(written).filter(reaches_cargo) {
             let flag = |word: &str| {
                 word.starts_with("-j")
                     || ["--jobs", "--build-jobs", "--test-threads"]
@@ -1538,11 +1555,14 @@ fn a_capped_runner_is_found() {
         "scripts/planted-flag.sh" => Some("cargo nextest run \"$@\" --test-threads 6\n".into()),
         _ => repo_script(path),
     };
+    // A plant proves nothing on a workflow the rule already refuses.
+    assert_eq!(runs_uncapped(&workflow, &script), Ok(()));
     let missed: Vec<&str> = [
         ("no build jobs", "  CARGO_BUILD_JOBS: default\n", ""),
         ("no test threads", "  NEXTEST_TEST_THREADS: num-cpus\n", ""),
         ("a job's jobs", job, "  wasm:\n    env:\n      CARGO_BUILD_JOBS: 6\n"),
         ("a step's threads", run, "env:\n          NEXTEST_TEST_THREADS: 6\n        run: cargo nextest run --workspace --locked"),
+        ("a flag on a direct nextest call", run, "run: cargo-nextest nextest run --workspace --locked --test-threads 6"),
         ("a jobs flag", run, "run: cargo nextest run --workspace --locked -j 6"),
         ("an inline cap", run, "run: NEXTEST_TEST_THREADS=6 cargo nextest run --workspace --locked"),
         ("an exported cap", run, "run: echo CARGO_BUILD_JOBS=6 >>\"$GITHUB_ENV\""),
@@ -1567,6 +1587,7 @@ fn nextest_is_seen_however_its_command_is_spaced() {
     let lines = [
         "cargo \\\n            nextest run",
         "cargo +stable nextest run",
+        "cargo-nextest nextest run --archive-file t.tar.zst",
     ];
     let missed: Vec<&str> = lines
         .into_iter()
@@ -1578,6 +1599,23 @@ fn nextest_is_seen_however_its_command_is_spaced() {
         })
         .collect();
     assert_eq!(missed, Vec::<&str>::new());
+}
+
+/// A script may name a workflow by its path, or plant workflow text that names a cap. Neither
+/// runs cargo nor caps it.
+#[test]
+fn a_script_that_only_mentions_a_build_runs_none() {
+    let script = |path: &str| match path {
+        "scripts/planted-watch.sh" => {
+            Some("gh api runs -q '.path == \".github/workflows/ci.yml\"'\n".into())
+        }
+        "scripts/planted-yaml.sh" => Some("sed 's/$/ NEXTEST_TEST_THREADS: 8/' \"$1\"\n".into()),
+        _ => repo_script(path),
+    };
+    for name in ["planted-watch", "planted-yaml"] {
+        let workflow = format!("jobs:\n  t:\n    steps:\n      - run: sh scripts/{name}.sh\n");
+        assert_eq!(runs_uncapped(&workflow, &script), Ok(()), "{name}");
+    }
 }
 
 /// `test-threads` can be more than a machine has cores, so only `num-test-threads` leaves no
