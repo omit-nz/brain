@@ -611,6 +611,45 @@ fn the_watcher_does_not_walk_a_linked_folder() {
     wait_for_notes(&h, &d, 1);
 }
 
+/// The login item an earlier release wrote for the brain under `theirs`, before and after a daemon
+/// of `h` ran over it, with what a login item says now in place of the background.
+#[cfg(target_os = "macos")]
+fn login_item_after_a_daemon(h: &Home, theirs: Option<&std::path::Path>) -> [String; 3] {
+    h.init();
+    let agents = h.user.path().join("Library/LaunchAgents");
+    fs::create_dir_all(&agents).unwrap();
+    let item = agents.join("nz.omit.brain.plist");
+    let raised = brain_platform::service::plist(
+        std::path::Path::new("/x/brain"),
+        std::path::Path::new("/x/daemon.log"),
+        theirs,
+    );
+    let old = raised.replace("<string>Standard</string>", "<string>Background</string>");
+    assert_ne!(old, raised);
+    fs::write(&item, &old).unwrap();
+    let d = Daemon::start(h);
+    d.wait_for_passes(1);
+    [old, fs::read_to_string(&item).unwrap(), raised]
+}
+
+/// `brain update` only restarts the daemon, so a login item an earlier release wrote would keep it
+/// in the background, where a busy Mac barely lets it run.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_daemon_takes_its_login_item_out_of_the_background() {
+    let h = Home::new();
+    let [_, after, raised] = login_item_after_a_daemon(&h, Some(h.home.path()));
+    assert_eq!(after, raised);
+}
+
+/// Every daemon a test starts runs under `BRAIN_HOME`, and this login item is the person's own.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_daemon_under_brain_home_leaves_anothers_login_item() {
+    let [before, after, _] = login_item_after_a_daemon(&Home::new(), None);
+    assert_eq!(after, before);
+}
+
 #[test]
 fn the_daemon_writes_no_id_into_a_note() {
     let h = Home::new();

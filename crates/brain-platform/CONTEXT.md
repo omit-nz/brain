@@ -10,6 +10,8 @@ Folders, atomic and private file writes, moves that refuse links, archiving inst
 
 Secrets (`secret`, behind the feature of that name) live in the system's own store: the login keychain on macOS, Credential Manager on Windows, where an item stays on this computer, and the Secret Service on Linux. With no store it refuses; it never falls back to a file. A feed's items and team sync's are kept under separate services, and an item's name carries a hash of the data folder, so one `BRAIN_HOME` never reads another's.
 
+The daemon runs at normal priority, and an earlier login item that says background is rewritten when the daemon starts, where `brain start` would be let (`service`).
+
 A line typed without being shown (`console::read_line_hidden`) puts the terminal back however the read ends; Ctrl-C ends it as an `Interrupted` error, not by stopping the process.
 
 `process::detach` starts a program with its standard streams on nothing, on Unix in a process group of its own. `process::shell_word` quotes a word for the command a person is told to type on their system.

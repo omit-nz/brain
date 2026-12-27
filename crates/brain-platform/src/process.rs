@@ -167,6 +167,44 @@ pub fn private_umask() {
     rustix::process::umask(rustix::fs::Mode::RWXG | rustix::fs::Mode::RWXO);
 }
 
+/// Puts the calling thread behind the work a person waits on. Utility, not background: a
+/// background thread on a busy Mac barely runs, and one holding a database's write lock would
+/// hold up that work instead. Elsewhere this does nothing.
+pub fn give_way() {
+    // SAFETY: changes only the calling thread's priority and takes no pointer.
+    #[cfg(target_os = "macos")]
+    unsafe {
+        libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0);
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod priority {
+    fn class() -> libc::qos_class_t {
+        let mut class = libc::qos_class_t::QOS_CLASS_UNSPECIFIED;
+        let mut relative = 0;
+        // SAFETY: both pointers are to locals of the types asked for.
+        unsafe {
+            libc::pthread_get_qos_class_np(libc::pthread_self(), &mut class, &mut relative);
+        }
+        class
+    }
+
+    #[test]
+    fn giving_way_lowers_the_calling_thread_alone() {
+        let before = class() as u32;
+        let lowered = std::thread::spawn(|| {
+            super::give_way();
+            class() as u32
+        });
+        assert_eq!(
+            lowered.join().unwrap(),
+            libc::qos_class_t::QOS_CLASS_UTILITY as u32
+        );
+        assert_eq!(class() as u32, before);
+    }
+}
+
 #[cfg(test)]
 mod tool_tests {
     use super::*;

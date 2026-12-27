@@ -619,6 +619,7 @@ dependencies = [
  "directories",
  "jiff 0.2.46",
  "keyring-core",
+ "libc",
  "memmap2",
  "nix",
  "objc2",
