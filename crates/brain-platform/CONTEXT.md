@@ -14,6 +14,10 @@ A line typed without being shown (`console::read_line_hidden`) puts the terminal
 
 `process::detach` starts a program with its standard streams on nothing, on Unix in a process group of its own.
 
+The daemon's login item (`service`) has the tray as a second item of the same kind. Each item's definition is a file under the person's home, which says whose it is, so a scratch brain leaves theirs alone; `brain stop` disables the item and keeps the file, so it stays theirs while stopped. Where Linux has no user bus, nothing is written or started. The tests run against a stub named by `BRAIN_LAUNCHCTL` or `BRAIN_SYSTEMCTL`, each system's on its own CI job; the second is read in debug builds only.
+
+The daemon's own update does swap the folder it runs from on Windows too: the updater renames the running `brain.exe` aside first, and the ONNX Runtime it has loaded does not block the move.
+
 ## Outputs
 
 Its public API in `src/lib.rs`, for the crates above it; a change there is a change to each of them.
