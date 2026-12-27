@@ -680,6 +680,8 @@ fn one_request_opens_one_window() {
     // Twenty polls with the first window still open.
     more(&d, "requests looked at", 20);
     assert_eq!(shown(&h).len(), 1, "{:?}", shown(&h));
+    // One answer for each window: they read the same pipe in turn.
+    gate.one();
     gate.one();
     until(
         "the second yes",
