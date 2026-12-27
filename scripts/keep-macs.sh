@@ -28,9 +28,11 @@ names='def mac_first: .name | IN("mac-first (macos-15)", "mac-first");
 # Whether the run waits for a Mac and holds none: "false", "true", or "stopped" when it does and one of its jobs,
 # on any system, had a runner or ran a step and has already ended cancelled, before the cancel here. A run whose
 # mac-first never got a runner asks for one again in mac-second, which is not listed until mac-missed has looked.
+# That is asked as "never" in mac-second-try.sh asks it, since its answer starts mac-second.
 # shellcheck disable=SC2016  # the filter's own name, not the shell's
 waits="$names"'([.jobs[] | select(mac_second)] == []
-    and any(.jobs[]; mac_first and .status == "completed" and .conclusion != "skipped" and .conclusion != "success" and (.runner_name // "") == "")) as $again
+    and any(.jobs[]; mac_first and .status == "completed" and (.conclusion == "cancelled" or .conclusion == "failure")
+      and (.runner_name // "") == "" and (.steps // []) == [])) as $again
   | any(.jobs[]; .status == "completed" and .conclusion == "cancelled"
       and ((.runner_name // "") != "" or (.steps // []) != [])) as $stopped
   | [.jobs[] | select(any(.labels[]; ascii_downcase | startswith("macos")))]
@@ -127,8 +129,14 @@ OF
   # Asked by owner and branch: a commit's own list of pull requests leaves out a fork's.
   open=$(gh api -X GET "repos/$repo/pulls" -f state=open -f head="${from%/*}:$branch" \
     -q "[.[] | select(.head.sha == \"$sha\" and (.draft | not))] | length") || { failed=1; return 1; }
+  case $open in
+    '' | *[!0-9]*) echo "run $1: no telling whether its pull request is open"; failed=1; return 1 ;;
+  esac
   [ "$open" != 0 ] || return 0
   reds=$(gh api "repos/$repo/actions/runs/$1/jobs?per_page=100" -q "$red") || { failed=1; return 1; }
+  case $reds in
+    '' | *[!0-9]*) echo "run $1: no telling whether a job went red"; failed=1; return 1 ;;
+  esac
   [ "$reds" = 0 ] || { echo "run $1 has a red job: no rerun"; return 0; }
   gh run rerun "$1" --failed -R "$repo" || { failed=1; return 1; }
   echo "rerun run $1: the queue is empty"

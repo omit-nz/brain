@@ -1,8 +1,8 @@
 name: keep-macs
 
 # While the merge queue has an entry, ci runs still waiting for a macOS runner give up their place; they
-# are rerun once the queue is empty, unless a job went red or had been stopped before. See
-# scripts/keep-macs.sh.
+# are rerun once the queue is empty, unless a job went red, or had been stopped before and the run has no
+# earlier note. A run noted by an earlier call can still be rerun with a stopped job. See scripts/keep-macs.sh.
 on:
   workflow_run:
     workflows: [ci]

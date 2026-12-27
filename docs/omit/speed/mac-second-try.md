@@ -1,6 +1,6 @@
 # CI speed: a second try for a macOS test that never got a runner
 
-Branch `ci/mac-second-try`, from `main` at c5fdd17, which holds `speed/split` (#469). No pull request is open for it. #467, which clashes with it in `scripts/ci-queue.test.sh`, was still open on 27 December 2026, so `main` was not merged in.
+Branch `ci/mac-second-try`, from `main` at c5fdd17, which holds `speed/split` (#469). No pull request is open for it. `main` at b1ccc0c8c3, which holds #467, was merged in on 27 December 2026. See Main merged in.
 
 ## Result
 
@@ -54,12 +54,12 @@ A draft still asks for no Mac, and `test (macos-15)` still never reports there. 
 ## The scripts around it
 
 - `rerun-unacquired.sh` and `requeue-unacquired.sh` leave the gate out by its name and its step, as they do the Linux one. They also leave out a lost `mac-first` when `mac-second` passed in the same attempt.
-- `rerun-unacquired.sh` and `keep-macs.sh` count a run as waiting for a Mac from the moment `mac-first` is lost, before `mac-second` is listed.
+- `rerun-unacquired.sh` and `keep-macs.sh` count a run as waiting for a Mac from the moment `mac-first` is lost, before `mac-second` is listed. Lost is what `mac-missed` calls lost: cancelled or failed, with no runner's name and no step.
 - `keep-macs.sh` never reruns a run with a red job, on any system. Such a run still gives up its place in the line for a Mac.
   - Red is a job that timed out, or one that failed and had a runner's name or steps. A job that failed with neither lost its runner, and is rerun.
   - `pkg`, `test (ubuntu-24.04)` and `test (macos-15)` are left out where they only report. They run in a cancelled run too, so the cancel itself turns them red. A report is left out with or without a runner's name. `rerun-unacquired.sh` leaves them out only with one, on purpose: it looks for lost jobs, and a report with no runner is one.
 - A run with a job, on any system, that had already ended cancelled on its runner when `keep-macs.sh` looked gets no new note. A runner's name or a step shows that it had one. A test that hung until GitHub stopped it looks like this. The run is cancelled as before, and nothing reruns it unless an earlier call had noted it.
-- An answer from GitHub that does not say whether a run waits for a Mac leaves that run alone, with no cancel and no note, and the call fails once its retries are spent.
+- An answer from GitHub that does not say whether a run waits for a Mac leaves that run alone, with no cancel and no note, and the call fails once its retries are spent. The same goes for an answer that does not say whether a noted run has a red job, or whether its pull request is open: no rerun, and the note is kept.
 - `queue-proved.sh` asks about both tries, not about the gate. Every try that had a runner must have passed, and one must have.
 
 ### Put back in the queue (change 2)
@@ -224,6 +224,52 @@ Run after these mends, on Linux in a cloud container:
 
 Not run after these mends: `cargo clippy` with `team-sync`, the tests of the other crates, `slips-replay.test.py`, the PowerShell tests, `actionlint`, anything on macOS or Windows, `ci.yml` and `keep-macs.yml` on GitHub.
 
+## Main merged in
+
+`main` at b1ccc0c8c3 was merged into 18c18e726d as daf61a6fbb, a merge commit of its own. #467 gives the `gitleaks` job a condition of its own, and clashed with this branch in three places of `scripts/ci-queue.test.sh`. Both sides are kept: the eight jobs of this branch that may carry a condition, and `gitleaks`, make nine. All other files merged by themselves. The settled hunks:
+
+```sh
+# Job-level conditions sit at four spaces; step-level ones (the title check) are deeper. Nine jobs may
+# have one. linux and mac always run. mac-first, mac-missed and mac-second are no required checks: mac reports
+# for them. gitleaks is below. The other three skip on a draft. meet is no required check and otherwise skips on a plain "false".
+# pkg is one, so it skips on a draft alone: it reports how the test matrix and mac ended, and the macOS test is
+# what builds and installs brain.pkg. meet runs when the changes job fails or gives no answer.
+# gitleaks scans a pull request's or the queue's own commits, so it skips on a push to main alone, where
+# gitleaks-history.yml scans them all.
+```
+
+```sh
+# A job that needs another is skipped with it, so of the nine that carry a condition only pkg, meet, linux, mac
+# and the two jobs of its second try may, and the shards linux asks about.
+```
+
+```sh
+if [ "$(grep -cE "^    [\"']?if[\"']? *:" "$ci")" != 9 ]; then
+```
+
+## Mends after a sixth review
+
+The review read the branch at 18c18e726d. The merge left the scripts mended here as they were. "Red on" says which code each test failed on.
+
+1. **When a run will ask for a Mac again.** `keep-macs.sh` (`$again`) and `rerun-unacquired.sh` (`to_go`) asked only that a `mac-first` that did not pass had no runner's name. `mac-missed` also asks for no steps, and for cancelled or failed. So a `mac-first` that ran a step under no runner's name, or timed out, counted as a run that would ask again: `keep-macs.sh` could cancel it, and `rerun-unacquired.sh` held other reruns back for it. Both now ask what `mac-missed` asks.
+   - Red on `keep-macs.sh` at 18c18e726d: `a run whose first macOS test gets no second try waits for no Mac`. It cancelled all four runs, not only the one that lost its runner.
+   - Red on `rerun-unacquired.sh` at 18c18e726d: `a running run whose first macOS test gets no second try`, for each of its three jobs.
+   - Each is red too on a copy of the new script without the test for steps, and on one without the test for the two conclusions.
+2. **Two more answers that are no answer.** `keep-macs.sh` checks the count of red jobs and the count of open pull requests as it checks the queue's count: anything but one number is no answer. Then nothing is rerun, the note is kept, and the call fails once its retries are spent. The queue's count ends the call at once. These two let it go on to the next note.
+   - Red on `keep-macs.sh` at 18c18e726d: `a run with 0 answers from jobs.1 is not rerun, and keeps its note`, the same with 2 answers, and both for `pulls.json`. With no telling whether a job was red, it dropped the note and never reran the run. With no telling whether a pull request was open, it reran the run.
+3. **Wording.** The comment in `keep-macs.yml` and Vision here now say that a run noted by an earlier call can still be rerun with a stopped job. The comment over `reruns_know_the_waiting_checks` is wrapped again. No test holds these.
+
+Not mended, as the review did not ask for it: `keep-macs.sh` does not check the id of the newest run this way, so an answer with no id drops the note. Nor does `rerun-unacquired.sh` check its own count of open pull requests.
+
+Run after the merge and these mends, on Linux in a cloud container:
+
+- All of `brain-repo-rules`: passed, with one test ignored outside a release. Run with `cargo test`.
+- All 20 `scripts/*.test.sh`, `gitleaks-range` from `main` among them, with the system's `rm` ahead of the container's own in the path, and `verify-mcpb` after `npm ci` in `mcpb/tool`. 19 passed. `sign-macos` did not: it needs `ditto`, which only macOS has. These mends do not touch it.
+- The six Python tests of the `scripts` job: passed.
+- `cargo fmt --all --check`, and `cargo clippy --workspace --all-targets` without the `team-sync` feature, by the pre-commit hook at both commits: clean. `shellcheck` 0.9.0 on every script: clean.
+
+Not run after these mends: `cargo clippy` with `team-sync`, the tests of the other crates, some of which the merge changed, `slips-replay.test.py`, the PowerShell tests, `actionlint`, anything on macOS or Windows, `ci.yml` and `keep-macs.yml` on GitHub.
+
 ## What was run before the review
 
 On Linux, in a cloud container:
@@ -279,8 +325,8 @@ macOS: none, except after a miss. Linux: the gate on every run, drafts included,
 
 ## Vision
 
-Serves principle 4: the same test proves the work, and a runner that never came no longer counts as a fault. Bends none. One thing is new for a person: a run that gave up its place for a Mac is not rerun for them when it has a red job, or had a job stopped on its runner before.
+Serves principle 4: the same test proves the work, and a runner that never came no longer counts as a fault. Bends none. One thing is new for a person: a run that gave up its place for a Mac is not rerun for them when it has a red job, or had a job stopped on its runner before and no earlier note. A run noted by an earlier call can still be rerun with a stopped job.
 
 ## Pushed head
 
-The mends after the fifth review are b688678753c52197b2042d2474b3a27bf3a86890 and the one commit straight after it, which shortens `ARCHITECTURE.md` and corrects this report. That second commit is the pushed head of `ci/mac-second-try`: a commit cannot hold its own id. Before them, 7d5b872c96bf0d5458d362aa00a831d10544e170 holds the mends after the fourth review. The mends after the third review end at 9015acab5d3ef3bab40255757304c5fdcb0d5fe6, with their report at d2150277. The mends after the second review end at 7f393d94f0cd3c7b19a469b1ccbf095d5ee37dbd. The mends after the first review end at 7f0e30318b4594227b38ad335eaec5f1599e3eac, and the four changes before it at 03337da13df307100fd695e25d5ef9ef519c6e4e.
+The pushed head of `ci/mac-second-try` is the one commit straight after the merge daf61a6fbbd575529c2f4156f71bc0ac4b80110f. It holds the mends after the sixth review and this report: a commit cannot hold its own id. The mends after the fifth review are b688678753c52197b2042d2474b3a27bf3a86890 and 18c18e726d541c7bced6fb68d6cec3456d94cdeb, which shortens `ARCHITECTURE.md` and corrects this report. Before them, 7d5b872c96bf0d5458d362aa00a831d10544e170 holds the mends after the fourth review. The mends after the third review end at 9015acab5d3ef3bab40255757304c5fdcb0d5fe6, with their report at d2150277. The mends after the second review end at 7f393d94f0cd3c7b19a469b1ccbf095d5ee37dbd. The mends after the first review end at 7f0e30318b4594227b38ad335eaec5f1599e3eac, and the four changes before it at 03337da13df307100fd695e25d5ef9ef519c6e4e.

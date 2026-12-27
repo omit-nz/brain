@@ -687,6 +687,16 @@ for answers in 0 2; do
   [ "$answers" = 0 ] || cat "$work/jobs.3" "$work/jobs.3" >"$work/jobs.1"
   check "a run with $answers answers about its Mac is left alone and fails, and the next is served" 1 "3" "" "" "[3]"
 done
+# A first macOS test that ran a step had a runner, named or not, and one that timed out gets no second try either:
+# mac-missed says so, and nothing in such a run asks for a Mac again. Run 4 lost its runner.
+reset
+queue 1
+runs in_progress 1 2 3 4
+jobs 1 "$(ended "$first" macos-15 cancelled '' 'Set up job')" "$(job ubuntu-24.04 in_progress)"
+jobs 2 "$(ended "$first" macos-15 failure '' 'Set up job')" "$(job ubuntu-24.04 in_progress)"
+jobs 3 "$(ended "$first" macos-15 timed_out '')" "$(job ubuntu-24.04 in_progress)"
+jobs 4 "$(ended "$first" macos-15 failure '')" "$(job ubuntu-24.04 in_progress)"
+check "a run whose first macOS test gets no second try waits for no Mac" 0 "4" "" "" "[4]"
 # beside <what> <rerun> <job>...: a noted run with those jobs beside a macOS test the cancel here stopped in the line.
 beside() {
   what=$1 rerun=$2
@@ -739,6 +749,21 @@ newest 1
 check "a run whose jobs cannot be read is not rerun, and keeps its note" 1 "" "" "" ""
 : >"$work/relents"
 check "a run whose jobs are read at the second try" 0 "" "1" "100" ""
+# An answer that is no one number says neither that a job is red nor that the pull request is open.
+for unread in jobs.1 pulls.json; do
+  for answers in 0 2; do
+    reset
+    queue 0
+    noted keep-macs-1-1
+    run 1 completed cancelled
+    newest 1
+    jobs 1 "$(mac "$first" completed cancelled '')"
+    mv "$work/$unread" "$work/one"
+    : >"$work/$unread"
+    [ "$answers" = 0 ] || cat "$work/one" "$work/one" >"$work/$unread"
+    check "a run with $answers answers from $unread is not rerun, and keeps its note" 1 "" "" "" ""
+  done
+done
 
 # The workflow uploads one note for each run the script names.
 yml=$here/../.github/workflows/keep-macs.yml

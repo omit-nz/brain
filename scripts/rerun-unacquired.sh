@@ -21,11 +21,13 @@ names='def mac_first: .name | IN("mac-first (macos-15)", "mac-first");
   def mac_second: .name | IN("mac-second (macos-15)", "mac-second");'
 
 # How many Mac jobs a run has still to go. A run whose mac-first never got a runner asks for a Mac again in
-# mac-second, which is not listed until mac-missed has looked.
+# mac-second, which is not listed until mac-missed has looked. That is asked as "never" in mac-second-try.sh asks
+# it, since its answer starts mac-second.
 # shellcheck disable=SC2016  # the filter's own name, not the shell's
 to_go="$names"'([.jobs[] | select(mac_second)] == []) as $unasked
   | [.jobs[] | select((.status != "completed" and any(.labels[]; startswith("macos")))
-      or ($unasked and mac_first and .conclusion != "success" and .conclusion != "skipped" and (.runner_name // "") == ""))] | length'
+      or ($unasked and mac_first and (.conclusion == "cancelled" or .conclusion == "failure")
+        and (.runner_name // "") == "" and (.steps // []) == []))] | length'
 
 # Prints a run that comes before any rerun, if there is one: a run with a Mac job still to go. A job is
 # listed only once what it needs is done, and a run just asked for or just rerun lists none, or only its

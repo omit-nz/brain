@@ -113,7 +113,8 @@ for id in 20 22 26; do printf '[{"message":"%s"}]' "$lost" >"$work/said.$id"; do
 # 18 and 19 carry the waiting check's step: 18 had no runner and was cancelled unexplained, 19 is another job.
 # macOS: 20 is a first test that lost its runner and 27 one that failed, 21 is a second that passed, 22 one that lost
 # its runner, 23 one that failed and 28 one that was skipped, 24 is the check over them, 26 that check when it lost
-# its runner itself, 25 an older branch's macOS tests, which failed.
+# its runner itself, 25 an older branch's macOS tests, which failed. 29 and 30 are first tests that ran a step with
+# no runner's name, and 31 one that timed out with neither.
 job() {
   case $1 in
     1 | 2) echo "{\"id\":$1,\"status\":\"completed\",\"conclusion\":\"cancelled\",\"runner_name\":\"\"}" ;;
@@ -140,6 +141,9 @@ job() {
     26) echo '{"id":26,"status":"completed","name":"test (macos-15)","conclusion":"cancelled","runner_name":"","labels":["ubuntu-24.04"],"steps":[]}' ;;
     27) echo "{\"id\":27,\"status\":\"completed\",\"name\":\"$first\",\"conclusion\":\"failure\",\"runner_name\":\"r\",\"labels\":[\"macos-15\"]}" ;;
     28) echo "{\"id\":28,\"status\":\"completed\",\"name\":\"$second_skipped\",\"conclusion\":\"skipped\",\"runner_name\":\"\",\"labels\":[],\"steps\":[]}" ;;
+    29) echo "{\"id\":29,\"status\":\"completed\",\"name\":\"$first\",\"conclusion\":\"cancelled\",\"runner_name\":\"\",\"labels\":[\"macos-15\"],\"steps\":[{\"name\":\"Set up job\"}]}" ;;
+    30) echo "{\"id\":30,\"status\":\"completed\",\"name\":\"$first\",\"conclusion\":\"failure\",\"runner_name\":\"\",\"labels\":[\"macos-15\"],\"steps\":[{\"name\":\"Set up job\"}]}" ;;
+    31) echo "{\"id\":31,\"status\":\"completed\",\"name\":\"$first\",\"conclusion\":\"timed_out\",\"runner_name\":\"\",\"labels\":[\"macos-15\"],\"steps\":[]}" ;;
     17) echo '{"id":17,"status":"completed","name":"test (ubuntu-24.04)","conclusion":"cancelled","runner_name":null,"steps":[]}' ;;
   esac
 }
@@ -377,6 +381,11 @@ jobs 90 20 21
 reruns "a running run whose second macOS test is done" 77
 jobs 90 27
 reruns "a running run whose first macOS test failed" 77
+# mac-missed gives none of these a second try, so the run asks for no Mac again.
+for id in 29 30 31; do
+  jobs 90 "$id"
+  reruns "a running run whose first macOS test gets no second try: job $id" 77
+done
 live 90 completed macos-15
 listed "$(ci_run 90 pending '' 1 other)" "$(ci_run 77)"
 reruns "a pending ci run, which has no job yet" none

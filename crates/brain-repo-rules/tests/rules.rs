@@ -1990,8 +1990,9 @@ fn a_reused_linux_run_is_proved_by_every_linux_job() {
 
 /// Three scripts leave the checks that wait for the shards and for the macOS test out by their names and their
 /// steps'. With another name on either, that check counts as a real failure, and a lost job is never rerun
-/// or put back, nor a run `keep-macs.sh` cancelled. That script's `pkg` line is held too. Each line that leaves one out is held whole, in the filter that lists the jobs which did not end
-/// well: turned round, or in another filter, it would leave out every other job, or none.
+/// or put back, nor a run `keep-macs.sh` cancelled. That script's `pkg` line is held too. Each line that
+/// leaves one out is held whole, in the filter that lists the jobs which did not end well: turned round, or
+/// in another filter, it would leave out every other job, or none.
 fn reruns_know_the_waiting_checks(workflow: &str, file: &str, script: &str) -> Result<(), String> {
     let docs = YamlLoader::load_from_str(workflow).map_err(|e| e.to_string())?;
     let opens = match file {
