@@ -1,6 +1,7 @@
 //! Looks for what must stay in brain's record: in the bytes of every file, and in every value of
 //! every table of a database.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -13,14 +14,19 @@ use rusqlite::{Connection, OpenFlags};
 use crate::Home;
 use crate::money::{self, HELD_BACK, ODD};
 
-/// A whole id, or a whole hash or trace id of 16, 32, 40 or 64 hex digits. Four digits between two
-/// hyphens are not one: `-8420` is an amount.
+/// A whole id, whatever it is glued to (`rec_`, or the `n` of a `\n` in JSON), or a whole hash or
+/// trace id of 16, 32, 40 or 64 hex digits that stands alone. Four digits between two hyphens are
+/// not one: `-8420` is an amount.
 static MADE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)\b(?:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|[0-9a-f]{64}|[0-9a-f]{40}|[0-9a-f]{32}|[0-9a-f]{16})\b",
+        r"(?i)[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|\b(?:[0-9a-f]{64}|[0-9a-f]{40}|[0-9a-f]{32}|[0-9a-f]{16})\b",
     )
     .unwrap()
 });
+
+/// Digits right beside a byte that is no text, as chance leaves them in a hash kept as bytes.
+static BROKEN: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\x{FFFD}[0-9]+|[0-9]+\x{FFFD}").unwrap());
 
 /// A word that is digits alone.
 fn bare(word: &str) -> bool {
@@ -45,6 +51,29 @@ fn whole(text: &str, number: &str) -> bool {
 /// anywhere.
 fn in_text<'a>(text: &str, words: &[&'a str]) -> Vec<&'a str> {
     let left = MADE.replace_all(text, " ");
+    words
+        .iter()
+        .copied()
+        .filter(|w| {
+            if chancy(w) {
+                whole(&left, w)
+            } else {
+                text.contains(w)
+            }
+        })
+        .collect()
+}
+
+/// The `words` in bytes a table holds, as `in_text` finds them. Where some of the bytes are no text,
+/// a short bare number right beside one of those is left out.
+fn in_blob<'a>(value: &[u8], words: &[&'a str]) -> Vec<&'a str> {
+    let text = match String::from_utf8_lossy(value) {
+        Cow::Borrowed(text) => return in_text(text, words),
+        Cow::Owned(text) => text,
+    };
+    // Ids and hashes first, so that none loses a digit to `BROKEN` and is no longer known as one.
+    let left = MADE.replace_all(&text, " ");
+    let left = BROKEN.replace_all(&left, " ");
     words
         .iter()
         .copied()
@@ -177,9 +206,7 @@ pub(crate) fn search(files: &[PathBuf], words: &[&str]) -> Vec<String> {
                 ValueRef::Text(t) => in_text(&String::from_utf8_lossy(t), words),
                 // Text kept as bytes. A search table's own pages cut an id into its groups, and
                 // the text they were made from is read from the search table itself.
-                ValueRef::Blob(b) if cell.kind != "shadow" => {
-                    std::str::from_utf8(b).map_or(Vec::new(), |t| in_text(t, words))
-                }
+                ValueRef::Blob(b) if cell.kind != "shadow" => in_blob(b, words),
                 ValueRef::Blob(_) | ValueRef::Null => Vec::new(),
             };
             found.extend(
@@ -229,6 +256,9 @@ fn an_amount_is_found_as_text_as_a_number_and_below_zero() {
         "a 8420, b",
         "{\"cents\":-8420}",
         &format!("{ID}-8420"),
+        &format!("rec_{ID}-8420"),
+        "rec_-8420",
+        r#"{"body":"paid\n-8420"}"#,
     ] {
         fs::write(&log, text).unwrap();
         assert_eq!(found_in(&log), ["brain.log: 8420"], "{text}");
@@ -249,6 +279,8 @@ fn an_amount_is_found_as_text_as_a_number_and_below_zero() {
         ("8420.0", "8420"),
         ("-84.2", "8420"),
         ("CAST('cents 8420' AS BLOB)", "8420"),
+        // `paid 8420` after a byte that is no text.
+        ("x'ff706169642038343230'", "8420"),
     ]
     .iter()
     .enumerate()
@@ -295,6 +327,9 @@ fn the_same_digits_in_an_id_a_hash_or_a_longer_time_are_not_an_amount() {
         ID.to_string(),
         ID.to_uppercase(),
         format!("notes/{ID}.md"),
+        format!("rec_{ID}"),
+        format!("{ID}_rec"),
+        format!(r#"{{"body":"seen\n{ID}"}}"#),
         format!("sha256:{hash}"),
         hash[24..].to_string(),
         hash[32..].to_string(),
@@ -327,9 +362,17 @@ fn the_same_digits_in_an_id_a_hash_or_a_longer_time_are_not_an_amount() {
     );
     assert!(money::holds(&String::from_utf8_lossy(&fs::read(&db).unwrap())).contains(&"8420"));
     assert_eq!(found_in(&db), Vec::<String>::new());
+    // An id in such bytes is taken out whole, whatever stands beside it.
+    let hex: String = ID.bytes().map(|b| format!("{b:02x}")).collect();
+    let db = made(
+        dir.path(),
+        "id.db",
+        &format!("CREATE TABLE t(v BLOB); INSERT INTO t VALUES (x'ff{hex}ff')"),
+    );
+    assert_eq!(found_in(&db), Vec::<String>::new());
 }
 
-/// Names and figures with a point or a comma, in bytes that are no value a table gives as text.
+/// Names and figures with a point or a comma, between bytes that are no text.
 #[test]
 fn a_name_or_a_pointed_figure_is_found_in_the_bytes_of_a_database_and_beside_it() {
     let dir = tempfile::tempdir().unwrap();
@@ -343,7 +386,10 @@ fn a_name_or_a_pointed_figure_is_found_in_the_bytes_of_a_database_and_beside_it(
             &name,
             &format!("CREATE TABLE t(v BLOB); INSERT INTO t VALUES (x'ff{hex}ff')"),
         );
-        assert_eq!(found_in(&db), [format!("{name}: {word}")]);
+        assert_eq!(
+            found_in(&db),
+            [format!("{name}: {word}"), format!("{name}: t.v: {word}")]
+        );
         for end in ["-wal", "-shm", "-journal"] {
             let clean = made(dir.path(), &format!("{n}{end}.db"), "CREATE TABLE t(v)");
             let beside = dir.path().join(format!("{n}{end}.db{end}"));
@@ -388,7 +434,8 @@ fn an_odd_amount_that_stands_only_in_freed_bytes_is_found() {
     for (n, (text, seen)) in [
         ("739182645.07", &["739182645"][..]),
         ("73918264507", &["739182645", "73918264507"]),
-        ("-739,182,645.07", &["739,182,645.07"]),
+        ("739,182,645", &["739,182,645"]),
+        ("-739,182,645.07", &["739,182,645", "739,182,645.07"]),
     ]
     .iter()
     .enumerate()
@@ -408,6 +455,26 @@ fn an_odd_amount_that_stands_only_in_freed_bytes_is_found() {
         let want: Vec<String> = seen.iter().map(|w| format!("{name}: {w}")).collect();
         assert_eq!(words_in(&db, ODD), want, "{text}");
     }
+}
+
+/// A row written and then deleted before a checkpoint is in the log alone, where a bare number is
+/// not looked for: the odd amount is found there, and 8420 beside it is not.
+#[test]
+fn an_odd_amount_deleted_while_still_in_the_log_is_found() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("cache.db");
+    let open = Connection::open(&path).unwrap();
+    open.execute_batch(
+        "PRAGMA secure_delete = ON; PRAGMA journal_mode = WAL; CREATE TABLE t(v TEXT);
+         PRAGMA wal_checkpoint(TRUNCATE);
+         INSERT INTO t VALUES ('paid 8420 and 739182645.07 in all'); DELETE FROM t",
+    )
+    .unwrap();
+    let log = dir.path().join("cache.db-wal");
+    assert_eq!(
+        search(&[log.clone(), path], &[HELD_BACK, ODD].concat()),
+        [format!("{}: 739182645", log.display())]
+    );
 }
 
 /// The odd amount as a number, which is in no bytes as digits.

@@ -363,8 +363,16 @@ Red on: the rule of 680feed25c15e708b5bc079feb153ebb77f23629, put back under the
 
 What it cannot see:
 
-- Freed bytes are left only by a connection with SQLite's `secure_delete` off, as it is by default here. brain's own connections, and those of `traces.db`, turn it on. With it on, the same plant in brain's `cache.db` was wiped and not found; with it off it was found. So the test turns it off.
-- An amount stored as an integer and then deleted is not found: its bytes are not digits. Tried in `cache.db`, no find.
+- **A short bare number that no value holds.** 125000, 8420 and 9215 are not looked for in the bytes of a database, nor of the `-wal`, `-shm` or `-journal` beside it. The walk reads the rows that stand now. So one in freed bytes is missed, and so is a row written and then deleted before a checkpoint, whose text stays in the log, with `secure_delete` on too. This is on purpose: a search of the bytes for four digits is the red by chance that was taken out. The odd figure covers its own row there, as text: `an_odd_amount_deleted_while_still_in_the_log_is_found`.
+- **What `secure_delete` wiped.** Freed bytes in the database are left only by a connection with it off, as it is by default here. brain's own connections, and those of `traces.db`, turn it on. With it on, the same plant in brain's `cache.db` was wiped and not found; with it off it was found. So the test turns it off.
+- **An amount stored as a number and then deleted**, the odd one too: its bytes are not digits. Tried in `cache.db` and in a log, no find.
+- **Other ways to write an amount.** Zero padded (`0000008420`) or in a finer unit (`8420000`), in a coarser one (`1250` for 1250.00), with the last zero gone in text (`84.2`), with other marks (`125,000` for cents, `8 420`), with an exponent, or in words. A stored number with a fraction is read in cents and in dollars; a whole one only as it stands.
+- **An amount that is no plain text.** Compressed, encrypted, in base64 or hex, in UTF-16, or cut over two values.
+- **Figures nobody looks for.** The two of 5.50 in the same file, and any total or net made from the amounts.
+- **A short bare number in a blob right beside a byte that is no text**, or in a blob of a search table's own pages. The first is what chance leaves in a hash kept as bytes. The second is read from the search table itself.
+- **A row's number**, when no column holds it: the walk reads columns.
+- **Digits inside what looks like an id or a hash**: a run of 16, 32, 40 or 64 hex digits that stands alone, or a whole id with hyphens.
+- **Files it does not read.** `brain.db` with the files beside it, and its copies, are the record and are left out. Only the test's home and vault are searched, once, at the end, so a file elsewhere, or one gone by then, is not.
 
 ### The ids in `traces.db`
 
@@ -380,6 +388,22 @@ This shows the old test could go red by chance through `traces.db`. It does not 
 Run after this change, on Linux, with `cargo test`, as `cargo nextest` is not in the container: the 31 money tests and the 10 of `figures.rs`, the 89 tests of `brain-money`, and all of `brain-repo-rules`, one of them ignored outside a release as before: passed. The real test 200 times over: all passed. `cargo fmt --all --check` and `cargo clippy --workspace --all-targets` without the `team-sync` feature: clean.
 
 Not run after this change: the other tests of `brain` and of the other crates, any `team-sync` build, the `scripts/*.test.sh`, and anything on macOS or Windows.
+
+## Mends after a read of the money test
+
+The read was of 359d91f2f2 and found nothing that blocks and nothing important. These are its minors.
+
+1. **Bytes that are not all text.** A blob in an ordinary table is now searched when some of its bytes are no text, such as `x'ff'` and then `paid 8420`. Before, it was passed over. A short bare number right beside such a byte is still left out, since a case from the first mend asks for that: `x'ff3834323000'` is a hash by chance, not an amount.
+   - Red on the old rule: `an_amount_is_found_as_text_as_a_number_and_below_zero`. A case each, in `the_same_digits_in_an_id_a_hash_or_a_longer_time_are_not_an_amount`, is red without the rule for a number beside such a byte, and without ids being taken out before it.
+   - `a_name_or_a_pointed_figure_is_found_in_the_bytes_of_a_database_and_beside_it` now asks for the find in the value as well as the one in the bytes.
+2. **An id glued to something.** An id with hyphens is taken out whatever stands beside it: `rec_` before it, `_rec` after it, or the `n` of a `\n` in JSON. Red on the old rule at `rec_`, and at the `\n` on a rule that allows for the underscore alone. Four digits alone are never taken out: `-8420` after a glued id, after `rec_` and after a `\n` is found.
+   - Left as it was: a hash, or an id with no hyphens, still has to stand alone. One glued to a letter or an underscore could still go red by chance.
+3. **The odd amount, rounded, with commas.** `739,182,645` is looked for too, in what brain prints and in the files. Red without it: `an_odd_amount_that_stands_only_in_freed_bytes_is_found`.
+4. **The log.** A short bare number in the log beside a database is not looked for in bytes, on purpose. The list of what the test cannot see now says so, with the rest that is true. A case holds that the odd amount is found there.
+
+Run after these mends, on Linux, with `cargo test`, as `cargo nextest` is not in the container: the 31 money tests and the 11 of `figures.rs`, the 89 tests of `brain-money`, and all of `brain-repo-rules`, one of them ignored outside a release as before: passed. The real test 200 times over: all passed. `cargo fmt --all --check` and `cargo clippy --workspace --all-targets`, without the `team-sync` feature and with it: clean.
+
+Not run after these mends: the other tests of `brain` and of the other crates, the tests of any `team-sync` build, the `scripts/*.test.sh`, and anything on macOS or Windows.
 
 ## What was run before the review
 
@@ -440,4 +464,4 @@ Serves principle 4: the same test proves the work, and a runner that never came 
 
 ## Pushed head
 
-The pushed head of `ci/mac-second-try` is the one commit straight after 680feed25c15e708b5bc079feb153ebb77f23629. It holds the figure chance cannot write and this report: a commit cannot hold its own id. 680feed25c15e708b5bc079feb153ebb77f23629 holds the mend of the money test. 6a8c55314f4acd64e2436db8ba60918a8cbab952 holds the mends after the eighth review. 5621faa5068ffc53d3ad23a38bdd257cd2435afe holds the mends after the seventh review. bc05fa47876a72c1d0fb6fb0c0f5f95299776935 holds the mends after the sixth review, straight after the merge daf61a6fbbd575529c2f4156f71bc0ac4b80110f. The mends after the fifth review are b688678753c52197b2042d2474b3a27bf3a86890 and 18c18e726d541c7bced6fb68d6cec3456d94cdeb, which shortens `ARCHITECTURE.md` and corrects this report. Before them, 7d5b872c96bf0d5458d362aa00a831d10544e170 holds the mends after the fourth review. The mends after the third review end at 9015acab5d3ef3bab40255757304c5fdcb0d5fe6, with their report at d2150277. The mends after the second review end at 7f393d94f0cd3c7b19a469b1ccbf095d5ee37dbd. The mends after the first review end at 7f0e30318b4594227b38ad335eaec5f1599e3eac, and the four changes before it at 03337da13df307100fd695e25d5ef9ef519c6e4e.
+The pushed head of `ci/mac-second-try` is the one commit straight after 359d91f2f2f225cc65fa4bcc9538bfe619510941. It holds the mends after a read of the money test and this report: a commit cannot hold its own id. 359d91f2f2f225cc65fa4bcc9538bfe619510941 holds the figure chance cannot write. 680feed25c15e708b5bc079feb153ebb77f23629 holds the mend of the money test. 6a8c55314f4acd64e2436db8ba60918a8cbab952 holds the mends after the eighth review. 5621faa5068ffc53d3ad23a38bdd257cd2435afe holds the mends after the seventh review. bc05fa47876a72c1d0fb6fb0c0f5f95299776935 holds the mends after the sixth review, straight after the merge daf61a6fbbd575529c2f4156f71bc0ac4b80110f. The mends after the fifth review are b688678753c52197b2042d2474b3a27bf3a86890 and 18c18e726d541c7bced6fb68d6cec3456d94cdeb, which shortens `ARCHITECTURE.md` and corrects this report. Before them, 7d5b872c96bf0d5458d362aa00a831d10544e170 holds the mends after the fourth review. The mends after the third review end at 9015acab5d3ef3bab40255757304c5fdcb0d5fe6, with their report at d2150277. The mends after the second review end at 7f393d94f0cd3c7b19a469b1ccbf095d5ee37dbd. The mends after the first review end at 7f0e30318b4594227b38ad335eaec5f1599e3eac, and the four changes before it at 03337da13df307100fd695e25d5ef9ef519c6e4e.

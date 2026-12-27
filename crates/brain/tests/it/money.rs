@@ -31,9 +31,9 @@ pub(crate) const HELD_BACK: &[&str] = &[
     "9215",
 ];
 
-/// The digit forms of 739182645.07, an amount chance cannot write, so it is looked for in the bytes
-/// of a database too. The first is also in the amount with its point.
-pub(crate) const ODD: &[&str] = &["739182645", "73918264507", "739,182,645.07"];
+/// The digit forms of 739182645.07, rounded to the dollar too: an amount chance cannot write, so it
+/// is looked for in the bytes of a database too. The first is also in the amount with its point.
+pub(crate) const ODD: &[&str] = &["739182645", "73918264507", "739,182,645", "739,182,645.07"];
 
 /// Set up, with money turned on as a yes in the window does, and the assistant let read its
 /// totals as a yes in its own window does.
