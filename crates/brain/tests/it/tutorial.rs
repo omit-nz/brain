@@ -90,6 +90,34 @@ fn the_last_step_counts_no_note_kept_from_ai_in_the_inbox() {
     assert!(said.contains("In the inbox: 1."), "{said}");
 }
 
+/// Has the row of `rel` name a filter no brain knows.
+fn name_another_filter(h: &Home, rel: &str) {
+    let at = h.home.path().join("data").join(brain_index::files::CACHE);
+    let rows = rusqlite::Connection::open(at).unwrap().execute(
+        "UPDATE notes SET filters = '[\"another\"]' WHERE path = ?1",
+        [rel],
+    );
+    assert_eq!(rows.unwrap(), 1, "{rel}");
+}
+
+#[test]
+fn the_last_step_counts_no_note_whose_row_holds_it_back() {
+    let h = home(&[("0-inbox/open.md", TEXT), ("0-inbox/other.md", "heron\n")]);
+    name_another_filter(&h, "0-inbox/other.md");
+    let said = step(&mut server(&h), Some(4));
+    assert!(said.contains("In the inbox: 1."), "{said}");
+}
+
+#[test]
+fn a_brain_of_notes_their_rows_hold_back_is_not_still_being_read() {
+    let h = home(&[(NOTE, TEXT)]);
+    name_another_filter(&h, NOTE);
+    let held = writing(&h);
+    let said = step(&mut server(&h), Some(1));
+    drop(held);
+    assert!(said.contains("holds no notes yet"), "{said}");
+}
+
 /// A configured brain following a memory, with nothing indexed yet.
 fn following_a_memory() -> (Home, tempfile::TempDir) {
     let h = Home::new();

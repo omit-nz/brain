@@ -260,7 +260,7 @@ impl Index {
             .into_iter()
             .map(|(note, own)| (note, Disclosure::parse(&own)))
             .collect();
-        self.mend()?;
+        self.mend(vault)?;
         let records = self.records(source)?;
         let indexed: HashSet<(String, String)> = self.pairs("SELECT note, path FROM main.notes")?;
         let rules: Option<String> = self
@@ -446,9 +446,10 @@ impl Index {
             .filter(|&i| !claimed.contains(&records[i].id) && records[i].here)
             .collect();
         let tx = self.conn.transaction()?;
-        // What the filters matched was read from bytes this pass did not take, so it says nothing
-        // of the file that is there now, at the record's path or, renamed, at another. The record
-        // and the row that stays in search both lose it; the next read writes them again.
+        // What the filters matched was read from bytes this pass did not take, so a verdict that
+        // does not hold the note says nothing of the file that is there now, at the record's path
+        // or, renamed, at another. The record and the row that stays in search both lose it; the
+        // next read writes them again. One that holds the note stays until a read says otherwise.
         let unread: HashSet<FileId> = (out.skipped.iter())
             .filter_map(|(path, _)| file_id(&vault.root.join(path)).ok().flatten())
             .collect();
@@ -458,7 +459,7 @@ impl Index {
             .collect();
         for id in &unjudged {
             tx.execute(
-                "UPDATE store.notes SET filters = NULL WHERE id = ?1 AND filters IS NOT NULL",
+                "UPDATE store.notes SET filters = NULL WHERE id = ?1 AND NOT filtered(filters)",
                 [id],
             )?;
         }
@@ -567,7 +568,7 @@ impl Index {
         // The row loses the verdict after its record has: a pass cut between the two is mended.
         for id in &unjudged {
             tx.execute(
-                "UPDATE main.notes SET filters = NULL WHERE note = ?1 AND filters IS NOT NULL",
+                "UPDATE main.notes SET filters = NULL WHERE note = ?1 AND NOT filtered(filters)",
                 [id],
             )?;
         }
@@ -673,8 +674,9 @@ impl Index {
                 params![path, why.describe()],
             )?;
         }
-        // Every row was read under these rules, or lost above what it was read to match, and its
-        // record is read again until it can be: one file that cannot be read holds back no other.
+        // Every row was read under these rules, lost above what it was read to match, or holds its
+        // note; a record with no verdict is read again until it can be: one file that cannot be
+        // read holds back no other.
         tx.execute(
             "INSERT INTO main.meta(key, value) VALUES ('rules', ?1)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -797,14 +799,23 @@ impl Index {
     /// missed, or one at another path, with another size or time, or with another verdict of the
     /// filters. A pass cut after the store's commit leaves such rows, and this is where they mend.
     /// A record with no verdict takes its row's first, so that row stays for the person where its
-    /// note still cannot be read.
-    fn mend(&mut self) -> anyhow::Result<()> {
-        self.conn.execute(
+    /// note still cannot be read. The name of a missed record's row is kept before it goes.
+    fn mend(&mut self, vault: &Vault) -> anyhow::Result<()> {
+        let tx = self.conn.transaction()?;
+        tx.execute(
             "UPDATE main.notes SET filters = NULL WHERE filters IS NOT NULL AND EXISTS (
                  SELECT 1 FROM store.notes s WHERE s.id = main.notes.note AND s.filters IS NULL)",
             [],
         )?;
-        self.conn.execute(
+        let missed = tx
+            .prepare(
+                "SELECT n.note FROM main.notes n JOIN store.notes s ON s.id = n.note
+                 WHERE s.missed != 0",
+            )?
+            .query_map([], |r| crate::record_id(r, 0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        keep_unread(&tx, vault, missed.iter())?;
+        tx.execute(
             "DELETE FROM main.notes WHERE NOT EXISTS (
                  SELECT 1 FROM store.notes s
                  WHERE s.id = main.notes.note AND s.here = 1 AND s.missed = 0
@@ -812,6 +823,7 @@ impl Index {
                    AND s.mtime_ns = main.notes.mtime_ns AND s.filters IS main.notes.filters)",
             [],
         )?;
+        tx.commit()?;
         Ok(())
     }
 

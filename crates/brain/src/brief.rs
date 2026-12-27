@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use brain_index::Index;
 use brain_index::sessions::project_name;
 use brain_index::store::{Door, Updating};
+use brain_note::norm::normalise;
 use brain_note::{Audience, FILTERS, Split, held_from};
 use brain_platform::fs::is_link;
 use brain_reflex::{Cx, Point, Standing};
@@ -108,8 +109,9 @@ fn say(cx: &mut Cx<'_>) -> anyhow::Result<Option<String>> {
             "transcript": hook["transcript_path"],
         });
         let file = Path::new(&folder).join("MEMORY.md");
-        let text: Option<String> = cx.read("index", &request, |_| {
-            let text = index_of(Path::new(&folder), hook);
+        let text: Option<String> = cx.read("index", &request, |env| {
+            let rows = Rows::new(&mut opened, &env.data, &env.vault);
+            let text = index_of(Path::new(&folder), hook, &rows);
             let sources = text
                 .iter()
                 .map(|_| format!("file:{}", file.display()))
@@ -136,10 +138,11 @@ pub fn first_call(
 ) -> anyhow::Result<Option<String>> {
     let mut opened = Opened::No;
     let due = due_notes(&mut opened, data, vault, me, today)?;
+    let rows = Rows::new(&mut opened, data, vault);
     let indexes: Vec<(String, String)> = indexes
         .iter()
         .filter_map(|folder| {
-            let text = index_of(folder, &Value::Null)?;
+            let text = index_of(folder, &Value::Null, &rows)?;
             Some((folder.join("MEMORY.md").display().to_string(), text))
         })
         .collect();
@@ -200,11 +203,46 @@ fn compose(notice: Option<String>, due: &Due, indexes: &[(String, String)]) -> O
     Some(assemble(notice.as_deref(), due, indexes))
 }
 
+/// Where the rows of the notes are asked: the index, or the record where there is none.
+struct Rows<'a> {
+    index: Option<&'a Index>,
+    data: &'a Path,
+    /// The notes folder, in `brain_note::norm`'s form.
+    notes: Option<String>,
+}
+
+impl<'a> Rows<'a> {
+    fn new(opened: &'a mut Opened, data: &'a Path, vault: &Path) -> Rows<'a> {
+        Rows {
+            index: opened.get(data).ok().flatten(),
+            data,
+            notes: normalise(vault),
+        }
+    }
+
+    /// Whether the row of the file at `at`, where it is one of the notes, keeps filters this brain
+    /// cannot judge, or may.
+    fn beyond(&self, at: &Path) -> bool {
+        let (Some(at), Some(notes)) = (normalise(at), &self.notes) else {
+            return false;
+        };
+        let Some(rel) = (at.strip_prefix(notes.as_str())).and_then(|rest| rest.strip_prefix('/'))
+        else {
+            return false;
+        };
+        match self.index {
+            Some(index) => index.beyond_judging(rel),
+            None => brain_index::record_beyond_judging(self.data, rel),
+        }
+        .unwrap_or(true)
+    }
+}
+
 /// The `MEMORY.md` of `folder`, unless Claude Code loads it itself for this session, or it cannot
 /// be read or a filter holds it from a model, each said on stderr. An index speaks of the memories
 /// beside it, in words brain cannot tell apart, so where a filter holds one of them, or may, none of
 /// it is given, and the brief says that alone.
-fn index_of(folder: &Path, hook: &Value) -> Option<String> {
+fn index_of(folder: &Path, hook: &Value, rows: &Rows) -> Option<String> {
     if loaded_already(folder, hook) {
         return None;
     }
@@ -221,17 +259,19 @@ fn index_of(folder: &Path, hook: &Value) -> Option<String> {
     }
     match brain_note::read_file(&file) {
         // The whole file is tested, so a key past what would be shown still leaves it out.
-        Ok(text) if held_from(&Split::parse(&text), Audience::Model) => skipped(&format!(
-            "its MEMORY.md says {}, or may, so it is left out",
-            filter_names()
-        )),
+        Ok(text) if held_from(&Split::parse(&text), Audience::Model) || rows.beyond(&file) => {
+            skipped(&format!(
+                "its MEMORY.md says {}, or may, so it is left out",
+                filter_names()
+            ))
+        }
         Ok(text) if brain_note::holds_secret(&text) => Some(format!(
             "{} is left out: it looks like it holds a key or password. Take it out of the file \
              to see the index again.",
             file.display()
         )),
         // One line for them all, which says nothing of which memory it is.
-        Ok(_) if may_hold_one(folder).unwrap_or(true) => Some(format!(
+        Ok(_) if may_hold_one(folder, rows).unwrap_or(true) => Some(format!(
             "{} is left out: a memory under its folder says {}, or may.",
             file.display(),
             filter_names()
@@ -256,7 +296,7 @@ const LOOKED_AT: usize = 20_000;
 /// Whether a filter holds a memory under `folder` from a model, or may, those in hidden folders
 /// included, or a link there leads out of it. An error is a folder that could not be looked at to
 /// its end.
-fn may_hold_one(folder: &Path) -> anyhow::Result<bool> {
+fn may_hold_one(folder: &Path, rows: &Rows) -> anyhow::Result<bool> {
     let root = folder.canonicalize()?;
     // The index, which the caller has judged.
     let index = root.join("MEMORY.md");
@@ -286,7 +326,7 @@ fn may_hold_one(folder: &Path) -> anyhow::Result<bool> {
                 .extension()
                 .is_some_and(|e| e.eq_ignore_ascii_case("md"))
                 && path != index
-                && brain_index::file_held(&path)
+                && (brain_index::file_held(&path) || rows.beyond(&path))
             {
                 return Ok(true);
             }

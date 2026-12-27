@@ -506,29 +506,47 @@ fn a_note_that_left_search_unread_still_stops_a_models_write_by_its_name() {
 fn a_note_a_filter_holds_stops_no_write_by_its_name_when_it_cannot_be_read() {
     use std::os::unix::fs::PermissionsExt;
 
-    for shut in [true, false] {
+    for how in ["shut", "changed and shut", "folder shut", "encoded"] {
         let h = released();
-        let (open, held) = ("retainers/old.md", "retainers/held.md");
+        let (open, held) = ("retainers/old.md", "suppliers/held.md");
         h.put(open, &format!("{DUE}# Rate\n\nthe old rate.\n"));
         h.put(held, "# Rate\n\nheld words. #no-ai\n");
         h.run(&["index"]);
         let at = h.vault.path().join(held);
-        if shut {
-            fs::set_permissions(&at, fs::Permissions::from_mode(0o000)).unwrap();
+        let shut = match how {
+            "folder shut" => at.parent().unwrap(),
+            _ => at.as_path(),
+        };
+        let mode = |mode| fs::set_permissions(shut, fs::Permissions::from_mode(mode)).unwrap();
+        if how == "encoded" {
+            fs::write(&at, utf16("# Rate\n\nheld words. #no-ai\n", true, true)).unwrap();
+        } else {
+            if how == "changed and shut" {
+                h.put(held, "# Rate\n\nheld words. #no-ai\nMore.\n");
+            }
+            mode(0o000);
             // Root opens any file, so there this says nothing.
             if fs::File::open(&at).is_ok() {
                 return;
             }
-        } else {
-            fs::write(&at, utf16("# Rate\n\nheld words. #no-ai\n", true, true)).unwrap();
         }
-        for passes in 0..3 {
-            if passes > 0 {
-                h.run(&["index"]);
-            }
-            let out = piped(&h, &["confirm", "Rate"]);
-            let text = said(&out);
-            assert!(out.status.success(), "{shut}, passes {passes}: {text}");
+        let answered: Vec<_> = (0..3)
+            .map(|passes| {
+                if passes > 0 {
+                    h.run(&["index"]);
+                }
+                piped(&h, &["confirm", "Rate"])
+            })
+            .collect();
+        if how != "encoded" {
+            mode(0o755);
+        }
+        for (passes, out) in answered.iter().enumerate() {
+            assert!(
+                out.status.success(),
+                "{how}, passes {passes}: {}",
+                said(out)
+            );
         }
     }
 }

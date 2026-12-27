@@ -2374,15 +2374,21 @@ fn show(dirs: &Dirs, clock: &dyn Clock, target: &str, asking: Option<&str>) -> a
             if !every_floor || !named || !file.is_ok_and(|m| !m.is_dir()) {
                 return Err(e);
             }
-            // What the asker may not have answers as the miss does.
-            let beyond = match &opened {
-                Some(idx) if !person => idx.beyond_judging(&rel_key(Path::new(target)))?,
-                _ => false,
-            };
-            match read_out(target)? {
-                Some(text) if !beyond => text,
-                _ => return Err(e),
+            // What the asker may not have answers as the miss does. With no index to ask, the
+            // record is asked, and one that cannot be read says no.
+            let rel = rel_key(Path::new(target));
+            let beyond = !person
+                && match &opened {
+                    Some(idx) => idx.beyond_judging(&rel)?,
+                    None => brain_index::record_beyond_judging(&dirs.data, &rel).unwrap_or(true),
+                };
+            if beyond {
+                return Err(e);
             }
+            let Some(text) = read_out(target)? else {
+                return Err(e);
+            };
+            text
         }
     };
     print!("{}", terminal(&text));

@@ -94,6 +94,77 @@ fn started(h: &Home, claude: &Claude, cwd: &Path) -> Option<String> {
     )
 }
 
+/// A brain whose session starts show a memory folder inside its notes folder, indexed.
+fn desk_in_the_notes(claude: &Claude) -> Home {
+    let h = brain(&[]);
+    h.put(
+        "suppliers/desk/MEMORY.md",
+        "- [rates](rates.md): the day rate\n",
+    );
+    h.put("suppliers/desk/rates.md", "rates\n");
+    let path = h.home.path().join("config/config.toml");
+    let config = fs::read_to_string(&path).unwrap();
+    let desk = json!(h.vault.path().join("suppliers/desk"));
+    let named = config.replace("indexes = []", &format!("indexes = [{desk}]"));
+    assert_ne!(named, config);
+    fs::write(&path, named).unwrap();
+    h.run(&["index"]);
+    let said = started(&h, claude, Path::new("/nowhere")).unwrap();
+    assert!(said.contains("the day rate"), "{said}");
+    h
+}
+
+/// Sets what the row of `rel` in the database `db` of `h` keeps.
+fn keeps(h: &Home, db: &str, rel: &str, filters: &str) {
+    let at = h.home.path().join("data").join(db);
+    let rows = rusqlite::Connection::open(at).unwrap().execute(
+        "UPDATE notes SET filters = ?1 WHERE path = ?2",
+        [filters, rel],
+    );
+    assert_eq!(rows.unwrap(), 1, "{rel}");
+}
+
+#[test]
+fn a_memory_index_in_the_notes_folder_goes_by_the_rows_too() {
+    let claude = Claude::new();
+    let h = desk_in_the_notes(&claude);
+    let said = || started(&h, &claude, Path::new("/nowhere")).unwrap_or_default();
+    for name in ["rates.md", "MEMORY.md"] {
+        let rel = format!("suppliers/desk/{name}");
+        keeps(&h, brain_index::files::CACHE, &rel, "[\"another\"]");
+        let told = said();
+        assert!(!told.contains("the day rate"), "{name}: {told}");
+        keeps(&h, brain_index::files::CACHE, &rel, "[]");
+        assert!(said().contains("the day rate"), "{name}");
+    }
+}
+
+#[test]
+fn a_memory_index_in_the_notes_folder_goes_by_the_record_with_no_index() {
+    let claude = Claude::new();
+    let h = desk_in_the_notes(&claude);
+    let said = || started(&h, &claude, Path::new("/nowhere")).unwrap_or_default();
+    let data = h.home.path().join("data");
+    fs::remove_file(data.join(brain_index::files::CACHE)).unwrap();
+    assert!(said().contains("the day rate"));
+    let rates = "suppliers/desk/rates.md";
+    keeps(&h, brain_index::files::BRAIN, rates, "[\"another\"]");
+    let told = said();
+    assert!(!told.contains("the day rate"), "{told}");
+    keeps(&h, brain_index::files::BRAIN, rates, "[]");
+    assert!(said().contains("the day rate"));
+    // A record that is there and cannot be read says no.
+    let record = data.join(brain_index::files::BRAIN);
+    for side in ["-wal", "-shm"] {
+        let mut beside = record.clone().into_os_string();
+        beside.push(side);
+        let _ = fs::remove_file(beside);
+    }
+    fs::write(&record, "not a database\n".repeat(100)).unwrap();
+    let told = said();
+    assert!(!told.contains("the day rate"), "{told}");
+}
+
 #[test]
 fn a_session_starts_with_due_notes_and_the_named_indexes() {
     let claude = Claude::new();

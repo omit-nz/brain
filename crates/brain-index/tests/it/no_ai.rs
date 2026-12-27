@@ -479,6 +479,27 @@ fn a_cut_pass_keeps_the_row_of_a_note_still_unreadable() {
     assert_eq!(found(&idx), Vec::<String>::new());
 }
 
+#[cfg(unix)]
+#[test]
+fn a_cut_pass_keeps_the_name_of_a_note_that_left_search_unread() {
+    let f = Fixture::new();
+    f.put("suppliers/newer/rate.md", "quokka\n");
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    drop(idx);
+    let folder = f.vault.path().join("suppliers/newer");
+    fs::remove_dir_all(&folder).unwrap();
+    std::os::unix::fs::symlink(f.vault.path().join("nowhere"), &folder).unwrap();
+    cut(&f, ("BRAIN_TEST_ABORT_AT", "store-committed"));
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    assert!(found(&idx).is_empty());
+    assert_eq!(
+        idx.all_going_by("rate").unwrap(),
+        ["suppliers/newer/rate.md"]
+    );
+}
+
 /// A vault whose path another took is at none, so no file is looked for, and least of all under
 /// the folder brain happens to run in.
 #[test]

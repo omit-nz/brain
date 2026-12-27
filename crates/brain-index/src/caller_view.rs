@@ -19,7 +19,7 @@ use brain_note::{
     matching, read_file, rel_key,
 };
 use rusqlite::functions::FunctionFlags;
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, Statement};
 
 use crate::Index;
 
@@ -143,6 +143,37 @@ fn beyond(names: &str) -> bool {
     serde_json::from_str::<Vec<String>>(names).map_or(true, |names| {
         names.iter().any(|n| FILTERS.iter().all(|f| f.name != n))
     })
+}
+
+/// Whether a row of `st`, which gives a path in column `at` and its filters in column `names`, is
+/// of the note at `path`, by `brain_note::norm`, and keeps filters this brain cannot judge.
+fn any_beyond(st: &mut Statement<'_>, at: usize, names: usize, path: &str) -> anyhow::Result<bool> {
+    let wanted = normalise(Path::new(path));
+    let mut rows = st.query([])?;
+    while let Some(row) = rows.next()? {
+        let kept: Option<String> = row.get(names)?;
+        if kept.is_some_and(|kept| beyond(&kept))
+            && normalise(Path::new(&row.get::<_, String>(at)?)) == wanted
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// `Index::beyond_judging` asked of the record in the data folder `data`, for a door with no
+/// index to ask. With no record there none is kept; one that cannot be read is an error.
+pub fn record_beyond_judging(data: &Path, path: &str) -> anyhow::Result<bool> {
+    let Some(conn) = crate::db::open_never_making(&data.join(crate::files::BRAIN))? else {
+        return Ok(false);
+    };
+    let mut st = conn.prepare("SELECT * FROM notes")?;
+    // A record from before the column keeps no list.
+    let Ok(names) = st.column_index("filters") else {
+        return Ok(false);
+    };
+    let at = st.column_index("path")?;
+    any_beyond(&mut st, at, names, path)
 }
 
 /// Whether the filters kept with a row hold its note from a model.
@@ -360,8 +391,20 @@ impl Index {
                     why: Skip::Link,
                 } => {
                     let note = rel.extension().is_some_and(|e| e == "md");
-                    if !note && !vault.root.join(&rel).is_dir() {
-                        continue;
+                    if !note {
+                        // Passed over only where it is known to lead to no folder.
+                        match std::fs::metadata(vault.root.join(&rel)) {
+                            Ok(meta) if !meta.is_dir() => continue,
+                            Err(e)
+                                if matches!(
+                                    e.kind(),
+                                    ErrorKind::NotFound | ErrorKind::NotADirectory
+                                ) =>
+                            {
+                                continue;
+                            }
+                            _ => {}
+                        }
                     }
                     (rel, Some(Unjudged::Link))
                 }
@@ -382,17 +425,12 @@ impl Index {
         Ok(kept)
     }
 
-    /// Whether the row at `path`, if there is one, keeps filters this brain cannot judge.
+    /// Whether a row at `path`, by `brain_note::norm`, keeps filters this brain cannot judge.
     pub fn beyond_judging(&self, path: &str) -> anyhow::Result<bool> {
-        let names: Option<Option<String>> = self
+        let mut st = self
             .conn
-            .query_row(
-                "SELECT filters FROM main.notes WHERE path = ?1",
-                [path],
-                |r| r.get(0),
-            )
-            .optional()?;
-        Ok(names.flatten().is_some_and(|names| beyond(&names)))
+            .prepare("SELECT path, filters FROM main.notes WHERE filters != '[]'")?;
+        any_beyond(&mut st, 0, 1, path)
     }
 
     /// From now on this index answers a model, which is shown nothing the filters hold from one.

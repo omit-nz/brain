@@ -337,6 +337,115 @@ fn show_answers_a_piped_caller_as_a_miss_for_a_note_brain_cannot_judge() {
     assert!(ok && out == "quokka open\n", "{out}{err}");
 }
 
+/// Has the row of `rel` in the database `db` name a filter no brain knows.
+fn name_another_filter(db: &Path, rel: &str) {
+    let rows = rusqlite::Connection::open(db).unwrap().execute(
+        "UPDATE notes SET filters = '[\"another\"]' WHERE path = ?1",
+        [rel],
+    );
+    assert_eq!(rows.unwrap(), 1, "{rel}");
+}
+
+/// Marks the database `db` as one a newer brain has written.
+fn made_newer(db: &Path, namespace: &str) {
+    let rows = rusqlite::Connection::open(db).unwrap().execute(
+        "INSERT INTO schema_migrations(namespace, id, applied_at)
+         VALUES (?1, '9999_newer', '2026-12-27T00:00:00Z')",
+        [namespace],
+    );
+    assert_eq!(rows.unwrap(), 1);
+}
+
+const OTHER: &str = "suppliers/other.md";
+
+/// With no index to ask, `show` asks the record for a piped caller.
+#[test]
+fn show_to_a_piped_caller_with_no_index_goes_by_the_record() {
+    let h = Home::new();
+    h.init();
+    h.put(OTHER, "quokka\n");
+    h.put(OPEN, "quokka open\n");
+    h.run(&["index"]);
+    let record = h.home.path().join("data").join(brain_index::files::BRAIN);
+    name_another_filter(&record, OTHER);
+    let shown = |path: &str| printed(&piped(&h, &["show", path])).1;
+    let asked = |when: &str| {
+        let out = shown(OTHER);
+        assert!(!out.contains("quokka"), "{when}: {out}");
+        assert_eq!(shown(OPEN), "quokka open\n", "{when}");
+        let (ok, out, err) = printed(&at_terminal(&h, &["show", OTHER]));
+        assert!(ok && out == "quokka\n", "{when}: {out}{err}");
+    };
+    made_newer(&h.index_db(), "index");
+    asked("a newer index");
+    fs::remove_file(h.index_db()).unwrap();
+    asked("no index");
+    made_newer(&record, "store");
+    asked("a newer record");
+    // A record from before it held a list holds none.
+    rusqlite::Connection::open(&record)
+        .unwrap()
+        .execute_batch("ALTER TABLE notes DROP COLUMN filters")
+        .unwrap();
+    assert_eq!(shown(OTHER), "quokka\n");
+    // One that is there and cannot be read says no.
+    for side in ["-wal", "-shm"] {
+        let mut beside = record.clone().into_os_string();
+        beside.push(side);
+        let _ = fs::remove_file(beside);
+    }
+    fs::write(&record, "not a database\n".repeat(100)).unwrap();
+    let out = shown(OPEN);
+    assert!(!out.contains("quokka"), "{out}");
+    // With none at all, the file's words are all there is.
+    fs::remove_file(&record).unwrap();
+    assert_eq!(shown(OPEN), "quokka open\n");
+}
+
+#[test]
+fn show_to_a_piped_caller_answers_alike_after_a_change_of_case() {
+    let h = Home::new();
+    h.init();
+    h.put(OTHER, "quokka\n");
+    h.run(&["index"]);
+    let record = h.home.path().join("data").join(brain_index::files::BRAIN);
+    for db in [&h.index_db(), &record] {
+        name_another_filter(db, OTHER);
+    }
+    let renamed = "suppliers/Other.md";
+    fs::rename(h.vault.path().join(OTHER), h.vault.path().join(renamed)).unwrap();
+    let asked = |when: &str| {
+        let out = printed(&piped(&h, &["show", renamed])).1;
+        assert!(!out.contains("quokka"), "{when}: {out}");
+        let (ok, out, err) = printed(&at_terminal(&h, &["show", renamed]));
+        assert!(ok && out == "quokka\n", "{when}: {out}{err}");
+    };
+    asked("with the index");
+    fs::remove_file(h.index_db()).unwrap();
+    asked("with the record alone");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_name_in_json_holds_no_control_character() {
+    let h = Home::new();
+    h.init();
+    for name in ["a\u{7f}b", "c\u{9d}d"] {
+        h.put(&format!("suppliers/{name}.md"), "quokka #no-ai\n");
+    }
+    fs::write(h.vault.path().join("suppliers/e\u{9b}1mf.md"), b"\xff\n").unwrap();
+    h.run(&["index"]);
+    let (ok, out, err) = printed(&at_terminal(&h, &["filters", "--json"]));
+    assert!(ok, "{err}");
+    assert!(!out.chars().any(|c| c.is_control() && c != '\n'), "{out:?}");
+    let told: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(
+        told["filters"][0]["paths"],
+        json!(["suppliers/ab.md", "suppliers/c"])
+    );
+    assert_eq!(told["unjudged"]["files"][0]["path"], "suppliers/ef.md");
+}
+
 /// Every file of the folder `dir` and its bytes, but for the two SQLite keeps beside a database
 /// while it is open.
 fn held_in(dir: &Path, into: &mut BTreeMap<PathBuf, Vec<u8>>) {

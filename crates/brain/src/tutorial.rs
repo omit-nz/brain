@@ -2,9 +2,11 @@
 //! next in plain words; brain's other tools do the rest. Steps one to three are remembered, so a
 //! later session goes on from there, and the last only reports.
 
+use std::path::Path;
+
 use anyhow::{Context, ensure};
 use brain_index::{Index, Shown};
-use brain_note::{Entry, Place, Vault, holds_secret, is_withheld};
+use brain_note::{Entry, Place, Vault, holds_secret, is_withheld, rel_key};
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::Lock;
 use jiff::civil::Date;
@@ -52,7 +54,7 @@ pub fn step(
                      with search_my_brain and name the note. Then call tutorial with step 2.",
                     refs.join("\n")
                 )
-            } else if index.stats()?.notes == 0 && still_reading(dirs, config, vault) {
+            } else if index.stats()?.notes == 0 && still_reading(dirs, config, vault, index)? {
                 remember = None;
                 "Step 1 of 4: brain is still reading what is on this computer. Say so, and call \
                  tutorial with step 1 again in a few minutes."
@@ -97,11 +99,21 @@ fn named(note: &Shown) -> String {
     fence_ref(note.note, &note.path, &note.title, Some(note.kind))
 }
 
+/// Whether a filter holds the note at `rel` from a model, or may, by its row or by its file.
+fn held(vault: &Vault, index: &Index, rel: &Path) -> anyhow::Result<bool> {
+    Ok(index.beyond_judging(&rel_key(rel))? || brain_index::file_held(&vault.root.join(rel)))
+}
+
 /// Whether the daemon has something to fill an empty index with: a note the index will take, or,
 /// with none in the vault yet, a memory to copy.
-fn still_reading(dirs: &Dirs, config: &Config, vault: &Vault) -> bool {
+fn still_reading(
+    dirs: &Dirs,
+    config: &Config,
+    vault: &Vault,
+    index: &Index,
+) -> anyhow::Result<bool> {
     if !Lock::is_held(&writer_lock(dirs)) {
-        return false;
+        return Ok(false);
     }
     let mut notes = vault
         .walk()
@@ -111,21 +123,21 @@ fn still_reading(dirs: &Dirs, config: &Config, vault: &Vault) -> bool {
         })
         .peekable();
     if notes.peek().is_none() {
-        return config
-            .memory
-            .projects
-            .as_deref()
-            .is_some_and(import::any_memory);
+        return Ok((config.memory.projects.as_deref()).is_some_and(import::any_memory));
     }
     // The index never takes a memory that holds a key, or the note saying one was withheld, and
     // a model is never given a note a filter holds.
-    notes.any(|rel| {
-        !(brain_index::file_held(&vault.root.join(&rel))
+    for rel in notes {
+        let kept_out = held(vault, index, &rel)?
             || vault.layout.is_memory(&rel)
                 && vault
                     .read(&rel)
-                    .is_ok_and(|raw| holds_secret(&raw) || is_withheld(&raw)))
-    })
+                    .is_ok_and(|raw| holds_secret(&raw) || is_withheld(&raw));
+        if !kept_out {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Step four: what brain reads and holds.
@@ -149,18 +161,17 @@ fn stands(
         },
         Err(_) => "cannot be read",
     };
-    let inbox = vault
-        .walk()
-        .filter(|e| {
-            matches!(
-                e,
-                Entry::Note {
-                    rel,
-                    place: Place::Inbox,
-                } if !brain_index::file_held(&vault.root.join(rel))
-            )
-        })
-        .count();
+    let mut inbox = 0;
+    for entry in vault.walk() {
+        if let Entry::Note {
+            rel,
+            place: Place::Inbox,
+        } = entry
+            && !held(vault, index, &rel)?
+        {
+            inbox += 1;
+        }
+    }
     let due = index
         .due(&config.me, today)
         .context("counting what is due")?

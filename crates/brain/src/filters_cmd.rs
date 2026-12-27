@@ -56,12 +56,12 @@ fn as_value(kept: &KeptBack) -> serde_json::Value {
                 "holds_from": holds_from(filter.from),
                 "new_note": filter.new_note,
                 "count": paths.len(),
-                "paths": paths,
+                "paths": paths.iter().map(|path| one_line(path)).collect::<Vec<_>>(),
             })
         })
         .collect();
     let files: Vec<_> = (kept.unjudged.iter())
-        .map(|(path, unjudged)| json!({ "path": path, "why": why(*unjudged) }))
+        .map(|(path, unjudged)| json!({ "path": one_line(path), "why": why(*unjudged) }))
         .collect();
     json!({
         "filters": filters,

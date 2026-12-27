@@ -177,6 +177,7 @@ fn a_link_is_listed_only_where_it_could_be_a_note_or_hold_one() {
         ("retainers/gone", "retainers/lost.md"),
         ("attachments/logo.png", "attachments/picture.png"),
         ("retainers/gone", "attachments/nowhere"),
+        ("attachments/logo.png/under", "attachments/through"),
     ] {
         std::os::unix::fs::symlink(at(to), at(link)).unwrap();
     }
@@ -186,6 +187,43 @@ fn a_link_is_listed_only_where_it_could_be_a_note_or_hold_one() {
         .map(|name| (format!("retainers/{name}"), Unjudged::Link))
         .into();
     assert_eq!(unjudged(&f, &idx), expected);
+}
+
+/// A link brain cannot follow to its end may lead to a folder, so it is listed.
+#[cfg(unix)]
+#[test]
+fn a_link_that_cannot_be_looked_through_is_listed() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    f.put("retainers/open.md", "quokka\n");
+    f.put("_archive/shut/inner/note.md", "quokka\n");
+    f.put("attachments/logo.png", "png\n");
+    let at = |rel: &str| f.vault.path().join(rel);
+    for (to, link) in [
+        ("_archive/shut/inner", "attachments/peek"),
+        ("attachments/round", "attachments/about"),
+        ("attachments/about", "attachments/round"),
+    ] {
+        std::os::unix::fs::symlink(at(to), at(link)).unwrap();
+    }
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    let mode = |bits| {
+        std::fs::set_permissions(at("_archive/shut"), std::fs::Permissions::from_mode(bits))
+            .unwrap()
+    };
+    mode(0o000);
+    // Root looks through any folder, so there this says nothing.
+    if std::fs::metadata(at("_archive/shut/inner")).is_ok() {
+        mode(0o755);
+        return;
+    }
+    let listed = unjudged(&f, &idx);
+    mode(0o755);
+    let expected: Vec<(String, Unjudged)> = ["about", "peek", "round"]
+        .map(|name| (format!("attachments/{name}"), Unjudged::Link))
+        .into();
+    assert_eq!(listed, expected);
 }
 
 /// A pass that cannot read a note drops its verdict and keeps its row, which a model's search then
