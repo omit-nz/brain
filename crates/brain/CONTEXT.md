@@ -70,6 +70,8 @@ The key is taken out of whatever Zernio sends before brain shows it or writes it
 @../../processes/memory-trim.md
 @../../processes/transcripts.md
 @../../processes/rooms.md
+@../../processes/sharing.md
+@../../processes/vault-identity.md
 
 ## Outputs
 

@@ -165,7 +165,7 @@ An integration test holds the contract on every platform CI runs:
 
 ### What exists
 
-On main, "sharing" is one person's choice of folder, which `search_company` answers from, on the same machine (`share.rs`; ARCHITECTURE, "Nothing is shared until a folder is chosen"). Nothing leaves the machine. Room posts are never shared: they are `visibility: private` (room.rs:99-100).
+On main, "sharing" is one person's choice of folder, which `search_company` answers from, on the same machine (`share.rs`; `processes/sharing.md`, "Nothing is shared until a folder is chosen"). Nothing leaves the machine. Room posts are never shared: they are `visibility: private` (room.rs:99-100).
 
 The transport between machines is on `origin/feat/sync-core`, not merged (head a4e03f0, 2 Dec). It has three crates:
 - `brain-log`: signed entries, with kinds NOTE, REMOVAL and MEMBERSHIP (entry.rs:8-10), and the membership chain.
