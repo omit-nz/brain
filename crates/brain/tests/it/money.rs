@@ -31,6 +31,10 @@ pub(crate) const HELD_BACK: &[&str] = &[
     "9215",
 ];
 
+/// The digit forms of 739182645.07, an amount chance cannot write, so it is looked for in the bytes
+/// of a database too. The first is also in the amount with its point.
+pub(crate) const ODD: &[&str] = &["739182645", "73918264507", "739,182,645.07"];
+
 /// Set up, with money turned on as a yes in the window does, and the assistant let read its
 /// totals as a yes in its own window does.
 fn on() -> Home {
@@ -69,12 +73,16 @@ fn grocer(h: &Home) {
 }
 
 fn import(h: &Home) -> std::process::Output {
+    import_file(h, &fixture("mapped-everyday.csv"), "everyday")
+}
+
+fn import_file(h: &Home, file: &Path, account: &str) -> std::process::Output {
     h.brain()
         .args(["money", "import"])
-        .arg(fixture("mapped-everyday.csv"))
+        .arg(file)
         .args([
             "--account",
-            "everyday",
+            account,
             "--date",
             "Date",
             "--amount",
@@ -136,6 +144,19 @@ fn no_figure_in_any_log_or_note() {
     );
     assert_eq!(holds(&said), Vec::<&str>::new());
     assert_eq!(holds(&err), Vec::<&str>::new());
+    // The odd amount, from a file outside the folders searched below.
+    let bank = tempfile::tempdir().unwrap();
+    let odd = bank.path().join("odd.csv");
+    fs::write(
+        &odd,
+        "Date,Description,Amount\n14/10/2026,ODD EXAMPLE,739182645.07\n",
+    )
+    .unwrap();
+    let out = import_file(&h, &odd, "odd");
+    let said = String::from_utf8_lossy(&out.stdout) + String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{said}");
+    assert!(!ODD.iter().any(|w| said.contains(w)), "{said}");
+    assert!(amounts(&h).contains(&73_918_264_507));
     grocer(&h);
     let mut m = Mcp::start(&h);
     let (_, failed) = m.text("money", json!({}));
@@ -147,7 +168,8 @@ fn no_figure_in_any_log_or_note() {
     files_outside_the_record(h.vault.path(), &mut found);
     assert!(!found.is_empty());
     assert!(found.contains(&h.index_db()));
-    assert_eq!(figures::search(&found, HELD_BACK), Vec::<String>::new());
+    let words = [HELD_BACK, ODD].concat();
+    assert_eq!(figures::search(&found, &words), Vec::<String>::new());
     // The search table gives the note's own text, so a figure in it would be seen.
     let mut read = Vec::new();
     figures::walk(&h.index_db(), |cell| {

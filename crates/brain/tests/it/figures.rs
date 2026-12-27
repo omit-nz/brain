@@ -11,7 +11,7 @@ use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OpenFlags};
 
 use crate::Home;
-use crate::money::{self, HELD_BACK};
+use crate::money::{self, HELD_BACK, ODD};
 
 /// A whole id, or a whole hash or trace id of 16, 32, 40 or 64 hex digits. Four digits between two
 /// hyphens are not one: `-8420` is an amount.
@@ -22,9 +22,15 @@ static MADE: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 
-/// A word that is digits alone, which turns up by chance in a binary file.
+/// A word that is digits alone.
 fn bare(word: &str) -> bool {
     word.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// A bare number so short that it turns up by chance in a binary file, an id or a hash. Nine
+/// digits or more do not.
+fn chancy(word: &str) -> bool {
+    bare(word) && word.len() < 9
 }
 
 /// Whether `text` holds `number` with no digit on either side.
@@ -35,7 +41,7 @@ fn whole(text: &str, number: &str) -> bool {
     })
 }
 
-/// The `words` in `text`: a bare number as a whole number outside ids and hashes, any other
+/// The `words` in `text`: a short bare number as a whole number outside ids and hashes, any other
 /// anywhere.
 fn in_text<'a>(text: &str, words: &[&'a str]) -> Vec<&'a str> {
     let left = MADE.replace_all(text, " ");
@@ -43,7 +49,7 @@ fn in_text<'a>(text: &str, words: &[&'a str]) -> Vec<&'a str> {
         .iter()
         .copied()
         .filter(|w| {
-            if bare(w) {
+            if chancy(w) {
                 whole(&left, w)
             } else {
                 text.contains(w)
@@ -146,13 +152,13 @@ pub(crate) fn search(files: &[PathBuf], words: &[&str]) -> Vec<String> {
             .filter_map(|end| name.strip_suffix(end))
             .any(|base| database(Path::new(base)))
     };
-    let named: Vec<&str> = words.iter().copied().filter(|w| !bare(w)).collect();
+    let sure: Vec<&str> = words.iter().copied().filter(|w| !chancy(w)).collect();
     let mut found = Vec::new();
     for path in files {
         let at = path.display();
         let text = String::from_utf8_lossy(&bytes[path.as_path()]);
         let searched = if database(path) || beside_one(path) {
-            &named[..]
+            &sure[..]
         } else {
             words
         };
@@ -195,12 +201,17 @@ fn made(dir: &Path, name: &str, sql: &str) -> PathBuf {
 
 /// Where the held back words stand in `path`, without the folder it is in.
 fn found_in(path: &Path) -> Vec<String> {
+    words_in(path, HELD_BACK)
+}
+
+/// Where `words` stand in `path`, without the folder it is in.
+fn words_in(path: &Path, words: &[&str]) -> Vec<String> {
     let folder = format!(
         "{}{}",
         path.parent().unwrap().display(),
         std::path::MAIN_SEPARATOR
     );
-    search(&[path.to_path_buf()], HELD_BACK)
+    search(&[path.to_path_buf()], words)
         .iter()
         .map(|line| line.replace(&folder, ""))
         .collect()
@@ -288,6 +299,10 @@ fn the_same_digits_in_an_id_a_hash_or_a_longer_time_are_not_an_amount() {
         hash[24..].to_string(),
         hash[32..].to_string(),
         hash[48..].to_string(),
+        // A run id and a span id as `traces.db` holds them: a version 4 id with no hyphens, whole
+        // and its first 16 digits.
+        "8420d711b81d4cc79215cb188c125000".to_string(),
+        "8420a0cb921545ac".to_string(),
         "2026-12-27T10:11:12.084201Z".to_string(),
         "1798363275678420396".to_string(),
         "91250001".to_string(),
@@ -363,6 +378,65 @@ fn an_amount_still_in_the_log_beside_a_database_is_found() {
             format!("{}: t.shop: COFFEE CART", path.display()),
         ]
     );
+}
+
+/// A row that is deleted can leave its bytes in the file, where no table gives them. brain's own
+/// connections wipe them (`secure_delete`); this one does not.
+#[test]
+fn an_odd_amount_that_stands_only_in_freed_bytes_is_found() {
+    let dir = tempfile::tempdir().unwrap();
+    for (n, (text, seen)) in [
+        ("739182645.07", &["739182645"][..]),
+        ("73918264507", &["739182645", "73918264507"]),
+        ("-739,182,645.07", &["739,182,645.07"]),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let name = format!("{n}.db");
+        let db = made(
+            dir.path(),
+            &name,
+            &format!(
+                "PRAGMA secure_delete = OFF; CREATE TABLE t(v TEXT);
+                 INSERT INTO t VALUES ('paid {text} in all'); DELETE FROM t"
+            ),
+        );
+        walk(&db, |cell| {
+            assert_ne!(cell.table, "t", "the row is still there")
+        });
+        let want: Vec<String> = seen.iter().map(|w| format!("{name}: {w}")).collect();
+        assert_eq!(words_in(&db, ODD), want, "{text}");
+    }
+}
+
+/// The odd amount as a number, which is in no bytes as digits.
+#[test]
+fn an_odd_amount_is_found_as_a_number() {
+    let dir = tempfile::tempdir().unwrap();
+    for (n, (value, word)) in [
+        ("73918264507", "73918264507"),
+        ("-73918264507", "73918264507"),
+        ("739182645", "739182645"),
+        ("739182645.07", "73918264507"),
+        ("-739182645.07", "73918264507"),
+        ("73918264507.0", "73918264507"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let name = format!("{n}.db");
+        let db = made(
+            dir.path(),
+            &name,
+            &format!("CREATE TABLE t(cents); INSERT INTO t VALUES ({value})"),
+        );
+        assert_eq!(
+            words_in(&db, ODD),
+            [format!("{name}: t.cents: {word}")],
+            "{value}"
+        );
+    }
 }
 
 /// brain's own search tables keep no text of their own: a read of one gives the text it finds.

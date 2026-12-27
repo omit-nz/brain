@@ -351,6 +351,36 @@ Run after this mend, on Linux, with `cargo test`, as `cargo nextest` is not in t
 
 Not run after this mend: the other tests of `brain` and of the other crates, any `team-sync` build, the `scripts/*.test.sh`, and anything on macOS or Windows, where the red was seen.
 
+## A figure chance cannot write
+
+The mend above stopped looking for the bare numbers in the bytes of a database. Bytes hold what no value does, such as a row that was deleted, so the test lost that. It is won back with an amount too long to turn up by chance.
+
+- `no_figure_in_any_log_or_note` now also imports a file of one row, 739182645.07, into an account of its own, and checks that brain's record holds it. The file lies outside the folders searched. No other test imports it, so no other total moved.
+- `739182645`, `73918264507` and `739,182,645.07` are looked for in the bytes of every file outside brain's record, databases and the files beside them too, and in every value of every table, numbers too. The rule is by length: a bare number of nine digits or more is looked for in bytes, a shorter one is not.
+- `an_odd_amount_that_stands_only_in_freed_bytes_is_found` puts each form in a table as text and deletes the row. It checks that the table is empty and that the bytes give the figure. `an_odd_amount_is_found_as_a_number` holds the typed search.
+
+Red on: the rule of 680feed25c15e708b5bc079feb153ebb77f23629, put back under the new tests. The planted and deleted `739182645.07` gave no find. Only that test failed, at its first form. The form with commas was already looked for in bytes, so the old rule would find that one.
+
+What it cannot see:
+
+- Freed bytes are left only by a connection with SQLite's `secure_delete` off, as it is by default here. brain's own connections, and those of `traces.db`, turn it on. With it on, the same plant in brain's `cache.db` was wiped and not found; with it off it was found. So the test turns it off.
+- An amount stored as an integer and then deleted is not found: its bytes are not digits. Tried in `cache.db`, no find.
+
+### The ids in `traces.db`
+
+`omit-agent-trace` 0.1.0 makes them. A run id is a random version 4 id with no hyphens, 32 hex digits. A span id is the first 16 digits of another. The real run left one of each: the run id four times in the bytes, the span id twice. Each stands alone in its value.
+
+- The rule takes out a whole run of 32 or 16 hex digits, so it takes out both.
+- 3,000,000 made up pairs of these ids held 125000, 8420 or 9215 in 4,495 cases, 1 in 667. That agrees with the 1 in 600 measured before. With the rule, none did.
+- Both lengths had a case already, cut from a hash, but the one of 16 digits did not hold 8420. There is now a case in the shape of each, with an amount at its start.
+- The ids seen in `cache.db` have hyphens, and have had a case since the mend.
+
+This shows the old test could go red by chance through `traces.db`. It does not explain the red on macOS, which was in `cache.db`.
+
+Run after this change, on Linux, with `cargo test`, as `cargo nextest` is not in the container: the 31 money tests and the 10 of `figures.rs`, the 89 tests of `brain-money`, and all of `brain-repo-rules`, one of them ignored outside a release as before: passed. The real test 200 times over: all passed. `cargo fmt --all --check` and `cargo clippy --workspace --all-targets` without the `team-sync` feature: clean.
+
+Not run after this change: the other tests of `brain` and of the other crates, any `team-sync` build, the `scripts/*.test.sh`, and anything on macOS or Windows.
+
 ## What was run before the review
 
 On Linux, in a cloud container:
@@ -410,4 +440,4 @@ Serves principle 4: the same test proves the work, and a runner that never came 
 
 ## Pushed head
 
-The pushed head of `ci/mac-second-try` is the one commit straight after 6a8c55314f4acd64e2436db8ba60918a8cbab952. It holds the mend of the money test and this report: a commit cannot hold its own id. 6a8c55314f4acd64e2436db8ba60918a8cbab952 holds the mends after the eighth review. 5621faa5068ffc53d3ad23a38bdd257cd2435afe holds the mends after the seventh review. bc05fa47876a72c1d0fb6fb0c0f5f95299776935 holds the mends after the sixth review, straight after the merge daf61a6fbbd575529c2f4156f71bc0ac4b80110f. The mends after the fifth review are b688678753c52197b2042d2474b3a27bf3a86890 and 18c18e726d541c7bced6fb68d6cec3456d94cdeb, which shortens `ARCHITECTURE.md` and corrects this report. Before them, 7d5b872c96bf0d5458d362aa00a831d10544e170 holds the mends after the fourth review. The mends after the third review end at 9015acab5d3ef3bab40255757304c5fdcb0d5fe6, with their report at d2150277. The mends after the second review end at 7f393d94f0cd3c7b19a469b1ccbf095d5ee37dbd. The mends after the first review end at 7f0e30318b4594227b38ad335eaec5f1599e3eac, and the four changes before it at 03337da13df307100fd695e25d5ef9ef519c6e4e.
+The pushed head of `ci/mac-second-try` is the one commit straight after 680feed25c15e708b5bc079feb153ebb77f23629. It holds the figure chance cannot write and this report: a commit cannot hold its own id. 680feed25c15e708b5bc079feb153ebb77f23629 holds the mend of the money test. 6a8c55314f4acd64e2436db8ba60918a8cbab952 holds the mends after the eighth review. 5621faa5068ffc53d3ad23a38bdd257cd2435afe holds the mends after the seventh review. bc05fa47876a72c1d0fb6fb0c0f5f95299776935 holds the mends after the sixth review, straight after the merge daf61a6fbbd575529c2f4156f71bc0ac4b80110f. The mends after the fifth review are b688678753c52197b2042d2474b3a27bf3a86890 and 18c18e726d541c7bced6fb68d6cec3456d94cdeb, which shortens `ARCHITECTURE.md` and corrects this report. Before them, 7d5b872c96bf0d5458d362aa00a831d10544e170 holds the mends after the fourth review. The mends after the third review end at 9015acab5d3ef3bab40255757304c5fdcb0d5fe6, with their report at d2150277. The mends after the second review end at 7f393d94f0cd3c7b19a469b1ccbf095d5ee37dbd. The mends after the first review end at 7f0e30318b4594227b38ad335eaec5f1599e3eac, and the four changes before it at 03337da13df307100fd695e25d5ef9ef519c6e4e.
