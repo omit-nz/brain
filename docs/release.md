@@ -114,9 +114,9 @@ brain 0.10.0 makes search and the start of a session faster and lighter. Session
 
 ## Notes for 0.14.0
 
-Paste this as the first paragraph under "What and why" in the pull request that sets 0.14.0, so `scripts/release-notes.sh` publishes it:
+Paste this as the first paragraph under "What and why" in a pull request merged before the 0.14.0 tag, so `scripts/release-notes.sh` publishes it:
 
-Restart brain's daemon after this update: until then there is no work graph, and `brain work` fails and says so. The graph is kept in `work.db`, with its daily copies in `work-copies` and the posts it holds in `room-scheduled`, three names no earlier release knows. Going back to 0.13.2 works: it uses the folder as before and leaves those alone, so no follow-up is posted and no answer closes a node until a daemon of this release runs again. Posts due meanwhile are then posted, marked late.
+Restart brain's daemon after this update: until then there is no work graph, and `brain work` fails and says so. The graph is kept in `work.db`, with its daily copies in `work-copies` and the posts it holds in `room-scheduled`, three names no earlier release knows. Going back to 0.13.2 works: it uses the folder as before and leaves those alone, so no follow-up is posted and no answer closes a node until a daemon of this release runs again. Posts due meanwhile are then posted, marked late. 0.13.2 drops `[feed.zernio]` from `config.toml` the next time it saves it, so connect Zernio again after going forward.
 
 ## The signing key
 
