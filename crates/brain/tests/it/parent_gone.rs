@@ -947,7 +947,7 @@ fn lines_held_by_a_full_stderr_are_dropped_until_it_drains() {
     );
     // The held line, written once there is room.
     let mut read = String::new();
-    let said = |read: &str| read.matches("is not traced").count();
+    let said = |read: &str| read.matches("was not traced").count();
     let end = Instant::now() + BOUND;
     while said(&read) == 0 {
         assert!(Instant::now() < end, "the held line was never written");
