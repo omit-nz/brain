@@ -48,6 +48,7 @@ use crate::out::terminal;
 use crate::sessions;
 use crate::setup::resolved;
 use crate::share;
+use crate::sync_door;
 use crate::{gaps, hours_bridge, hours_cmd, plugin, room, scheduled, slips, usage};
 
 /// A routine full pass comes this long after the last at the latest, for whatever the watcher
@@ -523,9 +524,15 @@ pub fn run(dirs: &Dirs, clock: Arc<dyn Clock>, from_dir: Option<&Path>) -> anyho
         );
     }
     // A `brain init` over another folder ends one service and starts the next on that vault.
-    let v = loop {
-        if let Some(v) = serve(dirs, &clock, from_dir)? {
-            break v;
+    let v = {
+        // Held over the services, so what one started is seen to end before the next starts its
+        // own. Dropped before this process goes.
+        let mut sync = sync_door::Running::default();
+        loop {
+            if let Some(v) = serve(dirs, &clock, from_dir, &mut sync)? {
+                break v;
+            }
+            sync.end();
         }
     };
     eprintln!("installed brain {v}; starting it");
@@ -541,6 +548,7 @@ fn serve(
     dirs: &Dirs,
     clock: &Arc<dyn Clock>,
     from_dir: Option<&Path>,
+    sync: &mut sync_door::Running,
 ) -> anyhow::Result<Option<String>> {
     let wait_for = |path: &Path| -> anyhow::Result<Lock> {
         if let Some(lock) = Lock::try_acquire(path)? {
@@ -683,6 +691,7 @@ fn serve(
             eprintln!("the vault has changed; starting over on it");
             return Ok(None);
         }
+        sync.turn(dirs, &vault.root);
         // Before any pass: a folder that moved is followed, not read as gone.
         let away = !is_folder(&vault.root);
         if away {
@@ -759,6 +768,10 @@ fn serve(
                     // command holds the ledger.
                     if !rekeyed {
                         rekeyed = import::rekey_if_free(dirs, &vault);
+                    }
+                    // What the index has now read may go out, and does not wait for a retry.
+                    if found {
+                        sync.saved();
                     }
                     routine = r.removed == 0;
                     let wait = backstop(took, std::mem::replace(&mut took_before, took));
@@ -1006,6 +1019,8 @@ fn serve(
                 due = true;
                 heard = true;
                 routine = false;
+                // A delete asks nothing of the index, so it does not wait for a pass of it.
+                sync.saved();
             }
         }
     }

@@ -277,7 +277,7 @@ pub(crate) fn put(file: u8, path: &str, body: &str) -> Local {
 }
 
 /// The bodies a pull brought, in log order.
-fn bodies(pulled: &Pulled) -> Vec<String> {
+pub(crate) fn bodies(pulled: &Pulled) -> Vec<String> {
     pulled
         .applied
         .iter()

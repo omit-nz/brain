@@ -2291,6 +2291,7 @@ fn confined_isolates_external_binaries() {
         "BRAIN_OPEN",
         "BRAIN_AGY",
         "BRAIN_TEST_DIALOG",
+        "BRAIN_TEST_SECRETS",
         "BRAIN_OSASCRIPT",
     ] {
         assert!(body.contains(&format!("\"{var}\"")), "{var}");

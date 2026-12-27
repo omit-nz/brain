@@ -57,6 +57,8 @@ mod sync_log;
 #[cfg(feature = "team-sync")]
 mod sync_pass;
 #[cfg(feature = "team-sync")]
+mod sync_run;
+#[cfg(feature = "team-sync")]
 mod sync_team;
 #[cfg(feature = "team-sync")]
 mod sync_team_vouch;
@@ -129,6 +131,8 @@ pub(crate) fn confined(program: &Path, user: &Path) -> std::process::Command {
         .env("BRAIN_OPEN", user.join("no-open"))
         // Nor a real window: a test that asks names its stand-in.
         .env("BRAIN_TEST_DIALOG", "")
+        // Nor the system's secret store: a test in a team names its own.
+        .env("BRAIN_TEST_SECRETS", user.join("no-secrets"))
         // Nor the `agy` of whoever runs them.
         .env("BRAIN_AGY", user.join("no-agy"))
         // Nor ask a browser of whoever runs them for its address.
