@@ -2,6 +2,7 @@
 
 mod dates;
 mod disclosure;
+mod filter;
 pub mod floor;
 mod frontmatter;
 pub mod gate;
@@ -21,12 +22,15 @@ pub use disclosure::{
     Disclosure, Place, RULES, WITHHELD, disclosure, holds_secret, holds_secret_as_written,
     is_withheld,
 };
+pub use filter::{Audience, FILTERS, Filter, any_held_from, held_from, matching};
 pub use frontmatter::{FmError, Frontmatter, Split, Value, text_of};
 pub use links::wikilinks;
 pub use no_ai::kept_from_ai;
-pub use note::{Kind, Lines, Note, owner, rel_key};
+pub use note::{
+    Kind, Lines, Note, SUPERSEDES, owner, posted_at, posted_day, rel_key, supersedes_of,
+};
 pub use prose::{prose, prose_lines};
 pub use vault::{
     COPY_OF, Entry, INBOX, Layout, MAX_NOTE_BYTES, POSTED, SLIP_OF, Skip, Vault, Walk, is_post,
-    is_room_copy, under, under_with,
+    is_room_copy, look_under, read_file, under, under_with,
 };

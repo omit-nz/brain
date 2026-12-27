@@ -29,14 +29,18 @@ team-sync = [
 [dependencies]
 anyhow.workspace = true
 brain-hours = { path = "../brain-hours" }
+brain-money = { path = "../brain-money" }
 brain-index = { path = "../brain-index" }
+brain-names = { path = "../brain-names" }
 brain-note = { path = "../brain-note" }
-brain-platform = { path = "../brain-platform" }
+# The secret store holds a feed's key (Zernio).
+brain-platform = { path = "../brain-platform", features = ["secret"] }
 brain-reflex = { path = "../brain-reflex" }
 brain-report = { path = "../brain-report" }
 brain-seal = { path = "../brain-seal", optional = true }
 brain-sync = { path = "../brain-sync", optional = true }
 brain-wire = { path = "../brain-wire", optional = true }
+brain-work = { path = "../brain-work" }
 clap.workspace = true
 ed25519-dalek.workspace = true
 getrandom.workspace = true
@@ -61,6 +65,8 @@ toml.workspace = true
 tungstenite = { version = "0.30", optional = true }
 unicode-normalization = "0.1"
 uuid.workspace = true
+# Already in the lockfile: a pasted key is wiped from memory when dropped.
+zeroize = "1"
 zip.workspace = true
 
 [dev-dependencies]
