@@ -611,6 +611,29 @@ queue 1
 runs in_progress 1
 jobs 1 "$(mac "$first" completed failure r)" "$(job macos-26 queued)"
 check "a run with a red macOS test gives up its place" 0 "1" "" "" "[1]"
+# One that ended cancelled on its Mac before the cancel here hung until GitHub stopped it: no note, so no rerun.
+for hung in "$(mac "$first" completed cancelled r)" "$(mac "$second" completed cancelled r)" "$(mac meet completed cancelled r)"; do
+  reset
+  queue 1
+  runs in_progress 1
+  jobs 1 "$hung" "$(job macos-26 queued)"
+  check "a run whose macOS test was already stopped on its Mac is cancelled with no note: $hung" 0 "1" "" "" ""
+done
+reset
+queue 1
+runs in_progress 1 2 3 4
+jobs 1 "$(mac "$first" completed cancelled r)" "$(job macos-26 queued)"
+jobs 2 "$(mac "$first" completed cancelled '')" "$(job macos-26 queued)"
+jobs 3 '{"status":"completed","conclusion":"cancelled","runner_name":"r","labels":["ubuntu-24.04"]}' "$(job macos-26 queued)"
+jobs 4 "$(mac "$first" completed cancelled r)" "$(job macos-26 in_progress)"
+check "only a stopped macOS test that had a Mac takes the note from its run" 0 "1 2 3" "" "" "[2,3]"
+reset
+queue 1
+runs in_progress 1
+jobs 1 "$(mac "$first" completed cancelled r)" "$(job macos-26 queued)"
+: >"$work/refuse.1"
+: >"$work/relents"
+check "a refused cancel of such a run is tried again, still with no note" 0 "1" "" "" ""
 for red in "$(mac "$first" completed failure r)" "$(mac "$first" completed timed_out r)" "$(mac "$second" completed failure r)" \
   "$(mac 'test (macos-15)' completed failure r)" "$(mac meet completed failure r)"; do
   reset
