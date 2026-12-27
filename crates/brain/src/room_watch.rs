@@ -22,6 +22,15 @@ use crate::slips;
 /// How long a watch sleeps with no event before it reads the room again.
 const REREAD: Duration = Duration::from_secs(60);
 
+/// The wait before a watch's `step`th timed re-read: a second, then twice as long each time up to
+/// `reread`. A post made between a watch's first read and its event stream going live has no event
+/// to wake it, and a new watch may be in that gap, so it looks again soon.
+pub(crate) fn reread_gap(step: u32, reread: Duration) -> Duration {
+    Duration::from_secs(1)
+        .saturating_mul(1u32.checked_shl(step).unwrap_or(u32::MAX))
+        .min(reread)
+}
+
 /// How long a post that does not read is left for the rest of its write before it is named as
 /// unreadable: a sync tool or a notes app may write a file in more than one go.
 const SETTLE: Duration = Duration::from_secs(2);
@@ -166,7 +175,10 @@ pub(crate) fn hear(
         Ok(())
     };
     let deaf = cfg!(debug_assertions) && std::env::var_os("BRAIN_TEST_DEAF_WATCH").is_some();
-    let reread = test_ms("BRAIN_TEST_REREAD_MS").unwrap_or(REREAD);
+    let named_reread = test_ms("BRAIN_TEST_REREAD_MS");
+    let reread = named_reread.unwrap_or(REREAD);
+    // A test that names the re-read gap gets that gap throughout.
+    let mut rereads = if named_reread.is_some() { u32::MAX } else { 0 };
     let denied = |e: &anyhow::Error| {
         e.chain().any(|c| {
             c.downcast_ref::<io::Error>()
@@ -365,11 +377,12 @@ pub(crate) fn hear(
         if once && printed {
             return Ok(());
         }
+        let gap = reread_gap(rereads, reread);
         let until = Instant::now()
             + if unsettled.get() {
-                reread.min(SETTLE)
+                gap.min(SETTLE)
             } else {
-                reread
+                gap
             };
         loop {
             match rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
@@ -411,6 +424,7 @@ pub(crate) fn hear(
                     break;
                 }
                 Err(RecvTimeoutError::Timeout) => {
+                    rereads = rereads.saturating_add(1);
                     reload = also.is_some();
                     arm(&mut watcher, &roots)?;
                     break;
@@ -482,6 +496,18 @@ fn watch_if_there(w: &mut impl Watcher, at: &Path) -> bool {
 mod tests {
     use super::*;
     use brain_platform::clock::SystemClock;
+
+    #[test]
+    fn a_watch_looks_again_at_once_then_less_often_up_to_the_re_read() {
+        let r = Duration::from_secs(60);
+        let gaps: Vec<u64> = (0..9).map(|n| reread_gap(n, r).as_secs()).collect();
+        assert_eq!(gaps, [1, 2, 4, 8, 16, 32, 60, 60, 60]);
+        assert_eq!(reread_gap(u32::MAX, r), r);
+        assert_eq!(
+            reread_gap(0, Duration::from_millis(500)),
+            Duration::from_millis(500)
+        );
+    }
 
     /// Makes `late` just after its watch finds it missing, as another process's first post may, and
     /// cannot watch `refused`, as inotify cannot watch a folder it may not read.

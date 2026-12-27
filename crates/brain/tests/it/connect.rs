@@ -945,6 +945,26 @@ fn connect_codex_remove_takes_out_only_the_block() {
     assert!(String::from_utf8_lossy(&out.stdout).contains("holds no brain instructions"));
 }
 
+/// A path is printed with no sequence a terminal would act on.
+#[test]
+fn connect_codex_prints_no_control_sequence_from_the_path() {
+    let h = Home::new();
+    install(&h);
+    let tool = stub("codex");
+    let home = tempfile::tempdir().unwrap();
+    let real = home.path().join("\u{1b}[31mdotfiles/AGENTS.md");
+    fs::create_dir_all(real.parent().unwrap()).unwrap();
+    fs::write(&real, "Mine.\n").unwrap();
+    let link = home.path().join(".codex/AGENTS.md");
+    fs::create_dir_all(link.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let out = connect_to(&h, tool.path(), home.path(), "codex", &[]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(said.contains("Added brain's instructions to"), "{said}");
+    assert!(!said.contains('\u{1b}'), "{said:?}");
+}
+
 #[test]
 fn connect_codex_writes_through_a_linked_agents_md() {
     let h = Home::new();

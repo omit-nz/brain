@@ -25,7 +25,7 @@ impl Stub {
                 "#!/bin/sh\necho \"$*\" >> '{calls}'\ncase \"$1\" in\n\
                  bootout) : > '{out}' ;;\n\
                  bootstrap) rm -f '{out}' ;;\n\
-                 print) [ ! -e '{out}' ] || exit 1 ;;\n\
+                 print) [ ! -e '{out}' ] || exit 113 ;;\n\
                  esac\nexit 0\n",
                 calls = dir.path().join("calls").display(),
                 out = dir.path().join("booted-out").display()

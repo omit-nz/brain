@@ -1,0 +1,584 @@
+//! `brain uninstall`: takes off this Mac what an install and `brain connect` put there. Notes,
+//! brain's records and its settings are never touched. A step that fails says what to do about it
+//! and the rest still run, but brain itself stays, so that it can be run again.
+
+use std::io::{BufRead, ErrorKind, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Output, Stdio};
+
+use anyhow::Context;
+use brain::{out, update};
+use brain_platform::dirs::Dirs;
+use brain_platform::fs::{Privacy, is_link, remove, remove_any, remove_empty, write_atomic};
+use brain_platform::process;
+use brain_platform::service::{self, LoginItem};
+
+use crate::config::Config;
+use crate::setup::resolved;
+use crate::{cli, codex_agents, daemon, extension, mcp, meetings, plugin};
+
+mod feed;
+
+/// The line `pkg/scripts/postinstall` adds to `~/.zprofile`.
+const PATH_LINE: &str = r#"export PATH="$HOME/.local/bin:$PATH" # added by brain.pkg"#;
+
+/// What to do where brain cannot take its own block out of Codex's AGENTS.md.
+const BLOCK_BY_HAND: &str = "Codex; look at AGENTS.md in ~/.codex (or $CODEX_HOME), and if it \
+     holds lines from <!-- brain:begin --> to <!-- brain:end -->, take them out";
+
+pub fn run(dirs: &Dirs) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        service::SUPPORTED,
+        "brain uninstall works on macOS only in this release; docs/install.md says how to remove brain by hand"
+    );
+    let home = std::env::home_dir().context("no home folder")?;
+    let config = Config::find(dirs);
+    say(&plan(dirs, config.as_ref().ok().and_then(Option::as_ref)));
+    if !yes()? {
+        println!("Nothing was removed.");
+        return Ok(());
+    }
+
+    let mut failed = false;
+    let mut step = |done: anyhow::Result<()>| {
+        if let Err(e) = done {
+            eprintln!("{}", out::terminal(&format!("Not done: {e:#}")));
+            failed = true;
+        }
+        failed
+    };
+    step(login_item(dirs));
+    step(stopped(dirs));
+    step(claude(dirs));
+    step(codex(dirs));
+    // brain goes last, and only once nothing above needs it run again; its program files last
+    // of all, so a step that fails here leaves them to run.
+    let kept = step(feed::run(dirs, config))
+        || step(recorder(dirs))
+        || step(link(dirs, &home))
+        || step(path_line(&home))
+        || step(programs(dirs));
+    if !kept {
+        return Ok(());
+    }
+    let exe = installed(dirs);
+    let then = if exe.exists() {
+        format!(
+            ", then run `{}{} uninstall` again",
+            mcp::brain_home(),
+            mcp::quote(&exe.to_string_lossy())
+        )
+    } else {
+        String::new()
+    };
+    anyhow::bail!("some of brain is still here; deal with the lines that start with Not done{then}")
+}
+
+fn say(text: &str) {
+    println!("{}", out::terminal(text));
+}
+
+fn plan(dirs: &Dirs, config: Option<&Config>) -> String {
+    let notes = config.map_or_else(
+        || "wherever you keep them".to_string(),
+        |c| format!("in {}", c.vault.display()),
+    );
+    format!(
+        "brain uninstall removes:
+  the login item that runs brain's daemon
+  what brain connect added to Claude Code and Codex
+  a Zernio key brain kept in your keychain
+  brain's program files in {} and the call recorder, brain-meet
+  ~/.local/bin/brain, if it links to this install
+  the PATH line brain.pkg added to ~/.zprofile, unless ~/.local/bin holds anything else
+It keeps:
+  your notes, {notes}
+  brain's records and data in {}
+  its settings in {} and its logs in ~/Library/Logs/brain
+A Claude Desktop extension is removed inside Claude Desktop, under Settings, Extensions.
+If you turned `brain memory trim on`, answer no and run `{}brain memory trim undo` first.",
+        dirs.bin.display(),
+        dirs.data.display(),
+        dirs.config.display(),
+        mcp::brain_home(),
+    )
+}
+
+/// Only a person at a terminal says yes, and only a yes is one.
+fn yes() -> anyhow::Result<bool> {
+    anyhow::ensure!(
+        meetings::at_terminal(),
+        "brain uninstall asks before it removes anything, so run it in a terminal"
+    );
+    print!("Remove brain from this computer? [y/n] ");
+    std::io::stdout().flush()?;
+    let mut line = String::new();
+    std::io::stdin().lock().read_line(&mut line)?;
+    Ok(matches!(
+        line.trim().to_ascii_lowercase().as_str(),
+        "y" | "yes"
+    ))
+}
+
+fn login_item(dirs: &Dirs) -> anyhow::Result<()> {
+    // The failure may be in finding whose it is, so the advice has the person look.
+    let removed = cli::launchctl()?.uninstall().with_context(|| {
+        format!(
+            "the login item; look at nz.omit.brain.plist in ~/Library/LaunchAgents, \
+             and delete it only if it runs this brain, {}",
+            installed(dirs).display()
+        )
+    })?;
+    match removed {
+        LoginItem::Removed => say("Removed the login item."),
+        LoginItem::Anothers => say("Left the login item: it belongs to another brain."),
+        LoginItem::LoadedElsewhere(other) => say(&format!(
+            "Removed this home's login item. The one running is {}, so it is left running.",
+            other.display()
+        )),
+        LoginItem::Unasked(why) => anyhow::bail!(
+            "the login item is kept, as launchd could not be asked whether it runs ({why}); \
+             run this again from a Terminal window on the desktop"
+        ),
+        LoginItem::Absent => {}
+    }
+    Ok(())
+}
+
+/// A daemon run in a terminal, or one launchd did not unload, is still this brain running.
+fn stopped(dirs: &Dirs) -> anyhow::Result<()> {
+    // One just unloaded takes a moment to go.
+    for _ in 0..50 {
+        if !daemon::running(dirs) {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    // `brain stop` is never named: it unloads whichever brain's login item is loaded.
+    anyhow::bail!(
+        "brain's daemon is still running; stop `brain daemon` where it runs, or log out and in again"
+    )
+}
+
+/// Whose the `brain` MCP server of an AI tool is.
+#[derive(PartialEq)]
+enum Server {
+    NoTool,
+    Absent,
+    Ours,
+    Theirs,
+}
+
+/// `program args`, run from `/`, which has no settings of its own: a server set for one folder
+/// alone would answer ahead of the one `brain connect` added. `None` when there is no such program.
+fn tool(program: &str, args: &[&str]) -> anyhow::Result<Option<Output>> {
+    // What they print is read: colour codes round a folder would hide it.
+    let ran = process::tool(program)
+        .args(args)
+        .env("NO_COLOR", "1")
+        .env_remove("FORCE_COLOR")
+        .env_remove("CLICOLOR_FORCE")
+        .current_dir("/")
+        .stdin(Stdio::null())
+        .output();
+    match ran {
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        ran => Ok(Some(ran.with_context(|| format!("running {program}"))?)),
+    }
+}
+
+/// The output of a `tool` that has to work.
+fn worked(program: &str, args: &[&str]) -> anyhow::Result<String> {
+    let out = tool(program, args)?.with_context(|| format!("{program} is not on PATH"))?;
+    anyhow::ensure!(
+        out.status.success(),
+        "{program} {} failed ({})",
+        args.join(" "),
+        out.status
+    );
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+fn installed(dirs: &Dirs) -> PathBuf {
+    update::install_dir(&dirs.bin).join(update::exe_name())
+}
+
+/// A command as a shell would find it: a bare name is looked up on PATH.
+fn found(command: &Path) -> PathBuf {
+    let on_path = || {
+        std::env::split_paths(&std::env::var_os("PATH")?)
+            .map(|folder| folder.join(command))
+            .find(|path| path.is_file())
+    };
+    match command.parent() {
+        Some(parent) if parent.as_os_str().is_empty() => {
+            on_path().unwrap_or_else(|| command.to_path_buf())
+        }
+        _ => command.to_path_buf(),
+    }
+}
+
+/// Ours is the one whose command is this install's binary.
+fn server(program: &str, dirs: &Dirs) -> anyhow::Result<Server> {
+    let stuck = || {
+        format!(
+            "get `{program} mcp get brain` working and run this again, \
+             or see \"Removing brain\" in docs/install.md"
+        )
+    };
+    let Some(out) = tool(program, &["mcp", "get", "brain"]).with_context(stuck)? else {
+        return Ok(Server::NoTool);
+    };
+    let said = String::from_utf8_lossy(&out.stdout);
+    if !out.status.success() {
+        let why = format!("{said}{}", String::from_utf8_lossy(&out.stderr));
+        if why.to_ascii_lowercase().contains("no mcp server") {
+            return Ok(Server::Absent);
+        }
+        let failed = anyhow::anyhow!("{program} mcp get brain failed: {}", why.trim());
+        return Err(failed.context(stuck()));
+    }
+    let exe = installed(dirs);
+    let value = |name: &str| {
+        said.lines().find_map(|line| {
+            let (key, value) = line.trim().split_once(':')?;
+            key.eq_ignore_ascii_case(name).then(|| value.trim())
+        })
+    };
+    // Resolved, so a server added by hand through ~/.local/bin/brain is ours too.
+    match value("command") {
+        Some(command) if resolved(&found(Path::new(command))) == resolved(&exe) => Ok(Server::Ours),
+        Some(_) => Ok(Server::Theirs),
+        None if value("url").is_some() => Ok(Server::Theirs),
+        None if program == "claude" => anyhow::bail!(
+            "`claude mcp get brain` does not say what the server runs, so brain could not tell \
+             whose it is; see \"Removing brain\" in docs/install.md"
+        ),
+        // Codex shows no command for a server that is turned off.
+        None => anyhow::bail!(
+            "`codex mcp get brain` does not say what the server runs. If Codex has it turned \
+             off, look at [mcp_servers.brain] in config.toml in ~/.codex (or $CODEX_HOME): take \
+             that table out only if it runs this brain, {}. If it runs something else, set \
+             `enabled = true` there, run this again, which leaves it, then turn it off again",
+            exe.display()
+        ),
+    }
+}
+
+/// Said where there is no tool to ask, so that silence never reads as nothing there.
+fn unchecked(dirs: &Dirs, name: &str, program: &str) {
+    say(&format!(
+        "Could not check {name}: {program} is not on PATH. If it has a `brain` server that runs \
+         {}, remove it there.",
+        installed(dirs).display()
+    ));
+}
+
+/// A removal that exits 0 can still have left the server there.
+fn gone(program: &str, dirs: &Dirs) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        server(program, dirs)? != Server::Ours,
+        "{program} still has brain's server after removing it"
+    );
+    Ok(())
+}
+
+/// Whether `said`, what `claude plugin marketplace list` prints, has the `brain` marketplace
+/// coming from `folder`. Each entry is a line ending in its name, then its source under it.
+fn brains_marketplace(said: &str, folder: &Path) -> bool {
+    let mut name = None;
+    said.lines().map(str::trim).any(|line| {
+        let Some(source) = line.strip_prefix("Source:") else {
+            name = line.split_whitespace().last();
+            return false;
+        };
+        let from = source
+            .split_once('(')
+            .and_then(|(_, rest)| rest.rsplit_once(')'));
+        name == Some("brain")
+            && from
+                .is_some_and(|(from, _)| either(Path::new(unquoted(from)), folder, |a, b| a == b))
+    })
+}
+
+/// Claude Code puts curly quotes round a folder with a space in it; straight ones come off too.
+fn unquoted(from: &str) -> &str {
+    [('\u{201c}', '\u{201d}'), ('"', '"'), ('\'', '\'')]
+        .into_iter()
+        .find_map(|(open, close)| from.strip_prefix(open)?.strip_suffix(close))
+        .unwrap_or(from)
+}
+
+/// Whether `said` holds `folder` other than as the start of a longer name.
+fn names(said: &str, folder: &Path) -> bool {
+    let folder = folder.to_string_lossy();
+    said.match_indices(folder.as_ref()).any(|(at, found)| {
+        !said[at + found.len()..].starts_with(|c: char| c.is_alphanumeric() || c == '-' || c == '_')
+    })
+}
+
+/// The MCP server, then the plugin and its marketplace when that is this brain's own folder.
+/// Each piece of advice sits on the call it is for, so none is given before brain has looked.
+fn claude(dirs: &Dirs) -> anyhow::Result<()> {
+    let folder = plugin::folder(dirs);
+    match server("claude", dirs)? {
+        Server::NoTool => {
+            anyhow::ensure!(
+                !plugin::written(dirs),
+                "Claude Code: claude is not on PATH; put it there and run this again, \
+                 or, if you have removed Claude Code, delete {}",
+                folder.display()
+            );
+            unchecked(dirs, "Claude Code", "claude");
+            return Ok(());
+        }
+        Server::Ours => {
+            worked("claude", &["mcp", "remove", "--scope", "user", "brain"])
+                .context("Claude Code; run `claude mcp remove --scope user brain`")?;
+            gone("claude", dirs)
+                .context("Claude Code; `claude mcp get brain` shows where it is set")?;
+            say("Removed brain's MCP server from Claude Code.");
+        }
+        Server::Theirs => say("Left Claude Code's brain server: it runs another program."),
+        Server::Absent => {}
+    }
+    if !plugin::written(dirs) {
+        return Ok(());
+    }
+    // A list that names the folder in a way brain cannot read is not one without it.
+    let listed = || -> anyhow::Result<bool> {
+        let said = worked("claude", &["plugin", "marketplace", "list"]).context(
+            "Claude Code; get `claude plugin marketplace list` working and run this again, \
+             or see \"Removing brain\" in docs/install.md",
+        )?;
+        if brains_marketplace(&said, &folder) {
+            return Ok(true);
+        }
+        anyhow::ensure!(
+            !names(&said, &folder) && !names(&said, &resolved(&folder)),
+            "Claude Code: `claude plugin marketplace list` names {}, but brain could not read it \
+             there as its own marketplace, so it kept the folder; remove the marketplace that \
+             comes from it, then run this again",
+            folder.display()
+        );
+        Ok(false)
+    };
+    if listed()? {
+        // Its exit is not read: it fails when they took the plugin out themselves, and removing
+        // the marketplace uninstalls its plugin anyway (checked with Claude Code 2.1.358).
+        let _ = tool("claude", &["plugin", "uninstall", "brain@brain"])?;
+        worked("claude", &["plugin", "marketplace", "remove", "brain"]).context(
+            "Claude Code; run `claude plugin uninstall brain@brain` \
+             and `claude plugin marketplace remove brain`",
+        )?;
+        anyhow::ensure!(
+            !listed()?,
+            "Claude Code still lists brain's marketplace after removing it; \
+             `claude plugin marketplace list` shows it"
+        );
+        say("Removed brain's plugin from Claude Code.");
+    } else {
+        say(&format!(
+            "Left Claude Code's plugins: `claude plugin marketplace list` shows none from {}. \
+             If it shows a brain one, see which folder that comes from.",
+            folder.display()
+        ));
+    }
+    // A linked folder is the person's arrangement: the link goes and what it leads to stays.
+    if is_link(&folder) {
+        return delete(&folder).context("Claude Code");
+    }
+    plugin::unwrite(&folder)
+        .with_context(|| format!("delete brain's files in {} yourself", folder.display()))
+        .and_then(|()| emptied(&folder))
+        .context("Claude Code")
+}
+
+/// The MCP server and the block in AGENTS.md, both left when the server is another brain's.
+fn codex(dirs: &Dirs) -> anyhow::Result<()> {
+    match server("codex", dirs)? {
+        Server::Theirs => {
+            say("Left Codex's brain server: it runs another program.");
+            return Ok(());
+        }
+        Server::Ours => {
+            worked("codex", &["mcp", "remove", "brain"])
+                .context("Codex; run `codex mcp remove brain`")?;
+            gone("codex", dirs).with_context(|| {
+                format!(
+                    "Codex; look for [mcp_servers.brain] in config.toml in ~/.codex \
+                     (or $CODEX_HOME) or another Codex config file, and take that table out \
+                     only if it runs this brain, {}",
+                    installed(dirs).display()
+                )
+            })?;
+            say("Removed brain's MCP server from Codex.");
+        }
+        // The block stays: it is all that says the server may still be there.
+        Server::NoTool => {
+            anyhow::ensure!(
+                !codex_agents::connected().context(
+                    "Codex: codex is not on PATH, and brain could not check AGENTS.md in \
+                     ~/.codex (or $CODEX_HOME); look at it, then run this again"
+                )?,
+                "Codex: codex is not on PATH; put it there and run this again, \
+                 or, if you have removed Codex, take brain's block out of AGENTS.md"
+            );
+            unchecked(dirs, "Codex", "codex");
+            return Ok(());
+        }
+        Server::Absent => {}
+    }
+    let take_out = || -> anyhow::Result<()> {
+        if codex_agents::connected()? {
+            codex_agents::disconnect()?;
+        }
+        Ok(())
+    };
+    take_out().context(BLOCK_BY_HAND)
+}
+
+/// Whether `holds` of two paths as they are written, or with what exists of each resolved.
+fn either(a: &Path, b: &Path, holds: fn(&Path, &Path) -> bool) -> bool {
+    holds(a, b) || holds(&resolved(a), &resolved(b))
+}
+
+/// `~/.local/bin/brain`, only as a link into this install.
+fn link(dirs: &Dirs, home: &Path) -> anyhow::Result<()> {
+    let link = home.join(".local/bin/brain");
+    let to = match std::fs::read_link(&link) {
+        // Nothing there, or a program that is no link.
+        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::InvalidInput) => {
+            return Ok(());
+        }
+        to => to.with_context(|| {
+            let (link, bin) = (link.display(), dirs.bin.display());
+            format!("look at {link}; delete it only if it links into {bin}")
+        })?,
+    };
+    // A relative link starts from the folder it is in.
+    if either(&link.with_file_name(to), &dirs.bin, |a, b| a.starts_with(b)) {
+        remove(&link).with_context(|| format!("delete {} yourself", link.display()))?;
+        say("Removed ~/.local/bin/brain.");
+    }
+    Ok(())
+}
+
+/// Takes brain.pkg's own line out of `~/.zprofile` and leaves every other byte. It stays while
+/// `~/.local/bin` holds anything: other installers put programs there, `claude` among them, and
+/// add no line of their own when the folder is already on PATH.
+fn path_line(home: &Path) -> anyhow::Result<()> {
+    let edit = || -> anyhow::Result<()> {
+        // A linked profile, as dotfiles make one, is written where it really is.
+        let file = match home.join(".zprofile").canonicalize() {
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+            file => file?,
+        };
+        let text = std::fs::read(&file)?;
+        let kept: Vec<u8> = text
+            .split_inclusive(|b| *b == b'\n')
+            .filter(|line| line.strip_suffix(b"\n").unwrap_or(line) != PATH_LINE.as_bytes())
+            .flatten()
+            .copied()
+            .collect();
+        if kept == text {
+            return Ok(());
+        }
+        let others = match std::fs::read_dir(home.join(".local/bin")) {
+            Err(e) if e.kind() == ErrorKind::NotFound => false,
+            entries => entries?.next().is_some(),
+        };
+        if others {
+            say(
+                "Kept the PATH line in ~/.zprofile: ~/.local/bin holds other programs that may need it.",
+            );
+        } else {
+            let folder = file.parent().context("no folder")?;
+            let name = file.file_name().context("no file name")?;
+            write_atomic(folder, Path::new(name), &kept, Privacy::Normal)?;
+            say("Removed brain.pkg's PATH line from ~/.zprofile.");
+        }
+        Ok(())
+    };
+    edit().context(
+        "~/.zprofile; if it has a line that ends in \"# added by brain.pkg\", \
+         delete it only if nothing else is in ~/.local/bin",
+    )
+}
+
+/// The call recorder's program; its notes beside it are records. Refuses first where the release
+/// folders cannot go, before the link and the PATH line that lead to them do.
+fn recorder(dirs: &Dirs) -> anyhow::Result<()> {
+    // Through a link, the releases are in a folder that may not be brain's to empty.
+    anyhow::ensure!(
+        !is_link(&dirs.bin),
+        "{0} is a link; if the folder it points to holds only this brain's programs, \
+         move it back to {0}, in place of the link",
+        dirs.bin.display()
+    );
+    delete(&extension::home(dirs, meetings::NAME).join("brain-meet"))
+}
+
+/// The release folders and nothing else in `bin`. The one that runs goes last: whatever else
+/// cannot go, it can be run again.
+fn programs(dirs: &Dirs) -> anyhow::Result<()> {
+    let entries = match std::fs::read_dir(&dirs.bin) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        entries => entries.with_context(|| format!("look at {}", dirs.bin.display()))?,
+    };
+    let mut releases = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        if entry.file_type()?.is_dir()
+            && entry
+                .file_name()
+                .to_str()
+                .is_some_and(update::holds_release)
+        {
+            releases.push(entry.path());
+        }
+    }
+    releases.push(update::install_dir(&dirs.bin));
+    releases.push(dirs.bin.join(update::UPDATE_LOCK));
+    for path in releases {
+        remove_any(&path).with_context(|| format!("delete {} yourself", path.display()))?;
+    }
+    emptied(&dirs.bin)
+}
+
+/// Removes `folder` when brain's own files were all it held. Anything else stays and is named.
+fn emptied(folder: &Path) -> anyhow::Result<()> {
+    let names = || -> std::io::Result<Vec<String>> {
+        std::fs::read_dir(folder)?
+            .map(|entry| Ok(entry?.file_name().to_string_lossy().into_owned()))
+            .collect()
+    };
+    let mut left = names().with_context(|| format!("look at {}", folder.display()))?;
+    if left.is_empty() {
+        remove_empty(folder).with_context(|| format!("delete {} yourself", folder.display()))?;
+        say(&format!("Removed {}.", folder.display()));
+    } else {
+        left.sort();
+        say(&format!(
+            "Kept {}: brain's own files are gone from it, and these stay: {}",
+            folder.display(),
+            left.join(", ")
+        ));
+    }
+    Ok(())
+}
+
+fn delete(path: &Path) -> anyhow::Result<()> {
+    let by_hand = || format!("delete {} yourself", path.display());
+    match path.symlink_metadata() {
+        // A folder that cannot be searched may still hold it.
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        found => found.with_context(by_hand)?,
+    };
+    remove_any(path).with_context(by_hand)?;
+    say(&format!("Removed {}.", path.display()));
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

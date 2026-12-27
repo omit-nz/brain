@@ -219,7 +219,7 @@ pub(crate) fn connect(
                 ),
             },
             Before::None => match secrets.forget() {
-                Ok(()) => before.stopped(format!("{saved}; connect again once it can be")),
+                Ok(_) => before.stopped(format!("{saved}; connect again once it can be")),
                 Err(f) => anyhow::anyhow!(
                     "{saved}, and the secret store could not be put back as it was ({f}); \
                      connect again"

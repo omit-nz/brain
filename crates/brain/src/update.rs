@@ -41,7 +41,7 @@ const LIST_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Held beside `brain-current` (never inside it: the swap renames that folder) for a whole
 /// install, so the daemon's own update and a `brain update` run by hand never swap at once.
-const UPDATE_LOCK: &str = "update.lock";
+pub const UPDATE_LOCK: &str = "update.lock";
 
 /// The target triple this machine's releases are built for.
 pub fn host_target() -> anyhow::Result<&'static str> {
@@ -56,6 +56,17 @@ pub fn host_target() -> anyhow::Result<&'static str> {
 /// The install: one release folder, replaced whole by each update.
 pub fn install_dir(bin: &Path) -> PathBuf {
     bin.join("brain-current")
+}
+
+/// Whether the folder `name` in `bin` holds a release besides the install: one kept under its
+/// version, or what an update (`.tmp`) or install.sh (`.brain-new.`) that stopped part way left.
+pub fn holds_release(name: &str) -> bool {
+    let staged = |tail: &str| tail.len() == 6 && tail.bytes().all(|b| b.is_ascii_alphanumeric());
+    name.starts_with(".brain-new.")
+        || name.strip_prefix(".tmp").is_some_and(staged)
+        || name
+            .strip_prefix("brain-")
+            .is_some_and(|version| cmp_versions(version, version).is_ok())
 }
 
 /// Whether this process runs the brain inside `install`. Both paths are canonicalized, so a link

@@ -7,6 +7,7 @@ use std::ops::Range;
 use std::path::PathBuf;
 
 use anyhow::Context;
+use brain::out;
 use brain_platform::fs::{Privacy, create_dir_private, is_folder, is_link, write_atomic};
 
 const BEGIN: &str = "<!-- brain:begin -->";
@@ -117,18 +118,29 @@ pub fn connect() -> anyhow::Result<()> {
         Privacy::Normal,
     )
     .with_context(|| format!("writing {}", file.display()))?;
-    println!(
-        "Added brain's instructions to {}; brain connect codex --remove takes them out.",
-        file.display()
-    );
+    let shown = out::terminal(&file.display().to_string());
+    println!("Added brain's instructions to {shown}; brain connect codex --remove takes them out.");
     Ok(())
+}
+
+/// Whether AGENTS.md holds brain's block. A file that is not there, or a link to none, holds none.
+pub fn connected() -> anyhow::Result<bool> {
+    if !home()?.join("AGENTS.md").try_exists()? {
+        return Ok(false);
+    }
+    let (_, file, _) = located()?;
+    // Lossy: a file that is not all text can still be seen to hold no marker.
+    let text = std::fs::read(&file).with_context(|| format!("reading {}", file.display()))?;
+    let found = span(&String::from_utf8_lossy(&text));
+    Ok(found.with_context(|| file.display().to_string())?.is_some())
 }
 
 /// Takes the block out of Codex's AGENTS.md, and the file too when nothing else was in it (a linked file is emptied, so the link keeps its target).
 pub fn disconnect() -> anyhow::Result<()> {
     let (home, file, linked) = located()?;
+    let shown = out::terminal(&file.display().to_string());
     let Some(text) = take(&read(&file)?).with_context(|| file.display().to_string())? else {
-        println!("{} holds no brain instructions.", file.display());
+        println!("{shown} holds no brain instructions.");
         return Ok(());
     };
     if text.is_empty() && !linked {
@@ -143,7 +155,7 @@ pub fn disconnect() -> anyhow::Result<()> {
         )
         .with_context(|| format!("writing {}", file.display()))?;
     }
-    println!("Took brain's instructions out of {}.", file.display());
+    println!("Took brain's instructions out of {shown}.");
     Ok(())
 }
 
