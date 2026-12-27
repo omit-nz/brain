@@ -323,6 +323,34 @@ Not run after these mends: `cargo fmt` and `cargo clippy`, since no Rust changed
 - a test that holds the three never-got-a-runner filters to one another
 - no answer about a list reads as an empty list in `rerun-unacquired.sh` and `keep-macs.sh`: the runs by status, the runs of the last day, a run's jobs that did not end well, and the notes
 
+## A mend of the money test
+
+`no_figure_in_any_log_or_note` in `crates/brain/tests/it/money.rs` went red once on macOS, on another branch that touches no money code: "8420" was found in `cache.db`, and none of the other nine words. The likely cause is four digits that turned up by chance in the bytes of a binary file, since ids and hashes are made anew each run. That is not proven: the database is gone.
+
+The search is now in `crates/brain/tests/it/figures.rs`:
+
+- The shop names and the figures with a point or a comma are still looked for in the bytes of every file, a database and the files beside it too.
+- A bare number (125000, 8420, 9215) is looked for as a whole number in a text file, with whole ids and hashes taken out first. In a database, told by its header, every value of every table is read. Text is searched as a text file is, and an integer is found when it is one of the numbers, plus or minus.
+- A failure names the file, and for a database the table and column.
+- A virtual table that cannot be read, or whose rows give no value at all, fails the test.
+- Beyond what was asked: a number with a fraction is found in cents or in dollars, and bytes that are valid text are searched as text, but for a search table's own pages. Those hold an id cut into its groups. A trace's 16 digit span id counts as an id.
+- What `files_outside_the_record` leaves out is as it was. The checks of what brain prints still use the old search.
+
+Red on: 8420 put in a table of `cache.db` as an integer. The old check passed with it there. The new one fails with `cache.db: planted.cents: 8420`. `a_number_sqlite_stores_as_a_number_is_not_in_the_bytes` keeps that.
+
+What the real run read, on Linux:
+
+| Database | Tables walked | Values | Tables with rows |
+|---|---|---|---|
+| `cache.db` | 35 | 447 | `fence_meta`, `meta`, `notes`, `notes_content`, `notes_fts`, `notes_fts_config`, `notes_fts_data`, `notes_fts_docsize`, `notes_fts_idx`, `schema_migrations`, `session_exchanges_fts_config`, `session_exchanges_fts_data`, `sqlite_schema` |
+| `traces.db` | 10 | 134 | `runs`, `spans`, `sqlite_schema` |
+
+The vault of the old test held no note, so `notes_fts` was empty. The test now saves and indexes one, and asserts that `notes_fts` gives its text. `session_exchanges_fts` has no rows in the real run: `the_search_tables_give_their_own_text` plants one in brain's own `cache.db` and finds it there.
+
+Run after this mend, on Linux, with `cargo test`, as `cargo nextest` is not in the container: the 31 money tests and the 8 new ones, all passed; the real test 200 times over, all passed; `cargo fmt --all --check`, `cargo clippy --workspace --all-targets` without the `team-sync` feature, and all of `brain-repo-rules`: clean.
+
+Not run after this mend: the other tests of `brain` and of the other crates, any `team-sync` build, the `scripts/*.test.sh`, and anything on macOS or Windows, where the red was seen.
+
 ## What was run before the review
 
 On Linux, in a cloud container:
@@ -382,4 +410,4 @@ Serves principle 4: the same test proves the work, and a runner that never came 
 
 ## Pushed head
 
-The pushed head of `ci/mac-second-try` is the one commit straight after 5621faa5068ffc53d3ad23a38bdd257cd2435afe. It holds the mends after the eighth review and this report: a commit cannot hold its own id. 5621faa5068ffc53d3ad23a38bdd257cd2435afe holds the mends after the seventh review. bc05fa47876a72c1d0fb6fb0c0f5f95299776935 holds the mends after the sixth review, straight after the merge daf61a6fbbd575529c2f4156f71bc0ac4b80110f. The mends after the fifth review are b688678753c52197b2042d2474b3a27bf3a86890 and 18c18e726d541c7bced6fb68d6cec3456d94cdeb, which shortens `ARCHITECTURE.md` and corrects this report. Before them, 7d5b872c96bf0d5458d362aa00a831d10544e170 holds the mends after the fourth review. The mends after the third review end at 9015acab5d3ef3bab40255757304c5fdcb0d5fe6, with their report at d2150277. The mends after the second review end at 7f393d94f0cd3c7b19a469b1ccbf095d5ee37dbd. The mends after the first review end at 7f0e30318b4594227b38ad335eaec5f1599e3eac, and the four changes before it at 03337da13df307100fd695e25d5ef9ef519c6e4e.
+The pushed head of `ci/mac-second-try` is the one commit straight after 6a8c55314f4acd64e2436db8ba60918a8cbab952. It holds the mend of the money test and this report: a commit cannot hold its own id. 6a8c55314f4acd64e2436db8ba60918a8cbab952 holds the mends after the eighth review. 5621faa5068ffc53d3ad23a38bdd257cd2435afe holds the mends after the seventh review. bc05fa47876a72c1d0fb6fb0c0f5f95299776935 holds the mends after the sixth review, straight after the merge daf61a6fbbd575529c2f4156f71bc0ac4b80110f. The mends after the fifth review are b688678753c52197b2042d2474b3a27bf3a86890 and 18c18e726d541c7bced6fb68d6cec3456d94cdeb, which shortens `ARCHITECTURE.md` and corrects this report. Before them, 7d5b872c96bf0d5458d362aa00a831d10544e170 holds the mends after the fourth review. The mends after the third review end at 9015acab5d3ef3bab40255757304c5fdcb0d5fe6, with their report at d2150277. The mends after the second review end at 7f393d94f0cd3c7b19a469b1ccbf095d5ee37dbd. The mends after the first review end at 7f0e30318b4594227b38ad335eaec5f1599e3eac, and the four changes before it at 03337da13df307100fd695e25d5ef9ef519c6e4e.

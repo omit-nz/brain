@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 
 use crate::Home;
+use crate::figures;
 use crate::mcp::Mcp;
 
 /// Invented: no person, bank customer or account is in it.
@@ -17,7 +18,7 @@ fn fixture(name: &str) -> PathBuf {
 }
 
 /// Words and figures of `mapped-everyday.csv` that must stay in brain's record.
-const HELD_BACK: &[&str] = &[
+pub(crate) const HELD_BACK: &[&str] = &[
     "EXAMPLE WIDGETS",
     "COFFEE CART",
     "SAMPLE GROCER",
@@ -89,7 +90,7 @@ fn import(h: &Home) -> std::process::Output {
         .unwrap()
 }
 
-fn holds(text: &str) -> Vec<&'static str> {
+pub(crate) fn holds(text: &str) -> Vec<&'static str> {
     HELD_BACK
         .iter()
         .copied()
@@ -116,6 +117,8 @@ fn files_outside_the_record(dir: &Path, out: &mut Vec<PathBuf>) {
 #[test]
 fn no_figure_in_any_log_or_note() {
     let h = on();
+    h.put("tide.md", "The tide turns at the old jetty.\n");
+    h.run(&["index"]);
     let out = import(&h);
     let (said, err) = (
         String::from_utf8_lossy(&out.stdout),
@@ -143,10 +146,20 @@ fn no_figure_in_any_log_or_note() {
     files_outside_the_record(h.home.path(), &mut found);
     files_outside_the_record(h.vault.path(), &mut found);
     assert!(!found.is_empty());
-    for path in found {
-        let text = String::from_utf8_lossy(&fs::read(&path).unwrap()).into_owned();
-        assert_eq!(holds(&text), Vec::<&str>::new(), "{}", path.display());
-    }
+    assert!(found.contains(&h.index_db()));
+    assert_eq!(figures::search(&found, HELD_BACK), Vec::<String>::new());
+    // The search table gives the note's own text, so a figure in it would be seen.
+    let mut read = Vec::new();
+    figures::walk(&h.index_db(), |cell| {
+        if cell.table == "notes_fts" && cell.column == "body" {
+            read.push(cell.value.as_str().unwrap().to_owned());
+        }
+    });
+    assert_eq!(read.len(), 1);
+    assert!(
+        read[0].contains("The tide turns at the old jetty."),
+        "{read:?}"
+    );
 }
 
 /// The month holds one payment in and four out: money in would be that one payment, so the
