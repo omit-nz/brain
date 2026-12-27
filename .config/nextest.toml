@@ -25,3 +25,8 @@ test(=daemon::a_delete_under_way_is_not_given_the_mark_back)
 | test(=daemon::the_watcher_does_not_walk_a_linked_folder)
 '''
 threads-required = "num-test-threads"
+
+# The check of the daemon's loop at 80,000 notes, run by hand, takes minutes to make its notes.
+[[profile.default.overrides]]
+filter = 'test(=loop_work::no_turn_of_the_loop_grows_at_full_size)'
+slow-timeout = { period = "60s", terminate-after = 20 }
