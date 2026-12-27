@@ -5,14 +5,12 @@ use std::path::Path;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use rustix::net::{
-    AddressFamily, SocketAddrUnix, SocketFlags, SocketType, bind, listen, socket_with,
-};
 use x11rb::connection::Connection as _;
 use x11rb::protocol::xproto::{AtomEnum, GetPropertyReply, MAPPING_NOTIFY_EVENT, Setup};
 use x11rb::rust_connection::{DefaultStream, RustConnection};
 
-use super::{Atoms, Server, Timed, X11, app_id, old_name, open, resolve};
+use super::{Atoms, Server, Timed, X11, app_id, old_name, resolve};
+use crate::fs::{Privacy, create_new};
 use crate::screen::linux::Backend;
 use crate::screen::{AppKind, Os, app_kind};
 
@@ -34,7 +32,8 @@ fn a_slow_host_lookup_ends_by_the_deadline() {
 /// A `/proc` folder of one process, whose cgroup is `cgroup`.
 fn process(cgroup: &str) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("cgroup"), cgroup).unwrap();
+    let file = Path::new("cgroup");
+    create_new(dir.path(), file, cgroup.as_bytes(), Privacy::Normal).unwrap();
     dir
 }
 
@@ -162,32 +161,6 @@ fn an_old_title_is_read_by_its_type() {
     assert_eq!(name(AtomEnum::STRING.into(), b"caf\xe9"), cafe);
     // Compound text is not decoded.
     assert_eq!(name(301, b"caf\xe9"), None);
-}
-
-/// A server that has stopped accepting fills its socket's queue; a connect that waited for
-/// room in it would hang the sample until the server resumed.
-#[test]
-fn a_full_socket_queue_is_not_waited_on() {
-    // A display name reaches no socket outside this folder.
-    let folder = Path::new("/tmp/.X11-unix");
-    std::fs::create_dir_all(folder).unwrap();
-    let (family, kind) = (AddressFamily::UNIX, SocketType::STREAM);
-    let server = socket_with(family, kind, SocketFlags::CLOEXEC, None).unwrap();
-    let (number, path) = (200..400)
-        .find_map(|n| {
-            let path = folder.join(format!("X{n}"));
-            bind(&server, &SocketAddrUnix::new(&path).unwrap()).ok()?;
-            Some((n, path))
-        })
-        .unwrap();
-    listen(&server, 0).unwrap();
-    // Linux queues one connect past a backlog of none.
-    let _queued = UnixStream::connect(&path).unwrap();
-    // A connect that waits never returns, and the runner ends the test.
-    let deadline = Instant::now() + Duration::from_secs(1);
-    let connected = open(&format!("unix/:{number}"), deadline).is_some();
-    std::fs::remove_file(&path).unwrap();
-    assert!(!connected);
 }
 
 /// The server sends `MappingNotify` to every client, and x11rb keeps each event until it is

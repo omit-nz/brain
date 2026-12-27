@@ -4,10 +4,10 @@
 
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::{Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
-use std::os::unix::net::UnixListener;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -16,6 +16,9 @@ use std::time::Instant;
 
 use brain_platform::screen::linux::{Backend, LinuxProbe, TIMEOUT, Unavailable, X11};
 use brain_platform::screen::{Frontmost, Probe};
+use rustix::net::{
+    AddressFamily, SocketAddrUnix, SocketFlags, SocketType, bind, listen, socket_with,
+};
 use x11rb::connection::Connection as _;
 use x11rb::protocol::Event;
 use x11rb::protocol::sync::{ConnectionExt as _, CreateAlarmAux, Int64, TESTTYPE, VALUETYPE};
@@ -47,6 +50,31 @@ fn an_unreachable_x11_display_keeps_capture_off() {
         LinuxProbe::open_with(env(&x11)).err(),
         Some(Unavailable::NoDisplay)
     );
+}
+
+/// A server that has stopped accepting fills its socket's queue; a connect that waited for
+/// room in it would hang the sample until the server resumed.
+#[test]
+fn a_full_socket_queue_is_not_waited_on() {
+    // A display name reaches no socket outside this folder.
+    let folder = Path::new("/tmp/.X11-unix");
+    fs::create_dir_all(folder).unwrap();
+    let (family, kind) = (AddressFamily::UNIX, SocketType::STREAM);
+    let server = socket_with(family, kind, SocketFlags::CLOEXEC, None).unwrap();
+    let (number, path) = (200..400)
+        .find_map(|n| {
+            let path = folder.join(format!("X{n}"));
+            bind(&server, &SocketAddrUnix::new(&path).unwrap()).ok()?;
+            Some((n, path))
+        })
+        .unwrap();
+    listen(&server, 0).unwrap();
+    // Linux queues one connect past a backlog of none.
+    let _queued = UnixStream::connect(&path).unwrap();
+    // A connect that waits never returns, and the runner ends the test.
+    let connected = X11::connect(OsStr::new(&format!("unix/:{number}"))).is_some();
+    fs::remove_file(&path).unwrap();
+    assert!(!connected);
 }
 
 /// A display of the test's own on TCP, nothing on it yet.
