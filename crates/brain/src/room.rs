@@ -1332,7 +1332,7 @@ mod tests {
             let v = Vault::open(&root).unwrap();
             tx.send(authors(&v, &d, "two", keep_all).0).unwrap();
         });
-        let got = rx.recv_timeout(std::time::Duration::from_secs(2));
+        let got = rx.recv();
         release.send(()).unwrap();
         one.join().unwrap();
         assert_eq!(got.expect("reader two waited on reader one"), ["a"]);

@@ -184,12 +184,28 @@ fn an_answer_another_instance_could_give_is_none() {
 #[test]
 fn a_hung_applescript_is_killed_and_gates() {
     let dir = tempfile::tempdir().unwrap();
-    let pid_file = dir.path().join("child");
+    let [never, gone] = ["never", "gone"].map(|name| {
+        let at = dir.path().join(name);
+        let made = std::process::Command::new("mkfifo").arg(&at).status();
+        assert!(made.unwrap().success());
+        at
+    });
+    // Nothing is written to it, so what reads it hangs.
+    let _open = fs::File::options().read(true).write(true).open(&never);
+    // Its end comes once every process holding its other end is gone.
+    let ended = std::thread::spawn({
+        let gone = gone.clone();
+        move || std::io::Read::read_to_end(&mut fs::File::open(gone).unwrap(), &mut Vec::new())
+    });
     // A stub that never answers, with a child of its own that must die with it.
     let script = stub(
         dir.path(),
         "osascript",
-        &format!("sleep 60 &\necho $! > '{}'\nwait", pid_file.display()),
+        &format!(
+            "exec 3>'{}'\ncat '{}' &\nwait",
+            gone.display(),
+            never.display()
+        ),
     );
     let chrome = app("com.google.Chrome");
     let mac = FakeMac {
@@ -203,20 +219,8 @@ fn a_hung_applescript_is_killed_and_gates() {
     assert!(took >= Duration::from_secs(2), "{took:?}");
     assert!(took < Duration::from_secs(5), "{took:?}");
 
-    let child = fs::read_to_string(&pid_file).unwrap();
-    let alive = || {
-        std::process::Command::new("kill")
-            .args(["-0", child.trim()])
-            .stderr(std::process::Stdio::null())
-            .status()
-            .unwrap()
-            .success()
-    };
-    let until = Instant::now() + Duration::from_secs(2);
-    while alive() && Instant::now() < until {
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    assert!(!alive(), "the stub's child outlived it");
+    // The stub and its child both die, or this never returns.
+    ended.join().unwrap().unwrap();
 }
 
 #[test]

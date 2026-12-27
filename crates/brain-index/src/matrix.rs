@@ -117,6 +117,9 @@ pub(crate) struct Matrix {
     builds: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
     pause: Mutex<Option<Pause>>,
+    /// The threads of the builds, for a test to wait for.
+    #[cfg(test)]
+    builders: Mutex<Vec<thread::JoinHandle<()>>>,
 }
 
 /// A catch-up about to score says so, then waits for the test to have looked at the lock.
@@ -135,6 +138,8 @@ impl Matrix {
             builds: Default::default(),
             #[cfg(test)]
             pause: Mutex::default(),
+            #[cfg(test)]
+            builders: Mutex::default(),
         }
     }
 
@@ -251,8 +256,12 @@ impl Matrix {
                 }
                 matrix.building.store(false, Ordering::SeqCst);
             });
-        if built.is_err() {
-            self.building.store(false, Ordering::SeqCst);
+        match built {
+            Ok(_builder) => {
+                #[cfg(test)]
+                self.builders.lock().unwrap().push(_builder);
+            }
+            Err(_) => self.building.store(false, Ordering::SeqCst),
         }
     }
 }
@@ -294,8 +303,9 @@ mod tests {
     }
 
     fn settle(matrix: &Matrix) {
-        while matrix.building.load(Ordering::SeqCst) {
-            thread::sleep(Duration::from_millis(2));
+        let builders = std::mem::take(&mut *matrix.builders.lock().unwrap());
+        for builder in builders {
+            builder.join().unwrap();
         }
     }
 
