@@ -6,24 +6,22 @@ use regex::Regex;
 use crate::fold::fold_str;
 use crate::{SEPARATOR, SEPARATORS};
 
-/// The signs a list's points are drawn with.
-const BULLETS: &str = r"*+\-\x{2022}\x{2023}\x{2043}\x{2219}\x{22c5}\x{25a0}\x{25a1}\x{25aa}\x{25ab}\x{25b8}\x{25ba}\x{25cb}\x{25cf}\x{25e6}\x{b7}\x{2013}\x{2014}\x{2212}";
+/// The signs a list's points are drawn with: the bullets and dashes, any other symbol, a sign of a
+/// font's own, an arrow and a guillemet. Not every sign, since a name may start with one, such as
+/// `& Sons`.
+const POINTS: &str = r"*+\-\x{2022}\x{2023}\x{2043}\x{2219}\x{22c5}\x{b7}\x{2013}\x{2014}\x{2212}\p{So}\p{Co}\x{bb}\x{203a}\x{2190}-\x{21ff}";
 
-/// What rules are drawn with, beyond the joining signs and the bullets.
+/// What rules are drawn with, beyond the joining signs and the points.
 const DRAWN: &str = r"=~#|<>`\x{2500}-\x{259f}";
 
-/// A line of joining signs, rules and bullets alone.
+/// A line of joining signs, rules and points alone.
 static RULE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(&format!("^[{SEPARATOR}{DRAWN}{BULLETS}]*$")).expect("a fixed pattern")
+    Regex::new(&format!("^[{SEPARATOR}{DRAWN}{POINTS}]*$")).expect("a fixed pattern")
 });
 
-/// The points at the start of a line, each with a space after it: the bullet signs, any other
-/// symbol, a sign of a font's own, an arrow and a guillemet. Not every sign, since a name may start
-/// with one, such as `& Sons`.
-static BULLET: LazyLock<Regex> = LazyLock::new(|| {
-    let points = format!(r"{BULLETS}\p{{So}}\p{{Co}}\x{{bb}}\x{{203a}}\x{{2190}}-\x{{21ff}}");
-    Regex::new(&format!(r"^\s*(?:[{points}]\s+)+")).expect("a fixed pattern")
-});
+/// The points at the start of a line, each with a space after it.
+static BULLET: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(&format!(r"^\s*(?:[{POINTS}]\s+)+")).expect("a fixed pattern"));
 
 static LETTER_OR_DIGIT: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"[\p{L}\p{N}]").expect("a fixed pattern"));
@@ -198,6 +196,13 @@ mod tests {
             Edge::Word,
             &["q", "j", "v"],
             &[],
+        );
+        // A line of points alone is a divider, not a name.
+        assert_in(
+            "\u{25c6} \u{25c6} \u{25c6}\nZorb",
+            Edge::Inside,
+            &["zorb"],
+            &["\u{25c6}", "\u{25c6} \u{25c6} \u{25c6}"],
         );
         assert_in(
             "\u{25c6} Zorblat\n\u{27a4} Quillon\n\u{2713} Globex\n\u{bb} Initech\n\u{2192} Umbrel\n\

@@ -222,9 +222,21 @@ fn an_extra_line_from_git_does_not_hide_that_a_repo_lacks_the_rev() {
 }
 
 #[test]
+fn a_rev_that_is_not_a_full_commit_id_is_usage() {
+    let h = home();
+    let listed = h.home.path().join("repo");
+    fs::create_dir_all(&listed).unwrap();
+    repo(&listed, "Zorblat\n");
+    toml(&h, &from_git(&listed, "main"));
+    let ran = run(h.command(), &["check", "--ref", "main"], "a job");
+    answers(&ran, 2, "");
+    assert!(ran.err.contains("git rev-parse"), "{}", ran.err);
+}
+
+#[test]
 fn rev_with_no_git_source_is_usage() {
     let h = home();
-    answers(&check(&h, &["--ref", "main"], "a job"), 2, "");
+    answers(&check(&h, &["--ref", &"0".repeat(40)], "a job"), 2, "");
 }
 
 /// git with nothing a hook hands down, or the tests fail inside one. What it printed.

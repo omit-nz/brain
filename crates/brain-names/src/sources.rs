@@ -142,12 +142,8 @@ pub fn load(wanted: &Wanted) -> anyhow::Result<Vec<Source>> {
     if wanted.rev.is_some() && !has_git {
         return Err(NoGitSource.into());
     }
-    if wanted.rev.is_some_and(differs_by_checkout) {
-        bail!(
-            "--ref takes a commit id, or a branch, tag or remote's branch, not `@{{u}}`. In your \
-             own checkout `git rev-parse HEAD` prints the id: HEAD and names like it differ from \
-             one checkout to another"
-        );
+    if wanted.rev.is_some_and(|rev| !full_id(rev)) {
+        bail!("--ref takes a full commit id: --ref \"$(git rev-parse <branch>)\"");
     }
     let mut had_rev = false;
     let mut sources: Vec<Source> = Vec::new();
@@ -178,15 +174,10 @@ pub fn load(wanted: &Wanted) -> anyhow::Result<Vec<Source>> {
     Ok(sources)
 }
 
-/// Whether `rev` starts from a ref each worktree has its own of. A source is read in the folder
-/// `names.toml` gives, so such a rev is not the caller's.
-fn differs_by_checkout(rev: &str) -> bool {
-    let base = rev.split(['^', '~', ':']).next().unwrap_or_default();
-    let base = base.split("@{").next().unwrap_or_default();
-    matches!(
-        base,
-        "" | "@" | "HEAD" | "FETCH_HEAD" | "ORIG_HEAD" | "MERGE_HEAD"
-    )
+/// Whether `rev` is a whole commit id. A source is read in the folder `names.toml` gives, so any
+/// other word could name something else there than where the caller stands.
+pub fn full_id(rev: &str) -> bool {
+    matches!(rev.len(), 40 | 64) && rev.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 fn add(names: &mut Names, bytes: Vec<u8>) -> Result<(), &'static str> {
@@ -270,16 +261,18 @@ fn of_git(
         NoCommit::Ambiguous => AMBIGUOUS,
         NoCommit::Failed => GIT_FAILED,
     })?];
-    match also.map(|also| git::callers_commit(repo, also)) {
-        Some(Ok(also)) => {
+    match also.map(|id| (id, git::commit(repo, id))) {
+        // git takes the id of a tag, or of a ref by that name, to another commit.
+        Some((id, Ok(also))) if !also.eq_ignore_ascii_case(id) => return Err(GIT_FAILED),
+        Some((_, Ok(also))) => {
             *had_also = true;
             if !commits.contains(&also) {
                 commits.push(also);
             }
         }
-        Some(Err(NoCommit::Ambiguous)) => return Err(AMBIGUOUS),
-        Some(Err(NoCommit::Failed)) => return Err(GIT_FAILED),
-        Some(Err(NoCommit::Missing)) | None => {}
+        Some((_, Err(NoCommit::Ambiguous))) => return Err(AMBIGUOUS),
+        Some((_, Err(NoCommit::Failed))) => return Err(GIT_FAILED),
+        Some((_, Err(NoCommit::Missing))) | None => {}
     }
     let mut names = Names::empty();
     for commit in commits {
