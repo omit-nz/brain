@@ -47,7 +47,12 @@ fn cargo(dir: &Path, args: &[&str]) -> std::process::Output {
     // target folder, the compiler and the lines the tests read, whatever the shell asks for.
     for (name, _) in std::env::vars_os() {
         let text = name.to_string_lossy();
-        let set = ["CARGO_PROFILE_", "CARGO_BUILD_", "CARGO_TERM_"];
+        let set = [
+            "CARGO_PROFILE_",
+            "CARGO_BUILD_",
+            "CARGO_TERM_",
+            "CARGO_TARGET_",
+        ];
         if text == "CARGO_INCREMENTAL" || set.iter().any(|s| text.starts_with(s)) {
             command.env_remove(&name);
         }
@@ -55,7 +60,9 @@ fn cargo(dir: &Path, args: &[&str]) -> std::process::Output {
     command
         .env_remove("RUSTC_WRAPPER")
         .env_remove("RUSTC_WORKSPACE_WRAPPER")
-        .env_remove("CARGO_TARGET_DIR");
+        .env_remove("RUSTC")
+        .env_remove("RUSTFLAGS")
+        .env_remove("CARGO_ENCODED_RUSTFLAGS");
     // A scratch workspace gets no cargo home of the person's: a profile set there beats the manifest.
     if dir != root() {
         command.env("CARGO_HOME", dir.join("cargo-home"));
@@ -318,6 +325,9 @@ fn a_switch_of_selection_compiles_nothing_and_a_change_is_seen() {
     for selection in [one, all] {
         compiled(dir, selection);
         assert_eq!(said(dir), "first");
+        // Asked again with no switch between, nothing is built, on Windows too.
+        let twice = compiled(dir, selection);
+        assert_eq!(twice, Vec::<String>::new(), "{selection:?} again");
     }
     // `all` was built last, so this is a switch each way.
     // MSVC cargo gives a program's files no hash in their names, so each selection overwrites the
@@ -395,6 +405,12 @@ fn the_shells_own_cargo_settings_reach_no_test_build() {
         .env("RUSTC_WRAPPER", &missing)
         .env("RUSTC_WORKSPACE_WRAPPER", &missing)
         .env("CARGO_TARGET_DIR", &missing)
+        .env("RUSTC", &missing)
+        .env("RUSTFLAGS", "--no-such-flag")
+        .env("CARGO_ENCODED_RUSTFLAGS", "--no-such-flag")
+        .env("CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER", &missing)
+        .env("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER", &missing)
+        .env("CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER", &missing)
         .env("CARGO_BUILD_TARGET", "no-such-target")
         .env("CARGO_INCREMENTAL", "1")
         .env("CARGO_PROFILE_DEV_OPT_LEVEL", "no-such-level")
@@ -453,8 +469,7 @@ fn the_dev_profile_is_set_in_one_place() {
     // The level alone: a debug assertion or an overflow check turned off would test less.
     assert_eq!(sha2.and_then(|s| s.as_table()), Some(&fast));
     let ci = fs::read_to_string(root().join(".github/workflows/ci.yml")).unwrap();
-    assert!(
-        !ci.contains("CARGO_PROFILE_"),
-        "ci.yml sets the profile again"
-    );
+    for set in ["CARGO_PROFILE_", "CARGO_INCREMENTAL"] {
+        assert!(!ci.contains(set), "ci.yml sets the profile again: {set}");
+    }
 }

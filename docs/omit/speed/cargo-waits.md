@@ -7,7 +7,7 @@ The Linux build times are from 2026-12-25, on the branch before it took in main 
 ## Result
 
 - **Naming one crate no longer compiles OpenSSL again.** The test build of `-p brain-index` after a workspace build went from 97 s to 30 s.
-- **Going back to `--workspace` compiles nothing.** After `-p brain` it took 15 s and now takes 0.2 s. A crate named for the first time still compiles what only it needs; once each has been built, a switch compiles nothing, with two exceptions. `brain-usage`, a `cdylib` nothing links, is built again on a switch to or from `-p brain-usage`. On Windows a switch also still builds `brain.exe`, not the crates under it.
+- **Going back to `--workspace` compiles almost nothing.** After `-p brain` it took 15 s and now takes 0.2 s. A crate named for the first time still compiles what only it needs. Once each has been built, two things are still built on a switch. `brain-usage`, a `cdylib` no other crate links, is built on a switch between `-p brain-usage` and `--workspace`. On Windows MSVC, a switch between `-p brain` and `--workspace` also builds `brain.exe`, and with it most of the `brain` crate, since most of its code hangs under `main.rs`. The Windows part was seen on the small test workspace and is not measured on the real one.
 - **`target/` is smaller.** After the same five builds it held 6.2 GB, where main's held 10.8 GB.
 - **A cold build is not shown to be faster.** It took 156 s against 177 s, but from one run each, main first.
 
@@ -16,7 +16,7 @@ No hook, guard or lint was removed or narrowed, and no test that main has. The c
 ## What was slow, and the fix
 
 1. **`-p <crate>` compiled OpenSSL and SQLCipher a second time.** The feature `parallel` of `cc`, which builds the C, was on only when the whole workspace was built, so for eight crates cargo saw a different OpenSSL. It is now on whichever crate is named. The feature `limits` of `rusqlite` split the same way. It changes no C: it had `rusqlite` and the crates above it compiled again, and it too is now on everywhere. So is `backup`, which main's relay tests asked for alone and which split `rusqlite` again when main was merged in.
-2. **`-p brain` and `--workspace` undid each other.** `brain-relay` was a `cdylib`, and cargo gives such a crate's files no hash in their names, so the two builds overwrote each other's copy. Every switch compiled `brain-relay` and `brain` again. It is now a plain library. The Worker shell that needs a `cdylib` was an empty file. It is deleted, with the `worker` dependency, and goes in a crate of its own when it is written.
+2. **`-p brain` and `--workspace` undid each other.** `brain-relay` was a `cdylib`, and cargo gives such a crate's files no hash in their names, so the two builds overwrote each other's copy. Every switch compiled `brain-relay` and `brain` again. It is now a plain library. On Windows MSVC `brain.exe` is still built on a switch, as above. The Worker shell that needs a `cdylib` was an empty file. It is deleted, with the `worker` dependency, and goes in a crate of its own when it is written.
 3. **A build typed by hand carried full debug info.** CI already kept line tables alone. That setting is now in the dev profile, so both build the same thing. Panics still name their line.
 4. **SHA-2 ran unoptimised.** It was about a tenth of the suite's processor time. That one crate is now optimised, with its debug assertions and overflow checks still on.
 
