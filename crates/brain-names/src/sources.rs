@@ -28,7 +28,7 @@ const LINK: &str = "meets a link, a submodule or something that is not a plain f
 const RELATIVE: &str = "is not a full path";
 const NO_COMMIT: &str = "has a ref that names no commit of a repo there";
 const GIT_FAILED: &str = "cannot be read by git";
-const AMBIGUOUS: &str = "has a ref that more than one branch or tag goes by";
+const AMBIGUOUS: &str = "has a ref or short id that more than one thing goes by";
 const STAND_IN: &str = "has a file that is a Git LFS pointer or encrypted, not the list";
 /// How a stored form that stands in for a file begins: a Git LFS pointer, then the encrypted
 /// forms of transcrypt (`Salted__` in base64), Ansible Vault, age and PGP. git-crypt's holds a NUL.
@@ -174,6 +174,12 @@ pub fn load(wanted: &Wanted) -> anyhow::Result<Vec<Source>> {
     if wanted.rev.is_some() && !has_git {
         return Err(NoGitSource.into());
     }
+    if wanted.rev.is_some_and(differs_by_checkout) {
+        bail!(
+            "--ref takes a branch name, or the id `git rev-parse HEAD` prints in your own \
+             checkout: HEAD and names like it differ from one checkout to another"
+        );
+    }
     let mut had_rev = false;
     let mut sources: Vec<Source> = Vec::new();
     for source in &configured {
@@ -205,6 +211,17 @@ pub fn load(wanted: &Wanted) -> anyhow::Result<Vec<Source>> {
         bail!("no git source has the rev --ref names");
     }
     Ok(sources)
+}
+
+/// Whether `rev` starts from a ref each worktree has its own of. A source is read in the folder
+/// `names.toml` gives, so such a rev is not the caller's.
+fn differs_by_checkout(rev: &str) -> bool {
+    let base = rev.split(['^', '~', ':']).next().unwrap_or_default();
+    let base = base.split("@{").next().unwrap_or_default();
+    matches!(
+        base,
+        "" | "@" | "HEAD" | "FETCH_HEAD" | "ORIG_HEAD" | "MERGE_HEAD"
+    )
 }
 
 fn add(names: &mut Names, bytes: Vec<u8>) -> Result<(), &'static str> {
@@ -286,13 +303,17 @@ fn of_git(
     let mut commits = vec![git::commit(repo, rev).map_err(|why| match why {
         NoCommit::Missing => NO_COMMIT,
         NoCommit::Ambiguous => AMBIGUOUS,
+        NoCommit::Failed => GIT_FAILED,
     })?];
-    match also.map(|also| git::commit(repo, also)) {
+    match also.map(|also| git::callers_commit(repo, also)) {
         Some(Ok(also)) => {
             *had_also = true;
-            commits.push(also);
+            if !commits.contains(&also) {
+                commits.push(also);
+            }
         }
         Some(Err(NoCommit::Ambiguous)) => return Err(AMBIGUOUS),
+        Some(Err(NoCommit::Failed)) => return Err(GIT_FAILED),
         Some(Err(NoCommit::Missing)) | None => {}
     }
     let mut names = Names::empty();

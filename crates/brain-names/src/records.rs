@@ -2,7 +2,7 @@
 //! the records is the caller's, since this crate sits below the one that keeps them.
 
 use crate::fold::fold_compatible_keeping_accents;
-use crate::list::parts;
+use crate::list::{parts, unbulleted};
 
 /// What one client record holds, each value as it is stored.
 #[derive(Debug, Clone, Default)]
@@ -181,7 +181,7 @@ pub(crate) fn entries(records: &[Record]) -> Vec<String> {
 /// Two entries are the same name when these are equal: the parts of the entry with case,
 /// composition and compatibility form folded, and accents kept.
 pub(crate) fn key(entry: &str) -> Vec<String> {
-    parts(&fold_compatible_keeping_accents(entry))
+    parts(&unbulleted(&fold_compatible_keeping_accents(entry)))
         .into_iter()
         .map(String::from)
         .collect()
@@ -336,6 +336,9 @@ mod tests {
     #[test]
     fn one_name_is_equal_in_any_case_and_form_and_not_without_its_accent() {
         assert_eq!(key("Zorb Holdings"), key("zorb-HOLDINGS"));
+        // A list's point is no part of a name, so an allow line names a bulleted entry.
+        assert_eq!(key("* Zorb"), key("Zorb"));
+        assert_eq!(key("- X"), key("X"));
         assert_eq!(key("Zo\u{eb}"), key("zoe\u{308}"));
         assert_eq!(key("\u{ff3a}orb"), key("zorb"));
         assert_ne!(key("Zo\u{eb}"), key("Zoe"));

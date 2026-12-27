@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
@@ -6,12 +7,19 @@ use regex::Regex;
 use crate::fold::fold_str;
 use crate::{SEPARATOR, SEPARATORS};
 
-/// What rules and bullets are drawn with, beyond the joining signs.
-const DRAWN: &str = r"=*~#|<>`\x{2500}-\x{259f}\x{2022}\x{2023}\x{2043}\x{25e6}\x{b7}";
+/// The signs a list's points are drawn with.
+const BULLETS: &str = r"*+\-\x{2022}\x{2023}\x{2043}\x{2219}\x{22c5}\x{25a0}\x{25a1}\x{25aa}\x{25ab}\x{25b8}\x{25ba}\x{25cb}\x{25cf}\x{25e6}\x{b7}";
+
+/// What rules are drawn with, beyond the joining signs and the bullets.
+const DRAWN: &str = r"=~#|<>`\x{2500}-\x{259f}";
 
 /// A line of joining signs, rules and bullets alone.
-static RULE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(&format!("^[{SEPARATOR}{DRAWN}]*$")).expect("a fixed pattern"));
+static RULE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!("^[{SEPARATOR}{DRAWN}{BULLETS}]*$")).expect("a fixed pattern")
+});
+
+static BULLET: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(&format!(r"^\s*[{BULLETS}]\s+")).expect("a fixed pattern"));
 
 static LETTER_OR_DIGIT: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"[\p{L}\p{N}]").expect("a fixed pattern"));
@@ -20,6 +28,11 @@ static LETTER_OR_DIGIT: LazyLock<Regex> =
 pub(crate) const BREAKS: [char; 7] = [
     '\n', '\r', '\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}',
 ];
+
+/// A folded entry without its list's point: the sign is no part of the name.
+pub(crate) fn unbulleted(folded: &str) -> Cow<'_, str> {
+    BULLET.replace(folded, "")
+}
 
 /// Why a list cannot be used.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,7 +97,9 @@ impl Names {
 
     /// Adds one entry, a `#` at its start and all, and whether it is one.
     pub(crate) fn add_entry(&mut self, entry: &str) -> bool {
+        // Cut once folded, so a full width sign or one behind an unseen character is cut too.
         let folded = fold_str(entry);
+        let folded = unbulleted(&folded);
         if RULE.is_match(&folded) {
             return false;
         }
@@ -171,6 +186,23 @@ mod tests {
         );
         assert_in("a\rZorb", Edge::Word, &["a", "zorb"], &[]);
         assert_in("a\r\nZorb", Edge::Word, &["a", "zorb"], &[]);
+    }
+
+    #[test]
+    fn a_bullet_before_a_name_is_no_part_of_it() {
+        assert_in(
+            "* Zorblat\n  \u{2022} Quillon\n\u{b7}\tGlobex",
+            Edge::Word,
+            &["zorblat", "quillon", "globex"],
+            &[],
+        );
+        assert_in(
+            "\u{25cf} Zorblat\n\u{25aa} Quillon\n\u{200b}\u{2022} Globex\n\u{ff0a} Initech",
+            Edge::Word,
+            &["zorblat", "quillon", "globex", "initech"],
+            &[],
+        );
+        assert_in("- X\n+ A+", Edge::Word, &["x", "a+"], &[]);
     }
 
     #[test]

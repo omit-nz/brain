@@ -268,6 +268,16 @@ fn a_names_toml_that_cannot_be_used_holds_guarded_rooms_only() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn a_dangling_names_toml_is_a_file_that_cannot_be_used() {
+    let (h, _) = both("Zorblat Widgets\n");
+    let config = h.home.path().join("config/names.toml");
+    fs::remove_file(&config).unwrap();
+    std::os::unix::fs::symlink(h.home.path().join("gone.toml"), &config).unwrap();
+    refused(&h, "bot-inbox", &["a job"]);
+}
+
 /// `reader` reads `room`, so an ask for it posted elsewhere is copied there.
 fn reads(h: &Home, room: &str, reader: &str) {
     let (ok, said) = post(h, room, &["up", "--as", reader]);
@@ -428,7 +438,7 @@ fn status_says_a_pattern_that_matches_no_folder() {
 #[test]
 fn a_guard_file_missing_a_key_is_not_blamed_on_a_line() {
     let h = home();
-    guard_file(&h, "guarded = ['bot-inbox']\n");
+    guard_file(&h, "names_lists = ['x']\n");
     let said = refused(&h, "squads", &["a job"]);
     assert!(said.contains("guarded and names_lists"), "{said}");
     assert!(!said.contains("line "), "{said}");
