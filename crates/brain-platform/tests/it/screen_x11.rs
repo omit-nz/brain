@@ -115,10 +115,29 @@ fn connect_reply(opcode: u8, sequence: u16, atom: u32) -> Vec<u8> {
     }
 }
 
-/// Writes `reply`, 32 bytes at least and whole 4-byte units, as a reply is.
-fn send(s: &mut TcpStream, mut reply: Vec<u8>) {
+/// `reply`, 32 bytes at least and whole 4-byte units, as a reply is.
+fn padded(mut reply: Vec<u8>) -> Vec<u8> {
     reply.resize(pad(reply.len()).max(32), 0);
-    s.write_all(&reply).unwrap();
+    reply
+}
+
+/// Writes `reply`, padded as a reply is.
+fn send(s: &mut TcpStream, reply: Vec<u8>) {
+    s.write_all(&padded(reply)).unwrap();
+}
+
+/// The reply to the property asked as request `sequence`.
+fn property(sequence: u16, format: u8, type_: u32, value: Vec<u8>) -> Vec<u8> {
+    GetPropertyReply {
+        format,
+        sequence,
+        length: u32::try_from(value.len().div_ceil(4)).unwrap(),
+        type_,
+        bytes_after: 0,
+        value_len: u32::try_from(value.len() / usize::from(format / 8)).unwrap(),
+        value,
+    }
+    .serialize()
 }
 
 /// A server of the test's own on a TCP display, which answers the probe's connect and its
@@ -132,21 +151,12 @@ fn stalls_at_the_title() -> (String, thread::JoinHandle<()>) {
         let (window, mut properties) = (0x0020_0001_u32, 0);
         for sequence in 1_u16.. {
             let opcode = request(&mut s);
-            let property = |format: u8, type_: u32, value: Vec<u8>| GetPropertyReply {
-                format,
-                sequence,
-                length: u32::try_from(value.len().div_ceil(4)).unwrap(),
-                type_,
-                bytes_after: 0,
-                value_len: u32::try_from(value.len() / usize::from(format / 8)).unwrap(),
-                value,
-            };
             let reply = if opcode == 20 {
                 properties += 1;
                 match properties {
-                    1 => property(32, 33, window.to_ne_bytes().to_vec()),
-                    2 => property(32, 6, pid().to_ne_bytes().to_vec()),
-                    3 => property(8, 31, b"notes\0Notes\0".to_vec()),
+                    1 => property(sequence, 32, 33, window.to_ne_bytes().to_vec()),
+                    2 => property(sequence, 32, 6, pid().to_ne_bytes().to_vec()),
+                    3 => property(sequence, 8, 31, b"notes\0Notes\0".to_vec()),
                     // The title and the old title are both asked; neither is answered, and
                     // the connection is held until the probe lets it go.
                     4 => continue,
@@ -155,12 +165,73 @@ fn stalls_at_the_title() -> (String, thread::JoinHandle<()>) {
                         break;
                     }
                 }
-                .serialize()
             } else {
                 connect_reply(opcode, sequence, 300 + u32::from(sequence))
             };
             send(&mut s, reply);
         }
+    });
+    (display, serve)
+}
+
+/// The major opcode the test's server gives X-Resource.
+const X_RESOURCE: u8 = 150;
+
+/// A server of the test's own on a TCP display that answers the probe's connect and one read of
+/// the window in front, whose window says it is this process's. With `x_resource` the server has
+/// that extension, and knows no pid for the window's client.
+fn answers_one_window(x_resource: bool) -> (String, thread::JoinHandle<()>) {
+    let (listener, display) = tcp_display();
+    let serve = thread::spawn(move || {
+        let (mut s, _) = listener.accept().unwrap();
+        handshake(&mut s);
+        for sequence in 1..=6 {
+            let opcode = request(&mut s);
+            // The connect asks for X-Resource last.
+            let reply = if sequence == 6 && x_resource {
+                QueryExtensionReply {
+                    sequence,
+                    present: true,
+                    major_opcode: X_RESOURCE,
+                    ..Default::default()
+                }
+                .serialize()
+                .to_vec()
+            } else {
+                connect_reply(opcode, sequence, 300 + u32::from(sequence))
+            };
+            send(&mut s, reply);
+        }
+        // The active window is asked alone, then everything about it at once.
+        assert_eq!(request(&mut s), 20);
+        let window = 0x0020_0001_u32.to_ne_bytes().to_vec();
+        send(&mut s, property(7, 32, 33, window));
+        let mut told = [
+            (32, 6, pid().to_ne_bytes().to_vec()),
+            (8, 31, b"notes\0Notes\0".to_vec()),
+            (8, 0, Vec::new()),
+            (8, 0, Vec::new()),
+        ]
+        .into_iter();
+        let mut replies = Vec::new();
+        for sequence in 8..12 + u16::from(x_resource) {
+            replies.extend(padded(match request(&mut s) {
+                20 => {
+                    let (format, type_, value) = told.next().unwrap();
+                    property(sequence, format, type_, value)
+                }
+                // X-Resource's reply with no ids.
+                X_RESOURCE => {
+                    let mut none = vec![1, 0];
+                    none.extend(sequence.to_ne_bytes());
+                    none
+                }
+                other => panic!("request {other}"),
+            }));
+        }
+        // One write, so the probe has every reply before it can let the connection go.
+        s.write_all(&replies).unwrap();
+        while s.read(&mut [0; 64]).is_ok_and(|n| n > 0) {}
     });
     (display, serve)
 }
@@ -175,8 +246,8 @@ fn goes_down() -> (String, Arc<AtomicUsize>) {
     thread::spawn(move || {
         let (mut s, _) = listener.accept().unwrap();
         handshake(&mut s);
-        // The connect asks four atoms, then for the screensaver extension.
-        for sequence in 1..=5 {
+        // The connect asks four atoms, then for the screensaver and X-Resource extensions.
+        for sequence in 1..=6 {
             let opcode = request(&mut s);
             send(
                 &mut s,
@@ -206,6 +277,29 @@ fn a_failed_x11_title_read_gates() {
     serve.join().unwrap();
 }
 
+/// With no X-Resource, the window's word for its process is all there is.
+#[test]
+fn an_x11_server_without_x_resource_takes_the_windows_pid() {
+    let (display, serve) = answers_one_window(false);
+    let mut x11 = X11::connect(OsStr::new(&display)).unwrap();
+    let front = x11.front().unwrap();
+    assert_eq!(front.app.pid, i32::try_from(pid()).unwrap());
+    assert_eq!(front.app.bundle_id, "Notes");
+    drop(x11);
+    serve.join().unwrap();
+}
+
+/// A client the server has no pid for, as one from another host: what its window says is no pid
+/// on this host.
+#[test]
+fn an_x11_client_with_no_pid_on_this_host_is_gated() {
+    let (display, serve) = answers_one_window(true);
+    let mut x11 = X11::connect(OsStr::new(&display)).unwrap();
+    assert_eq!(x11.front(), None);
+    drop(x11);
+    serve.join().unwrap();
+}
+
 /// What the probe's open reached, in order: `x11` for a connect to the display, `bus` for the
 /// session bus.
 type Reached = Arc<Mutex<Vec<&'static str>>>;
@@ -220,7 +314,7 @@ fn answers_connects(reached: &Reached) -> String {
             let mut s = s.unwrap();
             reached.lock().unwrap().push("x11");
             handshake(&mut s);
-            for sequence in 1..=5 {
+            for sequence in 1..=6 {
                 let opcode = request(&mut s);
                 send(
                     &mut s,
@@ -439,6 +533,12 @@ fn the_active_x11_window_is_read() {
     desk.unset(w, "_NET_WM_NAME");
     desk.set8(w, "WM_NAME", AtomEnum::STRING, b"caf\xe9 menu");
     assert_eq!(x11.front().unwrap().title.as_deref(), Some("café menu"));
+    // An old title set as UTF-8 is read as it was set.
+    desk.set8(w, "WM_NAME", utf8, "na\u{ef}ve menu".as_bytes());
+    assert_eq!(
+        x11.front().unwrap().title.as_deref(),
+        Some("na\u{ef}ve menu")
+    );
     desk.unset(w, "WM_NAME");
     assert_eq!(x11.front().unwrap().title, None);
 
@@ -448,10 +548,15 @@ fn the_active_x11_window_is_read() {
     desk.set8(w, "WM_CLASS", AtomEnum::STRING, b"Navigator\0firefox\0");
     assert_eq!(x11.front().unwrap().app.bundle_id, "firefox");
 
-    // A window with no process or no class can't be told apart, so nothing is in front.
+    // The process is the one the server says made the window, whatever the window says.
+    let own = i32::try_from(pid()).unwrap();
+    desk.set32(w, "_NET_WM_PID", AtomEnum::CARDINAL, 1);
+    assert_eq!(x11.front().unwrap().app.pid, own);
     desk.unset(w, "_NET_WM_PID");
-    assert_eq!(x11.front(), None);
+    assert_eq!(x11.front().unwrap().app.pid, own);
     desk.set32(w, "_NET_WM_PID", AtomEnum::CARDINAL, pid());
+
+    // A window with no class can't be told apart, so nothing is in front.
     desk.unset(w, "WM_CLASS");
     assert_eq!(x11.front(), None);
     desk.set8(w, "WM_CLASS", AtomEnum::STRING, b"notes\0Notes\0");

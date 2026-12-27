@@ -4,6 +4,7 @@
 //! answering gates the window.
 
 mod atspi;
+mod cgroup;
 mod logind;
 pub mod session;
 mod wayland;

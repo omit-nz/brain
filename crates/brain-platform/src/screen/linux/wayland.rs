@@ -9,7 +9,7 @@ use std::time::Instant;
 
 use zbus::blocking::Connection;
 
-use super::{Atspi, Backend, Front, Frontmost, Logind, Unavailable, WALK};
+use super::{Atspi, Backend, Front, Frontmost, Logind, Unavailable, WALK, cgroup};
 use crate::clock::{Clock, SystemClock};
 
 const MUTTER: &str = "org.gnome.Mutter.IdleMonitor";
@@ -69,34 +69,13 @@ impl Wayland {
         let dir = self.procs.join(pid.to_string());
         // A cgroup that cannot be read leaves the app unknown, so the window is gated: its
         // command name is no stand in for the desktop id the catalogue would gate it by.
-        let cgroup = fs::read_to_string(dir.join("cgroup")).ok()?;
-        if let Some(id) = cgroup.lines().find_map(desktop_id) {
+        if let Some(id) = cgroup::started_as(&dir).ok()? {
             return Some(id);
         }
         let name = fs::read_to_string(dir.join("comm")).ok()?;
         let name = name.trim_end_matches('\n');
         (!name.is_empty()).then(|| name.to_owned())
     }
-}
-
-/// The desktop id in one line of `/proc/<pid>/cgroup`, where a desktop that starts its apps
-/// the systemd way puts each in a unit of its own: `app-<launcher>-<id>-<random>.scope` or
-/// `app-<launcher>-<id>@<random>.service`, the launcher optional and a dash in the id
-/// written `\x2d`.
-fn desktop_id(line: &str) -> Option<String> {
-    let unit = line.rsplit('/').next()?.strip_prefix("app-")?;
-    let parts: Vec<&str> = if let Some(scope) = unit.strip_suffix(".scope") {
-        let mut parts: Vec<&str> = scope.split('-').collect();
-        // The random part a scope ends in.
-        parts.pop();
-        parts
-    } else {
-        let service = unit.strip_suffix(".service")?;
-        let service = service.split_once('@').map_or(service, |(id, _)| id);
-        service.split('-').collect()
-    };
-    let id = parts.last()?.replace("\\x2d", "-");
-    (!id.is_empty()).then_some(id)
 }
 
 impl Backend for Wayland {

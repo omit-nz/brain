@@ -97,8 +97,9 @@ impl AppKind {
 }
 
 /// One app and its ids: the macOS bundle id, the Windows executable or app user model id,
-/// and the Linux desktop id (without `.desktop`) or `WM_CLASS`. An id ending in `*` is a
-/// family: every id that starts with what comes before it.
+/// and the Linux desktop id (without `.desktop`) or `WM_CLASS`. An X11 window is named by its
+/// program, so a sensitive app listed by desktop id lists that name too. An id ending in `*` is
+/// a family: every id that starts with what comes before it.
 struct App {
     kind: AppKind,
     mac: &'static [&'static str],
@@ -142,7 +143,7 @@ const APPS: &[App] = &[
     app(BROWSER,
         &["com.apple.Safari", "com.apple.Safari.WebApp.*", "com.apple.SafariTechnologyPreview",
           "com.kagi.kagimacOS", "com.kagi.kagimacOS.RC", "com.duckduckgo.macos.browser"],
-        &[], &["org.gnome.Epiphany"]),
+        &[], &["org.gnome.Epiphany", "epiphany"]),
     app(BROWSER,
         &["org.mozilla.firefox", "org.mozilla.firefoxdeveloperedition", "org.mozilla.nightly",
           "org.torproject.torbrowser", "org.torproject.torbrowseralpha"],
@@ -193,7 +194,9 @@ const APPS: &[App] = &[
     app(PersonalChat, &["com.viber.osx"], &["Viber.exe"], &["viber", "com.viber.Viber"]),
 
     app(Mail, &["com.apple.mail", "com.readdle.smartemail-Mac", "com.mimestream.Mimestream"],
-        &["HxOutlook.exe"], &["org.gnome.Geary", "org.gnome.Evolution", "org.kde.kmail2"]),
+        &["HxOutlook.exe"],
+        &["org.gnome.Geary", "geary", "org.gnome.Evolution", "evolution", "org.kde.kmail2",
+          "kmail2"]),
     app(Mail, &["com.microsoft.Outlook"], &["OUTLOOK.EXE", "olk.exe"], &[]),
     app(Mail, &["org.mozilla.thunderbird"], &["thunderbird.exe"],
         &["thunderbird", "org.mozilla.thunderbird"]),
@@ -213,7 +216,8 @@ const APPS: &[App] = &[
           "com.dashlane.dashlanephonefinal", "com.callpod.keepermac.lite",
           "com.keepersecurity.passwordmanager"],
         &["keeperpasswordmanager.exe"],
-        &["org.gnome.World.Secrets", "org.gnome.seahorse.Application", "org.kde.kwalletmanager5"]),
+        &["org.gnome.World.Secrets", "secrets", "org.gnome.seahorse.Application", "seahorse",
+          "org.kde.kwalletmanager5", "kwalletmanager5"]),
 
     app(Finance, &["org.gnucash.Gnucash"], &["gnucash.exe"], &["gnucash", "org.gnucash.GnuCash"]),
     app(Finance, &["com.infinitekind.MoneydanceOSX"], &["Moneydance.exe"], &["moneydance"]),
@@ -223,14 +227,14 @@ const APPS: &[App] = &[
     app(Finance, &[], &["tally.exe"], &[]),
     app(Finance, &[], &["mmex.exe"], &["mmex", "org.moneymanagerex.MMEX"]),
     app(Finance, &["fr.free.Homebank"], &["homebank.exe"], &["homebank", "fr.free.Homebank"]),
-    app(Finance, &[], &[], &["org.kde.kmymoney", "org.kde.skrooge"]),
+    app(Finance, &[], &[], &["org.kde.kmymoney", "kmymoney", "org.kde.skrooge", "skrooge"]),
     app(Finance,
         &["nz.co.anz.goMoneynz", "nz.co.asb.mobile.asbmobile", "nz.co.bnz.MobileBanking",
           "nz.co.bnz.BusinessBanking", "nz.co.westpac.mobilebanking", "nz.co.kiwibank.mobile"],
         &[], &[]),
 
     app(Health, &["com.horosproject.horos", "com.rossetantoine.osirix"],
-        &["RadiAntViewer.exe", "mDicom.exe"], &["dev.Cogitri.Health", "weasis"]),
+        &["RadiAntViewer.exe", "mDicom.exe"], &["dev.Cogitri.Health", "health", "weasis"]),
 
     app(System, &["com.apple.systempreferences"],
         &["SystemSettings.exe", "windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel"],

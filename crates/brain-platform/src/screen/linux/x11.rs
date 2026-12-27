@@ -1,29 +1,34 @@
 //! The X11 backend: the window in front from the root window's `_NET_ACTIVE_WINDOW`, which a
-//! window manager keeps, and idle from the server's screensaver clock. It reads a window's
-//! names and ids, never what it shows. A client that holds the server grabbed stalls every
-//! other, so each read ends by a deadline and a read past it gates the window.
+//! window manager keeps, its process from the server's X-Resource extension, and idle from the
+//! server's screensaver clock. It reads a window's names and ids, never what it shows. A
+//! client that holds the server grabbed stalls every other, so each read ends by a deadline and
+//! a read past it gates the window.
 
 use std::cell::{Cell, Ref, RefCell};
 use std::ffi::OsStr;
 use std::io::{self, IoSlice};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+use std::os::unix::net::UnixStream;
+use std::path::Path;
 use std::sync::mpsc;
 use std::thread;
 use std::time::Instant;
 
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType, connect, socket_with};
 use x11rb::connection::{Connection as _, RequestConnection as _};
 use x11rb::errors::ReplyError;
 use x11rb::properties::WmClass;
+use x11rb::protocol::res::{self, ClientIdMask, ClientIdSpec, ConnectionExt as _};
 use x11rb::protocol::screensaver::{self, ConnectionExt as _};
-use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _, Window};
+use x11rb::protocol::xproto::{Atom, AtomEnum, ConnectionExt as _, GetPropertyReply, Window};
 use x11rb::reexports::x11rb_protocol::parse_display::{ConnectAddress, parse_display};
 use x11rb::reexports::x11rb_protocol::xauth::get_auth;
 use x11rb::rust_connection::{DefaultStream, PollMode, RustConnection, Stream};
 use x11rb::utils::RawFdContainer;
 
-use super::{Backend, Front, TIMEOUT};
-use crate::screen::{Frontmost, Os, app_kind};
+use super::{Backend, Front, TIMEOUT, cgroup};
+use crate::screen::{AppKind, Frontmost, Os, app_kind};
 
 x11rb::atom_manager! {
     Atoms: AtomsCookie {
@@ -76,6 +81,7 @@ impl X11 {
         }
         let server = Ref::filter_map(self.server.borrow(), Option::as_ref).ok()?;
         server.conn.stream().deadline.set(deadline);
+        server.drain();
         Some(server)
     }
 }
@@ -116,6 +122,8 @@ struct Server {
     root: Window,
     atoms: Atoms,
     screensaver: bool,
+    /// Whether the server says which process each of its clients is.
+    x_resource: bool,
     /// The connection failed or timed out, so what it reads next may answer an older request.
     broken: Cell<bool>,
 }
@@ -127,11 +135,14 @@ impl Server {
         let atoms = Atoms::new(&conn).ok()?.reply().ok()?;
         let name = screensaver::X11_EXTENSION_NAME;
         let screensaver = conn.extension_information(name).ok()?.is_some();
+        let name = res::X11_EXTENSION_NAME;
+        let x_resource = conn.extension_information(name).ok()?.is_some();
         Some(Server {
             conn,
             root,
             atoms,
             screensaver,
+            x_resource,
             broken: Cell::new(false),
         })
     }
@@ -146,8 +157,14 @@ impl Server {
         .ok()
     }
 
-    /// The window in front, its app and title. `None` when no window is active, or when it
-    /// names no process or class: the app could not be told apart, so it is gated.
+    /// Takes the events off the connection. The server sends some, such as `MappingNotify`, to
+    /// every client whether it asked or not, and x11rb queues each until it is taken.
+    fn drain(&self) {
+        while self.ok(self.conn.poll_for_event()).flatten().is_some() {}
+    }
+
+    /// The window in front, its app and title. `None` when no window is active, or when its
+    /// process or app can't be told, so it is gated.
     fn front(&self) -> Option<Front> {
         let (conn, atoms) = (&self.conn, &self.atoms);
         let active = conn.get_property(
@@ -163,29 +180,42 @@ impl Server {
             return None;
         }
         // Every question is asked before any answer is waited for: one round trip.
-        let pid = conn.get_property(false, window, atoms._NET_WM_PID, AtomEnum::CARDINAL, 0, 1);
+        let told = conn.get_property(false, window, atoms._NET_WM_PID, AtomEnum::CARDINAL, 0, 1);
+        // The pid the server reads off the client's own socket, where it can: `_NET_WM_PID` is
+        // what the client says, which from a sandbox or over ssh is no pid on this host.
+        let client = [ClientIdSpec {
+            client: window,
+            mask: ClientIdMask::LOCAL_CLIENT_PID,
+        }];
+        let seen = self.x_resource.then(|| conn.res_query_client_ids(&client));
         let class = WmClass::get(conn, window);
         let utf8 = (atoms._NET_WM_NAME, atoms.UTF8_STRING);
         let title = conn.get_property(false, window, utf8.0, utf8.1, 0, TITLE_UNITS);
-        let (wm_name, string) = (AtomEnum::WM_NAME, AtomEnum::STRING);
-        let old_title = conn.get_property(false, window, wm_name, string, 0, TITLE_UNITS);
-        let (pid, class, title, old_title) = (
-            self.ok(pid),
+        let (wm_name, any) = (AtomEnum::WM_NAME, AtomEnum::ANY);
+        let old_title = conn.get_property(false, window, wm_name, any, 0, TITLE_UNITS);
+        let (told, seen, class, title, old_title) = (
+            self.ok(told),
+            seen.map(|asked| self.ok(asked)),
             self.ok(class),
             self.ok(title),
             self.ok(old_title),
         );
 
-        let pid = self.ok(pid?.reply())?.value32()?.next()?;
+        let pid = match seen {
+            // A client the server has no pid for, as one from another host, is gated.
+            Some(seen) => *self.ok(seen?.reply())?.ids.first()?.value.first()?,
+            None => self.ok(told?.reply())?.value32()?.next()?,
+        };
         let pid = i32::try_from(pid).ok().filter(|p| *p > 0)?;
         let class = self.ok(class?.reply())??;
-        let id = app_id(text(class.instance()), text(class.class()))?;
+        let process = Path::new("/proc").join(pid.to_string());
+        let id = app_id(text(class.instance()), text(class.class()), &process)?;
         let title = title
             .and_then(|c| self.ok(c.reply()))
             .map(|r| text(&r.value).to_owned());
         let old_title = old_title
             .and_then(|c| self.ok(c.reply()))
-            .map(|r| latin1(&r.value));
+            .and_then(|r| old_name(&r, atoms.UTF8_STRING));
         let title = [title, old_title]
             .into_iter()
             .flatten()
@@ -202,13 +232,28 @@ impl Server {
     }
 }
 
-/// The app's id from its `WM_CLASS`: the class, unless only the instance is one the
-/// catalogue knows, so a sensitive app named in either half is gated by its kind.
-fn app_id(instance: &str, class: &str) -> Option<String> {
-    let known = |id: &&str| app_kind(Os::Linux, id).is_some();
-    let named = [class, instance].into_iter().filter(|id| !id.is_empty());
-    let id = named.clone().find(known).or(named.clone().next())?;
-    Some(id.to_owned())
+/// The app's id: the half of its `WM_CLASS` the catalogue knows, the class first, so a
+/// sensitive app named in either half is gated by its kind. Where it knows neither, the desktop
+/// id the process in the `/proc` folder `process` was started under, if the window is gated by
+/// that one, else the class. `None` too where neither half is known and the cgroup can't be
+/// read: the class is no stand in for the desktop id the catalogue would gate the app by.
+fn app_id(instance: &str, class: &str, process: &Path) -> Option<String> {
+    let mut named = [class, instance].into_iter().filter(|id| !id.is_empty());
+    if let Some(id) = named.clone().find(|id| app_kind(Os::Linux, id).is_some()) {
+        return Some(id.to_owned());
+    }
+    let started = cgroup::started_as(process).ok()?;
+    started
+        .filter(|id| gates(id))
+        .or_else(|| named.next().map(str::to_owned))
+}
+
+/// Whether the catalogue gates this app's windows before the person has said anything: it is
+/// off by default, or a browser, none of which can say yet that a window is private. A process
+/// inherits its desktop id from what started it, so only such an id is taken over its class.
+fn gates(id: &str) -> bool {
+    app_kind(Os::Linux, id)
+        .is_some_and(|kind| !kind.on_by_default() || matches!(kind, AppKind::Browser(_)))
 }
 
 /// The UTF-8 in `bytes` up to the first byte that is not, as a title cut at its limit ends.
@@ -219,9 +264,14 @@ fn text(bytes: &[u8]) -> &str {
     }
 }
 
-/// `WM_NAME` is Latin-1, each byte its own character.
-fn latin1(bytes: &[u8]) -> String {
-    bytes.iter().copied().map(char::from).collect()
+/// `WM_NAME` by the type it was set with: UTF-8, or `STRING`'s Latin-1, each byte its own
+/// character. Compound text, and any other type, reads as no title.
+fn old_name(name: &GetPropertyReply, utf8: Atom) -> Option<String> {
+    if name.type_ == utf8 {
+        return Some(text(&name.value).to_owned());
+    }
+    (name.type_ == u32::from(AtomEnum::STRING))
+        .then(|| name.value.iter().copied().map(char::from).collect())
 }
 
 /// A connection to the server `display` names, made by `deadline`, and its screen.
@@ -232,7 +282,8 @@ fn open(display: &str, deadline: Instant) -> Option<(RustConnection<Timed>, usiz
             ConnectAddress::Hostname(host, port) => {
                 tcp(host, port, deadline).and_then(DefaultStream::from_tcp_stream)
             }
-            other => DefaultStream::connect(&other),
+            ConnectAddress::Socket(path) => unix(&path).and_then(DefaultStream::from_unix_stream),
+            _ => continue,
         };
         let Ok((inner, (family, address))) = stream else {
             continue;
@@ -246,6 +297,16 @@ fn open(display: &str, deadline: Instant) -> Option<(RustConnection<Timed>, usiz
         return Some((conn.ok()?, screen));
     }
     None
+}
+
+/// A connection to the Unix socket at `path`, refused at once when its server has stopped
+/// accepting and the queue for it is full: a blocking connect would wait there until the server
+/// resumed.
+fn unix(path: impl AsRef<Path>) -> io::Result<UnixStream> {
+    let flags = SocketFlags::NONBLOCK | SocketFlags::CLOEXEC;
+    let socket = socket_with(AddressFamily::UNIX, SocketType::STREAM, flags, None)?;
+    connect(&socket, &SocketAddrUnix::new(path.as_ref())?)?;
+    Ok(UnixStream::from(socket))
 }
 
 fn tcp(host: &str, port: u16, deadline: Instant) -> io::Result<TcpStream> {
@@ -329,26 +390,4 @@ impl Stream for Timed {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::time::{Duration, Instant};
-
-    use super::resolve;
-
-    /// A host name that a slow resolver holds is gated by the connect's deadline, not by the
-    /// resolver's own timeout.
-    #[test]
-    fn a_slow_host_lookup_ends_by_the_deadline() {
-        let start = Instant::now();
-        let slow = || {
-            std::thread::sleep(Duration::from_secs(3));
-            Ok(Vec::new())
-        };
-        let found = resolve(slow, start + Duration::from_millis(200));
-        assert_eq!(found.unwrap_err().kind(), std::io::ErrorKind::TimedOut);
-        assert!(
-            start.elapsed() < Duration::from_secs(1),
-            "{:?}",
-            start.elapsed()
-        );
-    }
-}
+mod tests;
