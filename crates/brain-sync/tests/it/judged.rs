@@ -16,8 +16,8 @@ use brain_sync::pass::{SyncPass, Unsent, Work};
 use brain_sync::team::{self, Party};
 use brain_sync::{Access, Keys, Local, Offline, State, SyncError, Transport, VaultFolder, push};
 use brain_wire::{
-    AccessState, Blobs, Code, Commit, Entry, Got, Id, Method, Page, Request, Response, Stored,
-    Ticket, Want, Wire,
+    AccessState, Blobs, Code, Commit, Entry, Got, Head, Id, Method, Page, Request, Response,
+    Stored, Ticket, Want, Wire,
 };
 use ed25519_dalek::SigningKey;
 use sha2::{Digest, Sha256};
@@ -38,6 +38,8 @@ struct Relay {
     at_download: Mutex<Option<Hook>>,
     /// An upload of blobs with a longer body is answered 413; 0 for none.
     most_bytes: AtomicUsize,
+    /// The log, in hex, that no request reaches.
+    down: Mutex<Option<String>>,
 }
 
 impl Relay {
@@ -53,6 +55,9 @@ impl Transport for To {
         self.0.requests.fetch_add(1, Ordering::SeqCst);
         let (_, at) = req.path.split_once("/l/").unwrap();
         let (log, what) = at.split_once('/').unwrap();
+        if self.0.down.lock().unwrap().as_deref() == Some(log) {
+            return Err(Offline);
+        }
         let body = match (req.method, what) {
             (Method::Post, "b") => {
                 if let Some(run) = self.0.at_upload.lock().unwrap().take() {
@@ -768,6 +773,148 @@ fn a_pass_of_a_team_left_makes_no_sync_db() {
     first.run().unwrap();
 
     assert!(!first.pass.db.exists());
+}
+
+/// The team's log, as `world` founds it.
+const TEAM: Id = Id([9; 16]);
+
+/// A full or a saved pass, or one that only heard of new heads.
+fn run(home: &Home, work: Work) -> Result<(), Unsent> {
+    home.pass.run(&work, &AtomicBool::new(false))
+}
+
+fn saved() -> Work {
+    Work {
+        saved: true,
+        ..Work::default()
+    }
+}
+
+fn moved(logs: &[Id]) -> Work {
+    Work {
+        moved: logs.iter().map(|log| (*log, Head::default())).collect(),
+        ..Work::default()
+    }
+}
+
+fn said() -> Vec<String> {
+    SAID_HERE.with_borrow(Vec::clone)
+}
+
+#[test]
+fn a_failure_outlives_a_pass_that_never_tried_its_folder() {
+    let (_, mut first, _) = world();
+    collected(&mut first);
+    let (log, _) = first.state().folders_of("v").unwrap().remove(0);
+    first.write("a.md", "one\n");
+    judging(&mut first, Judged::NotYet);
+    assert_eq!(first.run(), Err(Unsent));
+    assert_eq!(said().len(), 1);
+
+    // A head of another log, then one of its own, which reads none of the folder's files.
+    run(&first, moved(&[Id([5; 16])])).unwrap();
+    run(&first, moved(&[log])).unwrap();
+    assert_eq!(run(&first, saved()), Err(Unsent));
+
+    assert_eq!(said().len(), 1, "{:?}", said());
+}
+
+#[test]
+fn a_folders_failure_is_forgotten_when_that_folder_goes_through_and_no_other() {
+    let (_, mut first, _) = world();
+    collected(&mut first);
+    let more = first.pass.vault.join("more");
+    fs::create_dir(&more).unwrap();
+    let state = first.state();
+    let party = Party {
+        transport: &first.pass.transport,
+        state: &state,
+        access: &first.pass.access,
+        keys: &first.pass.keys,
+    };
+    team::share(&party, at(&first.pass.vault, "more"), "more", &[]).unwrap();
+    let clear = Arc::new(AtomicBool::new(false));
+    let of_more = Arc::clone(&clear);
+    first.pass.judge =
+        Box::new(
+            move |path, _| match path.starts_with("more") && of_more.load(Ordering::SeqCst) {
+                true => Judged::Clear,
+                false => Judged::NotYet,
+            },
+        );
+    first.write("a.md", "one\n");
+    fs::write(more.join("b.md"), "two\n").unwrap();
+    assert_eq!(first.run(), Err(Unsent));
+    assert_eq!(said().len(), 2, "{:?}", said());
+
+    clear.store(true, Ordering::SeqCst);
+    assert_eq!(first.run(), Err(Unsent));
+    clear.store(false, Ordering::SeqCst);
+    fs::write(more.join("c.md"), "three\n").unwrap();
+    assert_eq!(first.run(), Err(Unsent));
+
+    let said = said();
+    assert_eq!(said.len(), 3, "{said:?}");
+    assert!(said[2].contains("more"), "{said:?}");
+}
+
+#[test]
+fn the_teams_failure_is_forgotten_only_when_the_team_goes_through() {
+    let (relay, mut first, _) = world();
+    collected(&mut first);
+    let down = |log: Option<Id>| *relay.down.lock().unwrap() = log.map(|log| log.hex());
+    down(Some(TEAM));
+    assert_eq!(first.run(), Err(Unsent));
+    assert_eq!(first.run(), Err(Unsent));
+    // The folder goes through, and the team log is not asked for.
+    run(&first, saved()).unwrap();
+    assert_eq!(first.run(), Err(Unsent));
+    assert_eq!(said().len(), 1, "{:?}", said());
+
+    down(None);
+    first.run().unwrap();
+    down(Some(TEAM));
+    assert_eq!(first.run(), Err(Unsent));
+
+    assert_eq!(said().len(), 2, "{:?}", said());
+}
+
+/// The team log is read before a pushed log with no folder is, and both are the team's.
+#[test]
+fn a_pushed_log_that_cannot_be_read_is_said_once_beside_a_team_log_that_can() {
+    let (relay, mut first, _) = world();
+    collected(&mut first);
+    let other = Id([5; 16]);
+    *relay.down.lock().unwrap() = Some(other.hex());
+    let work = || Work {
+        team: true,
+        ..moved(&[other])
+    };
+
+    assert_eq!(run(&first, work()), Err(Unsent));
+    assert_eq!(run(&first, work()), Err(Unsent));
+
+    assert_eq!(said().len(), 1, "{:?}", said());
+}
+
+#[test]
+fn a_sync_db_that_breaks_again_is_said_again() {
+    let (_, mut first, _) = world();
+    collected(&mut first);
+    let db = first.pass.db.clone();
+    let aside = db.with_extension("aside");
+    let broken = || {
+        fs::rename(&db, &aside).unwrap();
+        fs::write(&db, "not a database").unwrap();
+        assert_eq!(first.run(), Err(Unsent));
+        fs::rename(&aside, &db).unwrap();
+    };
+
+    broken();
+    first.run().unwrap();
+    broken();
+
+    assert_eq!(said().len(), 2, "{:?}", said());
 }
 
 const OTHER_MARK: &str = "id = \"00000000-0000-7000-8000-000000000000\"\nmade = false\n";

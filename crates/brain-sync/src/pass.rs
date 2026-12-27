@@ -33,6 +33,10 @@ pub struct Work {
     pub moved: BTreeMap<Id, Head>,
 }
 
+/// What a failure is said of, beside a folder's path: the pass itself, or the team.
+const PASS: &str = "";
+const TEAM: &str = "the team";
+
 /// A pass that did not finish, so its work is still to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Unsent;
@@ -58,8 +62,9 @@ pub struct SyncPass<T> {
     pub most: Most,
     /// Told what a pass could not do.
     pub say: fn(&str),
-    /// The failures said since a pass last went through, so that a save does not say them again.
-    pub said: Mutex<BTreeSet<String>>,
+    /// The failures said, by what each was said of, until that goes through, so that a save does
+    /// not say them again.
+    pub said: Mutex<BTreeSet<(String, String)>>,
 }
 
 /// Sends nothing once the threads are told to end, once sync is off or left on this computer, or
@@ -111,30 +116,35 @@ impl<T: Transport> SyncPass<T> {
             vault_id: &self.vault_id,
         };
         match self.pass(work, &relay) {
-            Ok(true) => {
-                self.said().clear();
-                Ok(())
+            Ok(done) => {
+                self.went_through(PASS);
+                if done { Ok(()) } else { Err(Unsent) }
             }
-            Ok(false) => Err(Unsent),
             Err(e) => {
                 if !stop.load(Ordering::SeqCst) {
-                    self.failed(format!("sync: {e:#}"));
+                    self.failed(PASS, format!("sync: {e:#}"));
                 }
                 Err(Unsent)
             }
         }
     }
 
-    fn said(&self) -> MutexGuard<'_, BTreeSet<String>> {
+    fn said(&self) -> MutexGuard<'_, BTreeSet<(String, String)>> {
         self.said.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Says a failure that was not said since a pass last went through.
-    fn failed(&self, line: String) {
-        if !self.said().contains(&line) {
-            (self.say)(&line);
-            self.said().insert(line);
+    /// Says a failure of `what` that was not said since that last went through.
+    fn failed(&self, what: &str, line: String) {
+        let key = (what.to_string(), line);
+        if !self.said().contains(&key) {
+            (self.say)(&key.1);
+            self.said().insert(key);
         }
+    }
+
+    /// Forgets what was said of `what`, so that its next failure is news.
+    fn went_through(&self, what: &str) {
+        self.said().retain(|(of, _)| of != what);
     }
 
     /// Whether everything asked for was done. One folder that fails holds back no other.
@@ -147,11 +157,12 @@ impl<T: Transport> SyncPass<T> {
             return Ok(true);
         }
         let mut done = true;
-        if work.full || work.team || work.moved.contains_key(&self.keys.org) {
-            done = self.told(relay, None, self.team_log(&state, relay));
+        let asked = work.full || work.team || work.moved.contains_key(&self.keys.org);
+        if asked {
+            done = self.told(relay, TEAM, self.team_log(&state, relay));
             // With the team log unread there is nothing to bring the folders in step with.
             if done {
-                done = self.told(relay, None, self.owners(&state, relay));
+                done = self.told(relay, TEAM, self.owners(&state, relay));
             }
         }
         let folders = state.folders_of(&self.vault_id)?;
@@ -159,8 +170,12 @@ impl<T: Transport> SyncPass<T> {
         for log in work.moved.keys() {
             let mapped = folders.iter().any(|(held, _)| held == log);
             if *log != self.keys.org && !mapped && state.control(*log)?.is_empty() {
-                done &= self.told(relay, None, self.learn(&state, relay, *log));
+                done &= self.told(relay, TEAM, self.learn(&state, relay, *log));
             }
+        }
+        // Only here, so that a pushed log that fails beside a team log that does not stays said.
+        if asked && done {
+            self.went_through(TEAM);
         }
         for (log, path) in folders {
             let folder = self.vault.join(path);
@@ -174,23 +189,28 @@ impl<T: Transport> SyncPass<T> {
                 if let Err(e) = &synced
                     && refused(e)
                 {
-                    done &= self.told(relay, None, self.team_log(&state, relay));
+                    done &= self.told(relay, TEAM, self.team_log(&state, relay));
                 }
                 let synced = synced.map(|sent| done &= sent);
-                done &= self.told(relay, Some(&folder), synced);
+                let what = folder.display().to_string();
+                let through = self.told(relay, &what, synced);
+                // A pass that read none of its files has not gone through it.
+                if through && reads {
+                    self.went_through(&what);
+                }
+                done &= through;
             }
         }
         Ok(done)
     }
 
     /// Says what failed, unless it failed because the threads are ending.
-    fn told(&self, relay: &Until<'_, T>, folder: Option<&Path>, done: Result<()>) -> bool {
+    fn told(&self, relay: &Until<'_, T>, what: &str, done: Result<()>) -> bool {
         let Err(e) = done else { return true };
         if relay.ends() {
             return false;
         }
-        let what = folder.map_or_else(|| "the team".into(), |f| f.display().to_string());
-        self.failed(format!("sync: {what}: {e:#}"));
+        self.failed(what, format!("sync: {what}: {e:#}"));
         false
     }
 
