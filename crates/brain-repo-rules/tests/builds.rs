@@ -307,8 +307,8 @@ fn said(dir: &Path) -> String {
     String::from_utf8(out.stdout).unwrap().trim().to_string()
 }
 
-/// Going back and forth between one crate and the workspace compiles nothing twice, and a changed
-/// file is seen by both.
+/// Going back and forth between one crate and the workspace compiles nothing twice, but for the
+/// program on Windows, and a changed file is seen by both.
 #[test]
 fn a_switch_of_selection_compiles_nothing_and_a_change_is_seen() {
     let dir = tempfile::tempdir().unwrap();
@@ -320,12 +320,15 @@ fn a_switch_of_selection_compiles_nothing_and_a_change_is_seen() {
         assert_eq!(said(dir), "first");
     }
     // `all` was built last, so this is a switch each way.
+    // MSVC cargo gives a program's files no hash in their names, so each selection overwrites the
+    // other's `top`, which links another build of `low`.
+    let again: &[&str] = if cfg!(target_env = "msvc") {
+        &["top"]
+    } else {
+        &[]
+    };
     for selection in [one, all] {
-        assert_eq!(
-            compiled(dir, selection),
-            Vec::<String>::new(),
-            "{selection:?}"
-        );
+        assert_eq!(compiled(dir, selection), again, "{selection:?}");
     }
 
     let source = dir.join("low/src/lib.rs");

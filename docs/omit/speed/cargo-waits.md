@@ -7,7 +7,7 @@ The Linux build times are from 2026-12-25, on the branch before it took in main 
 ## Result
 
 - **Naming one crate no longer compiles OpenSSL again.** The test build of `-p brain-index` after a workspace build went from 97 s to 30 s.
-- **Going back to `--workspace` compiles nothing.** After `-p brain` it took 15 s and now takes 0.2 s. A crate named for the first time still compiles what only it needs; once each has been built, a switch compiles nothing.
+- **Going back to `--workspace` compiles nothing.** After `-p brain` it took 15 s and now takes 0.2 s. A crate named for the first time still compiles what only it needs; once each has been built, a switch compiles nothing. On Windows a switch still builds `brain.exe`, not the crates under it.
 - **`target/` is smaller.** After the same five builds it held 6.2 GB, where main's held 10.8 GB.
 - **A cold build is not shown to be faster.** It took 156 s against 177 s, but from one run each, main first.
 
@@ -43,7 +43,7 @@ The whole suite, already built, went from 408 s to 387 s on 2026-12-23. That was
 
 Each cache fix has a test that changes an input and looks for the new result. Each was seen to fail before its fix.
 
-- `a_switch_of_selection_compiles_nothing_and_a_change_is_seen` builds a small workspace with this repo's own dev profile. It checks that switching compiles nothing, then changes a source file three times, the last time back to its first text, and runs the program after each.
+- `a_switch_of_selection_compiles_nothing_and_a_change_is_seen` builds a small workspace with this repo's own dev profile. It checks that switching compiles nothing, or on Windows only the program, then changes a source file three times, the last time back to its first text, and runs the program after each.
 - `testing_one_crate_compiles_no_c_library_again` asks cargo for the graph of each crate, of `brain` with `team-sync` and of the workspace, once as `cargo build` sees it and once as `cargo test` does, and fails when a C library or `rusqlite` would be built differently.
 - `no_crate_another_links_is_a_cdylib` keeps the second cause from coming back.
 - `the_dev_profile_is_set_in_one_place` holds the debug info, incremental builds off, the build script setting and SHA-2, and fails if CI sets its own profile.
@@ -69,7 +69,7 @@ A 15 core MacBook with sccache, one heavy slot for each step, other sessions run
 
 On the branch before it took in main on 2026-12-26, on Linux: the repo rules, the model tests of the `brain` crate, `scripts/test.test.sh`, clippy with warnings refused for the workspace, with and without `team-sync`, and for wasm32 the clippy and release build of `brain-usage`. The pull request has the counts, and says what ran again after that merge.
 
-Not run by hand, before that merge or after it: the whole suite, the screen tests on a desktop, and anything on macOS or Windows. CI runs the first two on Linux while the pull request is a draft, and macOS and Windows once it is not. CI's Linux job, which runs the whole suite with and without `team-sync`, passed on 2026-12-26 on the head that took in main (`0be1a66c86`), [run 51911992258](https://github.com/omit-nz/brain/actions/runs/51911992258). macOS and Windows have not run.
+Not run by hand, before that merge or after it: the whole suite, the screen tests on a desktop, and anything on macOS or Windows. CI runs the first two on Linux while the pull request is a draft, and macOS and Windows once it is not. CI's Linux job, which runs the whole suite with and without `team-sync`, passed on 2026-12-26 on the head that took in main (`0be1a66c86`), [run 51911992258](https://github.com/omit-nz/brain/actions/runs/51911992258). macOS and Windows had not run then. On `faf737b69c` macOS passed, and Windows stopped at the switch test, which now expects `brain.exe`'s stand-in to be built on each switch there.
 
 The normal dependencies of the shipped `brain` differ by two features of `rusqlite`: `limits` and `backup`. Each adds calls that brain does not make.
 
