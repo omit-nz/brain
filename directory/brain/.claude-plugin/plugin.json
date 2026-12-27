@@ -1,0 +1,8 @@
+{
+  "name": "brain",
+  "version": "0.14.0",
+  "description": "Your notes, searchable on your own machine.",
+  "author": { "name": "omit" },
+  "license": "Apache-2.0",
+  "repository": "https://github.com/omit-nz/brain"
+}
