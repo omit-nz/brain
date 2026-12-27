@@ -92,9 +92,6 @@ impl Kept {
     /// Why a write to `path` is refused, if it is. `..` after a link can be read by the words or by
     /// where the link leads, and brain cannot tell which the tool does, so each is judged.
     fn refuses(&self, path: &Path) -> Option<Kind> {
-        if !path.is_absolute() {
-            return None;
-        }
         let written = words(path);
         let landed = [lands(&written), lands(path)];
         let new = |p: &Path| !p.is_file();
@@ -102,7 +99,7 @@ impl Kept {
         if landed.iter().chain([&written]).any(memory) {
             return Some(Kind::Memory);
         }
-        let vault = |p: &PathBuf| self.memory(p).is_none() && self.in_vault(p) && new(p);
+        let vault = |p: &PathBuf| self.in_vault(p) && new(p);
         landed.iter().any(vault).then_some(Kind::Vault)
     }
 
@@ -203,15 +200,14 @@ fn refusal(kind: Kind) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
+    use brain_platform::fs::{Privacy, write_atomic};
 
     use super::*;
 
-    /// A made home folder with a vault in it, as the file system names it.
+    /// A made home folder, as the file system names it.
     fn home() -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().canonicalize().unwrap();
-        fs::create_dir(home.join("notes")).unwrap();
         (dir, home)
     }
 
@@ -228,9 +224,7 @@ mod tests {
     }
 
     fn made(home: &Path, path: &str) {
-        let path = home.join(path);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, "words").unwrap();
+        write_atomic(home, Path::new(path), b"words", Privacy::Normal).unwrap();
     }
 
     #[test]
@@ -247,6 +241,7 @@ mod tests {
             "dev/projects/foo/memory/cache.rs",
             "subprojects/app/memory/pool.rs",
             ".claude/projects/p/other/x.md",
+            ".claude/plugins/p/memory/x.md",
             ".claude/projects/a/b/memory/x.md",
             ".claudette/projects/p/memory/x.md",
             "dev/.claude/projects/p/memory/x.md",
@@ -346,8 +341,10 @@ mod tests {
     fn a_folder_with_no_name_keeps_nothing() {
         let (_dir, home) = home();
         let kept = Kept::new(&home, Some(Path::new("")), &[PathBuf::new()]);
-        for path in ["shop/a.md", "p/memory/x.md"] {
-            assert_eq!(kept.refuses(&home.join(path)), None, "{path}");
+        // From the root: the made home is in a dot folder, which would pass by itself.
+        let root = home.ancestors().last().unwrap();
+        for path in ["shop/a.md", "memory/x.md"] {
+            assert_eq!(kept.refuses(&root.join(path)), None, "{path}");
         }
     }
 
@@ -356,7 +353,11 @@ mod tests {
         let (_dir, home) = home();
         let refused = ["notes/new/../a.md", "shop/new/../../notes/./a.md"];
         all(&home, Some(Kind::Vault), &refused);
-        all(&home, None, &["notes/new/../../a.md"]);
+        let passed = [
+            "notes/new/../../a.md",
+            ".claude/projects/p/memory/new/../../x.md",
+        ];
+        all(&home, None, &passed);
         let root = home.ancestors().last().unwrap();
         assert_eq!(words(&root.join("../../a/./b/../c")), root.join("a/c"));
     }

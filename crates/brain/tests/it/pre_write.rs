@@ -159,6 +159,14 @@ fn the_config_folder_claude_code_runs_on_is_kept() {
     passed(&under(&h.user.path().join("seats/other")));
 }
 
+fn follow(h: &Home, projects: &Path) {
+    let config = h.home.path().join("config/config.toml");
+    let text = fs::read_to_string(&config).unwrap();
+    let folder = projects.to_str().unwrap().replace('\\', "/");
+    let text = format!("{text}\n[memory]\nprojects = \"{folder}\"\n");
+    fs::write(&config, text).unwrap();
+}
+
 /// The projects folder brain follows holds memory folders wherever it is; a code folder with the
 /// same words in its path is never kept.
 #[test]
@@ -166,11 +174,7 @@ fn the_followed_projects_folder_is_kept_and_a_code_folder_is_not() {
     let h = Home::new();
     h.init();
     let followed = h.user.path().join("cc/projects");
-    let config = h.home.path().join("config/config.toml");
-    let text = fs::read_to_string(&config).unwrap();
-    let folder = followed.to_str().unwrap().replace('\\', "/");
-    let text = format!("{text}\n[memory]\nprojects = \"{folder}\"\n");
-    fs::write(&config, text).unwrap();
+    follow(&h, &followed);
     refused(&write(&h, followed.join("p/memory/x.md")), MEMORY);
     let code = h.user.path().join("dev/projects/foo/memory/cache.rs");
     passed(&write(&h, code));
@@ -235,6 +239,24 @@ fn a_memory_folder_is_kept_under_its_name_and_where_it_leads() {
     refused(&write(&h, linked.join("new.md")), MEMORY);
     refused(&call(&h, "Edit", linked.join("memory.md")), MEMORY);
     passed(&call(&h, "Edit", linked.join("x.md")));
+}
+
+/// A followed projects folder named through a link, with a memory folder in it that is a link too:
+/// a path by the written name lands in neither.
+#[test]
+fn a_followed_folder_named_through_a_link_is_kept_under_both_names() {
+    let h = Home::new();
+    h.init();
+    let user = h.user.path();
+    let (real, away, via) = (user.join("cc"), user.join("away"), user.join("via"));
+    fs::create_dir_all(real.join("projects/p")).unwrap();
+    fs::create_dir(&away).unwrap();
+    link_dir(&real, &via);
+    link_dir(&away, &real.join("projects/p/memory"));
+    follow(&h, &via.join("projects"));
+    refused(&write(&h, via.join("projects/p/memory/x.md")), MEMORY);
+    refused(&write(&h, real.join("projects/other/memory/x.md")), MEMORY);
+    passed(&write(&h, away.join("x.md")));
 }
 
 /// `..` after a link is one folder by the words and another by where the link leads. A new file in
