@@ -245,11 +245,50 @@ fn a_tag_on_a_file_named_ambiguous_is_not_called_ambiguous() {
     let file = blob(&repo, "x\n");
     git(&repo, &["update-ref", "refs/tags/fix/ambiguous", &file]);
     h.toml(&from_git(&repo, "main", "names.txt"));
-    let said = failures(h.load(&[], Some("fix/ambiguous")));
-    assert!(
-        format!("{said:?}").contains("cannot be read by git"),
-        "{said:?}"
-    );
+    for rev in ["fix/ambiguous", "fix/ambiguous~1", "fix/ambiguous^0"] {
+        let said = failures(h.load(&[], Some(rev)));
+        assert!(
+            format!("{said:?}").contains("cannot be read by git"),
+            "{rev}: {said:?}"
+        );
+    }
+}
+
+#[test]
+fn a_ref_that_cannot_be_read_is_not_one_the_repo_lacks() {
+    let h = Home::new();
+    let whole = h.repo("whole", &[("names.txt", "Zorblat\n")]);
+    git(&whole, &["branch", "feat"]);
+    let broken = h.repo("broken", &[("names.txt", "Quillon\n")]);
+    git(&broken, &["branch", "feat"]);
+    h.toml(&format!(
+        "{}{}",
+        from_git(&whole, "main", "names.txt"),
+        from_git(&broken, "main", "names.txt")
+    ));
+    assert!(failures(h.load(&[], Some("feat"))).is_empty());
+    // Empty, as a crash leaves it, and junk.
+    for held in ["", "junk\n"] {
+        h.put("broken/.git/refs/heads/feat", held);
+        assert!(!failures(h.load(&[], Some("feat"))).is_empty(), "{held:?}");
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        h.put("broken/x.txt", "x\n");
+        commit(&broken);
+        let id = git(&broken, &["rev-parse", "main"]);
+        h.put("broken/.git/refs/heads/feat", &format!("{id}\n"));
+        let held = broken.join(".git/refs/heads/feat");
+        fs::set_permissions(&held, fs::Permissions::from_mode(0o0)).unwrap();
+        assert!(!failures(h.load(&[], Some("feat"))).is_empty());
+        fs::set_permissions(&held, fs::Permissions::from_mode(0o644)).unwrap();
+        let object = broken.join(".git/objects").join(&id[..2]).join(&id[2..]);
+        fs::set_permissions(&object, fs::Permissions::from_mode(0o0)).unwrap();
+        for rev in ["feat", &id] {
+            assert!(!failures(h.load(&[], Some(rev))).is_empty(), "{rev}");
+        }
+    }
 }
 
 #[test]
@@ -277,6 +316,8 @@ fn a_rev_is_a_commit_id_or_a_branch_tag_or_remote_branch() {
     git(&repo, &["update-ref", "AUTO_MERGE", "HEAD"]);
     git(&repo, &["branch", "fix_HEAD"]);
     git(&repo, &["branch", "@foo"]);
+    // A rev that starts like an option is refused, also where a ref goes by it.
+    git(&repo, &["update-ref", "refs/heads/-x", "HEAD"]);
     h.toml(&from_git(&repo, "main", "names.txt"));
     // The lower case ones reach git's own HEAD files only on a disk that ignores case, so only
     // there did the old refusal let them through.
@@ -290,6 +331,7 @@ fn a_rev_is_a_commit_id_or_a_branch_tag_or_remote_branch() {
         "AUTO_MERGE",
         "auto_merge",
         "main-worktree/HEAD",
+        "-x",
     ] {
         assert!(h.load(&[], Some(rev)).is_err(), "{rev}");
     }

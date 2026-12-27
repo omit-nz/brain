@@ -45,6 +45,8 @@ fn command(repo: &Path, args: &[&str]) -> Option<Command> {
     command
         .env("GIT_NO_LAZY_FETCH", "1")
         .env("GIT_NO_REPLACE_OBJECTS", "1")
+        // A trace asked for in the caller's shell would read as git saying something went wrong.
+        .env("GIT_TRACE", "0")
         // So its warning of an ambiguous ref can be told.
         .env("LC_ALL", "C")
         .args(["-c", "core.warnAmbiguousRefs=true", "-C"])
@@ -92,10 +94,14 @@ fn top(repo: &Path) -> Result<(), NoCommit> {
 }
 
 /// The commit a `--ref` names. It may be a commit id, or a branch, a tag or a remote's branch, with
-/// what follows from `^`, `~`, `:` or `@{`. Anything else is a rev the repo lacks: git would read
+/// what follows from `^`, `~`, `:` or `@{`. git takes `@{u}` after a short name alone, so it is
+/// not taken here. Anything else is a rev the repo lacks: git would read
 /// a word such as `head` from the folder it runs in, which is not the caller's.
 pub(crate) fn callers_commit(repo: &Path, rev: &str) -> Result<String, NoCommit> {
     top(repo)?;
+    if rev.starts_with('-') {
+        return Err(NoCommit::Missing);
+    }
     // A branch name may hold `@` or `{`, but not the two together.
     let end = [rev.find(['^', '~', ':']), rev.find("@{")]
         .into_iter()
@@ -114,11 +120,19 @@ pub(crate) fn callers_commit(repo: &Path, rev: &str) -> Result<String, NoCommit>
     };
     let mut found = Vec::new();
     for full in full {
-        let asked = ["show-ref", "--verify", "--quiet", &full];
-        match run(repo, &asked).and_then(|out| out.status.code()) {
-            Some(0) => found.push(full),
-            Some(1) => {}
-            _ => return Err(NoCommit::Failed),
+        // `show-ref` says of a broken ref what it says of no ref. This one warns of it on stderr,
+        // so anything there is a failure.
+        let asked = ["for-each-ref", "--format=%(refname)", &full];
+        let out = run(repo, &asked).ok_or(NoCommit::Failed)?;
+        if !out.status.success() || !out.stderr.is_empty() {
+            return Err(NoCommit::Failed);
+        }
+        // It lists the refs under the name too.
+        if String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .any(|listed| listed == full)
+        {
+            found.push(full);
         }
     }
     let id = name.len() >= 4 && name.bytes().all(|b| b.is_ascii_hexdigit());
@@ -132,7 +146,11 @@ pub(crate) fn callers_commit(repo: &Path, rev: &str) -> Result<String, NoCommit>
                     return Err(NoCommit::Ambiguous);
                 }
             }
-            commit(repo, &format!("{full}{rest}"))
+            match commit(repo, &format!("{full}{rest}")) {
+                // The ref is there, so what it names should be.
+                Err(NoCommit::Missing) if rest.is_empty() => Err(NoCommit::Failed),
+                answer => answer,
+            }
         }
         [] if id => {
             if !commit(repo, name)?.starts_with(&name.to_ascii_lowercase()) {
@@ -159,14 +177,12 @@ pub(crate) fn commit(repo: &Path, rev: &str) -> Result<String, NoCommit> {
         return Err(NoCommit::Ambiguous);
     }
     if !out.status.success() {
-        if said.contains("expected commit type") {
-            return Err(NoCommit::Failed);
-        }
-        // Git's exit code says a rev is not there, whatever lines git or a shim of it adds. It is
-        // asked apart, since `--quiet` also silences the warning of an ambiguous ref.
+        // Asked again with `--quiet`, apart since that also silences the warning of an ambiguous
+        // ref. It exits 1 for a rev that is not there, and for one it could not read, which it
+        // says on stderr. So a rev is missing only when git says nothing at all.
         let asked = ["rev-parse", "--verify", "--quiet", "--end-of-options", &rev];
-        return Err(match run(repo, &asked).and_then(|out| out.status.code()) {
-            Some(1) => NoCommit::Missing,
+        return Err(match run(repo, &asked) {
+            Some(out) if out.status.code() == Some(1) && out.stderr.is_empty() => NoCommit::Missing,
             _ => NoCommit::Failed,
         });
     }

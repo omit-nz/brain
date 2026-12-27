@@ -144,8 +144,9 @@ pub fn load(wanted: &Wanted) -> anyhow::Result<Vec<Source>> {
     }
     if wanted.rev.is_some_and(differs_by_checkout) {
         bail!(
-            "--ref takes a branch name, or the id `git rev-parse HEAD` prints in your own \
-             checkout: HEAD and names like it differ from one checkout to another"
+            "--ref takes a commit id, or a branch, tag or remote's branch, not `@{{u}}`. In your \
+             own checkout `git rev-parse HEAD` prints the id: HEAD and names like it differ from \
+             one checkout to another"
         );
     }
     let mut had_rev = false;

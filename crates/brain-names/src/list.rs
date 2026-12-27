@@ -7,7 +7,7 @@ use crate::fold::fold_str;
 use crate::{SEPARATOR, SEPARATORS};
 
 /// The signs a list's points are drawn with.
-const BULLETS: &str = r"*+\-\x{2022}\x{2023}\x{2043}\x{2219}\x{22c5}\x{25a0}\x{25a1}\x{25aa}\x{25ab}\x{25b8}\x{25ba}\x{25cb}\x{25cf}\x{25e6}\x{b7}";
+const BULLETS: &str = r"*+\-\x{2022}\x{2023}\x{2043}\x{2219}\x{22c5}\x{25a0}\x{25a1}\x{25aa}\x{25ab}\x{25b8}\x{25ba}\x{25cb}\x{25cf}\x{25e6}\x{b7}\x{2013}\x{2014}\x{2212}";
 
 /// What rules are drawn with, beyond the joining signs and the bullets.
 const DRAWN: &str = r"=~#|<>`\x{2500}-\x{259f}";
@@ -17,8 +17,13 @@ static RULE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!("^[{SEPARATOR}{DRAWN}{BULLETS}]*$")).expect("a fixed pattern")
 });
 
-static BULLET: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(&format!(r"^\s*[{BULLETS}]\s+")).expect("a fixed pattern"));
+/// The points at the start of a line, each with a space after it: the bullet signs, any other
+/// symbol, a sign of a font's own, an arrow and a guillemet. Not every sign, since a name may start
+/// with one, such as `& Sons`.
+static BULLET: LazyLock<Regex> = LazyLock::new(|| {
+    let points = format!(r"{BULLETS}\p{{So}}\p{{Co}}\x{{bb}}\x{{203a}}\x{{2190}}-\x{{21ff}}");
+    Regex::new(&format!(r"^\s*(?:[{points}]\s+)+")).expect("a fixed pattern")
+});
 
 static LETTER_OR_DIGIT: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"[\p{L}\p{N}]").expect("a fixed pattern"));
@@ -188,6 +193,28 @@ mod tests {
             &[],
         );
         assert_in("- X\n+ A+", Edge::Word, &["x", "a+"], &[]);
+        assert_in(
+            "\u{2013} Q\n\u{2014} J\n\u{2212} V",
+            Edge::Word,
+            &["q", "j", "v"],
+            &[],
+        );
+        assert_in(
+            "\u{25c6} Zorblat\n\u{27a4} Quillon\n\u{2713} Globex\n\u{bb} Initech\n\u{2192} Umbrel\n\
+             \u{f0b7} Vantor\n- * Ysolde",
+            Edge::Word,
+            &[
+                "zorblat", "quillon", "globex", "initech", "umbrel", "vantor", "ysolde",
+            ],
+            &[],
+        );
+        // A name that starts with a sign is still found as written.
+        assert_in(
+            "& Sons\n.Zorb\n@ Quillon",
+            Edge::Word,
+            &["& sons", ".zorb", "@ quillon"],
+            &[],
+        );
     }
 
     #[test]
