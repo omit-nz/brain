@@ -12,11 +12,13 @@ use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use brain_platform::screen::linux::{Backend, LinuxProbe, TIMEOUT, Unavailable, X11};
 use brain_platform::screen::{Frontmost, Probe};
 use x11rb::connection::Connection as _;
+use x11rb::protocol::Event;
+use x11rb::protocol::sync::{ConnectionExt as _, CreateAlarmAux, Int64, TESTTYPE, VALUETYPE};
 use x11rb::protocol::xproto::{
     AtomEnum, ConnectionExt as _, CreateWindowAux, GetPropertyReply, InternAtomReply, PropMode,
     QueryExtensionReply, Screen, ScreenSaver, Setup, Window, WindowClass,
@@ -422,19 +424,7 @@ impl Desk {
     fn open() -> Desk {
         let turn = File::create(std::env::temp_dir().join("brain-screen-x11.lock")).unwrap();
         turn.lock().unwrap();
-        // Xvfb starts over when its last client leaves, and refuses a client while it does.
-        let mut tries = 0;
-        let (conn, screen) = loop {
-            match RustConnection::connect(None) {
-                Ok(connected) => break connected,
-                Err(e) if tries < 20 => {
-                    tries += 1;
-                    eprintln!("{e}");
-                    thread::sleep(Duration::from_millis(100));
-                }
-                Err(e) => panic!("{e}"),
-            }
-        };
+        let (conn, screen) = RustConnection::connect(None).unwrap();
         let root = conn.setup().roots[screen].root;
         Desk {
             conn,
@@ -575,6 +565,33 @@ fn the_active_x11_window_is_read() {
     assert_eq!(x11.front().unwrap().window_id, Some(u64::from(w)));
 }
 
+/// Returns once the server says nobody has touched it for `ms`: an alarm on the idle counter
+/// of its XSync extension.
+fn idle_for(desk: &Desk, ms: u32) {
+    let conn = &desk.conn;
+    conn.sync_initialize(3, 1).unwrap().reply().unwrap();
+    let counters = conn.sync_list_system_counters().unwrap().reply().unwrap();
+    let idle = counters
+        .counters
+        .iter()
+        .find(|c| c.name == b"IDLETIME")
+        .unwrap();
+    let alarm = conn.generate_id().unwrap();
+    let due = CreateAlarmAux::new()
+        .counter(idle.counter)
+        .value_type(VALUETYPE::ABSOLUTE)
+        .value(Int64 { hi: 0, lo: ms })
+        .test_type(TESTTYPE::POSITIVE_COMPARISON)
+        .delta(Int64 { hi: 0, lo: 0 })
+        .events(1);
+    conn.sync_create_alarm(alarm, &due)
+        .unwrap()
+        .check()
+        .unwrap();
+    while !matches!(conn.wait_for_event().unwrap(), Event::SyncAlarmNotify(_)) {}
+    conn.sync_destroy_alarm(alarm).unwrap().check().unwrap();
+}
+
 #[test]
 fn x11_idle_is_read() {
     let Some(display) = desktop() else { return };
@@ -586,7 +603,7 @@ fn x11_idle_is_read() {
     reset.check().unwrap();
     let fresh = x11.idle_secs().unwrap();
     assert!(fresh <= 1, "{fresh}");
-    thread::sleep(Duration::from_millis(2100));
+    idle_for(&desk, 2000);
     let later = x11.idle_secs().unwrap();
     assert!((2..=4).contains(&later), "{later}");
 }
@@ -617,14 +634,13 @@ fn a_grabbed_x11_server_gates_within_a_deadline() {
     assert_eq!(x11.front().unwrap().window_id, Some(u64::from(w)));
 }
 
-/// Idle has a deadline of its own: on a connection no window was read on, past the deadline
-/// it was made by, idle is read, and a grab gates idle by its deadline.
+/// Idle has a deadline of its own: on a connection no window was read on, a grab gates idle by
+/// its deadline.
 #[test]
 fn a_grabbed_x11_server_gates_idle_on_a_fresh_connection() {
     let Some(display) = desktop() else { return };
     let desk = Desk::open();
     let x11 = X11::connect(&display).unwrap();
-    thread::sleep(TIMEOUT * 2);
     assert!(x11.idle_secs().is_some());
 
     desk.conn.grab_server().unwrap().check().unwrap();

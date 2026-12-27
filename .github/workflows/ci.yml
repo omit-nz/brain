@@ -137,7 +137,7 @@ jobs:
         if: matrix.os == 'ubuntu-24.04' && steps.queue.outputs.proved != 'true'
         run: |
           dbus-run-session -- sh -eu -c '
-            Xvfb :99 -screen 0 1280x800x24 -nolisten tcp >/dev/null 2>&1 &
+            Xvfb :99 -screen 0 1280x800x24 -nolisten tcp -noreset >/dev/null 2>&1 &
             trap "kill $! 2>/dev/null || true" EXIT
             for _ in $(seq 60); do [ -S /tmp/.X11-unix/X99 ] && break; sleep 0.5; done
             export DISPLAY=:99 XDG_SESSION_TYPE=x11 BRAIN_SCREEN_DESKTOP=x11

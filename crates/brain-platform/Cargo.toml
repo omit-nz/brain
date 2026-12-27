@@ -81,8 +81,9 @@ windows-sys = { version = "0.61", features = ["Win32_Graphics_Gdi"] }
 # The screen tests answer as logind and the accessibility launcher do, over a socket pair.
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 zbus = { version = "5.5", default-features = false, features = ["async-io", "blocking-api", "p2p"] }
-# The X11 tests make a window and set the root's active window themselves, as a window manager would.
-x11rb = { version = "0.14", default-features = false }
+# The X11 tests make a window and set the root's active window themselves, as a window manager would,
+# and wait for the server's idle clock by an XSync alarm.
+x11rb = { version = "0.14", default-features = false, features = ["sync"] }
 
 [[test]]
 name = "it"

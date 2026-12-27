@@ -3,7 +3,6 @@ use std::io::{ErrorKind, Write as _};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::mpsc;
-use std::thread;
 use std::time::{Duration, Instant};
 
 use rustix::net::{
@@ -21,18 +20,15 @@ use crate::screen::{AppKind, Os, app_kind};
 /// resolver's own timeout.
 #[test]
 fn a_slow_host_lookup_ends_by_the_deadline() {
-    let start = Instant::now();
-    let slow = || {
-        thread::sleep(Duration::from_secs(3));
+    let (held, release) = mpsc::channel::<()>();
+    // Answers only once the test lets it go, so a lookup that waits for it never returns.
+    let slow = move || {
+        let _ = release.recv();
         Ok(Vec::new())
     };
-    let found = resolve(slow, start + Duration::from_millis(200));
+    let found = resolve(slow, Instant::now() + Duration::from_millis(200));
     assert_eq!(found.unwrap_err().kind(), ErrorKind::TimedOut);
-    assert!(
-        start.elapsed() < Duration::from_secs(1),
-        "{:?}",
-        start.elapsed()
-    );
+    drop(held);
 }
 
 /// A `/proc` folder of one process, whose cgroup is `cgroup`.
@@ -187,23 +183,22 @@ fn a_full_socket_queue_is_not_waited_on() {
     listen(&server, 0).unwrap();
     // Linux queues one connect past a backlog of none.
     let _queued = UnixStream::connect(&path).unwrap();
-    let (send, done) = mpsc::channel();
-    thread::spawn(move || {
-        let deadline = Instant::now() + Duration::from_secs(1);
-        send.send(open(&format!("unix/:{number}"), deadline).is_some())
-    });
-    let connected = done.recv_timeout(Duration::from_secs(3));
+    // A connect that waits never returns, and the runner ends the test.
+    let deadline = Instant::now() + Duration::from_secs(1);
+    let connected = open(&format!("unix/:{number}"), deadline).is_some();
     std::fs::remove_file(&path).unwrap();
-    assert_eq!(connected, Ok(false), "the connect waited");
+    assert!(!connected);
 }
 
 /// The server sends `MappingNotify` to every client, and x11rb keeps each event until it is
-/// taken, so a read takes them.
+/// taken, so a read takes them. The read is due by a deadline of its own, though the one the
+/// connection was made by is past.
 #[test]
 fn a_read_takes_the_events_off_the_connection() {
     let (client, mut server) = UnixStream::pair().unwrap();
     let (inner, _) = DefaultStream::from_unix_stream(client).unwrap();
-    let deadline = Cell::new(Instant::now() + Duration::from_secs(1));
+    let made = Instant::now();
+    let deadline = Cell::new(made);
     let setup = Setup {
         resource_id_base: 0x0020_0000,
         resource_id_mask: 0x001f_ffff,
@@ -238,4 +233,5 @@ fn a_read_takes_the_events_off_the_connection() {
     let held = held.as_ref().unwrap();
     assert!(held.conn.poll_for_event().unwrap().is_none());
     assert!(!held.broken.get());
+    assert!(held.conn.stream().deadline.get() > made);
 }
