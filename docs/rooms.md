@@ -44,7 +44,7 @@ names_lists = ["/path/to/clients/*/names.txt"]
 ```
 
 - Both keys are needed. `guarded` holds room names, each exact or ending in `*` for every room that starts so.
-- `names_lists` holds full paths to lists of one name a line. One whole part of a path may be `*`, and then every folder there must hold the file. On Windows write each path in single quotes.
+- `names_lists` holds full paths to lists of one name a line. A bullet sign and a space before a name are not part of it. One whole part of a path may be `*`, and then every folder there must hold the file. On Windows write each path in single quotes.
 - A name matches in any case, as a whole word, with spaces, underscores, dashes, full stops, slashes, plus signs and apostrophes inside it interchangeable and optional. A name that is two single letters, such as `I.T.`, needs one of these between them. Look-alike forms of a letter are compared in one form, and characters that do not show are ignored.
 - From the next release any signs may stand between a name's parts (anything but a letter, digit, accent or line break), between two single letters too, so `Acme Widgets` matches `acme & widgets`. A name wraps over lines only where nothing but spaces and the signs above stands between its parts. Accents on Latin, Greek and Cyrillic letters are ignored, so `Café` also matches `Cafe`; in other scripts a mark is part of its word. Escapes are read both as written and as what they stand for, such as `\u006f`, `&#111;` or `%6F` for the letter o.
 
@@ -66,7 +66,7 @@ ref = "origin/main"
 files = "clients/*/names.txt"
 ```
 
-A `files` source is a full path. A `git` source is the same files as they are at a ref of a repo, by their path under its root, so a stale checkout still knows what was added upstream since its last fetch. brain does not fetch. It reads the bytes git stores, so keep a list out of Git LFS and any filter: a Git LFS pointer and transcrypt, git-crypt, Ansible Vault, age and PGP forms are refused, and another filter's stored form would be read as names. A `names_lists` file in one of those forms is refused too. Also a ref that both a branch and a tag or remote branch go by is refused. Each path may hold one `*` as a whole part that is not the last, and then every folder there must hold the file. Lines are read as in a `names_lists` file, except that a line starting `#` is a comment.
+A `files` source is a full path. A `git` source is the same files as they are at a ref of a repo, by their path under its root, so a stale checkout still knows what was added upstream since its last fetch. brain does not fetch. It reads the bytes git stores, so keep a list out of Git LFS and any filter: a Git LFS pointer and transcrypt, git-crypt, Ansible Vault, age and PGP forms are refused, and another filter's stored form would be read as names. A `names_lists` file in one of those forms is refused too. Also a ref that both a branch and a tag or remote branch go by is refused. Each path may hold one `*` as a whole part that is not the last, and then every folder there must hold the file. On Windows write each path in single quotes. Lines are read as in a `names_lists` file, except that a line starting `#` is a comment, a line of rules or bullets alone is no name, and the extra ways 0.13.0 read a list (such as `A+` also matching `a`) are not added.
 
 `brain names check` reads a text on stdin and says whether it names anyone listed:
 
@@ -77,6 +77,8 @@ A `files` source is a full path. A `git` source is the same files as they are at
 | 2 | wrong usage | why, on stderr |
 | 3 | it could not check | why, on stderr |
 
-A script lets the text through only on exit 0 with `clean` printed. A name matches inside a longer word too; `--word` matches whole words only. `--list <path>` adds a list for one call, `--only-lists` reads those lists and nothing else, and `--ref <rev>` reads each `git` source at one more rev, for a branch that adds a name. A missing `names.toml`, a source, file or ref that cannot be used, or a text over 8 MiB is exit 3. Nothing printed holds a name or a folder a `*` stands for.
+A script lets the text through only on exit 0 with `clean` printed. A name matches inside a longer word too; `--word` matches whole words only. `--list <path>` adds a list for one call, by a full path that may hold one `*` as a `files` source does, `--only-lists` reads those lists and nothing else, and `--ref <rev>` reads each `git` source at one more rev, for a branch that adds a name. Give it a branch name, or the id `git rev-parse HEAD` prints in your own checkout: `HEAD` and names like it are refused, since a source is read in the folder `names.toml` gives, not in yours. A missing `names.toml`, a source, file or ref that cannot be used, or a text over 8 MiB is exit 3. Nothing printed holds a name or a folder a `*` stands for.
+
+A refusal and an error name a source by its path as written, so where a folder is named for a client, write `*` in its place.
 
 Rooms in `rooms-guard.toml` check these sources too, as whole words, and then `names_lists` may be left out. Keep `names_lists` while any brain 0.13 process runs on the computer: without it such a release refuses every post in every room, and with it, it does not read `names.toml`.

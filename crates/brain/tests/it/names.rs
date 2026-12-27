@@ -141,6 +141,12 @@ fn a_text_too_long_to_read_exits_3() {
 #[test]
 fn a_failed_write_exits_3() {
     let h = home();
+    for text in ["zorblat widgets", "a job"] {
+        assert_eq!(code_with_stdout_closed(&h, text), Some(3), "{text}");
+    }
+}
+
+fn code_with_stdout_closed(h: &Home, text: &str) -> Option<i32> {
     let mut child = h
         .command()
         .args(["names", "check"])
@@ -154,9 +160,9 @@ fn a_failed_write_exits_3() {
         .stdin
         .take()
         .unwrap()
-        .write_all(b"zorblat widgets")
+        .write_all(text.as_bytes())
         .unwrap();
-    assert_eq!(child.wait().unwrap().code(), Some(3));
+    child.wait().unwrap().code()
 }
 
 #[test]
@@ -172,6 +178,8 @@ fn usage_is_exit_2() {
         &["check", "--batch"],
         &["check", "--only-lists"],
         &["check", "--list"],
+        &["check", "--list", "--only-lists"],
+        &["check", "--ref", "--word"],
         &["check", "--ref", "a", "--ref", "b"],
         &["check", folder],
     ] {

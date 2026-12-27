@@ -13,6 +13,10 @@ const DRAWN: &str = r"=*~#|<>`\x{2500}-\x{259f}\x{2022}\x{2023}\x{2043}\x{25e6}\
 static RULE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(&format!("^[{SEPARATOR}{DRAWN}]*$")).expect("a fixed pattern"));
 
+static BULLET: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^[*\x{2022}\x{2023}\x{2043}\x{25e6}\x{b7}]\s+").expect("a fixed pattern")
+});
+
 static LETTER_OR_DIGIT: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"[\p{L}\p{N}]").expect("a fixed pattern"));
 
@@ -73,7 +77,8 @@ impl Names {
             if written.starts_with('#') {
                 continue;
             }
-            let folded = fold_str(line);
+            // A list kept as bullet points: the sign is no part of the name.
+            let folded = fold_str(&BULLET.replace(written, ""));
             if RULE.is_match(&folded) {
                 continue;
             }
@@ -161,6 +166,16 @@ mod tests {
         );
         assert_in("a\rZorb", Edge::Word, &["a", "zorb"], &[]);
         assert_in("a\r\nZorb", Edge::Word, &["a", "zorb"], &[]);
+    }
+
+    #[test]
+    fn a_bullet_before_a_name_is_no_part_of_it() {
+        assert_in(
+            "* Zorblat\n  \u{2022} Quillon\n\u{b7}\tGlobex",
+            Edge::Word,
+            &["zorblat", "quillon", "globex"],
+            &[],
+        );
     }
 
     #[test]

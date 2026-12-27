@@ -3,16 +3,7 @@
 
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
-
-/// What a hook hands down that says where the repo is.
-const INHERITED: [&str; 6] = [
-    "GIT_DIR",
-    "GIT_WORK_TREE",
-    "GIT_COMMON_DIR",
-    "GIT_OBJECT_DIRECTORY",
-    "GIT_INDEX_FILE",
-    "GIT_NAMESPACE",
-];
+use std::sync::OnceLock;
 
 /// One entry of a commit's tree.
 pub(crate) struct Entry {
@@ -21,11 +12,34 @@ pub(crate) struct Entry {
     pub path: Vec<u8>,
 }
 
-/// What `git -C repo args` printed. It reads the commits as they are, with nothing put in their
-/// place.
-fn run(repo: &Path, args: &[&str]) -> Option<Output> {
+/// What a hook hands down that says where the repo is or how git reads it, by git's own list, and
+/// the namespace, which that list leaves out.
+fn inherited() -> Option<&'static [String]> {
+    static NAMES: OnceLock<Option<Vec<String>>> = OnceLock::new();
+    NAMES
+        .get_or_init(|| {
+            let out = brain_platform::process::tool("git")
+                .args(["rev-parse", "--local-env-vars"])
+                .stdin(Stdio::null())
+                .output()
+                .ok()
+                .filter(|out| out.status.success())?;
+            let mut names: Vec<String> = String::from_utf8(out.stdout)
+                .ok()?
+                .lines()
+                .map(String::from)
+                .collect();
+            names.push("GIT_NAMESPACE".into());
+            Some(names)
+        })
+        .as_deref()
+}
+
+/// `git -C repo args`, with nothing a hook handed down. It reads the commits as they are, with
+/// nothing put in their place.
+fn command(repo: &Path, args: &[&str]) -> Option<Command> {
     let mut command: Command = brain_platform::process::tool("git");
-    for name in INHERITED {
+    for name in inherited()? {
         command.env_remove(name);
     }
     command
@@ -36,9 +50,13 @@ fn run(repo: &Path, args: &[&str]) -> Option<Output> {
         .args(["-c", "core.warnAmbiguousRefs=true", "-C"])
         .arg(repo)
         .args(args)
-        .stdin(Stdio::null())
-        .output()
-        .ok()
+        .stdin(Stdio::null());
+    Some(command)
+}
+
+/// What `git -C repo args` printed, or None when it did not run.
+fn run(repo: &Path, args: &[&str]) -> Option<Output> {
+    command(repo, args)?.output().ok()
 }
 
 /// What it printed, or None when it did not run or failed. What it says of a failure can hold a
@@ -52,8 +70,11 @@ fn git(repo: &Path, args: &[&str]) -> Option<Vec<u8>> {
 #[derive(Debug)]
 pub(crate) enum NoCommit {
     Missing,
-    /// A branch and a tag, or either and a remote's branch, go by the name.
+    /// A branch and a tag, or either and a remote's branch, go by the name, or a short id is
+    /// more than one object's.
     Ambiguous,
+    /// git did not run, or failed for another reason, so whether the repo has it is not known.
+    Failed,
 }
 
 /// The commit `rev` names in `repo`.
@@ -62,21 +83,28 @@ pub(crate) fn commit(repo: &Path, rev: &str) -> Result<String, NoCommit> {
     // is empty at a top and inside a git folder alike, so the folder holds `.git` or is bare.
     let held = repo.join(".git").exists();
     let asked = ["rev-parse", "--git-dir", "--show-prefix"];
-    let top = git(repo, &asked).is_some_and(|out| {
-        let out = String::from_utf8_lossy(&out);
-        let mut lines = out.lines();
-        let dir = lines.next();
-        (held || dir == Some(".")) && lines.all(str::is_empty)
-    });
+    let out = git(repo, &asked).ok_or(NoCommit::Failed)?;
+    let out = String::from_utf8_lossy(&out);
+    let mut lines = out.lines();
+    let dir = lines.next();
+    let top = (held || dir == Some(".")) && lines.all(str::is_empty);
     if rev.starts_with('-') || !top {
         return Err(NoCommit::Missing);
     }
     let rev = format!("{rev}^{{commit}}");
-    let out = run(repo, &["rev-parse", "--verify", "--end-of-options", &rev])
-        .filter(|out| out.status.success())
-        .ok_or(NoCommit::Missing)?;
-    if String::from_utf8_lossy(&out.stderr).contains("ambiguous") {
+    let out =
+        run(repo, &["rev-parse", "--verify", "--end-of-options", &rev]).ok_or(NoCommit::Failed)?;
+    let said = String::from_utf8_lossy(&out.stderr);
+    if said.contains("ambiguous") {
         return Err(NoCommit::Ambiguous);
+    }
+    if !out.status.success() {
+        // All git says of a rev it does not have. Anything more is a failure.
+        return Err(if said.trim() == "fatal: Needed a single revision" {
+            NoCommit::Missing
+        } else {
+            NoCommit::Failed
+        });
     }
     let oid = String::from_utf8(out.stdout).map_err(|_| NoCommit::Missing)?;
     Ok(oid.trim().to_string())
@@ -104,4 +132,26 @@ pub(crate) fn tree(repo: &Path, commit: &str) -> Option<Vec<Entry>> {
 /// The bytes of the blob `oid`.
 pub(crate) fn blob(repo: &Path, oid: &str) -> Option<Vec<u8>> {
     git(repo, &["cat-file", "blob", oid])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_a_hook_hands_down_is_cleared() {
+        let command = command(Path::new("."), &[]).expect("git runs");
+        let set: Vec<_> = command.get_envs().collect();
+        for name in [
+            "GIT_DIR",
+            "GIT_CONFIG_PARAMETERS",
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+            "GIT_SHALLOW_FILE",
+            "GIT_NAMESPACE",
+        ] {
+            assert!(set.contains(&(name.as_ref(), None)), "{name}");
+        }
+        let kept = ("GIT_NO_REPLACE_OBJECTS".as_ref(), Some("1".as_ref()));
+        assert!(set.contains(&kept), "{set:?}");
+    }
 }

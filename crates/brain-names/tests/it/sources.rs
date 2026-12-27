@@ -59,8 +59,41 @@ impl Home {
     }
 }
 
+/// git with nothing a hook hands down, or the tests fail inside one.
+fn plain_git() -> Command {
+    let listed = Command::new("git")
+        .args(["rev-parse", "--local-env-vars"])
+        .output()
+        .unwrap();
+    let mut command = Command::new("git");
+    for name in String::from_utf8(listed.stdout).unwrap().lines() {
+        command.env_remove(name);
+    }
+    command
+}
+
+/// Writes `text` as a blob of `repo`, and gives its id.
+fn blob(repo: &Path, text: &str) -> String {
+    let mut child = plain_git()
+        .arg("-C")
+        .arg(repo)
+        .args(["hash-object", "-w", "--stdin"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(text.as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    String::from_utf8(out.stdout).unwrap().trim().to_string()
+}
+
 fn git(repo: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
+    let out = plain_git()
         .arg("-C")
         .arg(repo)
         .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
@@ -79,22 +112,7 @@ fn commit(repo: &Path) {
 
 /// Puts `path` in the index with `mode`, its blob holding `text`, and commits it.
 fn commit_as(repo: &Path, mode: &str, path: &str, text: &str) {
-    let mut child = Command::new("git")
-        .arg("-C")
-        .arg(repo)
-        .args(["hash-object", "-w", "--stdin"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(text.as_bytes())
-        .unwrap();
-    let out = child.wait_with_output().unwrap();
-    let oid = String::from_utf8(out.stdout).unwrap().trim().to_string();
+    let oid = blob(repo, text);
     let oid = if mode == "160000" {
         git(repo, &["rev-parse", "HEAD"])
     } else {
@@ -217,6 +235,74 @@ fn a_rev_no_repo_has_or_that_no_source_can_read_is_an_error() {
     h.toml(&files(&list));
     let error = h.load(&[], Some("main")).err().expect("no git source");
     assert!(error.is::<NoGitSource>(), "{error}");
+}
+
+#[test]
+fn a_rev_that_differs_by_checkout_is_refused() {
+    let h = Home::new();
+    let repo = h.repo("repo", &[("names.txt", "Zorblat\n")]);
+    h.toml(&from_git(&repo, "main", "names.txt"));
+    for rev in ["HEAD", "@", "HEAD~1", "HEAD^", "@{1}", "FETCH_HEAD", ""] {
+        let error = h.load(&[], Some(rev)).err().expect(rev);
+        assert!(error.to_string().contains("git rev-parse HEAD"), "{error}");
+    }
+}
+
+#[test]
+fn an_id_from_a_linked_worktree_reads_what_that_branch_added() {
+    let h = Home::new();
+    let repo = h.repo("repo", &[("names.txt", "Zorblat\n")]);
+    let linked = h.path("linked");
+    git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "next",
+            linked.to_str().unwrap(),
+        ],
+    );
+    h.put("linked/names.txt", "Zorblat\nQuillon\n");
+    commit(&linked);
+    let id = git(&linked, &["rev-parse", "HEAD"]);
+    h.toml(&from_git(&repo, "main", "names.txt"));
+    assert_eq!(named(&h.load(&[], Some(&id)).unwrap(), "quillon"), [1]);
+}
+
+#[test]
+fn a_rev_git_cannot_read_in_one_repo_is_not_a_rev_it_lacks() {
+    let h = Home::new();
+    let good = h.repo("good", &[("names.txt", "Globex\n")]);
+    git(&good, &["branch", "8324"]);
+    // Two blobs whose ids both start 8324, the branch's name in the other repo.
+    let unclear = h.repo("unclear", &[("names.txt", "Zorblat\n")]);
+    for text in ["142", "784"] {
+        assert!(blob(&unclear, text).starts_with("8324"));
+    }
+    let failing = h.repo("failing", &[("names.txt", "Zorblat\n")]);
+    let held = git(&failing, &["rev-parse", "HEAD:names.txt"]);
+    git(&failing, &["tag", "8324", &held]);
+    for second in [unclear, failing] {
+        h.toml(&format!(
+            "{}{}",
+            from_git(&good, "main", "names.txt"),
+            from_git(&second, "main", "names.txt")
+        ));
+        let said = failures(h.load(&[], Some("8324")));
+        assert_eq!(said.len(), 1, "{second:?}: {said:?}");
+    }
+}
+
+#[test]
+fn a_link_under_the_star_of_a_git_source_is_refused() {
+    let h = Home::new();
+    let repo = h.repo("repo", &[("clients/one/names.txt", "Zorblat\n")]);
+    commit_as(&repo, "120000", "clients/two", "one");
+    h.toml(&from_git(&repo, "main", "clients/*/names.txt"));
+    let said = failures(h.load(&[], None));
+    assert_eq!(said.len(), 1, "{said:?}");
 }
 
 #[test]
