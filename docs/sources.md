@@ -27,7 +27,7 @@ Do this for each source you can read. Use these names, the same every run: mail,
    who: who wrote or sent it, if you know
    said_at: when it was written or sent, with its offset, such as 2026-12-27T09:30:00+13:00
    text: its words, unchanged, and empty if it has none
-5. With every call that hands over items, give read_to: one minute before the time the newest item in that call arrived or was added, so that one which shows up a little late is still fetched. brain keeps one copy of what it gets twice. Give read_to only if everything older has been handed over or is in that call. If an app cuts the list short, list a shorter stretch of time after read_to at a time, oldest first. If any app, account, chat or folder under this name could not be read, give no read_to for this name, and tell me which and why.
+5. With every call that hands over items, give read_to: one minute before the time the newest item in that call arrived or was added, so that one which shows up a little late is still fetched. brain keeps one copy of what it gets twice. Give read_to only if everything older has been handed over or is in that call. If an app cuts the list short, list a shorter stretch of time after read_to at a time, oldest first. Where it cannot, count that part as not read. If any app, account, chat or folder under this name could not be read, give no read_to for this name, and tell me which and why.
 6. If nothing is new, call source_add with an empty items list and no read_to.
 
 If source_add refuses a call, nothing of that call was kept. Never shorten or change an item's words to make it fit.
