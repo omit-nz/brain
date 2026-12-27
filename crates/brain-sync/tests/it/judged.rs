@@ -769,3 +769,33 @@ fn a_pass_of_a_team_left_makes_no_sync_db() {
 
     assert!(!first.pass.db.exists());
 }
+
+const OTHER_MARK: &str = "id = \"00000000-0000-7000-8000-000000000000\"\nmade = false\n";
+
+/// The folder's identity is the same here, as it is for another disk on a system that gives none.
+#[test]
+fn a_mark_that_does_not_name_the_vault_ends_the_pass() {
+    let (relay, first, _) = world();
+    first.run().unwrap();
+    first.write("a.md", "one\n");
+    for mark in [OTHER_MARK, "not a mark"] {
+        fs::write(first.pass.vault.join(".brain"), mark).unwrap();
+        let requests = relay.requests.load(Ordering::SeqCst);
+
+        assert_eq!(first.run(), Err(Unsent), "{mark}");
+
+        assert_eq!(relay.requests.load(Ordering::SeqCst), requests, "{mark}");
+    }
+}
+
+#[test]
+fn a_mark_that_names_the_vault_ends_nothing() {
+    let (relay, mut first, _) = world();
+    first.pass.vault_id = "00000000-0000-7000-8000-000000000000".into();
+    fs::write(first.pass.vault.join(".brain"), OTHER_MARK).unwrap();
+    let requests = relay.requests.load(Ordering::SeqCst);
+
+    first.run().unwrap();
+
+    assert!(relay.requests.load(Ordering::SeqCst) > requests);
+}

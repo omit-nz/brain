@@ -428,7 +428,7 @@ pub(crate) fn refresh(
 
 /// What is wrong with the mark of the vault `id` at `root`: nothing when it names `id`, or is not
 /// there.
-pub(crate) fn mark_problem(root: &Path, id: &str) -> Option<String> {
+pub fn mark_problem(root: &Path, id: &str) -> Option<String> {
     let at = root.display();
     match mark::read(root) {
         Ok(None) => None,

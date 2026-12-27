@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use anyhow::{Context, Result, ensure};
+use brain_index::vaults::mark_problem;
 use brain_note::{Vault, rel_key};
 use brain_platform::fs::{DirId, dir_id, is_folder};
 use brain_seal::ActorKind;
@@ -69,16 +70,20 @@ struct Until<'a, T> {
     db: &'a Path,
     vault: &'a Path,
     folder_id: Option<DirId>,
+    vault_id: &'a str,
 }
 
 impl<T> Until<'_, T> {
     /// Whether the pass is to end, which is no failure to tell of: told to, sync is off or its
-    /// `sync.db` gone, by whichever process, or another folder is at the vault's path. What cannot
-    /// be asked of `sync.db` ends it too, and the next pass says why where it cannot open it.
+    /// `sync.db` gone, by whichever process, or another folder is at the vault's path, one whose
+    /// `.brain` does not name this vault among them. What cannot be asked of `sync.db` ends it
+    /// too, and the next pass says why where it cannot open it.
     fn ends(&self) -> bool {
         let off = State::open_for_mark(self.db).and_then(|state| state.is_off());
-        // Nothing at the path is a vault that is away, not another folder.
-        let another = dir_id(self.vault).is_ok_and(|now| now != self.folder_id);
+        // Nothing at the path is a vault that is away, not another folder. Where the system gives
+        // no identity, only `.brain` says which folder this is.
+        let another = dir_id(self.vault).is_ok_and(|now| now != self.folder_id)
+            || mark_problem(self.vault, self.vault_id).is_some();
         self.stop.load(Ordering::SeqCst) || another || !matches!(off, Ok(false))
     }
 }
@@ -103,6 +108,7 @@ impl<T: Transport> SyncPass<T> {
             db: &self.db,
             vault: &self.vault,
             folder_id: self.folder_id,
+            vault_id: &self.vault_id,
         };
         match self.pass(work, &relay) {
             Ok(true) => {
