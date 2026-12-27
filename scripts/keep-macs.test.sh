@@ -84,7 +84,8 @@ case $path in
   *) exit 1 ;;
 esac
 [ -f "$reply" ] || exit 1
-jq -r "$filter" "$reply"
+# gh prints a null as an empty line, where jq prints the word.
+jq -r "($filter) | if . == null then \"\" else . end" "$reply"
 STUB
 cat >"$work/sleep" <<'STUB'
 #!/bin/sh
@@ -749,21 +750,35 @@ newest 1
 check "a run whose jobs cannot be read is not rerun, and keeps its note" 1 "" "" "" ""
 : >"$work/relents"
 check "a run whose jobs are read at the second try" 0 "" "1" "100" ""
-# An answer that is no one number says neither that a job is red nor that the pull request is open.
-for unread in jobs.1 pulls.json; do
+# An answer that is no one number says neither that a job is red, nor that the pull request is open, nor which run
+# is the newest. The next note is still served.
+for unread in jobs.1 pulls.json newest.json; do
   for answers in 0 2; do
     reset
     queue 0
-    noted keep-macs-1-1
+    noted keep-macs-1-1 keep-macs-3-1
     run 1 completed cancelled
+    run 3 completed success
     newest 1
     jobs 1 "$(mac "$first" completed cancelled '')"
     mv "$work/$unread" "$work/one"
     : >"$work/$unread"
     [ "$answers" = 0 ] || cat "$work/one" "$work/one" >"$work/$unread"
-    check "a run with $answers answers from $unread is not rerun, and keeps its note" 1 "" "" "" ""
+    check "a run with $answers answers from $unread is not rerun and keeps its note, and the next is served" 1 "" "" "101" ""
   done
 done
+reset
+queue 0
+noted keep-macs-1-1
+run 1 completed cancelled
+newest '"x1"'
+check "a newest run whose id is no number is no answer, and the note is kept" 1 "" "" "" ""
+reset
+queue 0
+noted keep-macs-1-1
+run 1 completed cancelled
+echo '{"workflow_runs":[]}' >"$work/newest.json"
+check "a commit with no run listed has nothing to redo" 0 "" "" "100" ""
 
 # The workflow uploads one note for each run the script names.
 yml=$here/../.github/workflows/keep-macs.yml

@@ -59,7 +59,7 @@ A draft still asks for no Mac, and `test (macos-15)` still never reports there. 
   - Red is a job that timed out, or one that failed and had a runner's name or steps. A job that failed with neither lost its runner, and is rerun.
   - `pkg`, `test (ubuntu-24.04)` and `test (macos-15)` are left out where they only report. They run in a cancelled run too, so the cancel itself turns them red. A report is left out with or without a runner's name. `rerun-unacquired.sh` leaves them out only with one, on purpose: it looks for lost jobs, and a report with no runner is one.
 - A run with a job, on any system, that had already ended cancelled on its runner when `keep-macs.sh` looked gets no new note. A runner's name or a step shows that it had one. A test that hung until GitHub stopped it looks like this. The run is cancelled as before, and nothing reruns it unless an earlier call had noted it.
-- An answer from GitHub that does not say whether a run waits for a Mac leaves that run alone, with no cancel and no note, and the call fails once its retries are spent. The same goes for an answer that does not say whether a noted run has a red job, or whether its pull request is open: no rerun, and the note is kept.
+- An answer from GitHub that does not say whether a run waits for a Mac leaves that run alone, with no cancel and no note, and the call fails once its retries are spent. The same goes for an answer that does not say whether a noted run has a red job, whether its pull request is open, or which run is its commit's newest: no rerun, and the note is kept. `rerun-unacquired.sh` asks again, five times at most, when an answer does not say whether the pull request is open, and then fails with no rerun.
 - `queue-proved.sh` asks about both tries, not about the gate. Every try that had a runner must have passed, and one must have.
 
 ### Put back in the queue (change 2)
@@ -259,7 +259,7 @@ The review read the branch at 18c18e726d. The merge left the scripts mended here
    - Red on `keep-macs.sh` at 18c18e726d: `a run with 0 answers from jobs.1 is not rerun, and keeps its note`, the same with 2 answers, and both for `pulls.json`. With no telling whether a job was red, it dropped the note and never reran the run. With no telling whether a pull request was open, it reran the run.
 3. **Wording.** The comment in `keep-macs.yml` and Vision here now say that a run noted by an earlier call can still be rerun with a stopped job. The comment over `reruns_know_the_waiting_checks` is wrapped again. No test holds these.
 
-Not mended, as the review did not ask for it: `keep-macs.sh` does not check the id of the newest run this way, so an answer with no id drops the note. Nor does `rerun-unacquired.sh` check its own count of open pull requests.
+Left then, and mended since: the id of the newest run in `keep-macs.sh`, and the count of open pull requests in `rerun-unacquired.sh`. See the next section.
 
 Run after the merge and these mends, on Linux in a cloud container:
 
@@ -269,6 +269,33 @@ Run after the merge and these mends, on Linux in a cloud container:
 - `cargo fmt --all --check`, and `cargo clippy --workspace --all-targets` without the `team-sync` feature, by the pre-commit hook at both commits: clean. `shellcheck` 0.9.0 on every script: clean.
 
 Not run after these mends: `cargo clippy` with `team-sync`, the tests of the other crates, some of which the merge changed, `slips-replay.test.py`, the PowerShell tests, `actionlint`, anything on macOS or Windows, `ci.yml` and `keep-macs.yml` on GitHub.
+
+## Mends after a seventh review
+
+The review read the branch at bc05fa4787. "Red on" says which code each test failed on.
+
+1. **A lost `mac-first` that ended as failed.** `to_go` in `rerun-unacquired.sh` already counted it as waiting for a Mac, and no test held it.
+   - `a running run that lost its Mac, ended failed and has not asked again yet` is green on bc05fa4787, and red on a copy of the new script without `or .conclusion == "failure"` in `to_go`: it reran the other run.
+2. **The newest run in `keep-macs.sh`.** One run id counts, or no run at all. Anything else is no answer: the note is kept, the next note is served, and the call fails once its retries are spent.
+   - Red on `keep-macs.sh` at bc05fa4787: `a run with 0 answers from newest.json is not rerun and keeps its note, and the next is served`, the same with 2 answers, and `a newest run whose id is no number is no answer, and the note is kept`. Each time it dropped the note and never reran the run.
+   - `gh` prints a null as an empty line, seen with the `gh` in the container. So the filter now says `null` as a word, or a commit with no run listed would keep its note and fail each call. The stand-in prints a null as `gh` does. `a commit with no run listed has nothing to redo` is green on bc05fa4787, and red on a copy of the new script without that word.
+3. **The open pull request in `rerun-unacquired.sh`.** Anything but one number goes to the next try.
+   - Red on `rerun-unacquired.sh` at bc05fa4787: `0 answers about the pull request, at every try`, the same with 2 answers, and for both the count of five tries. It reran the run at the first try.
+   - `0 answers about the pull request, then one`, and the same with 2, hold that a later good answer still gets the rerun. They are green on bc05fa4787.
+4. **The three filters read the same.** `to_go` now asks for `completed` too, as `waits` in `keep-macs.sh` and `never` in `mac-second-try.sh` do. No test is red without it: a job with a conclusion has always ended. The rule is still written three times, on purpose.
+5. **The next note after an answer that is no answer.** The loop over 0 and 2 answers has a second noted run now, and each case expects its note to be dropped. The cases for `jobs.1` and `pulls.json` from the sixth review are among them, under the longer name of point 2. Those four are green on bc05fa4787.
+
+Run after these mends, on Linux in a cloud container:
+
+- All of `brain-repo-rules`: passed, with one test ignored outside a release. Run with `cargo test`.
+- All 20 `scripts/*.test.sh`, `verify-mcpb` after `npm ci` in `mcpb/tool`. 17 passed. `fetch-ort` and `fetch-models` did not: they stop at `rm: command not found`, because the container has its own `rm` first in the path. `sign-macos` did not: the container has no `uuidgen`. These mends do not touch the three.
+- The six Python tests of the `scripts` job: passed. `shellcheck` 0.9.0 on every script: clean.
+
+Not run after these mends: `cargo fmt` and `cargo clippy`, since no Rust changed, the tests of the other crates, `slips-replay.test.py`, the PowerShell tests, `actionlint`, anything on macOS or Windows, `ci.yml` and `keep-macs.yml` on GitHub.
+
+## Follow-up
+
+- a test that holds the three never-got-a-runner filters to one another
 
 ## What was run before the review
 
@@ -329,4 +356,4 @@ Serves principle 4: the same test proves the work, and a runner that never came 
 
 ## Pushed head
 
-The pushed head of `ci/mac-second-try` is the one commit straight after the merge daf61a6fbbd575529c2f4156f71bc0ac4b80110f. It holds the mends after the sixth review and this report: a commit cannot hold its own id. The mends after the fifth review are b688678753c52197b2042d2474b3a27bf3a86890 and 18c18e726d541c7bced6fb68d6cec3456d94cdeb, which shortens `ARCHITECTURE.md` and corrects this report. Before them, 7d5b872c96bf0d5458d362aa00a831d10544e170 holds the mends after the fourth review. The mends after the third review end at 9015acab5d3ef3bab40255757304c5fdcb0d5fe6, with their report at d2150277. The mends after the second review end at 7f393d94f0cd3c7b19a469b1ccbf095d5ee37dbd. The mends after the first review end at 7f0e30318b4594227b38ad335eaec5f1599e3eac, and the four changes before it at 03337da13df307100fd695e25d5ef9ef519c6e4e.
+The pushed head of `ci/mac-second-try` is the one commit straight after bc05fa47876a72c1d0fb6fb0c0f5f95299776935. It holds the mends after the seventh review and this report: a commit cannot hold its own id. bc05fa47876a72c1d0fb6fb0c0f5f95299776935 holds the mends after the sixth review, straight after the merge daf61a6fbbd575529c2f4156f71bc0ac4b80110f. The mends after the fifth review are b688678753c52197b2042d2474b3a27bf3a86890 and 18c18e726d541c7bced6fb68d6cec3456d94cdeb, which shortens `ARCHITECTURE.md` and corrects this report. Before them, 7d5b872c96bf0d5458d362aa00a831d10544e170 holds the mends after the fourth review. The mends after the third review end at 9015acab5d3ef3bab40255757304c5fdcb0d5fe6, with their report at d2150277. The mends after the second review end at 7f393d94f0cd3c7b19a469b1ccbf095d5ee37dbd. The mends after the first review end at 7f0e30318b4594227b38ad335eaec5f1599e3eac, and the four changes before it at 03337da13df307100fd695e25d5ef9ef519c6e4e.

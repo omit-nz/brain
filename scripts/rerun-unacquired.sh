@@ -26,7 +26,7 @@ names='def mac_first: .name | IN("mac-first (macos-15)", "mac-first");
 # shellcheck disable=SC2016  # the filter's own name, not the shell's
 to_go="$names"'([.jobs[] | select(mac_second)] == []) as $unasked
   | [.jobs[] | select((.status != "completed" and any(.labels[]; startswith("macos")))
-      or ($unasked and mac_first and (.conclusion == "cancelled" or .conclusion == "failure")
+      or ($unasked and mac_first and .status == "completed" and (.conclusion == "cancelled" or .conclusion == "failure")
         and (.runner_name // "") == "" and (.steps // []) == []))] | length'
 
 # Prints a run that comes before any rerun, if there is one: a run with a Mac job still to go. A job is
@@ -143,6 +143,9 @@ while read -r run attempt event branch from _; do
       # A draft takes no Mac, but a rerun keeps what its run was asked with, from before it was a draft.
       open=$(gh api -X GET "$repo/pulls" -f state=open -f head="${from%/*}:$branch" \
         -q '[.[] | select(.draft | not)] | length') || continue
+      case $open in
+        '' | *[!0-9]*) echo "run $run: no telling whether its pull request is open"; continue ;;
+      esac
       [ "$open" != 0 ] || continue 2
     fi
     held=$(holder) || continue

@@ -80,6 +80,12 @@ case $path in
     pulls='[{"draft":false}]'
     ! grep -qx "$head" "$here/drafts" 2>/dev/null || pulls='[{"draft":true}]'
     ! grep -qx "$head" "$here/closed" 2>/dev/null || pulls='[]'
+    # While "unread" is there, its count of answers comes back in place of one; "once" ends that with the first.
+    if [ -f "$here/unread" ]; then
+      [ "$(cat "$here/unread")" = 0 ] || pulls="$pulls $pulls"
+      [ "$(cat "$here/unread")" != 0 ] || pulls=''
+      [ ! -f "$here/once" ] || rm "$here/unread" "$here/once"
+    fi
     echo "$pulls" | jq -r "$filter"; exit ;;
   *) exit 1 ;;
 esac
@@ -114,7 +120,7 @@ for id in 20 22 26; do printf '[{"message":"%s"}]' "$lost" >"$work/said.$id"; do
 # macOS: 20 is a first test that lost its runner and 27 one that failed, 21 is a second that passed, 22 one that lost
 # its runner, 23 one that failed and 28 one that was skipped, 24 is the check over them, 26 that check when it lost
 # its runner itself, 25 an older branch's macOS tests, which failed. 29 and 30 are first tests that ran a step with
-# no runner's name, and 31 one that timed out with neither.
+# no runner's name, and 31 one that timed out with neither. 32 is a first test that lost its runner and ended failed.
 job() {
   case $1 in
     1 | 2) echo "{\"id\":$1,\"status\":\"completed\",\"conclusion\":\"cancelled\",\"runner_name\":\"\"}" ;;
@@ -144,6 +150,7 @@ job() {
     29) echo "{\"id\":29,\"status\":\"completed\",\"name\":\"$first\",\"conclusion\":\"cancelled\",\"runner_name\":\"\",\"labels\":[\"macos-15\"],\"steps\":[{\"name\":\"Set up job\"}]}" ;;
     30) echo "{\"id\":30,\"status\":\"completed\",\"name\":\"$first\",\"conclusion\":\"failure\",\"runner_name\":\"\",\"labels\":[\"macos-15\"],\"steps\":[{\"name\":\"Set up job\"}]}" ;;
     31) echo "{\"id\":31,\"status\":\"completed\",\"name\":\"$first\",\"conclusion\":\"timed_out\",\"runner_name\":\"\",\"labels\":[\"macos-15\"],\"steps\":[]}" ;;
+    32) echo "{\"id\":32,\"status\":\"completed\",\"name\":\"$first\",\"conclusion\":\"failure\",\"runner_name\":\"\",\"labels\":[\"macos-15\"],\"steps\":[]}" ;;
     17) echo '{"id":17,"status":"completed","name":"test (ubuntu-24.04)","conclusion":"cancelled","runner_name":null,"steps":[]}' ;;
   esac
 }
@@ -375,6 +382,8 @@ live 90 completed macos-15
 reruns "a running run whose Mac job is done" 77
 jobs 90 20
 reruns "a running run that lost its Mac and has not asked again yet" none
+jobs 90 32
+reruns "a running run that lost its Mac, ended failed and has not asked again yet" none
 jobs 90 20 28
 reruns "a running run whose second macOS test was skipped" 77
 jobs 90 20 21
@@ -434,6 +443,16 @@ listed "$(ci_run 77)" "$(ci_run 66 completed cancelled 1 c)"
 echo actions/runs/66/jobs >"$work/broken"
 reruns "an unreadable run does not hold up a lost run" 77 1
 rm "$work/broken"
+# Nor does an answer that is no one number count as an open pull request: it is asked for again.
+listed "$(ci_run 77)"
+for answers in 0 2; do
+  echo "$answers" >"$work/unread"
+  reruns "$answers answers about the pull request, at every try" none 1
+  [ "$(grep -c /pulls "$work/calls")" = 5 ] || { echo "FAIL: $answers answers about the pull request are asked for at each of five tries"; failed=1; }
+  : >"$work/once"
+  reruns "$answers answers about the pull request, then one" 77
+  rm -f "$work/unread" "$work/once"
+done
 
 # GitHub answers a rerun with a 500 for minutes at a time.
 # refused <name> <refusals> <reruns> <exit>
