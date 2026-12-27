@@ -106,11 +106,10 @@ impl<T: Transport> SyncPass<T> {
 
     /// Whether everything asked for was done. One folder that fails holds back no other.
     fn pass(&self, work: &Work, relay: &Until<'_, T>) -> Result<bool> {
-        // Gone once the team is left: opening it would make it again.
-        if !self.db.try_exists()? {
+        // Gone once the team is left, and never made again here.
+        let Some(state) = State::open_existing(&self.db)? else {
             return Ok(true);
-        }
-        let state = State::open(&self.db)?;
+        };
         if state.is_off()? {
             return Ok(true);
         }

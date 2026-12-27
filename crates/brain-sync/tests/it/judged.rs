@@ -625,3 +625,14 @@ fn a_folder_taken_in_one_vault_is_not_taken_again_in_another() {
     let taken = team::share(&party, more, "more", &[]);
     assert_eq!(taken, Err(SyncError::Refused(409)));
 }
+
+/// As after `leave`.
+#[test]
+fn a_pass_of_a_team_left_makes_no_sync_db() {
+    let (_, first, _) = world();
+    fs::remove_file(&first.pass.db).unwrap();
+
+    first.run().unwrap();
+
+    assert!(!first.pass.db.exists());
+}
