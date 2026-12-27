@@ -273,6 +273,12 @@ impl InferHost {
         self.shared.status()
     }
 
+    /// Waits for the reads of the vectors that the requests so far began.
+    #[cfg(test)]
+    pub(crate) fn settle(&self) {
+        self.shared.matrix.settle();
+    }
+
     /// How many vectors are held in memory.
     #[cfg(test)]
     pub(crate) fn held_vectors(&self) -> usize {

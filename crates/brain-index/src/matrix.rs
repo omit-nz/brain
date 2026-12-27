@@ -143,6 +143,15 @@ impl Matrix {
         }
     }
 
+    /// Waits for the builds begun so far.
+    #[cfg(test)]
+    pub(crate) fn settle(&self) {
+        let builders = std::mem::take(&mut *self.builders.lock().unwrap());
+        for builder in builders {
+            builder.join().unwrap();
+        }
+    }
+
     /// How many vectors are held.
     #[cfg(test)]
     pub(crate) fn held(&self) -> usize {
@@ -302,13 +311,6 @@ mod tests {
         .unwrap();
     }
 
-    fn settle(matrix: &Matrix) {
-        let builders = std::mem::take(&mut *matrix.builders.lock().unwrap());
-        for builder in builders {
-            builder.join().unwrap();
-        }
-    }
-
     #[test]
     fn a_search_that_waits_behind_a_catch_up_keeps_the_rows() {
         let data = tempfile::tempdir().unwrap();
@@ -316,7 +318,7 @@ mod tests {
         insert(&conn, 1, 4);
         let matrix = Arc::new(Matrix::new(path.clone(), CEILING));
         assert!(matrix.nearest("m", RECIPE, &QV, 5).unwrap().is_none());
-        settle(&matrix);
+        matrix.settle();
         let mut slot = matrix.rows.write().unwrap();
         let asking = Arc::clone(&matrix);
         let waiting = thread::spawn(move || asking.nearest("m", RECIPE, &QV, 5).unwrap());
@@ -338,7 +340,7 @@ mod tests {
         insert(&conn, 1, 4);
         let matrix = Arc::new(Matrix::new(path, CEILING));
         matrix.nearest("m", RECIPE, &QV, 5).unwrap();
-        settle(&matrix);
+        matrix.settle();
         insert(&conn, 2, 4);
         let (reached, paused) = std::sync::mpsc::channel();
         let (go, resume) = std::sync::mpsc::channel();
@@ -360,7 +362,7 @@ mod tests {
         insert(&conn, 1, 4);
         let matrix = Arc::new(Matrix::new(path, CEILING));
         matrix.nearest("m", RECIPE, &QV, 5).unwrap();
-        settle(&matrix);
+        matrix.settle();
         assert_eq!(matrix.held(), 1);
         // As if a build were running, so this question starts none.
         matrix.building.store(true, Ordering::SeqCst);
@@ -376,12 +378,12 @@ mod tests {
         let matrix = Arc::new(Matrix::new(path, CEILING));
         for _ in 0..3 {
             assert!(matrix.nearest("m", RECIPE, &QV, 5).unwrap().is_none());
-            settle(&matrix);
+            matrix.settle();
         }
         assert_eq!(matrix.builds.load(Ordering::SeqCst), 1);
         insert(&conn, 2, 3);
         matrix.nearest("m", RECIPE, &QV, 5).unwrap();
-        settle(&matrix);
+        matrix.settle();
         assert_eq!(matrix.builds.load(Ordering::SeqCst), 2);
     }
 
@@ -393,9 +395,9 @@ mod tests {
         let matrix = Arc::new(Matrix::new(path, CEILING));
         // Its build finds vectors of another length, and fails.
         assert!(matrix.nearest("m", RECIPE, &QV[..3], 5).unwrap().is_none());
-        settle(&matrix);
+        matrix.settle();
         matrix.nearest("m", RECIPE, &QV, 5).unwrap();
-        settle(&matrix);
+        matrix.settle();
         assert_eq!(matrix.held(), 1);
         assert!(matrix.nearest("m", RECIPE, &QV, 5).unwrap().is_some());
         // The rows held are not read as rows of another length.
@@ -411,7 +413,7 @@ mod tests {
         insert(&conn, 1, 4);
         let matrix = Arc::new(Matrix::new(path, CEILING));
         matrix.nearest("m", RECIPE, &QV, 5).unwrap();
-        settle(&matrix);
+        matrix.settle();
         assert!(matrix.nearest("m", RECIPE, &QV, 5).unwrap().is_some());
         assert!(matrix.nearest("m", RECIPE + 1, &QV, 5).unwrap().is_none());
     }
@@ -424,7 +426,7 @@ mod tests {
         let matrix = Arc::new(Matrix::new(path, CEILING));
         for _ in 0..2 {
             assert!(matrix.nearest("other", RECIPE, &[], 5).unwrap().is_none());
-            settle(&matrix);
+            matrix.settle();
         }
     }
 
@@ -435,13 +437,13 @@ mod tests {
         insert(&conn, 1, 4);
         let matrix = Arc::new(Matrix::new(path, 100 * (16 + 32)));
         matrix.nearest("m", RECIPE, &QV, 5).unwrap();
-        settle(&matrix);
+        matrix.settle();
         assert_eq!(matrix.held(), 1);
         assert!(matrix.nearest("other", RECIPE, &QV, 5).unwrap().is_none());
-        settle(&matrix);
+        matrix.settle();
         assert_eq!(matrix.held(), 0);
         matrix.nearest("m", RECIPE, &QV, 5).unwrap();
-        settle(&matrix);
+        matrix.settle();
         insert(&conn, 101, 4);
         assert!(matrix.nearest("m", RECIPE, &QV, 5).unwrap().is_none());
         assert_eq!(matrix.held(), 0);

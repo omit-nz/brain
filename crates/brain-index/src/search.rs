@@ -1386,29 +1386,26 @@ mod tests {
     }
 
     /// The held vectors' answer, once they are built.
-    fn held(idx: &Index, items: &str, qv: &[f32]) -> Vec<(String, f32)> {
-        let began = Instant::now();
-        loop {
+    fn held(idx: &Index, host: &InferHost, items: &str, qv: &[f32]) -> Vec<(String, f32)> {
+        // The first ask begins the read of the vectors; a table changed since takes another.
+        for _ in 0..3 {
             if let Some(near) = idx.held_nearest(items, "m", qv).unwrap() {
                 return near;
             }
-            assert!(
-                began.elapsed().as_secs() < 120,
-                "the vectors were never held"
-            );
-            std::thread::sleep(std::time::Duration::from_millis(5));
+            host.settle();
         }
+        panic!("the vectors were never held");
     }
 
     /// Both paths give what a full sort keeps, in every view.
-    fn same_in_every_view(idx: &Index) {
+    fn same_in_every_view(idx: &Index, host: &InferHost) {
         for qv in ASKED {
             for config in [&MINE, &MINE_AND_ROOMS, &SHARED, &SHARED_AND_ROOMS] {
                 let items = config.items_table;
                 let want = scanned(idx, items, &qv);
                 assert_eq!(want.len(), POOL, "{items}");
                 assert_eq!(idx.nearest(items, "m", &qv).unwrap(), want, "{items}");
-                assert_eq!(held(idx, items, &qv), want, "{items}");
+                assert_eq!(held(idx, host, items, &qv), want, "{items}");
             }
         }
     }
@@ -1417,8 +1414,8 @@ mod tests {
     fn the_nearest_notes_are_those_a_full_sort_keeps_in_its_order() {
         let data = tempfile::tempdir().unwrap();
         let idx = filled(&data, 300, 6, 0);
-        let _host = hosted(&data);
-        same_in_every_view(&idx);
+        let host = hosted(&data);
+        same_in_every_view(&idx, &host);
     }
 
     /// A vector written after the held ones were built is in the very next answer, and a table
@@ -1428,7 +1425,7 @@ mod tests {
         let data = tempfile::tempdir().unwrap();
         let idx = filled(&data, 300, 1, 0);
         let host = hosted(&data);
-        same_in_every_view(&idx);
+        same_in_every_view(&idx, &host);
         assert_eq!(host.held_vectors(), 300);
 
         // Nearer to the second query than all that came before.
@@ -1439,7 +1436,7 @@ mod tests {
             .expect("new rows are read at once, not built again");
         assert_eq!(second[0].0, "n000300.md");
         assert_eq!(host.held_vectors(), 301);
-        same_in_every_view(&idx);
+        same_in_every_view(&idx, &host);
 
         idx.conn
             .execute_batch(
@@ -1449,7 +1446,7 @@ mod tests {
                  FROM notes ORDER BY id DESC;",
             )
             .unwrap();
-        same_in_every_view(&idx);
+        same_in_every_view(&idx, &host);
     }
 
     /// The nearest texts may all be out of the view, so more are asked for.
@@ -1457,8 +1454,8 @@ mod tests {
     fn a_view_that_leaves_out_the_nearest_texts_is_still_filled() {
         let data = tempfile::tempdir().unwrap();
         let idx = filled(&data, 1400, 1, 170);
-        let _host = hosted(&data);
-        same_in_every_view(&idx);
+        let host = hosted(&data);
+        same_in_every_view(&idx, &host);
     }
 
     /// A view with next to none of the nearest texts would have the host send most of the table.
@@ -1466,8 +1463,8 @@ mod tests {
     fn a_view_holding_few_of_the_nearest_texts_is_scanned() {
         let data = tempfile::tempdir().unwrap();
         let idx = filled(&data, 1400, 1, 900);
-        let _host = hosted(&data);
-        held(&idx, MINE_AND_ROOMS.items_table, &ASKED[0]);
+        let host = hosted(&data);
+        held(&idx, &host, MINE_AND_ROOMS.items_table, &ASKED[0]);
         let items = MINE.items_table;
         assert_eq!(idx.held_nearest(items, "m", &ASKED[0]).unwrap(), None);
         let want = scanned(&idx, items, &ASKED[0]);
@@ -1491,10 +1488,10 @@ mod tests {
                  WHERE rowid > 199",
             )
             .unwrap();
-        let _host = hosted(&data);
+        let host = hosted(&data);
         let want = scanned(&idx, MINE.items_table, &ASKED[0]);
         assert_eq!(want[199].0, "n000199.md");
-        assert_eq!(held(&idx, MINE.items_table, &ASKED[0]), want);
+        assert_eq!(held(&idx, &host, MINE.items_table, &ASKED[0]), want);
     }
 
     /// A note edited while the host answers is still found by the text it held when asked.
@@ -1529,7 +1526,7 @@ mod tests {
         let idx = filled(&data, 300, 1, 0);
         let host = hosted(&data);
         idx.nearest(MINE.items_table, "m", &ASKED[0]).unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(200));
+        host.settle();
         assert_eq!(host.held_vectors(), 0);
         idx.conn
             .execute(
@@ -1538,12 +1535,9 @@ mod tests {
                 [HELD_FROM],
             )
             .unwrap();
-        let began = Instant::now();
-        while host.held_vectors() != 300 {
-            assert!(began.elapsed().as_secs() < 60, "the host was never asked");
-            idx.nearest(MINE.items_table, "m", &ASKED[0]).unwrap();
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
+        idx.nearest(MINE.items_table, "m", &ASKED[0]).unwrap();
+        host.settle();
+        assert_eq!(host.held_vectors(), 300, "the host was never asked");
     }
 
     /// Vaults of the sizes brain is to search. Run in a release build with `--ignored`.
@@ -1554,8 +1548,8 @@ mod tests {
         for (notes, per_text) in [(150_000, 1), (312_000, 6)] {
             let data = tempfile::tempdir().unwrap();
             let idx = filled(&data, notes, per_text, 0);
-            let _host = hosted(&data);
-            same_in_every_view(&idx);
+            let host = hosted(&data);
+            same_in_every_view(&idx, &host);
         }
     }
 

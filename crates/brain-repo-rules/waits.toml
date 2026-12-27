@@ -110,22 +110,6 @@ slot = 1
 first_calls_at_once_load_once = 1
 
 [[fix]]
-file = "crates/brain-index/src/search.rs"
-count = 2
-event = "the end of the work in which the wrong thing would have happened"
-reason = "The pause gives something that must not happen time to happen. A reply, a count of passes or a clock the test moves shows the work is over."
-[fix.in]
-the_host_is_asked_only_for_a_large_table = 2
-
-[[fix]]
-file = "crates/brain-index/src/search.rs"
-count = 1
-event = "the flag being set, by a condvar, a barrier or a channel"
-reason = "The thread spins on a flag that another thread of the same test sets."
-[fix.in]
-held = 1
-
-[[fix]]
 file = "crates/brain-index/tests/it/infer.rs"
 count = 1
 event = "the flag being set, by a condvar, a barrier or a channel"
