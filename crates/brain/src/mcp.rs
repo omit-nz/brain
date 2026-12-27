@@ -1,5 +1,5 @@
-//! `brain mcp`: the MCP server an AI tool runs over stdio. Twenty-three tools: search my brain,
-//! search the company, capture, correct, due, confirm, report_miss, report_slip, share and
+//! `brain mcp`: the MCP server an AI tool runs over stdio. Twenty-four tools: search my brain,
+//! search the company, capture, correct, due, list_notes, confirm, report_miss, report_slip, share and
 //! share_off, room_post, room_new, room_join, room_leave, room_read and room_list for the person's sessions to talk
 //! through a room, clients for the client list hours are placed on, hours for a week of them and
 //! the person's fixes, money for totals from their bank exports (listed only while money is on and they let their
@@ -62,6 +62,7 @@ use crate::config::Config;
 use crate::daemon;
 use crate::import::{self, Ledger, VaultId};
 use crate::misses;
+use crate::notes;
 use crate::offer;
 use crate::open::{self, Open};
 use crate::out::terminal;
@@ -978,6 +979,42 @@ struct TutorialArgs {
     step: Option<u8>,
 }
 
+/// The most notes one list reply names, whatever is asked.
+const NOTES_MOST: u32 = 100;
+
+/// Said when more notes match than a list reply names.
+const MORE_NOTES: &str =
+    "More not listed: narrow the dates or folder, or raise the limit (the tool names at most 100).";
+
+/// The reply that lists `page`, under `notice` when there is one, ended where the next note would
+/// not fit.
+fn notes_reply(page: &notes::Page, notice: Option<String>) -> String {
+    let mut out: Vec<String> = notice.into_iter().collect();
+    // The lines after the notes, at their longest.
+    let after = page.after(Some(MORE_NOTES));
+    let mut bytes: usize = out.iter().chain(&after).map(|line| line.len() + 1).sum();
+    let mut more = page.more;
+    for n in &page.notes {
+        let mut attrs = attrs(n.note, &n.path, &n.title, None);
+        match n.said {
+            Some(said) => attrs.push_str(&format!(" said=\"{said}\"")),
+            None => attrs.push_str(&format!(" first_seen=\"{}\"", n.first_seen)),
+        }
+        if let Some(by) = &n.overtaken_by {
+            attrs.push_str(&format!(" overtaken_by=\"{}\"", escape(by)));
+        }
+        let line = format!("<note{attrs} />");
+        bytes += line.len() + 1;
+        if bytes > REPLY_BYTES {
+            more = true;
+            break;
+        }
+        out.push(line);
+    }
+    out.extend(page.after(more.then_some(MORE_NOTES)));
+    out.join("\n")
+}
+
 #[derive(Serialize, Deserialize, JsonSchema)]
 struct DueArgs {
     /// Also list notes due within this many days: 14 unless given, at most 365.
@@ -1620,6 +1657,32 @@ impl Server {
             let open = open::notes(&index, &vault, &me, today)?;
             let lost = index.lost_told(s.clock.now())?;
             Ok(due_reply(&due, today, within, &open, &lost))
+        })
+        .await
+    }
+
+    #[tool(
+        description = "List this person's notes by date or folder, newest first, to see what was written in a day, a month or a folder. A list by date leaves out notes that state no day, or only a day still to come. Notes their writer keeps from AI are not in it.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn list_notes(&self, Parameters(a): Parameters<notes::Ask>) -> Result<String, String> {
+        self.blocking("list_notes", a, |s, mut a| {
+            a.limit = a.limit.map(|limit| limit.clamp(1, NOTES_MOST));
+            let (vault, _) = s.current()?;
+            let index = s.index_of(&vault)?;
+            let stopped = (!daemon::running(&s.dirs)).then(|| left_stopped(&s.dirs, NO_DAEMON));
+            match (notes::list(&index, s.clock.today(), &a), stopped) {
+                (Ok(page), stopped) => Ok(notes_reply(&page, stopped)),
+                // The folder may hold notes that wait for an index pass.
+                (Err(e), Some(stopped)) if e.is::<notes::NoFolder>() => {
+                    anyhow::bail!("{stopped}\n{e}")
+                }
+                (Err(e), _) => Err(e),
+            }
         })
         .await
     }

@@ -40,6 +40,7 @@ use crate::meetings;
 use crate::memory_trim;
 use crate::misses;
 use crate::money_cmd;
+use crate::notes;
 use crate::offer;
 use crate::open;
 use crate::out::terminal;
@@ -281,6 +282,11 @@ enum Command {
         within: i64,
         #[arg(long)]
         json: bool,
+    },
+    /// List notes, newest first: all of them, or those of some days or one folder.
+    Notes {
+        #[command(flatten)]
+        ask: notes::Ask,
     },
     /// Print a note, by its id, its path in the vault, or its title.
     Show { target: String },
@@ -1179,6 +1185,7 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             println!("{}", terminal(&said));
             Ok(())
         }
+        Command::Notes { ask } => list_notes(dirs, &*clock, &ask, asking),
         Command::Show { target } => show(dirs, &*clock, &target, asking),
         Command::Share { folder } => share_folder(dirs, &folder, clock.now()),
         Command::Status { json } => status(dirs, clock.now(), json, asking),
@@ -2314,6 +2321,37 @@ fn due(
         println!("{more} more not listed.");
     }
     if let Some(line) = open.unread_line() {
+        println!("{line}");
+    }
+    Ok(())
+}
+
+fn list_notes(
+    dirs: &Dirs,
+    clock: &dyn Clock,
+    ask: &notes::Ask,
+    asking: Option<&str>,
+) -> anyhow::Result<()> {
+    let config = Config::load(dirs)?;
+    let index = reader(dirs, &config, asking)?;
+    let page = notes::list(&index, clock.today(), ask)?;
+    for n in &page.notes {
+        let day = match n.said {
+            Some(said) => said.to_string(),
+            None => format!("first seen {}", n.first_seen),
+        };
+        // Each alone: an escape left open in one must not eat what follows it.
+        println!(
+            "{day}  {}  {}  {}",
+            n.note,
+            terminal(&n.path),
+            terminal(&n.title)
+        );
+        if let Some(by) = &n.overtaken_by {
+            println!("    overtaken by {}", terminal(by));
+        }
+    }
+    for line in page.after(page.more.then_some(notes::MORE)) {
         println!("{line}");
     }
     Ok(())

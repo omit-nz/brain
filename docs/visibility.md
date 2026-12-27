@@ -69,6 +69,7 @@ Some ways in hold the tag today and others do not yet. These do, with folder flo
 - `search_my_brain`, `search_company` and `brain search`, the links a search follows from the notes it found included.
 - `brain show`, which reads the tag from the file as it is now.
 - `due` and `brain due`, the notes brain lost track of included.
+- `list_notes` and `brain notes` (from the next release). Nothing says that a note was kept back, and a folder that holds only such notes is answered as one that is not there.
 - `confirm`, `correct` and the other ways of naming a note through brain's search index.
 - The due notes and the memory indexes a session start or a first tool call is given.
 
@@ -78,7 +79,7 @@ A memory index is left out whole while any memory under its folder says `no-ai`,
 
 Every other way in does not read the tag yet, and can still give a model a tagged note's words or name: room posts and every read of a room, unread-ask slips, posts held for a later time, the corrections and copies brain writes from a tagged note (they are not tagged for you), memory copies and imports, `brain inbox`, the gap list, status, the call log, reported misses, usage counts, hours, the check of a note a tool just wrote, and past sessions. Publishing to a knowledge service, which is designed and not built, will read it.
 
-Four limits of the ways that do. A tag written without changing a file's size or time is met at once only where the file itself is read: by `show`; by `confirm` and `correct`, for the note they take and the notes a miss lists; in the notes `due` lists as left open; and in the memory indexes a brief gives. The rest go by what brain last read until the file changes: search and the links it follows, and the review dates and lost notes that `due`, `brain due` and a brief name. A note tagged and removed before brain read the tag can still be named as one it lost track of. A memory index can describe a tagged file outside its folder, and that line then reaches a tool; and Claude Code loads its own project's memory without asking brain. A program that opens its own terminal, or reads the file itself, runs as you and is not stopped.
+Four limits of the ways that do. A tag written without changing a file's size or time is met at once only where the file itself is read: by `show`; by `confirm` and `correct`, for the note they take and the notes a miss lists; in the notes `due` lists as left open; and in the memory indexes a brief gives. The rest go by what brain last read until the file changes: search and the links it follows, the list of notes, and the review dates and lost notes that `due`, `brain due` and a brief name. A note tagged and removed before brain read the tag can still be named as one it lost track of. A memory index can describe a tagged file outside its folder, and that line then reaches a tool; and Claude Code loads its own project's memory without asking brain. A program that opens its own terminal, or reads the file itself, runs as you and is not stopped.
 
 After an update, search holds every note back from a tool until brain has read it again, which it does on its own. The rule reads the whole body, so a note that only mentions `#no-ai`, even between backticks, is held back too.
 

@@ -424,6 +424,39 @@ impl Index {
         Ok(out)
     }
 
+    /// Every note but room posts that whoever this index answers may see, newest said first, then
+    /// the undated, newest first seen first. Those of one day go by path.
+    pub fn listed(&self, today: jiff::civil::Date) -> anyhow::Result<Vec<Listed>> {
+        let mut named = self.declarations("notes", today)?;
+        for note in &mut named {
+            note.seen &= !is_post_in_any_case(&note.path);
+        }
+        let overtaken = recent::overtakers(&named);
+        let mut st = self
+            .conn
+            .prepare_cached("SELECT note, path, title, told_said, first_seen FROM known")?;
+        let mut rows = st.query([])?;
+        let mut out = Vec::new();
+        while let Some(r) = rows.next()? {
+            let path: String = r.get(1)?;
+            if is_post_in_any_case(&path) {
+                continue;
+            }
+            out.push(Listed {
+                note: record_id(r, 0)?,
+                title: r.get(2)?,
+                said: recent::said(r.get::<_, Option<String>>(3)?.as_deref(), today),
+                first_seen: r.get::<_, String>(4)?.parse()?,
+                overtaken_by: overtaken.get(path.as_str()).map(|by| by.to_string()),
+                path,
+            });
+        }
+        // The day a dated note was first seen is not shown, so it orders nothing.
+        let day = |n: &Listed| (n.said, n.said.is_none().then_some(n.first_seen));
+        out.sort_by(|a, b| day(b).cmp(&day(a)).then_with(|| a.path.cmp(&b.path)));
+        Ok(out)
+    }
+
     fn shown(
         &self,
         only: &str,
@@ -545,6 +578,29 @@ pub struct Noted {
     pub kind: Kind,
     /// The id its file holds, when no other note holds it too.
     pub frontmatter_id: Option<uuid::Uuid>,
+}
+
+/// A note as a list of notes names it.
+#[derive(Debug, Clone)]
+pub struct Listed {
+    pub note: uuid::Uuid,
+    pub path: String,
+    pub title: String,
+    pub said: Option<jiff::civil::Date>,
+    /// The day brain first saw the note, which is not the day it was written.
+    pub first_seen: jiff::civil::Date,
+    /// The path of the note that corrects or supersedes this one.
+    pub overtaken_by: Option<String>,
+}
+
+/// Whether `path` is a room post, or is named as one in a `Rooms` folder the person already had,
+/// where a disk that ignores case puts brain's posts. Any other note in that folder is their own.
+fn is_post_in_any_case(path: &str) -> bool {
+    let parts: Vec<&str> = path.split('/').collect();
+    brain_note::is_post(Path::new(path))
+        || matches!(parts[..], [rooms, _, file] if rooms.eq_ignore_ascii_case("rooms")
+            && brain_note::posted_at(file).is_some()
+            && file.as_bytes().get(16) == Some(&b'-'))
 }
 
 /// A kept note whose review has come.

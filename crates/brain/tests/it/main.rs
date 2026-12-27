@@ -28,6 +28,7 @@ mod memory_trim;
 mod misses;
 mod money;
 mod no_ai_door;
+mod notes;
 mod offer;
 mod people_cli;
 mod post_write;
