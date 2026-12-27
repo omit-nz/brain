@@ -307,9 +307,7 @@ impl Applier for WorkApplier<'_> {
             )?;
         }
         if change.after.is_none() {
-            for table in late::TABLES {
-                tx.execute(&format!("DELETE FROM {table} WHERE node = ?1"), [id])?;
-            }
+            late::forget_node(tx, id)?;
         }
         if let Some(BatchId(undone)) = &batch.undoes {
             tx.execute(
@@ -344,12 +342,11 @@ impl Applier for WorkApplier<'_> {
             // A held post outlives any change that leaves the node blocked, and no other.
             (Some(_), Some(body)) => tx.execute(
                 "UPDATE work_nodes
-                    SET title = ?3 ->> 'title', due = ?3 ->> 'due',
-                        state = ?3 ->> 'state', owner = ?3 ->> 'owner', target = ?3 ->> 'target',
+                    SET title = ?3 ->> 'title', due = ?3 ->> 'due', state = ?3 ->> 'state',
+                        owner = ?3 ->> 'owner', target = ?3 ->> 'target',
                         target_date = ?3 ->> 'target_date', done_check = ?3 ->> 'done_check',
                         waits_on = coalesce(?3 ->> 'waits_on_text', ''),
-                        blocker_class = ?3 ->> 'blocker_class',
-                        blocker_ref = ?3 ->> 'blocker_ref',
+                        blocker_class = ?3 ->> 'blocker_class', blocker_ref = ?3 ->> 'blocker_ref',
                         follow_up_at = ?3 ->> 'follow_up_at',
                         follow_up_room = coalesce(?3 ->> 'follow_up_room', ''),
                         follow_up_vault = coalesce(?3 ->> 'follow_up_vault', ''),

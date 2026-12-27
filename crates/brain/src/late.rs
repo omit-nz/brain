@@ -197,16 +197,17 @@ fn line(n: &LateNode, tz: &TimeZone) -> String {
         owner if owner.is_empty() => "no owner".to_string(),
         owner => format!("owner {owner}"),
     };
-    let at = work_cmd::when(n.date, tz);
-    if n.soon {
-        return format!("work:{} ({owner}) is due at {at}.", n.node);
-    }
+    let stands = if n.soon { "reaches" } else { "is past" };
     let which = match (n.is_target, n.is_due) {
         (true, true) => "target date and due date",
         (true, false) => "target date",
         _ => "due date",
     };
-    format!("work:{} ({owner}) is past its {which}, {at}.", n.node)
+    format!(
+        "work:{} ({owner}) {stands} its {which}, {}.",
+        n.node,
+        work_cmd::when(n.date, tz)
+    )
 }
 
 /// `post`, with what it could not do at all as one line of it.
@@ -285,13 +286,22 @@ mod tests {
         let soon = node(1_800_086_400_000, true);
         assert_eq!(
             text(std::slice::from_ref(&soon), &TimeZone::UTC),
-            "work:n (owner sam) is due at 2027-01-16 08:00 +00:00."
+            "work:n (owner sam) reaches its target date, 2027-01-16 08:00 +00:00."
+        );
+        let owed = LateNode {
+            is_target: false,
+            is_due: true,
+            ..soon.clone()
+        };
+        assert_eq!(
+            text(&[owed], &TimeZone::UTC),
+            "work:n (owner sam) reaches its due date, 2027-01-16 08:00 +00:00."
         );
         assert_eq!(
             text(&[passed.clone(), soon], &TimeZone::UTC),
             "2 dates of open work have passed or are near:\n\
              - work:n (owner sam) is past its target date, 2027-01-15 08:00 +00:00.\n\
-             - work:n (owner sam) is due at 2027-01-16 08:00 +00:00."
+             - work:n (owner sam) reaches its target date, 2027-01-16 08:00 +00:00."
         );
         let both = text(&[passed.clone(), passed], &TimeZone::UTC);
         assert_eq!(

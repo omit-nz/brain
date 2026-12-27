@@ -3,7 +3,7 @@
 
 use brain_index::records::Writer;
 use brain_work::late::{LateNode, Owed, Ring, look, owed, still};
-use brain_work::verbs::{self, Claim};
+use brain_work::verbs::{self, Claim, Refresh};
 use brain_work::{Names, Work, set_late_posted};
 use tempfile::TempDir;
 
@@ -667,6 +667,50 @@ fn a_date_that_moves_is_told_of_ahead_again() {
     g.move_to(&id, DUE);
     assert_eq!(g.posted(ROOM, DUE - DAY - 1), NONE);
     assert_eq!(g.posted(ROOM, DUE - 1), [[(id, DUE)]]);
+}
+
+fn refresh(g: &mut Graph, id: &str, fields: Refresh) {
+    let v = g.version(id);
+    verbs::refresh(&mut g.work, me(), NOW, id, v, fields).unwrap();
+}
+
+#[test]
+fn a_due_date_moved_by_refresh_is_told_of_ahead_and_again_once_late() {
+    let mut g = graph();
+    let id = g.add("sam", None, Some(TARGET));
+    assert_eq!(g.posted(ROOM, TARGET - 1), [[(id.clone(), TARGET)]]);
+    let moved = Refresh {
+        due: Some(DUE),
+        ..Refresh::default()
+    };
+    refresh(&mut g, &id, moved);
+    assert_eq!(g.posted(ROOM, DUE - DAY - 1), NONE);
+    assert_eq!(g.posted(ROOM, DUE - 1), [[(id.clone(), DUE)]]);
+    assert_eq!(g.posted(ROOM, DUE + 1), [[(id, DUE)]]);
+}
+
+#[test]
+fn a_node_given_to_another_owner_is_not_told_of_ahead_again() {
+    let mut g = graph();
+    let id = g.add("sam", Some(TARGET), None);
+    assert_eq!(g.posted(ROOM, TARGET - 2).len(), 1);
+    let given = Refresh {
+        owner: Some("noor"),
+        ..Refresh::default()
+    };
+    refresh(&mut g, &id, given);
+    assert_eq!(g.posted(ROOM, TARGET - 1), NONE);
+    assert_eq!(g.posted(ROOM, TARGET + 1), [[(id, TARGET)]]);
+}
+
+#[test]
+fn a_date_moved_back_to_one_told_of_is_not_told_of_again() {
+    let mut g = graph();
+    let id = g.add("sam", Some(TARGET), None);
+    assert_eq!(g.posted(ROOM, TARGET - 2).len(), 1);
+    g.move_to(&id, DUE);
+    g.move_to(&id, TARGET);
+    assert_eq!(g.posted(ROOM, TARGET - 1), NONE);
 }
 
 #[test]

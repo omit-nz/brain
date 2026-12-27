@@ -12,9 +12,9 @@ use brain_platform::dirs::Dirs;
 use brain_work::open::{
     NodeView, OpenNode, UNANSWERED, asked_by, closed_by, open_for, show, unanswered,
 };
-use brain_work::verbs::{self, Blocker, Claim, FollowUp, Followup, Outcome};
+use brain_work::verbs::{self, Blocker, FollowUp, Followup, Outcome};
 use brain_work::{Work, drop_follow_up_post, set_follow_up_post};
-use clap::{ArgGroup, Args, Subcommand};
+use clap::{ArgGroup, Subcommand};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use rusqlite::Connection;
@@ -23,6 +23,9 @@ use crate::config::Config;
 use crate::out::terminal;
 use crate::room_guard::Guard;
 use crate::{push, room, scheduled};
+
+mod args;
+use args::{ClaimArgs, On, RefreshArgs};
 
 /// The author of the posts about a node.
 pub(crate) const AUTHOR: &str = "brain work";
@@ -41,22 +44,7 @@ pub(crate) enum Action {
         claim: ClaimArgs,
     },
     /// Update a queued node, keeping any fields you leave out.
-    #[command(group(ArgGroup::new("fields").required(true).multiple(true)
-        .args(["title", "owner", "done_check", "due"])))]
-    Refresh {
-        #[command(flatten)]
-        on: On,
-        #[arg(long)]
-        title: Option<String>,
-        #[arg(long)]
-        owner: Option<String>,
-        /// Pass an empty string to clear the check for parked work.
-        #[arg(long)]
-        done_check: Option<String>,
-        /// A hard date owed, as for add.
-        #[arg(long)]
-        due: Option<String>,
-    },
+    Refresh(RefreshArgs),
     /// One node, its edges and what it is part of.
     Show { node: String },
     /// What is neither done nor dropped, oldest moved first.
@@ -134,39 +122,6 @@ pub(crate) enum Action {
     },
     /// Take one change back, by the batch id it printed.
     Undo { batch: String },
-}
-
-/// The node a change is made to, at the version its caller read.
-#[derive(Args)]
-pub(crate) struct On {
-    node: String,
-    #[arg(long)]
-    version: i64,
-}
-
-#[derive(Args)]
-pub(crate) struct ClaimArgs {
-    #[arg(long)]
-    owner: Option<String>,
-    /// What the work touches: a quote, an account, a document, a folder.
-    #[arg(long)]
-    target: Option<String>,
-    /// A date set outside the graph, never a made-up one.
-    #[arg(long)]
-    target_date: Option<String>,
-    #[arg(long)]
-    done_check: Option<String>,
-}
-
-impl ClaimArgs {
-    fn claim<'a>(&'a self, tz: &TimeZone) -> anyhow::Result<Claim<'a>> {
-        Ok(Claim {
-            owner: self.owner.as_deref(),
-            target: self.target.as_deref(),
-            target_date: date(self.target_date.as_deref(), tz)?,
-            done_check: self.done_check.as_deref(),
-        })
-    }
 }
 
 /// A date may be past: what is already late can be written down.
@@ -321,25 +276,10 @@ pub(crate) fn run(dirs: &Dirs, now: Timestamp, action: Action) -> anyhow::Result
             date(due.as_deref(), &tz)?,
             claim.claim(&tz)?,
         )?,
-        Action::Refresh {
-            on,
-            title,
-            owner,
-            done_check,
-            due,
-        } => verbs::refresh(
-            work,
-            writer(),
-            now_ms,
-            &on.node,
-            on.version,
-            verbs::Refresh {
-                title: title.as_deref(),
-                owner: owner.as_deref(),
-                done_check: done_check.as_deref(),
-                due: date(due.as_deref(), &tz)?,
-            },
-        )?,
+        Action::Refresh(args) => {
+            let (on, fields) = (&args.on, args.fields(&tz)?);
+            verbs::refresh(work, writer(), now_ms, &on.node, on.version, fields)?
+        }
         Action::Lock {
             on,
             claim,

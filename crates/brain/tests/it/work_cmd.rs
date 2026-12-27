@@ -347,7 +347,9 @@ fn refresh_requires_a_version_and_valid_fields() {
     assert!(err.contains("--version"), "{err}");
     let err = refused(&h, &["refresh", &node, "--version", "0"]);
     assert!(err.contains("--title"), "{err}");
-    refused(&h, &["refresh", &node, "--version", "0", "--due", "soon"]);
+    for due in ["soon", ""] {
+        refused(&h, &["refresh", &node, "--version", "0", "--due", due]);
+    }
     assert_eq!(everything(&h), before);
 }
 

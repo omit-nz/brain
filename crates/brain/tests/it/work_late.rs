@@ -106,7 +106,8 @@ fn a_node_due_within_a_day_is_told_of_ahead_and_again_once_late() {
     let h = home();
     let node = step(&h, "print the menu", "sam");
     name(&h, "late_room = \"late\"\n");
-    let ahead = format!("work:{node} (owner sam) is due at 2026-11-30 08:00 +00:00.");
+    let ahead =
+        format!("work:{node} (owner sam) reaches its target date, 2026-11-30 08:00 +00:00.");
     {
         let d = daemon(&h, NEAR);
         until(

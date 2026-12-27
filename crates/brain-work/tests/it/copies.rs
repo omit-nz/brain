@@ -185,3 +185,66 @@ fn going_back_takes_a_copy_made_before_the_step_for_notices_ahead() {
         .unwrap();
     assert_eq!(title, "before");
 }
+
+/// Going back to 0.14.x with the graph the update left, by the steps `docs/work.md` numbers.
+#[test]
+fn going_back_takes_the_graph_the_update_left_and_keeps_it() {
+    let page: Vec<&str> = include_str!("../../../../docs/work.md")
+        .split_whitespace()
+        .collect();
+    let page = page.join(" ");
+    for step in [
+        "copy `work.db.v6` out of brain's data folder",
+        "into brain's data folder as `work.db`",
+    ] {
+        assert!(page.contains(step), "{step}");
+    }
+
+    let released = Kept {
+        file: FILE,
+        copies: "work-copies",
+        migrations: &MIGRATIONS[..6],
+    };
+    let (data, aside) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let path = data.path().join(FILE);
+    let old = db::open(&path, released.migrations, Durability::Full).unwrap();
+    let node = "INSERT INTO work_nodes(id, title, created_at) VALUES (?1, ?1, 1)";
+    old.execute(node, ["1 yesterday"]).unwrap();
+    let open = || db::open_current(&path, released.migrations, Duration::from_secs(5));
+    assert!(released.copy_today(data.path(), DAY, open).unwrap());
+    old.execute(node, ["2 today"]).unwrap();
+    drop(old);
+    Work::make_in(data.path(), at()).unwrap();
+    add(data.path(), "after the update");
+    assert!(copy_today(data.path(), DAY.tomorrow().unwrap()).unwrap());
+
+    let left = data.path().join(format!("{FILE}.v6"));
+    let saved = aside.path().join("work.db.v6");
+    fs::copy(&left, &saved).unwrap();
+    for end in ["", "-wal", "-shm"] {
+        let name = format!("{FILE}{end}");
+        if data.path().join(&name).exists() {
+            fs::rename(data.path().join(&name), aside.path().join(&name)).unwrap();
+        }
+    }
+    let since = "work-copies/2.2026-12-25.db";
+    fs::rename(data.path().join(since), aside.path().join("since.db")).unwrap();
+    fs::copy(&saved, &path).unwrap();
+
+    // A later start finds what the update left as written before it, and deletes it.
+    let file = fs::File::options().write(true).open(&left).unwrap();
+    file.set_modified(std::time::SystemTime::UNIX_EPOCH)
+        .unwrap();
+    drop(file);
+    let conn = db::open(&path, released.migrations, Durability::Full).unwrap();
+    let titles: Vec<String> = conn
+        .prepare("SELECT title FROM work_nodes ORDER BY title")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(titles, ["1 yesterday", "2 today"]);
+    assert!(!left.exists());
+    assert!(saved.is_file());
+}

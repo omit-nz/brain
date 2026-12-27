@@ -47,7 +47,7 @@ impl Ring<'_> {
 }
 
 /// Where each date told of is kept: passed ones, then those still to come.
-pub(crate) const TABLES: [&str; 2] = ["work_late", "work_soon"];
+const TABLES: [&str; 2] = ["work_late", "work_soon"];
 
 /// The two as one, each row saying which it came from.
 const TOLD: &str = "(SELECT node, date, post, 0 AS soon FROM work_late
@@ -315,6 +315,14 @@ pub fn look(
     }
     tx.commit()?;
     Ok(refused)
+}
+
+/// Lets go what was told of the node `id`, which is being removed.
+pub(crate) fn forget_node(conn: &Connection, id: &str) -> rusqlite::Result<()> {
+    for table in TABLES {
+        conn.execute(&format!("DELETE FROM {table} WHERE node = ?1"), [id])?;
+    }
+    Ok(())
 }
 
 /// Lets the owed post `id` go, and with it the dates it still holds, to be told if so again.

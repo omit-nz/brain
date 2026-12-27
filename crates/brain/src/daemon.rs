@@ -1151,10 +1151,9 @@ struct Said {
     late: HashMap<String, String>,
 }
 
-/// Closes each node whose answer is posted, then posts the held posts that are due and what each
-/// owner is owed, then what is past a date or near one, beside the daemon's loop: it reads every
-/// room a node waits in, which no save should wait on. In that order, so nothing is asked again
-/// that was answered while no daemon ran.
+/// Closes each node whose answer is posted, posts the held posts due and what each owner is owed,
+/// then tells of dates past or near, beside the daemon's loop: it reads every room a node waits in,
+/// which no save should wait on. In that order, so nothing answered meanwhile is asked again.
 fn look_in_rooms(
     dirs: &Dirs,
     root: &Path,

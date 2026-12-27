@@ -44,8 +44,9 @@ node, its new version and a batch id.
 
 `brain work refresh --version 2 --due "2026-12-31 17:00" <node>` changes only the due date.
 The node keeps its id, edges, target date and any other fields you leave out. For parked work,
-`--done-check ""` clears the check. Give it a new check before claiming it. `refresh` is not in a
-release yet.
+`--done-check ""` clears the check. Give it a new check before claiming it. A due date can be changed
+but not cleared, so a parked node with one is still told of as its date nears and passes: `undo` the
+change that set the date, or `drop` the node. `refresh` is not in a release yet.
 
 ## Times
 
@@ -100,14 +101,18 @@ its due date: `work:<id> (owner sam) is past its target date, 2026-11-30 08:00 +
 no title and no other words of the node.
 
 Within 24 hours before that date, the same node is told of once for it:
-`work:<id> (owner sam) is due at 2026-11-30 08:00 +13:00.` It is still told of as late once the date
-passes. A date already past gets the late line alone, and a notice that could not be posted before its
-date passed is dropped for the late one. This notice is not in a release yet.
+`work:<id> (owner sam) reaches its target date, 2026-11-30 08:00 +13:00.` It names the due date the
+same way, and is still told of as late once the date passes. A date already past gets the late line
+alone, and a notice that could not be posted before its date passed is dropped for the late one. This
+notice is not in a release yet.
 
-A date you move is told of again for the new one. All that one look finds, late or due, is one post
-that lists it, as is what is so already when you first name the room. The notice ahead is told once, and
-the late line once, or twice with owners' rooms (below): naming another room does not tell either
-again.
+A date you move is told of again for the new one. What was told is kept by node and date, not by
+owner: a node given to another owner after the notice ahead is not told of ahead again, so the new
+owner hears of it once it is late, and a date moved back to one already told of is not told of again.
+
+All that one look finds, late or due, is one post that lists it, as is what is so already when you
+first name the room. The notice ahead is told once, and the late line once, or twice with owners'
+rooms (below): naming another room does not tell either again.
 
 To have the owner told first, name the shape of owners' rooms too:
 
@@ -134,17 +139,25 @@ A `work.db` that comes back from a copy in `work-copies` does not know what was 
 copy, by a wake or about a node late or due, so some of it can be posted a second time.
 
 Telling of a date ahead adds a table to `work.db`. Once a brain that does it has run, brain 0.14.x
-refuses that file: it says it is newer than it knows, and `brain work` does not work there. The way
-back is a copy in `work-copies` made before the update, so what changed in the graph since that copy
-is lost. Seven newer copies replace it, and then there is no way back. To go back:
+refuses that file: it says it is newer than it knows, and `brain work` does not work there.
 
-1. Stop the daemon (`brain stop` on macOS, elsewhere end `brain daemon`) and install brain 0.14.x.
-2. In brain's data folder, move `work.db`, with its `-wal` and `-shm` neighbours, somewhere else.
-3. Move out of `work-copies` every copy made since the update. A copy is named `<number>.<day>.db`:
+The update leaves the graph as it was just before in `work.db.v6`, beside `work.db` in brain's data
+folder. The next time brain starts its daemon or indexes your notes, it deletes that file. To go back:
+
+1. First copy `work.db.v6` out of brain's data folder, if it is there, to a place of your own.
+2. Stop the daemon (`brain stop` on macOS, elsewhere end `brain daemon`) and install brain 0.14.x.
+   Stop it again if the install started it.
+3. In brain's data folder, move `work.db`, with its `-wal` and `-shm` neighbours, somewhere else.
+4. Move out of `work-copies` every copy made since the update. A copy is named `<number>.<day>.db`:
    take out those dated the day of the update or later. brain reads the highest number left, and one
    made since the update stops it rather than being passed over.
-4. Start the daemon. It says which day's copy it restored. With no copy left it starts an empty
-   graph.
+5. Copy your `work.db.v6` into brain's data folder as `work.db`, and keep the one you have. With no
+   `work.db.v6`, skip this step.
+6. Start the daemon.
+
+With `work.db.v6`, what changed in the graph since the update is lost. Without it, the daemon says
+which day's copy it restored, and what changed since that copy is lost. Seven newer copies replace
+the older ones in `work-copies`, and with none left it starts an empty graph.
 
 The daemon also updates brain to the newest release by itself, so it stays on 0.14.x only while no
 newer release is offered to it.
