@@ -2337,10 +2337,14 @@ fn declares_sync_module(lines: &[&str]) -> bool {
         .is_some_and(|name| name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
 }
 
-/// Whether src/main.rs declares a `sync` module, and has a gate for each. `unfiltered_sync_tests` lets a
-/// gate stand there only on such a module.
+/// Whether src/main.rs declares a `sync` module, and has a gate for each but `sync_door`, which
+/// is what an ungated file calls in both builds. `unfiltered_sync_tests` lets a gate stand there
+/// only on such a module.
 fn gates_every_sync_module(main: &str) -> bool {
-    let modules = main.lines().filter(|l| l.starts_with("mod sync")).count();
+    let modules = main
+        .lines()
+        .filter(|l| l.starts_with("mod sync") && *l != "mod sync_door;")
+        .count();
     let gates = main
         .lines()
         .filter(|l| *l == "#[cfg(feature = \"team-sync\")]");
@@ -2525,7 +2529,12 @@ fn a_sync_module_with_no_gate_is_refused() {
     assert!(gates_every_sync_module(&format!(
         "{gate}mod sync;\nmod team;\n{gate}mod sync_run;"
     )));
+    assert!(gates_every_sync_module(&format!(
+        "mod sync_door;\n{gate}mod sync;"
+    )));
     for text in [
+        format!("{gate}mod sync;\nmod sync_doors;"),
+        "mod sync_door;".into(),
         "mod sync;".into(),
         format!("{gate}mod sync;\nmod sync_run;"),
         "mod team;".into(),
