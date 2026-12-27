@@ -398,12 +398,13 @@ fn a_second_writer_keeps_both_sets_and_one_key() {
         text.lines().nth(1).unwrap().to_string()
     };
     let first = key(&h);
-    h.sources_are(&[&b]);
+    h.sources_are(&[&a, &b]);
     h.remember();
     assert_eq!(key(&h), first);
-    assert_eq!(h.gone().count, 1);
-    h.sources_are(&[&a, &b]);
-    h.nothing_waits();
+    for left in [&a, &b] {
+        h.sources_are(&[left]);
+        assert_eq!(h.gone().count, 1);
+    }
 }
 
 #[test]
@@ -554,4 +555,63 @@ fn a_link_where_the_no_is_kept_keeps_nothing() {
     fs::rename(h.data().join("names-seen.held"), &elsewhere).unwrap();
     std::os::unix::fs::symlink(&elsewhere, h.data().join("names-seen.held")).unwrap();
     assert!(hold(&h.data(), &asked).is_err(), "the link was read");
+}
+
+#[test]
+fn a_yes_learns_nothing_while_another_name_is_gone() {
+    let h = Home::new();
+    let list = h.list("a", "Zorblat Widgets\nQuill Vantor\n");
+    h.sources_are(&[&list]);
+    h.remember();
+    h.list("a", "Quill Vantor\n");
+    let asked = h.waiting();
+    h.list("a", "Quil Vantor\n");
+    accept(&h.data(), &asked, &h.load()).unwrap();
+    h.list("a", "Quill Vantor\n");
+    h.nothing_waits();
+}
+
+#[test]
+fn a_yes_to_an_older_memory_changes_nothing_in_a_new_one() {
+    let h = Home::new();
+    let list = h.list("a", "Zorblat Widgets\nQuill Vantor\n");
+    h.sources_are(&[&list]);
+    h.remember();
+    h.list("a", "Quill Vantor\n");
+    let asked = h.waiting();
+    fs::remove_file(h.data().join(SEEN_FILE)).unwrap();
+    h.remember();
+    h.list("a", "Ysolde Fennimore\n");
+    let new = h.waiting();
+    assert!(hold(&h.data(), &new).unwrap());
+    accept(&h.data(), &asked, &h.load()).unwrap();
+    assert!(!hold(&h.data(), &new).unwrap(), "the no is still kept");
+}
+
+#[test]
+fn a_value_that_gave_more_is_asked_about_when_only_its_text_stays() {
+    let h = Home::new();
+    let list = h.list("a", "Zorblat Widgets Ltd\nvera@zorblatworks.example\n");
+    let records = "[[source]]\nrecords = true\n";
+    let listed = format!("[[source]]\nfiles = '{}'\n", list.display());
+    let client = Record {
+        name: "Zorblat Widgets Ltd".into(),
+        contacts: vec!["vera@zorblatworks.example".into()],
+        ..Record::default()
+    };
+    h.toml(&listed);
+    h.remember();
+    h.records.borrow_mut().push(client);
+    h.toml(records);
+    h.nothing_waits();
+    h.toml(&format!("{records}{listed}"));
+    h.remember();
+    h.records.borrow_mut()[0] = Record {
+        name: "Quill Vantor".into(),
+        ..Record::default()
+    };
+    // The name and the address each gave one entry more, and both texts are still listed.
+    assert_eq!(h.gone().count, 2);
+    h.toml(records);
+    assert_eq!(h.gone().count, 2, "a value and its mark are one name");
 }

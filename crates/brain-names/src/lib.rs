@@ -26,6 +26,7 @@ pub use paths::expand;
 pub use records::{Record, Records};
 pub use seen::{
     Damaged, Gone, SEEN_FILE, Waiting, accept, compare, held, hold, holds_all, release, remember,
+    try_release,
 };
 pub use sources::{NoGitSource, SOURCES_FILE, Source, Wanted, error_line, full_id, load};
 

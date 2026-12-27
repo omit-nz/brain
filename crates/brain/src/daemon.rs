@@ -141,6 +141,13 @@ struct Asking {
 
 /// One look at the share requests, which never waits: the open window's answer, or else the next
 /// request's window. What came of either is kept for the person to be told.
+/// Tells a test what the daemon has just done, so that it waits for that and not for a time.
+pub(crate) fn told(what: &str) {
+    if cfg!(debug_assertions) && std::env::var_os("BRAIN_TEST_LOOKS").is_some() {
+        eprintln!("looked: {what}");
+    }
+}
+
 fn share_turn(
     dirs: &Dirs,
     vault: &Vault,
@@ -905,6 +912,7 @@ fn serve(
                     eprintln!("{}", terminal(said.as_deref().unwrap_or_default()));
                 }
                 hours_said = said;
+                told("follow");
             }
         }
         if polled {
@@ -916,6 +924,16 @@ fn serve(
             }
             let another = asking.is_some() || trimmer.is_asking() || hours.is_asking();
             naming.turn(dirs, another);
+            let open = [
+                asking.is_some(),
+                trimmer.is_asking(),
+                hours.is_asking(),
+                naming.is_asking(),
+            ];
+            told(&format!(
+                "poll, {} open",
+                open.iter().filter(|o| **o).count()
+            ));
         }
         if Instant::now() >= next_sessions {
             next_sessions = Instant::now() + read_sessions(dirs, &**clock, &mut sessions_said);

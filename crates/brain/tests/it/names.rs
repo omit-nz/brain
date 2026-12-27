@@ -984,11 +984,33 @@ fn accept_where_no_window_opens_says_so() {
     assert!(!request_left(&h));
 }
 
+/// macOS can always open one, so only the other systems reach this.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn no_window_is_tried_where_none_opens() {
+    use crate::daemon::{Daemon, until};
+
+    let h = one_gone();
+    let d = Daemon::start_without(
+        &h,
+        "BRAIN_TEST_DIALOG",
+        &[
+            ("BRAIN_TEST_REQUEST_EVERY_MS", "50"),
+            ("BRAIN_TEST_LOOKS", "1"),
+        ],
+    );
+    answers(&check(&h, &[], "a job"), 3, "");
+    until("the request taken", || !request_left(&h), || d.stderr());
+    let polls = || d.stderr().matches("looked: poll").count();
+    let then = polls();
+    until("two more looks", || polls() >= then + 2, || d.stderr());
+    assert!(!d.stderr().contains("names: "), "{}", d.stderr());
+}
+
 /// The daemon's window, stood in for by a script that notes its words and answers by status.
 #[cfg(unix)]
 mod window {
     use std::fs;
-    use std::time::Duration;
 
     use super::{Home, answers, check, home, listed, one_gone, request_left, run};
     use crate::daemon::{Daemon, until};
@@ -1019,6 +1041,7 @@ mod window {
                 ("BRAIN_TEST_DIALOG", stub.to_str().unwrap()),
                 ("BRAIN_TEST_REQUEST_EVERY_MS", "50"),
                 ("BRAIN_TEST_FOLLOW_EVERY_MS", "100"),
+                ("BRAIN_TEST_LOOKS", "1"),
             ],
         )
     }
@@ -1037,9 +1060,22 @@ mod window {
         (gate, d)
     }
 
-    /// Several looks of a daemon, for what must not happen in them.
-    fn a_while() {
-        std::thread::sleep(Duration::from_secs(2));
+    fn count(d: &Daemon, told: &str) -> usize {
+        d.stderr().matches(told).count()
+    }
+
+    /// Two more polls and two more follow looks, so that whatever was due has been acted on, with
+    /// never a second window.
+    fn looks(d: &Daemon) {
+        let then = (count(d, "looked: poll"), count(d, "looked: follow"));
+        until(
+            "more looks",
+            || count(d, "looked: poll") >= then.0 + 2 && count(d, "looked: follow") >= then.1 + 2,
+            || d.stderr(),
+        );
+        for open in 2..=4 {
+            assert_eq!(count(d, &format!("{open} open")), 0, "{}", d.stderr());
+        }
     }
 
     /// Asks for a yes and waits for the window of its own, which a set still held never gets.
@@ -1066,8 +1102,15 @@ mod window {
         until("the window", || shown(h).len() >= count, || d.stderr());
     }
 
-    fn taken(h: &Home, d: &Daemon) {
-        until("the request taken", || !request_left(h), || d.stderr());
+    /// Leaves a request and waits until what it started has ended.
+    fn handled(h: &Home, d: &Daemon) {
+        let then = count(d, "looked: names done");
+        fs::write(h.home.path().join("data/requests/names"), "").unwrap();
+        until(
+            "the request handled",
+            || count(d, "looked: names done") > then,
+            || d.stderr(),
+        );
     }
 
     fn clean(h: &Home, d: &Daemon) {
@@ -1099,8 +1142,13 @@ mod window {
         let d = daemon(&h, NO);
         answers(&check(&h, &[], "a job"), 3, "");
         windows(&h, &d, 1);
+        until(
+            "the no taken",
+            || count(&d, "looked: names done") >= 1,
+            || d.stderr(),
+        );
         answers(&check(&h, &[], "a job"), 3, "");
-        taken(&h, &d);
+        assert!(!request_left(&h));
         let mut command = h.command();
         command.env("BRAIN_TEST_DIALOG", h.home.path().join("window"));
         answers(
@@ -1109,8 +1157,14 @@ mod window {
             "brain is asking in a window on your screen\n",
         );
         windows(&h, &d, 2);
+        until(
+            "the second no taken",
+            || count(&d, "looked: names done") >= 2,
+            || d.stderr(),
+        );
         answers(&check(&h, &[], "a job"), 3, "");
-        taken(&h, &d);
+        assert!(!request_left(&h));
+        handled(&h, &d);
         assert_eq!(shown(&h).len(), 2, "{:?}", shown(&h));
     }
 
@@ -1152,12 +1206,17 @@ mod window {
         let list = h.home.path().join("clients/quillon/names.txt");
         fs::remove_file(&list).unwrap();
         let d = daemon(&h, NO);
-        taken(&h, &d);
+        until(
+            "the request handled",
+            || count(&d, "looked: names done") >= 1,
+            || d.stderr(),
+        );
+        assert!(shown(&h).is_empty(), "{:?}", shown(&h));
         listed(&h, "Quill Vantor\n");
         answers(&check(&h, &[], "a job"), 3, "");
         windows(&h, &d, 1);
         answers(&check(&h, &[], "a job"), 3, "");
-        taken(&h, &d);
+        handled(&h, &d);
         assert_eq!(shown(&h).len(), 1, "{:?}", shown(&h));
     }
 
@@ -1219,7 +1278,7 @@ mod window {
             || d.stderr(),
         );
         // Looks go by with nothing written, then the memory takes writes again.
-        a_while();
+        looks(&d);
         let memory = fs::read_to_string(h.home.path().join("data/names-seen")).unwrap();
         assert!(memory.contains("\nheld "), "still held");
         fs::remove_dir(&lock).unwrap();
@@ -1231,7 +1290,7 @@ mod window {
     fn waits_for(h: &Home, gate: &std::path::Path, d: &Daemon) {
         windows(h, d, 1);
         answers(&check(h, &[], "a job"), 3, "");
-        a_while();
+        looks(d);
         assert_eq!(shown(h).len(), 1, "{:?}", shown(h));
         assert!(request_left(h), "the request waits its turn");
         fs::remove_file(gate).unwrap();
@@ -1246,6 +1305,11 @@ mod window {
         let h = one_gone();
         h.put("work/a.md", "quokka\n");
         let (gate, d) = daemon_waiting(&h);
+        until(
+            "the daemon runs",
+            || d.stderr().contains("pass 1:"),
+            || d.stderr(),
+        );
         let mut share = h.command();
         share.env("BRAIN_TEST_DIALOG", h.home.path().join("window"));
         let out = share.args(["share", "work"]).output().unwrap();
@@ -1306,7 +1370,7 @@ mod window {
         answers(&check(&h, &[], "a job"), 3, "");
         windows(&h, &d, 1);
         due(&h);
-        a_while();
+        looks(&d);
         assert_eq!(shown(&h).len(), 1, "{:?}", shown(&h));
         fs::remove_file(gate).unwrap();
         windows(&h, &d, 2);
@@ -1321,22 +1385,6 @@ mod window {
     #[test]
     fn an_hours_window_waits_for_the_names_window() {
         another_waits_for_it(capture);
-    }
-
-    /// macOS can always open one, so only the other systems reach this.
-    #[cfg(not(target_os = "macos"))]
-    #[test]
-    fn no_window_is_tried_where_none_opens() {
-        let h = one_gone();
-        let d = Daemon::start_without(
-            &h,
-            "BRAIN_TEST_DIALOG",
-            &[("BRAIN_TEST_REQUEST_EVERY_MS", "50")],
-        );
-        answers(&check(&h, &[], "a job"), 3, "");
-        taken(&h, &d);
-        a_while();
-        assert!(!d.stderr().contains("names: "), "{}", d.stderr());
     }
 
     #[test]

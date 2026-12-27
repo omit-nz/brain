@@ -55,7 +55,8 @@ pub struct Source {
     /// Every name of every file of it, or why it cannot be used.
     pub names: Result<Names, &'static str>,
     /// Each configured value that gives an entry, before `except`, as the source holds it and
-    /// trimmed. None for a `--list` path, and none from the rev `--ref` adds.
+    /// trimmed. None for a `--list` path, and none from the rev `--ref` adds. A record value that
+    /// gives more than its own text is there a second time, ending in a NUL.
     pub values: Vec<String>,
     /// Contacts of client records that gave no name.
     pub(crate) unnamed: usize,
@@ -203,6 +204,8 @@ fn of_records(records: &[Record], except: &[String]) -> Loaded {
     let mut any = false;
     for (value, entries) in by_value(records) {
         let mut gives = false;
+        // A legal name also gives its short form, and an address its domain.
+        let more = entries.len() > 1;
         for entry in entries {
             let excepted = except.contains(&key(&entry));
             for line in entry.split(BREAKS) {
@@ -218,7 +221,11 @@ fn of_records(records: &[Record], except: &[String]) -> Loaded {
             }
         }
         if gives {
-            values.push(trimmed(&value));
+            let text = trimmed(&value);
+            if more {
+                values.push(format!("{text}\0"));
+            }
+            values.push(text);
         }
     }
     any.then_some((names, values)).ok_or("holds no name")

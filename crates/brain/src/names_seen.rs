@@ -12,7 +12,7 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use brain::out;
 use brain_names::{
     SEEN_FILE, SOURCES_FILE, Source, Waiting, Wanted, accept, compare, held, hold, holds_all, load,
-    release, remember,
+    release, remember, try_release,
 };
 use brain_platform::dialog::{self, Answer, Ask};
 use brain_platform::dirs::Dirs;
@@ -143,7 +143,8 @@ pub fn state(config: &Path, data: &Path) -> (Vec<String>, bool) {
 
 /// What `brain status` adds where no room guard says it: nothing on a machine with no sources.
 pub fn status_lines(config: &Path, data: &Path) -> Vec<String> {
-    let there = std::fs::symlink_metadata(config.join(SOURCES_FILE)).is_ok();
+    let there = !std::fs::symlink_metadata(config.join(SOURCES_FILE))
+        .is_err_and(|e| e.kind() == io::ErrorKind::NotFound);
     if !there && !remembered(data) {
         return Vec::new();
     }
@@ -222,6 +223,7 @@ impl Turn {
             match asking.try_recv() {
                 Err(TryRecvError::Empty) => self.asking = Some(asking),
                 got => {
+                    daemon::told("names done");
                     let done = got.unwrap_or_else(|_| Done {
                         release: true,
                         did: Err(anyhow::anyhow!("the window's thread stopped")),
@@ -232,7 +234,7 @@ impl Turn {
             }
         }
         if self.owed {
-            self.owed = release(&dirs.data).is_err();
+            self.owed = try_release(&dirs.data).is_err();
         }
         // The first error is the one said, and a request waits while a set is still to release.
         did?;
@@ -262,9 +264,8 @@ impl Turn {
 /// or while a source cannot be used.
 fn ask(dirs: &Dirs, load: &Load) -> Done {
     let held = || -> anyhow::Result<Option<Waiting>> {
-        let Ok(sources) = load(dirs) else {
-            return Ok(None);
-        };
+        // Said, or a source only the daemon cannot use stops every check with no word.
+        let sources = load(dirs).map_err(|why| anyhow::anyhow!(why.join("; ")))?;
         let waiting = compare(&dirs.data, &sources)?;
         Ok(hold(&dirs.data, &waiting)?.then_some(waiting))
     };
@@ -282,8 +283,14 @@ fn ask(dirs: &Dirs, load: &Load) -> Done {
     let did = dialog::ask(&Ask::Confirm { title, text, yes })
         .map_err(anyhow::Error::from)
         .and_then(|answer| answered(dirs, load, &waiting, answer));
+    ended(&dirs.data, did)
+}
+
+/// How a question that was held ended. A failed one is released here, since a daemon that starts
+/// over drops the turn that would; it is owed to the turn only where this fails.
+fn ended(data: &Path, did: anyhow::Result<()>) -> Done {
     Done {
-        release: did.is_err(),
+        release: did.is_err() && release(data).is_err(),
         did,
     }
 }
@@ -292,6 +299,8 @@ fn ask(dirs: &Dirs, load: &Load) -> Done {
 /// out, after which nothing may stay held.
 fn answered(dirs: &Dirs, load: &Load, waiting: &Waiting, answer: Answer) -> anyhow::Result<()> {
     if answer == Answer::No {
+        // `accept`, run while the window was open, let go of the set.
+        hold(&dirs.data, waiting)?;
         return Ok(());
     }
     // As the sources are now: a name put back since is not forgotten.
@@ -447,5 +456,65 @@ mod tests {
         };
         daemon.step(&dirs, false, false).unwrap();
         assert!(requested(&dirs.data));
+    }
+
+    #[test]
+    fn a_source_only_the_daemon_cannot_use_is_said() {
+        let (_home, dirs, _) = one_gone();
+        leave_request(&dirs.data).unwrap();
+        let mut daemon = Turn {
+            load: Arc::new(|_: &Dirs| Err(vec!["a source is shut".into()])),
+            ..Turn::default()
+        };
+        daemon.step(&dirs, false, true).unwrap();
+        let done = daemon.asking.take().unwrap().recv().unwrap();
+        assert_eq!(done.did.unwrap_err().to_string(), "a source is shut");
+    }
+
+    #[test]
+    fn a_no_holds_a_set_that_accept_let_go_of_meanwhile() {
+        let (_home, dirs, waiting) = one_gone();
+        assert!(hold(&dirs.data, &waiting).unwrap());
+        release(&dirs.data).unwrap();
+        let load = Turn::default().load;
+        answered(&dirs, &load, &waiting, Answer::No).unwrap();
+        assert!(held(&dirs.data, &waiting).unwrap());
+    }
+
+    /// The deadline is there so that a step that waits for the lock fails and does not hang.
+    #[test]
+    fn an_owed_release_does_not_wait_for_the_lock() {
+        let (_home, dirs, _) = one_gone();
+        let lock = brain_platform::fs::Lock::acquire(&dirs.data.join("names-seen.lock")).unwrap();
+        let (tell, told) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut daemon = Turn {
+                owed: true,
+                ..Turn::default()
+            };
+            daemon.step(&dirs, false, false).unwrap();
+            tell.send(daemon.owed).unwrap();
+        });
+        let owed = told.recv_timeout(Duration::from_secs(10));
+        drop(lock);
+        assert_eq!(owed, Ok(true), "the step waited for the lock");
+    }
+
+    #[test]
+    fn a_question_that_failed_is_released_where_it_ran() {
+        let (_home, dirs, waiting) = one_gone();
+        assert!(hold(&dirs.data, &waiting).unwrap());
+        let done = ended(&dirs.data, Err(anyhow::anyhow!("no")));
+        assert!(!done.release);
+        assert!(!held(&dirs.data, &waiting).unwrap());
+    }
+
+    /// A folder that is a file: whether it holds `names.toml` cannot be told.
+    #[test]
+    fn status_does_not_take_sources_it_cannot_look_for_as_none() {
+        let home = tempfile::tempdir().unwrap();
+        put(home.path(), "config", "");
+        let lines = status_lines(&home.path().join("config"), &home.path().join("data"));
+        assert_eq!(lines.len(), 1, "{lines:?}");
     }
 }

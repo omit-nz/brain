@@ -30,6 +30,8 @@ pub struct Gone {
     /// The numbers, from 1, of the sources that last held them.
     pub sources: BTreeSet<usize>,
     prints: Vec<Print>,
+    /// The key of the memory they were read from.
+    key: Print,
 }
 
 /// A file that is there and is not one this wrote, by the hash of its bytes.
@@ -151,6 +153,12 @@ fn read(data: &Path) -> io::Result<Read> {
     })
 }
 
+/// The second fingerprint of a value that gives more than its own text, as a legal name gives its
+/// short form. It goes when the last source that gave more goes, also while the text stays.
+fn marked(key: &Print, print: &Print) -> Print {
+    keyed(key, &[&print[..], b"more"].concat())
+}
+
 /// The fingerprint of every value of `sources`, which must all be usable, or one of them would
 /// read as gone.
 fn current(sources: &[Source], key: &Print) -> io::Result<BTreeMap<Print, usize>> {
@@ -160,9 +168,12 @@ fn current(sources: &[Source], key: &Print) -> io::Result<BTreeMap<Print, usize>
             return Err(io::Error::other("a source cannot be used"));
         }
         for value in &source.values {
-            current
-                .entry(keyed(key, value.as_bytes()))
-                .or_insert(number);
+            // No value holds a NUL, so one at the end is the mark.
+            let print = match value.strip_suffix('\0') {
+                Some(text) => marked(key, &keyed(key, text.as_bytes())),
+                None => keyed(key, value.as_bytes()),
+            };
+            current.entry(print).or_insert(number);
         }
     }
     Ok(current)
@@ -182,13 +193,20 @@ pub fn compare(data: &Path, sources: &[Source]) -> io::Result<Waiting> {
         .filter(|(print, _)| !current.contains_key(*print))
         .map(|(print, source)| (*print, *source))
         .unzip();
+    // A value and its mark that go together are one name.
+    let gone: BTreeSet<&Print> = prints.iter().collect();
+    let both = prints
+        .iter()
+        .filter(|print| gone.contains(&marked(&memory.key, print)))
+        .count();
     Ok(if prints.is_empty() {
         Waiting::Nothing
     } else {
         Waiting::Gone(Gone {
-            count: prints.len(),
+            count: prints.len() - both,
             sources: from,
             prints,
+            key: memory.key,
         })
     })
 }
@@ -333,6 +351,19 @@ pub fn hold(data: &Path, waiting: &Waiting) -> io::Result<bool> {
 /// Drops what is held, so it is asked about again.
 pub fn release(data: &Path) -> io::Result<()> {
     let _lock = locked(data)?;
+    unhold(data)
+}
+
+/// `release`, for a caller that must not wait: an error while another holds the lock.
+pub fn try_release(data: &Path) -> io::Result<()> {
+    let Some(_lock) = Lock::try_acquire(&data.join(LOCK))? else {
+        return Err(ErrorKind::WouldBlock.into());
+    };
+    unhold(data)
+}
+
+/// Only under the lock.
+fn unhold(data: &Path) -> io::Result<()> {
     remove(&data.join(HELD))?;
     if let Read::Memory(mut memory) = read(data)?
         && memory.held.take().is_some()
@@ -347,15 +378,16 @@ pub fn release(data: &Path) -> io::Result<()> {
 pub fn accept(data: &Path, waiting: &Waiting, sources: &[Source]) -> io::Result<()> {
     let _lock = locked(data)?;
     match (waiting, read(data)?) {
-        (Waiting::Gone(gone), Read::Memory(mut memory)) => {
+        // Not a memory made new since: it may hold a no of its own.
+        (Waiting::Gone(gone), Read::Memory(mut memory)) if memory.key == gone.key => {
             let current = current(sources, &memory.key)?;
             for print in gone.prints.iter().filter(|p| !current.contains_key(*p)) {
                 memory.seen.remove(print);
             }
-            // What is there now is remembered too, or a name added with this change could go
-            // unasked before the next check.
-            memory.seen.extend(current);
             memory.held = None;
+            // What is there now is remembered too, or a name added with this change could go
+            // unasked before the next check. Not while another is gone.
+            learn(&mut memory, current);
             memory.write(data)
         }
         (Waiting::Damaged(Damaged(asked)), Read::Damaged(there)) if *asked == there => {
