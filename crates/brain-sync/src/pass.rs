@@ -210,6 +210,10 @@ impl<T: Transport> SyncPass<T> {
                 tries += 1;
                 continue;
             }
+            // Told to end while the files came down: what they brought is left for the next pass.
+            if relay.ends() {
+                return Ok(false);
+            }
             let here = Here {
                 save: self.save.clone(),
                 computer: self.computer(state)?,

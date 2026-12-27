@@ -29,6 +29,8 @@ struct Relay {
     blobs: Mutex<HashMap<[u8; 32], Vec<u8>>>,
     /// Run at the next upload of blobs: after a pass has judged and before it commits.
     at_upload: Mutex<Option<Hook>>,
+    /// Run at the next download of blobs: after a pull has read its entries.
+    at_download: Mutex<Option<Hook>>,
     /// An upload of blobs with a longer body is answered 413; 0 for none.
     most_bytes: AtomicUsize,
 }
@@ -63,6 +65,9 @@ impl Transport for To {
                 Stored { hashes }.to_bytes()
             }
             (Method::Post, "b/get") => {
+                if let Some(run) = self.0.at_download.lock().unwrap().take() {
+                    run();
+                }
                 let held = self.0.blobs.lock().unwrap();
                 let wanted = Want::from_bytes(&req.body).unwrap().hashes;
                 let blobs = wanted.iter().map(|hash| held[hash].clone()).collect();
@@ -492,4 +497,44 @@ fn a_move_a_delete_and_an_edit_go_in_one_entry_after_an_upload() {
     first.run().unwrap();
 
     assert_eq!(relay.entries(), before + 1);
+}
+
+/// `end`, run as the last of a folder's files comes down, of the pass's stop and its `sync.db`.
+fn ended_during_the_download(end: impl FnOnce(&AtomicBool, PathBuf) + Send + 'static) {
+    let (relay, first, second) = world();
+    first.write("a.md", "one\n");
+    first.run().unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let (ends, db) = (Arc::clone(&stop), second.pass.db.clone());
+    *relay.at_download.lock().unwrap() = Some(Box::new(move || end(&ends, db)));
+    let work = Work {
+        full: true,
+        ..Work::default()
+    };
+
+    assert_eq!(second.pass.run(&work, &stop), Err(Unsent));
+
+    assert!(
+        relay.at_download.lock().unwrap().is_none(),
+        "nothing downloaded"
+    );
+    assert_eq!(second.files(), Vec::<String>::new());
+    let state = second.state();
+    let (log, _) = state.folders().unwrap().remove(0);
+    assert!(state.files(log).unwrap().is_empty());
+    assert_eq!(state.cursor(log).unwrap(), 0);
+    // Left for the next pass.
+    state.set_off(false).unwrap();
+    second.run().unwrap();
+    assert_eq!(second.read("a.md"), "one\n");
+}
+
+#[test]
+fn a_pass_told_to_end_writes_nothing_it_has_just_brought() {
+    ended_during_the_download(|stop, _| stop.store(true, Ordering::SeqCst));
+}
+
+#[test]
+fn a_pass_of_sync_turned_off_writes_nothing_it_has_just_brought() {
+    ended_during_the_download(|_, db| State::open(&db).unwrap().set_off(true).unwrap());
 }
