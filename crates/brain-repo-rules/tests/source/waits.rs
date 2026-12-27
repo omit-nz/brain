@@ -944,7 +944,10 @@ fn waits(files: &[(String, String)], without: &str) -> Vec<Wait> {
                     continue;
                 }
                 let called = arguments(&file.code, m.end());
-                let rest = file.code[m.end()..].lines().next().unwrap_or("");
+                // A pattern that ends on a number's first digit took it from the number.
+                let digit = usize::from(m.as_str().ends_with(|c: char| c.is_ascii_digit()));
+                let rest = &file.code[m.end() - digit..];
+                let rest = rest.lines().next().unwrap_or("");
                 let argument = if called.is_empty() || d.kind == Kind::Poll {
                     rest
                 } else {
