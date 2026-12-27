@@ -22,6 +22,7 @@ Branch `ci/mac-second-try`, from `main` at c5fdd17, which holds `speed/split` (#
 - The steps are written once. `mac-first` and `mac-second` take the `test` job's steps, variables, defaults and permissions by YAML anchors. `brain-repo-rules` compares the jobs as GitHub would read them, so a copy written out by hand is held equal too.
 - macOS left the `test` matrix, which keeps Linux's lint entry and Windows. In the matrix, the second try would have waited for Windows.
 - The deciding logic is `scripts/mac-second-try.sh`: `missed` for `mac-missed`, `gate` for the gate.
+- Both tries have a matrix of one value, and GitHub adds it to the name of a job that starts: `mac-first (macos-15)`. A skipped job keeps the bare name, `mac-first`. The scripts know both. See Mends after a review.
 - If GitHub's answer cannot be read, `missed` is false. There is no second try and the gate is red, as without this change.
 - The compile cache is shared under `shared-key: test`. That gives the key main's macOS cache has today, so no job starts cold.
 
@@ -53,6 +54,7 @@ A draft still asks for no Mac, and `test (macos-15)` still never reports there. 
 
 - `rerun-unacquired.sh` and `requeue-unacquired.sh` leave the gate out by its name and its step, as they do the Linux one. They also leave out a lost `mac-first` when `mac-second` passed in the same attempt.
 - `rerun-unacquired.sh` and `keep-macs.sh` count a run as waiting for a Mac from the moment `mac-first` is lost, before `mac-second` is listed.
+- `keep-macs.sh` never reruns a run with a red macOS test. Such a run still gives up its place in the line for a Mac.
 - `queue-proved.sh` asks about both tries, not about the gate. Every try that had a runner must have passed, and one must have.
 
 ### Put back in the queue (change 2)
@@ -68,7 +70,7 @@ The maintainer's ruling of 24 December 2026 allows it: "a pull request the maint
 
 ### Main comes back (change 3)
 
-A push run on main that only lost runners is rerun with no limit of two, until it is a day old or a newer push replaces it. Every other run keeps the limit. A job that had a runner and failed still leaves its run alone.
+A push run on main that only lost runners is rerun with no limit of two, until it is a day old, a newer push replaces it, or it has had 49 reruns. Every other run keeps the limit of two, and none passes 49. A job that had a runner and failed still leaves its run alone.
 
 ### Rules from the review (change 4)
 
@@ -79,7 +81,33 @@ A push run on main that only lost runners is rerun with no limit of two, until i
 - The archives are kept for 4 days, not 3.
 - Three wording slips are fixed in `split.md`, `queue-reuse.md` and `ci.yml`.
 
-## What was run
+## Mends after a review
+
+The review read the branch at 954a4c6ce8. "Red on" says which code each test failed on before its mend.
+
+1. **The names (blocker).** Five scripts looked for `mac-first` and `mac-second` alone, so the second try would never have started and a push to main would always have tested macOS again. They now match `mac-first (macos-15)` and `mac-second (macos-15)` too.
+   - Seen in this repository: the job `linux-shard` is listed as `linux-shard (1)` in [run 52026460005](https://github.com/omit-nz/brain/actions/runs/52026460005), and as bare `linux-shard` in [run 51938574379](https://github.com/omit-nz/brain/actions/runs/51938574379), where it was cancelled before it started.
+   - The two macOS jobs do have a `name:`, unlike `linux-shard`. No past run here has a job with both a matrix and a fixed name. That GitHub adds the value there too comes from its [community forum](https://github.com/orgs/community/discussions/144467), not from its docs. Both forms are matched, so the scripts work either way.
+2. **The stand-ins.** They take the names from `ci.yml` through `scripts/ci-names.sh`. The rule `the_scripts_find_the_macos_tests_by_the_names_github_reports` works them out from `ci.yml` by itself and holds the five scripts to them.
+   - Red on 954a4c6ce8: that rule, `a_reused_linux_run_is_proved_by_every_linux_job`, and the tests of `mac-second-try`, `queue-proved`, `rerun-unacquired`, `requeue-unacquired` and `keep-macs`.
+3. **A red macOS test and `keep-macs.sh`.** Before it reruns a run, it reads the run's jobs. If a macOS job had a runner and failed or timed out, the run is left as it ended. If the jobs cannot be read, nothing is rerun and the note is kept.
+   - Red on the old `keep-macs.sh`: five cases named `a red macOS test is never tried again`, and `a run whose jobs cannot be read is not rerun, and keeps its note`.
+4. **The cap of reruns.** GitHub allows a run [50 reruns, whole or in part](https://docs.github.com/en/actions/reference/limits). The one day window does not keep under it: a runner is given up after 15 minutes, so a day has room for 96. `rerun-unacquired.sh` stops at 49 and leaves the last to a person. The docs site is closed to the container, so the cap was read through a web search that quotes that page and GitHub's changelog of 10 April 2026.
+   - Red on the old `rerun-unacquired.sh`: `a push run on main with one rerun left, which is a person's`.
+5. **`reruns_know_the_waiting_checks`.** It holds each line that leaves a waiting check out, whole and once, in the filter it belongs to.
+   - Red on the old rule: twelve planted faults. In both scripts, for both checks, the comparison is turned round, the line is only in a comment, or it is outside the filter.
+
+Run after the mends, on Linux in a cloud container:
+
+- All of `brain-repo-rules`: passed, with one test ignored outside a release. Run with `cargo test`, as `cargo nextest` is not in the container.
+- `cargo fmt --all --check`, and `cargo clippy --workspace --all-targets` with and without the `team-sync` feature: clean.
+- `shellcheck` on every script: clean. `actionlint` on `ci.yml`: two notes, both on lines this branch does not touch.
+- All 19 `scripts/*.test.sh`. 16 passed as they are. `fetch-ort` and `fetch-models` fail in the container on 954a4c6ce8 too, because it puts its own `rm` first in the path; with the system's `rm` first, both passed. `sign-macos` did not pass: it needs `ditto`, which only macOS has. CI runs it in the macOS test, and this branch does not touch it.
+- The six Python tests of the `scripts` job: passed.
+
+Not run after the mends: the tests of the other crates, `slips-replay.test.py`, the PowerShell tests, anything on macOS or Windows, and `ci.yml` itself on GitHub.
+
+## What was run before the review
 
 On Linux, in a cloud container:
 
@@ -103,6 +131,7 @@ Not run: the tests of the other crates, since no Rust outside `brain-repo-rules`
 A first run on GitHub shows, with no miss needed:
 
 - That GitHub reads the anchors as `actionlint` does.
+- That GitHub lists the two tries under the names above. A run that skips `mac-second` shows the bare name too.
 - That the gate reports as `test (macos-15)` on a ready pull request and as `no macOS on a draft` on a draft. A wrong name would hold a pull request back, not let one through.
 - That the macOS job finds main's compile cache.
 
@@ -121,6 +150,9 @@ Only a real miss can show:
 - When another job of such a run is rerun, GitHub reruns `mac-first` too, since it did not succeed. That asks for a Mac again.
 - After a miss a run asks for a second macOS runner while others wait. `keep-macs.sh` still takes it back for the queue on a pull request.
 
+- A macOS test that hung until GitHub stopped it ends as cancelled, not failed. `keep-macs.sh` cannot tell it from one its own cancel stopped, and would rerun it if another macOS job of that run was still waiting.
+- `keep-macs.sh` still reruns a red Linux or Windows job with the rest of a run it cancelled, as before this branch.
+
 ## Extra jobs
 
 macOS: none, except after a miss. Linux: the gate on every run, drafts included, and `mac-missed` when `mac-first` ends badly.
@@ -131,4 +163,4 @@ Serves principle 4: the same test proves the work, and a runner that never came 
 
 ## Pushed head
 
-The four changes end at 03337da13df307100fd695e25d5ef9ef519c6e4e. This report is the one commit after it.
+The mends end at 7f0e30318b4594227b38ad335eaec5f1599e3eac. This report is the one commit after it, and that commit is the pushed head of `ci/mac-second-try`. The four changes before the review end at 03337da13df307100fd695e25d5ef9ef519c6e4e.
