@@ -141,10 +141,11 @@ impl Running {
     /// path.
     pub fn turn(&mut self, dirs: &Dirs, vault: &Path) {
         let db = dirs.data.join(files::SYNC);
-        // A failed try holds every read back until it is due again. Off does not wait for that,
-        // and `sync.db` alone says it, with no secret read.
+        // A failed try holds every read back until it is due again, and a read under way may be
+        // held until the person answers. Off waits for neither, and `sync.db` alone says it, with
+        // no secret read.
         let off = || State::open_for_mark(&db).and_then(|state| state.is_off());
-        if self.failed && matches!(off(), Ok(true)) {
+        if (self.failed || self.reading.is_some()) && matches!(off(), Ok(true)) {
             self.end();
         }
         let at = written(&db, vault);
@@ -312,6 +313,10 @@ fn read(dirs: &Dirs, vault: &Path, net: &Net) -> Result<Option<(Stamp, Setup)>> 
         return Ok(None);
     };
     let ticket = net.access(&keys)?.ticket;
+    // Asked again: the secret store may have held this read while sync was turned off.
+    if state.is_off()? {
+        return Ok(None);
+    }
     let save = store.save_folder(&vault_id)?;
     let folders = state.folders_of(&vault_id)?;
     let stamp = stamp(
@@ -434,6 +439,7 @@ mod tests {
     use brain_sync::testing::{InjectedWaiter, MemorySecrets};
     use brain_sync::threads::Passes;
     use brain_sync::{Secrets, VaultFolder};
+    use zeroize::Zeroizing;
 
     use super::*;
 
@@ -784,6 +790,63 @@ mod tests {
         running.turn(&dirs, home.path());
         assert!(running.held.is_none() && running.reading.is_none());
         drop(first.release);
+    }
+
+    #[test]
+    fn off_written_while_a_read_is_out_ends_the_threads() {
+        let home = tempfile::tempdir().unwrap();
+        let dirs = Dirs::from_home(home.path());
+        create_dir_private(&dirs.data).unwrap();
+        let state = State::open(&dirs.data.join(files::SYNC)).unwrap();
+        let first = under();
+        let mut running = running(first.threads);
+        let (release, read) = blocked();
+        assert_eq!(running.look(at(1), Instant::now(), home.path(), read), None);
+        running.turn(&dirs, home.path());
+        assert!(running.held.is_some(), "on");
+        state.set_off(true).unwrap();
+        running.turn(&dirs, home.path());
+        assert!(running.held.is_none());
+        drop(release);
+        drop(first.release);
+    }
+
+    /// The secret store, which holds a read while sync is turned off.
+    struct TurnedOff {
+        held: MemorySecrets,
+        db: PathBuf,
+    }
+
+    impl Secrets for TurnedOff {
+        fn store(&self, name: &str, secret: &[u8]) -> std::io::Result<()> {
+            self.held.store(name, secret)
+        }
+
+        fn load(&self, name: &str) -> std::io::Result<Option<Zeroizing<Vec<u8>>>> {
+            State::open(&self.db).unwrap().set_off(true).unwrap();
+            self.held.load(name)
+        }
+
+        fn forget(&self, name: &str) -> std::io::Result<()> {
+            self.held.forget(name)
+        }
+    }
+
+    #[test]
+    fn sync_turned_off_while_the_secret_store_holds_a_read_starts_nothing() {
+        let here = joined();
+        let items = here.secrets.items.lock().unwrap().clone();
+        let secrets = TurnedOff {
+            held: MemorySecrets {
+                items: Mutex::new(items),
+            },
+            db: here.dirs.data.join(files::SYNC),
+        };
+        let net = Net {
+            secrets: Box::new(secrets),
+            test: true,
+        };
+        assert!(read(&here.dirs, &here.vault, &net).unwrap().is_none());
     }
 
     #[test]
