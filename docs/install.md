@@ -26,7 +26,7 @@ curl --proto '=https' -fsSL https://raw.githubusercontent.com/omit-nz/brain/main
 On Windows (x86_64), in PowerShell:
 
 ```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/omit-nz/brain/main/scripts/install.ps1))) 0.13.2
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/omit-nz/brain/main/scripts/install.ps1))) 0.14.0
 ```
 
 Name the version, as in the line above. It checks the archive against `SHA256SUMS` and the brain inside it checks the release signature, then the install folder goes on your user PATH. Open a new PowerShell window afterwards. It needs Windows 10 version 1803 or later on an x64 computer; close brain and any window open in its install folder before updating. Releases after 0.11.0 carry the Microsoft Visual C++ runtime brain needs; for 0.11.0 and earlier, install [the runtime](https://aka.ms/vs/17/release/vc_redist.x64.exe) first.
@@ -68,15 +68,17 @@ Install and set up brain first (above), then pick your app; from the next releas
 
 ### Other apps
 
-- **You need:** an app that can run a local MCP server, such as Gemini CLI, Cursor, opencode or goose. This opens your whole brain to it.
-- **Do this:** follow [its settings](other-tools.md#other-apps).
+- **You need:** a Mac or Linux, and an app that can run a local MCP server, such as Gemini CLI, Cursor, opencode or goose. This opens your whole brain to it.
+- **Do this:** follow [the steps for your app](other-tools.md#other-apps).
+- **It worked when:** the app answers a question that only your notes can answer.
+- **Undo:** remove the `brain` server from the app, as its steps say.
 
 ### Antigravity (next release)
 
 - **You need:** Antigravity with its `agy` command, and the next brain release.
 - **Do this:** run `brain connect antigravity`, then start a new conversation.
 - **It worked when:** you see "Antigravity can now search your brain".
-- **On 0.14.0:** [add it by hand](other-tools.md#antigravity-by-hand). No connection has been seen that way yet.
+- **On 0.14.0:** [add it by hand](other-tools.md#antigravity-by-hand). No connection has been seen that way yet. To undo that, run `agy mcp remove brain`.
 - **Undo:** run `brain connect antigravity --remove`.
 
 [How each connection works](connections.md): what brain adds to each app, its hooks and tools, and Gemini CLI.

@@ -12,7 +12,7 @@ brain connect codex
 
 It runs Codex's own `codex mcp remove brain` and `codex mcp add`, so it replaces a server named `brain` that you added yourself, and a `BRAIN_HOME`, `XDG_DATA_HOME`, `XDG_CONFIG_HOME` or (on Windows) `APPDATA` you have set goes into the entry. Start a new session afterwards.
 
-It also writes a short block of instructions, between `<!-- brain:begin -->` and `<!-- brain:end -->`, into `AGENTS.md` in Codex's folder (`CODEX_HOME`, else `~/.codex`), so Codex searches brain before it answers and saves to it when asked. What you wrote outside the markers is never touched, and running connect again changes nothing. From the next release `brain connect codex --remove` takes out that block, brain's two hooks and its server (0.13.2 and earlier take out only the block), and leaves your own hooks as they were, except a command that runs brain's own `hook --door codex` behind a wrapper or a variable, which goes with brain's. If it cannot read `hooks.json`, or brain's hooks are in it behind a link, it leaves the file, says so and exits with an error.
+It also writes a short block of instructions, between `<!-- brain:begin -->` and `<!-- brain:end -->`, into `AGENTS.md` in Codex's folder (`CODEX_HOME`, else `~/.codex`), so Codex searches brain before it answers and saves to it when asked. What you wrote outside the markers is never touched, and running connect again changes nothing. From the next release `brain connect codex --remove` takes out that block, brain's two hooks and its server (0.14.0 and earlier take out only the block), and leaves your own hooks as they were, except a command that runs brain's own `hook --door codex` behind a wrapper or a variable, which goes with brain's. If it cannot read `hooks.json`, or brain's hooks are in it behind a link, it leaves the file, says so and exits with an error.
 
 From the next release it also adds brain's two hooks, one at session start and one at each prompt, to `hooks.json` in `$CODEX_HOME` (`~/.codex` when that is not set), because Codex has no command to add a hook. Every other hook in the file stays as it was, except a command that runs brain's own `hook --door codex` for the same point behind a wrapper or a variable (`nice brain …`, `BRAIN_HOME=… brain …`), which is taken for brain's and replaced. A file brain cannot read as Codex's hooks is left alone and said. Codex skips a hook until you trust it: open `/hooks` in Codex once and trust brain's two. The hooks run with the variables of the shell Codex starts from, so a set `BRAIN_HOME` must be set there too.
 
@@ -82,15 +82,15 @@ Each tried once, in a new chat that did not name brain: a question was answered 
 
 - **What leaves.** What a tool call returns (matching notes, room posts and clients, and past sessions and hours where those are on; up to 32,000 bytes a reply) goes to OpenAI, as anything typed into ChatGPT does, and so does what ChatGPT hands brain to save. For ChatGPT it travels through OpenAI's tunnel. No server of omit's is involved.
 - **Who can reach it.** Codex: whoever is logged in to the computer. ChatGPT: brain asks for no sign in of its own, so whoever can use the tunnel or the plugin can do whatever brain's tools do: read all of the above, and change it, for example save or correct a note, post to a room, add or remove a client, move hours, stop sharing or turn background updating on. If ChatGPT asks for approval, it asks whoever is using it, not you. Leaving the plugin unpublished may not be enough, since the tunnel belongs to the organization and workspace. Use this only where you are the one person with Tunnels Use and the right to add a custom server, and keep the key private.
-- **Other apps.** For the apps under [Other apps](#other-apps), what a tool call returns goes to whoever runs the app's model, and whoever can use the app can do what brain's tools do.
-- **When it works.** While the computer is awake and `tunnel-client` is running. Closing its window or logging out stops it; brain does not start it for you.
+- **When ChatGPT can reach it.** While the computer is awake and `tunnel-client` is running. Closing its window or logging out stops it; brain does not start it for you.
 - **What OpenAI does with an answer.** Its pages do not say, for a custom server, whether answers are kept or trained on beyond your training data preferences.
+- **Other apps.** For the apps under [Other apps](#other-apps), what a tool call returns goes to whoever runs the app's model, and whoever can use the app can do what brain's tools do.
 
 ## Other apps
 
 An app that can run a local MCP server can use brain today. First [install brain](install.md#install) and run `~/.local/bin/brain setup`. These steps are for Mac and Linux; nothing here covers Windows.
 
-**Read this before you connect one.** This opens your whole brain to the app: every note, private notes and client notes too, along with past sessions and hours where those are on, rooms and your client list. The app can change it: save and correct notes, post to rooms, edit clients and hours, stop sharing or turn background updating on. brain asks for no sign in of its own. What brain returns goes to whoever runs the app's model. See [what leaves, and who can reach it](#what-leaves-and-who-can-reach-it).
+**Read this before you connect one.** This opens your whole brain to the app: every note, private notes and client notes too, along with past sessions and hours where those are on, rooms, your client list and your work graph. From the next release the first call also brings the notes due for review and any memory indexes you have named, and money totals are open to it where you have turned them on. The app can change it: save and correct notes, post to rooms, edit clients and hours, stop sharing or turn background updating on. brain asks for no sign in of its own. What brain returns goes to whoever runs the app's model. An app that runs commands or reads files can also read your notes folder itself, `#no-ai` notes included: that tag holds notes back from brain's tools, not from the disk. See [what leaves, and who can reach it](#what-leaves-and-who-can-reach-it).
 
 Every app is given the same command: the installed brain with the arguments `mcp --door other`. Where an app reads a settings file, write the path out in full, because `~` and `$HOME` are not expanded there. This prints it:
 
@@ -98,7 +98,11 @@ Every app is given the same command: the installed brain with the arguments `mcp
 echo "$HOME/.local/bin/brain"
 ```
 
-In the examples below, put that path where they say `FULL_PATH`.
+In the examples below, put that path where they say `FULL_PATH`. If a settings file already has other entries, add brain beside them and leave the rest. Restart the app, or start a new session, afterwards.
+
+It worked when the app answers a question that only your notes can answer, and names the note. To undo it, run the remove command under your app, or take the `brain` entry out of its settings file, then restart the app.
+
+These apps get brain's tools and the short instructions its server sends, and no hooks. Some apps may not show those instructions to the model. If yours does not search brain unasked, try the block from [the ChatGPT steps](#chatgpt), step 5, in its rules or custom instructions. That block has not been tried in these apps.
 
 ### What was tried
 
@@ -116,7 +120,7 @@ brain 0.14.0 on Linux (x86_64), with made up notes, on 28 December 2026. None of
 
 ### Gemini CLI
 
-For brain 0.14.0. From the next release use `brain connect gemini`, which replaces this entry.
+For brain 0.14.0 and earlier. From the next release use `brain connect gemini`, which replaces this entry.
 
 ```bash
 gemini mcp add -s user brain "$HOME/.local/bin/brain" mcp --door other
@@ -124,13 +128,17 @@ gemini mcp add -s user brain "$HOME/.local/bin/brain" mcp --door other
 
 Gemini CLI keeps the server off in a folder you have not trusted: `gemini mcp list` then says `Disabled`. Run `gemini` in the folder and trust it.
 
+Undo: `gemini mcp remove -s user brain`.
+
 ### Antigravity, by hand
 
-For brain 0.14.0. From the next release use [`brain connect antigravity`](#antigravity), which replaces this entry.
+For brain 0.14.0 and earlier. From the next release use [`brain connect antigravity`](#antigravity), which replaces this entry. No connection or conversation has been seen this way yet.
 
 ```bash
 agy mcp add brain -- "$HOME/.local/bin/brain" mcp --door other
 ```
+
+Undo: `agy mcp remove brain`.
 
 ### Cursor
 
@@ -140,7 +148,7 @@ In `~/.cursor/mcp.json`:
 {"mcpServers": {"brain": {"type": "stdio", "command": "FULL_PATH", "args": ["mcp", "--door", "other"]}}}
 ```
 
-If you use the command line tool, also run `cursor-agent mcp enable brain`.
+If you use the command line tool, also run `cursor-agent mcp enable brain`, and to undo it `cursor-agent mcp disable brain`.
 
 ### opencode
 
@@ -160,16 +168,20 @@ extensions:
     type: stdio
     name: brain
     enabled: true
-    cmd: FULL_PATH
+    cmd: "FULL_PATH"
     args: [mcp, --door, other]
     timeout: 300
 ```
 
 ### Cline
 
+For the Cline command line tool. The editor extension keeps its own settings and was not tried.
+
 ```bash
 cline mcp add brain --yes -- "$HOME/.local/bin/brain" mcp --door other
 ```
+
+Undo: `cline mcp remove brain`.
 
 ### Continue
 
@@ -181,10 +193,6 @@ version: 1.0.0
 schema: v1
 mcpServers:
   - name: brain
-    command: FULL_PATH
+    command: "FULL_PATH"
     args: [mcp, --door, other]
 ```
-
-If a settings file already has other entries, add brain beside them and leave the rest.
-
-These apps get brain's tools and the short instructions its server sends, and no hooks. Some apps may not show those instructions to the model. If yours does not search brain unasked, try the block from [the ChatGPT steps](#chatgpt), step 5, in its rules or custom instructions. That block has not been tried in these apps.
