@@ -440,6 +440,36 @@ fn the_next_vaults_threads_start_only_once_the_old_ones_have_ended() {
     );
 }
 
+#[test]
+fn a_mark_that_does_not_name_the_vault_ends_sync_and_says_so_until_it_is_mended() {
+    let j = joined(&[("team/first.md", "first note\n")]);
+    let d = j.start(&[]);
+    j.wait_for_note("first note\n", &d);
+    let mark = j.h.vault.path().join(".brain");
+    let own = fs::read(&mark).unwrap();
+    fs::write(&mark, "not a mark").unwrap();
+    until(
+        "sync said to be off",
+        || d.stderr().contains("sync is off until"),
+        || d.stderr(),
+    );
+    until(
+        "the socket to close",
+        || j.count(|s| &s.closed) == 1,
+        || d.stderr(),
+    );
+    let before = j.arrived();
+    let passes = d.passes();
+    j.h.put("team/meanwhile.md", "meanwhile\n");
+    d.wait_for_passes(passes + 1);
+    // Longer than a saved file is left to settle before a sync pass reads it.
+    thread::sleep(Duration::from_secs(5));
+    assert_eq!(j.arrived(), before, "{}", d.stderr());
+
+    fs::write(&mark, own).unwrap();
+    j.wait_for_note("meanwhile\n", &d);
+}
+
 /// Two folders change places by two renames and a third. The first is parked in a Trash, which
 /// brain follows no vault into, should the daemon look in between.
 #[cfg(unix)]
