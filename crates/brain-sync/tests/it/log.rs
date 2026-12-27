@@ -7,17 +7,18 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 use brain_seal::{
-    Act, ActorKind, Canonical, Change, Changes, Clear, Device, DeviceSeed, EpochKey, FolderOp,
-    Held, Member, Op, Payload, Position, Proposable, Sealed, SignedChanges, SignedOp, TeamOp,
-    seal_payload,
+    Act, ActorKind, Canonical, Change, Changes, Clear, Device, DeviceSeed, EpochKey, FileCtx,
+    FolderOp, Held, Member, Op, Payload, Position, Proposable, Sealed, SignedChanges, SignedOp,
+    TeamOp, seal_file, seal_payload,
 };
 use brain_sync::state::State;
 use brain_sync::testing::{FakeTransport, MOST, Most, pull_within};
 use brain_sync::{Access, Keys, Offline, Pulled, SyncError, Transport, pull};
 use brain_wire::{
-    Code, Entry, Head, Id, Method, Page, Request, Response, SIGNATURE_HEADER, SUITE, TICKET_HEADER,
-    Wire, verify_request,
+    Code, Entry, Got, Head, Id, Method, Page, Request, Response, SIGNATURE_HEADER, SUITE,
+    TICKET_HEADER, Wire, verify_request,
 };
+use sha2::{Digest, Sha256};
 
 use crate::support::{LOG, open};
 
@@ -306,10 +307,11 @@ fn an_empty_log_holds_nothing_back() {
     assert_eq!(state.high_water(LOG).unwrap(), None);
 }
 
-/// Serves the entries it was handed and takes whatever is posted.
+/// Serves the entries and the blobs it was handed and takes whatever is posted.
 #[derive(Default)]
 pub(crate) struct Relay {
     logs: Mutex<HashMap<Id, Vec<Entry>>>,
+    blobs: Mutex<Vec<Vec<u8>>>,
 }
 
 impl Transport for Relay {
@@ -330,6 +332,12 @@ impl Transport for Relay {
                 }
                 .to_bytes()
             }
+            // The reader takes only those it asked for.
+            _ if req.path.ends_with("/b/get") => Got {
+                blobs: self.blobs.lock().unwrap().clone(),
+                omitted: Vec::new(),
+            }
+            .to_bytes(),
             _ => Vec::new(),
         };
         Ok(Response { status: 200, body })
@@ -340,6 +348,7 @@ impl Relay {
     pub(crate) fn serve(&self, log: &Log) {
         let entries = log.entries.clone();
         self.logs.lock().unwrap().insert(log.id, entries);
+        self.blobs.lock().unwrap().extend(log.blobs.clone());
     }
 }
 
@@ -417,6 +426,8 @@ impl Pc {
 pub(crate) struct Log {
     pub id: Id,
     pub entries: Vec<Entry>,
+    /// The sealed file of each put.
+    blobs: Vec<Vec<u8>>,
     key: EpochKey,
     epoch: u32,
 }
@@ -426,13 +437,20 @@ impl Log {
         Log {
             id,
             entries: Vec::new(),
+            blobs: Vec::new(),
             key: EpochKey::random(),
             epoch: 1,
         }
     }
 
     /// The next entry, sent by `by`, whose sealed part is `body` given its place.
-    pub(crate) fn entry(&mut self, by: &Pc, clear: Clear, body: impl FnOnce(&Position) -> Vec<u8>) {
+    pub(crate) fn entry(
+        &mut self,
+        by: &Pc,
+        blobs: Vec<[u8; 32]>,
+        clear: Clear,
+        body: impl FnOnce(&Position) -> Vec<u8>,
+    ) {
         let last = self.entries.last();
         let mut entry = Entry {
             suite: SUITE,
@@ -442,7 +460,7 @@ impl Log {
             prev: last.map_or([0; 32], Entry::hash),
             epoch: self.epoch,
             author: by.device().access,
-            blobs: Vec::new(),
+            blobs,
             payload: Vec::new(),
             signature: [0; 64],
         };
@@ -464,7 +482,7 @@ impl Log {
 
     fn signed(&mut self, by: &Pc, op: Op, clear: Clear) {
         let identity = by.keys.seed.identity(ORG.0);
-        self.entry(by, clear.clone(), |at| {
+        self.entry(by, Vec::new(), clear.clone(), |at| {
             Sealed::Op(SignedOp::new(op, by.id, &identity, at, &clear)).to_bytes()
         });
     }
@@ -494,19 +512,44 @@ impl Log {
 
     /// A batch of one delete of file `file`, which fetches no blob.
     pub(crate) fn delete(&mut self, by: &Pc, file: u8) {
+        let act = Act::Delete {
+            file: [file; 16],
+            base: 1,
+        };
+        self.change(by, act, Vec::new());
+    }
+
+    /// A batch of one put of `body` as the new file `file`.
+    pub(crate) fn put(&mut self, by: &Pc, file: u8, body: &[u8]) {
+        let ctx = FileCtx {
+            org: ORG.0,
+            log: self.id.0,
+            epoch: self.epoch,
+            file_id: [file; 16],
+        };
+        let sealed = seal_file(&self.key, &ctx, body);
+        let blob = Sha256::digest(&sealed).into();
+        self.blobs.push(sealed);
+        let act = Act::Put {
+            file: [file; 16],
+            base: None,
+            blob,
+            path: format!("{file}.md"),
+        };
+        self.change(by, act, vec![blob]);
+    }
+
+    fn change(&mut self, by: &Pc, act: Act, blobs: Vec<[u8; 32]>) {
         let changes = Changes {
             device: by.id,
             at_ms: 1,
             changes: vec![Change {
                 actor: ActorKind::Agent,
-                act: Act::Delete {
-                    file: [file; 16],
-                    base: 1,
-                },
+                act,
             }],
         };
         let identity = by.keys.seed.identity(ORG.0);
-        self.entry(by, Clear::default(), |at| {
+        self.entry(by, blobs, Clear::default(), |at| {
             let signed = SignedChanges::new(changes, &identity, at, &Clear::default());
             Sealed::Changes(signed).to_bytes()
         });
@@ -526,25 +569,36 @@ pub(crate) fn create(log: &mut Log, by: &Pc, name: &str, members: Vec<(&Pc, Held
     log.op(by, op, &to);
 }
 
-/// A folder of an owner's two computers from which the second is revoked and a new key begun, and
-/// to which it is granted again where `again`, with a change after each step. Returns the relay
-/// that serves it and the team, the team log's hash and the folder's length.
-fn revoked(again: bool) -> (Relay, [u8; 32], usize) {
-    let (mut first, second, kit) = (Pc::new(1), Pc::new(2), Pc::new(3));
-    let mut team = Log::new(ORG);
+/// The team's first entry, by an owner's first computer.
+fn genesis(team: &mut Log, first: &Pc, kit: &Pc) {
     let genesis = Op::Team(TeamOp::Genesis {
         person: PERSON,
         name: "Ada".into(),
         recovery: kit.device(),
         first: first.device(),
     });
-    team.op(&first, genesis, &[&kit, &first]);
+    team.op(first, genesis, &[kit, first]);
+}
+
+/// The team's adding of `pc` as that owner's further computer.
+fn add(team: &mut Log, by: &Pc, pc: &Pc) {
     let add = Op::Team(TeamOp::Change(Proposable::AddDevice {
         person: PERSON,
         name: "Ada".into(),
-        device: second.device(),
+        device: pc.device(),
     }));
-    team.op(&first, add, &[&second]);
+    team.op(by, add, &[pc]);
+}
+
+/// A folder of an owner's two computers from which the second is revoked and a new key begun, and
+/// to which it is granted again where `again`, with a change after each step and a put while it is
+/// out. Returns the relay
+/// that serves it and the team, the team log's hash and the folder's length.
+fn revoked(again: bool) -> (Relay, [u8; 32], usize) {
+    let (mut first, second, kit) = (Pc::new(1), Pc::new(2), Pc::new(3));
+    let mut team = Log::new(ORG);
+    genesis(&mut team, &first, &kit);
+    add(&mut team, &first, &second);
     first.keys.genesis = team.entries[0].hash();
 
     let mut plans = Log::new(PLANS);
@@ -559,6 +613,7 @@ fn revoked(again: bool) -> (Relay, [u8; 32], usize) {
     plans.op(&first, revoke, &[]);
     plans.rotate(&first, &[&first, &kit]);
     plans.delete(&first, 2);
+    plans.put(&first, 4, b"a note");
     if again {
         let member = second.member(Held::Write);
         plans.op(&first, Op::Folder(FolderOp::Grant { member }), &[&second]);
@@ -589,22 +644,27 @@ fn read_within(relay: &Relay, genesis: [u8; 32], most: Most) -> Result<Kept, Syn
     let mut pc = Pc::new(2);
     pc.keys.genesis = genesis;
     pc.read(relay, ORG);
+    read_on(&pc, relay, PLANS, most)
+}
+
+/// What `pc` has of `log` once it has read on to its end, held to the bounds of `most`.
+fn read_on(pc: &Pc, relay: &Relay, log: Id, most: Most) -> Result<Kept, SyncError> {
     let mut applied = Vec::new();
     loop {
-        let pulled = pull_within(&pc.state, relay, &pc.access, PLANS, &pc.keys, most)?;
-        pc.state.written(PLANS, &[], Some(pulled.cursor)).unwrap();
+        let pulled = pull_within(&pc.state, relay, &pc.access, log, &pc.keys, most)?;
+        pc.state.written(log, &[], Some(pulled.cursor)).unwrap();
         applied.extend(pulled.applied.iter().map(|change| change.seq));
         if !pulled.more {
             break;
         }
     }
-    let control = pc.state.control(PLANS).unwrap();
+    let control = pc.state.control(log).unwrap();
     let control = control.iter().map(|entry| entry.seq).collect();
     Ok((
-        pc.head(PLANS),
+        pc.head(log),
         control,
         applied,
-        pc.state.cursor(PLANS).unwrap(),
+        pc.state.cursor(log).unwrap(),
     ))
 }
 
@@ -612,10 +672,77 @@ fn read_within(relay: &Relay, genesis: [u8; 32], most: Most) -> Result<Kept, Syn
 fn a_computer_let_in_again_reads_the_same_at_every_batch_size() {
     let (relay, genesis, entries) = revoked(true);
     let whole = read_in(&relay, genesis, entries).unwrap();
-    assert_eq!(whole.1, [1, 3, 4, 6]);
+    let (_, control, applied, cursor) = &whole;
+    assert_eq!(control, &[1, 3, 4, 7]);
+    assert_eq!((applied.as_slice(), *cursor), (&[2, 5, 6, 8][..], 8));
     for size in 1..entries {
         assert_eq!(read_in(&relay, genesis, size), Ok(whole.clone()), "{size}");
     }
+}
+
+#[test]
+fn a_computer_let_in_again_reads_on_from_what_it_had_read() {
+    // A member reads the team log. A partner reads none and pins its folder's first entry.
+    for is_partner in [false, true] {
+        let (relay, team, _) = revoked(true);
+        let later = relay
+            .logs
+            .lock()
+            .unwrap()
+            .get_mut(&PLANS)
+            .unwrap()
+            .split_off(2);
+        let mut pc = Pc::new(2);
+        if is_partner {
+            pc.keys.genesis = relay.logs.lock().unwrap()[&PLANS][0].hash();
+        } else {
+            pc.keys.genesis = team;
+            pc.read(&relay, ORG);
+        }
+        pc.read(&relay, PLANS);
+        relay
+            .logs
+            .lock()
+            .unwrap()
+            .get_mut(&PLANS)
+            .unwrap()
+            .extend(later);
+
+        let one = Most { entries: 1, ..MOST };
+        let (_, control, applied, cursor) = read_on(&pc, &relay, PLANS, one).unwrap();
+
+        assert_eq!(control, [1, 3, 4, 7], "partner {is_partner}");
+        assert_eq!(
+            (applied, cursor),
+            (vec![5, 6, 8], 8),
+            "partner {is_partner}"
+        );
+    }
+}
+
+/// The team takes no computer back under the id or keys it had, so what its log can ask of a batch
+/// is a computer added after a key change, and then removed.
+#[test]
+fn a_computer_added_after_a_key_change_reads_the_team_log_in_batches_until_removed() {
+    let (first, mut second, kit) = (Pc::new(1), Pc::new(2), Pc::new(3));
+    let mut team = Log::new(ORG);
+    genesis(&mut team, &first, &kit);
+    team.rotate(&first, &[&first, &kit]);
+    add(&mut team, &first, &second);
+    let relay = Relay::default();
+    relay.serve(&team);
+    second.keys.genesis = team.entries[0].hash();
+    let one = Most { entries: 1, ..MOST };
+
+    let (_, control, _, cursor) = read_on(&second, &relay, ORG, one).unwrap();
+
+    assert_eq!((control, cursor), (vec![1, 2, 3], 3));
+    let removal = Proposable::RemoveDevice { device: second.id };
+    team.op(&first, Op::Team(TeamOp::Change(removal)), &[]);
+    team.rotate(&first, &[&first, &kit]);
+    relay.serve(&team);
+    let read = read_on(&second, &relay, ORG, one);
+    assert_eq!(read, Err(SyncError::Removed));
 }
 
 #[test]
@@ -631,7 +758,8 @@ fn a_computer_that_stays_revoked_is_removed_at_every_batch_size() {
 fn a_computer_not_listed_reads_on_no_further_than_the_bounds() {
     let (relay, genesis, entries) = revoked(true);
     let whole = read_in(&relay, genesis, entries);
-    // From the revoke to the grant that lists it again it holds three entries.
+    // From the revoke to the grant that lists it again it holds three entries. The put lists a
+    // blob, so it is not one of them.
     let most = |carried_entries, carried_bytes| Most {
         entries: 1,
         carried_entries,
