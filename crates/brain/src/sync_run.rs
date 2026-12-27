@@ -126,6 +126,10 @@ impl Running {
         self.ending = None;
         if at.is_none() {
             self.end();
+            // What a read under way finds was of the `sync.db` that is gone.
+            if let Some((of, _)) = &mut self.reading {
+                of.clear();
+            }
             return None;
         }
         // Nothing is read or started beside a read under way: two could ask the person at once.
@@ -633,6 +637,35 @@ mod tests {
         assert!(running.held.is_none());
         let (of, _) = running.reading.as_ref().expect("a read is out");
         assert_eq!(of, next);
+    }
+
+    #[test]
+    fn a_read_out_while_sync_db_was_gone_is_not_taken() {
+        let mut running = Running::default();
+        let now = Instant::now();
+        let (release, read) = blocked();
+        assert_eq!(running.look(at(1), now, vault(), read), None);
+        idle_beside_a_read(&mut running, None, now);
+        drop(release);
+        finished(&running);
+        // Back, as after a team is left and another joined: what was out is thrown away, and
+        // this `sync.db` is read.
+        let said = running.look(at(2), now, vault(), || Ok(None));
+        assert_eq!(said, None);
+        assert!(running.held.is_none());
+        assert!(running.reading.is_some(), "read again");
+    }
+
+    /// A look that must start no read beside the one out.
+    fn idle_beside_a_read(running: &mut Running, written: Written, now: Instant) {
+        let out = |running: &Running| {
+            let (_, reading) = running.reading.as_ref().expect("a read is out");
+            reading.thread().id()
+        };
+        let before = out(running);
+        let said = running.look(written, now, vault(), || Ok(None));
+        assert_eq!(said, None);
+        assert_eq!(out(running), before);
     }
 
     #[test]
