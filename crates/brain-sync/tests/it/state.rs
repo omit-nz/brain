@@ -592,3 +592,14 @@ fn a_folder_with_no_vault_or_no_name_that_can_be_kept_is_refused() {
     }
     assert!(state.folders().unwrap().is_empty());
 }
+
+#[test]
+fn a_sync_db_that_is_not_there_is_not_made_by_opening_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sync.db");
+    assert!(State::open_existing(&path).unwrap().is_none());
+    assert!(!path.exists());
+    State::open(&path).unwrap().set_off(true).unwrap();
+    let state = State::open_existing(&path).unwrap().expect("there");
+    assert!(state.is_off().unwrap());
+}

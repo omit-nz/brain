@@ -100,6 +100,13 @@ impl State {
         Ok(State { conn })
     }
 
+    /// `open` for a `sync.db` that is there: none, and nothing made, where it is not, as once the
+    /// team is left.
+    pub fn open_existing(path: &Path) -> Result<Option<State>> {
+        let conn = db::open_existing(path, MIGRATIONS, Durability::Full)?;
+        Ok(conn.map(|conn| State { conn }))
+    }
+
     /// `open` for the hook that marks a write brain made, and for a pass asking whether sync is
     /// still on: it never makes or migrates the file, and waits at most 50 ms for it, so a first
     /// sync holding it leaves the mark dropped and the save unheld. A `sync.db` that is not there

@@ -231,7 +231,10 @@ struct Setup {
 
 /// None for a computer in no team, or with sync off.
 fn read(dirs: &Dirs, vault: &Path, net: &Net) -> Result<Option<(Stamp, Setup)>> {
-    let state = State::open(&dirs.data.join(files::SYNC))?;
+    // Never made here: one removed since it was looked for is a team just left.
+    let Some(state) = State::open_existing(&dirs.data.join(files::SYNC))? else {
+        return Ok(None);
+    };
     if state.is_off()? {
         return Ok(None);
     }
@@ -337,7 +340,7 @@ mod tests {
 
     use brain_note::Vault;
     use brain_platform::clock::{Clock, SystemClock};
-    use brain_platform::fs::{Privacy, create_dir_private, rename_within, write_atomic};
+    use brain_platform::fs::{Privacy, create_dir_private, remove, rename_within, write_atomic};
     use brain_seal::DeviceSeed;
     use brain_sync::pass::{Unsent, Work};
     use brain_sync::testing::{InjectedWaiter, MemorySecrets};
@@ -788,6 +791,7 @@ mod tests {
         let held = keys("http://127.0.0.1:1").encode().unwrap();
         secrets.store("keys", &held).unwrap();
         secrets.store("ticket", b"a ticket").unwrap();
+        State::open(&dirs.data.join(files::SYNC)).unwrap();
         Joined {
             _home: home,
             vault: vault.root,
@@ -902,6 +906,15 @@ mod tests {
         let log = log.strip_prefix(dir.path()).unwrap();
         write_atomic(dir.path(), log, b"", Privacy::Private).unwrap();
         assert_ne!(written(&db), Some(alone));
+    }
+
+    #[test]
+    fn reading_makes_no_sync_db() {
+        let here = joined();
+        let db = here.dirs.data.join(files::SYNC);
+        remove(&db).unwrap();
+        assert!(here.read().unwrap().is_none());
+        assert!(!db.exists());
     }
 
     #[test]
