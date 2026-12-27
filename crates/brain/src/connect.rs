@@ -319,6 +319,10 @@ pub fn codex(
         }
         add.arg("--").arg(&exe);
         serve(add, "other", name, caller.id());
+        // The ChatGPT side of OpenAI's desktop app shares this entry and drops its variables.
+        if let Ok(home) = std::env::var("BRAIN_HOME") {
+            add.args(["--home", &home]);
+        }
     })
     .context("running codex; is Codex or the ChatGPT app installed?")
     .and_then(|status| {

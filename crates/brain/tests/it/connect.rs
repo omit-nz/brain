@@ -1123,9 +1123,10 @@ fn connect_registers_the_installed_brain_for_codex() {
         [
             "mcp remove brain".to_string(),
             format!(
-                "mcp add brain --env BRAIN_HOME={} -- {} mcp --door other",
+                "mcp add brain --env BRAIN_HOME={} -- {} mcp --door other --home {}",
                 h.home.path().display(),
-                exe.display()
+                exe.display(),
+                h.home.path().display()
             ),
         ]
     );
@@ -1154,10 +1155,30 @@ fn connect_codex_writes_every_folder_variable_codex_would_drop() {
     assert_eq!(
         calls.lines().last().unwrap(),
         format!(
-            "mcp add brain --env BRAIN_HOME={} --env XDG_DATA_HOME=/data home --env XDG_CONFIG_HOME=/config -- {} mcp --door other",
+            "mcp add brain --env BRAIN_HOME={} --env XDG_DATA_HOME=/data home --env XDG_CONFIG_HOME=/config -- {} mcp --door other --home {}",
             h.home.path().display(),
-            exe.display()
+            exe.display(),
+            h.home.path().display()
         )
+    );
+}
+
+/// The ChatGPT side of OpenAI's desktop app starts a server without its entry's variables, so the
+/// command has to say where the brain is by itself. A path that is not absolute shows it is read.
+#[test]
+fn mcp_takes_the_brain_folder_from_its_command() {
+    let h = Home::new();
+    let out = h
+        .brain()
+        .env_remove("BRAIN_HOME")
+        .args(["mcp", "--home", "not/absolute"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let said = stderr(&out);
+    assert!(
+        said.contains("BRAIN_HOME must be an absolute path"),
+        "{said}"
     );
 }
 

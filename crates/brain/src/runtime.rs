@@ -25,3 +25,16 @@ pub fn prepare(dirs: &Dirs) {
         }
     }
 }
+
+/// `brain mcp --home <dir>`: an app that starts a server without its entry's variables still gets
+/// the brain it was connected to. Set as the variable, so everything that reads it agrees.
+pub fn home_from_args() {
+    let mut args = std::env::args_os().skip(1);
+    if args.next().is_none_or(|first| first != "mcp") || !args.any(|arg| arg == "--home") {
+        return;
+    }
+    if let Some(home) = args.next() {
+        // SAFETY: `main` calls this before any thread exists, as it does `prepare`.
+        unsafe { std::env::set_var("BRAIN_HOME", home) };
+    }
+}

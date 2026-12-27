@@ -233,6 +233,10 @@ enum Command {
         /// The session has had its brief from the server this one takes over from.
         #[arg(long, hide = true)]
         no_brief: bool,
+        /// The folder of the brain to serve, as `BRAIN_HOME` names it. `main` has applied it
+        /// before this is parsed.
+        #[arg(long, hide = true)]
+        home: Option<PathBuf>,
     },
     /// Connect an AI tool to the installed brain.
     Connect {
@@ -1122,6 +1126,7 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             hand_over,
             name,
             no_brief,
+            home: _,
         } => {
             let door_name = door
                 .to_possible_value()

@@ -83,6 +83,7 @@ fn main() -> ExitCode {
         Some(a) if a == "names" => return names::main(args.collect()),
         _ => {}
     }
+    runtime::home_from_args();
     let result = Dirs::resolve().and_then(|dirs| {
         runtime::prepare(&dirs);
         // An extension takes its own arguments, so it is looked for before they are parsed.
