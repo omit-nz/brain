@@ -1,10 +1,13 @@
 //! Open nodes past a date or soon to reach one, told once ahead of each date and once after it in
 //! the room the person names. Every name here is made up.
 
+use std::time::Duration;
+
+use brain_index::db;
 use brain_index::records::Writer;
 use brain_work::late::{LateNode, Owed, Ring, look, owed, still};
 use brain_work::verbs::{self, Claim, Refresh};
-use brain_work::{Names, Work, set_late_posted};
+use brain_work::{FILE, MIGRATIONS, Names, Work, set_late_posted};
 use tempfile::TempDir;
 
 const NOW: i64 = 1_800_000_000_000;
@@ -557,6 +560,29 @@ fn an_owners_room_that_is_now_the_named_one_is_not_told_twice() {
     let one = g.add("sam", Some(TARGET), None);
     assert_eq!(rung(&mut g, TARGET + 1), [post("lane-sam", &[&one])]);
     assert_eq!(told(&mut g, "lane-sam", Some(&RING), TARGET + 1 + HOUR), []);
+}
+
+/// How many of `MIGRATIONS` brain 0.14.0 has: it refuses a file that has had more.
+const RELEASED: usize = 6;
+
+#[test]
+fn a_graph_told_of_dates_ahead_still_opens_in_0_14() {
+    let mut g = graph();
+    g.add("sam", Some(TARGET), None);
+    assert_eq!(g.posted(ROOM, TARGET - 1).len(), 1);
+    let path = g.data.path().join(FILE);
+    let released = &MIGRATIONS[..RELEASED];
+    let older = db::open_current(&path, released, Duration::from_secs(5)).unwrap();
+    // As 0.14 asks it: the row of a date told of ahead is no date a node holds.
+    let late: i64 = older
+        .query_row(
+            "SELECT count(*) FROM work_late t
+               JOIN work_nodes n ON n.id = t.node AND t.date IN (n.target_date, n.due)",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(late, 0);
 }
 
 #[test]

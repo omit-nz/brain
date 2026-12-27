@@ -46,13 +46,19 @@ impl Ring<'_> {
     }
 }
 
-/// Where each date told of is kept: passed ones, then those still to come.
-const TABLES: [&str; 2] = ["work_late", "work_soon"];
+/// A date told of ahead is kept in `work_late` moved this far down, below any date a node holds, so
+/// its row never stands for the late one and `work.db` stays as 0.14 lays it out.
+const AHEAD: i64 = -(1 << 62);
 
-/// The two as one, each row saying which it came from.
-const TOLD: &str = "(SELECT node, date, post, 0 AS soon FROM work_late
-                     UNION ALL
-                     SELECT node, date, post, 1 FROM work_soon)";
+/// What `work_late.date` holds for `date` told of ahead, when `soon`, or as passed.
+fn kept(date: i64, soon: bool) -> i64 {
+    date + i64::from(soon) * AHEAD
+}
+
+/// Joins a row `t` of `work_late` to the date `p` of [`dates`] it tells of.
+fn tells() -> String {
+    format!("t.node = p.node AND t.date = p.date + p.soon * {AHEAD}")
+}
 
 /// An open node and one date it has passed or is soon to. It holds no title and no other words of
 /// the node.
@@ -99,10 +105,10 @@ fn late_node(r: &Row) -> rusqlite::Result<LateNode> {
 fn untold(conn: &Connection, now_ms: i64) -> rusqlite::Result<Vec<LateNode>> {
     conn.prepare(&format!(
         "SELECT * FROM ({}) p
-          WHERE NOT EXISTS (SELECT 1 FROM {TOLD} t
-                             WHERE t.node = p.node AND t.date = p.date AND t.soon = p.soon)
+          WHERE NOT EXISTS (SELECT 1 FROM work_late t WHERE {})
           ORDER BY date, node",
-        dates()
+        dates(),
+        tells()
     ))?
     .query_map([now_ms], late_node)?
     .collect()
@@ -112,9 +118,10 @@ fn untold(conn: &Connection, now_ms: i64) -> rusqlite::Result<Vec<LateNode>> {
 fn told_by(conn: &Connection, id: &str, now_ms: i64) -> rusqlite::Result<Vec<LateNode>> {
     conn.prepare(&format!(
         "SELECT p.* FROM ({}) p
-           JOIN {TOLD} t ON t.node = p.node AND t.date = p.date AND t.soon = p.soon
+           JOIN work_late t ON {}
           WHERE t.post = ?2 ORDER BY p.date, p.node",
-        dates()
+        dates(),
+        tells()
     ))?
     .query_map(params![now_ms, id], late_node)?
     .collect()
@@ -155,9 +162,9 @@ fn owed_to_named(
         ))?
         .query_map([vault], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
         .collect::<rusqlite::Result<Vec<(String, String, bool)>>>()?;
-    let mut owners = conn.prepare(&format!(
-        "SELECT n.owner FROM {TOLD} t JOIN work_nodes n ON n.id = t.node WHERE t.post = ?1"
-    ))?;
+    let mut owners = conn.prepare(
+        "SELECT n.owner FROM work_late t JOIN work_nodes n ON n.id = t.node WHERE t.post = ?1",
+    )?;
     let mut over = Vec::new();
     for (id, at, rung) in posts {
         let theirs = rung
@@ -184,13 +191,14 @@ fn unheeded(
 ) -> rusqlite::Result<Vec<LateNode>> {
     conn.prepare(&format!(
         "SELECT p.* FROM ({}) p
-           JOIN {TOLD} t ON t.node = p.node AND t.date = p.date AND t.soon = p.soon
+           JOIN work_late t ON {}
            JOIN work_late_posts l ON l.id = t.post
            JOIN meta m ON m.key = '{RUNG}' || l.id
           WHERE l.vault = ?2 AND l.room <> ?3 AND coalesce(l.posted_at, l.at) <= ?1 - {RING_MS}
             AND (NOT p.soon OR l.posted_at IS NULL)
           ORDER BY p.date, p.node",
-        dates()
+        dates(),
+        tells()
     ))?
     .query_map(params![now_ms, vault, room], late_node)?
     .collect()
@@ -292,22 +300,19 @@ pub fn look(
             )?;
         }
         for (node, date, soon) in dates {
-            let table = TABLES[usize::from(soon)];
             tx.execute(
-                &format!(
-                    "INSERT INTO {table}(node, date, post) VALUES (?1, ?2, ?3)
-                     ON CONFLICT(node, date) DO UPDATE SET post = excluded.post"
-                ),
-                params![node, date, post],
+                "INSERT INTO work_late(node, date, post) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(node, date) DO UPDATE SET post = excluded.post",
+                params![node, kept(date, soon), post],
             )?;
         }
     }
     // A post whose every date has moved to another tells of nothing.
     let emptied = tx
-        .prepare(&format!(
+        .prepare(
             "SELECT id FROM work_late_posts
-              WHERE posted_at IS NULL AND id NOT IN (SELECT post FROM {TOLD})"
-        ))?
+              WHERE posted_at IS NULL AND id NOT IN (SELECT post FROM work_late)",
+        )?
         .query_map([], |r| r.get(0))?
         .collect::<rusqlite::Result<Vec<String>>>()?;
     for id in folded.into_iter().map(|(id, _)| id).chain(emptied) {
@@ -319,17 +324,13 @@ pub fn look(
 
 /// Lets go what was told of the node `id`, which is being removed.
 pub(crate) fn forget_node(conn: &Connection, id: &str) -> rusqlite::Result<()> {
-    for table in TABLES {
-        conn.execute(&format!("DELETE FROM {table} WHERE node = ?1"), [id])?;
-    }
+    conn.execute("DELETE FROM work_late WHERE node = ?1", [id])?;
     Ok(())
 }
 
 /// Lets the owed post `id` go, and with it the dates it still holds, to be told if so again.
 fn forget(conn: &Connection, id: &str) -> rusqlite::Result<()> {
-    for table in TABLES {
-        conn.execute(&format!("DELETE FROM {table} WHERE post = ?1"), [id])?;
-    }
+    conn.execute("DELETE FROM work_late WHERE post = ?1", [id])?;
     conn.execute("DELETE FROM work_late_posts WHERE id = ?1", [id])?;
     conn.execute("DELETE FROM meta WHERE key = ?1", [format!("{RUNG}{id}")])?;
     Ok(())
@@ -359,17 +360,15 @@ pub fn still(work: &mut Work, id: &str, now_ms: i64) -> anyhow::Result<Vec<LateN
     let Work { conn, names, .. } = work;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let nodes = tellable(&tx, names.as_ref(), id, now_ms)?;
-    let kept = serde_json::to_string(&nodes.iter().map(|n| (&n.node, n.date)).collect::<Vec<_>>())?;
-    // A post tells of a date as passed or as to come, never both, so node and date name its row.
-    for table in TABLES {
-        tx.execute(
-            &format!(
-                "DELETE FROM {table} WHERE post = ?1
-                    AND (node, date) NOT IN (SELECT value ->> 0, value ->> 1 FROM json_each(?2))"
-            ),
-            [id, &kept],
-        )?;
-    }
+    let held: Vec<_> = nodes
+        .iter()
+        .map(|n| (&n.node, kept(n.date, n.soon)))
+        .collect();
+    tx.execute(
+        "DELETE FROM work_late WHERE post = ?1
+            AND (node, date) NOT IN (SELECT value ->> 0, value ->> 1 FROM json_each(?2))",
+        [id, &serde_json::to_string(&held)?],
+    )?;
     if nodes.is_empty() {
         forget(&tx, id)?;
     }

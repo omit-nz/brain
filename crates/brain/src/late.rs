@@ -179,10 +179,10 @@ fn text(nodes: &[LateNode], tz: &TimeZone) -> String {
     if let [node] = nodes {
         return line(node, tz);
     }
-    let what = if nodes.iter().any(|n| n.soon) {
-        "have passed or are near"
-    } else {
-        "have passed"
+    let what = match nodes.iter().filter(|n| n.soon).count() {
+        0 => "have passed",
+        soon if soon == nodes.len() => "are near",
+        _ => "have passed or are near",
     };
     let mut text = format!("{} dates of open work {what}:", nodes.len());
     for node in nodes {
@@ -298,11 +298,13 @@ mod tests {
             "work:n (owner sam) reaches its due date, 2027-01-16 08:00 +00:00."
         );
         assert_eq!(
-            text(&[passed.clone(), soon], &TimeZone::UTC),
+            text(&[passed.clone(), soon.clone()], &TimeZone::UTC),
             "2 dates of open work have passed or are near:\n\
              - work:n (owner sam) is past its target date, 2027-01-15 08:00 +00:00.\n\
              - work:n (owner sam) reaches its target date, 2027-01-16 08:00 +00:00."
         );
+        let near = text(&[soon.clone(), soon], &TimeZone::UTC);
+        assert_eq!(near.lines().next(), Some("2 dates of open work are near:"));
         let both = text(&[passed.clone(), passed], &TimeZone::UTC);
         assert_eq!(
             both.lines().next(),

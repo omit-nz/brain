@@ -138,29 +138,11 @@ name on your lists is left out.
 A `work.db` that comes back from a copy in `work-copies` does not know what was posted since that
 copy, by a wake or about a node late or due, so some of it can be posted a second time.
 
-Telling of a date ahead adds a table to `work.db`. Once a brain that does it has run, brain 0.14.x
-refuses that file: it says it is newer than it knows, and `brain work` does not work there.
-
-The update leaves the graph as it was just before in `work.db.v6`, beside `work.db` in brain's data
-folder. The next time brain starts its daemon or indexes your notes, it deletes that file. To go back:
-
-1. First copy `work.db.v6` out of brain's data folder, if it is there, to a place of your own.
-2. Stop the daemon (`brain stop` on macOS, elsewhere end `brain daemon`) and install brain 0.14.x.
-   Stop it again if the install started it.
-3. In brain's data folder, move `work.db`, with its `-wal` and `-shm` neighbours, somewhere else.
-4. Move out of `work-copies` every copy made since the update. A copy is named `<number>.<day>.db`:
-   take out those dated the day of the update or later. brain reads the highest number left, and one
-   made since the update stops it rather than being passed over.
-5. Copy your `work.db.v6` into brain's data folder as `work.db`, and keep the one you have. With no
-   `work.db.v6`, skip this step.
-6. Start the daemon.
-
-With `work.db.v6`, what changed in the graph since the update is lost. Without it, the daemon says
-which day's copy it restored, and what changed since that copy is lost. Seven newer copies replace
-the older ones in `work-copies`, and with none left it starts an empty graph.
-
-The daemon also updates brain to the newest release by itself, so it stays on 0.14.x only while no
-newer release is offered to it.
+Telling of a date ahead changes nothing in how `work.db` is laid out, so brain 0.14.x opens a graph
+this brain has written. A title or due date changed by `refresh` stays changed there, but 0.14.x
+does not know `refresh`, and its `undo` does not put them back: undo it before going back. The daemon
+also updates brain to the newest release by itself, so it stays on 0.14.x only while no newer release
+is offered to it.
 
 ## Answers
 
