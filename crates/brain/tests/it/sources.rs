@@ -2,8 +2,9 @@
 
 use std::fs;
 
-use rusqlite::Connection;
+use jiff::Timestamp;
 use rusqlite::types::Value as Sql;
+use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 
 use super::Home;
@@ -113,6 +114,20 @@ fn the_sources_server_lists_its_two_tools_alone() {
         let reads = tool["name"] == "source_since";
         let hint = tool["annotations"]["readOnlyHint"].as_bool();
         assert_eq!(hint.unwrap_or(false), reads, "{tool}");
+        let schema = &tool["inputSchema"];
+        assert_eq!(schema["additionalProperties"], false, "{tool}");
+        let required = if reads {
+            json!(["source"])
+        } else {
+            json!(["source", "items"])
+        };
+        assert_eq!(schema["required"], required, "{tool}");
+        let said = schema.to_string();
+        assert_eq!(
+            said.contains("no other item of this source"),
+            !reads,
+            "{said}"
+        );
     }
 }
 
@@ -424,11 +439,6 @@ fn a_call_over_a_bound_is_refused_whole() {
         (named("two words"), "source must be"),
         (named("../mail"), "source must be"),
         (named(&"s".repeat(65)), "source must be"),
-        (bad("subject", "x"), "unknown field"),
-        (
-            json!({"source": "mail", "items": [good()], "readto": NOW}),
-            "unknown field",
-        ),
     ];
     for (args, why) in cases {
         let said = refusal(&mut m, "source_add", args);
@@ -437,12 +447,163 @@ fn a_call_over_a_bound_is_refused_whole() {
     }
     let said = refusal(&mut m, "source_since", json!({"source": "Mail"}));
     assert!(said.contains("source must be"), "{said}");
-    let said = refusal(
-        &mut m,
-        "source_since",
-        json!({"source": "mail", "all": true}),
+}
+
+/// serde's own message repeats what it was sent, which here strangers wrote.
+#[test]
+fn a_call_that_does_not_fit_is_told_the_field_and_no_word_that_was_sent() {
+    let h = indexed(&[]);
+    let mut m = sources(&h);
+    let word = "zyzzyva";
+    let good = item("good", "x");
+    let cases = [
+        (
+            "source_add",
+            json!({"source": "mail", "items": format!("[{word}]")}),
+            "items",
+        ),
+        (
+            "source_add",
+            run("mail", &[good.clone(), json!(word)]),
+            "items[1]",
+        ),
+        (
+            "source_add",
+            run("mail", &[with(good.clone(), word, "x")]),
+            "items[0]",
+        ),
+        (
+            "source_add",
+            json!({"source": "mail", "items": [good], word: "x"}),
+            "an argument",
+        ),
+        (
+            "source_add",
+            json!({"source": {word: 1}, "items": []}),
+            "source",
+        ),
+        (
+            "source_add",
+            json!({"source": "mail", "items": [], "read_to": [word]}),
+            "read_to",
+        ),
+        ("source_since", json!({"source": [word]}), "source"),
+        (
+            "source_since",
+            json!({"source": "mail", word: true}),
+            "an argument",
+        ),
+    ];
+    for (tool, args, field) in cases {
+        let said = refusal(&mut m, tool, args);
+        assert_eq!(
+            said,
+            format!("{field} does not fit this tool's schema, so the call did nothing")
+        );
+        nothing_kept(&h);
+    }
+    // Arguments that are no object reach no tool.
+    let params = json!({"name": "source_add", "arguments": word});
+    let r = m.request("tools/call", params);
+    assert!(!r.to_string().contains(word), "{r}");
+}
+
+/// Nothing moves `read_to` back, so what arrives before it gets there must not be passed over.
+#[test]
+fn read_to_is_never_kept_ahead_of_now() {
+    let h = indexed(&[]);
+    let mut m = sources(&h);
+    let args = json!({"source": "mail", "items": [], "read_to": "2026-12-27T00:04:00Z"});
+    reply(&mut m, "source_add", args);
+    assert_eq!(since(&mut m, "mail")["read_to"], NOW);
+}
+
+#[test]
+fn an_item_brain_got_more_than_30_days_ago_leaves_at_the_next_add() {
+    let h = indexed(&[]);
+    // A second over 30 days before `NOW`, and 30 days to the second.
+    let mut first = sources_at(&h, "2026-11-26T23:59:59Z");
+    reply(&mut first, "source_add", run("mail", &[item("old", "x")]));
+    let mut second = sources_at(&h, "2026-11-27T00:00:00Z");
+    reply(&mut second, "source_add", run("chat", &[item("held", "y")]));
+    let both = owned(&[("chat", "held", "y"), ("mail", "old", "x")]);
+    assert_eq!(kept(&h), both);
+
+    // A call that keeps nothing removes nothing.
+    db(&h)
+        .execute_batch(
+            "CREATE TRIGGER refuse BEFORE INSERT ON source_items WHEN new.ref = 'b'
+             BEGIN SELECT RAISE(ABORT, 'refused here'); END",
+        )
+        .unwrap();
+    let mut m = sources(&h);
+    refusal(&mut m, "source_add", run("drive", &[item("b", "x")]));
+    assert_eq!(kept(&h), both);
+
+    reply(&mut m, "source_add", run("drive", &[]));
+    assert_eq!(kept(&h), owned(&[("chat", "held", "y")]));
+}
+
+/// Puts an item of `bytes` of text straight into the record, got at `NOW`, under the 6 byte ref
+/// `filler` and with no other word.
+fn hold(h: &Home, bytes: i64) {
+    let added = NOW.parse::<Timestamp>().unwrap().as_microsecond();
+    db(h)
+        .execute(
+            "INSERT INTO source_items(source, ref, said_at, text, added_us)
+             VALUES ('mail', 'filler', '', CAST(zeroblob(?1) AS TEXT), ?2)",
+            params![bytes, added],
+        )
+        .unwrap();
+}
+
+fn refs(h: &Home) -> Vec<String> {
+    let db = db(h);
+    let mut st = db
+        .prepare("SELECT ref FROM source_items ORDER BY ref")
+        .unwrap();
+    st.query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+#[test]
+fn an_add_that_would_take_the_items_held_over_200_mb_is_refused() {
+    let h = indexed(&[]);
+    let mut m = sources(&h);
+    // ref 1, said_at 25, link 4, who 2 and text 10 bytes: 42. With them the two items are 200 MB.
+    let one = |text: &str| {
+        let one = with(item("a", text), "link", "llll");
+        run("mail", &[with(one, "who", "ww")])
+    };
+    hold(&h, 200_000_000 - 6 - 42);
+
+    let mut over = one(&"x".repeat(11));
+    over["read_to"] = NOW.into();
+    let said = refusal(&mut m, "source_add", over);
+    assert_eq!(
+        said,
+        "nothing was kept: brain would hold more than 200 MB of handed in items; \
+         each leaves 30 days after brain got it"
     );
-    assert!(said.contains("unknown field"), "{said}");
+    assert_eq!(refs(&h), ["filler"]);
+    assert_eq!(rows(&h, "source_runs"), Vec::<Vec<Sql>>::new());
+
+    let said = reply(&mut m, "source_add", one(&"x".repeat(10)));
+    assert_eq!(said, json!({"items": ["new"]}));
+
+    // Full, what adds nothing still moves `read_to`.
+    let mut again = one("x");
+    again["read_to"] = NOW.into();
+    let said = reply(&mut m, "source_add", again);
+    assert_eq!(said, json!({"items": ["already_there"]}));
+    assert_eq!(since(&mut m, "mail")["read_to"], NOW);
+
+    // What has had its 30 days makes room in the call that needs it.
+    let mut later = sources_at(&h, "2027-01-27T00:00:00Z");
+    reply(&mut later, "source_add", run("mail", &[item("b", "x")]));
+    assert_eq!(refs(&h), ["b"]);
 }
 
 #[test]
@@ -459,7 +620,8 @@ fn a_call_at_every_bound_is_taken_whole() {
     let said = reply(&mut m, "source_add", args);
     assert_eq!(said["items"], json!(vec!["new"; 100]));
     assert_eq!(kept(&h).len(), 100);
-    assert_eq!(since(&mut m, &source)["read_to"], "2026-12-27T00:05:00Z");
+    // Five minutes ahead is taken, and kept as now.
+    assert_eq!(since(&mut m, &source)["read_to"], NOW);
     let longest: i64 = db(&h)
         .query_row("SELECT max(length(text)) FROM source_items", [], |r| {
             r.get(0)

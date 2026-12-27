@@ -1,6 +1,6 @@
 //! The sources namespace of `brain.db`: the items a person's scheduled agent handed in, and up to
-//! when each source was read. Strangers wrote the items. They are kept as handed over and nothing
-//! reads them: they are not notes, not indexed and not searched.
+//! when each source was read. Strangers wrote the items. They are kept as handed over, for 30 days
+//! and within a size, and nothing reads them: they are not notes, not indexed and not searched.
 
 use std::path::Path;
 use std::time::Duration;
@@ -36,11 +36,17 @@ const MAX_SOURCE: usize = 64;
 /// How far ahead of this computer's clock `read_to` may be. It only moves forward, so one far
 /// ahead would pass over everything until then.
 const AHEAD: SignedDuration = SignedDuration::from_mins(5);
+/// How long an item is held after brain got it; the next add then removes it.
+const KEPT: SignedDuration = SignedDuration::from_hours(30 * 24);
+/// The most bytes the words, ids, links and names of the items held may take between them: the
+/// daily copies of the record hold them too.
+const MAX_HELD: i64 = 200_000_000;
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Item {
-    /// The item's own id in the app it came from, the same every time it is seen.
+    /// An id no other item of this source has, the same every time it is seen. Where the app's own
+    /// id is only unique inside one chat, channel, folder or account, put that in front.
     #[serde(rename = "ref")]
     pub reference: String,
     /// An address that opens it.
@@ -138,8 +144,8 @@ impl Sources {
         Ok(Sources { conn })
     }
 
-    /// Keeps the items `source` has not handed over before, and moves `read_to` forward to the one
-    /// given. All of the call is kept, or none of it.
+    /// Removes the items held too long, keeps those of `items` that `source` does not already
+    /// have, and moves `read_to` forward to the one given. All of the call is done, or none of it.
     pub fn add(
         &self,
         source: &str,
@@ -162,8 +168,14 @@ impl Sources {
             read_to.is_none_or(|t| t <= latest),
             "read_to is later than now, {now}"
         );
+        // Nothing moves it back, so it is never kept ahead of now.
+        let read_to = read_to.map(|t| t.min(now));
 
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        tx.execute(
+            "DELETE FROM source_items WHERE added_us < ?1",
+            [now.checked_sub(KEPT)?.as_microsecond()],
+        )?;
         let mut added = Vec::with_capacity(items.len());
         for item in items {
             let kept = tx.execute(
@@ -186,6 +198,20 @@ impl Sources {
                 Added::AlreadyThere
             });
         }
+        let held: i64 = tx.query_row(
+            "SELECT coalesce(sum(octet_length(ref) + octet_length(said_at) + octet_length(text)
+                 + coalesce(octet_length(link), 0) + coalesce(octet_length(who), 0)), 0)
+             FROM source_items",
+            [],
+            |r| r.get(0),
+        )?;
+        ensure!(
+            held <= MAX_HELD,
+            "brain would hold more than {} MB of handed in items; each leaves {} days after brain \
+             got it",
+            MAX_HELD / 1_000_000,
+            KEPT.as_hours() / 24
+        );
         tx.execute(
             "INSERT INTO source_runs(source, read_to_us, last_run_us) VALUES (?1, ?2, ?3)
              ON CONFLICT(source) DO UPDATE SET
