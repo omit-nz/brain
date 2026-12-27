@@ -20,6 +20,7 @@ mod matrix;
 pub mod people;
 pub mod profiles;
 mod recent;
+pub mod records;
 mod reindex;
 pub mod rerank;
 mod resolve;
@@ -39,10 +40,12 @@ use std::time::Duration;
 use brain_note::Kind;
 use rusqlite::{Connection, OptionalExtension};
 
+pub use caller_view::file_held;
 pub use embed::{Embedded, HashEmbedder, TokenCount};
+pub use recent::{Named, overtakers};
 pub use reindex::Reindexed;
 pub use resolve::{CORRECTION_LABEL, Unresolved};
-pub use search::{Found, Hit, Query, RERANK_FLOOR, Scope, Scores, answers, is_gap};
+pub use search::{Found, Hit, NEAR_FLOOR, Query, RERANK_FLOOR, Scope, Scores, answers, is_gap};
 pub use sharing::NOTHING_SHARED;
 
 /// The index holds another vault's notes than the one asked for, and only a writer rebuilds it.
@@ -68,7 +71,7 @@ impl std::error::Error for OtherVault {}
 
 pub struct Index {
     conn: Connection,
-    /// What `visible_notes` hides: nothing until a door calls `as_caller`.
+    /// What `visible_notes` hides: nothing until a door calls `as_model` or `as_caller`.
     hidden: caller_view::Shared,
     /// Whether floors count at all: `brain_note::floor::floors_enabled` at open. Off, every path is
     /// the open floor and nothing is recorded.
@@ -183,10 +186,16 @@ impl Index {
     }
 
     /// Records that `door` has said the notice `kind` in these `text` words, so a notice raised
-    /// with other words meanwhile is still said. A store another writer holds is given up on at
-    /// once, since a session start has five seconds in all; the notice is then said again.
+    /// with other words meanwhile is still said. A session start gives a store another writer
+    /// holds up at once, since it has five seconds in all; the notice is then said again. `status`
+    /// has no such limit and waits as long as any writer does, so what it printed is not said
+    /// again because a daemon's pass held the store a moment.
     pub fn said(&self, kind: &str, door: store::Door, text: &str) -> anyhow::Result<()> {
-        self.conn.busy_timeout(Duration::from_millis(100))?;
+        let wait = match door {
+            store::Door::Session => 100,
+            store::Door::Status => status_wait_ms(),
+        };
+        self.conn.busy_timeout(Duration::from_millis(wait))?;
         let wrote = self.conn.execute(
             "INSERT INTO store.meta(key, value) VALUES (?1, ?2)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -215,8 +224,13 @@ impl Index {
                 |r| r.get(0),
             )
             .optional()?;
+        let answers = || {
+            let mut hidden = self.hidden.write().unwrap_or_else(|e| e.into_inner());
+            hidden.asked = Some(vault.clone());
+            Ok(())
+        };
         let Some(held) = held.filter(|held| Some(held) != this.as_ref()) else {
-            return Ok(());
+            return answers();
         };
         // A folder that moved, and that no pass has rebound yet, is still the vault. Only a mark
         // can say so, and with one no notes are read to find out.
@@ -224,7 +238,7 @@ impl Index {
             && vaults::look(&self.conn, "store", &vault)?
                 == vaults::Recognised::Rebind(held.clone())
         {
-            return Ok(());
+            return answers();
         }
         let path: String = self
             .conn
@@ -353,7 +367,7 @@ impl Index {
     pub fn lost_told(&self, now: jiff::Timestamp) -> anyhow::Result<Vec<store::Lost>> {
         Ok(store::gone(&self.conn, "store.notes")?
             .into_iter()
-            .filter(|g| g.named(now))
+            .filter(|g| g.named(now) && !self.gone_filtered(g.filters.as_deref()))
             .map(|g| g.lost)
             .collect())
     }
@@ -582,6 +596,21 @@ pub struct Stats {
     pub search_indexes_built: bool,
 }
 
+/// How long `status` waits for a store another writer holds to mark a notice said: `BUSY_MS`, or
+/// in a debug build the milliseconds `BRAIN_TEST_STATUS_WAIT_MS` names, so a test that has it give
+/// up does not sit out the whole wait.
+fn status_wait_ms() -> u64 {
+    cfg!(debug_assertions)
+        .then(|| {
+            std::env::var("BRAIN_TEST_STATUS_WAIT_MS")
+                .ok()?
+                .parse()
+                .ok()
+        })
+        .flatten()
+        .unwrap_or(db::BUSY_MS)
+}
+
 #[cfg(test)]
 mod tests {
     use brain_note::Vault;
@@ -635,7 +664,7 @@ mod tests {
     }
 
     #[test]
-    fn with_floors_off_no_reader_runs_a_callback_per_row() {
+    fn with_floors_off_no_reader_runs_the_floors_callbacks() {
         let dir = tempfile::tempdir().unwrap();
         let (vault, data) = (dir.path().join("vault"), dir.path().join("data"));
         create_dir_private(&vault).unwrap();

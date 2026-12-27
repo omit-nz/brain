@@ -50,7 +50,7 @@ none
 
 ## Live check
 
-- [after merge: brain hours] A signed `brain.pkg` installed on a clean account puts `brain` on PATH in a new Terminal. Owner: Robin, in the 0.11.0 release steps.
+- [after merge: brain hours] A signed `brain.pkg` installed on a clean account puts `brain` on PATH in a new Terminal. Owner: the maintainer, in the 0.11.0 release steps.
 
 ## Handoffs
 

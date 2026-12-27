@@ -12,7 +12,7 @@ use anyhow::{anyhow, bail};
 use serde::Deserialize;
 
 use crate::git::{self, NoCommit};
-use crate::list::{BREAKS, Names, Unusable, entry_forms};
+use crate::list::{BREAKS, Names, Unusable, entry_form};
 use crate::paths::expand;
 use crate::records::{Record, Records, by_value, key};
 
@@ -28,7 +28,7 @@ const LINK: &str = "meets a link, a submodule or something that is not a plain f
 const RELATIVE: &str = "is not a full path";
 const NO_COMMIT: &str = "has a ref that names no commit of a repo there";
 const GIT_FAILED: &str = "cannot be read by git";
-const AMBIGUOUS: &str = "has a ref that more than one branch or tag goes by";
+const AMBIGUOUS: &str = "has a ref or short id that more than one thing goes by";
 const STAND_IN: &str = "has a file that is a Git LFS pointer or encrypted, not the list";
 /// How a stored form that stands in for a file begins: a Git LFS pointer, then the encrypted
 /// forms of transcrypt (`Salted__` in base64), Ansible Vault, age and PGP. git-crypt's holds a NUL.
@@ -187,7 +187,7 @@ fn of_records(records: &[Record], except: &[String]) -> Loaded {
             let excepted = except.contains(&key(&entry));
             for line in entry.split(BREAKS) {
                 if excepted {
-                    gives |= entry_forms(line).is_some();
+                    gives |= entry_form(line).is_some();
                 } else if names.add_entry(line) {
                     (any, gives) = (true, true);
                 }
@@ -212,6 +212,12 @@ pub fn load(wanted: &Wanted) -> anyhow::Result<Vec<Source>> {
         .any(|c| matches!(c, Configured::Git { .. }));
     if wanted.rev.is_some() && !has_git {
         return Err(NoGitSource.into());
+    }
+    if wanted.rev.is_some_and(differs_by_checkout) {
+        bail!(
+            "--ref takes a branch name, or the id `git rev-parse HEAD` prints in your own \
+             checkout: HEAD and names like it differ from one checkout to another"
+        );
     }
     let mut had_rev = false;
     let mut sources: Vec<Source> = Vec::new();
@@ -250,6 +256,17 @@ pub fn load(wanted: &Wanted) -> anyhow::Result<Vec<Source>> {
     Ok(sources)
 }
 
+/// Whether `rev` starts from a ref each worktree has its own of. A source is read in the folder
+/// `names.toml` gives, so such a rev is not the caller's.
+fn differs_by_checkout(rev: &str) -> bool {
+    let base = rev.split(['^', '~', ':']).next().unwrap_or_default();
+    let base = base.split("@{").next().unwrap_or_default();
+    matches!(
+        base,
+        "" | "@" | "HEAD" | "FETCH_HEAD" | "ORIG_HEAD" | "MERGE_HEAD"
+    )
+}
+
 fn add(names: &mut Names, bytes: Vec<u8>) -> Result<(), &'static str> {
     let text = String::from_utf8(bytes).map_err(|_| UNREADABLE)?;
     // Its own three lines would be read as names, and none of the list's.
@@ -260,8 +277,9 @@ fn add(names: &mut Names, bytes: Vec<u8>) -> Result<(), &'static str> {
     })
 }
 
-/// Refuses a stored form that stands in for a list.
+/// Refuses a stored form that stands in for a list, also behind a byte order mark.
 pub(crate) fn not_a_stand_in(text: &str) -> Result<(), &'static str> {
+    let text = text.trim_start_matches('\u{feff}');
     if STAND_INS.iter().any(|start| text.starts_with(start)) {
         return Err(STAND_IN);
     }
@@ -322,13 +340,17 @@ fn of_git(repo: &Path, rev: &str, also: Option<&str>, files: &str, had_also: &mu
     let mut commits = vec![git::commit(repo, rev).map_err(|why| match why {
         NoCommit::Missing => NO_COMMIT,
         NoCommit::Ambiguous => AMBIGUOUS,
+        NoCommit::Failed => GIT_FAILED,
     })?];
-    match also.map(|also| git::commit(repo, also)) {
+    match also.map(|also| git::callers_commit(repo, also)) {
         Some(Ok(also)) => {
             *had_also = true;
-            commits.push(also);
+            if !commits.contains(&also) {
+                commits.push(also);
+            }
         }
         Some(Err(NoCommit::Ambiguous)) => return Err(AMBIGUOUS),
+        Some(Err(NoCommit::Failed)) => return Err(GIT_FAILED),
         Some(Err(NoCommit::Missing)) | None => {}
     }
     let mut names = Names::empty();

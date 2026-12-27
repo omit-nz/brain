@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
@@ -6,12 +7,19 @@ use regex::Regex;
 use crate::fold::fold_str;
 use crate::{SEPARATOR, SEPARATORS};
 
-/// What rules and bullets are drawn with, beyond the joining signs.
-const DRAWN: &str = r"=*~#|<>`\x{2500}-\x{259f}\x{2022}\x{2023}\x{2043}\x{25e6}\x{b7}";
+/// The signs a list's points are drawn with.
+const BULLETS: &str = r"*+\-\x{2022}\x{2023}\x{2043}\x{2219}\x{22c5}\x{25a0}\x{25a1}\x{25aa}\x{25ab}\x{25b8}\x{25ba}\x{25cb}\x{25cf}\x{25e6}\x{b7}";
+
+/// What rules are drawn with, beyond the joining signs and the bullets.
+const DRAWN: &str = r"=~#|<>`\x{2500}-\x{259f}";
 
 /// A line of joining signs, rules and bullets alone.
-static RULE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(&format!("^[{SEPARATOR}{DRAWN}]*$")).expect("a fixed pattern"));
+static RULE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!("^[{SEPARATOR}{DRAWN}{BULLETS}]*$")).expect("a fixed pattern")
+});
+
+static BULLET: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(&format!(r"^\s*[{BULLETS}]\s+")).expect("a fixed pattern"));
 
 static LETTER_OR_DIGIT: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"[\p{L}\p{N}]").expect("a fixed pattern"));
@@ -20,6 +28,11 @@ static LETTER_OR_DIGIT: LazyLock<Regex> =
 pub(crate) const BREAKS: [char; 7] = [
     '\n', '\r', '\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}',
 ];
+
+/// A folded entry without its list's point: the sign is no part of the name.
+pub(crate) fn unbulleted(folded: &str) -> Cow<'_, str> {
+    BULLET.replace(folded, "")
+}
 
 /// Why a list cannot be used.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,11 +55,12 @@ pub(crate) struct Node {
     pub gapped: bool,
 }
 
-/// The folded forms of a line that is an entry. A rule in one form is a rule: in another it may
-/// be look-alike signs, an entry that would leave a list of rules usable and match drawn lines.
-pub(crate) fn entry_forms(line: &str) -> Option<[String; 3]> {
-    let forms = fold_str(line);
-    (!forms.iter().any(|form| RULE.is_match(form))).then_some(forms)
+/// The folded form of a line that is an entry. Its list's point is cut once folded, so a full width
+/// sign or one behind an unseen character is cut too.
+pub(crate) fn entry_form(line: &str) -> Option<String> {
+    let folded = fold_str(line);
+    let folded = unbulleted(&folded);
+    (!RULE.is_match(&folded)).then(|| folded.into_owned())
 }
 
 /// The entries of one list.
@@ -91,12 +105,10 @@ impl Names {
 
     /// Adds one entry, a `#` at its start and all, and whether it is one.
     pub(crate) fn add_entry(&mut self, entry: &str) -> bool {
-        let Some(forms) = entry_forms(entry) else {
+        let Some(form) = entry_form(entry) else {
             return false;
         };
-        for form in &forms {
-            self.add(&parts(form));
-        }
+        self.add(&parts(&form));
         self.entries.push(entry.to_string());
         true
     }
@@ -182,6 +194,23 @@ mod tests {
     }
 
     #[test]
+    fn a_bullet_before_a_name_is_no_part_of_it() {
+        assert_in(
+            "* Zorblat\n  \u{2022} Quillon\n\u{b7}\tGlobex",
+            Edge::Word,
+            &["zorblat", "quillon", "globex"],
+            &[],
+        );
+        assert_in(
+            "\u{25cf} Zorblat\n\u{25aa} Quillon\n\u{200b}\u{2022} Globex\n\u{ff0a} Initech",
+            Edge::Word,
+            &["zorblat", "quillon", "globex", "initech"],
+            &[],
+        );
+        assert_in("- X\n+ A+", Edge::Word, &["x", "a+"], &[]);
+    }
+
+    #[test]
     fn a_line_of_rules_or_of_nothing_seen_is_no_entry() {
         for line in [
             " \t",
@@ -202,21 +231,18 @@ mod tests {
             assert!(
                 !Names::from_list(&list)
                     .expect("Zorb is a name")
-                    .is_in(text.as_bytes(), Edge::Inside),
+                    .is_in(text.as_bytes(), Edge::Inside)
+                    .expect("a short text"),
                 "should not match {line:?}"
             );
         }
     }
 
-    /// A full width rule is one as written only in the compatibility form.
+    /// A full width rule is one once its signs are made plain.
     #[test]
-    fn each_folded_form_is_tested_for_being_a_rule() {
-        assert_in("Zorb\n\u{ff1d}\u{ff1d}", Edge::Inside, &[], &["a == b"]);
-    }
-
-    #[test]
-    fn a_line_that_is_a_rule_in_any_form_is_no_entry() {
+    fn a_line_of_look_alike_rules_is_no_entry() {
         assert_eq!(unusable("\u{ff1d}\u{ff1d}"), Some(Unusable::NoEntry));
+        assert_in("Zorb\n\u{ff1d}\u{ff1d}", Edge::Inside, &[], &["a == b"]);
     }
 
     #[test]

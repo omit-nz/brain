@@ -305,6 +305,20 @@ fn accept_removes_only_what_it_counted() {
 }
 
 #[test]
+fn accept_remembers_the_names_there_are_now() {
+    let h = Home::new();
+    let list = h.list("a", "Zorblat Widgets\nQuill Vantor\n");
+    h.sources_are(&[&list]);
+    h.remember();
+    // A rename, with no check between it and the yes.
+    h.list("a", "Ysolde Fennimore\nQuill Vantor\n");
+    let counted = h.waiting();
+    accept(&h.data(), &counted, &h.load()).unwrap();
+    h.list("a", "Quill Vantor\n");
+    assert_eq!(h.gone().count, 1);
+}
+
+#[test]
 fn a_set_said_yes_to_is_asked_about_when_it_goes_again() {
     let h = Home::new();
     let list = h.list("a", "Zorblat Widgets\nQuill Vantor\n");

@@ -121,9 +121,11 @@ fn asked(args: Vec<OsString>) -> Option<Asked> {
             "--only-lists" => asked.only_lists = true,
             "--paths" if asked.many.is_none() => asked.many = Some(Many::Paths),
             "--batch" if asked.many.is_none() => asked.many = Some(Many::Batch),
-            "--list" => asked.lists.push(args.next()?.into()),
-            "--allow" if asked.allow.is_none() => asked.allow = Some(args.next()?.into()),
-            "--ref" if asked.rev.is_none() => asked.rev = Some(args.next()?.into_string().ok()?),
+            "--list" => asked.lists.push(value(&mut args)?.into()),
+            "--allow" if asked.allow.is_none() => asked.allow = Some(value(&mut args)?.into()),
+            "--ref" if asked.rev.is_none() => {
+                asked.rev = Some(value(&mut args)?.into_string().ok()?);
+            }
             _ => return None,
         }
     }
@@ -131,6 +133,13 @@ fn asked(args: Vec<OsString>) -> Option<Asked> {
     // One text on stdin has no label for an allow line to name.
     let labelled = asked.allow.is_none() || asked.many.is_some();
     (lists && labelled).then_some(asked)
+}
+
+/// The value of an option. One that starts like an option is a value left out, and taking it
+/// would lose that option.
+fn value(args: &mut impl Iterator<Item = OsString>) -> Option<OsString> {
+    args.next()
+        .filter(|value| !value.as_encoded_bytes().starts_with(b"-"))
 }
 
 fn check(asked: &Asked) -> Result<ExitCode, Failed> {
@@ -171,17 +180,19 @@ fn check(asked: &Asked) -> Result<ExitCode, Failed> {
     }
     let allow = allowed(asked.allow.as_deref()).map_err(Failed::Cannot)?;
     let mut text = Vec::new();
+    // One byte past the most that is read, so a longer text is still refused as too long.
     std::io::stdin()
+        .take(brain_names::MOST_BYTES as u64 + 1)
         .read_to_end(&mut text)
         .map_err(|_| cannot("the text cannot be read"))?;
     let edge = if asked.word { Edge::Word } else { Edge::Inside };
     let unsaid = |_| cannot("the answer cannot be written");
     let named = match asked.many {
         None => {
-            let lines: BTreeSet<u32> = matchers
-                .iter()
-                .flat_map(|names| names.find(&text, edge))
-                .collect();
+            let mut lines = BTreeSet::new();
+            for names in matchers {
+                lines.extend(names.find(&text, edge).map_err(cannot)?);
+            }
             say(&lines).map_err(unsaid)?;
             !lines.is_empty()
         }
@@ -192,10 +203,12 @@ fn check(asked: &Asked) -> Result<ExitCode, Failed> {
             }
             .map_err(cannot)?;
             let judge = Judge::new(&sources, &allow, edge).map_err(cannot)?;
-            let named: Vec<bool> = inputs
+            // Every input is judged before a line is printed: one too long to read ends the call.
+            let named = inputs
                 .iter()
                 .map(|input| judge.named(&input.label, &input.content))
-                .collect();
+                .collect::<Result<Vec<bool>, _>>()
+                .map_err(cannot)?;
             say_each(&named).map_err(unsaid)?;
             named.contains(&true)
         }

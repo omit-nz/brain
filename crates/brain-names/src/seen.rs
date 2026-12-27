@@ -294,6 +294,9 @@ pub fn accept(data: &Path, waiting: &Waiting, sources: &[Source]) -> io::Result<
             for print in gone.prints.iter().filter(|p| !current.contains_key(*p)) {
                 memory.seen.remove(print);
             }
+            // What is there now is remembered too, or a name added with this change could go
+            // unasked before the next check.
+            memory.seen.extend(current);
             memory.held = None;
             memory.write(data)
         }
