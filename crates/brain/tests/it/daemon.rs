@@ -105,6 +105,11 @@ impl Daemon {
         self.stderr.lock().unwrap().clone()
     }
 
+    #[cfg(target_os = "macos")]
+    pub(crate) fn id(&self) -> u32 {
+        self.child.id()
+    }
+
     pub(crate) fn passes(&self) -> usize {
         self.stderr()
             .lines()
@@ -112,14 +117,19 @@ impl Daemon {
             .count()
     }
 
-    /// The passes once start-up is over. A file made just before the watch may be reported after
-    /// the first pass, which makes one more and no others.
+    /// The passes once start-up is over. What was made just before the watch may be reported
+    /// after the first pass, and by macOS more than once, so each such report makes another:
+    /// what a test can ask is that they stop.
     fn settled(&self) -> usize {
         self.wait_for_passes(1);
-        std::thread::sleep(Duration::from_secs(3));
-        let passes = self.passes();
-        assert!(passes <= 2, "{}", self.stderr());
-        passes
+        for _ in 0..10 {
+            let before = self.passes();
+            std::thread::sleep(Duration::from_secs(3));
+            if self.passes() == before {
+                return before;
+            }
+        }
+        panic!("the passes never stopped: {}", self.stderr());
     }
 
     /// Waits for a line, then lets routine passes go by. A pass that finds nothing says nothing,
@@ -430,27 +440,31 @@ fn a_note_put_back_just_after_a_miss_is_not_called_gone() {
     assert_eq!(gone, 0, "{}", d.stderr());
 }
 
+/// Each folder behind the link links twice to the next, so a walk that follows links has two
+/// million folders to go through before the daemon's first pass, and one that does not has none.
 #[test]
 fn the_watcher_does_not_walk_a_linked_folder() {
     let h = Home::new();
     h.init();
     let elsewhere = tempfile::tempdir().unwrap();
-    for n in 0..5000 {
-        fs::write(elsewhere.path().join(format!("f{n}.md")), "elsewhere").unwrap();
+    let folder = |n: usize| elsewhere.path().join(format!("d{n}"));
+    for n in 0..=20 {
+        fs::create_dir(folder(n)).unwrap();
     }
-    link_dir(elsewhere.path(), &h.vault.path().join("linked"));
-    let started = Instant::now();
-    let d = Daemon::watching(&h);
+    for n in 0..20 {
+        for name in ["a", "b"] {
+            link_dir(&folder(n + 1), &folder(n).join(name));
+        }
+    }
+    link_dir(&folder(0), &h.vault.path().join("linked"));
+    // With routine passes: macOS can take longer than a test waits to report a save, and what a
+    // linked folder woke would print a pass all the same.
+    let d = Daemon::start(&h);
     d.wait_for_passes(1);
-    assert!(
-        started.elapsed() < Duration::from_secs(5),
-        "start-up took {:?}",
-        started.elapsed()
-    );
     assert_eq!(notes(&h), 0);
     // macOS reports nothing from behind a link either way; the Linux run is what holds this.
     let settled = d.settled();
-    fs::write(elsewhere.path().join("new.md"), "written through the link").unwrap();
+    fs::write(folder(0).join("new.md"), "written through the link").unwrap();
     std::thread::sleep(Duration::from_secs(3));
     assert_eq!(d.passes(), settled, "{}", d.stderr());
     h.put("a.md", &note_with_id(1, "a note in the vault"));
@@ -749,11 +763,15 @@ fn a_routine_pass_that_finds_nothing_repeats_no_failure() {
     );
     d.wait_for_passes(1);
     d.quiet_after("embedding stopped");
-    let said = d.stderr().matches("no trace was purged").count();
-    assert!((1..=2).contains(&said), "{}", d.stderr());
-    let stopped = d.stderr().matches("embedding stopped").count();
-    // A save reported late wakes one pass more, as `settled` says.
-    assert!((1..=2).contains(&stopped), "{}", d.stderr());
+    // Each late report `settled` waits out wakes a pass that rightly tries again, and prints.
+    // A routine pass that finds nothing prints nothing, so it must add no failure either.
+    d.settled();
+    let stderr = d.stderr();
+    let passes = stderr.lines().filter(|l| l.starts_with("pass ")).count();
+    for failure in ["no trace was purged", "embedding stopped"] {
+        let said = stderr.matches(failure).count();
+        assert!((1..=passes).contains(&said), "{failure}:\n{stderr}");
+    }
 }
 
 /// A note that stops being readable counts as nothing found, and is owed a purge all the same.
