@@ -708,6 +708,48 @@ fn connect_codex(h: &Home, path: &Path, more: &[&str]) -> std::process::Output {
     connect_to(h, path, home.path(), "codex", more)
 }
 
+/// The ChatGPT desktop app's own `codex` under `home`, as a stub that records each call.
+fn app_codex(home: &Path) -> PathBuf {
+    let bin = home.join("Applications/ChatGPT.app/Contents/Resources/codex-cli/bin");
+    let calls = home.join("app-calls");
+    script(
+        &bin.join("codex"),
+        &format!("echo \"$@\" >> '{}'", calls.display()),
+    );
+    calls
+}
+
+#[test]
+fn connect_codex_uses_the_chatgpt_apps_codex_when_none_is_on_path() {
+    let h = Home::new();
+    install(&h);
+    let home = tempfile::tempdir().unwrap();
+    let calls = app_codex(home.path());
+    let empty = tempfile::tempdir().unwrap();
+
+    let out = connect_to(&h, empty.path(), home.path(), "codex", &[]);
+
+    assert!(out.status.success(), "{}", stderr(&out));
+    let calls = fs::read_to_string(calls).unwrap();
+    assert!(calls.contains("mcp add brain"), "{calls}");
+}
+
+#[test]
+fn connect_codex_prefers_the_codex_on_path_to_the_apps() {
+    let h = Home::new();
+    install(&h);
+    let home = tempfile::tempdir().unwrap();
+    let app = app_codex(home.path());
+    let stub = stub("codex");
+
+    let out = connect_to(&h, stub.path(), home.path(), "codex", &[]);
+
+    assert!(out.status.success(), "{}", stderr(&out));
+    let calls = fs::read_to_string(stub.path().join("calls")).unwrap();
+    assert!(calls.contains("mcp add brain"), "{calls}");
+    assert!(!app.exists());
+}
+
 fn stderr(out: &std::process::Output) -> String {
     String::from_utf8_lossy(&out.stderr).into_owned()
 }

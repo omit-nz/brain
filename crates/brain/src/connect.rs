@@ -271,6 +271,20 @@ pub fn claude_code(
     Ok(())
 }
 
+/// The `codex` on `PATH`, else the one the ChatGPT desktop app carries, so the app alone is
+/// enough to connect it.
+fn codex_program() -> PathBuf {
+    let on_path = std::env::var_os("PATH")
+        .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join("codex").is_file()));
+    std::env::home_dir()
+        .map(|home| home.join("Applications"))
+        .into_iter()
+        .chain([PathBuf::from("/Applications")])
+        .map(|apps| apps.join("ChatGPT.app/Contents/Resources/codex-cli/bin/codex"))
+        .find(|codex| !on_path && codex.is_file())
+        .unwrap_or_else(|| "codex".into())
+}
+
 /// `brain connect codex`: the MCP server, brain's block in Codex's AGENTS.md and brain's two hooks
 /// in its `hooks.json`. Until the person trusts the hooks in `/hooks`, Codex skips them, so the
 /// first call of the server is still given what a session starts with.
@@ -291,7 +305,7 @@ pub fn codex(
         })
     };
     let caller = pin(dirs, tool, seat, "brain connect codex")?;
-    let registered = register("codex", &[], caller.id(), |add| {
+    let registered = register(codex_program(), &[], caller.id(), |add| {
         add.arg("brain");
         for place in places() {
             add.args(["--env", &place]);
@@ -306,7 +320,7 @@ pub fn codex(
         add.arg("--").arg(&exe);
         serve(add, "other", name, caller.id());
     })
-    .context("running codex; is Codex installed and on your PATH?")
+    .context("running codex; is Codex or the ChatGPT app installed?")
     .and_then(|status| {
         anyhow::ensure!(
             status.success(),
@@ -504,7 +518,7 @@ pub fn disconnect_codex(dirs: &Dirs) -> anyhow::Result<()> {
 }
 
 fn remove_codex_server() -> anyhow::Result<()> {
-    let why = match process::tool("codex")
+    let why = match process::tool(codex_program())
         .args(["mcp", "remove", "brain"])
         .stdout(Stdio::null())
         .output()
