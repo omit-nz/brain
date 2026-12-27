@@ -77,7 +77,8 @@ pub fn hooked(read: Option<(Dirs, Arc<String>)>) {
 }
 
 /// Marks the note at `rel` as it now stands, when sync could come to carry it: it is in a synced
-/// folder, or in the inbox it may be kept from. No other path is written down. A mark is a label
+/// folder, or in the inbox it may be kept from. A folder `sync.db` holds of another vault counts
+/// by its path here, so a note no pass of this vault carries can be marked too. A mark is a label
 /// on a later change, so failing to keep one is silent and never fails the write it is about.
 pub fn mark(dirs: &Dirs, vault: &Vault, rel: &Path) {
     let _ = try_mark(dirs, vault, rel);
