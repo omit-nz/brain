@@ -654,7 +654,7 @@ fn ids_that_say_no_time_leave_one_days_notes_ordered_by_file_time() {
         ("plan.md", "---\ndate: 2026-01-01\n---\nthe plan\n"),
         ("b.md", &second),
     ]);
-    std::thread::sleep(std::time::Duration::from_millis(20));
+    crate::set_changed(&h.vault.path().join("b.md"), "2026-01-05T09:00:00Z");
     h.put("a.md", &first);
     assert_eq!(overtaker(&h, "plan.md"), "a.md");
 }
@@ -810,7 +810,7 @@ fn a_note_rewritten_with_its_time_kept_is_not_redated() {
         "older.md",
         &format!("---\ndate: {today}\nsupersedes: plan.md\n---\nthe plan is Tuesday\n"),
     );
-    std::thread::sleep(std::time::Duration::from_millis(20));
+    crate::set_changed(&h.vault.path().join("older.md"), "2026-01-05T09:00:00Z");
     corrected(&mut Mcp::start(&h), "plan.md", "the plan is Friday");
     h.run(&["index"]);
     let store = rusqlite::Connection::open(h.store_db()).unwrap();

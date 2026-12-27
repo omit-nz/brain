@@ -59,15 +59,13 @@ the_daemon_catches_up_after_a_burst_an_atomic_save_and_a_folder_rename = 1
 
 [[stays]]
 file = "crates/brain/tests/it/mcp.rs"
-count = 4
+count = 2
 because = "system"
 event = "the filesystem moving on to its next timestamp"
 reason = "Two files must be created on different clock ticks. Not every system lets a creation time be set, and the system does not say when its clock has ticked."
 [stays.in]
-ids_that_say_no_time_leave_one_days_notes_ordered_by_file_time = 1
 a_note_written_later_that_day_outranks_a_correction = 1
 a_file_time_is_the_earlier_of_made_and_last_written = 1
-a_note_rewritten_with_its_time_kept_is_not_redated = 1
 
 [[stays]]
 file = "scripts/push-wake.py"
