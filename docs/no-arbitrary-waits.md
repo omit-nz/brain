@@ -34,7 +34,7 @@ The queue and the push read the numbers from the first line of each merge on top
 - **A merged one's waits count once.** The merges on the base name the pull requests that are there. Those, and the ones they stand on, bring nothing more to one that stands on them.
 - **An entry of the first part covers its waits on the base also where a change lowers it.** What it no longer lists is not taken for a merged pull request's.
 - **The next change to the list moves them** to `[[fix]]` or `[[stays]]`, each with its event and reason, and takes them out of this part. The two parts together may not grow, so a wait is never in both.
-- **A merged one's entry goes only with its wait, or to the first part.** Taken out with the wait left, it is red, and the wait takes no other pull request's room.
+- **A merged one's entry goes only with its wait, or to the first part.** Taken out with the wait left, it is red, and the wait takes no other pull request's room. A count that is higher than the waits left may be lowered to what is left.
 - **This part only shrinks.** No number, no wait and no `on` may be added.
 - **It holds only what can come into main.** #440, #460 and #482 go into the 0.13 release line and are not listed. #460 is no twin of #440 for main: it stands on `work-graph-0-13`, a branch of that line.
 - **A broken entry is refused**, never passed over: a number that is not above zero, an `in` that holds no files, also beside an `on`, a file with no counts.
@@ -321,6 +321,25 @@ Each test was red on the code without its mend, put back one at a time.
 | `a_merge_that_names_no_possible_number_brings_in_no_pull_request` | a number of 40 digits, which stopped the check |
 
 The limits on a parent's branch, on squash merges and on a lost `on` were each seen on a scratch repository. No test holds them.
+
+## What was looked at after the third mend
+
+One test was added on top of `1547fd6b1623`, and the check itself did not change. A file cannot name the commit it is in, so that is the last head this page can give.
+
+The report was that a stale count goes red when it is lowered to what is left: a pull request lists 2 waits and merges with 2, a later merge removes one, and a change lowers the entry to 1. `a_stale_pull_count_lowered_to_what_is_left_is_green` holds that case. **It was green on `1547fd6b1623`, not red**: `List::beside` caps what was dropped at the waits that the merged entries do not cover, and here that is none. The test is red when that cap, `clamp(0, left)`, is taken out.
+
+Another formula was proposed for `List::beside`: `room - (had.min(room) - has).max(0)`. It was tried and not taken.
+
+- Every count from 0 to 4 was put through both. They differ only where a change raises the first part and the base has more waits there than the first part and the merged entries list. There the proposed one always lets in fewer.
+- That happens beside a pull request that was squashed, whose number the check does not know. With #7 merged, #8 squashed and one wait of each in the same place, moving #7's to `[[fix]]` is green now and red with the proposed one: "2 found, 1 listed". This was seen on a scratch repository, and no test holds it.
+- The tests that were there pass with either one, also the moves to the first part and the entry taken out with its wait left, which stays red.
+
+## What was run for the stale count
+
+- All of `brain-repo-rules`, clippy over the whole workspace and `cargo fmt`: passed, on Linux.
+- Every `scripts/*.test.sh`: 16 of 19 passed, `verify-mcpb.test.sh` after `npm ci --ignore-scripts` in `mcpb/tool`, as CI does. `fetch-ort.test.sh` and `fetch-models.test.sh` fail because their stubbed path has no `rm` in the container, and `sign-macos.test.sh` because the container has no `uuidgen`. All three fail the same way on main.
+
+Not run: CI, macOS and Windows, a real merge queue, the check on the listed pull requests, `scripts/test.sh`, since the container has no `cargo nextest` and `cargo test` was used, shellcheck, the Swift, PowerShell, Node and Python tests, and the other crates' tests. No file they read changed but this page.
 
 ## What was run for the third mend
 

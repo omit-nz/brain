@@ -2784,6 +2784,15 @@ fn a_merged_pull_requests_entry_goes_only_with_its_wait() {
 }
 
 #[test]
+fn a_stale_pull_count_lowered_to_what_is_left_is_green() {
+    let s = Scratch::new(&pull(7, 2, ""));
+    s.merge(7, |s| s.write(RS, &naps(2)));
+    s.merge(8, |s| s.write(RS, &naps(1)));
+    s.merge(9, |s| s.write(LIST, &pull(7, 1, "")));
+    assert_eq!(s.pull_request(9), FINE);
+}
+
+#[test]
 fn an_entry_lowered_with_its_wait_left_borrows_no_pull_requests_room() {
     let s = Scratch::new(&format!("{}{}", entry("fix", 1, ""), pull(8, 1, "")));
     s.write(RS, &naps(1));
