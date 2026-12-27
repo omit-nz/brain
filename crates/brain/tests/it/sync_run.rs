@@ -221,15 +221,16 @@ fn what_stops_sync_is_said_with_the_daemons_other_words() {
     let j = joined(&[]);
     let ticket = j.secrets.path().join("ticket");
     fs::remove_file(&ticket).unwrap();
+    let said = |d: &Daemon, what: &str| until(what, || d.stderr().contains(what), || d.stderr());
     let d = j.start(&[]);
-    let said = |what: &str| until(what, || d.stderr().contains(what), || d.stderr());
-    said("sync did not start: this computer holds no ticket");
+    said(&d, "sync did not start: this computer holds no ticket");
+    drop(d);
     // The next request is refused, so the first pass has something to say.
     j.relay.next.store(429, Ordering::SeqCst);
     fs::write(&ticket, "a ticket").unwrap();
-    // A write of `sync.db` is looked at at once.
-    j.state().count_reset().unwrap();
-    said("sync: the team: ");
+    // A daemon that runs reads again only a minute after a try that failed.
+    let d = j.start(&[]);
+    said(&d, "sync: the team: ");
 }
 
 /// Nothing marks a save here: the watch is deaf, so only a pass by the clock finds the second

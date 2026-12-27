@@ -1,12 +1,13 @@
 //! The daemon's side of team sync: the socket its threads hold, and starting, feeding and ending
 //! them as what this computer holds of its team says. Nothing here waits for a pass but a daemon
-//! that is ending.
+//! that is ending, and nothing waits for the keys.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow};
 use brain_index::files;
 use brain_index::store::Store;
 use brain_platform::dirs::Dirs;
@@ -66,41 +67,58 @@ fn written(db: &Path) -> Written {
         .then(|| [at(db), at(&db.with_extension("db-wal"))])
 }
 
+/// How what a read found to run is started.
+type Start = Box<dyn FnOnce() -> Result<Threads> + Send>;
+
+/// What a read of what this computer holds of its team came to: what is to run, by its stamp.
+/// None where nothing is.
+type Found = Result<Option<(Stamp, Start)>>;
+
 /// What is running, if this computer has anything to sync.
 #[derive(Default)]
 pub struct Running {
     held: Option<(Stamp, Threads)>,
     /// Told to end and not yet seen to have: nothing is started beside it.
     ending: Option<Threads>,
-    /// As of the last look.
+    /// The read under way, with the vault it is of. It has a thread of its own because the
+    /// system's secret store may hold it until the person answers a prompt, so it is joined only
+    /// once it has finished.
+    reading: Option<(PathBuf, JoinHandle<Found>)>,
+    /// As of the last read.
     seen: Written,
     again: Option<Instant>,
+    /// The last try failed: the next waits for `again` whatever is written meanwhile, since each
+    /// read of the secret store may ask the person.
+    failed: bool,
     said: Option<String>,
 }
 
 impl Running {
-    /// Called on the daemon's own wakes: it only looks at files until `sync.db` changes.
+    /// Called on the daemon's own wakes: it only looks at files, and has what this computer holds
+    /// read once `sync.db` changes.
     pub fn turn(&mut self, dirs: &Dirs, vault: &Path) {
-        let said = self.look(
-            written(&dirs.data.join(files::SYNC)),
-            Instant::now(),
-            || read(dirs, vault, &Net::of(dirs)),
-            |setup| start(dirs, vault, setup),
-        );
-        if let Some(said) = said {
+        let at = written(&dirs.data.join(files::SYNC));
+        let (dirs, root) = (dirs.clone(), vault.to_path_buf());
+        let reads = move || -> Found {
+            let wanted = read(&dirs, &root, &Net::of(&dirs))?;
+            Ok(wanted.map(|(stamp, setup)| {
+                let start: Start = Box::new(move || start(&dirs, &root, setup));
+                (stamp, start)
+            }))
+        };
+        if let Some(said) = self.look(at, Instant::now(), vault, reads) {
             say(&said);
         }
     }
 
-    /// Starts, ends or restarts as `read` says, which is asked only once `sync.db` has been
-    /// written, or a restart or a failed try is due. `read` gives None where nothing is to run.
-    /// Returns a failure to be said, the first time it is met.
-    fn look<S>(
+    /// Takes what a finished read found, or has `read` run once `sync.db` has been written, or a
+    /// restart or a failed try is due. Returns a failure to be said, the first time it is met.
+    fn look(
         &mut self,
         at: Written,
         now: Instant,
-        read: impl FnOnce() -> Result<Option<(Stamp, S)>>,
-        start: impl FnOnce(S) -> Result<Threads>,
+        vault: &Path,
+        read: impl FnOnce() -> Found + Send + 'static,
     ) -> Option<String> {
         if self.ending.as_ref().is_some_and(|ending| !ending.ended()) {
             return None;
@@ -110,12 +128,39 @@ impl Running {
             self.end();
             return None;
         }
-        if std::mem::replace(&mut self.seen, at) == at && self.again.is_none_or(|due| now < due) {
+        // Nothing is read or started beside a read under way: two could ask the person at once.
+        let under_way = self.reading.as_ref();
+        if under_way.is_some_and(|(_, reading)| !reading.is_finished()) {
             return None;
         }
-        self.again = None;
-        let done = read().and_then(|wanted| {
-            let Some((stamp, setup)) = wanted else {
+        if let Some((of, reading)) = self.reading.take() {
+            if of == vault {
+                let found = reading
+                    .join()
+                    .unwrap_or_else(|_| Err(anyhow!("reading what this computer holds stopped")));
+                return self.take(found, now);
+            }
+            // Of a vault no longer served: thrown away, and this one is read.
+            self.seen = None;
+        }
+        let due = self.again.is_some_and(|due| now >= due);
+        if !due && (self.failed || self.seen == at) {
+            return None;
+        }
+        (self.seen, self.again, self.failed) = (at, None, false);
+        match thread::Builder::new().name("sync-keys".into()).spawn(read) {
+            Ok(reading) => {
+                self.reading = Some((vault.to_path_buf(), reading));
+                None
+            }
+            Err(e) => self.take(Err(e.into()), now),
+        }
+    }
+
+    /// Starts, ends or restarts as `found` says.
+    fn take(&mut self, found: Found, now: Instant) -> Option<String> {
+        let done = found.and_then(|wanted| {
+            let Some((stamp, start)) = wanted else {
                 self.end();
                 // Keys are saved after `sync.db` is last written when a team is made or joined.
                 self.again = Some(now + AGAIN);
@@ -125,7 +170,7 @@ impl Running {
                 Some((held, _)) if *held == stamp => {}
                 // What is to run now starts once these have ended.
                 Some(_) => self.end(),
-                None => self.held = Some((stamp, start(setup)?)),
+                None => self.held = Some((stamp, start()?)),
             }
             Ok(())
         });
@@ -133,7 +178,7 @@ impl Running {
             self.said = None;
             return None;
         };
-        self.again = Some(now + AGAIN);
+        (self.again, self.failed) = (Some(now + AGAIN), true);
         let said = format!("sync did not start: {e:#}");
         if self.said.as_ref() == Some(&said) {
             return None;
@@ -368,10 +413,48 @@ mod tests {
         ])
     }
 
-    /// A look that must neither read nor start.
+    fn vault() -> &'static Path {
+        Path::new("vault")
+    }
+
+    /// What starts `threads` when it is taken.
+    fn runs(stamp: u8, threads: Threads) -> Found {
+        Ok(Some(([stamp; 32], Box::new(move || Ok(threads)))))
+    }
+
+    /// What must not be started when it is taken.
+    fn not_started(stamp: u8) -> Found {
+        let start: Start = Box::new(|| -> Result<Threads> { panic!("started") });
+        Ok(Some(([stamp; 32], start)))
+    }
+
+    /// Waits for the read that is out to finish.
+    fn finished(running: &Running) {
+        let (_, reading) = running.reading.as_ref().expect("a read is out");
+        let deadline = Instant::now() + HUNG;
+        while !reading.is_finished() {
+            assert!(Instant::now() < deadline, "the read did not finish");
+            thread::yield_now();
+        }
+    }
+
+    /// A look that has `read` run, and the look that takes what it found.
+    fn looks(
+        running: &mut Running,
+        written: Written,
+        now: Instant,
+        read: impl FnOnce() -> Found + Send + 'static,
+    ) -> Option<String> {
+        assert_eq!(running.look(written, now, vault(), read), None);
+        finished(running);
+        running.look(written, now, vault(), || panic!("a second read"))
+    }
+
+    /// A look that must read nothing.
     fn idle(running: &mut Running, written: Written, now: Instant) {
-        let said = running.look::<()>(written, now, || panic!("read"), |()| panic!("started"));
+        let said = running.look(written, now, vault(), || Ok(None));
         assert_eq!(said, None);
+        assert!(running.reading.is_none(), "read");
     }
 
     fn running(threads: Threads) -> Running {
@@ -401,19 +484,14 @@ mod tests {
         let mut running = Running::default();
         let now = Instant::now();
         let first = under();
-        running.look(at(1), now, || Ok(Some(([1; 32], first.threads))), Ok);
+        looks(&mut running, at(1), now, move || runs(1, first.threads));
         assert_eq!(held_stamp(&running), Some([1; 32]));
         idle(&mut running, at(1), now);
-        running.look::<()>(at(2), now, || Ok(Some(([1; 32], ()))), |()| panic!("again"));
+        looks(&mut running, at(2), now, || not_started(1));
         assert_eq!(held_stamp(&running), Some([1; 32]));
 
         // Its pass is still under way: nothing is read or started beside it.
-        running.look::<()>(
-            at(3),
-            now,
-            || Ok(Some(([2; 32], ()))),
-            |()| panic!("beside"),
-        );
+        looks(&mut running, at(3), now, || not_started(2));
         assert_eq!(held_stamp(&running), None);
         idle(&mut running, at(4), now);
         idle(&mut running, at(5), now + AGAIN);
@@ -422,7 +500,7 @@ mod tests {
 
         // `sync.db` has not been written since, and the new one still starts.
         let second = under();
-        running.look(at(3), now, || Ok(Some(([2; 32], second.threads))), Ok);
+        looks(&mut running, at(3), now, move || runs(2, second.threads));
         assert_eq!(held_stamp(&running), Some([2; 32]));
         assert!(running.ending.is_none());
     }
@@ -441,7 +519,7 @@ mod tests {
         idle(&mut running, None, now);
         assert!(running.ending.is_none());
         let second = under();
-        running.look(at(1), now, || Ok(Some(([1; 32], second.threads))), Ok);
+        looks(&mut running, at(1), now, move || runs(1, second.threads));
         assert_eq!(held_stamp(&running), Some([1; 32]));
     }
 
@@ -450,29 +528,103 @@ mod tests {
         let mut running = Running::default();
         let now = Instant::now();
         let fail = |running: &mut Running, written, now, why: &'static str| {
-            running.look(
-                written,
-                now,
-                || Ok(Some(([1; 32], ()))),
-                |()| Err(anyhow::anyhow!(why)),
-            )
+            looks(running, written, now, move || {
+                let start: Start = Box::new(move || Err(anyhow!(why)));
+                Ok(Some(([1; 32], start)))
+            })
         };
         let said = |why: &str| Some(format!("sync did not start: {why}"));
         assert_eq!(fail(&mut running, at(1), now, "no"), said("no"));
         idle(&mut running, at(1), now + AGAIN - Duration::from_millis(1));
         assert_eq!(fail(&mut running, at(1), now + AGAIN, "no"), None);
-        assert_eq!(fail(&mut running, at(2), now + AGAIN, "why"), said("why"));
+        let now = now + AGAIN * 2;
+        assert_eq!(fail(&mut running, at(2), now, "why"), said("why"));
         let started = under();
-        let went = running.look(
-            at(3),
-            now + AGAIN,
-            || Ok(Some(([1; 32], started.threads))),
-            Ok,
-        );
+        let now = now + AGAIN;
+        let went = looks(&mut running, at(3), now, move || runs(1, started.threads));
         assert_eq!(went, None);
         // Once it has gone through, the same failure is news.
         running.held = None;
-        assert_eq!(fail(&mut running, at(4), now + AGAIN, "why"), said("why"));
+        assert_eq!(fail(&mut running, at(4), now, "why"), said("why"));
+    }
+
+    #[test]
+    fn after_a_failed_read_no_write_brings_another_before_it_is_due() {
+        let mut running = Running::default();
+        let now = Instant::now();
+        let said = looks(&mut running, at(1), now, || Err(anyhow!("denied")));
+        assert_eq!(said.as_deref(), Some("sync did not start: denied"));
+        idle(&mut running, at(2), now);
+        idle(&mut running, at(3), now + AGAIN - Duration::from_millis(1));
+        looks(&mut running, at(3), now + AGAIN, || Ok(None));
+        // It went through, so a write is looked at at once again.
+        looks(&mut running, at(4), now + AGAIN, || Ok(None));
+    }
+
+    #[test]
+    fn a_read_that_stops_short_is_said() {
+        let mut running = Running::default();
+        let said = looks(&mut running, at(1), Instant::now(), || panic!("no keys"));
+        assert_eq!(
+            said.as_deref(),
+            Some("sync did not start: reading what this computer holds stopped")
+        );
+    }
+
+    /// A read that is out until the sender is used or dropped, and then finds what must not
+    /// start.
+    fn blocked() -> (Sender<()>, impl FnOnce() -> Found + Send) {
+        let (release, held) = mpsc::channel::<()>();
+        let read = move || {
+            let _ = held.recv_timeout(HUNG);
+            not_started(1)
+        };
+        (release, read)
+    }
+
+    #[test]
+    fn a_read_that_blocks_holds_up_no_look_and_none_is_made_beside_it() {
+        let mut running = Running::default();
+        let now = Instant::now();
+        let (release, read) = blocked();
+        assert_eq!(running.look(at(1), now, vault(), read), None);
+        let out = |running: &Running| {
+            let (of, reading) = running.reading.as_ref().expect("a read is out");
+            assert!(!reading.is_finished(), "the look waited for it");
+            (of.clone(), reading.thread().id())
+        };
+        let first = out(&running);
+        // Written since, due, and on another vault too: still the one read.
+        for served in ["vault", "another"] {
+            let served = Path::new(served);
+            let said = running.look(at(2), now + AGAIN * 2, served, || Ok(None));
+            assert_eq!(said, None);
+            assert_eq!(out(&running), first);
+        }
+
+        drop(release);
+        finished(&running);
+        // What it found is of a vault no longer served: nothing is started, and the one served is
+        // read though `sync.db` is as it was.
+        let next = Path::new("another");
+        assert_eq!(running.look(at(1), now, next, || Ok(None)), None);
+        assert!(running.held.is_none());
+        let (of, _) = running.reading.as_ref().expect("a read is out");
+        assert_eq!(of, next);
+    }
+
+    #[test]
+    fn a_daemon_that_ends_does_not_wait_for_a_read() {
+        let mut running = Running::default();
+        let (release, read) = blocked();
+        assert_eq!(running.look(at(1), Instant::now(), vault(), read), None);
+        let (left, gone) = mpsc::channel();
+        thread::spawn(move || {
+            drop(running);
+            left.send(()).unwrap();
+        });
+        assert_eq!(gone.recv_timeout(HUNG / 2), Ok(()));
+        drop(release);
     }
 
     #[test]
@@ -481,26 +633,23 @@ mod tests {
         let now = Instant::now();
         let first = under();
         running.held = Some(([1; 32], first.threads));
-        running.look::<()>(at(1), now, || Ok(None), |()| panic!("off"));
+        looks(&mut running, at(1), now, || Ok(None));
         assert!(running.held.is_none() && running.ending.is_some());
         drop(first.release);
         assert!(running.ending.as_ref().unwrap().ended_within(HUNG));
-        running.look::<()>(at(1), now, || Ok(None), |()| panic!("off"));
+        looks(&mut running, at(1), now, || Ok(None));
         idle(&mut running, at(1), now + AGAIN - Duration::from_millis(1));
         let second = under();
-        running.look(
-            at(1),
-            now + AGAIN,
-            || Ok(Some(([1; 32], second.threads))),
-            Ok,
-        );
+        looks(&mut running, at(1), now + AGAIN, move || {
+            runs(1, second.threads)
+        });
         assert_eq!(held_stamp(&running), Some([1; 32]));
         // What was due has been done.
         idle(&mut running, at(1), now + AGAIN * 2);
     }
 
     #[test]
-    fn off_written_by_another_process_ends_the_threads_at_the_next_turn() {
+    fn off_written_by_another_process_ends_the_threads_once_it_is_read() {
         let home = tempfile::tempdir().unwrap();
         let dirs = Dirs::from_home(home.path());
         create_dir_private(&dirs.data).unwrap();
@@ -511,6 +660,8 @@ mod tests {
         let first = under();
         let mut running = running(first.threads);
         // The pass is under way: a turn that waited for it would not come back.
+        running.turn(&dirs, home.path());
+        finished(&running);
         running.turn(&dirs, home.path());
         assert!(running.held.is_none());
         assert!(!running.ending.as_ref().unwrap().ended());
