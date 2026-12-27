@@ -2,7 +2,7 @@
 
 use brain_seal::{
     Anchor, Canonical, Clear, EpochKey, FolderOp, Held, Id, Logged, Member, Op, Payload, Position,
-    Refused, Sealed, TeamOp, log_keys, seal_payload,
+    Refused, Sealed, SignedOp, TeamOp, log_keys, seal_payload,
 };
 
 use super::support::*;
@@ -198,6 +198,19 @@ fn a_folder_of_an_unknown_signer_is_held_and_one_behind_another_pin_refused() {
     assert_eq!(served.read(55, &folder_pin()), Ok(Vec::new()));
     let other_team = team().read(1, &Anchor::Pinned([9; 32]));
     assert_eq!(other_team, Err(Refused::Rule("pinned")));
+    let another = {
+        let mut first = genesis(&pc(7), &pc(99));
+        (first.position.org, first.position.log) = ([8; 16], [8; 16]);
+        let (op, by) = (first.op.op, first.op.by);
+        first.op = SignedOp::new(op, by, &pc(7).key, &first.position, &first.clear);
+        let e = first;
+        brain_seal::Team::from_genesis(&e.op, &e.position, &e.clear, e.hash, e.author).unwrap()
+    };
+    let unread = served.read(55, &Anchor::Team(&another));
+    assert_eq!(unread, Err(Refused::Rule("position")));
+    // Nor a team log, which only a pin opens, read as a folder's.
+    let as_folder = team().read(55, &anchor);
+    assert_eq!(as_folder, Err(Refused::Rule("position")));
 }
 
 #[test]
