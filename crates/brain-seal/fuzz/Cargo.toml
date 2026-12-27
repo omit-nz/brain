@@ -32,6 +32,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "join_decode"
+path = "fuzz_targets/join_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "unpad"
 path = "fuzz_targets/unpad.rs"
 test = false

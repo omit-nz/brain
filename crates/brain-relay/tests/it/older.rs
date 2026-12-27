@@ -4,11 +4,11 @@ use std::cell::Cell;
 
 use brain_relay::sql::{Result, Row, Value};
 use brain_relay::testing::SqliteSql;
-use brain_relay::{Sql, StoreError, cut, pending, record_blobs, take_report};
-use brain_wire::{Cut, Head, Id, Report, Right};
+use brain_relay::{Sql, StoreError, What, cut, pending, record_blobs, take_report};
+use brain_wire::{Cut, Head, Id, JoinRequest, Joins, Method, Report, Right, Wire};
 use rusqlite::Connection;
 
-use crate::support::{FOLDER, Log, NOW, ORG, listed, public, write};
+use crate::support::{FOLDER, Log, NOW, ORG, body, listed, public, status, write};
 
 const ADMIN: u8 = 1;
 
@@ -61,6 +61,7 @@ const STRICT: [&str; 4] = [
 
 const READERS_KEY: &str = "CREATE INDEX readers_key ON readers(key)";
 
+const JOINER: u8 = 7;
 const OTHER_KEY: &str = "CREATE INDEX readers_key ON readers(log)";
 
 /// Made before the join routes by one older relay, and by no other.
@@ -281,5 +282,30 @@ fn a_request_that_dies_at_any_statement_leaves_an_older_object_as_it_was() {
             assert!(died > 2, "{shape}: it died part way too");
             assert_eq!(current(&log), current(&from), "{shape}");
         }
+    }
+}
+
+fn list(log: &Log) -> usize {
+    let then = log.call(ADMIN, What::GetJoinList, Method::Get, "/join", Vec::new());
+    assert_eq!(status(&then), 200);
+    Joins::from_bytes(&body(then)).unwrap().open.len()
+}
+
+#[test]
+fn a_team_made_by_an_older_relay_takes_a_join() {
+    for (shape, sql) in shapes() {
+        let log = made_in(&sql, &log(ORG));
+        let request = JoinRequest {
+            commitment: [3; 32],
+            reply: vec![4; 1216],
+        };
+        let request = log.request(JOINER, Method::Post, "/join", request.to_bytes());
+
+        let opened = log.serve(What::PostJoin, &request);
+
+        assert_eq!(opened.map(|then| status(&then)), Ok(200), "{shape}");
+        assert_eq!(list(&log), 1, "{shape}");
+        let entries = log.entries(ADMIN, 2, 1);
+        assert_eq!(log.commit(ADMIN, entries, None), 200, "{shape}");
     }
 }

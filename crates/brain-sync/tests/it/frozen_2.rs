@@ -7,16 +7,23 @@ use anyhow::Result;
 use brain_note::Vault;
 use brain_seal::codes::JoinCode;
 use brain_seal::join::Welcome;
-use brain_seal::{DeviceSeed, Folder, Receipt, Team};
-use brain_sync::join::{Approved, Approving, Invite, JoinError, Joining, Pending, Polled};
+use brain_seal::{Folder, JoinSeed, Receipt, Team};
+use brain_sync::join::{Approved, Approving, Invite, JoinError, Joining, Pending, Polled, Whose};
 use brain_sync::keys::{Access, Keys};
 use brain_sync::recovery;
 use brain_sync::remove::{Finding, Removal, audit, remove_device, remove_from_folder};
 use brain_sync::wipe::{receipt, wipe};
-use brain_sync::{State, Transport};
+use brain_sync::{State, Transport, Waiter};
 use brain_wire::{Id, RecoveryState};
 
 type Folders<'a> = &'a [(Id, PathBuf)];
+
+type Challenges =
+    fn(&mut Approving, &dyn Transport, &dyn Waiter, &Keys) -> Result<JoinCode, JoinError>;
+type Approves =
+    fn(Approving, &dyn Transport, &dyn Waiter, &State, &Keys, &str) -> Result<Approved, JoinError>;
+type Resumes =
+    fn(&dyn Transport, &dyn Waiter, &State, &Access, &Keys, Pending) -> Result<Welcome, JoinError>;
 
 #[test]
 fn joining_has_two_sides_and_a_welcome_at_the_end() {
@@ -35,28 +42,22 @@ fn joining_has_two_sides_and_a_welcome_at_the_end() {
     let _ = |t: &dyn Transport, access: &Access, keys: &Keys, n: u64| -> Result<Approving, _> {
         Approving::open(t, access, keys, n)
     };
-    let _ = |a: &mut Approving, t: &dyn Transport, keys: &Keys| -> Result<JoinCode, JoinError> {
-        a.challenge(t, keys)
-    };
-    let _ = |a: Approving, t: &dyn Transport, state: &State, keys: &Keys, code: &str| {
-        let approved: Result<Approved, JoinError> = a.approve(t, state, keys, code);
-        approved
-    };
-    let _ = |t: &dyn Transport, state: &State, access: &Access, keys: &Keys, pending: Pending| {
-        let sent: Result<Welcome, JoinError> = Approving::resume(t, state, access, keys, pending);
-        sent
-    };
+    let _: Challenges = Approving::challenge;
+    let _: Approves = Approving::approve;
+    let _: Resumes = Approving::resume;
     let _ = |approved: Approved| match approved {
         Approved::Welcome(welcome) => welcome.request,
         Approved::Waiting(Pending { request, .. }) => request,
     };
 }
 
-/// What the secret store keeps of an approval that waits for a second owner: the request number
-/// and the ephemeral seed, as the plan says, so `resume` can answer after a restart.
+/// What the secret store keeps of an approval that waits for a second owner: the request number,
+/// the join seed and the commitment, so `resume` can answer after a restart.
 #[test]
-fn a_waiting_approval_keeps_its_request_and_its_ephemeral_seed() {
-    let _ = |pending: Pending| -> (u64, DeviceSeed) { (pending.request, pending.ephemeral) };
+fn a_waiting_approval_keeps_its_request_its_seed_and_the_commitment() {
+    let _ = |pending: Pending| -> (u64, JoinSeed, [u8; 32]) {
+        (pending.request, pending.ephemeral, pending.commitment)
+    };
 }
 
 /// Fails to compile when `$ty` implements `$tr`: a type that does is ambiguous between the two
@@ -122,4 +123,33 @@ fn a_recovery_is_started_vetoed_and_released() {
     let _ = recovery::veto;
     let _ = recovery::release;
     let _: fn(&dyn Transport, &Access) -> Result<RecoveryState> = recovery::status;
+}
+
+/// The bytes the secret store keeps, and a later version or a cut one refused.
+#[test]
+fn a_waiting_approval_has_one_spelling_in_the_secret_store() {
+    let mut bytes = vec![1, 0, 0, 0, 0, 0, 0, 0, 4];
+    bytes.extend([0xa1; 32]);
+    bytes.extend([0xc0; 32]);
+    bytes.extend([0xd0; 16]);
+    let pending = Pending::from_bytes(&bytes).unwrap();
+    assert_eq!(pending.request, 4);
+    assert_eq!(*pending.ephemeral.to_bytes(), [0xa1; 32]);
+    assert_eq!(pending.commitment, [0xc0; 32]);
+    assert_eq!(pending.device, [0xd0; 16]);
+    assert_eq!(*pending.to_bytes(), bytes);
+    let mut later = bytes.clone();
+    later[0] = 2;
+    for wrong in [&later[..], &bytes[..88], &[&bytes[..], &[0]].concat(), &[]] {
+        assert!(Pending::from_bytes(wrong).is_err());
+    }
+}
+
+#[test]
+fn an_owner_says_whose_computer_is_joining() {
+    let _ = |a: &mut Approving, t: &dyn Transport, state: &State, keys: &Keys, whose: Whose| {
+        let name: Result<String, JoinError> = a.whose(t, state, keys, whose);
+        name
+    };
+    let _ = [Whose::Existing([1; 16]), Whose::New("Ada".into())];
 }

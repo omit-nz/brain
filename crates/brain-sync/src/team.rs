@@ -27,8 +27,8 @@ use crate::transport::Transport;
 
 mod pass;
 
-pub(crate) use pass::folder_pass;
 pub use pass::owner_pass;
+pub(crate) use pass::{folder_pass, grant_joined};
 
 /// The name the recovery kit's computer has in the team log.
 const KIT_NAME: &str = "recovery-kit";
@@ -63,7 +63,7 @@ pub struct Founding {
 }
 
 /// A new random id.
-fn random_id() -> [u8; 16] {
+pub(crate) fn random_id() -> [u8; 16] {
     let mut id = [0; 16];
     getrandom::fill(&mut id).expect("the system has randomness");
     id

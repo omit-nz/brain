@@ -226,6 +226,9 @@ pub(crate) fn push_within(
     })
 }
 
+/// The bound on how often something is done again because a log moved on under it.
+pub(crate) const TRIES: u32 = 5;
+
 /// Says what the control operations of a commit are, given the state the first is made on.
 pub(crate) type Make<'a> = dyn Fn(&Roster) -> Result<Vec<Op>, SyncError> + 'a;
 

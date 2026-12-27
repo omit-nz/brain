@@ -16,8 +16,8 @@ mod seal;
 pub use changes::{Act, CHANGES, Change, Changes, MOST_CHANGES, SignedChanges};
 pub use codec::{Canonical, Reader, Writer};
 pub use keys::{
-    DeviceSeed, EpochKey, IdentityKey, IdentityPublic, IdentitySignature, WrapPublic, WrapSecret,
-    verify_identity,
+    DeviceSeed, EpochKey, IdentityKey, IdentityPublic, IdentitySignature, JoinSeed, WrapPublic,
+    WrapSecret, verify_identity,
 };
 pub use pad::{pad, padded_len, unpad};
 pub use payload::{Clear, OP, Payload, Position, Sealed, SignedOp};
