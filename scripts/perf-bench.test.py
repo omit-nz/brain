@@ -16,6 +16,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
@@ -576,7 +577,7 @@ class PerfBenchTests(unittest.TestCase):
                 STANDIN_BRAIN.replace(
                     'seen = set()\n    while True:',
                     'print("the daemon said why", file=sys.stderr, flush=True)\n    seen = set()\n    while False:',
-                ).replace('if cmd == "mcp":', 'if cmd == "daemon":\n    time.sleep(60)\n\nif cmd == "mcp":'),
+                ).replace('if cmd == "mcp":', 'if cmd == "daemon":\n    import signal\n    signal.pause()\n\nif cmd == "mcp":'),
                 encoding="utf-8",
             )
             deaf_daemon.chmod(deaf_daemon.stat().st_mode | stat.S_IXUSR)
@@ -845,12 +846,14 @@ class PerfBenchTests(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "download the model"):
                 self.large_run(root, {20: 60})
 
-    def hung_daemon(self, pidfile: pathlib.Path) -> str:
-        """A stand-in whose daemon records its pid outside the scratch home and never gets ready."""
+    def hung_daemon(self, pidfile: pathlib.Path, started: pathlib.Path | None = None) -> str:
+        """A stand-in whose daemon records its pid outside the scratch home and never gets ready.
+        It says on the pipe `started`, if given, that the pid is recorded."""
         return STANDIN_BRAIN.replace(
             'if cmd == "daemon":',
             f'if cmd == "daemon":\n    pathlib.Path({str(pidfile)!r}).write_text(str(os.getpid()))\n'
-            '    time.sleep(60)',
+            + (f"    pathlib.Path({str(started)!r}).write_text('started')\n" if started else "")
+            + '    import signal\n    signal.pause()',
         )
 
     def assert_dead(self, pidfile: pathlib.Path) -> None:
@@ -877,7 +880,9 @@ class PerfBenchTests(unittest.TestCase):
                 pidfile = root / "daemon.pid"
                 stub = root / "release" / "brain"
                 stub.parent.mkdir(parents=True)
-                stub.write_text(self.hung_daemon(pidfile), encoding="utf-8")
+                started = root / "started"
+                os.mkfifo(started)
+                stub.write_text(self.hung_daemon(pidfile, started), encoding="utf-8")
                 stub.chmod(stub.stat().st_mode | stat.S_IXUSR)
                 scratch = root / "scratch"
                 scratch.mkdir()
@@ -903,19 +908,26 @@ class PerfBenchTests(unittest.TestCase):
                     stderr=subprocess.DEVNULL,
                     start_new_session=True,
                 )
+                # Both ends, so that neither this open nor the stand-in's waits for the other.
+                said = os.open(started, os.O_RDWR)
+
+                def ended(proc=proc, said=said) -> None:
+                    proc.wait()
+                    os.write(said, b"ended")
+
+                watch = threading.Thread(target=ended)
+                watch.start()
                 try:
-                    deadline = time.time() + 30.0
-                    while not (pidfile.is_file() and pidfile.read_text()) and time.time() < deadline:
-                        time.sleep(0.05)
-                    self.assertTrue(pidfile.is_file(), "the run never started its daemon")
+                    self.assertEqual(os.read(said, 7), b"started", "the run never started its daemon")
                     # To the harness alone, as `kill <pid>` would.
                     os.kill(proc.pid, sig)
                     # `large` reports the scale it was stopped in; `small` has one figure or none.
-                    self.assertEqual(proc.wait(timeout=20), 1 if profile == "large" else -signal.SIGINT)
+                    self.assertEqual(proc.wait(), 1 if profile == "large" else -signal.SIGINT)
                 finally:
                     if proc.poll() is None:
                         os.killpg(proc.pid, signal.SIGKILL)
-                        proc.wait()
+                    watch.join()
+                    os.close(said)
                 self.assert_dead(pidfile)
                 self.assertEqual(list(scratch.iterdir()), [])
                 if profile == "large":

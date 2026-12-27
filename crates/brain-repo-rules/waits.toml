@@ -440,28 +440,11 @@ top = 1
 
 [[fix]]
 file = "scripts/perf-bench.test.py"
-count = 2
-event = "the line, file or state brain writes when it gets there"
-reason = "The loop looks again and again for what another brain process has done. Its output is a pipe the test could block on."
-[fix.in]
-test_a_signalled_run_cleans_up = 2
-
-[[fix]]
-file = "scripts/perf-bench.test.py"
 count = 3
 event = "the flag being set, by a condvar, a barrier or a channel"
 reason = "The thread spins on a flag that another thread of the same test sets."
 [fix.in]
 top = 3
-
-[[fix]]
-file = "scripts/perf-bench.test.py"
-count = 2
-event = "the test letting the stand-in go, or ending it"
-reason = "A stand-in sleeps so as to hang. One that blocks on its input hangs with no time in it."
-[fix.in]
-test_failure_paths_rooms_and_daemon_early_exit = 1
-hung_daemon = 1
 
 [[fix]]
 file = "scripts/perf-bench.test.py"
