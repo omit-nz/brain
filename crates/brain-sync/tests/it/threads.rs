@@ -104,6 +104,7 @@ fn start_with(link: Arc<Sockets>) -> Run {
             work: Arc::clone(&work) as Arc<dyn Waiter>,
             settle: Arc::clone(&settle) as Arc<dyn Waiter>,
             backoff: Arc::clone(&backoff) as Arc<dyn Waiter>,
+            ..Waiters::default()
         },
     )
     .unwrap();
@@ -123,7 +124,8 @@ impl Run {
     /// Answers any pass still waiting, then ends the threads.
     fn stop(self) {
         drop(self.verdict);
-        self.threads.stop();
+        self.threads.end();
+        assert!(self.threads.ended_within(HUNG), "a pass thread ran on");
     }
 
     /// The next pass, with no time moved.
@@ -422,53 +424,86 @@ fn a_stop_while_a_save_settles_runs_no_pass() {
     let settles = run.settle.waits.lock().unwrap().len();
     run.threads.saved();
     run.settle.await_wait(settles + 1);
-    // Answers any pass that runs all the same, so that the stop returns.
+    // Answers any pass that runs all the same, so that the threads end.
     drop(run.verdict);
-    run.threads.stop();
+    run.threads.end();
+    assert!(run.threads.ended_within(HUNG));
     assert!(run.ran.try_recv().is_err(), "a pass ran");
 }
 
-/// A pass still at work for a moment after it is told to end, as one with a request out is.
-struct Busy {
+/// A pass that takes its end only when the test lets it, as one with a request out does.
+struct Held {
     begun: Sender<()>,
-    ended: AtomicBool,
+    release: Mutex<Receiver<()>>,
 }
 
-impl Passes for Busy {
-    fn run(&self, _work: &Work, stop: &AtomicBool) -> Result<(), Unsent> {
+impl Passes for Held {
+    fn run(&self, _work: &Work, _stop: &AtomicBool) -> Result<(), Unsent> {
         let _ = self.begun.send(());
-        let started = Instant::now();
-        while !stop.load(Ordering::SeqCst) {
-            assert!(started.elapsed() < HUNG, "never told to end");
-            thread::yield_now();
-        }
-        // What `stop` is to wait for. No channel can stand for it: the test is inside `stop`.
-        thread::sleep(Duration::from_millis(200));
-        self.ended.store(true, Ordering::SeqCst);
+        // A closed channel is the test ending.
+        let _ = self.release.lock().unwrap().recv();
         Err(Unsent)
     }
 }
 
-#[test]
-fn no_pass_runs_once_stop_returns() {
+/// Threads whose first pass is under way, what lets it go on, and what a test waits on them with.
+fn held() -> (Threads, Sender<()>, Arc<InjectedWaiter>) {
     let (begun, running) = mpsc::channel();
-    let passes = Arc::new(Busy {
+    let (release, held) = mpsc::channel();
+    let passes = Arc::new(Held {
         begun,
-        ended: AtomicBool::new(false),
+        release: Mutex::new(held),
     });
-    let settle = Arc::new(InjectedWaiter::default());
+    let [settle, done] = [(); 2].map(|()| Arc::new(InjectedWaiter::default()));
     let waiters = Waiters {
         settle: Arc::clone(&settle) as Arc<dyn Waiter>,
+        done: Arc::clone(&done) as Arc<dyn Waiter>,
         ..Waiters::default()
     };
     let link = Arc::new(Sockets::default());
-    let threads = Threads::start(Arc::clone(&passes) as Arc<dyn Passes>, link, waiters).unwrap();
+    let threads = Threads::start(passes, link, waiters).unwrap();
     // The first pass reads, so it lets its files settle.
     let started = Instant::now();
     while running.recv_timeout(Duration::from_millis(5)).is_err() {
         assert!(started.elapsed() < HUNG, "no pass ran");
         settle.advance(SETTLE);
     }
-    threads.stop();
-    assert!(passes.ended.load(Ordering::SeqCst));
+    (threads, release, done)
+}
+
+const AT_MOST: Duration = Duration::from_secs(2);
+
+#[test]
+fn threads_told_to_end_have_not_ended_while_a_pass_is_at_work() {
+    let (threads, release, done) = held();
+    threads.end();
+    assert!(!threads.ended());
+    thread::scope(|scope| {
+        let waited = scope.spawn(|| threads.ended_within(AT_MOST));
+        let asked = done.await_wait(1);
+        done.advance(AT_MOST);
+        // Ends a wait that has no bound, so the test fails and does not hang.
+        done.wake();
+        assert_eq!(asked, Some(AT_MOST));
+        assert!(!waited.join().unwrap(), "ended with its pass at work");
+    });
+    drop(release);
+    assert!(threads.ended_within(HUNG));
+}
+
+#[test]
+fn a_wait_for_the_end_is_woken_by_the_pass_thread() {
+    let (threads, release, done) = held();
+    threads.end();
+    let (answered, answer) = mpsc::channel();
+    thread::scope(|scope| {
+        scope.spawn(|| answered.send(threads.ended_within(AT_MOST)));
+        done.await_wait(1);
+        // No time is moved.
+        release.send(()).unwrap();
+        let woken = answer.recv_timeout(HUNG);
+        // Ends the wait of a thread that was never woken, so the test fails and does not hang.
+        done.advance(AT_MOST);
+        assert_eq!(woken, Ok(true), "the pass thread woke no one");
+    });
 }

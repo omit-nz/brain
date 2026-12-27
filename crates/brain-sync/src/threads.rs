@@ -6,13 +6,13 @@ use std::collections::BTreeMap;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::thread::{self, JoinHandle};
+use std::thread;
 use std::time::Duration;
 
 use brain_wire::{Prove, ServerMsg};
 
-use crate::pass::{Unsent, Work};
-use crate::transport::{Offline, Pushes};
+use crate::pass::{SyncPass, Unsent, Work};
+use crate::transport::{Offline, Pushes, Transport};
 use crate::waiter::{Timer, Waiter, Woken};
 
 /// How long a changed file is left alone before a pass reads it: the hook that marks an agent's
@@ -55,6 +55,12 @@ pub trait Passes: Send + Sync {
     fn run(&self, work: &Work, stop: &AtomicBool) -> Result<(), Unsent>;
 }
 
+impl<T: Transport + Send> Passes for SyncPass<T> {
+    fn run(&self, work: &Work, stop: &AtomicBool) -> Result<(), Unsent> {
+        SyncPass::run(self, work, stop)
+    }
+}
+
 /// The relay's socket, as the threads open it.
 pub trait Link: Send + Sync {
     fn connect(&self) -> Result<Arc<dyn Pushes>, Offline>;
@@ -65,7 +71,7 @@ pub trait Link: Send + Sync {
     fn steady(&self) -> bool;
 }
 
-/// What the threads wait on. `settle` and `backoff` are woken only to stop.
+/// What is waited on. `settle` and `backoff` are woken only to end.
 #[derive(Clone)]
 pub struct Waiters {
     /// Between passes.
@@ -74,6 +80,8 @@ pub struct Waiters {
     pub settle: Arc<dyn Waiter>,
     /// Before the socket is opened again.
     pub backoff: Arc<dyn Waiter>,
+    /// By `Threads::ended_within`, for the pass thread to end.
+    pub done: Arc<dyn Waiter>,
 }
 
 impl Default for Waiters {
@@ -82,6 +90,7 @@ impl Default for Waiters {
             work: Arc::new(Timer::default()),
             settle: Arc::new(Timer::default()),
             backoff: Arc::new(Timer::default()),
+            done: Arc::new(Timer::default()),
         }
     }
 }
@@ -97,6 +106,8 @@ struct Pending {
 struct Shared {
     pending: Mutex<Pending>,
     stop: AtomicBool,
+    /// The pass thread has run its last pass.
+    ended: AtomicBool,
     waiters: Waiters,
     socket: Mutex<Option<Arc<dyn Pushes>>>,
 }
@@ -123,7 +134,6 @@ impl Shared {
 /// The running threads. Dropping it tells both to end and waits for neither.
 pub struct Threads {
     shared: Arc<Shared>,
-    handles: Vec<JoinHandle<()>>,
 }
 
 impl Threads {
@@ -136,28 +146,28 @@ impl Threads {
         let shared = Arc::new(Shared {
             pending: Mutex::default(),
             stop: AtomicBool::new(false),
+            ended: AtomicBool::new(false),
             waiters,
             socket: Mutex::new(None),
         });
-        let mut threads = Threads {
+        let threads = Threads {
             shared: Arc::clone(&shared),
-            handles: Vec::new(),
         };
         shared.ask(Work {
             full: true,
             ..Work::default()
         });
         let runs = Arc::clone(&shared);
-        threads.handles.push(
-            thread::Builder::new()
-                .name("sync-pass".into())
-                .spawn(move || run(&runs, &*passes))?,
-        );
-        threads.handles.push(
-            thread::Builder::new()
-                .name("sync-socket".into())
-                .spawn(move || listen(&shared, &*link))?,
-        );
+        thread::Builder::new()
+            .name("sync-pass".into())
+            .spawn(move || {
+                run(&runs, &*passes);
+                runs.ended.store(true, Ordering::SeqCst);
+                runs.waiters.done.wake();
+            })?;
+        thread::Builder::new()
+            .name("sync-socket".into())
+            .spawn(move || listen(&shared, &*link))?;
         Ok(threads)
     }
 
@@ -169,18 +179,9 @@ impl Threads {
         });
     }
 
-    /// Ends both threads: `off`, `leave`, a removal and a daemon stop. It waits for the pass
-    /// thread, so no pass runs once it returns. The socket thread may still be in a connect,
-    /// which nothing can cut short; it closes what that opens and ends.
-    pub fn stop(mut self) {
-        self.end();
-        if !self.handles.is_empty() {
-            // A thread that panicked has ended, which is all this asks of it.
-            let _ = self.handles.remove(0).join();
-        }
-    }
-
-    fn end(&self) {
+    /// Tells both threads to end: `off`, `leave`, a removal and a daemon stop. It waits for
+    /// neither.
+    pub fn end(&self) {
         self.shared.stop.store(true, Ordering::SeqCst);
         if let Some(socket) = lock(&self.shared.socket).as_ref() {
             socket.close();
@@ -189,6 +190,19 @@ impl Threads {
         waiters.work.wake();
         waiters.settle.wake();
         waiters.backoff.wake();
+    }
+
+    /// Whether no pass runs any more. The socket thread may still be in a connect, which nothing
+    /// can cut short; it closes what that opens and ends.
+    pub fn ended(&self) -> bool {
+        self.shared.ended.load(Ordering::SeqCst)
+    }
+
+    /// `ended`, after waiting at most `at_most` for it.
+    pub fn ended_within(&self, at_most: Duration) -> bool {
+        // A wake sent before this wait is kept, so an end already past is not waited for.
+        self.shared.waiters.done.wait(Some(at_most));
+        self.ended()
     }
 }
 
