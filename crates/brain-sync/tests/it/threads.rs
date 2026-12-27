@@ -507,3 +507,19 @@ fn a_wait_for_the_end_is_woken_by_the_pass_thread() {
         assert_eq!(woken, Ok(true), "the pass thread woke no one");
     });
 }
+
+#[test]
+fn an_end_already_seen_is_not_waited_for_again() {
+    let (threads, release, done) = held();
+    threads.end();
+    drop(release);
+    assert!(threads.ended_within(HUNG));
+    let (answered, answer) = mpsc::channel();
+    thread::scope(|scope| {
+        scope.spawn(|| answered.send(threads.ended_within(AT_MOST)));
+        let again = answer.recv_timeout(HUNG);
+        // Ends a wait that should not be there, so the test fails and does not hang.
+        done.advance(AT_MOST);
+        assert_eq!(again, Ok(true), "a second wait was made");
+    });
+}

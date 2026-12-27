@@ -200,8 +200,11 @@ impl Threads {
 
     /// `ended`, after waiting at most `at_most` for it.
     pub fn ended_within(&self, at_most: Duration) -> bool {
-        // A wake sent before this wait is kept, so an end already past is not waited for.
-        self.shared.waiters.done.wait(Some(at_most));
+        if !self.ended() {
+            // The pass thread wakes this after it sets `ended`, and a wake is kept, so none is
+            // missed between the look and the wait.
+            self.shared.waiters.done.wait(Some(at_most));
+        }
         self.ended()
     }
 }
