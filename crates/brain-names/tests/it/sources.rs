@@ -129,6 +129,17 @@ fn commit_as(repo: &Path, mode: &str, path: &str, text: &str) {
     git(repo, &["commit", "-q", "-m", "c"]);
 }
 
+/// Puts bytes git cannot read where `repo` keeps the loose object `id`.
+fn corrupt(repo: &Path, id: &str) {
+    let object = repo.join(".git/objects").join(&id[..2]).join(&id[2..]);
+    fs::create_dir_all(object.parent().unwrap()).unwrap();
+    // git writes its objects read only.
+    if object.exists() {
+        fs::remove_file(&object).unwrap();
+    }
+    fs::write(&object, "not an object").unwrap();
+}
+
 fn files(pattern: &Path) -> String {
     format!("[[source]]\nfiles = '{}'\n", pattern.display())
 }
@@ -226,7 +237,8 @@ fn the_configured_ref_is_read_not_head_and_rev_adds_to_it() {
     ));
     let text = "zorblat\nquillon\nglobex";
     assert_eq!(named(&h.load(&[], None).unwrap(), text), [1, 3]);
-    assert_eq!(named(&h.load(&[], Some("next")).unwrap(), text), [1, 2, 3]);
+    let next = git(&repo, &["rev-parse", "next"]);
+    assert_eq!(named(&h.load(&[], Some(&next)).unwrap(), text), [1, 2, 3]);
 }
 
 #[test]
@@ -234,9 +246,9 @@ fn a_rev_no_repo_has_or_that_no_source_can_read_is_an_error() {
     let h = Home::new();
     let repo = h.repo("repo", &[("names.txt", "Zorblat\n")]);
     h.toml(&from_git(&repo, "main", "names.txt"));
-    for rev in ["nope", "-x"] {
-        assert!(!failures(h.load(&[], Some(rev))).is_empty(), "{rev}");
-    }
+    let absent = "0".repeat(40);
+    let error = h.load(&[], Some(&absent)).err().expect("no repo has it");
+    assert!(error.to_string().contains("has the rev"), "{error}");
     let list = h.put("clients/one/names.txt", "Zorblat\n");
     h.toml(&files(&list));
     let error = h.load(&[], Some("main")).err().expect("no git source");
@@ -249,70 +261,44 @@ fn a_tag_on_a_file_named_ambiguous_is_not_called_ambiguous() {
     let repo = h.repo("repo", &[("names.txt", "Zorblat\n")]);
     let file = blob(&repo, "x\n");
     git(&repo, &["update-ref", "refs/tags/fix/ambiguous", &file]);
-    h.toml(&from_git(&repo, "main", "names.txt"));
-    let said = failures(h.load(&[], Some("fix/ambiguous")));
-    assert!(
-        format!("{said:?}").contains("cannot be read by git"),
-        "{said:?}"
-    );
+    h.toml(&from_git(&repo, "fix/ambiguous", "names.txt"));
+    let said = format!("{:?}", failures(h.load(&[], None)));
+    assert!(said.contains("cannot be read by git"), "{said}");
 }
 
 #[test]
-fn a_rev_that_differs_by_checkout_is_refused() {
+fn a_rev_that_is_not_a_full_commit_id_is_refused() {
     let h = Home::new();
     let repo = h.repo("repo", &[("names.txt", "Zorblat\n")]);
     h.toml(&from_git(&repo, "main", "names.txt"));
-    for rev in ["HEAD", "@", "HEAD~1", "HEAD^", "@{1}", "FETCH_HEAD", ""] {
-        let error = h.load(&[], Some(rev)).err().expect(rev);
-        assert!(error.to_string().contains("git rev-parse HEAD"), "{error}");
-    }
-}
-
-#[test]
-fn a_rev_is_a_commit_id_or_a_branch_tag_or_remote_branch() {
-    let h = Home::new();
-    let repo = h.repo("repo", &[("names.txt", "Zorblat\n")]);
-    // A second commit, so `main~1` names one.
-    h.put("repo/more.txt", "x\n");
-    commit(&repo);
-    git(&repo, &["tag", "v1"]);
-    git(&repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
-    git(&repo, &["update-ref", "ORIG_HEAD", "HEAD"]);
-    git(&repo, &["update-ref", "refs/worktree/x", "HEAD"]);
-    git(&repo, &["update-ref", "AUTO_MERGE", "HEAD"]);
-    git(&repo, &["branch", "fix_HEAD"]);
-    git(&repo, &["branch", "@foo"]);
-    h.toml(&from_git(&repo, "main", "names.txt"));
-    // The lower case ones reach git's own HEAD files only on a disk that ignores case, so only
-    // there did the old refusal let them through.
-    for rev in [
-        "head",
-        "Head",
-        "head^0",
-        "orig_head",
-        "worktree/x",
-        "refs/worktree/x",
-        "AUTO_MERGE",
-        "auto_merge",
-        "main-worktree/HEAD",
-    ] {
-        assert!(h.load(&[], Some(rev)).is_err(), "{rev}");
-    }
     let id = git(&repo, &["rev-parse", "main"]);
     let short = git(&repo, &["rev-parse", "--short", "main"]);
-    for rev in [
-        "main",
-        "main~1",
-        "v1",
-        "origin/main",
-        "refs/heads/main",
-        "fix_HEAD",
-        "@foo",
-        &short,
-        &id,
-    ] {
-        assert!(h.load(&[], Some(rev)).is_ok(), "{rev}");
+    let parent = format!("{id}^0");
+    for rev in ["main", "HEAD", "head", "-x", "", &short, &parent] {
+        let error = h.load(&[], Some(rev)).err().expect(rev);
+        assert!(
+            error.to_string().contains("git rev-parse"),
+            "{rev}: {error}"
+        );
     }
+    assert!(h.load(&[], Some(&id)).is_ok());
+}
+
+#[test]
+fn an_id_git_takes_elsewhere_or_cannot_read_is_an_error() {
+    let h = Home::new();
+    let repo = h.repo("repo", &[("names.txt", "Zorblat\n")]);
+    git(&repo, &["tag", "-a", "v1", "-m", "v1"]);
+    h.toml(&from_git(&repo, "main", "names.txt"));
+    let tag = git(&repo, &["rev-parse", "v1"]);
+    let said = format!("{:?}", failures(h.load(&[], Some(&tag))));
+    assert!(said.contains("cannot be read by git"), "{said}");
+    let id = git(&repo, &["rev-parse", "main"]);
+    h.put("repo/x.txt", "x\n");
+    commit(&repo);
+    corrupt(&repo, &id);
+    let said = format!("{:?}", failures(h.load(&[], Some(&id))));
+    assert!(said.contains("cannot be read by git"), "{said}");
 }
 
 #[test]
@@ -342,23 +328,24 @@ fn an_id_from_a_linked_worktree_reads_what_that_branch_added() {
 fn a_rev_git_cannot_read_in_one_repo_is_not_a_rev_it_lacks() {
     let h = Home::new();
     let good = h.repo("good", &[("names.txt", "Globex\n")]);
-    git(&good, &["branch", "8324"]);
-    // Two blobs whose ids both start 8324, the branch's name in the other repo.
+    let id = git(&good, &["rev-parse", "HEAD"]);
+    // A branch by the id's name, which git calls ambiguous, and an object by that id it cannot read.
     let unclear = h.repo("unclear", &[("names.txt", "Zorblat\n")]);
-    for text in ["142", "784"] {
-        assert!(blob(&unclear, text).starts_with("8324"));
-    }
+    git(&unclear, &["branch", &id]);
     let failing = h.repo("failing", &[("names.txt", "Zorblat\n")]);
-    let held = git(&failing, &["rev-parse", "HEAD:names.txt"]);
-    git(&failing, &["tag", "8324", &held]);
-    for second in [unclear, failing] {
+    corrupt(&failing, &id);
+    for (second, why) in [
+        (unclear, "more than one"),
+        (failing, "cannot be read by git"),
+    ] {
         h.toml(&format!(
             "{}{}",
             from_git(&good, "main", "names.txt"),
             from_git(&second, "main", "names.txt")
         ));
-        let said = failures(h.load(&[], Some("8324")));
+        let said = failures(h.load(&[], Some(&id)));
         assert_eq!(said.len(), 1, "{second:?}: {said:?}");
+        assert!(said[0].contains(why), "{second:?}: {said:?}");
     }
 }
 
@@ -524,13 +511,6 @@ fn a_ref_that_a_branch_or_tag_shadows_is_refused() {
     for shadow in ["branch", "tag"] {
         git(&repo, &[shadow, "origin/main"]);
         assert_eq!(failures(h.load(&[], None)).len(), 1, "{shadow}");
-        h.toml(&from_git(&repo, "main", "names.txt"));
-        assert_eq!(
-            failures(h.load(&[], Some("origin/main"))).len(),
-            1,
-            "{shadow}"
-        );
-        h.toml(&from_git(&repo, "origin/main", "names.txt"));
         git(&repo, &[shadow, "-d", "origin/main"]);
     }
 }

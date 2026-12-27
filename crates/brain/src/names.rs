@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use brain::out;
-use brain_names::{Allow, Edge, Judge, NoGitSource, Wanted, load};
+use brain_names::{Allow, Edge, Judge, NoGitSource, Wanted, full_id, load};
 use brain_platform::dirs::Dirs;
 use brain_platform::input;
 
@@ -23,7 +23,7 @@ const NO_ANSWER: u8 = 3;
 
 /// Fixed, since an argument may be a folder the shell wrote out from a `*`.
 const HOW: &str = "usage: brain names check [--paths | --batch] [--word] [--list <path>]... \
-                   [--allow <file>] [--ref <rev>] [--only-lists], with the text, paths or records on stdin";
+                   [--allow <file>] [--ref \"$(git rev-parse <branch>)\"] [--only-lists], with the text, paths or records on stdin";
 
 #[derive(Default)]
 struct Asked {
@@ -83,7 +83,8 @@ fn asked(args: Vec<OsString>) -> Option<Asked> {
             "--list" => asked.lists.push(value(&mut args)?.into()),
             "--allow" if asked.allow.is_none() => asked.allow = Some(value(&mut args)?.into()),
             "--ref" if asked.rev.is_none() => {
-                asked.rev = Some(value(&mut args)?.into_string().ok()?);
+                let rev = value(&mut args)?.into_string().ok()?;
+                asked.rev = Some(full_id(&rev).then_some(rev)?);
             }
             _ => return None,
         }

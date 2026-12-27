@@ -180,7 +180,13 @@ fn usage_is_exit_2() {
         &["check", "--list"],
         &["check", "--list", "--only-lists"],
         &["check", "--ref", "--word"],
-        &["check", "--ref", "a", "--ref", "b"],
+        &[
+            "check",
+            "--ref",
+            "0000000000000000000000000000000000000000",
+            "--ref",
+            "1111111111111111111111111111111111111111",
+        ],
         &["check", folder],
     ] {
         let ran = run(h.command(), args, "a job");
@@ -190,14 +196,14 @@ fn usage_is_exit_2() {
 }
 
 #[test]
-fn a_flag_is_not_taken_as_the_rev() {
+fn a_flag_is_not_taken_as_a_value() {
     let h = home();
     let listed = h.home.path().join("repo");
     fs::create_dir_all(&listed).unwrap();
     repo(&listed, "Zorblat\n");
     toml(&h, &from_git(&listed, "main"));
-    // With a git source a taken `--word` would be a rev no repo has, which is exit 3.
-    answers(&check(&h, &["--ref", "--word"], "a job"), 2, "");
+    // A taken `--word` would be a list file that is not there, which is exit 3.
+    answers(&check(&h, &["--list", "--word"], "a job"), 2, "");
 }
 
 #[test]
@@ -213,51 +219,55 @@ fn an_extra_line_from_git_does_not_hide_that_a_repo_lacks_the_rev() {
         &h,
         &format!("{}{}", from_git(&listed, "main"), from_git(&other, "main")),
     );
-    let id = Command::new("git")
-        .arg("-C")
-        .arg(&listed)
-        .args(["rev-parse", "main"])
-        .output()
-        .unwrap();
-    let id = String::from_utf8(id.stdout).unwrap();
-    // git traces on stderr, as a shim or a config warning would add a line there.
-    let mut command = h.command();
-    command.env("GIT_TRACE", "1");
-    let ran = run(command, &["check", "--ref", id.trim()], "a job");
-    answers(&ran, 0, "clean\n");
+    let id = git(&listed, &["rev-parse", "main"]);
+    // git traces on stderr, which must not read as something gone wrong.
+    for trace in ["GIT_TRACE", "GIT_TRACE2", "GIT_TRACE_PERFORMANCE"] {
+        let mut command = h.command();
+        command.env(trace, "1");
+        let ran = run(command, &["check", "--ref", id.trim()], "a job");
+        answers(&ran, 0, "clean\n");
+    }
+}
+
+#[test]
+fn a_rev_that_is_not_a_full_commit_id_is_usage() {
+    let h = home();
+    let listed = h.home.path().join("repo");
+    fs::create_dir_all(&listed).unwrap();
+    repo(&listed, "Zorblat\n");
+    toml(&h, &from_git(&listed, "main"));
+    let ran = run(h.command(), &["check", "--ref", "main"], "a job");
+    answers(&ran, 2, "");
+    assert!(ran.err.contains("git rev-parse"), "{}", ran.err);
 }
 
 #[test]
 fn rev_with_no_git_source_is_usage() {
     let h = home();
-    answers(&check(&h, &["--ref", "main"], "a job"), 2, "");
+    answers(&check(&h, &["--ref", &"0".repeat(40)], "a job"), 2, "");
 }
 
-fn git(repo: &Path, args: &[&str]) {
+/// git with nothing a hook hands down, or the tests fail inside one. What it printed.
+fn git(repo: &Path, args: &[&str]) -> String {
+    let listed = Command::new("git")
+        .args(["rev-parse", "--local-env-vars"])
+        .output()
+        .unwrap();
     let mut command = Command::new("git");
-    // With nothing a hook hands down, or the tests fail inside one.
-    for name in [
-        "GIT_DIR",
-        "GIT_WORK_TREE",
-        "GIT_INDEX_FILE",
-        "GIT_OBJECT_DIRECTORY",
-        "GIT_COMMON_DIR",
-        "GIT_PREFIX",
-        "GIT_NAMESPACE",
-    ] {
+    for name in String::from_utf8(listed.stdout).unwrap().lines() {
         command.env_remove(name);
     }
-    let ok = command
+    let out = command
+        .env_remove("GIT_NAMESPACE")
         .arg("-C")
         .arg(repo)
         .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
         .args(["-c", "commit.gpgsign=false"])
         .args(args)
         .output()
-        .unwrap()
-        .status
-        .success();
-    assert!(ok, "git {args:?}");
+        .unwrap();
+    assert!(out.status.success(), "git {args:?}: {out:?}");
+    String::from_utf8(out.stdout).unwrap()
 }
 
 fn repo(at: &Path, list: &str) {

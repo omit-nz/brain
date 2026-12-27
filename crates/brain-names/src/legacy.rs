@@ -208,6 +208,8 @@ mod tests {
         // A sign to the newer rule, the letters it spells to 0.13.0.
         assert!(hits("No 5", "\u{2116} 5"));
         assert!(hits("\u{2116} 5", "No 5"));
+        // The sign is no bullet, or the list would refuse every lone 5.
+        assert!(!hits("\u{2116} 5", "a 5"));
         // 0.13.0 split the sign off and refused the bare letter.
         assert!(hits("A+", "a job"));
         for sign in ["\u{2013}", "\u{2014}", "\u{2212}", "\u{2019}"] {
