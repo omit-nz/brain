@@ -26,11 +26,25 @@ brain connect antigravity
 
 From the next release. It runs `agy mcp add` and `agy plugin install`, which adds hooks for recall, rooms and the check after a write; [docs/connections.md](connections.md) says what each does. `brain connect antigravity --remove` takes both out. Start a new conversation afterwards.
 
+## ChatGPT desktop app
+
+This gives the ChatGPT app your whole brain. It can read every note, your private notes and your clients' notes too, and it can add and change notes. What it reads goes to OpenAI, under your own ChatGPT account. If you have promised a client that their data stays away from OpenAI, do not connect it.
+
+The desktop app can run brain on your computer, with no tunnel. [Install brain](install.md#install) and run `brain setup` first. Then, from the next release, on a Mac:
+
+1. Run `brain connect codex`. If there is no `codex` command on your computer, it uses the one inside the ChatGPT app.
+2. Quit the ChatGPT app and open it again.
+3. Start a new chat that runs on your computer.
+
+Tried on one Mac, on a Business plan, with brain 0.14.0 and the settings written by hand: a new chat on the Codex side and one on the ChatGPT side each found the right note without being told to search. Saving a note was seen on the Codex side only. Not tried: Windows, other plans, a Mac that never had the `codex` command. ChatGPT on the web or a phone cannot reach brain this way; that is what [the tunnel](#chatgpt) is for.
+
 ## ChatGPT
 
 You need a ChatGPT plan that allows a custom MCP server. OpenAI's help page names Business, Enterprise and Edu, and in a Business workspace only an owner or admin can add one. This was tried on Business, in the web app, and on no other plan.
 
 ChatGPT runs on OpenAI's servers, so it reaches brain through OpenAI's [Secure MCP Tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels). `tunnel-client`, OpenAI's program, runs on your computer and connects out, so nothing on your computer is open to the internet. It does serve a status and log page, with no sign in.
+
+This gives the ChatGPT app your whole brain. It can read every note, your private notes and your clients' notes too, and it can add and change notes. What it reads goes to OpenAI, under your own ChatGPT account.
 
 1. On platform.openai.com, under organization settings, make a tunnel and link it to your ChatGPT workspace.
 2. Make an API key set to Restricted, with Tunnels: Read and Use, and nothing else.
