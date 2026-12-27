@@ -195,6 +195,79 @@ fn an_open_room_takes_a_post_while_a_list_is_broken() {
     assert!(ok, "{said}");
 }
 
+fn names_toml(h: &Home, list: &Path) {
+    let text = format!("[[source]]\nfiles = '{}'\n", list.display());
+    fs::write(h.home.path().join("config/names.toml"), text).unwrap();
+}
+
+/// A home guarded by a `names_lists` list and, through `names.toml`, by another.
+fn both(listed: &str) -> (Home, PathBuf) {
+    let h = home();
+    let old = client(&h, "one", listed);
+    guard(&h, &["bot-inbox"], &[&old]);
+    let new = h.home.path().join("new.txt");
+    fs::write(&new, "Quillon\n").unwrap();
+    names_toml(&h, &new);
+    (h, new)
+}
+
+#[test]
+fn rooms_check_names_toml_beside_names_lists() {
+    let (h, _) = both("Zorblat Widgets\n");
+    for (said, by) in [("the quillon job", "files = "), (NAMED, "names.txt")] {
+        let refusal = refused(&h, "bot-inbox", &[said]);
+        assert!(refusal.contains("names a client in "), "{refusal}");
+        assert!(refusal.contains(by), "{refusal}");
+        let (ok, told) = post(&h, "squads", &[said]);
+        assert!(ok, "{told}");
+    }
+    let (ok, said) = post(&h, "bot-inbox", &["the megaquillonco job"]);
+    assert!(ok, "a room matches whole words: {said}");
+}
+
+#[test]
+fn a_post_0_13_0_refused_is_still_refused_through_the_command() {
+    let (h, _) = both("#Zorb\nA+\n");
+    for said in ["see #zorb", "a job"] {
+        refused(&h, "bot-inbox", &[said]);
+    }
+}
+
+#[test]
+fn names_lists_may_be_left_out_beside_names_toml() {
+    let (h, _) = both("Zorblat Widgets\n");
+    guard_file(&h, "guarded = ['bot-inbox']\n");
+    refused(&h, "bot-inbox", &["the quillon job"]);
+    let (ok, said) = post(&h, "bot-inbox", &[NAMED]);
+    assert!(ok, "that list is no longer named: {said}");
+    fs::remove_file(h.home.path().join("config/names.toml")).unwrap();
+    let (ok, said) = post(&h, "squads", &["a job"]);
+    assert!(!ok && said.contains("cannot be used"), "{said}");
+    let status = h.run(&["status"]);
+    assert!(status.contains("brain posts in no room"), "{status}");
+}
+
+#[test]
+fn a_names_toml_that_cannot_be_used_holds_guarded_rooms_only() {
+    let (h, list) = both("Zorblat Widgets\n");
+    let config = h.home.path().join("config/names.toml");
+    for broken in ["source", "toml"] {
+        if broken == "source" {
+            fs::write(&list, "").unwrap();
+        } else {
+            fs::write(&config, "[[source]\nfiles = 'Quillon").unwrap();
+        }
+        let said = refused(&h, "bot-inbox", &["a job"]);
+        let (ok, told) = post(&h, "squads", &["a job"]);
+        assert!(ok, "{told}");
+        let status = h.run(&["status"]);
+        assert!(status.contains("no post goes into them: "), "{status}");
+        for text in [said, status] {
+            assert!(!text.to_lowercase().contains("quillon"), "{text}");
+        }
+    }
+}
+
 /// `reader` reads `room`, so an ask for it posted elsewhere is copied there.
 fn reads(h: &Home, room: &str, reader: &str) {
     let (ok, said) = post(h, room, &["up", "--as", reader]);

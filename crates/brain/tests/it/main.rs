@@ -27,6 +27,7 @@ mod meetings;
 mod memory_trim;
 mod misses;
 mod money;
+mod names;
 mod no_ai_door;
 mod offer;
 mod people_cli;
