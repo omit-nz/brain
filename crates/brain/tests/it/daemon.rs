@@ -1,7 +1,7 @@
 //! `brain daemon` as a child process: what it indexes, what it ignores, and how the other writers
 //! defer to it. Each test waits on `brain status` or the daemon's `pass N:` lines, and gives up
 //! once `LIMIT` passes without what it waits for, or without progress towards it where it
-//! watches any.
+//! watches any. A report of the watcher, which the system may hold, has `REPORT_LIMIT`.
 
 use std::fs;
 use std::io::{BufRead, BufReader, Read};
@@ -20,6 +20,9 @@ use super::import::link_dir;
 use super::mcp::Mcp;
 
 const LIMIT: Duration = Duration::from_secs(20);
+/// How long a report of the watcher is waited for. macOS has held one for 90 seconds under load
+/// (`.config/nextest.toml`), and nextest kills a test at 120.
+const REPORT_LIMIT: Duration = Duration::from_secs(100);
 
 /// A child that ends with whoever holds it, so a test that fails leaves no daemon watching.
 struct Reaped(Child);
@@ -170,9 +173,12 @@ impl Daemon {
                     .then(|| ms.parse().unwrap())
             })
         };
-        until(
+        until_stalled(
+            Duration::from_millis(100),
+            REPORT_LIMIT,
             &format!("report of {name}"),
             || held().is_some(),
+            || "not watched",
             || self.stderr(),
         );
         held().unwrap()
@@ -232,6 +238,7 @@ fn settled_on(stderr: impl Fn() -> String) -> usize {
 pub(crate) fn until(what: &str, done: impl Fn() -> bool, log: impl Fn() -> String) {
     until_stalled(
         Duration::from_millis(100),
+        LIMIT,
         what,
         done,
         || "not watched",
@@ -239,27 +246,28 @@ pub(crate) fn until(what: &str, done: impl Fn() -> bool, log: impl Fn() -> Strin
     );
 }
 
-/// `until`, for work that takes as long as the machine makes it: `LIMIT` runs from the last time
+/// `until`, for work that takes as long as the machine makes it: `limit` runs from the last time
 /// `progress` changed. Each change is printed, so a run nextest kills still shows how far it got.
 fn until_stalled<P: PartialEq + std::fmt::Debug>(
     every: Duration,
+    limit: Duration,
     what: &str,
     done: impl Fn() -> bool,
     progress: impl Fn() -> P,
     log: impl Fn() -> String,
 ) {
     let mut seen = progress();
-    let mut deadline = Instant::now() + LIMIT;
+    let mut deadline = Instant::now() + limit;
     while !done() {
         let now = progress();
         if now != seen {
             eprintln!("{what}: progress {now:?}");
             seen = now;
-            deadline = Instant::now() + LIMIT;
+            deadline = Instant::now() + limit;
         }
         assert!(
             Instant::now() < deadline,
-            "no {what} within {LIMIT:?}, last progress {seen:?}:\n{}",
+            "no {what} within {limit:?}, last progress {seen:?}:\n{}",
             log()
         );
         std::thread::sleep(every);
@@ -1474,6 +1482,7 @@ fn a_gap_recheck_waits_for_the_pending_embeddings() {
     let d = Daemon::start_with(&h, &[("BRAIN_TEST_EMBEDDER", "1")]);
     until_stalled(
         Duration::from_millis(100),
+        LIMIT,
         "a recheck",
         || d.stderr().contains("recheck"),
         || {
