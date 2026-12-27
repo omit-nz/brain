@@ -179,6 +179,17 @@ fn say(what: fmt::Arguments) {
 fn open<T>(
     path: &Path,
     gave_up: &mut bool,
+    attempt: impl FnMut(&Path) -> Result<T, Error>,
+) -> Result<T, Error> {
+    open_by(path, gave_up, Instant::now, thread::sleep, attempt)
+}
+
+/// `open` by the clock it is given: `now` reads it and `pause` lets it run.
+fn open_by<T>(
+    path: &Path,
+    gave_up: &mut bool,
+    now: impl Fn() -> Instant,
+    pause: impl Fn(Duration),
     mut attempt: impl FnMut(&Path) -> Result<T, Error>,
 ) -> Result<T, Error> {
     let mut failed = None;
@@ -193,12 +204,12 @@ fn open<T>(
         if *gave_up || path.is_dir() || lasts(&e) {
             return Err(e);
         }
-        let since = *failed.get_or_insert_with(Instant::now);
-        if since.elapsed() + PAUSE >= AGAIN {
+        let since = *failed.get_or_insert_with(&now);
+        if now().duration_since(since) + PAUSE >= AGAIN {
             *gave_up = true;
             return Err(e);
         }
-        thread::sleep(PAUSE);
+        pause(PAUSE);
     }
 }
 
@@ -305,15 +316,18 @@ pub fn last(dirs: &Dirs, n: usize) -> anyhow::Result<Vec<Value>> {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
     use std::io::{self, ErrorKind, Read};
     use std::path::Path;
     use std::process::{Command, Stdio};
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::thread;
+    use std::time::Instant;
 
     use serde_json::json;
 
-    use super::{AGAIN, Error, PAUSE, Records, Store, TRACES, denied_for_good, lasts, open};
+    use super::{
+        AGAIN, Error, PAUSE, Records, Store, TRACES, denied_for_good, lasts, open, open_by,
+    };
 
     /// An error that waiting may cure.
     fn passing() -> Error {
@@ -351,14 +365,22 @@ mod tests {
     fn no_try_starts_after_the_time_is_up() {
         let mut gave_up = false;
         let mut tries = 0;
-        let shut = open(Path::new("none"), &mut gave_up, |_| {
-            tries += 1;
-            // The second try ends with less than a pause left. Slower, it ends with none.
-            if tries == 2 {
-                thread::sleep(AGAIN - PAUSE - PAUSE / 2);
-            }
-            Err::<(), _>(passing())
-        });
+        let at = Cell::new(Instant::now());
+        let pass = |time| at.set(at.get() + time);
+        let shut = open_by(
+            Path::new("none"),
+            &mut gave_up,
+            || at.get(),
+            pass,
+            |_| {
+                tries += 1;
+                // The second try ends with less than a pause left.
+                if tries == 2 {
+                    pass(AGAIN - PAUSE - PAUSE / 2);
+                }
+                Err::<(), _>(passing())
+            },
+        );
         assert!(shut.is_err());
         assert_eq!(tries, 2);
         assert!(gave_up);

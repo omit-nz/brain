@@ -455,14 +455,6 @@ reason = "The pause makes a second write land on a later file time or name. The 
 an_unstamped_reader_calls_its_last_locked_room_home = 1
 
 [[fix]]
-file = "crates/brain/src/calls.rs"
-count = 1
-event = "the clock reaching the time the code under test reads"
-reason = "The code under test keeps a delay or a deadline of its own, and the test lets the real clock run past it. It needs a clock passed in."
-[fix.in]
-no_try_starts_after_the_time_is_up = 1
-
-[[fix]]
 file = "crates/brain/src/daemon.rs"
 count = 1
 event = "the clock reaching the time the code under test reads"
