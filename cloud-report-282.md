@@ -36,6 +36,37 @@ Source added: one new file, `crates/brain/src/notes.rs`, `Index::listed`, and th
 | Skipping the name maps when no note declares another | The list uses main's narrower lookup, which reads only the notes that declare one and those they name. |
 
 
+## The old branch's tests
+
+Its test file for the list had 73 tests. The rebuilt file has 54, and all pass against main's filter:
+
+- 35 are unchanged.
+- 11 keep their name, with what they expect moved to main's filter.
+- 7 are old cases under a new name, since the old name spoke of the word, a count or "not checked".
+- 1 is new: a note that only says the word is listed.
+
+The old tests not carried over are those of the rows in the table above. Of the tests elsewhere, those of the tool list, of the reply sizes, of the notice that updating is not running, of the call trace and of what overtakes a listed note were carried over, some adapted; the unit tests of the old judging and of its longer reply code were not.
+
+The old branch's tests of how the tag is read were also tried against main's filter, outside this branch: 12 of 13 pass. The other expects a file that is only `---` and a carriage return, with no words in it, to be held; main lets it out.
+
 ## Checks
 
-The wider Linux run is not finished as this is written; the list's own tests pass.
+Run on Linux, as root, on a debug build:
+
+- Format, and clippy with warnings as errors over the whole workspace: pass.
+- `brain-repo-rules`: pass.
+- `brain`: unit tests pass (494). Integration: 1,850 pass, 47 fail. 46 of those fail the same way on unchanged `main` here. The other, `an_upgraded_server_is_started_with_the_callers_id`, met "text file busy" once with every test in one process, and passed six times out of six alone.
+- `brain-index`: unit, 99 pass and 4 fail; integration, 858 pass and 54 fail. All of the failures are on unchanged `main` here too.
+- 5,000 notes listed by month: under 0.1 s.
+
+The model host is refused here, so the reranker compiled in was a stand-in file with no model in it, and nothing was embedded. Most of the failures are tests that need a model; a few are tests of file permissions, which mean nothing to root.
+
+`no_tool_can_flood_a_session` is one of the 46. Its new `list_notes` calls stay inside the reply limit; it stops at its last line, which needs session search and so a model.
+
+## Not run
+
+- macOS and Windows: nothing was built or tested on either.
+- Every test that needs the embedding model or the reranker.
+- The `team-sync` build's tests, and the other crates' tests.
+- An evicted file, on any system. What is said of one above is read from the filter's code.
+- CI. `ci.yml` has no `workflow_dispatch`, so no run can be dispatched for this branch, and it opens no pull request. A pull request, or that trigger added to `ci.yml`, would run all of the above but the evicted file.
