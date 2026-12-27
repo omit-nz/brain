@@ -1,6 +1,7 @@
 //! What the judge says by the time of a commit: `brain_sync::pass` for a computer that shares a
 //! folder, with a relay that keeps what it is sent and checks none of it.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -134,6 +135,7 @@ impl Home {
             judge: Box::new(|_, _| Judged::Clear),
             most: MOST,
             say: |said| eprintln!("{said}"),
+            said: Default::default(),
         };
         Home {
             pass,
@@ -624,6 +626,54 @@ fn a_folder_taken_in_one_vault_is_not_taken_again_in_another() {
     };
     let taken = team::share(&party, more, "more", &[]);
     assert_eq!(taken, Err(SyncError::Refused(409)));
+}
+
+thread_local! {
+    static SAID_HERE: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Collects what `home` says on this thread.
+fn collected(home: &mut Home) {
+    home.pass.say = |said| SAID_HERE.with_borrow_mut(|all| all.push(said.into()));
+}
+
+fn judging(home: &mut Home, as_: Judged) {
+    home.pass.judge = Box::new(move |_, _| as_);
+}
+
+#[test]
+fn a_failure_is_said_once_until_a_pass_goes_through() {
+    let (_, mut first, _) = world();
+    collected(&mut first);
+    first.write("a.md", "one\n");
+    judging(&mut first, Judged::NotYet);
+    let said = || SAID_HERE.with_borrow(Vec::len);
+
+    assert_eq!(first.run(), Err(Unsent));
+    assert_eq!(first.run(), Err(Unsent));
+    assert_eq!(said(), 1);
+
+    judging(&mut first, Judged::Clear);
+    first.run().unwrap();
+    judging(&mut first, Judged::NotYet);
+    first.write("b.md", "two\n");
+    assert_eq!(first.run(), Err(Unsent));
+    assert_eq!(said(), 2);
+}
+
+#[test]
+fn a_sync_db_that_cannot_be_opened_is_said_once() {
+    let (_, mut first, _) = world();
+    collected(&mut first);
+    for file in ["sync.db", "sync.db-wal", "sync.db-shm"] {
+        let _ = fs::remove_file(first.pass.db.with_file_name(file));
+    }
+    fs::write(&first.pass.db, "not a database").unwrap();
+
+    assert_eq!(first.run(), Err(Unsent));
+    assert_eq!(first.run(), Err(Unsent));
+
+    assert_eq!(SAID_HERE.with_borrow(Vec::len), 1);
 }
 
 /// As after `leave`.

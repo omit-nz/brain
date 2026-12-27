@@ -75,6 +75,7 @@ impl<'a> Home<'a> {
             judge: Box::new(|_, _| Judged::Clear),
             most: MOST,
             say: |said| eprintln!("{said}"),
+            said: Default::default(),
         };
         Home { pass, folder }
     }

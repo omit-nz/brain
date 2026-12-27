@@ -318,6 +318,7 @@ fn start(dirs: &Dirs, vault: &Path, setup: Setup) -> Result<Threads> {
         judge: Box::new(move |rel, text| sync_judge::judge(&data, &root, rel, text)),
         most: MOST,
         say,
+        said: Default::default(),
         keys,
     };
     Ok(Threads::start(

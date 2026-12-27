@@ -1,9 +1,10 @@
 //! What the sync threads run: the team log, then each shared folder pulled, applied, read and
 //! pushed.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use anyhow::{Context, Result, ensure};
 use brain_note::{Vault, rel_key};
@@ -54,6 +55,8 @@ pub struct SyncPass<T> {
     pub most: Most,
     /// Told what a pass could not do.
     pub say: fn(&str),
+    /// The failures said since a pass last went through, so that a save does not say them again.
+    pub said: Mutex<BTreeSet<String>>,
 }
 
 /// Sends nothing once the threads are told to end, or once sync is off or left on this computer.
@@ -93,14 +96,29 @@ impl<T: Transport> SyncPass<T> {
             db: &self.db,
         };
         match self.pass(work, &relay) {
-            Ok(true) => Ok(()),
+            Ok(true) => {
+                self.said().clear();
+                Ok(())
+            }
             Ok(false) => Err(Unsent),
             Err(e) => {
                 if !stop.load(Ordering::SeqCst) {
-                    (self.say)(&format!("sync: {e:#}"));
+                    self.failed(format!("sync: {e:#}"));
                 }
                 Err(Unsent)
             }
+        }
+    }
+
+    fn said(&self) -> MutexGuard<'_, BTreeSet<String>> {
+        self.said.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Says a failure that was not said since a pass last went through.
+    fn failed(&self, line: String) {
+        if !self.said().contains(&line) {
+            (self.say)(&line);
+            self.said().insert(line);
         }
     }
 
@@ -157,7 +175,7 @@ impl<T: Transport> SyncPass<T> {
             return false;
         }
         let what = folder.map_or_else(|| "the team".into(), |f| f.display().to_string());
-        (self.say)(&format!("sync: {what}: {e:#}"));
+        self.failed(format!("sync: {what}: {e:#}"));
         false
     }
 
