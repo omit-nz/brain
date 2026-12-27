@@ -121,6 +121,8 @@ pub enum Part {
     Author,
     Clear,
     Epoch,
+    /// Only a folder has end dates.
+    #[allow(dead_code)]
     Ends,
 }
 

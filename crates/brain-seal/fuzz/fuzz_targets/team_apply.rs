@@ -190,7 +190,9 @@ impl Start {
         } else if !self.owned.iter().any(|d| d.id == of.id) {
             assert_eq!(made, Err(Refused::NotYet), "{n} never was");
         } else {
-            assert!(made.is_err(), "{n} has other keys than the owner's");
+            // Refused for good, not held until the team is read further.
+            let refused = matches!(made, Err(Refused::Rule(_)));
+            assert!(refused, "{n} has other keys than the owner's: {made:?}");
         }
     }
 
@@ -789,5 +791,5 @@ libfuzzer_sys::fuzz_target!(|input: (u8, Steps<Step>)| {
         log.send(n, &op, author, epoch, &part);
     }
     // One is enough for an input, and signing is slow.
-    log.makes_a_folder(from / 3 % 16);
+    log.makes_a_folder(((u64::from(from / 3) + log.next) % 16) as u8);
 });
