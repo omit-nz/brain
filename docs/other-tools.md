@@ -87,9 +87,9 @@ Each tried once, in a new chat that did not name brain: a question was answered 
 
 ## Other apps
 
-An app that can run a local MCP server can use brain today. First [install brain](install.md#install) and run `brain setup`.
+An app that can run a local MCP server can use brain today. First [install brain](install.md#install) and run `~/.local/bin/brain setup`. These steps are for Mac and Linux; nothing here covers Windows.
 
-**Read this before you connect one.** This opens your whole brain to the app: every note, private notes and client notes too, and the app can change it. What brain returns goes to whoever runs the app's model.
+**Read this before you connect one.** This opens your whole brain to the app: every note, private notes and client notes too, along with past sessions and hours where those are on, rooms and your client list. The app can change it: save and correct notes, post to rooms, edit clients and hours, stop sharing or turn background updating on. brain asks for no sign in of its own. What brain returns goes to whoever runs the app's model. See [what leaves, and who can reach it](#what-leaves-and-who-can-reach-it).
 
 Every app is given the same command: the installed brain with the arguments `mcp --door other`. Where an app reads a settings file, write the path out in full, because `~` and `$HOME` are not expanded there. This prints it:
 
@@ -121,10 +121,12 @@ gemini mcp add -s user brain "$HOME/.local/bin/brain" mcp --door other
 
 Gemini CLI keeps the server off in a folder you have not trusted: `gemini mcp list` then says `Disabled`. Run `gemini` in the folder and trust it.
 
-### Antigravity
+### Antigravity, by hand
+
+For brain 0.14.0. From the next release use [`brain connect antigravity`](#antigravity), which replaces this entry.
 
 ```bash
-agy mcp add brain "$HOME/.local/bin/brain" mcp --door other
+agy mcp add brain -- "$HOME/.local/bin/brain" mcp --door other
 ```
 
 ### Cursor
@@ -132,10 +134,10 @@ agy mcp add brain "$HOME/.local/bin/brain" mcp --door other
 In `~/.cursor/mcp.json`:
 
 ```json
-{"mcpServers": {"brain": {"command": "FULL_PATH", "args": ["mcp", "--door", "other"]}}}
+{"mcpServers": {"brain": {"type": "stdio", "command": "FULL_PATH", "args": ["mcp", "--door", "other"]}}}
 ```
 
-With the command line tool, then run `cursor-agent mcp enable brain`.
+If you use the command line tool, also run `cursor-agent mcp enable brain`.
 
 ### opencode
 
@@ -168,9 +170,12 @@ cline mcp add brain --yes -- "$HOME/.local/bin/brain" mcp --door other
 
 ### Continue
 
-In `~/.continue/config.yaml`:
+In `~/.continue/config.yaml`. A new file also needs the first three lines; a file you have already has its own. Continue uses MCP servers in agent mode.
 
 ```yaml
+name: My Config
+version: 1.0.0
+schema: v1
 mcpServers:
   - name: brain
     command: FULL_PATH
@@ -179,4 +184,4 @@ mcpServers:
 
 If a settings file already has other entries, add brain beside them and leave the rest.
 
-These apps get brain's tools and nothing else: no hooks and no instructions. To have one search brain without being asked, try the block from [the ChatGPT steps](#chatgpt), step 5, in its rules or custom instructions. That block has not been tried in these apps.
+These apps get brain's tools and the short instructions its server sends, and no hooks. Some apps may not show those instructions to the model. If yours does not search brain unasked, try the block from [the ChatGPT steps](#chatgpt), step 5, in its rules or custom instructions. That block has not been tried in these apps.
