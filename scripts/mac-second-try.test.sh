@@ -76,9 +76,10 @@ rm "$work/jobs.json"
 asks "a list that cannot be read" false 6
 
 # One run of ci.yml's macOS jobs. As GitHub does, a job that does not start is "skipped" and gives no output;
-# the conditions here are ci.yml's, which brain-repo-rules holds word for word.
+# the conditions here are ci.yml's, which ci-queue.test.sh holds word for word.
 # run <name> <pass|red> <first> <runner of the first> <second, if it starts> <second starts: yes|no> [cancelled|draft]
-# The word cancelled stops the run while the first waits; cancelled-second, while the second does.
+# The word cancelled stops the run before the second could start. One stopped during the second needs no word:
+# the second has started, and its result is cancelled.
 run() {
   first=$3 second=skipped said='' started=no draft=false over=no
   case ${7:-} in cancelled) over=yes ;; draft) draft=true ;; esac
