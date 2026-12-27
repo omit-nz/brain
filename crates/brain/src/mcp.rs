@@ -73,6 +73,7 @@ use crate::share;
 use crate::slips;
 use crate::tutorial;
 use crate::usage;
+use crate::work_cmd;
 
 /// `brain mcp --hand-over`, the Claude Desktop extension's door: the extension's bundled copy hands
 /// the connection to the installed brain, so every door runs the one brain updates replace. The
@@ -460,8 +461,9 @@ fn second(ms: i64) -> String {
     )
 }
 
-/// `<node ...>`, with what stands of the node now.
-fn node_tag(n: &OpenNode) -> String {
+/// `<node ...>`, with what stands of the node now. `waits_for` is what the tag says it waits for,
+/// empty for nothing.
+fn node_tag(n: &OpenNode, waits_for: &str) -> String {
     let mut a = format!(
         "<node id=\"{}\" version=\"{}\" state=\"{}\" owner=\"{}\" last_moved=\"{}\"",
         short(&n.id),
@@ -491,6 +493,9 @@ fn node_tag(n: &OpenNode) -> String {
         }
         add("follow_up", &said);
     }
+    if !waits_for.is_empty() {
+        add("waits_for", &work_cmd::one_line(waits_for));
+    }
     if let Some(on) = &n.waits_on {
         add("waits_on", &on.author);
         add("in_room", &on.room);
@@ -515,7 +520,8 @@ fn open_reply(owner: Option<&str>, open: &OpenList, decisions: &[Vec<String>]) -
         let decided: String = (decided.iter())
             .map(|d| format!("\n{}: {UNANSWERED}", short(d)))
             .collect();
-        let node = format!("\n{}{}{decided}</node>", node_tag(n), short(&n.title));
+        let tag = node_tag(n, &n.waits_on_text);
+        let node = format!("\n{tag}{}{decided}</node>", short(&n.title));
         if out.len() + node.len() > REPLY_BYTES - MORE_BYTES {
             break;
         }
@@ -531,7 +537,8 @@ fn open_reply(owner: Option<&str>, open: &OpenList, decisions: &[Vec<String>]) -
 /// `work show`'s reply: the node, then its edges and what it is part of, as many as fit.
 fn show_reply(view: &NodeView, closed: &[String]) -> String {
     let n = &view.node;
-    let mut out = node_tag(n) + &short(&n.title);
+    // The wait has a whole line below, so the tag leaves it out.
+    let mut out = node_tag(n, "") + &short(&n.title);
     let mut line = |name: &str, value: &str| {
         if !value.is_empty() {
             out.push_str(&format!("\n{name}: {}", cut(value, REPLY_BYTES / 8)));
@@ -545,6 +552,7 @@ fn show_reply(view: &NodeView, closed: &[String]) -> String {
     );
     line("due", &view.due.map(second).unwrap_or_default());
     line("done when", &view.done_check);
+    line("waits for", &work_cmd::one_line(&n.waits_on_text));
     for said in closed {
         line("closed", said);
     }
