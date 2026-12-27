@@ -58,12 +58,13 @@ A release that fails any job is not published. Delete the draft, if one was made
 
 `.github/workflows/registry.yml` lists a release in the official MCP Registry as `io.github.omit-nz/brain`. It runs when a pre-release of a tag that holds the file is marked the latest, and also when such a draft is published without `--prerelease`, which lists it at once, before the Live check. Making an older release no longer a pre-release starts a run that fails, since it is not the latest. The text is `registry/server.json`; the version, link and checksum come from the release (`scripts/registry-entry.sh`), which refuses a release that is not the latest, a release whose release run did not pass on the tag's commit, a bundle that disagrees with its checksums or manifest, or one the release workflow did not attest from that commit. A failed run changes nothing in the release. Releases that are only pre-releases are not listed.
 
-It does not run for a release tagged without the file (v0.13.0 and earlier among them), or one marked latest when it already was not a pre-release, and nothing shows that. Run it by hand then, and to retry a listing that failed: `gh workflow run registry.yml --repo omit-nz/brain -f tag=v<version>`. A run by hand takes the text from `main` and the bundle from the release, so first read `registry/server.json` against that release.
+It does not run for a release tagged without the file (v0.14.0 and earlier among them), or one marked latest when it already was not a pre-release, and nothing shows that. Run it by hand then, and to retry a listing that failed: `gh workflow run registry.yml --repo omit-nz/brain -f tag=v<version>`. A run by hand takes the text from `main` and the bundle from the release, so first read `registry/server.json` against that release.
 
 A listing is permanent: the registry keeps every version, and none can be edited. A change to `registry/server.json`, or to a listed release's assets, reaches the registry with the next version only. A release that is withdrawn (see Rolling back) must be withdrawn there too, or the registry goes on offering its link. An owner of the `omit-nz` organisation does that with the registry's `mcp-publisher`, signed in with a classic token that has `read:org`:
 
 ```bash
-mcp-publisher login github --token <token>
+read -rs MCP_GITHUB_TOKEN && export MCP_GITHUB_TOKEN  # paste the token, then Enter
+mcp-publisher login github
 mcp-publisher status --status deleted io.github.omit-nz/brain <version>
 ```
 
