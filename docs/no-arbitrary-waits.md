@@ -2,14 +2,14 @@
 
 A test never waits a fixed time. A test about time uses a clock it controls. A test that waits for something waits for the event itself. How fast something is belongs in a benchmark. This page says what holds the rule, what it found when it was built, and what it cannot see.
 
-427 waits are listed: 18 stay, 409 are still to be fixed. The list had 402 before the check was mended the first time, 400 after it, and 427 since #424 merged and brought its 27. None was fixed. Beside them, the waits of 34 open pull requests are listed by number, 209 once those of the one each stands on are left out.
+427 waits are listed: 18 stay, 409 are still to be fixed. The list had 402 before the check was mended the first time, 400 after it, and 427 since #424 merged and brought its 27. None was fixed. Beside them, the waits of 32 open pull requests are listed by number, 200 once those of the one each stands on are left out.
 
 ## What holds it
 
 - **The check** is `waits::no_test_waits_a_fixed_time` in `crates/brain-repo-rules/tests/source/waits.rs`, one more scan beside the source scans that were there.
 - **The list** is `crates/brain-repo-rules/waits.toml`. Each entry has the file, the count, the missing event, the reason, and how many waits each function has. `[[stays]]` holds the waits with no event to wait for, `[[fix]]` the ones still to be fixed, and `[pull.<number>]` those of the pull requests that were open when the check came.
 - **A new wait is red, and so is a fixed one that is still listed.** The count is held per file and function, so a wait taken out of one pays for none in another, not even in a function of the same name.
-- **The list only shrinks.** `waits::the_list_of_waits_only_shrinks` compares it with the commit the change started from. A file that git says was renamed keeps its waits, also those listed under a pull request, and its entries take the new path. One renamed onto another takes none of the other's. An entry may move from `fix` to `stays`. A renamed function counts as new, and so does one moved to another file.
+- **The list only shrinks.** `waits::the_list_of_waits_only_shrinks` compares it with the commit the change started from. A file that git says was renamed keeps its waits, also those listed under a pull request, and its entries take the new path. One renamed onto another takes none of the other's, and the other's are gone only when more than half its lines are. A file folded into one that is still there adds its own to that one's. An entry may move from `fix` to `stays`. A renamed function counts as new, and so does one moved to another file.
 - **A git that cannot answer is red.** Only a base that is there and has no list is taken for one without a list.
 - **A test in a language the check cannot read is red**, so a new language needs a detector first.
 - **A clock gets one real wait.** A `[[stays]]` entry with `because = "clock"` names its clock and holds one wait, and a second for the same clock is refused. There is none today. Such a test keeps the name of a test already listed, since the list may not grow.
@@ -34,11 +34,12 @@ The queue and the push read the numbers from the first line of each merge on top
 - **A merged one's waits count once.** The merges on the base name the pull requests that are there. Those, and the ones they stand on, bring nothing more to one that stands on them.
 - **An entry of the first part covers its waits on the base also where a change lowers it.** What it no longer lists is not taken for a merged pull request's.
 - **The next change to the list moves them** to `[[fix]]` or `[[stays]]`, each with its event and reason, and takes them out of this part. The two parts together may not grow, so a wait is never in both.
+- **A merged one's entry goes only with its wait, or to the first part.** Taken out with the wait left, it is red, and the wait takes no other pull request's room.
 - **This part only shrinks.** No number, no wait and no `on` may be added.
 - **It holds only what can come into main.** #440, #460 and #482 go into the 0.13 release line and are not listed. #460 is no twin of #440 for main: it stands on `work-graph-0-13`, a branch of that line.
-- **A broken entry is refused**, never passed over: a number that is not above zero, an `in` that holds no files, a file with no counts.
+- **A broken entry is refused**, never passed over: a number that is not above zero, an `in` that holds no files, also beside an `on`, a file with no counts.
 
-Three of the 34 also take out waits that the first part lists: #222, #391 and #412. All three conflict with main, and take those out of the list when they settle that, as any fix does.
+Three of the 32 also take out waits that the first part lists: #222, #391 and #412. All three conflict with main, and take those out of the list when they settle that, as any fix does.
 
 ### Which required check carries it
 
@@ -206,7 +207,6 @@ These are known limits. None of them changes what the check finds on main today.
 - **A helper's time outside Rust.** In Python, Swift, Node and shell a helper's own wait is found, but not the calls that hand it a number. In Rust a time that only reaches a loop's deadline is not followed to its callers, nor one handed to a call with type parameters or to a parameter taken apart by a pattern.
 - **A wait by another name**: a macro, a dependency's own helper, a `sleep` method on a real clock kept in a variable, `PRAGMA busy_timeout`, `curl --max-time`, `select` with a time, `libc::usleep`, or Windows' `Sleep`.
 - **A spelling main does not use.** Each was looked for on main, and none is there:
-  - Any other spelling the scan misses.
   - Rust: `::std::thread::sleep` from the root, an import over several lines, a bare `timeout` or `interval` after a `use`, a raw C string, a `where` clause with a comma before the body of a test in `src/`, a sleep named by a pair of strings.
   - Rust, a closure bound that returns a tuple: a time handed to `fn held<F: Fn() -> (u8, u8)>(f: F, d: Duration)` is not followed to its callers.
   - Rust, a match arm with `<`: `#[cfg(test)] n if n < 3 => a(),` in `src/` takes the arms after it for test code.
@@ -217,14 +217,17 @@ These are known limits. None of them changes what the check finds on main today.
   - Shell and PowerShell: `timeout -s TERM 5`, `read -p x -t 5`, an escaped quote before a comment, PowerShell's `sleep` alias and block comments.
   - Swift, a comma in a loop's condition: `while !done, Date() < end`.
   - Swift: a call through its module, a `timeout:` that starts with a capital, a string inside a string.
+- **Any other spelling the scan misses.** The list above holds the ones that were looked for.
 - **A poll with no clock in it**, such as a loop that reads a file until it changes, and a clock read on one line and compared on another. A `for` over a count that also watches a deadline is one more.
 - **A controlled clock that is trusted too far.** `start_paused` and `mock.timers` excuse every wait beside them in that test but `thread::` ones, also those they do not move, such as `recv_timeout` or `Atomics.wait`. A `reset` in `afterEach` turns a test that does control its clock red. No test here uses either clock yet.
 - **A test script whose name does not say so**, one with no extension in a language the check cannot read, and the other workflows, which wait on GitHub and run no tests.
 - **A symlink.** It is read as the file it points to, and on the base as the path it holds. The repository has none.
-- **A small file renamed onto another.** Git does not tell a rename from a change when the file that was replaced is under 400 bytes, and then its count stands.
+- **A small file renamed onto another.** Git does not tell a rename from a change when the file that was replaced is under 400 bytes, and then its count stands. The same goes for any file with half its lines left.
 - **What is staged.** The hook reads the files in the checkout, as its lint does, so a wait staged and then removed is caught in CI and not in the hook.
 - **Which pull request a branch is, on a person's computer.** The hook lets in the waits of any listed one. CI does not.
-- **A merge whose first line was rewritten**, or a queue set to squash or rebase. The number is then unknown and the listed waits are red. They do not slip through.
+- **A merge whose first line was rewritten**, or a queue set to squash or rebase. The number is then unknown, so the listed waits are red in the queue and on the push. Once they are on main all the same, the check does not know that the pull request merged: its waits count again for one that stands on it, and its entry can be taken out with the wait left. Both can use up another listed pull request's room in the same place.
+- **A pull request into its parent's branch.** It is compared with that branch, which names no merged pull request. The parent's waits are there and are brought in again, so one more can pass in the same place, up to what is listed there. It is red once the pull request is compared with main.
+- **A merged pull request's `on`, once its entry is gone.** The one it stood on came with it, and only that entry says so. If the other's entry is still listed, its waits count again for the next one that stands on it. Take both entries out in one change.
 - **A closed pull request.** Its entry lets nothing in, and stays until someone takes it out.
 - **A stack whose middle pull request is closed.** The ones above it lose what it brought. Their entry is then changed by hand, with a reviewer's word.
 - **Whether a reason is true.** The check asks that each entry has one. The events in the list were read from each test's source and not tried.
@@ -299,6 +302,33 @@ Each test was red on the code without its mend, put back one at a time.
 git is asked for the renames once a run, and no longer once an entry. No test holds that.
 
 Left out: the message that says "0 listed" where the part by pull request allows some, and `core.quotePath`.
+
+## What the third mend changed
+
+The mend is the one commit on top of `2276159326cf`. A file cannot name the commit it is in, so that is the last head this page can give.
+
+The first part is still 427. The part by pull request went from 34 to 32, and from 209 waits to 200: #379 and #454 were closed without merging. #379 held 9 and #454 none, and no other stands on either.
+
+Each test was red on the code without its mend, put back one at a time.
+
+| Test | Red on |
+|---|---|
+| `a_file_folded_into_another_leaves_that_one_its_waits` | a file's count dropped whenever git reads a rename onto it: "grew: had 0 waits listed, now 1". Red also when the two files' counts are not added up, and when the lines the renamed file brought are taken for the other's |
+| `a_file_renamed_to_a_path_only_a_pull_request_adds_leaves_it_its_waits` | a count dropped for a path the base does not have |
+| `the_part_by_pull_request_only_shrinks` | `on = 8` with an empty `in` taken for a good entry |
+| `a_merged_pull_requests_entry_goes_only_with_its_wait` | an entry taken out with its wait left: no complaint where there must be one. Red also when a wait that another merged entry still covers is counted as left. The other cases, an entry that goes with its wait or to the first part and an open pull request that takes out its own, held before too |
+| `a_part_the_program_is_built_with_too_is_no_test` | a comment after the last comma of an `any(...)` read as one more part |
+| `a_merge_that_names_no_possible_number_brings_in_no_pull_request` | a number of 40 digits, which stopped the check |
+
+The limits on a parent's branch, on squash merges and on a lost `on` were each seen on a scratch repository. No test holds them.
+
+## What was run for the third mend
+
+- All of `brain-repo-rules`, clippy over the whole workspace and `cargo fmt`: passed, on Linux.
+- The check on the 32 listed pull requests, each merged into this branch as GitHub does. Four merge with no conflict, #368, #426, #472 and #478: each was green under its own number and red under another. The other 28 conflict and were not run.
+- Every `scripts/*.test.sh`: 16 of 19 passed. `fetch-ort.test.sh` and `fetch-models.test.sh` fail because the container's `rm` is not where their stubbed path finds it, and `sign-macos.test.sh` because the container has no `uuidgen`. All three fail the same way on main.
+
+Not run: CI, macOS and Windows, a real merge queue, shellcheck, the Swift, PowerShell, Node and Python tests, and the other crates' tests. No file they read changed but the list and this page.
 
 ## What was run for the second mend
 

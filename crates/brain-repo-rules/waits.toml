@@ -1508,26 +1508,6 @@ a_wait_for_a_writable_database_is_time_not_tries = 1
 [pull.368.in."crates/brain-index/tests/it/edges.rs"]
 an_attach_refused_as_read_only_is_asked_again = 1
 
-[pull.379]
-on = 255
-
-[pull.379.in."crates/brain-index/tests/it/floor_view.rs"]
-a_pipe_a_device_or_a_link_to_nothing_is_held_back_unread = 1
-
-[pull.379.in."crates/brain/tests/it/daemon.rs"]
-start_up_is_not_over_while_passes_still_come = 1
-
-[pull.379.in."crates/brain/tests/it/follow/clearing.rs"]
-a_clearing_left_undone_is_not_said_to_be_cleared_to_a_model = 1
-
-[pull.379.in."crates/brain/tests/it/listen.rs"]
-a_post_tagged_no_ai_never_reaches_the_listener = 2
-unsettled_room_settles_while_another_room_is_busy = 2
-
-[pull.379.in."crates/brain/tests/it/room_watch.rs"]
-an_unreadable_post_dated_ahead_is_still_named = 1
-an_unreadable_post_is_fenced_and_the_watch_goes_on = 1
-
 [pull.384.in."crates/brain-platform/src/screen/linux/x11.rs"]
 a_slow_host_lookup_ends_by_the_deadline = 1
 
@@ -1660,9 +1640,6 @@ on = 451
 [pull.453.in."crates/brain/tests/it/names.rs"]
 daemon_waiting = 1
 a_while = 1
-
-[pull.454]
-on = 453
 
 [pull.461.in."crates/brain-platform/src/process.rs"]
 a_program_past_its_time_is_killed = 1

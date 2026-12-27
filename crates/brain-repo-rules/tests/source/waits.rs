@@ -515,13 +515,18 @@ fn needs_test(asked: &str) -> bool {
 /// The test parts of a Rust file, and the files its test parts name with `mod`.
 fn rust_tests(file: &Code, whole: bool) -> (Vec<std::ops::Range<usize>>, Vec<String>) {
     let (code, text) = (&file.code, &file.text);
+    // The code with its strings, which name a feature, and without its comments.
+    let mut told = code.clone();
+    for (at, string) in &file.strings {
+        told.replace_range(*at..at + string.len(), string);
+    }
     let mut parts = Vec::new();
     if whole {
         parts.push(0..code.len());
     } else {
         for m in regex(r"#!?\[").find_iter(code) {
             let mut end = close(code, m.end() - 1);
-            if !cfg_is_test(&text[m.start()..end]) {
+            if !cfg_is_test(&told[m.start()..end]) {
                 continue;
             }
             if m.as_str() == "#![" {
@@ -1503,11 +1508,14 @@ fn pulls(table: &toml::Table) -> Result<BTreeMap<i64, Pull>, String> {
                 _ => return refuse("`on` is another pull request's number"),
             }
         }
-        let none = toml::Value::Table(toml::Table::new());
-        let Some(files) = entry.get("in").unwrap_or(&none).as_table() else {
-            return refuse("`in` holds the files, each with how many waits its functions have");
+        let files = match entry.get("in").map(|files| files.as_table()) {
+            None => None,
+            Some(Some(files)) if !files.is_empty() => Some(files),
+            Some(_) => {
+                return refuse("`in` holds the files, each with how many waits its functions have");
+            }
         };
-        for (file, places) in files {
+        for (file, places) in files.into_iter().flatten() {
             let Some(places) = places.as_table().filter(|p| !p.is_empty()) else {
                 return refuse(&format!("{file} names no function with its count"));
             };
@@ -1558,21 +1566,28 @@ impl List {
     /// first part, and those of the pull requests that come in here. One that is on the base, or
     /// that came with one that is, has its waits there and brings them no second time.
     ///
-    /// `before` is the first part as it was on the base. A wait it listed is that part's, also where
-    /// the entry is lowered here.
-    fn beside(&self, before: &Counts, base: &Base, come: &Come) -> Counts {
+    /// `before` is the list as it was on the base. A wait its first part listed is that part's, also
+    /// where the entry is lowered here. A merged pull request's entry goes only with its wait, or to
+    /// the first part: taken out with the wait left, the wait takes no other's room.
+    fn beside(&self, before: &List, base: &Base, come: &Come) -> Counts {
         let come = match come {
             Come::Any => self.numbers(),
             Come::These(numbers) => self.standing(numbers.clone()),
         };
         let coming = self.pulled(&(&come - &self.standing(base.merged.clone())));
+        let merged = before.standing(base.merged.clone());
+        let (had, has) = (before.pulled(&merged), self.pulled(&merged));
         self.pulled(&self.numbers())
             .into_iter()
             .map(|(at, listed)| {
                 let of = |counts: &Counts| counts.get(&at).copied().unwrap_or(0);
-                let first = of(before).max(of(&self.allowed));
+                let first = of(&before.allowed).max(of(&self.allowed));
                 let there = (of(&base.waits) - first).max(0);
-                let n = listed.min(there + of(&coming));
+                let moved = (of(&self.allowed) - of(&before.allowed)).max(0);
+                // What the merged ones still list covers as many of the waits there.
+                let left = (there - of(&has)).max(0);
+                let dropped = (of(&had) - of(&has) - moved).clamp(0, left);
+                let n = listed.min(there - dropped + of(&coming));
                 (at, n)
             })
             .collect()
@@ -1698,7 +1713,36 @@ struct Change {
     repo: PathBuf,
     base: String,
     come: Come,
-    renamed: OnceCell<BTreeMap<String, String>>,
+    renamed: OnceCell<Renamed>,
+}
+
+/// What became of the files of the base that a rename touched.
+struct Renamed {
+    /// What each is called now.
+    to: BTreeMap<String, String>,
+    /// The ones another was renamed onto, with nothing much left of what they held.
+    replaced: BTreeSet<String>,
+}
+
+/// Whether more than half the lines of `old` are gone from `now`, where the file `onto` was renamed
+/// onto it. A line `onto` brought is not one that stayed, and one with no letter or digit tells nothing.
+fn is_replaced(old: &str, onto: &str, now: &str) -> bool {
+    let lines = |text: &str| {
+        let mut out: BTreeMap<String, i64> = BTreeMap::new();
+        for line in text.lines().map(str::trim) {
+            if line.contains(char::is_alphanumeric) {
+                *out.entry(line.into()).or_default() += 1;
+            }
+        }
+        out
+    };
+    let (old, onto, now) = (lines(old), lines(onto), lines(now));
+    let of = |lines: &BTreeMap<String, i64>, line| lines.get(line).copied().unwrap_or(0);
+    let stayed: i64 = old
+        .iter()
+        .map(|(line, n)| (of(&now, line) - of(&onto, line)).clamp(0, *n))
+        .sum();
+    stayed * 2 < old.values().sum()
 }
 
 /// The pull requests merged in `range`, by the first line of each merge. A merge's first parent is
@@ -1708,7 +1752,8 @@ fn merged(repo: &Path, range: &str) -> BTreeSet<i64> {
     let args = ["log", "--first-parent", "--merges", "--format=%s", range];
     regex(r"(?m)^Merge pull request #(\d+) from ")
         .captures_iter(&git(repo, &args).unwrap())
-        .map(|m| m[1].parse().unwrap())
+        // A number too large to be one names no pull request.
+        .filter_map(|m| m[1].parse().ok())
         .collect()
 }
 
@@ -1762,8 +1807,8 @@ fn this_change() -> Change {
 }
 
 impl Change {
-    /// What each file of the base is called now, where git says that it was renamed. Asked once.
-    fn renamed(&self) -> &BTreeMap<String, String> {
+    /// The files of the base that git says were renamed, and the ones they replaced. Asked once.
+    fn renamed(&self) -> &Renamed {
         self.renamed.get_or_init(|| {
             // Without `--break-rewrites` a file renamed onto another reads as that one changed.
             let args = [
@@ -1778,28 +1823,51 @@ impl Change {
             // `R<how alike>`, the old path and the new one, each ended by a NUL.
             let said = git(&self.repo, &args).unwrap();
             let words: Vec<&str> = said.split('\0').collect();
-            words
+            let to: BTreeMap<String, String> = words
                 .as_chunks::<3>()
                 .0
                 .iter()
                 .map(|[_, old, new]| (old.to_string(), new.to_string()))
-                .collect()
+                .collect();
+            // With it, a file that a larger one was folded into reads as replaced by that one.
+            let replaced = to
+                .iter()
+                .filter(|(old, new)| {
+                    self.on_base(new).is_some_and(|was| {
+                        let now = std::fs::read(self.repo.join(new)).unwrap_or_default();
+                        let onto = self.on_base(old).unwrap_or_default();
+                        is_replaced(&was, &onto, &String::from_utf8_lossy(&now))
+                    })
+                })
+                .map(|(_, new)| new.clone())
+                .collect();
+            Renamed { to, replaced }
         })
     }
 
-    /// `counts` of the base, with its files named as they are now. One that another was renamed
-    /// onto is gone, and its count with it.
+    /// The text of `path` on the base, or none where the base has no such file. A git that cannot say
+    /// is no answer.
+    fn on_base(&self, path: &str) -> Option<String> {
+        let there = git(&self.repo, &["ls-tree", "-z", &self.base, "--", path]).unwrap();
+        there
+            .contains(" blob ")
+            .then(|| git(&self.repo, &["show", &format!("{}:{path}", self.base)]).unwrap())
+    }
+
+    /// `counts` of the base, with its files named as they are now. One that another replaced is gone,
+    /// and its count with it. One that another was folded into has the counts of both.
     fn as_now(&self, counts: Counts) -> Counts {
         let renamed = self.renamed();
-        let taken: BTreeSet<&String> = renamed.values().collect();
-        counts
-            .into_iter()
-            .filter_map(|((file, place), n)| match renamed.get(&file) {
-                Some(new) => Some(((new.clone(), place), n)),
-                None if taken.contains(&file) => None,
-                None => Some(((file, place), n)),
-            })
-            .collect()
+        let mut out = Counts::new();
+        for ((file, place), n) in counts {
+            let file = match renamed.to.get(&file) {
+                Some(new) => new.clone(),
+                None if renamed.replaced.contains(&file) => continue,
+                None => file,
+            };
+            *out.entry((file, place)).or_default() += n;
+        }
+        out
     }
 
     /// What the change starts from.
@@ -1810,19 +1878,9 @@ impl Change {
         }
     }
 
-    /// The list as it was on the base, or none where the base had no list. A git that cannot say
-    /// is no answer.
+    /// The list as it was on the base, or none where the base had no list.
     fn list_before(&self) -> Option<List> {
-        let there = git(
-            &self.repo,
-            &["ls-tree", "--name-only", &self.base, "--", LIST],
-        )
-        .unwrap();
-        if there.trim().is_empty() {
-            return None;
-        }
-        let text = git(&self.repo, &["show", &format!("{}:{LIST}", self.base)]).unwrap();
-        let mut list = list(&text).unwrap();
+        let mut list = list(&self.on_base(LIST)?).unwrap();
         list.allowed = self.as_now(list.allowed);
         for pull in list.pulls.values_mut() {
             pull.holds = self.as_now(std::mem::take(&mut pull.holds));
@@ -1841,7 +1899,7 @@ impl Change {
         let mut bad = unread(&files);
         let first = differences(&found, &list, &Counts::new());
         if !first.is_empty() {
-            let before = self.list_before().unwrap_or_default().allowed;
+            let before = self.list_before().unwrap_or_default();
             let beside = list.beside(&before, &self.before(), &self.come);
             bad.extend(differences(&found, &list, &beside));
         }
@@ -1857,7 +1915,7 @@ impl Change {
         if grown(&before, &now, &Counts::new()).is_empty() {
             return Vec::new();
         }
-        let beside = before.beside(&before.allowed, &self.before(), &self.come);
+        let beside = before.beside(&before, &self.before(), &self.come);
         grown(&before, &now, &beside)
     }
 }
@@ -2467,6 +2525,7 @@ fn the_part_by_pull_request_only_shrinks() {
         "[pull]\n7 = 1\n".into(),
         // Broken beside what would stand without it.
         "[pull.7]\non = 8\nin = 1\n".into(),
+        "[pull.7]\non = 8\n[pull.7.in]\n".into(),
         format!("[pull.7]\non = 8\n[pull.7.in]\n\"{RS}\" = 1\n"),
         format!("[pull.7]\non = 8\n[pull.7.in.\"{RS}\"]\n"),
         "[[pull]]\nin = 1\n".into(),
@@ -2677,6 +2736,54 @@ fn a_commit_that_is_no_merge_brings_in_no_pull_request() {
 }
 
 #[test]
+fn a_merge_that_names_no_possible_number_brings_in_no_pull_request() {
+    let s = Scratch::new(&pull(7, 1, ""));
+    let base = s.head();
+    s.git(&["checkout", "-q", "-b", "side"]);
+    s.write(RS, &naps(1));
+    s.commit("two");
+    s.git(&["checkout", "-q", "main"]);
+    let says = format!("Merge pull request #{} from a/b", "9".repeat(40));
+    s.git(&["merge", "-q", "--no-ff", "side", "-m", &says]);
+    assert_eq!(s.push(&base).len(), 1);
+}
+
+#[test]
+fn a_merged_pull_requests_entry_goes_only_with_its_wait() {
+    let both = || {
+        let s = Scratch::new(&format!("{}{}", pull(7, 1, ""), pull(8, 1, "")));
+        s.merge(7, |s| s.write(RS, &naps(1)));
+        s
+    };
+    // Its wait stays, and does not take the room of the other, which is still open.
+    let s = both();
+    s.merge(9, |s| s.write(LIST, &pull(8, 1, "")));
+    assert_eq!(s.pull_request(9).len(), 1);
+    // It goes with its wait, or to the first part.
+    let s = both();
+    s.merge(9, |s| {
+        s.write(LIST, &pull(8, 1, ""));
+        s.write(RS, &naps(0));
+    });
+    assert_eq!(s.pull_request(9), FINE);
+    let s = both();
+    s.merge(9, |s| {
+        s.write(LIST, &format!("{}{}", entry("fix", 1, ""), pull(8, 1, "")));
+    });
+    assert_eq!(s.pull_request(9), FINE);
+    // An open one that takes out its own entry takes nothing from the merged one's wait.
+    let s = both();
+    s.merge(8, |s| s.write(LIST, &pull(7, 1, "")));
+    assert_eq!(s.pull_request(8), FINE);
+    // Two merged and one of their waits fixed since: one entry covers the wait that is left.
+    let s = both();
+    s.merge(8, |s| s.write(RS, &naps(2)));
+    s.merge(9, |s| s.write(RS, &naps(1)));
+    s.merge(10, |s| s.write(LIST, &pull(8, 1, "")));
+    assert_eq!(s.pull_request(10), FINE);
+}
+
+#[test]
 fn an_entry_lowered_with_its_wait_left_borrows_no_pull_requests_room() {
     let s = Scratch::new(&format!("{}{}", entry("fix", 1, ""), pull(8, 1, "")));
     s.write(RS, &naps(1));
@@ -2787,6 +2894,72 @@ fn a_file_renamed_onto_another_takes_none_of_its_waits() {
     s.merge(9, |s| {
         s.write(other, &text(0, stays));
         s.write(RS, &text(1, goes));
+    });
+    assert_eq!(s.pull_request(9), FINE);
+}
+
+#[test]
+fn a_file_folded_into_another_leaves_that_one_its_waits() {
+    let other = "crates/a/tests/it/b.rs";
+    let lines =
+        |of: &str, n: usize| -> String { (0..n).map(|i| format!("// {of}, line {i}\n")).collect() };
+    let of = |path: &str, n: i64| entry("fix", n, "").replace(RS, path);
+    // How many waits the larger file held, the smaller one, and the smaller one after.
+    for (had, host, now, fine) in [
+        (0, 1, 1, true),
+        (0, 1, 2, false),
+        (1, 1, 2, true),
+        (1, 1, 3, false),
+    ] {
+        let larger = if had == 0 { String::new() } else { of(RS, had) };
+        let s = Scratch::new(&format!("{larger}{}", of(other, host)));
+        s.write(
+            RS,
+            &format!("{}{}", naps(had as usize), lines("large", 200)),
+        );
+        s.write(
+            other,
+            &format!("{}{}", naps(host as usize), lines("small", 9)),
+        );
+        s.commit("two");
+        s.merge(9, |s| {
+            s.git(&["rm", "-q", RS]);
+            let folded = [naps(now as usize), lines("small", 9), lines("large", 200)];
+            s.write(other, &folded.concat());
+            s.write(LIST, &of(other, now));
+        });
+        let event = serde_json::json!({ "number": 9 });
+        let change = change(s.0.path(), Some(("pull_request", event)));
+        assert_eq!(change.renamed().to.get(RS).map(String::as_str), Some(other));
+        let bad = s.pull_request(9);
+        assert_eq!(bad.is_empty(), fine, "{had}, {host}, {now}: {bad:?}");
+    }
+    // A file that holds all the other did, and takes its place, brings those lines itself.
+    let s = Scratch::new(&format!("{}{}", of(RS, 1), of(other, 1)));
+    let small = format!("{}{}", naps(1), lines("small", 9));
+    s.write(RS, &format!("{small}{}", lines("large", 200)));
+    s.write(other, &small);
+    s.commit("two");
+    s.merge(9, |s| {
+        s.git(&["mv", "-f", RS, other]);
+        let more = [naps(2), lines("small", 9), lines("large", 200)];
+        s.write(other, &more.concat());
+        s.write(LIST, &of(other, 2));
+    });
+    assert!(!s.pull_request(9).is_empty());
+}
+
+#[test]
+fn a_file_renamed_to_a_path_only_a_pull_request_adds_leaves_it_its_waits() {
+    let other = "crates/a/tests/it/b.rs";
+    let s = Scratch::new(&pull(7, 1, "").replace(RS, other));
+    s.write(
+        RS,
+        &format!("{}{}", naps(0), "// a line that stays\n".repeat(20)),
+    );
+    s.commit("two");
+    s.merge(9, |s| {
+        s.git(&["mv", RS, other]);
     });
     assert_eq!(s.pull_request(9), FINE);
 }
@@ -2961,6 +3134,8 @@ fn a_part_the_program_is_built_with_too_is_no_test() {
         "any(test, feature = \"testing\")",
         "any(\n    test,\n    feature = \"testing\",\n)",
         "all(\n    any(test, feature = \"testing\",),\n    unix,\n)",
+        "any(\n    test,\n    feature = \"testing\", // the fakes (all of them\n)",
+        "any(\n    test, /* or */\n    feature = \"testing\",\n    // no more\n)",
         "all(any(unix, windows), any(test, feature = \"count-syncs\"))",
     ] {
         assert_eq!(of(asked), 1, "{asked}");
