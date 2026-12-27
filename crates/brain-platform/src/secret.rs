@@ -151,13 +151,48 @@ pub fn forget_in(service: Service, dirs: &Dirs, name: &str) -> io::Result<()> {
 }
 
 /// A hash of this machine's id. A seed whose stored hash is not this one was copied here.
-pub fn machine_hash() -> [u8; 32] {
+pub fn machine_hash() -> io::Result<[u8; 32]> {
+    #[cfg(target_os = "macos")]
+    return hardware_hash(|id| {
+        let wait = libc::timespec {
+            tv_sec: 5,
+            tv_nsec: 0,
+        };
+        // SAFETY: `id` is the 16 bytes `gethostuuid` writes, and `wait` outlives the call.
+        unsafe { libc::gethostuuid(id.as_mut_ptr(), &wait) }
+    });
+    #[cfg(not(target_os = "macos"))]
     todo!("Task 9")
+}
+
+/// The hash of the hardware id `ask` writes, or the system's error where it gives none.
+#[cfg(target_os = "macos")]
+fn hardware_hash(ask: impl FnOnce(&mut [u8; 16]) -> i32) -> io::Result<[u8; 32]> {
+    let mut id = [0u8; 16];
+    if ask(&mut id) != 0 {
+        let why = io::Error::last_os_error();
+        return Err(io::Error::new(
+            why.kind(),
+            format!("this computer gave no hardware id: {why}"),
+        ));
+    }
+    Ok(Sha256::digest(id).into())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_mac_that_gives_no_hardware_id_is_an_error() {
+        assert!(hardware_hash(|_| -1).is_err());
+        let hash = hardware_hash(|id| {
+            id.fill(7);
+            0
+        });
+        assert_eq!(hash.unwrap(), <[u8; 32]>::from(Sha256::digest([7u8; 16])));
+    }
 
     fn dirs() -> Dirs {
         Dirs::from_home(std::path::Path::new("/nowhere/brain-home"))

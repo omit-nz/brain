@@ -577,6 +577,7 @@ dependencies = [
  "directories",
  "jiff",
  "keyring-core",
+ "libc",
  "memmap2",
  "objc2",
  "objc2-app-kit",
