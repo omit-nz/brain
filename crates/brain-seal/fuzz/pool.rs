@@ -44,10 +44,9 @@ impl Pool {
         self.0[usize::from(n) % self.0.len()].1.clone()
     }
 
-    /// `n`'s computer with one field of another's, where `one` says which field and whose. A field
-    /// of 64 or more takes none, so that most computers are whole and can act.
-    pub fn device_with(&self, n: u8, one: Option<(u8, u8)>) -> Device {
-        let mut device = self.device(n);
+    /// `device` with one field of another's, where `one` says which field and whose. A field of 64
+    /// or more takes none, so that most computers are whole and can act.
+    pub fn with_one(&self, mut device: Device, one: Option<(u8, u8)>) -> Device {
         if let Some((field, of)) = one.filter(|(field, _)| *field < 64) {
             let other = self.device(of);
             match field % 4 {
@@ -60,15 +59,21 @@ impl Pool {
         device
     }
 
-    /// A computer to fill a list with: the first one's, stamped with `tag` so it shares nothing.
+    /// A computer to fill a list with: the first one's, with each key and the id changed by `tag`,
+    /// so it shares nothing with that one or with another filler.
     pub fn filler(&self, tag: u16) -> Device {
         let mut device = self.device(0);
-        let tag = (1000 + tag).to_be_bytes();
-        device.id[..2].copy_from_slice(&tag);
-        device.identity.ed25519[..2].copy_from_slice(&tag);
-        // In the seed of the ML-KEM half, so it stays a key.
-        device.wrap.0[1152..1154].copy_from_slice(&tag);
-        device.access[..2].copy_from_slice(&tag);
+        let tag = (tag + 1).to_be_bytes();
+        for field in [
+            &mut device.id[..2],
+            &mut device.identity.ed25519[..2],
+            // In the seed of the ML-KEM half, so it stays a key.
+            &mut device.wrap.0[1152..1154],
+            &mut device.access[..2],
+        ] {
+            field[0] ^= tag[0];
+            field[1] ^= tag[1];
+        }
         device
     }
 

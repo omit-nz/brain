@@ -85,7 +85,7 @@ impl Served {
         Ok(keys.iter().map(|(n, k)| (*n, *k.to_bytes())).collect())
     }
 
-    /// The keys of epochs `1..=last`, as they were made.
+    /// The keys of the first `last` epochs, as they were made.
     fn made(&self, last: usize) -> Vec<(u32, [u8; 32])> {
         let keys = self.keys[..last].iter();
         keys.map(|(n, k)| (*n, *k.to_bytes())).collect()

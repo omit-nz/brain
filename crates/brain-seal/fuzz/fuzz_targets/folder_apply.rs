@@ -18,7 +18,8 @@ static POOL: LazyLock<Pool> = LazyLock::new(Pool::new);
 /// A folder of an admin and a recovery key, made once for every input to copy.
 static START: LazyLock<Folder> = LazyLock::new(start);
 
-/// The same folder listing all an admin can: itself, the recovery key and 398 more.
+/// The same folder listing all an admin can: itself, the recovery key, two of the pool's computers,
+/// which can be revoked, and 396 more. The first of the two has been revoked and its place filled.
 static FULL: LazyLock<Folder> = LazyLock::new(full);
 
 #[derive(Debug, Arbitrary)]
@@ -64,12 +65,9 @@ fn member_of(of: Device, right: Held, not_after: Option<u64>) -> Member {
 
 /// The member under `n`'s id with the keys of `keys`, and `one` field of either from another.
 fn member(n: u8, keys: u8, one: Option<(u8, u8)>, right: Held, not_after: Option<u64>) -> Member {
-    let mut of = POOL.device_with(keys, one);
-    // The id is `n`'s, unless it is the field taken from another.
-    if of.id == POOL.device(keys).id {
-        of.id = POOL.device(n).id;
-    }
-    member_of(of, right, not_after)
+    let mut of = POOL.device(keys);
+    of.id = POOL.device(n).id;
+    member_of(POOL.with_one(of, one), right, not_after)
 }
 
 fn position(seq: u64, epoch: u32) -> Position {
@@ -99,11 +97,17 @@ fn start() -> Folder {
 
 fn full() -> Folder {
     let mut folder = start();
-    for (seq, tag) in (2..).zip(0..398) {
-        let one = member_of(POOL.filler(tag), Held::Read, None);
-        let op = Op::Folder(FolderOp::Grant { member: one });
-        let (at, part) = (position(seq, 1), clear(1, None));
-        let signed = POOL.sign(0, op, &at, &part);
+    let pool = [1, 2].map(|n| member(n, n, None, Held::Read, None));
+    let filler = |tag| member_of(POOL.filler(tag), Held::Read, None);
+    let grant = |member| FolderOp::Grant { member };
+    let listed = pool.into_iter().chain((0..396).map(filler)).map(grant);
+    let revoke = FolderOp::Revoke {
+        device: POOL.device(1).id,
+    };
+    for (seq, op) in (2..).zip(listed.chain([revoke, grant(filler(396))])) {
+        let wraps = usize::from(matches!(op, FolderOp::Grant { .. }));
+        let (at, part) = (position(seq, 1), clear(wraps, None));
+        let signed = POOL.sign(0, Op::Folder(op), &at, &part);
         let author = POOL.device(0).access;
         folder
             .apply(&signed, &at, &part, [seq as u8; 32], author)
@@ -163,13 +167,12 @@ fn left_by(mut members: Vec<Member>, op: &FolderOp, seq: u64) -> Vec<Member> {
 
 libfuzzer_sys::fuzz_target!(|input: (u8, Steps<Step>)| {
     let (from, steps) = input;
-    // Few start full, which is slow.
-    let (mut folder, next) = match from {
-        252.. => (FULL.clone(), 400),
-        _ => (START.clone(), 2),
+    // Few start full, which is slow. The set is who was revoked since the epoch began and not
+    // granted again, by this target's own count.
+    let (mut folder, next, mut left) = match from {
+        252.. => (FULL.clone(), 402, HashSet::from([POOL.device(1).id])),
+        _ => (START.clone(), 2, HashSet::<Id>::new()),
     };
-    // Who was revoked since the epoch began and not granted again, by this target's own count.
-    let mut left: HashSet<Id> = HashSet::new();
     for (seq, step) in (next..).zip(steps.0) {
         let before = state(&folder);
         let ids: Vec<Id> = before.0.iter().map(|m| m.device).collect();
@@ -209,12 +212,13 @@ libfuzzer_sys::fuzz_target!(|input: (u8, Steps<Step>)| {
             FolderOp::NewEpoch { epoch } => epoch,
             _ => before.1,
         };
+        // One wrap for each new recipient, and a back link from the epoch before on a new epoch
+        // alone.
+        let from = matches!(op, FolderOp::NewEpoch { .. }).then_some(before.1);
+        let due = clear(wraps(&folder, &op), from);
         let part = match step.clear.filter(|_| odd) {
             Some((wraps, from)) => clear(usize::from(wraps % 16), from),
-            None => {
-                let from = matches!(op, FolderOp::NewEpoch { .. }).then_some(before.1);
-                clear(wraps(&folder, &op), from)
-            }
+            None => due.clone(),
         };
         let at = position(seq, epoch);
         let n = pick(step.by, &listed);
@@ -242,6 +246,7 @@ libfuzzer_sys::fuzz_target!(|input: (u8, Steps<Step>)| {
         };
         assert!(allowed, "taken from {:?}", signer.map(|m| m.right));
         assert_eq!(author, own);
+        assert_eq!(part, due, "the clear part");
 
         // Nobody disappears, the keys under an id never change, and only the named right does.
         assert!(before.0.iter().all(|old| after.0.iter().any(|new| {

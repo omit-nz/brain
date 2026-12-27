@@ -190,18 +190,20 @@ fn a_computer_or_kit_no_key_can_be_wrapped_to_is_refused() {
     }
 }
 
+/// Computer 3 under an id and keys of its own for each `n`, to fill a team with.
+fn many(n: usize) -> Pc {
+    let mut new = pc(3);
+    let tag = u16::try_from(n).unwrap().to_be_bytes();
+    new.device.id[..2].copy_from_slice(&tag);
+    new.device.identity.ed25519[..2].copy_from_slice(&tag);
+    new.device.wrap.0[1152..1154].copy_from_slice(&tag);
+    new.device.access[..2].copy_from_slice(&tag);
+    new
+}
+
 #[test]
 fn the_two_hundred_and_first_device_is_refused() {
     let mut log = TeamLog::new();
-    let many = |n: usize| {
-        let mut new = pc(3);
-        let tag = u16::try_from(n).unwrap().to_be_bytes();
-        new.device.id[..2].copy_from_slice(&tag);
-        new.device.identity.ed25519[..2].copy_from_slice(&tag);
-        new.device.wrap.0[1152..1154].copy_from_slice(&tag);
-        new.device.access[..2].copy_from_slice(&tag);
-        new
-    };
     for n in 1..MOST_DEVICES {
         log.ok(&pc(1), change(add(CY, &many(n + 1000))), 1);
     }
@@ -226,6 +228,43 @@ fn the_two_hundred_and_first_device_is_refused() {
     }
     log.ok(&pc(1), change(remove(&many(1009))), 0);
     log.ok(&pc(1), change(add(CY, &many(2000))), 1);
+}
+
+/// The most is judged at each computer added, so one taken out first makes no room past it.
+#[test]
+fn past_the_most_one_computer_is_not_proposed_in_place_of_another() {
+    let mut log = TeamLog::new();
+    log.join(BO, &pc(2));
+    for n in 2..MOST_DEVICES {
+        log.ok(&pc(1), change(add(CY, &many(n + 1000))), 1);
+    }
+    log.ok(&pc(99), change(add(ADA, &many(3000))), 1);
+    log.ok(&pc(1), change(role(BO, Role::Owner)), 0);
+    let ops = vec![remove(&many(1002)), add(CY, &many(2000))];
+    assert_eq!(
+        log.send(&pc(1), TeamOp::Propose { ops }, 0),
+        refused("full")
+    );
+}
+
+/// Each proposal fits alone. Approved together, the second adds to a full team before it removes.
+#[test]
+fn an_approval_is_refused_where_one_of_its_adds_finds_the_team_full() {
+    let mut log = TeamLog::new();
+    log.join(BO, &pc(2));
+    for n in 3..MOST_DEVICES {
+        log.ok(&pc(1), change(add(CY, &many(n + 1000))), 1);
+    }
+    log.ok(&pc(1), change(role(BO, Role::Owner)), 0);
+    let mut propose = |ops| log.ok(&pc(1), TeamOp::Propose { ops }, 0);
+    let one = propose(vec![add(CY, &many(2000))]);
+    let other = propose(vec![add(CY, &many(2001)), remove(&many(1003))]);
+    let both = TeamOp::Approve {
+        proposals: vec![one, other],
+    };
+    assert_eq!(log.send(&pc(2), both, 2), refused("full"));
+    let proposals = vec![other];
+    log.ok(&pc(2), TeamOp::Approve { proposals }, 1);
 }
 
 /// Between being added and being confirmed a computer could be anyone's: it writes nothing.

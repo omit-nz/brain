@@ -22,7 +22,8 @@ static POOL: LazyLock<Pool> = LazyLock::new(Pool::new);
 static STARTS: LazyLock<[Start; 3]> =
     LazyLock::new(|| [Start::asking(), Start::two_owners(), Start::waiting()]);
 
-/// A team of one owner with all the computers an owner can add.
+/// A team of one owner with all the computers an owner can add, a member's one of the pool's among
+/// them, which can be removed. Another has been removed and its place filled.
 static FULL: LazyLock<Start> = LazyLock::new(Start::full);
 
 #[derive(Debug, Arbitrary)]
@@ -63,7 +64,7 @@ fn proposable(change: &Change, listed: &[Id]) -> Proposable {
         Change::Add(person, n, one) => Proposable::AddDevice {
             person: [person % 4; 16],
             name: String::new(),
-            device: POOL.device_with(n, one),
+            device: POOL.with_one(POOL.device(n), one),
         },
         Change::Remove(n) => Proposable::RemoveDevice {
             device: POOL.device(pick(n, listed)).id,
@@ -73,7 +74,7 @@ fn proposable(change: &Change, listed: &[Id]) -> Proposable {
             role: if owner { Role::Owner } else { Role::Member },
         },
         Change::Kit(n, one) => Proposable::ReplaceRecovery {
-            device: POOL.device_with(n, one),
+            device: POOL.with_one(POOL.device(n), one),
         },
     }
 }
@@ -97,6 +98,10 @@ struct Start {
     adders: HashMap<Id, Id>,
     /// The hashes a step can name.
     asked: Vec<[u8; 32]>,
+    /// Every computer and kit that was listed and is not now, by this target's own count.
+    gone: Vec<Device>,
+    /// The key and the last entry of every removed computer, by the same count.
+    removed: Vec<([u8; 32], u64)>,
 }
 
 impl Start {
@@ -115,12 +120,17 @@ impl Start {
             next: 2,
             adders: HashMap::new(),
             asked: Vec::new(),
+            gone: Vec::new(),
+            removed: Vec::new(),
         }
     }
 
     /// Writes `op` by the pool's computer `n`, which the team takes.
     fn write(&mut self, n: u8, op: TeamOp) -> [u8; 32] {
         let (at, part) = (position(self.next, 1), clear(wraps(&self.team, &op), None));
+        if let TeamOp::Change(Proposable::AddDevice { device, .. }) = &op {
+            self.adders.insert(device.id, POOL.device(n).id);
+        }
         let signed = POOL.sign(n, Op::Team(op), &at, &part);
         let (hash, author) = ([self.next as u8; 32], POOL.device(n).access);
         self.team.apply(&signed, &at, &part, hash, author).unwrap();
@@ -182,15 +192,23 @@ impl Start {
     }
 
     fn full() -> Start {
-        let mut start = Start::new();
-        for tag in 0..199 {
-            let op = Proposable::AddDevice {
+        let mut start = Start::one_owner();
+        let add = |tag| {
+            TeamOp::Change(Proposable::AddDevice {
                 person: [2; 16],
                 name: String::new(),
                 device: POOL.filler(tag),
-            };
-            start.write(0, TeamOp::Change(op));
+            })
+        };
+        for tag in 0..198 {
+            start.write(0, add(tag));
         }
+        let left = POOL.filler(0);
+        let remove = Proposable::RemoveDevice { device: left.id };
+        start.removed.push((left.access, start.next));
+        start.write(0, TeamOp::Change(remove));
+        start.gone.push(left);
+        start.write(0, add(198));
         start
     }
 }
@@ -243,6 +261,11 @@ fn wraps(team: &Team, op: &TeamOp) -> usize {
     }
 }
 
+/// Whether two records share an id or a key.
+fn shares(a: &Device, b: &Device) -> bool {
+    a.id == b.id || a.identity == b.identity || a.wrap == b.wrap || a.access == b.access
+}
+
 /// Who is in the team as this target writes it down itself, from the rules of `DESIGN.md`.
 #[derive(Clone)]
 struct Roster {
@@ -289,11 +312,6 @@ impl Roster {
         self.people.iter().filter(owns).map(|p| p.id).collect()
     }
 
-    fn with_role(&self) -> Vec<Id> {
-        let held = self.people.iter().filter(|p| p.role == Role::Owner);
-        held.map(|p| p.id).collect()
-    }
-
     /// Whether a change is about `person`.
     fn about(&self, change: &Proposable, person: Id) -> bool {
         match change {
@@ -307,14 +325,37 @@ impl Roster {
         }
     }
 
-    /// Makes one change. `confirmed` is how an added computer is born.
-    fn make(&mut self, change: &Proposable, confirmed: bool) {
+    /// Whether an id or a key of `new`'s is listed, or was and is not now: `gone` before this
+    /// roster was read, and the rest since.
+    fn listed(&self, new: &Device, gone: &[Device]) -> bool {
+        let now = self.computers.iter().map(|c| &c.device);
+        let left = gone.iter().chain(&self.removed).chain(&self.replaced);
+        now.chain([&self.kit])
+            .chain(left)
+            .any(|old| shares(old, new))
+    }
+
+    /// Makes one change, or says why it cannot be made. `kits_own` is whether the recovery kit
+    /// writes it itself.
+    fn make(
+        &mut self,
+        change: &Proposable,
+        kits_own: bool,
+        gone: &[Device],
+    ) -> Result<(), &'static str> {
         match change {
             Proposable::AddDevice {
                 person,
                 name,
                 device,
             } => {
+                // 200 computers, and 8 more that only what the recovery kit writes itself adds.
+                if self.computers.len() >= if kits_own { 208 } else { 200 } {
+                    return Err("full");
+                }
+                if self.listed(device, gone) {
+                    return Err("listed");
+                }
                 if !self.people.iter().any(|p| p.id == *person) {
                     self.people.push(Person {
                         id: *person,
@@ -325,24 +366,32 @@ impl Roster {
                 self.computers.push(Computer {
                     person: *person,
                     device: device.clone(),
-                    confirmed,
+                    // What the kit adds is born confirmed.
+                    confirmed: kits_own,
                 });
             }
             Proposable::RemoveDevice { device } => {
-                let gone = self.computers.iter().filter(|c| c.device.id == *device);
-                self.removed.extend(gone.map(|c| c.device.clone()));
-                self.computers.retain(|c| c.device.id != *device);
+                // The kit is not among the computers, so it is not removed either.
+                let at = self.computers.iter().position(|c| c.device.id == *device);
+                let left = self.computers.remove(at.ok_or("no such computer")?);
+                self.removed.push(left.device);
             }
             Proposable::SetRole { person, role } => {
-                for p in self.people.iter_mut().filter(|p| p.id == *person) {
-                    p.role = *role;
-                }
+                let found = self.people.iter_mut().find(|p| p.id == *person);
+                found.ok_or("no such person")?.role = *role;
             }
             Proposable::ReplaceRecovery { device } => {
+                if self.listed(device, gone) {
+                    return Err("listed");
+                }
                 let old = std::mem::replace(&mut self.kit, device.clone());
                 self.replaced.push(old);
             }
         }
+        if self.owners().is_empty() {
+            return Err("no owner left");
+        }
+        Ok(())
     }
 }
 
@@ -364,13 +413,15 @@ fn named<'a>(before: &'a State, hashes: &[[u8; 32]]) -> Vec<&'a Proposal> {
 }
 
 /// Holds a taken entry to who may write it and what it may do, and gives the roster it leaves.
-/// `adders` is who asked for each computer.
+/// `adders` is who asked for each computer, and `gone` every computer and kit that was listed and
+/// was not before the entry.
 fn judge(
     before: &State,
     op: &TeamOp,
     by: Id,
     author: [u8; 32],
     adders: &mut HashMap<Id, Id>,
+    gone: &[Device],
 ) -> Roster {
     let mut roster = Roster::of(before);
     let by_kit = by == before.kit.id;
@@ -401,17 +452,22 @@ fn judge(
     match op {
         TeamOp::Genesis { .. } => panic!("a second genesis"),
         TeamOp::Change(change) => {
-            // With two owners, none alone adds a computer, replaces the kit, changes who has the
-            // role or removes another owner's computer. An adder takes back its unconfirmed one.
+            let mut after = roster.clone();
+            let made = after.make(change, by_kit, gone);
+            made.expect("taken, yet it cannot be made");
+            // With two owners, none alone adds a computer, replaces the kit, sets a role, but to
+            // leave a member one, or removes another owner's computer. An adder takes back its
+            // unconfirmed one.
             if let Some(signer) = &signer
                 && roster.owners().len() >= 2
             {
-                let mut after = roster.clone();
-                after.make(change, false);
                 let added = after.computers.len() > roster.computers.len();
                 assert!(!added, "a computer added alone");
                 assert_eq!(after.kit, roster.kit, "a new kit alone");
-                assert_eq!(after.with_role(), roster.with_role(), "a role alone");
+                if let Proposable::SetRole { person, role } = change {
+                    let stays = *role == Role::Member && !roster.has_role(*person);
+                    assert!(stays, "a role alone");
+                }
                 for gone in &roster.computers {
                     let id = gone.device.id;
                     let taken_back = !gone.confirmed && adders.get(&id) == Some(&by);
@@ -426,8 +482,7 @@ fn judge(
             if let Proposable::AddDevice { device, .. } = change {
                 adders.insert(device.id, by);
             }
-            // What the kit adds is born confirmed.
-            roster.make(change, by_kit);
+            roster = after;
         }
         TeamOp::Approve { proposals } => {
             // Each is judged when its turn comes, as if it had an entry of its own.
@@ -455,7 +510,8 @@ fn judge(
                     if let Proposable::AddDevice { device, .. } = op {
                         adders.insert(device.id, proposal.by);
                     }
-                    roster.make(op, false);
+                    let made = roster.make(op, false, gone);
+                    made.expect("approved, yet it cannot be made");
                 }
             }
         }
@@ -489,14 +545,12 @@ libfuzzer_sys::fuzz_target!(|input: (u8, Steps<Step>)| {
         next,
         mut adders,
         mut asked,
+        mut gone,
+        mut removed,
     } = match from {
         252.. => FULL.clone(),
         _ => STARTS[usize::from(from) % 3].clone(),
     };
-    // Every computer and kit that was listed and is not now, by this target's own count.
-    let mut gone: Vec<Device> = Vec::new();
-    // The key and the last entry of every removed computer, by the same count.
-    let mut removed: Vec<([u8; 32], u64)> = Vec::new();
     for (seq, step) in (next..).zip(steps.0) {
         let before = state(&team);
         let computers: Vec<Id> = before.computers.iter().map(|c| c.device.id).collect();
@@ -540,12 +594,13 @@ libfuzzer_sys::fuzz_target!(|input: (u8, Steps<Step>)| {
             _ => before.epoch,
         };
         let odd = step.odd >= 224;
+        // One wrap for each new recipient, and a back link from the epoch before on a new epoch
+        // alone.
+        let from = matches!(op, TeamOp::NewEpoch { .. }).then_some(before.epoch);
+        let due = clear(wraps(&team, &op), from);
         let part = match step.clear.filter(|_| odd) {
             Some((wraps, from)) => clear(usize::from(wraps % 16), from),
-            None => {
-                let from = matches!(op, TeamOp::NewEpoch { .. }).then_some(before.epoch);
-                clear(wraps(&team, &op), from)
-            }
+            None => due.clone(),
         };
         let at = position(seq, epoch);
         let n = pick(step.by, &listed);
@@ -570,7 +625,8 @@ libfuzzer_sys::fuzz_target!(|input: (u8, Steps<Step>)| {
             continue;
         }
         let after = state(&team);
-        let expected = judge(&before, &op, by, author, &mut adders);
+        let expected = judge(&before, &op, by, author, &mut adders, &gone);
+        assert_eq!(part, due, "the clear part");
         assert_eq!(after.people, expected.people);
         assert_eq!(after.computers, expected.computers);
         assert_eq!(after.kit, expected.kit);
@@ -600,7 +656,12 @@ libfuzzer_sys::fuzz_target!(|input: (u8, Steps<Step>)| {
             _ => {}
         }
         for proposal in &after.pending {
-            assert!(before.pending.contains(proposal) || proposal.hash == hash);
+            // Only a proposal adds one, its own.
+            let proposing = matches!(op, TeamOp::Propose { .. });
+            assert!(
+                proposing || before.pending.contains(proposal),
+                "pending, unasked"
+            );
             let proposer = expected
                 .computer(proposal.by)
                 .expect("its proposer is gone");
@@ -608,6 +669,12 @@ libfuzzer_sys::fuzz_target!(|input: (u8, Steps<Step>)| {
             assert!(owners, "its proposer lost the role");
             let of_one = after.pending.iter().filter(|p| p.by == proposal.by);
             assert!(of_one.count() <= 8);
+            // Its changes can be made in order, asked just now or before.
+            let mut trial = expected.clone();
+            for change in &proposal.ops {
+                let made = trial.make(change, false, &gone);
+                made.expect("pending, yet it cannot be made");
+            }
         }
 
         // Only a new epoch moves the epoch, up and leaving room for later ones.
@@ -629,22 +696,11 @@ libfuzzer_sys::fuzz_target!(|input: (u8, Steps<Step>)| {
         assert_eq!(after.left_in_epoch, held);
         gone.extend(left);
 
-        // 200 computers, and 8 more that only what the recovery kit writes itself adds.
-        let kits_own = by == before.kit.id && matches!(op, TeamOp::Change(_));
-        if after.computers.len() > before.computers.len() && !kits_own {
-            assert!(after.computers.len() <= 200, "a place past the 200");
-        }
-        assert!(after.computers.len() <= 208);
-
         // No id or key is listed twice, or again after it was removed or replaced.
         let now = devices(&after);
         for (at, new) in now.iter().enumerate() {
-            assert!(now[..at].iter().chain(&gone).all(|old| {
-                new.id != old.id
-                    && new.identity != old.identity
-                    && new.wrap != old.wrap
-                    && new.access != old.access
-            }));
+            let mut others = now[..at].iter().chain(&gone);
+            assert!(!others.any(|old| shares(old, new)));
         }
 
         // The relay's list: Admin to a confirmed owner computer and Read to every other one, the
