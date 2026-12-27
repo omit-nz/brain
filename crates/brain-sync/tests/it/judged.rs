@@ -423,3 +423,73 @@ fn a_stop_ends_the_judging() {
 
     assert_eq!(asked.load(Ordering::SeqCst), 1);
 }
+
+static SAID_OFF: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// A computer with three notes sent, then one edited, one moved and one deleted, and `run_at`
+/// its `sync.db`, run while the edit is uploaded.
+fn off_during_the_upload(run_at: impl FnOnce(PathBuf) + Send + 'static) -> (Arc<Relay>, Home) {
+    let (relay, mut first, _) = world();
+    for name in ["a.md", "b.md", "c.md"] {
+        first.write(name, name);
+    }
+    first.run().unwrap();
+    first.write("a.md", "edited\n");
+    fs::rename(first.folder.join("b.md"), first.folder.join("d.md")).unwrap();
+    fs::remove_file(first.folder.join("c.md")).unwrap();
+    first.pass.say = |said| SAID_OFF.lock().unwrap().push(said.into());
+    let db = first.pass.db.clone();
+    *relay.at_upload.lock().unwrap() = Some(Box::new(move || run_at(db)));
+    (relay, first)
+}
+
+/// Neither the edit, nor the move, nor the delete, and there is nothing to say of it.
+fn none_of_it_goes(run_at: impl FnOnce(PathBuf) + Send + 'static) {
+    let (relay, first) = off_during_the_upload(run_at);
+    let before = relay.entries();
+
+    assert_eq!(first.run(), Err(Unsent));
+
+    assert!(
+        relay.at_upload.lock().unwrap().is_none(),
+        "nothing uploaded"
+    );
+    assert_eq!(relay.entries(), before);
+    assert_eq!(*SAID_OFF.lock().unwrap(), Vec::<String>::new());
+}
+
+#[test]
+fn sync_turned_off_by_another_process_during_an_upload_commits_nothing() {
+    none_of_it_goes(|db| State::open(&db).unwrap().set_off(true).unwrap());
+}
+
+/// As after `leave`. Windows lets nobody remove the `sync.db` a pass holds open.
+#[cfg(unix)]
+#[test]
+fn a_sync_db_gone_during_an_upload_commits_nothing() {
+    none_of_it_goes(|db| fs::remove_file(db).unwrap());
+}
+
+/// Whether sync is on cannot be asked of a `sync.db` a newer brain has migrated.
+#[test]
+fn a_sync_db_that_cannot_be_asked_during_an_upload_commits_nothing() {
+    none_of_it_goes(|db| {
+        let conn = rusqlite::Connection::open(db).unwrap();
+        conn.execute(
+            "INSERT INTO schema_migrations(namespace, id, applied_at) VALUES ('sync', '9999_later', '')",
+            [],
+        )
+        .unwrap();
+    });
+}
+
+/// What the run above does with sync left on, so that it is the `off` that holds it all back.
+#[test]
+fn a_move_a_delete_and_an_edit_go_in_one_entry_after_an_upload() {
+    let (relay, first) = off_during_the_upload(|_| {});
+    let before = relay.entries();
+
+    first.run().unwrap();
+
+    assert_eq!(relay.entries(), before + 1);
+}

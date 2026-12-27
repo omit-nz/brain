@@ -54,15 +54,27 @@ pub struct SyncPass<T> {
     pub say: fn(&str),
 }
 
-/// Sends nothing once the threads are told to end.
+/// Sends nothing once the threads are told to end, or once sync is off or left on this computer.
 struct Until<'a, T> {
     transport: &'a T,
     stop: &'a AtomicBool,
+    db: &'a Path,
+}
+
+impl<T> Until<'_, T> {
+    /// Whether the pass is to end, which is no failure to tell of: told to, or sync is off or its
+    /// `sync.db` gone, by whichever process. What cannot be asked ends it too, and the next pass
+    /// says why where it cannot open `sync.db`.
+    fn ends(&self) -> bool {
+        let off = State::open_for_mark(self.db).and_then(|state| state.is_off());
+        self.stop.load(Ordering::SeqCst) || !matches!(off, Ok(false))
+    }
 }
 
 impl<T: Transport> Transport for Until<'_, T> {
     fn send(&self, req: Request) -> Result<Response, Offline> {
-        if self.stop.load(Ordering::SeqCst) {
+        // Asked of every request, so of a commit too.
+        if self.ends() {
             return Err(Offline);
         }
         self.transport.send(req)
@@ -76,6 +88,7 @@ impl<T: Transport> SyncPass<T> {
         let relay = Until {
             transport: &self.transport,
             stop,
+            db: &self.db,
         };
         match self.pass(work, &relay) {
             Ok(true) => Ok(()),
@@ -138,7 +151,7 @@ impl<T: Transport> SyncPass<T> {
     /// Says what failed, unless it failed because the threads are ending.
     fn told(&self, relay: &Until<'_, T>, folder: Option<&Path>, done: Result<()>) -> bool {
         let Err(e) = done else { return true };
-        if relay.stop.load(Ordering::SeqCst) {
+        if relay.ends() {
             return false;
         }
         let what = folder.map_or_else(|| "the team".into(), |f| f.display().to_string());
