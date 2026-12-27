@@ -11,7 +11,9 @@ use std::time::{Duration, Instant};
 use serde_json::json;
 
 use super::Home;
-use super::calls::{db, one_note, written};
+#[cfg(unix)]
+use super::calls::db;
+use super::calls::{one_note, written};
 use super::mcp::installed_brain;
 use super::mcp::{Mcp, indexed};
 #[cfg(unix)]
