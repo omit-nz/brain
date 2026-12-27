@@ -126,6 +126,10 @@ pub const MIGRATIONS: &db::Migrations = &db::Migrations {
             "0007_batches",
             include_str!("../migrations/store/0007_batches.sql"),
         ),
+        (
+            "0008_filters",
+            include_str!("../migrations/store/0008_filters.sql"),
+        ),
     ],
 };
 
@@ -201,6 +205,8 @@ pub struct Lost {
 /// A gone record whose path is still kept.
 pub(crate) struct Gone {
     pub lost: Lost,
+    /// What the filters matched in it, as the record keeps them.
+    pub filters: Option<String>,
     /// Whether the traces of it were purged.
     pub purged: bool,
 }
@@ -218,7 +224,8 @@ pub(crate) fn gone_sql(notes: &str) -> String {
                 n.review IS NOT NULL, n.owner IS NOT NULL,
                 EXISTS (SELECT 1 FROM supersessions s
                         WHERE s.from_note = n.id AND s.state = 'accepted'
-                          AND s.kind IN ('corrects', 'supersedes'))
+                          AND s.kind IN ('corrects', 'supersedes')),
+                n.filters
          FROM {notes} n NOT INDEXED
          WHERE n.here = 0 AND n.path_hashed = 0 AND n.gone_at IS NOT NULL
          ORDER BY n.path"
@@ -246,11 +253,13 @@ pub(crate) fn gone(conn: &Connection, notes: &str) -> anyhow::Result<Vec<Gone>> 
                 .filter(|(t, _)| **t)
                 .map(|(_, w)| w)
                 .collect(),
+            r.get(8)?,
         ))
     })?;
     rows.map(|row| {
-        let (id, path, gone_at, purged, what) = row?;
+        let (id, path, gone_at, purged, what, filters) = row?;
         Ok(Gone {
+            filters,
             lost: Lost {
                 id,
                 path,

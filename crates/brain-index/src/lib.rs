@@ -40,6 +40,7 @@ use std::time::Duration;
 use brain_note::Kind;
 use rusqlite::{Connection, OptionalExtension};
 
+pub use caller_view::file_held;
 pub use embed::{Embedded, HashEmbedder, TokenCount};
 pub use recent::{Named, overtakers};
 pub use reindex::Reindexed;
@@ -70,7 +71,7 @@ impl std::error::Error for OtherVault {}
 
 pub struct Index {
     conn: Connection,
-    /// What `visible_notes` hides: nothing until a door calls `as_caller`.
+    /// What `visible_notes` hides: nothing until a door calls `as_model` or `as_caller`.
     hidden: caller_view::Shared,
     /// Whether floors count at all: `brain_note::floor::floors_enabled` at open. Off, every path is
     /// the open floor and nothing is recorded.
@@ -223,8 +224,13 @@ impl Index {
                 |r| r.get(0),
             )
             .optional()?;
+        let answers = || {
+            let mut hidden = self.hidden.write().unwrap_or_else(|e| e.into_inner());
+            hidden.asked = Some(vault.clone());
+            Ok(())
+        };
         let Some(held) = held.filter(|held| Some(held) != this.as_ref()) else {
-            return Ok(());
+            return answers();
         };
         // A folder that moved, and that no pass has rebound yet, is still the vault. Only a mark
         // can say so, and with one no notes are read to find out.
@@ -232,7 +238,7 @@ impl Index {
             && vaults::look(&self.conn, "store", &vault)?
                 == vaults::Recognised::Rebind(held.clone())
         {
-            return Ok(());
+            return answers();
         }
         let path: String = self
             .conn
@@ -361,7 +367,7 @@ impl Index {
     pub fn lost_told(&self, now: jiff::Timestamp) -> anyhow::Result<Vec<store::Lost>> {
         Ok(store::gone(&self.conn, "store.notes")?
             .into_iter()
-            .filter(|g| g.named(now))
+            .filter(|g| g.named(now) && !self.gone_filtered(g.filters.as_deref()))
             .map(|g| g.lost)
             .collect())
     }
@@ -658,7 +664,7 @@ mod tests {
     }
 
     #[test]
-    fn with_floors_off_no_reader_runs_a_callback_per_row() {
+    fn with_floors_off_no_reader_runs_the_floors_callbacks() {
         let dir = tempfile::tempdir().unwrap();
         let (vault, data) = (dir.path().join("vault"), dir.path().join("data"));
         create_dir_private(&vault).unwrap();

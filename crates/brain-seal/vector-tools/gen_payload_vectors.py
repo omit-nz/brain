@@ -115,7 +115,7 @@ def put(file, base, blob, path):
     return u8(0) + rep(file, 16) + option(None if base is None else u64(base)) + rep(blob, 32) + string(path)
 
 
-# Change: actor (0 Agent, 1 Unrecorded) | act; Act 0 Put, 1 Move, 2 Delete, 3 Canary.
+# Change: actor (0 Agent, 1 Unrecorded) | act; Act 0 Put, 1 Move, 2 Delete, 3 Probe.
 CHANGES_BYTES = DEVICE + u64(123456) + lst([
     u8(0) + put(0xF1, 3, 0xB1, "a/b.md"),
     u8(1) + u8(1) + rep(0xF2, 16) + u64(4) + string("c.md"),
