@@ -7,9 +7,9 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader, PipeReader, Read};
 use std::path::Path;
-use std::process::Stdio;
+use std::process::{Command, Stdio};
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use super::Home;
@@ -38,6 +38,12 @@ const TURNS: usize = 1_000;
 /// The notes `watch` saves while the daemon runs.
 const SAVED: [&str; 2] = ["saved-first.md", "saved-after-the-session.md"];
 const EMBEDDER: (&str, &str) = ("BRAIN_TEST_EMBEDDER", "1");
+/// Two hours in milliseconds, for a job kept out: past the 20 minutes nextest gives the full size.
+const NEVER: &str = "7200000";
+/// What a call is said to be in.
+const NOTES: &str = "the notes";
+const SESSIONS: &str = "the session folders";
+const OWN: &str = "brain's own folder";
 
 #[derive(Debug)]
 struct Size {
@@ -68,13 +74,28 @@ struct Turn {
     held: bool,
     /// The names of the notes read that `watch` saved.
     saved: Vec<String>,
-    /// The calls by name and place, with one path for each.
-    calls: BTreeMap<String, (usize, String)>,
+    /// The calls by name and place.
+    calls: BTreeMap<String, Calls>,
 }
 
-/// A page of one of brain's databases, or of the day's copy of one.
-fn is_database(path: &str) -> bool {
-    path.contains(".db") || path.contains("-copies/")
+#[derive(Default)]
+struct Calls {
+    made: usize,
+    database: bool,
+    /// The path of the first.
+    path: String,
+}
+
+/// A page of one of brain's databases, or of the day's copy of one. `path` is the part below the
+/// folder `name`: a note, a session or a folder above them all can be called anything.
+fn is_database(name: &str, path: &str) -> bool {
+    name == OWN && (path.contains(".db") || path.contains("-copies/"))
+}
+
+/// Whether the call was refused, as `strace` writes what it gave back.
+fn failed(line: &str) -> bool {
+    line.rsplit_once(" = ")
+        .is_some_and(|(_, gave)| gave.starts_with("-1 "))
 }
 
 impl Turn {
@@ -134,7 +155,9 @@ impl Turn {
             return;
         };
         let path = line[at..].split(['"', '>']).next().unwrap();
-        if is_database(path) {
+        let below = &path[root.len()..];
+        let database = is_database(name, below);
+        if database {
             self.pages += 1;
             self.trying += 1;
             self.refused |= line.contains(" = -1 EAGAIN ");
@@ -142,12 +165,13 @@ impl Turn {
             self.files += 1;
             (self.trying, self.refused) = (0, false);
         }
-        if call == "openat" && SAVED.iter().any(|name| path.ends_with(name)) {
-            self.saved
-                .extend(path.rsplit('/').next().map(str::to_string));
+        if call == "openat" && *name == NOTES && !failed(line) {
+            let file = below.trim_start_matches('/');
+            let saved = SAVED.iter().filter(|name| **name == file);
+            self.saved.extend(saved.map(|name| name.to_string()));
         }
         let mut place = String::new();
-        for c in path[root.len()..].chars() {
+        for c in below.chars() {
             match c.is_ascii_digit() {
                 true if place.ends_with('#') => {}
                 true => place.push('#'),
@@ -155,18 +179,22 @@ impl Turn {
             }
         }
         let kind = format!("{call} in {name}, at {place:?}");
-        let seen = self.calls.entry(kind).or_insert((0, path.to_string()));
-        seen.0 += 1;
+        let seen = self.calls.entry(kind).or_insert_with(|| Calls {
+            database,
+            path: path.to_string(),
+            ..Calls::default()
+        });
+        seen.made += 1;
     }
 
     /// What this turn did most.
     fn most(&self) -> String {
-        let counted = |kind: &str| self.passes == 0 || !is_database(kind);
-        let mut calls: Vec<_> = self.calls.iter().filter(|(k, _)| counted(k)).collect();
-        calls.sort_by_key(|(_, (n, _))| std::cmp::Reverse(*n));
+        let counted = |calls: &Calls| self.passes == 0 || !calls.database;
+        let mut calls: Vec<_> = self.calls.iter().filter(|(_, c)| counted(c)).collect();
+        calls.sort_by_key(|(_, c)| std::cmp::Reverse(c.made));
         let lines = calls.iter().take(8);
         lines
-            .map(|(kind, (n, path))| format!("  {n} x {kind}, one of them {path}\n"))
+            .map(|(kind, c)| format!("  {} x {kind}, one of them {}\n", c.made, c.path))
             .collect()
     }
 }
@@ -186,24 +214,84 @@ fn turns(trace: impl Read, vault: &str, places: &[(String, &str)], seen: &Sender
     // `serve` looks for the folder once before its loop too, and opens the index after that. Its
     // first turn follows no wait.
     let (mut started, mut waited) = (false, true);
-    // Whether the line before was of the config, and whether it was the look for the folder.
+    // Whether the last file call was of the config, and whether it was the look for the folder. A
+    // line that is no file call, such as a lock another thread held, says nothing of either. The
+    // wait for an event does: `serve` waits between its turns and never inside this.
     let (mut config, mut looked) = (false, false);
     // As `is_folder` looks, and `Vault::open` does not.
     let look = format!("\"{vault}\", AT_STATX_SYNC_AS_STAT|AT_SYMLINK_NOFOLLOW");
     for line in BufReader::new(trace).split(b'\n').map_while(Result::ok) {
         let line = String::from_utf8_lossy(&line);
-        waited |= line.starts_with("futex(") && line.contains("tv_sec");
+        if line.starts_with("futex(") && line.contains("tv_sec") {
+            (waited, config, looked) = (true, false, false);
+        }
         started |= line.contains("/data/index-");
         let looks = started && config && line.starts_with("statx(") && line.contains(&look);
-        config = line.contains("/config/");
+        // `strace -y` writes the path of every file a call names or uses.
+        let file = line.contains("</") || line.contains("\"/");
+        if file {
+            config = line.contains("/config/");
+        }
         if (looks && waited) || (looked && line.contains("/data/requests/share.json\"")) {
             (waited, looked) = (false, false);
             let _ = seen.send(Seen::Turn(std::mem::take(&mut now)));
         } else {
-            looked = looks;
+            if file {
+                looked = looks;
+            }
             now.take(&line, places);
         }
     }
+}
+
+/// The three folders of `h`, by their real paths: `strace` writes those for an open file, and a
+/// temporary folder can be behind a link.
+fn places(h: &Home) -> [(String, &'static str); 3] {
+    [
+        (h.vault.path(), NOTES),
+        (h.user.path(), SESSIONS),
+        (h.home.path(), OWN),
+    ]
+    .map(|(path, name)| {
+        let real = path.canonicalize().unwrap();
+        (real.into_os_string().into_string().unwrap(), name)
+    })
+}
+
+/// `program` under `strace`, and what `strace` writes. That comes by a pipe of its own, given as
+/// standard input since that needs no number passed on; nothing `program` prints can be in it.
+fn traced(program: &Path, user: &Path) -> (Command, PipeReader) {
+    let (trace, to) = std::io::pipe().unwrap();
+    let mut c = crate::confined(Path::new("strace"), user);
+    // Not `-f`, so the first thread alone. `-D` keeps the daemon the child that is killed.
+    c.args(["-D", "-y", "-s", "16", "-e", "signal=none"])
+        .args(["-e", "trace=%file,%desc,futex,clock_nanosleep"])
+        .args(["-o", "/dev/stdin"])
+        .arg(program)
+        .stdin(to)
+        .stdout(Stdio::null());
+    (c, trace)
+}
+
+/// The daemon as the check runs it, in the real folders `places` names.
+fn daemon(places: &[(String, &str); 3]) -> (Command, PipeReader) {
+    let [_, (user, _), (home, _)] = places;
+    let (mut c, trace) = traced(&crate::built(), Path::new(user));
+    c.arg("daemon")
+        .env("BRAIN_HOME", home)
+        .envs([EMBEDDER])
+        // Every job comes round while the check looks, but the pass, which a save asks for.
+        .env("BRAIN_TEST_BACKSTOP_MS", NEVER)
+        .env("BRAIN_TEST_RETRIES_EVERY_MS", NEVER)
+        .env("BRAIN_TEST_SESSIONS_EVERY_MS", "1000")
+        .env("BRAIN_TEST_FOLLOW_EVERY_MS", "5000")
+        .env("BRAIN_TEST_SCHEDULED_EVERY_MS", "1000")
+        .env("BRAIN_TEST_SLIPS_EVERY_MS", "1000")
+        .env("BRAIN_TEST_BRIDGE_EVERY_MS", "1000")
+        .env("BRAIN_TEST_RECHECK_EVERY_MS", "1000")
+        .env_remove("ORT_DYLIB_PATH")
+        .env_remove("LL_MODELS_DIR");
+    (c, trace)
 }
 
 /// A daemon under `strace`, with all it has said and done.
@@ -220,42 +308,17 @@ struct Watched {
 
 impl Watched {
     fn start(h: &Home, size: Size) -> Watched {
-        let places = [
-            (h.vault.path(), "the notes"),
-            (h.user.path(), "the session folders"),
-            (h.home.path(), "brain's own folder"),
-        ]
-        .map(|(path, name)| (path.to_str().unwrap().to_string(), name));
-        let mut child = crate::confined(Path::new("strace"), h.user.path())
-            // Not `-f`, so the first thread alone. `-D` keeps the daemon the child that is killed.
-            .args(["-D", "-y", "-s", "16", "-e", "signal=none"])
-            .args([
-                "-e",
-                "trace=%file,%desc,futex,clock_nanosleep",
-                "-o",
-                "/dev/stdout",
-            ])
-            .arg(crate::built())
-            .arg("daemon")
-            .env("BRAIN_HOME", h.home.path())
-            .envs([EMBEDDER])
-            // Every job comes round while the check looks, but the pass, which a save asks for.
-            .env("BRAIN_TEST_BACKSTOP_MS", "600000")
-            .env("BRAIN_TEST_SESSIONS_EVERY_MS", "1000")
-            .env("BRAIN_TEST_FOLLOW_EVERY_MS", "5000")
-            .env("BRAIN_TEST_SCHEDULED_EVERY_MS", "1000")
-            .env("BRAIN_TEST_SLIPS_EVERY_MS", "1000")
-            .env("BRAIN_TEST_BRIDGE_EVERY_MS", "1000")
-            .env("BRAIN_TEST_RECHECK_EVERY_MS", "1000")
-            .env_remove("ORT_DYLIB_PATH")
-            .env_remove("LL_MODELS_DIR")
-            .stdout(Stdio::piped())
+        let places = places(h);
+        let (mut command, trace) = daemon(&places);
+        let mut child = command
             .stderr(Stdio::piped())
             .spawn()
             .expect("this check needs strace: apt-get install strace");
+        // It holds this side's copy of the pipe, which has to close for the trace to end.
+        drop(command);
         let vault = places[0].0.clone();
         let (send, seen) = channel();
-        let (trace, stderr) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
+        let stderr = child.stderr.take().unwrap();
         let said = send.clone();
         std::thread::spawn(move || turns(trace, &vault, &places, &send));
         std::thread::spawn(move || {
@@ -277,8 +340,9 @@ impl Watched {
         }
     }
 
-    /// Takes what is seen until `done`. A turn over its bound with a pass or a look in it is kept
-    /// for `end`, since a turn with neither names the job better, and one of those fails here.
+    /// Takes what is seen until `done`. A turn over its bound with neither a pass nor a look in it
+    /// fails here. One with either is kept, since a turn with neither names the job better, and
+    /// said however the check ends: it is printed at once too, for a check stopped from outside.
     fn until(&mut self, what: &str, done: impl Fn(&Watched) -> bool) {
         let from = self.turns.len();
         while !done(self) {
@@ -290,34 +354,41 @@ impl Watched {
                         if turn.passes + turn.follows == 0 {
                             self.fail(&turn);
                         }
-                        self.over.get_or_insert(self.turns.len());
+                        if self.over.is_none() {
+                            self.over = Some(self.turns.len());
+                            eprintln!("kept, to fail with at the end: {}", self.report(&turn));
+                        }
                     }
                     self.turns.push(turn);
                 }
-                Err(_) => panic!("the daemon ended before {what}:\n{}", self.said),
+                Err(_) => {
+                    self.end();
+                    panic!("the daemon ended before {what}:\n{}", self.said);
+                }
             }
-            assert!(
-                self.turns.len() < from + TURNS,
-                "no {what} in {TURNS} turns:\n{}",
-                self.said
-            );
+            if self.turns.len() >= from + TURNS {
+                self.end();
+                panic!("no {what} in {TURNS} turns:\n{}", self.said);
+            }
         }
     }
 
-    /// Fails for a turn kept, unless one of the next few turns is over with no pass or look in it.
-    fn end(&mut self) {
+    /// Fails for a turn kept, with no wait for another.
+    fn end(&self) {
         if let Some(over) = self.over {
-            let more = self.turns.len() + 20;
-            self.until("more turns", |w| w.turns.len() >= more);
             self.fail(&self.turns[over]);
         }
     }
 
     fn fail(&self, turn: &Turn) -> ! {
+        panic!("{}", self.report(turn))
+    }
+
+    fn report(&self, turn: &Turn) -> String {
         let pages = turn
             .pages_allowed()
             .map_or("any number".to_string(), |most| most.to_string());
-        panic!(
+        format!(
             "one turn of the daemon's loop made {} calls on files where {} are allowed, and {} on \
              brain's databases where {pages} are allowed, with {} passes and {} looks at the \
              followed memory in it. Every save waits for that turn: move the job off the loop, as \
@@ -478,6 +549,15 @@ fn no_turn_of_the_loop_grows_at_full_size() {
     });
 }
 
+/// One of each thing there is.
+const ONE: Size = Size {
+    notes: 1,
+    folders: 1,
+    sessions: 1,
+    projects: 1,
+    memories: 1,
+};
+
 /// `watch` over turns put in order by hand, the daemon's lines ahead of them as on a slow computer.
 /// `reading` is the turn that read the new session, and `after` the two after the last save's pass.
 /// A look comes between the session's line and `reading`, so a check that takes the line as proof
@@ -491,14 +571,7 @@ fn judge(reading: Turn, after: [Turn; 2]) {
         saved: vec![name.to_string()],
         ..Turn::default()
     };
-    let size = Size {
-        notes: 1,
-        folders: 1,
-        sessions: 1,
-        projects: 1,
-        memories: 1,
-    };
-    let mut d = Watched::of(None, size, seen);
+    let mut d = Watched::of(None, ONE, seen);
     turn(Turn::default());
     turn(pass("n0.md"));
     let mut after = Some(after);
@@ -571,18 +644,122 @@ fn a_turn_over_on_database_pages_alone_is_judged() {
     judge(grown, <[Turn; 2]>::default());
 }
 
+/// A turn with a pass, one call over what `ONE` allows it.
+fn grown_pass() -> Turn {
+    Turn {
+        passes: 1,
+        files: 2 * SLACK + PASS_NOTE + PASS_FOLDER + 1,
+        ..Turn::default()
+    }
+}
+
+/// `judge` holds the sender to its end, so a check that waits for more turns than it was sent to
+/// say this one hangs here.
+#[test]
+#[should_panic(expected = "one turn of the daemon's loop made 308 calls on files where 307")]
+fn a_pass_over_its_bound_is_said_with_no_turn_after_it() {
+    judge(Turn::default(), [grown_pass(), Turn::default()]);
+}
+
+/// Turns the daemon did up to a pass over its bound, `more` after it, and then no more of either
+/// pipe. The note waited for is never read.
+fn kept_and_never_past(more: usize) {
+    let (send, seen) = channel();
+    let first = [Turn::default(), grown_pass()];
+    let turns = first.into_iter().chain((0..more).map(|_| Turn::default()));
+    turns.for_each(|turn| send.send(Seen::Turn(turn)).unwrap());
+    drop(send);
+    Watched::of(None, ONE, seen).past(SAVED[0]);
+}
+
+#[test]
+#[should_panic(expected = "one turn of the daemon's loop made 308 calls on files where 307")]
+fn a_pass_over_its_bound_is_said_when_the_daemon_ends() {
+    kept_and_never_past(0);
+}
+
+#[test]
+#[should_panic(expected = "one turn of the daemon's loop made 308 calls on files where 307")]
+fn a_pass_over_its_bound_is_said_when_the_check_gives_up() {
+    kept_and_never_past(TURNS);
+}
+
+/// The daemon prints on its standard output too, and a line of that in the middle of a call's
+/// would hide the call.
+#[test]
+fn nothing_the_daemon_prints_is_in_the_trace() {
+    let user = tempfile::tempdir().unwrap();
+    let (mut c, mut trace) = traced(Path::new("echo"), user.path());
+    let mut child = c.arg("glaze").spawn().unwrap();
+    drop(c);
+    let mut seen = String::new();
+    trace.read_to_string(&mut seen).unwrap();
+    child.wait().unwrap();
+    assert!(
+        seen.contains("\nwrite(1</dev/null>, \"glaze\\n\", 6)"),
+        "{seen}"
+    );
+    assert!(
+        !seen.lines().any(|line| line.starts_with("glaze")),
+        "{seen}"
+    );
+}
+
+#[test]
+fn folders_behind_a_link_are_known_by_their_real_paths() {
+    let temp = tempfile::tempdir().unwrap();
+    let (real, link) = (temp.path().join("real"), temp.path().join("link"));
+    fs::create_dir(&real).unwrap();
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let folder = || tempfile::tempdir_in(&link).unwrap();
+    let h = Home {
+        home: folder(),
+        vault: folder(),
+        user: folder(),
+    };
+    let real = real.canonicalize().unwrap();
+    let places = places(&h);
+    for (path, name) in &places {
+        assert!(Path::new(path).starts_with(&real), "{name}: {path}");
+    }
+    // The daemon is given the same, so what it opens by name is written the same.
+    let (c, _trace) = daemon(&places);
+    for (var, (path, _)) in [("HOME", &places[1]), ("BRAIN_HOME", &places[2])] {
+        let mut envs = c.get_envs();
+        assert!(
+            envs.any(|(k, v)| k == var && v == Some(path.as_ref())),
+            "{var}"
+        );
+    }
+}
+
+/// A pass that no save asked for would read as a turn over its bound. The full size has 20 minutes
+/// in `.config/nextest.toml`.
+#[test]
+fn no_routine_pass_comes_while_the_check_can_run() {
+    let (c, _trace) = daemon(&places(&Home::new()));
+    for var in ["BRAIN_TEST_BACKSTOP_MS", "BRAIN_TEST_RETRIES_EVERY_MS"] {
+        let set = c.get_envs().find(|(k, _)| *k == var).and_then(|(_, v)| v);
+        let ms = set.map(|v| v.to_str().unwrap().parse::<u64>().unwrap());
+        assert!(ms.is_some_and(|ms| ms >= 2 * 20 * 60_000), "{var}: {ms:?}");
+    }
+}
+
 const CONFIG: &str = "close(9</b/config/config.toml>) = 0\n";
 const LOOK: &str =
     "statx(AT_FDCWD</w>, \"/v\", AT_STATX_SYNC_AS_STAT|AT_SYMLINK_NOFOLLOW, STATX_ALL, {}) = 0\n";
 const WAIT: &str = "futex(0x5, FUTEX_WAIT_BITSET_PRIVATE, 4294967295, {tv_sec=7, tv_nsec=6}, FUTEX_BITSET_MATCH_ANY) = -1 ETIMEDOUT\n";
+/// A lock another thread held, which no turn waits for with a time.
+const LOCKED: &str = "futex(0x5, FUTEX_WAIT_PRIVATE, 2, NULL) = 0\n";
+const SHARE: &str =
+    "statx(AT_FDCWD</w>, \"/b/data/requests/share.json\", AT_STATX_SYNC_AS_STAT, ) = -1 ENOENT\n";
 const STAT: &str = "statx(AT_FDCWD</w>, \"/v/n1.md\", AT_STATX_SYNC_AS_STAT, STATX_ALL, {}) = 0\n";
 
 /// The turns of a daemon that opened its index, did `lines` in its first turn and went on.
 fn turns_of(lines: &str) -> Vec<Turn> {
     let index = "openat(AT_FDCWD</w>, \"/b/data/index-2.db\", O_RDWR) = 5</b/data/index-2.db>\n";
     let text = format!("{index}{CONFIG}{LOOK}{lines}{WAIT}{CONFIG}{LOOK}");
-    let places =
-        [("/v", "the notes"), ("/u", "sessions"), ("/b", "brain")].map(|(p, n)| (p.to_string(), n));
+    let places = [("/v", NOTES), ("/u", SESSIONS), ("/b", OWN)].map(|(p, n)| (p.to_string(), n));
     let (send, seen) = channel();
     turns(text.as_bytes(), "/v", &places, &send);
     drop(send);
@@ -600,6 +777,8 @@ fn a_job_that_waits_or_reads_the_config_for_each_thing_is_one_turn() {
     for each in [
         format!("{WAIT}{STAT}"),
         format!("{CONFIG}{LOOK}{STAT}"),
+        format!("{CONFIG}{WAIT}{LOOK}{STAT}"),
+        format!("{WAIT}{CONFIG}{STAT}{LOOK}{STAT}"),
         format!("{WAIT}{CONFIG}statx(AT_FDCWD</w>, \"/v\", AT_STATX_SYNC_AS_STAT, ) = 0\n{STAT}"),
     ] {
         let seen = turns_of(&each.repeat(200));
@@ -610,9 +789,63 @@ fn a_job_that_waits_or_reads_the_config_for_each_thing_is_one_turn() {
 
 #[test]
 fn a_loop_too_busy_to_wait_still_has_turns() {
-    let share = "statx(AT_FDCWD</w>, \"/b/data/requests/share.json\", AT_STATX_SYNC_AS_STAT, ) = -1 ENOENT\n";
-    let busy = format!("{CONFIG}{LOOK}{share}{STAT}");
+    let busy = format!("{CONFIG}{LOOK}{SHARE}{STAT}");
     assert_eq!(turns_of(&busy.repeat(200)).len(), 201);
+}
+
+#[test]
+fn a_call_on_no_file_does_not_hide_where_a_turn_begins() {
+    let memory = "mmap(NULL, 4096, PROT_READ, MAP_PRIVATE|MAP_ANONYMOUS, -1, 0) = 0x7f\n";
+    for between in [LOCKED, memory] {
+        let waited = format!("{STAT}{WAIT}{CONFIG}{between}{LOOK}");
+        assert_eq!(turns_of(&waited.repeat(200)).len(), 201, "{between}");
+        let busy = format!("{CONFIG}{LOOK}{between}{SHARE}{STAT}");
+        assert_eq!(turns_of(&busy.repeat(200)).len(), 201, "{between}");
+    }
+}
+
+#[test]
+fn a_database_is_one_of_brains_own() {
+    let stat = |path: &str| format!("statx(AT_FDCWD</w>, \"{path}\", ) = 0\n");
+    let counted = |path: &str| {
+        let turn = &turns_of(&stat(path))[0];
+        // Each turn has the config's call before its end.
+        (turn.files - 1, turn.pages)
+    };
+    assert_eq!(counted("/b/data/store.db-wal"), (0, 1));
+    assert_eq!(counted("/b/data/store-copies/1"), (0, 1));
+    for path in [
+        "/v/n.db.md",
+        "/v/my-copies/n.md",
+        "/u/.claude/projects/-w-a.db/s",
+    ] {
+        assert_eq!(counted(path), (1, 0), "{path}");
+    }
+    // Nor does a folder above brain's own make every file in it one.
+    let mut turn = Turn::default();
+    let own = "/tmp/x.db/b";
+    turn.take(&stat(&format!("{own}/data/a.json")), &[(own.into(), OWN)]);
+    assert_eq!((turn.files, turn.pages), (1, 0));
+}
+
+#[test]
+fn a_saved_note_is_read_only_when_that_file_opened() {
+    let saved = |path: &str, gave: &str| {
+        let line = format!("openat(AT_FDCWD</w>, \"{path}\", O_RDONLY|O_CLOEXEC) = {gave}\n");
+        turns_of(&line).remove(0).saved
+    };
+    let name = SAVED[0];
+    let note = format!("/v/{name}");
+    assert_eq!(saved(&note, &format!("5<{note}>")), [name]);
+    let none: [&str; 0] = [];
+    assert_eq!(saved(&note, "-1 ENOENT (No such file or directory)"), none);
+    for other in [
+        format!("/v/not-{name}"),
+        format!("/v/a/{name}"),
+        format!("/b/{name}"),
+    ] {
+        assert_eq!(saved(&other, &format!("5<{other}>")), none, "{other}");
+    }
 }
 
 #[test]
@@ -629,6 +862,9 @@ fn only_the_look_at_the_followed_memory_is_counted_as_one() {
     let follows = |lines: &str| turns_of(lines)[0].follows;
     let look = format!("{}{open}{open}{}", lock(import), free(import));
     assert_eq!(follows(&look), 1);
+    // A lock another program held: that look did nothing.
+    let refused = lock(import).replace(" = 0", " = -1 EAGAIN (Resource temporarily unavailable)");
+    assert_eq!(follows(&format!("{refused}{open}{}", free(import))), 0);
     // The trimmer's turn, a rekey, and a listing of the sessions after it.
     assert_eq!(follows(&format!("{}{open}{}", lock(trim), free(trim))), 0);
     assert_eq!(
@@ -659,6 +895,9 @@ fn a_lock_sqlite_tries_again_for_is_not_counted() {
     assert_eq!(pages(refused.repeat(RETRIES)), 1);
     // A job refused a lock for each thing is still over.
     assert_eq!(pages(refused.repeat(RETRIES + 200)), 1 + 200 * RETRY);
+    // No more than a try can make is taken out, so what else was done before the sleep stays.
+    let one_more = "fstat(5</b/data/store.db>, {}) = 0\n".to_string() + &refused;
+    assert_eq!(pages(one_more), 1 + 1);
     // One that sleeps for each thing with no lock refused has every call counted, those after a
     // refused try included.
     let granted = asked("0");

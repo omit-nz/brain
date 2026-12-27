@@ -2,22 +2,22 @@
 
 Branch `speed/loop-work-check`, from v0.14.0. Measured on 27 December 2026 on a four-core Linux machine, debug build.
 
-**The branch is red until the session listing fix lands.** v0.14.0 fails the check. v0.14.0 with the session reading moved to a thread of its own, one batch at a time, passes it.
+**The branch is red until the session listing fix lands.** v0.14.0 fails the check. The same code merged with the fix, `fix/daemon-sessions-off-loop` at `ae1400717266`, passes it. That merge was made on one machine to run this and was not pushed.
 
-**A reader cannot check the green numbers yet.** The fix is still not pushed (`fix/daemon-sessions-off-loop` was looked for and is not there), so it was built again by hand from that one sentence, run, and not committed. The green columns, the made up jobs and the runs marked "with the fix" below all rest on that build. The red numbers and the tests of the judging can be run from this branch alone.
+**Which numbers rest on which build.** The fix was not pushed when this report was first written, so it was built by hand from one sentence about it. Since then the check has been run against the real one: the table just below and the first table under "Can it flake" are from that. The made up jobs, the runs with the databases' locks held and the size ten times a PR's still rest on the build by hand. The two gave the same counts, to within 2 calls on files, for every kind of turn both had.
 
 | Biggest turn with no pass and no look at the followed memory | 2,201 notes, 1,600 sessions | 80,201 notes, 7,500 sessions |
 |---|---|---|
 | Allowed on files | 150 | 150 |
 | Allowed on brain's databases | 100 | 100 |
 | v0.14.0 | 9,224 on files and 4,966 on the databases, red | 21,034 on files and 23,006 on the databases, red |
-| With the fix | 8 on files, none on the databases, green | 8 on files, none on the databases, green |
+| With the fix | 8 on files, none on the databases, green | 7 on files, none on the databases, green |
 
 ## What it is
 
 `crates/brain/tests/it/loop_work.rs`. It makes a vault and a session tree, runs `brain daemon` under `strace`, and saves a note, a session and another note while it runs. It counts every call that names a file or uses an open one: open, stat, read, write, close, `fstat`, `fcntl`. A big file is read in more calls than a small one, so a count grows with the size of the files as well as with their number. The files here are all small. `strace` runs without `-f`, so it sees the daemon's first thread and no other. That thread is `serve`'s loop. Nothing was added to the daemon.
 
-A turn begins where `serve` reads the config and at once looks whether the notes folder is there (`daemon.rs:655`), and either waited for an event before that or looks next for a share request, which it does each second. A job that only waits, or only reads the config and looks for the folder, for each thing it does stays one turn. Quick turns with no wait between them can count as one, with what all of them do.
+A turn begins where `serve` reads the config and at once looks whether the notes folder is there (`daemon.rs:657` and `daemon.rs:662`), and either waited for an event before that or looks next for a share request, which it does each second. A call on no file between those, such as a wait for a lock another thread holds, does not hide where the turn begins. Before this commit one did, and that turn and the one before it were taken as one. A wait with a time does part them, since `serve` waits for an event only between its turns. A job that only waits, or only reads the config and looks for the folder, for each thing it does stays one turn. Quick turns with no wait between them can count as one, with what all of them do.
 
 A turn may make 150 calls on files, and 150 more for each pass and each look at the followed memory in it, plus what grows in those two:
 
@@ -52,7 +52,7 @@ The check also waits for the trimmer's turn, to know that a look was due. `strac
 
 A turn with no pass may also make 100 calls on brain's own databases, and 100 more for a look. A look makes 125 and any other turn makes none. The two allowances together are the 250 that files and databases shared before. Neither is wider, but for the calls of a try for a lock that was refused, which are not counted.
 
-Another program can hold a database's lock, so SQLite can be refused it and try again. Each try is up to 4 calls, one of them refused with `EAGAIN`, and then a sleep. The check takes those calls back out only when one of the calls since the last sleep was refused, and for up to 60 tries in a turn, which is as often as SQLite tries in its five seconds. A job that sleeps after calls that were not refused has them all counted. One that made 232 calls on a database in an idle turn, 4 for each of 58 short sleeps, turned the check red.
+Another program can hold a database's lock, so SQLite can be refused it and try again. Each try is up to 4 calls, one of them refused with `EAGAIN`, and then a sleep. The check takes those calls back out only when one of the calls since the last sleep was refused, no more than 4 for each try, and for up to 60 tries in a turn, which is as often as SQLite tries in its five seconds. A job that sleeps after calls that were not refused has them all counted. One that made 232 calls on a database in an idle turn, 4 for each of 58 short sleeps, turned the check red.
 
 A lock held by another thread of the daemon is not refused by the system: SQLite knows of it and sleeps. In a small program made to try it, 19 such tries made no call between the sleeps. A try that did make calls there would be counted, against the 75 spare in a look.
 
@@ -65,9 +65,11 @@ The check was run with the fix while each database's write lock was taken over a
 
 With threads of the daemon holding them for 0.4 s and leaving 5 ms between, beside four other runs of the check, the daemon hardly moved and nextest stopped the check at 120 s. That is a red with no fault in the loop.
 
-Nothing is timed. The daemon's printed lines and `strace`'s turns come by two pipes, and the lines can be far ahead. So the check never takes a line as proof that a turn was judged. After the line that says the new session was read, it saves another note and reads turns until the one that opened that note, and one more. That note was saved after the line, so every turn up to the line comes before it. The check then goes on to the next turn with a look and no pass. It gives up after 1,000 turns. nextest's own limit is the only clock.
+Nothing is timed. The daemon's printed lines and `strace`'s turns come by two pipes, and the lines can be far ahead. `strace` has a pipe of its own, and what the daemon prints on its standard output goes nowhere, so neither can break up the other. The check never takes a line as proof that a turn was judged. After the line that says the new session was read, it saves another note and reads turns until the one that opened that note, and one more. That note was saved after the line, so every turn up to the line comes before it. The note counts as read only when that very file, at the top of the notes, was opened and the open succeeded. The check then goes on to the next turn with a look and no pass. It gives up after 1,000 turns.
 
-Tests with turns and `strace` lines put in order by hand hold these rules. None starts a daemon, so none depends on load. Each rule the first version of the check lacked has a test that fails when that rule is taken out. That was not true of three rules before this commit. These were taken out one at a time, and each turned the tests named red:
+A turn over its bound with no pass and no look fails the check at once. One with either is kept, because a later turn with neither names the job better. It is printed when it is kept, and it is what the check fails with however it ends: at its end, with no wait for more turns, at 1,000 turns, or when the daemon ends. If nextest stops the check, the printed one is still in the output. nextest's own limit is the only clock.
+
+Tests with turns and `strace` lines put in order by hand hold these rules. None starts a daemon, so none depends on load. Each rule the first version of the check lacked has a test that fails when that rule is taken out. These were taken out one at a time, and each turned the tests named red. The first five were tried for the commit before this one, the rest for this one:
 
 | Taken out | Red |
 |---|---|
@@ -76,6 +78,20 @@ Tests with turns and `strace` lines put in order by hand hold these rules. None 
 | The databases' half of `is_over` | `a_turn_over_on_database_pages_alone_is_judged` |
 | That a try is taken out only when it was refused | `a_lock_sqlite_tries_again_for_is_not_counted` |
 | That a sleep, or a call on a file, ends what was refused | the same, for each of the two |
+| `strace`'s own pipe | `nothing_the_daemon_prints_is_in_the_trace` |
+| The real paths of the three folders | `folders_behind_a_link_are_known_by_their_real_paths` |
+| That the config, or the look for the folder, stays over a call on no file, each alone | `a_call_on_no_file_does_not_hide_where_a_turn_begins` |
+| That a wait with a time does not leave it standing | `a_job_that_waits_or_reads_the_config_for_each_thing_is_one_turn` |
+| That the check ends with the turn it kept, with no wait for more (put back as it was) | `a_pass_over_its_bound_is_said_with_no_turn_after_it` hangs, and was stopped after 10 s |
+| That it says that turn when the daemon ends | `a_pass_over_its_bound_is_said_when_the_daemon_ends` |
+| That it says that turn at 1,000 turns | `a_pass_over_its_bound_is_said_when_the_check_gives_up` |
+| That a database is in brain's own folder, and named below it | `a_database_is_one_of_brains_own`, for each of the two |
+| Either wait set past the longest run | `no_routine_pass_comes_while_the_check_can_run` |
+| That the note's open succeeded, that the name is the whole one, and that it is in the notes | `a_saved_note_is_read_only_when_that_file_opened`, for each of the three |
+| That no more than 4 calls are taken out for a try | `a_lock_sqlite_tries_again_for_is_not_counted` |
+| That the import lock was given, not only asked for | `only_the_look_at_the_followed_memory_is_counted_as_one` |
+
+That a kept turn is printed at once has no test. It was seen in the output of the red runs.
 
 ## Why it catches a new job
 
@@ -144,7 +160,7 @@ Two more jobs on the loop do not grow but wait on the network: sending usage (`d
 - The loop waiting for another thread. A job moved to a thread and joined at once would pass.
 - macOS and Windows. It runs on Linux only, so code for one of those alone is not checked.
 - Jobs it does not start: a share window, following a moved vault, the memory trim, hours, an update, sending usage, the first embed.
-- A routine pass. One that finds nothing prints nothing, so its turn would read as over the bound. The check sets the backstop to ten minutes to keep it out. It is the same code as the passes counted.
+- A routine pass. One that finds nothing prints nothing, so its turn would read as over the bound. The check sets both waits that bring one, `BRAIN_TEST_BACKSTOP_MS` and `BRAIN_TEST_RETRIES_EVERY_MS`, to two hours to keep it out. The longest run may take 20 minutes. It is the same code as the passes counted.
 - A job that makes fewer calls than are spare in its turn. 200 one-call memory jobs do not fit in the spare of a look (195) or of a pass and a look (129), and the check sees them there. They do fit in the 223 of a pass with no look. Quick turns taken as one have the spare of each together.
 - One very big folder read by names alone, which takes few calls.
 
@@ -165,7 +181,14 @@ nextest stops the full size after 20 minutes (`.config/nextest.toml`), so ten ti
 
 On a PR, CI's Linux job runs the small size with the other tests. `ci.yml` installs `strace` there if it is missing. nextest stops a test after 120 s (`slow-timeout` in `.config/nextest.toml`).
 
-It was run here as an ordinary user through nextest, with the fix, among the whole workspace's 2,995 tests on four cores: it passed in 14.3 s. The whole run took 4 min 39 s and nothing failed.
+It was run twice among the whole workspace's tests on four cores, through nextest:
+
+| Run | Code of the check | Fix | User | The check | Whole run |
+|---|---|---|---|---|---|
+| An earlier commit's | `99ad2f50` | built by hand | an ordinary user | passed in 14.3 s | 2,995 tests, none failed, 4 min 39 s |
+| This commit's | this commit | `ae1400717266` | root, without ONNX Runtime, two more checks beside it | passed in 9.5 s | 3,010 tests, 57 failed, 4 min 57 s |
+
+None of the 57 is a test of the check or of the fix. 41 of them say that ONNX Runtime is missing. The other 16 are, by their names and messages, about a file or folder brain may not read or write, which root may. They were not run again as an ordinary user.
 
 A hosted runner still has to show:
 
@@ -183,35 +206,42 @@ It is run by hand. A nightly or pre-release job on a hosted Linux runner would s
 
 ## Can it flake
 
-It has not been shown that it cannot. This is what was seen on this machine, at the PR size, on the code of this commit:
+It has not been shown that it cannot. This is what was seen on this machine, at the PR size, on the code of this commit. "With the fix" is the merge with `ae1400717266`:
 
 | Build | Runs | Green | Red |
 |---|---|---|---|
-| With the fix, nothing beside it | 12 | 12 | 0 |
-| With the fix, beside the workspace's tests, three checks at a time | 15 | 15 | 0 |
-| With the fix, beside the red run below | 1 | 1 | 0 |
-| v0.14.0, one to three at a time | 7 | 0 | 7 |
+| With the fix, nothing beside it | 5 | 5 | 0 |
+| With the fix, beside the workspace's tests, two checks at a time | 24 | 24 | 0 |
+| With the fix, as one of the workspace's tests | 1 | 1 | 0 |
+| With the fix, the temporary folder behind a link | 1 | 1 | 0 |
+| This branch alone, one at a time, beside the full size | 8 | 0 | 8 |
 
-The counts hardly moved with the load. On files, a look made 10,504 or 10,505 calls, a pass 9,543 or 9,544, and a pass and a look 20,188 each time. A look made 125 on the databases each time. The green runs took 10 to 18 s. The red ones all failed on the session listing, with 9,224 to 9,235 calls on files.
+The full size was run once with the fix, through nextest, and was green in 3 min 15 s. The biggest turn with a pass and a look made 192,349 calls on files.
 
-What could still turn it red with no fault: a slower computer that reaches 120 s, locks held so long that the daemon stalls, or a turn that does some small new thing more than 129 times. A hosted runner has not run it.
+The counts hardly moved with the load. On files, a look made 10,504 or 10,505 calls, a pass 9,543 or 9,544, and a pass and a look 20,188 each time. A look made 125 on the databases each time. The green runs took 9 to 19 s. The red ones all failed on the session listing, in a turn with no pass, with 9,224 or 9,225 calls on files and 4,966 on the databases.
+
+With the temporary folder behind a link, the commit before this one saw no turn at all. It was run once so, with the fix, and stopped after 45 s.
+
+The commit before this one had 28 green runs with the fix built by hand, and 7 red without it.
+
+What could still turn it red with no fault: a slower computer that reaches 120 s, locks held so long that the daemon stalls, or a turn that does some small new thing more often than it has spare. The smallest spare on files is 129, in a turn with a pass and a look. On the databases it is 75 for a look and 100 for an idle turn. A hosted runner has not run it.
 
 ## The fix's own tests
 
 They do not cover this. `a_new_note_is_found_while_a_session_reading_is_held` stops the session reading at a gate the fix adds, and shows a note still gets in. That proves this one job is off the loop. It says nothing of any other job, and counts nothing.
 
-An earlier read of the fix found its test `a_daemon_starting_over_waits_for_its_session_reading` failing. The fix's author reports that it is mended. That was not checked here.
+An earlier read of the fix found its test `a_daemon_starting_over_waits_for_its_session_reading` failing. The fix's author reports that it is mended. It passed in this commit's whole run, and so did `a_new_note_is_found_while_a_session_reading_is_held`.
 
 ## What was run
 
 For this commit:
 
-- The check at the PR size: 28 runs with the fix, all green, and 7 without it, all red. Two more with the databases' locks held, both green.
-- The tests of the judging, 9 of them, green with and without the fix, and each rule in the table above taken out in turn.
-- The made up jobs for the memories and the sleeping job, and the trimmer moved off the loop.
+- The check at the PR size: 31 runs with the real fix, all green, and 8 on this branch alone, all red.
+- The full size once with the real fix, through nextest, green.
+- The tests of the judging, 18 of them, green on this branch and on the merge. Each rule this commit adds or tests was taken out in turn, as in the table above.
 - `cargo fmt`, clippy over the workspace with warnings refused, and `brain-repo-rules` (85 passed), on this branch.
-- The whole workspace's tests with the fix, only as a load beside the check. They ran as root and without ONNX Runtime, and 57 of 2,996 failed. Most of those said that ONNX Runtime was missing. The rest were not looked into one by one.
+- The whole workspace's tests with the fix, as a load beside the check: see "Cost" for what failed and why.
 
-For the commit before, and not run again: the full size, red without the fix and green with it; the other made up jobs; and the whole workspace's tests with the fix as an ordinary user, 2,995 passed and 8 ignored tests not run.
+For the commits before, and not run again: the full size without the fix, red; the made up jobs; the trimmer moved off the loop; the runs with the databases' locks held; ten times the PR size; and the whole workspace's tests as an ordinary user.
 
-Not run at all: macOS and Windows, the release build, the shell script tests, a hosted CI run, and the whole workspace's tests without the fix. The full size was run from the test binary, not through nextest.
+Not run at all: macOS and Windows, the release build, the `team-sync` build, the shell script tests, a hosted CI run, and the whole workspace's tests without the fix.
