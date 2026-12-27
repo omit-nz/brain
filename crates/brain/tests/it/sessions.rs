@@ -555,13 +555,19 @@ fn the_daemon_reads_sessions_in_batches_and_goes_on_indexing() {
         session(&h, "-work-kiln", name, &said);
     }
     let d = Daemon::start_with(&h, &[("BRAIN_TEST_SESSIONS_EVERY_MS", "60000")]);
-    until("every session read", || exchanges(&h) == 3, || d.stderr());
+    // A batch is stored before its line is printed and captured, so the last line is waited for.
+    until(
+        "the last batch said",
+        || d.stderr().lines().any(|l| l.ends_with(", 0 still to read")),
+        || d.stderr(),
+    );
     let batches = d
         .stderr()
         .lines()
         .filter(|l| l.starts_with("sessions: read"))
         .count();
     assert_eq!(batches, 2, "{}", d.stderr());
+    assert_eq!(exchanges(&h), 3, "{}", d.stderr());
     fs::write(h.vault.path().join("kiln.md"), "the kiln log\n").unwrap();
     until("the new note indexed", || notes(&h) == 1, || d.stderr());
 }
@@ -680,6 +686,346 @@ fn a_delete_takes_a_session_or_days_under_a_folder() {
 }
 
 #[test]
+fn a_delete_names_the_kept_store_it_cannot_read_and_takes_nothing() {
+    let h = ready();
+    session(&h, "-work-kiln", "s1", &glaze("s1", "celadon"));
+    h.run(&["transcripts", "run"]);
+    let name = "transcripts-set-aside-2026-11-20.db";
+    let kept = h.home.path().join("data").join(name);
+    fs::write(&kept, "junk").unwrap();
+    let delete = ["transcripts", "delete", "--session", "s1", "--apply"];
+    let out = h.brain().args(delete).output().unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{said}");
+    assert!(said.contains("nothing was deleted"), "{said}");
+    let named = fs::canonicalize(&kept).unwrap();
+    assert!(said.contains(name), "{said}");
+    assert!(said.contains(kept.to_str().unwrap()) || said.contains(named.to_str().unwrap()));
+    assert!(said.contains("may still hold the words"), "{said}");
+    assert!(said.contains("Remove that file"), "{said}");
+    assert!(!said.contains("scrubbing"), "{said}");
+    assert!(found(&h, "celadon").contains("top shelf"));
+
+    fs::remove_file(&kept).unwrap();
+    assert!(h.run(&delete).contains("deleted 1 exchange"));
+    assert!(!found(&h, "celadon").contains("top shelf"));
+}
+
+/// A store set aside holding `s1`, moved to where an upgrade keeps one, in the rollback mode its
+/// copies are made in.
+#[cfg(unix)]
+struct Kept {
+    folder: PathBuf,
+    file: PathBuf,
+}
+
+#[cfg(unix)]
+impl Kept {
+    /// `None` when run as root, which no folder keeps from making a file.
+    fn new(h: &Home) -> Option<Kept> {
+        session(h, "-work-kiln", "s1", &glaze("s1", "celadon"));
+        h.run(&["transcripts", "run"]);
+        h.run(&["transcripts", "reset"]);
+        let data = h.home.path().join("data");
+        let aside = fs::read_dir(&data)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| {
+                let name = path.file_name().unwrap().to_string_lossy();
+                name.starts_with("transcripts-set-aside-") && name.ends_with(".db")
+            })
+            .unwrap();
+        let folder = data.join("legacy-pre-brain-db");
+        fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("transcripts.db.1");
+        fs::rename(aside, &file).unwrap();
+        let kept = Kept { folder, file };
+        rusqlite::Connection::open(&kept.file)
+            .unwrap()
+            .query_row("PRAGMA journal_mode = DELETE", [], |_| Ok(()))
+            .unwrap();
+        assert_eq!(kept.held(), 1);
+        kept.allow(false);
+        let probe = fs::write(kept.folder.join("probe"), "");
+        if probe.is_ok() {
+            println!("skipped: run as root, so every folder takes a new file");
+            kept.allow(true);
+            return None;
+        }
+        kept.allow(true);
+        Some(kept)
+    }
+
+    /// Whether its folder takes a new file, which a scrub needs for its journal.
+    fn allow(&self, writes: bool) {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = if writes { 0o700 } else { 0o500 };
+        fs::set_permissions(&self.folder, fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    fn held(&self) -> i64 {
+        let sql = "SELECT count(*) FROM session_exchanges";
+        let conn = rusqlite::Connection::open(&self.file).unwrap();
+        conn.query_row(sql, [], |r| r.get(0)).unwrap()
+    }
+
+    /// What `brain <args>` says while it fails for want of this store's scrub.
+    fn fails(&self, h: &Home, args: &[&str]) -> String {
+        self.allow(false);
+        let out = h.brain().args(args).output().unwrap();
+        self.allow(true);
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(!out.status.success(), "{args:?} {said}");
+        assert!(said.contains("may still hold the words"), "{said}");
+        assert!(
+            said.contains("legacy-pre-brain-db/transcripts.db.1"),
+            "{said}"
+        );
+        assert!(said.contains("readable and writable"), "{said}");
+        assert!(said.contains("tries again at its next pass"), "{said}");
+        said
+    }
+}
+
+/// The rest of the delete is done, and the command still fails: a kept file has the words. It
+/// says what it took, of a store only it held.
+#[cfg(unix)]
+#[test]
+fn a_delete_that_cannot_scrub_a_kept_file_fails_and_says_which() {
+    let h = ready();
+    let Some(kept) = Kept::new(&h) else { return };
+    let data = h.home.path().join("data");
+    let pushed = data.join("push/s1.live");
+    fs::create_dir_all(pushed.parent().unwrap()).unwrap();
+    fs::write(&pushed, "").unwrap();
+    fs::remove_file(projects(&h).join("-work-kiln/s1.jsonl")).unwrap();
+    let preview = h.run(&["transcripts", "delete", "--session", "s1"]);
+    assert!(preview.contains("1 exchange from 1 session"), "{preview}");
+
+    let said = kept.fails(&h, &["transcripts", "delete", "--session", "s1", "--apply"]);
+
+    let done = "the delete of 1 exchange from 1 session is not finished";
+    assert!(said.contains(done), "{said}");
+    assert!(!said.contains("nothing stored has that id"), "{said}");
+    assert!(!pushed.exists(), "the session's files were left");
+    assert_eq!(kept.held(), 1);
+    h.run(&["transcripts", "run"]);
+    assert_eq!(kept.held(), 0);
+}
+
+/// Leaving a folder out and unticking what agents said drop words too.
+#[cfg(unix)]
+#[test]
+fn a_skip_or_an_unticking_that_cannot_scrub_a_kept_file_fails_and_says_which() {
+    let h = ready();
+    let Some(kept) = Kept::new(&h) else { return };
+
+    let said = kept.fails(&h, &["transcripts", "skip", &work("kiln")]);
+    assert!(said.contains("left out from now on"), "{said}");
+    let said = kept.fails(&h, &["transcripts", "agents", "off"]);
+    assert!(
+        said.contains("what agents said is no longer read"),
+        "{said}"
+    );
+    assert_eq!(kept.held(), 1);
+
+    // Setup goes on to its other choices, and says it.
+    kept.allow(false);
+    let kiln = work("kiln");
+    let out = super::setup::setup(&h, &["--me", "Ann Example", "--leave-out", &kiln], "");
+    kept.allow(true);
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{said}");
+    assert!(said.contains("may still hold the words"), "{said}");
+    assert_eq!(kept.held(), 1);
+
+    // Ticking what agents said comes after, and does not unsay it.
+    kept.allow(false);
+    let args = [
+        "--me",
+        "Ann Example",
+        "--leave-out",
+        &kiln,
+        "--agent-sessions",
+        "on",
+    ];
+    let out = super::setup::setup(&h, &args, "");
+    kept.allow(true);
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(said.contains("may still hold the words"), "{said}");
+}
+
+/// A command that drops nothing does not fail, and still says what a kept file holds.
+#[cfg(unix)]
+#[test]
+fn a_command_that_drops_nothing_says_a_kept_file_could_not_be_scrubbed() {
+    let h = ready();
+    let Some(kept) = Kept::new(&h) else { return };
+    kept.fails(&h, &["transcripts", "skip", &work("kiln")]);
+    let kiln = work("kiln");
+
+    for args in [
+        &["transcripts", "pause"][..],
+        &["transcripts", "resume"],
+        &["transcripts", "status"],
+        &["transcripts", "unskip", &kiln],
+    ] {
+        // A skip is what there is to scrub for, and unskip takes the last one away.
+        if args[1] != "unskip" {
+            kept.allow(false);
+        }
+        let out = h.brain().args(args).output().unwrap();
+        kept.allow(true);
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{args:?} {said}");
+        let owed = usize::from(args[1] != "unskip");
+        assert_eq!(said.matches("tries again").count(), owed, "{args:?} {said}");
+    }
+}
+
+/// A deleted session with its delete done, and then a kept store no scrub can read.
+fn damaged_after_a_delete(h: &Home) {
+    session(h, "-work-kiln", "s1", &glaze("s1", "celadon"));
+    h.run(&["transcripts", "run"]);
+    delete_s1(h);
+    let folder = h.home.path().join("data/legacy-pre-brain-db");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("transcripts.db.1"), "junk").unwrap();
+}
+
+/// What was said after the delete is buried by the next pass, which scrubs again.
+#[test]
+fn a_pass_says_what_its_burying_could_not_scrub() {
+    let h = ready();
+    damaged_after_a_delete(&h);
+    let more = format!("{}{}", glaze("s1", "celadon"), glaze("s1", "tenmoku"));
+    session(&h, "-work-kiln", "s1", &more);
+
+    let out = h.brain().args(["transcripts", "run"]).output().unwrap();
+
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{said}");
+    assert_eq!(said.matches("tries again").count(), 1, "{said}");
+}
+
+#[test]
+fn a_reset_says_a_kept_file_could_not_be_scrubbed() {
+    let h = ready();
+    damaged_after_a_delete(&h);
+
+    let out = h.brain().args(["transcripts", "reset"]).output().unwrap();
+
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{said}");
+    assert!(said.contains("may still hold the words"), "{said}");
+}
+
+/// What can never hold a session's words is not waited on, by the scrub or the purge after it.
+#[cfg(unix)]
+#[test]
+fn a_delete_is_done_beside_another_record_that_cannot_be_opened() {
+    let h = ready();
+    session(&h, "-work-kiln", "s1", &glaze("s1", "celadon"));
+    h.run(&["transcripts", "run"]);
+    let folder = h.home.path().join("data/legacy-pre-brain-db");
+    fs::create_dir_all(&folder).unwrap();
+    let other = folder.join("hours.db.1");
+    fs::write(&other, "x").unwrap();
+    shut(&other, true);
+    if fs::read(&other).is_ok() {
+        println!("skipped: run as root, so every file opens");
+        return;
+    }
+
+    let said = delete_s1(&h);
+
+    shut(&other, false);
+    assert!(said.contains("deleted 1 exchange"), "{said}");
+}
+
+/// A path is said with its control characters gone, and once.
+#[cfg(unix)]
+#[test]
+fn a_scrub_failure_is_said_once_with_no_control_character_of_a_path() {
+    let h = ready();
+    let Some(kept) = Kept::new(&h) else { return };
+    let odd = kept.folder.join("a\u{1b}[31mb");
+    fs::create_dir(&odd).unwrap();
+    fs::rename(&kept.file, odd.join("transcripts.db.1")).unwrap();
+    let kept = Kept {
+        file: odd.join("transcripts.db.1"),
+        folder: odd,
+    };
+
+    kept.allow(false);
+    let args = ["transcripts", "skip", &work("kiln")];
+    let out = h.brain().args(args).output().unwrap();
+    // A pass has nobody to hand it to, so it says it itself.
+    let pass = h.brain().args(["transcripts", "run"]).output().unwrap();
+    kept.allow(true);
+
+    assert!(!out.status.success());
+    for out in [out, pass] {
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(!said.contains('\u{1b}'), "{said:?}");
+        assert_eq!(said.matches("scrubbing ").count(), 1, "{said}");
+    }
+}
+
+#[test]
+fn a_delete_whose_purge_fails_does_the_rest_and_fails() {
+    let h = ready();
+    session(&h, "-work-kiln", "s1", &glaze("s1", "celadon"));
+    h.run(&["transcripts", "run"]);
+    let traces = h.home.path().join("data/traces.db");
+    for end in ["", "-wal", "-shm"] {
+        let _ = fs::remove_file(format!("{}{end}", traces.display()));
+    }
+    fs::create_dir(&traces).unwrap();
+    let pushed = h.home.path().join("data/push/s1.live");
+    fs::create_dir_all(pushed.parent().unwrap()).unwrap();
+    fs::write(&pushed, "").unwrap();
+
+    let args = ["transcripts", "delete", "--session", "s1", "--apply"];
+    let out = h.brain().args(args).output().unwrap();
+
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{said}");
+    assert!(said.contains("deleted 1 exchange from 1 session"), "{said}");
+    assert!(said.contains("could not be purged"), "{said}");
+    assert!(!pushed.exists(), "the session's files were left");
+}
+
+/// A purge that fails never says the delete was done while a kept file holds the words.
+#[cfg(unix)]
+#[test]
+fn a_delete_that_can_neither_scrub_nor_purge_is_not_called_deleted() {
+    let h = ready();
+    let Some(kept) = Kept::new(&h) else { return };
+    let traces = h.home.path().join("data/traces.db");
+    for end in ["", "-wal", "-shm"] {
+        let _ = fs::remove_file(format!("{}{end}", traces.display()));
+    }
+    fs::create_dir(&traces).unwrap();
+    let pushed = h.home.path().join("data/push/s1.live");
+    fs::create_dir_all(pushed.parent().unwrap()).unwrap();
+    fs::write(&pushed, "").unwrap();
+
+    kept.allow(false);
+    let args = ["transcripts", "delete", "--session", "s1", "--apply"];
+    let out = h.brain().args(args).output().unwrap();
+    kept.allow(true);
+
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{said}");
+    assert!(said.contains("could not be purged"), "{said}");
+    let done = "the delete of 1 exchange from 1 session is not finished";
+    assert!(said.contains(done), "{said}");
+    assert!(!said.contains("deleted, but"), "{said}");
+    assert!(!pushed.exists(), "the session's files were left");
+}
+
+#[test]
 fn a_deleted_session_is_never_read_again() {
     let h = ready();
     // Deleted before any of it was read.
@@ -749,6 +1095,153 @@ fn a_delete_purges_the_calls_that_named_it() {
     assert_eq!(named(), 1);
     h.run(&["transcripts", "delete", "--session", "s1", "--apply"]);
     assert_eq!(named(), 0);
+}
+
+/// Puts a folder where the traces are, so that nothing can be purged from them, or puts them
+/// back.
+fn block_purge(h: &Home, blocked: bool) {
+    let data = h.home.path().join("data");
+    let aside = h.home.path().join("traces-aside");
+    fs::create_dir_all(&aside).unwrap();
+    if !blocked {
+        fs::remove_dir(data.join("traces.db")).unwrap();
+    }
+    let (from, to) = match blocked {
+        true => (&data, &aside),
+        false => (&aside, &data),
+    };
+    for end in ["", "-wal", "-shm"] {
+        let name = format!("traces.db{end}");
+        if from.join(&name).exists() {
+            fs::rename(from.join(&name), to.join(&name)).unwrap();
+        }
+    }
+    if blocked {
+        fs::create_dir(data.join("traces.db")).unwrap();
+    }
+}
+
+/// How many recorded calls name `s1`.
+fn calls_of_s1(h: &Home) -> i64 {
+    rusqlite::Connection::open(h.home.path().join("data/traces.db"))
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM span_sources WHERE source = 'session:s1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+/// A call answered from `s1`, then `delete`, which takes `s1` and cannot purge the call. The
+/// traces are left blocked, and the purge owed.
+fn owing(h: &Home, delete: &[&str]) {
+    h.run(&["index"]);
+    let said = turn(
+        "s1",
+        "u1",
+        "/work/kiln",
+        ago(HOUR),
+        "where is the celadon glaze kept",
+        "The celadon glaze is kept on the top shelf of the kiln shed.",
+    );
+    session(h, "-work-kiln", "s1", &said);
+    h.run(&["transcripts", "run"]);
+    let ort = std::env::var("ORT_DYLIB_PATH")
+        .expect("set ORT_DYLIB_PATH (scripts/fetch-ort.sh); CI does");
+    let mut m = super::mcp::Mcp::start_with(h, &[("ORT_DYLIB_PATH", &ort)]);
+    m.text(
+        "search_my_brain",
+        json!({"query": "where is the celadon glaze kept"}),
+    );
+    drop(m);
+    assert_eq!(calls_of_s1(h), 1);
+    block_purge(h, true);
+    let out = h.brain().args(delete).output().unwrap();
+    assert!(!out.status.success());
+}
+
+/// A purge that failed is owed until it is done: by the delete run again, though it now takes
+/// nothing, or by the next pass.
+#[test]
+fn a_purge_that_failed_is_done_by_what_runs_next() {
+    let (from, to) = (today(1), today(0));
+    let days: &[&str] = &[
+        "transcripts",
+        "delete",
+        "--from",
+        &from,
+        "--to",
+        &to,
+        "--apply",
+    ];
+    for again in [days, &["transcripts", "run"]] {
+        let h = ready();
+        owing(&h, days);
+        // The session may still be running, and its hooks have written for it again.
+        let pushed = h.home.path().join("data/push/s1.live");
+        fs::create_dir_all(pushed.parent().unwrap()).unwrap();
+        fs::write(&pushed, "").unwrap();
+        let still = h.run(&["transcripts", "run"]);
+        assert!(pushed.exists(), "a pass cleared a running session's files");
+        assert_eq!(still.matches("could not be purged").count(), 1, "{still}");
+        block_purge(&h, false);
+        assert_eq!(calls_of_s1(&h), 1);
+
+        h.run(again);
+
+        assert_eq!(calls_of_s1(&h), 0, "{again:?}");
+        // Paid, so nothing is tried again.
+        block_purge(&h, true);
+        let after = h.run(&["transcripts", "run"]);
+        assert!(!after.contains("could not be purged"), "{again:?} {after}");
+    }
+}
+
+/// A delete that takes nothing, for a kept file it cannot read, still pays what an earlier one
+/// owes, and says so when it cannot.
+#[test]
+fn a_refused_delete_still_does_the_purge_that_is_owed() {
+    let h = ready();
+    let delete = ["transcripts", "delete", "--session", "s1", "--apply"];
+    owing(&h, &delete);
+    let kept = h
+        .home
+        .path()
+        .join("data/transcripts-set-aside-2026-01-01.db");
+    fs::write(kept, "junk").unwrap();
+    let refused = || {
+        let out = h.brain().args(delete).output().unwrap();
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(!out.status.success(), "{said}");
+        assert!(said.contains("nothing was deleted"), "{said}");
+        said
+    };
+
+    let said = refused();
+    assert!(said.contains("could not be purged"), "{said}");
+    block_purge(&h, false);
+    let said = refused();
+
+    assert!(!said.contains("could not be purged"), "{said}");
+    assert_eq!(calls_of_s1(&h), 0);
+}
+
+/// The daemon says a purge it cannot do once, not at every pass.
+#[test]
+fn the_daemon_says_a_purge_it_cannot_do_once() {
+    let h = ready();
+    owing(&h, &["transcripts", "delete", "--session", "s1", "--apply"]);
+    let d = Daemon::start_with(&h, &[("BRAIN_TEST_SESSIONS_EVERY_MS", "100")]);
+    // Each session is read by a pass of its own, so two passes at least have tried the purge.
+    for (read, name) in [(1, "s2"), (2, "s3")] {
+        session(&h, "-work-kiln", name, &glaze(name, "shino"));
+        until("the session read", || exchanges(&h) == read, || d.stderr());
+    }
+
+    let said = d.stderr();
+
+    assert_eq!(said.matches("could not be purged").count(), 1, "{said}");
 }
 
 /// A session asking brain is not shown what it said itself, and is shown another session's work.

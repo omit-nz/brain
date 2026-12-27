@@ -104,6 +104,20 @@ fn a_guarded_room_refuses_a_listed_name_and_never_says_it() {
 }
 
 #[test]
+fn a_name_inside_a_longer_word_posts() {
+    let (h, _) = guarded();
+    let (ok, said) = post(&h, "bot-inbox", &["the megazorblat widgetsco job"]);
+    assert!(ok, "a room matches whole words: {said}");
+}
+
+#[test]
+fn a_name_written_as_an_escape_is_refused() {
+    let (h, _) = guarded();
+    let said = refused(&h, "bot-inbox", &[r"the Z\u006frblat Widgets job"]);
+    assert!(said.contains("names a client in "), "{said}");
+}
+
+#[test]
 fn a_guarded_room_named_for_a_client_takes_no_post() {
     let (h, _) = guarded();
     refused(&h, "lane-bot-zorblat-widgets", &["a job"]);
@@ -179,6 +193,89 @@ fn an_open_room_takes_a_post_while_a_list_is_broken() {
     fs::write(list, "").unwrap();
     let (ok, said) = post(&h, "squads", &["a job"]);
     assert!(ok, "{said}");
+}
+
+fn names_toml(h: &Home, list: &Path) {
+    let text = format!("[[source]]\nfiles = '{}'\n", list.display());
+    fs::write(h.home.path().join("config/names.toml"), text).unwrap();
+}
+
+/// A home guarded by a `names_lists` list and, through `names.toml`, by another.
+fn both(listed: &str) -> (Home, PathBuf) {
+    let h = home();
+    let old = client(&h, "one", listed);
+    guard(&h, &["bot-inbox"], &[&old]);
+    let new = h.home.path().join("new.txt");
+    fs::write(&new, "Quillon\n").unwrap();
+    names_toml(&h, &new);
+    (h, new)
+}
+
+#[test]
+fn rooms_check_names_toml_beside_names_lists() {
+    let (h, _) = both("Zorblat Widgets\n");
+    for (said, by) in [("the quillon job", "files = "), (NAMED, "names.txt")] {
+        let refusal = refused(&h, "bot-inbox", &[said]);
+        assert!(refusal.contains("names a client in "), "{refusal}");
+        assert!(refusal.contains(by), "{refusal}");
+        let (ok, told) = post(&h, "squads", &[said]);
+        assert!(ok, "{told}");
+    }
+    let (ok, said) = post(&h, "bot-inbox", &["the megaquillonco job"]);
+    assert!(ok, "a room matches whole words: {said}");
+}
+
+#[test]
+fn a_post_0_13_0_refused_is_still_refused_through_the_command() {
+    let (h, _) = both("#Zorb\nA+\n");
+    for said in ["see #zorb", "a job"] {
+        refused(&h, "bot-inbox", &[said]);
+    }
+}
+
+#[test]
+fn names_lists_may_be_left_out_beside_names_toml() {
+    let (h, _) = both("Zorblat Widgets\n");
+    guard_file(&h, "guarded = ['bot-inbox']\n");
+    refused(&h, "bot-inbox", &["the quillon job"]);
+    let (ok, said) = post(&h, "bot-inbox", &[NAMED]);
+    assert!(ok, "that list is no longer named: {said}");
+    fs::remove_file(h.home.path().join("config/names.toml")).unwrap();
+    let (ok, said) = post(&h, "squads", &["a job"]);
+    assert!(!ok && said.contains("cannot be used"), "{said}");
+    let status = h.run(&["status"]);
+    assert!(status.contains("brain posts in no room"), "{status}");
+}
+
+#[test]
+fn a_names_toml_that_cannot_be_used_holds_guarded_rooms_only() {
+    let (h, list) = both("Zorblat Widgets\n");
+    let config = h.home.path().join("config/names.toml");
+    for broken in ["source", "toml"] {
+        if broken == "source" {
+            fs::write(&list, "").unwrap();
+        } else {
+            fs::write(&config, "[[source]\nfiles = 'Quillon").unwrap();
+        }
+        let said = refused(&h, "bot-inbox", &["a job"]);
+        let (ok, told) = post(&h, "squads", &["a job"]);
+        assert!(ok, "{told}");
+        let status = h.run(&["status"]);
+        assert!(status.contains("no post goes into them: "), "{status}");
+        for text in [said, status] {
+            assert!(!text.to_lowercase().contains("quillon"), "{text}");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_dangling_names_toml_is_a_file_that_cannot_be_used() {
+    let (h, _) = both("Zorblat Widgets\n");
+    let config = h.home.path().join("config/names.toml");
+    fs::remove_file(&config).unwrap();
+    std::os::unix::fs::symlink(h.home.path().join("gone.toml"), &config).unwrap();
+    refused(&h, "bot-inbox", &["a job"]);
 }
 
 /// `reader` reads `room`, so an ask for it posted elsewhere is copied there.
@@ -274,9 +371,17 @@ fn a_refusal_names_the_list_as_written_never_a_client_folder() {
         assert!(!said.contains("zorblat"), "{said}");
         assert!(!said.contains("vantablue"), "{said}");
     }
+    // Two folders with no list are one line, which names neither.
+    fs::create_dir(clients(&h).join("ultramarine")).unwrap();
     let status = h.run(&["status"]);
-    let missing = clients(&h).join("vantablue").join("names.txt");
-    assert!(status.contains(&missing.display().to_string()), "{status}");
+    let line = format!(
+        "no post goes into them: {} is missing, empty or unreadable",
+        all.display()
+    );
+    assert_eq!(status.matches(&line).count(), 1, "{status}");
+    for folder in ["zorblat", "vantablue", "ultramarine"] {
+        assert!(!status.contains(folder), "{status}");
+    }
 }
 
 #[test]
@@ -333,7 +438,7 @@ fn status_says_a_pattern_that_matches_no_folder() {
 #[test]
 fn a_guard_file_missing_a_key_is_not_blamed_on_a_line() {
     let h = home();
-    guard_file(&h, "guarded = ['bot-inbox']\n");
+    guard_file(&h, "names_lists = ['x']\n");
     let said = refused(&h, "squads", &["a job"]);
     assert!(said.contains("guarded and names_lists"), "{said}");
     assert!(!said.contains("line "), "{said}");

@@ -32,7 +32,7 @@ mod windows {
     };
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_CURRENT, FILE_NAME_NORMALIZED, GetFinalPathNameByHandleW, SetEndOfFile,
-        SetFilePointerEx, WriteFile,
+        SetFilePointerEx, VOLUME_NAME_NONE, WriteFile,
     };
     use windows_sys::Win32::System::IO::OVERLAPPED;
 
@@ -41,7 +41,10 @@ mod windows {
     /// # Safety
     ///
     /// `handle` is an open file, as `SetEndOfFile` asks. SQLite holds the lock that makes it the
-    /// `-shm`'s only user whenever it cuts one to nothing.
+    /// `-shm`'s only user whenever it cuts one to nothing. The handle is a synchronous one, as
+    /// SQLite's are: an overlapped write could go on after this returned.
+    ///
+    /// A header zeroed leaves the handle's position at 8, where `SetEndOfFile` leaves it at 0.
     pub unsafe extern "system" fn set_end_of_file(handle: HANDLE) -> i32 {
         // SAFETY: the caller's handle, passed on.
         unsafe {
@@ -72,17 +75,22 @@ mod windows {
     unsafe fn is_shared_memory(handle: HANDLE) -> bool {
         // The longest path Windows has, in UTF-16 units.
         let mut name = vec![0u16; 32_768];
+        // With no volume in the name: only its end is read, and the DOS form fails on a volume that
+        // has no drive letter.
         // SAFETY: `name` holds the number of units given.
         let len = unsafe {
             GetFinalPathNameByHandleW(
                 handle,
                 name.as_mut_ptr(),
                 name.len() as u32,
-                FILE_NAME_NORMALIZED,
+                VOLUME_NAME_NONE | FILE_NAME_NORMALIZED,
             )
         } as usize;
-        name.get(..len)
-            .is_some_and(|name| String::from_utf16_lossy(name).ends_with("-shm"))
+        name.get(..len).is_some_and(|name| {
+            String::from_utf16_lossy(name)
+                .to_ascii_lowercase()
+                .ends_with("-shm")
+        })
     }
 
     /// The first 8 bytes, as SQLite 3.54 zeroes them.

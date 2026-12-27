@@ -4,7 +4,7 @@ use std::process::{Command, Stdio};
 
 /// `git config --global user.name`, else the account's full name.
 pub fn name() -> Option<String> {
-    first_name([git(), full_name()])
+    first_name([git(), account_full_name()])
 }
 
 /// The first of `candidates` that is not blank, trimmed.
@@ -38,7 +38,12 @@ fn git() -> Option<String> {
     said("git", &["config", "--global", "user.name"])
 }
 
-fn full_name() -> Option<String> {
+/// The account's full name, trimmed, when it has one.
+pub fn full_name() -> Option<String> {
+    first_name([account_full_name()])
+}
+
+fn account_full_name() -> Option<String> {
     if cfg!(target_os = "macos") {
         return said("id", &["-F"]);
     }

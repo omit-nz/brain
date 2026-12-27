@@ -1,4 +1,4 @@
-//! What a computer and the team sync relay both check, and neither of them decrypts: entries of a
+//! What a computer and the team sync relay both check without opening anything sealed: entries of a
 //! signed log, signed requests, tickets and the bodies they exchange. It links no cipher, reads no
 //! clock and makes no randomness: callers pass both.
 
@@ -25,8 +25,8 @@ pub use entry::{Entry, Head, SUITE};
 pub use id::Id;
 pub use refused::{Code, Refused};
 pub use request::{
-    FRESH_MS, MOST_BLOB_BYTES, MOST_BLOBS, MOST_ENTRY_BYTES, MOST_RECEIPT_BYTES, Method, Request,
-    Response, SIGNATURE_HEADER, sign_request, verify_request,
+    FRESH_MS, MOST_BLOB_BYTES, MOST_BLOBS, MOST_ENTRY_BYTES, MOST_KEYS, MOST_RECEIPT_BYTES, Method,
+    Request, Response, SIGNATURE_HEADER, sign_request, verify_request,
 };
 pub use ticket::{TICKET_HEADER, Ticket};
 

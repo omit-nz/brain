@@ -24,12 +24,15 @@ mod mcp;
 mod meetings;
 mod memory_trim;
 mod misses;
+mod money_cmd;
+mod names;
 mod offer;
 mod open;
 mod people;
 mod plugin;
 mod post_write;
 mod push;
+mod remote;
 mod room;
 mod room_guard;
 mod room_watch;
@@ -37,6 +40,7 @@ mod runtime;
 mod scheduled;
 mod sessions;
 mod setup;
+mod setup_window;
 mod share;
 mod slips;
 #[cfg(feature = "team-sync")]
@@ -53,6 +57,9 @@ mod sync_http;
 mod sync_verify;
 mod tutorial;
 mod usage;
+mod wake;
+mod work_cmd;
+mod zernio;
 
 use std::process::ExitCode;
 
@@ -65,14 +72,15 @@ fn main() -> ExitCode {
     // First of all, while this is the only thread and no database is open: a hook opens the trace
     // store before any of brain's own, and not through `db`.
     brain_index::db::install_system_calls();
-    // A hook, and the call recorder's questions about people, are taken before anything that
-    // could exit another way or load a model.
+    // A hook, the call recorder's questions about people and a guard's about names are taken
+    // before anything that could exit another way or load a model.
     let mut args = std::env::args_os().skip(1);
     match args.next() {
         Some(a) if a == "hook" => {
             return hook::main(args.collect());
         }
         Some(a) if a == "people" => return people::main(args.collect()),
+        Some(a) if a == "names" => return names::main(args.collect()),
         _ => {}
     }
     let result = Dirs::resolve().and_then(|dirs| {
