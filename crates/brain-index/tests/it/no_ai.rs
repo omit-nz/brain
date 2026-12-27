@@ -412,7 +412,7 @@ fn a_verdict_the_record_took_and_the_row_did_not_is_mended() {
 }
 
 /// The record loses its verdict before the row does, each in its own database's write: a pass cut
-/// between the two has said nothing to the row, and the next takes the row down.
+/// between the two has said nothing to the row, and the next clears the row's verdict.
 #[cfg(unix)]
 #[test]
 fn a_row_loses_its_verdict_in_a_write_after_the_records() {
@@ -570,6 +570,7 @@ fn what_cannot_be_read_as_a_note_is_held_back_unread() {
     fs::write(at("bytes.md"), [0xff, 0xfe, b'a', 0]).unwrap();
     symlink(at("plain.md"), at("to-plain.md")).unwrap();
     fs::create_dir(at("folder")).unwrap();
+    symlink(at("folder"), at("to-folder.md")).unwrap();
     // A file that cannot be opened; root opens any, so there it says nothing.
     fs::write(at("locked.md"), "words\n").unwrap();
     let mode = std::os::unix::fs::PermissionsExt::from_mode(0o000);
@@ -587,6 +588,7 @@ fn what_cannot_be_read_as_a_note_is_held_back_unread() {
         ("plain.md", false),
         ("to-plain.md", false),
         ("folder", false),
+        ("to-folder.md", true),
         ("missing.md", false),
     ] {
         let (tx, rx) = std::sync::mpsc::channel();
@@ -741,4 +743,66 @@ fn a_hit_on_a_tagged_note_says_it_is_private_in_a_shared_folder() {
         .collect();
     said.sort();
     assert_eq!(said, [(HELD.into(), "private"), (OPEN.into(), "shared")]);
+}
+
+/// The index keeps the name of a note that left search unread only while its file is there and
+/// cannot be read, and only for the vault it was read in.
+#[test]
+fn a_name_kept_for_an_unread_note_goes_once_it_is_read_or_gone() {
+    let f = Fixture::new();
+    let file = f.vault.path().join(OPEN);
+    let mut idx = f.index();
+    let kept = |f: &Fixture| -> bool {
+        let holding = f.sql().query_row(
+            "SELECT count(*) FROM meta WHERE instr(value, 'Marigold') > 0",
+            [],
+            |r| r.get::<_, i64>(0),
+        );
+        holding.unwrap() > 0
+    };
+    let unread = |f: &Fixture, idx: &mut Index| {
+        f.put(OPEN, "# Marigold\n\nquokka\n");
+        f.pass(idx);
+        assert!(!kept(f), "a note that is read has its row");
+        fs::write(&file, [0xff, 0xfe]).unwrap();
+        f.pass(idx);
+        assert!(kept(f));
+        // The pass after finds no row to take the name from, and keeps it all the same.
+        f.pass(idx);
+        assert!(kept(f));
+    };
+    unread(&f, &mut idx);
+    f.put(OPEN, "quokka read again\n");
+    f.pass(&mut idx);
+    assert!(!kept(&f), "read again");
+    unread(&f, &mut idx);
+    fs::remove_file(&file).unwrap();
+    f.pass(&mut idx);
+    assert!(!kept(&f), "gone");
+    unread(&f, &mut idx);
+    let other = Fixture::new();
+    // A file of the same path there, which cannot be read either.
+    other.put(OPEN, "");
+    fs::write(other.vault.path().join(OPEN), [0xff, 0xfe]).unwrap();
+    let other_vault = brain_note::Vault::open(other.vault.path()).unwrap();
+    idx.reindex(&other_vault, now()).unwrap();
+    assert!(!kept(&f), "another vault");
+}
+
+/// A note the last pass could not judge keeps its name too when it then leaves search.
+#[test]
+fn a_note_with_no_verdict_keeps_its_name_when_it_leaves_search() {
+    let f = Fixture::new();
+    f.put(OPEN, "# Marigold\n\nquokka\n");
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    // As a pass that could not read the note leaves both.
+    for conn in [f.sql(), f.store()] {
+        conn.execute("UPDATE notes SET filters = NULL WHERE path = ?1", [OPEN])
+            .unwrap();
+    }
+    fs::write(f.vault.path().join(OPEN), [0xff, 0xfe]).unwrap();
+    f.pass(&mut idx);
+    idx.as_model().unwrap();
+    assert_eq!(idx.all_going_by("Marigold").unwrap(), [OPEN]);
 }

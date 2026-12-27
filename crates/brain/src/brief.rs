@@ -276,6 +276,7 @@ fn may_hold_one(folder: &Path) -> anyhow::Result<bool> {
                 Ok(meta) if meta.is_symlink() && !path.canonicalize()?.starts_with(&root) => {
                     return Ok(true);
                 }
+                Ok(meta) if meta.is_symlink() && path.is_dir() => continue,
                 Ok(_) => {}
                 // Gone since it was listed.
                 Err(e) if e.kind() == ErrorKind::NotFound => continue,

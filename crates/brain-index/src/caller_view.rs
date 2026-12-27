@@ -143,19 +143,19 @@ fn filtered(filters: Option<&str>) -> bool {
 }
 
 /// Whether a filter holds the file at `at` from a model, or may: one that is there and cannot be
-/// read as a note's words is held back (`read_file`), a link to nothing among them. Nothing at `at`
-/// holds no words, so it is not, and nor is a folder.
+/// read as a note's words is held back (`read_file`), a link to nothing or to a folder among them.
+/// Nothing at `at` holds no words, so it is not, and nor is a folder.
 pub fn file_held(at: &Path) -> bool {
     judge_file(at).is_some()
 }
 
 /// Why `file_held` holds the file at `at`.
 fn judge_file(at: &Path) -> Option<Held> {
-    let gone = std::fs::symlink_metadata(at).is_err_and(|e| e.kind() == ErrorKind::NotFound);
-    if gone || at.is_dir() {
-        return None;
+    match std::fs::symlink_metadata(at) {
+        Err(e) if e.kind() == ErrorKind::NotFound => None,
+        Ok(meta) if meta.is_dir() => None,
+        _ => judge_words(at),
     }
-    judge_words(at)
 }
 
 /// Why a filter holds the words of the file at `at` from a model, or may: it does where they cannot
@@ -257,14 +257,24 @@ impl Index {
         Ok(false)
     }
 
-    /// The path and title of every indexed note, whether it is a room post and whether it
-    /// corrects a note, whether or not the caller may be shown it.
+    /// The path and title of every indexed note, and of every note that left search while its
+    /// file could not be read, whether it is a room post and whether it corrects a note. Left out
+    /// are the notes above the caller's floors and those a filter is recorded to hold.
     pub(crate) fn every_name(&self) -> anyhow::Result<Vec<(String, String, bool, bool)>> {
         let mut st = self.conn.prepare(
-            "SELECT path, title, path LIKE 'rooms/%', corrects IS NOT NULL FROM main.notes",
+            "SELECT path, title, path LIKE 'rooms/%', corrects FROM (
+                 SELECT note, path, title, corrects IS NOT NULL AS corrects FROM main.notes
+                 WHERE filters IS NULL OR NOT filtered(filters)
+                 UNION ALL
+                 SELECT value ->> '$.note', value ->> '$.path', value ->> '$.title',
+                        value ->> '$.corrects'
+                 FROM json_each((SELECT value FROM main.meta WHERE key = ?1)))
+             WHERE NOT hidden(path, note)",
         )?;
         let names = st
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+            .query_map([crate::reindex::UNREAD], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })?
             .collect::<Result<_, _>>()?;
         Ok(names)
     }

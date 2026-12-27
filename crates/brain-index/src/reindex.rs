@@ -22,6 +22,7 @@ use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use rusqlite::{OptionalExtension, Transaction, params};
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
@@ -52,6 +53,62 @@ pub struct Reindexed {
     /// Records owed a purge, gone or no longer shared, until `Store::mark_purged` says it was
     /// done: whatever was kept of their text elsewhere should go.
     pub gone: Vec<Uuid>,
+}
+
+/// The `meta` key of the names of notes that left search while their files could not be read: a
+/// JSON list of `Unread`.
+pub(crate) const UNREAD: &str = "unread";
+
+#[derive(Serialize, Deserialize)]
+struct Unread {
+    note: String,
+    path: String,
+    title: String,
+    corrects: bool,
+}
+
+/// Keeps the name of each row of `leaving`, before it goes, for as long as its file is there and
+/// cannot be read, so that a write by that name still meets it (`Index::all_going_by`). A row a
+/// filter is recorded to hold is passed over by every write, so its name is not kept.
+fn keep_unread<'a>(
+    tx: &Transaction<'_>,
+    vault: &Vault,
+    leaving: impl Iterator<Item = &'a Uuid>,
+) -> anyhow::Result<()> {
+    let was: Option<String> = tx
+        .query_row(
+            "SELECT value FROM main.meta WHERE key = ?1",
+            [UNREAD],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let mut names: Vec<Unread> = match &was {
+        Some(list) => serde_json::from_str(list)?,
+        None => Vec::new(),
+    };
+    let mut row = tx.prepare(
+        "SELECT path, title, corrects IS NOT NULL FROM main.notes
+         WHERE note = ?1 AND (filters IS NULL OR NOT filtered(filters))",
+    )?;
+    for id in leaving {
+        let note = id.to_string();
+        let found = row.query_row([&note], |r| {
+            Ok(Unread {
+                note: note.clone(),
+                path: r.get(0)?,
+                title: r.get(1)?,
+                corrects: r.get(2)?,
+            })
+        });
+        names.extend(found.optional()?);
+    }
+    names.retain(|n| vault.unreadable(Path::new(&n.path)).is_some());
+    tx.execute(
+        "INSERT INTO main.meta(key, value) VALUES (?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        [UNREAD, &serde_json::to_string(&names)?],
+    )?;
+    Ok(())
 }
 
 /// A record of this vault's home source, as the store holds it.
@@ -303,29 +360,22 @@ impl Index {
                     }
                     out.skipped.push((key, why));
                 }
-                // W3. Working memory is where brain's copies of an assistant's memory land; one
-                // holding a secret is never searched, and the words confirmed in it go.
-                Ok(raw)
-                    if vault.layout.is_memory(&rel)
-                        && (brain_note::holds_secret(&raw) || brain_note::is_withheld(&raw)) =>
-                {
-                    if let Some(i) = at {
-                        untouched.insert(i);
-                        unsearched.push(records[i].id);
-                        unworded.push(records[i].id);
-                    }
-                    out.skipped.push((key, Skip::Credential));
-                }
-                // A room copy is its original's words again, in another room.
-                Ok(raw) if brain_note::is_room_copy(&rel, &raw) => {
-                    if let Some(i) = at {
-                        untouched.insert(i);
-                        unsearched.push(records[i].id);
-                    }
-                    out.skipped.push((key, Skip::RoomCopy));
-                }
-                // W5.
                 Ok(raw) => {
+                    // W3. Working memory is where brain's copies of an assistant's memory land;
+                    // one holding a secret is never searched, and the words confirmed in it go.
+                    // A room copy is its original's words again, in another room.
+                    if let Some(why) = vault.left_out(&rel, &raw) {
+                        if let Some(i) = at {
+                            untouched.insert(i);
+                            unsearched.push(records[i].id);
+                            if why == Skip::Credential {
+                                unworded.push(records[i].id);
+                            }
+                        }
+                        out.skipped.push((key, why));
+                        continue;
+                    }
+                    // W5.
                     let note = Note::parse(&rel, &raw, place);
                     seen.push(Seen {
                         path: key,
@@ -501,6 +551,8 @@ impl Index {
         abort_at("store-committed");
 
         let tx = self.conn.transaction()?;
+        let leaving = missed.iter().map(|&i| &records[i].id).chain(&unsearched);
+        keep_unread(&tx, vault, leaving)?;
         // A moved note's row goes too: what it discloses was read at its old path, and the batches
         // write it again.
         let moved = moves.iter().map(|&(r, _)| &records[r].id);
@@ -731,6 +783,7 @@ impl Index {
         let tx = self.conn.transaction()?;
         tx.execute("DELETE FROM main.notes", [])?;
         tx.execute("DELETE FROM main.skipped", [])?;
+        tx.execute("DELETE FROM main.meta WHERE key = ?1", [UNREAD])?;
         tx.execute(
             "INSERT INTO main.meta(key, value) VALUES ('vault', ?1)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",

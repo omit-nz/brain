@@ -439,13 +439,140 @@ fn a_model_writes_to_no_note_where_one_by_that_name_is_a_link_to_nothing() {
             fs::remove_file(&at).unwrap();
         }
         std::os::unix::fs::symlink(h.vault.path().join("nowhere"), &at).unwrap();
-        let out = piped(&h, &["correct", "Rate", "it moved"]);
-        assert!(!out.status.success(), "{folder}: {}", said(&out));
+        // Before a pass, after the one that takes its row and after the next.
+        for passes in 0..3 {
+            if passes > 0 {
+                h.run(&["index"]);
+            }
+            let case = format!("folder {folder}, passes {passes}");
+            let out = piped(&h, &["correct", "Rate", "it moved"]);
+            assert!(!out.status.success(), "{case}: {}", said(&out));
+            let out = piped(&h, &["confirm", "Rate"]);
+            assert!(!out.status.success(), "{case}: {}", said(&out));
+            let kept = fs::read_to_string(h.vault.path().join(old)).unwrap();
+            assert_eq!(kept, before, "{case}");
+        }
+        // Gone for good, it holds the name no longer.
+        fs::remove_file(&at).unwrap();
+        h.run(&["index"]);
         let out = piped(&h, &["confirm", "Rate"]);
-        assert!(!out.status.success(), "{folder}: {}", said(&out));
-        let kept = fs::read_to_string(h.vault.path().join(old)).unwrap();
-        assert_eq!(kept, before, "{folder}");
+        assert!(out.status.success(), "{folder}: {}", said(&out));
     }
+}
+
+/// A newer note saved again as what cannot be read as a note leaves search at the next pass, and
+/// its name still stops a model's write to the note it may overtake.
+#[test]
+fn a_note_that_left_search_unread_still_stops_a_models_write_by_its_name() {
+    let utf16 = utf16("# Rate\n\nthe new rate.\n", true, true);
+    let large = "words\n".repeat(400_000).into_bytes();
+    // The newer one titled as brain once labelled a correction, too.
+    for (case, label, bytes) in [
+        ("utf-16", "", utf16),
+        ("too large", "", large.clone()),
+        ("labelled", "Correction: ", large),
+    ] {
+        let h = released();
+        let (old, new) = ("retainers/old.md", "retainers/new.md");
+        let before = format!("{DUE}# Rate\n\nthe old rate.\n");
+        h.put(old, &before);
+        h.put(
+            new,
+            &format!("---\nowner: riley\ncorrects: {old}\n---\n# {label}Rate\n\nthe new rate.\n"),
+        );
+        h.run(&["index"]);
+        fs::write(h.vault.path().join(new), &bytes).unwrap();
+        for passes in 0..3 {
+            if passes > 0 {
+                h.run(&["index"]);
+            }
+            let case = format!("{case}, passes {passes}");
+            for args in [&["confirm", "Rate"][..], &["correct", "Rate", "it moved"]] {
+                let out = piped(&h, args);
+                let text = said(&out);
+                assert!(!out.status.success(), "{case}: {text}");
+                assert!(!text.contains("retainers/"), "{case}: {text}");
+            }
+            let kept = fs::read_to_string(h.vault.path().join(old)).unwrap();
+            assert_eq!(kept, before, "{case}");
+        }
+    }
+}
+
+/// A note a filter holds is passed over by a model's write whether or not its file can still be
+/// read.
+#[cfg(unix)]
+#[test]
+fn a_note_a_filter_holds_stops_no_write_by_its_name_when_it_cannot_be_read() {
+    use std::os::unix::fs::PermissionsExt;
+
+    for shut in [true, false] {
+        let h = released();
+        let (open, held) = ("retainers/old.md", "retainers/held.md");
+        h.put(open, &format!("{DUE}# Rate\n\nthe old rate.\n"));
+        h.put(held, "# Rate\n\nheld words. #no-ai\n");
+        h.run(&["index"]);
+        let at = h.vault.path().join(held);
+        if shut {
+            fs::set_permissions(&at, fs::Permissions::from_mode(0o000)).unwrap();
+            // Root opens any file, so there this says nothing.
+            if fs::File::open(&at).is_ok() {
+                return;
+            }
+        } else {
+            fs::write(&at, utf16("# Rate\n\nheld words. #no-ai\n", true, true)).unwrap();
+        }
+        for passes in 0..3 {
+            if passes > 0 {
+                h.run(&["index"]);
+            }
+            let out = piped(&h, &["confirm", "Rate"]);
+            let text = said(&out);
+            assert!(out.status.success(), "{shut}, passes {passes}: {text}");
+        }
+    }
+}
+
+/// With floors on, a note above a model's floor stops no write to a note it may see, however its
+/// file has stopped being readable.
+#[cfg(unix)]
+#[test]
+fn a_note_above_a_models_floor_stops_no_write_by_its_name() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let h = Home::with_floors();
+    h.init();
+    let (open, above) = ("suppliers/old.md", "retainers/new.md");
+    h.put(open, &format!("{DUE}# Rate\n\nthe old rate.\n"));
+    h.put(above, "# Rate\n\nthe new rate.\n");
+    h.run(&["index"]);
+    let mut set = h.command();
+    set.args(["floor", "set", "retainers", "--min-tier", "commercial"])
+        .env("BRAIN_TEST_TERMINAL", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = set.spawn().unwrap();
+    std::io::Write::write_all(&mut child.stdin.take().unwrap(), b"yes retainers\n").unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "{}", said(&out));
+    h.run(&["index"]);
+    let at = h.vault.path().join(above);
+    let confirms = |when: &str| {
+        let (text, err) = serving(&h).text("confirm", json!({"target": "Rate"}));
+        assert!(!err, "{when}: {text}");
+    };
+    fs::set_permissions(&at, fs::Permissions::from_mode(0o000)).unwrap();
+    // Root opens any file, so there this says nothing.
+    if fs::File::open(&at).is_ok() {
+        return;
+    }
+    confirms("shut");
+    // Then in another encoding, so that a pass takes its row and only its name is left.
+    fs::set_permissions(&at, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::write(&at, utf16("# Rate\n", true, true)).unwrap();
+    h.run(&["index"]);
+    confirms("left search");
 }
 
 /// The notes left open are read from their files, so a tag written there unseen is met too.
@@ -551,6 +678,56 @@ fn show_tells_a_model_nothing_of_a_file_it_may_not_or_cannot_read_out() {
     assert!(person(&h, &["show", "notes/unread-tagged.md"]).contains(SECRET));
     let theirs = said(&at_terminal(&h, &["show", "odd.md"]));
     assert!(theirs.contains("cannot show"), "{theirs}");
+}
+
+/// A file the index does not hold is read out to a model only where a pass would take it: a note
+/// the walk finds, under the name it finds it by, and no memory that holds a key or stands in for
+/// one. The person is read out any of them.
+#[test]
+fn show_reads_a_model_no_file_a_pass_would_leave_out() {
+    let h = released();
+    h.put(OPEN, "# Plain\n\nwords\n");
+    h.run(&["index"]);
+    let key = format!("ghp_{}", "a1B2".repeat(9));
+    let keyed = "working-memory/-work/keyed.md";
+    let left_out = [
+        (keyed, format!("the {SECRET} is {key}\n")),
+        (
+            "working-memory/-work/stand-in.md",
+            format!("---\nwithheld: credential\n---\nthe {SECRET}\n"),
+        ),
+        ("retainers/plain.txt", format!("the {SECRET}\n")),
+        ("retainers/.dotted.md", format!("the {SECRET}\n")),
+        ("_archive/old.md", format!("the {SECRET}\n")),
+        (
+            "rooms/studio/20261227T000000Z-copy.md",
+            format!("---\ncopy_of: ask\n---\nthe {SECRET}\n"),
+        ),
+    ];
+    for (rel, text) in &left_out {
+        // Each answers as it did before the file was there.
+        let none = shown(&h, rel);
+        h.put(rel, text);
+        assert_eq!(shown(&h, rel), none, "{rel}");
+        assert!(person(&h, &["show", rel]).contains(SECRET), "{rel}");
+    }
+    // Nor one asked for under a name the walk does not give it.
+    let respelled = "wor\u{212a}ing-memory/-work/keyed.md";
+    assert_eq!(shown(&h, respelled), shown(&h, "Kumquat"));
+    // A note no pass has read yet is one a pass would take.
+    h.put("retainers/new.md", "new words\n");
+    let told = said(&piped(&h, &["show", "retainers/new.md"]));
+    assert!(told.contains("new words"), "{told}");
+    // A memory the index holds, with a key written into it since.
+    let memory = "working-memory/-work/memory.md";
+    h.put(memory, "a memory of words\n");
+    h.run(&["index"]);
+    let told = said(&piped(&h, &["show", memory]));
+    assert!(told.contains("a memory of words"), "{told}");
+    h.put(memory, &format!("a memory of words, {key}\n"));
+    let told = said(&piped(&h, &["show", memory]));
+    assert!(!told.contains(&key), "{told}");
+    assert!(person(&h, &["show", memory]).contains(&key));
 }
 
 /// A note saved again in another encoding, whose tag cannot be read, is found by no model, before
@@ -732,6 +909,7 @@ fn an_index_is_in_no_brief_while_a_link_under_its_folder_leads_out_of_it() {
         ("quokkagone.md", "nowhere.md", true),
         ("quokkaloop", "LOOP", true),
         ("again", "UP", false),
+        ("again.md", "UP", false),
     ] {
         let claude = super::brief::Claude::new();
         let folder = claude.memory("-work", "- [b](ok.md): the peonyentry\n");

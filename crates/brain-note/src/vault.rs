@@ -8,7 +8,7 @@ use std::path::{Component, Path, PathBuf};
 use anyhow::{Context, bail};
 use brain_platform::fs::is_link;
 
-use crate::disclosure::Place;
+use crate::disclosure::{Place, holds_secret, is_withheld};
 
 /// A note larger than this is skipped: it is almost certainly not a note someone wrote.
 pub const MAX_NOTE_BYTES: u64 = 2 * 1024 * 1024;
@@ -204,6 +204,39 @@ impl Vault {
             }
         }
         rel.extension().is_some_and(|e| e == "md")
+    }
+
+    /// Whether the walk gives a file at `rel` under this very name: a disk that ignores case, or
+    /// composes a letter another way, opens a file by more names than the walk has for it.
+    pub fn gives(&self, rel: &Path) -> bool {
+        let mut at = self.root.clone();
+        self.walks(rel)
+            && rel.components().all(|part| {
+                let listed = fs::read_dir(&at).is_ok_and(|mut found| {
+                    found.any(|e| e.is_ok_and(|e| e.file_name() == part.as_os_str()))
+                });
+                at.push(part);
+                listed
+            })
+    }
+
+    /// Why a pass leaves `raw`, the words read at `rel`, out of search: a memory that holds a key
+    /// or stands in for one, or a room copy.
+    pub fn left_out(&self, rel: &Path, raw: &str) -> Option<Skip> {
+        if self.layout.is_memory(rel) && (holds_secret(raw) || is_withheld(raw)) {
+            Some(Skip::Credential)
+        } else {
+            is_room_copy(rel, raw).then_some(Skip::RoomCopy)
+        }
+    }
+
+    /// Why the file at `rel` is there and cannot be read as a note; none where it can, or where
+    /// nothing is there. A link is there whatever it leads to, the file's own or a folder's on
+    /// the way to it.
+    pub fn unreadable(&self, rel: &Path) -> Option<Skip> {
+        let why = self.read(rel).err()?;
+        let gone = why != Skip::Link && matches!(self.root.join(rel).try_exists(), Ok(false));
+        (!gone).then_some(why)
     }
 
     /// The note's text, as `look_under` finds it and `read_file` reads it.

@@ -101,8 +101,8 @@ impl Index {
         }
     }
 
-    /// The path of every indexed note whose path or title is `target`, whether or not the caller
-    /// may be shown it.
+    /// The path of every note whose path or title is `target` that a write must not pass over
+    /// (`every_name`), whether or not the caller is shown it.
     pub fn all_going_by(&self, target: &str) -> anyhow::Result<Vec<String>> {
         let wanted = fold(target);
         let mut names = self.every_name()?;

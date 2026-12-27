@@ -2300,9 +2300,12 @@ fn show(dirs: &Dirs, clock: &dyn Clock, target: &str, asking: Option<&str>) -> a
     // the person that is also a file brain cannot read out, since saying why names it. The bytes
     // read out are what is judged, so what the index has not seen is met here.
     let read_out = |path: &str| -> anyhow::Result<Option<String>> {
-        match vault.read(Path::new(path)) {
+        let rel = Path::new(path);
+        match vault.read(rel) {
             Ok(text) => {
-                let may = person || !held_from(&Split::parse(&text), Audience::Model);
+                let may = person
+                    || !held_from(&Split::parse(&text), Audience::Model)
+                        && vault.left_out(rel, &text).is_none();
                 Ok(may.then_some(text))
             }
             Err(why) if person => anyhow::bail!("cannot show {path}: {why:?}"),
@@ -2328,7 +2331,9 @@ fn show(dirs: &Dirs, clock: &dyn Clock, target: &str, asking: Option<&str>) -> a
             }
             let file = vault.root.join(target).symlink_metadata();
             let every_floor = matches!(asker, callers::Asker::Person | callers::Asker::Model);
-            if !every_floor || !file.is_ok_and(|m| !m.is_dir()) {
+            // A model is read out a file only under a name a pass would take it by.
+            let named = person || vault.gives(Path::new(target));
+            if !every_floor || !named || !file.is_ok_and(|m| !m.is_dir()) {
                 return Err(e);
             }
             // What the asker may not have answers as the miss does.
