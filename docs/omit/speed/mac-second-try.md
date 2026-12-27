@@ -1,6 +1,6 @@
 # CI speed: a second try for a macOS test that never got a runner
 
-Branch `ci/mac-second-try`, from `main` at c5fdd17, which holds `speed/split` (#469). No pull request is open for it.
+Branch `ci/mac-second-try`, from `main` at c5fdd17, which holds `speed/split` (#469). No pull request is open for it. #467, which clashes with it in `scripts/ci-queue.test.sh`, was still open on 27 December 2026, so `main` was not merged in.
 
 ## Result
 
@@ -65,7 +65,7 @@ The maintainer's ruling of 24 December 2026 allows it: "a pull request the maint
 
 - Unchanged: the same head as queued, the same login, a lost runner as the only cause, never a red test.
 - "A day" is the last 24 hours, not a calendar day. Every drop of that head for failed checks counts, whatever failed.
-- Safe to run twice for one drop. A pull request already in the queue is left alone, it is looked at again just before it goes back, and a refusal because another call was first is no failure.
+- Safe to run twice for one drop. A pull request already in the queue is left alone, it is looked at again just before it goes back, and a refusal is no failure when the pull request is in the queue by then. Any other refusal is said, with exit 1.
 - The script does not wait the hour itself. The watcher does.
 
 ### Main comes back (change 3)
@@ -106,6 +106,34 @@ Run after the mends, on Linux in a cloud container:
 - The six Python tests of the `scripts` job: passed.
 
 Not run after the mends: the tests of the other crates, `slips-replay.test.py`, the PowerShell tests, anything on macOS or Windows, and `ci.yml` itself on GitHub.
+
+## Mends after a second review
+
+The review read the branch at 47db7526d7. "Red on" says which code each test failed on.
+
+1. **Jobs over more than one page.** `gh api --paginate -q` asks its filter of each page alone. With over 100 jobs over all attempts, a lost `mac-first` and the `mac-second` that made it good could be on two pages, and the first then counted as a loss. `rerun-unacquired.sh` (`may_rerun`) and `requeue-unacquired.sh` (`judge`) now read the pages with `--slurp` and give them to `jq` as one list.
+   - It is two steps, not one pipe: plain `sh` gives a pipe the exit code of its last command, so a failed `gh` would be lost.
+   - Red on the old `rerun-unacquired.sh`: `a macOS loss made good on the next page of jobs spends no rerun`. Red on the old `requeue-unacquired.sh`: `a macOS loss made good on the next page of jobs`.
+   - Green on the old scripts, which had no pipe, and red on a copy of the new ones with one pipe: `a history whose next page cannot be read` and `a job list whose next page cannot be read`.
+   - `requeue-unacquired.sh` now needs `jq` on the computer it is run on.
+2. **A drop that turns a day old.** The look before the put back compares the id, the head, the group and the login. The count of drops is left out. A new drop always has a new group, so it is still seen.
+   - Red on the old `requeue-unacquired.sh`: `a drop that turned a day old while this one read the jobs`.
+3. **A refused put back.** The script says another call was first, with exit 0, only when GitHub says the pull request is in the queue. Otherwise it says the queue refused it, and exits 1.
+   - Red on the old `requeue-unacquired.sh`: `closed just before it was put back`, `a new head just before it was put back` and `put back by another call and dropped again`.
+   - The case `two calls at once` now sets `isInMergeQueue` in its stand-in, as GitHub would. Before, its history alone said so.
+4. **The attempt of a job.** Every job in `requeue-unacquired.test.sh` now carries `run_attempt`. New case: `a first macOS test lost in one attempt is not made good by a second that passed in the next`.
+   - **Not red on the old script.** It already compared the attempts, so only the test was missing. The case is red on a copy of the script with that comparison taken out, and the old test was green on such a copy.
+5. **A comment.** `mac-second-try.test.sh` now says that `ci-queue.test.sh` holds the conditions, and no longer names the word `cancelled-second`. No test holds a comment.
+
+Run after these mends, on Linux in a cloud container:
+
+- All of `brain-repo-rules`: passed, with one test ignored outside a release. Run with `cargo test`.
+- All 19 `scripts/*.test.sh`. 18 passed: `fetch-ort` and `fetch-models` with the system's `rm` first in the path, `verify-mcpb` after `npm ci` in `mcpb/tool`. `sign-macos` did not pass: the container has no `uuidgen` and no `ditto`. These mends do not touch it.
+- The six Python tests of the `scripts` job: passed.
+- `cargo fmt --all --check`: clean. `shellcheck`: clean on every script these mends touch. This version has one new warning each in `release-key.sh` and `sign-macos.sh`, which they do not touch.
+- The real `gh` 2.89.0, reading only: it refuses `--slurp` beside `-q`, and the new read of a real run's jobs at five a page gave its one lost job.
+
+Not run after these mends: `cargo clippy`, as no Rust changed, the tests of the other crates, `slips-replay.test.py`, the PowerShell tests, anything on macOS or Windows, `ci.yml` on GitHub, and `requeue-unacquired.sh` against GitHub.
 
 ## What was run before the review
 
@@ -163,4 +191,4 @@ Serves principle 4: the same test proves the work, and a runner that never came 
 
 ## Pushed head
 
-The mends end at 7f0e30318b4594227b38ad335eaec5f1599e3eac. This report is the one commit after it, and that commit is the pushed head of `ci/mac-second-try`. The four changes before the review end at 03337da13df307100fd695e25d5ef9ef519c6e4e.
+The mends after the second review end at 7f393d94f0cd3c7b19a469b1ccbf095d5ee37dbd. This report is the one commit after it, and that commit is the pushed head of `ci/mac-second-try`. The mends after the first review end at 7f0e30318b4594227b38ad335eaec5f1599e3eac, and the four changes before it at 03337da13df307100fd695e25d5ef9ef519c6e4e.
