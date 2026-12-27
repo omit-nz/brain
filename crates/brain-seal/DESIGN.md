@@ -374,19 +374,21 @@ stricter about places: one entry out of position stops it whole.
 Who may write:
 
 - `not an owner`: a member writes nothing.
-- An owner, for every rule here, is a person with the role and a confirmed computer. The relay
-  list gives Admin to a confirmed owner computer and Read to one not yet confirmed.
+- An owner is a person with the role and a confirmed computer, for every rule here but where one
+  says the role alone counts. The relay list gives Admin to a confirmed owner computer and Read to
+  one not yet confirmed.
 - `recovery key`: the kit only adds a computer to a person with the role of owner, one with no
   confirmed computer left included, replaces itself and approves. It is never removed, only replaced.
 - `second yes`: with two or more owners (as above), adding a computer, a
   new kit, a change of who is an owner and the removal of another owner's computer are not written
   alone, unless the kit signs them. An adder takes back its unconfirmed computer alone. For a change
   of who is an owner and for a removal the role alone counts, with or without a confirmed computer.
+  Setting the role of owner is not written alone even on one who has it.
 - `unconfirmed`: a computer nobody has confirmed writes nothing, so whoever was added cannot
   remove its adder or replace the kit before it is vouched for.
 - `confirm`: a confirmed owner computer confirms another. The first computer and those the kit adds
   are born confirmed.
-- `listed`: no id or key is listed twice, or again after it was removed.
+- `listed`: no id or key is listed twice, or again after it was removed or replaced.
 - `wrap key`: a key can be wrapped to every computer and kit listed, here and in a folder: its
   ML-KEM half reads as a key and its X25519 half is not of small order. Else brain could make no
   `NewEpoch` while it is listed.

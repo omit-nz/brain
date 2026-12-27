@@ -366,7 +366,8 @@ fn an_ending_or_recovery_key_a_folder_removes_is_seen_by_an_owner_as_it_is_refus
         assert_eq!(writes(&all.folder, 2), 403);
         let marks = receipts(&all.folder, 1);
         assert_eq!(removals(&marks.removed, 2), [0, 1]);
-        assert_eq!(removals(&marks.first_refused, 2), [0]);
+        let refused = marks.first_refused.iter().map(|m| (m.key, m.until_seq));
+        assert_eq!(refused.collect::<Vec<_>>(), [(public(2), 0)]);
     }
 }
 

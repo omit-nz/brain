@@ -104,7 +104,8 @@ fn the_kit_approves_only_where_no_other_owner_can() {
     assert_eq!(log.send(&pc(99), approve(&[asked]), 1), refused("approver"));
     let both = log.ok(&pc(1), propose(&[add(BO, &pc(5))]), 0);
     log.ok(&pc(99), approve(&[both]), 1);
-    assert_eq!(log.team.pending()[0].hash, asked);
+    let pending: Vec<_> = log.team.pending().iter().map(|p| p.hash).collect();
+    assert_eq!(pending, [asked]);
 }
 
 #[test]

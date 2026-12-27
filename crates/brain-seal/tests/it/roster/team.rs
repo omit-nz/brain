@@ -111,6 +111,9 @@ fn with_two_owners_some_changes_are_not_written_alone() {
         (change(add(CY, &pc(4))), 1),
         (change(kit(&pc(98))), 1),
         (change(role(CY, Role::Owner)), 0),
+        // Setting the role of owner waits even where it changes nothing.
+        (change(role(BO, Role::Owner)), 0),
+        (change(role(ADA, Role::Owner)), 0),
         (change(role(BO, Role::Member)), 0),
         (change(role(ADA, Role::Member)), 0),
         (change(remove(&pc(2))), 0),
@@ -124,6 +127,19 @@ fn with_two_owners_some_changes_are_not_written_alone() {
     assert!(log.team.computers().iter().all(|c| c.confirmed));
     log.ok(&pc(1), change(remove(&pc(5))), 0);
     log.ok(&pc(99), change(kit(&pc(98))), 1);
+}
+
+/// For a change of who is an owner and for a removal the role alone counts.
+#[test]
+fn an_owner_with_no_confirmed_computer_is_not_demoted_or_removed_from_alone() {
+    let mut log = TeamLog::new();
+    log.join(BO, &pc(2));
+    log.ok(&pc(1), change(add(CY, &pc(3))), 1);
+    log.ok(&pc(1), change(role(CY, Role::Owner)), 0);
+    log.ok(&pc(1), change(role(BO, Role::Owner)), 0);
+    for op in [role(CY, Role::Member), remove(&pc(3))] {
+        assert_eq!(log.send(&pc(2), change(op), 0), refused("second yes"));
+    }
 }
 
 #[test]

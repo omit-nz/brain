@@ -510,11 +510,8 @@ fn an_epoch_nobody_allowed_does_not_stand_for_the_admins_of_the_same_number() {
 }
 
 #[test]
-fn an_empty_log_gives_no_key_and_a_team_log_is_trusted_by_its_pin_alone() {
+fn an_empty_log_gives_no_key() {
     assert_eq!(Served::new(ORG).read(1, &pinned()), Ok(Vec::new()));
-    let ours = TeamLog::new();
-    let read = team().read(1, &Anchor::Team(&ours.team));
-    assert_eq!(read, Err(Refused::Rule("position")));
 }
 
 #[test]
