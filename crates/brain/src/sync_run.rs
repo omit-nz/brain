@@ -147,6 +147,7 @@ impl Running {
         let off = || State::open_for_mark(&db).and_then(|state| state.is_off());
         if (self.failed || self.reading.is_some()) && matches!(off(), Ok(true)) {
             self.end();
+            return;
         }
         let at = written(&db, vault);
         let (dirs, root) = (dirs.clone(), vault.to_path_buf());
@@ -177,10 +178,6 @@ impl Running {
         self.ending = None;
         if at.is_none() {
             self.end();
-            // What a read under way finds was of the `sync.db` that is gone.
-            if let Some((of, _)) = &mut self.reading {
-                of.clear();
-            }
             return None;
         }
         // Nothing is read or started beside a read under way: two could ask the person at once.
@@ -266,9 +263,13 @@ impl Running {
         }
     }
 
-    /// Tells the threads to end, which takes no time, and keeps them until they have. Off, a
-    /// restart, another vault and a daemon that is ending all go through here.
+    /// Tells the threads to end, which takes no time, and keeps them until they have. What a read
+    /// under way finds is thrown away: it was asked for before this. Off, a `sync.db` that is
+    /// gone, a restart, another vault and a daemon that is ending all go through here.
     pub fn end(&mut self) {
+        if let Some((of, _)) = &mut self.reading {
+            of.clear();
+        }
         if let Some((_, threads)) = self.held.take() {
             threads.end();
             self.ending = Some(threads);
@@ -809,6 +810,40 @@ mod tests {
         assert!(running.held.is_none());
         drop(release);
         drop(first.release);
+    }
+
+    #[test]
+    fn what_a_read_found_before_off_was_written_is_not_started() {
+        let home = tempfile::tempdir().unwrap();
+        let dirs = Dirs::from_home(home.path());
+        create_dir_private(&dirs.data).unwrap();
+        let state = State::open(&dirs.data.join(files::SYNC)).unwrap();
+        let first = under();
+        let running = &mut running(first.threads);
+        let found = || not_started(2);
+        assert_eq!(
+            running.look(at(1), Instant::now(), home.path(), found),
+            None
+        );
+        finished(running);
+        let out = |running: &Running| running.reading.as_ref().map(|(_, read)| read.thread().id());
+        let before = out(running);
+        state.set_off(true).unwrap();
+        running.turn(&dirs, home.path());
+        assert!(running.held.is_none());
+        drop(first.release);
+        assert!(running.ending.as_ref().unwrap().ended_within(HUNG));
+        // Off is all there is to know: no turn reads again while it stands.
+        for _ in 0..2 {
+            running.turn(&dirs, home.path());
+            assert!(running.held.is_none());
+            assert_eq!(out(running), before);
+        }
+        // On again: what was found before is thrown away, and read anew.
+        state.set_off(false).unwrap();
+        running.turn(&dirs, home.path());
+        assert!(running.held.is_none());
+        assert!(out(running).is_some_and(|read| Some(read) != before));
     }
 
     /// The secret store, which holds a read while sync is turned off.
