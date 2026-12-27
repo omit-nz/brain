@@ -644,3 +644,87 @@ fn a_computer_not_listed_reads_on_no_further_than_the_bounds() {
     assert_eq!(read(most(2, MOST.carried_bytes)), too_much);
     assert_eq!(read(most(3, 1)), too_much);
 }
+
+/// A batch takes entries while it is under its bytes, so it ends at or past them.
+#[test]
+fn a_whole_batch_is_never_past_the_bytes_carried() {
+    let (relay, genesis, entries) = revoked(true);
+    let whole = read_in(&relay, genesis, entries);
+    let bytes_of = |n| {
+        let logs = relay.logs.lock().unwrap();
+        let first = logs[&PLANS][..n].iter();
+        first.map(|entry| entry.payload.len()).sum::<usize>()
+    };
+    let (three, four) = (bytes_of(3), bytes_of(4));
+    // One byte short of the first four entries, so they are one batch.
+    let most = |carried_bytes| Most {
+        bytes: four - 1,
+        carried_bytes,
+        ..MOST
+    };
+    let read = |most| read_within(&relay, genesis, most);
+    assert_eq!(read(most(four - 1)), whole);
+    assert_eq!(read(most(three)), whole);
+    assert_eq!(read(most(three - 1)), Err(SyncError::Refused(413)));
+}
+
+/// A computer that pins the first entry of `log` and reads no team log.
+fn partner(n: u8, log: &Log) -> Pc {
+    let mut pc = Pc::new(n);
+    pc.keys.genesis = log.entries[0].hash();
+    pc
+}
+
+/// A folder with one change, a relay that serves it, its owner, and a reader of it.
+fn one_change() -> (Relay, Log, Pc, Pc) {
+    let first = Pc::new(1);
+    let mut plans = Log::new(PLANS);
+    let reader = Pc::new(2);
+    let members = vec![(&first, Held::Admin), (&reader, Held::Write)];
+    create(&mut plans, &first, "plans", members);
+    plans.delete(&first, 1);
+    let relay = Relay::default();
+    relay.serve(&plans);
+    let reader = partner(2, &plans);
+    (relay, plans, first, reader)
+}
+
+/// The cursor, whether there is more, and the changes applied, of a pull of three entries.
+fn pull_three(pc: &Pc, relay: &Relay) -> (u64, bool, Vec<u64>) {
+    let most = Most { entries: 3, ..MOST };
+    let pulled = pull_within(&pc.state, relay, &pc.access, PLANS, &pc.keys, most).unwrap();
+    pc.state.written(PLANS, &[], Some(pulled.cursor)).unwrap();
+    let applied = pulled.applied.iter().map(|change| change.seq).collect();
+    (pulled.cursor, pulled.more, applied)
+}
+
+/// A relay whose list lags takes entries of a computer the folder does not list, and here they
+/// fill the batch that starts at the cursor, so it takes a further one to pass them.
+#[test]
+fn a_pull_says_more_where_the_next_one_starts_further_on() {
+    let (relay, mut plans, first, reader) = one_change();
+    reader.read(&relay, PLANS);
+    let unlisted = Pc::new(9);
+    plans.delete(&unlisted, 2);
+    plans.delete(&unlisted, 2);
+    plans.delete(&first, 3);
+    relay.serve(&plans);
+
+    assert_eq!(pull_three(&reader, &relay), (2, true, vec![]));
+    assert_eq!(pull_three(&reader, &relay), (5, false, vec![5]));
+}
+
+/// Else a caller would pull the same batch for as long as the log ends in such entries.
+#[test]
+fn a_pull_says_no_more_where_the_next_one_would_start_no_further_on() {
+    let (relay, mut plans, _, reader) = one_change();
+    reader.pull(&relay, PLANS).unwrap();
+    reader.state.written(PLANS, &[], Some(1)).unwrap();
+    let unlisted = Pc::new(9);
+    for _ in 0..5 {
+        plans.delete(&unlisted, 2);
+    }
+    relay.serve(&plans);
+
+    assert_eq!(pull_three(&reader, &relay), (2, false, vec![2]));
+}

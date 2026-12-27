@@ -207,7 +207,10 @@ pub(super) fn control(state: &State, relay: &Relay<'_>, keys: &Keys) -> Result<b
             // holds.
             drop(read);
             kept.retain(|entry| entry.blobs.is_empty());
-            let bytes: usize = kept.iter().map(|entry| entry.payload.len()).sum();
+            // All but the last, as `Most::is_full` counts, so no batch is past the bound by its
+            // last entry.
+            let before_last = kept.iter().rev().skip(1);
+            let bytes: usize = before_last.map(|entry| entry.payload.len()).sum();
             carried += 1;
             if carried >= MOST_CARRIED
                 || kept.len() > relay.most.carried_entries
@@ -231,11 +234,17 @@ pub(super) fn control(state: &State, relay: &Relay<'_>, keys: &Keys) -> Result<b
     }
 }
 
+/// Where a pull starts: after what is applied, and short of the high water, whose entry is read
+/// again.
+fn start(high: Option<Head>, cursor: u64) -> u64 {
+    high.map_or(0, |high| cursor.min(high.seq.saturating_sub(1)))
+}
+
 pub(super) fn pull(state: &State, relay: &Relay<'_>, keys: &Keys) -> Result<Pulled, SyncError> {
     let log = relay.log;
     let high = state.high_water(log).map_err(store)?;
     let cursor = state.cursor(log).map_err(store)?;
-    let after = high.map_or(0, |high| cursor.min(high.seq.saturating_sub(1)));
+    let after = start(high, cursor);
     let mut chain = Chain::new(relay, after, high);
     let (new, cut) = chain.batch(relay)?;
 
@@ -277,7 +286,8 @@ pub(super) fn pull(state: &State, relay: &Relay<'_>, keys: &Keys) -> Result<Pull
     }
 
     let mut end = end.map_or(cursor, |end| end.seq.max(cursor));
-    let mut more = cut && end > cursor;
+    // Only where the next pull starts further on than this one did, so pulls never go round.
+    let mut more = cut && start(state.high_water(log).map_err(store)?, end) > after;
     // What a computer the team let go wrote may be from before, so it is neither applied nor
     // stepped past until the folder revokes it.
     let gone = |change: &&Written| replay.lists_let_go(team.as_ref(), change.device.0);
