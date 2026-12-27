@@ -17,9 +17,10 @@ use anyhow::Context;
 
 use render::export_memory_rel;
 pub use render::{Rendered, conversation, export_memory, memory};
+pub(crate) use render::{id_of, note, sha};
 pub use run::run;
 pub use write::Outcome;
-use write::write;
+pub(crate) use write::{write, write_keeping};
 
 /// Who provided the export.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

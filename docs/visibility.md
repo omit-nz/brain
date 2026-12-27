@@ -56,11 +56,31 @@ Nothing sends a listed note yet. What builds its summary has to read the whole b
 
 What was said in past sessions is not a note. It is held apart, private to the person: `search_my_brain` may answer from it, inside `<session>` tags, and `search_company` never does. It is never shared or sent.
 
-## The `no-ai` tag
+## Filters
 
-A note tagged `no-ai` is one its writer marked as reaching no model (`brain_note::kept_from_ai`). The tag is read from the frontmatter's `tags`, or the older `tag` (a block list, an inline list, or one string parted by commas or spaces, in any case, with or without `#`), as YAML reads the whole frontmatter in one pass over its events, under a key however it is spelled; from a comment in the frontmatter that names it, such as `tags: #no-ai`; and from `#no-ai` anywhere in the body. Doubt keeps the note back: frontmatter that does not close or that YAML cannot read (`tags: [#a, #b]` is one: write `tags: [a, b]` to release it); `tags` written twice or in another case; a block scalar or a mapping under the tag key; nesting deeper than 32 levels; and an alias anywhere in the frontmatter, which is never expanded.
+A filter is a named rule that keeps the notes it matches back from an audience (`brain_note::FILTERS`). brain keeps, with each note it reads, the names of the filters that matched it. There is one filter so far, the `no-ai` tag, and it keeps notes back from AI models. Folder rules and sharing are not filters yet: they work as the sections above and below say.
 
-Nothing reads this rule yet; publishing to a knowledge service, which is designed and not built, will. Search and the other ways in are unchanged by it.
+### The `no-ai` tag
+
+The `no-ai` tag is how a note's writer asks that it be kept from AI models (`brain_note::kept_from_ai`). The tag is read from the frontmatter's `tags`, or the older `tag` (a block list, an inline list, or one string parted by commas or spaces, in any case, with or without `#`), as YAML reads the whole frontmatter in one pass over its events, under a key however it is spelled; from a comment in the frontmatter that names it, with or without `#` and beside any punctuation, such as `tags: #no-ai`; and from `#no-ai` anywhere in the body, in emphasis or after a dash or a slash too. Doubt keeps the note back: frontmatter that does not close or that YAML cannot read (`tags: [#a, #b]` is one: write `tags: [a, b]` to release it); `tags` written twice or in another case; a block scalar or a mapping under the tag key; a tag key with no space after its colon as all the frontmatter holds; nesting deeper than 32 levels; an alias anywhere in the frontmatter, which is never expanded; frontmatter that opens with `---` and more on the same line, or ends a line with a return alone; and a file that is not UTF-8 text or holds a NUL.
+
+Some ways in hold the tag today and others do not yet. These do, with folder floors on or off, for everyone but you at your own terminal:
+
+- `search_my_brain`, `search_company` and `brain search`, the links a search follows from the notes it found included.
+- `brain show`, which reads the tag from the file as it is now.
+- `due` and `brain due`, the notes brain lost track of included.
+- `confirm`, `correct` and the other ways of naming a note through brain's search index.
+- The due notes and the memory indexes a session start or a first tool call is given.
+
+A tagged note is also never shared, whoever asks. A note brain cannot judge is kept back by every filter.
+
+A memory index is left out whole while any memory under its folder says `no-ai`, those in folders below it included, since its words about that memory cannot be told from the rest. A memory brain cannot read, a folder it cannot list, one with more than 20,000 files and folders under it, and a link in the folder that leads out of it or nowhere count as saying it. The brief says in one line that the index is left out, and not for which memory. An index that says `no-ai` itself, or is larger than a note may be, is left out too, which brain says on standard error.
+
+Every other way in does not read the tag yet, and can still give a model a tagged note's words or name: room posts and every read of a room, unread-ask slips, posts held for a later time, the corrections and copies brain writes from a tagged note (they are not tagged for you), memory copies and imports, `brain inbox`, the gap list, status, the call log, reported misses, usage counts, hours, the check of a note a tool just wrote, and past sessions. Publishing to a knowledge service, which is designed and not built, will read it.
+
+Four limits of the ways that do. A tag written without changing a file's size or time is met at once only where the file itself is read: by `show`; by `confirm` and `correct`, for the note they take and the notes a miss lists; in the notes `due` lists as left open; and in the memory indexes a brief gives. The rest go by what brain last read until the file changes: search and the links it follows, and the review dates and lost notes that `due`, `brain due` and a brief name. A note tagged and removed before brain read the tag can still be named as one it lost track of. A memory index can describe a tagged file outside its folder, and that line then reaches a tool; and Claude Code loads its own project's memory without asking brain. A program that opens its own terminal, or reads the file itself, runs as you and is not stopped.
+
+After an update, search holds every note back from a tool until brain has read it again, which it does on its own. The rule reads the whole body, so a note that only mentions `#no-ai`, even between backticks, is held back too.
 
 ## Folder floors
 

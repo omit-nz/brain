@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use brain_note::{Split, holds_secret, rel_key, text_of};
-use brain_platform::fs::{Privacy, checked, is_link, replace_unchanged, wait_at_gate};
+use brain_platform::fs::{Privacy, checked, is_link_in, read_in, replace_unchanged, wait_at_gate};
 
 use super::render::{MADE, Rendered, first_of, sha};
 
@@ -25,6 +25,8 @@ pub struct Outcome {
     pub newer: Vec<String>,
     /// As brain wrote it from a dated export, and this export gives no date to say it is newer.
     pub undated: Vec<String>,
+    /// Already there, and kept for the caller's own reason.
+    pub held: Vec<String>,
 }
 
 /// The day a note says its conversation last changed. A note keeps the day and no finer time, so
@@ -49,23 +51,16 @@ impl There {
     /// The file at `rel`. The way to it is checked on every read: an import can run for minutes,
     /// and another app may put a link there meanwhile.
     fn read(root: &Path, rel: &Path) -> anyhow::Result<Option<There>> {
-        let (Some(folder), Some(name)) = (rel.parent(), rel.file_name()) else {
-            anyhow::bail!("{} names no file", rel.display());
-        };
-        let path = checked(root, folder)
-            .with_context(|| format!("reading {}", rel_key(rel)))?
-            .join(name);
-        if is_link(&path) {
+        let reading = || format!("reading {}", rel_key(rel));
+        if is_link_in(root, rel).with_context(reading)? {
             return Ok(Some(There {
                 bytes: None,
                 ours: false,
                 modified: None,
             }));
         }
-        let bytes = match std::fs::read(path) {
-            Ok(bytes) => bytes,
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(e).with_context(|| format!("reading {}", rel_key(rel))),
+        let Some(bytes) = read_in(root, rel).with_context(reading)? else {
+            return Ok(None);
         };
         let made = std::str::from_utf8(&bytes).ok().and_then(as_made);
         Ok(Some(There {
@@ -144,6 +139,24 @@ fn parts_there(root: &Path, notes: &[Rendered]) -> anyhow::Result<HashMap<PathBu
 /// Writes `notes`, where the parts of one conversation follow each other. They are judged as one:
 /// when any note of it in the vault is as a later export wrote it, none of these is written.
 pub fn write(root: &Path, notes: &[Rendered]) -> anyhow::Result<Outcome> {
+    write_keeping(root, notes, &|_| false)
+}
+
+/// `write`, where `keep` is asked of the text already at a note's path, as read here, and a note it
+/// keeps is left as it is. A note already as it should be is unchanged; one the person wrote, or
+/// wrote in, is theirs; and only of one that is brain's own and untouched, and that would be written,
+/// is `keep` asked, so what is said of a note it keeps is never said of theirs. The bytes `keep` was asked of are the bytes
+/// the replace is pinned to, so a note that lands after the read and before the last check is never
+/// replaced: the write stops instead (`replace_unchanged` has a small window of its own between
+/// that check and the rename). A note whose own path is a link is left as the person's, without a
+/// read, and the rest go on; a linked folder on the way stops the write, as a new or grown note
+/// there always did, and so does a run whose notes are all unchanged, since brain reads nothing
+/// through the folder. Only a note that would be written is withheld as a secret.
+pub fn write_keeping(
+    root: &Path,
+    notes: &[Rendered],
+    keep: &dyn Fn(&str) -> bool,
+) -> anyhow::Result<Outcome> {
     let mut out = Outcome::default();
     let parts = parts_there(root, notes)?;
     wait_at_gate("BRAIN_TEST_PROVIDER_GATE");
@@ -193,6 +206,16 @@ pub fn write(root: &Path, notes: &[Rendered]) -> anyhow::Result<Outcome> {
             }
             match &existing {
                 None => out.new.push(shown.clone()),
+                // Ours and untouched, or it was kept above: the bytes are text.
+                Some(t)
+                    if t.bytes
+                        .as_deref()
+                        .and_then(|b| std::str::from_utf8(b).ok())
+                        .is_some_and(keep) =>
+                {
+                    out.held.push(shown);
+                    continue;
+                }
                 Some(_) => out.updated.push(shown.clone()),
             }
             replace_unchanged(
@@ -649,5 +672,52 @@ mod tests {
         write_atomic(dir.path(), rel, text, Privacy::Normal).unwrap();
         let out = write(dir.path(), &older).unwrap();
         assert_eq!((out.unchanged, out.withheld.len()), (1, 0), "{out:?}");
+    }
+
+    #[test]
+    fn a_note_that_lands_after_the_read_is_never_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), &render("hello")).unwrap();
+        let rel = render("hello")[0].rel.clone();
+        let path = dir.path().join(&rel);
+        let read = std::fs::read_to_string(&path).unwrap();
+        // A fuller note, written by another pull after this one read the path and decided.
+        let fuller = render("hello, and a good deal more")[0].text.clone();
+        let asked = std::cell::RefCell::new(Vec::new());
+        let r = write_keeping(dir.path(), &render("hello again"), &|old| {
+            asked.borrow_mut().push(old.to_string());
+            write_atomic(dir.path(), &rel, fuller.as_bytes(), Privacy::Normal).unwrap();
+            false
+        });
+        assert!(r.is_err(), "{r:?}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), fuller);
+        // One read, one decision, made on what the writer read.
+        assert_eq!(asked.into_inner(), [read]);
+    }
+
+    #[test]
+    fn a_note_the_person_wrote_in_is_theirs_before_the_caller_is_asked() {
+        let dir = tempfile::tempdir().unwrap();
+        let notes = render("hello");
+        write(dir.path(), &notes).unwrap();
+        let text = format!("{}\nMine.\n", notes[0].text);
+        write_atomic(dir.path(), &notes[0].rel, text.as_bytes(), Privacy::Normal).unwrap();
+        let out = write_keeping(dir.path(), &render("hello again"), &|_| {
+            panic!("asked of a note that is theirs")
+        })
+        .unwrap();
+        assert_eq!(out.kept.len(), 1, "{out:?}");
+    }
+
+    #[test]
+    fn a_note_the_caller_keeps_is_left_as_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let notes = render("hello");
+        write(dir.path(), &notes).unwrap();
+        let path = dir.path().join(&notes[0].rel);
+        let before = std::fs::read(&path).unwrap();
+        let out = write_keeping(dir.path(), &render("hello again"), &|_| true).unwrap();
+        assert_eq!(out.held.len(), 1, "{out:?}");
+        assert_eq!(std::fs::read(&path).unwrap(), before);
     }
 }

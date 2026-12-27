@@ -32,7 +32,8 @@ with: ["Zebedee Quill"]
 END
 "#;
 
-const QUESTION: &str = "Is anyone on this call an omit client? [y/n] ";
+const QUESTION: &str =
+    "Is there anyone on this call whose words should stay away from your AI? [y/n] ";
 
 fn set_up() -> Home {
     let h = Home::new();
@@ -130,7 +131,7 @@ fn surfaces(h: &Home) -> Surfaces {
 
 #[test]
 fn a_held_meeting_reaches_no_model_facing_surface() {
-    // Held because the setting is off, and held because a client is on the call.
+    // Held because the setting is off, and held because of a yes to the question.
     for (on, typed) in [(false, ""), (true, "y\n")] {
         let h = set_up();
         ai(&h, on);
@@ -151,7 +152,7 @@ fn a_held_meeting_reaches_no_model_facing_surface() {
     }
 }
 
-/// The control for the test above: with the setting on and no client, the same surfaces show it.
+/// The control for the test above: with the setting on and a no, the same surfaces show it.
 #[test]
 fn an_ai_readable_meeting_is_found_by_the_persons_own_search_only() {
     let h = set_up();
@@ -183,14 +184,31 @@ fn no_ai_holds_the_call_and_asks_nothing() {
 }
 
 #[test]
-fn check_retry_and_drop_ask_nothing_and_are_held() {
-    for action in ["check", "retry", "drop"] {
+fn what_starts_no_recording_asks_nothing_and_is_held() {
+    for arg in ["check", "retry", "drop", "--help", "-h", "help"] {
         let h = set_up();
         ai(&h, true);
-        let out = meet(&h, &[action], "");
+        let out = meet(&h, &[arg], "");
         ran(&out);
-        assert!(!said(&out).contains(QUESTION), "{action}: {out:?}");
-        assert_eq!(last_notes(&h).unwrap(), held(&h), "{action}");
+        assert!(!said(&out).contains(QUESTION), "{arg}: {out:?}");
+        assert_eq!(last_notes(&h).unwrap(), held(&h), "{arg}");
+        // The extension is what answers, so it gets the argument as typed.
+        let given = fs::read_to_string(h.home.path().join("last-args")).unwrap();
+        assert_eq!(given, arg);
+    }
+}
+
+#[test]
+fn a_yes_writes_the_note_to_the_held_folder_and_a_no_to_the_vault() {
+    const NOTE: &str = "2026-12-02-1400-meeting.md";
+    for (typed, is_held) in [("y\n", true), ("n\n", false)] {
+        let h = set_up();
+        ai(&h, true);
+        let out = meet(&h, &[], typed);
+        ran(&out);
+        assert!(said(&out).contains(QUESTION), "{out:?}");
+        assert_eq!(held(&h).join(NOTE).is_file(), is_held, "{typed:?}");
+        assert_eq!(readable(&h).join(NOTE).is_file(), !is_held, "{typed:?}");
     }
 }
 
@@ -204,7 +222,7 @@ fn with_the_setting_off_nothing_is_asked() {
 
 #[test]
 fn a_yes_or_a_no_is_taken_in_either_case_and_length() {
-    for (typed, client) in [
+    for (typed, yes) in [
         ("y\n", true),
         ("YES\n", true),
         ("n\n", false),
@@ -215,7 +233,7 @@ fn a_yes_or_a_no_is_taken_in_either_case_and_length() {
         let out = meet(&h, &[], typed);
         ran(&out);
         assert!(said(&out).contains(QUESTION), "{out:?}");
-        let want = if client { held(&h) } else { readable(&h) };
+        let want = if yes { held(&h) } else { readable(&h) };
         assert_eq!(last_notes(&h).unwrap(), want, "{typed:?}");
     }
 }
