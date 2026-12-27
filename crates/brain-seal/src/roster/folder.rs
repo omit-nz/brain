@@ -242,7 +242,7 @@ impl Folder {
             return rule("listed");
         }
         let recovers = |right| right == Held::Recover;
-        // A recovery key made a computer takes a computer's place.
+        // A recovery key an admin makes a computer takes a computer's place.
         let keeps = |m: &Member| is_listed(m) && (!recovers(m.right) || recovers(member.right));
         let takes = !at.is_some_and(|at| keeps(&self.members[at]));
         let kits = if recovers(by) || recovers(member.right) {

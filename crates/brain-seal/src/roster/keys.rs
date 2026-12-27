@@ -1,5 +1,7 @@
 //! The keys a log's entries give a computer, read from the log in order.
 
+use std::cell::LazyCell;
+
 use crate::codec::Canonical;
 use crate::roster::check::rule;
 use crate::roster::{Anchor, Folder, FolderOp, Op, Team, TeamOp};
@@ -219,7 +221,8 @@ pub fn log_keys(
     org: Id,
     anchor: &Anchor,
 ) -> Result<Vec<(u32, EpochKey)>, Refused> {
-    let secret = seed.wrap_key(org).0;
+    // Made at the first wrap tried, so a log refused before that costs none.
+    let secret = LazyCell::new(|| seed.wrap_key(org).0);
     keys_opened(entries, org, anchor, |ctx, wrapped| {
         let bytes = unwrap(&secret, ctx, wrapped).ok()?;
         EpochKey::try_from(bytes.as_slice()).ok()
@@ -240,7 +243,9 @@ fn keys_opened(
     // Before a key is tried, each of which costs an X-Wing operation: a relay can serve any log.
     match anchor {
         Anchor::Pinned(pin) if *pin != first.hash => return rule("pinned"),
-        Anchor::Team(team) if team.org() != org => return rule("position"),
+        Anchor::Team(team) if team.org() != org || first.position.log == org => {
+            return rule("position");
+        }
         _ => {}
     }
     let candidates = candidates(entries, org, own);

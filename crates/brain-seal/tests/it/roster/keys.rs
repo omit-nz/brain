@@ -208,6 +208,9 @@ fn a_folder_of_an_unknown_signer_is_held_and_one_behind_another_pin_refused() {
     };
     let unread = served.read(55, &Anchor::Team(&another));
     assert_eq!(unread, Err(Refused::Rule("position")));
+    // Nor a team log, which only a pin opens, read as a folder's.
+    let as_folder = team().read(55, &anchor);
+    assert_eq!(as_folder, Err(Refused::Rule("position")));
 }
 
 #[test]

@@ -666,6 +666,9 @@ fn a_folder_lists_no_more_than_it_can_rotate_for() {
     log.send(1, with(3000, Held::Recover), 1).unwrap();
     // It keeps that place only as a recovery key.
     assert_eq!(log.send(1, with(3000, Held::Write), 0), rule("full"));
+    // What a recovery key grants has those places too, another recovery key made a computer as well.
+    log.send(99, with(3000, Held::Write), 0).unwrap();
+    log.send(1, with(3000, Held::Recover), 0).unwrap();
     let FolderOp::Grant { member: one } = many(2000) else {
         unreachable!()
     };
