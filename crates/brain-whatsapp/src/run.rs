@@ -2,6 +2,7 @@
 //! hello, brain's commands in, and downloads on tasks of their own so an ack or a shutdown never
 //! waits on one.
 
+use brain_platform::fs::{Privacy, write_atomic};
 use brain_whatsapp_wire::line::{MAX_LINE, decode, encode};
 use brain_whatsapp_wire::proto::{Command, ConnState, DownloadKind, Envelope, Event, MediaRef};
 use brain_whatsapp_wire::spool::Spool;
@@ -296,7 +297,7 @@ fn save(data_dir: &Path, path: &Path, bytes: &[u8]) -> io::Result<()> {
     let rel = path
         .strip_prefix(data_dir)
         .map_err(|_| io::Error::other("the media file is outside the data directory"))?;
-    brain_platform::fs::write_atomic(data_dir, rel, bytes, brain_platform::fs::Privacy::Private)
+    write_atomic(data_dir, rel, bytes, Privacy::Private)
 }
 
 #[cfg(test)]
