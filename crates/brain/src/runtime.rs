@@ -26,15 +26,29 @@ pub fn prepare(dirs: &Dirs) {
     }
 }
 
-/// `brain mcp --home <dir>`: an app that starts a server without its entry's variables still gets
-/// the brain it was connected to. Set as the variable, so everything that reads it agrees.
+/// `brain mcp --home <dir>` and `brain hook ... --home <dir>`: an app that starts either without
+/// the variables of the person's shell still gets the brain it was connected to. Set as the
+/// variable, so everything that reads it agrees.
 pub fn home_from_args() {
     let mut args = std::env::args_os().skip(1);
-    if args.next().is_none_or(|first| first != "mcp") || !args.any(|arg| arg == "--home") {
+    if !args
+        .next()
+        .is_some_and(|first| first == "mcp" || first == "hook")
+    {
         return;
     }
-    if let Some(home) = args.next() {
-        // SAFETY: `main` calls this before any thread exists, as it does `prepare`.
-        unsafe { std::env::set_var("BRAIN_HOME", home) };
+    while let Some(arg) = args.next() {
+        let home = if arg == "--home" {
+            args.next()
+        } else {
+            arg.to_str()
+                .and_then(|arg| arg.strip_prefix("--home="))
+                .map(Into::into)
+        };
+        if let Some(home) = home {
+            // SAFETY: `main` calls this before any thread exists, as it does `prepare`.
+            unsafe { std::env::set_var("BRAIN_HOME", home) };
+            return;
+        }
     }
 }

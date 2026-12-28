@@ -57,7 +57,7 @@ Install and set up brain first (above), then pick your app; from the next releas
 - **You need:** Codex, with its `codex` command, or on a Mac the ChatGPT desktop app, which carries one (from the next release).
 - **Do this:** run `brain connect codex`, then start a new session.
 - **It worked when:** you see "Codex can now search your brain".
-- **Undo:** run `brain connect codex --remove`, then `codex mcp remove brain`.
+- **Undo:** run `brain connect codex --remove`. On 0.14.0 and earlier, also run `codex mcp remove brain`.
 
 ### ChatGPT
 

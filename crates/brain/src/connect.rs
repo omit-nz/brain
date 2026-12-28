@@ -274,15 +274,15 @@ pub fn claude_code(
 /// The `codex` on `PATH`, else the one the ChatGPT desktop app carries, so the app alone is
 /// enough to connect it.
 fn codex_program() -> PathBuf {
-    if let Some(named) = std::env::var_os("BRAIN_CODEX") {
-        return named.into();
-    }
+    // `BRAIN_APPLICATIONS` stands in for the system's folder, so no test finds an installed app.
+    let system = std::env::var_os("BRAIN_APPLICATIONS")
+        .map_or_else(|| PathBuf::from("/Applications"), PathBuf::from);
     let on_path = std::env::var_os("PATH")
         .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join("codex").is_file()));
     std::env::home_dir()
         .map(|home| home.join("Applications"))
         .into_iter()
-        .chain([PathBuf::from("/Applications")])
+        .chain([system])
         .map(|apps| apps.join("ChatGPT.app/Contents/Resources/codex-cli/bin/codex"))
         .find(|codex| !on_path && codex.is_file())
         .unwrap_or_else(|| "codex".into())
@@ -353,11 +353,20 @@ pub fn codex(
 /// to add one, and skips a hook until the person trusts it in `/hooks`. A file brain cannot read
 /// as Codex's hooks is left alone, and said.
 fn codex_hooks(exe: &Path, caller: Option<&str>) -> anyhow::Result<()> {
+    // A hook an app starts has none of the shell's variables, so it names the folder too. Last, so
+    // that `is_brains` can set it aside.
+    let home = std::env::var("BRAIN_HOME")
+        .ok()
+        .filter(|home| !home.is_empty());
+    let home = match &home {
+        Some(home) => format!(" --home '{}'", plugin::quotable(Path::new(home))?),
+        None => String::new(),
+    };
     let command = |point: &str| -> anyhow::Result<String> {
         let path = plugin::quotable(exe)?;
         Ok(hook_command(
             path,
-            point,
+            &format!("{point}{home}"),
             std::env::consts::FAMILY == "windows",
             caller,
         ))
@@ -601,6 +610,7 @@ fn is_brains(found: &str, ours: &str, callers: bool) -> bool {
             .trim_end()
             .rsplit_once(" hook ")
             .map(|(program, point)| {
+                let point = point.split(" --home ").next().unwrap_or(point);
                 let program = program.trim_end_matches(['\'', '"']).to_string();
                 let point = if callers {
                     uncalled(point)
