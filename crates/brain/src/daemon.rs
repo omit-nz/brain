@@ -311,6 +311,12 @@ fn answered(
 /// One batch of past sessions, and how long to wait for the next. Each failure is said once,
 /// and none stops anything else.
 fn read_sessions(dirs: &Dirs, clock: &dyn Clock, said: &mut HashSet<String>) -> Duration {
+    // A test holds one reading here, or stops it part-way.
+    wait_at_gate("BRAIN_TEST_SESSIONS_GATE");
+    let stop = std::env::var_os("BRAIN_TEST_SESSIONS_PANIC").filter(|_| cfg!(debug_assertions));
+    if stop.is_some_and(|file| Path::new(&file).exists()) {
+        panic!("a session reading a test stops part-way");
+    }
     let passed = sessions::projects()
         .and_then(|projects| sessions::pass(dirs, &projects, clock.now(), sessions::BATCH_BYTES));
     let (news, failures, left) = match &passed {
@@ -330,6 +336,36 @@ fn read_sessions(dirs: &Dirs, clock: &dyn Clock, said: &mut HashSet<String>) -> 
         BATCH_APART
     } else {
         sessions_every()
+    }
+}
+
+/// `read_sessions` beside the daemon's loop: listing the session files can take a busy computer
+/// many seconds, and every save would wait for it. What it gives back is when the next is due,
+/// counted from its end, and what has been said.
+fn sessions_beside(
+    dirs: &Dirs,
+    clock: Arc<dyn Clock>,
+    mut said: HashSet<String>,
+) -> JoinHandle<(Instant, HashSet<String>)> {
+    let dirs = dirs.clone();
+    std::thread::spawn(move || {
+        brain_platform::process::give_way();
+        let wait = read_sessions(&dirs, &*clock, &mut said);
+        (Instant::now() + wait, said)
+    })
+}
+
+/// The reading of sessions beside the loop. `serve` waits for it as it returns: started over,
+/// or run as a new version, it would read beside this one.
+#[derive(Default)]
+struct Beside(Option<JoinHandle<(Instant, HashSet<String>)>>);
+
+impl Drop for Beside {
+    fn drop(&mut self) {
+        if let Some(read) = self.0.take() {
+            // What stopped it part-way it has said itself.
+            let _ = read.join();
+        }
     }
 }
 
@@ -519,6 +555,18 @@ pub fn run(dirs: &Dirs, clock: Arc<dyn Clock>, from_dir: Option<&Path>) -> anyho
             terminal(&format!("the Claude Code plugin was not updated: {e:#}"))
         );
     }
+    // An earlier release's login item runs this in the background, where a busy Mac barely lets
+    // it run.
+    if brain_platform::service::SUPPORTED {
+        let said = match crate::cli::launchctl().and_then(|agent| Ok(agent.raise_priority()?)) {
+            Ok(false) => None,
+            Ok(true) => Some("brain runs at normal priority from your next login".into()),
+            Err(e) => Some(format!("the login item was left as it is: {e:#}")),
+        };
+        if let Some(said) = said {
+            eprintln!("{}", terminal(&said));
+        }
+    }
     // A `brain init` over another folder ends one service and starts the next on that vault.
     let v = loop {
         if let Some(v) = serve(dirs, &clock, from_dir)? {
@@ -633,6 +681,7 @@ fn serve(
     let mut mark_said = None;
     let mut next_sessions = Instant::now();
     let mut sessions_said = HashSet::new();
+    let mut sessions_read = Beside::default();
     // Wall clock decides what is due; this is only how often to look, so a sleep makes a post
     // late by at most one look once the machine wakes.
     let scheduled_every = test_ms("BRAIN_TEST_SCHEDULED_EVERY_MS").unwrap_or(SCHEDULED_EVERY);
@@ -874,8 +923,20 @@ fn serve(
                 share_turn(dirs, &vault, &idx, clock.now(), &mut asking);
             }
         }
-        if Instant::now() >= next_sessions {
-            next_sessions = Instant::now() + read_sessions(dirs, &**clock, &mut sessions_said);
+        if sessions_read
+            .0
+            .as_ref()
+            .is_some_and(JoinHandle::is_finished)
+            && let Some(read) = sessions_read.0.take()
+        {
+            // One that stopped part-way waits as a routine one does.
+            (next_sessions, sessions_said) = read
+                .join()
+                .unwrap_or_else(|_| (Instant::now() + sessions_every(), HashSet::new()));
+        }
+        if sessions_read.0.is_none() && Instant::now() >= next_sessions {
+            let said = std::mem::take(&mut sessions_said);
+            sessions_read.0 = Some(sessions_beside(dirs, clock.clone(), said));
         }
         // One batch a turn, so a save made during a long first embed waits for one batch only.
         if embedding && let Some(p) = &provider {
@@ -941,10 +1002,15 @@ fn serve(
                 .map(|t| slips_every.saturating_sub(t.elapsed()));
             let followed = last_follow.map(|t| follow_every().saturating_sub(t.elapsed()));
             let asked = last_request.map(|t| requests_every().saturating_sub(t.elapsed()));
+            // Nor is a reading of sessions, which the next poll for requests finds done.
+            let sessions = sessions_read
+                .0
+                .is_none()
+                .then(|| next_sessions.saturating_duration_since(Instant::now()));
             next.saturating_duration_since(Instant::now())
                 .min(followed.unwrap_or_default())
                 .min(asked.unwrap_or_default())
-                .min(next_sessions.saturating_duration_since(Instant::now()))
+                .min(sessions.unwrap_or(Duration::MAX))
                 .min(next_scheduled.saturating_duration_since(Instant::now()))
                 .min(slipped.unwrap_or(Duration::MAX))
         };
@@ -1041,11 +1107,41 @@ fn open_watch(
                 .with_event_kinds(EventKindMask::CORE)
                 .with_follow_symlinks(false),
         );
+    let heard = move |result: DebounceEventResult| {
+        let lines = heard_lines(&result);
+        // Sent first, so a test that reads the line knows the loop has the report.
+        let _ = tx.send(result);
+        for line in lines {
+            eprintln!("{}", terminal(&line));
+        }
+    };
     let mut watcher = notify_debouncer_full::new_debouncer_opt::<_, notify::RecommendedWatcher, _>(
-        config, tx, NoCache,
+        config, heard, NoCache,
     )?;
     watcher.watch(root, RecursiveMode::Recursive)?;
     Ok(watcher)
+}
+
+/// For a test, in a debug build: one line for each path the watcher reports, with how long the
+/// debouncer held it.
+#[cfg(debug_assertions)]
+fn heard_lines(result: &DebounceEventResult) -> Vec<String> {
+    if std::env::var_os("BRAIN_TEST_SAY_REPORTS").is_none() {
+        return Vec::new();
+    }
+    let mut lines = Vec::new();
+    for event in result.iter().flatten() {
+        let held = event.time.elapsed().as_millis();
+        for path in &event.paths {
+            lines.push(format!("reported after {held} ms: {}", path.display()));
+        }
+    }
+    lines
+}
+
+#[cfg(not(debug_assertions))]
+fn heard_lines(_: &DebounceEventResult) -> Vec<String> {
+    Vec::new()
 }
 
 /// One pass of hours' bridge beside the daemon's loop, on its own read of the notes folder: over
@@ -1076,6 +1172,7 @@ fn recheck(
 ) -> JoinHandle<()> {
     let (data, store) = (data.to_path_buf(), store.to_path_buf());
     std::thread::spawn(move || {
+        brain_platform::process::give_way();
         // Taken out and put back, as only one recheck runs at a time: the lock is never held
         // across one, so a recheck that panics loses the memory and no more.
         let mut told = std::mem::take(&mut *scores.lock().unwrap());

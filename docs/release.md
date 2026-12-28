@@ -118,6 +118,12 @@ Paste this as the first paragraph under "What and why" in a pull request merged 
 
 Restart brain's daemon and your open AI sessions after this update. Until the daemon restarts there is no work graph, and `brain work` fails and says so. A session opened before the update has no `work` tool until it restarts. The graph is kept in `work.db`, with its daily copies in `work-copies` and the posts it holds in `room-scheduled`, three names no earlier release knows. Going back to 0.13.2 works: it uses the folder as before and leaves those alone, so no follow-up is posted and no answer closes a node until a daemon of this release runs again. Posts due meanwhile are then posted, marked late. 0.13.2 drops `[feed.zernio]` from `config.toml` the next time it saves it, so connect Zernio again after going forward.
 
+## Notes for 0.14.1
+
+Paste this as the first paragraph under "What and why" in a pull request merged before the 0.14.1 tag, so `scripts/release-notes.sh` publishes it:
+
+brain 0.14.1 fixes two things that made a new note slow to show up. Reading past Claude Code sessions no longer holds up new notes: they are read on their own, one reading at a time. On macOS the daemon is no longer a background job, which a busy Mac barely runs; reading past sessions gives way to other work. If you run brain's service, do this after updating, even if you saw it restart. On macOS run `brain start`, which applies both fixes at once. Without it, log out and back in: once after brain updates itself or after `brain update`, twice after installing over it with the package or the install script. Elsewhere, if you updated by hand, end `brain daemon` and run it again. It also fixes a `room_leave` that could be missed, for example just after a join, so posts from that room could keep coming until it went quiet; sessions opened after the update have this fix. The daemon's regular look at a followed Claude Code memory folder can still delay a new note.
+
 ## The signing key
 
 The key is a zipsign ed25519 key pair. `scripts/release-key.sh init` makes it once: the private key goes base64-encoded to 1Password (item `brain release signing key`, vault `Omit-Infra`) and to the `release` environment's secret `RELEASE_SIGNING_KEY`, both on stdin only, and the public key is written to `crates/brain/src/keys/release.pub` to be committed. The script never puts the private key in an argument, on stdout or on stderr, and removes its temporary folder on exit; `scripts/release-key.test.sh` pins that with stubs for `zipsign`, `op` and `gh`.

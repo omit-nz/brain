@@ -60,6 +60,35 @@ impl Daemon {
         Daemon::start_with(h, &[("BRAIN_TEST_BACKSTOP_MS", "600000")])
     }
 
+    /// A watching daemon that says each report of its watcher.
+    fn reporting(h: &Home) -> Daemon {
+        Daemon::start_with(
+            h,
+            &[
+                ("BRAIN_TEST_BACKSTOP_MS", "600000"),
+                ("BRAIN_TEST_SAY_REPORTS", "1"),
+            ],
+        )
+    }
+
+    /// Waits for a report of `name`, and gives the milliseconds the debouncer held it.
+    fn wait_for_report(&self, name: &str) -> u64 {
+        let held = || {
+            self.stderr().lines().find_map(|l| {
+                let (ms, path) = l.strip_prefix("reported after ")?.split_once(" ms: ")?;
+                std::path::Path::new(path)
+                    .ends_with(name)
+                    .then(|| ms.parse().unwrap())
+            })
+        };
+        until(
+            &format!("report of {name}"),
+            || held().is_some(),
+            || self.stderr(),
+        );
+        held().unwrap()
+    }
+
     pub(crate) fn start_with(h: &Home, env: &[(&str, &str)]) -> Daemon {
         Daemon::spawn(h, &[], env)
     }
@@ -105,6 +134,11 @@ impl Daemon {
         self.stderr.lock().unwrap().clone()
     }
 
+    #[cfg(target_os = "macos")]
+    pub(crate) fn id(&self) -> u32 {
+        self.child.id()
+    }
+
     pub(crate) fn passes(&self) -> usize {
         self.stderr()
             .lines()
@@ -112,14 +146,19 @@ impl Daemon {
             .count()
     }
 
-    /// The passes once start-up is over. A file made just before the watch may be reported after
-    /// the first pass, which makes one more and no others.
+    /// The passes once start-up is over. What was made just before the watch may be reported
+    /// after the first pass, and by macOS more than once, so each such report makes another:
+    /// what a test can ask is that they stop.
     fn settled(&self) -> usize {
         self.wait_for_passes(1);
-        std::thread::sleep(Duration::from_secs(3));
-        let passes = self.passes();
-        assert!(passes <= 2, "{}", self.stderr());
-        passes
+        for _ in 0..10 {
+            let before = self.passes();
+            std::thread::sleep(Duration::from_secs(3));
+            if self.passes() == before {
+                return before;
+            }
+        }
+        panic!("the passes never stopped: {}", self.stderr());
     }
 
     /// Waits for a line, then lets routine passes go by. A pass that finds nothing says nothing,
@@ -328,39 +367,24 @@ fn hidden_folders_do_not_wake_it() {
     d.wait_for_passes(settled + 1);
 }
 
-/// A debounce longer than the latency target would hide every other saving. The best of several
-/// saves, so a busy machine slows some and fails none: a debounce of 500 ms fails all of them.
+/// A debounce longer than the latency target would hide every other saving. The time the
+/// debouncer held each report is its own, whatever the system took to deliver it, and the best of
+/// several saves lets a busy machine slow some and fail none: a debounce of 500 ms fails all.
 #[test]
 fn a_save_is_heard_without_a_long_debounce() {
     let h = Home::new();
     h.init();
-    let d = Daemon::watching(&h);
-    d.settled();
-    let store = rusqlite::Connection::open(h.store_db()).unwrap();
-    let held = |path: &str| {
-        store
-            .query_row("SELECT count(*) FROM notes WHERE path = ?1", [path], |r| {
-                r.get::<_, i64>(0)
-            })
-            .unwrap()
-            == 1
-    };
+    let d = Daemon::reporting(&h);
+    d.wait_for_passes(1);
     let quickest = (0..10)
         .map(|n| {
-            let path = format!("n{n}.md");
-            let saved = Instant::now();
-            h.put(&path, "a save");
-            while !held(&path) {
-                assert!(saved.elapsed() < LIMIT, "{}", d.stderr());
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            let took = saved.elapsed();
-            std::thread::sleep(Duration::from_millis(200));
-            took
+            let name = format!("n{n}.md");
+            h.put(&name, "a save");
+            d.wait_for_report(&name)
         })
         .min()
         .unwrap();
-    assert!(quickest < Duration::from_millis(400), "{quickest:?}");
+    assert!(quickest < 400, "{quickest} ms:\n{}", d.stderr());
 }
 
 /// Editors that empty a note before writing it, or move it aside first, are read halfway by a
@@ -430,31 +454,70 @@ fn a_note_put_back_just_after_a_miss_is_not_called_gone() {
     assert_eq!(gone, 0, "{}", d.stderr());
 }
 
+/// Each folder behind the link links twice to the next, so a walk that follows links has two
+/// million folders to go through before the daemon's first pass, and one that does not has none.
 #[test]
 fn the_watcher_does_not_walk_a_linked_folder() {
     let h = Home::new();
     h.init();
     let elsewhere = tempfile::tempdir().unwrap();
-    for n in 0..5000 {
-        fs::write(elsewhere.path().join(format!("f{n}.md")), "elsewhere").unwrap();
+    let folder = |n: usize| elsewhere.path().join(format!("d{n}"));
+    for n in 0..=20 {
+        fs::create_dir(folder(n)).unwrap();
     }
-    link_dir(elsewhere.path(), &h.vault.path().join("linked"));
-    let started = Instant::now();
-    let d = Daemon::watching(&h);
+    for n in 0..20 {
+        for name in ["a", "b"] {
+            link_dir(&folder(n + 1), &folder(n).join(name));
+        }
+    }
+    link_dir(&folder(0), &h.vault.path().join("linked"));
+    // macOS can take longer than a test waits to report a save, so routine passes find it there,
+    // and what a linked folder woke would print a pass all the same. Elsewhere the watcher does.
+    let d = if cfg!(target_os = "macos") {
+        Daemon::start(&h)
+    } else {
+        Daemon::watching(&h)
+    };
     d.wait_for_passes(1);
-    assert!(
-        started.elapsed() < Duration::from_secs(5),
-        "start-up took {:?}",
-        started.elapsed()
-    );
     assert_eq!(notes(&h), 0);
     // macOS reports nothing from behind a link either way; the Linux run is what holds this.
     let settled = d.settled();
-    fs::write(elsewhere.path().join("new.md"), "written through the link").unwrap();
+    fs::write(folder(0).join("new.md"), "written through the link").unwrap();
     std::thread::sleep(Duration::from_secs(3));
     assert_eq!(d.passes(), settled, "{}", d.stderr());
     h.put("a.md", &note_with_id(1, "a note in the vault"));
     d.wait_for_passes(settled + 1);
+    // Or the watcher was never tried.
+    assert!(
+        !d.stderr().contains("could not open a watch"),
+        "{}",
+        d.stderr()
+    );
+}
+
+/// `brain update` only restarts the daemon, so a login item an earlier release wrote would keep it
+/// in the background, where a busy Mac barely lets it run.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_daemon_takes_its_login_item_out_of_the_background() {
+    let h = Home::new();
+    h.init();
+    let agents = h.user.path().join("Library/LaunchAgents");
+    fs::create_dir_all(&agents).unwrap();
+    let item = agents.join("nz.omit.brain.plist");
+    let written = brain_platform::service::plist(
+        std::path::Path::new("/x/brain"),
+        std::path::Path::new("/x/daemon.log"),
+        Some(h.home.path()),
+    );
+    let background = "<string>Background</string>";
+    let standard = "<string>Standard</string>";
+    let old = written.replace(standard, background);
+    fs::write(&item, &old).unwrap();
+    let d = Daemon::start(&h);
+    d.wait_for_passes(1);
+    let now = fs::read_to_string(&item).unwrap();
+    assert_eq!(now, old.replace(background, standard), "{}", d.stderr());
 }
 
 #[test]
@@ -749,11 +812,15 @@ fn a_routine_pass_that_finds_nothing_repeats_no_failure() {
     );
     d.wait_for_passes(1);
     d.quiet_after("embedding stopped");
-    let said = d.stderr().matches("no trace was purged").count();
-    assert!((1..=2).contains(&said), "{}", d.stderr());
-    let stopped = d.stderr().matches("embedding stopped").count();
-    // A save reported late wakes one pass more, as `settled` says.
-    assert!((1..=2).contains(&stopped), "{}", d.stderr());
+    // Each late report `settled` waits out wakes a pass that rightly tries again, and prints.
+    // A routine pass that finds nothing prints nothing, so it must add no failure either.
+    d.settled();
+    let stderr = d.stderr();
+    let passes = stderr.lines().filter(|l| l.starts_with("pass ")).count();
+    for failure in ["no trace was purged", "embedding stopped"] {
+        let said = stderr.matches(failure).count();
+        assert!((1..=passes).contains(&said), "{failure}:\n{stderr}");
+    }
 }
 
 /// A note that stops being readable counts as nothing found, and is owed a purge all the same.

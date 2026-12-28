@@ -73,7 +73,7 @@ fn settled(vault: &Vault, p: &Post) -> bool {
 }
 
 /// One room a reader hears: its posts are printed only while the room's watch mark holds `mark`.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(crate) struct Follow {
     pub room: String,
     pub reader: String,
@@ -170,6 +170,9 @@ pub(crate) fn hear(
         watch_down(w, &vault.root, &rooms, roots)?;
         if let Some(at) = also_in {
             let _ = w.unwatch(at);
+            if let Some(gap) = test_ms("BRAIN_TEST_REARM_MS") {
+                std::thread::sleep(gap);
+            }
             watch_if_there(w, at);
         }
         Ok(())
@@ -227,11 +230,22 @@ pub(crate) fn hear(
     loop {
         if reload {
             current = load(&mut said)?;
-            roots = current
-                .iter()
-                .map(|f| vault.root.join(room::folder(&f.room)))
-                .collect();
-            arm(&mut watcher, &roots)?;
+            loop {
+                roots = current
+                    .iter()
+                    .map(|f| vault.root.join(room::folder(&f.room)))
+                    .collect();
+                arm(&mut watcher, &roots)?;
+                if also.is_none() {
+                    break;
+                }
+                // A change made while the watch was being set again was heard by neither watch.
+                let now = load(&mut said)?;
+                if now == current {
+                    break;
+                }
+                current = now;
+            }
             reload = false;
         }
         // Set when a post was left for the rest of its write, so the room is read again once it
@@ -413,6 +427,7 @@ pub(crate) fn hear(
                     } else if event.need_rescan()
                         || event.paths.iter().any(|p| p == &rooms || roots.contains(p))
                     {
+                        reload = also.is_some();
                         arm(&mut watcher, &roots)?;
                     }
                     break;
@@ -420,6 +435,7 @@ pub(crate) fn hear(
                 // Windows reports a watched folder going as an error: watch what is there again,
                 // which fails for good only if watching itself does.
                 Ok(Err(_)) => {
+                    reload = also.is_some();
                     arm(&mut watcher, &roots).context("watching the room")?;
                     break;
                 }
