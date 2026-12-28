@@ -31,6 +31,15 @@ pub fn is_folder(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|m| m.is_dir())
 }
 
+/// Whether the file at `path` may be written, found by opening it to write and writing nothing.
+/// One that is not there has nothing to refuse.
+pub fn can_write(path: &Path) -> io::Result<()> {
+    match fs::OpenOptions::new().write(true).open(path) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
 /// Every entry of `dir` that is not a plain file: a folder, a link whatever it leads to, or
 /// anything else. A caller that needs a file in each folder misses none this way.
 pub fn entries_but_files(dir: &Path) -> io::Result<Vec<PathBuf>> {
@@ -70,6 +79,18 @@ fn checked(root: &Path, rel: &Path) -> io::Result<PathBuf> {
     Ok(at)
 }
 
+/// Whether the file at `rel` is itself a link, asked only once no folder on the way is one, so a
+/// linked folder is an error here as it is in `read_in`, and nothing is looked at through it.
+pub fn is_link_in(root: &Path, rel: &Path) -> io::Result<bool> {
+    let (Some(parent), Some(name)) = (rel.parent(), rel.file_name()) else {
+        return Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            format!("{} names no file under its root", rel.display()),
+        ));
+    };
+    Ok(is_link(&checked(root, parent)?.join(name)))
+}
+
 /// The folder `path` goes in, made a level at a time below `root`. `root` itself is never made: a
 /// notes folder moved away a moment ago must stay away, not come back empty.
 fn parent_dirs<'a>(root: &Path, path: &'a Path) -> io::Result<&'a Path> {
@@ -101,6 +122,30 @@ pub fn set_modified(root: &Path, rel: &Path, at: SystemTime) -> io::Result<()> {
         open.write(true);
     }
     open.open(path)?.set_modified(at)
+}
+
+/// The bytes of the file at `rel`, or `None` when there is none, read only when no part of the
+/// path, the file included, is a link: a vault another app can write cannot point a read outside
+/// it.
+pub fn read_in(root: &Path, rel: &Path) -> io::Result<Option<Vec<u8>>> {
+    use std::io::Read;
+    let path = checked(root, rel)?;
+    let mut open = fs::File::options();
+    open.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // A link put there after the check is refused by the open itself.
+        open.custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32);
+    }
+    let mut file = match open.open(&path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    Ok(Some(bytes))
 }
 
 /// `write_atomic`, but only when `unchanged` accepts the file as it is (`None` when there is
@@ -260,7 +305,7 @@ fn persist_new(mut tmp: tempfile::NamedTempFile, path: &Path) -> io::Result<()> 
             },
         };
         if !wait_if_denied(&e, &mut tries) {
-            if denied(&e) && fs::symlink_metadata(path).is_ok() {
+            if denied(&e) && fs::symlink_metadata(path).is_ok_and(|m| m.is_file()) {
                 return Err(io::Error::new(ErrorKind::AlreadyExists, e));
             }
             return Err(e);
@@ -496,6 +541,12 @@ fn rename_when_free(from: &Path, to: &Path, check: impl Fn() -> io::Result<()>) 
     }
 }
 
+/// Whether `e` refuses permission in a way that waiting does not change. Windows also refuses a file
+/// that another process is still letting go of, so there it may pass.
+pub fn denied_for_good(e: &io::Error) -> bool {
+    !cfg!(windows) && e.kind() == ErrorKind::PermissionDenied
+}
+
 /// Whether a Windows denial is worth another try, waiting 100 ms before it, fifty at most.
 fn wait_if_denied(e: &io::Error, tries: &mut u32) -> bool {
     if !denied(e) || *tries >= 50 {
@@ -556,6 +607,29 @@ fn injected_at_create() -> io::Result<()> {
         return Err(io::Error::new(raw.kind(), tests::AtPath(raw)));
     }
     Ok(())
+}
+
+/// Opens `path` without following a link at its end and without waiting for a pipe's writer.
+#[cfg(unix)]
+pub(crate) fn open_itself(path: &Path) -> io::Result<fs::File> {
+    use rustix::fs::OFlags;
+    use std::os::unix::fs::OpenOptionsExt;
+    let flags = OFlags::NOFOLLOW | OFlags::NONBLOCK;
+    fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(flags.bits() as i32)
+        .open(path)
+}
+
+/// Opens a reparse point as itself, so that it can be refused.
+#[cfg(windows)]
+pub(crate) fn open_itself(path: &Path) -> io::Result<fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+    fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
 }
 
 /// Removes the file at `path`; one already gone is no error, so processes clearing the same
@@ -1018,6 +1092,14 @@ mod tests {
         pub(super) static CREATE_DENIALS: Cell<u32> = const { Cell::new(0) };
     }
 
+    /// Everywhere but Windows, where a refusal may pass, and of no other error.
+    #[test]
+    fn only_a_refusal_off_windows_is_for_good() {
+        let denied = ErrorKind::PermissionDenied.into();
+        assert_eq!(denied_for_good(&denied), !cfg!(windows));
+        assert!(!denied_for_good(&ErrorKind::NotFound.into()));
+    }
+
     /// An error with its path, as `tempfile` gives one: the OS error is the source, so the outer
     /// error has no raw OS error of its own.
     #[derive(Debug)]
@@ -1067,6 +1149,23 @@ mod tests {
                 assert!(root.path().join(&rel).is_file());
             }
         }
+    }
+
+    #[test]
+    fn a_denied_partial_write_starts_over_in_a_fresh_file() {
+        let root = tempfile::tempdir().unwrap();
+        let first = Cell::new(true);
+        let tmp = temp_in(root.path(), Privacy::Normal, |tmp| {
+            if first.replace(false) {
+                tmp.write_all(b"partial")?;
+                return Err(io::Error::from_raw_os_error(SHARING_VIOLATION));
+            }
+            tmp.write_all(b"new")
+        })
+        .unwrap();
+        assert_eq!(fs::read(tmp.path()).unwrap(), b"new");
+        drop(tmp);
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
     }
 
     /// A rename Windows denies for a moment (see `persist_new`), with access denied or a sharing
@@ -1136,6 +1235,17 @@ mod tests {
             .collect();
         left.sort();
         assert_eq!(left, ["0.md", "1.md"], "no temp file is left behind");
+    }
+
+    /// Only a file takes a name: a folder there leaves the denial as it is.
+    #[test]
+    fn a_name_denied_for_good_over_a_folder_is_not_taken() {
+        let root = tempfile::tempdir().unwrap();
+        let rel = Path::new("0.md");
+        fs::create_dir(root.path().join(rel)).unwrap();
+        DENIALS.with(|d| d.set(51));
+        let err = create_new(root.path(), rel, b"second", Privacy::Normal).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::PermissionDenied, "{err}");
     }
 
     #[test]

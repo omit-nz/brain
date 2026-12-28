@@ -261,6 +261,9 @@ fn fold(
             }
         } else {
             take(&tx, &schema(i), l, false)?;
+            if l.file == files::ACTIVITY {
+                activity::backfill(&tx)?;
+            }
             tx.execute(
                 "INSERT OR REPLACE INTO meta(key, value) VALUES (?1, ?2)",
                 [&read, holds],
