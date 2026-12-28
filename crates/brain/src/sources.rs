@@ -209,7 +209,10 @@ impl Sources {
                 [],
                 |r| r.get(0),
             )?;
-            bail!("brain takes at most {MAX_SOURCES} source names; use one of these: {names}");
+            bail!(
+                "brain takes at most {MAX_SOURCES} source names and has these: {names}. Use one only \
+                 if it is this same source; if none is, stop and tell the person"
+            );
         }
         let mut added = Vec::with_capacity(items.len());
         for item in items {

@@ -616,24 +616,29 @@ fn an_add_that_would_take_the_items_held_over_200_mb_is_refused() {
     // 100 times 103,400 bytes, and status speaks once less than that is left.
     let filler = 200_000_000 - (4 + 6 + 200) - (4 + 42 + 200);
     let short_of_full = 100 * 103_400 - (4 + 42 + 200);
-    let set_filler = |bytes: i64| {
-        db(&h)
-            .execute(
-                "UPDATE source_items SET text = CAST(zeroblob(?1) AS TEXT)",
-                [bytes],
-            )
-            .unwrap();
-    };
     hold(&h, filler - short_of_full);
     assert!(!h.run(&["status"]).contains("holds nearly all it may"));
-    set_filler(filler - short_of_full + 1);
+    // A second row crosses the margin, then grows to leave room for one item: the first is
+    // never written again.
+    db(&h)
+        .execute(
+            "INSERT INTO source_items(source, ref, said_at, text, added_us)
+             SELECT source, 'pad', said_at, '', added_us FROM source_items",
+            [],
+        )
+        .unwrap();
     let said = h.run(&["status"]);
     assert!(said.contains("holds nearly all it may"), "{said}");
     assert!(
         said.contains("does not run with --remove-after-30-days"),
         "{said}"
     );
-    set_filler(filler);
+    db(&h)
+        .execute(
+            "UPDATE source_items SET text = CAST(zeroblob(?1) AS TEXT) WHERE ref = 'pad'",
+            [short_of_full - (4 + 3 + 200)],
+        )
+        .unwrap();
 
     let mut over = one(&"x".repeat(11));
     over["read_to"] = NOW.into();
@@ -643,7 +648,7 @@ fn an_add_that_would_take_the_items_held_over_200_mb_is_refused() {
         "nothing was kept: brain would hold more than 200 MB of handed in items; \
          none leaves unless the person adds --remove-after-30-days to this server"
     );
-    assert_eq!(refs(&h), ["filler"]);
+    assert_eq!(refs(&h), ["filler", "pad"]);
     assert_eq!(rows(&h, "source_runs"), Vec::<Vec<Sql>>::new());
 
     let said = reply(&mut m, "source_add", one(&"x".repeat(10)));
@@ -692,7 +697,11 @@ fn a_source_name_past_the_32nd_is_refused() {
     }
     let said = refusal(&mut m, "source_add", run("s32", &[item("a", "x")]));
     assert!(said.contains("at most 32 source names"), "{said}");
-    assert!(said.contains("use one of these: s0, s1, s10, "), "{said}");
+    assert!(said.contains("has these: s0, s1, s10, "), "{said}");
+    assert!(
+        said.contains("if none is, stop and tell the person"),
+        "{said}"
+    );
     assert_eq!(kept(&h), owned(&[]));
     reply(&mut m, "source_add", run("s0", &[item("a", "x")]));
 }
