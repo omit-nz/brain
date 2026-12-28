@@ -763,6 +763,26 @@ fn a_corrupt_optional_file_is_set_aside() {
     assert!(said[0].1.contains("activity.db"), "{said:?}");
 }
 
+/// The integrity check only reads, so a corrupt file that cannot be written is still set aside.
+#[cfg(unix)]
+#[test]
+fn a_corrupt_file_that_cannot_be_written_is_set_aside() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    drop(old(&f, "store.db", 3));
+    let activity = f.data.path().join("activity.db");
+    fs::write(&activity, "not a database ".repeat(400)).unwrap();
+    fs::set_permissions(&activity, fs::Permissions::from_mode(0o400)).unwrap();
+    if fs::OpenOptions::new().write(true).open(&activity).is_ok() {
+        eprintln!("this user writes a file of mode 400, so it cannot stand for one held");
+        return;
+    }
+
+    drop(run(&f));
+
+    assert_eq!(copies::set_aside(f.data.path(), "activity.db").len(), 1);
+}
+
 #[test]
 fn a_corrupt_file_with_daily_copies_is_left_to_be_restored() {
     for copied in [false, true] {
