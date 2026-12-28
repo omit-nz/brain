@@ -261,7 +261,7 @@ pub fn open_existing(
 
 /// The database at `path` opened read and write, never made: `None` only when the file is gone,
 /// since on Windows one being deleted is not yet NotFound, so its open stays an error.
-pub(crate) fn open_never_making(path: &Path) -> anyhow::Result<Option<Connection>> {
+fn open_never_making(path: &Path) -> anyhow::Result<Option<Connection>> {
     // Owner-only before SQLite opens it, as `open` makes it: a read-only file would open
     // read-only, and leave its `-wal` and `-shm` read-only for every open after.
     if !tighten_private_file(path)

@@ -40,7 +40,7 @@ use std::time::Duration;
 use brain_note::Kind;
 use rusqlite::{Connection, OptionalExtension};
 
-pub use caller_view::{KeptBack, Unjudged, file_held, record_beyond_judging};
+pub use caller_view::{KeptBack, Unjudged, file_held, record_refusal};
 pub use embed::{Embedded, HashEmbedder, TokenCount};
 pub use recent::{Named, overtakers};
 pub use reindex::Reindexed;

@@ -19,9 +19,10 @@ use brain_note::{
     matching, read_file, rel_key,
 };
 use rusqlite::functions::FunctionFlags;
-use rusqlite::{Connection, OptionalExtension, Statement};
+use rusqlite::{Connection, OptionalExtension};
 
 use crate::Index;
+use crate::db::PlainTarget;
 
 /// What the registered scalars judge by, set by `as_model` and `as_caller`.
 #[derive(Default)]
@@ -137,43 +138,44 @@ fn row_held(filters: Option<&str>) -> Option<Held> {
     })
 }
 
-/// Whether the filters kept with a row are more than this brain can judge: a list it cannot read,
-/// or one naming a filter it does not know.
-fn beyond(names: &str) -> bool {
-    serde_json::from_str::<Vec<String>>(names).map_or(true, |names| {
-        names.iter().any(|n| FILTERS.iter().all(|f| f.name != n))
-    })
+/// What a model is told while the record keeps a filter this brain does not know.
+const NEWER_RECORD: &str = "a newer brain made the record of your notes, so this one reads no file \
+                            straight from disk for an AI model: update brain";
+/// The same, where the record, or a list of filters in it, cannot be read.
+const UNREAD_RECORD: &str = "brain cannot read the record of your notes, which a newer brain may \
+                             have made, so it reads no file straight from disk for an AI model: \
+                             update brain";
+
+/// Why a door reads no file straight from disk for a model, asked of the record in the data folder
+/// `data` as a whole, whatever the file: it keeps a filter this brain does not know, or a list it
+/// cannot read, in some row of some vault, a gone note's included, or it is there and cannot be
+/// read. None where it keeps neither, and where there is no record.
+pub fn record_refusal(data: &Path) -> Option<&'static str> {
+    refusal_in(&data.join(crate::files::BRAIN)).unwrap_or(Some(UNREAD_RECORD))
 }
 
-/// Whether a row of `st`, which gives a path in column `at` and its filters in column `names`, is
-/// of the note at `path`, by `brain_note::norm`, and keeps filters this brain cannot judge.
-fn any_beyond(st: &mut Statement<'_>, at: usize, names: usize, path: &str) -> anyhow::Result<bool> {
-    let wanted = normalise(Path::new(path));
+fn refusal_in(record: &Path) -> anyhow::Result<Option<&'static str>> {
+    if std::fs::symlink_metadata(record).is_err_and(|e| e.kind() == ErrorKind::NotFound) {
+        return Ok(None);
+    }
+    // It may be a newer brain's, so it is not checkpointed on close.
+    let PlainTarget::Open(conn) = crate::db::open_plain_to_read(record)? else {
+        return Ok(Some(UNREAD_RECORD));
+    };
+    // A record from before the column keeps no list.
+    let columns = conn.prepare("SELECT * FROM notes")?;
+    if columns.column_index("filters").is_err() {
+        return Ok(None);
+    }
+    let mut st = conn.prepare("SELECT DISTINCT filters FROM notes WHERE filters != '[]'")?;
     let mut rows = st.query([])?;
     while let Some(row) = rows.next()? {
-        let kept: Option<String> = row.get(names)?;
-        if kept.is_some_and(|kept| beyond(&kept))
-            && normalise(Path::new(&row.get::<_, String>(at)?)) == wanted
-        {
-            return Ok(true);
+        let names: Vec<String> = serde_json::from_str(&row.get::<_, String>(0)?)?;
+        if names.iter().any(|n| FILTERS.iter().all(|f| f.name != n)) {
+            return Ok(Some(NEWER_RECORD));
         }
     }
-    Ok(false)
-}
-
-/// `Index::beyond_judging` asked of the record in the data folder `data`, for a door with no
-/// index to ask. With no record there none is kept; one that cannot be read is an error.
-pub fn record_beyond_judging(data: &Path, path: &str) -> anyhow::Result<bool> {
-    let Some(conn) = crate::db::open_never_making(&data.join(crate::files::BRAIN))? else {
-        return Ok(false);
-    };
-    let mut st = conn.prepare("SELECT * FROM notes")?;
-    // A record from before the column keeps no list.
-    let Ok(names) = st.column_index("filters") else {
-        return Ok(false);
-    };
-    let at = st.column_index("path")?;
-    any_beyond(&mut st, at, names, path)
+    Ok(None)
 }
 
 /// Whether the filters kept with a row hold its note from a model.
@@ -211,6 +213,13 @@ fn judge_words(at: &Path) -> Option<Held> {
         .filter(|f| f.from == Audience::Model)
         .collect();
     (!by.is_empty()).then_some(Held::By(by))
+}
+
+/// A row of the index, as `kept_back` reads it.
+struct Row {
+    path: String,
+    filters: Option<String>,
+    made: (Option<i64>, Option<i64>),
 }
 
 impl KeptBack {
@@ -371,15 +380,19 @@ impl Index {
         let mut st = self
             .conn
             .prepare("SELECT path, filters, size, mtime_ns FROM main.notes")?;
-        let rows = st
-            .query_map([], |r| {
-                let made: (Option<i64>, Option<i64>) = (r.get(2)?, r.get(3)?);
-                Ok((
-                    r.get::<_, String>(0)?,
-                    (r.get::<_, Option<String>>(1)?, made),
-                ))
-            })?
-            .collect::<Result<HashMap<_, _>, _>>()?;
+        // By `brain_note::norm`, so that a rename that only changes case still finds its row.
+        let mut rows: HashMap<Option<String>, Vec<Row>> = HashMap::new();
+        for row in st.query_map([], |r| {
+            Ok(Row {
+                path: r.get(0)?,
+                filters: r.get(1)?,
+                made: (r.get(2)?, r.get(3)?),
+            })
+        })? {
+            let row = row?;
+            let at = normalise(Path::new(&row.path));
+            rows.entry(at).or_default().push(row);
+        }
         for entry in vault.walk() {
             // What the walk skips is judged like any note, but for what it never opens: a link,
             // and a folder it cannot list, under which nothing is named. A link is one of these only
@@ -414,23 +427,19 @@ impl Index {
                 }
             };
             let path = rel_key(&rel);
-            let held = match (closed, rows.get(&path)) {
+            // Its own row, or where it has none, one spelled otherwise that holds it.
+            let there = rows.get(&normalise(&rel)).map_or(&[][..], Vec::as_slice);
+            let row = (there.iter().find(|r| r.path == path))
+                .or_else(|| (there.iter()).find(|r| row_held(r.filters.as_deref()).is_some()));
+            let held = match (closed, row) {
                 (Some(why), _) => Some(Held::Unjudged(why)),
-                (None, Some((filters, made))) => judge.kept(&path, filters.as_deref(), *made),
+                (None, Some(row)) => judge.kept(&path, row.filters.as_deref(), row.made),
                 // No row speaks for this path, so the file is all there is.
                 (None, None) => judge_file(&vault.root.join(&rel)),
             };
             kept.add(path, held);
         }
         Ok(kept)
-    }
-
-    /// Whether a row at `path`, by `brain_note::norm`, keeps filters this brain cannot judge.
-    pub fn beyond_judging(&self, path: &str) -> anyhow::Result<bool> {
-        let mut st = self
-            .conn
-            .prepare("SELECT path, filters FROM main.notes WHERE filters != '[]'")?;
-        any_beyond(&mut st, 0, 1, path)
     }
 
     /// From now on this index answers a model, which is shown nothing the filters hold from one.

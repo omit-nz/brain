@@ -103,10 +103,15 @@ fn keep_unread<'a>(
         names.extend(found.optional()?);
     }
     names.retain(|n| vault.unreadable(Path::new(&n.path)).is_some());
+    let now = serde_json::to_string(&names)?;
+    // Written only where it says something else, so a pass that changes nothing writes nothing.
+    if was.as_deref().unwrap_or("[]") == now {
+        return Ok(());
+    }
     tx.execute(
         "INSERT INTO main.meta(key, value) VALUES (?1, ?2)
          ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-        [UNREAD, &serde_json::to_string(&names)?],
+        [UNREAD, &now],
     )?;
     Ok(())
 }

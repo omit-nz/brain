@@ -9,7 +9,7 @@ use brain_index::rerank::{self, Reranker};
 use brain_index::store::{self, Updating};
 use brain_index::{Index, NOTHING_SHARED, Query, Scope, Scores, Unresolved, embed, is_gap};
 use brain_note::floor::floors_enabled;
-use brain_note::{Audience, Kind, Split, Vault, held_from, rel_key};
+use brain_note::{Audience, Kind, Split, Vault, held_from};
 use brain_platform::clock::{Clock, FixedClock, SystemClock};
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::Lock;
@@ -2349,9 +2349,7 @@ fn show(dirs: &Dirs, clock: &dyn Clock, target: &str, asking: Option<&str>) -> a
         }
     };
     // Why the person's note cannot be read is the answer, and no other file is looked for.
-    let mut opened = None;
     let found = reader(dirs, &config, asking).and_then(|idx| {
-        let idx = opened.insert(idx);
         let (_, read) =
             idx.resolve_given(target, clock.today(), |path| read_out(path).transpose())?;
         Ok(read)
@@ -2367,28 +2365,26 @@ fn show(dirs: &Dirs, clock: &dyn Clock, target: &str, asking: Option<&str>) -> a
             {
                 return Err(e);
             }
-            let file = vault.root.join(target).symlink_metadata();
             let every_floor = matches!(asker, callers::Asker::Person | callers::Asker::Model);
+            if !every_floor {
+                return Err(e);
+            }
+            // Asked of the record as a whole, before the file is looked at, so that the line says
+            // nothing of the file.
+            if !person && let Some(why) = brain_index::record_refusal(&dirs.data) {
+                anyhow::bail!("{why}");
+            }
+            let file = vault.root.join(target).symlink_metadata();
             // A model is read out a file only under a name a pass would take it by.
             let named = person || vault.gives(Path::new(target));
-            if !every_floor || !named || !file.is_ok_and(|m| !m.is_dir()) {
+            if !named || !file.is_ok_and(|m| !m.is_dir()) {
                 return Err(e);
             }
-            // What the asker may not have answers as the miss does. With no index to ask, the
-            // record is asked, and one that cannot be read says no.
-            let rel = rel_key(Path::new(target));
-            let beyond = !person
-                && match &opened {
-                    Some(idx) => idx.beyond_judging(&rel)?,
-                    None => brain_index::record_beyond_judging(&dirs.data, &rel).unwrap_or(true),
-                };
-            if beyond {
-                return Err(e);
+            // What the asker may not have answers as the miss does.
+            match read_out(target)? {
+                Some(text) => text,
+                None => return Err(e),
             }
-            let Some(text) = read_out(target)? else {
-                return Err(e);
-            };
-            text
         }
     };
     print!("{}", terminal(&text));
