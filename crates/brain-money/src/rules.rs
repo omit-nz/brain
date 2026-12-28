@@ -31,7 +31,8 @@ fn folded(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// The rules, folded, in the order they are tried.
+/// The rules, folded, in the order they are tried. One with no words places nothing and is not
+/// among them.
 pub(crate) struct Placer(Vec<(Vec<String>, Option<String>)>);
 
 impl Placer {
@@ -93,6 +94,7 @@ impl Money {
             self.rules()?
                 .into_iter()
                 .map(|r| (folded(&r.words), r.category))
+                .filter(|(words, _)| !words.is_empty())
                 .collect(),
         ))
     }

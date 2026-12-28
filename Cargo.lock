@@ -549,6 +549,7 @@ version = "0.9.0"
 dependencies = [
  "anyhow",
  "brain-index",
+ "brain-platform",
  "csv",
  "jiff 0.2.46",
  "rusqlite",
