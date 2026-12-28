@@ -597,6 +597,39 @@ fn later(path: &Path, secs: u64) {
 }
 
 #[test]
+fn a_pass_counts_the_notes_it_found_by_place() {
+    let f = Fixture::new();
+    // With an id of its own, it is known after a move and an edit on any file system.
+    let bravo = |word| {
+        let id = "0195f2e0-0000-7000-8000-000000000001";
+        format!("---\nid: {id}\n---\n{}", long(word))
+    };
+    f.put("a.md", &long("alpha"));
+    f.put("birds/b.md", &bravo("bravo"));
+    f.put("birds/c.md", &long("charlie"));
+    let r = pass(&f);
+    assert_eq!((r.added, r.in_root, r.in_folders), (3, 1, 2));
+    // One moved out of its folder, one changed in it, and one gone from the root.
+    let v = f.vault.path();
+    fs::rename(v.join("birds/b.md"), v.join("b.md")).unwrap();
+    f.put("birds/c.md", &long("a changed charlie"));
+    fs::remove_file(v.join("a.md")).unwrap();
+    let r = pass(&f);
+    assert_eq!((r.moved, r.changed, r.removed), (1, 1, 1));
+    assert_eq!((r.in_root, r.in_folders), (2, 1));
+    // Changed where it is, in the root.
+    f.put("b.md", &bravo("a changed bravo"));
+    let r = pass(&f);
+    assert_eq!((r.changed, r.in_root, r.in_folders), (1, 1, 0));
+    // Moved and changed at once: two changes, one note.
+    fs::rename(v.join("b.md"), v.join("birds/b.md")).unwrap();
+    f.put("birds/b.md", &bravo("echo"));
+    let r = pass(&f);
+    assert_eq!((r.moved, r.changed, r.found()), (1, 1, 2));
+    assert_eq!((r.in_root, r.in_folders), (0, 1));
+}
+
+#[test]
 fn a_missing_vault_changes_no_record() {
     let f = Fixture::new();
     f.put("a.md", "kept\n");
@@ -1962,6 +1995,46 @@ fn a_half_made_copy_goes_only_when_no_copy_runs() {
     scrub().unwrap();
     assert!(!half.exists());
     assert_eq!(copy_names(&f), [copy_name(1, 0)]);
+}
+
+/// One half made copy that cannot be deleted keeps no other from being: all are tried, and the
+/// error names each that stays.
+#[test]
+fn every_half_made_copy_is_tried() {
+    let f = Fixture::new();
+    f.put("a.md", "a note\n");
+    pass(&f);
+    let copies = f.data.path().join(files::BRAIN_COPIES);
+    let half = |n: u32| copies.join(format!("{n}.2026-01-01.db.tmp.999"));
+    for n in [1, 3] {
+        fs::create_dir_all(half(n)).unwrap();
+    }
+    fs::write(half(2), "x").unwrap();
+    let scrub = || brain_index::scrub::confirmed_words(f.data.path(), &[]);
+    let said = format!("{:#}", scrub().unwrap_err());
+    assert!(!half(2).exists());
+    for n in [1, 3] {
+        assert!(said.contains(half(n).to_str().unwrap()), "{said}");
+    }
+}
+
+/// A folder of copies that cannot be listed is said once.
+#[cfg(unix)]
+#[test]
+fn a_copies_folder_that_cannot_be_listed_is_said_once() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    f.put("a.md", "a note\n");
+    pass(&f);
+    assert!(copy_on(&f, 0));
+    let copies = f.data.path().join(files::BRAIN_COPIES);
+    let mode = |mode| fs::set_permissions(&copies, fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o000);
+    let said = brain_index::scrub::confirmed_words(f.data.path(), &[]);
+    mode(0o700);
+    let said = format!("{:#}", said.unwrap_err());
+    assert_eq!(said.matches("denied").count(), 1, "{said}");
+    assert!(said.contains("listing"), "{said}");
 }
 
 /// With today's copy made, a change being written holds nothing up.

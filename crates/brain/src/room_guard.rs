@@ -12,6 +12,8 @@ use anyhow::{anyhow, bail};
 use brain_names::{Listed, SOURCES_FILE, Said, Source, UNREAD, Wanted, error_line, expand, load};
 use serde::Deserialize;
 
+use crate::names_seen;
+use crate::records::records;
 use crate::room::check_room;
 
 pub(crate) const FILE: &str = "rooms-guard.toml";
@@ -27,6 +29,9 @@ struct Rules {
     /// Where `names.toml` is looked for, at each guarded post.
     #[serde(skip)]
     config: PathBuf,
+    /// Where the client records are read from, at each guarded post.
+    #[serde(skip)]
+    data: PathBuf,
 }
 
 impl Rules {
@@ -43,6 +48,7 @@ impl Rules {
             config: Some(&self.config),
             lists: &[],
             rev: None,
+            records: &|| records(&self.data),
         })
     }
 
@@ -68,7 +74,7 @@ enum State {
 }
 
 impl Guard {
-    pub fn load(config_dir: &Path) -> Guard {
+    pub fn load(config_dir: &Path, data_dir: &Path) -> Guard {
         let path = config_dir.join(FILE);
         let broken = |why: &str| {
             Guard(State::Broken(format!(
@@ -95,6 +101,7 @@ impl Guard {
             }
         };
         rules.config = config_dir.to_path_buf();
+        rules.data = data_dir.to_path_buf();
         if rules.guarded.is_empty() || (rules.names_lists.is_empty() && !rules.has_sources()) {
             return broken(EMPTY);
         }
@@ -106,6 +113,11 @@ impl Guard {
             return broken("guarded holds room names, each may end in *");
         }
         Guard(State::Rules(rules.into()))
+    }
+
+    /// Whether the guard file gave rules, so that `status` speaks of the names for them.
+    pub fn has_rules(&self) -> bool {
+        matches!(self.0, State::Rules(_))
     }
 
     /// What `brain status` says of the guard: which rooms it holds, each list it cannot use, as
@@ -141,19 +153,29 @@ impl Guard {
                 }
             }
         }
-        let unusable: Vec<String> = match there.then(|| rules.sources()) {
-            None => Vec::new(),
-            Some(Err(e)) => vec![e.to_string()],
-            Some(Ok(sources)) => sources
-                .iter()
-                .filter_map(|s| Some(format!("{} {}", s.shown, s.names.as_ref().err()?)))
-                .collect(),
-        };
+        let mut stops = Vec::new();
+        let mut gaps = Vec::new();
+        if there {
+            match names_seen::usable(&rules.config, &rules.data) {
+                Ok(sources) => {
+                    gaps.extend(sources.iter().filter_map(Source::gap));
+                    match names_seen::memory_line(&rules.data, &sources) {
+                        Some((line, true)) => stops.push(line),
+                        Some((line, false)) => lines.push(line),
+                        None => {}
+                    }
+                }
+                Err(unusable) => stops = unusable,
+            }
+        } else if names_seen::remembered(&rules.data) {
+            stops.push(format!("{SOURCES_FILE} is missing"));
+        }
         lines.extend(
-            unusable
+            stops
                 .iter()
                 .map(|why| format!("no post goes into them: {why}")),
         );
+        lines.extend(gaps);
         lines
             .iter()
             .map(|l| l.replace(char::is_control, " "))
@@ -194,14 +216,24 @@ impl Guard {
             }
         }
         if !there {
+            if names_seen::remembered(&rules.data) {
+                bail!("refused: {SOURCES_FILE} is missing, and names were checked from it before");
+            }
             return Ok(());
         }
-        for source in rules.sources().map_err(|e| anyhow!("refused: {e}"))? {
-            let shown = source.shown;
-            match source.names {
+        let sources = rules.sources().map_err(|e| anyhow!("refused: {e}"))?;
+        let mut matchers = Vec::new();
+        for source in &sources {
+            let shown = &source.shown;
+            match &source.names {
                 Err(why) => bail!("refused: {shown} {why}"),
-                Ok(names) if said.holds(&names) => bail!("refused: names a client in {shown}"),
-                Ok(_) => {}
+                Ok(names) => matchers.push((shown, names)),
+            }
+        }
+        names_seen::gate(&rules.data, &sources).map_err(|why| anyhow!("refused: {why}"))?;
+        for (shown, names) in matchers {
+            if said.holds(names) {
+                bail!("refused: names a client in {shown}");
             }
         }
         Ok(())
@@ -224,6 +256,7 @@ mod tests {
             guarded: vec!["bot-inbox".into()],
             names_lists: Vec::new(),
             config: PathBuf::from("no-such-folder"),
+            data: PathBuf::from("no-such-folder"),
         })));
         for room in ["bot-inbox", "squads"] {
             assert!(guard.check(room, &["a job"]).is_err(), "{room}");

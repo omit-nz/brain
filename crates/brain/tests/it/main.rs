@@ -113,12 +113,16 @@ pub(crate) fn confined(program: &Path, user: &Path) -> std::process::Command {
         .env("USERPROFILE", user)
         .env("BRAIN_HOME", user.join("brain-home"))
         .env("BRAIN_LAUNCHCTL", user.join("no-launchctl"))
+        // The made-up home is the account's own, or `brain start` would refuse it.
+        .env("BRAIN_TEST_ACCOUNT_HOME", user)
         // No test opens an app of whoever runs it.
         .env("BRAIN_OPEN", user.join("no-open"))
         // Nor a real window: a test that asks names its stand-in.
         .env("BRAIN_TEST_DIALOG", "")
         // Nor the `agy` of whoever runs them.
         .env("BRAIN_AGY", user.join("no-agy"))
+        // Nor a ChatGPT app installed on this computer.
+        .env("BRAIN_APPLICATIONS", user.join("no-apps"))
         // Nor ask a browser of whoever runs them for its address.
         .env("BRAIN_OSASCRIPT", user.join("no-osascript"))
         // Nor the session of a Claude Code that is running the tests.

@@ -26,7 +26,7 @@ use sha2::{Digest, Sha256};
 
 use crate::db::{self, Durability};
 use crate::reindex::abort_at;
-use crate::sessions::{FACTS, FENCES, Fence};
+use crate::sessions::{FACTS, FENCES, Fence, MONEY};
 use crate::store;
 use crate::upgrade::{self, ExtraFold};
 use crate::{Index, activity, copies, files, sessions};
@@ -1203,7 +1203,11 @@ fn salvage(path: &Path, name: impl Fn(&Fence) -> Option<String>) -> anyhow::Resu
         Ok(Some(conn)) => conn,
         _ => db::open_memory()?,
     };
-    let (read, all) = fences(&from, |fence| Ok(name(fence)));
+    // A record from before money had none of it to give, so it is whole without that table.
+    let money = db::has_table(&from, MONEY);
+    let (read, all) = fences(&from, |fence| {
+        Ok(name(fence).filter(|table| table != MONEY || !matches!(money, Ok(false))))
+    });
     Ok((read, all.is_ok()))
 }
 
@@ -1267,7 +1271,8 @@ fn not_taken(data: &Path, brain: &Connection) -> rusqlite::Result<Vec<(String, b
 
 /// What a `brain.db` brought back from `copy_day` does before anything reads it: nothing is
 /// shared, the days it never saw are written down, and the fences a set aside `brain.db` and the
-/// copy beside the words still hold go back in. With neither of them whole, it is `shut`.
+/// copy beside the words still hold go back in. With no lost record that reads whole, money is
+/// off; with that copy not whole either, it is `shut`.
 pub(crate) fn fail_closed(
     data: &Path,
     conn: &Connection,
@@ -1318,6 +1323,25 @@ fn union_lost(data: &Path, into: &Connection) -> anyhow::Result<bool> {
         }
     }
     let mut whole = !lost.is_empty() && !lost.contains(&false);
+    // Money has no copy beside the words: with no lost record read whole, it waits for its yes.
+    if !whole && db::has_table(into, MONEY)? {
+        let ended: Vec<String> = into
+            .prepare(&format!(
+                "UPDATE {MONEY} SET value = 'off' WHERE value = 'on' RETURNING key"
+            ))?
+            .query_map([], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        if ended.iter().any(|key| key == "money") {
+            store::raise_anew(
+                into,
+                store::MONEY_RESTORED,
+                "Money is off: brain lost its record and brought back an older copy, so it asks \
+                 you again. What you had imported is kept as that copy has it; import later files \
+                 again. To turn money on, ask your AI to run `brain money on`; a window on your \
+                 screen asks you to say yes.",
+            )?;
+        }
+    }
     let cache = data.join(files::CACHE);
     let (read, all) = salvage(&cache, |f| f.mirror.map(str::to_string))?;
     put(into, read)?;

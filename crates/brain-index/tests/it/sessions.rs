@@ -1349,6 +1349,13 @@ fn old_store(path: &Path) {
          INSERT INTO seen(exchange, session) VALUES (1, 's1');"
     ))
     .unwrap();
+    drop(old);
+    // The brain that wrote one removed its logs at the last close.
+    for end in ["-wal", "-shm"] {
+        let mut log = path.as_os_str().to_owned();
+        log.push(end);
+        fs::remove_file(log).unwrap();
+    }
 }
 
 #[test]
@@ -1536,6 +1543,10 @@ fn a_delete_is_refused_while_a_kept_store_is_write_protected() {
         permissions.set_readonly(readonly);
         fs::set_permissions(&aside, permissions).unwrap();
     };
+    // A writer leaves its logs, the log emptied. Without them, one SQLite makes is seen.
+    for end in ["-wal", "-shm"] {
+        let _ = fs::remove_file(t.path().join(format!("{ASIDE}{end}")));
+    }
     allow(true);
     if fs::OpenOptions::new().write(true).open(&aside).is_ok() {
         println!("skipped: run as root, so no file is write protected");

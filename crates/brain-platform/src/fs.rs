@@ -222,6 +222,22 @@ pub fn write_atomic(root: &Path, rel: &Path, bytes: &[u8], privacy: Privacy) -> 
     write_checked(root, rel, bytes, privacy, true, |_| Ok(()))
 }
 
+/// Flushes the folder `dir` itself, so a file renamed into it is still there after a power cut.
+/// Windows gives no such call on a folder, so there it does nothing.
+pub fn sync_dir(dir: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        #[cfg(any(test, feature = "count-syncs"))]
+        SYNCS.with(|s| s.set(s.get() + 1));
+        fs::File::open(dir)?.sync_all()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = dir;
+        Ok(())
+    }
+}
+
 /// `write_atomic` without the flush to disk: the rename still lands whole or not at all, the file
 /// is as private and links are refused the same, but a crash may leave the file empty. For soft
 /// liveness stamps such as a reader's `.read`, where `asks::Readers::load` skips an empty stamp
@@ -328,6 +344,30 @@ fn permissions(privacy: Privacy) -> Option<fs::Permissions> {
 #[cfg(not(unix))]
 fn permissions(_: Privacy) -> Option<fs::Permissions> {
     None
+}
+
+/// Opens the file at `path`, which must be there, to write at its end only.
+pub fn append_to(path: &Path) -> io::Result<fs::File> {
+    fs::OpenOptions::new().append(true).open(path)
+}
+
+/// Writes at the end of `file`, which `append_to(path)` opened, all or nothing: what a failed
+/// write left is cut off again. The cut goes through a handle of its own, since Windows gives a
+/// handle opened to append no right to shorten its file.
+pub fn append_whole(
+    file: &mut fs::File,
+    path: &Path,
+    write: impl FnOnce(&mut fs::File) -> io::Result<()>,
+) -> io::Result<()> {
+    let len = file.metadata()?.len();
+    let Err(failed) = write(file) else {
+        return Ok(());
+    };
+    fs::OpenOptions::new()
+        .write(true)
+        .open(path)?
+        .set_len(len)?;
+    Err(failed)
 }
 
 /// Makes `rel` an owner-only file: created empty when absent, never replacing one that exists (so
@@ -541,6 +581,29 @@ fn injected() -> io::Result<()> {
         return Err(io::Error::from(ErrorKind::PermissionDenied));
     }
     Ok(())
+}
+
+/// Opens `path` without following a link at its end and without waiting for a pipe's writer.
+#[cfg(unix)]
+pub(crate) fn open_itself(path: &Path) -> io::Result<fs::File> {
+    use rustix::fs::OFlags;
+    use std::os::unix::fs::OpenOptionsExt;
+    let flags = OFlags::NOFOLLOW | OFlags::NONBLOCK;
+    fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(flags.bits() as i32)
+        .open(path)
+}
+
+/// Opens a reparse point as itself, so that it can be refused.
+#[cfg(windows)]
+pub(crate) fn open_itself(path: &Path) -> io::Result<fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+    fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
 }
 
 /// Removes the file at `path`; one already gone is no error, so processes clearing the same
@@ -1049,6 +1112,22 @@ mod tests {
         });
         let left: Vec<_> = fs::read_dir(root.path()).unwrap().collect();
         assert!(left.is_empty(), "{left:?}");
+    }
+
+    #[test]
+    fn a_write_that_fails_halfway_is_cut_off_again() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("log");
+        fs::write(&path, "kept\n").unwrap();
+        let mut file = append_to(&path).unwrap();
+        let err = append_whole(&mut file, &path, |f| {
+            f.write_all(b"ha")?;
+            Err(ErrorKind::StorageFull.into())
+        })
+        .unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::StorageFull, "the write's own error");
+        append_whole(&mut file, &path, |f| f.write_all(b"next\n")).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "kept\nnext\n");
     }
 
     #[test]

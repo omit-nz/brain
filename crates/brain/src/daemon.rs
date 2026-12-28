@@ -5,6 +5,7 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
+use std::fmt::Display;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -40,10 +41,11 @@ use notify::{EventKind, EventKindMask, RecursiveMode};
 use notify_debouncer_full::{DebounceEventResult, Debouncer, NoCache};
 
 use crate::config::Config;
-use crate::held_watch::Held;
+use crate::held_watch::FedWatch;
 use crate::import::wait_at_gate;
 use crate::import::{self, Archive, Followed, Written};
 use crate::memory_trim::Trimmer;
+use crate::names_seen;
 use crate::out::terminal;
 use crate::sessions;
 use crate::setup::resolved;
@@ -52,12 +54,13 @@ use crate::{gaps, hours_bridge, hours_cmd, plugin, room, scheduled, slips, usage
 
 /// A routine full pass comes this long after the last at the latest, for whatever the watcher
 /// missed. A watch can be dead from the moment it starts, so it comes sooner where a pass is
-/// cheap (`backstop`), and no sooner than `BACKSTOP_FLOOR`.
+/// cheap (`backstop`), and no sooner than `BACKSTOP_FLOOR`, or than `RETRY` for a `BACKSTOP` after
+/// a watch was found deaf (`Ear`).
 const BACKSTOP: Duration = Duration::from_secs(600);
 const BACKSTOP_FLOOR: Duration = Duration::from_secs(60);
 const IDLE_PER_PASS: u32 = 50;
 /// When a pass failed, or missed a note it will call gone on the next, the next pass comes this
-/// soon.
+/// soon. While a watch was lately deaf, no routine pass comes sooner.
 const RETRY: Duration = Duration::from_secs(6);
 /// How long the watcher holds an event, so what one save does in a burst (a temporary file, a
 /// rename) is one pass. It counts from the first event and never waits for quiet: a longer one
@@ -136,6 +139,13 @@ struct Asking {
     /// How often sharing had been turned off when it was asked for.
     offs: u64,
     answer: Receiver<io::Result<Answer>>,
+}
+
+/// Tells a test what the daemon has just done, so that it waits for that and not for a time.
+pub(crate) fn told(what: &str) {
+    if cfg!(debug_assertions) && std::env::var_os("BRAIN_TEST_LOOKS").is_some() {
+        eprintln!("looked: {what}");
+    }
 }
 
 /// One look at the share requests, which never waits: the open window's answer, or else the next
@@ -336,11 +346,143 @@ fn read_sessions(dirs: &Dirs, clock: &dyn Clock, said: &mut HashSet<String>) -> 
 }
 
 /// How long after a pass the routine one comes: `IDLE_PER_PASS` times what a pass costs, taken as
-/// the cheaper of the last two, so one slow reread of many notes does not stretch the wait.
-fn backstop(took: Duration, before: Duration) -> Duration {
+/// the cheaper of the last two, so one slow reread of many notes does not stretch the wait, and
+/// no sooner than `floor`.
+fn backstop(took: Duration, before: Duration, floor: Duration) -> Duration {
     took.min(before)
         .saturating_mul(IDLE_PER_PASS)
-        .clamp(BACKSTOP_FLOOR, BACKSTOP)
+        .clamp(floor, BACKSTOP)
+}
+
+/// What the open watch has reported, and when one was last found deaf. The watch opened after a
+/// deaf one may be as deaf, so until one hears, or a `BACKSTOP` has gone by, passes come sooner.
+struct Ear {
+    opened: Instant,
+    last: Option<LastReport>,
+    deaf: Option<Instant>,
+}
+
+struct LastReport {
+    at: Instant,
+    events: usize,
+    /// Each kind once. Empty when what came was an error of the watcher's own.
+    kinds: Vec<EventKind>,
+}
+
+impl Ear {
+    fn new(now: Instant) -> Ear {
+        Ear {
+            opened: now,
+            last: None,
+            deaf: None,
+        }
+    }
+
+    /// Whether `watch` was open already. If not it is opened, and has reported nothing yet.
+    fn ensure<W, T, E: Display>(
+        &mut self,
+        watch: &mut FedWatch<W, T>,
+        open: impl FnOnce(mpsc::Sender<T>) -> Result<W, E>,
+        now: Instant,
+    ) -> bool {
+        let mut tried = false;
+        let up = watch
+            .ensure(|tx| {
+                tried = true;
+                open(tx)
+            })
+            .is_some();
+        if up && tried {
+            self.opened = now;
+            self.last = None;
+        }
+        up && !tried
+    }
+
+    /// Whether `result` asks for a pass. An error asks for one, and so does a notice to look again
+    /// (`need_rescan`), but neither is word that the watch hears: the notice says reports were lost.
+    fn take_in(&mut self, root: &Path, result: &DebounceEventResult, now: Instant) -> bool {
+        let mut kinds = Vec::new();
+        for event in result.iter().flatten() {
+            if !kinds.contains(&event.kind) {
+                kinds.push(event.kind);
+            }
+        }
+        // When the last of them came, not when the loop got to it. An error says no time.
+        let came = result.iter().flatten().map(|event| event.time).max();
+        self.last = Some(LastReport {
+            at: came.unwrap_or(now),
+            events: result.as_ref().map_or_else(Vec::len, Vec::len),
+            kinds,
+        });
+        let floors = brain_note::floor::floors_enabled();
+        let mut reports = result.iter().flatten().filter(|event| !event.need_rescan());
+        if reports.any(|event| event_matters(floors, root, event)) {
+            self.deaf = None;
+        }
+        matters_with(floors, root, result)
+    }
+
+    fn was_deaf_lately(&self, now: Instant) -> bool {
+        self.deaf
+            .is_some_and(|at| now.saturating_duration_since(at) < BACKSTOP)
+    }
+
+    /// How long the routine pass waits: `usual` if a test set it, or by what a pass costs, and
+    /// sooner than that while a watch was lately deaf.
+    fn wait(
+        &self,
+        usual: Option<Duration>,
+        took: Duration,
+        before: Duration,
+        now: Instant,
+    ) -> Duration {
+        let usual = usual.unwrap_or_else(|| backstop(took, before, BACKSTOP_FLOOR));
+        if self.was_deaf_lately(now) {
+            usual.min(backstop(took, before, RETRY))
+        } else {
+            usual
+        }
+    }
+
+    /// The watch is deaf: it reported nothing of what `r` found, only `events`. Gives what to say
+    /// of it, with no name, path or word of a note, for a log a person may pass on.
+    fn miss(
+        &mut self,
+        root: &Path,
+        events: &[DebounceEventResult],
+        r: &Reindexed,
+        now: Instant,
+    ) -> String {
+        for event in events {
+            self.take_in(root, event, now);
+        }
+        self.deaf = Some(now);
+        let since = |at| now.saturating_duration_since(at).as_secs();
+        let last = match &self.last {
+            None => format!(
+                "had received nothing in the {} s since it was opened",
+                since(self.opened)
+            ),
+            Some(last) => {
+                let kinds: Vec<_> = last.kinds.iter().map(|k| format!("{k:?}")).collect();
+                let kinds = if kinds.is_empty() {
+                    "an error".to_owned()
+                } else {
+                    kinds.join(", ")
+                };
+                format!(
+                    "last received a report {} s before (events: {}, kinds: {kinds})",
+                    since(last.at),
+                    last.events
+                )
+            }
+        };
+        format!(
+            "the watcher reported nothing of the changes just found (notes added, changed, moved or removed: {} in the root, {} in a subfolder) and {last}; watching the notes folder again",
+            r.in_root, r.in_folders
+        )
+    }
 }
 
 /// Whether a debug build is to hear nothing from its watcher, as a dead one does.
@@ -574,10 +716,7 @@ fn serve(
         }
         std::thread::sleep(RETRY);
     }
-    // `tx` stays here, so the channel never closes: a watch that is missing or dead is a loop with
-    // no events, and the passes by the clock carry on.
-    let (tx, rx) = mpsc::channel();
-    let mut watch: Held<Debouncer<notify::RecommendedWatcher, NoCache>> = Held::new();
+    let mut watch = FedWatch::new();
     let (vault, mut idx, provider, reranker) = match start(dirs, &root, &**clock) {
         // Moved while this started: the wait above finds it.
         Err(_) if !root.is_dir() => return Ok(None),
@@ -660,15 +799,17 @@ fn serve(
     // late by at most one look once the machine wakes.
     let scheduled_every = test_ms("BRAIN_TEST_SCHEDULED_EVERY_MS").unwrap_or(SCHEDULED_EVERY);
     let mut next_scheduled = Instant::now();
-    let mut scheduled_said = None;
+    let mut posting: Option<JoinHandle<Option<String>>> = None;
     let mut sweeping: Option<JoinHandle<Said>> = None;
     let mut next = Instant::now();
     let mut last_request: Option<Instant> = None;
     let mut asking = None;
     say_unanswered(dirs, clock.now());
+    let mut naming = names_seen::Turn::default();
     // The next pass is the routine one, and nothing has asked for it sooner.
     let mut routine = false;
     let mut took_before = Duration::ZERO;
+    let mut ear = Ear::new(Instant::now());
     // When a pass last did what follows it, and what the last pass found owed a purge.
     let mut tidied = Instant::now();
     let mut owed = Vec::new();
@@ -700,22 +841,18 @@ fn serve(
         let polled = last_request.is_none_or(|t: Instant| t.elapsed() >= requests_every());
         // A window says how many notes a folder holds, so a waiting request gets a pass of its
         // own first: a note saved a moment ago is counted.
-        let request = polled && asking.is_none() && share::waiting(dirs);
+        let request = polled
+            && asking.is_none()
+            && !(trimmer.is_asking() || hours.is_asking() || naming.is_asking())
+            && share::waiting(dirs);
         due |= request;
         routine &= !request;
         if due {
             // The watch first, then the pass: what was saved before is found by the pass, what
             // comes after is heard by the watch.
             // Not while the folder is away: there is nothing to watch, and nothing to say of it.
-            let mut opened = false;
-            let up = !away
-                && watch
-                    .ensure(|| {
-                        opened = true;
-                        open_watch(&vault.root, tx.clone())
-                    })
-                    .is_some();
-            let was_open = up && !opened;
+            let was_open =
+                !away && ear.ensure(&mut watch, |tx| open_watch(&vault.root, tx), Instant::now());
             let led_by_event = std::mem::take(&mut heard);
             let started = Instant::now();
             if routine {
@@ -729,7 +866,7 @@ fn serve(
                     if std::mem::take(&mut doubted) {
                         report(Store::open(&dirs.data).and_then(|s| s.withdraw(DOUBT)));
                     }
-                    let found = r.added + r.changed + r.moved + r.removed > 0;
+                    let found = r.found() > 0;
                     // A routine pass with nothing new is a look and no more, so what failed is
                     // tried again no sooner than every `BACKSTOP`.
                     let newly_owed = r.gone.iter().any(|id| !owed.contains(id));
@@ -761,8 +898,9 @@ fn serve(
                         rekeyed = import::rekey_if_free(dirs, &vault);
                     }
                     routine = r.removed == 0;
-                    let wait = backstop(took, std::mem::replace(&mut took_before, took));
-                    let wait = test_ms("BRAIN_TEST_BACKSTOP_MS").unwrap_or(wait);
+                    let before = std::mem::replace(&mut took_before, took);
+                    let usual = test_ms("BRAIN_TEST_BACKSTOP_MS");
+                    let wait = ear.wait(usual, took, before, Instant::now());
                     // And a pass comes when that falls due, however dear passes are.
                     let wait = wait.min(retries_every.saturating_sub(tidied.elapsed()));
                     next = Instant::now() + if routine { wait } else { RETRY };
@@ -776,16 +914,16 @@ fn serve(
                             && std::env::var_os("BRAIN_TEST_WATCH_ERROR").is_some()
                         {
                             let error = notify::Error::generic("a watcher error");
-                            let _ = tx.send(Err(vec![error]));
+                            watch.send(Err(vec![error]));
                         }
-                        if !reports_within(JUDGED_AFTER, &vault.root, &rx, &mut events) {
-                            eprintln!(
-                                "{}",
-                                terminal(
-                                    "the watcher reported nothing of the notes just found; watching the notes folder again"
-                                )
-                            );
+                        if !reports_within(JUDGED_AFTER, &vault.root, watch.reports(), &mut events)
+                        {
+                            let said = ear.miss(&vault.root, &events, &r, Instant::now());
+                            eprintln!("{}", terminal(&said));
                             watch.close();
+                            // `miss` took them in, and they are no word of the next watch.
+                            count_watch_errors(dirs, &**clock, &events);
+                            events.clear();
                             routine = false;
                             next = Instant::now();
                         }
@@ -866,8 +1004,9 @@ fn serve(
                 eprintln!("{}", terminal(said.as_deref().unwrap_or_default()));
             }
             follow_said = said;
+            let another = asking.is_some() || hours.is_asking() || naming.is_asking();
             let said = trimmer
-                .turn(dirs, clock.now(), asking.is_some() || hours.is_asking())
+                .turn(dirs, clock.now(), another)
                 .unwrap_or_else(|e| Some(format!("memory trim: {e:#}")));
             if said.is_some() && said != trim_said {
                 eprintln!("{}", terminal(said.as_deref().unwrap_or_default()));
@@ -893,22 +1032,34 @@ fn serve(
             // Not while a pass runs: it holds the store an answer is written to, and an answer
             // taken from its window and not kept would be asked for again.
             if bridging.is_none() {
-                let said = hours
-                    .turn(dirs, asking.is_some() || trimmer.is_asking())
-                    .err()
-                    .map(|e| format!("{e:#}"));
+                let another = asking.is_some() || trimmer.is_asking() || naming.is_asking();
+                let said = hours.turn(dirs, another).err().map(|e| format!("{e:#}"));
                 if said.is_some() && said != hours_said {
                     eprintln!("{}", terminal(said.as_deref().unwrap_or_default()));
                 }
                 hours_said = said;
+                told("follow");
             }
         }
         if polled {
             last_request = Some(Instant::now());
             // A request left since the look above waits for the next poll, and its pass.
-            if request || asking.is_some() {
+            let opened = trimmer.is_asking() || hours.is_asking() || naming.is_asking();
+            if (request && !opened) || asking.is_some() {
                 share_turn(dirs, &vault, &idx, clock.now(), &mut asking);
             }
+            let another = asking.is_some() || trimmer.is_asking() || hours.is_asking();
+            naming.turn(dirs, another);
+            let open = [
+                asking.is_some(),
+                trimmer.is_asking(),
+                hours.is_asking(),
+                naming.is_asking(),
+            ];
+            told(&format!(
+                "poll, {} open",
+                open.iter().filter(|o| **o).count()
+            ));
         }
         if Instant::now() >= next_sessions {
             next_sessions = Instant::now() + read_sessions(dirs, &**clock, &mut sessions_said);
@@ -957,11 +1108,11 @@ fn serve(
         }
         // While the vault is away too: a post due then is held with why.
         if Instant::now() >= next_scheduled {
-            let said = post_scheduled(dirs, &vault.root, &**clock);
-            if said.is_some() && said != scheduled_said {
-                eprintln!("{}", terminal(said.as_deref().unwrap_or_default()));
+            if posting.as_ref().is_none_or(JoinHandle::is_finished) {
+                let said = posting.take().and_then(|p| p.join().ok());
+                let said = said.unwrap_or_default();
+                posting = Some(post_scheduled(dirs, &vault.root, clock.clone(), said));
             }
-            scheduled_said = said;
             next_scheduled = Instant::now() + scheduled_every;
             if !away && sweeping.as_ref().is_none_or(JoinHandle::is_finished) {
                 let said = sweeping.take().and_then(|s| s.join().ok());
@@ -991,23 +1142,28 @@ fn serve(
                 .min(next_scheduled.saturating_duration_since(Instant::now()))
                 .min(slipped.unwrap_or(Duration::MAX))
         };
-        // `tx` is held above, so the channel only ever times out.
-        if let Ok(event) = rx.recv_timeout(wait) {
+        // `watch` holds the sender too, so the channel only ever times out.
+        if let Ok(event) = watch.reports().recv_timeout(wait) {
             events.push(event);
         }
-        take_queued(&rx, &mut events);
+        take_queued(watch.reports(), &mut events);
         due = Instant::now() >= next;
+        count_watch_errors(dirs, &**clock, &events);
         for event in &events {
-            if event.is_err() {
-                usage::count(&dirs.data, clock.today(), Event::ErrorWatch, None);
-            }
-            if matters(&vault.root, event) {
+            if ear.take_in(&vault.root, event, Instant::now()) {
                 say(&woken_lines(event));
                 due = true;
                 heard = true;
                 routine = false;
             }
         }
+    }
+}
+
+/// Counts the watcher's own errors among `events`: once each, as the loop is done with them.
+fn count_watch_errors(dirs: &Dirs, clock: &dyn Clock, events: &[DebounceEventResult]) {
+    for _ in events.iter().filter(|event| event.is_err()) {
+        usage::count(&dirs.data, clock.today(), Event::ErrorWatch, None);
     }
 }
 
@@ -1222,9 +1378,11 @@ fn open_watch(
         );
     let heard = move |result: DebounceEventResult| {
         let lines = heard_lines(&result);
-        // Sent first, so a test that reads the line knows the loop has the report.
-        let _ = tx.send(result);
-        say(&lines);
+        // Said once sent, so a test that reads the line knows the loop has the report. A watch
+        // that was closed has no one to send to.
+        if tx.send(result).is_ok() {
+            say(&lines);
+        }
     };
     let mut watcher = notify_debouncer_full::new_debouncer_opt::<_, notify::RecommendedWatcher, _>(
         config, heard, NoCache,
@@ -1346,26 +1504,42 @@ fn recheck(
     })
 }
 
-/// One look for held room posts that are due. What failed as a whole is returned, to be said
-/// once; a post that fails is said by `scheduled::fire` itself.
-fn post_scheduled(dirs: &Dirs, root: &Path, clock: &dyn Clock) -> Option<String> {
-    let fired = Config::load(dirs).and_then(|config| {
-        scheduled::fire(
-            &dirs.data,
-            root,
-            &config,
-            clock.now(),
-            &jiff::tz::TimeZone::system(),
-        )
-    });
-    match fired {
-        Ok(0) => None,
-        Ok(n) => {
-            eprintln!("scheduled posts: {n} posted");
-            None
+/// One look for held room posts that are due, beside the daemon's loop: under a room guard it
+/// reads the client records, which no save should wait on. What failed as a whole is said once and
+/// returned; a post that fails is said by `scheduled::fire` itself.
+fn post_scheduled(
+    dirs: &Dirs,
+    root: &Path,
+    clock: Arc<dyn Clock>,
+    said: Option<String>,
+) -> JoinHandle<Option<String>> {
+    let (dirs, root) = (dirs.clone(), root.to_path_buf());
+    std::thread::spawn(move || {
+        brain_platform::fs::wait_at_gate("BRAIN_TEST_POSTING_GATE");
+        let fired = Config::load(&dirs).and_then(|config| {
+            scheduled::fire(
+                &dirs.data,
+                &root,
+                &config,
+                clock.now(),
+                &jiff::tz::TimeZone::system(),
+            )
+        });
+        match fired {
+            Ok(0) => None,
+            Ok(n) => {
+                eprintln!("scheduled posts: {n} posted");
+                None
+            }
+            Err(e) => {
+                let why = Some(format!("scheduled posts: {e:#}"));
+                if why != said {
+                    eprintln!("{}", terminal(why.as_deref().unwrap_or_default()));
+                }
+                why
+            }
         }
-        Err(e) => Some(format!("scheduled posts: {e:#}")),
-    }
+    })
 }
 
 /// What the sweeps for answers have said, so what stays wrong is said once.
@@ -1626,33 +1800,35 @@ fn matters_with(floors: bool, root: &Path, result: &DebounceEventResult) -> bool
     let Ok(events) = result else {
         return true;
     };
-    events.iter().any(|e| {
-        e.need_rescan()
-            || e.paths.iter().any(|p| {
-                let Ok(rel) = p.strip_prefix(root) else {
-                    return true;
-                };
-                // A folder's floor file is the one hidden name that counts: it changes who may read.
-                let floor = floors && p.file_name().is_some_and(|n| n == brain_note::floor::FILE);
-                let shown = if floor {
-                    rel.parent().unwrap_or(rel)
-                } else {
-                    rel
-                };
-                let hidden = shown.components().any(
-                    |c| matches!(c, Component::Normal(n) if n.to_string_lossy().starts_with('.')),
-                );
-                !hidden
-                    && (floor
-                        || p.extension().is_some_and(|x| x == "md")
-                        || matches!(
-                            e.kind,
-                            EventKind::Create(_)
-                                | EventKind::Modify(ModifyKind::Name(_))
-                                | EventKind::Remove(_)
-                        ))
-            })
-    })
+    events.iter().any(|e| event_matters(floors, root, e))
+}
+
+fn event_matters(floors: bool, root: &Path, e: &notify::Event) -> bool {
+    e.need_rescan()
+        || e.paths.iter().any(|p| {
+            let Ok(rel) = p.strip_prefix(root) else {
+                return true;
+            };
+            // A folder's floor file is the one hidden name that counts: it changes who may read.
+            let floor = floors && p.file_name().is_some_and(|n| n == brain_note::floor::FILE);
+            let shown = if floor {
+                rel.parent().unwrap_or(rel)
+            } else {
+                rel
+            };
+            let hidden = shown
+                .components()
+                .any(|c| matches!(c, Component::Normal(n) if n.to_string_lossy().starts_with('.')));
+            !hidden
+                && (floor
+                    || p.extension().is_some_and(|x| x == "md")
+                    || matches!(
+                        e.kind,
+                        EventKind::Create(_)
+                            | EventKind::Modify(ModifyKind::Name(_))
+                            | EventKind::Remove(_)
+                    ))
+        })
 }
 
 #[cfg(test)]
@@ -2038,7 +2214,169 @@ mod tests {
             (s(8), s(2), s(100)),
             (s(2), s(8), s(100)),
         ] {
-            assert_eq!(backstop(took, before), wait, "{took:?} after {before:?}");
+            let got = backstop(took, before, BACKSTOP_FLOOR);
+            assert_eq!(got, wait, "{took:?} after {before:?}");
         }
+        for (took, wait) in [(s(0), s(6)), (s(1), s(50)), (s(30), s(600))] {
+            assert_eq!(backstop(took, took, RETRY), wait, "{took:?}, lately deaf");
+        }
+    }
+
+    /// A report of a file made at `path`, which came at `at`.
+    fn made(path: &str, at: Instant) -> DebounceEventResult {
+        let kind = EventKind::Create(notify::event::CreateKind::File);
+        let event = notify::Event::new(kind).add_path(path.into());
+        Ok(vec![notify_debouncer_full::DebouncedEvent::new(event, at)])
+    }
+
+    /// Opens a new watch, as `serve` does: after the one before it, if any, was closed.
+    fn new_watch(ear: &mut Ear, watch: &mut FedWatch<(), ()>, at: Instant) {
+        watch.close();
+        assert!(!ear.ensure(watch, |_| Ok::<_, notify::Error>(()), at));
+    }
+
+    /// The sooner passes last a `BACKSTOP` from the last miss and no longer, and a watch that never
+    /// missed gets none.
+    #[test]
+    fn a_deaf_watch_brings_passes_sooner_for_a_while() {
+        let start = Instant::now();
+        let cheap = Duration::ZERO;
+        let root = Path::new("/v");
+        let mut ear = Ear::new(start);
+        let mut watch = FedWatch::new();
+        new_watch(&mut ear, &mut watch, start);
+        assert_eq!(ear.wait(None, cheap, cheap, start), BACKSTOP_FLOOR);
+        ear.miss(root, &[], &Reindexed::default(), start);
+        // Opened again, and not heard yet.
+        new_watch(&mut ear, &mut watch, start);
+        assert!(!ear.take_in(root, &made("/v/.obsidian/a.md", start), start));
+        assert!(ear.was_deaf_lately(start));
+        let last = start + BACKSTOP - Duration::from_millis(1);
+        assert_eq!(ear.wait(None, cheap, cheap, last), RETRY);
+        assert_eq!(
+            ear.wait(None, cheap, cheap, start + BACKSTOP),
+            BACKSTOP_FLOOR
+        );
+        assert!(ear.take_in(root, &made("/v/a.md", start), start));
+        assert!(!ear.was_deaf_lately(start), "the new watch hears");
+    }
+
+    /// Only a report of what a pass would look at ends them: not an error, a notice to look again,
+    /// nor a hidden folder's.
+    #[test]
+    fn a_watch_that_hears_brings_the_usual_passes_back() {
+        let root = Path::new("/v");
+        let start = Instant::now();
+        let mut ear = Ear::new(start);
+        ear.deaf = Some(start);
+        assert!(ear.take_in(root, &Err(vec![notify::Error::generic("x")]), start));
+        let rescan = || {
+            let event = notify::Event::new(EventKind::Other)
+                .add_path(root.into())
+                .set_flag(notify::event::Flag::Rescan);
+            notify_debouncer_full::DebouncedEvent::new(event, start)
+        };
+        assert!(ear.take_in(root, &Ok(vec![rescan()]), start));
+        assert!(!ear.take_in(root, &made("/v/.obsidian/a.md", start), start));
+        assert!(ear.was_deaf_lately(start));
+        assert!(ear.take_in(root, &made("/v/a.md", start), start));
+        assert!(!ear.was_deaf_lately(start));
+        // A report beside such a notice is a report all the same.
+        ear.deaf = Some(start);
+        let mut both = made("/v/a.md", start).unwrap();
+        both.push(rescan());
+        assert!(ear.take_in(root, &Ok(both), start));
+        assert!(!ear.was_deaf_lately(start));
+    }
+
+    /// What the watch before it reported is not said of a new one, and one still open keeps its own.
+    #[test]
+    fn a_new_watch_has_received_nothing() {
+        let root = Path::new("/v");
+        let start = Instant::now();
+        let after = |s| start + Duration::from_secs(s);
+        let r = Reindexed::default();
+        let mut ear = Ear::new(start);
+        let mut watch = FedWatch::new();
+        new_watch(&mut ear, &mut watch, after(10));
+        let said = ear.miss(root, &[], &r, after(12));
+        assert!(said.contains("nothing in the 2 s since"), "{said}");
+        new_watch(&mut ear, &mut watch, after(20));
+        ear.take_in(root, &made("/v/a.md", after(23)), after(23));
+        assert!(ear.ensure(&mut watch, |_| Err("it is open"), after(30)));
+        let said = ear.miss(root, &[], &r, after(33));
+        assert!(said.contains("received a report 10 s before"), "{said}");
+        new_watch(&mut ear, &mut watch, after(40));
+        let said = ear.miss(root, &[], &r, after(44));
+        assert!(said.contains("nothing in the 4 s since"), "{said}");
+    }
+
+    /// There is no new watch to say anything of.
+    #[test]
+    fn a_watch_that_does_not_open_resets_nothing() {
+        let root = Path::new("/v");
+        let start = Instant::now();
+        let after = |s| start + Duration::from_secs(s);
+        let mut ear = Ear::new(start);
+        let mut watch = FedWatch::new();
+        new_watch(&mut ear, &mut watch, after(1));
+        ear.take_in(root, &made("/v/a.md", after(5)), after(5));
+        ear.miss(root, &[], &Reindexed::default(), after(6));
+        watch.close();
+        let fails = |_| Err(notify::Error::generic("a watcher that cannot be made"));
+        assert!(!ear.ensure(&mut watch, fails, after(10)));
+        assert_eq!(ear.opened, after(1));
+        assert_eq!(ear.last.as_ref().map(|last| last.at), Some(after(5)));
+    }
+
+    #[test]
+    fn a_miss_says_what_the_watch_received_last_and_names_nothing() {
+        let root = Path::new("/v");
+        let start = Instant::now();
+        let after = |s| start + Duration::from_secs(s);
+        let r = Reindexed {
+            added: 1,
+            changed: 2,
+            in_root: 1,
+            in_folders: 2,
+            ..Reindexed::default()
+        };
+        let mut ear = Ear::new(start);
+        let mut watch = FedWatch::new();
+        new_watch(&mut ear, &mut watch, start);
+        let said = ear.miss(root, &[], &r, after(9));
+        assert!(
+            said.contains("removed: 1 in the root, 2 in a subfolder)"),
+            "{said}"
+        );
+        assert!(said.contains("received nothing in the 9 s since"), "{said}");
+        // What came while the watch was judged, and was of no note, is said by when it came.
+        let event = |kind, at| {
+            let event = notify::Event::new(kind).add_path("/v/.secret/plan.md".into());
+            notify_debouncer_full::DebouncedEvent::new(event, at)
+        };
+        let made = EventKind::Create(notify::event::CreateKind::File);
+        let gone = EventKind::Remove(notify::event::RemoveKind::File);
+        let came = Ok(vec![
+            event(made, after(11)),
+            event(gone, after(13)),
+            event(made, after(12)),
+        ]);
+        new_watch(&mut ear, &mut watch, after(10));
+        let said = ear.miss(root, &[came], &r, after(18));
+        let last =
+            "last received a report 5 s before (events: 3, kinds: Create(File), Remove(File));";
+        assert!(said.contains(last), "{said}");
+        assert!(!said.contains("secret") && !said.contains("plan"), "{said}");
+        // An error says no time of its own, and a path it names stays out as well.
+        let error = notify::Error::generic("x").add_path("/v/secret".into());
+        new_watch(&mut ear, &mut watch, after(19));
+        ear.take_in(root, &Err(vec![error]), after(20));
+        let said = ear.miss(root, &[], &r, after(21));
+        assert!(
+            said.contains("a report 1 s before (events: 1, kinds: an error);"),
+            "{said}"
+        );
+        assert!(!said.contains("secret"), "{said}");
     }
 }
