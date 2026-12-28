@@ -18,7 +18,10 @@ use rusqlite::functions::FunctionFlags;
 use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, TransactionBehavior, ffi};
 
 mod keyed;
+mod made_read_only;
 pub use keyed::open_keyed;
+use made_read_only::keep_log;
+pub use made_read_only::open_made_read_only;
 
 /// A database's migrations: steps known by name within `namespace`, in the order they run. Each
 /// step that has run is a row of `schema_migrations`, so several namespaces can share one file,
@@ -58,6 +61,10 @@ pub const INDEX_MIGRATIONS: &Migrations = &Migrations {
             "0004_stems",
             include_str!("../migrations/index2/0004_stems.sql"),
         ),
+        (
+            "0005_filters",
+            include_str!("../migrations/index2/0005_filters.sql"),
+        ),
     ],
 };
 
@@ -84,11 +91,14 @@ pub fn open(
     migrations: &Migrations,
     durability: Durability,
 ) -> anyhow::Result<Connection> {
-    settle(connect(path)?, path, migrations, durability)
+    settle(connect(path, open_writer)?, path, migrations, durability)
 }
 
 /// The database at `path`, made if it is not there, owner-only either way.
-fn connect(path: &Path) -> anyhow::Result<Connection> {
+fn connect(
+    path: &Path,
+    opener: fn(&Path, OpenFlags) -> Result<Connection, Refused>,
+) -> anyhow::Result<Connection> {
     LazyLock::force(&STARTED);
     let (dir, name) = match (path.parent(), path.file_name()) {
         (Some(dir), Some(name)) => (dir, name),
@@ -96,7 +106,7 @@ fn connect(path: &Path) -> anyhow::Result<Connection> {
     };
     create_dir_private(dir)?;
     ensure_private_file(dir, Path::new(name))?;
-    opened(open_file(path, OpenFlags::default()), path)
+    opened(opener(path, OpenFlags::default()), path)
 }
 
 /// Has SQLite make brain's system calls (`brain_platform::shared_memory`), once a process. They
@@ -145,10 +155,22 @@ impl From<Refused> for rusqlite::Error {
 /// SQLite's own open of the file at `path`, once it makes the system calls brain answers for it.
 fn open_file(path: &Path, flags: OpenFlags) -> Result<Connection, Refused> {
     install_system_calls();
-    Connection::open_with_flags(path, flags).map_err(|error| Refused {
+    Connection::open_with_flags(path, flags).map_err(refused)
+}
+
+/// `open_file`, for a writer of a database the read-only door may open: it keeps the log. Not
+/// for a keyed store, which takes no statement before its key.
+fn open_writer(path: &Path, flags: OpenFlags) -> Result<Connection, Refused> {
+    let conn = open_file(path, flags)?;
+    keep_log(&conn, "main").map_err(refused)?;
+    Ok(conn)
+}
+
+fn refused(error: rusqlite::Error) -> Refused {
+    Refused {
         system: std::io::Error::last_os_error().raw_os_error(),
         error,
-    })
+    }
 }
 
 /// `result`, an open of `path`, its error naming the file and the thread's last error.
@@ -267,7 +289,7 @@ fn open_never_making(path: &Path) -> anyhow::Result<Option<Connection>> {
     }
     wait_at_gate(GATE);
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    match open_file(path, flags) {
+    match open_writer(path, flags) {
         Err(e) if gone(&e.error, path) => Ok(None),
         result => opened(result, path).map(Some),
     }
@@ -315,7 +337,7 @@ pub fn open_current(
     current_there(path)?;
     wait_at_gate(GATE);
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let conn = match open_file(path, flags) {
+    let conn = match open_writer(path, flags) {
         Err(e) if gone(&e.error, path) => return Err(crate::store::Updating.into()),
         result => opened(result, path)?,
     };
@@ -357,6 +379,7 @@ pub fn attach(
         Err(e) if gone(&e, path) => return Err(crate::store::Updating.into()),
         result => named(conn, path, "attaching", result)?,
     };
+    named(conn, path, "keeping the log of", keep_log(conn, schema))?;
     let full = conn.pragma_update(Some(schema), "synchronous", "FULL");
     named(conn, path, "PRAGMA synchronous on", full)?;
     if Applied::read_at(conn, path, schema, migrations)?.behind() {
@@ -430,7 +453,7 @@ pub(crate) fn open_as_it_lies(path: &Path) -> anyhow::Result<Connection> {
 /// migrated, and a log beside it stays as it was found.
 pub(crate) fn quick_check(path: &Path) -> rusqlite::Result<String> {
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let conn = open_file(path, flags)?;
+    let conn = open_writer(path, flags)?;
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
     conn.query_row("PRAGMA quick_check", [], |r| r.get(0))
 }
@@ -448,7 +471,7 @@ pub fn open_read_only(path: &Path) -> anyhow::Result<Option<Connection>> {
 /// with deletes overwritten and a removed row's children removed with it. A copy another holds
 /// is waited for as long as rusqlite waits on any open, five seconds.
 pub fn open_copy(path: &Path) -> rusqlite::Result<Connection> {
-    let conn = open_file(path, COPY_FLAGS)?;
+    let conn = open_writer(path, COPY_FLAGS)?;
     conn.execute_batch(COPY_PRAGMAS)?;
     Ok(conn)
 }

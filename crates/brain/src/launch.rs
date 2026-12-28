@@ -21,11 +21,10 @@ const NOT_RUNNING: &str = "brain is not running; run `brain daemon`, then ask ag
 const OLDER: &str = "brain is running an older release: restart brain";
 /// Of a daemon with no endpoint: an older release, or one whose endpoint did not start. Only a
 /// daemon that runs as a service has a log.
-const NO_ENDPOINT: &str = if service::SUPPORTED {
-    "brain is running but cannot be asked for its page; restart brain, and if that does not help its log says why"
-} else {
-    "brain is running but cannot be asked for its page; restart brain, and if that does not help stop it and run `brain daemon` in a terminal, which prints why"
-};
+const NO_ENDPOINT: &str = "brain is running but cannot be asked for its page; restart brain, and if that does not help its log says why";
+/// The same where no service may run this brain: on Linux and Windows, and on macOS in a home
+/// that is not the account's own.
+const NO_ENDPOINT_BY_HAND: &str = "brain is running but cannot be asked for its page; restart brain, and if that does not help stop it and run `brain daemon` in a terminal, which prints why";
 
 /// How long a daemon not started here may go without a control endpoint, on every system: one just
 /// starting, or between two releases with its lock free for a moment while the next release takes
@@ -122,8 +121,9 @@ fn asked(
 /// The daemon's answer to `message`. A daemon with no endpoint is asked again for `OLDER_WAIT`
 /// first, on every system, as one between two releases or just starting has none yet. Only then,
 /// on macOS and when `may_start`, is one still down started, through the same function as
-/// `brain start`, and given `START_WAIT`. One that listens and does not take the connection in time,
-/// or closes it with no answer, is asked again as long, and never started beside.
+/// `brain start`, which refuses in a home that is not the account's own, and given `START_WAIT`.
+/// One that listens and does not take the connection in time, or closes it with no answer, is asked
+/// again as long, and never started beside.
 fn reached(
     dirs: &Dirs,
     message: &Value,
@@ -184,7 +184,10 @@ fn unanswered(dirs: &Dirs, there: bool, started: Option<&std::path::Path>) -> St
             "brain started but does not answer; its log is {}",
             log.display()
         ),
-        None => NO_ENDPOINT.into(),
+        None if crate::cli::launchctl().is_ok_and(|agent| agent.check_owner().is_ok()) => {
+            NO_ENDPOINT.into()
+        }
+        None => NO_ENDPOINT_BY_HAND.into(),
     }
 }
 

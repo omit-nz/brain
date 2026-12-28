@@ -1,8 +1,9 @@
-//! `brain mcp`: the MCP server an AI tool runs over stdio. Twenty-two tools: search my brain,
+//! `brain mcp`: the MCP server an AI tool runs over stdio. Twenty-three tools: search my brain,
 //! search the company, capture, correct, due, confirm, report_miss, report_slip, share and
 //! share_off, room_post, room_new, room_join, room_leave, room_read and room_list for the person's sessions to talk
 //! through a room, clients for the client list hours are placed on, hours for a week of them and
-//! the person's fixes, work for what is open in the work graph, turn_updating_on, tutorial and setup. With no config it writes nothing and its tools say
+//! the person's fixes, money for totals from their bank exports (listed only while money is on and they let their
+//! assistant read them), work for what is open in the work graph, turn_updating_on, tutorial and setup. With no config it writes nothing and its tools say
 //! how to set brain up. Set up, it reads the index and writes new notes into the vault; the
 //! daemon alone writes the index. Note text reaches the AI only inside `<note>` fences and room
 //! posts only inside `<post>` fences, a node's words inside `<node>` ones, escaped, with control characters stripped.
@@ -72,6 +73,7 @@ use crate::share;
 use crate::slips;
 use crate::tutorial;
 use crate::usage;
+use crate::work_cmd;
 
 /// `brain mcp --hand-over`, the Claude Desktop extension's door: the extension's bundled copy hands
 /// the connection to the installed brain, so every door runs the one brain updates replace. The
@@ -173,6 +175,19 @@ fn left_stopped(dirs: &Dirs, what: &str) -> String {
     let installed = update::install_dir(&dirs.bin)
         .join(update::exe_name())
         .is_file();
+    // Nor where `cli::start` would refuse to change the daemon, which an install would not mend.
+    // A yes is still worth a call to an installed brain there: it brings brain's record up to date
+    // before it is refused.
+    if updating_refused().is_some() {
+        let ask = if installed {
+            " If they ask for it back, call turn_updating_on with agreed true."
+        } else {
+            ""
+        };
+        return format!(
+            "{what} brain cannot turn it back on from here: do not offer to, do not start it yourself, and give no command.{ask}"
+        );
+    }
     if !service::SUPPORTED || !installed {
         let how = if service::SUPPORTED {
             service::HOW_TO_INSTALL
@@ -192,10 +207,46 @@ fn left_stopped(dirs: &Dirs, what: &str) -> String {
         "{what} Do not start it yourself, and give no command. Ask the person once, in plain words, whether brain should turn it back on: on their yes call turn_updating_on with agreed true, on their no call it with agreed false, and do not ask again."
     )
 }
+
+/// What to say where `cli::start` would refuse to change the daemon; `None` where it would not,
+/// and where no system service runs it. Why goes to the log alone, and not twice in a row.
+pub(crate) fn updating_refused() -> Option<String> {
+    static LOGGED: Mutex<String> = Mutex::new(String::new());
+    if !service::SUPPORTED {
+        return None;
+    }
+    let asked = crate::cli::launchctl().and_then(|agent| Ok(agent.check_owner()?));
+    let e = asked.err()?;
+    let why = format!("brain: updating cannot be turned on from here: {e:#}");
+    let mut logged = LOGGED.lock().unwrap_or_else(PoisonError::into_inner);
+    if *logged != why {
+        eprintln!("{}", terminal(&why));
+        *logged = why;
+    }
+    Some(not_turned_on(&e))
+}
+
+/// What to say of a daemon that `e` kept from being turned on, with no file, home folder or
+/// command.
+fn not_turned_on(e: &anyhow::Error) -> String {
+    let what = if e.downcast_ref().is_some_and(service::is_another_brains) {
+        "The background updating on this computer is not this brain's to turn on, so it was left as it is."
+    } else {
+        "brain could not turn its background updating on from here."
+    };
+    format!(
+        "{what} Say so in plain words, do not start it yourself, give no command, and do not try again to turn it on unless they ask for it."
+    )
+}
+
+/// After `not_turned_on`, where a search can answer: `cli::start` brings the record up to this
+/// release before it asks for the daemon.
+const SEARCH_AGAIN: &str =
+    " A search can be asked again: it answers from what brain last recorded of their notes.";
 const GAP: &str = "Nothing in your brain answers this yet; it is logged as a gap.";
 const MAX_QUERY: usize = 2_000;
 /// In bytes, about 8,000 tokens: the most one tool reply holds, so none can flood a session.
-const REPLY_BYTES: usize = 32_000;
+pub(crate) const REPLY_BYTES: usize = 32_000;
 /// Room kept for the line that says how many more were left out.
 const MORE_BYTES: usize = 80;
 const ERROR_BYTES: usize = 2_000;
@@ -459,8 +510,9 @@ fn second(ms: i64) -> String {
     )
 }
 
-/// `<node ...>`, with what stands of the node now.
-fn node_tag(n: &OpenNode) -> String {
+/// `<node ...>`, with what stands of the node now. `waits_for` is what the tag says it waits for,
+/// empty for nothing.
+fn node_tag(n: &OpenNode, waits_for: &str) -> String {
     let mut a = format!(
         "<node id=\"{}\" version=\"{}\" state=\"{}\" owner=\"{}\" last_moved=\"{}\"",
         short(&n.id),
@@ -490,6 +542,9 @@ fn node_tag(n: &OpenNode) -> String {
         }
         add("follow_up", &said);
     }
+    if !waits_for.is_empty() {
+        add("waits_for", &work_cmd::one_line(waits_for));
+    }
     if let Some(on) = &n.waits_on {
         add("waits_on", &on.author);
         add("in_room", &on.room);
@@ -514,7 +569,8 @@ fn open_reply(owner: Option<&str>, open: &OpenList, decisions: &[Vec<String>]) -
         let decided: String = (decided.iter())
             .map(|d| format!("\n{}: {UNANSWERED}", short(d)))
             .collect();
-        let node = format!("\n{}{}{decided}</node>", node_tag(n), short(&n.title));
+        let tag = node_tag(n, &n.waits_on_text);
+        let node = format!("\n{tag}{}{decided}</node>", short(&n.title));
         if out.len() + node.len() > REPLY_BYTES - MORE_BYTES {
             break;
         }
@@ -530,7 +586,8 @@ fn open_reply(owner: Option<&str>, open: &OpenList, decisions: &[Vec<String>]) -
 /// `work show`'s reply: the node, then its edges and what it is part of, as many as fit.
 fn show_reply(view: &NodeView, closed: &[String]) -> String {
     let n = &view.node;
-    let mut out = node_tag(n) + &short(&n.title);
+    // The wait has a whole line below, so the tag leaves it out.
+    let mut out = node_tag(n, "") + &short(&n.title);
     let mut line = |name: &str, value: &str| {
         if !value.is_empty() {
             out.push_str(&format!("\n{name}: {}", cut(value, REPLY_BYTES / 8)));
@@ -544,6 +601,7 @@ fn show_reply(view: &NodeView, closed: &[String]) -> String {
     );
     line("due", &view.due.map(second).unwrap_or_default());
     line("done when", &view.done_check);
+    line("waits for", &work_cmd::one_line(&n.waits_on_text));
     for said in closed {
         line("closed", said);
     }
@@ -609,6 +667,8 @@ struct State {
     clock: Box<dyn Clock>,
     records: calls::Records,
     gaps: Mutex<Vec<usage::Logged>>,
+    /// What the AI is told of brain when it connects.
+    instructions: String,
 }
 
 impl State {
@@ -1068,6 +1128,16 @@ struct HoursArgs {
     /// For move: when it ends.
     end: Option<String>,
     /// For move: the client's id, or out to take the time out of the count.
+    to: Option<String>,
+}
+
+// An argument it does not take is refused, so no agent believes it was shown lines.
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct MoneyArgs {
+    /// The first whole month, as 2026-07: every month held unless given.
+    from: Option<String>,
+    /// The last whole month, as 2026-12.
     to: Option<String>,
 }
 
@@ -1956,9 +2026,13 @@ impl Server {
             // here is not at one.
             crate::cli::start(&s.dirs).map_err(|e| {
                 eprintln!("{}", terminal(&format!("brain: turn_updating_on failed: {e:#}")));
-                anyhow::anyhow!(
-                    "brain could not turn its background updating on from here. Say so in plain words, give no command, and do not try again."
-                )
+                // Not while another writer has yet to make the record, nor over an index of
+                // another folder, so what a search opens is opened.
+                let answers = Config::load(&s.dirs)
+                    .and_then(|config| s.index_of(&Vault::open(&config.vault)?))
+                    .is_ok();
+                let again = if answers { SEARCH_AGAIN } else { "" };
+                anyhow::anyhow!("{}{again}", not_turned_on(&e))
             })?;
             Ok("brain's background updating is running and starts at every login.".into())
         })
@@ -2064,6 +2138,21 @@ impl Server {
                 "reopen" => hours_cmd::tool_reopen(&s.dirs, now, a.week.as_deref()),
                 other => anyhow::bail!("{other} is not an action: week, move or reopen"),
             }
+        })
+        .await
+    }
+
+    #[tool(
+        description = "This person's money, from the bank exports they imported on this computer: per whole calendar month and currency, money in, money out and how many transactions, each by category, in integer minor units of the currency. Call it when they ask what came in, what went out, or where it went. It answers whole months only, never a window of days or weeks. It gives totals and counts only, never a transaction line or a description: brain shows no transaction lines yet; they are in the person's own bank export. A month of fewer than 3 transactions is left out, named in left_out, and categories of fewer are folded into other; a month or category may give only the net and the count, where money in or out alone would stand for fewer than 3. A long answer keeps the newest months that fit and says in older how many it left out: ask for those with from and to. Uncategorised is what no rule of theirs placed. A transfer between the person's own accounts counts as money in and out until a rule of theirs marks it; transfers counts the marked ones. Listed only while the person has turned money on and said yes to their assistant reading its totals.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn money(&self, Parameters(a): Parameters<MoneyArgs>) -> Result<String, String> {
+        self.blocking("money", a, |s, a| {
+            crate::money_cmd::tool(&s.dirs, a.from.as_deref(), a.to.as_deref())
         })
         .await
     }
@@ -2188,9 +2277,9 @@ impl ServerHandler for Server {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("brain", env!("CARGO_PKG_VERSION")))
             .with_instructions(if window_here(&self.state) {
-                INSTRUCTIONS_WINDOW
+                INSTRUCTIONS_WINDOW.to_string()
             } else {
-                INSTRUCTIONS
+                self.state.instructions.clone()
             })
     }
 
@@ -2212,9 +2301,21 @@ impl ServerHandler for Server {
         let hints = context
             .protocol_version()
             .is_some_and(|version| version >= ProtocolVersion::V_2026_07_28);
+        // Money is named to an assistant only once the person has turned it on and said yes to
+        // the assistant reading its totals.
+        let mut tools = self.tool_router.list_all();
+        // Opening the store can wait on its lock, so it runs on the blocking pool, as every
+        // store read here does.
+        let dirs = self.state.dirs.clone();
+        let money = tokio::task::spawn_blocking(move || money_on(&dirs))
+            .await
+            .unwrap_or(false);
+        if !money {
+            tools.retain(|t| t.name != "money");
+        }
         Ok(ListToolsResult {
             result_type: Some(ResultType::COMPLETE),
-            tools: self.tool_router.list_all(),
+            tools,
             meta: None,
             next_cursor: None,
             ttl_ms: hints.then_some(0),
@@ -2242,6 +2343,14 @@ impl ServerHandler for Server {
             }
         }
     }
+}
+
+/// Whether the person has turned money on and let their assistant read its totals; a store
+/// not made or migrated yet is off.
+fn money_on(dirs: &Dirs) -> bool {
+    brain_money::Money::open(&dirs.data)
+        .and_then(|m| m.assistant())
+        .unwrap_or(false)
 }
 
 /// How long the newer brain may take over one exchange before it is taken as gone.
@@ -2461,30 +2570,19 @@ pub fn run(
         Ok(stamp) if update::runs_from(&install) => Some((exe, stamp)),
         _ => None,
     };
-    let state = State {
-        ledger: Mutex::new(None),
-        infer: InferClient::new(&dirs.data),
-        fell_back_for: Mutex::new(None),
-        dirs: Dirs {
-            config: dirs.config.clone(),
-            data: dirs.data.clone(),
-            models: dirs.models.clone(),
-            bin: dirs.bin.clone(),
-        },
-        name,
-        caller,
-        data: dirs.data.clone(),
-        activity: dirs.data.clone(),
-        door,
-        door_name,
-        brief_sent: AtomicBool::new(no_brief),
-        installed_exe,
-        upgrade_failures: Mutex::new(None),
-        upgraded: Mutex::new(None),
+    let state = open_state(
+        dirs,
         clock,
-        records: calls::Records::start()?,
-        gaps: Mutex::default(),
-    };
+        Opened {
+            door,
+            door_name,
+            name,
+            no_brief,
+            caller,
+            installed_exe,
+            instructions: INSTRUCTIONS.to_string(),
+        },
+    )?;
     let server = Server {
         state: Arc::new(state),
         tool_router: Server::tool_router(),
@@ -2513,11 +2611,94 @@ pub fn run(
     Ok(())
 }
 
+/// Who a server answers and what it tells them, beside the folders and the clock: the door and
+/// its name, the session's name, whether the brief was already given, the caller's id, the
+/// installed brain calls may be handed to, and the instructions `get_info` answers with.
+struct Opened {
+    door: Door,
+    door_name: String,
+    name: Option<String>,
+    no_brief: bool,
+    caller: Option<String>,
+    installed_exe: Option<(PathBuf, FileStamp)>,
+    instructions: String,
+}
+
+/// A server's state over `dirs` and `clock`, answering as `o` says, with no ledger, gap, record
+/// or newer brain yet; fails only when the calls' record cannot start.
+fn open_state(dirs: &Dirs, clock: Box<dyn Clock>, o: Opened) -> anyhow::Result<State> {
+    let Opened {
+        door,
+        door_name,
+        name,
+        no_brief,
+        caller,
+        installed_exe,
+        instructions,
+    } = o;
+    Ok(State {
+        ledger: Mutex::new(None),
+        infer: InferClient::new(&dirs.data),
+        fell_back_for: Mutex::new(None),
+        dirs: Dirs {
+            config: dirs.config.clone(),
+            data: dirs.data.clone(),
+            models: dirs.models.clone(),
+            bin: dirs.bin.clone(),
+        },
+        name,
+        caller,
+        data: dirs.data.clone(),
+        activity: dirs.data.clone(),
+        door,
+        door_name,
+        brief_sent: AtomicBool::new(no_brief),
+        installed_exe,
+        upgrade_failures: Mutex::new(None),
+        upgraded: Mutex::new(None),
+        clock,
+        records: calls::Records::start()?,
+        gaps: Mutex::default(),
+        instructions,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use brain_index::Written;
 
     use super::*;
+
+    /// A server tells the AI the instructions it was opened with, not a constant of its own.
+    #[test]
+    fn a_server_gives_the_instructions_it_was_opened_with() {
+        let home = tempfile::tempdir().unwrap();
+        let dirs = Dirs {
+            config: home.path().join("config"),
+            data: home.path().join("data"),
+            models: home.path().join("models"),
+            bin: home.path().join("bin"),
+        };
+        let state = open_state(
+            &dirs,
+            Box::new(brain_platform::clock::SystemClock),
+            Opened {
+                door: Door::Other,
+                door_name: "other".into(),
+                name: None,
+                no_brief: true,
+                caller: None,
+                installed_exe: None,
+                instructions: "x".into(),
+            },
+        )
+        .unwrap();
+        let server = Server {
+            state: Arc::new(state),
+            tool_router: Server::tool_router(),
+        };
+        assert_eq!(server.get_info().instructions.as_deref(), Some("x"));
+    }
 
     /// Linux can only be made to say this by replacing a running binary, so the name is built here.
     #[test]

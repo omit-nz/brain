@@ -67,6 +67,19 @@ fn a_keyed_store_is_unreadable_without_its_key() {
     assert_eq!(place, "the mill pond");
 }
 
+/// The statement that keeps a writer's log does not run on a keyed store, before its key or after.
+#[test]
+fn a_keyed_store_keeps_no_log_at_its_last_close() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("keyed.db");
+    drop(db::open_keyed(&path, STEPS, &KEY).unwrap());
+    let names: Vec<String> = files(dir.path())
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect();
+    assert_eq!(names, ["keyed.db"]);
+}
+
 #[test]
 fn a_short_key_leaves_no_file() {
     let dir = tempfile::tempdir().unwrap();

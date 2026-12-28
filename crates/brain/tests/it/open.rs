@@ -466,6 +466,46 @@ fn brain_open_starts_the_daemon_or_says_it_cannot() {
     }
 }
 
+/// On macOS only the account's own home folder changes the daemon: a brain in another one starts
+/// none, asks launchd for nothing and says why.
+#[test]
+fn brain_open_in_another_home_leaves_the_daemon_alone() {
+    if !brain_platform::service::SUPPORTED {
+        return;
+    }
+    let h = Home::new();
+    plant_install(&h);
+    let account = tempfile::tempdir().unwrap();
+    let env = [("BRAIN_TEST_ACCOUNT_HOME", account.path().to_str().unwrap())];
+    let out = open(&h, &["status"], 300, &env);
+    let words = said(&out);
+    assert!(!out.status.success(), "{words}");
+    let why = format!(
+        "brain's daemon did not start: HOME is {}, and this account's home folder is {};",
+        h.user.path().display(),
+        account.path().display()
+    );
+    assert!(words.contains(&why), "{words}");
+    assert!(words.contains("left as it is"), "{words}");
+    assert!(words.contains(NOT_RUNNING), "{words}");
+    assert!(!words.contains("`brain start`"), "{words}");
+    assert_eq!(calls(&h, "launchctl-calls"), "", "{words}");
+    assert!(!h.user.path().join("Library").exists(), "{words}");
+
+    // One run by hand there has no log to read.
+    let lock = h
+        .home
+        .path()
+        .join("data")
+        .join(brain_index::files::DAEMON_LOCK);
+    let _daemon = brain_platform::fs::Lock::acquire(&lock).unwrap();
+    let words = said(&open(&h, &["status"], 300, &env));
+    assert!(words.contains("cannot be asked for its page"), "{words}");
+    assert!(words.contains("which prints why"), "{words}");
+    assert!(!words.contains("its log"), "{words}");
+    assert_eq!(calls(&h, "launchctl-calls"), "", "{words}");
+}
+
 /// On macOS a start's failure reaches the person only through `terminal()`.
 #[cfg(unix)]
 #[test]

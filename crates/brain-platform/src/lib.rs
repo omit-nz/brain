@@ -10,6 +10,7 @@ pub mod dialog;
 pub mod dirs;
 pub mod editor;
 pub mod fs;
+pub mod input;
 pub mod ipc;
 pub mod process;
 pub mod screen;

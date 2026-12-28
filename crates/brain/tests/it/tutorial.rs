@@ -81,6 +81,15 @@ fn a_held_setup_lock_records_no_step() {
     assert_eq!(reached(&h), Some(1));
 }
 
+#[test]
+fn the_last_step_counts_no_note_kept_from_ai_in_the_inbox() {
+    let tagged = "---\nowner: riley\n---\n#no-ai egret\n";
+    let h = home(&[("0-inbox/open.md", TEXT), ("0-inbox/held.md", tagged)]);
+    let said = step(&mut server(&h), Some(4));
+    assert!(said.contains("Notes: 1."), "{said}");
+    assert!(said.contains("In the inbox: 1."), "{said}");
+}
+
 /// A configured brain following a memory, with nothing indexed yet.
 fn following_a_memory() -> (Home, tempfile::TempDir) {
     let h = Home::new();
@@ -126,6 +135,16 @@ fn an_empty_brain_does_not_wait_forever() {
         assert!(said.contains("call tutorial with step 3"), "{said}");
     }
     drop(held);
+}
+
+/// The notes a model is not told of are not ones it waits for.
+#[test]
+fn a_brain_of_notes_kept_from_ai_is_not_still_being_read() {
+    let h = home(&[("3-permanent/held.md", "#no-ai egret\n")]);
+    let held = writing(&h);
+    let said = step(&mut server(&h), Some(1));
+    drop(held);
+    assert!(said.contains("holds no notes yet"), "{said}");
 }
 
 #[test]

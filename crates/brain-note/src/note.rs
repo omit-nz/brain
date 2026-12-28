@@ -8,6 +8,7 @@ use crate::dates::candidates;
 use crate::disclosure::{Disclosure, Place, disclosure, silent};
 use crate::frontmatter::{Frontmatter, Split, Value, text_of};
 use crate::links::wikilinks;
+use crate::matching;
 use crate::prose::prose;
 use crate::sharing::named_private;
 use crate::vault::{Layout, POSTED, is_post};
@@ -62,6 +63,8 @@ pub struct Note {
     /// The title the note gives itself, in frontmatter or a first heading; never its file name.
     pub own_title: Option<String>,
     pub disclosure: Disclosure,
+    /// The filters that match the note, by name.
+    pub filters: Vec<&'static str>,
     /// Shared by a release before the shared folder only because its frontmatter says nothing.
     pub silent: bool,
     pub body: String,
@@ -216,6 +219,7 @@ impl Note {
                 .filter(|s| matches!(s.as_str(), "open" | "done")),
             lines: split.fm.is_ok().then_some(lines),
             disclosure: disclosure(&split, said),
+            filters: matching(&split).map(|f| f.name).collect(),
             silent: silent(&split, place),
             body: split.body.to_string(),
             links: wikilinks(split.body),
