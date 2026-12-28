@@ -1,5 +1,6 @@
 use brain_whatsapp_wire::proto::{ConnState, Event};
 use brain_whatsapp_wire::spool::Spool;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
@@ -30,6 +31,7 @@ fn progress(s: &Spool) -> Vec<u32> {
         .collect()
 }
 
+#[cfg(unix)]
 fn mode(p: &Path) -> u32 {
     std::fs::metadata(p).unwrap().permissions().mode() & 0o777
 }
@@ -138,7 +140,7 @@ fn a_whole_last_line_missing_its_newline_is_kept_and_mended() {
 }
 
 #[test]
-fn a_hello_at_desks_own_number_drops_what_brain_stored() {
+fn a_hello_at_the_highest_number_drops_what_brain_stored() {
     let d = tempfile::tempdir().unwrap();
     let p = d.path().join("s");
     let mut s = Spool::open(&p).unwrap();
@@ -180,6 +182,7 @@ fn a_line_too_long_is_refused_and_numbers_nothing() {
     assert_eq!(on_disk(&p), [1, 2]);
 }
 
+#[cfg(unix)]
 #[test]
 fn an_existing_spool_is_made_private_on_open() {
     let d = tempfile::tempdir().unwrap();
@@ -190,6 +193,7 @@ fn an_existing_spool_is_made_private_on_open() {
     assert_eq!(mode(&p), 0o600);
 }
 
+#[cfg(unix)]
 #[test]
 fn the_spool_file_is_private() {
     let d = tempfile::tempdir().unwrap();
@@ -199,6 +203,18 @@ fn the_spool_file_is_private() {
     assert_eq!(mode(&p), 0o600);
     s.ack(1).unwrap();
     assert_eq!(mode(&p), 0o600, "after the rename too");
+}
+
+/// A rename is only on disk once its folder is flushed, or a power cut brings the old file back.
+#[cfg(unix)]
+#[test]
+fn an_ack_flushes_the_rewritten_file_and_its_folder() {
+    let d = tempfile::tempdir().unwrap();
+    let mut s = Spool::open(&d.path().join("s")).unwrap();
+    s.append(&[ev(1), ev(2)]).unwrap();
+    let before = brain_platform::fs::syncs_on_this_thread();
+    s.ack(1).unwrap();
+    assert_eq!(brain_platform::fs::syncs_on_this_thread() - before, 2);
 }
 
 /// The spool's file with complete line `n` (1 is the head) replaced by bytes that don't read.

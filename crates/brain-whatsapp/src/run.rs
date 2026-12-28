@@ -304,7 +304,7 @@ fn save(data_dir: &Path, path: &Path, bytes: &[u8]) -> io::Result<()> {
 mod tests {
     use super::*;
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_line_too_long_is_never_held_whole() {
         let (mut brain, helper) = tokio::io::duplex(4 * MAX_LINE);
         let mut stdin = tokio::io::BufReader::new(helper);

@@ -12,10 +12,16 @@ async-channel = "2"
 base64 = "0.22"
 brain-platform = { path = "../brain-platform" }
 brain-whatsapp-wire = { path = "../brain-whatsapp-wire" }
+# Bundled, so the helper built alone still links its own SQLite, not the system's. Linked for that
+# feature, never imported.
+libsqlite3-sys = { version = "0.39", features = ["bundled"] }
 log = "0.4"
 tokio = { workspace = true, features = ["full"] }
 whatsapp-rust = { version = "0.7.0", default-features = false, features = ["tokio-transport", "tokio-runtime", "ureq-client", "tokio-native", "signal"] }
 whatsapp-rust-sqlite-storage = { version = "0.7.0", default-features = false }
+
+[package.metadata.cargo-machete]
+ignored = ["libsqlite3-sys"]
 
 [dev-dependencies]
 tempfile.workspace = true

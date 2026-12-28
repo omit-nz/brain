@@ -123,6 +123,13 @@ fn on_path(program: &OsStr, path: &OsStr, exts: &[&str]) -> OsString {
     program.to_os_string()
 }
 
+/// Every file and folder this process makes from now on is its owner's alone, a library's among
+/// them. Windows takes a folder's ACL instead, so there it does nothing.
+pub fn private_umask() {
+    #[cfg(unix)]
+    rustix::process::umask(rustix::fs::Mode::RWXG | rustix::fs::Mode::RWXO);
+}
+
 #[cfg(test)]
 mod tool_tests {
     use super::*;
