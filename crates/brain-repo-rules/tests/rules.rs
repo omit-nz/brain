@@ -5299,8 +5299,45 @@ fn the_directory_bundle_is_what_brain_ships() {
     assert_eq!(manifest["name"].as_str(), Some("brain"));
     assert!(manifest["version"].is_badvalue(), "a version goes stale");
 
+    // Exactly these files: an added hook or skill would run on the computers of everyone who has it.
+    let mut shipped = Vec::new();
+    let mut folders = vec![root().join("directory/brain")];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            } else {
+                let path = path.strip_prefix(root().join("directory/brain")).unwrap();
+                shipped.push(path.to_string_lossy().replace('\\', "/"));
+            }
+        }
+    }
+    shipped.sort();
+    assert_eq!(
+        shipped,
+        [
+            ".claude-plugin/icon.png",
+            ".claude-plugin/plugin.json",
+            ".mcp.json",
+            "LICENSE",
+            "NOTICE",
+            "README.md",
+            "skills/brain/SKILL.md",
+        ]
+    );
+
     let servers = read("directory/brain/.mcp.json");
-    let server = &YamlLoader::load_from_str(&servers).unwrap()[0]["mcpServers"]["brain"];
+    let servers = &YamlLoader::load_from_str(&servers).unwrap()[0];
+    let count = |yaml: &Yaml| yaml.as_hash().map(|hash| hash.len());
+    assert_eq!(count(servers), Some(1), "only mcpServers");
+    assert_eq!(count(&servers["mcpServers"]), Some(1), "one server");
+    let server = &servers["mcpServers"]["brain"];
+    assert_eq!(
+        count(server),
+        Some(2),
+        "a command and its arguments, no env"
+    );
     assert_eq!(server["command"].as_str(), Some("brain"));
     let args: Vec<_> = server["args"]
         .as_vec()
