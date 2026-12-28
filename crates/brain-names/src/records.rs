@@ -7,7 +7,7 @@ use std::sync::LazyLock;
 use brain_platform::screen::split_web_url;
 use regex::{Captures, Regex};
 
-use crate::fold::{UNSEEN, fold_compatible_keeping_accents};
+use crate::fold::{UNSEEN, fold_compatible_keeping_accents, fold_keeping_accents};
 use crate::list::{BREAKS, parts, unbulleted};
 
 /// What one client record holds, each value as it is stored.
@@ -61,7 +61,26 @@ const FREE_MAIL: &[&str] = &[
     "aol.com",
     "gmx.com",
     "xtra.co.nz",
+    "ymail.com",
+    "yahoo.co.nz",
+    "yahoo.co.uk",
+    "yahoo.com.au",
+    "hotmail.co.nz",
+    "hotmail.co.uk",
+    "outlook.co.nz",
+    "live.co.nz",
+    "live.com.au",
 ];
+
+/// Whether anyone may hold mail at `domain`, or at the host it stands under.
+fn free_mail(domain: &str) -> bool {
+    let domain = domain.to_lowercase();
+    FREE_MAIL.iter().any(|free| {
+        domain
+            .strip_suffix(free)
+            .is_some_and(|under| under.is_empty() || under.ends_with('.'))
+    })
+}
 
 /// `name` without what may follow its last word: signs, and a part in brackets such as a country.
 fn untailed(name: &str) -> &str {
@@ -79,7 +98,11 @@ static MARKS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"[\x{a9}\x{ae}\x{2117}\x{2120}\x{2122}]([\p{L}\p{N}])?").expect("a fixed pattern")
 });
 
-/// `name` without its trailing legal words, while three letters or digits are left.
+/// Words that alone name nobody, so no name is cut down to one of them.
+const ORDINARY: &[&str] = &["the", "our", "new", "one", "all", "and", "for"];
+
+/// `name` without its trailing legal words, while three letters or digits are left and they are
+/// more than an ordinary word.
 fn short(name: &str) -> &str {
     let between = |c: char| c == ',' || c == '/' || c.is_whitespace();
     let mut kept = name.trim();
@@ -113,7 +136,8 @@ fn short(name: &str) -> &str {
             .filter(|c| c.is_alphanumeric())
             .nth(2)
             .is_some();
-        if !LEGAL.contains(&word.as_str()) || !enough {
+        let ordinary = ORDINARY.iter().any(|word| rest.eq_ignore_ascii_case(word));
+        if !LEGAL.contains(&word.as_str()) || !enough || ordinary {
             break;
         }
         kept = rest;
@@ -205,7 +229,7 @@ fn contact(written: &str) -> Vec<(String, Vec<String>)> {
                 continue;
             }
             let mut entries = vec![address.into()];
-            if long_enough(domain) && !FREE_MAIL.contains(&domain.to_lowercase().as_str()) {
+            if long_enough(domain) && !free_mail(domain) {
                 entries.push(domain.into());
             }
             given.push((address.into(), entries));
@@ -259,7 +283,7 @@ fn shortened(name: &str, into: &mut Vec<String>) {
         }
     });
     for reading in readings(&spaced) {
-        let folded = fold_compatible_keeping_accents(&reading);
+        let folded = fold_keeping_accents(&reading);
         let read = short(&folded);
         if long_enough(read) && !into.iter().any(|held| key(held) == key(read)) {
             into.push(read.into());
@@ -279,20 +303,23 @@ fn host_of(stored: &str) -> Option<(String, bool)> {
     let end = after.find(['/', '\\', '?', '#']).unwrap_or(after.len());
     let url = format!("https://{}", &after[..end]);
     let (host, _) = split_web_url(&url)?;
-    let more = !after[end..].trim_matches(['/', '\\']).is_empty();
+    let more = !after[end..].trim_matches(['/', '\\', '?', '#']).is_empty();
     Some((host.strip_prefix("www.").unwrap_or(&host).into(), more))
 }
 
 static SCHEME: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[a-z][a-z0-9+.\-]*://").expect("a fixed pattern"));
 
-/// Whether a host can name a client: a name with a dot, not an address of numbers, and not one
-/// anyone may hold mail at.
+/// Whether `host` is written as a host is: names with a dot between, and nothing else.
+fn well_formed(host: &str) -> bool {
+    let part = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_' | '.');
+    host.contains('.') && host.chars().all(part)
+}
+
+/// Whether a host can name a client: not an address of numbers, and not one anyone may hold mail
+/// at.
 fn may_name(host: &str) -> bool {
-    host.contains('.')
-        && host.parse::<IpAddr>().is_err()
-        && long_enough(host)
-        && !FREE_MAIL.contains(&host)
+    well_formed(host) && host.parse::<IpAddr>().is_err() && long_enough(host) && !free_mail(host)
 }
 
 /// The bare host a stored domain also gives. None where more than the host is stored: the host
@@ -302,13 +329,22 @@ fn bare_host(stored: &str) -> Option<String> {
     (!more && may_name(&host) && host != stored.to_lowercase()).then_some(host)
 }
 
-/// How many domains of `records` are guarded only as written, for what stands after the host.
+/// How many domains of `records` are guarded only as written: no host is read from them, or more
+/// stands after it and no record gives that host alone.
 pub(crate) fn pathed(records: &[Record]) -> usize {
-    records
-        .iter()
-        .flat_map(|record| &record.domains)
+    let domains = || records.iter().flat_map(|record| &record.domains);
+    let alone: Vec<String> = domains()
         .filter_map(|stored| host_of(stored))
-        .filter(|(host, more)| *more && may_name(host))
+        .filter_map(|(host, more)| (!more).then_some(host))
+        .collect();
+    domains()
+        .filter(|stored| match host_of(stored) {
+            Some((host, _)) if host.parse::<IpAddr>().is_ok() => false,
+            Some((host, more)) if well_formed(&host) => {
+                more && may_name(&host) && !alone.contains(&host)
+            }
+            _ => true,
+        })
         .count()
 }
 
@@ -534,13 +570,105 @@ mod tests {
                 "https://www.zorblat.example/en".into(),
                 "github.com/zorblat".into(),
                 "https://portal.example/?client=zorblat".into(),
-                "https://zorblat.example/".into(),
+                "https://ysolde.example/".into(),
                 "vantor.example".into(),
                 "https://gmail.com/zorblat".into(),
             ],
             ..record("Quill")
         };
         assert_eq!(pathed(&[r]), 3);
+    }
+
+    /// A text keeps the numero sign as a sign, so an entry that spells it "no" is found in
+    /// ordinary text and never where the client is written.
+    #[test]
+    fn a_short_name_is_folded_as_the_text_it_is_looked_for_in() {
+        for name in [
+            "\u{2116} 8 Ltd",
+            "\u{2116} 500 Ltd\u{ae}",
+            "\u{2116} 500 Ltd\u{200b}",
+        ] {
+            let given = entries(&[record(name)]);
+            assert!(given.iter().all(|e| !e.starts_with("no ")), "{given:?}");
+        }
+        assert!(gives(&record("\u{2116} 500 Ltd\u{ae}"), "\u{2116} 500"));
+    }
+
+    #[test]
+    fn a_name_is_not_cut_to_an_ordinary_word() {
+        for (name, short) in [
+            ("The Trust Company Ltd", "The Trust"),
+            ("The Trust Company", "The Trust"),
+            ("Our Trust Ltd", "Our Trust"),
+            ("New Company Ltd", "New Company"),
+        ] {
+            let given = entries(&[record(name)]);
+            assert!(given.iter().any(|e| e == short), "{name}: {given:?}");
+            let cut = short.split(' ').next().unwrap();
+            assert!(!gives(&record(name), cut), "{name}: {given:?}");
+        }
+        for name in ["The Trust", "The Company", "The Co."] {
+            assert_eq!(entries(&[record(name)]), [name], "{name}");
+        }
+    }
+
+    #[test]
+    fn a_zero_width_space_stands_between_two_words_of_a_name() {
+        assert!(gives(&record("Zorblat\u{200b}Ltd"), "Zorblat"));
+    }
+
+    #[test]
+    fn a_domain_also_stored_as_a_bare_host_is_no_gap() {
+        for bare in ["zorblat.example", "https://zorblat.example/"] {
+            let r = Record {
+                domains: vec!["https://zorblat.example/en".into(), bare.into()],
+                ..record("Quill")
+            };
+            assert_eq!(pathed(&[r]), 0, "{bare}");
+        }
+    }
+
+    /// Nothing says what of these is a host, so the person is told of each.
+    #[test]
+    fn a_domain_that_gives_no_host_is_counted() {
+        for written in [
+            "https://zorblat.example,",
+            "(https://zorblat.example)",
+            "https:/zorblat.example",
+            "http:zorblat.example",
+            "https://www.zorblat.example (main site)",
+            "www.zorblat.example, www.vantor.example",
+            "*.zorblat.example",
+        ] {
+            let r = Record {
+                domains: vec![written.into()],
+                ..record("Quill")
+            };
+            assert_eq!(pathed(std::slice::from_ref(&r)), 1, "{written}");
+            assert_eq!(entries(&[r]).split_off(1), [written], "{written}");
+        }
+    }
+
+    #[test]
+    fn an_empty_query_or_fragment_is_nothing_after_the_host() {
+        for written in ["https://zorblat.example/#", "https://zorblat.example/?"] {
+            assert_eq!(of_domain(written), [written, "zorblat.example"]);
+        }
+    }
+
+    #[test]
+    fn a_free_mail_host_in_any_region_or_under_one_is_no_entry() {
+        for written in [
+            "https://mail.yahoo.com/",
+            "@hotmail.co.nz",
+            "www.yahoo.co.nz",
+            "@ymail.com",
+        ] {
+            assert_eq!(of_domain(written), [written], "{written}");
+        }
+        for written in ["jo@hotmail.co.nz", "jo@mail.yahoo.com"] {
+            assert_eq!(given(written), [written], "{written}");
+        }
     }
 
     #[test]

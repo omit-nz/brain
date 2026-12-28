@@ -463,6 +463,28 @@ fn a_contact_that_gives_no_name_is_counted_by_check_and_status() {
     }
 }
 
+#[test]
+fn a_domain_guarded_only_as_written_is_counted_by_check_and_status() {
+    let h = records_home();
+    add_client(&h, "ysolde", "Ysolde Partners");
+    let hours = brain_hours::Hours::open(&h.home.path().join("data")).unwrap();
+    hours
+        .domain_add("ysolde", "https://vantor.example/en")
+        .unwrap();
+    drop(hours);
+    put(
+        &h.home.path().join("config/rooms-guard.toml"),
+        "guarded = [\"bot-*\"]\n",
+    );
+    let ran = check(&h, &[], "a job");
+    answers(&ran, 0, "clean\n");
+    let status = h.run(&["status"]);
+    for said in [&ran.err, &status] {
+        assert!(said.contains("1 domain guarded only as written"), "{said}");
+        assert!(!said.contains("vantor"), "{said}");
+    }
+}
+
 /// The count of contacts with no name is of records that were read whole.
 #[test]
 fn the_no_name_count_stands_beside_a_memory_stop_and_not_beside_an_unusable_source() {

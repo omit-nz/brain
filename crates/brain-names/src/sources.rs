@@ -95,8 +95,8 @@ impl Source {
         if count > 0 {
             let domains = if count == 1 { "domain" } else { "domains" };
             said.push(format!(
-                "{count} {domains} with more than a host guarded only as written; add the bare \
-                 host to a record where it is the client's own"
+                "{count} {domains} guarded only as written; where the host is the client's own, \
+                 add it to a record bare, such as example.com"
             ));
         }
         (!said.is_empty()).then(|| format!("{}: {}", self.shown, said.join("; ")))
