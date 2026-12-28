@@ -1,0 +1,23 @@
+[package]
+name = "brain-work"
+description = "The work graph: who owes what by when and what it waits on, in brain.db."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+brain-index = { path = "../brain-index" }
+rusqlite.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+brain-platform = { path = "../brain-platform" }
+tempfile.workspace = true
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"

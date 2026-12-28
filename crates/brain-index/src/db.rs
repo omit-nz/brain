@@ -18,7 +18,10 @@ use rusqlite::functions::FunctionFlags;
 use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, TransactionBehavior, ffi};
 
 mod keyed;
+mod made_read_only;
 pub use keyed::open_keyed;
+use made_read_only::keep_log;
+pub use made_read_only::open_made_read_only;
 
 /// A database's migrations: steps known by name within `namespace`, in the order they run. Each
 /// step that has run is a row of `schema_migrations`, so several namespaces can share one file,
@@ -58,6 +61,10 @@ pub const INDEX_MIGRATIONS: &Migrations = &Migrations {
             "0004_stems",
             include_str!("../migrations/index2/0004_stems.sql"),
         ),
+        (
+            "0005_filters",
+            include_str!("../migrations/index2/0005_filters.sql"),
+        ),
     ],
 };
 
@@ -84,11 +91,14 @@ pub fn open(
     migrations: &Migrations,
     durability: Durability,
 ) -> anyhow::Result<Connection> {
-    settle(connect(path)?, path, migrations, durability)
+    settle(connect(path, open_writer)?, path, migrations, durability)
 }
 
 /// The database at `path`, made if it is not there, owner-only either way.
-fn connect(path: &Path) -> anyhow::Result<Connection> {
+fn connect(
+    path: &Path,
+    opener: fn(&Path, OpenFlags) -> Result<Connection, Refused>,
+) -> anyhow::Result<Connection> {
     LazyLock::force(&STARTED);
     let (dir, name) = match (path.parent(), path.file_name()) {
         (Some(dir), Some(name)) => (dir, name),
@@ -96,7 +106,7 @@ fn connect(path: &Path) -> anyhow::Result<Connection> {
     };
     create_dir_private(dir)?;
     ensure_private_file(dir, Path::new(name))?;
-    opened(open_file(path, OpenFlags::default()), path)
+    opened(opener(path, OpenFlags::default()), path)
 }
 
 /// Has SQLite make brain's system calls (`brain_platform::shared_memory`), once a process. They
@@ -145,10 +155,22 @@ impl From<Refused> for rusqlite::Error {
 /// SQLite's own open of the file at `path`, once it makes the system calls brain answers for it.
 fn open_file(path: &Path, flags: OpenFlags) -> Result<Connection, Refused> {
     install_system_calls();
-    Connection::open_with_flags(path, flags).map_err(|error| Refused {
+    Connection::open_with_flags(path, flags).map_err(refused)
+}
+
+/// `open_file`, for a writer of a database the read-only door may open: it keeps the log. Not
+/// for a keyed store, which takes no statement before its key.
+fn open_writer(path: &Path, flags: OpenFlags) -> Result<Connection, Refused> {
+    let conn = open_file(path, flags)?;
+    keep_log(&conn, "main").map_err(refused)?;
+    Ok(conn)
+}
+
+fn refused(error: rusqlite::Error) -> Refused {
+    Refused {
         system: std::io::Error::last_os_error().raw_os_error(),
         error,
-    })
+    }
 }
 
 /// `result`, an open of `path`, its error naming the file and the thread's last error.
@@ -267,7 +289,7 @@ fn open_never_making(path: &Path) -> anyhow::Result<Option<Connection>> {
     }
     wait_at_gate(GATE);
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    match open_file(path, flags) {
+    match open_writer(path, flags) {
         Err(e) if gone(&e.error, path) => Ok(None),
         result => opened(result, path).map(Some),
     }
@@ -315,7 +337,7 @@ pub fn open_current(
     current_there(path)?;
     wait_at_gate(GATE);
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let conn = match open_file(path, flags) {
+    let conn = match open_writer(path, flags) {
         Err(e) if gone(&e.error, path) => return Err(crate::store::Updating.into()),
         result => opened(result, path)?,
     };
@@ -357,6 +379,7 @@ pub fn attach(
         Err(e) if gone(&e, path) => return Err(crate::store::Updating.into()),
         result => named(conn, path, "attaching", result)?,
     };
+    named(conn, path, "keeping the log of", keep_log(conn, schema))?;
     let full = conn.pragma_update(Some(schema), "synchronous", "FULL");
     named(conn, path, "PRAGMA synchronous on", full)?;
     if Applied::read_at(conn, path, schema, migrations)?.behind() {
@@ -420,11 +443,17 @@ fn uri(path: &Path) -> String {
     out
 }
 
+/// The database at `path` as its file lies: no lock is taken, no log is read and no file is made.
+pub(crate) fn open_as_it_lies(path: &Path) -> anyhow::Result<Connection> {
+    let name = format!("{}&immutable=1", uri(path));
+    opened(open_file(Path::new(&name), COPY_FLAGS), path)
+}
+
 /// What SQLite's `quick_check` says of the database at `path`, opened as it is: nothing is made or
 /// migrated, and a log beside it stays as it was found.
 pub(crate) fn quick_check(path: &Path) -> rusqlite::Result<String> {
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let conn = open_file(path, flags)?;
+    let conn = open_writer(path, flags)?;
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
     conn.query_row("PRAGMA quick_check", [], |r| r.get(0))
 }
@@ -442,7 +471,7 @@ pub fn open_read_only(path: &Path) -> anyhow::Result<Option<Connection>> {
 /// with deletes overwritten and a removed row's children removed with it. A copy another holds
 /// is waited for as long as rusqlite waits on any open, five seconds.
 pub fn open_copy(path: &Path) -> rusqlite::Result<Connection> {
-    let conn = open_file(path, COPY_FLAGS)?;
+    let conn = open_writer(path, COPY_FLAGS)?;
     conn.execute_batch(COPY_PRAGMAS)?;
     Ok(conn)
 }
@@ -463,6 +492,27 @@ pub enum PlainTarget {
 /// Opens a copy or archived store at `path` as `open_copy` does, for a scrub after a change has
 /// committed: never made, migrated or switched to WAL.
 pub fn open_plain_for_scrub(path: &Path) -> anyhow::Result<PlainTarget> {
+    let target = open_plain(path, COPY_FLAGS)?;
+    if let PlainTarget::Open(conn) = &target {
+        let set = conn.execute_batch(COPY_PRAGMAS);
+        named(conn, path, "setting the pragmas of", set)?;
+    }
+    Ok(target)
+}
+
+/// Opens a kept store at `path` to read it. It may write, to play back a journal a cut write left,
+/// and leaves a log beside it where it is.
+pub(crate) fn open_plain_to_read(path: &Path) -> anyhow::Result<PlainTarget> {
+    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let target = open_plain(path, flags)?;
+    if let PlainTarget::Open(conn) = &target {
+        let set = conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true);
+        named(conn, path, "setting up", set.map(drop))?;
+    }
+    Ok(target)
+}
+
+fn open_plain(path: &Path, flags: OpenFlags) -> anyhow::Result<PlainTarget> {
     let head = std::fs::symlink_metadata(path).and_then(|m| {
         if !m.is_file() {
             return Ok(None);
@@ -479,13 +529,10 @@ pub fn open_plain_for_scrub(path: &Path) -> anyhow::Result<PlainTarget> {
         Ok(Some(_)) => {}
     }
     wait_at_gate(GATE);
-    let conn = match open_file(path, COPY_FLAGS) {
-        Err(e) if gone(&e.error, path) => return Ok(PlainTarget::Skip),
-        result => opened(result, path)?,
-    };
-    let set = conn.execute_batch(COPY_PRAGMAS);
-    named(&conn, path, "setting the pragmas of", set)?;
-    Ok(PlainTarget::Open(conn))
+    match open_file(path, flags) {
+        Err(e) if gone(&e.error, path) => Ok(PlainTarget::Skip),
+        result => opened(result, path).map(PlainTarget::Open),
+    }
 }
 
 /// A connection to no file, for a database to be attached to, which SQLite opens with the same
@@ -506,15 +553,18 @@ pub fn seal(conn: Connection, built: &Path, to: &Path) -> anyhow::Result<()> {
     replace_file(built, to).with_context(|| format!("putting {} in place", to.display()))
 }
 
-/// Removes the database at `path` and the `-wal` and `-shm` beside it.
+/// How the names of a database's logs end.
+pub(crate) const LOGS: [&str; 3] = ["-wal", "-shm", "-journal"];
+
+/// Removes the database at `path` and its logs.
 pub fn clear(path: &Path) -> anyhow::Result<()> {
     remove(path)?;
     remove_logs(path)
 }
 
-/// Removes the `-wal` and `-shm` beside `path`.
+/// Removes the logs beside `path`.
 pub(crate) fn remove_logs(path: &Path) -> anyhow::Result<()> {
-    for end in ["-wal", "-shm"] {
+    for end in LOGS {
         let mut name = path.as_os_str().to_owned();
         name.push(end);
         remove(Path::new(&name))?;

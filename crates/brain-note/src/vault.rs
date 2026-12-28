@@ -2,6 +2,7 @@
 //! it skipped what it skipped, so a note that is not indexed is never a silent mystery.
 
 use std::fs;
+use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, bail};
@@ -205,33 +206,53 @@ impl Vault {
         rel.extension().is_some_and(|e| e == "md")
     }
 
-    /// The note's text, refusing a path that leaves the vault or passes through a link, a file
-    /// over `MAX_NOTE_BYTES`, and bytes that are not UTF-8.
+    /// The note's text, as `look_under` finds it and `read_file` reads it.
     pub fn read(&self, rel: &Path) -> Result<String, Skip> {
-        let mut at = self.root.clone();
-        for c in rel.components() {
-            let Component::Normal(part) = c else {
-                return Err(Skip::Unreadable(format!(
-                    "{} leaves the vault",
-                    rel.display()
-                )));
-            };
-            at.push(part);
-            if is_link(&at) {
-                return Err(Skip::Link);
-            }
-        }
-        let unreadable = |e: std::io::Error| Skip::Unreadable(e.to_string());
-        let len = fs::metadata(&at).map_err(unreadable)?.len();
-        if len > MAX_NOTE_BYTES {
-            return Err(Skip::TooLarge(len));
-        }
-        let bytes = fs::read(&at).map_err(unreadable)?;
-        if bytes.len() as u64 > MAX_NOTE_BYTES {
-            return Err(Skip::TooLarge(bytes.len() as u64));
-        }
-        String::from_utf8(bytes).map_err(|_| Skip::NotUtf8)
+        read_file(&look_under(&self.root, rel)?.0)
     }
+}
+
+/// What is at `rel` under `root`, looked at through no link: a path that leaves `root`, passes
+/// through a link or names nothing is refused.
+pub fn look_under(root: &Path, rel: &Path) -> Result<(PathBuf, fs::Metadata), Skip> {
+    let leaves = || Skip::Unreadable(format!("{} leaves the vault", rel.display()));
+    let mut at = root.to_path_buf();
+    let mut found = None;
+    for c in rel.components() {
+        let Component::Normal(part) = c else {
+            return Err(leaves());
+        };
+        at.push(part);
+        let meta = fs::symlink_metadata(&at).map_err(|e| Skip::Unreadable(e.to_string()))?;
+        if meta.is_symlink() {
+            return Err(Skip::Link);
+        }
+        found = Some(meta);
+    }
+    found.map(|meta| (at, meta)).ok_or_else(leaves)
+}
+
+/// The text of the file at `at`, refusing what is not a file, unread, since a pipe would be waited
+/// on; a file over `MAX_NOTE_BYTES`, of which no more than that is read; and bytes that are not
+/// UTF-8.
+pub fn read_file(at: &Path) -> Result<String, Skip> {
+    let unreadable = |e: std::io::Error| Skip::Unreadable(e.to_string());
+    let meta = fs::metadata(at).map_err(unreadable)?;
+    if !meta.is_file() {
+        return Err(Skip::Unreadable("not a file".into()));
+    }
+    if meta.len() > MAX_NOTE_BYTES {
+        return Err(Skip::TooLarge(meta.len()));
+    }
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    // One byte past the most, which tells a file that grew since it was looked at.
+    fs::File::open(at)
+        .and_then(|file| file.take(MAX_NOTE_BYTES + 1).read_to_end(&mut bytes))
+        .map_err(unreadable)?;
+    if bytes.len() as u64 > MAX_NOTE_BYTES {
+        return Err(Skip::TooLarge(bytes.len() as u64));
+    }
+    String::from_utf8(bytes).map_err(|_| Skip::NotUtf8)
 }
 
 pub struct Walk<'v> {
