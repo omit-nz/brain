@@ -2401,6 +2401,7 @@ fn confined_isolates_external_binaries() {
         "BRAIN_LAUNCHCTL",
         "BRAIN_OPEN",
         "BRAIN_AGY",
+        "BRAIN_APPLICATIONS",
         "BRAIN_TEST_DIALOG",
         "BRAIN_OSASCRIPT",
     ] {
