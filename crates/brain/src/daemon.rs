@@ -683,6 +683,8 @@ struct Control {
     data: PathBuf,
     stop: Arc<AtomicBool>,
     accepting: Option<JoinHandle<()>>,
+    /// How long its thread has to end when this is dropped.
+    ends_within: Duration,
 }
 
 impl Control {
@@ -716,6 +718,7 @@ impl Control {
             data: data.to_path_buf(),
             stop,
             accepting: Some(accepting),
+            ends_within: web::THREAD_END,
         })
     }
 }
@@ -772,7 +775,7 @@ impl Drop for Control {
             // reached, its socket taken away, is let go: it holds nothing the next release needs,
             // and its server, when it ends, removes only a published name that is still its own.
             let wait = Duration::from_millis(100);
-            web::end_thread(accepting, "the control endpoint", web::THREAD_END, || {
+            web::end_thread(accepting, "the control endpoint", self.ends_within, || {
                 let _ = ipc::connect(&self.data, ipc::CONTROL, wait, wait);
             });
         }
@@ -2433,9 +2436,13 @@ mod tests {
         );
     }
 
+    /// The endpoint answers once first, so that its thread is past its start and waits for a client
+    /// that can no longer come.
     #[test]
     fn an_update_goes_on_when_the_endpoint_is_gone() {
-        let (_dir, dirs, host, control) = started(CONTROL_TIMEOUT);
+        let (_dir, dirs, host, mut control) = started(CONTROL_TIMEOUT);
+        control.as_mut().unwrap().ends_within = Duration::from_millis(200);
+        assert!(views(&dirs).is_some());
         let socket = dirs.data.join("control.sock");
         // A pipe has no file to take away; where the endpoint is a socket, its file goes.
         if !socket.exists() {
