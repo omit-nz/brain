@@ -549,11 +549,13 @@ pub(crate) fn pull(ask: &Ask) -> anyhow::Result<Pulled> {
     if left_out > 0 {
         lines.push(note::left_out_line(left_out));
     }
+    let rel = PathBuf::from("feeds")
+        .join("zernio")
+        .join(format!("{label}.md"));
     Ok(Pulled {
         note: Rendered {
-            rel: PathBuf::from("feeds")
-                .join("zernio")
-                .join(format!("{label}.md")),
+            first: rel.clone(),
+            rel,
             // Every part from Zernio was redacted before the note was put together and hashed;
             // this is a last guard, and finds nothing.
             text: hide(&text),
