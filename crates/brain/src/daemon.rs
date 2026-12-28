@@ -97,7 +97,7 @@ pub fn running(dirs: &Dirs) -> bool {
 /// running.
 pub fn who_indexes(dirs: &Dirs) -> &'static str {
     if running(dirs) {
-        "brain's daemon will index them"
+        "brain's daemon will index what was written"
     } else {
         "with no daemon running, run `brain index` once the other brain command finishes"
     }

@@ -127,7 +127,7 @@ pub fn summary(provider: Provider, made: &Made, o: &Outcome) -> String {
     for (heading, list, by_day) in [
         ("left as you changed them:", &o.kept, false),
         (
-            "left as a later export wrote them; if this export is the newer, delete them and import again:",
+            "left, as a later export wrote them or another note of the same conversation; if this export is the newer, delete them and import again:",
             &o.newer,
             true,
         ),
@@ -543,10 +543,9 @@ mod tests {
         let out = write(vault.path(), &second.notes).unwrap();
         assert_eq!(out.newer.len(), 1, "{out:?}");
         let said = summary(Provider::Gemini, &second, &out);
-        assert!(
-            said.contains("if this export is the newer, delete them and import again"),
-            "{said}"
-        );
+        let heading = "left, as a later export wrote them or another note of the same \
+            conversation; if this export is the newer, delete them and import again:";
+        assert!(said.contains(heading), "{said}");
 
         let note = vault.path().join(&out.newer[0]);
         remove_any(&note).unwrap();

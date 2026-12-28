@@ -116,13 +116,17 @@ fn behind_a_link(root: &Path, folder: &Path) -> bool {
         && checked(root, folder).is_err()
 }
 
-/// The later parts in the folders `notes` go to, in order, by the first note of their conversation.
-/// A link on the way to a folder is refused.
+/// The later parts in the folders under ai-history that `notes` go to, in order, by the first note
+/// of their conversation. Only conversations are written in parts, so no other folder is listed. A
+/// link on the way to any folder of `notes` is refused.
 fn parts_there(root: &Path, notes: &[&Rendered]) -> anyhow::Result<HashMap<PathBuf, Vec<PathBuf>>> {
     let folders: BTreeSet<&Path> = notes.iter().filter_map(|n| n.rel.parent()).collect();
     let mut parts: HashMap<PathBuf, BTreeMap<usize, PathBuf>> = HashMap::new();
     for folder in folders {
         let dir = checked(root, folder).with_context(|| format!("reading {}", rel_key(folder)))?;
+        if !folder.starts_with("ai-history") {
+            continue;
+        }
         let entries = match std::fs::read_dir(dir) {
             Ok(entries) => entries,
             Err(e) if e.kind() == ErrorKind::NotFound => continue,
@@ -160,8 +164,9 @@ pub fn write(root: &Path, notes: &[Rendered]) -> anyhow::Result<Outcome> {
 /// that check and the rename). A note whose own path is a link is left as the person's, without a
 /// read, and the rest go on; a linked folder on the way stops the write, as a new or grown note
 /// there always did, and so does a run whose notes are all unchanged, since brain reads nothing
-/// through the folder. Only a note that would be written is withheld as a secret, and one that
-/// holds a key behind a linked folder is withheld unread, so it stops nothing.
+/// through the folder. The key check comes before `keep`, so a note `keep` would hold is said to be
+/// withheld when it holds a key; an unchanged note, the person's, or one left for a later export is
+/// not. One that holds a key behind a linked folder is withheld unread, so it stops nothing.
 pub fn write_keeping(
     root: &Path,
     notes: &[Rendered],

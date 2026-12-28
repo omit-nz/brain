@@ -737,7 +737,10 @@ fn import_leaves_indexing_to_a_running_daemon() {
         ])
     };
     let out = import();
-    assert!(out.contains("brain's daemon will index them"), "{out}");
+    assert!(
+        out.contains("brain's daemon will index what was written"),
+        "{out}"
+    );
     assert!(!out.contains("brain index"), "{out}");
     wait_for_notes(&h, &d, 2);
     fs::write(src.path().join("one.md"), "first source note, edited\n").unwrap();
@@ -757,7 +760,10 @@ fn a_provider_import_leaves_indexing_to_a_running_daemon() {
     let d = Daemon::start(&h);
     d.wait_for_passes(1);
     let out = h.run(&["import", "chatgpt", zip.to_str().unwrap()]);
-    assert!(out.contains("brain's daemon will index them"), "{out}");
+    assert!(
+        out.contains("brain's daemon will index what was written"),
+        "{out}"
+    );
     assert!(!out.contains("brain index"), "{out}");
     wait_for_notes(&h, &d, 1);
 }

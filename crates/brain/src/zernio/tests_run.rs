@@ -13,6 +13,7 @@ use super::tests::{API, Fake, FakeSecrets, P1_NUMBERS, fake, test_key};
 use super::tests_key::home;
 use super::{Source, index_pulled, pull_and_save};
 use crate::config::Config;
+use crate::import::provider::{Provider, export_memory};
 
 const QUOTA: &str = r#"{"details":{"quotaExhausted":true,"resetsAt":"2026-12-22T00:00:00Z"}}"#;
 
@@ -96,6 +97,23 @@ fn a_pull_says_what_it_read_and_what_it_wrote() {
         assert!(ran.said.contains(line), "{line:?} not in {}", ran.said);
     }
     assert_eq!(ran.indexed, [true], "{}", ran.said);
+}
+
+/// Only a conversation is written in parts, so a dated note saved under a part's name here says
+/// nothing of the week.
+#[test]
+fn a_dated_file_named_like_a_part_stops_no_pull() {
+    let home = Home::new(true);
+    let folder = home.note().parent().unwrap().to_path_buf();
+    create_dir_private(folder.parent().unwrap()).unwrap();
+    create_dir_private(&folder).unwrap();
+    let dated = export_memory(Provider::ChatGpt, "a dated note", Some(1_767_398_400), "me");
+    let text = dated.unwrap().text;
+    let name = std::path::Path::new("2026-W51-2.md");
+    write_atomic(&folder, name, text.as_bytes(), Privacy::Normal).unwrap();
+    let ran = home.pull(&full());
+    assert!(ran.said.contains("2026-W51.md: written"), "{}", ran.said);
+    assert_eq!(std::fs::read_to_string(folder.join(name)).unwrap(), text);
 }
 
 #[test]
@@ -391,5 +409,8 @@ fn a_pull_says_who_indexes_its_note_by_whether_a_daemon_runs() {
     let daemon = home.dirs.data.join(brain_index::files::DAEMON_LOCK);
     let _running = Lock::acquire(&daemon).unwrap();
     let said = said_unlocked(&home);
-    assert!(said.contains("brain's daemon will index them"), "{said}");
+    assert!(
+        said.contains("brain's daemon will index what was written"),
+        "{said}"
+    );
 }
