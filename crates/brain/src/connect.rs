@@ -274,6 +274,9 @@ pub fn claude_code(
 /// The `codex` on `PATH`, else the one the ChatGPT desktop app carries, so the app alone is
 /// enough to connect it.
 fn codex_program() -> PathBuf {
+    if let Some(named) = std::env::var_os("BRAIN_CODEX") {
+        return named.into();
+    }
     let on_path = std::env::var_os("PATH")
         .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join("codex").is_file()));
     std::env::home_dir()

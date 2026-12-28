@@ -1224,7 +1224,11 @@ fn connect_codex_as_registers_the_name() {
         let out = connect_codex(&h, stub.path(), more);
         assert!(out.status.success(), "{}", stderr(&out));
         let calls = fs::read_to_string(stub.path().join("calls")).unwrap();
-        assert_eq!(calls.lines().last(), Some(word));
+        let home = h.home.path().display().to_string();
+        assert!(
+            calls.ends_with(&format!("{word}\n--home\n{home}\n")),
+            "{calls}"
+        );
     }
 }
 
@@ -1253,11 +1257,19 @@ fn connect_codex_carries_on_when_nothing_was_connected_before() {
 fn connect_names_codex_when_it_is_missing() {
     let h = Home::new();
     install(&h);
-    let empty = tempfile::tempdir().unwrap();
-    let out = connect_codex(&h, empty.path(), &[]);
+    // Named, so a ChatGPT app installed on this computer is not found.
+    let out = h
+        .brain()
+        .env("BRAIN_CODEX", h.home.path().join("no-codex"))
+        .args(["connect", "codex"])
+        .output()
+        .unwrap();
     assert!(!out.status.success());
     let err = stderr(&out);
-    assert!(err.contains("is Codex installed"), "{err}");
+    assert!(
+        err.contains("is Codex or the ChatGPT app installed"),
+        "{err}"
+    );
 }
 
 #[test]
