@@ -18,7 +18,7 @@ on:
 permissions:
   contents: read
 
-# A run by hand and a release run do not publish at once, and neither is cut off.
+# A run by hand and a release run do not publish at once, and a running one is not cut off.
 concurrency:
   group: registry
   cancel-in-progress: false

@@ -1516,25 +1516,40 @@ fn publishes_from_release_or_main(workflow: &str) -> Result<(), String> {
             let run = step["run"].as_str().unwrap_or("");
             run.lines().map(|l| l.trim().to_string()).collect()
         };
+        // The steps are held whole: one more could rewrite the entry, or publish after a refusal.
         let steps = job["steps"].as_vec().map_or(&[][..], Vec::as_slice);
-        let publishes = |step: &Yaml| {
-            lines(step).iter().any(|l| {
-                l.contains("mcp-publisher") && l.split_whitespace().any(|w| w == "publish")
-            })
+        let [checkout, checked, publisher, publishes] = steps else {
+            return Err(format!("{name:?} is not the four steps"));
         };
-        // The check must be able to stop the publish: before it, never skipped, never forgiven.
-        let checked = steps.iter().take_while(|s| !publishes(s)).any(|s| {
-            lines(s) == [check] && s["if"].is_badvalue() && s["continue-on-error"].is_badvalue()
-        });
-        if !checked {
-            return Err(format!("{name:?} publishes an unchecked entry"));
-        }
-        // A publish step with a condition of its own, such as always(), runs after a refusal.
-        let publishing_steps: Vec<_> = steps.iter().filter(|s| publishes(s)).collect();
-        if publishing_steps.is_empty() || publishing_steps.iter().any(|s| !s["if"].is_badvalue()) {
+        // Nothing is skipped, forgiven or run by a shell that does not run it.
+        let bent = [
+            &docs[0]["defaults"],
+            &job["defaults"],
+            &job["continue-on-error"],
+        ];
+        if bent.iter().any(|at| !at.is_badvalue())
+            || steps.iter().any(|s| {
+                ["if", "continue-on-error", "shell"]
+                    .iter()
+                    .any(|key| !s[*key].is_badvalue())
+            })
+        {
             return Err(format!("{name:?} may publish after a refusal"));
         }
-        if publishing_steps.iter().any(|s| lines(s) != publish) {
+        let uses = checkout["uses"].as_str().unwrap_or("");
+        let fetches = lines(publisher);
+        if !uses.starts_with("actions/checkout@")
+            || fetches.iter().any(|l| l.contains("server.json"))
+            || fetches
+                .iter()
+                .any(|l| l.split_whitespace().any(|w| w == "publish"))
+        {
+            return Err(format!("{name:?} may change the entry after the check"));
+        }
+        if lines(checked) != [check] {
+            return Err(format!("{name:?} publishes an unchecked entry"));
+        }
+        if lines(publishes) != publish {
             return Err(format!("{name:?} publishes by another command"));
         }
     }
@@ -1575,6 +1590,22 @@ fn the_registry_publishes_only_from_a_release_or_main() {
             "  group: registry-${{ github.run_id }}\n",
         ),
         ("cancel-in-progress: false", "cancel-in-progress: true"),
+        (
+            "      - name: Publish\n",
+            "      - name: Publish\n        continue-on-error: true\n",
+        ),
+        (
+            "      - name: Publish\n",
+            "      - name: Publish\n        shell: bash -n {0}\n",
+        ),
+        (
+            "    runs-on: ubuntu-24.04\n",
+            "    continue-on-error: true\n    runs-on: ubuntu-24.04\n",
+        ),
+        (
+            "      - name: Publish\n",
+            "      - run: cp registry/server.json \"$RUNNER_TEMP/server.json\"\n      - name: Publish\n",
+        ),
         (top, ""),
         (
             "  workflow_dispatch:\n",
