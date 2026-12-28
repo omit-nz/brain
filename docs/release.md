@@ -122,7 +122,7 @@ Restart brain's daemon and your open AI sessions after this update. Until the da
 
 Paste this as the first paragraph under "What and why" in a pull request merged before the 0.14.1 tag, so `scripts/release-notes.sh` publishes it:
 
-brain 0.14.1 fixes two things that made a new note slow to show up. Reading past Claude Code sessions no longer holds up new notes: they are read on their own, one reading at a time. On macOS the daemon is no longer a background job, which a busy Mac barely runs; reading past sessions gives way to other work. After updating, restart the service, since until then the old one may still be running: on macOS run `brain start` (or log out and back in twice); elsewhere end `brain daemon` and run it again. The daemon's regular look at a followed Claude Code memory folder can still delay a new note.
+brain 0.14.1 fixes two things that made a new note slow to show up. Reading past Claude Code sessions no longer holds up new notes: they are read on their own, one reading at a time. On macOS the daemon is no longer a background job, which a busy Mac barely runs; reading past sessions gives way to other work. If you run brain's service, do this after updating, even if you saw it restart. On macOS run `brain start`, which applies both fixes at once. Without it, log out and back in: once after brain updates itself or after `brain update`, twice after installing over it with the package or the install script. Elsewhere, if you updated by hand, end `brain daemon` and run it again. The daemon's regular look at a followed Claude Code memory folder can still delay a new note.
 
 ## The signing key
 
