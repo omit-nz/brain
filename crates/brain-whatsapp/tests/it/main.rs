@@ -6,3 +6,4 @@ mod map;
 mod media;
 mod run;
 mod scan;
+mod stdin;

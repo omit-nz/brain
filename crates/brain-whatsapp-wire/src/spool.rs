@@ -13,6 +13,12 @@ use std::fs::File;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
+/// No count reaches this, so nothing above it is read back: it is damage.
+const LIMIT: u64 = 1 << 62;
+/// The highest ack taken from brain. A renumbering above it, lost spans and all, stays under
+/// `LIMIT` and reads back, and no sum here can overflow.
+const ACK_LIMIT: u64 = 1 << 60;
+
 #[derive(Serialize, Deserialize)]
 struct Head {
     high: u64,
@@ -32,13 +38,11 @@ impl Spool {
     /// lost, and a `Lost` line in their place says so. The file is mended before anything is
     /// appended to it.
     pub fn open(path: &Path) -> io::Result<Spool> {
-        let (high, mut pending, lost, whole) = match std::fs::read(path) {
-            Ok(bytes) => {
-                brain_platform::fs::tighten_private_file(path)?;
-                read(&bytes)
-            }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => (0, Vec::new(), 0, false),
-            Err(e) => return Err(e),
+        // Tightened first: a link, or a pipe that would never end, is refused unread.
+        let (high, mut pending, lost, whole) = if brain_platform::fs::tighten_private_file(path)? {
+            read(&std::fs::read(path)?)
+        } else {
+            (0, Vec::new(), 0, false)
         };
         // Lines are numbered in a row, so the lost ones follow the last good line. The head's
         // number lags on disk (an append raises it only in memory), so the file counts them.
@@ -107,7 +111,7 @@ impl Spool {
             .filter(|e| e.seq > seq)
             .cloned()
             .collect();
-        self.rewrite(kept)
+        self.rewrite(self.high, kept)
     }
 
     /// brain's first word on a connection; returns what to send it, in order. brain ahead of
@@ -116,6 +120,7 @@ impl Spool {
     /// never stored were acked, by a brain since restored from an older backup: a `Lost` line
     /// numbered just below the oldest says so.
     pub fn hello(&mut self, acked: u64) -> io::Result<Vec<Envelope>> {
+        let acked = acked.min(ACK_LIMIT);
         if acked > self.high {
             let mut pending = self.pending.clone();
             let mut next = acked + 1;
@@ -129,12 +134,19 @@ impl Spool {
                 e.seq = next;
                 next += 1;
             }
-            self.high = pending.last().map_or(acked, |e| e.seq);
-            self.rewrite(pending)?;
+            let high = pending.last().map_or(acked, |e| e.seq);
+            self.rewrite(high, pending)?;
             return Ok(self.pending());
         }
         self.ack(acked)?;
-        let low = self.pending.first().map_or(self.high + 1, |e| e.seq);
+        // A `Lost` line already speaks for every number from its `since`.
+        let low = self
+            .pending
+            .first()
+            .map_or(self.high + 1, |e| match e.event {
+                Event::Lost { since } => since,
+                _ => e.seq,
+            });
         let lost = (acked + 1 < low).then(|| Envelope {
             seq: low - 1,
             event: Event::Lost { since: acked + 1 },
@@ -142,9 +154,20 @@ impl Spool {
         Ok(lost.into_iter().chain(self.pending()).collect())
     }
 
-    fn rewrite(&mut self, pending: Vec<Envelope>) -> io::Result<()> {
-        write_whole(&self.path, self.high, &pending)?;
-        self.file = append_to(&self.path)?;
+    /// Puts the file and then the numbering in place, so a failed write changes neither.
+    fn rewrite(&mut self, high: u64, pending: Vec<Envelope>) -> io::Result<()> {
+        self.rewrite_opening(high, pending, append_to)
+    }
+
+    fn rewrite_opening(
+        &mut self,
+        high: u64,
+        pending: Vec<Envelope>,
+        open: impl FnOnce(&Path) -> io::Result<File>,
+    ) -> io::Result<()> {
+        write_whole(&self.path, high, &pending)?;
+        self.file = open(&self.path)?;
+        self.high = high;
         self.pending = pending;
         Ok(())
     }
@@ -157,16 +180,16 @@ impl Spool {
 /// was.
 fn read(bytes: &[u8]) -> (u64, Vec<Envelope>, u64, bool) {
     let mut high = 0;
-    let mut pending = Vec::new();
+    let mut pending: Vec<Envelope> = Vec::new();
     let ended = bytes.ends_with(b"\n");
     let mut whole = ended;
     let mut lines = bytes.split(|b| *b == b'\n').filter(|l| !l.is_empty());
     match lines.next().map(serde_json::from_slice::<Head>) {
-        Some(Ok(h)) => high = h.high,
+        Some(Ok(h)) if h.high <= LIMIT => high = h.high,
         _ => whole = false,
     }
     while let Some(line) = lines.next() {
-        if let Ok(e) = crate::line::decode::<Envelope>(line) {
+        if let Some(e) = envelope(line, pending.last().map_or(0, |e| e.seq)) {
             pending.push(e);
             continue;
         }
@@ -181,6 +204,17 @@ fn read(bytes: &[u8]) -> (u64, Vec<Envelope>, u64, bool) {
         );
     }
     (high, pending, 0, whole)
+}
+
+/// A line of the file, or none when it doesn't read or its numbers can't follow `after`, the
+/// line before it: numbers only go up, from 1, and a `Lost` line ends no lower than it starts.
+fn envelope(line: &[u8], after: u64) -> Option<Envelope> {
+    let e = crate::line::decode::<Envelope>(line).ok()?;
+    let since = match e.event {
+        Event::Lost { since } => since,
+        _ => e.seq,
+    };
+    (after < since && since <= e.seq && e.seq <= LIMIT).then_some(e)
 }
 
 /// Writes the spool to a private file beside it and renames it into place.
@@ -198,4 +232,18 @@ fn write_whole(path: &Path, high: u64, pending: &[Envelope]) -> io::Result<()> {
         .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
     write_atomic(dir, Path::new(name), &bytes, Privacy::Private)?;
     sync_dir(dir)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_rewrite_whose_reopen_fails_leaves_the_spool_as_it_was() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = Spool::open(&d.path().join("s")).unwrap();
+        let failed = s.rewrite_opening(7, Vec::new(), |_| Err(io::ErrorKind::Other.into()));
+        assert!(failed.is_err());
+        assert_eq!(s.high, 0);
+    }
 }

@@ -1388,9 +1388,11 @@ pub(crate) struct Fence {
 }
 
 pub(crate) const FACTS: &str = "person_facts";
+/// Money's switch and the assistant's: a `brain.db` from before money has no such table.
+pub(crate) const MONEY: &str = "money_settings";
 
 /// Parents before their children.
-pub(crate) const FENCES: [Fence; 9] = [
+pub(crate) const FENCES: [Fence; 10] = [
     Fence {
         table: "session_meta",
         columns: "key, value",
@@ -1459,6 +1461,15 @@ pub(crate) const FENCES: [Fence; 9] = [
         table: "settings",
         columns: "key, value",
         rows: "key = 'hours' AND value = 'off'",
+        mirror: None,
+        mirrored: None,
+        clash: "REPLACE",
+        of_a_person: false,
+    },
+    Fence {
+        table: MONEY,
+        columns: "key, value",
+        rows: "key IN ('money', 'assistant') AND value = 'off'",
         mirror: None,
         mirrored: None,
         clash: "REPLACE",
