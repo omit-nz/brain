@@ -234,6 +234,10 @@ enum Command {
         /// The session has had its brief from the server this one takes over from.
         #[arg(long, hide = true)]
         no_brief: bool,
+        /// The folder of the brain to serve, as `BRAIN_HOME` names it. `main` has applied it
+        /// before this is parsed.
+        #[arg(long, hide = true)]
+        home: Option<PathBuf>,
     },
     /// Connect an AI tool to the installed brain.
     Connect {
@@ -1123,7 +1127,15 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             hand_over,
             name,
             no_brief,
+            home,
         } => {
+            // `main` reads it only where `mcp` comes first; anywhere else it would be dropped and
+            // another brain served.
+            anyhow::ensure!(
+                home.is_none_or(|home| std::env::var_os("BRAIN_HOME")
+                    .is_some_and(|set| set == home.as_os_str())),
+                "--home goes after `mcp`, with `mcp` as the first word"
+            );
             let door_name = door
                 .to_possible_value()
                 .expect("every door has a name")

@@ -56,10 +56,10 @@ Install and set up brain first (above), then pick your app; from the next releas
 
 ### Codex
 
-- **You need:** Codex, with its `codex` command.
+- **You need:** Codex, with its `codex` command, or on a Mac the ChatGPT desktop app, which carries one (from the next release).
 - **Do this:** run `brain connect codex`, then start a new session.
 - **It worked when:** you see "Codex can now search your brain".
-- **Undo:** run `brain connect codex --remove`, then `codex mcp remove brain`.
+- **Undo:** run `brain connect codex --remove`. On 0.14.0 and earlier, also run `codex mcp remove brain`.
 
 ### ChatGPT
 
@@ -80,7 +80,7 @@ Install and set up brain first (above), then pick your app; from the next releas
 - **You need:** Antigravity with its `agy` command, and the next brain release.
 - **Do this:** run `brain connect antigravity`, then start a new conversation.
 - **It worked when:** you see "Antigravity can now search your brain".
-- **On 0.14.0:** [add it by hand](other-tools.md#antigravity-by-hand). No connection has been seen that way yet. To undo that, run `agy mcp remove brain`.
+- **On 0.14.0 and earlier:** [add it by hand](other-tools.md#antigravity-by-hand). No connection has been seen that way yet. To undo that, run `agy mcp remove brain`.
 - **Undo:** run `brain connect antigravity --remove`.
 
 [How each connection works](connections.md): what brain adds to each app, its hooks and tools, and Gemini CLI.

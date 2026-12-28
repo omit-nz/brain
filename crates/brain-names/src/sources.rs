@@ -12,7 +12,7 @@ use serde::Deserialize;
 
 use crate::list::{BREAKS, Names, Unusable, entry_form};
 use crate::paths::expand;
-use crate::records::{Record, Records, by_value, key, legal_alone, unnamed};
+use crate::records::{Record, Records, by_value, key, legal_alone, pathed, unnamed};
 use crate::tracked::of_git;
 
 /// The file of brain's config folder that configures the sources.
@@ -60,6 +60,8 @@ pub struct Source {
     pub values: Vec<String>,
     /// Contacts of client records that gave no name.
     pub(crate) unnamed: usize,
+    /// Domains of client records guarded only as written.
+    pub(crate) pathed: usize,
 }
 
 impl Source {
@@ -73,20 +75,31 @@ impl Source {
             names,
             values,
             unnamed: 0,
+            pathed: 0,
         }
     }
 
-    /// What to say of the contacts that gave no name, without saying which.
+    /// What to say of the values of client records that guard less than they may seem to,
+    /// without saying which.
     pub fn gap(&self) -> Option<String> {
+        let mut said = Vec::new();
         let count = self.unnamed;
-        let contacts = if count == 1 { "contact" } else { "contacts" };
-        (count > 0).then(|| {
-            format!(
-                "{}: {count} {contacts} gave no name; a name is read only from a contact written \
-                 as Name <address>",
-                self.shown
-            )
-        })
+        if count > 0 {
+            let contacts = if count == 1 { "contact" } else { "contacts" };
+            said.push(format!(
+                "{count} {contacts} gave no name; a name is read only from a contact written as \
+                 Name <address>"
+            ));
+        }
+        let count = self.pathed;
+        if count > 0 {
+            let domains = if count == 1 { "domain" } else { "domains" };
+            said.push(format!(
+                "{count} {domains} guarded only as written; where the host is the client's own, \
+                 add it to a record bare, such as example.com"
+            ));
+        }
+        (!said.is_empty()).then(|| format!("{}: {}", self.shown, said.join("; ")))
     }
 }
 
@@ -254,9 +267,11 @@ pub fn load(wanted: &Wanted) -> anyhow::Result<Vec<Source>> {
             Configured::Records => {
                 let records = (wanted.records)();
                 let unnamed = records.as_deref().map_or(0, unnamed);
+                let pathed = records.as_deref().map_or(0, pathed);
                 let loaded = records.and_then(|records| of_records(&records, &except));
                 Source {
                     unnamed,
+                    pathed,
                     ..Source::new("records = true".into(), loaded)
                 }
             }
@@ -279,6 +294,7 @@ pub fn load(wanted: &Wanted) -> anyhow::Result<Vec<Source>> {
         names: of_files(list),
         values: Vec::new(),
         unnamed: 0,
+        pathed: 0,
     }));
     if sources.is_empty() {
         bail!("no source is given, so no name is known");
