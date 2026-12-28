@@ -115,6 +115,9 @@ pub struct Launchctl {
     pub brain_home: Option<PathBuf>,
 }
 
+/// The advice that a refusal of `check_owner` ends with, for a caller that finds one runs already.
+pub const RUN_BY_HAND: &str = "; run `brain daemon` in a terminal";
+
 impl Launchctl {
     /// Refuses unless this brain runs with the account's own home folder and may change the login
     /// item there. launchd knows the agent by its label alone and at login loads it from that
@@ -128,12 +131,14 @@ impl Launchctl {
         let Some(own) = own.filter(|home| !home.as_os_str().is_empty()) else {
             return Err(io::Error::new(
                 ErrorKind::NotFound,
-                "this account's own home folder cannot be found, so the daemon was left as it is; run `brain daemon` in a terminal for this brain",
+                format!(
+                    "this account's own home folder cannot be found, so the daemon was left as it is{RUN_BY_HAND} for this brain"
+                ),
             ));
         };
         if self.home != own {
             return Err(io::Error::other(format!(
-                "HOME is {}, and this account's home folder is {}; brain compares the two as written, and macOS starts login items from the account's home folder only, so the daemon was left as it is; run `brain daemon` in a terminal for this brain",
+                "HOME is {}, and this account's home folder is {}; brain compares the two as written, and macOS starts login items from the account's home folder only, so the daemon was left as it is{RUN_BY_HAND} for this brain",
                 self.home.display(),
                 own.display()
             )));
@@ -164,7 +169,7 @@ impl Launchctl {
             Ok(())
         } else {
             Err(io::Error::other(AnotherBrains(format!(
-                "the login item {} belongs to another brain, so it is left as it is; run `brain daemon` in a terminal for this one",
+                "the login item {} belongs to another brain, so it is left as it is{RUN_BY_HAND} for this one",
                 path.display()
             ))))
         }
