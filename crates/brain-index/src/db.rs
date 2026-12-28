@@ -447,12 +447,31 @@ pub fn attach(
 ) -> anyhow::Result<()> {
     current_there(path)?;
     wait_at_gate(GATE);
+    // Whether an `ATTACH` here ran, so that the name is this call's to let go.
+    let mut ran = false;
+    let ready = attach_and_look(conn, path, schema, migrations, &mut ran);
+    if ran && ready.is_err() {
+        // The first error is the one to say.
+        let _ = conn.execute("DETACH DATABASE ?1", [schema]);
+    }
+    ready
+}
+
+/// `attach`, from the `ATTACH` on: `ran` is set once SQLite has taken the name.
+fn attach_and_look(
+    conn: &Connection,
+    path: &Path,
+    schema: &str,
+    migrations: &Migrations,
+    ran: &mut bool,
+) -> anyhow::Result<()> {
     let attached = writable(BUSY, || {
         match conn.execute("ATTACH DATABASE ?1 AS ?2", [uri(path), schema.to_string()]) {
             // With a journal to roll back, one that opens read only is refused outright.
             Err(e) if e.sqlite_error_code() == Some(ErrorCode::ReadOnly) => return Ok(None),
             result => result?,
         };
+        *ran = true;
         // Before the look: letting go of one that opened read only must leave its logs.
         keep_log(conn, schema)?;
         if !conn.is_readonly(schema)? {

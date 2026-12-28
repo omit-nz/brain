@@ -3,7 +3,9 @@ use std::fs;
 use brain_index::db::PlainTarget;
 use brain_index::{Index, db};
 
-use super::migrations::{at_gate, at_gates};
+use super::migrations::at_gate;
+#[cfg(unix)]
+use super::migrations::at_gates;
 use super::{Fixture, ID_A};
 
 const ID_B: &str = "0195f2e0-0000-7000-8000-00000000000b";
@@ -201,6 +203,49 @@ fn a_scrub_is_handed_a_database_that_stays_read_only() {
     };
     let opened = db::open_plain_for_scrub(&db).unwrap();
     assert!(matches!(opened, PlainTarget::Open(_)));
+}
+
+/// The names of what is attached to `conn`, its own database first.
+fn attached(conn: &rusqlite::Connection) -> Vec<String> {
+    let mut st = conn
+        .prepare("SELECT name FROM pragma_database_list WHERE name <> 'temp' ORDER BY seq")
+        .unwrap();
+    st.query_map([], |r| r.get(0))
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect()
+}
+
+/// A database refused for what a look after the `ATTACH` found is not left attached.
+#[test]
+fn an_attach_refused_once_attached_lets_the_database_go() {
+    let f = Fixture::new();
+    let behind = f.data.path().join("behind.db");
+    rusqlite::Connection::open(&behind)
+        .unwrap()
+        .execute_batch("CREATE TABLE zorblat(x)")
+        .unwrap();
+    let conn = db::open_memory().unwrap();
+
+    let e = db::attach(&conn, &behind, "held", db::INDEX_MIGRATIONS).unwrap_err();
+
+    assert!(e.is::<brain_index::store::Updating>(), "{e:#}");
+    assert_eq!(attached(&conn), ["main"]);
+}
+
+/// The one already attached under a name is not the refused call's to let go.
+#[test]
+fn an_attach_refused_for_its_name_leaves_the_database_that_has_it() {
+    let f = Fixture::new();
+    let db = f.db();
+    drop(db::open(&db, db::INDEX_MIGRATIONS, db::Durability::Normal).unwrap());
+    let conn = db::open_memory().unwrap();
+    db::attach(&conn, &db, "held", db::INDEX_MIGRATIONS).unwrap();
+
+    let e = db::attach(&conn, &db, "held", db::INDEX_MIGRATIONS).unwrap_err();
+
+    assert!(format!("{e:#}").contains("already in use"), "{e:#}");
+    assert_eq!(attached(&conn), ["main", "held"]);
 }
 
 /// Where `attach` stops: after its look at the file, then each time it is to ask again.
