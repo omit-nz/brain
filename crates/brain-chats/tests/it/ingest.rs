@@ -537,3 +537,19 @@ fn a_connection_ends_the_ban() {
         assert_eq!(f.store.link().unwrap().banned_until.is_some(), banned);
     }
 }
+
+#[test]
+fn a_numbers_new_holder_cannot_delete_what_the_last_one_said_in_a_group() {
+    let mut f = Fx::new();
+    let mut spoke = said(PHONE, "a", "first person");
+    if let Event::Message { chat, .. } = &mut spoke {
+        *chat = at(GROUP);
+    }
+    let pair = |lid: &str| Event::LidPn {
+        lid: lid.into(),
+        phone: PHONE.into(),
+    };
+    f.apply(vec![spoke, pair(LID), pair(OTHER_LID)]);
+    f.apply(vec![revoke(GROUP, "a", PHONE)]);
+    assert_eq!(f.words(), ["first person"]);
+}
