@@ -93,7 +93,12 @@ pub async fn run<W: Wa>(
                     return Err(io::Error::other("the WhatsApp client stopped"));
                 };
                 let ended = ends(&batch);
-                let out = append(&mut spool, &batch)?;
+                let out = match append(&mut spool, &batch) {
+                    Ok(out) => out,
+                    // Dead credentials go even when the spool cannot say why.
+                    Err(_) if ended => return Ok(Exit::SessionEnded),
+                    Err(e) => return Err(e),
+                };
                 if let Some(s) = stored {
                     let _ = s.send(());
                 }
@@ -111,8 +116,9 @@ pub async fn run<W: Wa>(
                     // What the library already reported is spooled before the helper goes.
                     let mut ended = false;
                     while let Ok(b) = events.try_recv() {
+                        ended |= ends(&b.events);
                         match append(&mut spool, &b.events) {
-                            Ok(_) => ended |= ends(&b.events),
+                            Ok(_) => {}
                             Err(_) if ended => break,
                             Err(e) => return Err(e),
                         }

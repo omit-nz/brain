@@ -577,3 +577,40 @@ async fn a_logged_out_state_queued_as_stdin_closes_ends_the_session() {
         assert_eq!(h.task.await.unwrap().unwrap(), Exit::SessionEnded);
     }
 }
+
+/// The batch that says logged out may be the one the spool cannot take, on a full disk. A file
+/// size limit of nothing stands in for that, and it is the whole process's, so the run is made in
+/// a run of this test under it.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_logged_out_state_the_spool_cannot_take_ends_the_session() {
+    if let Some(dir) = std::env::var_os("SPOOL_IN") {
+        let dir = PathBuf::from(dir);
+        let spool = Spool::open(&dir.join("whatsapp.spool")).unwrap();
+        let (events, rx) = async_channel::unbounded();
+        let (_stdin, helper_in) = tokio::io::duplex(64);
+        let (helper_out, _stdout) = tokio::io::duplex(64);
+        events.send(Batch::from(vec![logged_out()])).await.unwrap();
+        let wa = Arc::new(Fake::default());
+        let exit = run(wa, rx, BufReader::new(helper_in), helper_out, spool, &dir).await;
+        assert_eq!(exit.unwrap(), Exit::SessionEnded);
+        return;
+    }
+    let d = tempfile::tempdir().unwrap();
+    Spool::open(&d.path().join("whatsapp.spool")).unwrap();
+    let run = std::process::Command::new("sh")
+        .args([
+            "-c",
+            "trap '' XFSZ && ulimit -f 0 && exec \"$0\" --exact \"$1\"",
+        ])
+        .arg(std::env::current_exe().unwrap())
+        .arg("run::a_logged_out_state_the_spool_cannot_take_ends_the_session")
+        .env("SPOOL_IN", d.path())
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stdout)
+    );
+}
