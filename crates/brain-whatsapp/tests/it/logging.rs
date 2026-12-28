@@ -1,6 +1,8 @@
 #[cfg(unix)]
 use brain_whatsapp::claim;
 use brain_whatsapp::logging::line;
+#[cfg(unix)]
+use brain_whatsapp::store_path;
 use brain_whatsapp::{end_session, lock};
 use log::{Level, Record};
 
@@ -108,4 +110,61 @@ fn ending_the_session_deletes_its_store() {
         "the spool keeps what brain has not stored"
     );
     end_session(d.path()).unwrap();
+}
+
+/// brain may close the helper's stderr. A log line that can't be written is dropped.
+#[test]
+fn a_closed_stderr_does_not_stop_the_helper() {
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let status = std::process::Command::new(env!("CARGO_BIN_EXE_brain-whatsapp"))
+        .stderr(writer)
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(64), "the usage exit, not a panic");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_store_left_loose_is_tightened_before_it_is_opened() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = tempfile::tempdir().unwrap();
+    let names = ["whatsapp.db", "whatsapp.db-wal", "whatsapp.db-shm"];
+    for name in names {
+        let p = d.path().join(name);
+        std::fs::write(&p, "x").unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap();
+    }
+    assert_eq!(
+        store_path(d.path()).unwrap(),
+        d.path().join("whatsapp.db").to_str().unwrap()
+    );
+    for name in names {
+        let mode = std::fs::metadata(d.path().join(name))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600, "{name}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_store_is_refused() {
+    let d = tempfile::tempdir().unwrap();
+    let elsewhere = d.path().join("elsewhere");
+    std::fs::write(&elsewhere, "x").unwrap();
+    std::os::unix::fs::symlink(&elsewhere, d.path().join("whatsapp.db")).unwrap();
+    assert!(store_path(d.path()).is_err());
+}
+
+/// The library takes its path as text, so a folder that isn't UTF-8 would open another file than
+/// the one the end of a session deletes.
+#[cfg(unix)]
+#[test]
+fn a_folder_that_is_not_text_is_refused() {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = std::path::Path::new(std::ffi::OsStr::from_bytes(b"/nowhere/\xff"));
+    let err = store_path(dir).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
 }

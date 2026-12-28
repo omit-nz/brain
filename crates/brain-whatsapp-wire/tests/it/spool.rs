@@ -1,4 +1,4 @@
-use brain_whatsapp_wire::proto::{ConnState, Event};
+use brain_whatsapp_wire::proto::{ConnState, Envelope, Event};
 use brain_whatsapp_wire::spool::Spool;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
@@ -377,5 +377,110 @@ fn a_lost_line_renumbered_after_a_lost_spool_keeps_its_span() {
             event: Event::Lost { since: 42 }
         },
         "the line before the loss moves to 41, and the two lost lines keep two numbers"
+    );
+}
+
+/// A `Lost` line covers `since` to its own number, so brain at or below `since` needs no second
+/// one for the numbers inside it.
+#[test]
+fn hello_below_a_leading_lost_line_announces_no_overlapping_loss() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("s");
+    let lost = Envelope {
+        seq: 5,
+        event: Event::Lost { since: 1 },
+    };
+    let mut bytes = b"{\"high\":5}\n".to_vec();
+    bytes.extend(brain_whatsapp_wire::line::encode(&lost));
+    std::fs::write(&p, bytes).unwrap();
+    let mut s = Spool::open(&p).unwrap();
+    let sent: Vec<u64> = s.hello(1).unwrap().iter().map(|e| e.seq).collect();
+    assert_eq!(sent, [5]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_hello_whose_rewrite_fails_leaves_the_numbering_as_it_was() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("s");
+    let mut s = Spool::open(&p).unwrap();
+    s.append(&[ev(1), ev(2), ev(3)]).unwrap();
+    let writable = |mode| {
+        std::fs::set_permissions(d.path(), std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    writable(0o500);
+    let failed = s.hello(10);
+    writable(0o700);
+    assert!(
+        failed.is_err(),
+        "no file can be made in a folder without write"
+    );
+    assert_eq!(s.append(&[ev(4)]).unwrap()[0].seq, 4);
+}
+
+/// A file written by hand: a head and then `lines`.
+fn written(p: &Path, high: u64, lines: &[Envelope]) {
+    let mut bytes = format!("{{\"high\":{high}}}\n").into_bytes();
+    for e in lines {
+        bytes.extend(brain_whatsapp_wire::line::encode(e));
+    }
+    std::fs::write(p, bytes).unwrap();
+}
+
+#[test]
+fn a_lost_line_that_ends_before_it_starts_is_a_bad_line() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("s");
+    written(
+        &p,
+        5,
+        &[Envelope {
+            seq: 5,
+            event: Event::Lost { since: 9 },
+        }],
+    );
+    let mut s = Spool::open(&p).unwrap();
+    for e in s.hello(100).unwrap() {
+        assert!(matches!(e.event, Event::Lost { since } if since <= e.seq));
+    }
+}
+
+/// A damaged file or a damaged cursor must not stop the numbering for good.
+#[test]
+fn numbers_at_the_top_of_the_range_still_count_on() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("s");
+    let top = Envelope {
+        seq: u64::MAX,
+        event: ev(1),
+    };
+    written(&p, u64::MAX, &[top]);
+    let mut s = Spool::open(&p).unwrap();
+    s.append(&[ev(2)]).unwrap();
+    s.hello(u64::MAX).unwrap();
+    let next = s.append(&[ev(3)]).unwrap()[0].seq;
+    drop(s);
+    assert_eq!(
+        Spool::open(&p).unwrap().append(&[ev(4)]).unwrap()[0].seq,
+        next + 1
+    );
+}
+
+/// Reading a pipe at the spool's path would wait for a writer that never comes.
+#[cfg(unix)]
+#[test]
+fn a_spool_that_is_not_a_file_is_refused_unread() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("s");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&p)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || tx.send(Spool::open(&p).is_err()));
+    assert_eq!(
+        rx.recv_timeout(std::time::Duration::from_secs(10)),
+        Ok(true)
     );
 }

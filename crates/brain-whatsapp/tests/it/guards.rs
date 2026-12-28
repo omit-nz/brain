@@ -128,14 +128,32 @@ fn the_helper_links_only_what_the_plan_allows() {
     let faults = manifest_faults(&manifest, ALLOWED);
     assert!(faults.is_empty(), "{faults:#?}");
     assert!(
-        manifest
-            .split("[dev-dependencies]")
-            .next()
-            .unwrap()
-            .lines()
-            .any(|l| l.starts_with("libsqlite3-sys =")),
+        carries_sqlite(&manifest),
         "built alone, the helper links the SQLite it carries and not the computer's"
     );
+}
+
+/// Whether a manifest names SQLite's own crate among what ships.
+fn carries_sqlite(manifest: &str) -> bool {
+    manifest
+        .split("[dev-dependencies]")
+        .next()
+        .unwrap_or_default()
+        .lines()
+        .any(|l| l.starts_with("libsqlite3-sys ="))
+}
+
+#[test]
+fn a_manifest_without_the_bundled_sqlite_is_caught() {
+    let line = "libsqlite3-sys = { version = \"0.39\", features = [\"bundled\"] }";
+    assert!(carries_sqlite(&format!("[dependencies]\n{line}")));
+    for bad in [
+        "[dependencies]\nlog = \"0.4\"".to_string(),
+        format!("[dependencies]\n# {line}"),
+        format!("[dependencies]\n[dev-dependencies]\n{line}"),
+    ] {
+        assert!(!carries_sqlite(&bad), "{bad}");
+    }
 }
 
 #[test]
@@ -204,13 +222,21 @@ fn the_helper_logs_no_payload_and_prints_nothing() {
         if f.ends_with("logging.rs") {
             let calls = ["trace!", "debug!", "info!", "warn!", "error!"];
             assert!(
-                src.matches("eprint").count() == 1 && !calls.iter().any(|m| src.contains(m)),
+                src.matches("stderr()").count() == 1
+                    && !src.contains("eprint")
+                    && !calls.iter().any(|m| src.contains(m)),
                 "the logger prints its one line and logs nothing of its own"
             );
             continue;
         }
-        if src.contains("eprint") {
+        if src.contains("eprint") || src.contains("stderr") {
             found.push(format!("{}: prints to stderr", f.display()));
+        }
+        if src.contains("tokio::io::stdin") {
+            found.push(format!(
+                "{}: a read the runtime waits for before it can stop",
+                f.display()
+            ));
         }
         found.extend(
             leaks(&src, "log")
@@ -221,17 +247,46 @@ fn the_helper_logs_no_payload_and_prints_nothing() {
     assert!(found.is_empty(), "{found:#?}");
 }
 
+/// The crates NOTICE says the reader builds in.
+fn credited(notice: &str) -> Vec<&str> {
+    notice
+        .split("brain-whatsapp builds in ")
+        .skip(1)
+        .filter_map(|rest| rest.split_whitespace().next())
+        .collect()
+}
+
+/// What is wrong with NOTICE's credits for the reader. None read is a fault too, or a reworded
+/// NOTICE would pass unchecked.
+fn credit_faults(notice: &str, lock: &str) -> Vec<String> {
+    let names = credited(notice);
+    if names.is_empty() {
+        return vec!["no credit for the reader was read".into()];
+    }
+    names
+        .into_iter()
+        .filter(|n| !lock.contains(&format!("name = \"{n}\"")))
+        .map(|n| format!("NOTICE credits the reader with {n}, which Cargo.lock lacks"))
+        .collect()
+}
+
+#[test]
+fn the_credit_scan_finds_an_unlocked_crate_and_no_credit_at_all() {
+    let lock = "name = \"whatsapp-rust\"";
+    assert!(credit_faults("brain-whatsapp builds in whatsapp-rust 0.7", lock).is_empty());
+    for bad in [
+        "brain-whatsapp builds in opus-pure 0.1",
+        "brain-whatsapp includes whatsapp-rust 0.7",
+    ] {
+        assert_eq!(credit_faults(bad, lock).len(), 1, "{bad}");
+    }
+}
+
 /// NOTICE speaks for what ships, so a crate it says the reader builds in is one the build locks.
 #[test]
 fn every_crate_notice_credits_the_reader_with_is_locked() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let read = |f| std::fs::read_to_string(root.join(f)).unwrap();
-    let (lock, notice) = (read("Cargo.lock"), read("NOTICE"));
-    for rest in notice.split("brain-whatsapp builds in ").skip(1) {
-        let name = rest.split_whitespace().next().unwrap_or_default();
-        assert!(
-            lock.contains(&format!("name = \"{name}\"")),
-            "NOTICE credits the reader with {name}, which Cargo.lock lacks"
-        );
-    }
+    let faults = credit_faults(&read("NOTICE"), &read("Cargo.lock"));
+    assert!(faults.is_empty(), "{faults:#?}");
 }

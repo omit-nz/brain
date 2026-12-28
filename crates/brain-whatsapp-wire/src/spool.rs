@@ -13,6 +13,13 @@ use std::fs::File;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
+/// The largest number read back from the file. Nothing counts that high, so a larger one is
+/// damage, and counting on from it must not overflow.
+const TOP: u64 = i64::MAX as u64;
+/// The highest ack taken from brain, well under `TOP`, so what is numbered above it still reads
+/// back.
+const TOP_ACK: u64 = 1 << 62;
+
 #[derive(Serialize, Deserialize)]
 struct Head {
     high: u64,
@@ -32,13 +39,11 @@ impl Spool {
     /// lost, and a `Lost` line in their place says so. The file is mended before anything is
     /// appended to it.
     pub fn open(path: &Path) -> io::Result<Spool> {
-        let (high, mut pending, lost, whole) = match std::fs::read(path) {
-            Ok(bytes) => {
-                brain_platform::fs::tighten_private_file(path)?;
-                read(&bytes)
-            }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => (0, Vec::new(), 0, false),
-            Err(e) => return Err(e),
+        // Tightened first: a link, or a pipe that would never end, is refused unread.
+        let (high, mut pending, lost, whole) = if brain_platform::fs::tighten_private_file(path)? {
+            read(&std::fs::read(path)?)
+        } else {
+            (0, Vec::new(), 0, false)
         };
         // Lines are numbered in a row, so the lost ones follow the last good line. The head's
         // number lags on disk (an append raises it only in memory), so the file counts them.
@@ -107,7 +112,7 @@ impl Spool {
             .filter(|e| e.seq > seq)
             .cloned()
             .collect();
-        self.rewrite(kept)
+        self.rewrite(self.high, kept)
     }
 
     /// brain's first word on a connection; returns what to send it, in order. brain ahead of
@@ -116,6 +121,7 @@ impl Spool {
     /// never stored were acked, by a brain since restored from an older backup: a `Lost` line
     /// numbered just below the oldest says so.
     pub fn hello(&mut self, acked: u64) -> io::Result<Vec<Envelope>> {
+        let acked = acked.min(TOP_ACK);
         if acked > self.high {
             let mut pending = self.pending.clone();
             let mut next = acked + 1;
@@ -129,12 +135,19 @@ impl Spool {
                 e.seq = next;
                 next += 1;
             }
-            self.high = pending.last().map_or(acked, |e| e.seq);
-            self.rewrite(pending)?;
+            let high = pending.last().map_or(acked, |e| e.seq);
+            self.rewrite(high, pending)?;
             return Ok(self.pending());
         }
         self.ack(acked)?;
-        let low = self.pending.first().map_or(self.high + 1, |e| e.seq);
+        // A `Lost` line already speaks for every number from its `since`.
+        let low = self
+            .pending
+            .first()
+            .map_or(self.high + 1, |e| match e.event {
+                Event::Lost { since } => since,
+                _ => e.seq,
+            });
         let lost = (acked + 1 < low).then(|| Envelope {
             seq: low - 1,
             event: Event::Lost { since: acked + 1 },
@@ -142,8 +155,10 @@ impl Spool {
         Ok(lost.into_iter().chain(self.pending()).collect())
     }
 
-    fn rewrite(&mut self, pending: Vec<Envelope>) -> io::Result<()> {
-        write_whole(&self.path, self.high, &pending)?;
+    /// Puts the file and then the numbering in place, so a failed write changes neither.
+    fn rewrite(&mut self, high: u64, pending: Vec<Envelope>) -> io::Result<()> {
+        write_whole(&self.path, high, &pending)?;
+        self.high = high;
         self.file = append_to(&self.path)?;
         self.pending = pending;
         Ok(())
@@ -162,17 +177,17 @@ fn read(bytes: &[u8]) -> (u64, Vec<Envelope>, u64, bool) {
     let mut whole = ended;
     let mut lines = bytes.split(|b| *b == b'\n').filter(|l| !l.is_empty());
     match lines.next().map(serde_json::from_slice::<Head>) {
-        Some(Ok(h)) => high = h.high,
+        Some(Ok(h)) if h.high <= TOP => high = h.high,
         _ => whole = false,
     }
     while let Some(line) = lines.next() {
-        if let Ok(e) = crate::line::decode::<Envelope>(line) {
+        if let Some(e) = envelope(line) {
             pending.push(e);
             continue;
         }
         let dropped: Vec<&[u8]> = std::iter::once(line).chain(lines).collect();
         let last = dropped[dropped.len() - 1];
-        let torn = !ended && crate::line::decode::<Envelope>(last).is_err();
+        let torn = !ended && envelope(last).is_none();
         return (
             high,
             pending,
@@ -181,6 +196,13 @@ fn read(bytes: &[u8]) -> (u64, Vec<Envelope>, u64, bool) {
         );
     }
     (high, pending, 0, whole)
+}
+
+/// A line of the file, or none when it doesn't read or names numbers no spool issued.
+fn envelope(line: &[u8]) -> Option<Envelope> {
+    let e = crate::line::decode::<Envelope>(line).ok()?;
+    let backwards = matches!(e.event, Event::Lost { since } if since > e.seq);
+    (e.seq <= TOP && !backwards).then_some(e)
 }
 
 /// Writes the spool to a private file beside it and renames it into place.
