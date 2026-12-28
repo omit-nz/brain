@@ -253,17 +253,17 @@ fn write_checked(
     };
     check(&path)?;
     let parent = parent_dirs(root, &path)?;
-    let tmp = temp_in(parent, privacy, |tmp| {
-        tmp.write_all(bytes)?;
+    let tmp = temp_in(parent, privacy, |file| {
+        file.write_all(bytes)?;
         // Set on the open file, after the write: the create mode is masked by the umask, this is
         // not.
         if let Some(p) = &existing {
-            tmp.as_file().set_permissions(p.clone())?;
+            file.set_permissions(p.clone())?;
         }
         if sync {
             #[cfg(any(test, feature = "count-syncs"))]
             SYNCS.with(|s| s.set(s.get() + 1));
-            tmp.as_file().sync_all()?;
+            file.sync_all()?;
         }
         Ok(())
     })?;
@@ -279,9 +279,9 @@ fn write_checked(
 /// bytes once the second picks another.
 pub fn create_new(root: &Path, rel: &Path, bytes: &[u8], privacy: Privacy) -> io::Result<()> {
     let path = checked(root, rel)?;
-    let tmp = temp_in(parent_dirs(root, &path)?, privacy, |tmp| {
-        tmp.write_all(bytes)?;
-        tmp.as_file().sync_all()
+    let tmp = temp_in(parent_dirs(root, &path)?, privacy, |file| {
+        file.write_all(bytes)?;
+        file.sync_all()
     })?;
     persist_new(tmp, &path)
 }
@@ -316,22 +316,23 @@ fn persist_new(mut tmp: tempfile::NamedTempFile, path: &Path) -> io::Result<()> 
 /// A temporary file beside its target, created with the mode `privacy` asks for and filled by
 /// `fill`. Windows can deny creating or writing it for a moment for no cause brain can see (a
 /// capture on CI, PR 406, 21 Dec 2026), so a denial drops the file and both are tried again, as a
-/// rename is.
+/// rename is. The file is opened and filled as a plain `File`, not by `tempfile`, whose errors
+/// keep no OS code for `denied` to read.
 fn temp_in(
     parent: &Path,
     privacy: Privacy,
-    fill: impl Fn(&mut tempfile::NamedTempFile) -> io::Result<()>,
+    fill: impl Fn(&mut fs::File) -> io::Result<()>,
 ) -> io::Result<tempfile::NamedTempFile> {
     let mut builder = tempfile::Builder::new();
     builder.prefix(".brain-");
-    if let Some(p) = permissions(privacy) {
-        builder.permissions(p);
-    }
+    let options = new_file(privacy);
     let mut tries = 0;
     loop {
-        let made = injected_at_create()
-            .and_then(|()| builder.tempfile_in(parent))
-            .and_then(|mut tmp| fill(&mut tmp).map(|()| tmp));
+        let made = builder
+            .make_in(parent, |path| {
+                injected_at_create().and_then(|()| options.open(path))
+            })
+            .and_then(|mut tmp| fill(tmp.as_file_mut()).map(|()| tmp));
         match made {
             Err(e) if wait_if_denied(&e, &mut tries) => {}
             r => return r,
@@ -339,20 +340,23 @@ fn temp_in(
     }
 }
 
-#[cfg(unix)]
-fn permissions(privacy: Privacy) -> Option<fs::Permissions> {
-    use std::os::unix::fs::PermissionsExt;
-    // open(2) masks the mode with the umask, so Normal ends up as a plain file would.
-    Some(fs::Permissions::from_mode(match privacy {
-        Privacy::Private => 0o600,
-        Privacy::Normal => 0o666,
-    }))
-}
-
-/// Windows files inherit the ACL of their folder; see `Privacy::Private`.
-#[cfg(not(unix))]
-fn permissions(_: Privacy) -> Option<fs::Permissions> {
-    None
+/// How a temporary file is opened: a new one, never one that is there, with the mode `privacy`
+/// asks for. Windows files inherit the ACL of their folder; see `Privacy::Private`.
+fn new_file(privacy: Privacy) -> fs::OpenOptions {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // open(2) masks the mode with the umask, so Normal ends up as a plain file would.
+        options.mode(match privacy {
+            Privacy::Private => 0o600,
+            Privacy::Normal => 0o666,
+        });
+    }
+    #[cfg(not(unix))]
+    let _ = privacy;
+    options
 }
 
 /// Makes `rel` an owner-only file: created empty when absent, never replacing one that exists (so
@@ -558,53 +562,30 @@ fn wait_if_denied(e: &io::Error, tries: &mut u32) -> bool {
 }
 
 /// Whether Windows refused a file step for now: "access denied" (os error 5), or a sharing
-/// violation (os error 32), which std gives no kind of its own. `tempfile` wraps its errors with
-/// the path, so the OS error is looked for in the sources too. A unit test stands in for Windows.
+/// violation (os error 32), which std gives no kind of its own, so it is known by the OS code.
+/// A unit test stands in for Windows.
 fn denied(e: &io::Error) -> bool {
     const SHARING_VIOLATION: i32 = 32;
     (cfg!(windows) || cfg!(test))
-        && (e.kind() == ErrorKind::PermissionDenied || raw_os_error(e) == Some(SHARING_VIOLATION))
-}
-
-/// The OS error code of `e`, or of the first error under it that has one.
-fn raw_os_error(e: &io::Error) -> Option<i32> {
-    let mut next: Option<&(dyn std::error::Error + 'static)> = Some(e);
-    while let Some(err) = next {
-        if let Some(code) = err
-            .downcast_ref::<io::Error>()
-            .and_then(io::Error::raw_os_error)
-        {
-            return Some(code);
-        }
-        next = err.source();
-    }
-    None
+        && (e.kind() == ErrorKind::PermissionDenied || e.raw_os_error() == Some(SHARING_VIOLATION))
 }
 
 /// What the OS says before a rename is tried: nothing in a build; in a unit test, the denials the
-/// test asked for, one per rename, as "access denied" or as the raw OS error the test names.
+/// test asked for, one per rename.
 fn injected() -> io::Result<()> {
     #[cfg(test)]
     if tests::DENIALS.with(|d| d.replace(d.get().saturating_sub(1))) > 0 {
-        return Err(match tests::DENIED_AS.with(std::cell::Cell::get) {
-            Some(code) => io::Error::from_raw_os_error(code),
-            None => io::Error::from(ErrorKind::PermissionDenied),
-        });
+        return Err(tests::denial());
     }
     Ok(())
 }
 
 /// What the OS says before a temporary file is created: nothing in a build; in a unit test, the
-/// denials the test asked for, one per creation, wrapped with the path as `tempfile` wraps its
-/// own, so the raw OS error is only in the source.
+/// denials the test asked for, one per creation.
 fn injected_at_create() -> io::Result<()> {
     #[cfg(test)]
     if tests::CREATE_DENIALS.with(|d| d.replace(d.get().saturating_sub(1))) > 0 {
-        let raw = match tests::DENIED_AS.with(std::cell::Cell::get) {
-            Some(code) => io::Error::from_raw_os_error(code),
-            None => io::Error::from(ErrorKind::PermissionDenied),
-        };
-        return Err(io::Error::new(raw.kind(), tests::AtPath(raw)));
+        return Err(tests::denial());
     }
     Ok(())
 }
@@ -1100,20 +1081,12 @@ mod tests {
         assert!(!denied_for_good(&ErrorKind::NotFound.into()));
     }
 
-    /// An error with its path, as `tempfile` gives one: the OS error is the source, so the outer
-    /// error has no raw OS error of its own.
-    #[derive(Debug)]
-    pub(super) struct AtPath(pub(super) io::Error);
-
-    impl fmt::Display for AtPath {
-        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            write!(f, "{} at path \".brain-test\"", self.0)
-        }
-    }
-
-    impl std::error::Error for AtPath {
-        fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-            Some(&self.0)
+    /// The denial a test asked for, as the OS gives it: "access denied", or the raw OS error the
+    /// test names.
+    pub(super) fn denial() -> io::Error {
+        match DENIED_AS.with(Cell::get) {
+            Some(code) => io::Error::from_raw_os_error(code),
+            None => io::Error::from(ErrorKind::PermissionDenied),
         }
     }
 
@@ -1129,8 +1102,8 @@ mod tests {
 
     /// Windows can deny creating or writing the temporary file for a moment, as it denied a
     /// capture's on CI (PR 406, "Access is denied. (os error 5) at path ...\\.brain-6tVqLx"). The
-    /// denial, as access denied or as a sharing violation hidden in `tempfile`'s wrapper, is waited
-    /// out for every write, and the file lands.
+    /// denial, as access denied or as a sharing violation, is waited out for every write, and the
+    /// file lands.
     #[test]
     fn a_temp_file_denied_for_a_moment_is_tried_again() {
         let root = tempfile::tempdir().unwrap();
@@ -1149,6 +1122,43 @@ mod tests {
                 assert!(root.path().join(&rel).is_file());
             }
         }
+    }
+
+    /// A temporary file the OS refuses to create keeps its OS code, by which `denied` knows a
+    /// sharing violation. One of `tempfile`'s own errors would not.
+    #[test]
+    fn a_temp_file_not_created_keeps_its_os_code() {
+        let root = tempfile::tempdir().unwrap();
+        let gone = root.path().join("gone");
+        let os = fs::File::create_new(gone.join("x")).unwrap_err();
+        let err = temp_in(&gone, Privacy::Normal, |_| Ok(())).unwrap_err();
+        assert_eq!(err.raw_os_error(), os.raw_os_error(), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_new_file_takes_the_mode_its_privacy_asks_for() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let mode = |name: &str| {
+            let meta = fs::metadata(root.path().join(name)).unwrap();
+            meta.permissions().mode() & 0o777
+        };
+        // What the umask leaves a plain file.
+        fs::write(root.path().join("plain"), b"").unwrap();
+        create_new(root.path(), Path::new("normal"), b"", Privacy::Normal).unwrap();
+        create_new(root.path(), Path::new("private"), b"", Privacy::Private).unwrap();
+        assert_eq!(mode("normal"), mode("plain"));
+        assert_eq!(mode("private"), 0o600);
+    }
+
+    #[test]
+    fn a_temp_file_is_never_opened_over_one_that_is_there() {
+        let root = tempfile::tempdir().unwrap();
+        let there = root.path().join("there");
+        fs::write(&there, b"first").unwrap();
+        let err = new_file(Privacy::Normal).open(&there).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::AlreadyExists, "{err}");
     }
 
     #[test]
