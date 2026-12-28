@@ -92,16 +92,15 @@ pub async fn run<W: Wa>(
                 let Ok(Batch { events: batch, stored }) = batch else {
                     return Err(io::Error::other("the WhatsApp client stopped"));
                 };
-                let ended = batch.iter().any(|e| {
-                    matches!(e, Event::State { state: ConnState::LoggedOut { .. } })
-                });
+                let ended = ends(&batch);
                 let out = append(&mut spool, &batch)?;
                 if let Some(s) = stored {
                     let _ = s.send(());
                 }
                 if ended {
-                    if hello {
-                        write(&mut stdout, &out).await?;
+                    // The session is over whether or not brain is there to hear it.
+                    if hello && write(&mut stdout, &out).await.is_err() {
+                        log::warn!("brain was not told the session ended");
                     }
                     return Ok(Exit::SessionEnded);
                 }
@@ -110,13 +109,22 @@ pub async fn run<W: Wa>(
             read = commands.next(&mut stdin) => {
                 let Some(line) = read? else {
                     // What the library already reported is spooled before the helper goes.
+                    let mut ended = false;
                     while let Ok(b) = events.try_recv() {
-                        append(&mut spool, &b.events)?;
+                        match append(&mut spool, &b.events) {
+                            Ok(_) => ended |= ends(&b.events),
+                            Err(_) if ended => break,
+                            Err(e) => return Err(e),
+                        }
                         if let Some(s) = b.stored {
                             let _ = s.send(());
                         }
                     }
-                    return Ok(Exit::StdinClosed);
+                    return Ok(if ended {
+                        Exit::SessionEnded
+                    } else {
+                        Exit::StdinClosed
+                    });
                 };
                 match decode::<Command>(&line) {
                     Ok(Command::Hello { acked }) => {
@@ -169,6 +177,18 @@ pub async fn run<W: Wa>(
             write(&mut stdout, &out).await?;
         }
     }
+}
+
+/// Whether these events say the session is over.
+fn ends(events: &[Event]) -> bool {
+    events.iter().any(|e| {
+        matches!(
+            e,
+            Event::State {
+                state: ConnState::LoggedOut { .. }
+            }
+        )
+    })
 }
 
 /// brain's commands, a line at a time, holding at most `MAX_LINE` bytes of one: the rest of a

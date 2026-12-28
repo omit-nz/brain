@@ -546,3 +546,34 @@ async fn events_queued_when_brain_leaves_are_still_spooled() {
     let spool = Spool::open(&h.dir.path().join("whatsapp.spool")).unwrap();
     assert_eq!(spool.pending().len(), 50);
 }
+
+fn logged_out() -> Event {
+    Event::State {
+        state: ConnState::LoggedOut {
+            reason: "replaced".into(),
+        },
+    }
+}
+
+/// brain may be gone by the time the session ends, and its credentials are dead either way.
+#[tokio::test]
+async fn a_logged_out_state_ends_the_session_when_stdout_is_closed() {
+    let mut h = start(Fake::default());
+    h.say(Command::Hello { acked: 0 }).await;
+    h.events.send(vec![state(1)]).await.unwrap();
+    assert_eq!(h.next().await.unwrap().seq, 1, "hello is in");
+    drop(h.stdout);
+    h.events.send(vec![logged_out()]).await.unwrap();
+    assert_eq!(h.task.await.unwrap().unwrap(), Exit::SessionEnded);
+}
+
+/// Either side may be taken first, so it is met many times over.
+#[tokio::test]
+async fn a_logged_out_state_queued_as_stdin_closes_ends_the_session() {
+    for _ in 0..64 {
+        let h = start(Fake::default());
+        h.events.send(vec![logged_out()]).await.unwrap();
+        drop(h.stdin);
+        assert_eq!(h.task.await.unwrap().unwrap(), Exit::SessionEnded);
+    }
+}

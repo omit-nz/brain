@@ -3,6 +3,7 @@
 //! The helper's own lines are literals the source scan checks.
 
 use log::{LevelFilter, Log, Metadata, Record};
+use std::io::Write;
 
 struct Stderr;
 
@@ -14,7 +15,8 @@ impl Log for Stderr {
     }
 
     fn log(&self, record: &Record) {
-        eprintln!("{}", line(record));
+        // brain may have closed the pipe, and a log line is not worth a panic.
+        let _ = writeln!(std::io::stderr(), "{}", line(record));
     }
 
     fn flush(&self) {}

@@ -9,6 +9,8 @@ pub mod map;
 pub mod media;
 mod run;
 mod session;
+mod stdin;
 
 pub use run::{Batch, Exit, Fetch, Wa, run};
-pub use session::{claim, end_session, lock};
+pub use session::{claim, end_session, lock, run_to_end, store_path};
+pub use stdin::detached;
