@@ -7,7 +7,7 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read};
 use std::path::PathBuf;
 use std::process::{Child, ExitStatus, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use brain_index::activity::Activity;
@@ -48,6 +48,8 @@ impl Drop for Reaped {
 pub(crate) struct Daemon {
     child: Reaped,
     stderr: Arc<Mutex<String>>,
+    /// Told of each line, and of the end.
+    heard: Arc<Condvar>,
     /// Set once the whole of stderr has been read.
     ended: Arc<std::sync::atomic::AtomicBool>,
 }
@@ -106,6 +108,8 @@ impl Daemon {
             .unwrap();
         let stderr = Arc::new(Mutex::new(String::new()));
         let sink = stderr.clone();
+        let heard = Arc::new(Condvar::new());
+        let tells = heard.clone();
         let pipe = child.stderr.take().unwrap();
         let ended = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let at_end = ended.clone();
@@ -114,13 +118,28 @@ impl Daemon {
                 let mut s = sink.lock().unwrap();
                 s.push_str(&line);
                 s.push('\n');
+                tells.notify_all();
             }
+            let _s = sink.lock().unwrap();
             at_end.store(true, std::sync::atomic::Ordering::SeqCst);
+            tells.notify_all();
         });
         Daemon {
             child: Reaped(child),
             stderr,
+            heard,
             ended,
+        }
+    }
+
+    /// Waits for the line that makes `said` true of all it has printed, woken by each line. One
+    /// that ends without it fails the test.
+    pub(crate) fn hears(&self, what: &str, said: impl Fn(&str) -> bool) {
+        let mut printed = self.stderr.lock().unwrap();
+        while !said(&printed) {
+            let ended = self.ended.load(std::sync::atomic::Ordering::SeqCst);
+            assert!(!ended, "the daemon ended without {what}:\n{printed}");
+            printed = self.heard.wait(printed).unwrap();
         }
     }
 
@@ -2742,7 +2761,7 @@ fn a_tick_held_up_costs_the_daemon_no_cpu() {
 // Views before setup: the host and the control endpoint start once, before the daemon's notes.
 
 /// What the daemon's control endpoint says of its views, or nothing while it does not answer.
-pub(crate) fn ask_views(h: &Home) -> Option<brain::web::Views> {
+fn ask_views(h: &Home) -> Option<brain::web::Views> {
     use brain_platform::ipc;
     let wait = Duration::from_secs(5);
     let data = h.home.path().join("data");
@@ -2751,16 +2770,13 @@ pub(crate) fn ask_views(h: &Home) -> Option<brain::web::Views> {
     brain::web::read_answer(&ipc::read_frame(&mut stream).ok()?)
 }
 
-/// Once the endpoint answers.
-fn views_of(h: &Home, d: &Daemon) -> brain::web::Views {
-    let started = Instant::now();
-    loop {
-        if let Some(views) = ask_views(h) {
-            return views;
-        }
-        assert!(started.elapsed() < LIMIT, "no answer: {}", d.stderr());
-        std::thread::sleep(Duration::from_millis(50));
-    }
+/// Once they are started: a daemon says that it waits for setup, or its first pass, only after.
+pub(crate) fn views_of(h: &Home, d: &Daemon) -> brain::web::Views {
+    d.hears("a line after its views", |said| {
+        said.lines()
+            .any(|l| l.starts_with("waiting for setup") || l.starts_with("pass "))
+    });
+    ask_views(h).unwrap_or_else(|| panic!("no answer: {}", d.stderr()))
 }
 
 pub(crate) fn port_of(h: &Home, d: &Daemon) -> u16 {
@@ -2774,9 +2790,6 @@ pub(crate) fn port_of(h: &Home, d: &Daemon) -> u16 {
 pub(crate) fn fetch(port: u16, path: &str) -> String {
     use std::io::{Read, Write};
     let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
-    stream
-        .set_read_timeout(Some(Duration::from_secs(5)))
-        .unwrap();
     write!(
         stream,
         "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"
@@ -2804,45 +2817,6 @@ fn the_daemon_serves_views_before_setup() {
     assert!(page.contains("brain is running on this computer"), "{page}");
     assert!(!h.home.path().join("config/config.toml").exists());
     waits_for_setup(&d);
-}
-
-/// A read that a signal ends is tried again: a daemon stopped and let go on in the middle of a
-/// head, and of a body, still answers. Linux ends a socket read that has a timeout this way.
-#[cfg(target_os = "linux")]
-#[test]
-fn a_read_a_signal_ends_is_tried_again() {
-    use std::io::Write;
-    let h = Home::new();
-    let d = Daemon::start(&h);
-    let port = port_of(&h, &d);
-    let signal = |name: &str| {
-        let sent = std::process::Command::new("sh")
-            .args(["-c", "kill -\"$0\" \"$1\"", name])
-            .arg(d.child.id().to_string())
-            .status();
-        assert!(sent.unwrap().success());
-    };
-    let whole = format!(
-        "POST /session HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: 4\r\n\r\nnone"
-    );
-    for cut in [20, whole.len() - 2] {
-        let (first, rest) = whole.split_at(cut);
-        let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
-        stream
-            .set_read_timeout(Some(Duration::from_secs(5)))
-            .unwrap();
-        stream.write_all(first.as_bytes()).unwrap();
-        // Long enough that the daemon waits for the rest.
-        std::thread::sleep(Duration::from_millis(200));
-        signal("STOP");
-        std::thread::sleep(Duration::from_millis(100));
-        signal("CONT");
-        std::thread::sleep(Duration::from_millis(100));
-        let _ = stream.write_all(rest.as_bytes());
-        let mut answer = String::new();
-        let _ = stream.read_to_string(&mut answer);
-        assert!(answer.starts_with("HTTP/1.1 401"), "{first:?}: {answer:?}");
-    }
 }
 
 #[test]
@@ -3045,20 +3019,9 @@ fn a_daemon_over_a_config_it_cannot_read_says_so_and_ends() {
     h.init();
     fs::write(h.home.path().join("config/config.toml"), "not [toml").unwrap();
     let mut d = Daemon::start(&h);
-    let started = Instant::now();
-    let ended = loop {
-        if let Some(status) = d.child.try_wait().unwrap() {
-            break status;
-        }
-        assert!(started.elapsed() < LIMIT, "still running: {}", d.stderr());
-        std::thread::sleep(Duration::from_millis(50));
-    };
+    let ended = d.child.wait().unwrap();
     assert!(!ended.success());
-    until(
-        "the reason",
-        || d.stderr().contains("config.toml"),
-        || d.stderr(),
-    );
+    d.hears("the reason", |said| said.contains("config.toml"));
     assert!(!d.stderr().contains("waiting for setup"), "{}", d.stderr());
 }
 
@@ -3172,9 +3135,6 @@ fn control(h: &Home, message: &str) -> Value {
 pub(crate) fn post_to(port: u16, path: &str, extra: &str, body: &str) -> String {
     use std::io::{Read, Write};
     let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
-    stream
-        .set_read_timeout(Some(Duration::from_secs(5)))
-        .unwrap();
     write!(
         stream,
         "POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: {}\r\n{extra}\r\n{body}",

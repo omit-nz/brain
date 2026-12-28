@@ -21,6 +21,36 @@ use std::time::{Duration, Instant};
 
 use request::{Method, Refusal};
 
+/// A client's connection and the time it is held to. A socket keeps real time; a test's stand in
+/// keeps its own, so that a client is slow in the test and the test is not.
+trait Client: Read + Write {
+    fn now(&self) -> Instant;
+    /// Gives up on a read that waits longer than `within`.
+    fn read_within(&self, within: Duration) -> io::Result<()>;
+    /// Gives up on a write that waits longer than `within`.
+    fn write_within(&self, within: Duration) -> io::Result<()>;
+    /// Says that nothing more is written.
+    fn written(&self) -> io::Result<()>;
+}
+
+impl Client for TcpStream {
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+
+    fn read_within(&self, within: Duration) -> io::Result<()> {
+        self.set_read_timeout(Some(within))
+    }
+
+    fn write_within(&self, within: Duration) -> io::Result<()> {
+        self.set_write_timeout(Some(within))
+    }
+
+    fn written(&self) -> io::Result<()> {
+        self.shutdown(Shutdown::Write)
+    }
+}
+
 /// The limits every connection is held to. Tests set them in milliseconds.
 #[derive(Clone, Debug)]
 pub struct Limits {
@@ -300,7 +330,7 @@ pub fn serve(
                 };
                 if active.load(Ordering::SeqCst) >= serving.limits.connections {
                     // Answered without waiting, so the accept loop never stalls.
-                    let _ = stream.set_write_timeout(Some(serving.limits.write_idle));
+                    let _ = stream.write_within(serving.limits.write_idle);
                     answer(&mut stream, Response::bare(503), None);
                     continue;
                 }
@@ -309,6 +339,8 @@ pub fn serve(
                 let shared = Arc::clone(&serving);
                 // A thread the system refuses drops the stream and the slot with the closure.
                 let _ = thread::Builder::new().spawn(move || {
+                    // Given back before `stream` closes, so a client that sees the end of its
+                    // connection finds the slot free.
                     let _slot = slot;
                     let _ = handle(&mut stream, &shared);
                 });
@@ -322,10 +354,10 @@ pub fn serve(
     })
 }
 
-fn handle(stream: &mut TcpStream, shared: &Shared) -> io::Result<()> {
-    stream.set_write_timeout(Some(shared.limits.write_idle))?;
+fn handle(stream: &mut impl Client, shared: &Shared) -> io::Result<()> {
+    stream.write_within(shared.limits.write_idle)?;
     let drain = Some(shared.limits.drain);
-    let deadline = Instant::now() + shared.limits.header_time;
+    let deadline = stream.now() + shared.limits.header_time;
     let (head, already) = match request::read_head(stream, deadline, &shared.limits) {
         Ok(read) => read,
         Err(Refusal::Drop) => return Ok(()),
@@ -500,7 +532,7 @@ fn reason(status: u16) -> &'static str {
 /// piece the client takes, not for the whole. A client that takes none within the limit is
 /// dropped. With `drain`, what the client still sends is read and thrown away until it closes,
 /// for at most that long, so that its unread bytes do not reset the connection first.
-fn answer(stream: &mut TcpStream, response: Response, drain: Option<Duration>) {
+fn answer(stream: &mut impl Client, response: Response, drain: Option<Duration>) {
     let mut head = format!(
         "HTTP/1.1 {} {}\r\n",
         response.status,
@@ -522,15 +554,15 @@ fn answer(stream: &mut TcpStream, response: Response, drain: Option<Duration>) {
             return;
         }
     }
-    if stream.shutdown(Shutdown::Write).is_err() {
+    if stream.written().is_err() {
         return;
     }
     let Some(within) = drain else { return };
-    let until = Instant::now() + within;
+    let until = stream.now() + within;
     let mut thrown = [0u8; 16 * 1024];
     loop {
-        let left = until.saturating_duration_since(Instant::now());
-        if left.is_zero() || stream.set_read_timeout(Some(left)).is_err() {
+        let left = until.saturating_duration_since(stream.now());
+        if left.is_zero() || stream.read_within(left).is_err() {
             return;
         }
         match stream.read(&mut thrown) {
@@ -539,3 +571,6 @@ fn answer(stream: &mut TcpStream, response: Response, drain: Option<Duration>) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -1,11 +1,12 @@
-use std::io::{Cursor, Write};
+use std::io::{Cursor, Read, Write};
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::mpsc::{Sender, channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use brain_platform::ipc::{
-    CONTROL, ConnectError, INFER, MAX_FRAME_BYTES, Server, connect, read_frame, write_frame,
+    CONTROL, ConnectError, INFER, MAX_FRAME_BYTES, Server, Stream, connect, read_frame, write_frame,
 };
 
 const CONNECT: Duration = Duration::from_millis(20);
@@ -298,8 +299,7 @@ fn a_server_without_its_socket_leaves_the_shared_folder() {
 }
 
 /// A server that takes a client and says nothing: the client's read gives up at its deadline
-/// instead of waiting for ever. The read runs on a thread so a missing deadline fails the test
-/// rather than hanging it.
+/// instead of waiting for ever.
 #[test]
 fn a_pipe_read_gives_up_at_its_deadline() {
     let dir = tempfile::tempdir().unwrap();
@@ -311,16 +311,9 @@ fn a_pipe_read_gives_up_at_its_deadline() {
     });
     let deadline = Duration::from_millis(200);
     let mut stream = connect(dir.path(), CONTROL, Duration::from_secs(2), deadline).unwrap();
-    let (said, heard) = std::sync::mpsc::channel();
-    thread::spawn(move || {
-        let started = Instant::now();
-        let read = read_frame(&mut stream);
-        let _ = said.send((read.map(|_| ()), started.elapsed()));
-    });
-    let (read, took) = heard
-        .recv_timeout(Duration::from_secs(10))
-        .expect("the read had no deadline");
-    let err = read.unwrap_err();
+    let started = Instant::now();
+    let err = read_frame(&mut stream).unwrap_err();
+    let took = started.elapsed();
     assert!(
         matches!(
             err.kind(),
@@ -346,21 +339,36 @@ fn an_endpoint_name_is_lowercase_letters_alone() {
     }
 }
 
+/// A client's stream that says when it is about to read.
+struct Telling<'a>(&'a mut Stream, Sender<()>);
+
+impl Read for Telling<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let _ = self.1.send(());
+        self.0.read(buf)
+    }
+}
+
 /// The control endpoint keeps a read deadline, which on Windows is its own read path. An answer
-/// that comes late and larger than one pipe buffer arrives whole, and a peer that closes after
-/// half a frame is the end of the stream, not a timeout.
+/// that comes late, each part of it only once the client asks for more, and larger than one pipe
+/// buffer arrives whole, and a peer that closes after half a frame is the end of the stream, not a
+/// timeout.
 #[test]
 fn a_control_answer_comes_whole_and_a_closed_peer_is_an_end() {
     let dir = tempfile::tempdir().unwrap();
     let server = Arc::new(Server::bind(dir.path(), CONTROL).unwrap());
     let answer: Vec<u8> = (0..200 * 1024).map(|i| (i % 251) as u8).collect();
-    let sent = answer.clone();
+    let mut sent = (answer.len() as u32).to_le_bytes().to_vec();
+    sent.extend_from_slice(&answer);
+    let (reads, reading) = channel();
     let accepting = Arc::clone(&server);
     let serving = thread::spawn(move || {
         let mut whole = accepting.accept().unwrap();
         read_frame(&mut whole).unwrap();
-        thread::sleep(Duration::from_millis(50));
-        write_frame(&mut whole, &sent).unwrap();
+        for part in sent.chunks(16 * 1024) {
+            reading.recv().unwrap();
+            whole.write_all(part).unwrap();
+        }
         let mut half = accepting.accept().unwrap();
         read_frame(&mut half).unwrap();
         half.write_all(&100u32.to_le_bytes()).unwrap();
@@ -368,7 +376,7 @@ fn a_control_answer_comes_whole_and_a_closed_peer_is_an_end() {
     });
     let mut stream = connect(dir.path(), CONTROL, Duration::from_secs(2), IO).unwrap();
     write_frame(&mut stream, b"ask").unwrap();
-    assert!(read_frame(&mut stream).unwrap() == answer);
+    assert!(read_frame(&mut Telling(&mut stream, reads)).unwrap() == answer);
     let mut cut = connect(dir.path(), CONTROL, Duration::from_secs(2), IO).unwrap();
     write_frame(&mut cut, b"ask").unwrap();
     serving.join().unwrap();
@@ -383,21 +391,24 @@ fn a_control_answer_comes_whole_and_a_closed_peer_is_an_end() {
 fn the_infer_pipe_still_waits_past_its_timeout() {
     let dir = tempfile::tempdir().unwrap();
     let server = Server::bind(dir.path(), INFER).unwrap();
+    let (reads, reading) = channel();
     let serving = thread::spawn(move || {
         let mut stream = server.accept().unwrap();
         read_frame(&mut stream).unwrap();
-        thread::sleep(Duration::from_millis(300));
+        // Only once the client reads, whose timeout is then past.
+        reading.recv().unwrap();
         write_frame(&mut stream, b"late").unwrap();
     });
     let mut stream = connect(
         dir.path(),
         INFER,
         Duration::from_secs(2),
-        Duration::from_millis(50),
+        Duration::from_nanos(1),
     )
     .unwrap();
     write_frame(&mut stream, b"ask").unwrap();
-    assert_eq!(read_frame(&mut stream).unwrap(), b"late");
+    let late = read_frame(&mut Telling(&mut stream, reads)).unwrap();
+    assert_eq!(late, b"late");
     serving.join().unwrap();
 }
 
@@ -488,24 +499,6 @@ fn a_server_that_closes_at_once_is_still_reached() {
         }
     }
     assert!(reached > 0, "no client reached the server");
-}
-
-/// A client that waits for a free pipe when the server goes is told there is none, as one that
-/// comes after is.
-#[cfg(windows)]
-#[test]
-fn a_client_waiting_when_the_server_goes_finds_none() {
-    let dir = tempfile::tempdir().unwrap();
-    let server = Server::bind(dir.path(), CONTROL).unwrap();
-    let taken = connect(dir.path(), CONTROL, IO, IO).unwrap();
-    let data = dir.path().to_path_buf();
-    let waiting = thread::spawn(move || connect(&data, CONTROL, IO, IO).err().unwrap());
-    // Long enough that the client waits for the one pipe, which is taken.
-    thread::sleep(Duration::from_millis(500));
-    drop(taken);
-    drop(server);
-    let err = waiting.join().unwrap();
-    assert!(matches!(err, ConnectError::NotFound), "{err:?}");
 }
 
 /// On Windows a client that connects and leaves before the server takes it leaves a pipe with no

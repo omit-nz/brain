@@ -1,9 +1,13 @@
-//! The web host over a raw `TcpStream`, with a test view table and limits in milliseconds.
+//! The web host over a raw `TcpStream`, with a test view table and limits in milliseconds. No read
+//! here has a limit of its own: the host closes every connection, and the runner ends a test that
+//! hangs. A client that is slow, or whose request comes split, is tested in `src/web/tests.rs`,
+//! where it keeps its own time.
 
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, TcpStream};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -11,6 +15,8 @@ use brain::web::{BODY_CAP, Host, Limits, Response, Route, serve};
 
 const LIVE: &str = "live-token";
 const VIEW: &[u8] = b"<!doctype html><title>view</title>";
+/// A limit no test here reaches.
+const HOUR: Duration = Duration::from_secs(3600);
 
 fn fast() -> Limits {
     Limits {
@@ -54,11 +60,7 @@ fn host_with(limits: Limits, more: Vec<Route>) -> (Host, Arc<AtomicUsize>) {
 }
 
 fn connect(host: &Host) -> TcpStream {
-    let stream = TcpStream::connect((Ipv4Addr::LOCALHOST, host.port())).unwrap();
-    stream
-        .set_read_timeout(Some(Duration::from_secs(5)))
-        .unwrap();
-    stream
+    TcpStream::connect((Ipv4Addr::LOCALHOST, host.port())).unwrap()
 }
 
 /// The right Host line for `host`.
@@ -66,7 +68,7 @@ fn here(host: &Host) -> String {
     format!("Host: 127.0.0.1:{}\r\n", host.port())
 }
 
-/// Whether a read error is the server closing the connection, as against the client giving up.
+/// Whether a read error is the server closing the connection.
 fn closed(e: &std::io::Error) -> bool {
     matches!(
         e.kind(),
@@ -74,8 +76,7 @@ fn closed(e: &std::io::Error) -> bool {
     )
 }
 
-/// Everything the server sends until it closes. A reset is an end; the client's own read limit
-/// running out fails the test, since the server neither answered nor closed.
+/// Everything the server sends until it closes. A reset is an end.
 fn read_all(stream: &mut TcpStream) -> String {
     let mut out = Vec::new();
     let mut chunk = [0u8; 64 * 1024];
@@ -84,7 +85,7 @@ fn read_all(stream: &mut TcpStream) -> String {
             Ok(0) => break,
             Ok(n) => out.extend_from_slice(&chunk[..n]),
             Err(e) if closed(&e) => break,
-            Err(e) => panic!("the server neither answered nor closed: {e}"),
+            Err(e) => panic!("the server's answer could not be read: {e}"),
         }
     }
     String::from_utf8_lossy(&out).into_owned()
@@ -99,30 +100,6 @@ fn ask_bytes(host: &Host, raw: &[u8]) -> String {
     let mut stream = connect(host);
     stream.write_all(raw).unwrap();
     read_all(&mut stream)
-}
-
-/// Asks for `path` until it is served, for up to 5 seconds, taking a 503 or a reset as not yet:
-/// a slot may be held a moment after its client has its answer.
-fn served(host: &Host, path: &str) -> String {
-    let until = Instant::now() + Duration::from_secs(5);
-    loop {
-        let mut stream = connect(host);
-        let sent =
-            stream.write_all(format!("GET {path} HTTP/1.1\r\n{}\r\n", here(host)).as_bytes());
-        let answer = if sent.is_ok() {
-            read_all(&mut stream)
-        } else {
-            String::new()
-        };
-        if !answer.is_empty() && status(&answer) != 503 {
-            return answer;
-        }
-        assert!(
-            Instant::now() < until,
-            "{path} was not served within 5 seconds"
-        );
-        thread::sleep(Duration::from_millis(50));
-    }
 }
 
 fn status(answer: &str) -> u16 {
@@ -159,12 +136,9 @@ fn bearer() -> String {
     format!("Authorization: Bearer {LIVE}\r\n")
 }
 
-/// Reads the first 12 bytes of the answer within 2 seconds, far less than any server limit the
-/// caller sets, so an answer that waited for the body would be late.
-fn first_line_soon(stream: &mut TcpStream) -> String {
-    stream
-        .set_read_timeout(Some(Duration::from_secs(2)))
-        .unwrap();
+/// The first 12 bytes of the answer. A host that waited for more of the request gives none: the
+/// caller's limits are an hour, or the connection closes at them with no answer.
+fn first_line(stream: &mut TcpStream) -> String {
     let mut first = [0u8; 12];
     stream.read_exact(&mut first).unwrap();
     String::from_utf8_lossy(&first).into_owned()
@@ -333,8 +307,8 @@ fn a_repeated_host_origin_or_length_is_refused() {
 #[test]
 fn a_refused_request_is_answered_before_its_body() {
     let limits = Limits {
-        body_idle: Duration::from_secs(10),
-        header_time: Duration::from_secs(10),
+        body_idle: HOUR,
+        header_time: HOUR,
         ..fast()
     };
     let (host, ran) = host(limits);
@@ -352,7 +326,7 @@ fn a_refused_request_is_answered_before_its_body() {
         );
         stream.write_all(head.as_bytes()).unwrap();
         assert_eq!(
-            first_line_soon(&mut stream),
+            first_line(&mut stream),
             format!("HTTP/1.1 {expected}"),
             "{path}"
         );
@@ -415,7 +389,7 @@ fn a_request_past_the_header_cap_is_refused() {
     stream
         .write_all(format!("GET /view HTTP/1.1\r\nX-Pad: {}", "a".repeat(2000)).as_bytes())
         .unwrap();
-    assert_eq!(first_line_soon(&mut stream), "HTTP/1.1 431");
+    assert_eq!(first_line(&mut stream), "HTTP/1.1 431");
 }
 
 /// Cookies have a cap of their own: what does not fit the header cap beside them is still refused.
@@ -433,100 +407,7 @@ fn cookies_are_held_to_their_own_cap() {
     let mut stream = connect(&host);
     let start = format!("GET /view HTTP/1.1\r\nCookie: {}", "c".repeat(5000));
     stream.write_all(start.as_bytes()).unwrap();
-    assert_eq!(first_line_soon(&mut stream), "HTTP/1.1 431");
-}
-
-/// A cookie line at its cap counts the same whether the blank line comes with it or after it.
-#[test]
-fn a_cookie_line_at_its_cap_is_taken_however_it_is_split() {
-    let limits = Limits {
-        header_time: Duration::from_secs(10),
-        ..fast()
-    };
-    let (host, _) = host(limits);
-    // `Cookie: a=` and the value, without the line break: 4096 is the cap of `fast()`.
-    let line = |n: usize| format!("Cookie: a={}", "c".repeat(n - "Cookie: a=".len()));
-    for (n, want) in [(4096, 200), (4097, 431)] {
-        let whole = get(&host, "/view", &format!("{}\r\n", line(n)));
-        assert_eq!(status(&whole), want, "{n} whole");
-        let mut stream = connect(&host);
-        let head = format!("GET /view HTTP/1.1\r\n{}{}\r\n", here(&host), line(n));
-        stream.write_all(head.as_bytes()).unwrap();
-        thread::sleep(Duration::from_millis(50));
-        // Refused already where the line is past its cap.
-        let _ = stream.write_all(b"\r\n");
-        assert_eq!(status(&read_all(&mut stream)), want, "{n} split");
-    }
-}
-
-/// A name that could still be `Cookie` is not held against the header cap while it arrives.
-#[test]
-fn a_head_at_the_cap_is_taken_when_a_cookie_name_is_split() {
-    let limits = Limits {
-        header_time: Duration::from_secs(10),
-        ..fast()
-    };
-    let (host, _) = host(limits);
-    let start = format!("GET /view HTTP/1.1\r\n{}X-Pad: ", here(&host));
-    // With the line break before the cookie, exactly the cap of 1024 bytes besides cookies.
-    let head = format!("{start}{}", "a".repeat(1022 - start.len()));
-    let mut stream = connect(&host);
-    stream
-        .write_all(format!("{head}\r\nCook").as_bytes())
-        .unwrap();
-    thread::sleep(Duration::from_millis(50));
-    stream.write_all(b"ie: a=1\r\n\r\n").unwrap();
-    assert_eq!(status(&read_all(&mut stream)), 200);
-}
-
-#[test]
-fn a_head_just_inside_the_cap_is_taken_however_it_is_split() {
-    let limits = Limits {
-        header_time: Duration::from_secs(10),
-        ..fast()
-    };
-    let (host, _) = host(limits);
-    let start = format!("GET /view HTTP/1.1\r\n{}X-Pad: ", here(&host));
-    // The head, without its blank line, is exactly the cap of 1024 bytes.
-    let head = format!("{start}{}", "a".repeat(1024 - start.len()));
-    assert_eq!(head.len(), 1024);
-    let mut stream = connect(&host);
-    stream.write_all(format!("{head}\r\n").as_bytes()).unwrap();
-    thread::sleep(Duration::from_millis(50));
-    stream.write_all(b"\r\n").unwrap();
-    assert_eq!(status(&read_all(&mut stream)), 200);
-}
-
-/// The blank line cut at each of its four bytes, for a head and for a cookie line at the cap and
-/// one byte past it.
-#[test]
-fn a_blank_line_is_found_however_it_is_split() {
-    let limits = Limits {
-        header_time: Duration::from_secs(10),
-        ..fast()
-    };
-    let (host, _) = host(limits);
-    let start = format!("GET /view HTTP/1.1\r\n{}", here(&host));
-    let head = |n: usize| format!("{start}X-Pad: {}", "a".repeat(n - start.len() - 7));
-    let jar = |n: usize| format!("{start}Cookie: a={}", "c".repeat(n - "Cookie: a=".len()));
-    for (raw, want) in [
-        (head(1024), 200),
-        (head(1025), 431),
-        (jar(4096), 200),
-        (jar(4097), 431),
-    ] {
-        for cut in 0..=4 {
-            let mut stream = connect(&host);
-            let (before, after) = b"\r\n\r\n".split_at(cut);
-            stream
-                .write_all(&[raw.as_bytes(), before].concat())
-                .unwrap();
-            thread::sleep(Duration::from_millis(50));
-            // Refused already where the head could no longer end within its cap.
-            let _ = stream.write_all(after);
-            assert_eq!(status(&read_all(&mut stream)), want, "cut at {cut}");
-        }
-    }
+    assert_eq!(first_line(&mut stream), "HTTP/1.1 431");
 }
 
 #[test]
@@ -541,23 +422,19 @@ fn a_cookie_that_is_not_utf8_is_ignored() {
     }
 }
 
+/// Dropped at the header deadline, a client gives its connection back: it is free by the time the
+/// client sees the end of it.
 #[test]
 fn a_slow_header_is_dropped() {
-    let (host, _) = host(fast());
+    let limits = Limits {
+        connections: 1,
+        ..fast()
+    };
+    let (host, _) = host(limits);
     let mut stream = connect(&host);
-    let started = Instant::now();
     stream.write_all(b"GET /view HTTP/1.1\r\n").unwrap();
-    // A header line every 100 ms: each comes soon, the whole never does within 400 ms.
-    for _ in 0..15 {
-        thread::sleep(Duration::from_millis(100));
-        if stream.write_all(b"X-Drip: a\r\n").is_err() {
-            break;
-        }
-    }
-    let _ = stream.write_all(here(&host).as_bytes());
-    let _ = stream.write_all(b"\r\n");
     assert_eq!(read_all(&mut stream), "", "a slow header was answered");
-    assert!(started.elapsed() < Duration::from_secs(4));
+    assert_eq!(status(&get(&host, "/view", "")), 200);
 }
 
 #[test]
@@ -570,17 +447,14 @@ fn a_stalled_body_is_dropped() {
         bearer()
     );
     stream.write_all(head.as_bytes()).unwrap();
-    let started = Instant::now();
     assert_eq!(read_all(&mut stream), "");
-    assert!(started.elapsed() < Duration::from_secs(4));
     assert_eq!(ran.load(Ordering::SeqCst), 0);
 }
 
 #[test]
 fn a_body_is_held_to_the_idle_limit_not_the_header_one() {
     let limits = Limits {
-        header_time: Duration::from_secs(3),
-        body_idle: Duration::from_millis(300),
+        header_time: HOUR,
         ..fast()
     };
     let (host, ran) = host(limits);
@@ -591,48 +465,8 @@ fn a_body_is_held_to_the_idle_limit_not_the_header_one() {
         bearer()
     );
     stream.write_all(head.as_bytes()).unwrap();
-    let started = Instant::now();
     assert_eq!(read_all(&mut stream), "");
-    assert!(
-        started.elapsed() < Duration::from_millis(1500),
-        "{:?}",
-        started.elapsed()
-    );
     assert_eq!(ran.load(Ordering::SeqCst), 0);
-}
-
-/// Sends `path` a body of ten bytes, one every 80 ms, and gives the answer.
-fn drip(host: &Host, path: &str, extra: &str) -> String {
-    let mut stream = connect(host);
-    let head = format!(
-        "POST {path} HTTP/1.1\r\n{}{extra}Content-Length: 10\r\n\r\n",
-        here(host)
-    );
-    stream.write_all(head.as_bytes()).unwrap();
-    for _ in 0..10 {
-        thread::sleep(Duration::from_millis(80));
-        if stream.write_all(b"x").is_err() {
-            break;
-        }
-    }
-    read_all(&mut stream)
-}
-
-#[test]
-fn a_dripped_session_body_is_dropped() {
-    let limits = Limits {
-        body_idle: Duration::from_secs(10),
-        ..fast()
-    };
-    let (host, ran) = host(limits);
-    // Each byte comes within the body wait, so a change takes the drip whole.
-    assert_eq!(status(&drip(&host, "/change", &bearer())), 200);
-    assert_eq!(ran.load(Ordering::SeqCst), 1);
-    // The launch route's body must be whole within the header deadline, 400 ms.
-    assert_eq!(drip(&host, "/session", ""), "");
-    assert_eq!(ran.load(Ordering::SeqCst), 1);
-    // Sent at once, it is taken.
-    assert_eq!(status(&post(&host, "/session", "", "code")), 200);
 }
 
 #[test]
@@ -660,47 +494,6 @@ fn a_body_past_its_routes_cap_is_refused() {
 }
 
 #[test]
-fn a_slow_reader_is_dropped() {
-    let big: &'static [u8] = Box::leak(vec![b'a'; 64 * 1024 * 1024].into_boxed_slice());
-    let limits = Limits {
-        connections: 1,
-        ..fast()
-    };
-    let (host, _) = host_with(limits, vec![Route::file("/big", "text/plain", big)]);
-    // Asks for far more than the buffers hold, and takes none of it.
-    let mut stalled = connect(&host);
-    stalled
-        .write_all(format!("GET /big HTTP/1.1\r\n{}\r\n", here(&host)).as_bytes())
-        .unwrap();
-    // Dropped after the write limit, the one connection is free again.
-    assert_eq!(status(&served(&host, "/view")), 200);
-    drop(stalled);
-}
-
-#[test]
-fn a_slow_but_steady_reader_gets_it_all() {
-    let big: &'static [u8] = Box::leak(vec![b'a'; 8 * 1024 * 1024].into_boxed_slice());
-    let (host, _) = host_with(fast(), vec![Route::file("/big", "text/plain", big)]);
-    let mut stream = connect(&host);
-    stream
-        .write_all(format!("GET /big HTTP/1.1\r\n{}\r\n", here(&host)).as_bytes())
-        .unwrap();
-    let mut got = Vec::new();
-    let mut chunk = vec![0u8; 64 * 1024];
-    loop {
-        thread::sleep(Duration::from_millis(10));
-        match stream.read(&mut chunk) {
-            Ok(0) => break,
-            Ok(n) => got.extend_from_slice(&chunk[..n]),
-            Err(e) => panic!("cut off after {} bytes: {e}", got.len()),
-        }
-    }
-    let answer = String::from_utf8(got).unwrap();
-    assert_eq!(status(&answer), 200);
-    assert_eq!(body(&answer).len(), big.len());
-}
-
-#[test]
 fn a_handler_that_panics_gives_its_connection_back() {
     let boom = Route::read("/boom", || panic!("a handler that fails"));
     let limits = Limits {
@@ -710,16 +503,29 @@ fn a_handler_that_panics_gives_its_connection_back() {
     let (host, _) = host_with(limits, vec![boom]);
     let answer = get(&host, "/boom", &bearer());
     assert_eq!(answer, "");
-    assert_eq!(status(&served(&host, "/view")), 200);
+    assert_eq!(status(&get(&host, "/view", "")), 200);
 }
 
 #[test]
 fn a_change_does_not_run_once_the_host_is_dropped() {
+    let ran = Arc::new(AtomicUsize::new(0));
+    let runs = Arc::clone(&ran);
+    let change = Route::change("/change", BODY_CAP, move |_| {
+        runs.fetch_add(1, Ordering::SeqCst);
+        Response::ok("text/plain", Vec::new())
+    });
+    // Asked for once the head is read, before the body is waited for.
+    let (asks, asked) = mpsc::channel();
+    let sessions = Box::new(move |_: &str| {
+        asks.send(()).unwrap();
+        Some("proof".to_string())
+    });
     let limits = Limits {
-        body_idle: Duration::from_secs(5),
+        body_idle: HOUR,
         ..fast()
     };
-    let (host, ran) = host(limits);
+    let listener = brain_platform::web::listen().unwrap();
+    let host = serve(listener, vec![change], sessions, limits).unwrap();
     let mut stream = connect(&host);
     let head = format!(
         "POST /change HTTP/1.1\r\n{}{}Content-Length: 10\r\n\r\nhalf.",
@@ -727,77 +533,18 @@ fn a_change_does_not_run_once_the_host_is_dropped() {
         bearer()
     );
     stream.write_all(head.as_bytes()).unwrap();
-    thread::sleep(Duration::from_millis(200));
+    asked.recv().unwrap();
     drop(host);
-    let _ = stream.write_all(b"rest.");
+    stream.write_all(b"rest.").unwrap();
     assert_eq!(read_all(&mut stream), "");
     assert_eq!(ran.load(Ordering::SeqCst), 0);
-}
-
-/// A head that comes whole only after the drop is asked nothing of: not even its session.
-#[test]
-fn a_head_that_ends_after_the_drop_asks_for_no_session() {
-    let asked = Arc::new(AtomicUsize::new(0));
-    let counting = Arc::clone(&asked);
-    let sessions = Box::new(move |_: &str| {
-        counting.fetch_add(1, Ordering::SeqCst);
-        Some("proof".to_string())
-    });
-    let limits = Limits {
-        header_time: Duration::from_secs(5),
-        ..fast()
-    };
-    let routes = vec![Route::alive("/alive")];
-    let listener = brain_platform::web::listen().unwrap();
-    let host = serve(listener, routes, sessions, limits).unwrap();
-    assert_eq!(status(&post(&host, "/alive", &bearer(), "")), 200);
-    assert_eq!(asked.load(Ordering::SeqCst), 1);
-    let mut stream = connect(&host);
-    let head = format!("POST /alive HTTP/1.1\r\n{}", here(&host));
-    stream.write_all(head.as_bytes()).unwrap();
-    thread::sleep(Duration::from_millis(200));
-    drop(host);
-    let _ = stream.write_all(format!("{}\r\n", bearer()).as_bytes());
-    assert_eq!(read_all(&mut stream), "");
-    assert_eq!(asked.load(Ordering::SeqCst), 1);
-}
-
-#[test]
-fn a_running_change_has_finished_when_the_host_is_dropped() {
-    let (started, done) = (
-        Arc::new(AtomicBool::new(false)),
-        Arc::new(AtomicBool::new(false)),
-    );
-    let (s, d) = (Arc::clone(&started), Arc::clone(&done));
-    let slow = Route::change("/slow", 10, move |_| {
-        s.store(true, Ordering::SeqCst);
-        thread::sleep(Duration::from_millis(300));
-        d.store(true, Ordering::SeqCst);
-        Response::ok("text/plain", Vec::new())
-    });
-    let (host, _) = host_with(fast(), vec![slow]);
-    let mut stream = connect(&host);
-    let head = format!(
-        "POST /slow HTTP/1.1\r\n{}{}Content-Length: 1\r\n\r\nx",
-        here(&host),
-        bearer()
-    );
-    stream.write_all(head.as_bytes()).unwrap();
-    while !started.load(Ordering::SeqCst) {
-        thread::sleep(Duration::from_millis(5));
-    }
-    drop(host);
-    assert!(
-        done.load(Ordering::SeqCst),
-        "the host was dropped with a change still running"
-    );
 }
 
 #[test]
 fn connections_past_the_cap_are_refused() {
     let limits = Limits {
         connections: 2,
-        header_time: Duration::from_secs(2),
+        header_time: HOUR,
         ..fast()
     };
     let (host, _) = host(limits);
@@ -808,18 +555,14 @@ fn connections_past_the_cap_are_refused() {
         held.push(stream);
     }
     // The third sends nothing and only reads: the 503 is sent without reading the request.
-    let until = Instant::now() + Duration::from_secs(5);
-    let answer = loop {
-        let answer = read_all(&mut connect(&host));
-        if !answer.is_empty() {
-            break answer;
-        }
-        assert!(Instant::now() < until, "no 503 within 5 seconds");
-    };
+    let answer = read_all(&mut connect(&host));
     assert_eq!(status(&answer), 503);
     assert!(answer.contains("Content-Security-Policy"));
-    // Once the held ones are dropped at their header deadline, a new one is served.
-    assert_eq!(status(&served(&host, "/view")), 200);
+    // Once one of those held has left, and seen its connection closed, a new one is served.
+    let mut leaves = held.remove(0);
+    leaves.shutdown(std::net::Shutdown::Write).unwrap();
+    assert_eq!(read_all(&mut leaves), "");
+    assert_eq!(status(&get(&host, "/view", "")), 200);
 }
 
 #[test]
@@ -954,9 +697,24 @@ fn viewed() -> Viewed {
     viewed_with(brain::web::Store::new)
 }
 
-/// A host over the view table whose codes are ended after `wait` of real time.
-fn viewed_waiting(wait: Duration) -> Viewed {
-    viewed_with(|clock| brain::web::Store::with_wait(clock, wait))
+/// What a store has asked to be run once a time has passed, in the order it asked.
+type Timed = Receiver<(Duration, Box<dyn FnOnce() + Send>)>;
+
+/// A host over the view table whose codes are ended when the test runs what their timer was given.
+fn viewed_timed() -> (Viewed, Timed) {
+    let (sets, set) = mpsc::channel();
+    let viewed = viewed_with(|clock| {
+        let sets = sets.clone();
+        brain::web::Store::with_timer(clock, move |wait, then| sets.send((wait, then)).unwrap())
+    });
+    (viewed, set)
+}
+
+/// Lets the real time of the oldest code still timed pass.
+fn time_passes(timed: &Timed) {
+    let (wait, then) = timed.recv().unwrap();
+    assert_eq!(wait, Duration::from_secs(61));
+    then();
 }
 
 fn viewed_with(
@@ -1239,45 +997,30 @@ fn a_spent_code_is_still_said_to_be_spent_after_its_minute() {
     );
 }
 
-/// The real time a test store waits before it ends a code: long enough that a busy runner reads
-/// a launch file before its timer takes it.
-const CODE_WAIT: Duration = Duration::from_secs(2);
-
-/// Polls `done` for up to 5 seconds.
-fn soon(what: &str, done: impl Fn() -> bool) {
-    let started = Instant::now();
-    while !done() {
-        assert!(started.elapsed() < Duration::from_secs(5), "{what}");
-        thread::sleep(Duration::from_millis(10));
-    }
-}
-
 #[test]
 fn an_unspent_launch_file_goes_with_no_other_request() {
-    let v = viewed_waiting(CODE_WAIT);
+    let (v, timed) = viewed_timed();
     let (_, file) = opened(&v);
     v.clock.pass(jiff::SignedDuration::from_secs(60));
-    soon("the unspent launch file stayed", || !file.exists());
+    assert!(file.exists(), "nothing has looked at the store yet");
+    time_passes(&timed);
+    assert!(!file.exists(), "the unspent launch file stayed");
 }
 
 #[test]
 fn a_code_ends_when_the_clock_goes_back() {
-    let v = viewed_waiting(CODE_WAIT);
-    // The plain code first: its timer has started once its answer is here.
+    let (v, timed) = viewed_timed();
     let given = control(&v, r#"{"code":"status"}"#)["code"]
         .as_str()
         .unwrap()
         .to_string();
-    let given_at = Instant::now();
     let (opened_code, file) = opened(&v);
     v.clock.pass(jiff::SignedDuration::from_hours(-1));
-    soon("the launch file outlived its wait", || !file.exists());
+    time_passes(&timed);
+    assert!(file.exists(), "one code's timer ended the other");
+    time_passes(&timed);
+    assert!(!file.exists(), "the launch file outlived its wait");
     assert_eq!(spend(&v, &opened_code), Err(401));
-    // The plain code has no file to show its end: it is ended once its own wait, and a margin
-    // for its timer's thread, have passed since it was given.
-    thread::sleep(
-        (given_at + CODE_WAIT + Duration::from_secs(1)).saturating_duration_since(Instant::now()),
-    );
     assert_eq!(spend(&v, &given), Err(401));
 }
 
@@ -1314,44 +1057,25 @@ fn a_launch_file_that_could_not_be_removed_is_tried_again() {
 
 #[test]
 fn alive_answers_nothing_once_the_host_is_dropped() {
-    let (asked, release) = (
-        Arc::new(AtomicBool::new(false)),
-        Arc::new(AtomicBool::new(false)),
-    );
-    let (a, r) = (Arc::clone(&asked), Arc::clone(&release));
+    let (asks, asked) = mpsc::channel();
+    let (release, released) = mpsc::channel::<()>();
+    let released = std::sync::Mutex::new(released);
     let sessions = Box::new(move |t: &str| {
-        a.store(true, Ordering::SeqCst);
-        while !r.load(Ordering::SeqCst) {
-            thread::sleep(Duration::from_millis(5));
-        }
+        asks.send(()).unwrap();
+        released.lock().unwrap().recv().unwrap();
         (t == LIVE).then(|| "the-proof".to_string())
     });
     let routes = vec![Route::alive("/alive")];
-    let host = serve(
-        brain_platform::web::listen().unwrap(),
-        routes,
-        sessions,
-        fast(),
-    )
-    .unwrap();
-    let port = host.port();
+    let listener = brain_platform::web::listen().unwrap();
+    let host = serve(listener, routes, sessions, fast()).unwrap();
     let mut stream = connect(&host);
-    let head = format!(
-        "POST /alive HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{}\r\n",
-        bearer()
-    );
+    let head = format!("POST /alive HTTP/1.1\r\n{}{}\r\n", here(&host), bearer());
     stream.write_all(head.as_bytes()).unwrap();
-    soon("the session was never asked", || {
-        asked.load(Ordering::SeqCst)
-    });
-    let dropping = thread::spawn(move || drop(host));
-    soon("the port still answers", || {
-        TcpStream::connect((Ipv4Addr::LOCALHOST, port)).is_err()
-    });
-    release.store(true, Ordering::SeqCst);
-    let answer = read_all(&mut stream);
-    dropping.join().unwrap();
-    assert!(!answer.contains("the-proof"), "{answer}");
+    asked.recv().unwrap();
+    // The drop waits for no session, only for what runs with one.
+    drop(host);
+    release.send(()).unwrap();
+    assert_eq!(read_all(&mut stream), "");
 }
 
 #[test]

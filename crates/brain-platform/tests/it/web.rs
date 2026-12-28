@@ -1,7 +1,6 @@
 //! The web host's listener, on the machine the tests run on.
 
-use std::net::{IpAddr, Ipv4Addr, TcpStream, UdpSocket};
-use std::time::Duration;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream, UdpSocket};
 
 use brain_platform::web::listen;
 
@@ -20,12 +19,12 @@ fn the_web_host_listens_on_loopback_alone() {
     let address = listener.local_addr().unwrap();
     assert_eq!(address.ip(), IpAddr::V4(Ipv4Addr::LOCALHOST));
     assert_ne!(address.port(), 0);
-    TcpStream::connect_timeout(&address, Duration::from_secs(2)).unwrap();
+    TcpStream::connect(address).unwrap();
     // The same port on this computer's outward address is not this listener.
     if let Some(ip) = outward_address() {
-        let outward = (ip, address.port()).into();
+        let outward = SocketAddr::from((ip, address.port()));
         assert!(
-            TcpStream::connect_timeout(&outward, Duration::from_secs(2)).is_err(),
+            TcpStream::connect(outward).is_err(),
             "the host answered on {outward}"
         );
     }

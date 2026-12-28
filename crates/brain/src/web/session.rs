@@ -82,25 +82,41 @@ impl Held {
     }
 }
 
+/// Runs what it is given once a time has passed.
+type Timer = Box<dyn Fn(Duration, Box<dyn FnOnce() + Send>) + Send + Sync>;
+
+/// The timer of real time: a thread that sleeps, one for each code.
+fn in_real_time(wait: Duration, then: Box<dyn FnOnce() + Send>) {
+    let _ = std::thread::Builder::new()
+        .name("launch code".into())
+        .spawn(move || {
+            std::thread::sleep(wait);
+            then();
+        });
+}
+
 /// The launch codes and sessions of one daemon.
 pub struct Store {
     clock: Arc<dyn Clock>,
-    /// The real time each code is ended after.
-    wait: Duration,
+    /// What ends each code once `CODE_WAIT` of real time has passed.
+    timer: Timer,
     held: Mutex<Held>,
     made: AtomicUsize,
 }
 
 impl Store {
     pub fn new(clock: Arc<dyn Clock>) -> Store {
-        Store::with_wait(clock, CODE_WAIT)
+        Store::with_timer(clock, in_real_time)
     }
 
-    /// A store whose codes are ended after `wait` of real time.
-    pub fn with_wait(clock: Arc<dyn Clock>, wait: Duration) -> Store {
+    /// A store whose codes are ended by `timer`, which is given how long to wait and what to run.
+    pub fn with_timer(
+        clock: Arc<dyn Clock>,
+        timer: impl Fn(Duration, Box<dyn FnOnce() + Send>) + Send + Sync + 'static,
+    ) -> Store {
         Store {
             clock,
-            wait,
+            timer: Box::new(timer),
             held: Mutex::new(Held::default()),
             made: AtomicUsize::new(0),
         }
@@ -137,7 +153,7 @@ impl Store {
 
     /// Holds the fresh launch code `code` and the launch file it is in, if any, which goes with it,
     /// and gives its id. The id names it to `spent` and gives nothing of it. A timer ends the code
-    /// once the store's wait has passed, if it is still unspent.
+    /// once `CODE_WAIT` has passed, if it is still unspent.
     pub(super) fn hold(self: &Arc<Self>, code: &str, file: Option<PathBuf>) -> String {
         let id = random_hex(16);
         let made = self.clock.now();
@@ -157,12 +173,7 @@ impl Store {
         drop(held);
         self.made.fetch_add(1, Ordering::SeqCst);
         let (store, ending) = (Arc::clone(self), id.clone());
-        let _ = std::thread::Builder::new()
-            .name("launch code".into())
-            .spawn(move || {
-                std::thread::sleep(store.wait);
-                store.end(&ending);
-            });
+        (self.timer)(CODE_WAIT, Box::new(move || store.end(&ending)));
         id
     }
 
@@ -241,7 +252,10 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
-    use super::same;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    use super::{in_real_time, same};
 
     #[test]
     fn secrets_are_compared_whole() {
@@ -249,5 +263,12 @@ mod tests {
         for other in ["abd", "ab", "abcd", "", "xbc"] {
             assert!(!same("abc", other), "{other}");
         }
+    }
+
+    #[test]
+    fn the_real_timer_runs_what_it_is_given() {
+        let (ran, runs) = mpsc::channel();
+        in_real_time(Duration::ZERO, Box::new(move || ran.send(()).unwrap()));
+        assert!(runs.recv().is_ok());
     }
 }

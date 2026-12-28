@@ -105,7 +105,7 @@ fn asked(
     started: &mut Option<PathBuf>,
     may_start: bool,
 ) -> anyhow::Result<Value> {
-    let answer = reached(dirs, message, started, may_start)?;
+    let answer = reached(dirs, message, started, may_start, || sleep(LOOK_EVERY))?;
     if let Some(why) = answer["off"].as_str() {
         bail!("brain's views are off: {why}");
     }
@@ -123,12 +123,13 @@ fn asked(
 /// on macOS and when `may_start`, is one still down started, through the same function as
 /// `brain start`, which refuses in a home that is not the account's own, and given `START_WAIT`.
 /// One that listens and does not take the connection in time, or closes it with no answer, is asked
-/// again as long, and never started beside.
+/// again as long, and never started beside. `pause` is what goes by between two looks.
 fn reached(
     dirs: &Dirs,
     message: &Value,
     started: &mut Option<PathBuf>,
     may_start: bool,
+    mut pause: impl FnMut(),
 ) -> anyhow::Result<Value> {
     let mut deadline = Instant::now() + wait(OLDER_WAIT);
     let mut tried = false;
@@ -166,7 +167,7 @@ fn reached(
                 }
             }
         }
-        sleep(LOOK_EVERY);
+        pause();
     }
 }
 
@@ -215,5 +216,94 @@ fn talk(mut stream: ipc::Stream, message: &Value) -> anyhow::Result<Option<Value
     match serde_json::from_slice::<Value>(&answer) {
         Ok(answer) if answer.is_object() => Ok(Some(answer)),
         _ => bail!(OLDER),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use brain_platform::fs::Lock;
+
+    use super::*;
+
+    /// A home, and `daemon.lock` in it.
+    fn home() -> (tempfile::TempDir, Dirs, PathBuf) {
+        let home = tempfile::tempdir().unwrap();
+        let dirs = Dirs::from_home(home.path());
+        brain_platform::fs::create_dir_private(&dirs.data).unwrap();
+        let lock = dirs.data.join(brain_index::files::DAEMON_LOCK);
+        (home, dirs, lock)
+    }
+
+    /// A stand in daemon on `server`, to the end of the test process.
+    fn answers(server: ipc::Server) {
+        std::thread::spawn(move || {
+            while let Ok(mut stream) = server.accept() {
+                if ipc::read_frame(&mut stream).is_ok() {
+                    let _ = ipc::write_frame(&mut stream, br#"{"unknown":"status"}"#);
+                }
+            }
+        });
+    }
+
+    /// What `brain open` is told by a daemon that `comes` between its first look and its second.
+    /// Nothing is started beside it, on macOS too.
+    fn reached_once(dirs: &Dirs, comes: impl FnOnce()) -> Value {
+        let mut comes = Some(comes);
+        let mut started = None;
+        let answer = reached(
+            dirs,
+            &json!({ "open": "status" }),
+            &mut started,
+            true,
+            || {
+                if let Some(comes) = comes.take() {
+                    comes();
+                }
+            },
+        );
+        assert!(comes.is_none(), "it was reached at the first look");
+        assert_eq!(started, None);
+        answer.unwrap()
+    }
+
+    /// On every system, a daemon between two releases, its lock free for a moment, is waited for
+    /// and never started beside.
+    #[test]
+    fn brain_open_finds_a_daemon_that_is_just_starting() {
+        let (_home, dirs, lock) = home();
+        let mut held = None;
+        let answer = reached_once(&dirs, || {
+            held = Some(Lock::acquire(&lock).unwrap());
+            answers(ipc::Server::bind(&dirs.data, ipc::CONTROL).unwrap());
+        });
+        assert_eq!(answer["unknown"], "status");
+    }
+
+    /// A daemon that holds its lock and binds its endpoint a moment later is no older release.
+    #[test]
+    fn brain_open_waits_for_a_new_daemons_endpoint() {
+        let (_home, dirs, lock) = home();
+        let _held = Lock::acquire(&lock).unwrap();
+        let answer = reached_once(&dirs, || {
+            answers(ipc::Server::bind(&dirs.data, ipc::CONTROL).unwrap());
+        });
+        assert_eq!(answer["unknown"], "status");
+    }
+
+    /// A daemon whose queue is full for a moment is asked again. A client that left stays in the
+    /// queue on Linux, so filling it holds no file open.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn brain_open_waits_for_a_full_queue() {
+        let (_home, dirs, lock) = home();
+        let _held = Lock::acquire(&lock).unwrap();
+        let server = ipc::Server::bind(&dirs.data, ipc::CONTROL).unwrap();
+        let refused = (0..1_000_000).find_map(|_| connect(&dirs, LOOK_EVERY).err());
+        assert!(
+            matches!(refused, Some(ConnectError::Timeout)),
+            "{refused:?}"
+        );
+        let answer = reached_once(&dirs, || answers(server));
+        assert_eq!(answer["unknown"], "status");
     }
 }

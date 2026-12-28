@@ -1,9 +1,10 @@
 //! Reading one request's line and headers, and nothing a request does not need: `GET` and `POST`
 //! on a fixed path, a body only by `Content-Length`, one request a connection.
 
-use std::io::{ErrorKind, Read};
-use std::net::TcpStream;
-use std::time::Instant;
+use std::io::ErrorKind;
+use std::time::{Duration, Instant};
+
+use super::Client;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Method {
@@ -50,7 +51,7 @@ pub enum Refusal {
 /// `header_bytes` of it besides its `Cookie` lines, and at most `cookie_bytes` of those. Gives
 /// the head and whatever bytes of the body came with it.
 pub fn read_head(
-    stream: &mut TcpStream,
+    stream: &mut impl Client,
     deadline: Instant,
     limits: &super::Limits,
 ) -> Result<(Head, Vec<u8>), Refusal> {
@@ -69,8 +70,8 @@ pub fn read_head(
         if rest >= cap + 4 || cookies > cookie_cap {
             return Err(Refusal::Status(431));
         }
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() || stream.set_read_timeout(Some(left)).is_err() {
+        let left = deadline.saturating_duration_since(stream.now());
+        if left.is_zero() || stream.read_within(left).is_err() {
             return Err(Refusal::Drop);
         }
         match stream.read(&mut chunk) {
@@ -202,20 +203,20 @@ fn parse(text: &str) -> Option<Head> {
 /// Reads the rest of a body of `length` bytes after `already`, never `idle` without a byte and,
 /// when `until` is given, all of it before then. `None` when the client stalls or leaves.
 pub fn read_body(
-    stream: &mut TcpStream,
+    stream: &mut impl Client,
     mut already: Vec<u8>,
     length: u64,
     until: Option<Instant>,
-    idle: std::time::Duration,
+    idle: Duration,
 ) -> Option<Vec<u8>> {
     let length = usize::try_from(length).ok()?;
     already.truncate(length);
     let mut chunk = [0u8; 16 * 1024];
-    let mut stalled = Instant::now() + idle;
+    let mut stalled = stream.now() + idle;
     while already.len() < length {
         let ends = until.map_or(stalled, |until| until.min(stalled));
-        let wait = ends.saturating_duration_since(Instant::now());
-        if wait.is_zero() || stream.set_read_timeout(Some(wait)).is_err() {
+        let wait = ends.saturating_duration_since(stream.now());
+        if wait.is_zero() || stream.read_within(wait).is_err() {
             return None;
         }
         let want = chunk.len().min(length - already.len());
@@ -224,7 +225,7 @@ pub fn read_body(
             Ok(0) | Err(_) => return None,
             Ok(n) => {
                 already.extend_from_slice(&chunk[..n]);
-                stalled = Instant::now() + idle;
+                stalled = stream.now() + idle;
             }
         }
     }

@@ -685,16 +685,18 @@ mod sys {
         io_timeout: Duration,
     ) -> Result<Stream, ConnectError> {
         let me = files::current_user_sid().map_err(ConnectError::Io)?;
-        connect_as(data_dir, endpoint, connect_timeout, io_timeout, &me)
+        connect_as(data_dir, endpoint, connect_timeout, io_timeout, &me, || {})
     }
 
-    /// `connect`, for a client whose user has the SID `me`.
+    /// `connect`, for a client whose user has the SID `me`. `waits` is called each time every pipe
+    /// is taken, before one is waited for.
     pub(super) fn connect_as(
         data_dir: &Path,
         endpoint: &str,
         connect_timeout: Duration,
         io_timeout: Duration,
         me: &str,
+        waits: impl Fn(),
     ) -> Result<Stream, ConnectError> {
         check_name(endpoint).map_err(ConnectError::Io)?;
         let file = pipe_file(endpoint);
@@ -748,6 +750,7 @@ mod sys {
                     if left.is_zero() {
                         return Err(ConnectError::Timeout);
                     }
+                    waits();
                     // SAFETY: `name` is NUL-terminated.
                     let free =
                         unsafe { WaitNamedPipeW(name.as_ptr(), left.as_millis().max(1) as u32) };
@@ -830,6 +833,7 @@ mod tests {
             Duration::from_secs(2),
             Duration::from_secs(2),
             "S-1-5-21-1-2-3-1002",
+            || {},
         );
         match refused {
             Err(ConnectError::Io(e)) => {
@@ -839,5 +843,33 @@ mod tests {
             Err(e) => panic!("refused for another reason: {e:?}"),
             Ok(_) => panic!("a pipe of this user was taken by another"),
         }
+    }
+
+    /// A client that waits for a free pipe when the server goes is told there is none, as one that
+    /// comes after is. The server goes only once the client has found the one pipe taken.
+    #[cfg(windows)]
+    #[test]
+    fn a_client_waiting_when_the_server_goes_finds_none() {
+        use std::time::Duration;
+
+        use super::{CONTROL, ConnectError, Server, connect};
+
+        let hour = Duration::from_secs(3600);
+        let dir = tempfile::tempdir().unwrap();
+        let server = Server::bind(dir.path(), CONTROL).unwrap();
+        let taken = connect(dir.path(), CONTROL, hour, hour).unwrap();
+        let data = dir.path().to_path_buf();
+        let (waits, waiting) = std::sync::mpsc::channel();
+        let client = std::thread::spawn(move || {
+            let me = crate::fs::current_user_sid().unwrap();
+            let waits = || waits.send(()).unwrap();
+            let connected = super::sys::connect_as(&data, CONTROL, hour, hour, &me, waits);
+            connected.err().unwrap()
+        });
+        waiting.recv().unwrap();
+        drop(taken);
+        drop(server);
+        let err = client.join().unwrap();
+        assert!(matches!(err, ConnectError::NotFound), "{err:?}");
     }
 }

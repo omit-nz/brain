@@ -19,7 +19,6 @@ mod stand_in {
     use std::ffi::OsStr;
     use std::path::Path;
     use std::process::Command;
-    use std::time::{Duration, Instant};
 
     use super::script;
 
@@ -38,14 +37,13 @@ mod stand_in {
     }
 
     /// Runs `open` in a copy of this test binary with `browser` as its `BRAIN_BROWSER`, capturing its
-    /// output as an agent's shell would. Gives what `open` said and how long the copy's streams
-    /// stayed open.
-    fn open_in_a_child(browser: &Path, file: &Path) -> (String, Duration) {
+    /// output as an agent's shell would: this returns once every holder of its streams has closed
+    /// them. Gives what `open` said.
+    fn open_in_a_child(browser: &Path, file: &Path) -> String {
         open_with(&[("BRAIN_BROWSER", browser.as_os_str())], file)
     }
 
-    fn open_with(env: &[(&str, &OsStr)], file: &Path) -> (String, Duration) {
-        let started = Instant::now();
+    fn open_with(env: &[(&str, &OsStr)], file: &Path) -> String {
         let out = Command::new(std::env::current_exe().unwrap())
             .args([
                 "browser::stand_in::open_as_a_child",
@@ -57,22 +55,26 @@ mod stand_in {
             .env(CHILD_FILE, file)
             .output()
             .unwrap();
-        let took = started.elapsed();
-        let said = String::from_utf8_lossy(&out.stdout)
+        String::from_utf8_lossy(&out.stdout)
             .lines()
             .find_map(|l| l.strip_prefix("open: ").map(str::to_string))
-            .unwrap_or_else(|| panic!("open said nothing: {out:?}"));
-        (said, took)
+            .unwrap_or_else(|| panic!("open said nothing: {out:?}"))
     }
 
     #[test]
     fn the_browser_holds_none_of_the_callers_streams() {
         let root = tempfile::tempdir().unwrap();
-        // A browser that starts and stays: the opener returns, its process lives on.
-        let browser = script(&root.path().join("browser"), "sleep 5 &");
-        let (said, took) = open_in_a_child(&browser, &root.path().join("open-x.html"));
+        let pipe = root.path().join("closed");
+        let made = Command::new("mkfifo").arg(&pipe).status();
+        assert!(made.unwrap().success());
+        // A browser that starts and stays until the test closes it: the opener returns while its
+        // process lives on. One that held a stream of the caller's would hold the caller too.
+        let stays = format!("(read closed < '{}') &", pipe.display());
+        let browser = script(&root.path().join("browser"), &stays);
+        let said = open_in_a_child(&browser, &root.path().join("open-x.html"));
         assert_eq!(said, "ok");
-        assert!(took < Duration::from_secs(3), "the caller waited {took:?}");
+        // Opened only while the browser reads it, so it is still there.
+        std::fs::write(&pipe, "closed\n").unwrap();
     }
 
     #[test]
@@ -84,7 +86,7 @@ mod stand_in {
             &format!("printf '%s\\n' \"$@\" > '{}'", args.display()),
         );
         let file = root.path().join("open-x.html");
-        let (said, _) = open_in_a_child(&browser, &file);
+        let said = open_in_a_child(&browser, &file);
         assert_eq!(said, "ok");
         assert_eq!(
             std::fs::read_to_string(&args).unwrap(),
@@ -96,12 +98,12 @@ mod stand_in {
     fn a_browser_that_fails_is_reported() {
         let root = tempfile::tempdir().unwrap();
         let browser = script(&root.path().join("browser"), "exit 1");
-        let (said, _) = open_in_a_child(&browser, &root.path().join("open-x.html"));
+        let said = open_in_a_child(&browser, &root.path().join("open-x.html"));
         let expected = format!("could not open your browser: {} failed", browser.display());
         assert!(said.starts_with(&expected), "{said}");
         // A browser that is not there names itself.
         let missing = root.path().join("no-browser");
-        let (said, _) = open_in_a_child(&missing, &root.path().join("open-x.html"));
+        let said = open_in_a_child(&missing, &root.path().join("open-x.html"));
         let expected = format!("could not open your browser: {}: ", missing.display());
         assert!(said.starts_with(&expected), "{said}");
     }
@@ -132,7 +134,7 @@ mod stand_in {
                 ("XDG_DATA_HOME", OsStr::new(data_home)),
                 ("XDG_DATA_DIRS", bin.as_os_str()),
             ];
-            let (said, _) = open_with(&env, &file);
+            let said = open_with(&env, &file);
             assert_eq!(said, "ok", "{data_home:?}");
             let want = format!("launch\n{}\n{}\n", desktop.display(), file.display());
             assert_eq!(std::fs::read_to_string(&args).unwrap(), want);

@@ -45,6 +45,32 @@ fn browser(h: &Home) -> PathBuf {
     program
 }
 
+/// A pipe named `name` that a stand in writes a line to when it is called, beside its calls. Its
+/// reader waits for that line, and the stand in for its reader.
+#[cfg(unix)]
+fn told(h: &Home, name: &str) -> PathBuf {
+    let pipe = h.user.path().join(name);
+    let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+    assert!(made.unwrap().success());
+    pipe
+}
+
+/// The stand in browser, which also writes its arguments to the pipe `pipe`.
+#[cfg(unix)]
+fn telling_browser(h: &Home, pipe: &Path) -> PathBuf {
+    let program = h.user.path().join("telling-browser");
+    let calls = h.user.path().join("calls");
+    script(
+        &program,
+        &format!(
+            "echo \"$@\" >> '{}'\necho \"$@\" > '{}'",
+            calls.display(),
+            pipe.display()
+        ),
+    );
+    program
+}
+
 /// No browser: a test that needs none sees any try fail.
 #[cfg(not(unix))]
 fn browser(h: &Home) -> PathBuf {
@@ -123,40 +149,23 @@ fn handed(h: &Home) -> (PathBuf, String) {
     (file, code.to_string())
 }
 
-/// A stand in daemon over this home's data folder: `daemon.lock`, held now or only once
-/// `bind_after` has passed, and then a control endpoint that answers each message with what
-/// `answer` gives, or reads it and closes with none. It runs to the end of the test process.
+/// A stand in daemon over this home's data folder: it holds `daemon.lock`, and its control endpoint
+/// answers each message with what `answer` gives, or reads it and closes with none. It is up
+/// before this returns, and runs to the end of the test process.
 struct Fake {
     asked: Arc<Mutex<Vec<Value>>>,
 }
 
-fn fake(
-    h: &Home,
-    lock_now: bool,
-    bind_after: Duration,
-    answer: impl Fn(&Value) -> Option<Value> + Send + 'static,
-) -> Fake {
+fn fake(h: &Home, answer: impl Fn(&Value) -> Option<Value> + Send + 'static) -> Fake {
     let data = h.home.path().join("data");
     brain_platform::fs::create_dir_private(&data).unwrap();
-    let lock_path = data.join(brain_index::files::DAEMON_LOCK);
-    let held = lock_now.then(|| brain_platform::fs::Lock::acquire(&lock_path).unwrap());
-    // With no wait, bound before this returns, so no test meets a daemon with no endpoint yet.
-    let bind = move || {
-        let lock = held.unwrap_or_else(|| brain_platform::fs::Lock::acquire(&lock_path).unwrap());
-        (lock, ipc::Server::bind(&data, ipc::CONTROL).unwrap())
-    };
-    let bound = if bind_after.is_zero() {
-        Ok(bind())
-    } else {
-        Err(bind)
-    };
+    let lock =
+        brain_platform::fs::Lock::acquire(&data.join(brain_index::files::DAEMON_LOCK)).unwrap();
+    let server = ipc::Server::bind(&data, ipc::CONTROL).unwrap();
     let asked = Arc::new(Mutex::new(Vec::new()));
     let kept = Arc::clone(&asked);
     std::thread::spawn(move || {
-        let (_lock, server) = bound.unwrap_or_else(|bind| {
-            std::thread::sleep(bind_after);
-            bind()
-        });
+        let _lock = lock;
         answer_all(&server, &kept, answer);
     });
     Fake { asked }
@@ -326,7 +335,7 @@ fn brain_open_outside_a_terminal_prints_no_address() {
     // Nothing but `open` is asked: no code is made for an address no one will see.
     let h = Home::new();
     let file = launch_file(&h);
-    let daemon = fake(&h, true, Duration::ZERO, move |_| {
+    let daemon = fake(&h, move |_| {
         Some(serde_json::json!({ "port": 1, "file": file, "id": "fake" }))
     });
     let out = open(&h, &["status"], 30_000, &[]);
@@ -358,23 +367,19 @@ fn brain_open_prints_a_fresh_address_when_the_page_did_not_load() {
     assert!(post_to(port, "/session", "", code).starts_with("HTTP/1.1 200"));
 
     // A page that loads within the wait is said to be open, and no address is printed.
-    fs::remove_file(h.user.path().join("calls")).unwrap();
-    let spender = std::thread::spawn({
-        let calls = h.user.path().join("calls");
-        move || {
-            let started = Instant::now();
-            // Read once the stand in has written its whole line.
-            while !fs::read_to_string(&calls).is_ok_and(|c| c.ends_with('\n')) {
-                assert!(started.elapsed() < Duration::from_secs(30));
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            let file = PathBuf::from(fs::read_to_string(&calls).unwrap().trim());
-            let page = fs::read_to_string(file).unwrap();
-            let code = page.split("#c=").nth(1).unwrap().split('"').next().unwrap();
-            post_to(port, "/session", "", code)
-        }
+    let pipe = told(&h, "opened");
+    let browser = telling_browser(&h, &pipe);
+    let spender = std::thread::spawn(move || {
+        let file = PathBuf::from(fs::read_to_string(&pipe).unwrap().trim());
+        let page = fs::read_to_string(file).unwrap();
+        let code = page.split("#c=").nth(1).unwrap().split('"').next().unwrap();
+        post_to(port, "/session", "", code)
     });
-    let out = open(&h, &["status"], 20_000, &[("BRAIN_TEST_TERMINAL", "1")]);
+    let env = [
+        ("BRAIN_TEST_TERMINAL", "1"),
+        ("BRAIN_BROWSER", browser.to_str().unwrap()),
+    ];
+    let out = open(&h, &["status"], 20_000, &env);
     assert!(spender.join().unwrap().starts_with("HTTP/1.1 200"));
     let words = said(&out);
     assert!(out.status.success(), "{words}");
@@ -384,7 +389,7 @@ fn brain_open_prints_a_fresh_address_when_the_page_did_not_load() {
     // The address names the port the fresh code was given on.
     let h = Home::new();
     let file = launch_file(&h);
-    fake(&h, true, Duration::ZERO, move |asked| {
+    fake(&h, move |asked| {
         Some(match asked.as_object()?.keys().next()?.as_str() {
             "open" => serde_json::json!({ "port": 1, "file": file, "id": "fake" }),
             "spent" => serde_json::json!({ "spent": false }),
@@ -406,7 +411,7 @@ fn brain_open_waits_through_a_failed_poll() {
     let h = Home::new();
     let file = launch_file(&h);
     let looks = std::sync::atomic::AtomicUsize::new(0);
-    fake(&h, true, Duration::ZERO, move |asked| {
+    fake(&h, move |asked| {
         match asked.as_object()?.keys().next()?.as_str() {
             "open" => Some(serde_json::json!({ "port": 1, "file": file, "id": "fake" })),
             // The first look is closed with no answer, as by a daemon away for a moment.
@@ -531,20 +536,19 @@ fn brain_open_opens_the_daemon_it_started() {
     }
     let h = Home::new();
     plant_install(&h);
-    let asked = h.user.path().join("launchctl-calls");
+    let pipe = told(&h, "started");
+    let launchctl = launchctl_doing(&h, &format!("echo > '{}'", pipe.display()));
     std::thread::scope(|scope| {
         let starting = scope.spawn(|| {
-            let started = Instant::now();
-            while !fs::read_to_string(&asked).is_ok_and(|c| c.contains("bootstrap")) {
-                assert!(started.elapsed() < Duration::from_secs(30));
-                std::thread::sleep(Duration::from_millis(20));
-            }
+            fs::read_to_string(&pipe).unwrap();
             let d = Daemon::start(&h);
             port_of(&h, &d);
             d
         });
         // Each wait 10 seconds: 10 for an endpoint before the start, then 10 for the daemon.
-        let out = open(&h, &["status"], 10_000, &[]);
+        let out = open_with(&h, &launchctl, &["status"], 10_000, &[]);
+        // Said here too: with no start, the join waits until the runner ends the test.
+        eprintln!("{}", said(&out));
         // Kept running until the open has its answer.
         drop(starting.join().unwrap());
         assert!(out.status.success(), "{}", said(&out));
@@ -561,21 +565,20 @@ fn brain_open_does_not_call_a_daemon_it_started_older() {
     }
     let h = Home::new();
     plant_install(&h);
-    let asked = h.user.path().join("launchctl-calls");
+    let pipe = told(&h, "started");
+    let launchctl = launchctl_doing(&h, &format!("echo > '{}'", pipe.display()));
     let lock_path = h
         .home
         .path()
         .join("data")
         .join(brain_index::files::DAEMON_LOCK);
     let holder = std::thread::spawn(move || {
-        let started = Instant::now();
-        while !fs::read_to_string(&asked).is_ok_and(|c| c.contains("bootstrap")) {
-            assert!(started.elapsed() < Duration::from_secs(30));
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        fs::read_to_string(&pipe).unwrap();
         brain_platform::fs::Lock::acquire(&lock_path).unwrap()
     });
-    let out = open(&h, &["status"], 1_000, &[]);
+    let out = open_with(&h, &launchctl, &["status"], 1_000, &[]);
+    // Said here too: with no start, the join waits until the runner ends the test.
+    eprintln!("{}", said(&out));
     // Held until the open has said what it says.
     drop(holder.join().unwrap());
     let words = said(&out);
@@ -608,7 +611,7 @@ fn brain_open_names_an_older_daemon() {
     drop(lock);
 
     // Older than `open`: its endpoint answers only `views`.
-    let daemon = fake(&h, true, Duration::ZERO, |_| {
+    let daemon = fake(&h, |_| {
         Some(serde_json::json!({ "error": "not a message this daemon knows" }))
     });
     let out = open(&h, &["status"], 300, &[]);
@@ -637,15 +640,9 @@ fn brain_open_does_not_call_a_daemon_with_no_endpoint_older() {
     // A folder where the control socket goes, which a bind cannot replace.
     fs::create_dir_all(h.home.path().join("data/control.sock/kept")).unwrap();
     let d = Daemon::start(&h);
-    let started = Instant::now();
-    while !d.stderr().contains("the control endpoint did not start") {
-        assert!(
-            started.elapsed() < Duration::from_secs(30),
-            "{}",
-            d.stderr()
-        );
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    d.hears("the endpoint's failure", |said| {
+        said.contains("the control endpoint did not start")
+    });
     let out = open(&h, &["status"], 300, &[]);
     let words = said(&out);
     assert!(!out.status.success(), "{words}");
@@ -660,7 +657,7 @@ fn brain_open_says_a_daemon_did_not_answer() {
         // So a start, if one were wrongly tried, would reach launchctl.
         plant_install(&h);
     }
-    let daemon = fake(&h, true, Duration::ZERO, |_| None);
+    let daemon = fake(&h, |_| None);
     let out = open(&h, &["status"], 2_000, &[]);
     let words = said(&out);
     assert!(!out.status.success());
@@ -702,7 +699,7 @@ fn brain_open_asks_again_when_a_daemon_closes_with_no_answer() {
     let h = Home::new();
     let file = launch_file(&h);
     let asks = std::sync::atomic::AtomicUsize::new(0);
-    let daemon = fake(&h, true, Duration::ZERO, move |_| {
+    let daemon = fake(&h, move |_| {
         let first = asks.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0;
         (!first).then(|| serde_json::json!({ "port": 1, "file": file, "id": "fake" }))
     });
@@ -735,24 +732,6 @@ fn brain_open_waits_for_a_busy_pipe_no_longer_than_its_time() {
     assert!(took < Duration::from_secs(4), "{took:?}");
 }
 
-/// A daemon whose queue is full for a moment is asked again.
-#[cfg(target_os = "linux")]
-#[test]
-fn brain_open_waits_for_a_full_queue() {
-    let h = Home::new();
-    let (lock, server) = full(&h);
-    std::thread::spawn(move || {
-        let _lock = lock;
-        std::thread::sleep(Duration::from_millis(500));
-        answer_all(&server, &Mutex::default(), |_| {
-            Some(serde_json::json!({ "unknown": "status" }))
-        });
-    });
-    let out = open(&h, &["status"], 10_000, &[]);
-    let words = said(&out);
-    assert!(words.contains("no page named status"), "{words}");
-}
-
 /// A daemon whose queue stays full is there and did not answer.
 #[cfg(target_os = "linux")]
 #[test]
@@ -766,52 +745,11 @@ fn brain_open_says_a_daemon_whose_queue_stays_full_did_not_answer() {
     assert!(!words.contains(NO_ENDPOINT), "{words}");
 }
 
-/// On every system, a daemon between two releases, its lock free for a moment, is waited for and
-/// never started beside.
-#[test]
-fn brain_open_finds_a_daemon_that_is_just_starting() {
-    let h = Home::new();
-    if brain_platform::service::SUPPORTED {
-        // So a start, if one were tried before the wait, would reach launchctl.
-        plant_install(&h);
-    }
-    fake(&h, false, Duration::from_millis(500), |_| {
-        Some(serde_json::json!({ "unknown": "status" }))
-    });
-    let out = open(&h, &["status"], 5_000, &[]);
-    let words = said(&out);
-    assert!(words.contains("no page named status"), "{words}");
-    // On macOS too: waited for, never started beside it.
-    assert_eq!(calls(&h, "launchctl-calls"), "", "{words}");
-    assert!(!words.contains("starts at every login"), "{words}");
-}
-
-/// A daemon that holds its lock and binds its endpoint a moment later is no older release.
-#[test]
-fn brain_open_waits_for_a_new_daemons_endpoint() {
-    let h = Home::new();
-    fake(&h, true, Duration::from_millis(500), |_| {
-        Some(serde_json::json!({ "unknown": "status" }))
-    });
-    let out = open(&h, &["status"], 10_000, &[]);
-    let words = said(&out);
-    assert!(words.contains("no page named status"), "{words}");
-    assert!(!words.contains(NO_ENDPOINT), "{words}");
-}
-
 #[test]
 fn brain_open_says_why_views_are_off() {
     let h = Home::new();
     let d = Daemon::start_with(&h, &[("BRAIN_TEST_NO_LISTEN", "1")]);
-    let started = Instant::now();
-    while crate::daemon::ask_views(&h).is_none() {
-        assert!(
-            started.elapsed() < Duration::from_secs(30),
-            "{}",
-            d.stderr()
-        );
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    crate::daemon::views_of(&h, &d);
     let out = open(&h, &["status"], 300, &[]);
     let words = said(&out);
     assert!(!out.status.success());
@@ -827,7 +765,7 @@ fn brain_open_says_why_views_are_off() {
 #[cfg(unix)]
 fn terminal_fake(h: &Home, spent: bool, code: Option<Value>) -> Fake {
     let file = launch_file(h);
-    fake(h, true, Duration::ZERO, move |asked| {
+    fake(h, move |asked| {
         Some(match asked.as_object()?.keys().next()?.as_str() {
             "open" => serde_json::json!({ "port": 1, "file": file, "id": "fake" }),
             "spent" => serde_json::json!({ "spent": spent }),
@@ -880,19 +818,20 @@ fn the_fresh_ask_starts_no_daemon() {
         // So a start, if one were tried, would reach launchctl.
         plant_install(&h);
     }
-    let calls_file = h.user.path().join("calls");
+    let pipe = told(&h, "opened");
+    let browser = telling_browser(&h, &pipe);
     let d = Daemon::start(&h);
     port_of(&h, &d);
     // Stopped once the browser was handed the file: a person ran `brain stop` in the minute.
     let stopping = std::thread::spawn(move || {
-        let started = Instant::now();
-        while !fs::read_to_string(&calls_file).is_ok_and(|c| c.ends_with('\n')) {
-            assert!(started.elapsed() < Duration::from_secs(30));
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        fs::read_to_string(&pipe).unwrap();
         drop(d);
     });
-    let out = open(&h, &["status"], 1_000, &[("BRAIN_TEST_TERMINAL", "1")]);
+    let env = [
+        ("BRAIN_TEST_TERMINAL", "1"),
+        ("BRAIN_BROWSER", browser.to_str().unwrap()),
+    ];
+    let out = open(&h, &["status"], 1_000, &env);
     stopping.join().unwrap();
     let words = said(&out);
     assert!(!out.status.success(), "{words}");
@@ -917,25 +856,6 @@ fn brain_open_says_why_a_launch_file_could_not_be_written() {
     );
     assert!(words.contains(web.to_str().unwrap()), "{words}");
     assert!(!words.contains("views are off"), "{words}");
-}
-
-/// A daemon waiting for setup looks for an update once, not at every look for a config.
-#[cfg(unix)]
-#[test]
-fn a_waiting_daemon_looks_for_an_update_once() {
-    let h = Home::new();
-    let current = h.home.path().join("data/bin/brain-current");
-    fs::create_dir_all(current.join("lib")).unwrap();
-    let exe = current.join(brain::update::exe_name());
-    fs::copy(crate::built(), &exe).unwrap();
-    let (dir, hex) = releases(8);
-    let d = updating_daemon(&h, &exe, dir.path(), &hex);
-    stderr_with(&h, "update failed");
-    // Past two looks for a config, 2 seconds apart.
-    std::thread::sleep(Duration::from_secs(5));
-    let err = fs::read_to_string(h.home.path().join("daemon.err")).unwrap();
-    drop(d);
-    assert_eq!(err.matches("update failed").count(), 1, "{err}");
 }
 
 /// A daemon waiting for setup installs a newer release and hands over to it.

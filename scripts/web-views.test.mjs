@@ -1,11 +1,9 @@
-// session.js under Node's own test runner, with fetch, the page and sessionStorage replaced.
-import { test as nodeTest } from "node:test";
+// session.js under Node's own test runner, with fetch, the page and sessionStorage replaced. A test
+// that waits for an answer that is not coming fails once Node has nothing left to run.
+import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
-
-// Every test has a deadline: one waiting on an answer that is not coming fails, never hangs.
-const test = (name, fn) => nodeTest(name, { timeout: 5000 }, fn);
 
 const SOURCE = readFileSync(new URL("../crates/brain/web/session.js", import.meta.url), "utf8");
 const CODE = "a".repeat(64);
