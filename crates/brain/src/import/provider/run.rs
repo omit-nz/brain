@@ -26,6 +26,8 @@ pub struct Made {
     pub unread: usize,
     /// What the export held that brain does not know, with how many times.
     pub unknown: BTreeMap<String, usize>,
+    /// The export's memory files that were left for another's.
+    pub memories_left: Vec<String>,
 }
 
 /// Every note an export and a pasted memory file make, with how many conversations the export
@@ -40,6 +42,7 @@ pub fn notes(
     let mut count = 0;
     let mut unread = 0;
     let mut unknown: BTreeMap<String, usize> = BTreeMap::new();
+    let mut memories_left = Vec::new();
     if let Some(file) = file {
         let mut by_id: BTreeMap<String, Conversation> = BTreeMap::new();
         let export = parse_export(provider, file)?;
@@ -57,6 +60,7 @@ pub fn notes(
             }
         }
         unread = export.unread;
+        memories_left = export.memories_left;
         count = by_id.len();
         for k in by_id.values().flat_map(|c| &c.unknown) {
             *unknown.entry(k.clone()).or_default() += 1;
@@ -85,6 +89,7 @@ pub fn notes(
         conversations: count,
         unread,
         unknown,
+        memories_left,
     })
 }
 
@@ -147,6 +152,13 @@ pub fn summary(provider: Provider, made: &Made, o: &Outcome) -> String {
                 }
             }));
         }
+    }
+    if !made.memories_left.is_empty() {
+        lines.push(format!(
+            "memories left out, brain took another export's; to take one of these, delete {memory} \
+             and import its export on its own:"
+        ));
+        lines.extend(made.memories_left.iter().map(|name| format!("  {name}")));
     }
     lines.join("\n")
 }
@@ -415,6 +427,30 @@ mod tests {
         let memory = the_memory(&made);
         assert!(memory.contains("the memory"), "{memory}");
         assert!(memory.contains("modified: 2026-01-02\n"), "{memory}");
+    }
+
+    #[test]
+    fn a_memory_left_out_for_another_exports_is_listed() {
+        // The newer memory gives no date and its conversations are gone, so the dated one wins.
+        // A third folder holds the very words that are taken.
+        let (dir, [a, b]) = side_by_side(["a", "b"]);
+        let c = dir.path().join("c");
+        create_dir_private(&c).unwrap();
+        claude_export(&a, "2026-01-02T00:00:00Z", "the older memory");
+        claude_export(&c, "2026-01-01T00:00:00Z", "the older memory");
+        put(&b, "conversations.json", b"[]");
+        put(
+            &b,
+            "memories.json",
+            br#"[{"conversations_memory":"the newer memory"}]"#,
+        );
+        let made = notes(Provider::Claude, Some(dir.path()), None, "me").unwrap();
+        assert!(the_memory(&made).contains("the older memory"));
+        let said = summary(Provider::Claude, &made, &Outcome::default());
+        let listed = "memories left out, brain took another export's; to take one of these, delete \
+                      ai-history/claude/claude-export-memory.md and import its export on its own:\n  \
+                      b/memories.json";
+        assert!(said.ends_with(listed), "{said}");
     }
 
     /// The person deleted the export's latest conversation and the memory changed, so the later

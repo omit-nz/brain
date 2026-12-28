@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::FileType;
 use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use anyhow::Context;
 use brain_note::{Split, holds_secret, rel_key, text_of};
@@ -107,6 +107,15 @@ fn is_plain(kind: std::io::Result<FileType>, rel: &Path) -> anyhow::Result<bool>
     }
 }
 
+/// Whether a link is on the way to `folder`. A path whose every part is a name fails `checked` for
+/// no other reason; one that would leave the root is not behind a link, and fails the run later.
+fn behind_a_link(root: &Path, folder: &Path) -> bool {
+    folder
+        .components()
+        .all(|c| matches!(c, Component::Normal(_)))
+        && checked(root, folder).is_err()
+}
+
 /// The later parts in the folders `notes` go to, in order, by the first note of their conversation.
 /// A link on the way to a folder is refused.
 fn parts_there(root: &Path, notes: &[&Rendered]) -> anyhow::Result<HashMap<PathBuf, Vec<PathBuf>>> {
@@ -159,10 +168,13 @@ pub fn write_keeping(
     keep: &dyn Fn(&str) -> bool,
 ) -> anyhow::Result<Outcome> {
     let mut out = Outcome::default();
-    // Behind a link there is nothing to look at for a note that holds a key.
-    let (unread, notes): (Vec<&Rendered>, Vec<&Rendered>) = notes.iter().partition(|n| {
-        holds_secret(&n.text) && n.rel.parent().is_some_and(|f| checked(root, f).is_err())
-    });
+    // Behind a link there is nothing to look at for a note that holds a key. The folders are asked
+    // first, so no note is scanned here unless one is linked.
+    let mut linked: BTreeSet<&Path> = notes.iter().filter_map(|n| n.rel.parent()).collect();
+    linked.retain(|folder| behind_a_link(root, folder));
+    let (unread, notes): (Vec<&Rendered>, Vec<&Rendered>) = notes
+        .iter()
+        .partition(|n| n.rel.parent().is_some_and(|f| linked.contains(f)) && holds_secret(&n.text));
     out.withheld.extend(unread.iter().map(|n| rel_key(&n.rel)));
     let parts = parts_there(root, &notes)?;
     wait_at_gate("BRAIN_TEST_PROVIDER_GATE");
@@ -599,6 +611,18 @@ mod tests {
         let out = write(dir.path(), &in_parts("older", 1, JAN_2)).unwrap();
         let all: Vec<String> = newer.iter().map(|n| rel_key(&n.rel)).collect();
         assert_eq!(out.newer, all);
+    }
+
+    #[test]
+    fn a_note_holding_a_key_that_would_leave_its_root_fails_the_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut notes = render(&format!("my key is sk-{}", "a1B2c3D4e5".repeat(5)));
+        notes[0].rel = PathBuf::from("../elsewhere/plans.md");
+        let said = write(dir.path(), &notes).map_err(|e| format!("{e:#}"));
+        assert!(
+            matches!(&said, Err(e) if e.contains("leaves its root")),
+            "{said:?}"
+        );
     }
 
     #[test]

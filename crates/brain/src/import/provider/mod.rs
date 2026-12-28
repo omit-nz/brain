@@ -95,6 +95,8 @@ pub struct Export {
     pub conversations: Vec<Conversation>,
     /// The latest, when a folder of several exports holds several.
     pub memory: Option<Memory>,
+    /// The memory files whose words differ from `memory`'s and were left for it.
+    pub memories_left: Vec<String>,
     /// Records of Gemini's activity that hold no prompt brain could read.
     pub unread: usize,
 }
@@ -120,6 +122,7 @@ fn parse_export(provider: Provider, path: &std::path::Path) -> anyhow::Result<Ex
     let mut export = Export {
         conversations: Vec::new(),
         memory: None,
+        memories_left: Vec::new(),
         unread: 0,
     };
     // An export's files sit in one folder, so the folder tells apart several unzipped side by side.
@@ -145,19 +148,25 @@ fn parse_export(provider: Provider, path: &std::path::Path) -> anyhow::Result<Ex
         } else {
             claude::memory(&f.bytes).map(|m| {
                 if let Some((text, at)) = m {
-                    memories.push((read::folder(&f.name).into(), Memory { text, at }));
+                    memories.push((f.name.clone(), Memory { text, at }));
                 }
             })
         };
         parsed.with_context(|| f.name.clone())?;
     }
-    export.memory = memories
-        .into_iter()
-        .map(|(folder, m)| Memory {
-            at: m.at.or(latest.get(&folder).copied().flatten()),
-            ..m
-        })
-        .max_by_key(|m| m.at);
+    for (name, m) in &mut memories {
+        m.at = m.at.or(latest.get(read::folder(name)).copied().flatten());
+    }
+    // A stable sort, so of equal times the one read last is taken. No date sorts first.
+    memories.sort_by_key(|(_, m)| m.at);
+    if let Some((_, taken)) = memories.pop() {
+        export.memories_left = memories
+            .into_iter()
+            .filter(|(_, m)| m.text != taken.text)
+            .map(|(name, _)| name)
+            .collect();
+        export.memory = Some(taken);
+    }
     if export.conversations.is_empty() && export.memory.is_none() {
         anyhow::bail!("{} holds no {provider} conversations", path.display());
     }

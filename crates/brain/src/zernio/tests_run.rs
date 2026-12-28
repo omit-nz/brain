@@ -5,13 +5,13 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 
 use brain_platform::dirs::Dirs;
-use brain_platform::fs::{Privacy, create_dir_private, remove, write_atomic};
+use brain_platform::fs::{Lock, Privacy, create_dir_private, remove, write_atomic};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
 use super::tests::{API, Fake, FakeSecrets, P1_NUMBERS, fake, test_key};
 use super::tests_key::home;
-use super::{Source, pull_and_save};
+use super::{Source, index_pulled, pull_and_save};
 use crate::config::Config;
 
 const QUOTA: &str = r#"{"details":{"quotaExhausted":true,"resetsAt":"2026-12-22T00:00:00Z"}}"#;
@@ -373,4 +373,23 @@ fn a_pull_with_no_accounts_ticked_never_opens_the_store() {
     let e = ran.result.unwrap_err().to_string();
     assert!(e.contains("Zernio is not connected yet"), "{e}");
     assert_eq!(home.secrets.loads.get(), 0);
+}
+
+/// What a pull says of its new note when it does not hold the writer lock.
+fn said_unlocked(home: &Home) -> String {
+    let vault = brain_note::Vault::open(&home.dir.path().join("vault")).unwrap();
+    let mut out = Vec::new();
+    index_pulled(&home.dirs, Timestamp::UNIX_EPOCH, &vault, false, &mut out).unwrap();
+    String::from_utf8(out).unwrap()
+}
+
+#[test]
+fn a_pull_says_who_indexes_its_note_by_whether_a_daemon_runs() {
+    let home = Home::new(true);
+    let said = said_unlocked(&home);
+    assert!(said.contains("with no daemon running"), "{said}");
+    let daemon = home.dirs.data.join(brain_index::files::DAEMON_LOCK);
+    let _running = Lock::acquire(&daemon).unwrap();
+    let said = said_unlocked(&home);
+    assert!(said.contains("brain's daemon will index them"), "{said}");
 }
