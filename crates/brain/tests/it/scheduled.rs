@@ -215,11 +215,17 @@ fn a_post_read_from_stdin_is_held_with_its_text() {
     assert!(listed.contains("For ana: pelicans at nine"), "{listed}");
 }
 
+/// What gets a mark written again: only a brain that starts writes one it has seen.
+const RESTART: &str = "restart brain (`brain stop` then `brain start` on macOS; elsewhere end \
+     `brain daemon` and run it again)";
+
 #[test]
 fn a_vault_with_no_mark_refuses() {
     let h = home();
     fs::remove_file(vault(&h).join(".brain")).unwrap();
-    refused_with(&h, UTC, &["room", "post", "pelicans", "--at", T1], &[]);
+    let said = refused_with(&h, UTC, &["room", "post", "pelicans", "--at", T1], &[]);
+    assert!(said.contains("has no .brain"), "{said}");
+    assert!(said.contains(RESTART), "{said}");
     assert_eq!(held(&h), Vec::<String>::new());
 }
 
@@ -635,6 +641,29 @@ fn a_missing_vault_holds_the_post_and_says_why() {
     until("the held file to go", || held(&h).is_empty(), || d.stderr());
     witness(&h, &d, "a later look");
     assert_eq!(posts_with(&h, "squads", "pelicans").len(), 1);
+}
+
+#[test]
+fn a_post_due_with_no_mark_says_to_restart() {
+    let h = home();
+    let id = hold(&h, "the pelicans are fed", T1, &[]);
+    let lock = brain_platform::fs::Lock::acquire(&data(&h).join("room-scheduled.lock")).unwrap();
+    let d = daemon_at(&h, DUE, &[]);
+    d.wait_for_passes(1);
+    // Taken from a daemon that has seen it, which does not write it again.
+    fs::remove_file(vault(&h).join(".brain")).unwrap();
+    drop(lock);
+    let file = format!("{id}.json");
+    let said = format!("the vault has no .brain; {RESTART}");
+    until(
+        "the error to be stored",
+        || held_json(&h, &file)["error"] == said.as_str(),
+        || format!("{}\n{}", held_json(&h, &file), d.stderr()),
+    );
+    // And a restart does help.
+    drop(d);
+    let d = daemon_at(&h, DUE, &[]);
+    wait_for_post(&h, &d, "squads", "pelicans");
 }
 
 #[test]

@@ -1218,6 +1218,36 @@ fn status_says_whether_the_daemon_runs() {
     assert!(h.run(&["status"]).contains("daemon: running"));
 }
 
+/// A delete of the notes folder takes `.brain` like any file, at times before the notes, and the
+/// daemon passes over what is left while the delete is under way. Writing the mark back then leaves
+/// a folder that cannot be removed.
+#[test]
+fn a_delete_under_way_is_not_given_the_mark_back() {
+    let h = Home::new();
+    h.init();
+    h.put("a.md", "quokka\n");
+    h.run(&["index"]);
+    let d = Daemon::watching(&h);
+    d.wait_for_passes(1);
+    let root = h.vault.path();
+    // The delete, held open before its last step: the mark first, then everything else.
+    fs::remove_file(root.join(".brain")).unwrap();
+    for entry in fs::read_dir(root).unwrap() {
+        let at = entry.unwrap().path();
+        if at.is_dir() {
+            fs::remove_dir_all(at).unwrap();
+        } else {
+            fs::remove_file(at).unwrap();
+        }
+    }
+    until(
+        "a pass over what the delete left",
+        || d.stderr().contains(", 1 removed"),
+        || d.stderr(),
+    );
+    fs::remove_dir(root).unwrap();
+}
+
 // The daemon's own updates. Each home's install holds a copy of this build, so a daemon run from
 // there is the install; the releases are signed locally and trusted through BRAIN_TEST_RELEASE_KEY.
 

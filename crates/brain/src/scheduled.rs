@@ -108,6 +108,10 @@ pub(crate) fn late_line(at: Timestamp, tz: &TimeZone) -> String {
     format!("\n(posted late: it was due {})", local(at, tz))
 }
 
+/// What gets a vault without its `.brain` marked again: a running brain writes none it has seen.
+const RESTART: &str = "restart brain (`brain stop` then `brain start` on macOS; elsewhere end \
+     `brain daemon` and run it again)";
+
 /// What one scheduling asks for.
 pub(crate) struct Ask<'a> {
     pub room: &'a str,
@@ -176,8 +180,7 @@ pub(crate) fn schedule(
     let mark = match mark::read(&vault.root) {
         Ok(Some(m)) => m,
         Ok(None) => anyhow::bail!(
-            "{} has no .brain yet, so a held post could not tell this vault from another; run \
-             brain index once",
+            "{} has no .brain, so a held post could not tell this vault from another; {RESTART}",
             vault.root.display()
         ),
         Err(e) => anyhow::bail!("the vault's .brain cannot be read: {e}"),
@@ -351,7 +354,7 @@ fn post_one(
     match mark::read(vault_root) {
         Ok(Some(m)) if m.id == held.vault => {}
         Ok(Some(_)) => return Ok(false),
-        Ok(None) => return Err("the vault has no .brain".to_string()),
+        Ok(None) => return Err(format!("the vault has no .brain; {RESTART}")),
         Err(e) => return Err(format!("the vault's .brain cannot be read: {e}")),
     }
     let vault = Vault::open(vault_root).map_err(|e| format!("{e:#}"))?;
