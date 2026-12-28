@@ -594,6 +594,18 @@ async fn a_logged_out_state_the_spool_cannot_take_ends_the_session() {
         let wa = Arc::new(Fake::default());
         let exit = run(wa, rx, BufReader::new(helper_in), helper_out, spool, &dir).await;
         assert_eq!(exit.unwrap(), Exit::SessionEnded);
+        // And queued as stdin closes, met many times over.
+        for _ in 0..64 {
+            let spool = Spool::open(&dir.join("whatsapp.spool")).unwrap();
+            let (events, rx) = async_channel::unbounded();
+            let (stdin, helper_in) = tokio::io::duplex(64);
+            let (helper_out, _stdout) = tokio::io::duplex(64);
+            events.send(Batch::from(vec![logged_out()])).await.unwrap();
+            drop(stdin);
+            let wa = Arc::new(Fake::default());
+            let exit = run(wa, rx, BufReader::new(helper_in), helper_out, spool, &dir).await;
+            assert_eq!(exit.unwrap(), Exit::SessionEnded);
+        }
         return;
     }
     let d = tempfile::tempdir().unwrap();
@@ -608,9 +620,7 @@ async fn a_logged_out_state_the_spool_cannot_take_ends_the_session() {
         .env("SPOOL_IN", d.path())
         .output()
         .unwrap();
-    assert!(
-        run.status.success(),
-        "{}",
-        String::from_utf8_lossy(&run.stdout)
-    );
+    let said = String::from_utf8_lossy(&run.stdout);
+    // A name that no longer matches runs nothing and succeeds.
+    assert!(run.status.success() && said.contains("1 passed"), "{said}");
 }

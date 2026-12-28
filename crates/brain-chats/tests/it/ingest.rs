@@ -104,7 +104,7 @@ fn only_the_sender_may_edit_or_delete() {
         edit(PHONE, "a", ME, "forged", 1_700_000_000_500),
         revoke(PHONE, "a", ME),
     ]);
-    assert_eq!(f.words(), ["also kept", "kept"]);
+    assert_eq!(f.words(), ["kept", "also kept"]);
 }
 
 #[test]
@@ -175,4 +175,133 @@ fn the_connection_is_recorded() {
         },
     }]);
     assert!(!f.store.link().unwrap().paired());
+}
+
+const OTHER_LID: &str = "900000000002@lid";
+const NEW: &str = "64215550199@s.whatsapp.net";
+
+fn paired(chat: &str, alt: &str, id: &str, words: &str) -> Event {
+    let mut e = said(chat, id, words);
+    if let Event::Message { sender, .. } = &mut e {
+        sender.alt = Some(alt.into());
+    }
+    e
+}
+
+#[test]
+fn a_number_that_goes_to_someone_else_is_not_their_chat() {
+    for changed in [false, true] {
+        let mut f = Fx::new();
+        f.apply(vec![paired(PHONE, LID, "a", "first person")]);
+        if changed {
+            f.apply(vec![Event::NumberChanged {
+                old: PHONE.into(),
+                new: NEW.into(),
+                new_lid: None,
+            }]);
+        }
+        f.apply(vec![paired(PHONE, OTHER_LID, "b", "stranger")]);
+        assert_eq!(f.store.chats().unwrap().len(), 2, "changed: {changed}");
+        f.apply(vec![revoke(PHONE, "b", PHONE)]);
+        assert_eq!(f.words(), ["first person"], "the new holder's delete");
+        f.apply(vec![revoke(LID, "a", LID)]);
+        assert!(f.words().is_empty(), "the first person's delete");
+    }
+}
+
+#[test]
+fn a_chat_named_with_a_new_pair_is_not_the_old_holders() {
+    let mut f = Fx::new();
+    f.apply(vec![paired(PHONE, LID, "a", "first person")]);
+    let mut e = said(PHONE, "b", "stranger");
+    if let Event::Message { chat, sender, .. } = &mut e {
+        chat.alt = Some(OTHER_LID.into());
+        sender.alt = None;
+    }
+    f.apply(vec![e]);
+    assert_eq!(f.store.chats().unwrap().len(), 2);
+}
+
+#[test]
+fn a_changed_number_keeps_one_chat_and_its_sender() {
+    let mut f = Fx::new();
+    f.apply(vec![said(PHONE, "a", "before")]);
+    f.apply(vec![Event::NumberChanged {
+        old: PHONE.into(),
+        new: NEW.into(),
+        new_lid: None,
+    }]);
+    assert_eq!(f.store.chats().unwrap().len(), 1);
+    f.apply(vec![revoke(NEW, "a", NEW)]);
+    assert!(f.words().is_empty());
+}
+
+#[test]
+fn a_change_held_under_the_other_id_is_checked_when_the_chats_merge() {
+    for (by, left) in [(PHONE, 0), (ME, 2)] {
+        let mut f = Fx::new();
+        f.apply(vec![
+            said(PHONE, "a", "quokkaone"),
+            said(PHONE, "b", "quokkatwo"),
+            revoke(LID, "a", by),
+            edit(LID, "b", by, "new", 1_700_000_000_500),
+            Event::LidPn {
+                lid: LID.into(),
+                phone: PHONE.into(),
+            },
+        ]);
+        let words = f.words();
+        assert_eq!(
+            words.iter().filter(|w| w.starts_with("quokka")).count(),
+            left
+        );
+        assert_eq!(f.on_disk("quokkaone"), left > 0);
+        assert_eq!(f.on_disk("quokkatwo"), left > 0);
+    }
+}
+
+#[test]
+fn another_persons_held_change_does_not_stand_in_for_the_senders() {
+    let mut f = Fx::new();
+    f.apply(vec![
+        revoke(PHONE, "a", ME),
+        edit(PHONE, "b", ME, "forged", 1_700_000_000_900),
+        revoke(PHONE, "a", PHONE),
+        edit(PHONE, "b", PHONE, "mended", 1_700_000_000_500),
+        said(PHONE, "a", "gone"),
+        said(PHONE, "b", "old"),
+    ]);
+    assert_eq!(f.words(), ["mended"]);
+}
+
+#[test]
+fn a_log_a_reader_held_open_is_scrubbed_by_a_later_batch() {
+    let mut f = Fx::new();
+    f.apply(vec![said(PHONE, "a", "quokkasecret")]);
+    let other = rusqlite::Connection::open(f.dir.path().join(brain_chats::FILE)).unwrap();
+    other
+        .execute_batch("BEGIN; SELECT count(*) FROM messages")
+        .unwrap();
+    other
+        .query_row("SELECT count(*) FROM messages", [], |_| Ok(()))
+        .unwrap();
+    f.apply(vec![revoke(PHONE, "a", PHONE)]);
+    assert!(f.on_disk("quokkasecret"), "the reader is in the way");
+    drop(other);
+    f.apply(vec![said(PHONE, "b", "later")]);
+    assert!(!f.on_disk("quokkasecret"));
+}
+
+#[test]
+fn messages_read_in_the_order_they_were_said() {
+    let mut f = Fx::new();
+    let events = [("c", 3000), ("b", 2000), ("a", 1000)].map(|(id, time)| {
+        let mut e = said(PHONE, id, id);
+        if let Event::Message { at_ms, .. } = &mut e {
+            *at_ms = time;
+        }
+        e
+    });
+    f.apply(events.to_vec());
+    assert_eq!(f.words(), ["a", "b", "c"]);
 }

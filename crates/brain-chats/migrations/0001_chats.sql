@@ -15,12 +15,11 @@ CREATE TABLE members (
   name TEXT,
   PRIMARY KEY (chat_id, jid)
 );
--- One row a message. A row with arrived = 0 holds an edit or a delete that came first.
+-- One row a message that arrived.
 CREATE TABLE messages (
   chat_id TEXT NOT NULL,
   wa_id TEXT NOT NULL,
-  arrived INTEGER NOT NULL,
-  sender_jid TEXT,
+  sender_jid TEXT NOT NULL,
   from_me INTEGER NOT NULL DEFAULT 0,
   at INTEGER NOT NULL,
   kind TEXT NOT NULL DEFAULT 'text',
@@ -29,7 +28,18 @@ CREATE TABLE messages (
   deleted INTEGER NOT NULL DEFAULT 0,
   UNIQUE (chat_id, wa_id)
 );
-CREATE TABLE lid_phones (lid TEXT PRIMARY KEY, phone TEXT NOT NULL);
+-- An edit or a delete that came before its message, kept by who asked until the sender is known.
+CREATE TABLE held (
+  chat_id TEXT NOT NULL,
+  wa_id TEXT NOT NULL,
+  sender_jid TEXT NOT NULL,
+  deleted INTEGER NOT NULL,
+  text TEXT,
+  at INTEGER NOT NULL,
+  PRIMARY KEY (chat_id, wa_id, sender_jid, deleted)
+);
+-- A LID is one phone and a phone one LID, as last heard.
+CREATE TABLE lid_phones (lid TEXT PRIMARY KEY, phone TEXT NOT NULL UNIQUE);
 -- One row: how far the reader's events are stored, and the connection as last heard.
 CREATE TABLE link (
   id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -39,6 +49,18 @@ CREATE TABLE link (
   banned_until INTEGER,
   qr TEXT,
   progress INTEGER,
-  request TEXT
+  request TEXT,
+  -- Words were removed and the log may still hold them.
+  scrub INTEGER NOT NULL DEFAULT 0
 );
+CREATE TRIGGER messages_changed AFTER UPDATE OF text ON messages
+WHEN old.text IS NOT NULL AND old.text IS NOT new.text
+BEGIN UPDATE link SET scrub = 1; END;
+CREATE TRIGGER messages_dropped AFTER DELETE ON messages WHEN old.text IS NOT NULL
+BEGIN UPDATE link SET scrub = 1; END;
+CREATE TRIGGER held_changed AFTER UPDATE OF text ON held
+WHEN old.text IS NOT NULL AND old.text IS NOT new.text
+BEGIN UPDATE link SET scrub = 1; END;
+CREATE TRIGGER held_dropped AFTER DELETE ON held WHEN old.text IS NOT NULL
+BEGIN UPDATE link SET scrub = 1; END;
 INSERT INTO link (id) VALUES (1);

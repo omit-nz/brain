@@ -1,6 +1,7 @@
 //! Two chat rows found to be one chat become the older one. A message both held becomes one,
 //! deleted if either was, with the newest words. The chat stays picked if either was.
 
+use crate::ingest::settle;
 use rusqlite::{Connection, params};
 
 /// Merges chats `a` and `b`; returns the one kept.
@@ -13,25 +14,17 @@ pub(crate) fn merge(tx: &Connection, a: &str, b: &str) -> rusqlite::Result<Strin
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
     let both = [&kept, &gone];
-    // A row that only holds an early edit or delete gives its change to the arrived message.
+    // A message both held: deleted if either was, with the newest words.
     tx.execute(
         "UPDATE messages AS k SET
            deleted = max(k.deleted, g.deleted),
-           text = CASE WHEN g.edited_at > coalesce(k.edited_at, 0) OR (g.arrived AND NOT k.arrived
-                    AND k.edited_at IS NULL) THEN g.text ELSE k.text END,
+           text = CASE WHEN k.deleted OR g.deleted THEN NULL
+                    WHEN g.edited_at > coalesce(k.edited_at, 0) THEN g.text ELSE k.text END,
            edited_at = nullif(max(coalesce(k.edited_at, 0), coalesce(g.edited_at, 0)), 0),
-           sender_jid = CASE WHEN g.arrived AND NOT k.arrived THEN g.sender_jid ELSE k.sender_jid END,
-           from_me = max(k.from_me, g.from_me),
-           at = CASE WHEN g.arrived AND NOT k.arrived THEN g.at ELSE k.at END,
-           kind = CASE WHEN g.arrived AND NOT k.arrived THEN g.kind ELSE k.kind END,
-           arrived = max(k.arrived, g.arrived)
+           from_me = max(k.from_me, g.from_me)
          FROM messages AS g
          WHERE k.chat_id = ?1 AND g.chat_id = ?2 AND g.wa_id = k.wa_id",
         both,
-    )?;
-    tx.execute(
-        "UPDATE messages SET text = NULL WHERE chat_id = ?1 AND deleted",
-        [&kept],
     )?;
     tx.execute(
         "DELETE FROM messages WHERE chat_id = ?2
@@ -39,6 +32,23 @@ pub(crate) fn merge(tx: &Connection, a: &str, b: &str) -> rusqlite::Result<Strin
         both,
     )?;
     tx.execute("UPDATE messages SET chat_id = ?1 WHERE chat_id = ?2", both)?;
+    tx.execute(
+        "UPDATE OR REPLACE held SET chat_id = ?1 WHERE chat_id = ?2",
+        both,
+    )?;
+    // A change held on one side for a message of the other is checked like any that came first.
+    let arrived = {
+        let mut st = tx.prepare(
+            "SELECT DISTINCT h.wa_id FROM held AS h
+             JOIN messages AS m ON m.chat_id = h.chat_id AND m.wa_id = h.wa_id
+             WHERE h.chat_id = ?1",
+        )?;
+        let ids = st.query_map([&kept], |r| r.get::<_, String>(0))?;
+        ids.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    for id in arrived {
+        settle(tx, &kept, &id)?;
+    }
     tx.execute(
         "INSERT INTO members (chat_id, jid, name)
            SELECT ?1, jid, name FROM members WHERE chat_id = ?2

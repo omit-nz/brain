@@ -15,7 +15,6 @@ use rusqlite::{
 pub(crate) fn apply(conn: &Connection, batch: &[Envelope], now: i64) -> rusqlite::Result<u64> {
     let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
     let mut cursor = tx.query_row("SELECT cursor FROM link", [], |r| r.get::<_, i64>(0))? as u64;
-    let mut removed = false;
     for e in batch {
         if e.seq <= cursor {
             continue;
@@ -29,8 +28,7 @@ pub(crate) fn apply(conn: &Connection, batch: &[Envelope], now: i64) -> rusqlite
         }
         tx.execute_batch("SAVEPOINT envelope")?;
         match event(&tx, &e.event, now) {
-            Ok(took) => {
-                removed |= took;
+            Ok(()) => {
                 tx.execute_batch("RELEASE envelope")?;
             }
             Err(err) if err.sqlite_error_code() == Some(ErrorCode::ConstraintViolation) => {
@@ -42,16 +40,25 @@ pub(crate) fn apply(conn: &Connection, batch: &[Envelope], now: i64) -> rusqlite
     }
     tx.execute("UPDATE link SET cursor = ?1", [cursor as i64])?;
     tx.commit()?;
-    if removed {
-        // The log still holds the pages from before. A reader in the way leaves them for the
-        // next removal or the database's own checkpoint.
-        conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
-    }
+    scrub(conn)?;
     Ok(cursor)
 }
 
-/// Stores one event; returns whether it removed words.
-fn event(tx: &Connection, e: &Event, now: i64) -> rusqlite::Result<bool> {
+/// Empties the log of pages that still hold removed words. A reader in the way leaves the mark,
+/// so the next batch tries again.
+fn scrub(conn: &Connection) -> rusqlite::Result<()> {
+    let due: bool = conn.query_row("SELECT scrub FROM link", [], |r| r.get(0))?;
+    if due {
+        let busy: bool = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
+        if !busy {
+            conn.execute("UPDATE link SET scrub = 0", [])?;
+        }
+    }
+    Ok(())
+}
+
+/// Stores one event.
+fn event(tx: &Connection, e: &Event, now: i64) -> rusqlite::Result<()> {
     match e {
         Event::State { state } => connection(tx, state, now)?,
         Event::Paired { jid } => {
@@ -69,7 +76,7 @@ fn event(tx: &Connection, e: &Event, now: i64) -> rusqlite::Result<bool> {
                 }
             }
             let Some(id) = sight(tx, chat, now)? else {
-                return Ok(false);
+                return Ok(());
             };
             if let Some(name) = name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
                 tx.execute("UPDATE chats SET name = ?2 WHERE id = ?1", [&id, name])?;
@@ -95,12 +102,12 @@ fn event(tx: &Connection, e: &Event, now: i64) -> rusqlite::Result<bool> {
                 pair(tx, &sender.jid, alt, now)?;
             }
             let Some(chat) = sight(tx, chat, now)? else {
-                return Ok(false);
+                return Ok(());
             };
             if !from_me {
                 member(tx, &chat, &sender.jid, push_name.as_deref())?;
             }
-            return message(tx, &chat, id, &sender.jid, *from_me, *at_ms, body);
+            message(tx, &chat, id, &sender.jid, *from_me, *at_ms, body)?;
         }
         Event::Edit {
             chat,
@@ -110,9 +117,9 @@ fn event(tx: &Connection, e: &Event, now: i64) -> rusqlite::Result<bool> {
             at_ms,
         } => {
             let Some(chat) = sight(tx, chat, now)? else {
-                return Ok(false);
+                return Ok(());
             };
-            return edit(tx, &chat, id, sender, text, *at_ms);
+            edit(tx, &chat, id, sender, text, *at_ms)?;
         }
         Event::Revoke {
             chat,
@@ -121,16 +128,13 @@ fn event(tx: &Connection, e: &Event, now: i64) -> rusqlite::Result<bool> {
             at_ms,
         } => {
             let Some(chat) = sight(tx, chat, now)? else {
-                return Ok(false);
+                return Ok(());
             };
-            return revoke(tx, &chat, id, sender, *at_ms);
+            revoke(tx, &chat, id, sender, *at_ms)?;
         }
         Event::LidPn { lid, phone } => pair(tx, lid, phone, now)?,
         Event::NumberChanged { old, new, new_lid } => {
-            number_changed(tx, old, new)?;
-            if let Some(lid) = new_lid {
-                pair(tx, lid, new, now)?;
-            }
+            number_changed(tx, old, new, new_lid.as_deref(), now)?;
         }
         // Not kept: search reads words. Media is not fetched, and a lost line has nothing in it.
         Event::Reaction { .. }
@@ -139,7 +143,7 @@ fn event(tx: &Connection, e: &Event, now: i64) -> rusqlite::Result<bool> {
         | Event::MediaFailed { .. }
         | Event::Lost { .. } => {}
     }
-    Ok(false)
+    Ok(())
 }
 
 fn connection(tx: &Connection, state: &ConnState, now: i64) -> rusqlite::Result<()> {
@@ -223,6 +227,10 @@ fn chat_for(tx: &Connection, jids: &[&str], now: i64) -> rusqlite::Result<Option
 
 /// The chat an event names, made if this is its first sight.
 fn sight(tx: &Connection, chat: &ChatRef, now: i64) -> rusqlite::Result<Option<String>> {
+    // The pair first, so that one the event replaces does not name the chat.
+    if let Some(alt) = &chat.alt {
+        pair(tx, &chat.jid, alt, now)?;
+    }
     let jids: Vec<&str> = std::iter::once(chat.jid.as_str())
         .chain(chat.alt.as_deref())
         .collect();
@@ -242,9 +250,13 @@ fn pair(tx: &Connection, a: &str, b: &str, now: i64) -> rusqlite::Result<()> {
     if !lid.ends_with(jid::LID) || !phone.ends_with(jid::PHONE) {
         return Ok(());
     }
+    for (old_lid, old_phone) in pairs(tx, &lid, &phone)? {
+        if (&old_lid, &old_phone) != (&lid, &phone) {
+            retire(tx, &old_lid, &old_phone)?;
+        }
+    }
     tx.execute(
-        "INSERT INTO lid_phones (lid, phone) VALUES (?1, ?2)
-         ON CONFLICT (lid) DO UPDATE SET phone = excluded.phone",
+        "INSERT OR IGNORE INTO lid_phones (lid, phone) VALUES (?1, ?2)",
         [&lid, &phone],
     )?;
     if find(tx, &lid)?.is_some() || find(tx, &phone)?.is_some() {
@@ -253,31 +265,87 @@ fn pair(tx: &Connection, a: &str, b: &str, now: i64) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// The chat holding the phone `old` holds `new` instead, merged with any that already did.
-fn number_changed(tx: &Connection, old: &str, new: &str) -> rusqlite::Result<()> {
+/// The known pairs that name `lid` or `phone`.
+fn pairs(tx: &Connection, lid: &str, phone: &str) -> rusqlite::Result<Vec<(String, String)>> {
+    let mut st = tx.prepare("SELECT lid, phone FROM lid_phones WHERE lid = ?1 OR phone = ?2")?;
+    let rows = st.query_map([lid, phone], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    rows.collect()
+}
+
+/// A pair that no longer holds. The LID is the person: their chat lets the phone go and what
+/// they said under it is kept as theirs, so whoever holds the number next is someone else.
+fn retire(tx: &Connection, lid: &str, phone: &str) -> rusqlite::Result<()> {
+    tx.execute("DELETE FROM lid_phones WHERE lid = ?1", [lid])?;
+    tx.execute(
+        "UPDATE chats SET pn_jid = NULL WHERE lid_jid = ?1 AND pn_jid = ?2",
+        [lid, phone],
+    )?;
+    reassign(tx, phone, lid)
+}
+
+/// What was said or held under `from` is `to`'s.
+fn reassign(tx: &Connection, from: &str, to: &str) -> rusqlite::Result<()> {
+    for table in ["messages", "held", "members"] {
+        let column = if table == "members" {
+            "jid"
+        } else {
+            "sender_jid"
+        };
+        tx.execute(
+            &format!("UPDATE OR REPLACE {table} SET {column} = ?2 WHERE {column} = ?1"),
+            [from, to],
+        )?;
+    }
+    Ok(())
+}
+
+/// The person with the phone `old` has `new` now. Their chat takes it, merged with any chat of
+/// that number that is not another person's.
+fn number_changed(
+    tx: &Connection,
+    old: &str,
+    new: &str,
+    new_lid: Option<&str>,
+    now: i64,
+) -> rusqlite::Result<()> {
     let (Some(old), Some(new)) = (normalise(old), normalise(new)) else {
         return Ok(());
     };
-    let Some(id) = find(tx, &old)? else {
-        return Ok(());
-    };
-    tx.execute(
-        &format!("UPDATE chats SET {} = NULL WHERE id = ?1", column(&old)),
-        [&id],
-    )?;
-    let id = match find(tx, &new)? {
-        Some(other) if other != id => merge(tx, &id, &other)?,
-        _ => id,
-    };
-    let col = column(&new);
-    tx.execute(
-        &format!("UPDATE chats SET {col} = ?2 WHERE id = ?1"),
-        [&id, &new],
-    )?;
-    tx.execute(
-        "UPDATE OR REPLACE members SET jid = ?3 WHERE chat_id = ?1 AND jid = ?2",
-        [&id, &old, &new],
-    )?;
+    let new_lid = new_lid.and_then(normalise);
+    let old_lid = counterpart(tx, &old)?;
+    let lid = new_lid.or_else(|| old_lid.clone());
+    let mut chat = find(tx, &old)?;
+    if chat.is_none()
+        && let Some(old_lid) = &old_lid
+    {
+        chat = find(tx, old_lid)?;
+    }
+    match &old_lid {
+        Some(old_lid) => retire(tx, old_lid, &old)?,
+        None => reassign(tx, &old, lid.as_ref().unwrap_or(&new))?,
+    }
+    // Another person's pair with the new number is over.
+    for (other, phone) in pairs(tx, "", &new)? {
+        if Some(&other) != lid.as_ref() {
+            retire(tx, &other, &phone)?;
+        }
+    }
+    if let (Some(from), Some(to)) = (&old_lid, &lid)
+        && from != to
+    {
+        reassign(tx, from, to)?;
+        tx.execute("UPDATE chats SET lid_jid = NULL WHERE lid_jid = ?1", [from])?;
+    }
+    if let Some(mut id) = chat {
+        tx.execute("UPDATE chats SET pn_jid = NULL WHERE id = ?1", [&id])?;
+        if let Some(other) = find(tx, &new)?.filter(|other| *other != id) {
+            id = merge(tx, &id, &other)?;
+        }
+        tx.execute("UPDATE chats SET pn_jid = ?2 WHERE id = ?1", [&id, &new])?;
+    }
+    if let Some(lid) = &lid {
+        pair(tx, lid, &new, now)?;
+    }
     Ok(())
 }
 
@@ -297,39 +365,27 @@ fn member(tx: &Connection, chat: &str, jid: &str, name: Option<&str>) -> rusqlit
 
 /// A message's row as an edit or a delete reads it.
 struct Row {
-    arrived: bool,
-    sender: Option<String>,
+    sender: String,
     deleted: bool,
     edited_at: Option<i64>,
 }
 
 fn row(tx: &Connection, chat: &str, id: &str) -> rusqlite::Result<Option<Row>> {
     tx.query_row(
-        "SELECT arrived, sender_jid, deleted, edited_at FROM messages
-         WHERE chat_id = ?1 AND wa_id = ?2",
+        "SELECT sender_jid, deleted, edited_at FROM messages WHERE chat_id = ?1 AND wa_id = ?2",
         [chat, id],
         |r| {
             Ok(Row {
-                arrived: r.get(0)?,
-                sender: r.get(1)?,
-                deleted: r.get(2)?,
-                edited_at: r.get(3)?,
+                sender: r.get(0)?,
+                deleted: r.get(1)?,
+                edited_at: r.get(2)?,
             })
         },
     )
     .optional()
 }
 
-/// Whether `by` may change `row`: only its sender.
-fn may_change(tx: &Connection, row: &Row, by: &str) -> rusqlite::Result<bool> {
-    match &row.sender {
-        Some(sender) => same(tx, sender, by),
-        None => Ok(false),
-    }
-}
-
-/// Stores a new message. A replay changes nothing. An edit or a delete that came first is
-/// obeyed if it was the sender's, and dropped if not.
+/// Stores a new message and obeys what came before it. A replay changes nothing.
 fn message(
     tx: &Connection,
     chat: &str,
@@ -338,7 +394,7 @@ fn message(
     from_me: bool,
     at: i64,
     body: &Body,
-) -> rusqlite::Result<bool> {
+) -> rusqlite::Result<()> {
     let (kind, text) = match body {
         Body::Text { text } => ("text", Some(text.as_str())),
         Body::Voice { .. } => ("voice", None),
@@ -352,38 +408,79 @@ fn message(
             caption.as_deref(),
         ),
     };
-    let early = match row(tx, chat, id)? {
-        Some(r) if r.arrived => return Ok(false),
-        Some(r) => Some((may_change(tx, &r, sender)?, r)),
-        None => None,
-    };
-    let (deleted, edited_at) = match &early {
-        Some((true, r)) => (r.deleted, r.edited_at),
-        _ => (false, None),
-    };
+    if row(tx, chat, id)?.is_some() {
+        return Ok(());
+    }
+    // Under the LID when it is known, which stays the person's when the number does not.
+    let mut sender = normalise(sender).unwrap_or_else(|| sender.to_owned());
+    if sender.ends_with(jid::PHONE)
+        && let Some(lid) = counterpart(tx, &sender)?
+    {
+        sender = lid;
+    }
     tx.execute(
-        "INSERT INTO messages (chat_id, wa_id, arrived, sender_jid, from_me, at, kind, text)
-         VALUES (?1, ?2, 1, ?3, ?4, ?5, ?6, ?7)
-         ON CONFLICT (chat_id, wa_id) DO UPDATE SET arrived = 1, sender_jid = excluded.sender_jid,
-           from_me = excluded.from_me, at = excluded.at, kind = excluded.kind,
-           text = CASE WHEN ?8 THEN NULL WHEN ?9 IS NULL THEN excluded.text ELSE text END,
-           deleted = ?8, edited_at = ?9",
-        params![
-            chat,
-            id,
-            sender,
-            from_me,
-            at,
-            kind,
-            text.filter(|_| !deleted),
-            deleted,
-            edited_at
-        ],
+        "INSERT INTO messages (chat_id, wa_id, sender_jid, from_me, at, kind, text)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![chat, id, sender, from_me, at, kind, text],
     )?;
-    // A change that was not the sender's is gone from the row, its words with it.
-    Ok(matches!(early, Some((false, _))))
+    settle(tx, chat, id)
 }
 
+/// Obeys the edits and deletes held for a message that is here, each only if it was the
+/// sender's, and drops them all.
+pub(crate) fn settle(tx: &Connection, chat: &str, id: &str) -> rusqlite::Result<()> {
+    let held = {
+        let mut st = tx.prepare(
+            "SELECT sender_jid, deleted, text, at FROM held
+             WHERE chat_id = ?1 AND wa_id = ?2 ORDER BY deleted, at",
+        )?;
+        let rows = st.query_map([chat, id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, bool>(1)?,
+                r.get::<_, Option<String>>(2)?,
+                r.get::<_, i64>(3)?,
+            ))
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    tx.execute(
+        "DELETE FROM held WHERE chat_id = ?1 AND wa_id = ?2",
+        [chat, id],
+    )?;
+    for (by, deleted, text, at) in held {
+        if deleted {
+            revoke(tx, chat, id, &by, at)?;
+        } else if let Some(text) = text {
+            edit(tx, chat, id, &by, &text, at)?;
+        }
+    }
+    Ok(())
+}
+
+/// Keeps a change until its message comes; the newest of one sender's edits.
+fn hold(
+    tx: &Connection,
+    chat: &str,
+    id: &str,
+    by: &str,
+    text: Option<&str>,
+    at: i64,
+) -> rusqlite::Result<()> {
+    let Some(by) = normalise(by) else {
+        return Ok(());
+    };
+    tx.execute(
+        "INSERT INTO held (chat_id, wa_id, sender_jid, deleted, text, at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT (chat_id, wa_id, sender_jid, deleted)
+         DO UPDATE SET text = excluded.text, at = excluded.at WHERE excluded.at > held.at",
+        params![chat, id, by, text.is_none(), text, at],
+    )?;
+    Ok(())
+}
+
+/// An edit. Only the sender's is obeyed.
 fn edit(
     tx: &Connection,
     chat: &str,
@@ -391,46 +488,31 @@ fn edit(
     by: &str,
     text: &str,
     at: i64,
-) -> rusqlite::Result<bool> {
-    match row(tx, chat, id)? {
-        None => {
-            tx.execute(
-                "INSERT INTO messages (chat_id, wa_id, arrived, sender_jid, at, text, edited_at)
-                 VALUES (?1, ?2, 0, ?3, ?4, ?5, ?4)",
-                params![chat, id, by, at, text],
-            )?;
-            Ok(false)
-        }
-        Some(r) if r.deleted || r.edited_at.is_some_and(|was| was >= at) => Ok(false),
-        Some(r) if !may_change(tx, &r, by)? => Ok(false),
-        Some(_) => {
-            tx.execute(
-                "UPDATE messages SET text = ?3, edited_at = ?4 WHERE chat_id = ?1 AND wa_id = ?2",
-                params![chat, id, text, at],
-            )?;
-            Ok(true)
-        }
+) -> rusqlite::Result<()> {
+    let Some(r) = row(tx, chat, id)? else {
+        return hold(tx, chat, id, by, Some(text), at);
+    };
+    if r.deleted || r.edited_at.is_some_and(|was| was >= at) || !same(tx, &r.sender, by)? {
+        return Ok(());
     }
+    tx.execute(
+        "UPDATE messages SET text = ?3, edited_at = ?4 WHERE chat_id = ?1 AND wa_id = ?2",
+        params![chat, id, text, at],
+    )?;
+    Ok(())
 }
 
 /// A delete for everyone. The words go.
-fn revoke(tx: &Connection, chat: &str, id: &str, by: &str, at: i64) -> rusqlite::Result<bool> {
-    match row(tx, chat, id)? {
-        None => {
-            tx.execute(
-                "INSERT INTO messages (chat_id, wa_id, arrived, sender_jid, at, deleted)
-                 VALUES (?1, ?2, 0, ?3, ?4, 1)",
-                params![chat, id, by, at],
-            )?;
-            Ok(false)
-        }
-        Some(r) if r.deleted || !may_change(tx, &r, by)? => Ok(false),
-        Some(_) => {
-            tx.execute(
-                "UPDATE messages SET deleted = 1, text = NULL WHERE chat_id = ?1 AND wa_id = ?2",
-                [chat, id],
-            )?;
-            Ok(true)
-        }
+fn revoke(tx: &Connection, chat: &str, id: &str, by: &str, at: i64) -> rusqlite::Result<()> {
+    let Some(r) = row(tx, chat, id)? else {
+        return hold(tx, chat, id, by, None, at);
+    };
+    if !same(tx, &r.sender, by)? {
+        return Ok(());
     }
+    tx.execute(
+        "UPDATE messages SET deleted = 1, text = NULL WHERE chat_id = ?1 AND wa_id = ?2",
+        [chat, id],
+    )?;
+    Ok(())
 }

@@ -4,12 +4,12 @@
 //! 1. Not installed, or not linked and nothing asked: run nothing.
 //! 2. No reader runs and the wait is over: start it and say what was last stored.
 //! 3. Events came: store them, ack, and end a pair request once connected.
-//! 4. Unlink asked: tell the reader, wait for it to go, and forget the account.
+//! 4. Unlink asked: tell the reader, and forget the account once it has gone well.
 //! 5. The reader ended, or a pass failed: drop it and wait, twice as long each time.
 
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command as Process, Stdio};
+use std::process::{Child, ChildStdin, Command as Process, ExitStatus, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -38,8 +38,8 @@ pub trait Reader {
     fn tell(&mut self, command: &Command);
     /// The events that came within `wait` of the first, and whether the reader has ended.
     fn hear(&mut self, wait: Duration) -> (Vec<Envelope>, bool);
-    /// Waits for a reader told to unlink to go.
-    fn leave(&mut self);
+    /// Waits for a reader told to unlink to go. True only when it left having done it.
+    fn leave(&mut self) -> bool;
 }
 
 pub trait Start {
@@ -90,13 +90,8 @@ impl<S: Start> Run<S> {
             if self.retry_at.is_some_and(|at| now < at) {
                 return Ok(POLL);
             }
-            match self.start.start() {
-                Ok(reader) => self.reader = Some((reader, now)),
-                Err(e) => {
-                    self.ended(now);
-                    return Err(e.into());
-                }
-            }
+            // `pass` counts a failed start.
+            self.reader = Some((self.start.start()?, now));
             if let Some((reader, _)) = &mut self.reader {
                 reader.tell(&Command::Hello { acked: link.cursor });
             }
@@ -111,12 +106,16 @@ impl<S: Start> Run<S> {
         }
         let link = self.store.link()?;
         match link.request {
-            Some(Request::Unlink) => {
+            // A reader that has ended is not there to be told: the next one is.
+            Some(Request::Unlink) if !ended => {
                 reader.tell(&Command::Unlink);
-                reader.leave();
-                self.reader = None;
-                self.store.forget_account()?;
-                return Ok(Duration::ZERO);
+                if reader.leave() {
+                    self.reader = None;
+                    self.store.forget_account()?;
+                    return Ok(Duration::ZERO);
+                }
+                self.ended(now);
+                return Ok(POLL);
             }
             Some(Request::Pair) if matches!(link.state.as_str(), "connected" | "syncing") => {
                 self.store.ask(None)?;
@@ -191,15 +190,16 @@ struct Running {
 }
 
 impl Running {
-    fn wait(&mut self, within: Duration) -> bool {
+    /// How the reader left, if it did within `within`.
+    fn wait(&mut self, within: Duration) -> Option<ExitStatus> {
         let until = Instant::now() + within;
         while Instant::now() < until {
-            if self.child.try_wait().ok().flatten().is_some() {
-                return true;
+            if let Ok(Some(status)) = self.child.try_wait() {
+                return Some(status);
             }
             std::thread::sleep(Duration::from_millis(20));
         }
-        false
+        None
     }
 }
 
@@ -217,15 +217,15 @@ impl Reader for Running {
         gather(&self.lines, wait)
     }
 
-    fn leave(&mut self) {
-        self.wait(UNLINK_WAIT);
+    fn leave(&mut self) -> bool {
+        self.wait(UNLINK_WAIT).is_some_and(|s| s.success())
     }
 }
 
 impl Drop for Running {
     fn drop(&mut self) {
         self.stdin = None;
-        if !self.wait(EXIT_WAIT) {
+        if self.wait(EXIT_WAIT).is_none() {
             let _ = self.child.kill();
         }
         let _ = self.child.wait();
@@ -269,6 +269,34 @@ fn read_lines(from: impl Read, tx: &mpsc::Sender<Envelope>) {
     }
 }
 
+/// The store once it is there and opens, or nothing when `waits` says to stop. A database that
+/// will not open is said once and tried ever less often.
+fn opened(
+    data: &Path,
+    mut waits: impl FnMut(Duration) -> bool,
+    mut say: impl FnMut(&str),
+) -> Option<Store> {
+    let mut wait = POLL;
+    let mut said = false;
+    loop {
+        if data.join(crate::FILE).exists() {
+            match Store::open(data) {
+                Ok(store) => return Some(store),
+                Err(e) => {
+                    if !said {
+                        say(&format!("{e:#}"));
+                        said = true;
+                    }
+                    wait = (wait * 2).min(BACKOFF_CAP);
+                }
+            }
+        }
+        if !waits(wait) {
+            return None;
+        }
+    }
+}
+
 /// The thread that runs the passes. Dropping it stops the reader.
 pub struct Supervisor {
     stop: Option<mpsc::Sender<()>>,
@@ -285,15 +313,9 @@ impl Supervisor {
             .spawn(move || {
                 let waits =
                     |wait| matches!(stopped.recv_timeout(wait), Err(RecvTimeoutError::Timeout));
-                let store = loop {
-                    if data.join(crate::FILE).exists()
-                        && let Ok(store) = Store::open(&data)
-                    {
-                        break store;
-                    }
-                    if !waits(POLL) {
-                        return;
-                    }
+                let say = |e: &str| eprintln!("brain: the chats could not be opened: {e}");
+                let Some(store) = opened(&data, waits, say) else {
+                    return;
                 };
                 let dir = data.join("whatsapp");
                 let mut run = Run::new(store, Program { program, dir });
@@ -350,6 +372,24 @@ mod tests {
         let (batch, ended) = gather(&rx, Duration::ZERO);
         assert!(ended);
         assert_eq!(batch.iter().map(|e| e.seq).collect::<Vec<_>>(), [1]);
+    }
+
+    #[test]
+    fn a_database_that_will_not_open_is_said_once_and_tried_ever_less_often() {
+        let dir = tempfile::tempdir().unwrap();
+        create_dir_private(&dir.path().join(crate::FILE)).unwrap();
+        let (mut waits, mut said) = (Vec::new(), 0);
+        let store = opened(
+            dir.path(),
+            |wait| {
+                waits.push(wait);
+                waits.len() < 3
+            },
+            |_| said += 1,
+        );
+        assert!(store.is_none());
+        assert_eq!(said, 1);
+        assert_eq!(waits, [POLL * 2, POLL * 4, POLL * 8]);
     }
 
     #[test]

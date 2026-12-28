@@ -16,6 +16,8 @@ struct World {
     started: usize,
     says: VecDeque<(Vec<Envelope>, bool)>,
     told: Vec<Command>,
+    unlink_fails: bool,
+    start_fails: bool,
 }
 
 #[derive(Clone, Default)]
@@ -29,6 +31,9 @@ impl Start for Fake {
     fn start(&mut self) -> io::Result<Box<dyn Reader>> {
         let mut w = self.0.borrow_mut();
         w.started += 1;
+        if w.start_fails {
+            return Err(io::Error::other("no such program"));
+        }
         Ok(Box::new(self.clone()))
     }
 }
@@ -42,7 +47,9 @@ impl Reader for Fake {
         self.0.borrow_mut().says.pop_front().unwrap_or_default()
     }
 
-    fn leave(&mut self) {}
+    fn leave(&mut self) -> bool {
+        !self.0.borrow().unlink_fails
+    }
 }
 
 struct Fx {
@@ -163,4 +170,36 @@ fn unlink_tells_the_reader_and_forgets_the_account() {
     assert_eq!(link.request, None);
     f.pass(2);
     assert_eq!(f.started(), 1);
+}
+
+#[test]
+fn an_unlink_the_reader_did_not_do_is_asked_again() {
+    for ended in [false, true] {
+        let mut f = Fx::new();
+        f.says(vec![Event::Paired { jid: ME.into() }], false);
+        f.ask(Request::Pair);
+        f.pass(0);
+        f.world.0.borrow_mut().unlink_fails = !ended;
+        f.says(Vec::new(), ended);
+        f.ask(Request::Unlink);
+        f.pass(1);
+        let link = f.run.store().link().unwrap();
+        assert!(link.paired(), "ended: {ended}");
+        assert_eq!(link.request, Some(Request::Unlink));
+        f.world.0.borrow_mut().unlink_fails = false;
+        f.pass(10);
+        assert_eq!(f.started(), 2);
+        assert!(!f.run.store().link().unwrap().paired());
+    }
+}
+
+#[test]
+fn a_start_that_fails_is_counted_once() {
+    let mut f = Fx::new();
+    f.world.0.borrow_mut().start_fails = true;
+    f.ask(Request::Pair);
+    for (secs, started) in [(0, 1), (2, 2), (6, 3)] {
+        assert!(f.run.pass(f.start + Duration::from_secs(secs)).is_err());
+        assert_eq!(f.started(), started);
+    }
 }

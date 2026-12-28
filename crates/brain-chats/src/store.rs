@@ -154,11 +154,11 @@ impl Store {
         Ok(changed > 0)
     }
 
-    /// A chat's messages, in the order they were stored.
+    /// A chat's messages, in the order they were said.
     pub fn messages(&self, chat: &str) -> anyhow::Result<Vec<Message>> {
         let mut st = self.conn.prepare(
             "SELECT at, from_me, kind, text FROM messages
-             WHERE chat_id = ?1 AND arrived AND NOT deleted ORDER BY rowid",
+             WHERE chat_id = ?1 AND NOT deleted ORDER BY at, rowid",
         )?;
         let messages = st.query_map([chat], |r| {
             Ok(Message {
