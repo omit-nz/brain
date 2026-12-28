@@ -380,6 +380,8 @@ fn brain_open_prints_a_fresh_address_when_the_page_did_not_load() {
         ("BRAIN_BROWSER", browser.to_str().unwrap()),
     ];
     let out = open(&h, &["status"], 20_000, &env);
+    // Said here too: with no browser asked, the join waits until the runner ends the test.
+    eprintln!("{}", said(&out));
     assert!(spender.join().unwrap().starts_with("HTTP/1.1 200"));
     let words = said(&out);
     assert!(out.status.success(), "{words}");
@@ -832,6 +834,8 @@ fn the_fresh_ask_starts_no_daemon() {
         ("BRAIN_BROWSER", browser.to_str().unwrap()),
     ];
     let out = open(&h, &["status"], 1_000, &env);
+    // Said here too: with no browser asked, the join waits until the runner ends the test.
+    eprintln!("{}", said(&out));
     stopping.join().unwrap();
     let words = said(&out);
     assert!(!out.status.success(), "{words}");

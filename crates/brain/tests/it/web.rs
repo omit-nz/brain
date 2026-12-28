@@ -139,9 +139,14 @@ fn bearer() -> String {
 /// The first 12 bytes of the answer. A host that waited for more of the request gives none: the
 /// caller's limits are an hour, or the connection closes at them with no answer.
 fn first_line(stream: &mut TcpStream) -> String {
-    let mut first = [0u8; 12];
-    stream.read_exact(&mut first).unwrap();
-    String::from_utf8_lossy(&first).into_owned()
+    let mut first = Vec::new();
+    let read = stream.take(12).read_to_end(&mut first);
+    let first = String::from_utf8_lossy(&first).into_owned();
+    assert!(
+        first.len() == 12,
+        "the host closed after {first:?}: {read:?}"
+    );
+    first
 }
 
 #[test]
@@ -533,7 +538,7 @@ fn a_change_does_not_run_once_the_host_is_dropped() {
         bearer()
     );
     stream.write_all(head.as_bytes()).unwrap();
-    asked.recv().unwrap();
+    asked.recv().expect("the host asked for no session");
     drop(host);
     stream.write_all(b"rest.").unwrap();
     assert_eq!(read_all(&mut stream), "");
@@ -712,7 +717,7 @@ fn viewed_timed() -> (Viewed, Timed) {
 
 /// Lets the real time of the oldest code still timed pass.
 fn time_passes(timed: &Timed) {
-    let (wait, then) = timed.recv().unwrap();
+    let (wait, then) = timed.recv().expect("the store timed no code");
     assert_eq!(wait, Duration::from_secs(61));
     then();
 }
@@ -1071,7 +1076,7 @@ fn alive_answers_nothing_once_the_host_is_dropped() {
     let mut stream = connect(&host);
     let head = format!("POST /alive HTTP/1.1\r\n{}{}\r\n", here(&host), bearer());
     stream.write_all(head.as_bytes()).unwrap();
-    asked.recv().unwrap();
+    asked.recv().expect("the host asked for no session");
     // The drop waits for no session, only for what runs with one.
     drop(host);
     release.send(()).unwrap();

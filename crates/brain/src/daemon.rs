@@ -571,8 +571,8 @@ pub fn run(dirs: &Dirs, clock: Arc<dyn Clock>, from_dir: Option<&Path>) -> anyho
 /// `start`: on Windows the next release runs as a child of this process, and anything still held
 /// would block it.
 fn hand_over<T>(
-    host: impl Sized,
-    control: impl Sized,
+    host: Option<web::Host>,
+    control: Option<Control>,
     daemon: Lock,
     start: impl FnOnce() -> T,
 ) -> T {
@@ -703,14 +703,9 @@ impl Control {
                     if stopping.load(Ordering::SeqCst) {
                         break;
                     }
-                    // One client at a time, each held to one deadline for its message and answer,
-                    // so none keeps the endpoint.
-                    let deadline = Instant::now() + each;
-                    let hold = |stream: &ipc::Stream| stream.set_io_timeout(left(deadline)?);
-                    let _ = read_control(&mut stream, hold).and_then(|asked| {
-                        stream.set_io_timeout(left(deadline)?)?;
-                        ipc::write_frame(&mut stream, &web::answer_control(&asked, &launcher))
-                    });
+                    // One client at a time.
+                    let limit = ipc::Stream::set_io_timeout;
+                    let _ = one_client(&mut stream, &launcher, each, |_| Instant::now(), limit);
                 }
                 // The server is dropped here, which takes its socket away.
             })?;
@@ -723,13 +718,27 @@ impl Control {
     }
 }
 
-/// What is left of `deadline`, or an error once it has passed.
-fn left(deadline: Instant) -> io::Result<Duration> {
-    let left = deadline.saturating_duration_since(Instant::now());
-    if left.is_zero() {
-        return Err(io::ErrorKind::TimedOut.into());
-    }
-    Ok(left)
+/// Reads a client's message and answers it. The two have one deadline, `each` from now, so no
+/// client keeps the endpoint: before every read and the answer, `limit` holds the stream to what is
+/// left of it, and once none is the client is let go. `now` is the time on the client's clock.
+fn one_client<S: Read + io::Write>(
+    stream: &mut S,
+    launcher: &web::Launcher,
+    each: Duration,
+    now: impl Fn(&S) -> Instant,
+    limit: impl Fn(&S, Duration) -> io::Result<()>,
+) -> io::Result<()> {
+    let deadline = now(stream) + each;
+    let hold = |stream: &S| {
+        let left = deadline.saturating_duration_since(now(stream));
+        if left.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        limit(stream, left)
+    };
+    let asked = read_control(stream, hold)?;
+    hold(stream)?;
+    ipc::write_frame(stream, &web::answer_control(&asked, launcher))
 }
 
 /// One control message, refused from its length past `CONTROL_MAX`. `hold` is asked before every
@@ -2312,26 +2321,46 @@ mod tests {
     }
 
     /// The endpoint goes first, so nobody is given the port of a host that has closed: it is gone
-    /// by the time the host starts to close.
+    /// by the time the host lets go of its routes.
     #[test]
     fn an_update_lets_go_of_the_endpoint_before_the_host() {
-        /// Looks for the endpoint as it is dropped.
+        /// Looks for the endpoint as it is dropped, with the route that holds it.
         struct Looks(Dirs, mpsc::Sender<Option<Views>>);
         impl Drop for Looks {
             fn drop(&mut self) {
                 self.1.send(views(&self.0)).unwrap();
             }
         }
-        let (dir, dirs, host, control) = started(CONTROL_TIMEOUT);
-        let port = host.as_ref().unwrap().port();
-        assert_eq!(views(&dirs), Some(Views::On(port)));
-        let lock = Lock::acquire(&dirs.data.join(brain_index::files::DAEMON_LOCK)).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let dirs = Dirs::from_home(dir.path());
+        brain_platform::fs::create_dir_private(&dirs.data).unwrap();
         let (saw, seen) = mpsc::channel();
-        // Dropped just before the host.
         let looks = Looks(Dirs::from_home(dir.path()), saw);
-        hand_over((looks, host), control, lock, || ());
+        let route = web::Route::launch("/looks", move |_| {
+            let _held = &looks;
+            web::Response::refused(401)
+        });
+        let sessions = Box::new(|_: &str| None);
+        let limits = web::Limits::default();
+        let host = web::serve(listen().unwrap(), vec![route], sessions, limits).unwrap();
+        let on = Views::On(host.port());
+        let launcher = launcher(&dirs, on.clone());
+        let control = Control::start(&dirs.data, launcher, CONTROL_TIMEOUT).unwrap();
+        assert_eq!(views(&dirs), Some(on));
+        let lock = Lock::acquire(&dirs.data.join(brain_index::files::DAEMON_LOCK)).unwrap();
+        hand_over(Some(host), Some(control), lock, || ());
         let seen = seen.recv().unwrap();
         assert_eq!(seen, None, "the endpoint answers while the host closes");
+    }
+
+    /// What the endpoint of `dirs` answers with, for a host whose views are `views`.
+    fn launcher(dirs: &Dirs, views: Views) -> web::Launcher {
+        let clock: Arc<dyn Clock> = Arc::new(brain_platform::clock::SystemClock);
+        web::Launcher {
+            views,
+            store: Arc::new(web::Store::new(clock)),
+            data: dirs.data.clone(),
+        }
     }
 
     /// Whether brain's page is served at `port`. Another process may be given a port once it is
@@ -2386,34 +2415,50 @@ mod tests {
     /// Each byte comes soon and the whole message never does: the one limit is for all of it.
     #[test]
     fn a_dripping_control_client_is_cut_off() {
-        /// Gives one byte a second, of a message as long as may be.
-        struct Drip(Duration, usize);
+        /// Gives a byte every two seconds, of a message as long as may be, and keeps its own time.
+        struct Drip {
+            now: std::cell::Cell<Instant>,
+            limit: std::cell::Cell<Duration>,
+            given: usize,
+        }
         impl io::Read for Drip {
             fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-                self.0 += Duration::from_secs(1);
-                buf[0] = (CONTROL_MAX as u32)
-                    .to_le_bytes()
-                    .get(self.1)
-                    .copied()
-                    .unwrap_or(b' ');
-                self.1 += 1;
+                let takes = Duration::from_secs(2);
+                self.now.set(self.now.get() + takes.min(self.limit.get()));
+                if takes > self.limit.get() {
+                    return Err(io::ErrorKind::WouldBlock.into());
+                }
+                let len = (CONTROL_MAX as u32).to_le_bytes();
+                buf[0] = len.get(self.given).copied().unwrap_or(b' ');
+                self.given += 1;
                 Ok(1)
             }
         }
-        let hold = |drip: &Drip| {
-            if drip.0 >= CONTROL_TIMEOUT {
-                return Err(io::ErrorKind::TimedOut.into());
+        impl io::Write for Drip {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                Ok(buf.len())
             }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let launcher = launcher(&Dirs::from_home(dir.path()), Views::On(1));
+        let began = Instant::now();
+        let mut drip = Drip {
+            now: began.into(),
+            limit: Duration::MAX.into(),
+            given: 0,
+        };
+        let each = CONTROL_TIMEOUT;
+        let limit = |drip: &Drip, left| {
+            drip.limit.set(left);
             Ok(())
         };
-        let mut drip = Drip(Duration::ZERO, 0);
-        let read = read_control(&mut drip, hold);
-        assert!(
-            read.as_ref()
-                .is_err_and(|e| e.kind() == io::ErrorKind::TimedOut),
-            "{read:?}"
-        );
-        assert_eq!(drip.0, CONTROL_TIMEOUT);
+        let read = one_client(&mut drip, &launcher, each, |drip| drip.now.get(), limit);
+        assert!(read.is_err(), "answered after {} bytes", drip.given);
+        // To the moment: its last read is held to the second that is left.
+        assert_eq!(drip.now.get() - began, CONTROL_TIMEOUT);
     }
 
     #[test]

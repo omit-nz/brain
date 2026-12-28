@@ -5,7 +5,8 @@ use std::cell::Cell;
 use std::collections::VecDeque;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::OnceLock;
+use std::sync::Mutex;
+use std::sync::mpsc::channel;
 
 use super::*;
 
@@ -338,7 +339,11 @@ fn a_slow_reader_is_dropped() {
     drop(stream);
     let mut got = Vec::new();
     let _ = stalled.read_to_end(&mut got);
-    assert!(got.len() < big.len(), "it was sent all of it");
+    let got = String::from_utf8(got).unwrap();
+    assert_eq!(status(&got), 200);
+    let sent = body(&got).len();
+    assert!(sent > 0, "it was sent none of the body");
+    assert!(sent < big.len(), "it was sent all of it");
 }
 
 /// A head that comes whole only after the drop is asked nothing of: not even its session.
@@ -368,33 +373,51 @@ fn a_head_that_ends_after_the_drop_asks_for_no_session() {
     assert_eq!(asked.load(Ordering::SeqCst), 1);
 }
 
-/// A host closes under a write lock of `open`, so none closes while a change that holds it runs.
+/// A drop on another thread finds a change running and waits: the change is let go only once the
+/// drop has found it, and ends first.
 #[test]
 fn a_running_change_has_finished_when_the_host_is_dropped() {
-    let (told, held) = std::sync::mpsc::channel();
-    let own: Arc<OnceLock<Arc<Shared>>> = Arc::default();
-    let running = Arc::clone(&own);
+    let (begins, begun) = channel();
+    let (lets_go, let_go) = channel::<()>();
+    let (ends, ended) = channel();
+    let (let_go, change_ends) = (Mutex::new(let_go), ends.clone());
     let change = Route::change("/change", 10, move |body| {
-        let _ = told.send(running.get().unwrap().open.try_write().is_err());
+        begins.send(()).unwrap();
+        let_go.lock().unwrap().recv().unwrap();
+        change_ends.send("the change").unwrap();
         echoed(body)
     });
     let shared = Arc::new(shared(vec![change]));
-    assert!(own.set(Arc::clone(&shared)).is_ok());
-    let raw = format!(
-        "POST /change HTTP/1.1\r\n{HERE}Authorization: Bearer {LIVE}\r\nContent-Length: 1\r\n\r\nx"
-    );
-    let (answer, _) = Scripted::split(&[raw.as_bytes()]).asks(&shared);
-    assert_eq!(status(&answer), 200);
-    assert!(
-        held.recv().unwrap(),
-        "a host could close with a change running"
-    );
-    // Once it is done, a drop closes the host.
-    drop(Host {
+    let asked = Arc::clone(&shared);
+    let changing = thread::spawn(move || {
+        let raw = format!(
+            "POST /change HTTP/1.1\r\n{HERE}Authorization: Bearer {LIVE}\r\nContent-Length: 1\r\n\r\nx"
+        );
+        Scripted::split(&[raw.as_bytes()]).asks(&asked).0
+    });
+    begun.recv().unwrap();
+    let (waits, waiting) = channel();
+    let host = Host {
         port: shared.port,
         stop: Arc::default(),
         shared: Arc::clone(&shared),
         accepting: None,
+        waits: Box::new(move || waits.send(()).unwrap()),
+    };
+    let dropping = thread::spawn(move || {
+        drop(host);
+        ends.send("the drop").unwrap();
     });
-    assert!(!*shared.open.read().unwrap());
+    waiting
+        .recv()
+        .expect("the drop did not wait for the change");
+    lets_go.send(()).unwrap();
+    dropping.join().unwrap();
+    assert!(
+        !*shared.open.read().unwrap(),
+        "the host was dropped and is still open"
+    );
+    assert_eq!(status(&changing.join().unwrap()), 200);
+    let order: Vec<_> = ended.try_iter().collect();
+    assert_eq!(order, ["the change", "the drop"]);
 }

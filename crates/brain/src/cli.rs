@@ -1317,16 +1317,14 @@ fn memory_cmd(dirs: &Dirs, clock: &dyn Clock, action: MemoryAction) -> anyhow::R
 /// says so. The installed brain starts its agent on a first setup and restarts it on a later one
 /// if it is loaded, so one the person stopped stays stopped. A build run from anywhere else never
 /// registers a launch agent. A daemon nothing here started or restarted, run by hand and waiting
-/// for a config or not, is said to be running, once; with none, how to run one is said instead.
+/// for a config or not, is said to be running, once; with none, how to run one is said instead. So
+/// too in a home whose login item is not this brain's to change, after the reason.
 pub(crate) fn after_setup(dirs: &Dirs, first: bool) {
     let installed = service::SUPPORTED && update::runs_from(&update::install_dir(&dirs.bin));
     if installed && first {
         match start(dirs) {
             Ok(log) => println!("{}", terminal(&started(&log))),
-            Err(e) => eprintln!(
-                "{}",
-                terminal(&format!("brain's daemon did not start: {e:#}"))
-            ),
+            Err(e) => say_left(dirs, "start", &e),
         }
         return;
     }
@@ -1346,10 +1344,20 @@ pub(crate) fn after_setup(dirs: &Dirs, first: bool) {
             "brain's daemon is not running; `brain start` starts it, now and at every login."
         ),
         Ok(false) => say_run_daemon(),
-        Err(e) => eprintln!(
-            "{}",
-            terminal(&format!("brain's daemon did not restart: {e:#}"))
-        ),
+        Err(e) => say_left(dirs, "restart", &e),
+    }
+}
+
+/// Says why the daemon did not `start` or `restart`. Where the reason ends with the advice to run
+/// one by hand and one runs already, that is said in its place.
+fn say_left(dirs: &Dirs, what: &str, e: &anyhow::Error) {
+    let why = format!("brain's daemon did not {what}: {e:#}");
+    match why.rsplit_once(service::RUN_BY_HAND) {
+        Some((why, _)) if daemon::running(dirs) => {
+            eprintln!("{}", terminal(&format!("{why}.")));
+            println!("{ALREADY_RUNNING} Do not run another.");
+        }
+        _ => eprintln!("{}", terminal(&why)),
     }
 }
 

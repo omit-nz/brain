@@ -15,7 +15,7 @@ pub use views::{
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::{Arc, PoisonError, RwLock, TryLockError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -234,6 +234,8 @@ pub struct Host {
     stop: Arc<AtomicBool>,
     shared: Arc<Shared>,
     accepting: Option<JoinHandle<()>>,
+    /// Called when a drop finds a handler running, just before it waits for it.
+    waits: Box<dyn Fn() + Send + Sync>,
 }
 
 impl Host {
@@ -245,11 +247,15 @@ impl Host {
 impl Drop for Host {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
-        *self
-            .shared
-            .open
-            .write()
-            .unwrap_or_else(PoisonError::into_inner) = false;
+        let open = &self.shared.open;
+        *match open.try_write() {
+            Err(TryLockError::WouldBlock) => {
+                (self.waits)();
+                open.write().unwrap_or_else(PoisonError::into_inner)
+            }
+            Err(TryLockError::Poisoned(open)) => open.into_inner(),
+            Ok(open) => open,
+        } = false;
         if let Some(accepting) = self.accepting.take() {
             // Wakes the accept loop, which then sees `stop`. A connect can fail while the process
             // is out of file descriptors; then the loop is let go after `THREAD_END`: `open` is
@@ -339,8 +345,9 @@ pub fn serve(
                 let shared = Arc::clone(&serving);
                 // A thread the system refuses drops the stream and the slot with the closure.
                 let _ = thread::Builder::new().spawn(move || {
-                    // Given back before `stream` closes, so a client that sees the end of its
-                    // connection finds the slot free.
+                    // Given back before `stream` closes, so a client let go with no answer finds
+                    // the slot free once it sees the end. An answer's end is sent before the
+                    // drain, and the slot is held until that is over.
                     let _slot = slot;
                     let _ = handle(&mut stream, &shared);
                 });
@@ -351,6 +358,7 @@ pub fn serve(
         stop,
         shared,
         accepting: Some(accepting),
+        waits: Box::new(|| {}),
     })
 }
 

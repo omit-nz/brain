@@ -1,7 +1,7 @@
 use std::io::{Cursor, Read, Write};
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::mpsc::{Sender, channel};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -350,33 +350,42 @@ impl Read for Telling<'_> {
 }
 
 /// The control endpoint keeps a read deadline, which on Windows is its own read path. An answer
-/// that comes late, each part of it only once the client asks for more, and larger than one pipe
-/// buffer arrives whole, and a peer that closes after half a frame is the end of the stream, not a
-/// timeout.
+/// that comes late and is larger than any buffer on the way arrives whole, sent in parts, each
+/// only once the client asks for more, or in one write. A peer that closes after half a frame is
+/// the end of the stream, not a timeout.
 #[test]
 fn a_control_answer_comes_whole_and_a_closed_peer_is_an_end() {
     let dir = tempfile::tempdir().unwrap();
     let server = Arc::new(Server::bind(dir.path(), CONTROL).unwrap());
-    let answer: Vec<u8> = (0..200 * 1024).map(|i| (i % 251) as u8).collect();
+    let answer: Vec<u8> = (0..1024 * 1024).map(|i| (i % 251) as u8).collect();
     let mut sent = (answer.len() as u32).to_le_bytes().to_vec();
     sent.extend_from_slice(&answer);
-    let (reads, reading) = channel();
+    let sizes = [16 * 1024, sent.len()];
+    let (tells, told) = channel::<Receiver<()>>();
     let accepting = Arc::clone(&server);
     let serving = thread::spawn(move || {
-        let mut whole = accepting.accept().unwrap();
-        read_frame(&mut whole).unwrap();
-        for part in sent.chunks(16 * 1024) {
-            reading.recv().unwrap();
-            whole.write_all(part).unwrap();
+        for size in sizes {
+            let mut whole = accepting.accept().unwrap();
+            read_frame(&mut whole).unwrap();
+            let reading = told.recv().unwrap();
+            for part in sent.chunks(size) {
+                reading.recv().unwrap();
+                whole.write_all(part).unwrap();
+            }
         }
         let mut half = accepting.accept().unwrap();
         read_frame(&mut half).unwrap();
         half.write_all(&100u32.to_le_bytes()).unwrap();
         half.write_all(&[7u8; 50]).unwrap();
     });
-    let mut stream = connect(dir.path(), CONTROL, Duration::from_secs(2), IO).unwrap();
-    write_frame(&mut stream, b"ask").unwrap();
-    assert!(read_frame(&mut Telling(&mut stream, reads)).unwrap() == answer);
+    for size in sizes {
+        let (reads, reading) = channel();
+        tells.send(reading).unwrap();
+        let mut stream = connect(dir.path(), CONTROL, Duration::from_secs(2), IO).unwrap();
+        write_frame(&mut stream, b"ask").unwrap();
+        let got = read_frame(&mut Telling(&mut stream, reads)).unwrap();
+        assert!(got == answer, "sent {size} bytes at a time");
+    }
     let mut cut = connect(dir.path(), CONTROL, Duration::from_secs(2), IO).unwrap();
     write_frame(&mut cut, b"ask").unwrap();
     serving.join().unwrap();
@@ -385,25 +394,29 @@ fn a_control_answer_comes_whole_and_a_closed_peer_is_an_end() {
 }
 
 /// The inference endpoint keeps the Windows behaviour it had before endpoints had names: its
-/// reads wait for the answer, whatever timeout its client passes.
+/// reads wait for the answer, whatever timeout its client passes. The answer is sent once a read
+/// of the control endpoint, begun after this one was, has given up at a limit 200 times as long.
 #[cfg(windows)]
 #[test]
 fn the_infer_pipe_still_waits_past_its_timeout() {
     let dir = tempfile::tempdir().unwrap();
     let server = Server::bind(dir.path(), INFER).unwrap();
+    let _silent = Server::bind(dir.path(), CONTROL).unwrap();
+    let limit = Duration::from_millis(200);
+    let mut limited = connect(dir.path(), CONTROL, Duration::from_secs(2), limit).unwrap();
     let (reads, reading) = channel();
     let serving = thread::spawn(move || {
         let mut stream = server.accept().unwrap();
         read_frame(&mut stream).unwrap();
-        // Only once the client reads, whose timeout is then past.
         reading.recv().unwrap();
+        assert!(read_frame(&mut limited).is_err());
         write_frame(&mut stream, b"late").unwrap();
     });
     let mut stream = connect(
         dir.path(),
         INFER,
         Duration::from_secs(2),
-        Duration::from_nanos(1),
+        Duration::from_millis(1),
     )
     .unwrap();
     write_frame(&mut stream, b"ask").unwrap();
@@ -483,22 +496,25 @@ fn clearing_refuses_a_shared_folder_that_is_a_link() {
 fn a_server_that_closes_at_once_is_still_reached() {
     let dir = tempfile::tempdir().unwrap();
     let server = Server::bind(dir.path(), CONTROL).unwrap();
+    let (takes, taken) = channel();
     // One accept that fails ends nothing, or every client after it would find no server at all.
     thread::spawn(move || {
         loop {
-            drop(server.accept());
+            if server.accept().is_ok() && takes.send(()).is_err() {
+                break;
+            }
         }
     });
-    let mut reached = 0;
     for n in 0..2_000 {
-        match connect(dir.path(), CONTROL, IO, IO) {
-            Ok(_) => reached += 1,
-            Err(ConnectError::Io(e)) => panic!("connection {n}: {e}"),
-            // A full queue, for a moment.
-            Err(_) => {}
+        loop {
+            match connect(dir.path(), CONTROL, IO, IO) {
+                Ok(_) => break,
+                // A full queue, as Linux and macOS say it: tried again once a client was taken.
+                Err(ConnectError::Timeout | ConnectError::Refused) => taken.recv().unwrap(),
+                Err(e) => panic!("connection {n}: {e}"),
+            }
         }
     }
-    assert!(reached > 0, "no client reached the server");
 }
 
 /// On Windows a client that connects and leaves before the server takes it leaves a pipe with no

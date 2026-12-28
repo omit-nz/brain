@@ -133,10 +133,14 @@ impl Daemon {
     }
 
     /// Waits for the line that makes `said` true of all it has printed, woken by each line. One
-    /// that ends without it fails the test.
+    /// that ends without it fails the test. What it says meanwhile is printed, for a test the
+    /// runner ends.
     pub(crate) fn hears(&self, what: &str, said: impl Fn(&str) -> bool) {
         let mut printed = self.stderr.lock().unwrap();
+        let mut shown = 0;
         while !said(&printed) {
+            eprint!("{}", &printed[shown..]);
+            shown = printed.len();
             let ended = self.ended.load(std::sync::atomic::Ordering::SeqCst);
             assert!(!ended, "the daemon ended without {what}:\n{printed}");
             printed = self.heard.wait(printed).unwrap();

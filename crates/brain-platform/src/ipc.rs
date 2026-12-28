@@ -43,6 +43,10 @@ fn too_big(len: usize) -> io::Error {
     )
 }
 
+/// Whether an endpoint that listens and takes no client comes to answer the next with `Timeout`.
+/// Linux alone keeps a queue that fills and says so: macOS refuses, and Windows has no queue.
+pub const QUEUE_FILLS: bool = cfg!(target_os = "linux");
+
 #[derive(Debug)]
 pub enum ConnectError {
     /// There is no socket or pipe to connect to: no server, or one that predates this channel.

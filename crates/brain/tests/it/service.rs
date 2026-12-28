@@ -591,6 +591,39 @@ fn setup_in_a_throwaway_home_starts_and_restarts_nothing() {
     a_throwaway_home_refuses(true, true, &["setup"], 0);
 }
 
+/// Beside a daemon run by hand in that home, a first setup and a later one say why they left it,
+/// that it runs, and not to run another, which would only wait for its lock.
+#[cfg(target_os = "macos")]
+#[test]
+fn setup_in_a_throwaway_home_says_its_daemon_already_runs() {
+    let vault = tempfile::tempdir().unwrap();
+    let vault = vault.path().to_str().unwrap();
+    let init = ["init", "--me", "riley", "--vault", vault];
+    for args in [&init[..], &["setup", "--me", "riley"]] {
+        for (set_up, what) in [(false, "start"), (true, "restart")] {
+            let s = Setup::new(false);
+            let account = tempfile::tempdir().unwrap();
+            let exe = installed_by_home(&s, set_up);
+            let data = exe.ancestors().nth(3).unwrap();
+            let lock = data.join(brain_index::files::DAEMON_LOCK);
+            let _daemon = brain_platform::fs::Lock::acquire(&lock).unwrap();
+            let out = by_home(&s, &exe, s.user.path(), account.path(), args);
+            let said = said(&out);
+            assert!(out.status.success(), "{said}");
+            let why = compared(s.user.path(), account.path());
+            let why = format!("brain's daemon did not {what}: {why}");
+            assert!(said.contains(&why), "{said}");
+            assert!(said.contains("was left as it is.\n"), "{said}");
+            assert!(said.contains("already running; it goes on as"), "{said}");
+            assert!(said.contains("Do not run another"), "{said}");
+            assert!(!said.contains("`brain daemon`"), "{said}");
+            assert!(!said.contains("`brain start`"), "{said}");
+            assert!(s.stub.calls().is_empty(), "{:?}", s.stub.calls());
+            assert!(!s.user.path().join("Library").exists(), "{said}");
+        }
+    }
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn an_update_in_a_throwaway_home_restarts_nothing() {
