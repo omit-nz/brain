@@ -1,0 +1,23 @@
+[package]
+name = "brain-chats"
+description = "brain's store of chats, and the run of the reader that fills it."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+brain-index = { path = "../brain-index" }
+brain-platform = { path = "../brain-platform" }
+brain-whatsapp-wire = { path = "../brain-whatsapp-wire" }
+rusqlite.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
