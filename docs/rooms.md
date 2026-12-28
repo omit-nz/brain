@@ -66,14 +66,16 @@ ref = "origin/main"
 files = "clients/*/names.txt"
 ```
 
+A third kind of source, `records = true`, is brain's client records, active and past: names (also without a trailing word such as Ltd), domains, contacts and projects. A contact gives its mail addresses and their domains, and a person's name only when the whole contact is `Name <address>`; `brain names check` and `brain status` say how many gave no name. Where one is an ordinary word, `except = ["word"]`, above the first `[[source]]`, drops it.
+
 A `files` source is a full path. A `git` source is the same files as they are at a ref of a repo, by their path under its root, so a stale checkout still knows what was added upstream since its last fetch. brain does not fetch. It reads the bytes git stores, so keep a list out of Git LFS and any filter: a Git LFS pointer and transcrypt, git-crypt, Ansible Vault, age and PGP forms are refused, and another filter's stored form would be read as names. A `names_lists` file in one of those forms is refused too. Also a ref that more than one thing goes by, or a short id that more than one commit goes by, is refused. Each path may hold one `*` as a whole part that is not the last, and then every folder there must hold the file. On Windows write each path in single quotes. Lines are read as in a `names_lists` file, except that a line starting `#` is a comment, a line of rules or bullets alone is no name, and the extra ways 0.13.0 read a list (such as `A+` also matching `a`) are not added.
 
 `brain names check` reads a text on stdin and says whether it names anyone listed:
 
 | exit | meaning | prints |
 |---|---|---|
-| 0 | no name | `clean` |
-| 1 | a name | the line numbers, one a line |
+| 0 | no name | `clean`; with `--paths` and `--batch`, the lines below |
+| 1 | a name | the line numbers, one a line; with `--paths` and `--batch`, the lines below |
 | 2 | wrong usage | why, on stderr |
 | 3 | it could not check | why, on stderr |
 
@@ -81,4 +83,16 @@ A script lets the text through only on exit 0 with `clean` printed. A name match
 
 A refusal and an error name a source by its path as written, so where a folder is named for a client, write `*` in its place.
 
+To check many things in one call, give `--paths` the paths of files, each ended by a NUL byte (a deleted file cannot be read). For what a commit will add, run both from the top of the repo, `git diff --cached -z --name-only --no-relative --diff-filter=d | brain names check --paths`: with `--relative` in a folder, git leaves out what is staged outside it. It reads the files as they lie in the folder, so what is staged and then changed is not seen. Or give `--batch` records that are not on disk: a line `<label bytes> <content bytes>`, then the label and the content. Each path or label is checked as well as its content, so pass them relative to the folder you publish. The answer is `<index> clean` or `<index> named` for each input, from 0, then `checked <N>`. Let through only what is printed `clean`, and only when the exit is 0 or 1 and `<N>` is the number you sent. One input that cannot be read, such as a folder or a link, makes the whole call exit 3.
+
+`--allow <file>` clears a name that is right where it is. Each line of the file is a label (the path or label as you pass it), a tab and the name, and may add a tab and one line of the content, so that only that line is cleared. A blank line and a line starting `#` are skipped. An `--allow` file that is a link is refused. It clears content, never a path or label, and only the name exactly as you write it, standing alone: not inside a longer word or escape, nor beside a dot, dash or underscore. An `@`, `/` or `:` beside it does not count, so it is cleared inside an address or a path written in the content. It clears that name alone, so a longer listed name that holds it is still named.
+
 Rooms in `rooms-guard.toml` check these sources too, as whole words, and then `names_lists` may be left out. Keep `names_lists` while any brain 0.13 process runs on the computer: without it such a release refuses every post in every room, and with it, it does not read `names.toml`.
+
+### A name that goes
+
+A list can shrink by mistake, so brain remembers what it has checked for, as keyed fingerprints and never as names, in the file `names-seen` in its data folder. `--list`, `--ref` and `names_lists` values are not remembered. When a value from `names.toml` is gone, every check that reads `names.toml` exits 3, and guarded rooms refuse, until you say yes. A name rewritten in another case counts as gone. Moving a name between sources asks nothing.
+
+brain asks in a window: how many names went and from which source, counting from 1 in the order of `names.toml`. It cannot say which names. After a no, or a window left unanswered, the same names are not asked about again until you run `brain names accept`, unless a check has found every name back since. A yes that brain cannot carry out, as when a list cannot be read just then, forgets nothing, and a later check asks again. `brain names status` exits 0 when every source can be used, what they list is remembered and nothing waits, and 3 otherwise, saying why; `brain status` shows the same.
+
+Where no window can open (Linux and Windows for now), delete `names-seen` from brain's data folder to start again from the lists as they are. Do the same on any computer if brain keeps saying it cannot read it and opens no window, as when a link or a folder is there in its place. Delete it too if you stop using `names.toml`: while it is there and `names.toml` is not, guarded rooms refuse.

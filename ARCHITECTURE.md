@@ -8,7 +8,7 @@ Each crate depends only on the crates below it.
 - `brain-seal`: all the cryptography of team sync, in one crate that depends on no other part of brain. Contract: `crates/brain-seal/CONTEXT.md`.
 - `brain-wire`: what a computer and the team sync relay both check and neither decrypts. Contract: `crates/brain-wire/CONTEXT.md`.
 - `brain-platform`: everything that touches the operating system. Platform-specific code lives there and nowhere else. Contract: `crates/brain-platform/CONTEXT.md`.
-- `brain-names`: the one name matcher. Contract: `crates/brain-names/CONTEXT.md`.
+- `brain-names`: the one name matcher: which lines of a text name an entry of a list, and the memory of the names it has seen. Contract: `crates/brain-names/CONTEXT.md`.
 - `brain-note`: one note. Frontmatter that round-trips byte for byte, the one function that decides what a note may disclose, who the person's choice lets read it (`Sharing`), the vault's own id file `.brain` (`Mark`), ids, wikilinks, the vault walk and the promote gate. Contract: `crates/brain-note/CONTEXT.md`.
 - `brain-index`: brain's own record of the notes, the SQLite index beside it, embeddings and hybrid search. Contract: `crates/brain-index/CONTEXT.md`.
 - `brain-release`: a release of approved notes for a knowledge service (designed, `docs/omit/specs/2026-12-06-knowledge-service-design.md`): the signed manifest, and the one set of rules for taking a release. No files, network or clock. Only `brain-serve` calls it. Contract: `crates/brain-release/CONTEXT.md`.
@@ -50,4 +50,4 @@ CI builds and tests on macOS, Linux and Windows, on GitHub-hosted runners only. 
 
 On a pull request macOS and Windows run every test of the shipped build and, of the `team-sync` build, only the feature's own, in modules named `sync...`. Linux and the merge queue run every test of both, as does a push to main, less what the queue passed on that commit (`scripts/queue-proved.sh`).
 
-`brain start` and `brain stop` run the daemon as a launchd agent, so they work on macOS only in Phase 1; on Linux and Windows they say so, `brain daemon` runs by hand, and an update finds no agent to restart. Their launchd tests run on macOS only, against a `launchctl` stub named by `BRAIN_LAUNCHCTL`; `start_outside_macos_says_so` runs on the other two.
+`brain start`, `brain stop` and an update's restart change the launchd agent, on macOS only and only when `HOME` is the account's home in the user database (debug: `BRAIN_TEST_ACCOUNT_HOME`). On Linux and Windows start and stop say so, and `brain daemon` runs by hand. Launchd tests run on macOS only, on a stub in `BRAIN_LAUNCHCTL`.

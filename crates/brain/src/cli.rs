@@ -40,6 +40,7 @@ use crate::meetings;
 use crate::memory_trim;
 use crate::misses;
 use crate::money_cmd;
+use crate::names_seen;
 use crate::offer;
 use crate::open;
 use crate::out::terminal;
@@ -1327,7 +1328,11 @@ pub(crate) fn restart_daemon(dirs: &Dirs) -> bool {
         start_daemon(dirs);
         return false;
     }
-    let restarted = launchctl().and_then(|agent| Ok(agent.restart_if_loaded()?));
+    let restarted = launchctl().and_then(|agent| {
+        // Asked even with no login item here, or the reply would offer a `brain start` that refuses.
+        agent.check_owner()?;
+        Ok(agent.restart_if_loaded()?)
+    });
     match &restarted {
         Ok(true) => println!("brain's daemon restarted."),
         Ok(false) => println!(
@@ -2411,11 +2416,12 @@ fn floor(dirs: &Dirs, action: FloorAction) -> anyhow::Result<()> {
 }
 
 /// `launchctl` as `BRAIN_LAUNCHCTL` names it, so a test can hand brain a stub.
-fn launchctl() -> anyhow::Result<Launchctl> {
+pub(crate) fn launchctl() -> anyhow::Result<Launchctl> {
     Ok(Launchctl {
         program: std::env::var_os("BRAIN_LAUNCHCTL")
             .map_or_else(|| PathBuf::from("/bin/launchctl"), PathBuf::from),
         home: std::env::home_dir().context("no home folder for the launch agent")?,
+        account_home: service::account_home(),
         brain_home: std::env::var_os("BRAIN_HOME").map(PathBuf::from),
     })
 }
@@ -2816,6 +2822,9 @@ fn status(
         Err(e) => lines.push(sessions::unreadable(e)),
     }
     lines.extend(config.out_of_bounds());
+    if !config.guard.has_rules() {
+        lines.extend(names_seen::status_lines(&dirs.config, &dirs.data));
+    }
     lines.extend(config.guard.status());
     // Only what `connect` wrote can be seen, not whether Claude Code still runs it.
     if !plugin::any_written(dirs) {
@@ -3154,7 +3163,12 @@ mod tests {
 
     /// Spans that name a command clap does not know: an installed extension, and `brain names`,
     /// which `main` takes before the command line is parsed.
-    const EXTENSIONS: &[&str] = &["brain meet", "brain names check"];
+    const EXTENSIONS: &[&str] = &[
+        "brain meet",
+        "brain names accept",
+        "brain names check",
+        "brain names status",
+    ];
     /// Whether `span` runs one of them, whose own arguments clap does not know either.
     fn runs_an_extension(span: &str) -> bool {
         EXTENSIONS
