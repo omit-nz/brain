@@ -510,6 +510,26 @@ fn a_leave_while_the_watch_is_set_again_is_heard() {
 }
 
 #[test]
+fn a_leave_as_the_room_is_first_made_is_heard() {
+    let h = home();
+    let env = [NO_REREAD[0], ("BRAIN_TEST_REARM_MS", "1500")];
+    let l = Listener::start(&h, Some("s1"), &env);
+    std::thread::sleep(Duration::from_millis(2500));
+    let mut m = server(&h, "s1");
+    m.text("room_join", json!({"room": "squads"}));
+    std::thread::sleep(Duration::from_millis(4000));
+    // The first post makes the room, so the watch is set again.
+    post_in(&h, "squads", "chief", "first");
+    std::thread::sleep(Duration::from_millis(500));
+    m.text("room_leave", json!({"room": "squads"}));
+    std::thread::sleep(Duration::from_millis(4000));
+    post_in(&h, "squads", "chief", "after leaving");
+    while let Some(line) = l.next(QUIET) {
+        assert!(!line.contains("after leaving"), "{line}");
+    }
+}
+
+#[test]
 fn a_post_during_the_join_is_never_lost() {
     let h = home();
     let l = Listener::start(&h, Some("s1"), &[]);

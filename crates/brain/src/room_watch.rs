@@ -427,6 +427,7 @@ pub(crate) fn hear(
                     } else if event.need_rescan()
                         || event.paths.iter().any(|p| p == &rooms || roots.contains(p))
                     {
+                        reload = also.is_some();
                         arm(&mut watcher, &roots)?;
                     }
                     break;
@@ -434,6 +435,7 @@ pub(crate) fn hear(
                 // Windows reports a watched folder going as an error: watch what is there again,
                 // which fails for good only if watching itself does.
                 Ok(Err(_)) => {
+                    reload = also.is_some();
                     arm(&mut watcher, &roots).context("watching the room")?;
                     break;
                 }
