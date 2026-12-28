@@ -300,3 +300,78 @@ fn a_vault_folder_that_cannot_be_listed_is_not_listed() {
     mode(0o755);
     assert!(said.is_some_and(|said| said.contains("cannot list your notes folder")));
 }
+
+/// Has the index's row of `rel` name a filter no brain knows.
+fn name_another_filter(f: &Fixture, rel: &str) {
+    let rows = f.sql().execute(
+        "UPDATE notes SET filters = '[\"another\"]' WHERE path = ?1",
+        [rel],
+    );
+    assert_eq!(rows.unwrap(), 1, "{rel}");
+}
+
+/// A row the file at `path` never had, under its path spelled in another case.
+fn row_spelled(f: &Fixture, path: &str, spelled: &str, filters: &str) {
+    let conn = f.sql();
+    conn.execute_batch("CREATE TEMP TABLE copied AS SELECT * FROM notes")
+        .unwrap();
+    conn.execute("DELETE FROM copied WHERE path != ?1", [path])
+        .unwrap();
+    conn.execute(
+        "UPDATE copied SET id = NULL, note = ?1, path = ?2, filters = ?3",
+        [uuid::Uuid::now_v7().to_string().as_str(), spelled, filters],
+    )
+    .unwrap();
+    let rows = conn.execute("INSERT INTO notes SELECT * FROM copied", []);
+    assert_eq!(rows.unwrap(), 1, "{spelled}");
+}
+
+#[test]
+fn a_note_its_row_holds_is_listed_after_a_change_of_case() {
+    let f = Fixture::new();
+    f.put("suppliers/other.md", "quokka\n");
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    name_another_filter(&f, "suppliers/other.md");
+    let at = |name: &str| f.vault.path().join("suppliers").join(name);
+    std::fs::rename(at("other.md"), at("Other.md")).unwrap();
+    assert_eq!(
+        unjudged(&f, &idx),
+        [("suppliers/Other.md".to_owned(), Unjudged::UnknownFilter)]
+    );
+}
+
+#[test]
+fn a_note_goes_by_its_own_row_before_one_spelled_otherwise() {
+    let f = Fixture::new();
+    f.put("suppliers/other.md", "quokka\n");
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    row_spelled(
+        &f,
+        "suppliers/other.md",
+        "suppliers/OTHER.md",
+        "[\"another\"]",
+    );
+    assert_eq!(unjudged(&f, &idx), []);
+}
+
+#[test]
+fn of_rows_all_spelled_otherwise_one_that_holds_the_note_speaks_for_it() {
+    let f = Fixture::new();
+    f.put("suppliers/other.md", "quokka\n");
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    row_spelled(
+        &f,
+        "suppliers/other.md",
+        "suppliers/OTHER.md",
+        "[\"another\"]",
+    );
+    let at = |name: &str| f.vault.path().join("suppliers").join(name);
+    std::fs::rename(at("other.md"), at("Other.md")).unwrap();
+    assert_eq!(
+        unjudged(&f, &idx),
+        [("suppliers/Other.md".to_owned(), Unjudged::UnknownFilter)]
+    );
+}

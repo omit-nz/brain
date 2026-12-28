@@ -9,6 +9,7 @@ use std::process::Output;
 use serde_json::{Value, json};
 
 use super::Home;
+use super::newer_record::{NEWER, UNREAD};
 
 const DIARY: &str = "retainers/diary.md";
 const LATE: &str = "retainers/late.md";
@@ -16,7 +17,7 @@ const BIG: &str = "retainers/big.md";
 const OPEN: &str = "retainers/open.md";
 
 /// Has the config name `vault` as the notes folder.
-fn point_at(h: &Home, vault: &Path) {
+pub(crate) fn point_at(h: &Home, vault: &Path) {
     let at = h.home.path().join("config/config.toml");
     let mut config: toml::Table = fs::read_to_string(&at).unwrap().parse().unwrap();
     config.insert("vault".into(), vault.to_str().unwrap().into());
@@ -36,18 +37,18 @@ fn noted() -> Home {
 }
 
 /// `brain args` with no terminal: a tool's shell.
-fn piped(h: &Home, args: &[&str]) -> Output {
+pub(crate) fn piped(h: &Home, args: &[&str]) -> Output {
     h.command().args(args).output().unwrap()
 }
 
 /// `brain args` run by the person at a terminal.
-fn at_terminal(h: &Home, args: &[&str]) -> Output {
+pub(crate) fn at_terminal(h: &Home, args: &[&str]) -> Output {
     let mut c = h.command();
     c.args(args).env("BRAIN_TEST_TERMINAL", "1");
     c.output().unwrap()
 }
 
-fn printed(out: &Output) -> (bool, String, String) {
+pub(crate) fn printed(out: &Output) -> (bool, String, String) {
     (
         out.status.success(),
         String::from_utf8_lossy(&out.stdout).into_owned(),
@@ -286,18 +287,18 @@ fn a_file_name_takes_no_later_line_with_it() {
     assert!(out.ends_with(listed), "{out:?}");
 }
 
-/// A piped caller is answered as for a miss for a note brain cannot judge, however its path is
-/// written. The person at a terminal reads it.
+/// A piped caller is read no file while the record holds a list brain cannot judge, however the
+/// path is written. The person at a terminal reads it.
 #[test]
-fn show_answers_a_piped_caller_as_a_miss_for_a_note_brain_cannot_judge() {
+fn show_reads_a_piped_caller_no_file_while_a_list_in_the_record_is_beyond_judging() {
     let h = Home::new();
     h.init();
     let lists = [
-        ("garbled", "nonsense"),
-        ("mixed", "[\"another\",\"no-ai\"]"),
-        ("other", "[\"another\"]"),
+        ("garbled", "nonsense", UNREAD),
+        ("mixed", "[\"another\",\"no-ai\"]", NEWER),
+        ("other", "[\"another\"]", NEWER),
     ];
-    for (name, _) in lists {
+    for (name, ..) in lists {
         h.put(&format!("suppliers/{name}.md"), "quokka\n");
     }
     h.put(OPEN, "quokka open\n");
@@ -305,16 +306,18 @@ fn show_answers_a_piped_caller_as_a_miss_for_a_note_brain_cannot_judge() {
     h.run(&["index"]);
     // A list brain can judge leaves the words to speak, and they hold no tag now.
     h.put(LATE, "quokka late\n");
-    let index = rusqlite::Connection::open(h.index_db()).unwrap();
-    for (name, filters) in lists {
-        let rows = index.execute(
-            "UPDATE notes SET filters = ?1 WHERE path = ?2",
-            rusqlite::params![filters, format!("suppliers/{name}.md")],
-        );
-        assert_eq!(rows.unwrap(), 1, "{name}");
-    }
-    drop(index);
-    for (name, _) in lists {
+    let record = h.home.path().join("data").join(brain_index::files::BRAIN);
+    let set = |name: &str, filters: &str| {
+        for db in [&h.index_db(), &record] {
+            let rows = rusqlite::Connection::open(db).unwrap().execute(
+                "UPDATE notes SET filters = ?1 WHERE path = ?2",
+                rusqlite::params![filters, format!("suppliers/{name}.md")],
+            );
+            assert_eq!(rows.unwrap(), 1, "{name}");
+        }
+    };
+    for (name, filters, why) in lists {
+        set(name, filters);
         for path in [
             format!("suppliers/{name}.md"),
             format!("suppliers//{name}.md"),
@@ -322,16 +325,17 @@ fn show_answers_a_piped_caller_as_a_miss_for_a_note_brain_cannot_judge() {
         ] {
             let (ok, out, err) = printed(&piped(&h, &["show", &path]));
             assert!(!ok && out.is_empty(), "{path}: {out}");
-            assert!(err.contains(&format!("no note is {path}:")), "{err}");
+            assert_eq!(err, format!("brain: {why}\n"), "{path}");
             let (ok, out, err) = printed(&at_terminal(&h, &["show", &path]));
             assert!(ok && out == "quokka\n", "{path}: {out}{err}");
         }
+        set(name, "[]");
     }
     for (path, words) in [(OPEN, "quokka open\n"), (LATE, "quokka late\n")] {
         let (ok, out, err) = printed(&piped(&h, &["show", path]));
         assert!(ok && out == words, "{path}: {out}{err}");
     }
-    // With no record to ask, the file's words are all there is.
+    // With no index to ask, and nothing in the record, the file's words are all there is.
     fs::remove_file(h.index_db()).unwrap();
     let (ok, out, err) = printed(&piped(&h, &["show", OPEN]));
     assert!(ok && out == "quokka open\n", "{out}{err}");
@@ -370,9 +374,11 @@ fn show_to_a_piped_caller_with_no_index_goes_by_the_record() {
     name_another_filter(&record, OTHER);
     let shown = |path: &str| printed(&piped(&h, &["show", path])).1;
     let asked = |when: &str| {
-        let out = shown(OTHER);
-        assert!(!out.contains("quokka"), "{when}: {out}");
-        assert_eq!(shown(OPEN), "quokka open\n", "{when}");
+        for path in [OTHER, OPEN] {
+            let (ok, out, err) = printed(&piped(&h, &["show", path]));
+            assert!(!ok && out.is_empty(), "{when}: {out}");
+            assert_eq!(err, format!("brain: {NEWER}\n"), "{when}: {path}");
+        }
         let (ok, out, err) = printed(&at_terminal(&h, &["show", OTHER]));
         assert!(ok && out == "quokka\n", "{when}: {out}{err}");
     };
@@ -395,8 +401,9 @@ fn show_to_a_piped_caller_with_no_index_goes_by_the_record() {
         let _ = fs::remove_file(beside);
     }
     fs::write(&record, "not a database\n".repeat(100)).unwrap();
-    let out = shown(OPEN);
-    assert!(!out.contains("quokka"), "{out}");
+    let (ok, out, err) = printed(&piped(&h, &["show", OPEN]));
+    assert!(!ok && out.is_empty(), "{out}");
+    assert_eq!(err, format!("brain: {UNREAD}\n"));
     // With none at all, the file's words are all there is.
     fs::remove_file(&record).unwrap();
     assert_eq!(shown(OPEN), "quokka open\n");

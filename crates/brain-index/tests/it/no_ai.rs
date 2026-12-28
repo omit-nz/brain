@@ -827,3 +827,26 @@ fn a_note_with_no_verdict_keeps_its_name_when_it_leaves_search() {
     idx.as_model().unwrap();
     assert_eq!(idx.all_going_by("Marigold").unwrap(), [OPEN]);
 }
+
+/// A pass that changes nothing of the names kept for unread notes does not write them again.
+#[test]
+fn a_pass_that_changes_no_kept_name_writes_none() {
+    let f = Fixture::new();
+    f.put(OPEN, "# Marigold\n\nquokka\n");
+    let mut idx = f.index();
+    let refuse = "CREATE TRIGGER unread_written BEFORE INSERT ON meta WHEN NEW.key = 'unread'
+                  BEGIN SELECT RAISE(ABORT, 'unread written'); END";
+    let vault = f.vault();
+    // With none to keep, none is written.
+    f.pass(&mut idx);
+    f.sql().execute_batch(refuse).unwrap();
+    idx.reindex(&vault, now()).unwrap();
+    // With one kept, the same list is left as it is.
+    f.sql()
+        .execute_batch("DROP TRIGGER unread_written")
+        .unwrap();
+    fs::write(f.vault.path().join(OPEN), [0xff, 0xfe]).unwrap();
+    f.pass(&mut idx);
+    f.sql().execute_batch(refuse).unwrap();
+    idx.reindex(&vault, now()).unwrap();
+}
