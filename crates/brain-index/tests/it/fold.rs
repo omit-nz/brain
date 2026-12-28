@@ -834,6 +834,8 @@ fn a_read_only_brain_db_keeps_an_unreadable_verdicts_file_in_place() {
     );
 
     assert!(err.contains("cannot be opened for writing"), "{err}");
+    assert!(err.contains(&brain.display().to_string()), "{err}");
+    assert!(err.contains("verdicts.db cannot be read"), "{err}");
     assert_eq!(fs::read(&verdicts).unwrap(), garbage);
     assert!(copies::set_aside(f.data.path(), "verdicts.db").is_empty());
 }

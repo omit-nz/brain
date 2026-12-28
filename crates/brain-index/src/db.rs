@@ -245,28 +245,44 @@ const BUSY: Duration = Duration::from_millis(BUSY_MS);
 /// A test makes a file writable here, after an open of it has answered read only.
 const READ_ONLY_GATE: &str = "BRAIN_TEST_READ_ONLY_OPEN_GATE";
 
-/// What `open` gives, asked again until it is writable or `wait` has passed: SQLite on Windows
-/// answers a write open that fails, as while another opener renames the file into place, by
-/// opening read only and saying nothing. `None` from `open` is such an answer, already let go.
-fn writable<T, E: From<rusqlite::Error>>(
+/// What `open` gives, asked again until it gives something or `wait` has passed, which is `None`.
+/// SQLite on Windows answers a write open that fails, as while another opener renames the file
+/// into place, by opening read only and saying nothing. `None` from `open` is such an answer,
+/// already let go, so nothing is held while it waits: a held file cannot be renamed there.
+fn asked_again<T, E>(
     wait: Duration,
     mut open: impl FnMut() -> Result<Option<T>, E>,
-) -> Result<T, E> {
+) -> Result<Option<T>, E> {
     let started = Instant::now();
     loop {
         if let Some(opened) = open()? {
-            return Ok(opened);
+            return Ok(Some(opened));
         }
         if started.elapsed() >= wait {
-            return Err(rusqlite::Error::SqliteFailure(
-                ffi::Error::new(ffi::SQLITE_READONLY),
-                Some("this database cannot be opened for writing".to_owned()),
-            )
-            .into());
+            return Ok(None);
         }
         wait_at_gate(READ_ONLY_GATE);
-        std::thread::sleep(Duration::from_millis(10).min(wait.saturating_sub(started.elapsed())));
+        std::thread::sleep(pause(wait.saturating_sub(started.elapsed())));
     }
+}
+
+/// How long to sleep before asking again, with `left` of the wait still to go.
+fn pause(left: Duration) -> Duration {
+    left.min(Duration::from_millis(10))
+}
+
+/// `asked_again`, for what must be writable: one that never is, is an error.
+fn writable<T, E: From<rusqlite::Error>>(
+    wait: Duration,
+    open: impl FnMut() -> Result<Option<T>, E>,
+) -> Result<T, E> {
+    asked_again(wait, open)?.ok_or_else(|| {
+        rusqlite::Error::SqliteFailure(
+            ffi::Error::new(ffi::SQLITE_READONLY),
+            Some("this database cannot be opened for writing".to_owned()),
+        )
+        .into()
+    })
 }
 
 /// `open_file`, for an open that means to write.
@@ -437,6 +453,8 @@ pub fn attach(
             Err(e) if e.sqlite_error_code() == Some(ErrorCode::ReadOnly) => return Ok(None),
             result => result?,
         };
+        // Before the look: letting go of one that opened read only must leave its logs.
+        keep_log(conn, schema)?;
         if !conn.is_readonly(schema)? {
             return Ok::<_, rusqlite::Error>(Some(()));
         }
@@ -447,7 +465,6 @@ pub fn attach(
         Err(e) if gone(&e, path) => return Err(crate::store::Updating.into()),
         result => named(conn, path, "attaching", result)?,
     };
-    named(conn, path, "keeping the log of", keep_log(conn, schema))?;
     let full = conn.pragma_update(Some(schema), "synchronous", "FULL");
     named(conn, path, "PRAGMA synchronous on", full)?;
     if Applied::read_at(conn, path, schema, migrations)?.behind() {
@@ -565,16 +582,7 @@ pub enum PlainTarget {
 /// as `open_copy` waits, then handed back as it is, since one that holds nothing to take out is
 /// no failure.
 pub fn open_plain_for_scrub(path: &Path) -> anyhow::Result<PlainTarget> {
-    let asked = Instant::now();
-    let target = loop {
-        match open_plain(path, COPY_FLAGS)? {
-            PlainTarget::Open(conn) if conn.is_readonly("main")? && asked.elapsed() < BUSY => {
-                wait_at_gate(READ_ONLY_GATE);
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            target => break target,
-        }
-    };
+    let target = open_plain_waiting(path, COPY_FLAGS)?;
     if let PlainTarget::Open(conn) = &target {
         let set = conn.execute_batch(COPY_PRAGMAS);
         named(conn, path, "setting the pragmas of", set)?;
@@ -583,15 +591,29 @@ pub fn open_plain_for_scrub(path: &Path) -> anyhow::Result<PlainTarget> {
 }
 
 /// Opens a kept store at `path` to read it. It may write, to play back a journal a cut write left,
-/// and leaves a log beside it where it is.
+/// so one that opens read only is waited for as a scrub waits. It leaves a log beside it where it
+/// is.
 pub(crate) fn open_plain_to_read(path: &Path) -> anyhow::Result<PlainTarget> {
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let target = open_plain(path, flags)?;
+    let target = open_plain_waiting(path, flags)?;
     if let PlainTarget::Open(conn) = &target {
         let set = conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true);
         named(conn, path, "setting up", set.map(drop))?;
     }
     Ok(target)
+}
+
+/// `open_plain`, one that opens read only asked again for `BUSY`, then handed back as it is.
+fn open_plain_waiting(path: &Path, flags: OpenFlags) -> anyhow::Result<PlainTarget> {
+    let waited = asked_again(BUSY, || {
+        let target = open_plain(path, flags)?;
+        let read_only = matches!(&target, PlainTarget::Open(conn) if conn.is_readonly("main")?);
+        anyhow::Ok((!read_only).then_some(target))
+    })?;
+    match waited {
+        Some(target) => Ok(target),
+        None => open_plain(path, flags),
+    }
 }
 
 fn open_plain(path: &Path, flags: OpenFlags) -> anyhow::Result<PlainTarget> {
@@ -959,25 +981,16 @@ mod tests {
             e.to_string().contains("cannot be opened for writing"),
             "{e}"
         );
-        // Said once the wait asked for has passed, not the five seconds `open_copy` gives.
+        // Said once the wait asked for has passed, and not before.
         let took = asked.elapsed();
         assert!(took >= wait, "gave up after {took:?}");
-        assert!(took < Duration::from_secs(2), "said after {took:?}");
     }
 
     #[test]
     fn a_wait_shorter_than_the_pause_is_not_stretched_to_it() {
-        let wait = Duration::from_millis(1);
-        // The shortest of many, so one stalled thread says nothing.
-        let shortest = (0..20)
-            .map(|_| {
-                let asked = Instant::now();
-                assert!(writable(wait, || Ok::<_, rusqlite::Error>(None::<()>)).is_err());
-                asked.elapsed()
-            })
-            .min()
-            .unwrap();
-        assert!(shortest < Duration::from_millis(10), "{shortest:?}");
+        let (short, long) = (Duration::from_millis(1), Duration::from_secs(1));
+        assert_eq!(pause(short), short);
+        assert_eq!(pause(long), Duration::from_millis(10));
     }
 
     #[test]

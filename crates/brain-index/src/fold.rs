@@ -543,7 +543,10 @@ fn set_aside(data: &Path, file: &str, now: Timestamp) -> anyhow::Result<()> {
     // Without a `brain.db` there is nowhere a door would read it.
     let brain_db = data.join(files::BRAIN);
     if brain_db.exists() {
-        let brain = db::open_copy(&brain_db)?;
+        let brain = db::open_copy(&brain_db).with_context(|| {
+            let brain_db = brain_db.display();
+            format!("opening {brain_db} to say that {file} cannot be read")
+        })?;
         if db::has_table(&brain, "meta")? {
             say_unreadable(&brain, file)?;
         }
