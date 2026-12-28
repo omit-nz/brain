@@ -73,8 +73,10 @@ impl Reindexed {
     }
 }
 
-/// A folder by its path and identity, so one made again where another was is not the same. Boxed,
-/// as an `Index` is held by value.
+/// A folder by its path and identity, so one made again where another was is not the same. Where
+/// `dir_id` gives none (as on exFAT, FAT, SMB, NFS and WebDAV) the path is all there is: one made
+/// again under a running brain compares equal, and is marked only at the next start. Boxed, as an
+/// `Index` is held by value.
 #[derive(PartialEq)]
 pub(crate) struct Marked(PathBuf, Option<DirId>);
 
@@ -731,13 +733,15 @@ impl Index {
     }
 
     /// Writes the vault's mark when the folder has none, and says what is wrong with one that is
-    /// there: it is never repaired, and never stops a pass. A folder this index has seen a mark in
-    /// is not given one again: a delete of the folder takes `.brain` like any file, and writing it
-    /// back leaves a folder that cannot be removed.
+    /// there: it is never repaired, and never stops a pass. A folder this index has last seen a
+    /// good mark in, or has written one in, is not given one again: a delete of the folder takes
+    /// `.brain` like any file, and writing it back leaves a folder that cannot be removed.
     fn mark(&mut self, root: &Path, vault: &str) -> anyhow::Result<Option<String>> {
         let here = Marked::at(root);
-        if !matches!(mark::read(root), Ok(None)) {
-            self.marked = Some(here);
+        let read = mark::read(root);
+        if !matches!(read, Ok(None)) {
+            // A mark that cannot be read is for the person to take out, and then one is written.
+            self.marked = read.is_ok().then_some(here);
             return Ok(vaults::mark_problem(root, vault));
         }
         if self.marked.as_ref() == Some(&here) {

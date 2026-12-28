@@ -356,17 +356,52 @@ fn a_running_brain_does_not_write_back_a_mark_it_wrote() {
     assert!(!vault.root.join(".brain").exists());
 }
 
+/// A pass over a mark that cannot be read says so, and once the person takes it out, as it says
+/// to, the same index writes a new one.
+fn takes_out_a_bad_mark(running: &mut brain_index::Index, vault: &brain_note::Vault, bad: &str) {
+    fs::write(vault.root.join(".brain"), bad).unwrap();
+    let said = running.reindex(vault, crate::now()).unwrap().mark_problem;
+    let said = said.expect("the mark cannot be read");
+    assert!(said.contains("brain cannot read .brain in"), "{said}");
+    assert!(said.contains("fix it or take it out"), "{said}");
+    unmark(&vault.root);
+    running.reindex(vault, crate::now()).unwrap();
+    assert!(vault.root.join(".brain").is_file());
+}
+
+#[test]
+fn a_mark_that_cannot_be_read_is_replaced_once_taken_out() {
+    let m = Moved::new(2);
+    let vault = brain_note::Vault::open(&m.at("old")).unwrap();
+    takes_out_a_bad_mark(&mut m.f.index(), &vault, "not a mark\n");
+}
+
+/// As a sync conflict does to a mark under a running brain.
+#[test]
+fn a_mark_gone_bad_after_it_was_read_is_replaced_once_taken_out() {
+    let m = Moved::new(2);
+    let vault = brain_note::Vault::open(&m.at("old")).unwrap();
+    let mut running = m.f.index();
+    running.reindex(&vault, crate::now()).unwrap();
+    let conflict = "<<<<<<< here\nmade = true\n=======\nmade = false\n>>>>>>> there\n";
+    takes_out_a_bad_mark(&mut running, &vault, conflict);
+}
+
 #[test]
 fn a_folder_made_again_where_one_was_is_marked() {
     let m = Moved::new(2);
     let vault = brain_note::Vault::open(&m.at("old")).unwrap();
     let mut running = m.f.index();
     running.reindex(&vault, crate::now()).unwrap();
-    fs::remove_dir_all(&vault.root).unwrap();
+    // Made while the first is still there, so the two cannot share an identity.
+    m.rename("old", "aside");
     fs::create_dir(&vault.root).unwrap();
+    fs::remove_dir_all(m.at("aside")).unwrap();
     fs::write(vault.root.join("new.md"), "a new note\n").unwrap();
     running.reindex(&vault, crate::now()).unwrap();
-    assert!(vault.root.join(".brain").is_file());
+    // Where the file system gives a folder no identity, only the next start marks it.
+    let known = brain_platform::fs::dir_id(&vault.root).unwrap().is_some();
+    assert_eq!(vault.root.join(".brain").is_file(), known);
 }
 
 #[test]
