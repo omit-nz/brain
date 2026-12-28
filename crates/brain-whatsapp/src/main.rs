@@ -3,15 +3,21 @@
 
 use brain_whatsapp::client::Client;
 use brain_whatsapp::map::Incoming;
-use brain_whatsapp::{Batch, Exit, claim, detached, end_session, logging, map, run, store_path};
+use brain_whatsapp::{
+    Batch, Exit, claim, detached, end_session, logging, map, run, run_to_end, store_path,
+};
 use brain_whatsapp_wire::spool::Spool;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::time::Duration;
 use whatsapp_rust::bot::Bot;
 use whatsapp_rust::types::durability_hook::{InboundDurabilityHook, InboundMessage};
 use whatsapp_rust::wacore::types::events::ChannelEventHandler;
 use whatsapp_rust_sqlite_storage::SqliteStore;
+
+/// How long leaving waits for what still runs before an ended session is deleted anyway.
+const LEAVE_WAIT: Duration = Duration::from_secs(5);
 
 fn main() -> ExitCode {
     logging::init();
@@ -36,9 +42,9 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let ran = tokio::runtime::Runtime::new()
+    let ran = run_to_end(LEAVE_WAIT, helper(&data_dir))
         .map_err(Into::into)
-        .and_then(|rt| rt.block_on(helper(&data_dir)));
+        .and_then(|ran| ran);
     match ran {
         Ok(Exit::StdinClosed) => ExitCode::SUCCESS,
         Ok(Exit::SessionEnded) => match end_session(&data_dir) {

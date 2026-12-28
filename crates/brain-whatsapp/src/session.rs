@@ -3,9 +3,15 @@
 use brain_platform::fs::Lock;
 use std::io;
 use std::path::Path;
+use std::time::Duration;
 
-/// The library's session store and the two files SQLite keeps beside it.
-const STORE: [&str; 3] = ["whatsapp.db", "whatsapp.db-wal", "whatsapp.db-shm"];
+/// The library's session store and the files SQLite keeps beside it.
+const STORE: [&str; 4] = [
+    "whatsapp.db",
+    "whatsapp.db-wal",
+    "whatsapp.db-shm",
+    "whatsapp.db-journal",
+];
 
 /// Makes `data_dir` and all this process writes from here on owner only, then takes its lock.
 pub fn claim(data_dir: &Path) -> io::Result<Option<Lock>> {
@@ -21,7 +27,8 @@ pub fn lock(data_dir: &Path) -> io::Result<Option<Lock>> {
 
 /// The path the library opens its store by. A store left open to others is tightened first and a
 /// link is refused. A folder whose name isn't UTF-8 is refused: the library takes text, and
-/// would open another file than the one `end_session` deletes.
+/// would open another file than the one `end_session` deletes. On Windows a file the library
+/// makes later takes the rights of its folder, so there `data_dir`'s own rights keep others out.
 pub fn store_path(data_dir: &Path) -> io::Result<String> {
     let db = data_dir.join(STORE[0]);
     let text = db
@@ -40,4 +47,13 @@ pub fn end_session(data_dir: &Path) -> io::Result<()> {
         brain_platform::fs::remove(&data_dir.join(name))?;
     }
     Ok(())
+}
+
+/// Runs `work` on a runtime of its own, then leaves after at most `leave`: a download runs on a
+/// blocking thread with no time limit, and an ended session must still be deleted.
+pub fn run_to_end<T>(leave: Duration, work: impl Future<Output = T>) -> io::Result<T> {
+    let runtime = tokio::runtime::Runtime::new()?;
+    let out = runtime.block_on(work);
+    runtime.shutdown_timeout(leave);
+    Ok(out)
 }

@@ -2,7 +2,7 @@
 //! runtime stops only once its own blocking reads have returned, so a read on the runtime would
 //! keep an ended session from being deleted.
 
-use std::io::Read;
+use std::io::{ErrorKind, Read};
 use tokio::io::{AsyncWriteExt, DuplexStream};
 
 /// `source` as an async reader whose pending read the runtime doesn't wait for. A read that
@@ -12,9 +12,19 @@ pub fn detached(mut source: impl Read + Send + 'static) -> DuplexStream {
     let runtime = tokio::runtime::Handle::current();
     std::thread::spawn(move || {
         let mut buf = [0; 8192];
-        while let Ok(n @ 1..) = source.read(&mut buf) {
-            if runtime.block_on(far.write_all(&buf[..n])).is_err() {
-                break;
+        loop {
+            match source.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if runtime.block_on(far.write_all(&buf[..n])).is_err() {
+                        break;
+                    }
+                }
+                Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                Err(_) => {
+                    log::warn!("stdin could not be read");
+                    break;
+                }
             }
         }
     });

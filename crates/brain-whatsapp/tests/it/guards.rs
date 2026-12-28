@@ -140,7 +140,7 @@ fn carries_sqlite(manifest: &str) -> bool {
         .next()
         .unwrap_or_default()
         .lines()
-        .any(|l| l.starts_with("libsqlite3-sys ="))
+        .any(|l| l.starts_with("libsqlite3-sys =") && l.contains("\"bundled\""))
 }
 
 #[test]
@@ -150,6 +150,7 @@ fn a_manifest_without_the_bundled_sqlite_is_caught() {
     for bad in [
         "[dependencies]\nlog = \"0.4\"".to_string(),
         format!("[dependencies]\n# {line}"),
+        "[dependencies]\nlibsqlite3-sys = { version = \"0.39\" }".to_string(),
         format!("[dependencies]\n[dev-dependencies]\n{line}"),
     ] {
         assert!(!carries_sqlite(&bad), "{bad}");
@@ -210,6 +211,41 @@ fn the_log_scan_flags_payloads_and_passes_counts() {
     }
 }
 
+/// What a source file outside the logger does that it may not.
+fn wiring_faults(name: &str, src: &str) -> Vec<&'static str> {
+    let mut faults = Vec::new();
+    if src.contains("eprint") || src.contains("stderr") {
+        faults.push("prints to stderr");
+    }
+    let own = src.matches("std::io::stdin()").count();
+    if src.contains("tokio::io::stdin") || src.matches("stdin()").count() > own {
+        faults.push("a read the runtime waits for before it can stop");
+    }
+    if name != "session.rs" && src.contains("\"whatsapp.db") {
+        faults.push("names the store itself, past `store_path`");
+    }
+    if name != "session.rs" && src.contains("Runtime::new") {
+        faults.push("builds a runtime that would wait for every download");
+    }
+    faults
+}
+
+#[test]
+fn the_wiring_scan_finds_each_way_past_it() {
+    for bad in [
+        "eprintln!(\"x\")",
+        "std::io::stderr()",
+        "BufReader::new(tokio::io::stdin())",
+        "use tokio::io::{stdin, stdout};\nBufReader::new(stdin())",
+        "SqliteStore::new(data_dir.join(\"whatsapp.db\"))",
+        "tokio::runtime::Runtime::new()",
+    ] {
+        assert_eq!(wiring_faults("main.rs", bad).len(), 1, "{bad}");
+    }
+    assert!(wiring_faults("main.rs", "detached(std::io::stdin())").is_empty());
+    assert!(wiring_faults("session.rs", "[\"whatsapp.db\"]").is_empty());
+}
+
 #[test]
 fn the_helper_logs_no_payload_and_prints_nothing() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
@@ -229,15 +265,12 @@ fn the_helper_logs_no_payload_and_prints_nothing() {
             );
             continue;
         }
-        if src.contains("eprint") || src.contains("stderr") {
-            found.push(format!("{}: prints to stderr", f.display()));
-        }
-        if src.contains("tokio::io::stdin") {
-            found.push(format!(
-                "{}: a read the runtime waits for before it can stop",
-                f.display()
-            ));
-        }
+        let name = f.file_name().unwrap().to_str().unwrap();
+        found.extend(
+            wiring_faults(name, &src)
+                .into_iter()
+                .map(|w| format!("{}: {w}", f.display())),
+        );
         found.extend(
             leaks(&src, "log")
                 .into_iter()

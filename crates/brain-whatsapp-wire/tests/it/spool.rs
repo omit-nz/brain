@@ -405,16 +405,10 @@ fn a_hello_whose_rewrite_fails_leaves_the_numbering_as_it_was() {
     let p = d.path().join("s");
     let mut s = Spool::open(&p).unwrap();
     s.append(&[ev(1), ev(2), ev(3)]).unwrap();
-    let writable = |mode| {
-        std::fs::set_permissions(d.path(), std::fs::Permissions::from_mode(mode)).unwrap();
-    };
-    writable(0o500);
-    let failed = s.hello(10);
-    writable(0o700);
-    assert!(
-        failed.is_err(),
-        "no file can be made in a folder without write"
-    );
+    // A folder at the spool's path: no rename lands on it, for root either.
+    std::fs::remove_file(&p).unwrap();
+    std::fs::create_dir(&p).unwrap();
+    assert!(s.hello(10).is_err());
     assert_eq!(s.append(&[ev(4)]).unwrap()[0].seq, 4);
 }
 
@@ -445,25 +439,60 @@ fn a_lost_line_that_ends_before_it_starts_is_a_bad_line() {
     }
 }
 
-/// A damaged file or a damaged cursor must not stop the numbering for good.
+/// No count reaches the limit, so a number above it is damage, and everything written after a
+/// file or a cursor at or above it still reads back.
 #[test]
-fn numbers_at_the_top_of_the_range_still_count_on() {
-    let d = tempfile::tempdir().unwrap();
-    let p = d.path().join("s");
-    let top = Envelope {
-        seq: u64::MAX,
-        event: ev(1),
+fn numbers_at_and_above_the_limit_leave_nothing_that_is_refused_later() {
+    const LIMIT: u64 = 1 << 62;
+    for high in [LIMIT + 1, i64::MAX as u64, u64::MAX] {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("s");
+        written(
+            &p,
+            high,
+            &[Envelope {
+                seq: high,
+                event: ev(1),
+            }],
+        );
+        let mut s = Spool::open(&p).unwrap();
+        s.hello(high).unwrap();
+        s.append(&[ev(2)]).unwrap();
+        let before = s.pending();
+        drop(s);
+        assert_eq!(Spool::open(&p).unwrap().pending(), before, "from {high}");
+    }
+}
+
+/// Numbers only go up and start at 1, so a line that says otherwise is damage.
+#[test]
+fn a_line_numbered_out_of_order_is_a_bad_line() {
+    let lost = |since, seq| Envelope {
+        seq,
+        event: Event::Lost { since },
     };
-    written(&p, u64::MAX, &[top]);
-    let mut s = Spool::open(&p).unwrap();
-    s.append(&[ev(2)]).unwrap();
-    s.hello(u64::MAX).unwrap();
-    let next = s.append(&[ev(3)]).unwrap()[0].seq;
-    drop(s);
-    assert_eq!(
-        Spool::open(&p).unwrap().append(&[ev(4)]).unwrap()[0].seq,
-        next + 1
-    );
+    let at = |seq| Envelope { seq, event: ev(1) };
+    for lines in [
+        vec![at(0)],
+        vec![lost(0, 4)],
+        vec![at(3), at(3)],
+        vec![at(3), at(2)],
+        vec![at(3), lost(2, 5)],
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("s");
+        written(&p, 9, &lines);
+        let s = Spool::open(&p).unwrap();
+        let mut last = 0;
+        for e in s.pending() {
+            let since = match e.event {
+                Event::Lost { since } => since,
+                _ => e.seq,
+            };
+            assert!(last < since && since <= e.seq, "{lines:?}");
+            last = e.seq;
+        }
+    }
 }
 
 /// Reading a pipe at the spool's path would wait for a writer that never comes.
@@ -477,10 +506,5 @@ fn a_spool_that_is_not_a_file_is_refused_unread() {
         .status()
         .unwrap();
     assert!(made.success());
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || tx.send(Spool::open(&p).is_err()));
-    assert_eq!(
-        rx.recv_timeout(std::time::Duration::from_secs(10)),
-        Ok(true)
-    );
+    assert!(Spool::open(&p).is_err());
 }

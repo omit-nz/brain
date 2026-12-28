@@ -95,6 +95,7 @@ fn ending_the_session_deletes_its_store() {
         "whatsapp.db",
         "whatsapp.db-wal",
         "whatsapp.db-shm",
+        "whatsapp.db-journal",
         "whatsapp.spool",
     ] {
         std::fs::write(d.path().join(name), "x").unwrap();
@@ -129,7 +130,12 @@ fn a_closed_stderr_does_not_stop_the_helper() {
 fn a_store_left_loose_is_tightened_before_it_is_opened() {
     use std::os::unix::fs::PermissionsExt;
     let d = tempfile::tempdir().unwrap();
-    let names = ["whatsapp.db", "whatsapp.db-wal", "whatsapp.db-shm"];
+    let names = [
+        "whatsapp.db",
+        "whatsapp.db-wal",
+        "whatsapp.db-shm",
+        "whatsapp.db-journal",
+    ];
     for name in names {
         let p = d.path().join(name);
         std::fs::write(&p, "x").unwrap();

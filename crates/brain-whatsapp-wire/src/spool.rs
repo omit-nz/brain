@@ -13,12 +13,11 @@ use std::fs::File;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-/// The largest number read back from the file. Nothing counts that high, so a larger one is
-/// damage, and counting on from it must not overflow.
-const TOP: u64 = i64::MAX as u64;
-/// The highest ack taken from brain, well under `TOP`, so what is numbered above it still reads
-/// back.
-const TOP_ACK: u64 = 1 << 62;
+/// No count reaches this, so nothing above it is read back: it is damage.
+const LIMIT: u64 = 1 << 62;
+/// The highest ack taken from brain. A renumbering above it, lost spans and all, stays under
+/// `LIMIT` and reads back, and no sum here can overflow.
+const ACK_LIMIT: u64 = 1 << 60;
 
 #[derive(Serialize, Deserialize)]
 struct Head {
@@ -121,7 +120,7 @@ impl Spool {
     /// never stored were acked, by a brain since restored from an older backup: a `Lost` line
     /// numbered just below the oldest says so.
     pub fn hello(&mut self, acked: u64) -> io::Result<Vec<Envelope>> {
-        let acked = acked.min(TOP_ACK);
+        let acked = acked.min(ACK_LIMIT);
         if acked > self.high {
             let mut pending = self.pending.clone();
             let mut next = acked + 1;
@@ -157,9 +156,18 @@ impl Spool {
 
     /// Puts the file and then the numbering in place, so a failed write changes neither.
     fn rewrite(&mut self, high: u64, pending: Vec<Envelope>) -> io::Result<()> {
+        self.rewrite_opening(high, pending, append_to)
+    }
+
+    fn rewrite_opening(
+        &mut self,
+        high: u64,
+        pending: Vec<Envelope>,
+        open: impl FnOnce(&Path) -> io::Result<File>,
+    ) -> io::Result<()> {
         write_whole(&self.path, high, &pending)?;
+        self.file = open(&self.path)?;
         self.high = high;
-        self.file = append_to(&self.path)?;
         self.pending = pending;
         Ok(())
     }
@@ -172,22 +180,22 @@ impl Spool {
 /// was.
 fn read(bytes: &[u8]) -> (u64, Vec<Envelope>, u64, bool) {
     let mut high = 0;
-    let mut pending = Vec::new();
+    let mut pending: Vec<Envelope> = Vec::new();
     let ended = bytes.ends_with(b"\n");
     let mut whole = ended;
     let mut lines = bytes.split(|b| *b == b'\n').filter(|l| !l.is_empty());
     match lines.next().map(serde_json::from_slice::<Head>) {
-        Some(Ok(h)) if h.high <= TOP => high = h.high,
+        Some(Ok(h)) if h.high <= LIMIT => high = h.high,
         _ => whole = false,
     }
     while let Some(line) = lines.next() {
-        if let Some(e) = envelope(line) {
+        if let Some(e) = envelope(line, pending.last().map_or(0, |e| e.seq)) {
             pending.push(e);
             continue;
         }
         let dropped: Vec<&[u8]> = std::iter::once(line).chain(lines).collect();
         let last = dropped[dropped.len() - 1];
-        let torn = !ended && envelope(last).is_none();
+        let torn = !ended && crate::line::decode::<Envelope>(last).is_err();
         return (
             high,
             pending,
@@ -198,11 +206,15 @@ fn read(bytes: &[u8]) -> (u64, Vec<Envelope>, u64, bool) {
     (high, pending, 0, whole)
 }
 
-/// A line of the file, or none when it doesn't read or names numbers no spool issued.
-fn envelope(line: &[u8]) -> Option<Envelope> {
+/// A line of the file, or none when it doesn't read or its numbers can't follow `after`, the
+/// line before it: numbers only go up, from 1, and a `Lost` line ends no lower than it starts.
+fn envelope(line: &[u8], after: u64) -> Option<Envelope> {
     let e = crate::line::decode::<Envelope>(line).ok()?;
-    let backwards = matches!(e.event, Event::Lost { since } if since > e.seq);
-    (e.seq <= TOP && !backwards).then_some(e)
+    let since = match e.event {
+        Event::Lost { since } => since,
+        _ => e.seq,
+    };
+    (after < since && since <= e.seq && e.seq <= LIMIT).then_some(e)
 }
 
 /// Writes the spool to a private file beside it and renames it into place.
@@ -220,4 +232,18 @@ fn write_whole(path: &Path, high: u64, pending: &[Envelope]) -> io::Result<()> {
         .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
     write_atomic(dir, Path::new(name), &bytes, Privacy::Private)?;
     sync_dir(dir)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_rewrite_whose_reopen_fails_leaves_the_spool_as_it_was() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = Spool::open(&d.path().join("s")).unwrap();
+        let failed = s.rewrite_opening(7, Vec::new(), |_| Err(io::ErrorKind::Other.into()));
+        assert!(failed.is_err());
+        assert_eq!(s.high, 0);
+    }
 }
