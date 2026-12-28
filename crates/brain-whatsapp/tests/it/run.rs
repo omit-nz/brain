@@ -8,7 +8,9 @@ use std::collections::HashMap;
 use std::future::Future;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::path::Path;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -207,9 +209,12 @@ async fn a_download_lands_privately_and_reports_its_size() {
         }
     );
     assert_eq!(std::fs::read(&file).unwrap(), b"ogg!");
-    assert_eq!(mode(&file), 0o600);
-    assert_eq!(mode(file.parent().unwrap()), 0o700);
-    assert_eq!(mode(&h.dir.path().join("media")), 0o700);
+    #[cfg(unix)]
+    {
+        assert_eq!(mode(&file), 0o600);
+        assert_eq!(mode(file.parent().unwrap()), 0o700);
+        assert_eq!(mode(&h.dir.path().join("media")), 0o700);
+    }
 }
 
 #[tokio::test]

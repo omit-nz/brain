@@ -44,6 +44,7 @@ use crate::held_watch::Held;
 use crate::import::wait_at_gate;
 use crate::import::{self, Archive, Followed, Written};
 use crate::memory_trim::Trimmer;
+use crate::names_seen;
 use crate::out::terminal;
 use crate::sessions;
 use crate::setup::resolved;
@@ -136,6 +137,13 @@ struct Asking {
     /// How often sharing had been turned off when it was asked for.
     offs: u64,
     answer: Receiver<io::Result<Answer>>,
+}
+
+/// Tells a test what the daemon has just done, so that it waits for that and not for a time.
+pub(crate) fn told(what: &str) {
+    if cfg!(debug_assertions) && std::env::var_os("BRAIN_TEST_LOOKS").is_some() {
+        eprintln!("looked: {what}");
+    }
 }
 
 /// One look at the share requests, which never waits: the open window's answer, or else the next
@@ -672,12 +680,13 @@ fn serve(
     // late by at most one look once the machine wakes.
     let scheduled_every = test_ms("BRAIN_TEST_SCHEDULED_EVERY_MS").unwrap_or(SCHEDULED_EVERY);
     let mut next_scheduled = Instant::now();
-    let mut scheduled_said = None;
+    let mut posting: Option<JoinHandle<Option<String>>> = None;
     let mut sweeping: Option<JoinHandle<Said>> = None;
     let mut next = Instant::now();
     let mut last_request: Option<Instant> = None;
     let mut asking = None;
     say_unanswered(dirs, clock.now());
+    let mut naming = names_seen::Turn::default();
     // The next pass is the routine one, and nothing has asked for it sooner.
     let mut routine = false;
     let mut took_before = Duration::ZERO;
@@ -712,7 +721,10 @@ fn serve(
         let polled = last_request.is_none_or(|t: Instant| t.elapsed() >= requests_every());
         // A window says how many notes a folder holds, so a waiting request gets a pass of its
         // own first: a note saved a moment ago is counted.
-        let request = polled && asking.is_none() && share::waiting(dirs);
+        let request = polled
+            && asking.is_none()
+            && !(trimmer.is_asking() || hours.is_asking() || naming.is_asking())
+            && share::waiting(dirs);
         due |= request;
         routine &= !request;
         if due {
@@ -878,8 +890,9 @@ fn serve(
                 eprintln!("{}", terminal(said.as_deref().unwrap_or_default()));
             }
             follow_said = said;
+            let another = asking.is_some() || hours.is_asking() || naming.is_asking();
             let said = trimmer
-                .turn(dirs, clock.now(), asking.is_some() || hours.is_asking())
+                .turn(dirs, clock.now(), another)
                 .unwrap_or_else(|e| Some(format!("memory trim: {e:#}")));
             if said.is_some() && said != trim_said {
                 eprintln!("{}", terminal(said.as_deref().unwrap_or_default()));
@@ -905,22 +918,34 @@ fn serve(
             // Not while a pass runs: it holds the store an answer is written to, and an answer
             // taken from its window and not kept would be asked for again.
             if bridging.is_none() {
-                let said = hours
-                    .turn(dirs, asking.is_some() || trimmer.is_asking())
-                    .err()
-                    .map(|e| format!("{e:#}"));
+                let another = asking.is_some() || trimmer.is_asking() || naming.is_asking();
+                let said = hours.turn(dirs, another).err().map(|e| format!("{e:#}"));
                 if said.is_some() && said != hours_said {
                     eprintln!("{}", terminal(said.as_deref().unwrap_or_default()));
                 }
                 hours_said = said;
+                told("follow");
             }
         }
         if polled {
             last_request = Some(Instant::now());
             // A request left since the look above waits for the next poll, and its pass.
-            if request || asking.is_some() {
+            let opened = trimmer.is_asking() || hours.is_asking() || naming.is_asking();
+            if (request && !opened) || asking.is_some() {
                 share_turn(dirs, &vault, &idx, clock.now(), &mut asking);
             }
+            let another = asking.is_some() || trimmer.is_asking() || hours.is_asking();
+            naming.turn(dirs, another);
+            let open = [
+                asking.is_some(),
+                trimmer.is_asking(),
+                hours.is_asking(),
+                naming.is_asking(),
+            ];
+            told(&format!(
+                "poll, {} open",
+                open.iter().filter(|o| **o).count()
+            ));
         }
         if Instant::now() >= next_sessions {
             next_sessions = Instant::now() + read_sessions(dirs, &**clock, &mut sessions_said);
@@ -969,11 +994,11 @@ fn serve(
         }
         // While the vault is away too: a post due then is held with why.
         if Instant::now() >= next_scheduled {
-            let said = post_scheduled(dirs, &vault.root, &**clock);
-            if said.is_some() && said != scheduled_said {
-                eprintln!("{}", terminal(said.as_deref().unwrap_or_default()));
+            if posting.as_ref().is_none_or(JoinHandle::is_finished) {
+                let said = posting.take().and_then(|p| p.join().ok());
+                let said = said.unwrap_or_default();
+                posting = Some(post_scheduled(dirs, &vault.root, clock.clone(), said));
             }
-            scheduled_said = said;
             next_scheduled = Instant::now() + scheduled_every;
             if !away && sweeping.as_ref().is_none_or(JoinHandle::is_finished) {
                 let said = sweeping.take().and_then(|s| s.join().ok());
@@ -1358,26 +1383,42 @@ fn recheck(
     })
 }
 
-/// One look for held room posts that are due. What failed as a whole is returned, to be said
-/// once; a post that fails is said by `scheduled::fire` itself.
-fn post_scheduled(dirs: &Dirs, root: &Path, clock: &dyn Clock) -> Option<String> {
-    let fired = Config::load(dirs).and_then(|config| {
-        scheduled::fire(
-            &dirs.data,
-            root,
-            &config,
-            clock.now(),
-            &jiff::tz::TimeZone::system(),
-        )
-    });
-    match fired {
-        Ok(0) => None,
-        Ok(n) => {
-            eprintln!("scheduled posts: {n} posted");
-            None
+/// One look for held room posts that are due, beside the daemon's loop: under a room guard it
+/// reads the client records, which no save should wait on. What failed as a whole is said once and
+/// returned; a post that fails is said by `scheduled::fire` itself.
+fn post_scheduled(
+    dirs: &Dirs,
+    root: &Path,
+    clock: Arc<dyn Clock>,
+    said: Option<String>,
+) -> JoinHandle<Option<String>> {
+    let (dirs, root) = (dirs.clone(), root.to_path_buf());
+    std::thread::spawn(move || {
+        brain_platform::fs::wait_at_gate("BRAIN_TEST_POSTING_GATE");
+        let fired = Config::load(&dirs).and_then(|config| {
+            scheduled::fire(
+                &dirs.data,
+                &root,
+                &config,
+                clock.now(),
+                &jiff::tz::TimeZone::system(),
+            )
+        });
+        match fired {
+            Ok(0) => None,
+            Ok(n) => {
+                eprintln!("scheduled posts: {n} posted");
+                None
+            }
+            Err(e) => {
+                let why = Some(format!("scheduled posts: {e:#}"));
+                if why != said {
+                    eprintln!("{}", terminal(why.as_deref().unwrap_or_default()));
+                }
+                why
+            }
         }
-        Err(e) => Some(format!("scheduled posts: {e:#}")),
-    }
+    })
 }
 
 /// What the sweeps for answers have said, so what stays wrong is said once.

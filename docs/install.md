@@ -4,6 +4,8 @@ Get brain onto your computer, then connect your AI.
 
 ## Install
 
+An app registry may offer brain as a `.mcpb` download. That file is for a Mac (Apple silicon) only and needs `brain.pkg` first; on Linux and Windows, use the steps for your system below.
+
 On a Mac (Apple silicon): download `brain.pkg` from the [releases page](https://github.com/omit-nz/brain/releases) and open it. It installs for you alone, with no admin password, and macOS checks its Developer ID signature and notarisation before it runs ([Apple says how](https://support.apple.com/en-us/102445), and `pkgutil --check-signature brain.pkg` shows both). macOS names the signer as Robin Lange (team 5BCNYRT23U), the Apple developer account omit releases under.
 
 Type the Terminal lines below rather than paste them if you rarely use Terminal: a recent macOS can answer a paste from a web page with "Possible malware, Paste blocked" ([Apple says why](https://support.apple.com/en-us/127377)).
@@ -54,10 +56,10 @@ Install and set up brain first (above), then pick your app; from the next releas
 
 ### Codex
 
-- **You need:** Codex, with its `codex` command.
+- **You need:** Codex, with its `codex` command, or on a Mac the ChatGPT desktop app, which carries one (from the next release).
 - **Do this:** run `brain connect codex`, then start a new session.
 - **It worked when:** you see "Codex can now search your brain".
-- **Undo:** run `brain connect codex --remove`, then `codex mcp remove brain`.
+- **Undo:** run `brain connect codex --remove`. On 0.14.0 and earlier, also run `codex mcp remove brain`.
 
 ### ChatGPT
 
@@ -78,7 +80,7 @@ Install and set up brain first (above), then pick your app; from the next releas
 - **You need:** Antigravity with its `agy` command, and the next brain release.
 - **Do this:** run `brain connect antigravity`, then start a new conversation.
 - **It worked when:** you see "Antigravity can now search your brain".
-- **On 0.14.0:** [add it by hand](other-tools.md#antigravity-by-hand). No connection has been seen that way yet. To undo that, run `agy mcp remove brain`.
+- **On 0.14.0 and earlier:** [add it by hand](other-tools.md#antigravity-by-hand). No connection has been seen that way yet. To undo that, run `agy mcp remove brain`.
 - **Undo:** run `brain connect antigravity --remove`.
 
 [How each connection works](connections.md): what brain adds to each app, its hooks and tools, and Gemini CLI.

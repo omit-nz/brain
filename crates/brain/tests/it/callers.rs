@@ -1358,7 +1358,10 @@ fn codex_and_antigravity_connect_as_they_always_did_while_floors_are_off() {
     assert!(out.status.success(), "{}", said(&out));
     let said_to_codex = fs::read_to_string(tool.path().join("calls")).unwrap();
     assert!(
-        said_to_codex.trim_end().ends_with("mcp --door other"),
+        said_to_codex.trim_end().ends_with(&format!(
+            "mcp --door other --home {}",
+            h.home.path().display()
+        )),
         "{said_to_codex}"
     );
     let hooks = fs::read_to_string(codex_home.path().join("hooks.json")).unwrap();

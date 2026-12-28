@@ -67,6 +67,14 @@ fn parse(args: Vec<OsString>) -> Parsed {
     let mut args = args.into_iter().filter_map(|a| a.into_string().ok());
     let (mut format, mut point, mut known, mut caller) = (Format::ClaudeCode, None, true, None);
     while let Some(arg) = args.next() {
+        // `main` has applied the folder already.
+        if arg == "--home" {
+            args.next();
+            continue;
+        }
+        if arg.starts_with("--home=") {
+            continue;
+        }
         let door = match arg.strip_prefix("--door=") {
             Some(door) => Some(door.to_string()),
             None if arg == "--door" => args.next(),
@@ -352,6 +360,16 @@ mod tests {
             let parsed = parse(args(words));
             assert_eq!(parsed.caller.as_deref(), Some("abc"), "{words:?}");
             assert_eq!(parsed.point.as_deref(), Some("session-start"), "{words:?}");
+        }
+        for words in [
+            &["--door", "codex", "prompt", "--home", "/a brain"][..],
+            &["--door", "codex", "--home=/a brain", "prompt"],
+        ] {
+            assert_eq!(
+                parse(args(words)).point.as_deref(),
+                Some("prompt"),
+                "{words:?}"
+            );
         }
         let none = parse(args(&["session-start"]));
         assert_eq!(none.caller, None);

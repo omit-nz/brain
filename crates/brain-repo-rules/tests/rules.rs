@@ -1459,6 +1459,117 @@ fn a_secret_outside_the_release_environment_is_found() {
     assert!(secrets_stay_in_release(top).is_err());
 }
 
+/// A registry listing is permanent, so only a release marked latest, or main by hand, publishes.
+fn publishes_from_release_or_main(workflow: &str) -> Result<(), String> {
+    let docs = YamlLoader::load_from_str(workflow).map_err(|e| e.to_string())?;
+    let triggers: Vec<_> = docs[0]["on"]
+        .as_hash()
+        .ok_or("no triggers")?
+        .keys()
+        .filter_map(Yaml::as_str)
+        .collect();
+    if triggers != ["release", "workflow_dispatch"] {
+        return Err(format!("triggers are {triggers:?}"));
+    }
+    let types = docs[0]["on"]["release"]["types"].as_vec();
+    if types.map(Vec::as_slice) != Some(&[Yaml::String("released".into())]) {
+        return Err(format!("release means {types:?}"));
+    }
+    let may_ask = |permissions: &Yaml| {
+        permissions.as_str() == Some("write-all")
+            || permissions["id-token"].as_str() == Some("write")
+    };
+    if may_ask(&docs[0]["permissions"]) {
+        return Err("every job may ask for a token".into());
+    }
+    let guard = "github.event_name == 'release' || github.ref == 'refs/heads/main'";
+    let mut publishing = 0;
+    for (name, job) in docs[0]["jobs"].as_hash().ok_or("no jobs")? {
+        if !may_ask(&job["permissions"]) {
+            continue;
+        }
+        publishing += 1;
+        if job["if"].as_str() != Some(guard) {
+            return Err(format!("{name:?} publishes without the guard"));
+        }
+        if job["permissions"].as_str() == Some("write-all") {
+            return Err(format!("{name:?} may write everything"));
+        }
+        let runs = |step: &Yaml, what: &str| step["run"].as_str().is_some_and(|r| r.contains(what));
+        let steps = job["steps"].as_vec().map_or(&[][..], Vec::as_slice);
+        let publishes = |step: &Yaml| {
+            runs(step, "mcp-publisher publish") || runs(step, "mcp-publisher\" publish")
+        };
+        // The check must be able to stop the publish: before it, never skipped, never forgiven.
+        let checked = steps.iter().take_while(|s| !publishes(s)).any(|s| {
+            runs(s, "scripts/registry-entry.sh")
+                && s["if"].is_badvalue()
+                && s["continue-on-error"].is_badvalue()
+        });
+        if !checked {
+            return Err(format!("{name:?} publishes an unchecked entry"));
+        }
+        // A publish step with a condition of its own, such as always(), runs after a refusal.
+        let publishing_steps: Vec<_> = steps.iter().filter(|s| publishes(s)).collect();
+        if publishing_steps.is_empty() || publishing_steps.iter().any(|s| !s["if"].is_badvalue()) {
+            return Err(format!("{name:?} may publish after a refusal"));
+        }
+    }
+    if publishing == 0 {
+        return Err("no job publishes".into());
+    }
+    Ok(())
+}
+
+#[test]
+fn the_registry_publishes_only_from_a_release_or_main() {
+    let workflow = fs::read_to_string(root().join(".github/workflows/registry.yml")).unwrap();
+    assert_eq!(publishes_from_release_or_main(&workflow), Ok(()));
+    let top = "permissions:\n  contents: read\n\njobs:";
+    for (from, to) in [
+        ("    if: github.event_name", "    name: github.event_name"),
+        (
+            "  workflow_dispatch:\n",
+            "  pull_request:\n  workflow_dispatch:\n",
+        ),
+        ("scripts/registry-entry.sh", "scripts/other.sh"),
+        ("      id-token: write\n", ""),
+        (
+            "        run: bash scripts/registry-entry.sh",
+            "        if: false\n        run: bash scripts/registry-entry.sh",
+        ),
+        (
+            "        run: bash scripts/registry-entry.sh",
+            "        continue-on-error: true\n        run: bash scripts/registry-entry.sh",
+        ),
+        (
+            "        run: bash scripts/registry-entry.sh",
+            "        run: mcp-publisher publish early.json\n      - run: bash scripts/registry-entry.sh",
+        ),
+        (
+            "      - name: Publish\n",
+            "      - name: Publish\n        if: always()\n",
+        ),
+        ("mcp-publisher\" publish", "mcp-publisher\" send"),
+        (
+            "    permissions:\n      contents: read\n      actions: read\n      attestations: read\n      id-token: write\n",
+            "    permissions: write-all\n",
+        ),
+        ("[released]", "[published]"),
+        ("[released]", "[released, published]"),
+        (top, "permissions:\n  id-token: write\n\njobs:"),
+        (top, "permissions: write-all\n\njobs:"),
+        (
+            "jobs:\n",
+            "jobs:\n  other:\n    permissions: write-all\n    steps: []\n",
+        ),
+    ] {
+        let planted = workflow.replacen(from, to, 1);
+        assert_ne!(planted, workflow, "{from:?} is not in registry.yml");
+        assert!(publishes_from_release_or_main(&planted).is_err(), "{to:?}");
+    }
+}
+
 /// Every `.rs` file under `dir`, as (path, text).
 fn rust_files(dir: &Path, out: &mut Vec<(PathBuf, String)>) {
     for entry in fs::read_dir(dir).unwrap() {
@@ -2290,6 +2401,7 @@ fn confined_isolates_external_binaries() {
         "BRAIN_LAUNCHCTL",
         "BRAIN_OPEN",
         "BRAIN_AGY",
+        "BRAIN_APPLICATIONS",
         "BRAIN_TEST_DIALOG",
         "BRAIN_OSASCRIPT",
     ] {
@@ -2381,6 +2493,7 @@ fn nothing_a_person_reads_holds_a_dash_or_an_emoji() {
         "CODING_STANDARDS.md",
         "VISION.md",
         "mcpb/manifest.json",
+        "registry/server.json",
     ]
     .iter()
     .map(|page| root().join(page))
