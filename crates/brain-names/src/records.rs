@@ -3,6 +3,7 @@
 
 use std::sync::LazyLock;
 
+use brain_platform::screen::split_web_url;
 use regex::Regex;
 
 use crate::fold::{UNSEEN, fold_compatible_keeping_accents};
@@ -63,34 +64,37 @@ const FREE_MAIL: &[&str] = &[
 
 /// `name` without what may follow its last word: signs, and a part in brackets such as a country.
 fn untailed(name: &str) -> &str {
-    let signs = |text| TAIL.find(text).map_or(text, |tail| &text[..tail.start()]);
-    let mut kept = signs(name);
+    let signs = |c: char| c.is_whitespace() || ",&;:/+-".contains(c);
+    let mut kept = name.trim_end_matches(signs);
     while let Some((before, _)) = kept.strip_suffix(')').and_then(|k| k.rsplit_once('(')) {
-        kept = signs(before);
+        kept = before.trim_end_matches(signs);
     }
     kept
 }
 
-/// The signs a name may end in: all but letters, their marks, digits and a closing bracket.
-static TAIL: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"[^\p{L}\p{M}\p{N})]+$").expect("a fixed pattern"));
-
-/// Signs such as a trade mark, which fold into letters and would join the word before them.
-static SYMBOLS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\p{S}").expect("a fixed pattern"));
+/// Signs such as a trade mark, some of which fold into letters and would join the word before
+/// them. Math and money signs spell names, so they are not among these.
+static MARKS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\p{So}").expect("a fixed pattern"));
 
 /// `name` without its trailing legal words, while three letters or digits are left.
 fn short(name: &str) -> &str {
     let between = |c: char| c == ',' || c == '/' || c.is_whitespace();
     let mut kept = name.trim();
     loop {
-        let bare = untailed(kept);
+        // A full stop after the bracketed part ends the whole name, not the part.
+        let unpointed = kept.trim_end_matches(|c: char| c == '.' || c.is_whitespace());
+        let bare = untailed(if unpointed.ends_with(')') {
+            unpointed
+        } else {
+            kept
+        });
         let Some(at) = bare.rfind(between) else {
             break;
         };
         let word: String = bare[at..]
             .chars()
             .skip(1)
-            .filter(|c| c.is_alphanumeric())
+            .filter(|&c| c != '.')
             .flat_map(char::to_lowercase)
             .collect();
         let mut rest = untailed(&bare[..at]);
@@ -227,30 +231,37 @@ pub(crate) fn legal_alone(line: &str) -> bool {
 }
 
 /// Adds the forms of `name` without its legal words: as written, and as the matcher reads it,
-/// since a sign that does not show or a wide letter may stand in the legal word or after it.
+/// since a sign that does not show, a wide letter or a trade mark may stand in the name, in the
+/// legal word or after it. A soft hyphen only says where a word may break, so it is dropped.
 fn shortened(name: &str, into: &mut Vec<String>) {
     let written = short(name);
     if written != name.trim() {
         add(into, written);
     }
-    for reading in readings(&SYMBOLS.replace_all(name, " ")) {
+    let unbroken = name.replace('\u{ad}', "");
+    for reading in readings(&MARKS.replace_all(&unbroken, " ")) {
         let folded = fold_compatible_keeping_accents(&reading);
         let read = short(&folded);
-        if read != folded.trim() && !into.iter().any(|held| key(held) == key(read)) {
+        if long_enough(read) && !into.iter().any(|held| key(held) == key(read)) {
             into.push(read.into());
         }
     }
 }
 
-/// A stored domain without the scheme, user, `www.`, port and path it may be written with.
-fn bare_host(stored: &str) -> String {
-    let lower = stored.trim().to_lowercase();
-    let after = lower
-        .split_once("://")
-        .map_or(lower.as_str(), |(_, rest)| rest);
-    let host = after.split(['/', ':', '?', '#']).next().unwrap_or_default();
-    let host = host.rsplit_once('@').map_or(host, |(_, host)| host);
-    host.strip_prefix("www.").unwrap_or(host).into()
+/// The host of a stored domain, without the scheme, user, `www.` and port it may be written
+/// with. None where a path follows it: the host may then be one many share, and the client only
+/// what stands under it.
+fn bare_host(stored: &str) -> Option<String> {
+    let folded = fold_compatible_keeping_accents(stored.trim());
+    let after = folded.strip_prefix("mailto:").unwrap_or(&folded);
+    let after = after.split_once("://").map_or(after, |(_, rest)| rest);
+    let url = format!("https://{after}");
+    let (host, path) = split_web_url(&url)?;
+    if !path.trim_matches('/').is_empty() {
+        return None;
+    }
+    let host = host.strip_prefix("www.").unwrap_or(&host);
+    Some(host.into())
 }
 
 /// Each value of `records` with the entries it gives. An ignored contact holds none.
@@ -263,8 +274,12 @@ pub(crate) fn by_value(records: &[Record]) -> Vec<(String, Vec<String>)> {
         let as_written = |value: &String| (value.clone(), vec![value.clone()]);
         for stored in &record.domains {
             let mut given = vec![stored.clone()];
-            let host = bare_host(stored);
-            if host != stored.to_lowercase() && host.contains('.') && long_enough(&host) {
+            if let Some(host) = bare_host(stored)
+                && host != stored.to_lowercase()
+                && host.contains('.')
+                && long_enough(&host)
+                && !FREE_MAIL.contains(&host.as_str())
+            {
                 given.push(host);
             }
             values.push((stored.clone(), given));
@@ -335,9 +350,12 @@ mod tests {
     fn a_domain_is_given_bare_as_well() {
         for written in [
             "https://zorblat.example/",
-            "http://www.zorblat.example:8080/about?x=1",
+            "http://www.zorblat.example:8080/?x=1",
             "www.zorblat.example",
             "@zorblat.example",
+            "mailto:hi@zorblat.example",
+            "https://mo:pw@zorblat.example/",
+            "\u{ff57}\u{ff57}\u{ff57}.zorblat.example",
         ] {
             let r = Record {
                 domains: vec![written.into()],
@@ -345,6 +363,71 @@ mod tests {
             };
             let given = entries(std::slice::from_ref(&r));
             assert!(given.iter().any(|e| e == "zorblat.example"), "{given:?}");
+        }
+    }
+
+    /// Every entry of a record stored with this domain alone, past its name.
+    fn of_domain(written: &str) -> Vec<String> {
+        let r = Record {
+            domains: vec![written.into()],
+            ..record("Quill")
+        };
+        entries(&[r]).split_off(1)
+    }
+
+    /// Under a path the host is not the client's, and a free mail host is anyone's.
+    #[test]
+    fn a_host_that_names_no_client_is_not_listed_bare() {
+        for written in [
+            "https://github.com/zorblat",
+            "facebook.com/zorblat",
+            "https://www.linkedin.com/company/zorblat",
+            "https://www.zorblat.example\\about",
+            "@gmail.com",
+            "mo@gmail.com",
+            "https://www.gmail.com/",
+        ] {
+            assert_eq!(of_domain(written), [written], "{written}");
+        }
+    }
+
+    #[test]
+    fn a_user_and_password_are_no_part_of_a_host() {
+        let written = "https://quill.vantor:hunter2@zorblat.example/";
+        assert_eq!(of_domain(written), [written, "zorblat.example"]);
+    }
+
+    #[test]
+    fn a_sign_inside_a_word_does_not_make_it_a_legal_word() {
+        for name in ["Famous L&P", "Harbour A&G", "Best C$O", "Bistro Co\u{302}"] {
+            assert!(
+                !gives(&record(name), name.split(' ').next().unwrap()),
+                "{name}"
+            );
+        }
+        assert!(gives(&record("Famous L&P Ltd"), "Famous L&P"));
+    }
+
+    #[test]
+    fn a_sign_before_the_legal_word_stays_on_the_short_name() {
+        for (name, short) in [
+            ("Why? Ltd", "Why?"),
+            ("100% Ltd", "100%"),
+            ("AB (NZ). Ltd", "AB (NZ)."),
+        ] {
+            assert_eq!(entries(&[record(name)]), [name, short], "{name}");
+        }
+    }
+
+    #[test]
+    fn a_soft_hyphen_does_not_split_a_word() {
+        assert!(!gives(&record("Sun\u{ad}trust"), "Sun"));
+    }
+
+    #[test]
+    fn a_trade_mark_does_not_hide_the_plain_name() {
+        for written in ["Zorblat Widgets\u{2122}", "Zorblat\u{2122} Widgets"] {
+            assert!(gives(&record(written), "Zorblat Widgets"), "{written:?}");
         }
     }
 
