@@ -493,6 +493,23 @@ fn room_leave_stops_the_push() {
 }
 
 #[test]
+fn a_leave_while_the_watch_is_set_again_is_heard() {
+    let h = home();
+    // No re-read, which would put a missed change right before long.
+    let env = [NO_REREAD[0], ("BRAIN_TEST_REARM_MS", "1500")];
+    let l = Listener::start(&h, Some("s1"), &env);
+    std::thread::sleep(Duration::from_millis(2500));
+    let mut m = server(&h, "s1");
+    m.text("room_join", json!({"room": "squads"}));
+    // The listener has read the join and is between its two watches.
+    std::thread::sleep(Duration::from_millis(500));
+    m.text("room_leave", json!({"room": "squads"}));
+    std::thread::sleep(Duration::from_millis(4000));
+    post_in(&h, "squads", "chief", "after leaving");
+    assert_eq!(l.next(QUIET), None);
+}
+
+#[test]
 fn a_post_during_the_join_is_never_lost() {
     let h = home();
     let l = Listener::start(&h, Some("s1"), &[]);
