@@ -289,22 +289,24 @@ fn a_delete_of_a_message_never_seen_takes_the_senders_held_edit() {
 
 #[test]
 fn of_two_held_edits_that_become_one_the_newest_stays_and_the_other_leaves_the_disk() {
-    let mut f = Fx::new();
-    f.apply(vec![edit(
-        PHONE,
-        "a",
-        PHONE,
-        "quokkaolder",
-        1_700_000_000_100,
-    )]);
-    f.apply(vec![edit(LID, "a", LID, "newer", 1_700_000_000_900)]);
-    f.apply(vec![Event::LidPn {
-        lid: LID.into(),
-        phone: PHONE.into(),
-    }]);
-    assert!(!f.on_disk("quokkaolder"));
-    f.apply(vec![said(PHONE, "a", "first")]);
-    assert_eq!(f.words(), ["newer"]);
+    for (older, newer) in [(PHONE, LID), (LID, PHONE)] {
+        let mut f = Fx::new();
+        f.apply(vec![edit(
+            older,
+            "a",
+            older,
+            "quokkaolder",
+            1_700_000_000_100,
+        )]);
+        f.apply(vec![edit(newer, "a", newer, "newer", 1_700_000_000_900)]);
+        f.apply(vec![Event::LidPn {
+            lid: LID.into(),
+            phone: PHONE.into(),
+        }]);
+        assert!(!f.on_disk("quokkaolder"), "older under {older}");
+        f.apply(vec![said(PHONE, "a", "first")]);
+        assert_eq!(f.words(), ["newer"], "older under {older}");
+    }
 }
 
 #[test]
@@ -552,4 +554,122 @@ fn a_numbers_new_holder_cannot_delete_what_the_last_one_said_in_a_group() {
     f.apply(vec![spoke, pair(LID), pair(OTHER_LID)]);
     f.apply(vec![revoke(GROUP, "a", PHONE)]);
     assert_eq!(f.words(), ["first person"]);
+}
+
+#[test]
+fn a_change_onto_a_used_number_does_not_hand_messages_to_its_last_holder() {
+    let mut f = Fx::new();
+    let in_group = |mut e: Event| {
+        if let Event::Message { chat, .. } = &mut e {
+            *chat = at(GROUP);
+        }
+        e
+    };
+    f.apply(vec![
+        Event::LidPn {
+            lid: OTHER_LID.into(),
+            phone: NEW.into(),
+        },
+        in_group(said(NEW, "s", "stranger")),
+        in_group(said(PHONE, "f", "friend")),
+        Event::NumberChanged {
+            old: PHONE.into(),
+            new: NEW.into(),
+            new_lid: None,
+        },
+    ]);
+    f.apply(vec![revoke(GROUP, "f", OTHER_LID)]);
+    assert_eq!(f.words(), ["stranger", "friend"], "not theirs to delete");
+    f.apply(vec![revoke(GROUP, "f", NEW)]);
+    assert_eq!(f.words(), ["stranger"]);
+}
+
+#[test]
+fn an_obeyed_delete_takes_every_held_change_of_the_message() {
+    let mut f = Fx::new();
+    f.apply(vec![
+        said(PHONE, "a", "first"),
+        edit(PHONE, "a", LID, "quokkadraft", 1_700_000_000_500),
+        revoke(PHONE, "a", PHONE),
+    ]);
+    assert!(!f.on_disk("quokkadraft"));
+}
+
+/// Enough edits and deletes that SQLite moves rows between pages, which leaves copies behind.
+#[test]
+fn removed_words_leave_the_file_after_pages_are_rearranged() {
+    // A xorshift generator: the same events every run.
+    let mut seed = 0x9E37_79B9_7F4A_7C15_u64;
+    let mut below = move |n: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed % n
+    };
+    let mut f = Fx::new();
+    // What each message says now; `None` once edited or deleted.
+    let mut live: Vec<Option<String>> = Vec::new();
+    let mut gone: Vec<String> = Vec::new();
+    for _ in 0..150 {
+        let mut events = Vec::new();
+        for _ in 0..30 {
+            if live.is_empty() || below(2) == 0 {
+                let word = format!("W{:06}w", live.len());
+                let text = word.repeat(1 + below(100) as usize);
+                events.push(said(PHONE, &format!("m{}", live.len()), &text));
+                live.push(Some(word));
+                continue;
+            }
+            let i = below(live.len() as u64) as usize;
+            let Some(old) = live[i].take() else { continue };
+            gone.push(old);
+            let id = format!("m{i}");
+            events.push(if below(2) == 0 {
+                let text = "new".repeat(1 + below(250) as usize);
+                edit(PHONE, &id, PHONE, &text, 1_700_000_000_500)
+            } else {
+                revoke(PHONE, &id, PHONE)
+            });
+        }
+        f.apply(events);
+    }
+    let mut disk = Vec::new();
+    for entry in std::fs::read_dir(f.dir.path()).unwrap() {
+        disk.extend(std::fs::read(entry.unwrap().path()).unwrap());
+    }
+    let found: std::collections::HashSet<&[u8]> = disk.windows(8).collect();
+    let left: Vec<&String> = gone
+        .iter()
+        .filter(|w| found.contains(w.as_bytes()))
+        .collect();
+    assert!(
+        left.is_empty(),
+        "{} of {} still on disk",
+        left.len(),
+        gone.len()
+    );
+}
+
+#[test]
+fn a_delete_that_arrives_through_a_merge_takes_the_held_edit() {
+    let mut f = Fx::new();
+    let mut mine = said(PHONE, "a", "first");
+    if let Event::Message {
+        sender, from_me, ..
+    } = &mut mine
+    {
+        *sender = at(ME);
+        *from_me = true;
+    }
+    f.apply(vec![
+        mine,
+        revoke(PHONE, "a", ME),
+        edit(LID, "a", OTHER_LID, "quokkadraft", 1_700_000_000_500),
+    ]);
+    assert!(f.on_disk("quokkadraft"), "held: nobody knows whose it is");
+    f.apply(vec![Event::LidPn {
+        lid: LID.into(),
+        phone: PHONE.into(),
+    }]);
+    assert!(!f.on_disk("quokkadraft"));
 }

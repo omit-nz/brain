@@ -51,12 +51,16 @@ pub(crate) fn apply(conn: &Connection, batch: &[Envelope], now: i64) -> rusqlite
     Ok(cursor)
 }
 
-/// Empties the log of pages that still hold removed words. A reader in the way, or a failure,
-/// leaves the mark for the next try: the batch is stored either way.
+/// Rewrites the database and empties its log, so removed words are in neither: SQLite keeps old
+/// copies in the unused space of a page. A reader in the way, or a failure, leaves the mark for
+/// the next try: the batch is stored either way.
 pub(crate) fn scrub(conn: &Connection) {
     let due = conn.query_row("SELECT scrub FROM link", [], |r| r.get::<_, bool>(0));
-    if matches!(due, Ok(true)) && matches!(db::wal_emptied(conn, "main"), Ok(true)) {
-        // Left set, the next try only empties an emptied log.
+    if matches!(due, Ok(true))
+        && conn.execute_batch("VACUUM").is_ok()
+        && matches!(db::wal_emptied(conn, "main"), Ok(true))
+    {
+        // Left set, the next try only does the same work again.
         let _ = conn.execute("UPDATE link SET scrub = 0", []);
     }
 }
@@ -405,15 +409,16 @@ fn number_changed(
     {
         chat = find(tx, old_lid)?;
     }
-    match &old_lid {
-        Some(old_lid) => retire(tx, old_lid, &old)?,
-        None => reassign(tx, &old, lid.as_ref().unwrap_or(&new))?,
-    }
-    // Another person's pair with the new number is over.
+    // Another person's pair with the new number is over,
+    // before anything moves onto that number: what was said under it is theirs.
     for (other, phone) in pairs(tx, "", &new)? {
         if Some(&other) != lid.as_ref() {
             retire(tx, &other, &phone)?;
         }
+    }
+    match &old_lid {
+        Some(old_lid) => retire(tx, old_lid, &old)?,
+        None => reassign(tx, &old, lid.as_ref().unwrap_or(&new))?,
     }
     if let (Some(from), Some(to)) = (&old_lid, &lid)
         && from != to
@@ -529,9 +534,20 @@ fn message(
 /// Obeys the edits and deletes held for a message that is here, each only if it was the
 /// sender's. One from an id that may yet prove to be theirs stays held.
 pub(crate) fn settle(tx: &Connection, chat: &str, id: &str) -> rusqlite::Result<()> {
-    let Some(sender) = row(tx, chat, id)?.map(|r| r.sender) else {
+    let Some(Row {
+        sender, deleted, ..
+    }) = row(tx, chat, id)?
+    else {
         return Ok(());
     };
+    if deleted {
+        // A merge can bring the delete to a change held on the other side.
+        tx.execute(
+            "DELETE FROM held WHERE chat_id = ?1 AND wa_id = ?2",
+            [chat, id],
+        )?;
+        return Ok(());
+    }
     let held = {
         let mut st = tx.prepare(
             "SELECT sender_jid, deleted, text, at FROM held
@@ -628,6 +644,11 @@ fn revoke(tx: &Connection, chat: &str, id: &str, by: &str, at: i64) -> rusqlite:
             tx.execute(
                 "UPDATE messages SET deleted = 1, text = NULL, file_name = NULL, seconds = NULL
                  WHERE chat_id = ?1 AND wa_id = ?2",
+                [chat, id],
+            )?;
+            // A deleted message takes no edit, whoever it is held for.
+            tx.execute(
+                "DELETE FROM held WHERE chat_id = ?1 AND wa_id = ?2",
                 [chat, id],
             )?;
         }
