@@ -7,9 +7,9 @@
 //! renumbering what follows, so brain's cursor moves past them instead of waiting.
 
 use crate::proto::{Envelope, Event};
-use brain_platform::fs::{Privacy, write_atomic};
+use brain_platform::fs::{Privacy, append_to, write_atomic};
 use serde::{Deserialize, Serialize};
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
@@ -203,8 +203,4 @@ fn write_whole(path: &Path, high: u64, pending: &[Envelope]) -> io::Result<()> {
         .file_name()
         .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
     write_atomic(dir, Path::new(name), &bytes, Privacy::Private)
-}
-
-fn append_to(path: &Path) -> io::Result<File> {
-    OpenOptions::new().append(true).open(path)
 }

@@ -330,6 +330,11 @@ fn permissions(_: Privacy) -> Option<fs::Permissions> {
     None
 }
 
+/// Opens the file at `path`, which must be there, to write at its end only.
+pub fn append_to(path: &Path) -> io::Result<fs::File> {
+    fs::OpenOptions::new().append(true).open(path)
+}
+
 /// Makes `rel` an owner-only file: created empty when absent, never replacing one that exists (so
 /// processes creating it at once all end up with the same file), and an existing one's mode
 /// tightened to `0600` on Unix.

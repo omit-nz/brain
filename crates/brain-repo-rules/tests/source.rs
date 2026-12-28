@@ -14,6 +14,8 @@ const LAYERS: &[&str] = &[
     "brain-seal",
     "brain-wire",
     "brain-platform",
+    "brain-whatsapp-wire",
+    "brain-whatsapp",
     "brain-names",
     "brain-note",
     "brain-index",

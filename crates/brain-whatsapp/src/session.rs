@@ -13,10 +13,7 @@ pub fn lock(data_dir: &Path) -> io::Result<Option<Lock>> {
 /// helper started on them would never be offered a new link code.
 pub fn end_session(data_dir: &Path) -> io::Result<()> {
     for name in ["whatsapp.db", "whatsapp.db-wal", "whatsapp.db-shm"] {
-        match std::fs::remove_file(data_dir.join(name)) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-            _ => {}
-        }
+        brain_platform::fs::remove(&data_dir.join(name))?;
     }
     Ok(())
 }
