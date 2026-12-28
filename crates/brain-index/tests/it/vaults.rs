@@ -322,6 +322,110 @@ fn a_rebound_vault_with_its_mark_removed_is_still_found() {
     assert!(m.at("new").join(".brain").is_file());
 }
 
+/// Takes `.brain` out of `folder`, as a delete of the folder does before or after its notes.
+fn unmark(folder: &std::path::Path) {
+    fs::remove_file(folder.join(".brain")).unwrap();
+}
+
+#[test]
+fn a_running_brain_does_not_write_back_a_mark_it_found() {
+    let m = Moved::new(2);
+    let vault = brain_note::Vault::open(&m.at("old")).unwrap();
+    // One index for the passes, as the daemon keeps.
+    let mut running = m.f.index();
+    running.reindex(&vault, crate::now()).unwrap();
+    unmark(&vault.root);
+    let pass = running.reindex(&vault, crate::now()).unwrap();
+    assert!(!vault.root.join(".brain").exists());
+    assert_eq!(pass.mark_problem, None);
+    // The next start writes it, as it does for a folder indexed before there were marks.
+    m.pass("old");
+    assert!(vault.root.join(".brain").is_file());
+}
+
+#[test]
+fn a_running_brain_does_not_write_back_a_mark_it_wrote() {
+    let m = Moved::new(2);
+    let vault = brain_note::Vault::open(&m.at("old")).unwrap();
+    unmark(&vault.root);
+    let mut running = m.f.index();
+    running.reindex(&vault, crate::now()).unwrap();
+    assert!(vault.root.join(".brain").is_file());
+    unmark(&vault.root);
+    running.reindex(&vault, crate::now()).unwrap();
+    assert!(!vault.root.join(".brain").exists());
+}
+
+#[test]
+fn a_folder_made_again_where_one_was_is_marked() {
+    let m = Moved::new(2);
+    let vault = brain_note::Vault::open(&m.at("old")).unwrap();
+    let mut running = m.f.index();
+    running.reindex(&vault, crate::now()).unwrap();
+    fs::remove_dir_all(&vault.root).unwrap();
+    fs::create_dir(&vault.root).unwrap();
+    fs::write(vault.root.join("new.md"), "a new note\n").unwrap();
+    running.reindex(&vault, crate::now()).unwrap();
+    assert!(vault.root.join(".brain").is_file());
+}
+
+#[test]
+fn a_renamed_folder_is_marked_where_it_now_is() {
+    let m = Moved::new(2);
+    let old = brain_note::Vault::open(&m.at("old")).unwrap();
+    let mut running = m.f.index();
+    running.reindex(&old, crate::now()).unwrap();
+    m.rename("old", "new");
+    unmark(&m.at("new"));
+    let new = brain_note::Vault::open(&m.at("new")).unwrap();
+    running.reindex(&new, crate::now()).unwrap();
+    assert!(new.root.join(".brain").is_file());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_mark_that_could_not_be_written_is_tried_again() {
+    use std::os::unix::fs::PermissionsExt;
+    let m = Moved::new(2);
+    let vault = brain_note::Vault::open(&m.at("old")).unwrap();
+    unmark(&vault.root);
+    let mode = |mode| fs::set_permissions(&vault.root, fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o555);
+    let mut running = m.f.index();
+    let said = running.reindex(&vault, crate::now()).unwrap().mark_problem;
+    mode(0o755);
+    let said = said.expect("the write was refused");
+    assert!(said.contains("could not write .brain"), "{said}");
+    running.reindex(&vault, crate::now()).unwrap();
+    assert!(vault.root.join(".brain").is_file());
+}
+
+/// A copy of a folder is marked anew, over the mark it came with. A delete that takes that mark
+/// meanwhile is not undone.
+#[test]
+fn a_mark_taken_while_a_copy_is_marked_anew_stays_gone() {
+    let m = Moved::new(2);
+    m.copy("old", "copy");
+    let gate = m.f.data.path().join("remark-gate");
+    fs::write(&gate, "").unwrap();
+    let waiting = gate.with_extension("waiting");
+    let copy = m.at("copy");
+    std::thread::scope(|s| {
+        let pass = s.spawn(|| {
+            let _held = brain_platform::fs::gate_this_thread("BRAIN_TEST_REMARK_GATE", &gate);
+            m.try_pass("copy")
+        });
+        while !waiting.exists() {
+            assert!(!pass.is_finished(), "the pass never came to mark the copy");
+            std::thread::yield_now();
+        }
+        unmark(&copy);
+        fs::remove_file(&waiting).unwrap();
+        pass.join().unwrap().unwrap();
+    });
+    assert!(!copy.join(".brain").exists());
+}
+
 #[test]
 fn a_copy_beside_its_original_is_a_vault_of_its_own() {
     let m = Moved::new(2);
