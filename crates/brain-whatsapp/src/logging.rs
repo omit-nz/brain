@@ -24,7 +24,7 @@ impl Log for Stderr {
 /// helper wrote it.
 pub fn line(record: &Record) -> String {
     let (level, target) = (record.level(), record.target());
-    if target.starts_with("brain_whatsapp") {
+    if target == "brain_whatsapp" || target.starts_with("brain_whatsapp::") {
         format!("{level} {target} {}", record.args())
     } else {
         format!("{level} {target}")

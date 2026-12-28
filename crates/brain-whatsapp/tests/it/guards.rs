@@ -11,6 +11,7 @@ const ALLOWED: &[&str] = &[
     "async-channel",
     "brain-platform",
     "brain-whatsapp-wire",
+    "libsqlite3-sys",
 ];
 
 /// The library's features, exactly: no `sqlite-storage`, so one SQLite links.
@@ -22,10 +23,13 @@ const WA_FEATURES: &[&str] = &[
     "signal",
 ];
 
+/// What the protocol may link, so no store comes into the helper through it.
+const WIRE_ALLOWED: &[&str] = &["brain-platform", "serde", "serde_json"];
+
 /// What is wrong with a manifest: a dependency outside `ALLOWED` (a `wacore` or `waproto` crate
 /// is allowed, to name a library type), or a library dependency whose features differ from the
 /// constraints'.
-fn manifest_faults(manifest: &str) -> Vec<String> {
+fn manifest_faults(manifest: &str, allowed: &[&str]) -> Vec<String> {
     let mut faults = Vec::new();
     let mut section = String::new();
     for line in manifest
@@ -53,8 +57,8 @@ fn manifest_faults(manifest: &str) -> Vec<String> {
             .unwrap_or_default()
             .trim()
             .trim_matches('"');
-        let ok =
-            ALLOWED.contains(&name) || name.starts_with("wacore") || name.starts_with("waproto");
+        let library = name.starts_with("wacore") || name.starts_with("waproto");
+        let ok = allowed.contains(&name) || allowed == ALLOWED && library;
         if !ok {
             faults.push(format!("not allowed: {name}"));
         }
@@ -84,6 +88,9 @@ fn manifest_faults(manifest: &str) -> Vec<String> {
             "whatsapp-rust-sqlite-storage" if !flat.contains("default-features=false") => {
                 faults.push(format!("sqlite storage defaults: {line}"));
             }
+            "libsqlite3-sys" if features(&flat) != ["bundled"] => {
+                faults.push(format!("sqlite features: {line}"));
+            }
             _ => {}
         }
     }
@@ -97,19 +104,20 @@ fn the_manifest_scan_finds_a_stray_dependency_or_feature() {
         "[dependencies]\nwhatsapp-rust = \"0.7\"",
         "[dependencies]\nwhatsapp-rust = { version = \"0.7\", default-features = false, features = [\"tokio-transport\", \"tokio-runtime\", \"ureq-client\", \"tokio-native\", \"signal\", \"sqlite-storage\"] }",
         "[dependencies]\nwhatsapp-rust-sqlite-storage = \"0.7\"",
+        "[dependencies]\nlibsqlite3-sys = \"0.39\"",
         "[dependencies]\nrusqlite = \"0.41\"",
         "[dependencies.reqwest]\nversion = \"0.12\"",
         "[target.'cfg(unix)'.dependencies]\nreqwest = \"0.12\"",
         "[build-dependencies]\ncc = \"1\"",
         "dependencies.reqwest = \"0.12\"",
     ] {
-        assert_eq!(manifest_faults(bad).len(), 1, "{bad}");
+        assert_eq!(manifest_faults(bad, ALLOWED).len(), 1, "{bad}");
     }
     let good = "[dependencies]\nwhatsapp-rust = { version = \"0.7\", default-features = false, features = [\"signal\", \"tokio-native\", \"tokio-runtime\", \"tokio-transport\", \"ureq-client\"] }\nwacore = \"0.7\"\n\n[dev-dependencies]\ntempfile.workspace = true";
     assert!(
-        manifest_faults(good).is_empty(),
+        manifest_faults(good, ALLOWED).is_empty(),
         "{:?}",
-        manifest_faults(good)
+        manifest_faults(good, ALLOWED)
     );
 }
 
@@ -117,17 +125,66 @@ fn the_manifest_scan_finds_a_stray_dependency_or_feature() {
 fn the_helper_links_only_what_the_plan_allows() {
     let manifest =
         std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml")).unwrap();
-    let faults = manifest_faults(&manifest);
+    let faults = manifest_faults(&manifest, ALLOWED);
     assert!(faults.is_empty(), "{faults:#?}");
+    assert!(
+        manifest.lines().any(|l| l.starts_with("libsqlite3-sys =")),
+        "built alone, the helper links the SQLite it carries and not the computer's"
+    );
 }
 
 #[test]
-fn the_log_scan_flags_a_payload_in_a_log_call() {
-    assert_eq!(leaks(r#"log::warn!("{}", text);"#, "log").len(), 1);
-    assert_eq!(leaks(r#"log::info!("chat {jid}");"#, "log").len(), 1);
-    assert_eq!(leaks("use log::warn;", "log").len(), 1);
-    assert_eq!(leaks(r#"println!("{}", text);"#, "log").len(), 1);
-    assert!(leaks(r#"log::warn!("a download failed");"#, "log").is_empty());
+fn the_protocol_needs_no_store() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../brain-whatsapp-wire/Cargo.toml");
+    let faults = manifest_faults(&std::fs::read_to_string(path).unwrap(), WIRE_ALLOWED);
+    assert!(faults.is_empty(), "{faults:#?}");
+    let stray = "[dependencies]\nrusqlite.workspace = true";
+    assert_eq!(manifest_faults(stray, WIRE_ALLOWED).len(), 1);
+}
+
+#[test]
+fn the_log_scan_flags_payloads_and_passes_counts() {
+    for bad in [
+        r#"log::warn!("{}", text);"#,
+        r#"log::warn!("chat {:?}", jid);"#,
+        r#"log::info!(chat = %jid, "x");"#,
+        r#"log::info!(name, "x");"#,
+        r#"log::info!("from {jid}");"#,
+        r#"log::debug!(?event, "x");"#,
+        r#"match e { _ => log::warn!("{}", text), }"#,
+        r#"log::info!(kind = text, "x");"#,
+        "use log::warn;\nwarn!(\"{}\", text);",
+        "#[log::instrument]\nfn f(text: &str) {}",
+        r#"log::info!(n = jid, "x");"#,
+        r#"log::info!(count = push_name, "x");"#,
+        r#"let kind = text; log::info!(kind, "x");"#,
+        r#"let seq = jid; log::info!(seq, "x");"#,
+        r#"let n = jid; log::info!("chat {n}");"#,
+        r#"log::info!("stored {count} events");"#,
+        r#"log::info!(kind = kind(text), "x");"#,
+        r#"log::info!(stored = text, "x");"#,
+        r#"log::info!(lost = a.stored, "x");"#,
+        r#"log::info!(status = code, "x");"#,
+        r#"log::info!(status = qr.code, "x");"#,
+        r#"log::info!(skipped, "x");"#,
+        "use ::log::warn;",
+        "extern crate log as t;",
+        r#"eprintln!("{}", text);"#,
+        r#"println!("{}", text);"#,
+        "dbg!(text);",
+    ] {
+        assert_eq!(leaks(bad, "log").len(), 1, "{bad}");
+    }
+    for good in [
+        r#"log::debug!(n = batch.len(), "applied");"#,
+        r#"log::info!(stored = a.stored, replayed = a.replayed, skipped = a.skipped, lost = a.lost, "applied a batch");"#,
+        r#"log::warn!(status = exit.code(), "the helper exited");"#,
+        r#"log::warn!(seq = e.seq, kind = "gap", "a gap, so the batch waits (for it)");"#,
+        "fn kind(e: &Event) -> &'static str { \"x\" }\n\
+         log::info!(seq = e.seq, kind = kind(&e.event), \"skipped\");",
+    ] {
+        assert!(leaks(good, "log").is_empty(), "{good}");
+    }
 }
 
 #[test]

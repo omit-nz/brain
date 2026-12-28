@@ -6,6 +6,7 @@ use brain_whatsapp_wire::proto::{
 use brain_whatsapp_wire::spool::Spool;
 use std::collections::HashMap;
 use std::future::Future;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -135,11 +136,12 @@ fn download(id: &str, path: &str) -> Command {
     }
 }
 
+#[cfg(unix)]
 fn mode(p: &Path) -> u32 {
     std::fs::metadata(p).unwrap().permissions().mode() & 0o777
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn events_before_hello_wait_and_replay_in_order() {
     let mut h = start(Fake::default());
     h.events.send(vec![state(1)]).await.unwrap();
@@ -171,7 +173,6 @@ async fn ack_drops_lines_from_the_spool() {
     assert_eq!(h.next().await.unwrap().seq, 1);
     assert_eq!(h.next().await.unwrap().seq, 2);
     h.say(Command::Ack { seq: 2 }).await;
-    tokio::time::sleep(Duration::from_millis(100)).await;
     let path = h.dir.path().join("whatsapp.spool");
     let dir = std::mem::replace(&mut h.dir, tempfile::tempdir().unwrap());
     drop(h.stdin);
@@ -376,6 +377,7 @@ async fn a_line_brain_cannot_read_is_passed_over() {
     );
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn a_symlinked_media_dir_writes_nothing_outside() {
     let mut wa = Fake::default();
@@ -396,6 +398,8 @@ async fn a_symlinked_media_dir_writes_nothing_outside() {
     assert_eq!(std::fs::read_dir(elsewhere.path()).unwrap().count(), 0);
 }
 
+// Unix only: Windows retries a rename onto a folder for longer than this test waits.
+#[cfg(unix)]
 #[tokio::test]
 async fn a_failed_write_leaves_no_file_at_its_path() {
     let mut wa = Fake::default();

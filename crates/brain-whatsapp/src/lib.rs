@@ -11,4 +11,4 @@ mod run;
 mod session;
 
 pub use run::{Batch, Exit, Fetch, Wa, run};
-pub use session::{end_session, lock};
+pub use session::{claim, end_session, lock};

@@ -7,7 +7,7 @@
 //! renumbering what follows, so brain's cursor moves past them instead of waiting.
 
 use crate::proto::{Envelope, Event};
-use brain_platform::fs::{Privacy, append_to, write_atomic};
+use brain_platform::fs::{Privacy, append_to, append_whole, sync_dir, write_atomic};
 use serde::{Deserialize, Serialize};
 use std::fs::File;
 use std::io::{self, Write};
@@ -84,15 +84,9 @@ impl Spool {
             bytes.extend(line);
             out.push(e);
         }
-        let len = self.file.metadata()?.len();
-        if let Err(e) = self
-            .file
-            .write_all(&bytes)
-            .and_then(|()| self.file.sync_data())
-        {
-            self.file.set_len(len)?;
-            return Err(e);
-        }
+        append_whole(&mut self.file, &self.path, |f| {
+            f.write_all(&bytes).and_then(|()| f.sync_data())
+        })?;
         self.high += events.len() as u64;
         self.pending.extend(out.iter().cloned());
         Ok(out)
@@ -202,5 +196,6 @@ fn write_whole(path: &Path, high: u64, pending: &[Envelope]) -> io::Result<()> {
     let name = path
         .file_name()
         .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
-    write_atomic(dir, Path::new(name), &bytes, Privacy::Private)
+    write_atomic(dir, Path::new(name), &bytes, Privacy::Private)?;
+    sync_dir(dir)
 }

@@ -779,6 +779,7 @@ dependencies = [
  "base64 0.22.1",
  "brain-platform",
  "brain-whatsapp-wire",
+ "libsqlite3-sys",
  "log",
  "tempfile",
  "tokio",

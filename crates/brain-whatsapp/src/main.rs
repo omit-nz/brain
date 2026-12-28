@@ -3,7 +3,7 @@
 
 use brain_whatsapp::client::Client;
 use brain_whatsapp::map::Incoming;
-use brain_whatsapp::{Batch, Exit, end_session, lock, logging, map, run};
+use brain_whatsapp::{Batch, Exit, claim, end_session, logging, map, run};
 use brain_whatsapp_wire::spool::Spool;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -25,12 +25,7 @@ fn main() -> ExitCode {
             return ExitCode::from(64);
         }
     };
-    // Owner only, so what the library writes inside is out of others' reach.
-    if brain_platform::fs::create_dir_private(&data_dir).is_err() {
-        log::error!("the data directory could not be made private");
-        return ExitCode::FAILURE;
-    }
-    let _held = match lock(&data_dir) {
+    let _held = match claim(&data_dir) {
         Ok(Some(f)) => f,
         Ok(None) => {
             log::warn!("another helper holds the data directory");
