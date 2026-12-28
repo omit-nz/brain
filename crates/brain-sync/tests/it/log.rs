@@ -158,22 +158,38 @@ fn a_reply_that_is_no_log_is_refused_and_forked_only_where_it_touches_what_was_s
         let pulled = pull(&state, &transport, &access(), LOG, &keys());
         assert_eq!(pulled.unwrap_err(), SyncError::Forked, "{name}");
     }
+    // Past the entry after the high water, nothing that was seen is touched.
+    let mut far = chain(4, 1);
+    far[3].log = ORG;
+    let dir = tempfile::tempdir().unwrap();
+    let state = open(dir.path());
+    state.raise_high_water(LOG, head_of(&good[..2])).unwrap();
+    let transport = answering(vec![page(&far, false)]);
+    let pulled = pull(&state, &transport, &access(), LOG, &keys());
+    assert_eq!(pulled.unwrap_err(), SyncError::Refused(400));
 }
 
 #[test]
 fn a_relay_whose_pages_never_move_on_is_left() {
-    let dir = tempfile::tempdir().unwrap();
     let good = chain(2, 1);
     let cases = [
         vec![page(&good, true), page(&good, true)],
         vec![page(&[], true)],
     ];
     for replies in cases {
+        let dir = tempfile::tempdir().unwrap();
         let transport = answering(replies);
         let state = open(dir.path());
         let pulled = pull(&state, &transport, &access(), LOG, &keys());
         assert_eq!(pulled.unwrap_err(), SyncError::Refused(400));
     }
+    // An empty page says nothing of the log, so it is no change to what was seen.
+    let dir = tempfile::tempdir().unwrap();
+    let state = open(dir.path());
+    state.raise_high_water(LOG, head_of(&good)).unwrap();
+    let transport = answering(vec![page(&[], true)]);
+    let pulled = pull(&state, &transport, &access(), LOG, &keys());
+    assert_eq!(pulled.unwrap_err(), SyncError::Refused(400));
 }
 
 #[test]
@@ -650,7 +666,8 @@ fn read_within(relay: &Relay, genesis: [u8; 32], most: Most) -> Result<Kept, Syn
 /// What `pc` has of `log` once it has read on to its end, held to the bounds of `most`.
 fn read_on(pc: &Pc, relay: &Relay, log: Id, most: Most) -> Result<Kept, SyncError> {
     let mut applied = Vec::new();
-    loop {
+    for pulls in 0.. {
+        assert!(pulls < 100, "a pull that says more moves on");
         let pulled = pull_within(&pc.state, relay, &pc.access, log, &pc.keys, most)?;
         pc.state.written(log, &[], Some(pulled.cursor)).unwrap();
         applied.extend(pulled.applied.iter().map(|change| change.seq));

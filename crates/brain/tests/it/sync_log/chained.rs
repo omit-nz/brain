@@ -1,6 +1,6 @@
 //! What ties the entries read to the log already seen, and what a push is chained onto.
 
-use super::hostile::{FEW, made_up};
+use super::hostile::{FEW, in_batches, made_up};
 use super::*;
 
 /// The relay, but for the reads of what follows these sequences.
@@ -16,7 +16,7 @@ impl Transport for Lying<'_> {
     }
 }
 
-/// `entries`, and unsigned ones after them until a batch is cut.
+/// `entries`, and a stranger's after them until a batch is cut.
 fn padded(mut entries: Vec<Entry>) -> Vec<Entry> {
     let stranger = Computer::new(42);
     while entries.len() <= FEW.entries {
@@ -253,9 +253,55 @@ fn a_push_onto_a_whole_batch_that_no_reader_takes_is_a_conflict() {
     };
     assert_eq!(within(room).unwrap().seqs, [6, 7]);
     // Every reader gets past them, wherever its batches start.
-    by.state.written(FOLDER, &[], Some(2)).unwrap();
-    let pulled = pull_within(&by.state, &w.relay, &by.access, FOLDER, &by.keys, room).unwrap();
-    assert!(pulled.cursor >= 5, "{}", pulled.cursor);
+    for anew in [false, true] {
+        if anew {
+            by.state.forget_log(FOLDER).unwrap();
+        }
+        let pulls = in_batches(&w, by, room);
+        assert_eq!(pulls.last().unwrap().cursor, 7);
+    }
+}
+
+/// A stranger's entry after what this computer has just pushed and not applied yet.
+#[test]
+fn an_end_that_nobody_signed_does_not_stop_the_push_after_a_push() {
+    let w = World::new();
+    w.first.sync(&w.relay).unwrap();
+    w.first.push(&w.relay, &[put(1, "a.md", "one")]).unwrap();
+    let mine = w.entries(FOLDER).pop().unwrap();
+    let junk = made_up(&mine, &Computer::new(42));
+    let ends = [(1, vec![mine, junk.clone()]), (2, vec![junk])];
+    let ends = ends.map(|(after, entries)| {
+        let more = false;
+        (after, Page { entries, more })
+    });
+    let by = &w.first;
+    w.relay.sent.lock().unwrap().clear();
+
+    let pushed = push(
+        &by.state,
+        &Lying(&w.relay, ends.into()),
+        &by.access,
+        FOLDER,
+        &by.keys,
+        &[put(2, "b.md", "two")],
+    );
+
+    // The honest relay has no such end, so it refuses the commit: this push got that far.
+    assert_eq!(pushed.unwrap_err(), SyncError::Conflict);
+    let sent = w.relay.sent.lock().unwrap();
+    let last = sent.last().unwrap();
+    assert!(last.0 == Method::Post && last.1.ends_with("/entries"));
+}
+
+/// It is only let read the team log's list once another computer of an owner's confirms it.
+#[test]
+fn an_owners_computer_nobody_confirmed_does_not_ask_for_the_access_list() {
+    let w = World::new();
+    let by = &w.second;
+    by.sync(&w.relay).unwrap();
+    let pushed = push(&by.state, &w.relay, &by.access, ORG, &by.keys, &[]);
+    assert!(pushed.unwrap().seqs.is_empty());
 }
 
 /// Else this computer would sign for a history that is not the one it has seen.
@@ -424,4 +470,56 @@ fn a_new_epochs_key_is_not_given_to_a_computer_the_team_let_go() {
         assert_eq!(epochs_of(&w, &w.second), [1]);
         assert_eq!(epochs_of(&w, &w.kit), [1, 2]);
     }
+}
+
+/// The relay, but for one request it gets just before the first commit that comes.
+struct Raced<'a>(&'a Relay, Mutex<Option<Request>>);
+
+impl Transport for Raced<'_> {
+    fn send(&self, req: Request) -> Result<Response, Offline> {
+        if req.method == Method::Post
+            && req.path.ends_with("/entries")
+            && let Some(sooner) = self.1.lock().unwrap().take()
+        {
+            assert_eq!(self.0.send(sooner)?.status, 200);
+        }
+        self.0.send(req)
+    }
+}
+
+#[test]
+fn a_commit_that_lost_a_race_is_a_conflict_and_records_nothing() {
+    let w = World::new();
+    w.first.sync(&w.relay).unwrap();
+    let (first, change) = (&w.first, [put(1, "a.md", "one")]);
+    let before = first.state.high_water(FOLDER).unwrap();
+    let theirs = Commit {
+        entries: vec![unsent(&w, &w.entries(FOLDER)[0], &w.second, 2, "two")],
+        access: None,
+    };
+    let sooner = request(
+        &w.second,
+        FOLDER,
+        "entries",
+        Method::Post,
+        theirs.to_bytes(),
+    );
+    let raced = Raced(&w.relay, Mutex::new(Some(sooner)));
+
+    let late = push(
+        &first.state,
+        &raced,
+        &first.access,
+        FOLDER,
+        &first.keys,
+        &change,
+    );
+
+    assert_eq!(late.unwrap_err(), SyncError::Conflict);
+    assert!(raced.1.lock().unwrap().is_none());
+    assert_eq!(first.state.high_water(FOLDER).unwrap(), before);
+    assert!(first.state.files(FOLDER).unwrap().is_empty());
+    assert_eq!(bodies(&first.sync(&w.relay).unwrap()), ["two"]);
+    first.push(&w.relay, &change).unwrap();
+    assert_eq!(bodies(&w.second.sync(&w.relay).unwrap()), ["two", "one"]);
 }

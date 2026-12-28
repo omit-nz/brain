@@ -105,6 +105,14 @@ fn judge<'a>(
         return Ok(None);
     };
     let span = first.seq..=last.seq;
+    // A death can leave a control entry held past the high water, which ties the log to it too.
+    let served = |held: &Entry| {
+        let at = new.binary_search_by_key(&held.seq, |entry| entry.seq);
+        at.is_ok_and(|at| new[at] == *held)
+    };
+    if held.iter().any(|e| span.contains(&e.seq) && !served(e)) {
+        return Err(SyncError::Forked);
+    }
     let mut all: Vec<&Entry> = held.iter().filter(|e| !span.contains(&e.seq)).collect();
     all.extend(new);
     all.sort_by_key(|entry| entry.seq);

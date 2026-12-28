@@ -96,7 +96,7 @@ impl Chain {
         let page: Page = relay.get(&format!("entries?after={last}"))?;
         // A page that claims more and brings nothing would be asked for without end.
         if page.more && page.entries.is_empty() {
-            return Err(self.broken(self.next));
+            return Err(SyncError::Refused(400));
         }
         Ok(page)
     }

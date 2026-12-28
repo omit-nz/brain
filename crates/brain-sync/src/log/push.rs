@@ -150,7 +150,9 @@ fn nothing_unread(state: &State, relay: &Relay<'_>) -> Result<(), SyncError> {
     let (unread, _) = Chain::new(relay, cursor, Some(high)).batch(relay)?;
     let own = relay.access.key.verifying_key().to_bytes();
     let reached = unread.last().is_some_and(|entry| entry.seq >= high.seq);
-    if !reached || unread.iter().any(|entry| entry.author != own) {
+    // What follows the high water nobody of the log signed, or `on_log` had stopped at it.
+    let mut held = unread.iter().take_while(|entry| entry.seq <= high.seq);
+    if !reached || held.any(|entry| entry.author != own) {
         return Err(SyncError::Conflict);
     }
     Ok(())

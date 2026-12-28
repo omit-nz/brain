@@ -19,3 +19,21 @@ INSERT INTO refusals_held(log, status, count, stopped)
     SELECT log, status, count, count >= 5 FROM refusals;
 DROP TABLE refusals;
 ALTER TABLE refusals_held RENAME TO refusals;
+
+-- `origin` is `Edited` once this computer has sent its own change to a file that sync created.
+CREATE TABLE files_held (
+    log           TEXT NOT NULL,
+    file          TEXT NOT NULL,
+    path          TEXT NOT NULL CHECK (path <> ''),
+    version       INTEGER NOT NULL,
+    body_hash     BLOB NOT NULL CHECK (length(body_hash) = 32),
+    replaces_hash BLOB CHECK (replaces_hash IS NULL OR length(replaces_hash) = 32),
+    body          BLOB,
+    origin        TEXT NOT NULL CHECK (origin IN ('Local', 'Received', 'Edited')),
+    written       INTEGER NOT NULL CHECK (written IN (0, 1)),
+    PRIMARY KEY (log, file)
+) STRICT, WITHOUT ROWID;
+INSERT INTO files_held(log, file, path, version, body_hash, replaces_hash, body, origin, written)
+    SELECT log, file, path, version, body_hash, replaces_hash, body, origin, written FROM files;
+DROP TABLE files;
+ALTER TABLE files_held RENAME TO files;

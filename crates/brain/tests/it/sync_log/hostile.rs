@@ -205,7 +205,7 @@ fn a_probe_is_neither_fetched_nor_applied() {
 }
 
 /// Pulls and applies until there is no more, and says what each pull brought.
-fn in_batches(w: &World, by: &Computer, most: Most) -> Vec<Pulled> {
+pub(super) fn in_batches(w: &World, by: &Computer, most: Most) -> Vec<Pulled> {
     by.pull_log(&w.relay, ORG).unwrap();
     let mut pulls = Vec::new();
     loop {
@@ -350,7 +350,7 @@ fn a_pull_cut_by_its_bodies_applies_the_version_it_reached() {
 
     assert!(pulls.len() > 1);
     assert_eq!(bodies(&pulls[0])[0], bodies_of[0]);
-    assert_eq!(all_bodies(&pulls).last(), bodies_of.last());
+    assert_eq!(all_bodies(&pulls), bodies_of);
 }
 
 /// Entries nobody of the team signed bring no key and no end.
@@ -383,9 +383,119 @@ fn a_relay_that_never_ends_a_log_is_left() {
     let genesis = w.entries(ORG).remove(0);
     let served = Endless(Mutex::new((Computer::new(42), vec![genesis])));
     // The first computer opens the start of the log and the second does not.
-    for (by, ends) in [(&w.first, Ok(1)), (&w.second, Err(SyncError::Refused(413)))] {
+    for (by, ends) in [
+        (&w.first, Ok((1, false))),
+        (&w.second, Err(SyncError::Refused(413))),
+    ] {
         let pulled = pull_within(&by.state, &served, &by.access, ORG, &by.keys, FEW);
 
-        assert_eq!(pulled.map(|pulled| pulled.cursor), ends);
+        assert_eq!(pulled.map(|pulled| (pulled.cursor, pulled.more)), ends);
     }
+}
+
+/// Not `Removed`, which says that an owner did it.
+#[test]
+fn a_first_entry_that_is_not_the_one_pinned_is_a_fork_whatever_it_holds() {
+    let spoils: [fn(&mut Entry); 3] = [
+        |e| e.signature = [0; 64],
+        |e| e.blobs = vec![[5; 32]],
+        |e| e.payload = vec![0; 40],
+    ];
+    for (at, spoil) in spoils.into_iter().enumerate() {
+        let w = World::new();
+        let mut log = w.entries(ORG);
+        log.truncate(1);
+        spoil(&mut log[0]);
+        // The first is its bad signature.
+        if at > 0 {
+            log[0].sign(&w.first.access.key);
+        }
+        let by = &w.second;
+
+        let pulled = pull(&by.state, &Served(log), &by.access, ORG, &by.keys);
+
+        assert_eq!(pulled.unwrap_err(), SyncError::Forked, "{at}");
+        assert_eq!(by.state.high_water(ORG).unwrap(), None);
+        by.pull_log(&w.relay, ORG).unwrap();
+    }
+}
+
+/// A death between the two leaves the entry held and the high water before it.
+#[test]
+fn a_control_entry_held_past_the_high_water_is_not_served_as_another() {
+    let w = World::new();
+    w.first.sync(&w.relay).unwrap();
+    let honest = w.entries(FOLDER);
+    let before = w.first.state.high_water(FOLDER).unwrap();
+    let revoke = Op::Folder(FolderOp::Revoke {
+        device: w.second.id,
+    });
+    let revoke = w.control(&honest[0], revoke, &w.first, &w.first, &[]);
+    assert!(w.first.state.put_control(&revoke).unwrap());
+    let by = &w.first;
+    let pulled = |next: Entry| {
+        let served = Served([honest.clone(), vec![next]].concat());
+        pull(&by.state, &served, &by.access, FOLDER, &by.keys)
+    };
+
+    let other = pulled(made_up(&honest[0], &w.second));
+
+    assert_eq!(other.unwrap_err(), SyncError::Forked);
+    assert_eq!(by.state.high_water(FOLDER).unwrap(), before);
+    assert_eq!(pulled(revoke).unwrap().cursor, 2);
+}
+
+/// The relay can check neither the inner signature nor what a member wrote under an old key.
+#[test]
+fn a_change_with_a_bad_signature_or_an_old_epoch_applies_nothing() {
+    let w = World::new();
+    w.first.sync(&w.relay).unwrap();
+    w.rotate();
+    let mut log = w.entries(FOLDER);
+    // Opens under the first epoch's key, which every member still has.
+    let change = |signer: &Computer, last: &Entry| {
+        let position = Position {
+            org: ORG.0,
+            log: FOLDER.0,
+            seq: last.seq + 1,
+            prev: last.hash(),
+            epoch: 1,
+        };
+        let changes = Changes {
+            device: w.second.id,
+            at_ms: now_ms(),
+            changes: vec![Change {
+                actor: ActorKind::Agent,
+                act: Act::Delete {
+                    file: [1; 16],
+                    base: 1,
+                },
+            }],
+        };
+        let identity = signer.keys.seed.identity(ORG.0);
+        let signed = SignedChanges::new(changes, &identity, &position, &Clear::default());
+        entry(
+            &w.second,
+            position,
+            Vec::new(),
+            &w.key,
+            Clear::default(),
+            |_| Sealed::Changes(signed),
+        )
+    };
+    let create = log[0].clone();
+    log.push(change(&w.second, &log[1]));
+    let old = skipped_in(&w.first, FOLDER, log);
+    assert_eq!(old, [(3, SkipReason::AuthorRefused)]);
+
+    let inner = change(&w.first, &create);
+    let mut outer = change(&w.second, &inner);
+    outer.signature = [0; 64];
+    // One a member signed follows, or the end would not be read as part of the log.
+    let good = change(&w.second, &outer);
+    let bad = skipped_in(&w.first, FOLDER, vec![create, inner, outer, good]);
+    assert_eq!(
+        bad,
+        [(2, SkipReason::BadSignature), (3, SkipReason::BadSignature)]
+    );
 }

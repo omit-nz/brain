@@ -4,6 +4,7 @@
 use std::path::Path;
 
 use brain_sync::state::{MIGRATIONS, STOP_AFTER, State};
+use brain_sync::{Intent, Origin};
 use brain_wire::{Entry, Head, Id, Wire};
 use ed25519_dalek::SigningKey;
 use rusqlite::Connection;
@@ -399,8 +400,10 @@ fn a_mark_never_makes_or_migrates_the_file() {
 /// A file made by the first step alone, as the signed demo build left it: a wipe row without a
 /// phase, a log still counting refusals and one that has stopped, as the old code wrote them.
 #[test]
-fn a_file_made_by_the_first_step_gets_the_phase_and_the_held_count() {
+fn a_file_made_by_the_first_step_gets_the_phase_the_held_count_and_the_edited_origin() {
     let dir = tempfile::tempdir().unwrap();
+    // Stopped too early, not stopped in time.
+    let [early, late, file] = [Id([21; 16]), Id([22; 16]), Id([23; 16])];
     let path = dir.path().join("sync.db");
     {
         let old = Connection::open(&path).unwrap();
@@ -420,8 +423,15 @@ fn a_file_made_by_the_first_step_gets_the_phase_and_the_held_count() {
         )
         .unwrap();
         old.execute(
-            "INSERT INTO refusals(log, status, count, stopped) VALUES (?1, 403, 4, 0), (?2, 403, 5, 1)",
-            [LOG.hex(), OTHER.hex()],
+            "INSERT INTO refusals(log, status, count, stopped)
+             VALUES (?1, 403, 4, 0), (?2, 403, 5, 1), (?3, 403, 4, 1), (?4, 403, 5, 0)",
+            [LOG, OTHER, early, late].map(|log| log.hex()),
+        )
+        .unwrap();
+        old.execute(
+            "INSERT INTO files(log, file, path, version, body_hash, body, origin, written)
+             VALUES (?1, ?2, 'a.md', 3, zeroblob(32), x'6f6e65', 'Received', 1)",
+            [LOG.hex(), file.hex()],
         )
         .unwrap();
     }
@@ -445,4 +455,35 @@ fn a_file_made_by_the_first_step_gets_the_phase_and_the_held_count() {
     assert_eq!(state.stopped(LOG).unwrap(), Some(5));
     assert_eq!(state.stopped(OTHER).unwrap(), Some(5));
     assert_eq!(state.record_refusal(OTHER, 429).unwrap(), 5);
+    let status: u16 = Connection::open(&path)
+        .unwrap()
+        .query_row(
+            "SELECT status FROM refusals WHERE log = ?1",
+            [OTHER.hex()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(status, 403, "what stopped it");
+    // Two rows that said other than their count now say what it does.
+    assert_eq!(state.stopped(early).unwrap(), None);
+    assert_eq!(state.stopped(late).unwrap(), Some(5));
+    // The file is as it was, and may be marked as edited here.
+    let row = state.file(LOG, file).unwrap().unwrap();
+    assert_eq!((row.path.as_str(), row.version), ("a.md", 3));
+    assert_eq!(row.body.as_deref(), Some(b"one".as_slice()));
+    assert_eq!((row.origin, row.written), (Origin::Received, true));
+    let edited = Intent {
+        file,
+        path: row.path,
+        version: 4,
+        body_hash: row.body_hash,
+        replaces_hash: None,
+        body: row.body,
+        origin: Origin::Edited,
+    };
+    state.intend(LOG, &[edited]).unwrap();
+    assert_eq!(
+        state.file(LOG, file).unwrap().unwrap().origin,
+        Origin::Edited
+    );
 }

@@ -57,7 +57,8 @@ pub(crate) struct Relay {
     pub(crate) sent: Mutex<Vec<(Method, String)>>,
     /// Every blob hash asked for.
     pub(crate) wanted: Mutex<Vec<[u8; 32]>>,
-    /// Holds each blob request until this many are in flight at once, or two seconds pass.
+    /// Holds each blob request until this many are in flight at once, then a moment more for one
+    /// too many.
     gather: AtomicUsize,
     /// How many blob requests are in flight, and the most there have been.
     in_flight: (Mutex<(usize, usize)>, Condvar),
@@ -91,9 +92,11 @@ impl Transport for Relay {
             held.0 += 1;
             held.1 = held.1.max(held.0);
             arrived.notify_all();
-            let wait = Duration::from_secs(2);
+            let (held, _) = arrived
+                .wait_timeout_while(held, Duration::from_secs(60), |held| held.1 < gather)
+                .unwrap();
             let (mut held, _) = arrived
-                .wait_timeout_while(held, wait, |held| held.1 < gather)
+                .wait_timeout_while(held, Duration::from_millis(200), |held| held.1 <= gather)
                 .unwrap();
             held.0 -= 1;
         }
@@ -141,7 +144,8 @@ impl Transport for Relay {
         };
         conn.execute_batch("COMMIT").unwrap();
         let claimed = self.claims_epoch.load(Ordering::SeqCst);
-        if claimed != 0 && req.method == Method::Get && req.path.ends_with("/access") {
+        let asked = req.method == Method::Get && req.path.ends_with("/access");
+        if claimed != 0 && asked && answer.status == 200 {
             let mut state = AccessState::from_bytes(&answer.body).unwrap();
             state.epoch = claimed;
             return Ok(reply(200, state.to_bytes()));
@@ -625,6 +629,11 @@ pub(crate) fn send(
     method: Method,
     body: Vec<u8>,
 ) -> Response {
+    relay.send(request(by, log, what, method, body)).unwrap()
+}
+
+/// A request signed by `by`, sent nowhere yet.
+fn request(by: &Computer, log: Id, what: &str, method: Method, body: Vec<u8>) -> Request {
     let mut request = Request {
         method,
         path: format!("/v1/o/{}/l/{}/{what}", ORG.hex(), log.hex()),
@@ -638,7 +647,7 @@ pub(crate) fn send(
         (SIGNATURE_HEADER.into(), signature),
         (TICKET_HEADER.into(), by.access.ticket.clone()),
     ];
-    relay.send(request).unwrap()
+    request
 }
 
 pub(crate) fn get<T: Wire>(relay: &Relay, by: &Computer, log: Id, what: &str) -> T {
@@ -840,7 +849,31 @@ fn a_413_leaves_one_file_out_and_names_it() {
 
     assert_eq!(made.left_out, [Id([2; 16])]);
     assert_eq!(made.seqs, [2]);
-    assert_eq!(w.first.state.stopped(FOLDER).unwrap(), None);
+    assert_eq!(
+        bodies(&w.second.sync(&w.relay).unwrap()),
+        ["small", "small too"]
+    );
+}
+
+/// Each blob is small, so it is the commit the relay finds too large.
+#[test]
+fn a_commit_too_large_is_halved_and_a_change_too_large_alone_is_left_out() {
+    let w = World::new();
+    w.first.sync(&w.relay).unwrap();
+    w.relay.most_bytes.store(20_000, Ordering::SeqCst);
+    let changes = [
+        put(1, &"a".repeat(12_000), "one"),
+        put(2, &"b".repeat(30_000), "two"),
+        put(3, &"c".repeat(12_000), "three"),
+    ];
+
+    let made = w.first.push(&w.relay, &changes).unwrap();
+
+    assert_eq!(made.left_out, [Id([2; 16])]);
+    assert_eq!(made.seqs, [2, 3]);
+    let files = w.first.state.files(FOLDER).unwrap();
+    assert_eq!(files.len(), 2);
+    assert_eq!(bodies(&w.second.sync(&w.relay).unwrap()), ["one", "three"]);
 }
 
 #[test]
@@ -907,66 +940,7 @@ fn a_computer_removed_while_saves_went_on_still_learns_it() {
     let w = World::new();
     w.first.sync(&w.relay).unwrap();
     w.second.sync(&w.relay).unwrap();
-    let team_entries = w.entries(ORG);
-    let team_key = brain_seal::log_keys(
-        &team_entries
-            .iter()
-            .map(|e| {
-                (
-                    e,
-                    e.header_bytes(),
-                    Payload::from_bytes(&e.payload).unwrap(),
-                )
-            })
-            .collect::<Vec<_>>()
-            .iter()
-            .map(|(e, header, payload)| brain_seal::Logged {
-                position: Position {
-                    org: e.org.0,
-                    log: e.log.0,
-                    seq: e.seq,
-                    prev: e.prev,
-                    epoch: e.epoch,
-                },
-                hash: e.hash(),
-                author: e.author,
-                header,
-                payload,
-            })
-            .collect::<Vec<_>>(),
-        &w.first.keys.seed,
-        ORG.0,
-        &Anchor::Pinned(w.first.keys.genesis),
-    )
-    .unwrap()
-    .remove(0)
-    .1;
-    let last = team_entries.last().unwrap();
-    let position = Position {
-        org: ORG.0,
-        log: ORG.0,
-        seq: last.seq + 1,
-        prev: last.hash(),
-        epoch: 1,
-    };
-    let op = SignedOp::new(
-        Op::Team(TeamOp::Change(Proposable::RemoveDevice {
-            device: w.second.id,
-        })),
-        w.first.id,
-        &w.first.keys.seed.identity(ORG.0),
-        &position,
-        &Clear::default(),
-    );
-    let removal = entry(
-        &w.first,
-        position,
-        Vec::new(),
-        &team_key,
-        Clear::default(),
-        |_| Sealed::Op(op),
-    );
-    commit(&w.relay, &w.first, vec![removal], None);
+    hostile::let_second_go(&w);
     w.first.push(&w.relay, &[put(1, "a.md", "one")]).unwrap();
 
     let pulled = w.second.pull_log(&w.relay, ORG);
@@ -1520,7 +1494,7 @@ fn blob_requests_go_no_more_than_twenty_at_a_time_up_or_down() {
     // One request's worth more than twenty hold.
     let changes = notes(10_001, 1);
     let peak = || std::mem::take(&mut *w.relay.in_flight.0.lock().unwrap()).1;
-    w.relay.gather.store(21, Ordering::SeqCst);
+    w.relay.gather.store(20, Ordering::SeqCst);
 
     w.first.push(&w.relay, &changes).unwrap();
     assert_eq!(peak(), 20);

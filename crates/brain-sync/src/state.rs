@@ -302,8 +302,8 @@ impl State {
     }
 
     /// Counts a refusal of `status` for `log`: the same one again adds to the count and another
-    /// starts it at 1. The log stops at `STOP_AFTER` and stays stopped, its count as it was, until
-    /// `restart`. Returns the count.
+    /// starts it at 1. The log stops at `STOP_AFTER` and stays stopped, its status and count as they
+    /// were, until `restart`. Returns the count.
     pub fn record_refusal(&self, log: Id, status: u16) -> Result<u32> {
         Ok(self.conn.query_row(
             "INSERT INTO refusals(log, status, count, stopped) VALUES (?1, ?2, 1, 0)
@@ -312,7 +312,7 @@ impl State {
                               WHEN status = excluded.status THEN count + 1
                               ELSE 1 END,
                  stopped = stopped = 1 OR (status = excluded.status AND count + 1 >= ?3),
-                 status = excluded.status
+                 status = CASE WHEN stopped = 1 THEN status ELSE excluded.status END
              RETURNING count",
             params![log.hex(), status, STOP_AFTER],
             |r| r.get(0),

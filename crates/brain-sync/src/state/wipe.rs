@@ -133,15 +133,15 @@ impl State {
 
     /// One file a wipe has dealt with, in one transaction: a deleted one is counted with its path,
     /// and either way its row and merge base are dropped, so a wipe cut short never counts a file
-    /// twice.
+    /// twice. Refused when no wipe of `log` is running.
     pub fn wiped_file(&self, log: Id, file: Id, deleted: Option<&str>) -> Result<()> {
         self.write(|tx| {
+            let counted = tx.execute(
+                "UPDATE wipes SET deleted = deleted + ?2 WHERE log = ?1 AND phase = 'Running'",
+                params![log.hex(), deleted.is_some()],
+            )?;
+            ensure!(counted == 1, "no wipe of this log runs to count");
             if let Some(path) = deleted {
-                let counted = tx.execute(
-                    "UPDATE wipes SET deleted = deleted + 1 WHERE log = ?1 AND phase = 'Running'",
-                    [log.hex()],
-                )?;
-                ensure!(counted == 1, "no wipe of this log runs to count");
                 tx.execute(
                     "INSERT OR IGNORE INTO wiped_paths(log, path) VALUES (?1, ?2)",
                     params![log.hex(), path],

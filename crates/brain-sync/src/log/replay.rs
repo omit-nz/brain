@@ -3,8 +3,8 @@
 
 use brain_seal::{
     Anchor, BackCtx, Canonical, Clear, DeviceSeed, EpochKey, Folder, FolderOp, Held,
-    IdentityPublic, Logged, Op, Payload, Position, Refused, Role, Sealed, SignedChanges, SignedOp,
-    Team, TeamOp, log_keys, open_back_link, open_payload,
+    IdentityPublic, Logged, Op, Payload, Person, Position, Refused, Role, Sealed, SignedChanges,
+    SignedOp, Team, TeamOp, log_keys, open_back_link, open_payload,
 };
 use brain_wire::{Entry, Head, Id};
 
@@ -70,6 +70,13 @@ impl<'a> Replay<'a> {
         org: Id,
         anchor: Anchor<'a>,
     ) -> Result<Option<Replay<'a>>, SyncError> {
+        // Asked of the entry as served: one that does not read is no sign of a log never given.
+        let first = entries.first().map(|entry| entry.hash());
+        if let (Anchor::Pinned(pin), Some(first)) = (&anchor, first)
+            && first != *pin
+        {
+            return Err(SyncError::Forked);
+        }
         let read: Vec<(&Entry, Vec<u8>, Payload)> = entries
             .iter()
             .filter(|entry| entry.blobs.is_empty())
@@ -333,7 +340,7 @@ impl<'a> Replay<'a> {
         }
     }
 
-    /// Whether this computer is an owner's, which alone reads the access list and catches the
+    /// Whether this computer is a confirmed one of an owner's, which alone reads the access list and catches the
     /// log's epoch up to it.
     pub fn is_admin(&self, keys: &Keys) -> bool {
         match &self.roster {
@@ -341,9 +348,8 @@ impl<'a> Replay<'a> {
             Some(Roster::Team(team)) => keys.device_in_team(team).is_some_and(|mine| {
                 let person = team.computers().into_iter().find(|c| c.device.id == mine);
                 person.is_some_and(|c| {
-                    team.people()
-                        .iter()
-                        .any(|p| p.id == c.person && p.role == Role::Owner)
+                    let owner = |p: &Person| p.id == c.person && p.role == Role::Owner;
+                    c.confirmed && team.people().iter().any(owner)
                 })
             }),
             Some(Roster::Folder(folder)) => keys.device_in_folder(folder).is_some_and(|mine| {
