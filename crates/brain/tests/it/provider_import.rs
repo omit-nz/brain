@@ -353,6 +353,33 @@ fn an_import_beside_another_writer_says_to_run_brain_index() {
     );
 }
 
+/// A note brain would withhold stops nothing: behind a linked folder there is nothing to look at.
+#[test]
+fn a_conversation_holding_a_key_stops_nothing_behind_a_linked_folder() {
+    let h = Home::new();
+    h.init();
+    let src = tempfile::tempdir().unwrap();
+    let ask = format!("my key is sk-{}", "a1B2c3D4e5".repeat(5));
+    let all = serde_json::json!([{
+        "title": "Keys", "create_time": 1_767_225_600, "conversation_id": "c-1",
+        "current_node": "a",
+        "mapping": {"a": {"parent": null, "message": {
+            "author": {"role": "user"}, "recipient": "all",
+            "content": {"content_type": "text", "parts": [ask]}}}}
+    }]);
+    let zip = zip_of(src.path(), &[("conversations.json", all.to_string())]);
+    let outside = src.path().join("outside");
+    fs::create_dir(&outside).unwrap();
+    fs::create_dir(h.vault.path().join("ai-history")).unwrap();
+    link_dir(&outside, &h.vault.path().join("ai-history/chatgpt"));
+    let out = h.run(&["import", "chatgpt", zip.to_str().unwrap()]);
+    assert!(
+        out.contains("not copied, they look like they hold a key or password:"),
+        "{out}"
+    );
+    assert!(snapshot(&outside).is_empty());
+}
+
 /// The path of the second note the conversation of the one note in `h` would become.
 fn second_part(h: &Home) -> std::path::PathBuf {
     let folder = h.vault.path().join("ai-history/chatgpt");

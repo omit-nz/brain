@@ -109,7 +109,7 @@ fn is_plain(kind: std::io::Result<FileType>, rel: &Path) -> anyhow::Result<bool>
 
 /// The later parts in the folders `notes` go to, in order, by the first note of their conversation.
 /// A link on the way to a folder is refused.
-fn parts_there(root: &Path, notes: &[Rendered]) -> anyhow::Result<HashMap<PathBuf, Vec<PathBuf>>> {
+fn parts_there(root: &Path, notes: &[&Rendered]) -> anyhow::Result<HashMap<PathBuf, Vec<PathBuf>>> {
     let folders: BTreeSet<&Path> = notes.iter().filter_map(|n| n.rel.parent()).collect();
     let mut parts: HashMap<PathBuf, BTreeMap<usize, PathBuf>> = HashMap::new();
     for folder in folders {
@@ -151,14 +151,20 @@ pub fn write(root: &Path, notes: &[Rendered]) -> anyhow::Result<Outcome> {
 /// that check and the rename). A note whose own path is a link is left as the person's, without a
 /// read, and the rest go on; a linked folder on the way stops the write, as a new or grown note
 /// there always did, and so does a run whose notes are all unchanged, since brain reads nothing
-/// through the folder. Only a note that would be written is withheld as a secret.
+/// through the folder. Only a note that would be written is withheld as a secret, and one that
+/// holds a key behind a linked folder is withheld unread, so it stops nothing.
 pub fn write_keeping(
     root: &Path,
     notes: &[Rendered],
     keep: &dyn Fn(&str) -> bool,
 ) -> anyhow::Result<Outcome> {
     let mut out = Outcome::default();
-    let parts = parts_there(root, notes)?;
+    // Behind a link there is nothing to look at for a note that holds a key.
+    let (unread, notes): (Vec<&Rendered>, Vec<&Rendered>) = notes.iter().partition(|n| {
+        holds_secret(&n.text) && n.rel.parent().is_some_and(|f| checked(root, f).is_err())
+    });
+    out.withheld.extend(unread.iter().map(|n| rel_key(&n.rel)));
+    let parts = parts_there(root, &notes)?;
     wait_at_gate("BRAIN_TEST_PROVIDER_GATE");
     for group in notes.chunk_by(|a, b| a.first == b.first) {
         let new = modified(&group[0].text);
@@ -707,6 +713,18 @@ mod tests {
         })
         .unwrap();
         assert_eq!(out.kept.len(), 1, "{out:?}");
+    }
+
+    #[test]
+    fn a_note_already_as_it_should_be_is_not_asked_of_the_caller() {
+        let dir = tempfile::tempdir().unwrap();
+        let notes = render("hello");
+        write(dir.path(), &notes).unwrap();
+        let out = write_keeping(dir.path(), &notes, &|_| {
+            panic!("asked of an unchanged note")
+        })
+        .unwrap();
+        assert_eq!(out.unchanged, 1, "{out:?}");
     }
 
     #[test]
