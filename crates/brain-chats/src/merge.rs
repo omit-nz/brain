@@ -21,7 +21,9 @@ pub(crate) fn merge(tx: &Connection, a: &str, b: &str) -> rusqlite::Result<Strin
            text = CASE WHEN k.deleted OR g.deleted THEN NULL
                     WHEN g.edited_at > coalesce(k.edited_at, 0) THEN g.text ELSE k.text END,
            edited_at = nullif(max(coalesce(k.edited_at, 0), coalesce(g.edited_at, 0)), 0),
-           from_me = max(k.from_me, g.from_me)
+           from_me = max(k.from_me, g.from_me),
+           file_name = CASE WHEN k.deleted OR g.deleted THEN NULL ELSE k.file_name END,
+           seconds = CASE WHEN k.deleted OR g.deleted THEN NULL ELSE k.seconds END
          FROM messages AS g
          WHERE k.chat_id = ?1 AND g.chat_id = ?2 AND g.wa_id = k.wa_id",
         both,

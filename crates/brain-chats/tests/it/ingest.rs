@@ -1,6 +1,6 @@
 use crate::{LID, ME, PHONE, at, edit, numbered, revoke, said};
 use brain_chats::Store;
-use brain_whatsapp_wire::proto::{ConnState, Envelope, Event};
+use brain_whatsapp_wire::proto::{Body, ConnState, Envelope, Event, MediaKind, Member};
 
 struct Fx {
     dir: tempfile::TempDir,
@@ -304,4 +304,122 @@ fn messages_read_in_the_order_they_were_said() {
     });
     f.apply(events.to_vec());
     assert_eq!(f.words(), ["a", "b", "c"]);
+}
+
+impl Fx {
+    fn value(&self, sql: &str) -> Option<String> {
+        let db = rusqlite::Connection::open(self.dir.path().join(brain_chats::FILE)).unwrap();
+        db.query_row(sql, [], |r| r.get(0)).unwrap()
+    }
+}
+
+fn group(name: &str, member: &str) -> Event {
+    Event::Chat {
+        chat: at(GROUP),
+        is_group: true,
+        name: Some(name.into()),
+        members: Some(vec![Member {
+            jid: member.into(),
+            alt: None,
+            push_name: None,
+        }]),
+    }
+}
+
+const GROUP: &str = "1200000000@g.us";
+
+#[test]
+fn a_replay_does_not_bring_an_old_name_back() {
+    let mut f = Fx::new();
+    let old = numbered(1, vec![group("Old", PHONE)]);
+    f.store.apply(&old).unwrap();
+    f.apply(vec![group("New", PHONE)]);
+    f.store.apply(&old).unwrap();
+    assert_eq!(f.store.chats().unwrap()[0].name.as_deref(), Some("New"));
+}
+
+#[test]
+fn an_id_of_another_kind_does_not_join_two_chats() {
+    let mut f = Fx::new();
+    let mut e = said(PHONE, "b", "person");
+    if let Event::Message { chat, .. } = &mut e {
+        chat.alt = Some(GROUP.into());
+    }
+    f.apply(vec![group("Allotment", ME), e]);
+    assert_eq!(f.store.chats().unwrap().len(), 2);
+    f.apply(vec![Event::NumberChanged {
+        old: PHONE.into(),
+        new: GROUP.into(),
+        new_lid: None,
+    }]);
+    assert_eq!(f.store.chats().unwrap().len(), 2);
+}
+
+#[test]
+fn a_changed_number_changes_in_group_lists() {
+    let mut f = Fx::new();
+    f.apply(vec![
+        group("Allotment", PHONE),
+        Event::NumberChanged {
+            old: PHONE.into(),
+            new: NEW.into(),
+            new_lid: None,
+        },
+    ]);
+    assert_eq!(f.value("SELECT jid FROM members").as_deref(), Some(NEW));
+}
+
+#[test]
+fn a_document_name_a_voice_length_and_the_account_are_kept_until_deleted() {
+    let mut f = Fx::new();
+    let body = |body: Body, id: &str| {
+        let mut e = said(PHONE, id, "");
+        if let Event::Message { body: was, .. } = &mut e {
+            *was = body;
+        }
+        e
+    };
+    f.apply(vec![
+        Event::Paired {
+            jid: "64210000000:7@s.whatsapp.net".into(),
+        },
+        body(
+            Body::Media {
+                kind: MediaKind::Document,
+                caption: None,
+                name: Some("quokkaplan.pdf".into()),
+                media: None,
+            },
+            "a",
+        ),
+        body(
+            Body::Voice {
+                seconds: 12,
+                media: None,
+            },
+            "b",
+        ),
+    ]);
+    let chat = f.store.chats().unwrap().remove(0);
+    let kept = f.store.messages(&chat.id).unwrap();
+    assert_eq!(kept[0].file_name.as_deref(), Some("quokkaplan.pdf"));
+    assert_eq!(kept[1].seconds, Some(12));
+    assert_eq!(
+        f.value("SELECT account FROM messages LIMIT 1").as_deref(),
+        Some(ME)
+    );
+    f.apply(vec![revoke(PHONE, "a", PHONE)]);
+    assert!(!f.on_disk("quokkaplan"));
+}
+
+#[test]
+fn a_connection_ends_the_ban() {
+    let mut f = Fx::new();
+    for (state, banned) in [
+        (ConnState::Banned { for_ms: 60_000 }, true),
+        (ConnState::Connected, false),
+    ] {
+        f.apply(vec![Event::State { state }]);
+        assert_eq!(f.store.link().unwrap().banned_until.is_some(), banned);
+    }
 }

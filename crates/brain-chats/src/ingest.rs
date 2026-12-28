@@ -4,6 +4,7 @@
 
 use crate::jid::{self, column, counterpart, normalise, same};
 use crate::merge::merge;
+use brain_index::db;
 use brain_whatsapp_wire::proto::{Body, ChatRef, ConnState, Envelope, Event, MediaKind};
 use rusqlite::{
     Connection, ErrorCode, OptionalExtension, Transaction, TransactionBehavior, params,
@@ -33,6 +34,12 @@ pub(crate) fn apply(conn: &Connection, batch: &[Envelope], now: i64) -> rusqlite
             }
             Err(err) if err.sqlite_error_code() == Some(ErrorCode::ConstraintViolation) => {
                 tx.execute_batch("ROLLBACK TO envelope; RELEASE envelope")?;
+                // Its number and kind only: the log never holds what was said.
+                eprintln!(
+                    "brain: chat event {} ({}) was passed over",
+                    e.seq,
+                    kind(&e.event)
+                );
             }
             Err(err) => return Err(err),
         }
@@ -40,21 +47,32 @@ pub(crate) fn apply(conn: &Connection, batch: &[Envelope], now: i64) -> rusqlite
     }
     tx.execute("UPDATE link SET cursor = ?1", [cursor as i64])?;
     tx.commit()?;
-    scrub(conn)?;
+    scrub(conn);
     Ok(cursor)
 }
 
-/// Empties the log of pages that still hold removed words. A reader in the way leaves the mark,
-/// so the next batch tries again.
-fn scrub(conn: &Connection) -> rusqlite::Result<()> {
-    let due: bool = conn.query_row("SELECT scrub FROM link", [], |r| r.get(0))?;
-    if due {
-        let busy: bool = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
-        if !busy {
-            conn.execute("UPDATE link SET scrub = 0", [])?;
-        }
+/// Empties the log of pages that still hold removed words. A reader in the way, or a failure,
+/// leaves the mark for the next try: the batch is stored either way.
+pub(crate) fn scrub(conn: &Connection) {
+    let due = conn.query_row("SELECT scrub FROM link", [], |r| r.get::<_, bool>(0));
+    if matches!(due, Ok(true)) && matches!(db::wal_emptied(conn, "main"), Ok(true)) {
+        // Left set, the next try only empties an emptied log.
+        let _ = conn.execute("UPDATE link SET scrub = 0", []);
     }
-    Ok(())
+}
+
+fn kind(e: &Event) -> &'static str {
+    match e {
+        Event::State { .. } => "state",
+        Event::Paired { .. } => "paired",
+        Event::Chat { .. } => "chat",
+        Event::Message { .. } => "message",
+        Event::Edit { .. } => "edit",
+        Event::Revoke { .. } => "delete",
+        Event::LidPn { .. } => "id pair",
+        Event::NumberChanged { .. } => "number change",
+        _ => "other",
+    }
 }
 
 /// Stores one event.
@@ -62,7 +80,7 @@ fn event(tx: &Connection, e: &Event, now: i64) -> rusqlite::Result<()> {
     match e {
         Event::State { state } => connection(tx, state, now)?,
         Event::Paired { jid } => {
-            tx.execute("UPDATE link SET self_jid = ?1", [jid])?;
+            tx.execute("UPDATE link SET self_jid = ?1", [normalise(jid)])?;
         }
         Event::Chat {
             chat,
@@ -163,6 +181,9 @@ fn connection(tx: &Connection, state: &ConnState, now: i64) -> rusqlite::Result<
                 [now.saturating_add(*for_ms)],
             )?;
         }
+        ConnState::Connected => {
+            tx.execute("UPDATE link SET banned_until = NULL", [])?;
+        }
         // The session is dead: the next link code is for a new one.
         ConnState::LoggedOut { .. } => {
             tx.execute("UPDATE link SET self_jid = NULL", [])?;
@@ -186,6 +207,17 @@ fn find(tx: &Connection, jid: &str) -> rusqlite::Result<Option<String>> {
 /// merged. `None` when no id is one a chat has.
 fn chat_for(tx: &Connection, jids: &[&str], now: i64) -> rusqlite::Result<Option<String>> {
     let mut jids: Vec<String> = jids.iter().filter_map(|j| normalise(j)).collect();
+    // One chat has a group's id, or a person's phone and LID: an id of another kind, or a
+    // second of one kind, is not another name for it.
+    if let Some(first) = jids.first().cloned() {
+        let mut kinds = Vec::new();
+        jids.retain(|j| {
+            let kind = jid::kind(j);
+            let fits = jid::is_group(j) == jid::is_group(&first) && !kinds.contains(&kind);
+            kinds.push(kind);
+            fits
+        });
+    }
     for i in 0..jids.len() {
         if let Some(other) = counterpart(tx, &jids[i])?.filter(|o| !jids.contains(o)) {
             jids.push(other);
@@ -194,7 +226,7 @@ fn chat_for(tx: &Connection, jids: &[&str], now: i64) -> rusqlite::Result<Option
     let Some(first) = jids.first() else {
         return Ok(None);
     };
-    let is_group = !first.ends_with(jid::PHONE) && !first.ends_with(jid::LID);
+    let is_group = jid::is_group(first);
     let mut held: Option<String> = None;
     for jid in &jids {
         if let Some(found) = find(tx, jid)? {
@@ -311,7 +343,12 @@ fn number_changed(
     let (Some(old), Some(new)) = (normalise(old), normalise(new)) else {
         return Ok(());
     };
-    let new_lid = new_lid.and_then(normalise);
+    if !old.ends_with(jid::PHONE) || !new.ends_with(jid::PHONE) {
+        return Ok(());
+    }
+    let new_lid = new_lid
+        .and_then(normalise)
+        .filter(|l| l.ends_with(jid::LID));
     let old_lid = counterpart(tx, &old)?;
     let lid = new_lid.or_else(|| old_lid.clone());
     let mut chat = find(tx, &old)?;
@@ -395,18 +432,30 @@ fn message(
     at: i64,
     body: &Body,
 ) -> rusqlite::Result<()> {
+    let (mut file_name, mut seconds) = (None, None);
     let (kind, text) = match body {
         Body::Text { text } => ("text", Some(text.as_str())),
-        Body::Voice { .. } => ("voice", None),
-        Body::Media { kind, caption, .. } => (
-            match kind {
-                MediaKind::Image => "image",
-                MediaKind::Video => "video",
-                MediaKind::Document => "document",
-                MediaKind::Sticker => "sticker",
-            },
-            caption.as_deref(),
-        ),
+        Body::Voice { seconds: long, .. } => {
+            seconds = Some(*long);
+            ("voice", None)
+        }
+        Body::Media {
+            kind,
+            caption,
+            name,
+            ..
+        } => {
+            file_name = name.as_deref();
+            (
+                match kind {
+                    MediaKind::Image => "image",
+                    MediaKind::Video => "video",
+                    MediaKind::Document => "document",
+                    MediaKind::Sticker => "sticker",
+                },
+                caption.as_deref(),
+            )
+        }
     };
     if row(tx, chat, id)?.is_some() {
         return Ok(());
@@ -419,9 +468,12 @@ fn message(
         sender = lid;
     }
     tx.execute(
-        "INSERT INTO messages (chat_id, wa_id, sender_jid, from_me, at, kind, text)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-        params![chat, id, sender, from_me, at, kind, text],
+        "INSERT INTO messages
+           (chat_id, wa_id, sender_jid, from_me, at, kind, text, file_name, seconds, account)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, (SELECT self_jid FROM link))",
+        params![
+            chat, id, sender, from_me, at, kind, text, file_name, seconds
+        ],
     )?;
     settle(tx, chat, id)
 }
@@ -511,7 +563,8 @@ fn revoke(tx: &Connection, chat: &str, id: &str, by: &str, at: i64) -> rusqlite:
         return Ok(());
     }
     tx.execute(
-        "UPDATE messages SET deleted = 1, text = NULL WHERE chat_id = ?1 AND wa_id = ?2",
+        "UPDATE messages SET deleted = 1, text = NULL, file_name = NULL, seconds = NULL
+         WHERE chat_id = ?1 AND wa_id = ?2",
         [chat, id],
     )?;
     Ok(())

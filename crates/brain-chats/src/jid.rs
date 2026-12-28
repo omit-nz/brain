@@ -16,6 +16,18 @@ pub(crate) fn normalise(raw: &str) -> Option<String> {
     })
 }
 
+pub(crate) fn is_group(jid: &str) -> bool {
+    jid.ends_with(GROUP)
+}
+
+/// The suffix of a normalised id.
+pub(crate) fn kind(jid: &str) -> &'static str {
+    [PHONE, LID, GROUP]
+        .into_iter()
+        .find(|suffix| jid.ends_with(suffix))
+        .unwrap_or("")
+}
+
 /// The `chats` column a normalised id lives in.
 pub(crate) fn column(jid: &str) -> &'static str {
     if jid.ends_with(LID) {
@@ -30,7 +42,7 @@ pub(crate) fn counterpart(conn: &Connection, jid: &str) -> rusqlite::Result<Opti
     let sql = if jid.ends_with(LID) {
         "SELECT phone FROM lid_phones WHERE lid = ?1"
     } else {
-        "SELECT lid FROM lid_phones WHERE phone = ?1 ORDER BY lid LIMIT 1"
+        "SELECT lid FROM lid_phones WHERE phone = ?1"
     };
     conn.query_row(sql, [jid], |r| r.get(0)).optional()
 }

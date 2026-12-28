@@ -1,8 +1,9 @@
 //! The run of the reader, inside the daemon, which is the one process that runs it. A pass takes
 //! the first of these that holds:
 //!
-//! 1. Not installed, or not linked and nothing asked: run nothing.
-//! 2. No reader runs and the wait is over: start it and say what was last stored.
+//! 1. Not installed, banned, or not linked and nothing asked: run nothing.
+//! 2. No reader runs and the wait is over, or an unlink was just asked: start it and say what
+//!    was last stored.
 //! 3. Events came: store them, ack, and end a pair request once connected.
 //! 4. Unlink asked: tell the reader, and forget the account once it has gone well.
 //! 5. The reader ended, or a pass failed: drop it and wait, twice as long each time.
@@ -10,6 +11,8 @@
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command as Process, ExitStatus, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -53,6 +56,8 @@ pub struct Run<S> {
     reader: Option<(Box<dyn Reader>, Instant)>,
     backoff: Duration,
     retry_at: Option<Instant>,
+    /// An unlink has been taken up, so a retry of it waits like any other.
+    unlinking: bool,
 }
 
 impl<S: Start> Run<S> {
@@ -63,6 +68,7 @@ impl<S: Start> Run<S> {
             reader: None,
             backoff: BACKOFF_START,
             retry_at: None,
+            unlinking: false,
         }
     }
 
@@ -81,11 +87,26 @@ impl<S: Start> Run<S> {
     }
 
     fn step(&mut self, now: Instant) -> anyhow::Result<Duration> {
+        self.store.scrub();
         let link = self.store.link()?;
-        if !self.start.there() || !link.paired() && link.request.is_none() {
+        let unlink = link.request == Some(Request::Unlink);
+        if !self.start.there() {
+            self.reader = None;
+            if unlink {
+                // Nothing can do it: the account stays as it is, and the ask is over.
+                self.store.ask(None)?;
+                eprintln!("brain: there is no chat reader to unlink the account");
+            }
+            return Ok(POLL);
+        }
+        if self.store.banned(&link) || !link.paired() && link.request.is_none() {
             self.reader = None;
             return Ok(POLL);
         }
+        if unlink && !self.unlinking {
+            self.retry_at = None;
+        }
+        self.unlinking = unlink;
         if self.reader.is_none() {
             if self.retry_at.is_some_and(|at| now < at) {
                 return Ok(POLL);
@@ -100,9 +121,11 @@ impl<S: Start> Run<S> {
             return Ok(POLL);
         };
         let (batch, ended) = reader.hear(POLL);
-        if !batch.is_empty() {
+        if let Some(last) = batch.last().map(|e| e.seq) {
             let seq = self.store.apply(&batch)?;
             reader.tell(&Command::Ack { seq });
+            // A new reader is told what was stored and sends again from there.
+            anyhow::ensure!(seq >= last, "the chat reader skipped from event {seq}");
         }
         let link = self.store.link()?;
         match link.request {
@@ -117,7 +140,10 @@ impl<S: Start> Run<S> {
                 self.ended(now);
                 return Ok(POLL);
             }
-            Some(Request::Pair) if matches!(link.state.as_str(), "connected" | "syncing") => {
+            // Not before the account is known, or nothing would keep the reader running.
+            Some(Request::Pair)
+                if link.paired() && matches!(link.state.as_str(), "connected" | "syncing") =>
+            {
                 self.store.ask(None)?;
             }
             _ => {}
@@ -145,6 +171,8 @@ impl<S: Start> Run<S> {
 pub struct Program {
     pub program: PathBuf,
     pub dir: PathBuf,
+    /// Set when the daemon is ending, so no wait for an unlink holds it.
+    pub stopping: Arc<AtomicBool>,
 }
 
 impl Start for Program {
@@ -173,6 +201,7 @@ impl Start for Program {
             child,
             stdin,
             lines,
+            stopping: self.stopping.clone(),
         };
         if let Some(stdout) = stdout {
             std::thread::Builder::new()
@@ -187,20 +216,33 @@ struct Running {
     child: Child,
     stdin: Option<ChildStdin>,
     lines: mpsc::Receiver<Envelope>,
+    stopping: Arc<AtomicBool>,
 }
 
 impl Running {
-    /// How the reader left, if it did within `within`.
-    fn wait(&mut self, within: Duration) -> Option<ExitStatus> {
-        let until = Instant::now() + within;
-        while Instant::now() < until {
-            if let Ok(Some(status)) = self.child.try_wait() {
-                return Some(status);
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        None
+    /// How the reader left, if it did within `within` and before a stop.
+    fn wait(&mut self, within: Duration, stop: Option<&AtomicBool>) -> Option<ExitStatus> {
+        poll(within, stop, || self.child.try_wait().ok().flatten())
     }
+}
+
+/// Asks `done` until it answers, `within` passes or `stop` is set.
+fn poll<T>(
+    within: Duration,
+    stop: Option<&AtomicBool>,
+    mut done: impl FnMut() -> Option<T>,
+) -> Option<T> {
+    let until = Instant::now() + within;
+    while Instant::now() < until {
+        if let Some(done) = done() {
+            return Some(done);
+        }
+        if stop.is_some_and(|s| s.load(Ordering::Relaxed)) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    None
 }
 
 impl Reader for Running {
@@ -218,14 +260,16 @@ impl Reader for Running {
     }
 
     fn leave(&mut self) -> bool {
-        self.wait(UNLINK_WAIT).is_some_and(|s| s.success())
+        let stopping = self.stopping.clone();
+        self.wait(UNLINK_WAIT, Some(&stopping))
+            .is_some_and(|s| s.success())
     }
 }
 
 impl Drop for Running {
     fn drop(&mut self) {
         self.stdin = None;
-        if self.wait(EXIT_WAIT).is_none() {
+        if self.wait(EXIT_WAIT, None).is_none() {
             let _ = self.child.kill();
         }
         let _ = self.child.wait();
@@ -300,6 +344,7 @@ fn opened(
 /// The thread that runs the passes. Dropping it stops the reader.
 pub struct Supervisor {
     stop: Option<mpsc::Sender<()>>,
+    stopping: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -308,6 +353,8 @@ impl Supervisor {
     /// a person who never links has no file of it.
     pub fn spawn(data: PathBuf, program: PathBuf) -> io::Result<Supervisor> {
         let (stop, stopped) = mpsc::channel::<()>();
+        let stopping = Arc::new(AtomicBool::new(false));
+        let ending = stopping.clone();
         let thread = std::thread::Builder::new()
             .name("brain-chats".into())
             .spawn(move || {
@@ -318,7 +365,14 @@ impl Supervisor {
                     return;
                 };
                 let dir = data.join("whatsapp");
-                let mut run = Run::new(store, Program { program, dir });
+                let mut run = Run::new(
+                    store,
+                    Program {
+                        program,
+                        dir,
+                        stopping: ending,
+                    },
+                );
                 let mut said = false;
                 loop {
                     let wait = run.pass(Instant::now()).unwrap_or_else(|e| {
@@ -337,6 +391,7 @@ impl Supervisor {
             })?;
         Ok(Supervisor {
             stop: Some(stop),
+            stopping,
             thread: Some(thread),
         })
     }
@@ -344,6 +399,7 @@ impl Supervisor {
 
 impl Drop for Supervisor {
     fn drop(&mut self) {
+        self.stopping.store(true, Ordering::Relaxed);
         self.stop = None;
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
@@ -390,6 +446,16 @@ mod tests {
         assert!(store.is_none());
         assert_eq!(said, 1);
         assert_eq!(waits, [POLL * 2, POLL * 4, POLL * 8]);
+    }
+
+    #[test]
+    fn a_stop_ends_the_wait_for_an_unlink() {
+        let mut asked = 0;
+        let left = poll(UNLINK_WAIT, Some(&AtomicBool::new(true)), || {
+            asked += 1;
+            None::<()>
+        });
+        assert_eq!((left, asked), (None, 1));
     }
 
     #[test]

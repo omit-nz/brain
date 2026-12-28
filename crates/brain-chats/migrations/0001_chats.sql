@@ -17,6 +17,7 @@ CREATE TABLE members (
 );
 -- One row a message that arrived.
 CREATE TABLE messages (
+  seq INTEGER PRIMARY KEY,
   chat_id TEXT NOT NULL,
   wa_id TEXT NOT NULL,
   sender_jid TEXT NOT NULL,
@@ -24,6 +25,11 @@ CREATE TABLE messages (
   at INTEGER NOT NULL,
   kind TEXT NOT NULL DEFAULT 'text',
   text TEXT,
+  -- A document's name and a voice message's length: history is sent once.
+  file_name TEXT,
+  seconds INTEGER,
+  -- The person's own account the message came by.
+  account TEXT,
   edited_at INTEGER,
   deleted INTEGER NOT NULL DEFAULT 0,
   UNIQUE (chat_id, wa_id)
@@ -53,10 +59,12 @@ CREATE TABLE link (
   -- Words were removed and the log may still hold them.
   scrub INTEGER NOT NULL DEFAULT 0
 );
-CREATE TRIGGER messages_changed AFTER UPDATE OF text ON messages
-WHEN old.text IS NOT NULL AND old.text IS NOT new.text
+CREATE TRIGGER messages_changed AFTER UPDATE OF text, file_name ON messages
+WHEN (old.text IS NOT NULL AND old.text IS NOT new.text)
+  OR (old.file_name IS NOT NULL AND new.file_name IS NULL)
 BEGIN UPDATE link SET scrub = 1; END;
-CREATE TRIGGER messages_dropped AFTER DELETE ON messages WHEN old.text IS NOT NULL
+CREATE TRIGGER messages_dropped AFTER DELETE ON messages
+WHEN old.text IS NOT NULL OR old.file_name IS NOT NULL
 BEGIN UPDATE link SET scrub = 1; END;
 CREATE TRIGGER held_changed AFTER UPDATE OF text ON held
 WHEN old.text IS NOT NULL AND old.text IS NOT new.text

@@ -203,3 +203,56 @@ fn a_start_that_fails_is_counted_once() {
         assert_eq!(f.started(), started);
     }
 }
+
+#[test]
+fn a_banned_account_is_not_started_until_the_ban_is_over() {
+    let mut f = Fx::new();
+    f.ask(Request::Pair);
+    let ban = ConnState::Banned { for_ms: 60_000 };
+    f.says(vec![Event::State { state: ban }], true);
+    f.pass(0);
+    f.pass(1000);
+    assert_eq!(f.started(), 1);
+}
+
+#[test]
+fn a_skipped_event_starts_the_reader_again() {
+    let mut f = Fx::new();
+    f.ask(Request::Pair);
+    let late = numbered(3, vec![said(PHONE, "a", "late")]);
+    f.world.0.borrow_mut().says.push_back((late, false));
+    assert!(f.run.pass(f.start).is_err());
+    f.pass(2);
+    assert_eq!(f.started(), 2);
+}
+
+#[test]
+fn an_unlink_does_not_wait_behind_a_reader_that_ended() {
+    let mut f = Fx::new();
+    f.says(vec![Event::Paired { jid: ME.into() }], true);
+    f.ask(Request::Pair);
+    f.pass(0);
+    f.ask(Request::Unlink);
+    f.pass(1);
+    assert_eq!(f.started(), 2);
+    assert!(!f.run.store().link().unwrap().paired());
+}
+
+#[test]
+fn an_unlink_with_no_reader_installed_is_not_asked_for_ever() {
+    let mut f = Fx::new();
+    f.world.0.borrow_mut().there = false;
+    f.ask(Request::Unlink);
+    f.pass(0);
+    assert_eq!(f.run.store().link().unwrap().request, None);
+}
+
+#[test]
+fn a_pair_request_stands_until_the_account_is_known() {
+    let mut f = Fx::new();
+    f.ask(Request::Pair);
+    let state = ConnState::Connected;
+    f.says(vec![Event::State { state }], false);
+    f.pass(0);
+    assert_eq!(f.run.store().link().unwrap().request, Some(Request::Pair));
+}

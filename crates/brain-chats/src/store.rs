@@ -34,6 +34,10 @@ pub struct Message {
     pub from_me: bool,
     pub kind: String,
     pub text: Option<String>,
+    /// A document's name.
+    pub file_name: Option<String>,
+    /// A voice message's length.
+    pub seconds: Option<u32>,
 }
 
 /// What the person asked of the reader's account.
@@ -84,6 +88,16 @@ impl Store {
     /// Stores what the reader sent and returns the sequence number to ack.
     pub fn apply(&mut self, batch: &[Envelope]) -> anyhow::Result<u64> {
         Ok(crate::ingest::apply(&self.conn, batch, self.now_ms())?)
+    }
+
+    /// Tries again to empty a log that still holds removed words.
+    pub(crate) fn scrub(&self) {
+        crate::ingest::scrub(&self.conn);
+    }
+
+    /// Whether WhatsApp's ban of the account still runs.
+    pub(crate) fn banned(&self, link: &Link) -> bool {
+        link.banned_until.is_some_and(|until| until > self.now_ms())
     }
 
     pub fn link(&self) -> anyhow::Result<Link> {
@@ -157,8 +171,8 @@ impl Store {
     /// A chat's messages, in the order they were said.
     pub fn messages(&self, chat: &str) -> anyhow::Result<Vec<Message>> {
         let mut st = self.conn.prepare(
-            "SELECT at, from_me, kind, text FROM messages
-             WHERE chat_id = ?1 AND NOT deleted ORDER BY at, rowid",
+            "SELECT at, from_me, kind, text, file_name, seconds FROM messages
+             WHERE chat_id = ?1 AND NOT deleted ORDER BY at, seq",
         )?;
         let messages = st.query_map([chat], |r| {
             Ok(Message {
@@ -166,6 +180,8 @@ impl Store {
                 from_me: r.get(1)?,
                 kind: r.get(2)?,
                 text: r.get(3)?,
+                file_name: r.get(4)?,
+                seconds: r.get(5)?,
             })
         })?;
         Ok(messages.collect::<Result<_, _>>()?)
