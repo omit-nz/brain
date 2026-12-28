@@ -9,7 +9,7 @@ use brain_index::rerank::{self, Reranker};
 use brain_index::store::{self, Updating};
 use brain_index::{Index, NOTHING_SHARED, Query, Scope, Scores, Unresolved, embed, is_gap};
 use brain_note::floor::floors_enabled;
-use brain_note::{Kind, Vault};
+use brain_note::{Audience, Kind, Split, Vault, held_from};
 use brain_platform::clock::{Clock, FixedClock, SystemClock};
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::Lock;
@@ -39,6 +39,7 @@ use crate::mcp;
 use crate::meetings;
 use crate::memory_trim;
 use crate::misses;
+use crate::money_cmd;
 use crate::offer;
 use crate::open;
 use crate::out::terminal;
@@ -51,6 +52,7 @@ use crate::share;
 use crate::slips;
 use crate::usage;
 use crate::work_cmd;
+use crate::zernio;
 
 #[derive(Parser)]
 #[command(
@@ -171,6 +173,12 @@ enum Command {
         #[command(subcommand)]
         action: Option<ClientsAction>,
     },
+    /// For a web chat app such as claude.ai, through a tunnel you own: on, off, or whether it is
+    /// on. Not usable yet: no app can sign in or search.
+    Remote {
+        #[command(subcommand)]
+        action: Option<RemoteAction>,
+    },
     /// Hours per client, kept from what is in front of you: a week's, or turn them on or off.
     Hours {
         #[command(subcommand)]
@@ -181,6 +189,12 @@ enum Command {
         /// For another program: minutes per client per day, by source, and the accuracy counts.
         #[arg(long)]
         json: bool,
+    },
+    /// Money from your bank's CSV exports, kept on this computer: turn it on, import, remove.
+    #[command(hide = true)]
+    Money {
+        #[command(subcommand)]
+        action: MoneyAction,
     },
     /// What brain counts about its own use, and whether the day's counts go to omit.
     Usage {
@@ -270,6 +284,11 @@ enum Command {
     },
     /// Print a note, by its id, its path in the vault, or its title.
     Show { target: String },
+    /// Read a service you use on your own account, such as Zernio for your social posts.
+    Feed {
+        #[command(subcommand)]
+        from: FeedFrom,
+    },
     /// Copy another brain's notes into this vault.
     Import {
         #[command(subcommand)]
@@ -340,6 +359,28 @@ struct SearchArgs {
     /// Include room posts in search results.
     #[arg(long)]
     rooms: bool,
+}
+
+#[derive(Subcommand)]
+enum FeedFrom {
+    /// Your Zernio account: which posts went out and how they did. Read only.
+    Zernio {
+        #[command(subcommand)]
+        action: ZernioAction,
+    },
+}
+
+#[derive(Subcommand)]
+enum ZernioAction {
+    /// Paste your Zernio key (read from standard input, never an argument), check it, and tick
+    /// which accounts brain reads. Again, it replaces the key and the choice.
+    Connect,
+    /// Write a week's posts and their numbers into a note under feeds/zernio/.
+    Pull {
+        /// A day in the week to read, as 2026-12-14: the last whole week unless given.
+        #[arg(long)]
+        week: Option<jiff::civil::Date>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -509,7 +550,23 @@ enum RoomAction {
         /// with a missing or unknown kind is an ask. With none given, every post is heard.
         #[arg(long, value_enum)]
         kind: Vec<room::Kind>,
+        /// Wake only for a post that needs the reader: hold posts until one for it has waited this
+        /// long, so those that arrive together come as one wake.
+        #[arg(long, value_name = "SECONDS", value_parser = clap::value_parser!(u32).range(1..=3600))]
+        batch: Option<u32>,
+        /// With `--batch`, whose `red` posts go through at once; give it again for more. With none
+        /// given, anyone's do.
+        #[arg(long = "red-from", value_name = "NAME", requires = "batch", value_parser = sender)]
+        red_from: Vec<String>,
     },
+}
+
+/// A sender's name, refused when nothing of it is left once read as names are compared.
+fn sender(raw: &str) -> Result<String, String> {
+    match crate::asks::name(raw).as_str() {
+        "" | "the" => Err("it names nobody".to_string()),
+        _ => Ok(raw.to_string()),
+    }
 }
 
 #[derive(Subcommand)]
@@ -548,6 +605,83 @@ enum HoursAction {
     Off,
     /// Count hours now from the capture's file the config names; the daemon does this hourly.
     Bridge,
+}
+
+#[derive(Subcommand)]
+enum RemoteAction {
+    /// Listen for your tunnel for as long as this runs.
+    On {
+        /// The public https address your own tunnel serves (host name only, port 443).
+        #[arg(long)]
+        url: String,
+        /// The port on 127.0.0.1 the tunnel forwards to.
+        #[arg(long, default_value_t = crate::remote::PORT)]
+        port: u16,
+    },
+    /// Stop serving.
+    Off,
+    /// Whether brain remote is running now.
+    Status,
+}
+
+#[derive(Subcommand)]
+enum MoneyAction {
+    /// Ask, in a window, whether to keep money records.
+    On,
+    /// Stop importing; your assistant reads no totals; what was imported stays until removed.
+    Off,
+    /// Read one bank CSV export; name its columns the first time brain meets its layout.
+    Import(Box<MoneyImport>),
+    /// Whether your AI assistant may read money's totals, asked in a window of its own.
+    Assistant {
+        #[arg(value_enum)]
+        state: Switch,
+    },
+    /// Remove records, here and from brain's daily copies.
+    Remove {
+        #[arg(long)]
+        account: Option<String>,
+        #[arg(long)]
+        all: bool,
+    },
+}
+
+#[derive(clap::Args)]
+struct MoneyImport {
+    file: PathBuf,
+    /// The label these records go under, as everyday: never the account number. Every import
+    /// names it, and a layout is mapped once for each account.
+    #[arg(long)]
+    account: String,
+    /// The date's column, by its header.
+    #[arg(long)]
+    date: Option<String>,
+    /// d/m/y, d/m/yy, d-m-y, y-m-d or y/m/d.
+    #[arg(long)]
+    date_format: Option<String>,
+    /// The signed amount's column, money in positive.
+    #[arg(long)]
+    amount: Option<String>,
+    /// The amount's column prints spending positive, as a card export does.
+    #[arg(long)]
+    spend_positive: bool,
+    /// The debit's column, in place of --amount, with --credit.
+    #[arg(long)]
+    debit: Option<String>,
+    #[arg(long)]
+    credit: Option<String>,
+    /// The description's column, by its header: given again for each further one.
+    #[arg(long)]
+    description: Vec<String>,
+    /// The column of the bank's own transaction id, where the export has one.
+    #[arg(long)]
+    id: Option<String>,
+    /// The ISO 4217 code of the file's amounts, as NZD.
+    #[arg(long)]
+    currency: Option<String>,
+    /// The column and the word by which the bank marks a row pending, as Status=Pending.
+    #[arg(long)]
+    pending: Option<String>,
 }
 
 #[derive(Subcommand)]
@@ -930,6 +1064,19 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             println!("{}", terminal(&said));
             Ok(())
         }
+        Command::Remote { action } => match action.unwrap_or(RemoteAction::Status) {
+            RemoteAction::On { url, port } => {
+                crate::remote::on(dirs, crate::remote::On { url, port })
+            }
+            RemoteAction::Off => {
+                println!("{}", terminal(&crate::remote::off(dirs)?));
+                Ok(())
+            }
+            RemoteAction::Status => {
+                println!("{}", terminal(&crate::remote::status(dirs)));
+                Ok(())
+            }
+        },
         Command::Hours { action, week, json } => {
             let said = match action {
                 None => hours_cmd::show(dirs, clock.now(), week.flatten().as_deref(), json)?,
@@ -940,6 +1087,11 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
                     hours_bridge::pass(dirs, &vault, clock.now())?.said()
                 }
             };
+            println!("{}", terminal(&said));
+            Ok(())
+        }
+        Command::Money { action } => {
+            let said = money(dirs, &*clock, action)?;
             println!("{}", terminal(&said));
             Ok(())
         }
@@ -1056,6 +1208,12 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             Ok(())
         }
         Command::PluginRefresh => plugin::refresh(dirs),
+        Command::Feed {
+            from: FeedFrom::Zernio { action },
+        } => match action {
+            ZernioAction::Connect => zernio::run_connect(dirs),
+            ZernioAction::Pull { week } => zernio::run_pull(dirs, clock.as_ref(), week),
+        },
         Command::Import {
             from: ImportFrom::LearningLoop(args),
         } => import_learning_loop(dirs, clock.today(), args),
@@ -1703,6 +1861,47 @@ fn post_lines(page: &room::Page) -> Vec<String> {
     lines.iter().map(|l| terminal(l)).collect()
 }
 
+/// `brain money` and its actions.
+fn money(dirs: &Dirs, clock: &dyn Clock, action: MoneyAction) -> anyhow::Result<String> {
+    match action {
+        MoneyAction::On => money_cmd::on(dirs),
+        MoneyAction::Off => money_cmd::off(dirs),
+        MoneyAction::Import(import) => {
+            let MoneyImport {
+                file,
+                account,
+                date,
+                date_format,
+                amount,
+                spend_positive,
+                debit,
+                credit,
+                description,
+                id,
+                currency,
+                pending,
+            } = *import;
+            let columns = money_cmd::Columns {
+                date,
+                date_format,
+                amount,
+                spend_positive,
+                debit,
+                credit,
+                description,
+                id,
+                currency,
+                pending,
+            };
+            let now = clock.now().as_millisecond();
+            money_cmd::import(dirs, now, &file, &account, columns)
+        }
+        MoneyAction::Assistant { state: Switch::On } => money_cmd::assistant_on(dirs),
+        MoneyAction::Assistant { state: Switch::Off } => money_cmd::assistant_off(dirs),
+        MoneyAction::Remove { account, all } => money_cmd::remove(dirs, account.as_deref(), all),
+    }
+}
+
 fn clients_action(action: ClientsAction) -> clients_cmd::Action {
     use clients_cmd::Action;
     match action {
@@ -1913,6 +2112,8 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
             peek,
             ignore,
             kind,
+            batch,
+            red_from,
         } => {
             let watching = crate::room_watch::Watching {
                 rooms: &rooms,
@@ -1922,6 +2123,10 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
                 peek,
                 ignore: &ignore,
                 kinds: &kind,
+                batch: batch.map(|seconds| crate::wake::Batch {
+                    window: jiff::SignedDuration::from_secs(seconds.into()),
+                    red_from,
+                }),
             };
             crate::room_watch::watch(
                 &vault,
@@ -2121,11 +2326,31 @@ fn due(
 fn show(dirs: &Dirs, clock: &dyn Clock, target: &str, asking: Option<&str>) -> anyhow::Result<()> {
     let config = Config::load(dirs)?;
     let vault = Vault::open(&config.vault)?;
-    let resolved = reader(dirs, &config, asking).and_then(|idx| idx.resolve(target, clock.today()));
-    let path = match resolved {
-        Ok(noted) => noted.path,
-        // The person is also shown a file they name that the index does not hold, or cannot yet.
-        // Anyone else reads only what the index shows them.
+    let asker = callers::resolve(&dirs.data, asking, callers::at_terminal());
+    let person = matches!(asker, callers::Asker::Person);
+    // The words of the file at `path`, or none where the asker may not have them: for anyone but
+    // the person that is also a file brain cannot read out, since saying why names it. The bytes
+    // read out are what is judged, so what the index has not seen is met here.
+    let read_out = |path: &str| -> anyhow::Result<Option<String>> {
+        match vault.read(Path::new(path)) {
+            Ok(text) => {
+                let may = person || !held_from(&Split::parse(&text), Audience::Model);
+                Ok(may.then_some(text))
+            }
+            Err(why) if person => anyhow::bail!("cannot show {path}: {why:?}"),
+            Err(_) => Ok(None),
+        }
+    };
+    // Why the person's note cannot be read is the answer, and no other file is looked for.
+    let found = reader(dirs, &config, asking).and_then(|idx| {
+        let (_, read) =
+            idx.resolve_given(target, clock.today(), |path| read_out(path).transpose())?;
+        Ok(read)
+    });
+    let text = match found {
+        Ok(read) => read?,
+        // Whoever meets every floor is also shown a file they name that the index does not hold,
+        // or cannot yet. Anyone else reads only what the index shows them.
         Err(e) => {
             // A title two notes have is a name already taken, whatever file is called it.
             if e.downcast_ref::<Unresolved>()
@@ -2133,17 +2358,18 @@ fn show(dirs: &Dirs, clock: &dyn Clock, target: &str, asking: Option<&str>) -> a
             {
                 return Err(e);
             }
-            let asker = callers::resolve(&dirs.data, asking, callers::at_terminal());
             let file = vault.root.join(target).symlink_metadata();
-            if !matches!(asker, callers::Asker::Person) || !file.is_ok_and(|m| !m.is_dir()) {
+            let every_floor = matches!(asker, callers::Asker::Person | callers::Asker::Model);
+            if !every_floor || !file.is_ok_and(|m| !m.is_dir()) {
                 return Err(e);
             }
-            target.to_string()
+            // What the asker may not have answers as the miss does.
+            match read_out(target)? {
+                Some(text) => text,
+                None => return Err(e),
+            }
         }
     };
-    let text = vault
-        .read(Path::new(&path))
-        .map_err(|why| anyhow::anyhow!("cannot show {path}: {why:?}"))?;
     print!("{}", terminal(&text));
     Ok(())
 }
@@ -2931,9 +3157,10 @@ mod tests {
     ];
     const COMMANDS: &str = include_str!("../../../docs/commands.md");
 
-    /// Spans that name an installed extension, which clap does not know.
-    const EXTENSIONS: &[&str] = &["brain meet"];
-    /// Whether `span` runs an extension, whose own arguments clap does not know either.
+    /// Spans that name a command clap does not know: an installed extension, and `brain names`,
+    /// which `main` takes before the command line is parsed.
+    const EXTENSIONS: &[&str] = &["brain meet", "brain names check"];
+    /// Whether `span` runs one of them, whose own arguments clap does not know either.
     fn runs_an_extension(span: &str) -> bool {
         EXTENSIONS
             .iter()

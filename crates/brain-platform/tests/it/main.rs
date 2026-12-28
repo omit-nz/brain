@@ -18,8 +18,8 @@ use brain_platform::clock::{Clock, FixedClock};
 use brain_platform::dirs::{Dirs, parse_brain_home};
 use brain_platform::fs::{
     DirId, Lock, Privacy, archive, create_dir_private, create_new, dir_id, ensure_private_file,
-    file_id, file_stamp, remove, rename_within, replace_file, replace_unchanged, stable_ids,
-    tighten_private_file, write_atomic,
+    file_id, file_stamp, read_in, remove, rename_within, replace_file, replace_unchanged,
+    stable_ids, tighten_private_file, write_atomic,
 };
 
 /// macOS marks a new pipe close-on-exec only after making it, and `cargo test` runs this binary's
@@ -292,6 +292,28 @@ fn link_dir(target: &Path, link: &Path) {
 }
 
 #[test]
+fn a_read_through_a_link_is_refused_and_reads_nothing_outside() {
+    let root = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    fs::write(outside.path().join("x.md"), b"outside").unwrap();
+    link_dir(outside.path(), &root.path().join("linked"));
+    let err = read_in(root.path(), Path::new("linked/x.md")).unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::InvalidInput);
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(outside.path().join("x.md"), root.path().join("l.md")).unwrap();
+        let err = read_in(root.path(), Path::new("l.md")).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::InvalidInput);
+    }
+    write_atomic(root.path(), Path::new("in.md"), b"inside", Privacy::Normal).unwrap();
+    assert_eq!(
+        read_in(root.path(), Path::new("in.md")).unwrap().unwrap(),
+        b"inside"
+    );
+    assert_eq!(read_in(root.path(), Path::new("none.md")).unwrap(), None);
+}
+
+#[test]
 fn a_write_through_a_linked_folder_is_refused() {
     let root = tempfile::tempdir().unwrap();
     let outside = tempfile::tempdir().unwrap();
@@ -300,6 +322,16 @@ fn a_write_through_a_linked_folder_is_refused() {
         write_atomic(root.path(), Path::new("linked/x.md"), b"x", Privacy::Normal).unwrap_err();
     assert_eq!(err.kind(), ErrorKind::InvalidInput);
     assert!(!outside.path().join("x.md").exists());
+}
+
+#[test]
+fn a_path_that_leaves_its_root_or_names_no_file_is_never_asked_whether_it_is_a_link() {
+    let root = tempfile::tempdir().unwrap();
+    for rel in ["../x", "a/../x", "a/..", "/x", ""] {
+        let asked = brain_platform::fs::is_link_in(root.path(), Path::new(rel));
+        assert_eq!(asked.unwrap_err().kind(), ErrorKind::InvalidInput, "{rel}");
+    }
+    assert!(!brain_platform::fs::is_link_in(root.path(), Path::new("a/x")).unwrap());
 }
 
 #[test]
@@ -600,8 +632,10 @@ fn whose_the_daemon_is_cannot_be_asked_outside_macos() {
         account_home: Some(home.path().into()),
         brain_home: None,
     };
-    let e = agent.check_owner().unwrap_err();
-    assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
+    for refused in [agent.check_owner(), agent.start(""), agent.stop()] {
+        let e = refused.unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
+    }
 }
 
 #[test]
@@ -1230,4 +1264,29 @@ fn a_mapped_shared_memory_file_cut_past_its_start_is_refused() {
     let (answer, error, left) = cut_while_mapped("brain.db-shm", 8);
     assert_eq!((answer, error), (0, Some(ERROR_USER_MAPPED_FILE as i32)));
     assert_eq!(left, [7u8; 16]);
+}
+
+#[test]
+fn a_pipe_and_a_link_are_refused_at_once() {
+    use brain_platform::input::read_regular;
+
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("file");
+    fs::write(&file, "zorblat").unwrap();
+    assert_eq!(read_regular(&file).unwrap(), b"zorblat");
+    assert!(read_regular(dir.path()).is_err());
+    #[cfg(unix)]
+    {
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        let pipe = dir.path().join("pipe");
+        let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+        assert!(made.unwrap().success());
+        for refused in [&link, &pipe] {
+            assert!(read_regular(refused).is_err(), "{refused:?}");
+        }
+    }
+    // A link takes a right the runner may not hold, and Windows has no pipe among its files.
+    #[cfg(windows)]
+    assert!(read_regular(Path::new("NUL")).is_err());
 }

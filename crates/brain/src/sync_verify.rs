@@ -1,4 +1,4 @@
-//! `brain sync verify --canary [--out DIR]`: seals a canary text as `Act::Canary`, which no
+//! `brain sync verify --probe [--out DIR]`: seals a probe text as `Act::Probe`, which no
 //! computer writes to disk, syncs it, fetches the stored blob and entry, and shows what the relay
 //! holds and that it opens. It also checks no control entry holds a person, computer or folder
 //! name.
@@ -15,9 +15,9 @@ pub struct Check {
     pub held: bool,
 }
 
-/// Runs the canary and returns every check, printing nothing. With `out` it writes the exact
+/// Runs the probe and returns every check, printing nothing. With `out` it writes the exact
 /// uploaded bytes there. The command exits 1 if any check failed.
-pub fn verify_canary(dirs: &Dirs, out: Option<&Path>) -> Result<Vec<Check>> {
+pub fn verify_probe(dirs: &Dirs, out: Option<&Path>) -> Result<Vec<Check>> {
     let _ = (dirs, out);
     todo!("Task 12")
 }
@@ -27,7 +27,7 @@ mod frozen {
     use super::*;
 
     #[test]
-    fn the_canary_returns_checks() {
-        let _: fn(&Dirs, Option<&Path>) -> Result<Vec<Check>> = verify_canary;
+    fn the_probe_returns_checks() {
+        let _: fn(&Dirs, Option<&Path>) -> Result<Vec<Check>> = verify_probe;
     }
 }

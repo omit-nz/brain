@@ -10,6 +10,10 @@ Folders, atomic and private file writes, moves that refuse links, archiving inst
 
 `throwaway::check` refuses a brain that a test or a live check started unless its home folder, data, config and client folders are all inside the system's temporary folder: `BRAIN_TEST_TEMP` names it, set by the harness that starts brain, and a brain under nextest without it is refused too. `main` asks it first, in a debug build only.
 
+Secrets (`secret`, behind the feature of that name) live in the system's own store: the login keychain on macOS, Credential Manager on Windows, where an item stays on this computer, and the Secret Service on Linux. With no store it refuses; it never falls back to a file. A feed's items and team sync's are kept under separate services, and an item's name carries a hash of the data folder, so one `BRAIN_HOME` never reads another's.
+
+A line typed without being shown (`console::read_line_hidden`) puts the terminal back however the read ends; Ctrl-C ends it as an `Interrupted` error, not by stopping the process.
+
 `process::detach` starts a program with its standard streams on nothing, on Unix in a process group of its own.
 
 ## Outputs

@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use brain_index::{Found, Named, overtakers};
+use brain_names::{UNSEEN, UNSEEN_CLASS};
 pub(crate) use brain_note::SLIP_OF;
 use brain_note::{
     COPY_OF, Frontmatter, MAX_NOTE_BYTES, POSTED, SUPERSEDES, Split, Vault, is_post, posted_at,
@@ -23,6 +24,8 @@ use brain_platform::fs::{
 use clap::ValueEnum;
 use jiff::Timestamp;
 use regex::Regex;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::asks;
@@ -47,7 +50,8 @@ pub(crate) const OWES: &str = "owes";
 
 /// What a post is for, so a watch can pass over the routine ones. A post with none, or one this
 /// release does not know, is an ask: it is never passed over by a watch that gives asks.
-#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
 pub enum Kind {
     Status,
     Ask,
@@ -91,15 +95,8 @@ pub fn check_room(name: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// What shows nothing or reorders what does, by Unicode's own property and the three
-/// interlinear annotation marks it leaves out: the inside of a regex class.
-const UNSEEN_CLASS: &str = r"\p{Default_Ignorable_Code_Point}\x{fff9}-\x{fffb}";
-
-pub(crate) static UNSEEN: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(&format!("[{UNSEEN_CLASS}]")).expect("a fixed pattern"));
-
-/// Those no name may hold: all but the joiners and variation selectors, which some scripts need
-/// in a person's name.
+/// Of what does not show (`UNSEEN_CLASS`), what no name may hold: all but the joiners and
+/// variation selectors, which some scripts need in a person's name.
 static REFUSED: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
         r"[[{UNSEEN_CLASS}]--[\x{{200c}}\x{{200d}}\p{{Variation_Selector}}]]"
@@ -289,7 +286,7 @@ pub(crate) fn home_of<'a>(readings: &'a [asks::Reading], room: &str) -> Option<&
 }
 
 /// The room a lane named `name` reads: `lane-` and the name with its spaces as dashes.
-fn lane_room(name: &str) -> String {
+pub(crate) fn lane_room(name: &str) -> String {
     format!("lane-{}", name.replace(' ', "-"))
 }
 
@@ -742,7 +739,7 @@ pub fn read_new<T>(
     keep: impl Fn(&Post) -> bool,
     render: impl FnOnce(&Page) -> (T, usize),
 ) -> anyhow::Result<T> {
-    read_new_stamped(vault, data, room, reader, now, true, keep, render)
+    read_new_stamped(vault, data, room, reader, now, true, keep, PAGE, render)
 }
 
 /// `read_new`, stamping the reader only when `stamp` is true, for a caller that stamps the reader
@@ -756,6 +753,7 @@ pub(crate) fn read_new_stamped<T>(
     now: Timestamp,
     stamp: bool,
     keep: impl Fn(&Post) -> bool,
+    limit: usize,
     render: impl FnOnce(&Page) -> (T, usize),
 ) -> anyhow::Result<T> {
     check_room(room)?;
@@ -774,7 +772,7 @@ pub(crate) fn read_new_stamped<T>(
     }
     let seen = seen_by(data, room, reader)?;
     let names = post_names(vault, room)?;
-    let page = page_of(vault, room, &names, |n| seen.contains(n), keep);
+    let page = page_of(vault, room, &names, |n| seen.contains(n), keep, limit);
     let (out, shown) = render(&page);
     let shown = &page.posts[..shown];
     let files: BTreeSet<&String> = shown.iter().map(|p| &p.file).collect();
@@ -792,23 +790,25 @@ pub(crate) fn peek_new(
     reader: &str,
     passed: impl Fn(&str) -> bool,
     keep: impl Fn(&Post) -> bool,
+    limit: usize,
 ) -> anyhow::Result<Page> {
     check_room(room)?;
     check_name(reader)?;
     let seen = seen_by(data, room, reader)?;
     let names = post_names(vault, room)?;
     let skip = |n: &str| seen.contains(n) || passed(n);
-    Ok(page_of(vault, room, &names, skip, keep))
+    Ok(page_of(vault, room, &names, skip, keep, limit))
 }
 
 /// The posts among `names` that `skip` does not name and `keep` wants, oldest first, at most
-/// `PAGE`.
+/// `limit`.
 fn page_of(
     vault: &Vault,
     room: &str,
     names: &[String],
     skip: impl Fn(&str) -> bool,
     keep: impl Fn(&Post) -> bool,
+    limit: usize,
 ) -> Page {
     let mut posts: Vec<Post> = names
         .iter()
@@ -820,8 +820,8 @@ fn page_of(
         })
         .filter(|p| keep(p))
         .collect();
-    let more = posts.len().saturating_sub(PAGE);
-    posts.truncate(PAGE);
+    let more = posts.len().saturating_sub(limit);
+    posts.truncate(limit);
     Page { posts, more }
 }
 
@@ -1393,6 +1393,7 @@ mod tests {
             AT.parse().unwrap(),
             false,
             keep_all,
+            PAGE,
             |page| (page.posts.len(), page.posts.len()),
         )
         .unwrap();
@@ -1409,6 +1410,7 @@ mod tests {
             AT.parse().unwrap(),
             true,
             keep_all,
+            PAGE,
             |page| (page.posts.len(), page.posts.len()),
         )
         .unwrap();
@@ -1434,6 +1436,7 @@ mod tests {
                 AT.parse().unwrap(),
                 stamp,
                 keep_all,
+                PAGE,
                 |page| ((), page.posts.len()),
             )
             .unwrap();

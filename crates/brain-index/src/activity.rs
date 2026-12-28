@@ -787,16 +787,28 @@ mod tests {
 
     type Steps = Vec<(String, String)>;
 
+    /// The one step that writes rows and is no backfill: it makes the work graph's nodes table
+    /// again from its own rows, and a fold brings the work graph none. Only putting those rows
+    /// back is let.
+    const REMADE: &str = "brain-work/migrations/brain_work/0002_waits.sql";
+
     /// The `later` steps that write rows, or say so in a comment, and are not among `fills`.
     fn unfilled<'a>(later: &'a Steps, fills: &[&str]) -> Vec<&'a str> {
-        let beside = later.iter().filter(|(_, sql)| writes_beside(sql, fills));
+        // The table's name is put together here: two repo rules read a source file that spells it
+        // as one that writes the work graph or reads every column of it.
+        let nodes = ["work", "nodes"].join("_");
+        let back = format!("INSERT INTO {nodes} SELECT * FROM {nodes}_kept;");
+        let beside = later.iter().filter(|(name, sql)| {
+            let remade = usize::from(Path::new(name).ends_with(REMADE));
+            writes_beside(&sql.replacen(&back, "", remade), fills)
+        });
         beside.map(|(name, _)| name.as_str()).collect()
     }
 
     /// Every namespace of `brain.db`: its steps after those that what a fold brings in already
-    /// went through, and what a fold runs of them. The hours' and the work graph's steps are
+    /// went through, and what a fold runs of them. The hours', money's and the work graph's steps are
     /// read from their files: their crates are built on this one.
-    fn namespaces() -> [(Steps, &'static [&'static str]); 5] {
+    fn namespaces() -> [(Steps, &'static [&'static str]); 6] {
         let after = |m: &db::Migrations, carried: usize| -> Steps {
             let owned = |(n, sql): &(&str, &str)| (n.to_string(), sql.to_string());
             m.steps[carried..].iter().map(owned).collect()
@@ -820,8 +832,58 @@ mod tests {
             (after(crate::sessions::BRAIN_SESSIONS_MIGRATIONS, 1), &[]),
             (after(BRAIN_ACTIVITY_MIGRATIONS, 1), FILLS),
             (hours, &[]),
+            (folder("../brain-money/migrations/brain_money"), &[]),
             (folder("../brain-work/migrations/brain_work"), &[]),
         ]
+    }
+
+    #[test]
+    fn only_the_named_step_writes_rows_without_being_a_backfill() {
+        let waits = "../brain-work/migrations/brain_work/0002_waits.sql";
+        let sql = std::fs::read_to_string(waits).unwrap();
+        assert!(writes_beside(&sql, &[]));
+        let alone = |name: &str, sql: &str| vec![(name.to_string(), sql.to_string())];
+        assert_eq!(unfilled(&alone(waits, &sql), &[]), Vec::<&str>::new());
+        // The same statements in any other step, and another table made again.
+        let another = "CREATE TABLE slips_kept AS SELECT * FROM slips;
+            DROP TABLE slips;
+            CREATE TABLE slips(id TEXT PRIMARY KEY);
+            INSERT INTO slips SELECT * FROM slips_kept;
+            DROP TABLE slips_kept;";
+        for (other, sql) in [
+            ("../brain-work/migrations/brain_work/0003_waits.sql", &*sql),
+            ("../brain-work/migrations/brain_work/10002_waits.sql", &*sql),
+            (
+                "../brain-money/migrations/brain_money/0002_waits.sql",
+                &*sql,
+            ),
+            (
+                "../brain-work/migrations/brain_work/0003_another.sql",
+                another,
+            ),
+        ] {
+            assert_eq!(unfilled(&alone(other, sql), &[]), [other]);
+        }
+        // Another write in the step itself, a second copy back too.
+        let back = sql.lines().find(|line| line.starts_with("INSERT INTO "));
+        for more in [
+            "INSERT INTO slips(x) VALUES ('a');",
+            "UPDATE slips SET x = 'a';",
+            "REPLACE INTO slips(x) VALUES ('a');",
+            "INSERT INTO slips SELECT * FROM slips_kept;",
+            back.unwrap(),
+        ] {
+            let grown = format!("{sql}\n{more}");
+            assert_eq!(unfilled(&alone(waits, &grown), &[]), [waits], "{more}");
+        }
+        // Nor is its one write let when it is no table's own rows put back.
+        for only in [
+            "INSERT INTO slips(x) VALUES ('a');",
+            "INSERT INTO slips SELECT * FROM notes_kept;",
+            "INSERT INTO slips SELECT * FROM slips_kept;",
+        ] {
+            assert_eq!(unfilled(&alone(waits, only), &[]), [waits], "{only}");
+        }
     }
 
     #[test]
