@@ -1459,193 +1459,103 @@ fn a_secret_outside_the_release_environment_is_found() {
     assert!(secrets_stay_in_release(top).is_err());
 }
 
-/// A registry listing is permanent, so only this repository publishes, for a release marked latest
-/// or from main by hand, one run at a time. The two commands are held whole: a comment, an
-/// `|| true` or another file would otherwise pass.
-fn publishes_from_release_or_main(workflow: &str) -> Result<(), String> {
-    let docs = YamlLoader::load_from_str(workflow).map_err(|e| e.to_string())?;
-    let triggers: Vec<_> = docs[0]["on"]
-        .as_hash()
-        .ok_or("no triggers")?
-        .keys()
-        .filter_map(Yaml::as_str)
+/// `registry.yml` as it is held, without the checkout's commit, which a version bump moves.
+const REGISTRY_WORKFLOW: &str = r#"
+name: registry
+on:
+  release:
+    types: [released]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The latest release, such as v0.8.0
+        required: true
+permissions:
+  contents: read
+jobs:
+  list:
+    if: github.repository == 'omit-nz/brain' && (github.event_name == 'release' || github.ref == 'refs/heads/main')
+    concurrency:
+      group: registry-${{ github.event.release.tag_name || inputs.tag }}-${{ github.event_name == 'release' || github.ref == 'refs/heads/main' }}
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+      attestations: read
+      id-token: write
+    env:
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+    steps:
+      - uses: actions/checkout@PIN
+        with:
+          persist-credentials: false
+      - name: The entry, from the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/registry-entry.sh "$TAG" "$RUNNER_TEMP/server.json"
+      - name: The publisher
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl --retry 5 --retry-all-errors --proto '=https' --proto-redir '=https' -fsSL -o publisher.tgz \
+            https://github.com/modelcontextprotocol/registry/releases/download/v1.8.41/mcp-publisher_linux_amd64.tar.gz
+          echo "19c312e8ca959461cdcd66dd64439a0cbfba0ba0ad546faf9ab2b69d66955821  publisher.tgz" | sha256sum -c -
+          tar -xzf publisher.tgz mcp-publisher
+      - name: Publish
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/mcp-publisher" login github-oidc
+          "$RUNNER_TEMP/mcp-publisher" publish --skip-existing "$RUNNER_TEMP/server.json"
+"#;
+
+/// A registry listing is permanent, so the whole workflow that writes one is held: a change to it
+/// is a change here too. Comments are free.
+fn is_the_held_registry_workflow(workflow: &str) -> Result<(), String> {
+    let checkout = "uses: actions/checkout@";
+    let pin: String = workflow
+        .split_once(checkout)
+        .ok_or("no checkout")?
+        .1
+        .chars()
+        .take_while(|c| !c.is_whitespace())
         .collect();
-    if triggers != ["release", "workflow_dispatch"] {
-        return Err(format!("triggers are {triggers:?}"));
+    if pin.len() != 40 || !pin.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(format!("the checkout is not pinned to a commit: {pin}"));
     }
-    let types = docs[0]["on"]["release"]["types"].as_vec();
-    if types.map(Vec::as_slice) != Some(&[Yaml::String("released".into())]) {
-        return Err(format!("release means {types:?}"));
-    }
-    let queue = &docs[0]["concurrency"];
-    if queue["group"].as_str() != Some("registry")
-        || queue["cancel-in-progress"].as_bool() != Some(false)
-    {
-        return Err("two runs may publish at once".into());
-    }
-    if docs[0]["permissions"].as_hash().is_none() {
-        return Err("jobs take the repository's default permissions".into());
-    }
-    let may_ask = |permissions: &Yaml| {
-        permissions.as_str() == Some("write-all")
-            || permissions["id-token"].as_str() == Some("write")
-    };
-    if may_ask(&docs[0]["permissions"]) {
-        return Err("every job may ask for a token".into());
-    }
-    let guard = "github.repository == 'omit-nz/brain' && (github.event_name == 'release' || github.ref == 'refs/heads/main')";
-    let check = r#"bash scripts/registry-entry.sh "$TAG" "$RUNNER_TEMP/server.json""#;
-    let publish = [
-        "set -euo pipefail",
-        r#""$RUNNER_TEMP/mcp-publisher" login github-oidc"#,
-        r#""$RUNNER_TEMP/mcp-publisher" publish --skip-existing "$RUNNER_TEMP/server.json""#,
-    ];
-    let mut publishing = 0;
-    for (name, job) in docs[0]["jobs"].as_hash().ok_or("no jobs")? {
-        if !may_ask(&job["permissions"]) {
-            continue;
-        }
-        publishing += 1;
-        if job["if"].as_str() != Some(guard) {
-            return Err(format!("{name:?} publishes without the guard"));
-        }
-        if job["permissions"].as_str() == Some("write-all") {
-            return Err(format!("{name:?} may write everything"));
-        }
-        let lines = |step: &Yaml| -> Vec<String> {
-            let run = step["run"].as_str().unwrap_or("");
-            run.lines().map(|l| l.trim().to_string()).collect()
-        };
-        // The steps are held whole: one more could rewrite the entry, or publish after a refusal.
-        let steps = job["steps"].as_vec().map_or(&[][..], Vec::as_slice);
-        let [checkout, checked, publisher, publishes] = steps else {
-            return Err(format!("{name:?} is not the four steps"));
-        };
-        // Nothing is skipped, forgiven or run by a shell that does not run it.
-        let bent = [
-            &docs[0]["defaults"],
-            &job["defaults"],
-            &job["continue-on-error"],
-        ];
-        if bent.iter().any(|at| !at.is_badvalue())
-            || steps.iter().any(|s| {
-                ["if", "continue-on-error", "shell"]
-                    .iter()
-                    .any(|key| !s[*key].is_badvalue())
-            })
-        {
-            return Err(format!("{name:?} may publish after a refusal"));
-        }
-        let uses = checkout["uses"].as_str().unwrap_or("");
-        let fetches = lines(publisher);
-        if !uses.starts_with("actions/checkout@")
-            || fetches.iter().any(|l| l.contains("server.json"))
-            || fetches
-                .iter()
-                .any(|l| l.split_whitespace().any(|w| w == "publish"))
-        {
-            return Err(format!("{name:?} may change the entry after the check"));
-        }
-        if lines(checked) != [check] {
-            return Err(format!("{name:?} publishes an unchecked entry"));
-        }
-        if lines(publishes) != publish {
-            return Err(format!("{name:?} publishes by another command"));
-        }
-    }
-    if publishing == 0 {
-        return Err("no job publishes".into());
+    let found = workflow.replacen(&format!("{checkout}{pin}"), &format!("{checkout}PIN"), 1);
+    let load = |text: &str| YamlLoader::load_from_str(text).map_err(|e| e.to_string());
+    if load(&found)? != load(REGISTRY_WORKFLOW)? {
+        return Err("registry.yml is not the workflow held here".into());
     }
     Ok(())
 }
 
 #[test]
-fn the_registry_publishes_only_from_a_release_or_main() {
-    let workflow = fs::read_to_string(root().join(".github/workflows/registry.yml")).unwrap();
-    assert_eq!(publishes_from_release_or_main(&workflow), Ok(()));
-    let top = "permissions:\n  contents: read\n";
-    let check = "        run: bash scripts/registry-entry.sh";
-    let entry = "\"$RUNNER_TEMP/server.json\"\n      - name: The publisher";
+fn the_registry_workflow_is_held_whole() {
+    let workflow = fs::read_to_string(root().join(".github/workflows/registry.yml"))
+        .unwrap()
+        .replace("\r\n", "\n");
+    assert_eq!(is_the_held_registry_workflow(&workflow), Ok(()));
+    let commented = workflow.replacen("jobs:\n", "# a note\njobs:\n", 1);
+    assert_eq!(is_the_held_registry_workflow(&commented), Ok(()));
+    let publish = "      - name: Publish\n";
     for (from, to) in [
-        ("    if: github.repository", "    name: github.repository"),
         ("github.repository == 'omit-nz/brain' && ", ""),
-        (
-            check,
-            "        run: |\n          # bash scripts/registry-entry.sh",
-        ),
-        (
-            entry,
-            "\"$RUNNER_TEMP/server.json\" || true\n      - name: The publisher",
-        ),
-        (
-            "--skip-existing \"$RUNNER_TEMP/server.json\"",
-            "--skip-existing registry/server.json",
-        ),
-        (
-            "          \"$RUNNER_TEMP/mcp-publisher\" login",
-            "          set +e\n          \"$RUNNER_TEMP/mcp-publisher\" login",
-        ),
-        (
-            "  group: registry\n",
-            "  group: registry-${{ github.run_id }}\n",
-        ),
+        ("[released]", "[published]"),
         ("cancel-in-progress: false", "cancel-in-progress: true"),
         (
-            "      - name: Publish\n",
+            publish,
             "      - name: Publish\n        continue-on-error: true\n",
         ),
-        (
-            "      - name: Publish\n",
-            "      - name: Publish\n        shell: bash -n {0}\n",
-        ),
-        (
-            "    runs-on: ubuntu-24.04\n",
-            "    continue-on-error: true\n    runs-on: ubuntu-24.04\n",
-        ),
-        (
-            "      - name: Publish\n",
-            "      - run: cp registry/server.json \"$RUNNER_TEMP/server.json\"\n      - name: Publish\n",
-        ),
-        (top, ""),
-        (
-            "  workflow_dispatch:\n",
-            "  pull_request:\n  workflow_dispatch:\n",
-        ),
-        ("scripts/registry-entry.sh", "scripts/other.sh"),
-        ("      id-token: write\n", ""),
-        (
-            "        run: bash scripts/registry-entry.sh",
-            "        if: false\n        run: bash scripts/registry-entry.sh",
-        ),
-        (
-            "        run: bash scripts/registry-entry.sh",
-            "        continue-on-error: true\n        run: bash scripts/registry-entry.sh",
-        ),
-        (
-            "        run: bash scripts/registry-entry.sh",
-            "        run: mcp-publisher publish early.json\n      - run: bash scripts/registry-entry.sh",
-        ),
-        (
-            "      - name: Publish\n",
-            "      - name: Publish\n        if: always()\n",
-        ),
-        ("mcp-publisher\" publish", "mcp-publisher\" send"),
-        (
-            "    permissions:\n      contents: read\n      actions: read\n      attestations: read\n      id-token: write\n",
-            "    permissions: write-all\n",
-        ),
-        ("[released]", "[published]"),
-        ("[released]", "[released, published]"),
-        (top, "permissions:\n  id-token: write\n"),
-        (top, "permissions: write-all\n"),
-        (
-            "jobs:\n",
-            "jobs:\n  other:\n    permissions: write-all\n    steps: []\n",
-        ),
+        (publish, "      - run: true\n      - name: Publish\n"),
+        ("jobs:\n", "env:\n  BASH_ENV: x\njobs:\n"),
+        ("sha256sum -c -", "true"),
+        ("actions/checkout@", "actions/checkout@v5 # "),
     ] {
         let planted = workflow.replacen(from, to, 1);
         assert_ne!(planted, workflow, "{from:?} is not in registry.yml");
-        assert!(publishes_from_release_or_main(&planted).is_err(), "{to:?}");
+        assert!(is_the_held_registry_workflow(&planted).is_err(), "{to:?}");
     }
 }
 
