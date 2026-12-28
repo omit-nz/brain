@@ -2785,8 +2785,9 @@ fn status(
     lines.extend(notices.iter().map(|n| n.to_string()));
     if full {
         lines.push(
-            "handed in items: brain holds nearly all it may and takes no more once full; add \
-             --remove-after-30-days to the `brain mcp --sources` server to remove old ones"
+            "handed in items: brain holds nearly all it may and takes no more once full; if the \
+             `brain mcp --sources` server does not run with --remove-after-30-days, adding it \
+             removes old ones"
                 .into(),
         );
     }

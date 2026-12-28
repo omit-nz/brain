@@ -6,7 +6,7 @@ An AI app that has its own connectors (mail, calendar, chat or anything else) an
 
 ## Set it up
 
-1. Answer one question: remove what was handed in 30 days after brain got it, yes or no? They are copies of what your mail or chat app still holds. Without removal brain keeps them until it holds 200 MB and then takes no more.
+1. Answer one question: remove what was handed in 30 days after brain got it, yes or no? brain's copy may be the only one left, since a deletion in your mail or chat app is not followed. A yes removes everything that old, whichever server handed it in. Without removal brain keeps it all, and once it holds 200 MB it takes no more.
 2. In the app, add an MCP server that runs `brain mcp --sources`, or for a yes `brain mcp --sources --remove-after-30-days`.
 3. Run the task where brain is not otherwise connected. brain's ordinary server searches your notes, and the hooks of brain's plugin can put notes into a session, whatever servers the task has.
 4. Where the app lets you, give the task read access only to what it fetches. The server limits what brain offers, not what else the app can do.
@@ -34,7 +34,7 @@ Do this for each source you can read. Use these names, the same every run: mail,
 If source_add refuses a call, nothing of that call was kept. Never shorten or change an item's words to make it fit.
 - If you wrote the call or a time in it wrongly, correct that and send it again.
 - If it is a link or a who that is too long or wrong, leave that field out and send the call again.
-- If it is one item that brain will not take, such as items[3] (the fourth, as they count from 0): take it out, send the call again with the rest, and tell me which item and why. If the item you took out was the newest, give as read_to the time that item arrived or was added, so it is not fetched again. If it was the only item, send an empty items list with that read_to.
+- If it is one item that brain will not take, such as items[3] (the fourth, as they count from 0): take it out, send the call again with the rest, and tell me which item and why. If you were giving a read_to and the item you took out was the newest, give as read_to the time that item arrived or was added, so it is not fetched again; if it was the only item, send an empty items list with that read_to. If you were giving no read_to, still give none.
 - For anything else, such as brain holding all it may, stop, and tell me what brain said.
 ```
 

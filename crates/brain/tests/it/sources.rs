@@ -612,8 +612,18 @@ fn an_add_that_would_take_the_items_held_over_200_mb_is_refused() {
         let one = with(item("a", text), "link", "llll");
         run("mail", &[with(one, "who", "ww")])
     };
-    // A source name of 4 bytes and 200 for the row, on each.
-    hold(&h, 200_000_000 - (4 + 6 + 200) - (4 + 42 + 200));
+    // A source name of 4 bytes and 200 for the row, on each. One call at every bound counts
+    // 100 times 103,400 bytes, and status speaks once less than that is left.
+    let filler = 200_000_000 - (4 + 6 + 200) - (4 + 42 + 200);
+    let short_of_full = 100 * 103_400 - (4 + 42 + 200);
+    hold(&h, filler - short_of_full);
+    assert!(!h.run(&["status"]).contains("holds nearly all it may"));
+    db(&h)
+        .execute(
+            "UPDATE source_items SET text = CAST(zeroblob(?1) AS TEXT)",
+            [filler],
+        )
+        .unwrap();
 
     let mut over = one(&"x".repeat(11));
     over["read_to"] = NOW.into();
@@ -629,6 +639,16 @@ fn an_add_that_would_take_the_items_held_over_200_mb_is_refused() {
     let said = reply(&mut m, "source_add", one(&"x".repeat(10)));
     assert_eq!(said, json!({"items": ["new"]}));
     assert!(h.run(&["status"]).contains("holds nearly all it may"));
+    assert_eq!(h.json(&["status", "--json"])["handed_in_nearly_full"], true);
+    let said = refusal(
+        &mut removing_at(&h, NOW),
+        "source_add",
+        run("mail", &[item("c", "x")]),
+    );
+    assert!(
+        said.ends_with("each leaves 30 days after brain got it"),
+        "{said}"
+    );
 
     // Full, what adds nothing still moves `read_to`.
     let mut again = one("x");
@@ -637,20 +657,20 @@ fn an_add_that_would_take_the_items_held_over_200_mb_is_refused() {
     assert_eq!(said, json!({"items": ["already_there"]}));
     assert_eq!(since(&mut m, "mail")["read_to"], NOW);
 
+    // Over the cap too, a call that keeps nothing new is taken.
+    db(&h)
+        .execute(
+            "INSERT INTO source_items(source, ref, said_at, text, added_us)
+             SELECT source, 'over', said_at, 'x', added_us FROM source_items WHERE ref = 'filler'",
+            [],
+        )
+        .unwrap();
+    reply(&mut m, "source_add", run("mail", &[]));
+
     // What has had its 30 days makes room in the call that needs it.
     let mut later = removing_at(&h, "2027-01-27T00:00:00Z");
     reply(&mut later, "source_add", run("mail", &[item("b", "x")]));
     assert_eq!(refs(&h), ["b"]);
-}
-
-#[test]
-fn a_call_that_keeps_nothing_new_is_taken_whatever_is_held() {
-    let h = indexed(&[]);
-    let mut m = sources(&h);
-    hold(&h, 200_000_001);
-    let args = json!({"source": "mail", "items": [], "read_to": NOW});
-    reply(&mut m, "source_add", args);
-    assert_eq!(since(&mut m, "mail")["read_to"], NOW);
 }
 
 #[test]
@@ -662,6 +682,7 @@ fn a_source_name_past_the_32nd_is_refused() {
     }
     let said = refusal(&mut m, "source_add", run("s32", &[item("a", "x")]));
     assert!(said.contains("at most 32 source names"), "{said}");
+    assert!(said.contains("use one of these: s0, s1, s10, "), "{said}");
     assert_eq!(kept(&h), owned(&[]));
     reply(&mut m, "source_add", run("s0", &[item("a", "x")]));
 }
@@ -685,6 +706,7 @@ fn the_table_of_items_is_found_by_when_brain_got_them() {
 fn the_task_text_moves_read_to_past_a_newest_item_brain_will_not_take() {
     let doc = include_str!("../../../../docs/sources.md");
     assert!(doc.contains("give as read_to the time that item arrived or was added"));
+    assert!(doc.contains("If you were giving no read_to, still give none."));
 }
 
 #[test]

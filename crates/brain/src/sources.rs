@@ -5,7 +5,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use anyhow::{anyhow, ensure};
+use anyhow::{anyhow, bail, ensure};
 use brain_index::db::{self, Durability};
 use brain_index::files;
 use jiff::{SignedDuration, Timestamp};
@@ -203,10 +203,14 @@ impl Sources {
             params![source, MAX_SOURCES],
             |r| r.get(0),
         )?;
-        ensure!(
-            taken,
-            "brain takes at most {MAX_SOURCES} source names; use one it was given before"
-        );
+        if !taken {
+            let names: String = tx.query_row(
+                "SELECT group_concat(source, ', ' ORDER BY source) FROM source_runs",
+                [],
+                |r| r.get(0),
+            )?;
+            bail!("brain takes at most {MAX_SOURCES} source names; use one of these: {names}");
+        }
         let mut added = Vec::with_capacity(items.len());
         for item in items {
             let kept = tx.execute(
@@ -230,16 +234,20 @@ impl Sources {
             });
         }
         // A call that kept nothing new has nothing to measure.
-        ensure!(
-            !added.contains(&Added::New) || held(&tx)? <= MAX_HELD,
-            "brain would hold more than {} MB of handed in items; {}",
-            MAX_HELD / 1_000_000,
-            if remove_old {
-                "each leaves 30 days after brain got it"
+        if added.contains(&Added::New) && held(&tx)? > MAX_HELD {
+            let way_out = if remove_old {
+                format!(
+                    "each leaves {} days after brain got it",
+                    KEPT.as_hours() / 24
+                )
             } else {
-                "none leaves unless the person adds --remove-after-30-days to this server"
-            }
-        );
+                "none leaves unless the person adds --remove-after-30-days to this server".into()
+            };
+            bail!(
+                "brain would hold more than {} MB of handed in items; {way_out}",
+                MAX_HELD / 1_000_000
+            );
+        }
         tx.execute(
             "INSERT INTO source_runs(source, read_to_us, last_run_us) VALUES (?1, ?2, ?3)
              ON CONFLICT(source) DO UPDATE SET
@@ -258,7 +266,8 @@ impl Sources {
 
     /// Whether one more call at every bound could be over what may be held.
     pub fn nearly_full(&self) -> rusqlite::Result<bool> {
-        let call = (MAX_ITEMS * MAX_TEXT) as i64;
+        let item = MAX_SOURCE + MAX_REF + MAX_TIME + MAX_TEXT + MAX_LINK + MAX_WHO;
+        let call = MAX_ITEMS as i64 * (item as i64 + ROW);
         Ok(held(&self.conn)? > MAX_HELD - call)
     }
 
