@@ -1,5 +1,4 @@
 mod ingest;
-mod supervise;
 
 use brain_whatsapp_wire::proto::{Body, ChatRef, Envelope, Event};
 

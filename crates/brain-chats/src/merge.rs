@@ -22,8 +22,10 @@ pub(crate) fn merge(tx: &Connection, a: &str, b: &str) -> rusqlite::Result<Strin
                     WHEN g.edited_at > coalesce(k.edited_at, 0) THEN g.text ELSE k.text END,
            edited_at = nullif(max(coalesce(k.edited_at, 0), coalesce(g.edited_at, 0)), 0),
            from_me = max(k.from_me, g.from_me),
-           file_name = CASE WHEN k.deleted OR g.deleted THEN NULL ELSE k.file_name END,
-           seconds = CASE WHEN k.deleted OR g.deleted THEN NULL ELSE k.seconds END
+           file_name = CASE WHEN k.deleted OR g.deleted THEN NULL
+                         ELSE coalesce(k.file_name, g.file_name) END,
+           seconds = CASE WHEN k.deleted OR g.deleted THEN NULL
+                       ELSE coalesce(k.seconds, g.seconds) END
          FROM messages AS g
          WHERE k.chat_id = ?1 AND g.chat_id = ?2 AND g.wa_id = k.wa_id",
         both,
@@ -35,9 +37,13 @@ pub(crate) fn merge(tx: &Connection, a: &str, b: &str) -> rusqlite::Result<Strin
     )?;
     tx.execute("UPDATE messages SET chat_id = ?1 WHERE chat_id = ?2", both)?;
     tx.execute(
-        "UPDATE OR REPLACE held SET chat_id = ?1 WHERE chat_id = ?2",
+        "INSERT INTO held (chat_id, wa_id, sender_jid, deleted, text, at)
+         SELECT ?1, wa_id, sender_jid, deleted, text, at FROM held WHERE chat_id = ?2
+         ON CONFLICT (chat_id, wa_id, sender_jid, deleted)
+         DO UPDATE SET text = excluded.text, at = excluded.at WHERE excluded.at > held.at",
         both,
     )?;
+    tx.execute("DELETE FROM held WHERE chat_id = ?1", [&gone])?;
     // A change held on one side for a message of the other is checked like any that came first.
     let arrived = {
         let mut st = tx.prepare(

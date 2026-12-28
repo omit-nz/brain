@@ -90,16 +90,6 @@ impl Store {
         Ok(crate::ingest::apply(&self.conn, batch, self.now_ms())?)
     }
 
-    /// Tries again to empty a log that still holds removed words.
-    pub(crate) fn scrub(&self) {
-        crate::ingest::scrub(&self.conn);
-    }
-
-    /// Whether WhatsApp's ban of the account still runs.
-    pub(crate) fn banned(&self, link: &Link) -> bool {
-        link.banned_until.is_some_and(|until| until > self.now_ms())
-    }
-
     pub fn link(&self) -> anyhow::Result<Link> {
         Ok(self.conn.query_row(
             "SELECT cursor, state, self_jid, banned_until, qr, progress, request FROM link",
@@ -133,10 +123,10 @@ impl Store {
     }
 
     /// The account is no longer linked. What was said stays.
-    pub(crate) fn forget_account(&mut self) -> anyhow::Result<()> {
+    pub fn forget_account(&mut self) -> anyhow::Result<()> {
         self.conn.execute(
             "UPDATE link SET self_jid = NULL, state = 'unpaired', qr = NULL, progress = NULL,
-               request = NULL",
+               banned_until = NULL, request = NULL",
             [],
         )?;
         Ok(())

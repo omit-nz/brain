@@ -61,7 +61,7 @@ CREATE TABLE link (
 );
 CREATE TRIGGER messages_changed AFTER UPDATE OF text, file_name ON messages
 WHEN (old.text IS NOT NULL AND old.text IS NOT new.text)
-  OR (old.file_name IS NOT NULL AND new.file_name IS NULL)
+  OR (old.file_name IS NOT NULL AND old.file_name IS NOT new.file_name)
 BEGIN UPDATE link SET scrub = 1; END;
 CREATE TRIGGER messages_dropped AFTER DELETE ON messages
 WHEN old.text IS NOT NULL OR old.file_name IS NOT NULL
@@ -72,3 +72,12 @@ BEGIN UPDATE link SET scrub = 1; END;
 CREATE TRIGGER held_dropped AFTER DELETE ON held WHEN old.text IS NOT NULL
 BEGIN UPDATE link SET scrub = 1; END;
 INSERT INTO link (id) VALUES (1);
+-- One person's delete takes their edit, whichever came first.
+CREATE TRIGGER held_delete AFTER INSERT ON held
+BEGIN
+  DELETE FROM held
+  WHERE chat_id = new.chat_id AND wa_id = new.wa_id AND sender_jid = new.sender_jid
+    AND NOT deleted
+    AND EXISTS (SELECT 1 FROM held AS d WHERE d.chat_id = new.chat_id AND d.wa_id = new.wa_id
+                AND d.sender_jid = new.sender_jid AND d.deleted);
+END;

@@ -202,6 +202,12 @@ fn a_number_that_goes_to_someone_else_is_not_their_chat() {
         }
         f.apply(vec![paired(PHONE, OTHER_LID, "b", "stranger")]);
         assert_eq!(f.store.chats().unwrap().len(), 2, "changed: {changed}");
+        f.apply(vec![revoke(PHONE, "a", PHONE)]);
+        assert_eq!(
+            f.words(),
+            ["first person", "stranger"],
+            "not theirs to delete"
+        );
         f.apply(vec![revoke(PHONE, "b", PHONE)]);
         assert_eq!(f.words(), ["first person"], "the new holder's delete");
         f.apply(vec![revoke(LID, "a", LID)]);
@@ -237,19 +243,22 @@ fn a_changed_number_keeps_one_chat_and_its_sender() {
 }
 
 #[test]
-fn a_change_held_under_the_other_id_is_checked_when_the_chats_merge() {
-    for (by, left) in [(PHONE, 0), (ME, 2)] {
+fn a_change_held_under_the_other_id_is_checked_when_the_pair_is_learned() {
+    for (by, left) in [(LID, 0), (OTHER_LID, 2)] {
         let mut f = Fx::new();
         f.apply(vec![
             said(PHONE, "a", "quokkaone"),
             said(PHONE, "b", "quokkatwo"),
-            revoke(LID, "a", by),
-            edit(LID, "b", by, "new", 1_700_000_000_500),
-            Event::LidPn {
-                lid: LID.into(),
-                phone: PHONE.into(),
-            },
         ]);
+        f.apply(vec![
+            revoke(PHONE, "a", by),
+            edit(PHONE, "b", by, "new", 1_700_000_000_500),
+        ]);
+        assert_eq!(f.words(), ["quokkaone", "quokkatwo"], "not yet known");
+        f.apply(vec![Event::LidPn {
+            lid: LID.into(),
+            phone: PHONE.into(),
+        }]);
         let words = f.words();
         assert_eq!(
             words.iter().filter(|w| w.starts_with("quokka")).count(),
@@ -258,6 +267,111 @@ fn a_change_held_under_the_other_id_is_checked_when_the_chats_merge() {
         assert_eq!(f.on_disk("quokkaone"), left > 0);
         assert_eq!(f.on_disk("quokkatwo"), left > 0);
     }
+}
+
+#[test]
+fn a_delete_of_a_message_never_seen_takes_the_senders_held_edit() {
+    for delete_first in [false, true] {
+        let mut f = Fx::new();
+        let mut events = [
+            edit(PHONE, "a", PHONE, "quokkadraft", 1_700_000_000_500),
+            revoke(PHONE, "a", PHONE),
+        ];
+        if delete_first {
+            events.reverse();
+        }
+        for e in events {
+            f.apply(vec![e]);
+        }
+        assert!(!f.on_disk("quokkadraft"), "delete first: {delete_first}");
+    }
+}
+
+#[test]
+fn of_two_held_edits_that_become_one_the_newest_stays_and_the_other_leaves_the_disk() {
+    let mut f = Fx::new();
+    f.apply(vec![edit(
+        PHONE,
+        "a",
+        PHONE,
+        "quokkaolder",
+        1_700_000_000_100,
+    )]);
+    f.apply(vec![edit(LID, "a", LID, "newer", 1_700_000_000_900)]);
+    f.apply(vec![Event::LidPn {
+        lid: LID.into(),
+        phone: PHONE.into(),
+    }]);
+    assert!(!f.on_disk("quokkaolder"));
+    f.apply(vec![said(PHONE, "a", "first")]);
+    assert_eq!(f.words(), ["newer"]);
+}
+
+#[test]
+fn a_member_list_without_names_keeps_them() {
+    let mut f = Fx::new();
+    let mut spoke = said(PHONE, "a", "hello");
+    if let Event::Message { chat, .. } = &mut spoke {
+        *chat = at(GROUP);
+    }
+    f.apply(vec![spoke, group("Allotment", PHONE)]);
+    assert_eq!(
+        f.value("SELECT name FROM members").as_deref(),
+        Some("Sam Example")
+    );
+    f.apply(vec![Event::LidPn {
+        lid: LID.into(),
+        phone: PHONE.into(),
+    }]);
+    f.apply(vec![Event::NumberChanged {
+        old: PHONE.into(),
+        new: NEW.into(),
+        new_lid: None,
+    }]);
+    assert_eq!(
+        f.value("SELECT name FROM members").as_deref(),
+        Some("Sam Example")
+    );
+}
+
+#[test]
+fn a_merge_keeps_the_name_of_a_file_only_one_side_knew() {
+    let mut f = Fx::new();
+    let mut doc = said(LID, "a", "");
+    if let Event::Message { body, .. } = &mut doc {
+        *body = Body::Media {
+            kind: MediaKind::Document,
+            caption: None,
+            name: Some("plan.pdf".into()),
+            media: None,
+        };
+    }
+    f.apply(vec![said(PHONE, "a", "text"), doc]);
+    f.apply(vec![Event::LidPn {
+        lid: LID.into(),
+        phone: PHONE.into(),
+    }]);
+    assert_eq!(
+        f.value("SELECT file_name FROM messages").as_deref(),
+        Some("plan.pdf")
+    );
+}
+
+#[test]
+fn a_link_code_and_a_forgotten_account_leave_nothing_of_the_old_one() {
+    let mut f = Fx::new();
+    let state = |state| Event::State { state };
+    f.apply(vec![
+        Event::Paired { jid: ME.into() },
+        state(ConnState::Qr {
+            code: "code".into(),
+        }),
+        state(ConnState::Offline),
+    ]);
+    assert!(!f.store.link().unwrap().paired());
+    f.apply(vec![state(ConnState::Banned { for_ms: 60_000 })]);
+    f.store.forget_account().unwrap();
+    assert_eq!(f.store.link().unwrap().banned_until, None);
 }
 
 #[test]

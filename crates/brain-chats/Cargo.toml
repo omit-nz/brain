@@ -1,6 +1,6 @@
 [package]
 name = "brain-chats"
-description = "brain's store of chats, and the run of the reader that fills it."
+description = "brain's store of chats."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

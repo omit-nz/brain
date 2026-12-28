@@ -47,10 +47,37 @@ pub(crate) fn counterpart(conn: &Connection, jid: &str) -> rusqlite::Result<Opti
     conn.query_row(sql, [jid], |r| r.get(0)).optional()
 }
 
-/// Whether two ids name one person.
-pub(crate) fn same(conn: &Connection, a: &str, b: &str) -> rusqlite::Result<bool> {
+/// Whether two ids name one person, as far as is known.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Who {
+    Same,
+    Other,
+    /// One is a phone and one a LID, and neither has a known pair.
+    Unknown,
+}
+
+pub(crate) fn who(conn: &Connection, a: &str, b: &str) -> rusqlite::Result<Who> {
     let (Some(a), Some(b)) = (normalise(a), normalise(b)) else {
-        return Ok(false);
+        return Ok(Who::Other);
     };
-    Ok(a == b || counterpart(conn, &a)?.as_ref() == Some(&b))
+    let paired = counterpart(conn, &a)?;
+    if a == b || paired.as_ref() == Some(&b) {
+        return Ok(Who::Same);
+    }
+    if kind(&a) == kind(&b) || paired.is_some() || counterpart(conn, &b)?.is_some() {
+        return Ok(Who::Other);
+    }
+    Ok(Who::Unknown)
+}
+
+/// The id a person's words are kept under: the LID when it is known, which stays theirs when
+/// the number does not.
+pub(crate) fn person(conn: &Connection, raw: &str) -> rusqlite::Result<String> {
+    let id = normalise(raw).unwrap_or_else(|| raw.to_owned());
+    if id.ends_with(PHONE)
+        && let Some(lid) = counterpart(conn, &id)?
+    {
+        return Ok(lid);
+    }
+    Ok(id)
 }
