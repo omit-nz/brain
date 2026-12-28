@@ -4,6 +4,8 @@ Get brain onto your computer, then connect your AI.
 
 ## Install
 
+An app registry may offer brain as a `.mcpb` download. That file is for a Mac (Apple silicon) only and needs `brain.pkg` first; on Linux and Windows, use the steps for your system below.
+
 On a Mac (Apple silicon): download `brain.pkg` from the [releases page](https://github.com/omit-nz/brain/releases) and open it. It installs for you alone, with no admin password, and macOS checks its Developer ID signature and notarisation before it runs ([Apple says how](https://support.apple.com/en-us/102445), and `pkgutil --check-signature brain.pkg` shows both). macOS names the signer as Robin Lange (team 5BCNYRT23U), the Apple developer account omit releases under.
 
 Type the Terminal lines below rather than paste them if you rarely use Terminal: a recent macOS can answer a paste from a web page with "Possible malware, Paste blocked" ([Apple says why](https://support.apple.com/en-us/127377)).
