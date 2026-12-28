@@ -472,12 +472,22 @@ fn clearing_refuses_a_shared_folder_that_is_a_link() {
 fn a_server_that_closes_at_once_is_still_reached() {
     let dir = tempfile::tempdir().unwrap();
     let server = Server::bind(dir.path(), CONTROL).unwrap();
-    thread::spawn(move || while server.accept().is_ok() {});
+    // One accept that fails ends nothing, or every client after it would find no server at all.
+    thread::spawn(move || {
+        loop {
+            drop(server.accept());
+        }
+    });
+    let mut reached = 0;
     for n in 0..2_000 {
-        if let Err(ConnectError::Io(e)) = connect(dir.path(), CONTROL, IO, IO) {
-            panic!("connection {n}: {e}");
+        match connect(dir.path(), CONTROL, IO, IO) {
+            Ok(_) => reached += 1,
+            Err(ConnectError::Io(e)) => panic!("connection {n}: {e}"),
+            // A full queue, for a moment.
+            Err(_) => {}
         }
     }
+    assert!(reached > 0, "no client reached the server");
 }
 
 /// A client that waits for a free pipe when the server goes is told there is none, as one that

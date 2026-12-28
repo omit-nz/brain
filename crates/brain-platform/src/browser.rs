@@ -114,6 +114,7 @@ mod sys {
     use windows_sys::Win32::UI::Shell::{
         ASSOCF_IS_PROTOCOL, ASSOCF_NOTRUNCATE, ASSOCSTR_EXECUTABLE, AssocQueryStringW,
     };
+    use windows_sys::core::HRESULT;
 
     /// The program registered for `http`, run with the file alone. This drops the rest of the
     /// registered command: its arguments (a profile, `-osint -url`) and what a launcher stub is
@@ -135,6 +136,13 @@ mod sys {
                 &mut len,
             )
         };
+        named(status, &buffer)
+    }
+
+    /// The browser named by `wide`, a program's path up to its first NUL, once Windows says with
+    /// `status` that it is there whole. An empty one, which a registration with no program gives,
+    /// is no browser.
+    pub(super) fn named(status: HRESULT, wide: &[u16]) -> io::Result<Browser> {
         // What a buffer too small for the path is said with.
         if status == E_POINTER {
             return Err(could_not("its path is too long to read"));
@@ -144,12 +152,6 @@ mod sys {
                 "no program opens http addresses ({status:#x})"
             )));
         }
-        named(&buffer)
-    }
-
-    /// The browser named by `wide`, a program's path up to its first NUL. An empty one, which a
-    /// registration with no program gives, is no browser.
-    pub(super) fn named(wide: &[u16]) -> io::Result<Browser> {
         let end = wide.iter().position(|&c| c == 0).unwrap_or(wide.len());
         if end == 0 {
             return Err(could_not("no program opens http addresses"));
@@ -215,15 +217,27 @@ pub fn default_for_http_in(
 
 #[cfg(all(test, windows))]
 mod tests {
+    use windows_sys::Win32::Foundation::{E_FAIL, E_POINTER};
+
+    use super::sys::named;
+
     #[test]
     fn an_empty_program_name_is_no_browser() {
-        let err = super::sys::named(&[0, 0]).unwrap_err();
+        let err = named(0, &[0, 0]).unwrap_err();
         assert!(
             err.to_string().contains("no program opens http addresses"),
             "{err}"
         );
         let wide: Vec<u16> = "C:\\b.exe\0junk".encode_utf16().collect();
-        let browser = super::sys::named(&wide).unwrap();
+        let browser = named(0, &wide).unwrap();
         assert_eq!(browser.program, std::path::Path::new("C:\\b.exe"));
+        // What Windows did not say is whole is never read, whatever the buffer holds.
+        for (status, why) in [
+            (E_POINTER, "its path is too long to read"),
+            (E_FAIL, "no program opens http addresses (0x80004005)"),
+        ] {
+            let err = named(status, &wide).unwrap_err();
+            assert!(err.to_string().ends_with(why), "{err}");
+        }
     }
 }
