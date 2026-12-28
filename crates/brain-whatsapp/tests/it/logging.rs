@@ -1,5 +1,7 @@
+#[cfg(unix)]
+use brain_whatsapp::claim;
 use brain_whatsapp::logging::line;
-use brain_whatsapp::{claim, end_session, lock};
+use brain_whatsapp::{end_session, lock};
 use log::{Level, Record};
 
 #[test]

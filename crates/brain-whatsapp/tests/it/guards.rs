@@ -128,7 +128,12 @@ fn the_helper_links_only_what_the_plan_allows() {
     let faults = manifest_faults(&manifest, ALLOWED);
     assert!(faults.is_empty(), "{faults:#?}");
     assert!(
-        manifest.lines().any(|l| l.starts_with("libsqlite3-sys =")),
+        manifest
+            .split("[dev-dependencies]")
+            .next()
+            .unwrap()
+            .lines()
+            .any(|l| l.starts_with("libsqlite3-sys =")),
         "built alone, the helper links the SQLite it carries and not the computer's"
     );
 }
@@ -214,4 +219,19 @@ fn the_helper_logs_no_payload_and_prints_nothing() {
         );
     }
     assert!(found.is_empty(), "{found:#?}");
+}
+
+/// NOTICE speaks for what ships, so a crate it says the reader builds in is one the build locks.
+#[test]
+fn every_crate_notice_credits_the_reader_with_is_locked() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let read = |f| std::fs::read_to_string(root.join(f)).unwrap();
+    let (lock, notice) = (read("Cargo.lock"), read("NOTICE"));
+    for rest in notice.split("brain-whatsapp builds in ").skip(1) {
+        let name = rest.split_whitespace().next().unwrap_or_default();
+        assert!(
+            lock.contains(&format!("name = \"{name}\"")),
+            "NOTICE credits the reader with {name}, which Cargo.lock lacks"
+        );
+    }
 }
