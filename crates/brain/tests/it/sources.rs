@@ -616,16 +616,19 @@ fn an_add_that_would_take_the_items_held_over_200_mb_is_refused() {
     // 100 times 103,400 bytes, and status speaks once less than that is left.
     let filler = 200_000_000 - (4 + 6 + 200) - (4 + 42 + 200);
     let short_of_full = 100 * 103_400 - (4 + 42 + 200);
-    hold(&h, filler - short_of_full);
-    assert!(!h.run(&["status"]).contains("holds nearly all it may"));
-    // A second row crosses the margin, then grows to leave room for one item: the first is
-    // never written again.
+    // A second row, empty, lands on the margin, a byte of text crosses it, and it then grows to
+    // leave room for one item: the large row is never written again.
+    hold(&h, filler - short_of_full - (4 + 3 + 200));
     db(&h)
         .execute(
             "INSERT INTO source_items(source, ref, said_at, text, added_us)
              SELECT source, 'pad', said_at, '', added_us FROM source_items",
             [],
         )
+        .unwrap();
+    assert!(!h.run(&["status"]).contains("holds nearly all it may"));
+    db(&h)
+        .execute("UPDATE source_items SET text = 'x' WHERE ref = 'pad'", [])
         .unwrap();
     let said = h.run(&["status"]);
     assert!(said.contains("holds nearly all it may"), "{said}");
@@ -636,7 +639,7 @@ fn an_add_that_would_take_the_items_held_over_200_mb_is_refused() {
     db(&h)
         .execute(
             "UPDATE source_items SET text = CAST(zeroblob(?1) AS TEXT) WHERE ref = 'pad'",
-            [short_of_full - (4 + 3 + 200)],
+            [short_of_full],
         )
         .unwrap();
 
