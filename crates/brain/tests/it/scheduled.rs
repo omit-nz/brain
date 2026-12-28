@@ -436,6 +436,35 @@ fn a_save_is_indexed_while_a_look_for_due_posts_is_held_up() {
     wait_for_post(&h, &d, "squads", "pelicans");
 }
 
+/// Each look runs on its own thread and is handed what the last one said.
+#[test]
+fn a_look_that_fails_as_a_whole_is_said_once() {
+    let h = home();
+    hold(&h, "the pelicans are fed", T1, &[]);
+    let lock = data(&h).join("room-scheduled.lock");
+    let _ = fs::remove_file(&lock);
+    fs::create_dir_all(&lock).unwrap();
+    let gate = h.user.path().join("posting-gate");
+    fs::write(&gate, "").unwrap();
+    let gated = [("BRAIN_TEST_POSTING_GATE", gate.to_str().unwrap())];
+    let d = daemon_at(&h, DUE, &gated);
+    let waiting = gate.with_extension("waiting");
+    // Three looks, each held until the gate is back for the next one.
+    for _ in 0..3 {
+        until("a held look", || waiting.exists(), || d.stderr());
+        fs::write(&gate, "").unwrap();
+        fs::remove_file(&waiting).unwrap();
+    }
+    until("a fourth look", || waiting.exists(), || d.stderr());
+    assert_eq!(
+        d.stderr().matches("scheduled posts:").count(),
+        1,
+        "{}",
+        d.stderr()
+    );
+    fs::remove_file(&waiting).unwrap();
+}
+
 #[test]
 fn a_due_post_is_written_once_and_the_held_file_goes() {
     let h = home();
