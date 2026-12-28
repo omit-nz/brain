@@ -1459,7 +1459,9 @@ fn a_secret_outside_the_release_environment_is_found() {
     assert!(secrets_stay_in_release(top).is_err());
 }
 
-/// A registry listing is permanent, so only a release marked latest, or main by hand, publishes.
+/// A registry listing is permanent, so only this repository publishes, for a release marked latest
+/// or from main by hand, one run at a time. The two commands are held whole: a comment, an
+/// `|| true` or another file would otherwise pass.
 fn publishes_from_release_or_main(workflow: &str) -> Result<(), String> {
     let docs = YamlLoader::load_from_str(workflow).map_err(|e| e.to_string())?;
     let triggers: Vec<_> = docs[0]["on"]
@@ -1475,6 +1477,15 @@ fn publishes_from_release_or_main(workflow: &str) -> Result<(), String> {
     if types.map(Vec::as_slice) != Some(&[Yaml::String("released".into())]) {
         return Err(format!("release means {types:?}"));
     }
+    let queue = &docs[0]["concurrency"];
+    if queue["group"].as_str() != Some("registry")
+        || queue["cancel-in-progress"].as_bool() != Some(false)
+    {
+        return Err("two runs may publish at once".into());
+    }
+    if docs[0]["permissions"].as_hash().is_none() {
+        return Err("jobs take the repository's default permissions".into());
+    }
     let may_ask = |permissions: &Yaml| {
         permissions.as_str() == Some("write-all")
             || permissions["id-token"].as_str() == Some("write")
@@ -1482,7 +1493,13 @@ fn publishes_from_release_or_main(workflow: &str) -> Result<(), String> {
     if may_ask(&docs[0]["permissions"]) {
         return Err("every job may ask for a token".into());
     }
-    let guard = "github.event_name == 'release' || github.ref == 'refs/heads/main'";
+    let guard = "github.repository == 'omit-nz/brain' && (github.event_name == 'release' || github.ref == 'refs/heads/main')";
+    let check = r#"bash scripts/registry-entry.sh "$TAG" "$RUNNER_TEMP/server.json""#;
+    let publish = [
+        "set -euo pipefail",
+        r#""$RUNNER_TEMP/mcp-publisher" login github-oidc"#,
+        r#""$RUNNER_TEMP/mcp-publisher" publish --skip-existing "$RUNNER_TEMP/server.json""#,
+    ];
     let mut publishing = 0;
     for (name, job) in docs[0]["jobs"].as_hash().ok_or("no jobs")? {
         if !may_ask(&job["permissions"]) {
@@ -1495,16 +1512,19 @@ fn publishes_from_release_or_main(workflow: &str) -> Result<(), String> {
         if job["permissions"].as_str() == Some("write-all") {
             return Err(format!("{name:?} may write everything"));
         }
-        let runs = |step: &Yaml, what: &str| step["run"].as_str().is_some_and(|r| r.contains(what));
+        let lines = |step: &Yaml| -> Vec<String> {
+            let run = step["run"].as_str().unwrap_or("");
+            run.lines().map(|l| l.trim().to_string()).collect()
+        };
         let steps = job["steps"].as_vec().map_or(&[][..], Vec::as_slice);
         let publishes = |step: &Yaml| {
-            runs(step, "mcp-publisher publish") || runs(step, "mcp-publisher\" publish")
+            lines(step).iter().any(|l| {
+                l.contains("mcp-publisher") && l.split_whitespace().any(|w| w == "publish")
+            })
         };
         // The check must be able to stop the publish: before it, never skipped, never forgiven.
         let checked = steps.iter().take_while(|s| !publishes(s)).any(|s| {
-            runs(s, "scripts/registry-entry.sh")
-                && s["if"].is_badvalue()
-                && s["continue-on-error"].is_badvalue()
+            lines(s) == [check] && s["if"].is_badvalue() && s["continue-on-error"].is_badvalue()
         });
         if !checked {
             return Err(format!("{name:?} publishes an unchecked entry"));
@@ -1513,6 +1533,9 @@ fn publishes_from_release_or_main(workflow: &str) -> Result<(), String> {
         let publishing_steps: Vec<_> = steps.iter().filter(|s| publishes(s)).collect();
         if publishing_steps.is_empty() || publishing_steps.iter().any(|s| !s["if"].is_badvalue()) {
             return Err(format!("{name:?} may publish after a refusal"));
+        }
+        if publishing_steps.iter().any(|s| lines(s) != publish) {
+            return Err(format!("{name:?} publishes by another command"));
         }
     }
     if publishing == 0 {
@@ -1525,9 +1548,34 @@ fn publishes_from_release_or_main(workflow: &str) -> Result<(), String> {
 fn the_registry_publishes_only_from_a_release_or_main() {
     let workflow = fs::read_to_string(root().join(".github/workflows/registry.yml")).unwrap();
     assert_eq!(publishes_from_release_or_main(&workflow), Ok(()));
-    let top = "permissions:\n  contents: read\n\njobs:";
+    let top = "permissions:\n  contents: read\n";
+    let check = "        run: bash scripts/registry-entry.sh";
+    let entry = "\"$RUNNER_TEMP/server.json\"\n      - name: The publisher";
     for (from, to) in [
-        ("    if: github.event_name", "    name: github.event_name"),
+        ("    if: github.repository", "    name: github.repository"),
+        ("github.repository == 'omit-nz/brain' && ", ""),
+        (
+            check,
+            "        run: |\n          # bash scripts/registry-entry.sh",
+        ),
+        (
+            entry,
+            "\"$RUNNER_TEMP/server.json\" || true\n      - name: The publisher",
+        ),
+        (
+            "--skip-existing \"$RUNNER_TEMP/server.json\"",
+            "--skip-existing registry/server.json",
+        ),
+        (
+            "          \"$RUNNER_TEMP/mcp-publisher\" login",
+            "          set +e\n          \"$RUNNER_TEMP/mcp-publisher\" login",
+        ),
+        (
+            "  group: registry\n",
+            "  group: registry-${{ github.run_id }}\n",
+        ),
+        ("cancel-in-progress: false", "cancel-in-progress: true"),
+        (top, ""),
         (
             "  workflow_dispatch:\n",
             "  pull_request:\n  workflow_dispatch:\n",
@@ -1557,8 +1605,8 @@ fn the_registry_publishes_only_from_a_release_or_main() {
         ),
         ("[released]", "[published]"),
         ("[released]", "[released, published]"),
-        (top, "permissions:\n  id-token: write\n\njobs:"),
-        (top, "permissions: write-all\n\njobs:"),
+        (top, "permissions:\n  id-token: write\n"),
+        (top, "permissions: write-all\n"),
         (
             "jobs:\n",
             "jobs:\n  other:\n    permissions: write-all\n    steps: []\n",

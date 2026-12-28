@@ -18,9 +18,14 @@ on:
 permissions:
   contents: read
 
+# A run by hand and a release run do not publish at once, and neither is cut off.
+concurrency:
+  group: registry
+  cancel-in-progress: false
+
 jobs:
   list:
-    if: github.event_name == 'release' || github.ref == 'refs/heads/main'
+    if: github.repository == 'omit-nz/brain' && (github.event_name == 'release' || github.ref == 'refs/heads/main')
     runs-on: ubuntu-24.04
     permissions:
       contents: read
