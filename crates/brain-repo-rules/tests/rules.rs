@@ -5282,3 +5282,44 @@ fn an_onnx_runtime_that_sends_telemetry_itself_is_found() {
         assert_eq!(runtime_too_new(path, fine), Vec::<String>::new(), "{fine}");
     }
 }
+
+/// The Claude directory follows this repository, so what it installs is held to what brain ships.
+/// The bundle names no version: main's is not the release's, and with none every change reaches
+/// the people who have it.
+#[test]
+fn the_directory_bundle_is_what_brain_ships() {
+    let read = |path: &str| {
+        fs::read_to_string(root().join(path))
+            .unwrap_or_else(|e| panic!("{path}: {e}"))
+            .replace("\r\n", "\n")
+    };
+    let manifest = read("directory/brain/.claude-plugin/plugin.json");
+    let manifest = &YamlLoader::load_from_str(&manifest).unwrap()[0];
+    assert_eq!(manifest["name"].as_str(), Some("brain"));
+    assert!(manifest["version"].is_badvalue(), "a version goes stale");
+
+    let servers = read("directory/brain/.mcp.json");
+    let server = &YamlLoader::load_from_str(&servers).unwrap()[0]["mcpServers"]["brain"];
+    assert_eq!(server["command"].as_str(), Some("brain"));
+    let args: Vec<_> = server["args"]
+        .as_vec()
+        .unwrap()
+        .iter()
+        .filter_map(Yaml::as_str)
+        .collect();
+    assert_eq!(args, ["mcp", "--door", "claude-code"]);
+
+    for (bundled, source) in [
+        ("directory/brain/skills/brain/SKILL.md", "plugin/SKILL.md"),
+        ("directory/brain/LICENSE", "LICENSE"),
+        ("directory/brain/NOTICE", "NOTICE"),
+    ] {
+        assert_eq!(read(bundled), read(source), "{bundled} is not {source}");
+    }
+    // The directory takes its listing icon from here, once, at the first save.
+    let icon = |path: &str| fs::read(root().join(path)).unwrap_or_else(|e| panic!("{path}: {e}"));
+    assert!(
+        icon("directory/brain/.claude-plugin/icon.png") == icon("mcpb/icon.png"),
+        "the bundle's icon is not brain's"
+    );
+}
