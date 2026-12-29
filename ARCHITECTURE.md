@@ -13,9 +13,10 @@ Each crate depends only on the crates below it.
 - `brain-index`: brain's own record of the notes, the SQLite index beside it, embeddings and hybrid search. Contract: `crates/brain-index/CONTEXT.md`.
 - `brain-release`: a release of approved notes for a knowledge service (designed, `docs/omit/specs/2026-12-06-knowledge-service-design.md`): the signed manifest, and the one set of rules for taking a release. No files, network or clock. Only `brain-serve` calls it. Contract: `crates/brain-release/CONTEXT.md`.
 - `brain-hours`: hours per client, in `brain.db` beside the index, above `brain-index`. Contract: `crates/brain-hours/CONTEXT.md`.
+- `brain-screen`: what brain keeps of the screen, so far the scrub of a window's title and address. Contract: `crates/brain-screen/CONTEXT.md`.
 - `brain-money`: money read from the person's bank CSV exports, in `brain.db` beside the notes, above `brain-index`. Contract: `crates/brain-money/CONTEXT.md`.
 - `brain-work`: the work graph, in `brain.db` beside the notes, above `brain-index`. Contract: `crates/brain-work/CONTEXT.md`.
-- `brain-serve`: a knowledge service's core, above `brain-release` and `brain-index`. A verified release is cut into one Markdown file a passage and indexed in a folder of its own (`Built`), and a question is answered by `brain_index`'s search over that folder with the cross-encoder judging; `brain-serve` holds no ranking. The passage a hit names is read from the release's own cut, never from the index, so an answer is word for word from one release. A question over 120 tokens or a limit outside 1 to 10 is refused here, so every door refuses alike. Nothing calls it yet. Contract: `crates/brain-serve/CONTEXT.md`.
+- `brain-serve`: a knowledge service's core, above `brain-release` and `brain-index`. Nothing calls it yet. Contract: `crates/brain-serve/CONTEXT.md`.
 - `brain-whatsapp-wire`: the WhatsApp reader's protocol and spool. Contract: `crates/brain-whatsapp-wire/CONTEXT.md`.
 - `brain-whatsapp`: the reader, a program that sends nothing. Contract: `crates/brain-whatsapp/CONTEXT.md`.
 - `brain-chats`: chats in `messages.db`. Contract: `crates/brain-chats/CONTEXT.md`.
