@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -1400,6 +1401,158 @@ fn reruns_find_the_waiting_checks_by_their_steps() {
             );
         }
     }
+}
+
+/// The scripts that hold the two macOS tests' names, each with what stands before and after its copy of the
+/// rule that says mac-first never got a runner, if it holds one. queue-proved.sh asks of any job whether it
+/// had a runner, in words of its own.
+const MAC_NAME_COPIES: [(&str, Option<(&str, &str)>); 5] = [
+    (
+        "rerun-unacquired.sh",
+        Some((
+            "mac_first and .status == \"completed\" and ",
+            "))] | length",
+        )),
+    ),
+    (
+        "keep-macs.sh",
+        Some((
+            "mac_first and .status == \"completed\" and ",
+            ")) as $again",
+        )),
+    ),
+    (
+        "mac-second-try.sh",
+        Some((
+            "or .[0].status != \"completed\" then \"unsure\" else .[0] | ",
+            " end'",
+        )),
+    ),
+    ("requeue-unacquired.sh", None),
+    ("queue-proved.sh", None),
+];
+
+/// What stands between the one `before` in `text` and the next `after`.
+fn between<'a>(text: &'a str, before: &str, after: &str) -> Result<&'a str, String> {
+    let mut parts = text.split(before).skip(1);
+    match (parts.next(), parts.next()) {
+        (Some(rest), None) => rest
+            .split_once(after)
+            .map(|(copy, _)| copy)
+            .ok_or(format!("no `{after}` after `{before}`")),
+        _ => Err(format!("not one `{before}`")),
+    }
+}
+
+/// Each script asks GitHub by itself, so each holds its own copy of the names GitHub gives the two macOS tests
+/// and of the rule for a first one that got no runner. A copy that differs has two scripts disagree about one
+/// run. `scripts` is every script that is no test, by its file name.
+fn the_mac_copies_agree(scripts: &BTreeMap<String, String>) -> Result<(), String> {
+    let mut names: BTreeMap<(&str, String), &str> = BTreeMap::new();
+    let mut rules: BTreeMap<String, &str> = BTreeMap::new();
+    for (file, script) in scripts {
+        // A copy may break its lines where it likes.
+        let code: Vec<&str> = script
+            .lines()
+            .filter(|line| !line.trim_start().starts_with('#'))
+            .flat_map(str::split_whitespace)
+            .collect();
+        let code = code.join(" ");
+        let known = MAC_NAME_COPIES.iter().find(|(name, _)| name == file);
+        let mut held = false;
+        for job in MAC_TESTS {
+            // A filter's list, IN("mac-first (macos-15)", "mac-first"), or queue-proved.sh's, a|b.
+            let lists = code
+                .split("IN(\"")
+                .skip(1)
+                .filter_map(|rest| rest.split_once("\")"))
+                .map(|(list, _)| list.replace("\", \"", "|"));
+            let lines = code
+                .split('\'')
+                .filter(|quoted| quoted.contains('|') && quoted.starts_with("mac-"))
+                .map(str::to_owned);
+            for list in lists.chain(lines) {
+                let of_job: Vec<&str> = list.split('|').filter(|n| n.starts_with(job)).collect();
+                if !of_job.is_empty() {
+                    held = true;
+                    names.insert((job, of_job.join("|")), file);
+                }
+            }
+        }
+        match known {
+            None if held || code.contains("mac_first") => {
+                return Err(format!("{file} holds a copy and is not in the list"));
+            }
+            Some(_) if !held => return Err(format!("{file} holds no copy of the names")),
+            Some((_, Some((before, after)))) => {
+                let rule = between(&code, before, after).map_err(|e| format!("{file}: {e}"))?;
+                rules.insert(rule.to_owned(), file);
+            }
+            _ => {}
+        }
+    }
+    if let Some((gone, _)) = MAC_NAME_COPIES
+        .iter()
+        .find(|(name, _)| !scripts.contains_key(*name))
+    {
+        return Err(format!("no {gone}"));
+    }
+    if names.len() != MAC_TESTS.len() {
+        return Err(format!("the copies of the names differ: {names:?}"));
+    }
+    if rules.len() != 1 {
+        return Err(format!("the copies of the rule differ: {rules:?}"));
+    }
+    Ok(())
+}
+
+#[test]
+fn the_copies_of_the_mac_names_and_of_the_lost_first_try_agree() {
+    let scripts: BTreeMap<String, String> = fs::read_dir(root().join("scripts"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter_map(|path| {
+            let name = path.file_name()?.to_str()?.to_owned();
+            (name.ends_with(".sh") && !name.ends_with(".test.sh"))
+                .then(|| (name, fs::read_to_string(&path).unwrap()))
+        })
+        .collect();
+    assert_eq!(the_mac_copies_agree(&scripts), Ok(()));
+    let differs = |file: &str, from: &str, to: &str| {
+        let mut changed = scripts.clone();
+        changed.insert(file.into(), planted(&scripts[file], from, to));
+        assert!(
+            the_mac_copies_agree(&changed).is_err(),
+            "{file}: {from} to {to}"
+        );
+    };
+    for (file, rule) in MAC_NAME_COPIES {
+        for job in MAC_TESTS {
+            // mac-second-try.sh asks about the first alone.
+            if scripts[file].contains(&format!("{job} (macos-15)")) {
+                differs(
+                    file,
+                    &format!("{job} (macos-15)"),
+                    &format!("{job} (macos-26)"),
+                );
+            }
+        }
+        if rule.is_some() {
+            for (from, to) in [
+                (
+                    ".conclusion == \"failure\")",
+                    ".conclusion == \"timed_out\")",
+                ),
+                (" and (.steps // []) == []", ""),
+                ("(.runner_name // \"\") == \"\" and (.steps", "(.steps"),
+            ] {
+                differs(file, from, to);
+            }
+        }
+    }
+    let mut one_more = scripts.clone();
+    one_more.insert("new.sh".into(), scripts["requeue-unacquired.sh"].clone());
+    assert!(the_mac_copies_agree(&one_more).is_err());
 }
 
 /// A release is built from nothing: no cache a branch or an earlier run wrote reaches what ships.

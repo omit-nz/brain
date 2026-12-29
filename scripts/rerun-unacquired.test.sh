@@ -178,11 +178,10 @@ ask() {
   status=0
   PATH="$work:$PATH" GITHUB_REPOSITORY=o/r sh "$here/rerun-unacquired.sh" >/dev/null 2>&1 || status=$?
   got=''
-  [ ! -f "$work/reran" ] || got=$(sed -e 's/^run rerun \([0-9]*\) --failed -R o\/r$/\1/' \
-    -e 's/^run rerun --job \([0-9]*\) -R o\/r$/job-\1/' "$work/reran" | tr '\n' ' ')
+  [ ! -f "$work/reran" ] || got=$(sed 's/^run rerun \([0-9]*\) --failed -R o\/r$/\1/' "$work/reran" | tr '\n' ' ')
   got=${got% }
 }
-# reruns <name> <run id, job-<job id> for one job alone, or none> [exit]
+# reruns <name> <run id, or none> [exit]
 reruns() {
   ask
   [ "${got:-none} $status" = "$2 ${3:-0}" ] || { echo "FAIL: $1: expected $2 and exit ${3:-0}, got ${got:-none} and $status"; failed=1; }
@@ -273,7 +272,7 @@ reruns "both macOS tests lost their runners" 77
 jobs 77 20 21
 reruns "a first macOS test that lost its runner, made good by the second" none
 jobs 77 20 21 1
-reruns "a macOS loss made good beside another lost job, which is rerun alone" job-1
+reruns "a macOS loss made good beside another lost job" none
 jobs 77 20 23 24 11
 reruns "a second macOS test that failed" none
 jobs 77 27 28 24 11
@@ -282,8 +281,10 @@ jobs 77 20 28 24 11
 reruns "a lost macOS test whose second try never came" 77
 jobs 77 24
 reruns "the check over the macOS tests alone" none
+jobs 77 26
+reruns "a check over the macOS tests that never got a runner itself" 77
 jobs 77 21 26
-reruns "a check over the macOS tests that never got a runner itself is rerun alone" job-26
+reruns "that check when the second macOS test passed" none
 jobs 77 1 25
 reruns "an older branch's macOS tests that failed beside a lost job" none
 history 77 1:20 1:22 1:24 2:20 2:22 2:24 3:20 3:22 3:24
@@ -297,107 +298,39 @@ reruns "a macOS loss is not made good by a second try that passed in the next at
 rm "$work/all.77"
 listed "$(ci_run 77)"
 
-# Run 52494727168, attempt 1, with GitHub's ids and times: mac-first and meet got no runner, all else was green.
-# entry <id> <attempt> <name> <conclusion> <runner> <label> [completed]
+# Run 52494727168, attempt 1, with GitHub's ids: mac-first and meet got no runner, all else was green.
+# entry <id> <name> <conclusion> <runner> <label>
 entry() {
-  jq -nc --argjson id "$1" --argjson a "$2" --arg n "$3" --arg c "$4" --arg r "$5" --arg l "$6" --arg e "${7:-10:20}" \
-    '{id: $id, run_attempt: $a, name: $n, status: "completed", conclusion: $c, runner_name: $r, labels: [$l],
-      completed_at: "2026-12-29T\($e):00Z", steps: (if $r == "" then [] else [{name: "Set up job"}] end)}'
+  jq -nc --argjson id "$1" --arg n "$2" --arg c "$3" --arg r "$4" --arg l "$5" \
+    '{id: $id, run_attempt: 1, name: $n, status: "completed", conclusion: $c, runner_name: $r, labels: [$l],
+      steps: (if $r == "" then [] else [{name: "Set up job"}] end)}'
 }
-# green <attempt> <id's first digits> <name>...: the Linux and Windows jobs of the run that passed.
+# green <id before the first> <name>...: Linux and Windows jobs of the run that passed.
 green() {
-  of=$1 digits=$2 n=100
-  shift 2
+  n=$1
+  shift
   for name in "$@"; do
     n=$((n + 1))
-    entry "$digits$n" "$of" "$name" success "r$n" ubuntu-24.04
+    entry "$n" "$name" success "r$n" ubuntu-24.04
   done
 }
-# made_good <attempt> <id's first digits>: what the run's green jobs are in that attempt.
-made_good() {
-  green "$1" "$2" changes linux-build semver "lint (ubuntu-24.04)" install-windows wasm gitleaks repo \
+made_good=$({
+  entry 162401443272 "$first" cancelled '' macos-15
+  entry 162401526844 "$(ci_name meet)" cancelled '' macos-26
+  entry 162409727599 "$second" success r macos-15
+  green 100 changes linux-build semver "lint (ubuntu-24.04)" install-windows wasm gitleaks repo scripts \
     "linux-shard (1)" "linux-shard (2)" "linux-shard (3)" "test (ubuntu-24.04)" mac-missed "test (macos-15)"
-  entry "${2}200" "$1" "$second" success r macos-15 10:19
-}
-as_jobs() { jq -s '{jobs: .}'; }
-meet=$(ci_name meet)
-one=$({
-  made_good 1 1
-  entry 162401443272 1 "$first" cancelled '' macos-15 09:51
-  entry 162401526844 1 "$meet" cancelled '' macos-26 09:52
 })
-windows_and_scripts=$(green 1 2 "test (windows-2025)" scripts pkg)
-for id in 162401443272 162401526844 301 302 306 307 401 404 501; do printf '[{"message":"%s"}]' "$lost" >"$work/said.$id"; done
-printf '%s\n' "$one" "$windows_and_scripts" | as_jobs >"$work/jobs.77"
-reruns "a macOS loss made good beside a lost meet, which no required check needs" none
-
-# The same run with a required job lost too. pkg reported it.
-windows_lost=$({
-  printf '%s\n' "$one"
-  entry 301 1 "test (windows-2025)" cancelled '' windows-2025 09:53
-  entry 303 1 pkg failure r ubuntu-24.04 10:20
-})
-printf '%s\n' "$windows_lost" "$(green 1 2 scripts)" | as_jobs >"$work/jobs.77"
-reruns "a required job lost beside a macOS loss made good is rerun alone" job-301
-# Two required jobs lost: one an ask.
-two_lost=$(printf '%s\n' "$windows_lost" "$(entry 302 1 scripts cancelled '' ubuntu-24.04 09:54)")
-printf '%s\n' "$two_lost" | as_jobs >"$work/jobs.77"
-reruns "two required jobs lost beside a macOS loss made good are rerun one at a time" job-301
-# What waits for another job is rerun after it, wherever GitHub lists it.
-printf '%s\n' "$(entry 304 1 pkg cancelled '' ubuntu-24.04)" "$two_lost" | jq -c 'select(.id != 303)' | as_jobs >"$work/jobs.77"
-echo "[{\"message\":\"$lost\"}]" >"$work/said.304"
-reruns "a lost pkg waits for the lost job before it" job-301
-printf '%s\n' "$(entry 306 1 "test (ubuntu-24.04)" cancelled '' ubuntu-24.04)" "$one" "$(entry 307 1 "linux-shard (1)" cancelled '' ubuntu-24.04)" |
-  jq -c 'select((.name | IN("test (ubuntu-24.04)", "linux-shard (1)") | not) or .id == 306 or .id == 307)' | as_jobs >"$work/jobs.77"
-reruns "a lost waiting check waits for the lost shard before it" job-307
-printf '%s\n' "$one" "$(green 1 2 "test (windows-2025)" scripts)" "$(entry 304 1 pkg cancelled '' ubuntu-24.04)" | as_jobs >"$work/jobs.77"
-reruns "a pkg that alone never got a runner is rerun alone" job-304
-printf '%s\n' "$windows_lost" "$(entry 305 1 scripts failure r ubuntu-24.04)" | as_jobs >"$work/jobs.77"
-reruns "a real failure beside a macOS loss made good" none
-
-# The next attempt lists what was not rerun under new ids, with its end as it was and nothing said of it, as
-# attempt 3 of run 52212048890 did.
-copies() {
-  made_good "$1" "$1"
-  entry "${1}901" "$1" "$first" cancelled '' macos-15 09:51
-  entry "${1}902" "$1" "$meet" cancelled '' macos-26 09:52
-}
-for id in 2901 2902 3901 3902 402 502; do echo '[]' >"$work/said.$id"; done
-listed "$(ci_run 77 completed cancelled 2)"
-printf '%s\n' "$two_lost" "$(copies 2)" "$(green 2 4 "test (windows-2025)")" >"$work/both"
+for id in 162401443272 162401526844 301; do printf '[{"message":"%s"}]' "$lost" >"$work/said.$id"; done
+{ printf '%s\n' "$made_good"; green 200 "test (windows-2025)" pkg; } | jq -s '{jobs: .}' >"$work/jobs.77"
+reruns "a macOS loss made good beside a lost meet" none
+# The same run with a required job lost too, which pkg reported.
 {
-  cat "$work/both"
-  entry 402 2 scripts cancelled '' ubuntu-24.04 09:54
-  entry 403 2 pkg success r ubuntu-24.04 11:00
-} | as_jobs >"$work/all.77"
-jq '.jobs |= map(select(.run_attempt == 2))' "$work/all.77" >"$work/jobs.77"
-reruns "the lost job that was left is rerun in the next ask" job-402
-echo filter=all >"$work/broken"
-reruns "a job that is a copy whose first listing cannot be read" none 1
-rm "$work/broken"
-{
-  cat "$work/both"
-  entry 402 2 scripts success r ubuntu-24.04
-} | as_jobs >"$work/all.77"
-jq '.jobs |= map(select(.run_attempt == 2))' "$work/all.77" >"$work/jobs.77"
-reruns "nothing is rerun once only meet is left" none
-{
-  printf '%s\n' "$windows_lost" "$(copies 2)"
-  entry 401 2 "test (windows-2025)" cancelled '' windows-2025 11:00
-} | as_jobs >"$work/all.77"
-jq '.jobs |= map(select(.run_attempt == 2))' "$work/all.77" >"$work/jobs.77"
-reruns "a job lost again when rerun alone is rerun once more" job-401
-# At the third attempt the cap holds, counting an attempt whose losses are copies.
-{
-  printf '%s\n' "$two_lost" "$(copies 2)" "$(copies 3)" "$(green 2 4 "test (windows-2025)")" "$(green 3 5 "test (windows-2025)")"
-  entry 402 2 scripts cancelled '' ubuntu-24.04 09:54
-  entry 501 3 scripts cancelled '' ubuntu-24.04 11:30
-} | as_jobs >"$work/all.77"
-jq '.jobs |= map(select(.run_attempt == 3))' "$work/all.77" >"$work/jobs.77"
-listed "$(ci_run 77 completed cancelled 3)"
-reruns "two reruns of one job alone are the most a run gets" none
-rm "$work/all.77" "$work/both"
-listed "$(ci_run 77)"
+  printf '%s\n' "$made_good"
+  entry 301 "test (windows-2025)" cancelled '' windows-2025
+  entry 302 pkg failure r ubuntu-24.04
+} | jq -s '{jobs: .}' >"$work/jobs.77"
+reruns "a macOS loss made good beside a lost required job" none
 
 jobs 77 1
 echo o:b >"$work/closed"

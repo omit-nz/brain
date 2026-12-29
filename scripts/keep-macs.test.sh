@@ -70,7 +70,7 @@ case $path in
     { has state=open && has head=fork:b; } || exit 1
     reply=$here/pulls.json ;;
   */attempts/*/jobs*) id=${path%/attempts/*}; attempt=${path%/jobs*}; echo "${id##*/}-${attempt##*/}" >>"$here/asked_jobs"
-    reply=$here/jobs.${id##*/} ;;
+    reply=$here/jobs.${id##*/}-${attempt##*/} ;;
   */actions/runs/*)
     echo "${path##*/}" >>"$here/looked"
     [ ! -f "$here/gone.${path##*/}" ] || { echo '{"message":"Not Found"}'; echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
@@ -107,9 +107,9 @@ reset() {
 queue() { echo "{\"data\":{\"repository\":{\"mergeQueue\":{\"entries\":{\"totalCount\":$1}}}}}" >"$work/queue.json"; }
 # job <label> <status> [conclusion]
 job() { echo "{\"status\":\"$2\",\"conclusion\":\"${3:-}\",\"labels\":[\"$1\"]}"; }
-# jobs <run> <job>...
+# jobs <run>[-<attempt>] <job>...: the jobs of that attempt, the first unless it is named.
 jobs() {
-  id=$1
+  case $1 in *-*) id=$1 ;; *) id=$1-1 ;; esac
   shift
   list=''
   for j in "$@"; do list="$list${list:+,}$j"; done
@@ -138,7 +138,7 @@ noted() {
 }
 # run <id> <status> <conclusion> [event] [path], at its first attempt, with no job unless jobs named some.
 run() {
-  [ -f "$work/jobs.$1" ] || jobs "$1"
+  [ -f "$work/jobs.$1-1" ] || jobs "$1"
   echo "{\"id\":$1,\"status\":\"$2\",\"conclusion\":\"$3\",\"event\":\"${4:-pull_request}\",\"path\":\"${5:-.github/workflows/ci.yml}\",\"head_sha\":\"s1\",\"run_attempt\":1,\"run_started_at\":\"2026-01-01T00:00:00Z\",\"head_branch\":\"b\",\"head_repository\":{\"full_name\":\"fork/r\"}}" >"$work/run.$1"
 }
 # listed <id> [branch] [repository]: one entry of a commit's runs.
@@ -253,7 +253,7 @@ check "a run whose first macOS test gets no second try waits for no Mac" 0 "4" "
 reset
 queue 1
 runs in_progress 1
-jobs 1 "$(mac "$first" completed cancelled '')" "$(mac "$second" completed success r)" "$(job macos-26 queued)"
+jobs 1 "$(mac "$first" completed cancelled '')" "$(mac "$second" completed success r)" "$(job macos-26 queued)" "$(job windows-2025 in_progress)"
 check "a run whose second macOS test passed is not cancelled for a meet that waits" 0 "" "" "" ""
 reset
 queue 0
@@ -269,11 +269,22 @@ jobs 1 "$(mac "$first" completed cancelled '')" "$(mac "$second" completed cance
 run 1 completed cancelled
 newest 1
 check "a noted run whose second macOS test got no runner is rerun" 0 "" "1" "100" ""
+# The attempt that was noted, and a later one that a person asked for. Only the later says what there is to lose.
+reset
+queue 0
+noted keep-macs-1-1
+jobs 1 "$(mac "$first" completed cancelled '')"
+jobs 1-2 "$(mac "$first" completed cancelled '')" "$(mac "$second" completed success r)" "$(job macos-26 completed cancelled)"
+run 1 completed cancelled
+sed -i.bak 's/"run_attempt":1/"run_attempt":2/' "$work/run.1"
+newest 1
+check "a noted run whose second macOS test passed in a later attempt is not rerun" 0 "" "" "100" ""
+[ "$(said asked_jobs)" = 1-2 ] || { echo "FAIL the jobs read are those of the latest attempt: $(said asked_jobs)"; failed=1; }
 reset
 queue 0
 noted keep-macs-1-1
 run 1 completed cancelled
-rm "$work/jobs.1"
+rm "$work/jobs.1-1"
 newest 1
 check "a noted run whose jobs cannot be read keeps its note and fails" 1 "" "" "" ""
 
@@ -357,6 +368,7 @@ noted keep-macs-1-1
 run 1 completed cancelled
 newest 1
 sed -i.bak 's/"run_attempt":1/"run_attempt":2/' "$work/run.1"
+jobs 1-2
 check "a later attempt that ended cancelled is rerun like any other" 0 "" "1" "100" ""
 
 reset
@@ -544,7 +556,7 @@ check "a refused cancel is tried again and noted once" 0 "3 1" "" "" "[1,3]"
 reset
 queue 1
 echo '{"workflow_runs":[{"id":1,"run_attempt":2}]}' >"$work/queued.json"
-jobs 1 "$(job macos-15 queued)"
+jobs 1-2 "$(job macos-15 queued)"
 check "a note names the attempt it cancelled" 0 "1" "" "" '["1-2"]'
 
 reset
@@ -589,7 +601,7 @@ reset
 queue 1
 echo '{"workflow_runs":[{"id":1,"run_attempt":1}]}' >"$work/queued.json"
 echo '{"workflow_runs":[{"id":1,"run_attempt":2}]}' >"$work/in_progress.json"
-jobs 1 "$(job macos-15 queued)"
+jobs 1-2 "$(job macos-15 queued)"
 check "a run rerun between the two lists is noted at its later attempt" 0 "1" "" "" '["1-2"]'
 [ "$(said asked_jobs)" = 1-2 ] || { echo "FAIL the jobs read are those of the attempt noted: $(said asked_jobs)"; failed=1; }
 

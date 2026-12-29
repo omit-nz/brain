@@ -6,7 +6,8 @@ Branch `ci/queue-mac-second-try`, cut from `main` at 79bdb17574. Pull request 50
 
 - When GitHub never gives the macOS test a runner, the same run tries it once more, before `pkg` decides. The merge queue no longer drops the pull request at the first miss.
 - A job that had a runner is never tried again in the run, however it ended.
-- **The second try has not been seen working on GitHub.** See the first ready run below and Not proven.
+- The second try has worked on GitHub, on a pull request: see The run where it worked. It has not been seen in the merge queue.
+- The price: once the second try passed, no script reruns anything else that attempt lost. A Linux or Windows job that got no runner in it is rerun by hand.
 
 ## What the first ready run showed
 
@@ -20,6 +21,23 @@ Branch `ci/queue-mac-second-try`, cut from `main` at 79bdb17574. Pull request 50
 `mac-missed` and the gate listed only `failure` and `cancelled`, so `mac-missed` was skipped and the gate was red. It failed closed. The stand-ins had used the API's word for both.
 
 Now `mac-missed` asks whenever `mac-first` ended as anything but `success` or `skipped`, and the gate takes `abandoned` beside the other two, only with a runner missed and a green second try. The scripts that read the API's job list were right already.
+
+## The run where it worked
+
+[Run 52494727168](https://github.com/omit-nz/brain/actions/runs/52494727168), attempt 1, at a22c775885:
+
+| Job | How it ended |
+|---|---|
+| `mac-first (macos-15)` | never got a runner, given up after 15 minutes |
+| `mac-missed` | started 2 seconds later, said there was no runner |
+| `mac-second (macos-15)` | got a Mac at once, passed in 15 minutes |
+| `test (macos-15)`, `pkg` | green |
+| `meet` | never got a runner. No required check needs it |
+| every other job | green |
+
+The gate's log reads `FIRST: abandoned`, `MISSED: true`, `SECOND: success`. So a later job does see the lost first try as `abandoned`, and a job given up this way does not make `cancelled()` true.
+
+The run as a whole ended as failed, and `rerun-unacquired.sh` asked for `--failed` because of `meet`. Attempt 2 took `mac-first` again and the green `test (macos-15)` was lost: a newer push cancelled the attempt while `mac-first` waited, and the gate and `pkg` ended red. See The mend after that run.
 
 ## How it works
 
@@ -57,7 +75,7 @@ Each is a case in `scripts/mac-second-try.test.sh`, which asks the real script a
 
 ## Required checks
 
-Each of the nine still reports under its name on a ready pull request and on `merge_group`. This is read from `ci.yml` and held by `ci-queue.test.sh`, not seen on GitHub.
+Each of the nine still reports under its name on a ready pull request and on `merge_group`. This is read from `ci.yml` and held by `ci-queue.test.sh`. On a ready pull request all nine were seen in run 52494727168. On `merge_group` they have not been seen.
 
 - `test (macos-15)`: now the job `mac`. Its name changes only on a draft, and a `merge_group` event has no draft.
 - `test (windows-2025)`: still the `test` matrix.
@@ -86,19 +104,19 @@ Lines added and removed.
 |---|---|---|
 | `.github/workflows/ci.yml` | +82 -13 | the four jobs, the gate, `pkg`, one cache name for the three jobs that share the steps, and the new test in the `scripts` job |
 | `scripts/mac-second-try.sh` | +48 -0 | decides whether there is a second try, and what the gate says |
-| `scripts/mac-second-try.test.sh` | +161 -0 | its test, with every case above; one case more than the source branch: a job stopped on its runner before a step was listed |
+| `scripts/mac-second-try.test.sh` | +166 -0 | its test, with every case above; one case more than the source branch: a job stopped on its runner before a step was listed |
 | `scripts/ci-names.sh` | +22 -0 | gives the script tests the job names from `ci.yml`, so none is written by hand |
 | `scripts/ci-queue.test.sh` | +115 -29 | holds the new layout, with planted faults |
-| `scripts/rerun-unacquired.sh` | +25 -7 | leaves the gate out as a report, takes a loss made good for no loss, and waits for a run between its two tries |
-| `scripts/rerun-unacquired.test.sh` | +67 -0 | its cases |
+| `scripts/rerun-unacquired.sh` | +29 -8 | leaves the gate out as a report, leaves an attempt alone once its second try passed, and waits for a run between its two tries |
+| `scripts/rerun-unacquired.test.sh` | +103 -0 | its cases |
 | `scripts/requeue-unacquired.sh` | +13 -4 | the same two, for a dropped pull request |
 | `scripts/requeue-unacquired.test.sh` | +38 -1 | its cases |
-| `scripts/keep-macs.sh` | +14 -3 | a run between its two tries still waits for a Mac |
-| `scripts/keep-macs.test.sh` | +29 -0 | its cases |
+| `scripts/keep-macs.sh` | +25 -5 | a run between its two tries still waits for a Mac, and one whose second try passed is neither cancelled nor rerun |
+| `scripts/keep-macs.test.sh` | +77 -6 | its cases |
 | `scripts/queue-proved.sh` | +7 -2 | asks about both tries, not the gate, so a push to main still skips what the queue passed |
 | `scripts/queue-proved.test.sh` | +36 -4 | its cases |
-| `crates/brain-repo-rules/tests/rules.rs` | +51 -21 | three rules that refuse the new layout otherwise: the compile cache, the saved models, and the checks that only wait |
-| all, without this report | +708 -84 | the source branch is +3241 -171 |
+| `crates/brain-repo-rules/tests/rules.rs` | +204 -21 | three rules that refuse the new layout otherwise: the compile cache, the saved models, and the checks that only wait. One new: the copies of the Mac names and of the lost first try agree |
+| all, without this report | +965 -93 | the source branch is +3241 -171 |
 
 `ARCHITECTURE.md` is not changed: no rule asks for it.
 
@@ -132,96 +150,83 @@ At ba01b77916:
 - The six Python tests of the `scripts` job: passed.
 - The filters of the changed scripts, with the real `gh` on a past run where the Mac was lost: they are accepted, and still name that job as the one lost.
 
-Not run: `ci.yml` on GitHub, clippy with `team-sync`, `slips-replay.test.py`, the PowerShell tests, the tests of the other crates, and anything on macOS or Windows.
+Not run at that head: clippy with `team-sync`, `slips-replay.test.py`, the PowerShell tests, the tests of the other crates, and anything on macOS or Windows.
 
-**Hosted runners:** at ba01b77916 the pull request ran as a draft, all green, and once ready, which is the run above.
+**Hosted runners:** at ba01b77916 the pull request ran as a draft, all green, and once ready, which is the first ready run above. At a22c775885 it ran the same two ways: the draft green, and the ready one is the run where it worked.
 
 ## Not proven
 
-- That GitHub names a started second try `mac-second (macos-15)`. The first is reported as `mac-first (macos-15)`, as expected.
-- That a job given up for want of a runner does not make `cancelled()` true for the run. The first ready run cannot tell, since the result word alone skipped `mac-missed`. If it did, there would be no second try and the check would be red, as today. In [run 52018526932](https://github.com/omit-nz/brain/actions/runs/52018526932) the Windows job went on after the Mac was given up.
-- A second try itself. Only a run where GitHub gives no runner shows it. A green run that meets a Mac proves nothing about this path.
-- That the queue keeps the entry while the second try runs. The required check has not reported by then, so it should.
+- That the queue keeps the entry while the second try runs. The required check has not reported by then, so it should. The run where it worked was a pull request's.
 
 ## Limits
 
-- A run whose second try passed can still end as failed or cancelled as a whole, because `mac-first` did. The required checks are green and no script reruns it.
-- `gh run rerun --failed` by hand on such a run still takes `mac-first` again, and asks for a Mac. The scripts no longer do that: see The mend after run 52494727168.
+- A run whose second try passed still ends as failed or cancelled as a whole, because `mac-first` did. The required checks are green and no script reruns it.
+- A Linux or Windows job that got no runner in such an attempt is rerun by hand. `gh run rerun --failed` takes `mac-first` again, throws the green check away and asks for a Mac. `gh run rerun --job <id>` asks for that job and what needs it. That has not been tried on such a run.
 - Past 100 jobs over all its attempts, a run's two tries can be on two pages of GitHub's list. `rerun-unacquired.sh` may then count a loss the second try made good, and rerun once less.
 
-## The mend after run 52494727168
+## The mend after that run
 
-In [run 52494727168](https://github.com/omit-nz/brain/actions/runs/52494727168), attempt 1, `mac-first` and `meet` never got a runner. `mac-second`, `test (macos-15)`, `pkg` and every other job passed. `rerun-unacquired.sh` still found `meet` lost and asked for `gh run rerun --failed`, which took `mac-first` again. GitHub ran attempt 2 that way.
+### What the scripts do now
 
-**Now, once `mac-second` passed in an attempt, `rerun-unacquired.sh` never uses `--failed` on it:**
+Once `mac-second` passed in an attempt:
 
-| Also lost in that attempt | What it does |
-|---|---|
-| `meet`, `changes` or `install-windows`: no required check needs them | nothing |
-| a job a required check needs | `gh run rerun --job <id>` on that job alone. GitHub reruns it and what needs it |
-| several of those | one an ask, `pkg` and the two waiting checks last, since they are rerun with what they wait for |
-| any job that had a runner and failed | nothing, as before |
+- `rerun-unacquired.sh` leaves the run alone, whatever else that attempt lost. How it counts its two reruns has not changed.
+- `keep-macs.sh` does not rerun a run it noted earlier, and drops the note. It asks this of the run's latest attempt, not of the one that was noted.
+- `keep-macs.sh` does not cancel the run for the queue, though `meet` may still wait for a Mac.
 
-### The next attempt
+`requeue-unacquired.sh` reruns nothing and `queue-proved.sh` only reads, so neither can take `mac-first` again.
 
-[Run 52212048890](https://github.com/omit-nz/brain/actions/runs/52212048890), attempt 3, was a rerun of one job, `pkg`. Every other job is listed again as part of attempt 3:
+### Whether keep-macs.sh still has to look before it cancels
 
-- each has a new id, and the same end, runner and `completed_at` as before
-- **its annotations are gone**, so nothing says any more that it lost its runner
+It does, so the line stays. With `mac-second` green and only `meet` waiting for a Mac, a required job can still be queued or running: `test (windows-2025)` and the Linux jobs wait for no Mac job, and no Mac job waits for them. `test (macos-15)` and `pkg` come after `mac-second` by their `needs`. A cancel stops a Windows or Linux test that has not ended, `pkg` goes red with it, and nothing would bring them back, since the run is then left alone.
 
-So a second lost job would have been taken for one cancelled for no reason, and never rerun. Its attempt would not have counted toward the cap either. For a job of a later attempt that says nothing, the script now finds the first listing with the same name and `completed_at`, and asks that one. Read with the real `gh`, this finds the attempt 2 original of both lost Mac jobs in that attempt 3.
+The old comment said that the cancel throws the pass away. That was wrong: a cancel keeps what has ended. A later `--failed` is what throws it away. The comment now says so. The price of the line: `meet` keeps its place in line for a Mac while the queue has an entry.
 
-The cap holds: at most two reruns for each run, whether of one job or of all failed ones. So when three required jobs are lost beside a macOS loss made good, the third is not rerun.
+### The copies
 
-### Red on the script as it was
+Each script asks GitHub by itself, so each holds its own copy of the two Mac jobs' names and, in three of them, of the rule that `mac-first` never got a runner. `the_copies_of_the_mac_names_and_of_the_lost_first_try_agree` in `rules.rs` reads them out and fails when two differ, or when a script it does not know holds one.
 
-The new tests with `rerun-unacquired.sh` from a22c775885:
+| Script | Names | Rule |
+|---|---|---|
+| `rerun-unacquired.sh`, `keep-macs.sh` | both | yes |
+| `mac-second-try.sh` | `mac-first` | yes |
+| `requeue-unacquired.sh` | both | no |
+| `queue-proved.sh` | both | no: it asks of any job whether it had a runner, in stricter words |
+
+### Seen red
+
+`rerun-unacquired.sh` without the new line:
 
 ```
-FAIL: a macOS loss made good beside a lost meet, which no required check needs: expected none and exit 0, got 77 and 0
-FAIL: a required job lost beside a macOS loss made good is rerun alone: expected job-301 and exit 0, got 77 and 0
-FAIL: the lost job that was left is rerun in the next ask: expected job-402 and exit 0, got none and 0
+FAIL: a macOS loss made good beside another lost job: expected none and exit 0, got 77 and 0
+FAIL: that check when the second macOS test passed: expected none and exit 0, got 77 and 0
+FAIL: a macOS loss made good beside a lost meet: expected none and exit 0, got 77 and 0
+FAIL: a macOS loss made good beside a lost required job: expected none and exit 0, got 77 and 0
 ```
 
-The first is this run's jobs. `77` is a rerun with `--failed`, `job-301` a rerun of that job alone. Eight more cases are red there too.
+The third has the jobs of run 52494727168. The first two are older cases that expected a rerun.
 
-Two older cases expected `--failed` in a run whose second try had passed, which is the fault itself. They now expect the one lost job to be rerun alone. No other older case changed.
+`keep-macs.sh` reading the noted attempt, then without its look before the cancel:
 
-Each part was also broken by itself in a copy, and a test went red each time: `meet` taken for a needed job, the order, the look back at the first listing, the cap, and `--job` put back to `--failed`.
+```
+FAIL a noted run whose second macOS test passed in a later attempt is not rerun: want 0|||100| got 0||1|100|
+FAIL a run whose second macOS test passed is not cancelled for a meet that waits: want 0|||| got 0|1|||[1]
+```
 
-### The other scripts
-
-| Script | Same path? |
-|---|---|
-| `keep-macs.sh` | **Yes, in two places. Mended.** |
-| `requeue-unacquired.sh` | No. It reruns nothing. It puts a pull request back in the queue, which makes a new run, and only after the queue dropped it for a failed check. A lost `meet` alone does not make the queue drop it. |
-| `queue-proved.sh` | No. It only reads. It leaves out an attempt with no runner and counts the second try, and a job listed again in a later attempt changes neither. |
-
-In `keep-macs.sh`:
-
-- A run whose second try had passed, with `meet` still waiting for a Mac, was cancelled for the queue and later rerun with `--failed`. It is no longer cancelled. The price: `meet` keeps its place in line for a Mac while the queue has an entry.
-- A run noted earlier can end as `cancelled` with nobody cancelling it, because its `mac-first` got no runner. It was then rerun with `--failed`, though the second try had passed. Now it is left alone and its note is dropped. What else it lost is up to `rerun-unacquired.sh`.
-
-Both have a case in `scripts/keep-macs.test.sh`, red on the script as it was.
+The copies, with `(.steps // []) == []` taken out of `keep-macs.sh`, then with its second name changed to `macos-26`: `the copies of the rule differ` and `the copies of the names differ`, each with the file that differs.
 
 ### Checked
 
 On Linux, in a cloud container:
 
 - `rerun-unacquired`, `keep-macs`, `requeue-unacquired`, `queue-proved`, `mac-second-try` and `ci-queue` tests: passed.
-- `cargo test -p brain-repo-rules`: 160 passed, 1 ignored outside a release.
-- `shellcheck` 0.12.0: clean on the four changed files. It warns once each in `release-key.sh` and `sign-macos.sh`, which this does not touch.
-- The changed filter, with the real `gh`, on attempt 1 of the run above: it names `meet` alone, as never rerun.
+- `cargo test -p brain-repo-rules`: 161 passed, 1 ignored outside a release. `cargo clippy` on that crate: clean.
+- `shellcheck` 0.12.0: clean on the changed files. It warns once each in `release-key.sh` and `sign-macos.sh`, which this does not touch.
+- The changed filter of `rerun-unacquired.sh`, with the real `gh`, on attempt 1 of the run above: it names no lost job, where the old one named `meet`. On run 52486142768 it still names the lost `mac-first`.
 
-Not run: the other `scripts/*.test.sh`, the other crates' tests, and anything on macOS or Windows.
+Not run: the other `scripts/*.test.sh`, the other crates' tests, clippy on the whole workspace, and anything on macOS or Windows.
 
-Not seen on GitHub:
-
-- A `gh run rerun --job` asked by the script.
-- One on a job that is itself a copy from an earlier attempt. If GitHub refuses it, the ask goes red after five tries and the run is left as it was.
-- That `pkg` reads the kept result of `test (macos-15)` when only `test (windows-2025)` is rerun.
-
-The workflow runs `main`'s copy of both scripts, so none of this acts until it lands.
+The workflows run `main`'s copy of both scripts, so none of this acts until it lands.
 
 ## Vision
 

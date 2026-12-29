@@ -5,8 +5,8 @@
 # nothing, leaves its run alone, so a real failure is never rerun. Two reruns of a lost runner at most
 # (an attempt where any job ended another way is not counted), only of its branch's newest run, only
 # while its pull request is open, and only of a run made in the last day.
-# A run whose mac-second made a lost mac-first good is never rerun with --failed, which would take mac-first again
-# and throw a green check away: one lost job that a required check needs is rerun by itself, the next in a later ask.
+# An attempt whose mac-second passed is left alone, whatever else it lost: --failed would take mac-first again and
+# throw a green check away. The price: a Linux or Windows job that got no runner in it is rerun by hand.
 # Every finished ci or release run asks again. The token has 1,000 calls an hour, shared with
 # release.yml, so a held Mac ends the ask before anything else is read.
 set -eu
@@ -51,34 +51,17 @@ holder() {
   done
 }
 
-# Prints the job that job $2 of run $1 is a copy of, if it is one. A rerun of one job lists every other job again
-# under a new id, with the name and the end it had but without what it said.
-copied_from() {
-  copies=$(gh api --paginate "$repo/actions/runs/$1/jobs?filter=all&per_page=100" \
-    -q '.jobs[] | {id, name, run_attempt, completed_at}') || return 2
-  printf '%s\n' "$copies" | jq -rs --argjson id "$2" '(.[] | select(.id == $id)) as $copy
-    | [.[] | select(.name == $copy.name and .completed_at != null and .completed_at == $copy.completed_at
-      and .run_attempt < $copy.run_attempt)] | min_by(.run_attempt).id // empty'
-}
-
-# lost_job <run> <attempt> <job>. 0: no unsuccessful job had a runner and each says it got none. 1: not so.
-# 2: could not be read. A job that had a runner ran its steps, whatever it says.
+# 0: no unsuccessful job had a runner and each says it got none. 1: not so. 2: could not be read.
+# A job that had a runner ran its steps, whatever it says.
 lost_job() {
-  said=$(gh api "$repo/check-runs/$3/annotations" -q '.[].message') || return 2
-  if [ -z "$said" ] && [ "$2" -gt 1 ]; then
-    from_job=$(copied_from "$1" "$3") || return 2
-    [ -n "$from_job" ] || return 1
-    said=$(gh api "$repo/check-runs/$from_job/annotations" -q '.[].message') || return 2
-  fi
+  said=$(gh api "$repo/check-runs/$1/annotations" -q '.[].message') || return 2
   case $said in
     *"was not acquired by Runner"*) ;;
     *) return 1 ;;
   esac
 }
 
-# The jobs that did not end well, each as its attempt, its id, or "ran" if it had a runner, and how it may be
-# rerun: "failed" with every other one, or, in an attempt whose mac-second passed, by itself: 1 before 2 before 3, as
-# what waits for a job is rerun with it, and "never" for one that no required check needs. The Linux
+# The jobs that did not end well, each as its attempt and its id, or "ran" if it had a runner. The Linux
 # pkg is left out: it only reports how the test jobs ended, and is rerun with them. So are the checks that
 # wait for the Linux shards and for the macOS test, known by their names and their steps: on a branch from
 # before them those names are the tests. None is left out without a runner: then it is a job that was lost
@@ -89,30 +72,22 @@ unwell="$names"'[.jobs[] | select(mac_second and .conclusion == "success") | .ru
     and (.name != "test (ubuntu-24.04)" or (.runner_name // "") == "" or ([.steps[]?.name] | index("Every Linux shard passed") | not))
     and (.name != "test (macos-15)" or (.runner_name // "") == "" or ([.steps[]?.name] | index("The macOS test passed") | not))
     and ((mac_first | not) or (.runner_name // "") != "" or (.run_attempt | IN($made_good[]) | not)))
-  | "\(.run_attempt) \(if (.runner_name // "") == "" then .id else "ran" end) \(
-      if .run_attempt | IN($made_good[]) | not then "failed"
-      elif .name | IN("changes", "meet", "install-windows") then "never"
-      elif .name == "pkg" then 3
-      elif .labels == ["ubuntu-24.04"] and ((.name // "") | startswith("test (")) then 2
-      else 1 end)"'
+  | "\(.run_attempt) \(if (.runner_name // "") == "" then .id else "ran" end)"'
 
-# all_lost <run> <attempt> <job>...
 # 0: there are such jobs, and every one lost its runner. 1: not so. 2: could not be read.
 all_lost() {
-  of_run=$1 of_attempt=$2
-  shift 2
   [ $# -gt 0 ] || return 1
   for job in "$@"; do
     [ "$job" != ran ] || return 1
-    lost_job "$of_run" "$of_attempt" "$job" || return
+    lost_job "$job" || return
   done
 }
 
-# unacquired <run> <attempt>: leaves the jobs that did not end well in "jobs".
 unacquired() {
-  jobs=$(gh api "$repo/actions/runs/$1/jobs?per_page=100" -q "$unwell") || return 2
+  jobs=$(gh api "$repo/actions/runs/$1/jobs?per_page=100" \
+    -q "$names"'select(any(.jobs[]; mac_second and .conclusion == "success") | not) | '"$unwell") || return 2
   # shellcheck disable=SC2046  # one word a job
-  all_lost "$1" "$2" $(printf '%s\n' "$jobs" | awk '{ print $2 }')
+  all_lost $(printf '%s\n' "$jobs" | awk '{ print $2 }')
 }
 
 # 0: fewer than three attempts of the run could have been rerun here. A cancelled attempt that lost no
@@ -124,7 +99,7 @@ may_rerun() {
   for of in $(printf '%s\n' "$every" | awk '{ print $1 }' | sort -un); do
     status=0
     # shellcheck disable=SC2046
-    all_lost "$1" "$of" $(printf '%s\n' "$every" | awk -v of="$of" '$1 == of { print $2 }') || status=$?
+    all_lost $(printf '%s\n' "$every" | awk -v of="$of" '$1 == of { print $2 }') || status=$?
     [ "$status" != 2 ] || return 2
     [ "$status" != 0 ] || losses=$((losses + 1))
   done
@@ -147,15 +122,9 @@ failed=0
 while read -r run attempt event branch from _; do
   [ -n "$run" ] || continue
   lost=0
-  unacquired "$run" "$attempt" || lost=$?
+  unacquired "$run" || lost=$?
   [ "$lost" != 2 ] || { echo "run $run cannot be read"; failed=1; }
   [ "$lost" = 0 ] || continue
-  set -- "$run" --failed
-  if [ -n "$(printf '%s\n' "$jobs" | awk '$3 != "failed"')" ]; then
-    one=$(printf '%s\n' "$jobs" | awk '$3 != "never"' | sort -s -k3,3n | awk 'NR == 1 { print $2 }')
-    [ -n "$one" ] || { echo "run $run lost no job that a required check needs: no rerun"; continue; }
-    set -- --job "$one"
-  fi
   if [ "$attempt" -ge 3 ]; then
     may=0
     may_rerun "$run" || may=$?
@@ -182,7 +151,7 @@ while read -r run attempt event branch from _; do
       [ "${newest% *}" != "$run" ] || exit "$failed"
       continue 2
     fi
-    ! gh run rerun "$@" -R "$GITHUB_REPOSITORY" || exit "$failed"
+    ! gh run rerun "$run" --failed -R "$GITHUB_REPOSITORY" || exit "$failed"
   done
   failed=1
   # The last try may still land: the next run must see it before it takes the Mac.
