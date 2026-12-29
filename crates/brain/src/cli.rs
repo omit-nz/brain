@@ -315,9 +315,10 @@ enum Command {
         /// A folder in your notes (`.` for all of them), or `off`.
         folder: String,
     },
-    /// Open one of brain's pages in your browser: its status, or the page named.
+    /// Open brain's page in your browser, or the page named. It shows brain's status once that view
+    /// is built.
     Open {
-        /// The page to open, such as `status`; brain's status page when none is named.
+        /// The page to open; `status` when none is named.
         page: Option<String>,
     },
     /// What the index holds.
@@ -1326,12 +1327,13 @@ fn memory_cmd(dirs: &Dirs, clock: &dyn Clock, action: MemoryAction) -> anyhow::R
     Ok(())
 }
 
-/// What setup and init do about the daemon once the config is written, and the one line that
-/// says so. The installed brain starts its agent on a first setup and restarts it on a later one
-/// if it is loaded, so one the person stopped stays stopped. A build run from anywhere else never
-/// registers a launch agent. A daemon nothing here started or restarted, run by hand and waiting
-/// for a config or not, is said to be running, once; with none, how to run one is said instead. So
-/// too in a home whose login item is not this brain's to change, after the reason.
+/// What setup and init do about the daemon once the config is written, and what they say of it: one
+/// line, or two where a refusal is said beside a daemon that runs (`say_left`). The installed brain
+/// starts its agent on a first setup and restarts it on a later one if it is loaded, so one the
+/// person stopped stays stopped. A build run from anywhere else never registers a launch agent. A
+/// daemon nothing here started or restarted, run by hand and waiting for a config or not, is said to
+/// be running, once; with none, how to run one is said instead. So too in a home whose login item is
+/// not this brain's to change, after the reason.
 pub(crate) fn after_setup(dirs: &Dirs, first: bool) {
     let installed = service::SUPPORTED && update::runs_from(&update::install_dir(&dirs.bin));
     if installed && first {
@@ -3295,6 +3297,11 @@ mod tests {
         assert!(help.contains("[PAGE]"), "{help}");
         assert!(help.contains("The page to open"), "{help}");
         assert!(COMMANDS.contains("`brain open <page>`"));
+        // Neither promises the status before its view is built.
+        for text in [help.as_str(), COMMANDS] {
+            assert!(text.contains("brain's status once that view is built"));
+            assert!(!text.contains("brain's status page"), "{text}");
+        }
     }
 
     #[test]

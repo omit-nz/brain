@@ -143,7 +143,8 @@ impl Store {
         }
         held.retry();
         for session in &mut held.sessions {
-            // A clock set back counts from the earlier time, so no session gains the difference.
+            // No session is counted from a time still to come. A clock set back by less than the
+            // unused time leaves the last use as it is, and can add up to that much.
             session.used = session.used.min(now);
         }
         held.sessions

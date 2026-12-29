@@ -23,7 +23,7 @@ const OLDER: &str = "brain is running an older release: restart brain";
 /// daemon that runs as a service has a log.
 const NO_ENDPOINT: &str = "brain is running but cannot be asked for its page; restart brain, and if that does not help its log says why";
 /// The same where no service may run this brain: on Linux and Windows, and on macOS in a home
-/// that is not the account's own.
+/// that is not the account's own, or where the login item is another brain's.
 const NO_ENDPOINT_BY_HAND: &str = "brain is running but cannot be asked for its page; restart brain, and if that does not help stop it and run `brain daemon` in a terminal, which prints why";
 
 /// How long a daemon not started here may go without a control endpoint, on every system: one just
@@ -121,7 +121,8 @@ fn asked(
 /// The daemon's answer to `message`. A daemon with no endpoint is asked again for `OLDER_WAIT`
 /// first, on every system, as one between two releases or just starting has none yet. Only then,
 /// on macOS and when `may_start`, is one still down started, through the same function as
-/// `brain start`, which refuses in a home that is not the account's own, and given `START_WAIT`.
+/// `brain start`, which refuses in a home that is not the account's own and where the login item is
+/// another brain's, and given `START_WAIT`.
 /// One that listens and does not take the connection in time, or closes it with no answer, is asked
 /// again as long, and never started beside. `pause` is what goes by between two looks.
 fn reached(
@@ -291,7 +292,7 @@ mod tests {
     }
 
     /// A daemon whose queue is full for a moment is asked again. A client that left stays in the
-    /// queue, so filling it holds no file open. Elsewhere no queue fills, and nothing is looked at.
+    /// queue, so filling it holds no file open. Elsewhere none fills so, and nothing is looked at.
     #[test]
     fn brain_open_waits_for_a_full_queue_on_linux() {
         if !ipc::QUEUE_FILLS {
