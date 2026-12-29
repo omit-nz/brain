@@ -139,8 +139,8 @@ fn an_inherited_desktop_id_never_ungates_a_window() {
     assert_eq!(app_id("", "", terminal.path()), None);
 }
 
-/// A window renamed by its program, as `thunderbird --class work` run from a terminal, is still
-/// gated by the command it runs, whatever started it. A browser's process often runs under
+/// A window renamed by its program, as `thunderbird --class work` run from a terminal or a web
+/// app given `--class slack`, is still gated by the command it runs, whatever started it. A browser's process often runs under
 /// another name than its package, cut at 15 bytes.
 #[test]
 fn a_renamed_window_is_gated_by_its_command() {
@@ -164,9 +164,33 @@ fn a_renamed_window_is_gated_by_its_command() {
                 Privacy::Normal,
             )
             .unwrap();
-            let id = app_id("work", "work", dir.path());
-            assert_eq!(id.as_deref(), Some(command), "under {parent}");
+            for class in ["work", "slack"] {
+                let id = app_id("Navigator", class, dir.path());
+                assert_eq!(id.as_deref(), Some(command), "{class} under {parent}");
+            }
         }
+    }
+}
+
+/// A program can rename its own `comm`, so the file it runs is read too, also once an update
+/// has replaced that file.
+#[test]
+fn a_renamed_process_is_gated_by_the_file_it_runs() {
+    for (file, name) in [
+        ("/usr/lib/firefox/firefox", "firefox"),
+        ("/opt/google/chrome/chrome (deleted)", "chrome"),
+    ] {
+        let dir = plain();
+        create_new(
+            dir.path(),
+            Path::new("comm"),
+            b"GeckoMain\n",
+            Privacy::Normal,
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(file, dir.path().join("exe")).unwrap();
+        let id = app_id("work", "work", dir.path());
+        assert_eq!(id.as_deref(), Some(name), "{file}");
     }
 }
 
@@ -196,6 +220,12 @@ fn an_app_under_its_own_x11_class_is_gated() {
         "Vivaldi-snapshot",
         "Vivaldi",
     ];
+    for (class, kind) in [
+        ("KeePass2", AppKind::Password),
+        ("Proton Mail", AppKind::Mail),
+    ] {
+        assert_eq!(kind_of(class, class, dir.path()), Some(kind), "{class}");
+    }
     for class in classes {
         let kind = kind_of(class, class, dir.path());
         assert!(matches!(kind, Some(AppKind::Browser(_))), "{class}");

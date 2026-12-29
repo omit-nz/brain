@@ -9,7 +9,7 @@ use std::io::{Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Instant;
@@ -116,6 +116,17 @@ fn handshake(s: &mut TcpStream) {
     s.write_all(&setup.serialize()).unwrap();
 }
 
+/// The requests of a connect: four atoms, then the screensaver and X-Resource extensions, each
+/// asked once by the probe and once by x11rb.
+const CONNECT: u16 = 8;
+
+/// The next client of `listener`, its replies sent as they are written.
+fn accept(listener: &TcpListener) -> TcpStream {
+    let (s, _) = listener.accept().unwrap();
+    s.set_nodelay(true).unwrap();
+    s
+}
+
 /// The next request on `s`: its opcode.
 fn request(s: &mut TcpStream) -> u8 {
     let mut head = [0; 4];
@@ -176,7 +187,7 @@ fn property(sequence: u16, format: u8, type_: u32, value: Vec<u8>) -> Vec<u8> {
 fn stalls_at_the_title() -> (String, thread::JoinHandle<()>) {
     let (listener, display) = tcp_display();
     let serve = thread::spawn(move || {
-        let (mut s, _) = listener.accept().unwrap();
+        let mut s = accept(&listener);
         handshake(&mut s);
         let (window, mut properties) = (0x0020_0001_u32, 0);
         for sequence in 1_u16.. {
@@ -234,12 +245,12 @@ impl Default for Told {
 fn answers_one_window(window: Told) -> (String, thread::JoinHandle<()>) {
     let (listener, display) = tcp_display();
     let serve = thread::spawn(move || {
-        let (mut s, _) = listener.accept().unwrap();
+        let mut s = accept(&listener);
         handshake(&mut s);
-        for sequence in 1..=6 {
+        for sequence in 1..=CONNECT {
             let opcode = request(&mut s);
-            // The connect asks for X-Resource last.
-            let reply = if sequence == 6 && window.x_resource.is_some() {
+            // The connect asks for X-Resource after the screensaver, both times.
+            let reply = if (sequence == 6 || sequence == CONNECT) && window.x_resource.is_some() {
                 QueryExtensionReply {
                     sequence,
                     present: true,
@@ -254,7 +265,7 @@ fn answers_one_window(window: Told) -> (String, thread::JoinHandle<()>) {
             send(&mut s, reply);
         }
         // With the extension, its version is asked.
-        let mut at = 6_u16;
+        let mut at = CONNECT;
         if let Some((major, minor)) = window.x_resource {
             assert_eq!(request(&mut s), X_RESOURCE);
             at += 1;
@@ -313,15 +324,13 @@ fn answers_one_window(window: Told) -> (String, thread::JoinHandle<()>) {
 /// A server of the test's own on a TCP display that answers the probe's first connect, then
 /// goes down: it drops that connection at its next request and holds every later one without
 /// answering, so each connect waits out its deadline. The count is of the connects after the first.
-fn goes_down() -> (String, Arc<AtomicUsize>) {
+fn goes_down() -> (String, Receiver<()>) {
     let (listener, display) = tcp_display();
-    let tries = Arc::new(AtomicUsize::new(0));
-    let counted = Arc::clone(&tries);
+    let (counted, tries) = mpsc::channel();
     thread::spawn(move || {
-        let (mut s, _) = listener.accept().unwrap();
+        let mut s = accept(&listener);
         handshake(&mut s);
-        // The connect asks four atoms, then for the screensaver and X-Resource extensions.
-        for sequence in 1..=6 {
+        for sequence in 1..=CONNECT {
             let opcode = request(&mut s);
             send(
                 &mut s,
@@ -333,8 +342,10 @@ fn goes_down() -> (String, Arc<AtomicUsize>) {
         drop(s);
         let mut held = Vec::new();
         for s in listener.incoming() {
-            counted.fetch_add(1, Ordering::SeqCst);
             held.push(s);
+            if counted.send(()).is_err() {
+                break;
+            }
         }
     });
     (display, tries)
@@ -348,6 +359,32 @@ fn a_failed_x11_title_read_gates() {
     let mut x11 = X11::connect(OsStr::new(&display)).unwrap();
     assert_eq!(x11.front(), None);
     drop(x11);
+    serve.join().unwrap();
+}
+
+/// x11rb holds its own lock while it parses an error to this question, and takes it again: the
+/// probe asks it first. A connect that hangs never returns, and the runner ends the test.
+#[test]
+fn an_error_to_the_extension_question_ends_the_connect() {
+    let (listener, display) = tcp_display();
+    let serve = thread::spawn(move || {
+        let mut s = accept(&listener);
+        handshake(&mut s);
+        for sequence in 1..=4 {
+            let opcode = request(&mut s);
+            send(
+                &mut s,
+                connect_reply(opcode, sequence, 300 + u32::from(sequence)),
+            );
+        }
+        assert_eq!(request(&mut s), 98);
+        // BadAlloc.
+        let mut error = vec![0, 11];
+        error.extend(5_u16.to_ne_bytes());
+        send(&mut s, error);
+        while s.read(&mut [0; 64]).is_ok_and(|n| n > 0) {}
+    });
+    assert!(X11::connect(OsStr::new(&display)).is_none());
     serve.join().unwrap();
 }
 
@@ -449,14 +486,14 @@ fn answers_connects(reached: &Reached, screensaver: bool) -> String {
     let reached = Arc::clone(reached);
     thread::spawn(move || {
         let mut held = Vec::new();
-        for s in listener.incoming() {
-            let mut s = s.unwrap();
+        loop {
+            let mut s = accept(&listener);
             reached.lock().unwrap().push("x11");
             handshake(&mut s);
-            for sequence in 1..=6 {
+            for sequence in 1..=CONNECT {
                 let opcode = request(&mut s);
-                // The connect asks for the screensaver fifth.
-                let reply = if sequence == 5 && screensaver {
+                // The connect asks for the screensaver fifth and seventh.
+                let reply = if (sequence == 5 || sequence == 7) && screensaver {
                     QueryExtensionReply {
                         sequence,
                         present: true,
@@ -473,7 +510,7 @@ fn answers_connects(reached: &Reached, screensaver: bool) -> String {
             if screensaver {
                 assert_eq!(request(&mut s), SCREENSAVER);
                 let mut idle = vec![1, 0];
-                idle.extend(7_u16.to_ne_bytes());
+                idle.extend((CONNECT + 1).to_ne_bytes());
                 // Its length, the saver's window and the time to the saver, then 7000 ms idle.
                 idle.extend([0_u32, 0, 0, 7000].into_iter().flat_map(u32::to_ne_bytes));
                 send(&mut s, idle);
@@ -551,12 +588,13 @@ fn a_down_x11_server_costs_one_connect_a_sample() {
     for sample in 1..=3 {
         assert_eq!(x11.idle_secs(), None);
         assert_eq!(x11.front(), None);
-        let took = tries.load(Ordering::SeqCst);
-        assert_eq!(took, sample, "connects after {sample} samples");
+        tries.recv().unwrap();
+        assert!(tries.try_recv().is_err(), "connects in sample {sample}");
     }
     // A read of the window in front with no idle before it still connects.
     assert_eq!(x11.front(), None);
-    assert_eq!(tries.load(Ordering::SeqCst), 4);
+    tries.recv().unwrap();
+    assert!(tries.try_recv().is_err());
 }
 
 /// The display CI's Xvfb is on, or `None` where no X11 desktop runs.

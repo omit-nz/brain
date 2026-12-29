@@ -18,6 +18,14 @@ pub(super) fn command(process: &Path) -> Option<String> {
     (!name.is_empty()).then(|| name.to_owned())
 }
 
+/// The name of the file the process in `process` runs, which it can't rename as it can its
+/// `comm`; an update that replaced the file leaves the kernel's mark after it.
+pub(super) fn program(process: &Path) -> Option<String> {
+    let file = fs::read_link(process.join("exe")).ok()?;
+    let name = file.file_name()?.to_str()?;
+    Some(name.strip_suffix(" (deleted)").unwrap_or(name).to_owned())
+}
+
 /// The desktop id in one line of `/proc/<pid>/cgroup`, where a desktop that starts its apps
 /// the systemd way puts each in a unit of its own: `app-<launcher>-<id>-<random>.scope` or
 /// `app-<launcher>-<id>@<random>.service`, the launcher optional and a dash in the id

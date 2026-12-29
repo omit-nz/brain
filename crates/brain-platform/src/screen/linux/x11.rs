@@ -129,6 +129,11 @@ impl Server {
         let (conn, screen) = open(display, deadline)?;
         let root = conn.setup().roots.get(screen)?.root;
         let atoms = Atoms::new(&conn).ok()?.reply().ok()?;
+        // x11rb's `extension_information` never returns from an error to its question, so each
+        // is asked here first.
+        for name in [screensaver::X11_EXTENSION_NAME, res::X11_EXTENSION_NAME] {
+            conn.query_extension(name.as_bytes()).ok()?.reply().ok()?;
+        }
         let name = screensaver::X11_EXTENSION_NAME;
         let screensaver = conn.extension_information(name).ok()?.is_some();
         let name = res::X11_EXTENSION_NAME;
@@ -233,28 +238,31 @@ impl Server {
     }
 }
 
-/// The app's id: the half of its `WM_CLASS` that gates it, else the half the catalogue knows,
-/// the class first of two alike. Where it knows neither, the name of the command the process in
-/// the `/proc` folder `process` runs, if the window is gated by that one, else the class. `None`
-/// where all that gates it is the desktop id the process was started under: a child inherits it,
-/// so it can't name the window. `None` too where the cgroup can't be read: the class is no stand
-/// in for the desktop id the catalogue would gate the app by.
+/// The app's id: the half of its `WM_CLASS` that gates it; else, where the window is gated by
+/// the command the process in the `/proc` folder `process` runs, that command's name, since a
+/// program can be given any class; else the half the catalogue knows, the class first of two
+/// alike; else the class. `None` where all that gates it is the desktop id the process was
+/// started under: a child inherits it, so it can't name the window. `None` too where neither half
+/// is known and the cgroup can't be read: the class is no stand in for the desktop id the
+/// catalogue would gate the app by.
 fn app_id(instance: &str, class: &str, process: &Path) -> Option<String> {
     let mut named = [class, instance].into_iter().filter(|id| !id.is_empty());
     let known = |id: &&str| app_kind(Os::Linux, id).is_some();
-    let half = named.clone().find(|id| gates(id));
-    if let Some(id) = half.or_else(|| named.clone().find(known)) {
+    if let Some(id) = named.clone().find(|id| gates(id)) {
+        return Some(id.to_owned());
+    }
+    let command = [cgroup::command(process), cgroup::program(process)];
+    if let Some(name) = command.into_iter().flatten().find(|name| gates(name)) {
+        return Some(name);
+    }
+    if let Some(id) = named.clone().find(known) {
         return Some(id.to_owned());
     }
     let started = cgroup::started_as(process).ok()?;
-    cgroup::command(process)
-        .filter(|name| gates(name))
-        .or_else(|| {
-            let class = named
-                .next()
-                .filter(|_| !started.is_some_and(|id| gates(&id)));
-            class.map(str::to_owned)
-        })
+    let class = named
+        .next()
+        .filter(|_| !started.is_some_and(|id| gates(&id)));
+    class.map(str::to_owned)
 }
 
 /// Whether the catalogue gates this app's windows before the person has said anything: it is
