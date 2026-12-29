@@ -123,6 +123,14 @@ pub fn scrub_url(url: &str) -> String {
                 .map(|(r, _)| kept[..r.start].matches('/').count())
         })
         .fold(keep, usize::min);
+    // Right after its host, the host's own name may announce a code, as `otp.` does.
+    let before = format!("{host}/");
+    let announced = plain.get(1).is_some_and(|first| {
+        scan(&format!("{before}{first}"))
+            .iter()
+            .any(|(r, _)| r.start >= before.len())
+    });
+    let keep = if announced { keep.min(1) } else { keep };
     format!("{scheme}{host}{}", segments[..keep].join("/"))
 }
 

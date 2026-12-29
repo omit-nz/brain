@@ -2,12 +2,14 @@
 //! window text, so there is no scrub of it here.
 
 mod codes;
+mod command;
 mod url;
 
 use std::cmp::Reverse;
 use std::ops::Range;
 
 use codes::codes;
+use command::commands;
 pub use url::scrub_url;
 use url::{blanked, find_urls};
 
@@ -60,6 +62,9 @@ const ASSIGNED_NAMES: &[&str] = &[
     "_key",
     "-key",
 ];
+
+/// Names that end a variable, as `DB_PASS`; anywhere else in a name they are part of a word.
+const ASSIGNED_ENDS: &[&str] = &["_pass", "-pass"];
 
 /// What may join a card's groups besides a space: a `-` or a `.`.
 const CARD_MARKS: &[char] = &['-', '.'];
@@ -144,6 +149,7 @@ fn scan_text(s: &str, spans: &mut Vec<Span>) {
     assignments(s, spans);
     bearers(s, spans);
     codes(s, spans);
+    commands(s, spans);
 }
 
 fn private_keys(s: &str, spans: &mut Vec<Span>) {
@@ -391,7 +397,9 @@ fn assignments(s: &str, spans: &mut Vec<Span>) {
             .trim_end_matches(|c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
             .len();
         let name = s[name_start..name_end].to_ascii_lowercase();
-        if !ASSIGNED_NAMES.iter().any(|k| name.contains(k)) {
+        let assigned = ASSIGNED_NAMES.iter().any(|k| name.contains(k))
+            || ASSIGNED_ENDS.iter().any(|k| name.ends_with(k));
+        if !assigned {
             continue;
         }
         // `==`, `:=` and `=>` are one operator: the value starts after all of it.
@@ -400,49 +408,48 @@ fn assignments(s: &str, spans: &mut Vec<Span>) {
             - after
                 .trim_start_matches(|c| inline_space(c) || c == '\\')
                 .len();
-        let Some(first) = s[value..].chars().next() else {
-            continue;
-        };
-        let (start, end) = match QUOTES.iter().find(|&&(o, _)| o == first) {
-            Some(&(_, close)) => {
-                let inner = value + first.len_utf8();
-                // A quote after a backslash is part of the value.
-                let mut escaped = false;
-                let end = s[inner..].char_indices().find(|&(_, c)| {
-                    let ends = c == '\n' || (c == close && !escaped);
-                    escaped = c == '\\' && !escaped;
-                    ends
-                });
-                (inner, end.map_or(s.len(), |(k, _)| inner + k))
-            }
+        let (start, end) = quoted(s, value).unwrap_or_else(|| {
             // An address as the value may be only the start of it, as in `password:
             // https://a.com/login hunter2`, so the next word with a letter or digit goes too.
-            None => {
-                let word_end = |from: usize| {
-                    s[from..]
-                        .find(char::is_whitespace)
-                        .map_or(s.len(), |k| from + k)
-                };
-                let mut end = word_end(value);
-                if s[value..end].contains(BLANK) {
-                    loop {
-                        let next = s.len() - s[end..].trim_start_matches(inline_space).len();
-                        if next == end {
-                            break;
-                        }
-                        end = word_end(next);
-                        if s[next..end].chars().any(char::is_alphanumeric) {
-                            break;
-                        }
+            let word_end = |from: usize| {
+                s[from..]
+                    .find(char::is_whitespace)
+                    .map_or(s.len(), |k| from + k)
+            };
+            let mut end = word_end(value);
+            if s[value..end].contains(BLANK) {
+                loop {
+                    let next = s.len() - s[end..].trim_start_matches(inline_space).len();
+                    if next == end {
+                        break;
+                    }
+                    end = word_end(next);
+                    if s[next..end].chars().any(char::is_alphanumeric) {
+                        break;
                     }
                 }
-                (value, end)
             }
-        };
+            (value, end)
+        });
         if end > start {
             spans.push((start..end, SECRET));
         }
     }
+}
+
+/// What the quote at `at` holds, to its close or the end of its line.
+fn quoted(s: &str, at: usize) -> Option<(usize, usize)> {
+    let first = s[at..].chars().next()?;
+    let &(_, close) = QUOTES.iter().find(|&&(o, _)| o == first)?;
+    let inner = at + first.len_utf8();
+    // A quote after a backslash is part of the value.
+    let mut escaped = false;
+    let end = s[inner..].char_indices().find(|&(_, c)| {
+        let ends = c == '\n' || (c == close && !escaped);
+        escaped = c == '\\' && !escaped;
+        ends
+    });
+    Some((inner, end.map_or(s.len(), |(k, _)| inner + k)))
 }
 
 /// A space within a line: any whitespace but a line break, so a no break or thin space too. Every

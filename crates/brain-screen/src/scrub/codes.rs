@@ -1,4 +1,5 @@
-//! A one time code: four to eight digits, or two groups of three, that a code word announces.
+//! A one time code that a code word announces: four to eight digits, two groups of three, or
+//! three capitals or digits, a `-`, and three more.
 
 use std::ops::Range;
 
@@ -29,9 +30,21 @@ fn standalone(b: &[u8], run: &Range<usize>) -> bool {
         && !decimal(after.as_ref(), b.get(run.end + 1))
 }
 
+/// Whether a code word before `chain` on the line of `run`, or "is" and one after it, names it.
+fn announced(s: &str, run: &Range<usize>, chain: usize) -> bool {
+    let not_word = |c: char| !c.is_alphanumeric();
+    let line_start = s[..run.start].rfind('\n').map_or(0, |i| i + 1);
+    let line_end = s[run.end..].find('\n').map_or(s.len(), |i| run.end + i);
+    let after = s[run.end..line_end].trim_start_matches(|c: char| inline_space(c) || c == BLANK);
+    let before = mentions_code(s[line_start..chain].rsplit(not_word));
+    let followed = after.get(..2).is_some_and(|p| p.eq_ignore_ascii_case("is"))
+        && after[2..].chars().next().is_some_and(inline_space)
+        && mentions_code(after.split(not_word));
+    before || followed
+}
+
 pub(super) fn codes(s: &str, spans: &mut Vec<Span>) {
     let b = s.as_bytes();
-    let not_word = |c: char| !c.is_alphanumeric();
     let runs = byte_runs(b, |c| c.is_ascii_digit());
     // `482 913` and `482-913` are one code in two groups. So `Code review: 120-150 lines`
     // loses its range: an accepted cost, as a narrower reading would print a code.
@@ -60,15 +73,26 @@ pub(super) fn codes(s: &str, spans: &mut Vec<Span>) {
         if !(grouped.is_some() || (4..=8).contains(&run.len())) || !standalone(b, &run) {
             continue;
         }
-        let line_start = s[..run.start].rfind('\n').map_or(0, |i| i + 1);
-        let line_end = s[run.end..].find('\n').map_or(s.len(), |i| run.end + i);
-        let after =
-            s[run.end..line_end].trim_start_matches(|c: char| inline_space(c) || c == BLANK);
-        let announced = mentions_code(s[line_start..chain].rsplit(not_word));
-        let followed = after.get(..2).is_some_and(|p| p.eq_ignore_ascii_case("is"))
-            && after[2..].chars().next().is_some_and(inline_space)
-            && mentions_code(after.split(not_word));
-        if announced || followed {
+        if announced(s, &run, chain) {
+            spans.push((run, CODE));
+        }
+    }
+    for run in byte_runs(b, |c| {
+        c.is_ascii_uppercase() || c.is_ascii_digit() || c == b'-'
+    }) {
+        let code = &b[run.clone()];
+        if code.len() != 7 || code[3] != b'-' {
+            continue;
+        }
+        let (head, tail) = (&code[..3], &code[4..]);
+        // `ABC-123` is a ticket's number, kept at the price of the rare code of that shape.
+        let ticket = head.iter().all(u8::is_ascii_uppercase) && tail.iter().all(u8::is_ascii_digit);
+        if !head.contains(&b'-')
+            && !tail.contains(&b'-')
+            && !ticket
+            && standalone(b, &run)
+            && announced(s, &run, run.start)
+        {
             spans.push((run, CODE));
         }
     }

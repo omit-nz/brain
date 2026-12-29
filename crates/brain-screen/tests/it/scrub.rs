@@ -229,8 +229,8 @@ fn userinfo_with_delimiters_never_leaks() {
         "postgres://y/app"
     );
     assert_eq!(
-        scrub_url("https://medium.com/@user/post"),
-        "https://medium.com/@user/post"
+        scrub_url("https://medium.example/@user/post"),
+        "https://medium.example/@user/post"
     );
     assert_eq!(
         scrub_url("https://a.example:8080/@x"),
@@ -418,8 +418,8 @@ fn urls_cut_inside_a_password_still_hide_it() {
         "postgres://db/app\nnext line @ here"
     );
     assert_eq!(
-        scrub_title("see http://a.example:80 \n mail me@x.com"),
-        "see http://a.example:80 \n mail me@x.com"
+        scrub_title("see http://a.example:80 \n mail me@x.example"),
+        "see http://a.example:80 \n mail me@x.example"
     );
 }
 
@@ -438,10 +438,10 @@ fn numeric_password_before_a_delimiter_hides_the_address() {
 #[test]
 fn log_lines_with_a_later_email_are_left_alone() {
     for line in [
-        "GET http://localhost:8080/login 200 user=alice@corp.com",
-        "Local:   http://localhost:5173/   by sam@x.com",
-        "http://[::1]:8080/x me@x.com",
-        "see http://localhost:3000 and mail me@x.com",
+        "GET http://localhost:8080/login 200 user=alice@corp.example",
+        "Local:   http://localhost:5173/   by sam@x.example",
+        "http://[::1]:8080/x me@x.example",
+        "see http://localhost:3000 and mail me@x.example",
         "GET http://localhost:5173/@vite/client 200",
     ] {
         assert_eq!(scrub_title(line), line);
@@ -451,7 +451,7 @@ fn log_lines_with_a_later_email_are_left_alone() {
 #[test]
 fn an_at_after_a_query_or_fragment_past_a_path_hides_the_address() {
     for url in [
-        "http://localhost:3000/p?next=me@x.com/hunter2",
+        "http://localhost:3000/p?next=me@x.example/hunter2",
         "http://localhost:3000/p?email=bob@example.com/Sam-Doe-private",
         "http://localhost:3000/p?k=y@hunter2",
         "http://localhost:3000/p#k=y@hunter2",
@@ -1214,7 +1214,10 @@ fn a_title_or_address_past_the_length_limit_is_hidden_whole() {
     assert_eq!(scrub_title(&at_the_limit), at_the_limit);
     let over = format!("{at_the_limit}a");
     assert_eq!(scrub_title(&over), "[SECRET]");
-    assert_eq!(scrub_url(&over), "[SECRET]");
+    let address = format!("https://a.example/{}", "a/".repeat(4087));
+    assert_eq!(address.len(), 8192);
+    assert_eq!(scrub_url(&address), address);
+    assert_eq!(scrub_url(&format!("{address}a")), "[SECRET]");
     // Hidden for its length, so not counted as a glued address.
     let glued = format!("{over}https://a.example");
     assert!(!brain_screen::glued_address(&glued));
@@ -1248,4 +1251,12 @@ fn every_scheme_is_one_and_a_word_run_into_it_is_not() {
         let run_in = format!("see{alone}");
         assert!(brain_screen::glued_address(&run_in), "{run_in}");
     }
+}
+
+/// Deeper than right after its host, what an address reads as on its own counts for nothing, so
+/// a host named `code` keeps its numbers.
+#[test]
+fn a_number_deep_under_a_host_named_code_is_kept() {
+    let t = "https://code.a.example/team/repo/pull/48291";
+    assert_eq!(scrub_title(t), t);
 }

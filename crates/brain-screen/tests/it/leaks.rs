@@ -161,7 +161,6 @@ fn rows() -> Vec<(As, String, String)> {
         (Title, "Authorization - Basic opensesame", "opensesame"),
         (Title, "Basic abc12345", "abc12345"),
         (Title, "Basic abcdefg=", "abcdefg"),
-        // Round five.
         (
             Title,
             r#"headers["Authorization"] = "Basic opensesame""#,
@@ -215,7 +214,6 @@ fn rows() -> Vec<(As, String, String)> {
         (Title, "Your code is 482-913", "482"),
         (Title, "Your code is 482-913", "913"),
         (Title, "data:text/plain; charset=utf-8,hunter2", "hunter2"),
-        // Round six.
         (Url, "admin:Zq9/hunter2#x@db.example.com/app", "hunter2"),
         (
             Url,
@@ -271,7 +269,6 @@ fn rows() -> Vec<(As, String, String)> {
             "password: https://a.example/login -\u{a0}hunter2",
             "hunter2",
         ),
-        // Round seven.
         (Title, "password:\u{a0}hunter2", "hunter2"),
         (
             Title,
@@ -297,7 +294,6 @@ fn rows() -> Vec<(As, String, String)> {
             "1111",
         ),
         (Title, "Your code is 482\u{3000}913", "482"),
-        // Round sixteen.
         (Title, "://admin:hunter2@example.com", "hunter2"),
         (Title, "${PROTO}://admin:hunter2@db.local", "hunter2"),
         (
@@ -305,8 +301,6 @@ fn rows() -> Vec<(As, String, String)> {
             "://x#fadmin:pw,pwd=1@https://a.example hunter2",
             "hunter2",
         ),
-        // Round eighteen. The last two were hidden before it: a port is skipped only behind a
-        // scheme, and only as far as a port goes.
         (
             Title,
             "://admin:hunter2@example.com/?next=https://a.example",
@@ -326,13 +320,11 @@ fn rows() -> Vec<(As, String, String)> {
         ),
         (Url, "http://otp:048213", "048213"),
         (Url, "http://otp:98213", "98213"),
-        // Round fourteen.
         (Title, "://abc://4111111111111111", "4111111111111111"),
         (Title, "x abc://4111111111111111", "4111111111111111"),
         (Title, "://abc://h/data:,Sekrit9x", "Sekrit9x"),
         (Title, "admin:hunter2@://4111111111111111 saved", "hunter2"),
         (Title, "Bearer Sekrit9\u{2019}abcdefgh", "Sekrit9"),
-        // Round thirteen.
         (Title, "bob@data:text/plain,page-words", "page-words"),
         (Title, "x@javascript:alert('Sekrit9x')", "Sekrit9x"),
         (Title, "@data:,Sekrit9x", "Sekrit9x"),
@@ -358,7 +350,6 @@ fn rows() -> Vec<(As, String, String)> {
             "Issue #42,bob@https://a.example/login,hunter2",
             "hunter2",
         ),
-        // Round twelve.
         (
             Title,
             "x 0123456789abcdef0123456789abcdef:Sekrit9x@db://x",
@@ -380,7 +371,6 @@ fn rows() -> Vec<(As, String, String)> {
             "x,data:text/plain,bob@https://a.example/page-words",
             "page-words",
         ),
-        // Round eleven.
         (Title, "password:bob@https://a.example hunter2", "hunter2"),
         (
             Title,
@@ -401,7 +391,6 @@ fn rows() -> Vec<(As, String, String)> {
             "Issue #42,dev@https://bob:hunter2@git.example/repo",
             "hunter2",
         ),
-        // Round ten.
         (Title, "4111 1111 1111 1111.https://a.example", "1111 1111"),
         (Title, "https://a.example,password: hunter2", "hunter2"),
         (
@@ -428,14 +417,12 @@ fn rows() -> Vec<(As, String, String)> {
         ),
         (Title, "data: text/plain,secret", "secret"),
         (Title, "://a,db://bob:hunter2@h", "hunter2"),
-        // Round nine.
         (Title, "Room 204 482 913 is your code", "482"),
         (Title, "Room 204 482 913 is your code", "913"),
         (Title, "Room 204 482-913 is your code", "482"),
         (Title, "Room 204 482-913 is your code", "913"),
         (Title, "Your code for flat 204 482 913", "482"),
         (Title, "Your code for flat 204 482 913", "913"),
-        // Round eight.
         (Title, "482913\u{a0}is\u{a0}your code", "482913"),
         (Title, "482913 is\u{2009}your code", "482913"),
         (Title, "482913 is\tyour code", "482913"),
@@ -455,7 +442,31 @@ fn rows() -> Vec<(As, String, String)> {
         (Title, "Your OTP: https://a.example/482913", "482913"),
         (Title, "https://a.example/482913 is your code", "482913"),
         (Title, "https://otp.a.example/482913", "482913"),
+        (Url, "https://otp.a.example/482913", "482913"),
         (Url, "https://a.example/code%0A482913", "482913"),
+        // A password given to a command, as a terminal title shows it.
+        (
+            Title,
+            "curl -u admin:hunter2 https://a.example/v1",
+            "hunter2",
+        ),
+        (Title, "curl -uadmin:hunter2 a.example", "hunter2"),
+        (Title, "curl --user 'admin:my hunter2' a.example", "hunter2"),
+        (Title, "docker login -u sam --password hunter2", "hunter2"),
+        (Title, "gh auth login --token hunter2", "hunter2"),
+        (Title, "mysql -u root -phunter2 app", "hunter2"),
+        (Title, "/usr/bin/mysqldump -phunter2 app", "hunter2"),
+        (Title, "mysql --password hunter2", "hunter2"),
+        (Title, "sshpass -p hunter2 ssh box", "hunter2"),
+        (Title, "sshpass -phunter2 ssh box", "hunter2"),
+        (Title, "redis-cli -a hunter2", "hunter2"),
+        (Title, "export DB_PASS=hunter2", "hunter2"),
+        (Title, "SMTP_PASS=hunter2 node send.js", "hunter2"),
+        (Title, "db-pass: hunter2", "hunter2"),
+        // A sign-in code of letters and digits.
+        (Title, "Slack confirmation code: K8J-2QD", "K8J-2QD"),
+        (Title, "Your code: KQZ-JXW", "KQZ-JXW"),
+        (Title, "K8J-2QD is your code", "K8J-2QD"),
         // Tokens.
         (Title, "Qwertyuiopasdfgh48291", "Qwertyuiopasdfgh48291"),
     ]
@@ -569,4 +580,24 @@ fn a_title_naming_authorization_then_basic_loses_a_word() {
         scrub_title("Authorization - Basic Concepts - Docs"),
         "Authorization - Basic [SECRET] - Docs"
     );
+}
+
+/// Command lines and code words that look near a password or a code, and hold neither.
+#[test]
+fn ordinary_command_and_code_titles_are_kept() {
+    for t in [
+        "git push -u origin main",
+        "docker run -u 1000:1000 alpine",
+        "curl -u admin https://a.example",
+        "mysql -u root -p app",
+        "ssh -p 2222 box",
+        "sshpass -e ssh -p 22 box",
+        "docker login --password-stdin",
+        "cargo build -p brain-screen",
+        "compass_passenger: 4",
+        "Code review ABC-123",
+        "Model X-100 and ABC-DEF",
+    ] {
+        assert_eq!(scrub_title(t), t);
+    }
 }
