@@ -27,6 +27,7 @@ mod misses;
 mod money_cmd;
 mod names;
 mod names_inputs;
+mod names_seen;
 mod offer;
 mod open;
 mod people;
@@ -81,6 +82,8 @@ fn main() -> ExitCode {
         eprintln!("brain: {e:#}");
         return ExitCode::from(1);
     }
+    // Before the hook, which reads the folder as soon as it is taken.
+    runtime::home_from_args();
     // A hook, the call recorder's questions about people and a guard's about names are taken
     // before anything that could exit another way or load a model.
     let mut args = std::env::args_os().skip(1);

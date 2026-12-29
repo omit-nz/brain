@@ -2,7 +2,6 @@
 //! Every file of a source is in its one matcher. What is said of a source that cannot be used
 //! holds the source as written, never a name, a folder a `*` stands for or a path found.
 
-use std::collections::HashMap;
 use std::fmt;
 use std::fs;
 use std::io::ErrorKind;
@@ -11,24 +10,21 @@ use std::path::{Component, Path, PathBuf};
 use anyhow::{anyhow, bail};
 use serde::Deserialize;
 
-use crate::git::{self, NoCommit};
-use crate::list::{BREAKS, Names, Unusable};
+use crate::list::{BREAKS, Names, Unusable, entry_form};
 use crate::paths::expand;
-use crate::records::{Record, Records, entries, key, legal_alone, unnamed};
+use crate::records::{Record, Records, by_value, key, legal_alone, pathed, unnamed};
+use crate::tracked::of_git;
 
 /// The file of brain's config folder that configures the sources.
 pub const SOURCES_FILE: &str = "names.toml";
 
 const NO_ENTRY: &str = "has a file that holds no name";
 const NUL: &str = "has a file that holds a NUL byte";
-const UNREADABLE: &str = "has a file that is missing or cannot be read as UTF-8";
+pub(crate) const UNREADABLE: &str = "has a file that is missing or cannot be read as UTF-8";
 const STAR: &str = "may hold one `*`, as a whole part that is not the last";
-const NOTHING: &str = "matches no folder, or its folder cannot be listed";
-const LINK: &str = "meets a link, a submodule or something that is not a plain file";
-const RELATIVE: &str = "is not a full path";
-const NO_COMMIT: &str = "has a ref that names no commit of a repo there";
-const GIT_FAILED: &str = "cannot be read by git";
-const AMBIGUOUS: &str = "has a ref or short id that more than one thing goes by";
+pub(crate) const NOTHING: &str = "matches no folder, or its folder cannot be listed";
+pub(crate) const LINK: &str = "meets a link, a submodule or something that is not a plain file";
+pub(crate) const RELATIVE: &str = "is not a full path";
 const STAND_IN: &str = "has a file that is a Git LFS pointer or encrypted, not the list";
 /// How a stored form that stands in for a file begins: a Git LFS pointer, then the encrypted
 /// forms of transcrypt (`Salted__` in base64), Ansible Vault, age and PGP. git-crypt's holds a NUL.
@@ -58,23 +54,66 @@ pub struct Source {
     pub shown: String,
     /// Every name of every file of it, or why it cannot be used.
     pub names: Result<Names, &'static str>,
+    /// Each configured value that gives an entry, before `except`, as the source holds it and
+    /// trimmed. None for a `--list` path, and none from the rev `--ref` adds. A record value that
+    /// gives more than its own text is there a second time, ending in a NUL.
+    pub values: Vec<String>,
     /// Contacts of client records that gave no name.
     pub(crate) unnamed: usize,
+    /// Domains of client records guarded only as written.
+    pub(crate) pathed: usize,
 }
 
 impl Source {
-    /// What to say of the contacts that gave no name, without saying which.
-    pub fn gap(&self) -> Option<String> {
-        let count = self.unnamed;
-        let contacts = if count == 1 { "contact" } else { "contacts" };
-        (count > 0).then(|| {
-            format!(
-                "{}: {count} {contacts} gave no name; a name is read only from a contact written \
-                 as Name <address>",
-                self.shown
-            )
-        })
+    fn new(shown: String, loaded: Loaded) -> Source {
+        let (names, values) = match loaded {
+            Ok((names, values)) => (Ok(names), values),
+            Err(why) => (Err(why), Vec::new()),
+        };
+        Source {
+            shown,
+            names,
+            values,
+            unnamed: 0,
+            pathed: 0,
+        }
     }
+
+    /// What to say of the values of client records that guard less than they may seem to,
+    /// without saying which.
+    pub fn gap(&self) -> Option<String> {
+        let mut said = Vec::new();
+        let count = self.unnamed;
+        if count > 0 {
+            let contacts = if count == 1 { "contact" } else { "contacts" };
+            said.push(format!(
+                "{count} {contacts} gave no name; a name is read only from a contact written as \
+                 Name <address>"
+            ));
+        }
+        let count = self.pathed;
+        if count > 0 {
+            let domains = if count == 1 { "domain" } else { "domains" };
+            said.push(format!(
+                "{count} {domains} guarded only as written; where the host is the client's own, \
+                 add it to a record bare, such as example.com"
+            ));
+        }
+        (!said.is_empty()).then(|| format!("{}: {}", self.shown, said.join("; ")))
+    }
+}
+
+/// Names and the values they came from.
+pub(crate) type Loaded = Result<(Names, Vec<String>), &'static str>;
+
+fn trimmed(value: &str) -> String {
+    value
+        .trim_matches(|c: char| c == '\u{feff}' || c.is_whitespace())
+        .to_string()
+}
+
+pub(crate) fn values(names: &Names) -> Vec<String> {
+    names.entries.iter().map(|entry| trimmed(entry)).collect()
 }
 
 /// `--ref` was asked and no `git` source is configured.
@@ -160,7 +199,7 @@ fn configured(config: &Path) -> anyhow::Result<(Vec<Configured>, Vec<String>)> {
     Ok((sources, file.except))
 }
 
-fn of_records(records: &[Record], except: &[String]) -> Result<Names, &'static str> {
+fn of_records(records: &[Record], except: &[String]) -> Loaded {
     // The values as stored: a contact that gives no entry must refuse as a list line does.
     let nul = records.iter().any(|r| {
         std::iter::once(&r.name)
@@ -174,20 +213,35 @@ fn of_records(records: &[Record], except: &[String]) -> Result<Names, &'static s
     }
     let except: Vec<_> = except.iter().map(|name| key(name)).collect();
     let mut names = Names::empty();
+    let mut values = Vec::new();
     let mut any = false;
-    for entry in entries(records) {
-        if except.contains(&key(&entry)) {
-            continue;
-        }
-        for line in entry.split(BREAKS) {
-            // A line cut from a longer value may be its "Ltd", found in half of all texts.
-            let cut = line != entry && legal_alone(line);
-            if !cut && !except.contains(&key(line)) {
-                any |= names.add_entry(line);
+    for (value, entries) in by_value(records) {
+        let mut gives = false;
+        // A legal name also gives its short form, and an address its domain.
+        let more = entries.len() > 1;
+        for entry in entries {
+            let excepted = except.contains(&key(&entry));
+            for line in entry.split(BREAKS) {
+                // A line cut from a longer value may be its "Ltd", found in half of all texts.
+                if line != entry && legal_alone(line) {
+                    continue;
+                }
+                if excepted || except.contains(&key(line)) {
+                    gives |= entry_form(line).is_some();
+                } else if names.add_entry(line) {
+                    (any, gives) = (true, true);
+                }
             }
         }
+        if gives {
+            let text = trimmed(&value);
+            if more {
+                values.push(format!("{text}\0"));
+            }
+            values.push(text);
+        }
     }
-    any.then_some(names).ok_or("holds no name")
+    any.then_some((names, values)).ok_or("holds no name")
 }
 
 /// The sources of one call. The error is what belongs to no one source.
@@ -212,29 +266,35 @@ pub fn load(wanted: &Wanted) -> anyhow::Result<Vec<Source>> {
         sources.push(match source {
             Configured::Records => {
                 let records = (wanted.records)();
+                let unnamed = records.as_deref().map_or(0, unnamed);
+                let pathed = records.as_deref().map_or(0, pathed);
+                let loaded = records.and_then(|records| of_records(&records, &except));
                 Source {
-                    shown: "records = true".into(),
-                    unnamed: records.as_deref().map_or(0, unnamed),
-                    names: records.and_then(|records| of_records(&records, &except)),
+                    unnamed,
+                    pathed,
+                    ..Source::new("records = true".into(), loaded)
                 }
             }
-            Configured::Files(files) => Source {
-                shown: format!("files = \"{files}\""),
-                names: of_files(Path::new(files)),
-                unnamed: 0,
-            },
-            Configured::Git { repo, rev, files } => Source {
-                shown: format!("git = \"{repo}\""),
-                names: of_git(Path::new(repo), rev, wanted.rev, files, &mut had_rev),
-                unnamed: 0,
-            },
+            Configured::Files(files) => Source::new(
+                format!("files = \"{files}\""),
+                of_files(Path::new(files)).map(|names| {
+                    let values = values(&names);
+                    (names, values)
+                }),
+            ),
+            Configured::Git { repo, rev, files } => Source::new(
+                format!("git = \"{repo}\""),
+                of_git(Path::new(repo), rev, wanted.rev, files, &mut had_rev),
+            ),
         });
     }
     // By its place, since the shell may have written the path out from a `*`.
     sources.extend((1..).zip(wanted.lists).map(|(number, list)| Source {
         shown: format!("--list number {number}"),
         names: of_files(list),
+        values: Vec::new(),
         unnamed: 0,
+        pathed: 0,
     }));
     if sources.is_empty() {
         bail!("no source is given, so no name is known");
@@ -252,7 +312,7 @@ pub fn full_id(rev: &str) -> bool {
     matches!(rev.len(), 40 | 64) && rev.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-fn add(names: &mut Names, bytes: Vec<u8>) -> Result<(), &'static str> {
+pub(crate) fn add(names: &mut Names, bytes: Vec<u8>) -> Result<(), &'static str> {
     let text = String::from_utf8(bytes).map_err(|_| UNREADABLE)?;
     // Its own three lines would be read as names, and none of the list's.
     not_a_stand_in(&text)?;
@@ -272,7 +332,7 @@ pub(crate) fn not_a_stand_in(text: &str) -> Result<(), &'static str> {
 }
 
 /// Where the `*` part of `parts` is, if it has one.
-fn star(parts: &[&str]) -> Result<Option<usize>, &'static str> {
+pub(crate) fn star(parts: &[&str]) -> Result<Option<usize>, &'static str> {
     let mut stars = parts.iter().enumerate().filter(|(_, p)| p.contains('*'));
     let Some((at, part)) = stars.next() else {
         return Ok(None);
@@ -313,99 +373,6 @@ fn of_files(pattern: &Path) -> Result<Names, &'static str> {
     Ok(names)
 }
 
-fn of_git(
-    repo: &Path,
-    rev: &str,
-    also: Option<&str>,
-    files: &str,
-    had_also: &mut bool,
-) -> Result<Names, &'static str> {
-    if !repo.is_absolute() {
-        return Err(RELATIVE);
-    }
-    let parts: Vec<&str> = files.split('/').collect();
-    if parts.iter().any(|p| matches!(*p, "" | "." | "..")) {
-        return Err("names files that are not a path under the repo root");
-    }
-    let star = star(&parts)?;
-    let mut commits = vec![git::commit(repo, rev).map_err(|why| match why {
-        NoCommit::Missing => NO_COMMIT,
-        NoCommit::Ambiguous => AMBIGUOUS,
-        NoCommit::Failed => GIT_FAILED,
-    })?];
-    match also.map(|id| (id, git::commit(repo, id))) {
-        // git takes the id of a tag, or of a ref by that name, to another commit.
-        Some((id, Ok(also))) if !also.eq_ignore_ascii_case(id) => return Err(GIT_FAILED),
-        Some((_, Ok(also))) => {
-            *had_also = true;
-            if !commits.contains(&also) {
-                commits.push(also);
-            }
-        }
-        Some((_, Err(NoCommit::Ambiguous))) => return Err(AMBIGUOUS),
-        Some((_, Err(NoCommit::Failed))) => return Err(GIT_FAILED),
-        Some((_, Err(NoCommit::Missing))) | None => {}
-    }
-    let mut names = Names::empty();
-    for commit in commits {
-        let tree = git::tree(repo, &commit).ok_or(GIT_FAILED)?;
-        for oid in matched(&tree, &parts, star)? {
-            add(&mut names, git::blob(repo, oid).ok_or(GIT_FAILED)?)?;
-        }
-    }
-    Ok(names)
-}
-
-/// The blobs `parts` names in `tree`.
-fn matched<'a>(
-    tree: &'a [git::Entry],
-    parts: &[&str],
-    star: Option<usize>,
-) -> Result<Vec<&'a str>, &'static str> {
-    let modes: HashMap<&[u8], &git::Entry> = tree.iter().map(|e| (&e.path[..], e)).collect();
-    let folders: Vec<Vec<u8>> = match star {
-        None => vec![parts.join("/").into_bytes()],
-        Some(at) => {
-            let mut prefix = parts[..at].join("/").into_bytes();
-            if !prefix.is_empty() {
-                prefix.push(b'/');
-            }
-            let mut found = Vec::new();
-            for entry in tree {
-                let child = entry.path.strip_prefix(&prefix[..]);
-                if child.is_none_or(|name| name.contains(&b'/')) {
-                    continue;
-                }
-                match &entry.mode[..] {
-                    b"040000" => {
-                        let mut file = entry.path.clone();
-                        file.push(b'/');
-                        file.extend_from_slice(parts[at + 1..].join("/").as_bytes());
-                        found.push(file);
-                    }
-                    b"100644" | b"100755" => {}
-                    _ => return Err(LINK),
-                }
-            }
-            found
-        }
-    };
-    if folders.is_empty() {
-        return Err(NOTHING);
-    }
-    folders
-        .iter()
-        .map(|path| {
-            // A link or a submodule part way has nothing under it, so it reads as missing.
-            let entry = modes.get(&path[..]).ok_or(UNREADABLE)?;
-            match &entry.mode[..] {
-                b"100644" | b"100755" => Ok(entry.oid.as_str()),
-                _ => Err(LINK),
-            }
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -436,7 +403,7 @@ mod tests {
             contacts: vec![contact.into()],
             ..Record::default()
         };
-        let names = of_records(&[record], &[]).unwrap();
+        let (names, _) = of_records(&[record], &[]).unwrap();
         !names.find(text.as_bytes(), Edge::Word).unwrap().is_empty()
     }
 

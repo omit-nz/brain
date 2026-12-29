@@ -7,6 +7,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
 
+use brain_platform::process::shell_word;
 use serde_json::{Value, json};
 
 use super::Home;
@@ -1358,7 +1359,10 @@ fn codex_and_antigravity_connect_as_they_always_did_while_floors_are_off() {
     assert!(out.status.success(), "{}", said(&out));
     let said_to_codex = fs::read_to_string(tool.path().join("calls")).unwrap();
     assert!(
-        said_to_codex.trim_end().ends_with("mcp --door other"),
+        said_to_codex.trim_end().ends_with(&format!(
+            "mcp --door other --home {}",
+            h.home.path().display()
+        )),
         "{said_to_codex}"
     );
     let hooks = fs::read_to_string(codex_home.path().join("hooks.json")).unwrap();
@@ -2376,7 +2380,7 @@ fn a_folder_name_a_shell_would_read_is_quoted_in_the_command_status_names() {
     }
     let text = status_at_terminal(&h);
     assert!(
-        text.contains(r"`brain floor accept 'o'\''brien'`"),
+        text.contains(&format!("`brain floor accept {}`", shell_word("o'brien"))),
         "{text}"
     );
     assert!(

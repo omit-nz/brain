@@ -14,7 +14,7 @@ It runs Codex's own `codex mcp remove brain` and `codex mcp add`, so it replaces
 
 It also writes a short block of instructions, between `<!-- brain:begin -->` and `<!-- brain:end -->`, into `AGENTS.md` in Codex's folder (`CODEX_HOME`, else `~/.codex`), so Codex searches brain before it answers and saves to it when asked. What you wrote outside the markers is never touched, and running connect again changes nothing. From the next release `brain connect codex --remove` takes out that block, brain's two hooks and its server (0.14.0 and earlier take out only the block), and leaves your own hooks as they were, except a command that runs brain's own `hook --door codex` behind a wrapper or a variable, which goes with brain's. If it cannot read `hooks.json`, or brain's hooks are in it behind a link, it leaves the file, says so and exits with an error.
 
-From the next release it also adds brain's two hooks, one at session start and one at each prompt, to `hooks.json` in `$CODEX_HOME` (`~/.codex` when that is not set), because Codex has no command to add a hook. Every other hook in the file stays as it was, except a command that runs brain's own `hook --door codex` for the same point behind a wrapper or a variable (`nice brain …`, `BRAIN_HOME=… brain …`), which is taken for brain's and replaced. A file brain cannot read as Codex's hooks is left alone and said. Codex skips a hook until you trust it: open `/hooks` in Codex once and trust brain's two. The hooks run with the variables of the shell Codex starts from, so a set `BRAIN_HOME` must be set there too.
+From the next release it also adds brain's two hooks, one at session start and one at each prompt, to `hooks.json` in `$CODEX_HOME` (`~/.codex` when that is not set), because Codex has no command to add a hook. Every other hook in the file stays as it was, except a command that runs brain's own `hook --door codex` for the same point behind a wrapper or a variable (`nice brain …`, `BRAIN_HOME=… brain …`), which is taken for brain's and replaced. A file brain cannot read as Codex's hooks is left alone and said. Codex skips a hook until you trust it: open `/hooks` in Codex once and trust brain's two. With a `BRAIN_HOME` set when you connect, the server's command and both hooks name that folder, so they use it wherever Codex or the ChatGPT app starts them.
 
 Tried with Codex CLI 0.175.0 signed in to ChatGPT: asked a question without naming brain, it searched and answered from the note, in a run that would have rejected an approval prompt.
 
@@ -26,11 +26,25 @@ brain connect antigravity
 
 From the next release. It runs `agy mcp add` and `agy plugin install`, which adds hooks for recall, rooms and the check after a write; [docs/connections.md](connections.md) says what each does. `brain connect antigravity --remove` takes both out. Start a new conversation afterwards.
 
+## ChatGPT desktop app
+
+This gives the ChatGPT app your whole brain. It can read every note, your private notes and your clients' notes too, and it can add and change notes. What it reads goes to OpenAI, under your own ChatGPT account. If you have promised a client that their data stays away from OpenAI, do not connect it.
+
+The desktop app can run brain on your computer, with no tunnel. [Install brain](install.md#install) and run `brain setup` first. Then, from the next release:
+
+1. Run `brain connect codex`. On a Mac with no `codex` command, it uses the one inside the ChatGPT app. On Windows it needs the `codex` command.
+2. Quit the ChatGPT app and open it again.
+3. Start a new chat that runs on your computer.
+
+Tried with brain 0.14.0 on one Mac on a Business plan, with the settings written by hand, and on Windows Server 2025 on a free plan, with the app's own `codex` put on PATH by hand. On each, a new chat on the Codex side and one on the ChatGPT side found the right note without being told to search, and a note was saved. Not tried: Windows 11, a Mac that never had the `codex` command. On Windows nothing indexes notes you edit by hand unless `brain daemon` is running. ChatGPT on the web or a phone cannot reach brain this way; that is what [the tunnel](#chatgpt) is for. To disconnect, run `brain connect codex --remove`, then quit the app and open it again.
+
 ## ChatGPT
 
 You need a ChatGPT plan that allows a custom MCP server. OpenAI's help page names Business, Enterprise and Edu, and in a Business workspace only an owner or admin can add one. This was tried on Business, in the web app, and on no other plan.
 
 ChatGPT runs on OpenAI's servers, so it reaches brain through OpenAI's [Secure MCP Tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels). `tunnel-client`, OpenAI's program, runs on your computer and connects out, so nothing on your computer is open to the internet. It does serve a status and log page, with no sign in.
+
+This gives the ChatGPT app your whole brain. It can read every note, your private notes and your clients' notes too, and it can add and change notes. What it reads goes to OpenAI, under your own ChatGPT account.
 
 1. On platform.openai.com, under organization settings, make a tunnel and link it to your ChatGPT workspace.
 2. Make an API key set to Restricted, with Tunnels: Read and Use, and nothing else.
@@ -80,7 +94,7 @@ Each tried once, in a new chat that did not name brain: a question was answered 
 
 ## What leaves, and who can reach it
 
-- **What leaves.** What a tool call returns (matching notes, room posts and clients, past sessions and hours where those are on, your work graph, and from the next release the due notes, named memory indexes and money totals described under [Other apps](#other-apps); up to 32,000 bytes a reply, plus about 9,000 more on the first call from the next release) goes to OpenAI, as anything typed into ChatGPT does, and so does what ChatGPT hands brain to save. For ChatGPT it travels through OpenAI's tunnel. No server of omit's is involved.
+- **What leaves.** What a tool call returns (matching notes, room posts and clients, past sessions and hours where those are on, your work graph, and from the next release the due notes, named memory indexes and money totals described under [Other apps](#other-apps); up to 32,000 bytes a reply, plus about 9,000 more on the first call from the next release) goes to whoever runs the model of the app that asked: OpenAI for ChatGPT and Codex, Google for Antigravity, as anything typed into the app does, and so does what the app hands brain to save. For ChatGPT on the web it travels through OpenAI's tunnel. No server of omit's is involved.
 - **Who can reach it.** Codex: whoever is logged in to the computer. ChatGPT: brain asks for no sign in of its own, so whoever can use the tunnel or the plugin can do whatever brain's tools do: read all of the above, and change it, for example save or correct a note, post to a room, add or remove a client, move hours, stop sharing or turn background updating on. If ChatGPT asks for approval, it asks whoever is using it, not you. Leaving the plugin unpublished may not be enough, since the tunnel belongs to the organization and workspace. Use this only where you are the one person with Tunnels Use and the right to add a custom server, and keep the key private.
 - **When ChatGPT can reach it.** While the computer is awake and `tunnel-client` is running. Closing its window or logging out stops it; brain does not start it for you.
 - **What OpenAI does with an answer.** Its pages do not say, for a custom server, whether answers are kept or trained on beyond your training data preferences.

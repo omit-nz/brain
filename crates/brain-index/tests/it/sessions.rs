@@ -2305,6 +2305,32 @@ fn a_delete_reads_a_store_under_another_name_that_is_still_all_in_its_log() {
     assert_eq!(preview.exchanges, 3);
 }
 
+/// Its open is a writer's, for a journal it may have to play back, so a store read only for a
+/// moment is waited for.
+#[cfg(unix)]
+#[test]
+fn a_preview_waits_for_a_kept_store_that_turns_writable() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut t = split_between_stores();
+    let kept = t.path().join("legacy-pre-brain-db/old-sessions.db");
+    store_all_in_its_log(&kept);
+    let mode = |m| fs::set_permissions(&kept, fs::Permissions::from_mode(m)).unwrap();
+    mode(0o400);
+    if fs::OpenOptions::new().write(true).open(&kept).is_ok() {
+        println!("skipped: run as root, so no file is write protected");
+        return;
+    }
+    let s = &mut t.s;
+
+    let preview = crate::migrations::at_gate(
+        "BRAIN_TEST_READ_ONLY_OPEN_GATE",
+        move || s.preview(&Which::Session("s1".into()), &Default::default()),
+        || mode(0o600),
+    );
+
+    assert_eq!(preview.unwrap().exchanges, 3);
+}
+
 /// A file with no table of its own says nothing of what a held log has, so it is not passed over.
 #[test]
 fn a_delete_is_refused_while_another_program_holds_a_store_that_is_still_all_in_its_log() {

@@ -132,6 +132,8 @@ pub(crate) fn confined(program: &Path, user: &Path) -> std::process::Command {
         .env("BRAIN_TEST_DIALOG", "")
         // Nor the `agy` of whoever runs them.
         .env("BRAIN_AGY", user.join("no-agy"))
+        // Nor a ChatGPT app installed on this computer.
+        .env("BRAIN_APPLICATIONS", user.join("no-apps"))
         // Nor ask a browser of whoever runs them for its address.
         .env("BRAIN_OSASCRIPT", user.join("no-osascript"))
         // Nor the session of a Claude Code that is running the tests.
@@ -203,8 +205,8 @@ impl Home {
         c
     }
 
-    /// A clearing run held once its first records are saved and before it writes a note. It goes
-    /// on once the file returned is removed.
+    /// A clearing run held once its first records are saved and before it writes a note, or a
+    /// provider import held before it reads one. It goes on once the file returned is removed.
     fn held(&self, args: &[&str]) -> (std::process::Child, std::path::PathBuf) {
         let gate = self.home.path().join("gate");
         fs::write(&gate, "").unwrap();
@@ -213,6 +215,7 @@ impl Home {
             .command()
             .args(args)
             .env("BRAIN_TEST_CLEAR_GATE", &gate)
+            .env("BRAIN_TEST_PROVIDER_GATE", &gate)
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .spawn()
