@@ -195,6 +195,19 @@ fn a_delete_reaches_the_bytes() {
     assert!(!holds(&plain_wal(&o), CANARY), "a title is in the WAL");
 }
 
+/// An open stretch segment has run at most up to now, so a span wholly ahead of now holds none of
+/// it.
+#[test]
+fn a_forget_wholly_ahead_of_now_leaves_an_open_stretch_segment() {
+    let o = open();
+    let now = SystemClock.now().as_second();
+    let mut open_now = segment("pelican", "", now - 60);
+    open_now.stretch_id = Some(3);
+    o.store.open_segment(&open_now).unwrap();
+    assert_eq!(o.store.delete_range(now + 600, now + 700).unwrap(), 0);
+    assert_eq!(o.store.delete_range(now - 30, now + 700).unwrap(), 1);
+}
+
 #[test]
 fn a_checkpoint_a_reader_blocks_leaves_a_purge_row() {
     let o = open();
@@ -202,12 +215,7 @@ fn a_checkpoint_a_reader_blocks_leaves_a_purge_row() {
     o.store.close_segment(id, 160).unwrap();
 
     let reader = hold_read(&o);
-    let began = std::time::Instant::now();
     o.store.delete_range(0, 1_000).unwrap();
-    // Its tries wait for no lock: about a second in all, where a 5 second wait on each would
-    // take near a minute.
-    let took = began.elapsed();
-    assert!(took < std::time::Duration::from_secs(10), "{took:?}");
     assert!(o.store.purge_pending().unwrap());
     assert_eq!(count(&reader, "SELECT count(*) FROM screen_segments"), 1);
 
@@ -232,21 +240,6 @@ fn nothing_deleted_leaves_no_purge_row() {
     assert_eq!(o.store.expire(0).unwrap(), 0);
     assert!(!o.store.purge_pending().unwrap());
     drop(reader);
-}
-
-#[test]
-fn a_checkpoint_finishes_when_the_reader_leaves() {
-    let o = open();
-    let id = o.store.open_segment(&segment("pelican", "", 100)).unwrap();
-    o.store.close_segment(id, 160).unwrap();
-    let reader = hold_read(&o);
-    let leaves = std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(300));
-        drop(reader);
-    });
-    o.store.delete_range(0, 1_000).unwrap();
-    leaves.join().unwrap();
-    assert!(!o.store.purge_pending().unwrap());
 }
 
 #[test]
@@ -343,7 +336,7 @@ fn a_segment_left_open_closes_at_the_latest_it_ran() {
     assert!((now..=after).contains(&end), "{end} is not now");
 }
 
-/// A window opened at 900 and was on screen when the daemon died; it starts again at 1,640 and
+/// A window opened at 900 and was on screen when the daemon died; it starts again much later and
 /// closes the row. A forget from 1,200 reaches into the minutes it may have run, so it takes it.
 #[test]
 fn a_forget_reaches_a_segment_a_restart_closed() {
@@ -547,28 +540,6 @@ fn excluded(path: &Path) -> bool {
         .unwrap();
     assert!(out.status.success(), "{out:?}");
     String::from_utf8_lossy(&out.stdout).contains("com.apple.metadata:com_apple_backup_excludeItem")
-}
-
-/// The checkpoint waits for no lock while it tries; after it the store waits again, so a write
-/// made while another connection holds the lock for a moment still goes in.
-#[test]
-fn a_write_after_a_delete_still_waits_for_the_lock() {
-    let o = open();
-    let id = o.store.open_segment(&segment("pelican", "", 100)).unwrap();
-    o.store.close_segment(id, 160).unwrap();
-    o.store.delete_range(0, 1_000).unwrap();
-
-    let writer = raw(&o);
-    let (held, holding) = std::sync::mpsc::channel();
-    let holder = std::thread::spawn(move || {
-        writer.execute_batch("BEGIN IMMEDIATE").unwrap();
-        held.send(()).unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(300));
-        writer.execute_batch("COMMIT").unwrap();
-    });
-    holding.recv().unwrap();
-    o.store.set_setting("after", "the delete").unwrap();
-    holder.join().unwrap();
 }
 
 /// A delete that committed is not a failed delete when clearing its purge row fails: the row

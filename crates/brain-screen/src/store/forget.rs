@@ -31,8 +31,8 @@ impl Store {
     /// Deletes every segment that overlaps `[from, to)`, whole, and every mark in it, in one
     /// transaction; how many segments went. `from` and `to` are seconds since 1970. A segment with
     /// no length at `from` is in it, and an empty span holds nothing. A stretch's segment still
-    /// open overlaps up to the longest it can have run, a gated one up to now or, when it starts
-    /// after now (a clock since set back), to any range that ends after its start. A stretch whose
+    /// open overlaps up to now, a stretch's no further than the longest it can have run; one that
+    /// starts after now (a clock since set back) reaches that far past its start. A stretch whose
     /// last mark this delete took is no longer marked; a mark elsewhere leaves every stretch as
     /// it was. Once the delete commits it is not reported as failed: a vacuum or
     /// checkpoint that cannot finish leaves a `screen_purges` row for the next delete or expiry.
@@ -57,8 +57,8 @@ impl Store {
             gone = tx.execute(
                 "DELETE FROM screen_segments WHERE ?1 < ?2 AND started_at < ?2
                  AND (ended_at > ?1 OR started_at >= ?1 OR (ended_at IS NULL
-                      AND CASE WHEN stretch_id IS NULL THEN ?1 < ?4 OR started_at > ?4
-                               ELSE started_at + ?3 > ?1 END))",
+                      AND (?1 < ?4 OR started_at > ?4)
+                      AND (stretch_id IS NULL OR started_at + ?3 > ?1)))",
                 [from, to, LONGEST_SEGMENT, SystemClock.now().as_second()],
             )?;
             unlink_orphan_marks(tx)?;
@@ -144,19 +144,20 @@ impl Store {
         })();
         deleted?;
         // The delete holds; a purge that cannot finish stays pending, and `purge_pending` says so.
-        let _ = self.retry_pending_purge();
+        let _ = self.retry_pending_purge(|| std::thread::sleep(CHECKPOINT_PAUSE));
         Ok(())
     }
 
     /// Vacuums the store, then checkpoints the WAL into the file and empties it; when both
     /// finished, the purge rows that were there before are done. A row written meanwhile stays.
-    fn retry_pending_purge(&self) -> anyhow::Result<()> {
+    /// `pause` runs between two tries.
+    fn retry_pending_purge(&self, pause: impl FnMut()) -> anyhow::Result<()> {
         let upto: i64 =
             self.conn
                 .query_row("SELECT COALESCE(max(id), 0) FROM screen_purges", [], |r| {
                     r.get(0)
                 })?;
-        if upto == 0 || !self.purge()? {
+        if upto == 0 || !self.purge(pause)? {
             return Ok(());
         }
         self.conn
@@ -167,12 +168,12 @@ impl Store {
     /// Whether the store was vacuumed and its WAL emptied. Another connection holding a lock or
     /// a read makes either busy, not slow: the connection waits for no lock while it tries, and
     /// gets its wait back after.
-    fn purge(&self) -> anyhow::Result<bool> {
+    fn purge(&self, pause: impl FnMut()) -> anyhow::Result<bool> {
         let wait: i64 = self
             .conn
             .pragma_query_value(None, "busy_timeout", |r| r.get(0))?;
         self.conn.busy_timeout(Duration::ZERO)?;
-        let done = self.vacuum_and_empty();
+        let done = self.vacuum_and_empty(pause);
         self.conn.pragma_update(None, "busy_timeout", wait)?;
         done
     }
@@ -180,11 +181,11 @@ impl Store {
     /// A writer holding the lock makes the vacuum busy and a reader makes the checkpoint busy;
     /// either is tried again. A vacuum that fails otherwise is an error, and the purge stays; the
     /// WAL is still checkpointed first, so the zeroed cells reach the file and the WAL empties.
-    fn vacuum_and_empty(&self) -> anyhow::Result<bool> {
+    fn vacuum_and_empty(&self, mut pause: impl FnMut()) -> anyhow::Result<bool> {
         let mut vacuumed = false;
         for attempt in 0..=CHECKPOINT_RETRIES {
             if attempt > 0 {
-                std::thread::sleep(CHECKPOINT_PAUSE);
+                pause();
             }
             if !vacuumed {
                 match self.conn.execute_batch("VACUUM") {
@@ -260,17 +261,18 @@ mod tests {
             .unwrap();
         let wal = std::path::PathBuf::from(format!("{}-wal", store.conn.path().unwrap()));
         assert!(std::fs::metadata(&wal).unwrap().len() > 0);
-        assert!(store.retry_pending_purge().is_err());
+        assert!(store.retry_pending_purge(|| {}).is_err());
         assert!(store.purge_pending().unwrap());
         assert_eq!(std::fs::metadata(&wal).unwrap().len(), 0);
     }
 
-    /// A writer holding the lock a moment makes the vacuum busy, and it is tried again.
     #[test]
     fn a_delete_leaves_later_writes_synced_in_full() {
         let home = tempfile::tempdir().unwrap();
-        let store = Store::open(&Dirs::from_home(home.path()), &TestKeys::default()).unwrap();
+        // A purge already pending, so the delete runs the vacuum and the checkpoint too.
+        let store = pending(home.path(), &TestKeys::default());
         store.delete_range(0, 1).unwrap();
+        assert!(!store.purge_pending().unwrap());
         let synchronous: i64 = store
             .conn
             .query_row("PRAGMA synchronous", [], |r| r.get(0))
@@ -278,25 +280,77 @@ mod tests {
         assert_eq!(synchronous, 2, "FULL");
     }
 
+    fn other_connection(store: &Store, keys: &TestKeys) -> rusqlite::Connection {
+        db::open_keyed(
+            std::path::Path::new(store.conn.path().unwrap()),
+            super::super::MIGRATIONS,
+            &keys.load().unwrap().unwrap(),
+        )
+        .unwrap()
+    }
+
+    fn lock_wait(store: &Store) -> i64 {
+        store
+            .conn
+            .pragma_query_value(None, "busy_timeout", |r| r.get(0))
+            .unwrap()
+    }
+
+    /// A writer holding the lock makes the vacuum busy, and it is tried again. The purge it
+    /// asked for meanwhile is not taken for one this try finished.
     #[test]
     fn a_vacuum_a_writer_blocks_is_tried_again() {
         let home = tempfile::tempdir().unwrap();
         let keys = TestKeys::default();
         let store = pending(home.path(), &keys);
-        let path = std::path::PathBuf::from(store.conn.path().unwrap());
-        let writer = db::open_keyed(
-            &path,
-            super::super::MIGRATIONS,
-            &keys.load().unwrap().unwrap(),
-        )
-        .unwrap();
-        writer.execute_batch("BEGIN IMMEDIATE").unwrap();
-        let holder = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(300));
-            writer.execute_batch("COMMIT").unwrap();
-        });
-        store.retry_pending_purge().unwrap();
-        holder.join().unwrap();
+        let writer = other_connection(&store, &keys);
+        writer
+            .execute_batch("BEGIN IMMEDIATE; INSERT INTO screen_purges (requested_at) VALUES (2);")
+            .unwrap();
+        let mut pauses = 0;
+        store
+            .retry_pending_purge(|| {
+                if pauses == 0 {
+                    writer.execute_batch("COMMIT").unwrap();
+                }
+                pauses += 1;
+            })
+            .unwrap();
+        assert!(pauses > 0);
+        let left: Vec<i64> = store
+            .conn
+            .prepare("SELECT requested_at FROM screen_purges")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(left, [2]);
+    }
+
+    /// The tries wait for no lock, and the store's wait is back after them.
+    #[test]
+    fn a_checkpoint_finishes_when_the_reader_leaves() {
+        let home = tempfile::tempdir().unwrap();
+        let keys = TestKeys::default();
+        let store = pending(home.path(), &keys);
+        let wait = lock_wait(&store);
+        assert!(wait > 0);
+        let reader = other_connection(&store, &keys);
+        reader
+            .execute_batch("BEGIN; SELECT count(*) FROM screen_purges;")
+            .unwrap();
+        let mut waits = Vec::new();
+        store
+            .retry_pending_purge(|| {
+                if waits.is_empty() {
+                    reader.execute_batch("COMMIT").unwrap();
+                }
+                waits.push(lock_wait(&store));
+            })
+            .unwrap();
+        assert_eq!(waits.first(), Some(&0));
+        assert_eq!(lock_wait(&store), wait);
         assert!(!store.purge_pending().unwrap());
     }
 }

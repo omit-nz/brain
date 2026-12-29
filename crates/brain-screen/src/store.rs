@@ -52,8 +52,7 @@ impl Store {
         {
             let dir = dirs.data.join(files::SCREEN_DIR);
             create_dir_private(&dir)?;
-            exclude_from_backup(&dir)
-                .with_context(|| format!("keeping {} out of backups", dir.display()))?;
+            exclude_from_backup(&dir).context("excluding the store's folder from backups")?;
         }
         let conn = db::open_keyed(&path, MIGRATIONS, &key)?;
         // The keyed open is `Normal`, to make no migration copy. What the person turned off or
