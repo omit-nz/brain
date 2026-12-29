@@ -810,3 +810,19 @@ fn a_second_delete_of_a_deleted_message_holds_nothing() {
         .unwrap();
     assert_eq!(held, 0);
 }
+
+#[test]
+fn a_broadcast_is_not_filed_under_the_person_it_names() {
+    for jid in ["status@broadcast", "120000000000000001@newsletter"] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = brain_chats::Store::open(dir.path()).unwrap();
+        let mut post = crate::said(crate::PHONE, "a", "to everyone");
+        let brain_whatsapp_wire::proto::Event::Message { chat, .. } = &mut post else {
+            unreachable!()
+        };
+        chat.jid = jid.into();
+        chat.alt = Some(crate::PHONE.into());
+        store.apply(&crate::numbered(1, vec![post])).unwrap();
+        assert_eq!(store.chats().unwrap(), [], "{jid}");
+    }
+}

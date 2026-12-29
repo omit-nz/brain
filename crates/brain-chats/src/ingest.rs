@@ -323,8 +323,12 @@ fn chat_for(tx: &Connection, jids: &[&str], now: i64) -> rusqlite::Result<Option
     Ok(Some(id))
 }
 
-/// The chat an event names, made if this is its first sight.
+/// The chat an event names, made if this is its first sight. None for a status post, a broadcast
+/// or a newsletter, whatever person its other id names.
 fn sight(tx: &Connection, chat: &ChatRef, now: i64) -> rusqlite::Result<Option<String>> {
+    if jid::is_to_many(&chat.jid) {
+        return Ok(None);
+    }
     // The pair first, so that one the event replaces does not name the chat.
     if let Some(alt) = &chat.alt {
         pair(tx, &chat.jid, alt, now)?;
