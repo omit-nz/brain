@@ -2489,7 +2489,7 @@ pub(crate) fn start(dirs: &Dirs) -> anyhow::Result<PathBuf> {
 
 /// Writes the login item of the installed brain and loads it. Returns the daemon's log.
 pub(crate) fn load_daemon(dirs: &Dirs) -> anyhow::Result<PathBuf> {
-    let exe = update::install_dir(&dirs.bin).join(update::exe_name());
+    let exe = update::program(&dirs.bin);
     let agent = launchctl()?;
     let log = agent.home.join("Library/Logs/brain/daemon.log");
     agent.start(&service::plist(&exe, &log, agent.brain_home.as_deref()))?;
@@ -2553,7 +2553,7 @@ fn update(dirs: &Dirs, check: bool, source: impl update::Source + Clone) -> anyh
         println!("brain {version} is the newest release.");
     } else {
         println!("brain {installed} installed over {version}.");
-        let new = current.join(update::exe_name());
+        let new = update::program(&dirs.bin);
         if plugin::any_written(dirs)
             && let Err(e) = run_new(&new, "plugin-refresh")
         {

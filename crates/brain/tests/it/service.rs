@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 use super::Home;
 #[cfg(unix)]
 use super::update::archive_of;
+#[cfg(unix)]
+use super::update::bundle_archive;
 use super::update::{archive_holding, key, public};
 
 /// A `launchctl` stub in its own folder: appends each call's arguments as one line to `calls`,
@@ -99,6 +101,31 @@ fn uid() -> String {
     .unwrap()
     .trim()
     .to_string()
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn start_names_the_bundle_binary_in_the_login_item() {
+    let s = Setup::new(true);
+    s.h.init();
+    let macos =
+        s.h.home
+            .path()
+            .join("data/bin/brain-current/Brain.app/Contents/MacOS");
+    fs::create_dir_all(&macos).unwrap();
+    fs::write(macos.join("brain"), "bundle").unwrap();
+    let out = s.brain(&["start"]);
+    assert!(out.status.success(), "{}", said(&out));
+    let agent = s
+        .user
+        .path()
+        .join("Library/LaunchAgents/nz.omit.brain.plist");
+    let plist = fs::read_to_string(agent).unwrap();
+    let exe = macos.join("brain");
+    assert!(
+        plist.contains(&format!("<string>{}</string>", exe.display())),
+        "{plist}"
+    );
 }
 
 #[cfg(target_os = "macos")]
@@ -953,6 +980,41 @@ fn update_has_the_new_release_take_over_the_daemon() {
     } else {
         assert!(s.stub.calls().is_empty(), "{:?}", s.stub.calls());
     }
+}
+
+/// A release that holds an app bundle: what an update runs of it is the bundle's binary.
+#[cfg(unix)]
+#[test]
+fn update_runs_the_bundle_binary_of_a_release_that_holds_one() {
+    let s = Setup::new(true);
+    scratch_agent(&s);
+    fs::create_dir_all(s.h.home.path().join("data/claude-plugin")).unwrap();
+    let releases = tempfile::tempdir().unwrap();
+    let calls = s.stub.dir.path().join("calls");
+    let script = |from: &str| format!("#!/bin/sh\necho \"{from}$*\" >> '{}'\n", calls.display());
+    let k = key(7);
+    bundle_archive(
+        releases.path(),
+        "9.9.9",
+        std::slice::from_ref(&k),
+        script("root ").as_bytes(),
+        script("").as_bytes(),
+    );
+    let hex: String = public(&k).iter().map(|b| format!("{b:02x}")).collect();
+    let out = update_from(&s, releases.path(), &hex);
+    assert!(out.status.success(), "{}", said(&out));
+    let ran: Vec<String> = s
+        .stub
+        .calls()
+        .into_iter()
+        .filter(|c| c.contains("plugin-refresh") || c.contains("take-over"))
+        .collect();
+    let expected: &[&str] = if cfg!(target_os = "macos") {
+        &["plugin-refresh", "take-over --help", "take-over"]
+    } else {
+        &["plugin-refresh"]
+    };
+    assert_eq!(ran, expected);
 }
 
 #[test]

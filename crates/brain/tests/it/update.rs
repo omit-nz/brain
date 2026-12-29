@@ -66,6 +66,33 @@ pub(super) fn archive_of(
     )
 }
 
+/// `archive_of`, with an app bundle whose binary is `inside` beside the root one.
+#[cfg(unix)]
+pub(super) fn bundle_archive(
+    dir: &Path,
+    version: &str,
+    signers: &[SigningKey],
+    exe: &[u8],
+    inside: &[u8],
+) -> PathBuf {
+    archive_with(
+        dir,
+        version,
+        signers,
+        &[
+            (update::exe_name(), Entry::File(exe)),
+            (
+                format!("Brain.app/Contents/MacOS/{}", update::exe_name()),
+                Entry::File(inside),
+            ),
+            (
+                format!("lib/{}", update::runtime_name()),
+                Entry::File(b"runtime"),
+            ),
+        ],
+    )
+}
+
 /// One entry of a release folder.
 enum Entry<'a> {
     File(&'a [u8]),
