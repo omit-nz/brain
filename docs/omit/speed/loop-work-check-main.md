@@ -107,3 +107,73 @@ In a throwaway copy with the macOS conditions switched on, `service.rs`'s tests 
 After the update that brings this, the daemon stays in the background until the person logs in again or runs `brain start`.
 
 It serves principle 2, never in the way: a save no longer waits for past sessions to be read. It can still wait a moment for a database they are being written to, longest once after an update.
+
+## On 500, 472 and 488
+
+Branch `side/503-on-500-472-488`, made ahead of time on 29 December 2026: this branch at `160adc9b` with `side/500-on-472-488` at `cecfbcc9` merged in. The merge commit is `a79389ad`. All above is of this branch on main; this part is of the merge.
+
+**The check holds, and no limit was raised.** The merged side adds nothing to a turn of the loop. Each kind of turn made as many calls on files as before, to within one.
+
+### The conflicts
+
+| File | Chosen | Why |
+|---|---|---|
+| `daemon.rs`, the import of `std::io` | Both: `Read` and `Write` | The marks need `Write` for their one write, and the control endpoint needs `Read`. |
+| `daemon.rs`, `run()` | The lock, the plugins, the login item's priority, the launch files, then the web host and the control endpoint | The merged side's order is kept whole. The login item comes after the lock, so a daemon that only waits behind another rewrites nothing. It comes before the launch files, so those are still cleared right before the host starts. |
+| `tests/it/daemon.rs`, `Reaped` | 503's, with its field open to the other tests | `loop_work.rs` makes one. The merged side needs only the type. |
+| `processes/transcripts.md` | 503's text, with the merged side's one clause on `writer.lock` in place of "for its whole life" | Each side changed a different sentence. 503 says where sessions are read, the merged side when the lock is held: not before setup. |
+
+### What merged cleanly and was read
+
+- **`run()` and `serve`.** `serve` no longer takes `daemon.lock`; `run()` does, once, right after it makes the data folder private. `say_up` is called in two places, both after it: once the store is open, and as the wait for setup begins.
+- **An update.** `serve` waits for a reading of sessions as it returns, and only then does `hand_over` let go of the endpoint, the host and the lock. So no reading runs beside the next release. While a daemon waits for setup there is no reading.
+- **`service.rs`.** `check_owner` is 503's two halves with the merged side's typed refusals in them. `raise_priority` still leaves alone another brain's item and a home that is not the account's. `start` writes `Standard`.
+- **`process.rs`.** `give_way` and the new `detach` do not touch each other. Both calls to `give_way` are there, in the session reading and the recheck.
+- **The rest of 503.** The set of said failures, the three marks and the order in `take_file` are as they were.
+
+### The loop
+
+| Most calls in a turn, on files and on the databases | 503 alone | The merge | Allowed |
+|---|---|---|---|
+| No pass, no look | 10 and none | 10 and none | 300 and 100 |
+| A look | 28,092 and 87 | 28,092 and 87 | 28,600 and 200 |
+| A pass | 16,142 and 541 | 16,143 and 788 | 16,677, not bound |
+| A pass and a look | 44,331 and 2,266 | 44,331 and 2,267 | 44,977, not bound |
+| Before the loop | 239 and 6,143 | 260 and 6,157 | not bound |
+
+"503 alone" is one run on the same machine. The merge is the most of seven, but its turn with a pass alone was seen in one of them.
+
+- The 21 more calls on files are made once, before the loop. The new work there is the private data folder, the launch files, the control endpoint, the look for a config and `daemon.up`.
+- The web host and the control endpoint run on threads of their own. The check does not see those, as it sees no other thread.
+- `sync.db` is new. No part of the daemon opens it yet. If the loop does one day, the check counts it as a database, by its name.
+- The wait for setup has a loop of its own, before `serve`'s, with no mark. It reads the config every 2 s and looks for an update once a day. The check starts with a config, so it does not run that loop.
+- With the sessions read back on the loop of the merge, the check is red: 12,227 calls on files and 3,400 on the databases in a turn with no pass and no look, the same as on main.
+
+### Tests that are gone
+
+Five tests of 503's tree are not in the merge. The merged side had taken each out or renamed it before; the merge took out none: `an_eighth_way_for_a_sync_to_fail_does_not_compile_until_it_is_placed`, `an_update_with_no_plugin_runs_nothing`, `setup_says_to_restart_a_daemon_it_did_not`, `start_refuses_without_a_config_or_index` and `update_restarts_a_loaded_daemon`.
+
+### What was run
+
+On the merge commit, as an ordinary user, with ONNX Runtime and the embedding model:
+
+| Run | Result |
+|---|---|
+| `cargo fmt --all --check` | clean |
+| `cargo clippy --workspace --all-targets -- -D warnings`, without and with `--features team-sync` | clean |
+| `cargo nextest run --workspace --locked` | 5,438 passed, none failed, 18 skipped |
+| `cargo nextest run -p brain --locked --features team-sync` | 2,713 passed, none failed, 3 skipped |
+| The loop work check | 7 more runs, all green: one alone in 21 s, and three pairs side by side, one of each pair with `team-sync`, in 26 to 27 s |
+| `install`, `postinstall`, `ci-queue` and `install-strace` `.test.sh`, and `web-views.test.mjs` | passed, as root |
+| `cargo clippy -p brain-platform --all-targets` for macOS, from Linux | clean |
+
+### What was not run
+
+- Anything on macOS or Windows, a release build, the doc tests, a hosted run, and the check at full size.
+- The tests built for macOS alone, `take_over.rs` and the login item's among them. The place of the login item in `run()` has no test: it does nothing on Linux.
+- The other script tests, whose scripts neither side touched, and `shellcheck`, which is not on this machine.
+- The new steps in `ci.yml`, the package over a running brain among them.
+
+### The release note changes
+
+The note above says the daemon stays in the background until the next login or `brain start`. That is no longer so for every update: `brain take-over`, which the package and `install.sh` run, writes the login item anew and loads it, where it is this brain's and loaded. It still holds for an update the daemon installs itself, and for `brain update` run from a release before `take-over`. This was read, not run.
