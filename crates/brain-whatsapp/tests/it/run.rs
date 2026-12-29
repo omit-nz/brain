@@ -1,4 +1,4 @@
-use brain_whatsapp::{Batch, Exit, Fetch, Wa, run};
+use brain_whatsapp::{Batch, Exit, Fetch, Wa, forward, run};
 use brain_whatsapp_wire::line::{MAX_LINE, decode, encode};
 use brain_whatsapp_wire::proto::{
     Body, ChatRef, Command, ConnState, DownloadKind, Envelope, Event, MediaRef,
@@ -11,8 +11,8 @@ use std::os::unix::fs::PermissionsExt;
 #[cfg(unix)]
 use std::path::Path;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, Lines};
 use tokio::task::JoinHandle;
@@ -23,12 +23,28 @@ const CHAT: &str = "0190f3a4-7b1c-7d2e-9f00-1a2b3c4d5e6f";
 struct Fake {
     files: HashMap<String, Result<Vec<u8>, Fetch>>,
     slow: Option<Duration>,
-    logged_out: AtomicBool,
+    /// What WhatsApp answers an unlink: it took it, unless this says no.
+    refuses: bool,
+    silent: bool,
+    unlinked: AtomicBool,
+    asked: tokio::sync::Notify,
+    /// Run as the unlink is asked, so what it does arrives with the answer.
+    meanwhile: Meanwhile,
 }
 
+type Meanwhile = Mutex<Option<Box<dyn FnOnce() + Send>>>;
+
 impl Wa for Fake {
-    async fn logout(&self) {
-        self.logged_out.store(true, Ordering::SeqCst);
+    async fn unlink(&self) -> bool {
+        self.unlinked.store(true, Ordering::SeqCst);
+        self.asked.notify_one();
+        if let Some(f) = self.meanwhile.lock().unwrap().take() {
+            f();
+        }
+        if self.silent {
+            std::future::pending::<()>().await;
+        }
+        !self.refuses
     }
 
     fn download(
@@ -275,7 +291,7 @@ async fn unlink_logs_out_and_exits() {
     h.say(Command::Unlink).await;
     let wa = h.wa.clone();
     assert_eq!(h.exit().await, Exit::SessionEnded);
-    assert!(wa.logged_out.load(Ordering::SeqCst));
+    assert!(wa.unlinked.load(Ordering::SeqCst));
 }
 
 #[tokio::test]
@@ -430,8 +446,8 @@ async fn a_failed_write_leaves_no_file_at_its_path() {
 struct Panics;
 
 impl Wa for Panics {
-    async fn logout(&self) {
-        std::future::pending::<()>().await;
+    async fn unlink(&self) -> bool {
+        std::future::pending().await
     }
 
     async fn download(&self, _: DownloadKind, _: &MediaRef) -> Result<Vec<u8>, Fetch> {
@@ -463,7 +479,7 @@ fn start_with<W: Wa>(wa: W) -> (tempfile::TempDir, Helper2) {
             _events: events,
             stdin,
             stdout: BufReader::new(stdout).lines(),
-            task,
+            _task: task,
         },
     )
 }
@@ -472,7 +488,7 @@ struct Helper2 {
     _events: async_channel::Sender<Batch>,
     stdin: DuplexStream,
     stdout: Lines<BufReader<DuplexStream>>,
-    task: JoinHandle<std::io::Result<Exit>>,
+    _task: JoinHandle<std::io::Result<Exit>>,
 }
 
 #[tokio::test]
@@ -501,18 +517,209 @@ async fn a_download_that_panics_still_reports_a_failure() {
     );
 }
 
+#[tokio::test]
+async fn an_unlink_whatsapp_did_not_take_keeps_the_session() {
+    let mut h = start(Fake {
+        refuses: true,
+        ..Fake::default()
+    });
+    h.say(Command::Unlink).await;
+    assert_eq!(h.exit().await, Exit::UnlinkFailed);
+}
+
+fn silent() -> Helper {
+    start(Fake {
+        silent: true,
+        ..Fake::default()
+    })
+}
+
 #[tokio::test(start_paused = true)]
-async fn a_logout_that_hangs_still_ends_the_session() {
-    let (_dir, mut h) = start_with(Panics);
-    h.stdin.write_all(&encode(&Command::Unlink)).await.unwrap();
+async fn an_unlink_that_hangs_keeps_the_session() {
+    let mut h = silent();
+    h.say(Command::Unlink).await;
+    assert_eq!(h.task.await.unwrap().unwrap(), Exit::UnlinkFailed);
+}
+
+#[tokio::test(start_paused = true)]
+async fn events_are_spooled_while_an_unlink_waits() {
+    let mut h = silent();
+    h.say(Command::Hello { acked: 0 }).await;
+    h.say(Command::Unlink).await;
+    h.wa.asked.notified().await;
+    h.events.send(vec![state(1)]).await.unwrap();
     assert_eq!(
-        tokio::time::timeout(Duration::from_secs(60), h.task)
-            .await
-            .expect("the logout gives up")
-            .unwrap()
-            .unwrap(),
-        Exit::SessionEnded
+        h.next().await.expect("read during the unlink").event,
+        state(1)
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_logout_heard_while_unlinking_ends_the_session() {
+    let mut h = silent();
+    h.say(Command::Unlink).await;
+    h.wa.asked.notified().await;
+    h.events.send(vec![logged_out()]).await.unwrap();
+    assert_eq!(h.exit().await, Exit::SessionEnded);
+}
+
+/// The answer and the event arrive together, so it is met many times over.
+#[tokio::test]
+async fn events_queued_as_an_unlink_is_answered_are_spooled() {
+    for (refuses, event, want) in [
+        (true, logged_out(), Exit::SessionEnded),
+        (true, state(1), Exit::UnlinkFailed),
+        (false, state(1), Exit::SessionEnded),
+    ] {
+        for _ in 0..64 {
+            let mut h = start(Fake {
+                refuses,
+                ..Fake::default()
+            });
+            let (events, queued) = (h.events.0.clone(), event.clone());
+            let (stored, mut answered) = tokio::sync::oneshot::channel();
+            *h.wa.meanwhile.lock().unwrap() = Some(Box::new(move || {
+                let batch = Batch {
+                    events: vec![queued],
+                    stored: Some(stored),
+                };
+                events.try_send(batch).unwrap();
+            }));
+            h.say(Command::Unlink).await;
+            assert_eq!(h.task.await.unwrap().unwrap(), want);
+            answered.try_recv().expect("stored, not dropped");
+            let spool = Spool::open(&h.dir.path().join("whatsapp.spool")).unwrap();
+            assert_eq!(spool.pending().len(), 1, "{event:?}");
+        }
+    }
+}
+
+/// The answer and the closed pipe arrive together, so it is met many times over.
+#[tokio::test]
+async fn an_unlink_answered_as_stdin_closes_keeps_its_answer() {
+    for (refuses, want) in [(false, Exit::SessionEnded), (true, Exit::UnlinkFailed)] {
+        for _ in 0..64 {
+            let h = start(Fake {
+                refuses,
+                ..Fake::default()
+            });
+            let Helper {
+                mut stdin,
+                task,
+                wa,
+                ..
+            } = h;
+            stdin.write_all(&encode(&Command::Unlink)).await.unwrap();
+            *wa.meanwhile.lock().unwrap() = Some(Box::new(move || drop(stdin)));
+            assert_eq!(task.await.unwrap().unwrap(), want);
+        }
+    }
+}
+
+/// The spool is made to fail by a file size limit, which only a process of its own can take.
+#[cfg(unix)]
+#[test]
+fn a_taken_unlink_ends_the_session_though_the_spool_fails() {
+    let out = std::process::Command::new("sh")
+        .args(["-c", "trap '' XFSZ; ulimit -f 1; exec \"$0\" \"$@\""])
+        .arg(std::env::current_exe().unwrap())
+        .args(["run::in_a_full_spool", "--exact", "--ignored"])
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success() && said.contains("1 passed"), "{said}");
+}
+
+/// The answer, the batch and the closed pipe arrive together, so it is met many times over.
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "run by a_taken_unlink_ends_the_session_though_the_spool_fails"]
+async fn in_a_full_spool() {
+    let big = Event::Paired {
+        jid: "1".repeat(8192),
+    };
+    for closes in [false, true] {
+        for _ in 0..64 {
+            let h = start(Fake::default());
+            let Helper {
+                dir: _dir,
+                events,
+                mut stdin,
+                task,
+                wa,
+                ..
+            } = h;
+            let (queue, batch) = (events.0.clone(), big.clone());
+            stdin.write_all(&encode(&Command::Unlink)).await.unwrap();
+            let held = Arc::new(Mutex::new(Some(stdin)));
+            let pipe = held.clone();
+            *wa.meanwhile.lock().unwrap() = Some(Box::new(move || {
+                queue.try_send(vec![batch].into()).unwrap();
+                if closes {
+                    drop(pipe.lock().unwrap().take());
+                }
+            }));
+            assert_eq!(task.await.unwrap().unwrap(), Exit::SessionEnded);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_client_that_stops_as_an_unlink_is_taken_ends_the_session() {
+    for _ in 0..64 {
+        let h = start(Fake::default());
+        let events = h.events.0.clone();
+        *h.wa.meanwhile.lock().unwrap() = Some(Box::new(move || {
+            events.close();
+        }));
+        let mut h = h;
+        h.say(Command::Unlink).await;
+        assert_eq!(h.exit().await, Exit::SessionEnded);
+    }
+}
+
+/// Takes the first unlink when told to, and refuses any after it: the device is gone by then.
+#[derive(Default)]
+struct Once {
+    asked: AtomicBool,
+    answer: Arc<tokio::sync::Notify>,
+}
+
+impl Wa for Once {
+    async fn unlink(&self) -> bool {
+        if self.asked.swap(true, Ordering::SeqCst) {
+            return false;
+        }
+        self.answer.notified().await;
+        true
+    }
+
+    async fn download(&self, _: DownloadKind, _: &MediaRef) -> Result<Vec<u8>, Fetch> {
+        Err(Fetch::Gone)
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_second_unlink_is_ignored_while_one_is_out() {
+    let wa = Once::default();
+    let answer = wa.answer.clone();
+    let (_dir, mut h) = start_with(wa);
+    for c in [Command::Unlink, Command::Unlink] {
+        h.stdin.write_all(&encode(&c)).await.unwrap();
+    }
+    // The paused clock moves only once run has read both and is idle.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    answer.notify_one();
+    assert_eq!(h._task.await.unwrap().unwrap(), Exit::SessionEnded);
+}
+
+#[tokio::test(start_paused = true)]
+async fn stdin_closing_while_unlinking_keeps_the_session() {
+    let mut h = silent();
+    h.say(Command::Unlink).await;
+    let Helper { stdin, task, .. } = h;
+    drop(stdin);
+    assert_eq!(task.await.unwrap().unwrap(), Exit::UnlinkFailed);
 }
 
 #[tokio::test]
@@ -606,6 +813,18 @@ async fn a_logged_out_state_the_spool_cannot_take_ends_the_session() {
             let exit = run(wa, rx, BufReader::new(helper_in), helper_out, spool, &dir).await;
             assert_eq!(exit.unwrap(), Exit::SessionEnded);
         }
+        // One that is no logout is not passed over, queued or taken: the helper stops on it.
+        for _ in 0..64 {
+            let spool = Spool::open(&dir.join("whatsapp.spool")).unwrap();
+            let (events, rx) = async_channel::unbounded();
+            let (stdin, helper_in) = tokio::io::duplex(64);
+            let (helper_out, _stdout) = tokio::io::duplex(64);
+            events.send(Batch::from(vec![state(1)])).await.unwrap();
+            drop(stdin);
+            let wa = Arc::new(Fake::default());
+            let exit = run(wa, rx, BufReader::new(helper_in), helper_out, spool, &dir).await;
+            assert!(exit.is_err(), "{exit:?}");
+        }
         return;
     }
     let d = tempfile::tempdir().unwrap();
@@ -623,4 +842,22 @@ async fn a_logged_out_state_the_spool_cannot_take_ends_the_session() {
     let said = String::from_utf8_lossy(&run.stdout);
     // A name that no longer matches runs nothing and succeeds.
     assert!(run.status.success() && said.contains("1 passed"), "{said}");
+}
+
+#[tokio::test]
+async fn a_client_that_stops_closes_the_events_after_the_last_of_them() {
+    let (library, rx) = async_channel::unbounded();
+    let (events, out) = async_channel::unbounded();
+    library.send(7).await.unwrap();
+    // The durability hook holds a sender too, so only closing the channel ends it.
+    let hook = events.clone();
+    forward(rx, std::future::ready(()), events, |n| vec![state(n)]).await;
+    assert_eq!(
+        out.try_recv().expect("the last one arrives").events,
+        [state(7)]
+    );
+    assert!(
+        out.is_closed() && hook.is_closed(),
+        "then the channel is closed"
+    );
 }

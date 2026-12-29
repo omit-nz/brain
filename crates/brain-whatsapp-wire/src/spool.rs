@@ -19,6 +19,9 @@ const LIMIT: u64 = 1 << 62;
 /// `LIMIT` and reads back, and no sum here can overflow.
 const ACK_LIMIT: u64 = 1 << 60;
 
+/// What a line can grow by when `hello` renumbers it: two numbers, each to 19 digits.
+const RENUMBER_ROOM: usize = 40;
+
 #[derive(Serialize, Deserialize)]
 struct Head {
     high: u64,
@@ -80,7 +83,7 @@ impl Spool {
                 event: event.clone(),
             };
             let line = crate::line::encode(&e);
-            if line.len() > crate::line::MAX_LINE {
+            if line.len() > crate::line::MAX_LINE - RENUMBER_ROOM {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
                     "an event longer than a line",

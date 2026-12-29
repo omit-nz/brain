@@ -1,10 +1,10 @@
 //! `brain-whatsapp --data-dir <dir>`, the helper brain runs. It exits 2 when another helper holds
-//! the data directory.
+//! the data directory, and 3 when WhatsApp did not take an unlink.
 
 use brain_whatsapp::client::Client;
 use brain_whatsapp::map::Incoming;
 use brain_whatsapp::{
-    Batch, Exit, claim, detached, end_session, logging, map, run, run_to_end, store_path,
+    Batch, Exit, claim, detached, end_session, forward, logging, map, run, run_to_end, store_path,
 };
 use brain_whatsapp_wire::spool::Spool;
 use std::path::{Path, PathBuf};
@@ -18,6 +18,8 @@ use whatsapp_rust_sqlite_storage::SqliteStore;
 
 /// How long leaving waits for what still runs before an ended session is deleted anyway.
 const LEAVE_WAIT: Duration = Duration::from_secs(5);
+/// How long leaving waits for the client to say goodbye to WhatsApp.
+const DISCONNECT_WAIT: Duration = Duration::from_secs(10);
 
 fn main() -> ExitCode {
     logging::init();
@@ -47,6 +49,7 @@ fn main() -> ExitCode {
         .and_then(|ran| ran);
     match ran {
         Ok(Exit::StdinClosed) => ExitCode::SUCCESS,
+        Ok(Exit::UnlinkFailed) => ExitCode::from(3),
         Ok(Exit::SessionEnded) => match end_session(&data_dir) {
             Ok(()) => ExitCode::SUCCESS,
             Err(_) => {
@@ -76,17 +79,12 @@ async fn helper(data_dir: &Path) -> whatsapp_rust::anyhow::Result<Exit> {
     let running = bot.spawn();
     let mapper = tokio::spawn({
         let client = client.clone();
-        async move {
-            while let Ok(e) = library.recv().await {
-                let out = map::event(&e, client.pn().as_ref());
-                if !out.is_empty() && events.send(out.into()).await.is_err() {
-                    break;
-                }
-            }
-        }
+        forward(library, running, events, move |e| {
+            map::event(&e, client.pn().as_ref())
+        })
     });
     let exit = run(
-        Arc::new(Client(client)),
+        Arc::new(Client(client.clone())),
         rx,
         tokio::io::BufReader::new(detached(std::io::stdin())),
         tokio::io::stdout(),
@@ -94,7 +92,13 @@ async fn helper(data_dir: &Path) -> whatsapp_rust::anyhow::Result<Exit> {
         data_dir,
     )
     .await;
-    running.shutdown().await;
+    // The library's own shutdown waits on its run loop with no time limit.
+    if tokio::time::timeout(DISCONNECT_WAIT, client.disconnect())
+        .await
+        .is_err()
+    {
+        log::warn!("the client did not disconnect in time");
+    }
     mapper.abort();
     Ok(exit?)
 }

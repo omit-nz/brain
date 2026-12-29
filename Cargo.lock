@@ -538,6 +538,7 @@ dependencies = [
  "brain-note",
  "brain-platform",
  "brain-report",
+ "cc",
  "cpu-time",
  "jiff 0.2.46",
  "libloading",
@@ -660,12 +661,12 @@ version = "0.9.0"
 dependencies = [
  "brain-relay",
  "brain-wire",
+ "cc",
  "ed25519-dalek",
  "rusqlite",
  "sha2 0.11.1",
  "tempfile",
  "thiserror 2.0.21",
- "worker",
 ]
 
 [[package]]
@@ -687,6 +688,7 @@ name = "brain-repo-rules"
 version = "0.9.0"
 dependencies = [
  "brain-platform",
+ "cc",
  "rusqlite",
  "serde_json",
  "sha2 0.11.1",
@@ -705,6 +707,10 @@ dependencies = [
  "serde",
  "serde_json",
 ]
+
+[[package]]
+name = "brain-screen"
+version = "0.9.0"
 
 [[package]]
 name = "brain-seal"
@@ -755,8 +761,10 @@ dependencies = [
  "brain-wire",
  "diffy",
  "ed25519-dalek",
+ "getrandom 0.4.3",
  "jiff 0.2.46",
  "rusqlite",
+ "sha2 0.11.1",
  "tempfile",
  "thiserror 2.0.21",
  "unicode-normalization",
@@ -768,6 +776,7 @@ name = "brain-usage"
 version = "0.9.0"
 dependencies = [
  "brain-report",
+ "cc",
  "ed25519-dalek",
  "futures-util",
  "jiff 0.2.46",
