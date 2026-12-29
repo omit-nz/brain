@@ -191,6 +191,31 @@ fn blocks(tree: &str) -> BTreeSet<Vec<String>> {
     out
 }
 
+/// The one build that may differ. `brain-whatsapp` is a program of its own, and built alone it
+/// links a plain SQLite, so as not to take the system's: its manifest says so. That is a small
+/// build beside OpenSSL. SQLCipher there would change what the program links and ships.
+fn may_differ(selection: &[&str], build: &[String]) -> bool {
+    selection == ["-p", "brain-whatsapp"]
+        && build[0].starts_with("libsqlite3-sys ")
+        && !build[0].contains("sqlcipher")
+}
+
+#[test]
+fn only_the_whatsapp_programs_plain_sqlite_may_differ() {
+    let alone = ["-p", "brain-whatsapp"];
+    let build = |line: &str| vec![line.to_string()];
+    let plain = build("libsqlite3-sys v1 [bundled]");
+    assert!(may_differ(&alone, &plain));
+    assert!(!may_differ(&["-p", "brain-chats"], &plain));
+    for line in [
+        "libsqlite3-sys v1 [bundled,bundled-sqlcipher]",
+        "openssl-sys v1 [vendored]",
+        "rusqlite v1 [bundled]",
+    ] {
+        assert!(!may_differ(&alone, &build(line)), "{line}");
+    }
+}
+
 /// `-p brain-index` finds the OpenSSL a whole-workspace build compiled, and the other way round.
 /// So does `brain` with team sync, which CI tests after the workspace without it. `cargo build`
 /// leaves out what only the tests ask for, so it is held to the workspace's own `cargo build`.
@@ -214,7 +239,10 @@ fn testing_one_crate_compiles_no_c_library_again() {
         for selection in &selections {
             let args: Vec<&str> = selection.iter().map(String::as_str).collect();
             let alone = costly_builds(edges, &args);
-            let again: Vec<_> = alone.difference(&whole).collect();
+            let again: Vec<_> = alone
+                .difference(&whole)
+                .filter(|b| !may_differ(&args, b))
+                .collect();
             assert!(
                 again.is_empty(),
                 "cargo {command} {selection:?} compiles these again, with features the workspace's \
