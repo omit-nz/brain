@@ -296,6 +296,7 @@ fn an_end_that_nobody_signed_does_not_stop_the_push_after_a_push() {
         FOLDER,
         &by.keys,
         &[put(2, "b.md", "two")],
+        &|_| true,
     );
 
     // The honest relay has no such end, so it refuses the commit: this push got that far.
@@ -311,7 +312,9 @@ fn an_owners_computer_nobody_confirmed_does_not_ask_for_the_access_list() {
     let w = World::new();
     let by = &w.second;
     by.sync(&w.relay).unwrap();
-    let pushed = push(&by.state, &w.relay, &by.access, ORG, &by.keys, &[]);
+    let pushed = push(&by.state, &w.relay, &by.access, ORG, &by.keys, &[], &|_| {
+        true
+    });
     assert!(pushed.unwrap().seqs.is_empty());
 }
 
@@ -539,6 +542,7 @@ fn a_commit_that_lost_a_race_is_a_conflict_and_records_nothing() {
         FOLDER,
         &first.keys,
         &change,
+        &|_| true,
     );
 
     assert_eq!(late.unwrap_err(), SyncError::Conflict);
