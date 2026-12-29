@@ -26,7 +26,8 @@ struct Head {
 
 pub struct Spool {
     path: PathBuf,
-    file: File,
+    /// None after a rewrite that couldn't reopen the file, until an append does.
+    file: Option<File>,
     /// The highest number ever issued.
     high: u64,
     pending: Vec<Envelope>,
@@ -62,7 +63,7 @@ impl Spool {
         }
         Ok(Spool {
             path: path.to_path_buf(),
-            file: append_to(path)?,
+            file: Some(append_to(path)?),
             high,
             pending,
         })
@@ -88,7 +89,11 @@ impl Spool {
             bytes.extend(line);
             out.push(e);
         }
-        append_whole(&mut self.file, &self.path, |f| {
+        let file = match &mut self.file {
+            Some(file) => file,
+            none => none.insert(append_to(&self.path)?),
+        };
+        append_whole(file, &self.path, |f| {
             f.write_all(&bytes).and_then(|()| f.sync_data())
         })?;
         self.high += events.len() as u64;
@@ -154,7 +159,8 @@ impl Spool {
         Ok(lost.into_iter().chain(self.pending()).collect())
     }
 
-    /// Puts the file and then the numbering in place, so a failed write changes neither.
+    /// Puts the file and then the numbering in place, so a failed write changes neither. Once
+    /// the file is in place the numbering is what it holds, and the handle on the old one goes.
     fn rewrite(&mut self, high: u64, pending: Vec<Envelope>) -> io::Result<()> {
         self.rewrite_opening(high, pending, append_to)
     }
@@ -166,9 +172,10 @@ impl Spool {
         open: impl FnOnce(&Path) -> io::Result<File>,
     ) -> io::Result<()> {
         write_whole(&self.path, high, &pending)?;
-        self.file = open(&self.path)?;
         self.high = high;
         self.pending = pending;
+        self.file = None;
+        self.file = Some(open(&self.path)?);
         Ok(())
     }
 }
@@ -238,12 +245,21 @@ fn write_whole(path: &Path, high: u64, pending: &[Envelope]) -> io::Result<()> {
 mod tests {
     use super::*;
 
+    /// The file is replaced before it is reopened, so what is appended after a failed reopen
+    /// must land in the new one.
     #[test]
-    fn a_rewrite_whose_reopen_fails_leaves_the_spool_as_it_was() {
+    fn what_is_appended_after_a_reopen_fails_is_still_on_disk() {
         let d = tempfile::tempdir().unwrap();
-        let mut s = Spool::open(&d.path().join("s")).unwrap();
+        let p = d.path().join("s");
+        let mut s = Spool::open(&p).unwrap();
         let failed = s.rewrite_opening(7, Vec::new(), |_| Err(io::ErrorKind::Other.into()));
         assert!(failed.is_err());
-        assert_eq!(s.high, 0);
+        let added = s
+            .append(&[Event::State {
+                state: crate::proto::ConnState::Connected,
+            }])
+            .unwrap();
+        assert_eq!(added[0].seq, 8);
+        assert_eq!(Spool::open(&p).unwrap().pending(), added);
     }
 }

@@ -505,6 +505,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "brain-chats"
+version = "0.9.0"
+dependencies = [
+ "anyhow",
+ "brain-index",
+ "brain-platform",
+ "brain-whatsapp-wire",
+ "rusqlite",
+ "tempfile",
+ "uuid",
+]
+
+[[package]]
 name = "brain-hours"
 version = "0.9.0"
 dependencies = [
