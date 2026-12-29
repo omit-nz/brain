@@ -11,7 +11,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use brain_platform::screen::linux::{
-    Atspi, Backend, Found, Front, LinuxProbe, Logind, Node, Role, Session, State, StateSet, Stub,
+    Atspi, Backend, Found, Front, LinuxProbe, Logind, Node, Role, Session, State, StateSet,
     TIMEOUT, Unavailable, find, holds, holds_password, session,
 };
 use brain_platform::screen::{Frontmost, Privacy, Probe};
@@ -25,6 +25,19 @@ fn env(vars: &[(&str, &str)]) -> impl Fn(&str) -> Option<OsString> {
         .map(|(k, v)| ((*k).to_owned(), OsString::from(v)))
         .collect();
     move |k| vars.get(k).cloned()
+}
+
+/// A backend that reads nothing, so every window is gated.
+struct Stub;
+
+impl Backend for Stub {
+    fn front(&mut self) -> Option<Front> {
+        None
+    }
+
+    fn idle_secs(&self) -> Option<u64> {
+        None
+    }
 }
 
 #[test]

@@ -71,19 +71,6 @@ pub trait Backend: Send {
     fn idle_secs(&self) -> Option<u64>;
 }
 
-/// A backend that reads nothing, so every window is gated.
-pub struct Stub;
-
-impl Backend for Stub {
-    fn front(&mut self) -> Option<Front> {
-        None
-    }
-
-    fn idle_secs(&self) -> Option<u64> {
-        None
-    }
-}
-
 pub struct LinuxProbe {
     backend: Box<dyn Backend>,
     tree: Option<Atspi>,

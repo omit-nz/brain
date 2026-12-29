@@ -341,7 +341,7 @@ fn goes_down() -> (String, Arc<AtomicUsize>) {
 }
 
 /// A title read that fails is a connection that failed, so the window it was read for is
-/// gated, not shown untitled, and the next sample connects again.
+/// gated, not shown untitled.
 #[test]
 fn a_failed_x11_title_read_gates() {
     let (display, serve) = stalls_at_the_title();
@@ -431,6 +431,14 @@ fn an_x11_server_with_no_idle_signal_keeps_capture_off() {
     );
 }
 
+/// The server counts idle in milliseconds.
+#[test]
+fn x11_idle_is_told_in_seconds() {
+    let display = answers_connects(&Reached::default(), true);
+    let x11 = X11::connect(OsStr::new(&display)).unwrap();
+    assert_eq!(x11.idle_secs(), Some(7));
+}
+
 /// What the probe's open reached, in order: `x11` for a connect to the display, `bus` for the
 /// session bus.
 type Reached = Arc<Mutex<Vec<&'static str>>>;
@@ -463,10 +471,11 @@ fn answers_connects(reached: &Reached, screensaver: bool) -> String {
                 send(&mut s, reply);
             }
             if screensaver {
-                // How long it has been idle: not at all.
                 assert_eq!(request(&mut s), SCREENSAVER);
                 let mut idle = vec![1, 0];
                 idle.extend(7_u16.to_ne_bytes());
+                // Its length, the saver's window and the time to the saver, then 7000 ms idle.
+                idle.extend([0_u32, 0, 0, 7000].into_iter().flat_map(u32::to_ne_bytes));
                 send(&mut s, idle);
             }
             held.push(s);

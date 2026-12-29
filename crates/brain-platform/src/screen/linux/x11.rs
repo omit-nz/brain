@@ -95,11 +95,7 @@ impl Backend for X11 {
             return None;
         }
         let server = self.server()?;
-        let front = server.front();
-        if server.broken.get() {
-            return None;
-        }
-        front
+        server.front()
     }
 
     /// `None` when the server has no screensaver extension, or the read failed.
@@ -238,11 +234,11 @@ impl Server {
 }
 
 /// The app's id: the half of its `WM_CLASS` that gates it, else the half the catalogue knows,
-/// the class first of two alike. Where it knows neither, the desktop id the process in the
-/// `/proc` folder `process` was started under, or else its command's name, if the window is
-/// gated by that one, else the class. `None` too where neither half is known and the cgroup
-/// can't be read: the class is no stand in for the desktop id the catalogue would gate the app
-/// by.
+/// the class first of two alike. Where it knows neither, the name of the command the process in
+/// the `/proc` folder `process` runs, if the window is gated by that one, else the class. `None`
+/// where all that gates it is the desktop id the process was started under: a child inherits it,
+/// so it can't name the window. `None` too where the cgroup can't be read: the class is no stand
+/// in for the desktop id the catalogue would gate the app by.
 fn app_id(instance: &str, class: &str, process: &Path) -> Option<String> {
     let mut named = [class, instance].into_iter().filter(|id| !id.is_empty());
     let known = |id: &&str| app_kind(Os::Linux, id).is_some();
@@ -251,15 +247,18 @@ fn app_id(instance: &str, class: &str, process: &Path) -> Option<String> {
         return Some(id.to_owned());
     }
     let started = cgroup::started_as(process).ok()?;
-    started
-        .filter(|id| gates(id))
-        .or_else(|| cgroup::command(process).filter(|name| gates(name)))
-        .or_else(|| named.next().map(str::to_owned))
+    cgroup::command(process)
+        .filter(|name| gates(name))
+        .or_else(|| {
+            let class = named
+                .next()
+                .filter(|_| !started.is_some_and(|id| gates(&id)));
+            class.map(str::to_owned)
+        })
 }
 
 /// Whether the catalogue gates this app's windows before the person has said anything: it is
-/// off by default, or one that can't say a window is private. A process inherits its desktop
-/// id from what started it, so only such an id is taken over its class.
+/// off by default, or one that can't say a window is private.
 fn gates(id: &str) -> bool {
     private_unknown(id) || app_kind(Os::Linux, id).is_some_and(|kind| !kind.on_by_default())
 }

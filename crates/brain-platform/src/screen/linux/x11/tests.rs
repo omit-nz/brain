@@ -82,6 +82,13 @@ const BY_DESKTOP_ID: &[(&str, &str, &str, AppKind)] = &[
     ("kmymoney", "kmymoney", "org.kde.kmymoney", AppKind::Finance),
     ("skrooge", "skrooge", "org.kde.skrooge", AppKind::Finance),
     ("health", "Health", "dev.Cogitri.Health", AppKind::Health),
+    ("kontact", "kontact", "org.kde.kontact", AppKind::Mail),
+    (
+        "kwalletmanager",
+        "kwalletmanager",
+        "org.kde.kwalletmanager",
+        AppKind::Password,
+    ),
 ];
 
 fn kind_of(instance: &str, class: &str, dir: &Path) -> Option<AppKind> {
@@ -98,23 +105,19 @@ fn an_app_listed_by_desktop_id_is_known_by_its_program_name() {
     assert!(matches!(browser, Some(AppKind::Browser(_))), "{browser:?}");
 }
 
+/// A process inherits its desktop id from what started it, so a window that only such an id
+/// gates is not named by it: one app's title would stand under another's name.
 #[test]
-fn a_window_named_otherwise_is_gated_by_the_desktop_id_it_was_started_under() {
-    for &(_, _, desktop, kind) in BY_DESKTOP_ID {
+fn a_window_only_its_inherited_desktop_id_gates_is_not_named() {
+    let browser = ("", "", "org.gnome.Epiphany", AppKind::Mail);
+    for &(_, _, desktop, _) in BY_DESKTOP_ID.iter().chain([&browser]) {
         let dir = started(desktop);
-        assert_eq!(
-            app_id("wrapper", "Wrapper", dir.path()).as_deref(),
-            Some(desktop)
-        );
+        let id = app_id("wrapper", "Wrapper", dir.path());
+        assert_eq!(id, None, "{desktop}");
+    }
+    for &(_, _, desktop, kind) in BY_DESKTOP_ID {
         assert_eq!(app_kind(Os::Linux, desktop), Some(kind), "{desktop}");
     }
-    // A browser is gated too, though it is on by default: its windows can't say they are
-    // private.
-    let dir = started("org.gnome.Epiphany");
-    assert_eq!(
-        app_id("wrapper", "Wrapper", dir.path()).as_deref(),
-        Some("org.gnome.Epiphany")
-    );
 }
 
 /// A process inherits its desktop id from what started it.
@@ -136,32 +139,34 @@ fn an_inherited_desktop_id_never_ungates_a_window() {
     assert_eq!(app_id("", "", terminal.path()), None);
 }
 
-/// The id of a gated app is inherited too: a window the catalogue does not know, started from
-/// one, is read as it, which errs toward gating.
-#[test]
-fn a_gated_parents_desktop_id_names_an_unknown_child() {
-    let mail = started("org.gnome.Evolution");
-    assert_eq!(
-        app_id("gimp", "Gimp", mail.path()).as_deref(),
-        Some("org.gnome.Evolution")
-    );
-}
-
 /// A window renamed by its program, as `thunderbird --class work` run from a terminal, is still
-/// gated by the command it runs.
+/// gated by the command it runs, whatever started it. A browser's process often runs under
+/// another name than its package, cut at 15 bytes.
 #[test]
 fn a_renamed_window_is_gated_by_its_command() {
-    for command in ["thunderbird", "firefox"] {
-        let dir = started("org.kde.konsole");
-        let line = format!("{command}\n");
-        create_new(
-            dir.path(),
-            Path::new("comm"),
-            line.as_bytes(),
-            Privacy::Normal,
-        )
-        .unwrap();
-        assert_eq!(app_id("work", "work", dir.path()).as_deref(), Some(command));
+    let commands = [
+        "thunderbird",
+        "firefox",
+        "chrome",
+        "brave",
+        "msedge",
+        "vivaldi-bin",
+        "chromium-browse",
+    ];
+    for parent in ["org.kde.konsole", "org.gnome.Evolution"] {
+        for command in commands {
+            let dir = started(parent);
+            let line = format!("{command}\n");
+            create_new(
+                dir.path(),
+                Path::new("comm"),
+                line.as_bytes(),
+                Privacy::Normal,
+            )
+            .unwrap();
+            let id = app_id("work", "work", dir.path());
+            assert_eq!(id.as_deref(), Some(command), "under {parent}");
+        }
     }
 }
 
@@ -177,7 +182,21 @@ fn the_half_of_a_class_that_gates_wins() {
 #[test]
 fn an_app_under_its_own_x11_class_is_gated() {
     let dir = plain();
-    for class in ["LibreWolf", "Mullvad Browser", "waterfox", "Tor Browser"] {
+    let classes = [
+        "LibreWolf",
+        "Mullvad Browser",
+        "waterfox",
+        "Tor Browser",
+        "Google-chrome-beta",
+        "Google-chrome-unstable",
+        "Microsoft-edge-beta",
+        "Microsoft-edge-dev",
+        "Brave-browser-beta",
+        "Brave-browser-nightly",
+        "Vivaldi-snapshot",
+        "Vivaldi",
+    ];
+    for class in classes {
         let kind = kind_of(class, class, dir.path());
         assert!(matches!(kind, Some(AppKind::Browser(_))), "{class}");
     }

@@ -98,7 +98,8 @@ impl AppKind {
 
 /// One app and its ids: the macOS bundle id, the Windows executable or app user model id,
 /// and the Linux desktop id (without `.desktop`) or `WM_CLASS`. An X11 window is named by its
-/// program, so a sensitive app listed by desktop id lists that name too. An id ending in `*` is
+/// program, so a sensitive app listed by desktop id lists that name too, and a browser the name
+/// its process runs under, which the kernel cuts at 15 bytes. An id ending in `*` is
 /// a family: every id that starts with what comes before it.
 struct App {
     kind: AppKind,
@@ -129,17 +130,22 @@ use AppKind::{Editor, Finance, Health, Mail, Other, Password, PersonalChat, Syst
 #[rustfmt::skip]
 const APPS: &[App] = &[
     app(CHROMIUM, &["com.google.Chrome", "com.google.Chrome.*"],
-        &["chrome.exe"], &["google-chrome", "com.google.Chrome"]),
+        &["chrome.exe"],
+        &["google-chrome", "google-chrome-beta", "google-chrome-unstable", "chrome",
+          "com.google.Chrome"]),
     app(CHROMIUM, &["org.chromium.Chromium", "org.chromium.Chromium.*"], &[],
-        &["chromium", "chromium-browser", "org.chromium.Chromium"]),
+        &["chromium", "chromium-browser", "chromium-browse", "org.chromium.Chromium"]),
     app(CHROMIUM, &["com.microsoft.edgemac", "com.microsoft.edgemac.*"], &["msedge.exe"],
-        &["microsoft-edge", "com.microsoft.Edge"]),
+        &["microsoft-edge", "microsoft-edge-beta", "microsoft-edge-dev", "msedge",
+          "com.microsoft.Edge"]),
     app(CHROMIUM, &["com.brave.Browser", "com.brave.Browser.*"], &["brave.exe"],
-        &["brave-browser", "com.brave.Browser"]),
+        &["brave-browser", "brave-browser-beta", "brave-browser-nightly", "brave",
+          "com.brave.Browser"]),
     app(CHROMIUM, &["company.thebrowser.Browser", "company.thebrowser.dia"], &["Arc.exe"], &[]),
     app(CHROMIUM, &["com.operasoftware.Opera*"], &["opera.exe"], &["opera", "com.opera.Opera"]),
     app(CHROMIUM, &["com.vivaldi.Vivaldi", "com.vivaldi.Vivaldi.*"], &["vivaldi.exe"],
-        &["vivaldi-stable", "com.vivaldi.Vivaldi"]),
+        &["vivaldi-stable", "vivaldi-snapshot", "vivaldi", "vivaldi-bin",
+          "com.vivaldi.Vivaldi"]),
     app(BROWSER,
         &["com.apple.Safari", "com.apple.Safari.WebApp.*", "com.apple.SafariTechnologyPreview",
           "com.kagi.kagimacOS", "com.kagi.kagimacOS.RC", "com.duckduckgo.macos.browser"],
@@ -198,7 +204,7 @@ const APPS: &[App] = &[
     app(Mail, &["com.apple.mail", "com.readdle.smartemail-Mac", "com.mimestream.Mimestream"],
         &["HxOutlook.exe"],
         &["org.gnome.Geary", "geary", "org.gnome.Evolution", "evolution", "org.kde.kmail2",
-          "kmail2"]),
+          "kmail2", "org.kde.kontact", "kontact"]),
     app(Mail, &["com.microsoft.Outlook"], &["OUTLOOK.EXE", "olk.exe"], &[]),
     app(Mail, &["org.mozilla.thunderbird"], &["thunderbird.exe"],
         &["thunderbird", "org.mozilla.thunderbird"]),
@@ -219,7 +225,8 @@ const APPS: &[App] = &[
           "com.keepersecurity.passwordmanager"],
         &["keeperpasswordmanager.exe"],
         &["org.gnome.World.Secrets", "secrets", "org.gnome.seahorse.Application", "seahorse",
-          "org.kde.kwalletmanager5", "kwalletmanager5"]),
+          "org.kde.kwalletmanager5", "kwalletmanager5", "org.kde.kwalletmanager",
+          "kwalletmanager"]),
 
     app(Finance, &["org.gnucash.Gnucash"], &["gnucash.exe"], &["gnucash", "org.gnucash.GnuCash"]),
     app(Finance, &["com.infinitekind.MoneydanceOSX"], &["Moneydance.exe"], &["moneydance"]),
