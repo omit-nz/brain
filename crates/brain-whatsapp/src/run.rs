@@ -158,8 +158,11 @@ pub async fn run<W: Wa>(
                 }
             }
             Some(taken) = unlinking.join_next() => {
-                // A logout already queued may be why the unlink was not taken.
-                return Ok(if matches!(taken, Ok(true)) || drain(&events, &mut spool)? {
+                // What is queued is spooled and answered first: the session may not outlive this.
+                let ended = drain(&events, &mut spool);
+                // A logout already queued may be why the unlink was not taken. A taken unlink ends
+                // the session even when the spool fails.
+                return Ok(if matches!(taken, Ok(true)) || ended? {
                     Exit::SessionEnded
                 } else {
                     log::warn!("WhatsApp did not take the unlink; the session stays");

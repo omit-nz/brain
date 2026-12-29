@@ -565,18 +565,19 @@ async fn a_logout_heard_while_unlinking_ends_the_session() {
 
 /// The answer and the event arrive together, so it is met many times over.
 #[tokio::test]
-async fn events_queued_as_an_unlink_fails_are_spooled_and_a_logout_ends_the_session() {
-    for (event, want) in [
-        (logged_out(), Exit::SessionEnded),
-        (state(1), Exit::UnlinkFailed),
+async fn events_queued_as_an_unlink_is_answered_are_spooled() {
+    for (refuses, event, want) in [
+        (true, logged_out(), Exit::SessionEnded),
+        (true, state(1), Exit::UnlinkFailed),
+        (false, state(1), Exit::SessionEnded),
     ] {
         for _ in 0..64 {
             let mut h = start(Fake {
-                refuses: true,
+                refuses,
                 ..Fake::default()
             });
             let (events, queued) = (h.events.0.clone(), event.clone());
-            let (stored, answered) = tokio::sync::oneshot::channel();
+            let (stored, mut answered) = tokio::sync::oneshot::channel();
             *h.wa.meanwhile.lock().unwrap() = Some(Box::new(move || {
                 let batch = Batch {
                     events: vec![queued],
@@ -586,7 +587,7 @@ async fn events_queued_as_an_unlink_fails_are_spooled_and_a_logout_ends_the_sess
             }));
             h.say(Command::Unlink).await;
             assert_eq!(h.task.await.unwrap().unwrap(), want);
-            answered.await.expect("stored, not dropped");
+            answered.try_recv().expect("stored, not dropped");
             let spool = Spool::open(&h.dir.path().join("whatsapp.spool")).unwrap();
             assert_eq!(spool.pending().len(), 1, "{event:?}");
         }
