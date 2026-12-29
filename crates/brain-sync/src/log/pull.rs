@@ -49,7 +49,7 @@ struct Read<'a> {
 impl Read<'_> {
     /// Keeps the control entries, then raises the high water, so a head is never held without the
     /// control entries before it. A run whose start is not the log's writes nothing.
-    fn keep(&self, state: &State, log: Id) -> Result<(), SyncError> {
+    fn keep(&self, state: &State, log: Id, keys: &Keys) -> Result<(), SyncError> {
         if self.replay.roster.is_none() {
             // With no key at all this computer was never given the log; with one, its start is
             // bad.
@@ -64,11 +64,32 @@ impl Read<'_> {
                 return Err(SyncError::Forked);
             }
         }
-        match self.end {
+        // A key change after its removal does not open for a computer the log does not list, and
+        // one let in again has to read it.
+        let end = match self.replay.lists(keys) {
+            true => self.end,
+            false => self.taken.last().map(|entry| head(entry)),
+        };
+        match end {
             Some(end) => state.raise_high_water(log, end).map_err(store),
             None => Ok(()),
         }
     }
+}
+
+fn head(entry: &Entry) -> Head {
+    Head {
+        seq: entry.seq,
+        hash: entry.hash(),
+    }
+}
+
+/// The highest head seen of `log`. A death can leave a control entry held past the high water, and
+/// that was seen too.
+fn seen(state: &State, log: Id) -> Result<Option<Head>, SyncError> {
+    let high = state.high_water(log).map_err(store)?;
+    let held = state.control(log).map_err(store)?.last().map(head);
+    Ok(high.into_iter().chain(held).max_by_key(|head| head.seq))
 }
 
 /// The team as the control entries held say it is, which a folder's first entry is judged against.
@@ -105,7 +126,6 @@ fn judge<'a>(
         return Ok(None);
     };
     let span = first.seq..=last.seq;
-    // A death can leave a control entry held past the high water, which ties the log to it too.
     let served = |held: &Entry| {
         let at = new.binary_search_by_key(&held.seq, |entry| entry.seq);
         at.is_ok_and(|at| new[at] == *held)
@@ -191,7 +211,7 @@ fn judged_by(state: &State, relay: &Relay<'_>, keys: &Keys) -> Result<Option<Tea
 /// and no file. True where the log is held back until the team log has been read further.
 pub(super) fn control(state: &State, relay: &Relay<'_>, keys: &Keys) -> Result<bool, SyncError> {
     let team = judged_by(state, relay, keys)?;
-    let high = state.high_water(relay.log).map_err(store)?;
+    let high = seen(state, relay.log)?;
     // The entry at the high water is read again, so a head gone back or changed is seen.
     let mut chain = Chain::new(relay, high.map_or(0, |high| high.seq - 1), high);
     let mut end = 0;
@@ -228,7 +248,7 @@ pub(super) fn control(state: &State, relay: &Relay<'_>, keys: &Keys) -> Result<b
             }
             continue;
         }
-        read.keep(state, relay.log)?;
+        read.keep(state, relay.log, keys)?;
         let before = std::mem::replace(&mut end, read.end.map_or(0, |end| end.seq));
         // A batch in which no member signed anything is no log that goes on.
         if !more || end <= before {
@@ -250,7 +270,7 @@ fn start(high: Option<Head>, cursor: u64) -> u64 {
 
 pub(super) fn pull(state: &State, relay: &Relay<'_>, keys: &Keys) -> Result<Pulled, SyncError> {
     let log = relay.log;
-    let high = state.high_water(log).map_err(store)?;
+    let high = seen(state, log)?;
     let cursor = state.cursor(log).map_err(store)?;
     let after = start(high, cursor);
     let mut chain = Chain::new(relay, after, high);
@@ -273,7 +293,7 @@ pub(super) fn pull(state: &State, relay: &Relay<'_>, keys: &Keys) -> Result<Pull
             return Ok(unmoved(true));
         }
         // A relay that has just served a batch and now says the log is empty.
-        let high = state.high_water(log).map_err(store)?;
+        let high = seen(state, log)?;
         chain.reach(relay, &new, high.ok_or(SyncError::Refused(400))?)?;
     }
     let team = judged_by(state, relay, keys)?;
@@ -281,7 +301,7 @@ pub(super) fn pull(state: &State, relay: &Relay<'_>, keys: &Keys) -> Result<Pull
     let Some(read) = judge(team.as_ref(), keys, &held, &new, cursor)? else {
         return Ok(unmoved(true));
     };
-    read.keep(state, log)?;
+    read.keep(state, log, keys)?;
     let Read {
         replay,
         end,
@@ -295,7 +315,7 @@ pub(super) fn pull(state: &State, relay: &Relay<'_>, keys: &Keys) -> Result<Pull
 
     let mut end = end.map_or(cursor, |end| end.seq.max(cursor));
     // Only where the next pull starts further on than this one did, so pulls never go round.
-    let mut more = cut && start(state.high_water(log).map_err(store)?, end) > after;
+    let mut more = cut && start(seen(state, log)?, end) > after;
     // What a computer the team let go wrote may be from before, so it is neither applied nor
     // stepped past until the folder revokes it.
     let gone = |change: &&Written| replay.lists_let_go(team.as_ref(), change.device.0);

@@ -513,23 +513,26 @@ impl World {
 
     /// Rotates the folder's key, as the first computer, and writes the new access list.
     fn rotate(&self) {
+        let to = [&self.first, &self.second, &self.kit];
+        self.new_epoch((1, &self.key), &to);
+    }
+
+    /// The epoch after `from`, its key wrapped to `to` alone.
+    fn new_epoch(&self, from: (u32, &EpochKey), to: &[&Computer]) -> EpochKey {
         let next = EpochKey::random();
+        let epoch = from.0 + 1;
         let head = self.head();
         let position = Position {
             org: ORG.0,
             log: FOLDER.0,
             seq: head.seq + 1,
             prev: head.hash,
-            epoch: 2,
+            epoch,
         };
-        let wraps = [
-            self.first.device().wrap,
-            self.second.device().wrap,
-            self.kit.device().wrap,
-        ];
-        let clear = Clear::new(ORG.0, FOLDER.0, 2, &next, Some((1, &self.key)), &wraps).unwrap();
+        let wraps: Vec<_> = to.iter().map(|c| c.device().wrap).collect();
+        let clear = Clear::new(ORG.0, FOLDER.0, epoch, &next, Some(from), &wraps).unwrap();
         let op = SignedOp::new(
-            Op::Folder(FolderOp::NewEpoch { epoch: 2 }),
+            Op::Folder(FolderOp::NewEpoch { epoch }),
             self.first.id,
             &self.first.keys.seed.identity(ORG.0),
             &position,
@@ -543,8 +546,9 @@ impl World {
             &self.relay,
             &self.first,
             vec![rotation],
-            Some((now.version, 2, now.keys)),
+            Some((now.version, epoch, now.keys)),
         );
+        next
     }
 
     /// Uploads `body` sealed for `file` under `key`, as a put that says nothing yet.
@@ -1193,6 +1197,7 @@ fn an_approval_by_the_recovery_kit_is_taken_only_from_an_owners_computer() {
     for (author, skipped) in [
         (&w.first, Vec::new()),
         (&w.kit, vec![(6, SkipReason::AuthorRefused)]),
+        (&w.second, vec![(6, SkipReason::AuthorRefused)]),
     ] {
         let mut served = log.clone();
         served.push(w.control(&log[4], approve.clone(), &w.kit, author, &[added.device()]));
@@ -1443,6 +1448,8 @@ fn a_revoked_computer_learns_it_from_the_folder_and_fetches_and_sends_nothing() 
         vec![revoke],
         Some((now.version, now.epoch, keys)),
     );
+    let (later, blob) = w.blob(3, "after the end", &w.key);
+    w.write(&w.first, vec![later], vec![blob], |_| {});
     w.relay.sent.lock().unwrap().clear();
 
     let pulled = w.second.pull_log(&w.relay, FOLDER);

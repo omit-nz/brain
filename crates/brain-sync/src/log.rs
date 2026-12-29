@@ -98,7 +98,8 @@ pub enum SyncError {
     /// The relay changed a history already seen.
     #[error("the relay changed a history already seen")]
     Forked,
-    /// The state the entries leave has no grant for this computer.
+    /// The state the entries leave has no grant for this computer. On the first pull of a log it
+    /// is no proof of an owner's act: the relay chooses what it serves.
     #[error("this computer was removed")]
     Removed,
     #[error("the relay refused with {0}")]

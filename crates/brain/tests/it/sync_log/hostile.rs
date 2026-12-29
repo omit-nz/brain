@@ -307,6 +307,50 @@ fn a_removal_past_the_bound_is_learned_before_a_file_is_fetched() {
     assert!(w.relay.wanted.lock().unwrap().is_empty());
 }
 
+/// The key changes after its removal do not open for it. Let in again, it has to read them, so the
+/// high water may not have passed one.
+#[test]
+fn a_computer_let_in_again_reads_the_key_changes_it_could_not_open() {
+    let w = World::new();
+    w.second.sync(&w.relay).unwrap();
+    let last = w.entries(FOLDER).pop().unwrap();
+    let revoke = Op::Folder(FolderOp::Revoke {
+        device: w.second.id,
+    });
+    let revoke = w.control(&last, revoke, &w.first, &w.first, &[]);
+    commit(&w.relay, &w.first, vec![revoke], None);
+    let without = [&w.first, &w.kit];
+    let second_key = w.new_epoch((1, &w.key), &without);
+    let third_key = w.new_epoch((2, &second_key), &without);
+    let pulled = w.second.pull_log(&w.relay, FOLDER);
+    assert_eq!(pulled.unwrap_err(), SyncError::Removed);
+
+    let head = w.head();
+    let position = Position {
+        org: ORG.0,
+        log: FOLDER.0,
+        seq: head.seq + 1,
+        prev: head.hash,
+        epoch: 3,
+    };
+    let wraps = [w.second.device().wrap];
+    let clear = Clear::new(ORG.0, FOLDER.0, 3, &third_key, None, &wraps).unwrap();
+    let grant = Op::Folder(FolderOp::Grant {
+        member: w.second.member(Held::Write),
+    });
+    let identity = w.first.keys.seed.identity(ORG.0);
+    let op = SignedOp::new(grant, w.first.id, &identity, &position, &clear);
+    let grant = entry(&w.first, position, Vec::new(), &third_key, clear, |_| {
+        Sealed::Op(op)
+    });
+    commit(&w.relay, &w.first, vec![grant], None);
+
+    let few = Most { entries: 1, ..MOST };
+    let pulls = in_batches(&w, &w.second, few);
+
+    assert_eq!(pulls.last().unwrap().cursor, 5);
+}
+
 #[test]
 fn a_pull_holds_no_more_bodies_than_its_bound_and_the_next_brings_the_rest() {
     let w = World::new();
@@ -441,6 +485,10 @@ fn a_control_entry_held_past_the_high_water_is_not_served_as_another() {
     let other = pulled(made_up(&honest[0], &w.second));
 
     assert_eq!(other.unwrap_err(), SyncError::Forked);
+    // Nor is a log that ends short of it: it was seen.
+    let short = Served(honest.clone());
+    let short = pull(&by.state, &short, &by.access, FOLDER, &by.keys);
+    assert_eq!(short.unwrap_err(), SyncError::Forked);
     assert_eq!(by.state.high_water(FOLDER).unwrap(), before);
     assert_eq!(pulled(revoke).unwrap().cursor, 2);
 }
