@@ -161,10 +161,13 @@ none
 **Interfaces:** none new.
 
 - [ ] **Step 1: Write the failing tests.**
-  - test: `a_disappearing_message_maps_to_nothing_but_its_pair` (wrapper alone, and `context_info.expiration` alone)
+  - test: `a_disappearing_message_maps_to_its_pair_and_a_delete` (wrapper, `context_info.expiration`, the envelope's mark, view once, own other device)
+  - test: `a_history_copy_that_was_timed_is_not_kept` (history's duration, start and end marks)
+  - test: `an_edit_of_a_disappearing_message_carries_no_words` (wrapped edit, timed new words)
+  - test: `a_reply_carries_none_of_what_it_quotes`
   - test: `a_line_that_only_just_fits_still_fits_once_renumbered` (in `spool.rs`: every pending line after `hello` with a high ack is at most `MAX_LINE`)
 - [ ] **Step 2: Run them and see them fail.**
-- [ ] **Step 3: Implement.** `message` returns after the pair when the message is ephemeral. `append` refuses a line longer than `MAX_LINE` less 40 bytes, the room two numbers can grow by.
+- [ ] **Step 3: Implement.** A message that disappears or is viewed once maps to a delete of itself with no words, never a `Message`: the store holds that delete and so drops an edit of it that carried no mark. Each message is judged by its own marks, not the chat's setting. `append` refuses a line longer than `MAX_LINE` less 40 bytes, the room two numbers can grow by.
 - [ ] **Step 4: Run the tests, see them pass.**
 - [ ] **Step 5: Commit** `fix(whatsapp): keep no disappearing message, and leave room to renumber`
 

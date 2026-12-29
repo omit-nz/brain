@@ -870,3 +870,137 @@ fn a_caption_edit_maps_to_an_edit() {
         }
     }
 }
+
+fn timed(t: &str) -> wa::Message {
+    wa::Message {
+        extended_text_message: MessageField::some(wa::message::ExtendedTextMessage {
+            text: Some(t.into()),
+            context_info: MessageField::some(wa::ContextInfo {
+                expiration: Some(86_400),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+
+fn wrapped(m: wa::Message) -> MessageField<wa::message::FutureProofMessage> {
+    MessageField::some(wa::message::FutureProofMessage {
+        message: MessageField::some(m),
+    })
+}
+
+fn ephemeral(m: wa::Message) -> wa::Message {
+    wa::Message {
+        ephemeral_message: wrapped(m),
+        ..Default::default()
+    }
+}
+
+/// No event may carry `word`, whatever its kind.
+fn carries(events: &[P], word: &str) -> bool {
+    format!("{events:?}").contains(word)
+}
+
+#[test]
+fn a_disappearing_message_maps_to_its_pair_and_a_delete() {
+    let pair = P::LidPn {
+        lid: ANA_LID.into(),
+        phone: ANA.into(),
+    };
+    let delete = P::Revoke {
+        chat: ChatRef {
+            jid: ANA_LID.into(),
+            alt: Some(ANA.into()),
+        },
+        id: "3EB0GONE".into(),
+        sender: ANA_LID.into(),
+        author: None,
+        at_ms: 1_700_000_000_000,
+    };
+    let own_device = wa::Message {
+        device_sent_message: MessageField::some(wa::message::DeviceSentMessage {
+            message: MessageField::some(ephemeral(text("quokkasecret"))),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let view_once = wa::Message {
+        view_once_message_v2: wrapped(wa::Message {
+            image_message: MessageField::some(wa::message::ImageMessage {
+                caption: Some("quokkasecret".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let own_view_once = wa::Message {
+        device_sent_message: MessageField::some(wa::message::DeviceSentMessage {
+            message: MessageField::some(view_once.clone()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    for (what, m) in [
+        ("own device view once", own_view_once),
+        ("wrapper", ephemeral(text("quokkasecret"))),
+        ("expiration", timed("quokkasecret")),
+        ("own device", own_device),
+        ("view once", view_once),
+    ] {
+        assert_eq!(
+            live(&from_ana("3EB0GONE"), &m),
+            [pair.clone(), delete.clone()],
+            "{what}"
+        );
+    }
+    let mut info = from_ana("3EB0GONE");
+    info.ephemeral_expiration = Some(86_400);
+    assert_eq!(
+        live(&info, &text("quokkasecret")),
+        [pair, delete],
+        "the envelope alone says it"
+    );
+}
+
+#[test]
+fn an_edit_of_a_disappearing_message_carries_no_words() {
+    let edit = |edited| wa::Message {
+        protocol_message: MessageField::some(wa::message::ProtocolMessage {
+            key: MessageField::some(wa::MessageKey {
+                id: Some("3EB0GONE".into()),
+                ..Default::default()
+            }),
+            r#type: Some(wa::message::protocol_message::Type::MESSAGE_EDIT),
+            edited_message: MessageField::some(edited),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    for (what, m) in [
+        ("the edit is wrapped", ephemeral(edit(text("quokkasecret")))),
+        ("its new words are timed", edit(timed("quokkasecret"))),
+    ] {
+        let got = live(&from_ana("3EB0E"), &m);
+        assert!(!carries(&got, "quokkasecret"), "{what}: {got:?}");
+    }
+}
+
+#[test]
+fn a_reply_carries_none_of_what_it_quotes() {
+    let reply = wa::Message {
+        extended_text_message: MessageField::some(wa::message::ExtendedTextMessage {
+            text: Some("sounds good".into()),
+            context_info: MessageField::some(wa::ContextInfo {
+                quoted_message: MessageField::some(ephemeral(timed("quokkasecret"))),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let got = live(&from_ana("3EB0R"), &reply);
+    assert!(carries(&got, "sounds good") && !carries(&got, "quokkasecret"));
+}

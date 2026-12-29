@@ -26,6 +26,8 @@ pub struct Incoming<'a> {
     pub message: &'a wa::Message,
     /// The envelope says the sender acted as the group's admin.
     pub admin: bool,
+    /// The envelope or history's copy says it was sent to disappear.
+    pub timed: bool,
 }
 
 impl<'a> Incoming<'a> {
@@ -52,6 +54,7 @@ impl<'a> Incoming<'a> {
             push_name: Some(info.push_name.clone()).filter(|n| !n.is_empty()),
             message,
             admin: info.edit == EditAttribute::AdminRevoke,
+            timed: info.ephemeral_expiration.is_some_and(|s| s > 0),
         }
     }
 
@@ -91,6 +94,9 @@ impl<'a> Incoming<'a> {
             push_name: m.push_name.clone().filter(|n| !n.is_empty()),
             message: m.message.as_option()?,
             admin: false,
+            timed: m.ephemeral_duration.is_some_and(|s| s > 0)
+                || m.ephemeral_start_timestamp.is_some_and(|s| s > 0)
+                || m.ephemeral_expiration_timestamp.is_some_and(|s| s > 0),
         })
     }
 }
@@ -214,6 +220,20 @@ pub(crate) fn lid_pn(a: &str, b: &str) -> Option<proto::Event> {
     })
 }
 
+/// Whether the sender meant these words to go: a disappearing message, or one to view once.
+/// Judged by each message's own marks, since a chat's setting changes halfway.
+fn disappears(m: &wa::Message) -> bool {
+    // Our own other device's message arrives wrapped once more.
+    let sent = m
+        .device_sent_message
+        .as_option()
+        .and_then(|d| d.message.as_option());
+    m.is_ephemeral()
+        || sent.is_some_and(MessageExt::is_ephemeral)
+        || m.is_view_once()
+        || m.get_base_message().get_ephemeral_expiration().is_some()
+}
+
 pub fn message(m: &Incoming, history: bool) -> Vec<proto::Event> {
     // A status post or a broadcast list is not a chat.
     if m.chat.jid.ends_with("@broadcast") {
@@ -227,6 +247,7 @@ pub fn message(m: &Incoming, history: bool) -> Vec<proto::Event> {
         .into_iter()
         .collect();
     let base = m.message.get_base_message();
+    let gone = m.timed || disappears(m.message);
     let chat = m.chat.clone();
     let target = |key: &wa::MessageKey| key.id.clone();
     if let Some(p) = base.protocol_message.as_option() {
@@ -254,6 +275,7 @@ pub fn message(m: &Incoming, history: bool) -> Vec<proto::Event> {
                 let text = p
                     .edited_message
                     .as_option()
+                    .filter(|e| !gone && !disappears(e))
                     .map(MessageExt::get_base_message)
                     .and_then(|e| e.text_content().or_else(|| e.get_caption()));
                 if let Some(text) = text {
@@ -311,6 +333,17 @@ pub fn message(m: &Incoming, history: bool) -> Vec<proto::Event> {
     } else {
         return out;
     };
+    // Its words are stored nowhere. The delete takes an edit of it that carried no mark.
+    if gone {
+        out.push(proto::Event::Revoke {
+            chat,
+            id: m.id.clone(),
+            sender: m.sender.jid.clone(),
+            author: None,
+            at_ms: m.at_ms,
+        });
+        return out;
+    }
     out.push(proto::Event::Message {
         chat,
         id: m.id.clone(),

@@ -292,3 +292,20 @@ fn a_group_line_with_no_sender_is_left_out() {
         assert!(Incoming::history(&group, &line, Some(&jid(ME))).is_none());
     }
 }
+
+#[test]
+fn a_history_copy_that_was_timed_is_not_kept() {
+    let marks: [fn(&mut wa::WebMessageInfo); 3] = [
+        |m| m.ephemeral_duration = Some(86_400),
+        |m| m.ephemeral_start_timestamp = Some(100),
+        |m| m.ephemeral_expiration_timestamp = Some(86_500),
+    ];
+    for mark in marks {
+        let mut line = web(ANA, "quokkasecret", 100, false, None);
+        mark(&mut line);
+        let ana = chat(ANA);
+        let copy = Incoming::history(&ana, &line, Some(&jid(ME))).unwrap();
+        let got = map::message(&copy, true);
+        assert!(matches!(&got[..], [P::Revoke { .. }]), "{got:?}");
+    }
+}
