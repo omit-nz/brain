@@ -33,7 +33,7 @@ gate() {
   [ "$DRAFT" != true ] || { echo "a draft runs no macOS test"; return; }
   [ "$FIRST" != success ] || { echo "the first macOS test passed"; return; }
   case "$FIRST $MISSED $SECOND" in
-    "cancelled true success" | "failure true success")
+    "abandoned true success" | "cancelled true success" | "failure true success")
       echo "the first macOS test never got a runner, and the second passed"
       return ;;
   esac

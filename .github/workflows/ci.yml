@@ -371,7 +371,7 @@ jobs:
   # waited has no runner either.
   mac-missed:
     needs: mac-first
-    if: ${{ !cancelled() && (needs.mac-first.result == 'failure' || needs.mac-first.result == 'cancelled') }}
+    if: ${{ !cancelled() && needs.mac-first.result != 'success' && needs.mac-first.result != 'skipped' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read

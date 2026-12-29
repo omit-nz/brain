@@ -1,19 +1,32 @@
 # CI: a second try for the Mac job inside the same run
 
-Branch `ci/queue-mac-second-try`, cut from `main` at 79bdb17529. No pull request is open for it. The code comes from `ci/mac-second-try` at 892a8ea161, cut down to what the second try needs.
+Branch `ci/queue-mac-second-try`, cut from `main` at 79bdb17574. Pull request 502. The code comes from `ci/mac-second-try` at 892a8ea161, cut down to what the second try needs.
 
 ## Result
 
 - When GitHub never gives the macOS test a runner, the same run tries it once more, before `pkg` decides. The merge queue no longer drops the pull request at the first miss.
 - A job that had a runner is never tried again in the run, however it ended.
-- **None of this has run on GitHub yet.** It is tested against stand-ins on Linux. See Not proven.
+- **The second try has not been seen working on GitHub.** See the first ready run below and Not proven.
+
+## What the first ready run showed
+
+[Run 52486142768](https://github.com/omit-nz/brain/actions/runs/52486142768), at ba01b77916. GitHub gave `mac-first` no runner, and no second try started. GitHub says different words for the same job:
+
+| Read by | Value for that `mac-first` |
+|---|---|
+| the API's job list | conclusion `cancelled`, no steps, no runner name |
+| a later job, `needs.mac-first.result` | `abandoned` |
+
+`mac-missed` and the gate listed only `failure` and `cancelled`, so `mac-missed` was skipped and the gate was red. It failed closed. The stand-ins had used the API's word for both.
+
+Now `mac-missed` asks whenever `mac-first` ended as anything but `success` or `skipped`, and the gate takes `abandoned` beside the other two, only with a runner missed and a green second try. The scripts that read the API's job list were right already.
 
 ## How it works
 
 | Job | Runs on | What it does |
 |---|---|---|
 | `mac-first` | macos-15 | The macOS test, with the `test` job's own steps. Skipped on a draft. |
-| `mac-missed` | Linux | Starts only when `mac-first` failed or was cancelled and nobody cancelled the run. Asks GitHub whether that job had a runner. |
+| `mac-missed` | Linux | Starts only when `mac-first` ran to neither `success` nor `skipped` and nobody cancelled the run. Asks GitHub whether that job had a runner. |
 | `mac-second` | macos-15 | The same steps. Starts only when `mac-missed` says there was no runner. |
 | `mac` | Linux | The gate, named `test (macos-15)`. Always runs. |
 | `pkg` | Linux | Needs `test` and `mac`, and both must succeed. |
@@ -110,6 +123,8 @@ Also left out, and no fault: the archives kept for 4 days in place of 3, wording
 
 On Linux, in a cloud container:
 
+At ba01b77916:
+
 - `cargo nextest run -p brain-repo-rules`: 160 passed, 1 skipped, which is ignored outside a release.
 - `shellcheck` 0.9.0 with the arguments of `ci.yml`: clean. `actionlint` 1.7.12 on `ci.yml`: clean. Older versions do not know anchors.
 - `cargo fmt --all --check` and `cargo clippy --workspace --all-targets`: clean.
@@ -119,12 +134,13 @@ On Linux, in a cloud container:
 
 Not run: `ci.yml` on GitHub, clippy with `team-sync`, `slips-replay.test.py`, the PowerShell tests, the tests of the other crates, and anything on macOS or Windows.
 
-**Hosted runners:** none happened. The branch was pushed without a pull request, and GitHub lists no run for it. No workflow starts on a push to a branch other than `main`.
+**Hosted runners:** at ba01b77916 the pull request ran as a draft, all green, and once ready, which is the run above.
 
 ## Not proven
 
-- That GitHub names the two tries `mac-first (macos-15)` and `mac-second (macos-15)`. The scripts know the bare names too.
-- That a job given up for want of a runner does not make `cancelled()` true for the run. If it did, there would be no second try and the check would be red, as today. In [run 52018526932](https://github.com/omit-nz/brain/actions/runs/52018526932) the Windows job went on after the Mac was given up.
+- That GitHub names a started second try `mac-second (macos-15)`. The first is reported as `mac-first (macos-15)`, as expected.
+- That a job given up for want of a runner does not make `cancelled()` true for the run. The first ready run cannot tell, since the result word alone skipped `mac-missed`. If it did, there would be no second try and the check would be red, as today. In [run 52018526932](https://github.com/omit-nz/brain/actions/runs/52018526932) the Windows job went on after the Mac was given up.
+- A second try itself. Only a run where GitHub gives no runner shows it. A green run that meets a Mac proves nothing about this path.
 - That the queue keeps the entry while the second try runs. The required check has not reported by then, so it should.
 
 ## Limits

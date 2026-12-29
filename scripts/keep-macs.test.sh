@@ -224,7 +224,9 @@ check "a run in both lists is cancelled and noted once" 0 "1" "" "" "[1]"
 
 # mac <name> <status> <conclusion> <runner> [step]: one of the two macOS tests.
 mac() {
-  echo "{\"name\":\"$1\",\"status\":\"$2\",\"conclusion\":\"$3\",\"runner_name\":\"$4\",\"labels\":[\"macos-15\"],\"steps\":[${5:+{\"name\":\"$5\"\}}]}"
+  step=''
+  [ -z "${5:-}" ] || step="{\"name\":\"$5\"}"
+  echo "{\"name\":\"$1\",\"status\":\"$2\",\"conclusion\":\"$3\",\"runner_name\":\"$4\",\"labels\":[\"macos-15\"],\"steps\":[$step]}"
 }
 reset
 queue 1

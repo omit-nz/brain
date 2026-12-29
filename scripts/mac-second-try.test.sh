@@ -88,8 +88,11 @@ run() {
   if [ "$draft" = false ]; then
     step=''
     [ -z "$4" ] || step='Set up job'
-    job "$first" "$4" "$step" >"$work/jobs.json"
-    case $over$first in nofailure | nocancelled) said=$(missed) ;; esac
+    # A later job sees a job GitHub never gave a runner as abandoned, where GitHub's list says cancelled.
+    listed=$first
+    [ "$listed" != abandoned ] || listed=cancelled
+    job "$listed" "$4" "$step" >"$work/jobs.json"
+    case $over$first in yes* | nosuccess | noskipped) ;; *) said=$(missed) ;; esac
     [ "$said" != missed=true ] || { started=yes second=$5; }
   fi
   got=pass
@@ -100,6 +103,8 @@ run "first green" pass success r success no
 run "first red" red failure r success no
 run "first hung and stopped by GitHub" red cancelled r success no
 run "first cancelled by hand as it ran" red cancelled r success no cancelled
+run "first without a runner, as GitHub tells a later job, second green" pass abandoned '' success yes
+run "first without a runner, as GitHub tells a later job, second red" red abandoned '' failure yes
 run "first without a runner, second green" pass cancelled '' success yes
 run "first without a runner, called a failure, second green" pass failure '' success yes
 run "first without a runner, second red" red cancelled '' failure yes
@@ -109,12 +114,12 @@ run "the run cancelled by hand during the second" red cancelled '' cancelled yes
 run "a draft, where the gate has another name" pass skipped '' success no draft
 
 # Everything else a job's result can be, and no answer at all, is red unless the first passed.
-for first in failure cancelled skipped ''; do
+for first in abandoned failure cancelled skipped ''; do
   for missed in true false ''; do
     for second in success failure cancelled skipped ''; do
       for draft in false ''; do
         want=red
-        case "$first $missed $second" in "failure true success" | "cancelled true success") want=pass ;; esac
+        case "$first $missed $second" in "abandoned true success" | "failure true success" | "cancelled true success") want=pass ;; esac
         got=pass
         DRAFT=$draft FIRST=$first MISSED=$missed SECOND=$second sh "$here/mac-second-try.sh" gate >/dev/null 2>&1 || got=red
         [ "$got" = "$want" ] || { echo "FAIL: gate '$first' '$missed' '$second': expected $want, got $got"; failed=1; }

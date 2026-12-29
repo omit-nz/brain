@@ -67,7 +67,7 @@ holds linux '    if: ${{ always() }}'
 holds mac '    if: ${{ always() }}'
 holds mac-first "$windows_if"
 # shellcheck disable=SC2016
-holds mac-missed "    if: \${{ !cancelled() && (needs.mac-first.result == 'failure' || needs.mac-first.result == 'cancelled') }}"
+holds mac-missed "    if: \${{ !cancelled() && needs.mac-first.result != 'success' && needs.mac-first.result != 'skipped' }}"
 # shellcheck disable=SC2016
 holds mac-second "    if: \${{ !cancelled() && !github.event.pull_request.draft && needs.mac-missed.outputs.missed == 'true' }}"
 # Both tries run the test job's own steps, written once, so what is asked of those below holds for macOS too.
@@ -158,7 +158,7 @@ JOB
 [ "$(section jobs mac | grep -v '^ *$')" = "$gate" ] || { echo "test (macos-15) does not report the macOS test the one way it may" >&2; exit 1; }
 gate=$(cat <<'JOB'
     needs: mac-first
-    if: ${{ !cancelled() && (needs.mac-first.result == 'failure' || needs.mac-first.result == 'cancelled') }}
+    if: ${{ !cancelled() && needs.mac-first.result != 'success' && needs.mac-first.result != 'skipped' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read
