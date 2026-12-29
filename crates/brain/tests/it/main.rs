@@ -1,5 +1,8 @@
 mod brief;
 mod bundle;
+// Made-up bundles are signed with codesign.
+#[cfg(target_os = "macos")]
+mod bundle_update;
 #[cfg(unix)]
 mod callers;
 mod calls;
@@ -53,6 +56,7 @@ mod setup;
 mod setup_window;
 mod share;
 mod slips;
+mod status_profile;
 #[cfg(feature = "team-sync")]
 mod sync_log;
 // launchd and `lsof`, so macOS alone.

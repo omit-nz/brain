@@ -3,5 +3,6 @@
 pub mod brief;
 pub mod fence;
 pub mod out;
+pub mod status_profile;
 pub mod update;
 pub mod web;
