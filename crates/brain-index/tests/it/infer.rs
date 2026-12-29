@@ -110,7 +110,13 @@ fn texts(n: usize) -> Vec<String> {
 }
 
 fn ask(dir: &Path, request: &Request) -> Response {
-    let mut stream = ipc::connect(dir, Duration::from_secs(2), Duration::from_secs(5)).unwrap();
+    let mut stream = ipc::connect(
+        dir,
+        ipc::INFER,
+        Duration::from_secs(2),
+        Duration::from_secs(5),
+    )
+    .unwrap();
     write_frame(&mut stream, &serde_json::to_vec(request).unwrap()).unwrap();
     serde_json::from_slice(&read_frame(&mut stream).unwrap()).unwrap()
 }
@@ -471,6 +477,7 @@ fn dropping_the_host_takes_the_channel_down() {
     drop(host);
     let err = ipc::connect(
         dir.path(),
+        ipc::INFER,
         Duration::from_millis(20),
         Duration::from_secs(1),
     );
