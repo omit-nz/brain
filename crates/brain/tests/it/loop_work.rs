@@ -218,29 +218,50 @@ fn turns(trace: impl Read, vault: &str, places: &[(String, &str)], seen: &Sender
     // line that is no file call, such as a lock another thread held, says nothing of either. The
     // wait for an event does: `serve` waits between its turns and never inside this.
     let (mut config, mut looked) = (false, false);
-    // As `is_folder` looks, and `Vault::open` does not.
+    // The file the index is in, by brain's own name for it: another name here sees no turn at all.
+    let index = format!("/data/{}", brain_index::files::CACHE);
+    // As `is_folder` looks. `Vault::open` does too, and at once reads the links of the path.
     let look = format!("\"{vault}\", AT_STATX_SYNC_AS_STAT|AT_SYMLINK_NOFOLLOW");
+    // A look that begins a turn, until the next line says it is no `Vault::open`.
+    let mut begins: Option<String> = None;
+    let end = |now: &mut Turn| {
+        let _ = seen.send(Seen::Turn(std::mem::take(now)));
+    };
     for line in BufReader::new(trace).split(b'\n').map_while(Result::ok) {
         let line = String::from_utf8_lossy(&line);
+        match begins.take() {
+            Some(opened) if line.starts_with("readlink(") => now.take(&opened, places),
+            Some(_) => {
+                waited = false;
+                end(&mut now);
+            }
+            None => {}
+        }
         if line.starts_with("futex(") && line.contains("tv_sec") {
             (waited, config, looked) = (true, false, false);
         }
-        started |= line.contains("/data/index-");
+        started |= line.contains(&index);
         let looks = started && config && line.starts_with("statx(") && line.contains(&look);
         // `strace -y` writes the path of every file a call names or uses.
         let file = line.contains("</") || line.contains("\"/");
         if file {
             config = line.contains("/config/");
         }
-        if (looks && waited) || (looked && line.contains("/data/requests/share.json\"")) {
+        if looks && waited {
+            looked = false;
+            begins = Some(line.into_owned());
+        } else if looked && line.contains("/data/requests/share.json\"") {
             (waited, looked) = (false, false);
-            let _ = seen.send(Seen::Turn(std::mem::take(&mut now)));
+            end(&mut now);
         } else {
             if file {
                 looked = looks;
             }
             now.take(&line, places);
         }
+    }
+    if begins.is_some() {
+        end(&mut now);
     }
 }
 
@@ -758,7 +779,7 @@ const STAT: &str = "statx(AT_FDCWD</w>, \"/v/n1.md\", AT_STATX_SYNC_AS_STAT, STA
 
 /// The turns of a daemon that opened its index, did `lines` in its first turn and went on.
 fn turns_of(lines: &str) -> Vec<Turn> {
-    let index = "openat(AT_FDCWD</w>, \"/b/data/index-2.db\", O_RDWR) = 5</b/data/index-2.db>\n";
+    let index = "openat(AT_FDCWD</w>, \"/b/data/cache.db\", O_RDWR) = 5</b/data/cache.db>\n";
     let text = format!("{index}{CONFIG}{LOOK}{lines}{WAIT}{CONFIG}{LOOK}");
     let places = [("/v", NOTES), ("/u", SESSIONS), ("/b", OWN)].map(|(p, n)| (p.to_string(), n));
     let (send, seen) = channel();
@@ -781,6 +802,8 @@ fn a_job_that_waits_or_reads_the_config_for_each_thing_is_one_turn() {
         format!("{CONFIG}{WAIT}{LOOK}{STAT}"),
         format!("{WAIT}{CONFIG}{STAT}{LOOK}{STAT}"),
         format!("{WAIT}{CONFIG}statx(AT_FDCWD</w>, \"/v\", AT_STATX_SYNC_AS_STAT, ) = 0\n{STAT}"),
+        // `Vault::open`, which looks as the loop does and then reads the links of the path.
+        format!("{WAIT}{CONFIG}{LOOK}readlink(\"/v\", 0x7f, 1023) = -1 EINVAL\n{STAT}"),
     ] {
         let seen = turns_of(&each.repeat(200));
         assert_eq!(seen.len(), 1, "{each}");
@@ -813,8 +836,8 @@ fn a_database_is_one_of_brains_own() {
         // Each turn has the config's call before its end.
         (turn.files - 1, turn.pages)
     };
-    assert_eq!(counted("/b/data/store.db-wal"), (0, 1));
-    assert_eq!(counted("/b/data/store-copies/1"), (0, 1));
+    assert_eq!(counted("/b/data/brain.db-wal"), (0, 1));
+    assert_eq!(counted("/b/data/brain-copies/1"), (0, 1));
     for path in [
         "/v/n.db.md",
         "/v/my-copies/n.md",
@@ -877,12 +900,12 @@ fn only_the_look_at_the_followed_memory_is_counted_as_one() {
 #[test]
 fn a_lock_sqlite_tries_again_for_is_not_counted() {
     let lock = |kind: &str, end: &str| {
-        format!("fcntl(6</b/data/store.db-shm>, F_SETLK, {{l_type={kind}}}) = {end}\n")
+        format!("fcntl(6</b/data/brain.db-shm>, F_SETLK, {{l_type={kind}}}) = {end}\n")
     };
     let asked = |end: &str| {
         [
             lock("F_RDLCK", "0"),
-            "fstat(5</b/data/store.db>, {}) = 0\n".to_string(),
+            "fstat(5</b/data/brain.db>, {}) = 0\n".to_string(),
             lock("F_WRLCK", end),
             lock("F_UNLCK", "0"),
             "clock_nanosleep(CLOCK_REALTIME, 0, {tv_sec=0, tv_nsec=1000000}, NULL) = 0\n"
@@ -897,7 +920,7 @@ fn a_lock_sqlite_tries_again_for_is_not_counted() {
     // A job refused a lock for each thing is still over.
     assert_eq!(pages(refused.repeat(RETRIES + 200)), 1 + 200 * RETRY);
     // No more than a try can make is taken out, so what else was done before the sleep stays.
-    let one_more = "fstat(5</b/data/store.db>, {}) = 0\n".to_string() + &refused;
+    let one_more = "fstat(5</b/data/brain.db>, {}) = 0\n".to_string() + &refused;
     assert_eq!(pages(one_more), 1 + 1);
     // One that sleeps for each thing with no lock refused has every call counted, those after a
     // refused try included.

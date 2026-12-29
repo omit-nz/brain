@@ -1,8 +1,29 @@
 # The check of the daemon's loop
 
-Branch `speed/loop-work-check`, from v0.14.0. Measured on 27 December 2026 on a four-core Linux machine, debug build.
+**On main, 29 December 2026.** Branch `speed/loop-work-check-main` has the check and the session listing fix on main. The check is red there without the fix and green with it, and no limit was raised. A four-core Linux machine, debug build, 2,201 notes and 1,600 sessions, 80,201 notes and 7,500 sessions at full size:
 
-**The branch is red until the session listing fix lands.** v0.14.0 fails the check. The same code merged with the fix, `fix/daemon-sessions-off-loop` at `ae1400717266`, passes it. That merge was made on one machine to run this and was not pushed.
+| Biggest turn, on files and on the databases | Without the fix | With the fix | Allowed | With the fix, full size |
+|---|---|---|---|---|
+| No pass and no look at the followed memory | 9,228 to 9,231 and 3,401 to 3,468, red | 9 and none | 150 and 100 | 9 and none |
+| A look | not reached | 10,492 and 89 | 10,700 and 200 | 10,491 and 89 |
+| A pass | not reached | 9,532 | 9,767 | none seen |
+| A pass and a look | 29,340, red | 20,120 | 20,317 | 192,280, of 192,477 allowed |
+| Runs | 3, all red | 5, all green | | 1, green, 3 min 31 s |
+
+"Not reached" is a turn the check failed before it judged. The full size was not run without the fix here.
+
+Main changed two things the check reads, and the check was mended for both:
+
+- The index is in `cache.db` now. The check waited for `index-2.db` to be opened, so it saw no turn and nextest stopped it at 120 s. It takes the name from `brain_index::files` now.
+- `Vault::open` first asks whether the folder is a link, with the same call the loop looks for the folder with. A job that waits, reads the config and opens the vault for each thing would have been cut into small turns. A look with the links of its path read right after it is `Vault::open`'s, and begins no turn. `a_job_that_waits_or_reads_the_config_for_each_thing_is_one_turn` holds it.
+
+SQLite still makes no more than 4 calls a try for a lock on main. That was seen in one trace of a small vault with both databases' write locks held by another program.
+
+**Hosted runs.** One was made of the old branch merged with the fix, at `62b6f41407` (run 52151826234). Its Ubuntu job was green: the check passed in 11.2 s, among 3,010 tests that all passed. None has been made of this branch on main.
+
+**The rest of this report is the old branch's**, `speed/loop-work-check` from v0.14.0, measured on 27 December 2026 on a four-core Linux machine, debug build. "This branch", "this commit" and the line numbers below are its own. What was tried there and not again on main: the made up jobs, each rule taken out in turn but for the new one, the check run while the databases' locks were held, the check beside other load, and ten times a PR's size.
+
+**The old branch is red, since v0.14.0 has no session listing fix.** The same code merged with the fix, `fix/daemon-sessions-off-loop` at `ae1400717266`, passes.
 
 **Which numbers rest on which build.** The fix was not pushed when this report was first written, so it was built by hand from one sentence about it. Since then the check has been run against the real one: the table just below and the first table under "Can it flake" are from that. The made up jobs, the runs with the databases' locks held and the size ten times a PR's still rest on the build by hand. The two gave the same counts, to within 2 calls on files, for every kind of turn both had.
 
@@ -179,7 +200,7 @@ The last row is worked out from the others, not run. On v0.14.0 the session list
 
 nextest stops the full size after 20 minutes (`.config/nextest.toml`), so ten times that would be killed there. No test of that size exists. One would need a limit of its own.
 
-On a PR, CI's Linux job runs the small size with the other tests. `ci.yml` installs `strace` there if it is missing. nextest stops a test after 120 s (`slow-timeout` in `.config/nextest.toml`).
+On a PR, one of CI's Linux shards runs the small size with the other tests. `ci.yml` installs `strace` in the shards if it is missing. nextest stops a test after 120 s (`slow-timeout` in `.config/nextest.toml`).
 
 It was run twice among the whole workspace's tests on four cores, through nextest:
 
@@ -190,11 +211,7 @@ It was run twice among the whole workspace's tests on four cores, through nextes
 
 None of the 57 is a test of the check or of the fix. 41 of them say that ONNX Runtime is missing. The other 16 are, by their names and messages, about a file or folder brain may not read or write, which root may. They were not run again as an ordinary user.
 
-A hosted runner still has to show:
-
-- that it lets an ordinary user's `strace` trace the daemon. Ubuntu limits tracing to a process's own children. `strace -D` asks for leave from the daemon's side (`PR_SET_PTRACER_ANY`), which should be enough, but this machine has no such limit, so it was not tried;
-- that `strace` installs where it is missing;
-- how long the check takes on its slower cores, against the same 120 s.
+The hosted run of the old branch with the fix showed what this machine could not: an ordinary user's `strace` may trace the daemon on GitHub's Ubuntu, which limits tracing to a process's own children, and the check took 11.2 s there of its 120. `strace` was already on that runner, so the step that installs it has not been seen to work.
 
 The full size is an ignored test:
 
@@ -224,7 +241,7 @@ With the temporary folder behind a link, the commit before this one saw no turn 
 
 The commit before this one had 28 green runs with the fix built by hand, and 7 red without it.
 
-What could still turn it red with no fault: a slower computer that reaches 120 s, locks held so long that the daemon stalls, or a turn that does some small new thing more often than it has spare. The smallest spare on files is 129, in a turn with a pass and a look. On the databases it is 75 for a look and 100 for an idle turn. A hosted runner has not run it.
+What could still turn it red with no fault: a slower computer that reaches 120 s, locks held so long that the daemon stalls, or a turn that does some small new thing more often than it has spare. The smallest spare on files is 129, in a turn with a pass and a look. On the databases it is 75 for a look and 100 for an idle turn. A hosted runner has run it once, green.
 
 ## The fix's own tests
 
@@ -244,4 +261,4 @@ For this commit:
 
 For the commits before, and not run again: the full size without the fix, red; the made up jobs; the trimmer moved off the loop; the runs with the databases' locks held; ten times the PR size; and the whole workspace's tests as an ordinary user.
 
-Not run at all: macOS and Windows, the release build, the `team-sync` build, the shell script tests, a hosted CI run, and the whole workspace's tests without the fix.
+Not run at all: macOS and Windows, the release build, the `team-sync` build, the shell script tests, and the whole workspace's tests without the fix. The hosted run came after this list, and ran macOS and Windows too, where the check itself is not built.
