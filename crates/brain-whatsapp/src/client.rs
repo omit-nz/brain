@@ -19,17 +19,17 @@ pub struct Client(pub Arc<whatsapp_rust::Client>);
 impl Wa for Client {
     /// Not the library's `logout`, which hides whether WhatsApp took it.
     async fn unlink(&self) -> bool {
+        // With no account the phone lists nothing to remove, and no connection would come.
+        let Some(pn) = self.0.pn() else {
+            return true;
+        };
         if self.0.wait_for_connected(CONNECT_WAIT).await.is_err() {
             return false;
         }
-        match self.0.pn() {
-            Some(pn) => self
-                .0
-                .execute(RemoveCompanionDeviceSpec::new(&pn))
-                .await
-                .is_ok(),
-            None => false,
-        }
+        self.0
+            .execute(RemoveCompanionDeviceSpec::new(&pn))
+            .await
+            .is_ok()
     }
 
     async fn download(&self, kind: DownloadKind, media: &MediaRef) -> Result<Vec<u8>, Fetch> {

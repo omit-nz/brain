@@ -11,8 +11,8 @@ use std::os::unix::fs::PermissionsExt;
 #[cfg(unix)]
 use std::path::Path;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, Lines};
 use tokio::task::JoinHandle;
@@ -28,12 +28,19 @@ struct Fake {
     silent: bool,
     unlinked: AtomicBool,
     asked: tokio::sync::Notify,
+    /// Run as the unlink is asked, so what it does arrives with the answer.
+    meanwhile: Meanwhile,
 }
+
+type Meanwhile = Mutex<Option<Box<dyn FnOnce() + Send>>>;
 
 impl Wa for Fake {
     async fn unlink(&self) -> bool {
         self.unlinked.store(true, Ordering::SeqCst);
         self.asked.notify_one();
+        if let Some(f) = self.meanwhile.lock().unwrap().take() {
+            f();
+        }
         if self.silent {
             std::future::pending::<()>().await;
         }
@@ -556,6 +563,58 @@ async fn a_logout_heard_while_unlinking_ends_the_session() {
     assert_eq!(h.exit().await, Exit::SessionEnded);
 }
 
+/// The answer and the event arrive together, so it is met many times over.
+#[tokio::test]
+async fn events_queued_as_an_unlink_fails_are_spooled_and_a_logout_ends_the_session() {
+    for (event, want) in [
+        (logged_out(), Exit::SessionEnded),
+        (state(1), Exit::UnlinkFailed),
+    ] {
+        for _ in 0..64 {
+            let mut h = start(Fake {
+                refuses: true,
+                ..Fake::default()
+            });
+            let (events, queued) = (h.events.0.clone(), event.clone());
+            let (stored, answered) = tokio::sync::oneshot::channel();
+            *h.wa.meanwhile.lock().unwrap() = Some(Box::new(move || {
+                let batch = Batch {
+                    events: vec![queued],
+                    stored: Some(stored),
+                };
+                events.try_send(batch).unwrap();
+            }));
+            h.say(Command::Unlink).await;
+            assert_eq!(h.task.await.unwrap().unwrap(), want);
+            answered.await.expect("stored, not dropped");
+            let spool = Spool::open(&h.dir.path().join("whatsapp.spool")).unwrap();
+            assert_eq!(spool.pending().len(), 1, "{event:?}");
+        }
+    }
+}
+
+/// The answer and the closed pipe arrive together, so it is met many times over.
+#[tokio::test]
+async fn an_unlink_answered_as_stdin_closes_keeps_its_answer() {
+    for (refuses, want) in [(false, Exit::SessionEnded), (true, Exit::UnlinkFailed)] {
+        for _ in 0..64 {
+            let h = start(Fake {
+                refuses,
+                ..Fake::default()
+            });
+            let Helper {
+                mut stdin,
+                task,
+                wa,
+                ..
+            } = h;
+            stdin.write_all(&encode(&Command::Unlink)).await.unwrap();
+            *wa.meanwhile.lock().unwrap() = Some(Box::new(move || drop(stdin)));
+            assert_eq!(task.await.unwrap().unwrap(), want);
+        }
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn stdin_closing_while_unlinking_keeps_the_session() {
     let mut h = silent();
@@ -655,6 +714,18 @@ async fn a_logged_out_state_the_spool_cannot_take_ends_the_session() {
             let wa = Arc::new(Fake::default());
             let exit = run(wa, rx, BufReader::new(helper_in), helper_out, spool, &dir).await;
             assert_eq!(exit.unwrap(), Exit::SessionEnded);
+        }
+        // One that is no logout is not passed over, queued or taken: the helper stops on it.
+        for _ in 0..64 {
+            let spool = Spool::open(&dir.join("whatsapp.spool")).unwrap();
+            let (events, rx) = async_channel::unbounded();
+            let (stdin, helper_in) = tokio::io::duplex(64);
+            let (helper_out, _stdout) = tokio::io::duplex(64);
+            events.send(Batch::from(vec![state(1)])).await.unwrap();
+            drop(stdin);
+            let wa = Arc::new(Fake::default());
+            let exit = run(wa, rx, BufReader::new(helper_in), helper_out, spool, &dir).await;
+            assert!(exit.is_err(), "{exit:?}");
         }
         return;
     }

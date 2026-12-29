@@ -17,7 +17,8 @@ use tokio::task::{Id, JoinSet};
 
 /// How many downloads run at once; more wait their turn.
 const DOWNLOADS: usize = 4;
-/// How long an unlink waits for WhatsApp to take it, under the 30 s brain gives the helper.
+/// How long an unlink waits for WhatsApp to take it. brain must allow the helper this, then up to
+/// 10 s to disconnect and 5 s to leave.
 const UNLINK_WAIT: Duration = Duration::from_secs(25);
 
 /// What the helper needs of the WhatsApp client.
@@ -119,25 +120,15 @@ pub async fn run<W: Wa>(
             }
             read = commands.next(&mut stdin) => {
                 let Some(line) = read? else {
-                    // What the library already reported is spooled before the helper goes.
-                    let mut ended = false;
-                    while let Ok(b) = events.try_recv() {
-                        ended |= ends(&b.events);
-                        match append(&mut spool, &b.events) {
-                            Ok(_) => {}
-                            Err(_) if ended => break,
-                            Err(e) => return Err(e),
-                        }
-                        if let Some(s) = b.stored {
-                            let _ = s.send(());
-                        }
-                    }
-                    return Ok(if ended {
+                    let asked = !unlinking.is_empty();
+                    // An unlink answered as the pipe closed may not be joined yet.
+                    let taken = matches!(unlinking.try_join_next(), Some(Ok(true)));
+                    return Ok(if drain(&events, &mut spool)? || taken {
                         Exit::SessionEnded
-                    } else if unlinking.is_empty() {
-                        Exit::StdinClosed
-                    } else {
+                    } else if asked {
                         Exit::UnlinkFailed
+                    } else {
+                        Exit::StdinClosed
                     });
                 };
                 match decode::<Command>(&line) {
@@ -167,7 +158,8 @@ pub async fn run<W: Wa>(
                 }
             }
             Some(taken) = unlinking.join_next() => {
-                return Ok(if matches!(taken, Ok(true)) {
+                // A logout already queued may be why the unlink was not taken.
+                return Ok(if matches!(taken, Ok(true)) || drain(&events, &mut spool)? {
                     Exit::SessionEnded
                 } else {
                     log::warn!("WhatsApp did not take the unlink; the session stays");
@@ -200,6 +192,25 @@ pub async fn run<W: Wa>(
             write(&mut stdout, &out).await?;
         }
     }
+}
+
+/// Spools what the library already reported, before the helper goes: true when any of it says
+/// the session is over.
+fn drain(events: &async_channel::Receiver<Batch>, spool: &mut Spool) -> io::Result<bool> {
+    let mut ended = false;
+    while let Ok(b) = events.try_recv() {
+        ended |= ends(&b.events);
+        match append(spool, &b.events) {
+            Ok(_) => {}
+            // Dead credentials go even when the spool cannot say why.
+            Err(_) if ended => break,
+            Err(e) => return Err(e),
+        }
+        if let Some(s) = b.stored {
+            let _ = s.send(());
+        }
+    }
+    Ok(ended)
 }
 
 /// Whether these events say the session is over.
