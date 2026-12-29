@@ -85,15 +85,16 @@ pub fn run(dirs: &Dirs) -> anyhow::Result<()> {
     if old.is_empty() && !loaded {
         return Ok(());
     }
-    // Nothing is ended without an installed binary and a config that loads. A release that then
-    // cannot open the store leaves no daemon, which is said.
+    // Nothing is ended without an installed binary, or over a config that cannot be read; with
+    // none yet, the new daemon waits for setup. A release that then cannot open the store leaves no
+    // daemon, which is said.
     let exe = update::install_dir(&dirs.bin).join(update::exe_name());
     ensure!(
         exe.is_file(),
         "no install at {}, so brain's daemon was left as it is",
         exe.display()
     );
-    Config::load(dirs).context("brain's daemon was left as it is")?;
+    Config::find(dirs).context("brain's daemon was left as it is")?;
     *at(&stage) = Stage::Owed {
         exe: exe.clone(),
         lock: lock.clone(),

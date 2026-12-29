@@ -104,6 +104,17 @@ impl Brain {
         b
     }
 
+    /// A brain installed and never set up: no config, so its daemon waits for one.
+    fn not_set_up() -> Brain {
+        let b = Brain {
+            h: Home::new(),
+            own: false,
+            stub: stub(),
+        };
+        b.install();
+        b
+    }
+
     /// The person's own brain, set up with no `BRAIN_HOME`.
     fn own() -> Brain {
         let b = Brain {
@@ -168,7 +179,7 @@ impl Brain {
     }
 
     /// A daemon run from the installed binary, returned once it has made its first pass or says it
-    /// waits behind another.
+    /// waits, behind another or for setup.
     fn daemon(&self) -> Reaped {
         let mut child = self
             .command(&self.exe())
@@ -179,10 +190,11 @@ impl Brain {
             .unwrap();
         let mut lines = BufReader::new(child.stderr.take().unwrap()).lines();
         let child = Reaped(child);
-        let up = lines
-            .by_ref()
-            .map_while(Result::ok)
-            .any(|l| l.starts_with("pass 1:") || l.contains("waiting for another brain writer"));
+        let up = lines.by_ref().map_while(Result::ok).any(|l| {
+            l.starts_with("pass 1:")
+                || l.starts_with("waiting for setup")
+                || l.contains("waiting for another brain writer")
+        });
         assert!(up, "the daemon ended before it was up");
         // Read on, so the daemon is never held up by a full pipe.
         std::thread::spawn(move || lines.for_each(drop));
@@ -461,6 +473,17 @@ fn a_loaded_login_item_with_no_daemon_running_is_loaded_again() {
     b.own_login_item();
     restarted(&b.take_over());
     b.the_one_new_daemon();
+}
+
+#[test]
+fn a_daemon_waiting_for_setup_gives_way_to_a_new_one() {
+    let b = Brain::not_set_up();
+    b.own_login_item();
+    let old = b.daemon();
+    b.install();
+    let out = b.take_over();
+    restarted(&out);
+    assert_ne!(b.the_one_new_daemon(), old.pid());
 }
 
 #[test]

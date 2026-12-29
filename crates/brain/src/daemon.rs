@@ -748,6 +748,20 @@ fn wait_for(path: &Path) -> anyhow::Result<Lock> {
     Ok(Lock::acquire(path)?)
 }
 
+/// Writes this process's id to `daemon.up`: what `brain take-over` takes to say the daemon has
+/// started.
+fn say_up(dirs: &Dirs) {
+    report(
+        write_atomic_unsynced(
+            &dirs.data,
+            Path::new(brain_index::files::DAEMON_UP),
+            std::process::id().to_string().as_bytes(),
+            Privacy::Private,
+        )
+        .map_err(Into::into),
+    );
+}
+
 /// Returns once there is a config, or one that cannot be read, which `serve` says; or with the
 /// version of an update it installed meanwhile, looked for once a day as `serve` does. No
 /// `writer.lock` is held meanwhile, so a `brain setup` in a terminal builds the index itself, and a
@@ -763,6 +777,8 @@ fn wait_for_config(
     while matches!(Config::find(dirs), Ok(None)) {
         if !said {
             eprintln!("waiting for setup: `brain setup` chooses your notes folder");
+            // There is no store to open yet.
+            say_up(dirs);
             said = true;
         }
         if last_update.is_none_or(|t| t.elapsed() >= UPDATE_EVERY) {
@@ -982,16 +998,8 @@ fn serve(
         Err(_) if !root.is_dir() => return Ok(None),
         started => started?,
     };
-    // Not before the store is open: `brain take-over` takes this to say the daemon has started.
-    report(
-        write_atomic_unsynced(
-            &dirs.data,
-            Path::new(brain_index::files::DAEMON_UP),
-            std::process::id().to_string().as_bytes(),
-            Privacy::Private,
-        )
-        .map_err(Into::into),
-    );
+    // Not before the store is open.
+    say_up(dirs);
     // Every session on this computer asks these two models, so none loads its own. Served until
     // this returns, which is before the daemon lock is let go.
     // One slot for the host and the rechecks, so both score on whatever scores best now.
