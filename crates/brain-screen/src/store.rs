@@ -42,6 +42,9 @@ impl Store {
             None => first_key(dirs, keys)?,
         };
         let conn = db::open_keyed(&path, MIGRATIONS, &key)?;
+        // The keyed open is `Normal`, to make no migration copy. What the person turned off or
+        // listed must still be on disk when the write returns.
+        conn.pragma_update(None, "synchronous", "FULL")?;
         Ok(Store { conn })
     }
 
@@ -90,7 +93,7 @@ impl Store {
     pub fn resume(&self, now: i64) -> rusqlite::Result<()> {
         self.conn.execute(
             "UPDATE screen_pauses SET ended_at = ?1
-             WHERE started_at <= ?1 AND (ended_at IS NULL OR ended_at > ?1)",
+             WHERE ended_at IS NULL OR ended_at > ?1",
             [seconds(now)?],
         )?;
         Ok(())
@@ -103,7 +106,7 @@ impl Store {
             .and_then(|now| {
                 self.conn.query_row(
                     "SELECT EXISTS (SELECT 1 FROM screen_pauses
-                     WHERE started_at <= ?1 AND (ended_at IS NULL OR ended_at > ?1))",
+                     WHERE ended_at IS NULL OR ended_at > ?1)",
                     [now],
                     |r| r.get(0),
                 )
@@ -114,21 +117,30 @@ impl Store {
     pub fn paused_until(&self, now: i64) -> rusqlite::Result<Option<i64>> {
         self.conn.query_row(
             "SELECT max(ended_at) FROM screen_pauses
-             WHERE started_at <= ?1 AND ended_at > ?1",
+             WHERE ended_at > ?1",
             [seconds(now)?],
             |r| r.get(0),
         )
     }
 
-    /// Writes a segment, its title and address scrubbed first, and gives its id.
+    /// Writes a segment, its title and address scrubbed first, and gives its id. A private one
+    /// keeps neither.
     pub fn open_segment(&self, s: &NewSegment) -> rusqlite::Result<i64> {
         self.conn.execute(
             "INSERT INTO screen_segments (bundle_id, title, url, started_at, private, stretch_id)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![
                 s.bundle_id,
-                scrub_title(&s.title),
-                scrub_url(&s.url),
+                if s.private {
+                    String::new()
+                } else {
+                    scrub_title(&s.title)
+                },
+                if s.private {
+                    String::new()
+                } else {
+                    scrub_url(&s.url)
+                },
                 seconds(s.started_at)?,
                 s.private,
                 s.stretch_id
@@ -139,7 +151,7 @@ impl Store {
 
     pub fn close_segment(&self, id: i64, ended_at: i64) -> rusqlite::Result<()> {
         self.conn.execute(
-            "UPDATE screen_segments SET ended_at = ?2 WHERE id = ?1",
+            "UPDATE screen_segments SET ended_at = max(started_at, ?2) WHERE id = ?1",
             [id, seconds(ended_at)?],
         )?;
         Ok(())
@@ -180,7 +192,9 @@ impl Store {
         for row in rows {
             let (kind, key, names) = row?;
             let kind = Kind::parse(&kind).with_context(|| format!("a never row of kind {kind}"))?;
-            let names = serde_json::from_str(&names).context("a never row's names")?;
+            // Not serde's own error, which quotes what it could not read.
+            let names = serde_json::from_str(&names)
+                .map_err(|_| anyhow::anyhow!("a never row's names do not read"))?;
             out.push(Never { kind, key, names });
         }
         out.sort_by(|a, b| (a.kind, &a.key).cmp(&(b.kind, &b.key)));
@@ -268,15 +282,16 @@ fn never_key(kind: Kind, key: &str) -> anyhow::Result<String> {
     let key = match kind {
         Kind::Site => {
             let key = key.trim();
-            let key = key.strip_prefix('*').unwrap_or(key);
-            normalise_host(key.strip_prefix('.').unwrap_or(key))
+            let domain = key.strip_prefix("*.").or_else(|| key.strip_prefix('.'));
+            normalise_host(domain.unwrap_or(key))
         }
         _ => key.trim().to_string(),
     };
     // A whole IPv6 address is a site too, in the form `normalise_host` gives a browser's host.
     let ipv6 = key.parse::<std::net::Ipv6Addr>().is_ok();
     if key.is_empty() || (kind == Kind::Site && !is_domain(&key) && !ipv6) {
-        bail!("{key:?} names no {}", kind.as_str());
+        // Not the key itself: a pasted address can hold a password or a token.
+        bail!("that names no {}", kind.as_str());
     }
     Ok(key)
 }
@@ -299,4 +314,31 @@ fn is_domain(host: &str) -> bool {
                 && l.bytes()
                     .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Fixed;
+    impl Keys for Fixed {
+        fn load(&self) -> std::io::Result<Option<Zeroizing<Vec<u8>>>> {
+            Ok(Some(Zeroizing::new(vec![7; 32])))
+        }
+        fn store(&self, _: &[u8]) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// The never list and pauses cannot be read again from anywhere else.
+    #[test]
+    fn a_write_is_on_disk_before_it_returns() {
+        let home = tempfile::tempdir().unwrap();
+        let store = Store::open(&Dirs::from_home(home.path()), &Fixed).unwrap();
+        let synchronous: i64 = store
+            .conn
+            .query_row("PRAGMA synchronous", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(synchronous, 2, "FULL");
+    }
 }

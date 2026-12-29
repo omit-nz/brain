@@ -580,6 +580,7 @@ dependencies = [
  "brain-platform",
  "getrandom 0.3.4",
  "hmac",
+ "idna",
  "regex",
  "serde",
  "serde_json",

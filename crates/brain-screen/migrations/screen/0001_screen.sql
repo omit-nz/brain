@@ -1,4 +1,4 @@
--- Times are seconds since 1970.
+-- Times are seconds since 1970, none past the year 9999.
 
 -- What was in front, a segment at a time: metadata only, the title and address already scrubbed.
 -- A stretch is a run of segments on one window; `marked` is set when the daemon folds in a mark.
@@ -9,19 +9,19 @@ CREATE TABLE screen_segments (
     bundle_id TEXT NOT NULL,
     title TEXT NOT NULL,
     url TEXT NOT NULL,
-    started_at INTEGER NOT NULL,
-    ended_at INTEGER,
-    private INTEGER NOT NULL,
+    started_at INTEGER NOT NULL CHECK (started_at BETWEEN 0 AND 253402300799),
+    ended_at INTEGER CHECK (ended_at BETWEEN started_at AND 253402300799),
+    private INTEGER NOT NULL CHECK (private IN (0, 1)),
     stretch_id INTEGER,
-    marked INTEGER NOT NULL DEFAULT 0
+    marked INTEGER NOT NULL DEFAULT 0 CHECK (marked IN (0, 1))
 );
 CREATE INDEX screen_segments_started ON screen_segments(started_at);
 CREATE INDEX screen_segments_stretch ON screen_segments(stretch_id);
 
 CREATE TABLE screen_pauses (
     id INTEGER PRIMARY KEY,
-    started_at INTEGER NOT NULL,
-    ended_at INTEGER,
+    started_at INTEGER NOT NULL CHECK (started_at BETWEEN 0 AND 253402300799),
+    ended_at INTEGER CHECK (ended_at BETWEEN 0 AND 253402300799),
     reason TEXT NOT NULL
 );
 CREATE TABLE screen_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -35,8 +35,8 @@ CREATE TABLE screen_purges (id INTEGER PRIMARY KEY AUTOINCREMENT, requested_at I
 -- a forget may have taken; none until folded, none for a mark that marked nothing, and none once
 -- a delete or an expiry takes the last segment of its stretch.
 CREATE TABLE screen_marks (
-    id INTEGER PRIMARY KEY,
-    at INTEGER NOT NULL,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    at INTEGER NOT NULL CHECK (at BETWEEN 0 AND 253402300799),
     tag TEXT,
     stretch_id INTEGER
 );

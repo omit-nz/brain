@@ -8,6 +8,7 @@ use std::sync::{Arc, Barrier, Mutex};
 
 use brain_index::{db, files};
 use brain_platform::dirs::Dirs;
+use brain_platform::fs::Lock;
 use brain_screen::{Keys, Kind, MIGRATIONS, Never, NewSegment, Store};
 use rusqlite::Connection;
 use zeroize::Zeroizing;
@@ -151,19 +152,20 @@ fn a_store_whose_key_is_gone_is_refused_and_no_new_key_is_kept() {
 fn two_first_opens_keep_one_key() {
     /// Both opens find no key before either keeps one.
     struct Racing {
+        lock: PathBuf,
         keys: TestKeys,
         loads: AtomicUsize,
         both_looked: Barrier,
     }
     impl Keys for Racing {
-        /// The first two loads meet at the barrier; each later one is slow to answer, so two
-        /// opens with no lock between them both read no key and keep two.
+        /// The first two loads meet at the barrier; each later one is the second look, which
+        /// is only safe under the key lock.
         fn load(&self) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
             let key = self.keys.load();
             if self.loads.fetch_add(1, Ordering::SeqCst) < 2 {
                 self.both_looked.wait();
             } else {
-                std::thread::sleep(std::time::Duration::from_millis(100));
+                assert!(Lock::is_held(&self.lock), "a second look with no lock held");
             }
             key
         }
@@ -175,6 +177,7 @@ fn two_first_opens_keep_one_key() {
     let home = tempfile::tempdir().unwrap();
     let dirs = Dirs::from_home(home.path());
     let racing = Arc::new(Racing {
+        lock: dirs.data.join(files::SCREEN_KEY_LOCK),
         keys: TestKeys::default(),
         loads: AtomicUsize::new(0),
         both_looked: Barrier::new(2),
@@ -188,7 +191,7 @@ fn two_first_opens_keep_one_key() {
     for open in opens {
         open.join().unwrap().unwrap();
     }
-    Store::open(&dirs, &*racing).unwrap();
+    Store::open(&dirs, &racing.keys).unwrap();
 }
 
 #[test]
@@ -270,6 +273,7 @@ fn set_never_rejects_a_key_that_names_nothing() {
         "bank.example\tother.example",
         "..bank.example",
         "bank..example",
+        "*bank.example",
         "bank.example!",
         // Outside ASCII with no `xn--` form: UTS 46 refuses a label that starts with a mark.
         "\u{301}bank.example",
@@ -373,7 +377,6 @@ fn a_segment_is_kept_scrubbed_and_closes() {
         100,
     );
     new.bundle_id = "com.example.browser".into();
-    new.private = true;
     let id = o.store.open_segment(&new).unwrap();
     o.store.close_segment(id, 160).unwrap();
     type Row = (
@@ -413,7 +416,7 @@ fn a_segment_is_kept_scrubbed_and_closes() {
             "https://shop.example/pay".into(),
             100,
             Some(160),
-            true,
+            false,
             Some(7),
             0
         )
@@ -712,4 +715,131 @@ fn an_id_a_delete_freed_is_never_used_again() {
     let first = purge();
     raw.execute("DELETE FROM screen_purges", []).unwrap();
     assert!(purge() > first);
+}
+
+#[test]
+fn a_private_segment_keeps_app_and_times_only() {
+    let o = open();
+    let mut new = segment("pelican", "https://shop.example/pay", 100);
+    new.private = true;
+    o.store.open_segment(&new).unwrap();
+    let row: (String, String, String, i64) = raw(&o)
+        .query_row(
+            "SELECT bundle_id, title, url, started_at FROM screen_segments",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(row, (NOTES.into(), "".into(), "".into(), 100));
+}
+
+#[test]
+fn a_pause_holds_and_resumes_when_the_clock_is_set_back() {
+    let o = open();
+    o.store.pause(1000, 4600, "manual").unwrap();
+    assert!(o.store.paused(990));
+    assert_eq!(o.store.paused_until(990).unwrap(), Some(4600));
+    o.store.resume(995).unwrap();
+    assert!(!o.store.paused(995));
+    assert!(!o.store.paused(1000));
+}
+
+#[test]
+fn a_segment_never_ends_before_it_starts() {
+    let o = open();
+    let id = o.store.open_segment(&segment("a", "", 1000)).unwrap();
+    o.store.close_segment(id, 990).unwrap();
+    let end: i64 = raw(&o)
+        .query_row("SELECT ended_at FROM screen_segments", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(end, 1000);
+}
+
+#[test]
+fn the_tables_refuse_a_time_or_flag_the_store_would() {
+    let o = open();
+    let raw = raw(&o);
+    for values in [
+        "1766400000000, NULL, 0, 0",
+        "-1, NULL, 0, 0",
+        "100, 99, 0, 0",
+        "100, 1766400000000, 0, 0",
+        "100, NULL, 2, 0",
+        "100, NULL, 0, 2",
+    ] {
+        let sql = format!(
+            "INSERT INTO screen_segments (bundle_id, title, url, started_at, ended_at, private, marked)
+             VALUES ('a', '', '', {values})"
+        );
+        assert!(raw.execute(&sql, []).is_err(), "{values}");
+    }
+    for sql in [
+        "INSERT INTO screen_pauses (started_at, ended_at, reason) VALUES (1766400000000, NULL, '')",
+        "INSERT INTO screen_pauses (started_at, ended_at, reason) VALUES (1, 1766400000000, '')",
+        "INSERT INTO screen_marks (at) VALUES (1766400000000)",
+    ] {
+        assert!(raw.execute(sql, []).is_err(), "{sql}");
+    }
+}
+
+#[test]
+fn a_mark_id_a_delete_freed_is_never_used_again() {
+    let o = open();
+    let raw = raw(&o);
+    let mark = || {
+        raw.execute("INSERT INTO screen_marks (at) VALUES (1)", [])
+            .unwrap();
+        raw.last_insert_rowid()
+    };
+    let first = mark();
+    raw.execute("DELETE FROM screen_marks", []).unwrap();
+    assert!(mark() > first);
+}
+
+#[test]
+fn a_refused_site_is_not_quoted_in_the_error() {
+    let o = open();
+    let row = Never {
+        kind: Kind::Site,
+        key: "https://me:hunter2@bank.example/reset?token=abc".into(),
+        names: vec![],
+    };
+    let errors = [
+        o.store.set_never(&row).unwrap_err(),
+        o.store.remove_never(Kind::Site, &row.key).unwrap_err(),
+    ];
+    for err in errors {
+        let said = format!("{err:#}");
+        assert!(
+            !said.contains("hunter2") && !said.contains("token=abc"),
+            "{said}"
+        );
+    }
+}
+
+#[test]
+fn a_damaged_never_row_is_not_quoted_in_the_error() {
+    let o = open();
+    raw(&o)
+        .execute(
+            "INSERT INTO never (kind, key, names) VALUES ('client', 'c-1', '\"Heron Plumbing\"')",
+            [],
+        )
+        .unwrap();
+    let said = format!("{:#}", o.store.never().unwrap_err());
+    assert!(!said.contains("Heron"), "{said}");
+}
+
+#[test]
+fn debug_shows_no_title_address_or_name() {
+    let new = segment("pelican", "https://shop.example/pay", 1);
+    let client = Never {
+        kind: Kind::Client,
+        key: "c-9".into(),
+        names: vec!["Heron Plumbing".into()],
+    };
+    let said = format!("{new:?} {client:?}");
+    for held in ["pelican", "shop.example", "Heron"] {
+        assert!(!said.contains(held), "{said}");
+    }
 }
