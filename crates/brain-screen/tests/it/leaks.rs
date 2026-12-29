@@ -470,6 +470,7 @@ fn rows() -> Vec<(As, String, String)> {
         (Title, "wget --http-password hunter2 a.example", "hunter2"),
         (Title, "deploy --api-key hunter2", "hunter2"),
         (Title, "deploy --client-secret hunter2", "hunter2"),
+        (Title, "sshpass -P prompt -p hunter2 ssh box", "hunter2"),
         (Title, "deploy --api-key=hunter2", "hunter2"),
         // A code that leads a subject.
         (Title, "482913 - Your Verification Code", "482913"),
@@ -561,6 +562,12 @@ fn rows() -> Vec<(As, String, String)> {
         format!("curl {long} 'admin:my hunter2' a.example"),
         format!("curl {long}=admin:hunter2 a.example"),
         format!("curl -s{} admin:hunter2 a.example", &short[1..]),
+        format!("curl {short} alice:\"my hunter2\" a.example"),
+        format!("curl {short} \"alice: hunter2\" a.example"),
+        format!("sh -c \"curl {short} admin:hunter2 a.example\""),
+        format!("cat body|curl {short} admin:hunter2 a.example"),
+        format!("x=$(curl {short} admin:hunter2 a.example)"),
+        format!("`curl {short} admin:hunter2 a.example`"),
     ] {
         rows.push((Title, line, "hunter2".into()));
     }

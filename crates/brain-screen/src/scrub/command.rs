@@ -28,34 +28,40 @@ const PROGRAMS: &[&str] = &[
 ];
 
 /// The same, where the program is named by two words.
-const LOGINS: &[(&str, &str)] = &[("docker", "login"), ("az", "login")];
+const LOGINS: &[&str] = &["docker login", "az login"];
+
+/// What may stand right before a program's name, besides a space: `sh -c "curl`, `$(curl`,
+/// `body|curl`, `/usr/bin/curl`.
+const BEFORE: &[char] = &['"', '\'', '`', '(', '[', '{', '/', '|', '&', ';'];
 
 /// Once one of those programs is given a flag, all that follows its name on the line is hidden.
 pub(super) fn commands(s: &str, spans: &mut Vec<Span>) {
     for line in s.lines() {
-        let line_end = line.as_ptr() as usize - s.as_ptr() as usize + line.len();
-        let mut before = "";
         let mut secret = false;
         for word in line.split_whitespace() {
-            let at = word.as_ptr() as usize - s.as_ptr() as usize;
             if secret && !word.starts_with('-') {
+                let at = word.as_ptr() as usize - s.as_ptr() as usize;
                 hide(s, at, word.len(), spans);
             }
             secret = FLAGS.contains(&word);
-            let base = word.rsplit('/').next().unwrap_or(word);
-            if PROGRAMS.contains(&base) || LOGINS.contains(&(before, base)) {
-                let rest = s[at + word.len()..line_end].trim();
-                // A `-` alone parts a page's name from its site's.
-                if rest
-                    .split_whitespace()
-                    .any(|w| w.len() > 1 && w.starts_with('-'))
-                {
-                    let from = rest.as_ptr() as usize - s.as_ptr() as usize;
-                    spans.push((from..from + rest.len(), SECRET));
-                    break;
-                }
+        }
+        for name in PROGRAMS.iter().chain(LOGINS) {
+            // The first place the name stands alone: a flag after a later one is after it too.
+            let Some((at, _)) = line.match_indices(name).find(|&(i, _)| {
+                (i == 0 || line[..i].ends_with(|c: char| c.is_whitespace() || BEFORE.contains(&c)))
+                    && line[i + name.len()..].starts_with(char::is_whitespace)
+            }) else {
+                continue;
+            };
+            let rest = line[at + name.len()..].trim();
+            // A `-` alone parts a page's name from its site's.
+            if rest
+                .split_whitespace()
+                .any(|w| w.len() > 1 && w.starts_with('-'))
+            {
+                let from = rest.as_ptr() as usize - s.as_ptr() as usize;
+                spans.push((from..from + rest.len(), SECRET));
             }
-            before = base;
         }
     }
 }

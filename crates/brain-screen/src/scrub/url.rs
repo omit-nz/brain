@@ -1,5 +1,6 @@
 //! An address, cut before it is kept: its host and the path up to anything that reads as a token.
 
+use std::collections::BTreeMap;
 use std::ops::Range;
 
 use super::{BLANK, LIMIT, SECRET, scan, starts_word};
@@ -312,6 +313,9 @@ pub(super) fn find_urls(s: &str) -> Option<Vec<Range<usize>>> {
     }
     // A page written into its address has spaces in it, so it runs to the end of its line.
     let lower = s.to_ascii_lowercase();
+    // By the end of its line, where a page starts: the first on a line holds those after it, and
+    // each one more would have the line scanned again.
+    let mut pages = BTreeMap::new();
     for scheme in ["data:", "javascript:"] {
         for (i, m) in lower.match_indices(scheme) {
             let line_end = s[i..].find('\n').map_or(s.len(), |k| i + k);
@@ -332,10 +336,12 @@ pub(super) fn find_urls(s: &str) -> Option<Vec<Range<usize>>> {
                 if !free_start(s, i) {
                     return None;
                 }
-                urls.push(i..line_end);
+                let first = pages.entry(line_end).or_insert(i);
+                *first = i.min(*first);
             }
         }
     }
+    urls.extend(pages.into_iter().map(|(end, start)| start..end));
     Some(urls)
 }
 
@@ -358,4 +364,15 @@ fn data_shaped(line: &str) -> bool {
         || media.contains('/')
         || MEDIA_TYPES.contains(&media.as_str())
         || parameters.iter().any(|p| p.eq_ignore_ascii_case("base64"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::find_urls;
+
+    #[test]
+    fn a_line_holds_one_page() {
+        let title = "data:, data:, javascript:x() data:,\ndata:,";
+        assert_eq!(find_urls(title), Some(vec![0..35, 36..42]));
+    }
 }
