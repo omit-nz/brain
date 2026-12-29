@@ -53,5 +53,21 @@ pub(super) fn machine_hash() -> [u8; 32] {
     // SAFETY: `id` is the 16 bytes `gethostuuid` writes, and `wait` outlives the call.
     let code = unsafe { libc::gethostuuid(id.as_mut_ptr(), &wait) };
     assert_eq!(code, 0, "this Mac gave no hardware id");
-    Sha256::digest(id).into()
+    hash_of_uuid(id).expect("this Mac gave no hardware id")
+}
+
+/// All zeros is an id nothing has set, as on Linux and Windows.
+fn hash_of_uuid(id: [u8; 16]) -> Option<[u8; 32]> {
+    (id != [0; 16]).then(|| Sha256::digest(id).into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::hash_of_uuid;
+
+    #[test]
+    fn an_unset_hardware_id_is_no_hash() {
+        assert_eq!(hash_of_uuid([0; 16]), None);
+        assert!(hash_of_uuid([1; 16]).is_some());
+    }
 }

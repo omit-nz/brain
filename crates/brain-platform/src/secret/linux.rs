@@ -55,7 +55,7 @@ fn unlocked(service: Service, account: &str) -> io::Result<()> {
     let secrets = SecretService::connect(EncryptionType::Dh).map_err(|e| absent("", e))?;
     let keyring = secrets
         .get_default_collection()
-        .map_err(|e| absent("no default keyring: ", e))?;
+        .map_err(|e| why(no_keyring(&e), "no default keyring: ", e))?;
     let ours = HashMap::from([("service", service.name()), ("username", account)]);
     if keyring.is_locked().map_err(refused)?
         || !secrets
@@ -70,6 +70,15 @@ fn unlocked(service: Service, account: &str) -> io::Result<()> {
         ));
     }
     Ok(())
+}
+
+/// Only the service's own "no such keyring" is a store that is not there. A bus that fails on the
+/// way is not.
+fn no_keyring(e: &secret_service::Error) -> io::ErrorKind {
+    match e {
+        secret_service::Error::NoResult => io::ErrorKind::Unsupported,
+        _ => io::ErrorKind::Other,
+    }
 }
 
 /// Team sync's secrets are bytes, kept as hex digits since KDE's wallet keeps only text. The
@@ -125,7 +134,17 @@ fn unhex(text: &[u8]) -> io::Result<Zeroizing<Vec<u8>>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{hex, unhex};
+    use std::io;
+
+    use super::{hex, no_keyring, unhex};
+
+    #[test]
+    fn only_no_such_keyring_reads_as_no_store() {
+        let none = secret_service::Error::NoResult;
+        assert_eq!(no_keyring(&none), io::ErrorKind::Unsupported);
+        let failed = secret_service::Error::Unavailable;
+        assert_eq!(no_keyring(&failed), io::ErrorKind::Other);
+    }
 
     #[test]
     fn text_that_is_not_a_secret_is_refused() {

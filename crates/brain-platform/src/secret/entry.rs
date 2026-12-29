@@ -86,7 +86,7 @@ fn reachable(item: impl FnOnce(&str) -> io::Result<Entry>) -> io::Result<()> {
     forget(&probe, || Ok(()))
 }
 
-/// An account no secret is kept under: an account name of brain's own starts with a folder hash.
+/// An account no secret is kept under: every account of brain's own carries a folder hash.
 /// Each process has its own, so one never deletes another's between its write and its delete.
 #[cfg(any(windows, target_os = "macos", test))]
 pub(super) fn probe_account() -> String {

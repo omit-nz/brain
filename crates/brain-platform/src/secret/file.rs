@@ -10,7 +10,7 @@ use zeroize::Zeroizing;
 
 use super::Service;
 use crate::dirs::Dirs;
-use crate::fs::{Privacy, create_dir_private, remove, write_atomic};
+use crate::fs::{Privacy, checked, create_dir_private, read_in, remove, write_atomic};
 
 const FOLDER: &str = "test-secrets";
 
@@ -36,22 +36,29 @@ pub(super) fn load(
     dirs: &Dirs,
     name: &str,
 ) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
-    match std::fs::read(dirs.data.join(item(service, name))) {
-        Ok(held) => Ok(Some(Zeroizing::new(held))),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e),
-    }
+    Ok(read_in(&dirs.data, &item(service, name))?.map(Zeroizing::new))
 }
 
 pub(super) fn forget(service: Service, dirs: &Dirs, name: &str) -> io::Result<()> {
-    remove(&dirs.data.join(item(service, name)))
+    remove(&checked(&dirs.data, &item(service, name))?)
 }
 
 #[cfg(test)]
 mod tests {
     use super::super::Service;
-    use super::{item, store};
+    use super::{forget, item, load, store};
     use crate::dirs::Dirs;
+
+    #[test]
+    fn a_name_that_leaves_the_data_folder_is_refused() {
+        let home = tempfile::tempdir().unwrap();
+        let dirs = Dirs::from_home(home.path());
+        crate::fs::create_dir_private(&dirs.data).unwrap();
+        for service in [Service::Sync, Service::Feed] {
+            assert!(load(service, &dirs, "../../outside").is_err());
+            assert!(forget(service, &dirs, "../../outside").is_err());
+        }
+    }
 
     #[test]
     fn a_stand_in_file_is_its_owners_alone() {
