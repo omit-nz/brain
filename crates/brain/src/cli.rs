@@ -315,6 +315,12 @@ enum Command {
         /// A folder in your notes (`.` for all of them), or `off`.
         folder: String,
     },
+    /// Open brain's page in your browser, or the page named. It shows brain's status once that view
+    /// is built.
+    Open {
+        /// The page to open; `status` when none is named.
+        page: Option<String>,
+    },
     /// What the index holds.
     Status {
         #[arg(long)]
@@ -346,6 +352,9 @@ enum Command {
     /// Bring the Claude Code plugin up to this release; `update` runs the new brain with it.
     #[command(hide = true)]
     PluginRefresh,
+    /// Leave one daemon, running this install; the installer and `update` run it (macOS).
+    #[command(hide = true)]
+    TakeOver,
     /// What brain's Claude Code plugin starts in each session: one line a post in each room the
     /// session joined, which wakes it.
     #[command(hide = true)]
@@ -1194,6 +1203,7 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
         }
         Command::Show { target } => show(dirs, &*clock, &target, asking),
         Command::Share { folder } => share_folder(dirs, &folder, clock.now()),
+        Command::Open { page } => crate::launch::run(dirs, page.as_deref()),
         Command::Status { json } => status(dirs, clock.now(), json, asking),
         Command::Update { check, from_dir } => match from_dir {
             Some(dir) => update(dirs, check, update::LocalDir(dir)),
@@ -1201,6 +1211,9 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
         },
         Command::Start => {
             println!("{}", terminal(&started(&start(dirs)?)));
+            if matches!(Config::find(dirs), Ok(None)) {
+                println!("It waits for `brain setup` to choose your notes folder.");
+            }
             Ok(())
         }
         Command::Stop => {
@@ -1221,6 +1234,7 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             Ok(())
         }
         Command::PluginRefresh => plugin::refresh(dirs),
+        Command::TakeOver => crate::take_over::run(dirs),
         Command::Feed {
             from: FeedFrom::Zernio { action },
         } => match action {
@@ -1317,45 +1331,60 @@ fn memory_cmd(dirs: &Dirs, clock: &dyn Clock, action: MemoryAction) -> anyhow::R
     Ok(())
 }
 
-/// The installed brain starts its own daemon; a build run from anywhere else leaves it to the
-/// person, so a dev build never registers a launch agent.
-pub(crate) fn start_daemon(dirs: &Dirs) {
-    if service::SUPPORTED && update::runs_from(&update::install_dir(&dirs.bin)) {
+/// What setup and init do about the daemon once the config is written, and what they say of it: one
+/// line, or two where a refusal is said beside a daemon that runs (`say_left`). The installed brain
+/// starts its agent on a first setup and restarts it on a later one if it is loaded, so one the
+/// person stopped stays stopped. A build run from anywhere else never registers a launch agent. A
+/// daemon nothing here started or restarted, run by hand and waiting for a config or not, is said to
+/// be running, once; with none, how to run one is said instead. So too in a home whose login item is
+/// not this brain's to change, after the reason.
+pub(crate) fn after_setup(dirs: &Dirs, first: bool) {
+    let installed = service::SUPPORTED && update::runs_from(&update::install_dir(&dirs.bin));
+    if installed && first {
         match start(dirs) {
             Ok(log) => println!("{}", terminal(&started(&log))),
-            Err(e) => eprintln!(
-                "{}",
-                terminal(&format!("brain's daemon did not start: {e:#}"))
-            ),
+            Err(e) => say_left(dirs, "start", &e),
         }
+        return;
+    }
+    let restarted = if installed {
+        launchctl().and_then(|agent| {
+            // Asked even with no login item here, or the reply would offer a `brain start` that refuses.
+            agent.check_owner()?;
+            Ok(agent.restart_if_loaded()?)
+        })
     } else {
-        println!("To keep the index up to date as notes change, run `brain daemon` in a terminal.");
+        Ok(false)
+    };
+    match restarted {
+        Ok(true) => println!("brain's daemon restarted."),
+        Ok(false) if daemon::running(dirs) => println!("{ALREADY_RUNNING}"),
+        Ok(false) if installed => println!(
+            "brain's daemon is not running; `brain start` starts it, now and at every login."
+        ),
+        Ok(false) => say_run_daemon(),
+        Err(e) => say_left(dirs, "restart", &e),
     }
 }
 
-/// After a change to a brain that already had a config: restarts a daemon that is loaded and
-/// starts none, so one the person stopped stays stopped. Says whether it restarted one.
-pub(crate) fn restart_daemon(dirs: &Dirs) -> bool {
-    if !(service::SUPPORTED && update::runs_from(&update::install_dir(&dirs.bin))) {
-        start_daemon(dirs);
-        return false;
+/// Says why the daemon did not `start` or `restart`. Where the reason ends with the advice to run
+/// one by hand and one runs already, that is said in its place.
+fn say_left(dirs: &Dirs, what: &str, e: &anyhow::Error) {
+    let why = format!("brain's daemon did not {what}: {e:#}");
+    match why.rsplit_once(service::RUN_BY_HAND) {
+        Some((why, _)) if daemon::running(dirs) => {
+            eprintln!("{}", terminal(&format!("{why}.")));
+            println!("{ALREADY_RUNNING} Do not run another.");
+        }
+        _ => eprintln!("{}", terminal(&why)),
     }
-    let restarted = launchctl().and_then(|agent| {
-        // Asked even with no login item here, or the reply would offer a `brain start` that refuses.
-        agent.check_owner()?;
-        Ok(agent.restart_if_loaded()?)
-    });
-    match &restarted {
-        Ok(true) => println!("brain's daemon restarted."),
-        Ok(false) => println!(
-            "brain's daemon is not running; `brain start` starts it, now and at every login."
-        ),
-        Err(e) => eprintln!(
-            "{}",
-            terminal(&format!("brain's daemon did not restart: {e:#}"))
-        ),
-    }
-    restarted.unwrap_or(false)
+}
+
+/// Said where setup cannot start or restart the daemon and one is running.
+const ALREADY_RUNNING: &str = "A brain is already running; it goes on as the release it started as until it is stopped and started again.";
+
+fn say_run_daemon() {
+    println!("To keep the index up to date as notes change, run `brain daemon` in a terminal.");
 }
 
 fn init(dirs: &Dirs, me: String, vault: Option<PathBuf>) -> anyhow::Result<()> {
@@ -1392,12 +1421,7 @@ fn init(dirs: &Dirs, me: String, vault: Option<PathBuf>) -> anyhow::Result<()> {
             vault.root.display()
         ))
     );
-    // A brain that already had a config may have a daemon the person stopped.
-    if first {
-        start_daemon(dirs);
-    } else {
-        restart_daemon(dirs);
-    }
+    after_setup(dirs, first);
     Ok(())
 }
 
@@ -1440,7 +1464,7 @@ fn reindex(dirs: &Dirs, clock: &dyn Clock) -> anyhow::Result<()> {
     if r.added + r.changed + r.removed > 0 {
         // This process ends here, so it has no earlier scores to start from.
         let scores = &mut Scores::default();
-        // No daemon runs, which is why this holds the writer lock: the models load here.
+        // This holds the writer lock, so no daemon has the models loaded: they load here.
         let reranker = rerank::local().ok().map(|r| r as &dyn Reranker);
         let filled = gaps::recheck(
             &idx,
@@ -2453,12 +2477,19 @@ pub(crate) fn start(dirs: &Dirs) -> anyhow::Result<PathBuf> {
         exe.display(),
         service::HOW_TO_INSTALL
     );
-    let config = Config::load(dirs)?;
     // The daemon's first step, taken here so a failure is said now; a writer already running
-    // has taken it.
-    if let Some(_lock) = Lock::try_acquire(&writer_lock(dirs))? {
+    // has taken it. With no config the daemon waits for setup, which builds the index.
+    if let Some(config) = Config::find(dirs)?
+        && let Some(_lock) = Lock::try_acquire(&writer_lock(dirs))?
+    {
         daemon::writer_index(dirs, &Vault::open(&config.vault)?, SystemClock.now())?;
     }
+    load_daemon(dirs)
+}
+
+/// Writes the login item of the installed brain and loads it. Returns the daemon's log.
+pub(crate) fn load_daemon(dirs: &Dirs) -> anyhow::Result<PathBuf> {
+    let exe = update::install_dir(&dirs.bin).join(update::exe_name());
     let agent = launchctl()?;
     let log = agent.home.join("Library/Logs/brain/daemon.log");
     agent.start(&service::plist(&exe, &log, agent.brain_home.as_deref()))?;
@@ -2466,21 +2497,31 @@ pub(crate) fn start(dirs: &Dirs) -> anyhow::Result<PathBuf> {
     Ok(log)
 }
 
-fn started(log: &Path) -> String {
+pub(crate) fn started(log: &Path) -> String {
     format!(
         "brain's daemon is running and starts at every login; its log is {}",
         log.display()
     )
 }
 
-/// Only the new release holds the new plugin files, so it is the one that writes them.
-fn refresh_with(new: &Path) -> anyhow::Result<()> {
+/// Runs `command` of the release just installed: only it holds the new plugin files and code.
+fn run_new(new: &Path, command: &str) -> anyhow::Result<()> {
     let status = std::process::Command::new(new)
-        .arg("plugin-refresh")
+        .arg(command)
         .status()
         .with_context(|| format!("running {}", new.display()))?;
     anyhow::ensure!(status.success(), "{} failed ({status})", new.display());
     Ok(())
+}
+
+/// Whether the release at `new` has `take-over`.
+fn takes_over(new: &Path) -> bool {
+    std::process::Command::new(new)
+        .args(["take-over", "--help"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
 }
 
 fn update(dirs: &Dirs, check: bool, source: impl update::Source + Clone) -> anyhow::Result<()> {
@@ -2512,8 +2553,9 @@ fn update(dirs: &Dirs, check: bool, source: impl update::Source + Clone) -> anyh
         println!("brain {version} is the newest release.");
     } else {
         println!("brain {installed} installed over {version}.");
+        let new = current.join(update::exe_name());
         if plugin::any_written(dirs)
-            && let Err(e) = refresh_with(&current.join(update::exe_name()))
+            && let Err(e) = run_new(&new, "plugin-refresh")
         {
             eprintln!(
                 "{}",
@@ -2521,13 +2563,23 @@ fn update(dirs: &Dirs, check: bool, source: impl update::Source + Clone) -> anyh
             );
         }
         // The new release is in place either way, so a daemon left as it was is only said.
-        match launchctl().and_then(|agent| Ok(agent.restart_if_loaded()?)) {
-            Ok(true) => println!("restarted the daemon"),
-            Ok(false) => {}
-            Err(e) => eprintln!(
+        let restarted = if service::SUPPORTED && takes_over(&new) {
+            run_new(&new, "take-over")
+        } else {
+            // A release from before `take-over`, as a rollback installs: restarted from here.
+            launchctl()
+                .and_then(|agent| Ok(agent.restart_if_loaded()?))
+                .map(|restarted| {
+                    if restarted {
+                        println!("restarted the daemon");
+                    }
+                })
+        };
+        if let Err(e) = restarted {
+            eprintln!(
                 "{}",
                 terminal(&format!("brain's daemon did not restart: {e:#}"))
-            ),
+            );
         }
     }
     Ok(())
@@ -2777,6 +2829,11 @@ fn status(
             None => "Shared models: off".into(),
         },
     ];
+    // Asked only of a running daemon; an older one has no control endpoint and says nothing.
+    // Only what is off is said: views that are on are opened with `brain open`.
+    if let Some(brain::web::Views::Off(why)) = daemon.then(|| daemon::views(dirs)).flatten() {
+        lines.push(format!("views: off, {why}"));
+    }
     lines.push(shared_line(&config.vault, folder.as_deref()));
     lines.extend(notices.iter().map(|n| n.to_string()));
     lines.extend(aside_store_lines);
@@ -3258,6 +3315,24 @@ mod tests {
         assert!(line.ends_with("and 2 more days"), "{line}");
         let eleven = days.into_iter().take(11).collect();
         assert!(days_line(&eleven).ends_with("and 1 more day"));
+    }
+
+    #[test]
+    fn brain_open_names_its_argument_as_the_docs_do() {
+        let mut cli = Cli::command();
+        let help = cli
+            .find_subcommand_mut("open")
+            .unwrap()
+            .render_long_help()
+            .to_string();
+        assert!(help.contains("[PAGE]"), "{help}");
+        assert!(help.contains("The page to open"), "{help}");
+        assert!(COMMANDS.contains("`brain open <page>`"));
+        // Neither promises the status before its view is built.
+        for text in [help.as_str(), COMMANDS] {
+            assert!(text.contains("brain's status once that view is built"));
+            assert!(!text.contains("brain's status page"), "{text}");
+        }
     }
 
     #[test]

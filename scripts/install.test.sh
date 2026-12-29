@@ -34,6 +34,11 @@ case "\$1" in
   release-verify) exit "\${VERIFY_EXIT:-0}" ;;
   install-dir) echo "$dest" ;;
   --version) echo "brain $version (protocol 1)" ;;
+  take-over)
+    if [ -n "\${NO_TAKE_OVER:-}" ]; then echo "error: unrecognized subcommand 'take-over'" >&2; exit 2; fi
+    if [ "\${2:-}" = --help ]; then exit 0; fi
+    echo "\$0" >>"$box/taken-over"
+    exit "\${TAKE_OVER_EXIT:-0}" ;;
 esac
 EOF
   chmod +x "$box/pack/brain-$version/brain"
@@ -73,12 +78,15 @@ EOF
   chmod +x "$box/bin/"*
   VERIFY_EXIT=0
   MV_FAIL_INTO=
+  NO_TAKE_OVER=
+  TAKE_OVER_EXIT=0
 }
 
 run_install() {
   set +e
   PATH="$box/bin:$PATH" HOME="$box/home" TMPDIR="$box/tmp" LOG="$box/curl.log" \
     RELEASE="$box/release" LATEST="$version" VERIFY_EXIT="$VERIFY_EXIT" MV_FAIL_INTO="$MV_FAIL_INTO" \
+    NO_TAKE_OVER="$NO_TAKE_OVER" TAKE_OVER_EXIT="$TAKE_OVER_EXIT" \
     bash "$here/install.sh" "$@" >"$box/out" 2>&1
   status=$?
   set -e
@@ -111,7 +119,28 @@ installs_a_verified_release() {
   check "$t" "[ \"\$(cat '$dest/lib/libonnxruntime')\" = 'runtime $version' ]"
   check "$t" "[ \"\$(readlink '$box/home/.local/bin/brain')\" = '$dest/brain' ]"
   check "$t" "grep -q 'brain $version (protocol 1)' '$box/out'"
+  check "$t" "[ \"\$(cat '$box/taken-over')\" = '$dest/brain' ]"
   nothing_left_behind "$t"
+}
+
+a_release_without_take_over_installs_quietly() {
+  local t=${FUNCNAME[0]}
+  setup
+  NO_TAKE_OVER=1
+  run_install "$version"
+  check "$t" '[ "$status" = 0 ]'
+  check "$t" "cmp -s '$dest/brain' '$box/pack/brain-$version/brain'"
+  check "$t" "! grep -q -e take-over -e daemon '$box/out'"
+}
+
+a_take_over_that_fails_is_said() {
+  local t=${FUNCNAME[0]}
+  setup
+  TAKE_OVER_EXIT=1
+  run_install "$version"
+  check "$t" '[ "$status" = 0 ]'
+  check "$t" "grep -q 'its daemon was not restarted' '$box/out'"
+  check "$t" "cmp -s '$dest/brain' '$box/pack/brain-$version/brain'"
 }
 
 installs_the_newest_when_no_version_is_given() {
@@ -149,6 +178,7 @@ a_failed_swap_keeps_the_old_install() {
   MV_FAIL_INTO=$dest
   run_install "$version"
   check "$t" '[ "$status" != 0 ]'
+  check "$t" "[ ! -e '$box/taken-over' ]"
   old_install_kept "$t"
   nothing_left_behind "$t"
 }
@@ -179,7 +209,8 @@ every_download_stays_on_https() {
 for t in installs_a_verified_release installs_the_newest_when_no_version_is_given \
   a_checksum_mismatch_installs_nothing an_unsigned_archive_installs_nothing \
   a_failed_swap_keeps_the_old_install a_version_with_a_path_in_it_is_refused \
-  every_download_stays_on_https; do
+  every_download_stays_on_https a_release_without_take_over_installs_quietly \
+  a_take_over_that_fails_is_said; do
   this_failed=0
   "$t"
   [ "$this_failed" = 0 ] && echo "ok $t"

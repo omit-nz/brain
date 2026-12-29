@@ -215,6 +215,88 @@ jobs:
           grep -q 'added by brain.pkg' "$HOME/.zprofile"
           "$HOME/.local/bin/brain" --version
           test "$("$HOME/.local/bin/brain" install-dir)" = "$HOME/Library/Application Support/nz.omit.brain/bin/brain-current"
+      # The package over a running brain leaves one daemon: a new process, running the installed
+      # file. First over a daemon run in a terminal, then over the one the runner's own launchd
+      # runs. The payload gets the runtime here, since a daemon the installer starts has none named.
+      # The build gets the placeholder release key, with which it asks for no release: main's
+      # version can be behind the newest, and an installed daemon would replace itself mid-step.
+      - if: matrix.os == 'macos-15' && steps.queue.outputs.proved != 'true'
+        name: Install brain.pkg over a running brain
+        # The step's waits have no timer of their own: this ends one that never ends.
+        timeout-minutes: 15
+        run: |
+          set -Eeuo pipefail
+          release="$RUNNER_TEMP/brain-0.0.1"
+          data="$HOME/Library/Application Support/nz.omit.brain"
+          exe="$data/bin/brain-current/brain"
+          log="$HOME/Library/Logs/brain/daemon.log"
+          # With -E above, for a failure inside a function too.
+          trap 'tail -n 60 /var/log/install.log; tail -n 200 "$log" 2>/dev/null || true' ERR
+          # However the step ends, it leaves no daemon or follower behind.
+          follower=
+          cleanup() {
+            git checkout -- crates/brain/src/keys/release.pub
+            if [ -n "$follower" ]; then kill "$follower" 2>/dev/null || true; fi
+            launchctl bootout "gui/$(id -u)/nz.omit.brain" 2>/dev/null || true
+            for pid in $(/usr/sbin/lsof -t -- "$data/daemon.lock" 2>/dev/null || true); do
+              kill "$pid" 2>/dev/null || true
+            done
+          }
+          trap cleanup EXIT
+          head -c 32 /dev/zero >crates/brain/src/keys/release.pub
+          cargo build --locked -p brain
+          cp target/debug/brain "$release/"
+          cp "$ORT_DYLIB_PATH" "$release/lib/"
+          scripts/build-pkg.sh "$release" 0.0.2 "$RUNNER_TEMP/brain-again.pkg"
+          # A build outside the install starts no daemon of its own.
+          mkdir "$RUNNER_TEMP/vault"
+          target/debug/brain init --me ci --vault "$RUNNER_TEMP/vault"
+          target/debug/brain usage off
+          # The daemons the installer and launchd start have none of this job's environment, so the
+          # cached model goes where they look, and none fetches the larger reranker for Core ML.
+          model=bge-small-en-v1.5
+          mkdir -p "$data/models/$model"
+          cp "$LL_MODELS_DIR/$model/model_quantized.onnx" "$LL_MODELS_DIR/$model/tokenizer.json" \
+            "$data/models/$model/"
+          printf '\n[rerank]\nbackend = "cpu"\n' >>"$data/config.toml"
+
+          install_again() {
+            installer -pkg "$RUNNER_TEMP/brain-again.pkg" -target CurrentUserHomeDirectory
+          }
+          install_over() {
+            old=$(/usr/sbin/lsof -t -- "$data/daemon.lock")
+            install_again
+            new=$(/usr/sbin/lsof -t -- "$data/daemon.lock")
+            echo "daemon before: $old, after: $new"
+            [[ "$new" =~ ^[0-9]+$ ]]
+            [ "$new" != "$old" ]
+            maps=$(/usr/sbin/lsof -a -p "$new" -d txt -F i)
+            grep -qx "i$(stat -f %i "$exe")" <<<"$maps"
+            # The new daemon's own word that it opened the store: the package never fails for a
+            # take-over that did.
+            [ "$(cat "$data/daemon.up")" = "$new" ]
+          }
+
+          # Every daemon below starts from this build.
+          install_again
+          mkfifo "$RUNNER_TEMP/daemon.err"
+          BRAIN_TEST_EMBEDDER=1 "$exe" daemon 2>"$RUNNER_TEMP/daemon.err" &
+          exec 3<"$RUNNER_TEMP/daemon.err"
+          grep -qm1 '^pass 1:' <&3
+          cat <&3 >/dev/null &
+          install_over
+
+          kill "$new"
+          "$exe" start
+          mkfifo "$RUNNER_TEMP/daemon.log.pipe"
+          tail -n +1 -F "$log" >"$RUNNER_TEMP/daemon.log.pipe" 2>/dev/null &
+          follower=$!
+          grep -qm1 '^pass 1:' <"$RUNNER_TEMP/daemon.log.pipe"
+          # It may have ended by itself, its reader gone.
+          kill "$follower" 2>/dev/null || true
+          install_over
+          launchctl print "gui/$(id -u)/nz.omit.brain" | grep -E "pid = $new$" >/dev/null
+          "$exe" stop
       # The release's signing script, against stub Apple tools; it needs macOS's packaging tools.
       - if: matrix.os == 'macos-15'
         run: bash scripts/sign-macos.test.sh
@@ -465,6 +547,7 @@ jobs:
       - run: sh scripts/install-strace.test.sh
       - run: python3 -I scripts/windows-runtime.test.py
       - run: bash scripts/ci-queue.test.sh
+      - run: node --test scripts/web-views.test.mjs
       - run: sh scripts/changed.test.sh
       - run: sh scripts/queue-proved.test.sh
       - run: bash scripts/upgrade-check.test.sh

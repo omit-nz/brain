@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use super::Home;
 #[cfg(unix)]
 use super::update::archive_of;
-use super::update::{archive, key, public};
+use super::update::{archive_holding, key, public};
 
 /// A `launchctl` stub in its own folder: appends each call's arguments as one line to `calls`,
 /// and answers `print` as loaded until a `bootout` with no `bootstrap` after it.
@@ -181,10 +181,8 @@ fn start_refuses_without_an_install() {
 
 #[cfg(target_os = "macos")]
 #[test]
-fn start_refuses_without_a_config_or_index() {
+fn start_refuses_without_an_index() {
     let s = Setup::new(true);
-    let out = s.brain(&["start"]);
-    assert_eq!(out.status.code(), Some(1), "no config");
     s.h.init();
     let index = s.h.index_db();
     fs::remove_file(&index).unwrap();
@@ -192,6 +190,26 @@ fn start_refuses_without_a_config_or_index() {
     let out = s.brain(&["start"]);
     assert_eq!(out.status.code(), Some(1), "an index that cannot be made");
     assert!(s.stub.calls().is_empty());
+}
+
+/// The daemon waits for setup, so `brain open` can load it before there is a config.
+#[cfg(target_os = "macos")]
+#[test]
+fn start_loads_the_agent_without_a_config() {
+    let s = Setup::new(true);
+    let out = s.brain(&["start"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let calls = s.stub.calls();
+    let bootstrap = format!("bootstrap gui/{}", uid());
+    assert!(calls.iter().any(|c| c.starts_with(&bootstrap)), "{calls:?}");
+    assert!(
+        !s.h.index_db().exists(),
+        "an index made with no notes folder"
+    );
 }
 
 #[cfg(target_os = "macos")]
@@ -325,6 +343,34 @@ fn an_update_that_cannot_look_for_its_login_item_says_so() {
     assert!(said.contains("did not restart"), "{said}");
 }
 
+/// A release from before `take-over`, as a rollback installs: the running brain restarts the
+/// daemon itself, as it did before.
+#[cfg(target_os = "macos")]
+#[test]
+fn an_update_to_a_release_without_take_over_restarts_a_loaded_daemon() {
+    let s = Setup::new(true);
+    scratch_agent(&s);
+    let releases = tempfile::tempdir().unwrap();
+    let hex = older_script(&s, releases.path());
+    let out = update_from(&s, releases.path(), &hex);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(stdout.contains("restarted the daemon"), "{stdout}");
+    let uid = uid();
+    assert_eq!(
+        s.stub.calls(),
+        vec![
+            "take-over --help".to_string(),
+            format!("print gui/{uid}/nz.omit.brain"),
+            format!("kickstart -k gui/{uid}/nz.omit.brain"),
+        ]
+    );
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn a_failed_restart_says_what_tries_again() {
@@ -336,11 +382,27 @@ fn a_failed_restart_says_what_tries_again() {
     )
     .unwrap();
     let releases = tempfile::tempdir().unwrap();
-    let hex = newer_release(releases.path());
+    let hex = older_script(&s, releases.path());
     let out = update_from(&s, releases.path(), &hex);
     let said = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "{said}");
     assert!(said.contains("`brain start` tries again"), "{said}");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn an_update_says_when_the_new_release_cannot_take_over() {
+    let s = Setup::new(true);
+    let releases = tempfile::tempdir().unwrap();
+    let then = "[ \"$*\" != 'take-over --help' ] || exit 0\necho 'take-over: no' >&2\nexit 3";
+    let hex = script_release(&s, releases.path(), then);
+    let out = update_from(&s, releases.path(), &hex);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{said}");
+    assert!(said.contains("brain's daemon did not restart"), "{said}");
+    // What the new release said of it, and no restart from here over its failure.
+    assert!(said.contains("take-over: no"), "{said}");
+    assert_eq!(s.stub.calls(), ["take-over --help", "take-over"]);
 }
 
 /// A scratch brain run from its own install, beside the person's login item.
@@ -573,6 +635,42 @@ fn setup_in_a_throwaway_home_starts_and_restarts_nothing() {
     a_throwaway_home_refuses(true, true, &["setup"], 0);
 }
 
+/// Beside a daemon run by hand in that home, a first setup and a later one say why they left it,
+/// that it runs, and not to run another, which would only wait for its lock.
+#[cfg(target_os = "macos")]
+#[test]
+fn setup_in_a_throwaway_home_says_its_daemon_already_runs() {
+    let vault = tempfile::tempdir().unwrap();
+    let vault = vault.path().to_str().unwrap();
+    let init = ["init", "--me", "riley", "--vault", vault];
+    for args in [&init[..], &["setup", "--me", "riley"]] {
+        for (set_up, what) in [(false, "start"), (true, "restart")] {
+            let s = Setup::new(false);
+            let account = tempfile::tempdir().unwrap();
+            let exe = installed_by_home(&s, set_up);
+            let data = exe.ancestors().nth(3).unwrap();
+            let lock = data.join(brain_index::files::DAEMON_LOCK);
+            let _daemon = brain_platform::fs::Lock::acquire(&lock).unwrap();
+            let out = by_home(&s, &exe, s.user.path(), account.path(), args);
+            let said = said(&out);
+            assert!(out.status.success(), "{said}");
+            let why = compared(s.user.path(), account.path());
+            let why = format!("brain's daemon did not {what}: {why}");
+            assert!(said.contains(&why), "{said}");
+            assert!(said.contains("was left as it is.\n"), "{said}");
+            assert!(said.contains("already running; it goes on as"), "{said}");
+            assert!(said.contains("Do not run another"), "{said}");
+            assert!(!said.contains("`brain daemon`"), "{said}");
+            assert!(!said.contains("`brain start`"), "{said}");
+            assert!(s.stub.calls().is_empty(), "{:?}", s.stub.calls());
+            // The rest of `Library` is this brain's own: its data and its install.
+            let library = s.user.path().join("Library");
+            assert!(!library.join("LaunchAgents").exists(), "{said}");
+            assert!(!library.join("Logs").exists(), "{said}");
+        }
+    }
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn an_update_in_a_throwaway_home_restarts_nothing() {
@@ -692,20 +790,37 @@ fn an_account_whose_home_is_not_found_changes_nothing() {
     }
 }
 
-/// A newer release, signed with a test key the debug build is told to trust.
+/// A newer release, signed with a test key the debug build is told to trust. Its brain is the
+/// one under test, started by a script, so that what an update runs of it happens.
 fn newer_release(dir: &Path) -> String {
     let k = key(7);
-    archive(dir, "9.9.9", std::slice::from_ref(&k));
+    let script = format!("#!/bin/sh\nexec '{}' \"$@\"\n", crate::built().display());
+    archive_holding(dir, "9.9.9", std::slice::from_ref(&k), &script);
     public(&k).iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// A newer release whose brain is a script: it adds its arguments to the stub's calls, so their
-/// order against launchctl's shows, and exits `code`.
+/// order against launchctl's shows, and exits `code`. It has a `take-over`.
 #[cfg(unix)]
 fn newer_script(s: &Setup, dir: &Path, code: u8) -> String {
+    script_release(
+        s,
+        dir,
+        &format!("[ \"$*\" != 'take-over --help' ] || exit 0\nexit {code}"),
+    )
+}
+
+/// As `newer_script`, but from before `take-over`: a command it does not know exits 2.
+#[cfg(target_os = "macos")]
+fn older_script(s: &Setup, dir: &Path) -> String {
+    script_release(s, dir, "exit 2")
+}
+
+#[cfg(unix)]
+fn script_release(s: &Setup, dir: &Path, then: &str) -> String {
     let k = key(7);
     let script = format!(
-        "#!/bin/sh\necho \"$*\" >> '{}'\nexit {code}\n",
+        "#!/bin/sh\necho \"$*\" >> '{}'\n{then}\n",
         s.stub.dir.path().join("calls").display()
     );
     archive_of(
@@ -731,10 +846,7 @@ fn update_has_the_new_release_write_the_plugin() {
     let calls = s.stub.calls();
     assert_eq!(calls.first().map(String::as_str), Some("plugin-refresh"));
     #[cfg(target_os = "macos")]
-    assert!(
-        calls[1..].iter().any(|c| c.starts_with("kickstart")),
-        "{calls:?}"
-    );
+    assert!(calls[1..].iter().any(|c| c == "take-over"), "{calls:?}");
 }
 
 #[cfg(unix)]
@@ -767,7 +879,7 @@ fn an_antigravity_only_install_refreshes_on_update() {
 
 #[cfg(unix)]
 #[test]
-fn an_update_with_no_plugin_runs_nothing() {
+fn an_update_with_no_plugin_refreshes_none() {
     let s = Setup::new(true);
     let releases = tempfile::tempdir().unwrap();
     let hex = newer_script(&s, releases.path(), 0);
@@ -807,40 +919,40 @@ fn an_update_in_a_home_with_no_login_item_restarts_no_daemon() {
     assert!(s.stub.calls().is_empty(), "{:?}", s.stub.calls());
 }
 
-#[cfg(target_os = "macos")]
+/// The running brain is the release being replaced, so the one installed is asked to take over
+/// the daemon. `tests/it/take_over.rs` covers what it then does.
+#[cfg(unix)]
 #[test]
-fn update_restarts_a_loaded_daemon() {
+fn update_has_the_new_release_take_over_the_daemon() {
     let s = Setup::new(true);
-    scratch_agent(&s);
     let releases = tempfile::tempdir().unwrap();
-    let hex = newer_release(releases.path());
+    let ran = s.stub.dir.path().join("ran");
+    let then = format!(
+        "[ \"$*\" != take-over ] || {{ echo \"$0\" >'{}'; echo 'from take-over'; }}",
+        ran.display()
+    );
+    let hex = script_release(&s, releases.path(), &then);
     let out = update_from(&s, releases.path(), &hex);
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert!(out.status.success(), "{stdout}");
     assert!(stdout.contains("9.9.9 installed"), "{stdout}");
-    assert!(stdout.contains("restarted the daemon"), "{stdout}");
-    let uid = uid();
-    assert_eq!(
-        s.stub.calls(),
-        vec![
-            format!("print gui/{uid}/nz.omit.brain"),
-            format!("kickstart -k gui/{uid}/nz.omit.brain"),
-        ]
-    );
-    assert_eq!(
-        fs::read_to_string(
-            s.h.home
-                .path()
-                .join("data/bin/brain-current")
-                .join(brain::update::exe_name())
-        )
-        .unwrap(),
-        "binary 9.9.9"
-    );
+    let installed =
+        s.h.home
+            .path()
+            .join("data/bin/brain-current")
+            .join(brain::update::exe_name());
+    let script = fs::read_to_string(&installed).unwrap();
+    assert!(script.contains(&then), "{script}");
+    if cfg!(target_os = "macos") {
+        assert_eq!(s.stub.calls(), ["take-over --help", "take-over"]);
+        assert_eq!(
+            fs::read_to_string(ran).unwrap().trim(),
+            installed.to_str().unwrap()
+        );
+        assert!(stdout.contains("from take-over"), "{stdout}");
+    } else {
+        assert!(s.stub.calls().is_empty(), "{:?}", s.stub.calls());
+    }
 }
 
 #[test]
@@ -1016,4 +1128,15 @@ fn setup_leaves_a_stopped_daemon_stopped() {
     let calls = s.stub.calls().split_off(before);
     assert!(calls.iter().all(|c| c.starts_with("print ")), "{calls:?}");
     assert!(out.contains("`brain start`"), "{out}");
+}
+
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn take_over_does_nothing_outside_macos() {
+    let s = Setup::new(true);
+    s.h.init();
+    let out = s.brain(&["take-over"]);
+    assert!(out.status.success());
+    assert!(out.stdout.is_empty() && out.stderr.is_empty(), "{out:?}");
+    assert!(s.stub.calls().is_empty());
 }

@@ -3,11 +3,14 @@
 # only. Links brain into ~/.local/bin through the link scripts/install.sh makes, and puts that
 # folder on the PATH in ~/.zprofile (once, unless a PATH line for it is already there), so a new
 # Terminal finds brain. A profile that cannot be changed is said and left: the install never
-# fails for it. It starts nothing: the daemon starts when `brain setup` or `brain init` sets up
-# the notes folder.
+# fails for it. Last, the brain just installed takes over from a daemon already running
+# (`brain take-over`, which limits itself to a minute), so no restart of the Mac is needed. With
+# no daemon running and no login item loaded it starts nothing: the daemon starts when
+# `brain setup` or `brain init` sets up the notes folder.
 set -eu
+brain="$HOME/Library/Application Support/nz.omit.brain/bin/brain-current/brain"
 mkdir -p "$HOME/.local/bin"
-ln -sfn "$HOME/Library/Application Support/nz.omit.brain/bin/brain-current/brain" "$HOME/.local/bin/brain"
+ln -sfn "$brain" "$HOME/.local/bin/brain"
 
 profile="$HOME/.zprofile"
 # shellcheck disable=SC2016
@@ -28,4 +31,11 @@ if ! (
   printf '%s\n' "$path_line" >> "$profile"
 ); then
   printf 'brain.pkg: could not update %s; add ~/.local/bin to PATH manually.\n' "$profile" >&2
+fi
+
+if [ -x "$brain" ]; then
+  # From / and with no TMPDIR: a daemon it starts keeps both, and the installer's own folders go
+  # when it is done. With no BRAIN_HOME: the package puts the person's own brain in place.
+  (cd / && unset TMPDIR BRAIN_HOME && "$brain" take-over) ||
+    printf "brain.pkg: brain's daemon was not restarted; restart this Mac to finish the update.\n" >&2
 fi

@@ -164,8 +164,8 @@ impl Start {
         taken
     }
 
-    /// A folder made by the pool's computer `n` is taken where that was ever an owner's, and waits
-    /// else.
+    /// A folder made by the pool's computer `n` is taken where that was ever an owner's, waits
+    /// where no owner's computer had its id, and is refused where one had it with other keys.
     fn makes_a_folder(&self, n: u8) {
         let of = POOL.device(n);
         let member = Member {
