@@ -1,3 +1,4 @@
+mod browser;
 mod fs_frozen;
 mod ipc;
 #[cfg(target_os = "linux")]
@@ -14,6 +15,8 @@ mod secret_linux;
 mod secret_macos;
 #[cfg(windows)]
 mod secret_windows;
+mod user_only;
+mod web;
 
 use std::cell::RefCell;
 use std::fs;
