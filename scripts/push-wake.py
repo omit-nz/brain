@@ -66,8 +66,8 @@ class Brain:
         self.user = root / "user"
         self.vault = root / "vault"
         self.home = root / "brain-home"
-        self.vault.mkdir(parents=True)
         self.base = throwaway.env(self.home, self.user)
+        self.vault.mkdir(parents=True)
         # A Claude Code new to a home asks for a theme before anything else.
         (self.user / ".claude.json").write_text(json.dumps({"hasCompletedOnboarding": True}))
         self.exe = self.home / "data/bin/brain-current/brain"
@@ -247,6 +247,8 @@ def main():
         sys.exit("refusing to start: set CLAUDE_CODE_OAUTH_TOKEN (`claude setup-token` prints one), so "
                  "the sessions sign in from a throwaway home and not from your own")
     before = digest(PLIST)
+    # Asked before the folder is made: nothing takes that away again.
+    throwaway.temp()
     root = Path(tempfile.mkdtemp(prefix="push-wake-"))
     brain = Brain(root, Path(a.brain))
     brain.set_up()

@@ -213,6 +213,7 @@ def check_binary_release(bin_path: Path, allow_debug: bool) -> None:
 
 def isolated_workspace(prefix: str) -> tuple[Path, Path, Path, Path, dict[str, str]]:
     """Create an isolated temp root with vault, brain_home, fake home, and sanitized env."""
+    throwaway.temp()
     tmp = Path(tempfile.mkdtemp(prefix=prefix))
     vault = tmp / "vault"
     bhome = tmp / "brain_home"

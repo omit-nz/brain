@@ -70,7 +70,7 @@ fn a_test_brain_outside_the_temporary_folder_is_refused() {
     // Strictly inside: the temporary folder is nobody's home.
     let temp = r.temp.path();
     r.refuses(&[("HOME", temp), ("USERPROFILE", temp)], "set HOME");
-    for name in ["CODEX_HOME", "CLAUDE_CONFIG_DIR"] {
+    for name in ["BRAIN_HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR"] {
         r.refuses(&[(name, temp)], &format!("set {name}"));
     }
 }
@@ -170,6 +170,51 @@ fn a_folder_that_holds_the_accounts_home_is_no_temporary_folder() {
         }
         refused(&version(&std::env::temp_dir(), &account), "set HOME");
     }
+}
+
+/// The harness stops before any brain starts, so what it says must be what to change.
+#[test]
+fn the_harness_refuses_a_temporary_folder_that_is_or_holds_a_home() {
+    let scratch = tempfile::tempdir().unwrap();
+    let asked = |temp: &Path, home: &Path| {
+        let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+        c.args(["throwaway::temp_child", "--exact", "--ignored"]);
+        for name in ["TMPDIR", "TMP", "TEMP"] {
+            c.env(name, temp);
+        }
+        let out = c
+            .env("HOME", home)
+            .env("USERPROFILE", home)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(
+            said.contains("running 1 test"),
+            "the child ran none: {said}"
+        );
+        (out.status.success(), said)
+    };
+    let refused = |temp: &Path, home: &Path| {
+        let (passed, said) = asked(temp, home);
+        assert!(!passed && said.contains("set TMPDIR"), "{temp:?}: {said}");
+    };
+    refused(scratch.path(), scratch.path());
+    #[cfg(unix)]
+    {
+        let account = brain_platform::service::account_home().unwrap();
+        refused(&account, scratch.path());
+        refused(account.parent().unwrap_or(&account), scratch.path());
+    }
+    // Two folders that are not there are not one folder.
+    let (passed, said) = asked(&scratch.path().join("gone"), &scratch.path().join("none"));
+    assert!(passed, "{said}");
+}
+
+/// Run by `the_harness_refuses_a_temporary_folder_that_is_or_holds_a_home`.
+#[test]
+#[ignore = "run by the_harness_refuses_a_temporary_folder_that_is_or_holds_a_home"]
+fn temp_child() {
+    brain_platform::throwaway::temp();
 }
 
 #[test]

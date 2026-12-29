@@ -18,12 +18,25 @@ const NEXTEST: &str = "NEXTEST";
 /// `MARK`'s value for a brain this process starts.
 pub fn temp() -> PathBuf {
     let temp = std::env::temp_dir();
-    let home = std::env::home_dir().unwrap_or_default();
+    let home = std::env::home_dir().and_then(|home| home.canonicalize().ok());
+    // One that is not there is no home folder: what is wrong with it is for its first use to say.
+    let is_or_holds_a_home = temp
+        .canonicalize()
+        .is_ok_and(|temp| home.as_ref() == Some(&temp) || holds_own_home(&temp));
     assert!(
-        temp.canonicalize().ok() != home.canonicalize().ok(),
-        "the temporary folder is your own home folder: set TMPDIR (TEMP on Windows) to another"
+        !is_or_holds_a_home,
+        "the temporary folder is or holds your own home folder: set TMPDIR (TEMP on Windows) to \
+         another"
     );
     temp
+}
+
+/// Whether `folder`, which `canonicalize` gave, is or holds the account's own home folder. On macOS
+/// and Linux only: Windows gives none, so there this one check does nothing.
+fn holds_own_home(folder: &Path) -> bool {
+    crate::service::user_database_home()
+        .and_then(|home| home.canonicalize().ok())
+        .is_some_and(|home| home.starts_with(folder))
 }
 
 /// Why this brain must not run, or nothing for one no test started and for one in folders of its
@@ -38,13 +51,11 @@ pub fn check() -> anyhow::Result<()> {
         );
         return Ok(());
     };
-    // On macOS and Linux only: Windows gives none, so there this one check does nothing.
-    let own = crate::service::user_database_home().and_then(|home| home.canonicalize().ok());
     let temp = Path::new(&temp)
         .canonicalize()
         .ok()
         .filter(|temp| temp.parent().is_some())
-        .filter(|temp| !own.is_some_and(|own| own.starts_with(temp)))
+        .filter(|temp| !holds_own_home(temp))
         .with_context(|| {
             format!(
                 "refusing to run in a test: {MARK} must name the system's temporary folder, not \
@@ -56,6 +67,7 @@ pub fn check() -> anyhow::Result<()> {
     let mut kept = vec![("HOME (USERPROFILE on Windows)", home)];
     // A `BRAIN_HOME` brain cannot use is brain's own to refuse.
     if let Ok(dirs) = Dirs::resolve() {
+        kept.extend(set("BRAIN_HOME").map(|folder| ("BRAIN_HOME", folder.into())));
         kept.extend([("BRAIN_HOME", dirs.data), ("BRAIN_HOME", dirs.config)]);
     }
     for name in ["HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR"] {

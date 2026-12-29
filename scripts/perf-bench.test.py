@@ -238,9 +238,11 @@ class PerfBenchTests(unittest.TestCase):
                 for bad in (beside, scratch):
                     with self.assertRaises(SystemExit, msg=f"expected refusal for {bad}"):
                         PB.main(["generate", "--out", str(bad), "--notes", "1"])
-                for brain_home, home in ((beside, fh), (bh, beside), (bh, scratch)):
+                for brain_home, home in ((beside, fh), (scratch, fh), (bh, beside), (bh, scratch)):
                     with self.assertRaises(SystemExit):
                         PB.make_isolated_env(brain_home, home)
+                with mock.patch.dict(os.environ, {"HOME": str(scratch)}), self.assertRaises(SystemExit):
+                    PB.isolated_workspace("brain-perf-")
                 self.assertEqual((list(scratch.iterdir()), beside.exists()), ([], False))
                 env = PB.make_isolated_env(bh, fh)
             self.assertEqual(env["BRAIN_HOME"], str(bh))

@@ -58,6 +58,7 @@ sys.exit(int(sys.argv[1]))
         ("a link to the person's home", b, link, "set HOME", {}),
         ("the temporary folder itself as the home", b, scratch, "set HOME", {}),
         ("the person's home as the store", person, u, "set BRAIN_HOME", {}),
+        ("the temporary folder itself as the store", scratch, u, "set BRAIN_HOME", {}),
         ("a folder no list would hold as the store", person / "x", u, "set BRAIN_HOME", {}),
         ("a link to the person's home as the store", link, u, "set BRAIN_HOME", {}),
         ("a home as the temporary folder", person / "b", person / "u", "set TMPDIR", {"TMPDIR": str(person)}),
@@ -117,6 +118,17 @@ sys.exit(int(sys.argv[1]))
                              ("a folder that holds it", scratch), ("the root of the disk", root.anchor)):
             tempfile.tempdir = str(folder)
             check(f"{name} is no temporary folder", not exits(), exits())
+
+    # Nobody to ask whose home it is, as on Windows, in a run that is already in a throwaway home.
+    with mock.patch.dict(os.environ, {"HOME": str(u), "USERPROFILE": str(u)}):
+        for how, missing in (("no user database", mock.patch.dict(sys.modules, {"pwd": None})),
+                             ("no entry in it", mock.patch("pwd.getpwuid", side_effect=KeyError))):
+            with missing:
+                tempfile.tempdir = str(scratch)
+                check(f"with {how} a throwaway home is not taken for the person's",
+                      exits() == f"let through {scratch}", exits())
+                tempfile.tempdir = str(u)
+                check(f"with {how} the home folder is no temporary folder", not exits(), exits())
 
     # A disk that ignores case, as a Mac's does, stood in for under `root`: every question of the
     # disk is asked in small letters, the names there.

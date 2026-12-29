@@ -9,8 +9,8 @@ through this file. Either way brain gets a home folder, store and client config 
 inside the system's temporary folder.
 
 A debug build also opens no window and no app of whoever runs it. A released brain can: only a debug
-build reads BRAIN_OPEN, BRAIN_TEST_DIALOG and BRAIN_OSASCRIPT. Any build reads BRAIN_LAUNCHCTL and
-BRAIN_AGY.
+build reads BRAIN_OPEN, BRAIN_TEST_DIALOG and BRAIN_OSASCRIPT. Any build reads BRAIN_LAUNCHCTL,
+BRAIN_AGY and BRAIN_APPLICATIONS.
 
 The check is here, and not only in brain, because a live check may start a released brain. A debug
 build looks again for itself (crates/brain-platform/src/throwaway.rs), by the folder named in MARK.
@@ -29,12 +29,13 @@ DROPPED = (*CLIENTS, "CLAUDE_CODE_SESSION_ID", "XDG_CONFIG_HOME", "XDG_DATA_HOME
 
 
 def account_home():
-    """The home folder of whoever runs this, whatever HOME says where the system can be asked."""
+    """The home folder of whoever runs this, whatever HOME says, or None where the system cannot be
+    asked: Windows, or an account with no entry."""
     try:
         import pwd
         return pathlib.Path(pwd.getpwuid(os.getuid()).pw_dir)
     except (ImportError, KeyError):
-        return pathlib.Path.home()
+        return None
 
 
 def inside(path, folder):
@@ -46,9 +47,10 @@ def inside(path, folder):
 def temp():
     """The system's temporary folder, or an exit when it is the root of a disk or a home folder."""
     folder = pathlib.Path(tempfile.gettempdir()).resolve()
-    homes = [home for home in (account_home(), pathlib.Path.home()) if home.exists()]
+    own = account_home()
+    homes = [home for home in (own, pathlib.Path.home()) if home and home.exists()]
     if (folder.parent == folder or any(folder.samefile(home) for home in homes)
-            or inside(account_home(), folder)):
+            or (own and inside(own, folder))):
         sys.exit(f"refusing to start brain in a live check: the temporary folder {folder} is the root of "
                  "a disk, or is or holds your own home folder: set TMPDIR to another")
     return folder
@@ -59,7 +61,7 @@ def refusal(env):
     folder = temp()
     own = env.get("BRAIN_HOME")
     kept = [("HOME", env.get("HOME")), ("USERPROFILE", env.get("USERPROFILE"))]
-    kept += [("BRAIN_HOME", own and pathlib.Path(own, part)) for part in ("data", "config")]
+    kept += [("BRAIN_HOME", own and pathlib.Path(own, part)) for part in ("", "data", "config")]
     kept += [(name, env[name]) for name in CLIENTS if env.get(name)]
     for name, path in kept:
         if not path or not inside(path, folder):
@@ -86,6 +88,7 @@ def settings(brain_home, user):
         "BRAIN_LAUNCHCTL": str(user / "no-launchctl"),
         "BRAIN_OPEN": str(user / "no-open"),
         "BRAIN_AGY": str(user / "no-agy"),
+        "BRAIN_APPLICATIONS": str(user / "no-apps"),
         "BRAIN_OSASCRIPT": str(user / "no-osascript"),
         "BRAIN_TEST_DIALOG": "",
     }
