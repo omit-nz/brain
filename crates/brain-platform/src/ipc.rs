@@ -43,8 +43,9 @@ fn too_big(len: usize) -> io::Error {
     )
 }
 
-/// Whether an endpoint that listens and takes no client comes to answer the next with `Timeout`.
-/// Linux alone keeps a queue that fills and says so: macOS refuses, and Windows has no queue.
+/// Whether clients that connect and leave fill the queue of an endpoint that takes none, until the
+/// next gets `Timeout`. Linux alone: on macOS a full queue refuses, and Windows has no queue but one
+/// free pipe, so there it is the second client that gets `Timeout`.
 pub const QUEUE_FILLS: bool = cfg!(target_os = "linux");
 
 #[derive(Debug)]

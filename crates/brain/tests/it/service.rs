@@ -619,7 +619,10 @@ fn setup_in_a_throwaway_home_says_its_daemon_already_runs() {
             assert!(!said.contains("`brain daemon`"), "{said}");
             assert!(!said.contains("`brain start`"), "{said}");
             assert!(s.stub.calls().is_empty(), "{:?}", s.stub.calls());
-            assert!(!s.user.path().join("Library").exists(), "{said}");
+            // The rest of `Library` is this brain's own: its data and its install.
+            let library = s.user.path().join("Library");
+            assert!(!library.join("LaunchAgents").exists(), "{said}");
+            assert!(!library.join("Logs").exists(), "{said}");
         }
     }
 }

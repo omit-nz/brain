@@ -509,7 +509,9 @@ fn a_server_that_closes_at_once_is_still_reached() {
         loop {
             match connect(dir.path(), CONTROL, IO, IO) {
                 Ok(_) => break,
-                // A full queue, as Linux and macOS say it: tried again once a client was taken.
+                // A full queue, as Linux and macOS say it: tried again at a word that a client was
+                // taken. That may be the word of one taken before, and the queue still full: each
+                // word is read once, so it comes to wait for a new one.
                 Err(ConnectError::Timeout | ConnectError::Refused) => taken.recv().unwrap(),
                 Err(e) => panic!("connection {n}: {e}"),
             }

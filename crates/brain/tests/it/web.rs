@@ -68,6 +68,13 @@ fn here(host: &Host) -> String {
     format!("Host: 127.0.0.1:{}\r\n", host.port())
 }
 
+/// What `from` gives. What is waited for is said first: its sender lives on in the host, so a wait for
+/// what does not come ends only when the runner ends the test, and prints what the test had said.
+fn awaited<T>(from: &Receiver<T>, what: &str) -> T {
+    eprintln!("waiting for {what}");
+    from.recv().unwrap()
+}
+
 /// Whether a read error is the server closing the connection.
 fn closed(e: &std::io::Error) -> bool {
     matches!(
@@ -538,7 +545,7 @@ fn a_change_does_not_run_once_the_host_is_dropped() {
         bearer()
     );
     stream.write_all(head.as_bytes()).unwrap();
-    asked.recv().expect("the host asked for no session");
+    awaited(&asked, "the host to ask for a session");
     drop(host);
     stream.write_all(b"rest.").unwrap();
     assert_eq!(read_all(&mut stream), "");
@@ -717,7 +724,7 @@ fn viewed_timed() -> (Viewed, Timed) {
 
 /// Lets the real time of the oldest code still timed pass.
 fn time_passes(timed: &Timed) {
-    let (wait, then) = timed.recv().expect("the store timed no code");
+    let (wait, then) = awaited(timed, "the store to time a code");
     assert_eq!(wait, Duration::from_secs(61));
     then();
 }
@@ -1076,7 +1083,7 @@ fn alive_answers_nothing_once_the_host_is_dropped() {
     let mut stream = connect(&host);
     let head = format!("POST /alive HTTP/1.1\r\n{}{}\r\n", here(&host), bearer());
     stream.write_all(head.as_bytes()).unwrap();
-    asked.recv().expect("the host asked for no session");
+    awaited(&asked, "the host to ask for a session");
     // The drop waits for no session, only for what runs with one.
     drop(host);
     release.send(()).unwrap();

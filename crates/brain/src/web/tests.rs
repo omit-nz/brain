@@ -322,6 +322,54 @@ fn a_slow_but_steady_reader_gets_it_all() {
     assert_eq!((answer.as_str(), took), ("", ms(300)));
 }
 
+/// The server's end of a real socket, which keeps what the system took to send and how the writing
+/// ended. What a client can still read once it was dropped is the system's to say, and on Windows
+/// may be nothing.
+struct Kept {
+    stream: TcpStream,
+    sent: Vec<u8>,
+    failed: Option<ErrorKind>,
+}
+
+impl Read for Kept {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.stream.read(buf)
+    }
+}
+
+impl Write for Kept {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let wrote = self.stream.write(buf);
+        match &wrote {
+            Ok(n) => self.sent.extend_from_slice(&buf[..*n]),
+            Err(e) => self.failed = Some(e.kind()),
+        }
+        wrote
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.stream.flush()
+    }
+}
+
+impl Client for Kept {
+    fn now(&self) -> Instant {
+        self.stream.now()
+    }
+
+    fn read_within(&self, within: Duration) -> io::Result<()> {
+        self.stream.read_within(within)
+    }
+
+    fn write_within(&self, within: Duration) -> io::Result<()> {
+        self.stream.write_within(within)
+    }
+
+    fn written(&self) -> io::Result<()> {
+        self.stream.written()
+    }
+}
+
 /// A real socket whose client takes nothing: the write gives up at its limit and the connection is
 /// let go. Were it not, this would never return.
 #[test]
@@ -330,20 +378,30 @@ fn a_slow_reader_is_dropped() {
     let shared = shared(vec![Route::file("/big", "text/plain", big)]);
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let mut stalled = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-    let (mut stream, _) = listener.accept().unwrap();
+    let mut kept = Kept {
+        stream: listener.accept().unwrap().0,
+        sent: Vec::new(),
+        failed: None,
+    };
     // Asks for far more than the buffers hold, and takes none of it.
     stalled
         .write_all(format!("GET /big HTTP/1.1\r\n{HERE}\r\n").as_bytes())
         .unwrap();
-    handle(&mut stream, &shared).unwrap();
-    drop(stream);
-    let mut got = Vec::new();
-    let _ = stalled.read_to_end(&mut got);
-    let got = String::from_utf8(got).unwrap();
-    assert_eq!(status(&got), 200);
-    let sent = body(&got).len();
-    assert!(sent > 0, "it was sent none of the body");
-    assert!(sent < big.len(), "it was sent all of it");
+    handle(&mut kept, &shared).unwrap();
+    // A write past its limit, as Unix and as Windows say it.
+    assert!(
+        matches!(
+            kept.failed,
+            Some(ErrorKind::WouldBlock | ErrorKind::TimedOut)
+        ),
+        "{:?}",
+        kept.failed
+    );
+    let sent = String::from_utf8(kept.sent).unwrap();
+    assert_eq!(status(&sent), 200);
+    let sent = body(&sent).len();
+    assert!(sent > 0, "none of the body was sent");
+    assert!(sent < big.len(), "all of it was sent");
 }
 
 /// A head that comes whole only after the drop is asked nothing of: not even its session.

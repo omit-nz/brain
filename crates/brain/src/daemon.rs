@@ -99,7 +99,8 @@ pub fn running(dirs: &Dirs) -> bool {
 
 /// What an import or a pull says of its new notes when another process holds the writer lock. A
 /// daemon takes its own lock before it waits for the writer's, so one still starting counts as
-/// running.
+/// running. So does one that waits for setup: every caller has read a config, which that daemon
+/// finds at its next look, and its first pass takes in all that is there.
 pub fn who_indexes(dirs: &Dirs) -> &'static str {
     if running(dirs) {
         "brain's daemon will index what was written"
@@ -2672,21 +2673,29 @@ mod tests {
         );
     }
 
-    /// The endpoint answers once first, so that its thread is past its start and waits for a client
-    /// that can no longer come.
+    /// The endpoint's thread is one of the test's own, which waits for a client that cannot come and
+    /// looks at no stop: the endpoint's own may see the stop before it waits, and end.
     #[test]
     fn an_update_goes_on_when_the_endpoint_is_gone() {
-        let (_dir, dirs, host, mut control) = started(CONTROL_TIMEOUT);
-        control.as_mut().unwrap().ends_within = Duration::from_millis(200);
-        assert!(views(&dirs).is_some());
-        let socket = dirs.data.join("control.sock");
-        // A pipe has no file to take away; where the endpoint is a socket, its file goes.
-        if !socket.exists() {
-            return;
-        }
-        brain_platform::fs::remove(&socket).unwrap();
+        let (_dir, dirs, host, control) = started(CONTROL_TIMEOUT);
+        drop(control);
+        let (client, comes) = mpsc::channel::<()>();
+        let (ends, ended) = mpsc::channel();
+        let waiting = std::thread::spawn(move || {
+            let _ = comes.recv();
+            let _ = ends.send(());
+        });
+        let control = Control {
+            data: dirs.data.clone(),
+            stop: Arc::default(),
+            accepting: Some(waiting),
+            ends_within: Duration::from_millis(200),
+        };
         let lock = Lock::acquire(&dirs.data.join(brain_index::files::DAEMON_LOCK)).unwrap();
-        assert!(hand_over(host, control, lock, || true));
+        assert!(hand_over(host, Some(control), lock, || true));
+        assert_eq!(ended.try_recv(), Err(TryRecvError::Empty), "it had ended");
+        drop(client);
+        ended.recv().unwrap();
     }
 
     /// A daemon waiting for setup looks for an update once, not at every look for a config.
