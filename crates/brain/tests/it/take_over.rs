@@ -8,6 +8,8 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 
+use brain_platform::fs::Lock;
+
 use super::Home;
 
 /// A process that ends with whoever holds it.
@@ -140,6 +142,8 @@ impl Brain {
         }
         c.env("BRAIN_LAUNCHCTL", self.stub.path().join("launchctl"))
             .env("BRAIN_TEST_EMBEDDER", "1")
+            // A new daemon is waited for by what it does: the test runner ends a hung test.
+            .env("BRAIN_TEST_TAKE_OVER_START_MS", "600000")
             .env("LL_ORT_DIR", super::daemon::ort_dir(&self.h))
             .env_remove("ORT_DYLIB_PATH")
             .env_remove("LL_MODELS_DIR")
@@ -254,6 +258,47 @@ impl Brain {
         self.login_item((!self.own).then(|| self.h.home.path()))
     }
 
+    fn lock(&self) -> PathBuf {
+        self.data().join("daemon.lock")
+    }
+
+    /// A named pipe beside the stub: opening one end waits for the other, so a script and its
+    /// test meet there.
+    fn pipe(&self, name: &str) -> PathBuf {
+        let path = self.stub.path().join(name);
+        assert!(
+            Command::new("/usr/bin/mkfifo")
+                .arg(&path)
+                .status()
+                .unwrap()
+                .success()
+        );
+        path
+    }
+
+    /// Installs, in place of brain, a script that opens the daemon's lock as a daemon does, runs
+    /// `then` and stays until the test writes to the pipe it returns. It never opens a store.
+    fn installs_a_daemon_that_stays(&self, then: &str) -> PathBuf {
+        let go = self.pipe("go");
+        executable(
+            &self.exe(),
+            format!(
+                "#!/bin/sh\nexec 3<>'{}'\n{then}\nread x <'{}'\n",
+                self.lock().display(),
+                go.display()
+            )
+            .as_bytes(),
+        );
+        go
+    }
+
+    /// `take-over` as the build under test runs it, for an install that is a script.
+    fn take_over_of_a_script(&self) -> Command {
+        let mut c = self.command(&crate::built());
+        c.arg("take-over");
+        c
+    }
+
     fn set(&self, flag: &str, value: &str) {
         fs::write(self.stub.path().join(flag), value).unwrap();
     }
@@ -332,6 +377,35 @@ fn the_login_items_daemon_is_booted_out_and_loaded_again() {
     assert_eq!(b.changes(), ["bootout", "enable", "bootout", "bootstrap"]);
     let plist = fs::read_to_string(item).unwrap();
     assert!(plist.contains(&format!("<string>{}</string>", b.exe().display())));
+}
+
+#[test]
+fn the_persons_own_login_items_daemon_is_booted_out_and_loaded_again() {
+    let b = Brain::own();
+    let (item, _) = b.own_login_item();
+    let old = b.daemon();
+    b.install();
+    restarted(&b.take_over());
+    assert_ne!(b.the_one_new_daemon(), old.pid());
+    assert_eq!(b.changes(), ["bootout", "enable", "bootout", "bootstrap"]);
+    let plist = fs::read_to_string(item).unwrap();
+    assert!(plist.contains(&format!("<string>{}</string>", b.exe().display())));
+    assert!(!plist.contains("BRAIN_HOME"), "{plist}");
+}
+
+#[test]
+fn a_login_item_that_cannot_be_read_leaves_the_daemon() {
+    let b = Brain::new();
+    let (item, _) = b.own_login_item();
+    fs::remove_file(&item).unwrap();
+    fs::create_dir(&item).unwrap();
+    let mut old = b.daemon();
+    b.install();
+    let out = b.take_over();
+    assert_eq!(out.status.code(), Some(1), "{}", said(&out));
+    assert!(said(&out).contains("left as it is"), "{}", said(&out));
+    assert!(old.running());
+    assert_eq!(b.holders(), [old.pid()]);
 }
 
 #[test]
@@ -469,7 +543,11 @@ fn a_load_always_refused_still_leaves_one_new_daemon() {
     let out = b.take_over();
     restarted(&out);
     assert!(said(&out).contains("Input/output error"), "{}", said(&out));
-    assert!(said(&out).contains("at your next login"), "{}", said(&out));
+    assert!(
+        said(&out).contains("its login item was not loaded again"),
+        "{}",
+        said(&out)
+    );
     assert_ne!(b.the_one_new_daemon(), old.pid());
 }
 
@@ -520,39 +598,218 @@ fn a_new_daemon_that_does_not_start_is_said() {
     let b = Brain::new();
     let mut old = b.holder("daemon", "<>", "");
     executable(&b.exe(), b"#!/bin/sh\nexit 1\n");
-    let out = b
-        .command(&crate::built())
-        .env("BRAIN_TEST_TAKE_OVER_WAIT_MS", "300")
-        .arg("take-over")
-        .output()
-        .unwrap();
+    let out = b.take_over_of_a_script().output().unwrap();
     assert_eq!(out.status.code(), Some(1), "{}", said(&out));
     assert!(said(&out).contains("did not start"), "{}", said(&out));
     assert!(!old.running());
 }
 
+/// The new release takes the daemon's lock and then refuses the store, as one a newer brain made.
 #[test]
-fn a_launchctl_that_never_answers_does_not_hold_an_install() {
+fn a_new_daemon_that_cannot_open_the_store_is_a_failure() {
     let b = Brain::new();
-    b.own_login_item();
+    rusqlite::Connection::open(b.data().join("brain.db"))
+        .unwrap()
+        .execute(
+            "INSERT INTO schema_migrations (namespace, id, applied_at) \
+             VALUES ('hours', '9999_newer', '2026-12-11T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+    let mut old = b.holder("daemon", "<>", "");
+    let out = b.take_over();
+    assert_eq!(out.status.code(), Some(1), "{}", said(&out));
+    assert!(said(&out).contains("did not start"), "{}", said(&out));
+    assert!(
+        !said(&out).contains("restarted the daemon"),
+        "{}",
+        said(&out)
+    );
+    assert!(!old.running());
+    assert!(!b.data().join("daemon.up").exists());
+}
+
+#[test]
+fn a_daemon_says_it_is_up_once_it_has_opened_the_store() {
+    let b = Brain::new();
+    let daemon = b.daemon();
+    let up = fs::read_to_string(b.data().join("daemon.up")).unwrap();
+    assert_eq!(up, daemon.pid().to_string());
+}
+
+#[test]
+fn a_new_daemon_still_starting_is_said_to_be_neither_restarted_nor_failed() {
+    let b = Brain::new();
+    let mut old = b.holder("daemon", "<>", "");
+    let go = b.installs_a_daemon_that_stays("");
+    let out = b
+        .take_over_of_a_script()
+        .env("BRAIN_TEST_TAKE_OVER_START_MS", "0")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", said(&out));
+    assert!(said(&out).contains("still starting"), "{}", said(&out));
+    assert!(
+        !said(&out).contains("restarted the daemon"),
+        "{}",
+        said(&out)
+    );
+    assert!(!old.running());
+    // Waits for the new daemon to be there to read it.
+    fs::write(go, "\n").unwrap();
+}
+
+/// The limit is up while the new daemon is still starting: it is left to it.
+#[test]
+fn the_limit_leaves_a_new_daemon_still_starting_to_it() {
+    let b = Brain::new();
+    let mut old = b.holder("daemon", "<>", "");
+    let expire = b.pipe("expire");
+    let go = b.installs_a_daemon_that_stays(&format!("echo >'{}'", expire.display()));
+    let out = b
+        .take_over_of_a_script()
+        .env("BRAIN_TEST_TAKE_OVER_EXPIRE", &expire)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", said(&out));
+    assert!(said(&out).contains("still starting"), "{}", said(&out));
+    assert!(!old.running());
+    fs::write(go, "\n").unwrap();
+}
+
+/// A `launchctl` that, at `call`, runs `first`, says through `expire` that the limit is up and
+/// hangs. Returns the file its process id is written to.
+fn hangs_at(b: &Brain, call: &str, first: &str, expire: &Path) -> PathBuf {
     let pid = b.stub.path().join("pid");
     executable(
         &b.stub.path().join("launchctl"),
-        format!("#!/bin/sh\necho $$ >'{}'\nexec sleep 60\n", pid.display()).as_bytes(),
+        format!(
+            "#!/bin/sh\n[ \"$1\" = {call} ] || exit 0\n{first}\necho $$ >'{}'\necho >'{}'\nexec sleep 60\n",
+            pid.display(),
+            expire.display()
+        )
+        .as_bytes(),
     );
-    // The stuck stub holds its own pipes only, so the output ends when brain does.
-    let out = b
-        .command(&b.exe())
-        .env("BRAIN_TEST_TAKE_OVER_LIMIT_MS", "1000")
-        .arg("take-over")
-        .output()
-        .unwrap();
+    pid
+}
+
+/// Ends the stuck stub. It holds its own pipes only, so the output ended when brain did.
+fn end_stuck(pid: &Path) {
     let stuck: u32 = fs::read_to_string(pid).unwrap().trim().parse().unwrap();
     if stuck > 1 {
         let _ = Command::new("/bin/kill")
             .args(["-KILL", &stuck.to_string()])
             .status();
     }
+}
+
+#[test]
+fn a_launchctl_that_never_answers_does_not_hold_an_install() {
+    let b = Brain::new();
+    b.own_login_item();
+    let mut old = b.daemon();
+    let expire = b.pipe("expire");
+    let pid = hangs_at(&b, "print", "", &expire);
+    let out = b
+        .command(&b.exe())
+        .env("BRAIN_TEST_TAKE_OVER_EXPIRE", &expire)
+        .arg("take-over")
+        .output()
+        .unwrap();
+    end_stuck(&pid);
     assert_eq!(out.status.code(), Some(1), "{}", said(&out));
     assert!(said(&out).contains("did not finish"), "{}", said(&out));
+    assert!(
+        !said(&out).contains("a new daemon was started"),
+        "{}",
+        said(&out)
+    );
+    assert!(old.running());
+    assert_eq!(b.holders(), [old.pid()]);
+}
+
+#[test]
+fn the_limit_never_leaves_no_daemon_once_the_old_one_is_ended() {
+    let b = Brain::new();
+    b.own_login_item();
+    let mut old = b.holder("daemon", "<>", "");
+    let ready = b.pipe("ready");
+    let expire = b.pipe("expire");
+    let go = b.installs_a_daemon_that_stays(&format!("echo $$ >'{}'", ready.display()));
+    // `enable` comes once the old daemon is ended and before the new one is loaded.
+    let pid = hangs_at(&b, "enable", "", &expire);
+    let out = b
+        .take_over_of_a_script()
+        .env("BRAIN_TEST_TAKE_OVER_EXPIRE", &expire)
+        .output()
+        .unwrap();
+    end_stuck(&pid);
+    assert_eq!(out.status.code(), Some(1), "{}", said(&out));
+    assert!(
+        said(&out).contains("a new daemon was started"),
+        "{}",
+        said(&out)
+    );
+    assert!(!old.running());
+    let new: u32 = fs::read_to_string(ready).unwrap().trim().parse().unwrap();
+    assert_eq!(b.holders(), [new]);
+    fs::write(go, "\n").unwrap();
+}
+
+#[test]
+fn the_limit_says_when_it_cannot_start_the_daemon_it_owes() {
+    let b = Brain::new();
+    b.own_login_item();
+    let mut old = b.holder("daemon", "<>", "");
+    let expire = b.pipe("expire");
+    // The install goes while `launchctl` hangs.
+    let gone = format!("rm '{}'", b.exe().display());
+    let pid = hangs_at(&b, "enable", &gone, &expire);
+    let out = b
+        .take_over_of_a_script()
+        .env("BRAIN_TEST_TAKE_OVER_EXPIRE", &expire)
+        .output()
+        .unwrap();
+    end_stuck(&pid);
+    assert_eq!(out.status.code(), Some(1), "{}", said(&out));
+    assert!(
+        said(&out).contains("no new daemon could be started"),
+        "{}",
+        said(&out)
+    );
+    assert!(!old.running());
+}
+
+/// An installed plugin learns the release as the daemon starts, and an editor can take seconds to
+/// answer: the daemon is to be seen by then.
+#[test]
+fn a_daemon_holds_its_lock_before_it_asks_an_editor_anything() {
+    let b = Brain::new();
+    fs::create_dir_all(b.data().join("agy-plugin")).unwrap();
+    let asked = b.pipe("asked");
+    let answer = b.pipe("answer");
+    let agy = b.stub.path().join("agy");
+    executable(
+        &agy,
+        format!(
+            "#!/bin/sh\necho >'{}'\nread x <'{}'\necho '[]'\n",
+            asked.display(),
+            answer.display()
+        )
+        .as_bytes(),
+    );
+    let _daemon = Reaped(
+        b.command(&b.exe())
+            .env("BRAIN_AGY", &agy)
+            .env("BRAIN_TEST_AGY_TIMEOUT_MS", "600000")
+            .arg("daemon")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    fs::read(asked).unwrap();
+    let held = Lock::is_held(&b.lock());
+    fs::write(answer, "\n").unwrap();
+    assert!(held, "asked before the daemon's lock was taken");
 }

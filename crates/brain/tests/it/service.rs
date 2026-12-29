@@ -325,6 +325,52 @@ fn an_update_that_cannot_look_for_its_login_item_says_so() {
     assert!(said.contains("did not restart"), "{said}");
 }
 
+/// A release from before `take-over`, as a rollback installs: the running brain restarts the
+/// daemon itself, as it did before.
+#[cfg(target_os = "macos")]
+#[test]
+fn an_update_to_a_release_without_take_over_restarts_a_loaded_daemon() {
+    let s = Setup::new(true);
+    scratch_agent(&s);
+    let releases = tempfile::tempdir().unwrap();
+    let hex = older_script(&s, releases.path());
+    let out = update_from(&s, releases.path(), &hex);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(stdout.contains("restarted the daemon"), "{stdout}");
+    let uid = uid();
+    assert_eq!(
+        s.stub.calls(),
+        vec![
+            "take-over --help".to_string(),
+            format!("print gui/{uid}/nz.omit.brain"),
+            format!("kickstart -k gui/{uid}/nz.omit.brain"),
+        ]
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_failed_restart_says_what_tries_again() {
+    let s = Setup::new(true);
+    scratch_agent(&s);
+    fs::write(
+        s.stub.path(),
+        "#!/bin/sh\n[ \"$1\" != kickstart ] || exit 5\n",
+    )
+    .unwrap();
+    let releases = tempfile::tempdir().unwrap();
+    let hex = older_script(&s, releases.path());
+    let out = update_from(&s, releases.path(), &hex);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{said}");
+    assert!(said.contains("`brain start` tries again"), "{said}");
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn an_update_says_when_the_new_release_cannot_take_over() {
@@ -696,12 +742,27 @@ fn newer_release(dir: &Path) -> String {
 }
 
 /// A newer release whose brain is a script: it adds its arguments to the stub's calls, so their
-/// order against launchctl's shows, and exits `code`.
+/// order against launchctl's shows, and exits `code`. It has a `take-over`.
 #[cfg(unix)]
 fn newer_script(s: &Setup, dir: &Path, code: u8) -> String {
+    script_release(
+        s,
+        dir,
+        &format!("[ \"$*\" != 'take-over --help' ] || exit 0\nexit {code}"),
+    )
+}
+
+/// As `newer_script`, but from before `take-over`: a command it does not know exits 2.
+#[cfg(target_os = "macos")]
+fn older_script(s: &Setup, dir: &Path) -> String {
+    script_release(s, dir, "exit 2")
+}
+
+#[cfg(unix)]
+fn script_release(s: &Setup, dir: &Path, then: &str) -> String {
     let k = key(7);
     let script = format!(
-        "#!/bin/sh\necho \"$*\" >> '{}'\nexit {code}\n",
+        "#!/bin/sh\necho \"$*\" >> '{}'\n{then}\n",
         s.stub.dir.path().join("calls").display()
     );
     archive_of(
@@ -811,7 +872,7 @@ fn update_has_the_new_release_take_over_the_daemon() {
     assert!(out.status.success(), "{stdout}");
     assert!(stdout.contains("9.9.9 installed"), "{stdout}");
     let asked: &[&str] = if cfg!(target_os = "macos") {
-        &["take-over"]
+        &["take-over --help", "take-over"]
     } else {
         &[]
     };

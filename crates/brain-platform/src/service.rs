@@ -100,6 +100,24 @@ impl std::fmt::Display for AnotherBrains {
 
 impl std::error::Error for AnotherBrains {}
 
+/// Why the daemon is left alone: this brain does not run in the account's own home.
+#[derive(Debug)]
+struct NotTheAccounts(String);
+
+impl std::fmt::Display for NotTheAccounts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NotTheAccounts {}
+
+/// Whether the login item was refused because it is not this brain's to change, rather than
+/// because it could not be read.
+pub fn is_refusal(e: &io::Error) -> bool {
+    is_another_brains(e) || e.get_ref().is_some_and(|e| e.is::<NotTheAccounts>())
+}
+
 /// Whether `start`, `stop` or a restart was refused because the login item is another brain's, for
 /// a caller whose reader is not to be told of files and commands.
 pub fn is_another_brains(e: &io::Error) -> bool {
@@ -135,15 +153,15 @@ impl Launchctl {
         let Some(own) = own.filter(|home| !home.as_os_str().is_empty()) else {
             return Err(io::Error::new(
                 ErrorKind::NotFound,
-                "this account's own home folder cannot be found, so the daemon was left as it is; run `brain daemon` in a terminal for this brain",
+                NotTheAccounts("this account's own home folder cannot be found, so the daemon was left as it is; run `brain daemon` in a terminal for this brain".into()),
             ));
         };
         if self.home != own {
-            return Err(io::Error::other(format!(
+            return Err(io::Error::other(NotTheAccounts(format!(
                 "HOME is {}, and this account's home folder is {}; brain compares the two as written, and macOS starts login items from the account's home folder only, so the daemon was left as it is; run `brain daemon` in a terminal for this brain",
                 self.home.display(),
                 own.display()
-            )));
+            ))));
         }
         self.check_login_item()
     }
@@ -295,23 +313,34 @@ impl Launchctl {
 /// one runs opens it to read), with `daemon` in their command line. Releases up to 0.14 record no
 /// process id, so the open files are asked. `lsof` and `ps` as macOS has them.
 pub fn daemons(lock: &Path) -> io::Result<Vec<u32>> {
-    // It exits 1 where nothing has the file open, so only its output is read.
-    let open = Command::new("/usr/sbin/lsof")
-        .args(["-n", "-P", "-w", "-F", "pa", "--"])
-        .arg(lock)
-        .output()?;
+    daemons_by(
+        Command::new("/usr/sbin/lsof"),
+        Command::new("/bin/ps"),
+        lock,
+    )
+}
+
+/// `daemons`, asking the `lsof` and `ps` given.
+fn daemons_by(mut lsof: Command, mut ps: Command, lock: &Path) -> io::Result<Vec<u32>> {
+    // `lsof` calls a file that is not there an error.
+    if !lock.try_exists()? {
+        return Ok(Vec::new());
+    }
+    let open = found(lsof.args(["-n", "-P", "-w", "-F", "pa", "--"]).arg(lock))?;
     let (mut pid, mut writers) = (None, Vec::new());
-    for line in String::from_utf8_lossy(&open.stdout).lines() {
+    for line in open.lines() {
         match line.split_at_checked(1) {
             Some(("p", of)) => pid = Some(of.to_string()),
             Some(("a", "u" | "w")) => writers.extend(pid.clone()),
             _ => {}
         }
     }
-    let ps = Command::new("/bin/ps")
-        .args(["-ww", "-o", "pid=,command=", "-p", &writers.join(",")])
-        .output()?;
-    Ok(String::from_utf8_lossy(&ps.stdout)
+    // And `ps` an empty list.
+    if writers.is_empty() {
+        return Ok(Vec::new());
+    }
+    let listed = found(ps.args(["-ww", "-o", "pid=,command=", "-p", &writers.join(",")]))?;
+    Ok(listed
         .lines()
         .filter_map(|line| {
             let mut words = line.split_whitespace();
@@ -319,6 +348,23 @@ pub fn daemons(lock: &Path) -> io::Result<Vec<u32>> {
             words.any(|word| word == "daemon").then_some(pid)
         })
         .collect())
+}
+
+/// What `command`, an `lsof` or a `ps`, printed. Both exit 1 and say nothing where they find
+/// nothing. Any other failure is an error: read as nothing found, a daemon still running would be
+/// taken for gone.
+fn found(command: &mut Command) -> io::Result<String> {
+    let out = command.output()?;
+    let nothing = out.status.code() == Some(1) && out.stderr.is_empty();
+    if !out.status.success() && !nothing {
+        return Err(io::Error::other(format!(
+            "{} failed ({}): {}",
+            command.get_program().to_string_lossy(),
+            out.status,
+            String::from_utf8_lossy(&out.stderr).trim()
+        )));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 /// Asks the process `pid` to end, or with `force` ends it. One that does not end shows in
@@ -378,4 +424,63 @@ fn domain() -> io::Result<String> {
 #[cfg(not(target_os = "macos"))]
 fn domain() -> io::Result<String> {
     unsupported().map(|()| String::new())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    /// A stand-in for `lsof` or `ps` that runs the shell `body`, whatever it is asked.
+    fn stand_in(body: &str) -> Command {
+        let mut c = Command::new("/bin/sh");
+        c.args(["-c", body, "stand-in"]);
+        c
+    }
+
+    /// Asks the stand-ins about a lock file that is there: this test binary serves as one.
+    fn asking(lsof: &str, ps: &str) -> io::Result<Vec<u32>> {
+        let lock = std::env::current_exe().unwrap();
+        daemons_by(stand_in(lsof), stand_in(ps), &lock)
+    }
+
+    const ONE_WRITER: &str = "printf 'p7\\nf3\\nau\\n'";
+
+    #[test]
+    fn the_writers_that_say_daemon_are_named() {
+        let found = asking(ONE_WRITER, "echo '    7 /x/brain daemon'");
+        assert_eq!(found.unwrap(), [7]);
+    }
+
+    #[test]
+    fn an_lsof_that_fails_is_not_read_as_no_daemon() {
+        for failing in ["echo 'lsof: no' >&2; exit 1", "exit 2", "kill -KILL $$"] {
+            let found = asking(failing, "exit 0");
+            assert!(found.is_err(), "{failing}: {found:?}");
+        }
+    }
+
+    #[test]
+    fn a_ps_that_fails_is_not_read_as_no_daemon() {
+        for failing in ["echo 'ps: no' >&2; exit 1", "exit 2"] {
+            let found = asking(ONE_WRITER, failing);
+            assert!(found.is_err(), "{failing}: {found:?}");
+        }
+    }
+
+    /// Both exit 1 and say nothing where they find nothing: the lock open by no one, or a writer
+    /// gone before `ps` was asked.
+    #[test]
+    fn finding_nothing_is_no_daemon() {
+        let found = asking("exit 1", "echo 'ps: asked about no one' >&2; exit 1");
+        assert_eq!(found.unwrap(), [0u32; 0]);
+        let found = asking(ONE_WRITER, "exit 1");
+        assert_eq!(found.unwrap(), [0u32; 0]);
+    }
+
+    #[test]
+    fn with_no_lock_file_no_one_is_asked() {
+        let none = Path::new("/nonexistent/daemon.lock");
+        let found = daemons_by(Command::new(none), Command::new(none), none);
+        assert_eq!(found.unwrap(), [0u32; 0]);
+    }
 }

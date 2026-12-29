@@ -28,7 +28,7 @@ use brain_note::{Vault, mark, posted_at};
 use brain_platform::clock::Clock;
 use brain_platform::dialog::{self, Answer, Ask};
 use brain_platform::dirs::Dirs;
-use brain_platform::fs::{DirId, Lock, is_folder};
+use brain_platform::fs::{DirId, Lock, Privacy, is_folder, write_atomic_unsynced};
 use brain_platform::ipc;
 use brain_platform::process;
 use brain_report::Event;
@@ -668,13 +668,6 @@ fn update_self(dirs: &Dirs, clock: &dyn Clock, from_dir: Option<&Path>) -> Optio
 /// Runs the daemon until it installs a newer release, then runs that release in its place with
 /// the same arguments: the same process under launchd, and the same terminal elsewhere.
 pub fn run(dirs: &Dirs, clock: Arc<dyn Clock>, from_dir: Option<&Path>) -> anyhow::Result<()> {
-    // An update restarts the daemon, which is when an installed plugin learns the new release.
-    if let Err(e) = plugin::refresh(dirs) {
-        eprintln!(
-            "{}",
-            terminal(&format!("an editor plugin was not updated: {e:#}"))
-        );
-    }
     // A `brain init` over another folder ends one service and starts the next on that vault.
     let v = loop {
         if let Some(v) = serve(dirs, &clock, from_dir)? {
@@ -704,6 +697,14 @@ fn serve(
     };
     // The daemon's own first: it runs while it waits for the writer's.
     let _daemon = wait_for(&dirs.data.join(brain_index::files::DAEMON_LOCK))?;
+    // An update restarts the daemon, which is when an installed plugin learns the new release.
+    // An editor can take seconds to answer, so this comes after the lock a daemon is known by.
+    if let Err(e) = plugin::refresh(dirs) {
+        eprintln!(
+            "{}",
+            terminal(&format!("an editor plugin was not updated: {e:#}"))
+        );
+    }
     let _lock = wait_for(&writer_lock(dirs))?;
     // A vault on a disk not yet mounted at login is waited for, not exited on, so launchd never
     // restarts the daemon into the same failure every few seconds.
@@ -733,6 +734,16 @@ fn serve(
         Err(_) if !root.is_dir() => return Ok(None),
         started => started?,
     };
+    // Not before the store is open: `brain take-over` takes this to say the daemon has started.
+    report(
+        write_atomic_unsynced(
+            &dirs.data,
+            Path::new(brain_index::files::DAEMON_UP),
+            std::process::id().to_string().as_bytes(),
+            Privacy::Private,
+        )
+        .map_err(Into::into),
+    );
     // Every session on this computer asks these two models, so none loads its own. Served until
     // this returns, which is before the daemon lock is let go.
     // One slot for the host and the rechecks, so both score on whatever scores best now.

@@ -35,7 +35,7 @@ fi
 brain="$HOME/Library/Application Support/nz.omit.brain/bin/brain-current/brain"
 if [ -x "$brain" ]; then
   # From / and with no TMPDIR: a daemon it starts keeps both, and the installer's own folders go
-  # when it is done.
-  (cd / && unset TMPDIR && "$brain" take-over) ||
+  # when it is done. With no BRAIN_HOME: the package puts the person's own brain in place.
+  (cd / && unset TMPDIR BRAIN_HOME && "$brain" take-over) ||
     printf "brain.pkg: brain's daemon was not restarted; restart this Mac to finish the update.\n" >&2
 fi

@@ -4,13 +4,14 @@ use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::Path;
 use std::process::Command;
+use std::thread::JoinHandle;
 
 /// Starts `program` with `args`, its standard streams on nothing, so it outlives the process that
 /// started it and holds no pipe of it; on Unix in a process group of its own, so a signal to the
 /// starter's group does not reach it. It keeps the user, the login session, the environment and
-/// the working folder. A thread reaps it while this process lives; once this process is gone, the
-/// system does.
-pub fn detach(program: &Path, args: &[&OsStr]) -> io::Result<()> {
+/// the working folder. A thread reaps it while this process lives, and has finished once the
+/// program has ended; once this process is gone, the system does.
+pub fn detach(program: &Path, args: &[&OsStr]) -> io::Result<JoinHandle<()>> {
     let mut c = Command::new(program);
     c.args(args)
         .stdin(std::process::Stdio::null())
@@ -19,8 +20,9 @@ pub fn detach(program: &Path, args: &[&OsStr]) -> io::Result<()> {
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut c, 0);
     let mut child = c.spawn()?;
-    std::thread::spawn(move || child.wait());
-    Ok(())
+    Ok(std::thread::spawn(move || {
+        let _ = child.wait();
+    }))
 }
 
 /// `text` as one word for a POSIX shell: in single quotes, each `'` closed, escaped and reopened.

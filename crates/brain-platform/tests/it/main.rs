@@ -1311,3 +1311,31 @@ fn a_pipe_and_a_link_are_refused_at_once() {
     #[cfg(windows)]
     assert!(read_regular(Path::new("NUL")).is_err());
 }
+
+/// `take-over` reads a finished thread as the daemon having ended.
+#[cfg(unix)]
+#[test]
+fn a_detached_programs_thread_finishes_only_once_it_has_ended() {
+    let dir = tempfile::tempdir().unwrap();
+    let pipe = dir.path().join("pid");
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&pipe)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let script = format!("echo $$ >'{}'", pipe.display());
+    let program =
+        brain_platform::process::detach(Path::new("/bin/sh"), &["-c".as_ref(), script.as_ref()])
+            .unwrap();
+    let pid = std::fs::read_to_string(&pipe).unwrap();
+    program.join().unwrap();
+    // Waited for, so no process of that id is left, not even one that has exited.
+    let left = std::process::Command::new("/bin/kill")
+        .args(["-0", pid.trim()])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .unwrap();
+    assert!(!left.success(), "process {pid} was not waited for");
+}

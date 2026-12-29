@@ -140,9 +140,9 @@ rm -rf "$home"
 
 home=$(mktemp -d)
 # shellcheck disable=SC2016
-install_brain 'echo "${TMPDIR:-none}" >"$HOME/tmpdir"'
-TMPDIR=/installer-only run
-check "installed brain: not handed the installer's TMPDIR" "$(cat "$home/tmpdir" 2>/dev/null)" none
+install_brain 'echo "${TMPDIR:-none} ${BRAIN_HOME:-none}" >"$HOME/handed"'
+TMPDIR=/installer-only BRAIN_HOME=/another-brain run
+check "installed brain: handed neither the installer's TMPDIR nor another BRAIN_HOME" "$(cat "$home/handed" 2>/dev/null)" 'none none'
 rm -rf "$home"
 
 home=$(mktemp -d)
