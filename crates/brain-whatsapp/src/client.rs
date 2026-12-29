@@ -6,14 +6,30 @@ use base64::engine::general_purpose::STANDARD;
 use brain_whatsapp_wire::proto::{DownloadKind, MediaRef};
 use std::error::Error;
 use std::sync::Arc;
+use std::time::Duration;
 use whatsapp_rust::ErrorChainExt;
 use whatsapp_rust::download::{DownloadParams, MediaType};
+use whatsapp_rust::wacore::iq::devices::RemoveCompanionDeviceSpec;
+
+/// How long an unlink waits for the connection before it can't be asked.
+const CONNECT_WAIT: Duration = Duration::from_secs(20);
 
 pub struct Client(pub Arc<whatsapp_rust::Client>);
 
 impl Wa for Client {
-    async fn logout(&self) {
-        self.0.logout().await;
+    /// Not the library's `logout`, which hides whether WhatsApp took it.
+    async fn unlink(&self) -> bool {
+        if self.0.wait_for_connected(CONNECT_WAIT).await.is_err() {
+            return false;
+        }
+        match self.0.pn() {
+            Some(pn) => self
+                .0
+                .execute(RemoveCompanionDeviceSpec::new(&pn))
+                .await
+                .is_ok(),
+            None => false,
+        }
     }
 
     async fn download(&self, kind: DownloadKind, media: &MediaRef) -> Result<Vec<u8>, Fetch> {

@@ -1,5 +1,5 @@
 //! `brain-whatsapp --data-dir <dir>`, the helper brain runs. It exits 2 when another helper holds
-//! the data directory.
+//! the data directory, and 3 when WhatsApp did not take an unlink.
 
 use brain_whatsapp::client::Client;
 use brain_whatsapp::map::Incoming;
@@ -47,6 +47,7 @@ fn main() -> ExitCode {
         .and_then(|ran| ran);
     match ran {
         Ok(Exit::StdinClosed) => ExitCode::SUCCESS,
+        Ok(Exit::UnlinkFailed) => ExitCode::from(3),
         Ok(Exit::SessionEnded) => match end_session(&data_dir) {
             Ok(()) => ExitCode::SUCCESS,
             Err(_) => {

@@ -23,12 +23,21 @@ const CHAT: &str = "0190f3a4-7b1c-7d2e-9f00-1a2b3c4d5e6f";
 struct Fake {
     files: HashMap<String, Result<Vec<u8>, Fetch>>,
     slow: Option<Duration>,
-    logged_out: AtomicBool,
+    /// What WhatsApp answers an unlink: it took it, unless this says no.
+    refuses: bool,
+    silent: bool,
+    unlinked: AtomicBool,
+    asked: tokio::sync::Notify,
 }
 
 impl Wa for Fake {
-    async fn logout(&self) {
-        self.logged_out.store(true, Ordering::SeqCst);
+    async fn unlink(&self) -> bool {
+        self.unlinked.store(true, Ordering::SeqCst);
+        self.asked.notify_one();
+        if self.silent {
+            std::future::pending::<()>().await;
+        }
+        !self.refuses
     }
 
     fn download(
@@ -275,7 +284,7 @@ async fn unlink_logs_out_and_exits() {
     h.say(Command::Unlink).await;
     let wa = h.wa.clone();
     assert_eq!(h.exit().await, Exit::SessionEnded);
-    assert!(wa.logged_out.load(Ordering::SeqCst));
+    assert!(wa.unlinked.load(Ordering::SeqCst));
 }
 
 #[tokio::test]
@@ -430,8 +439,8 @@ async fn a_failed_write_leaves_no_file_at_its_path() {
 struct Panics;
 
 impl Wa for Panics {
-    async fn logout(&self) {
-        std::future::pending::<()>().await;
+    async fn unlink(&self) -> bool {
+        std::future::pending().await
     }
 
     async fn download(&self, _: DownloadKind, _: &MediaRef) -> Result<Vec<u8>, Fetch> {
@@ -463,7 +472,7 @@ fn start_with<W: Wa>(wa: W) -> (tempfile::TempDir, Helper2) {
             _events: events,
             stdin,
             stdout: BufReader::new(stdout).lines(),
-            task,
+            _task: task,
         },
     )
 }
@@ -472,7 +481,7 @@ struct Helper2 {
     _events: async_channel::Sender<Batch>,
     stdin: DuplexStream,
     stdout: Lines<BufReader<DuplexStream>>,
-    task: JoinHandle<std::io::Result<Exit>>,
+    _task: JoinHandle<std::io::Result<Exit>>,
 }
 
 #[tokio::test]
@@ -501,18 +510,59 @@ async fn a_download_that_panics_still_reports_a_failure() {
     );
 }
 
+#[tokio::test]
+async fn an_unlink_whatsapp_did_not_take_keeps_the_session() {
+    let mut h = start(Fake {
+        refuses: true,
+        ..Fake::default()
+    });
+    h.say(Command::Unlink).await;
+    assert_eq!(h.exit().await, Exit::UnlinkFailed);
+}
+
+fn silent() -> Helper {
+    start(Fake {
+        silent: true,
+        ..Fake::default()
+    })
+}
+
 #[tokio::test(start_paused = true)]
-async fn a_logout_that_hangs_still_ends_the_session() {
-    let (_dir, mut h) = start_with(Panics);
-    h.stdin.write_all(&encode(&Command::Unlink)).await.unwrap();
+async fn an_unlink_that_hangs_keeps_the_session() {
+    let mut h = silent();
+    h.say(Command::Unlink).await;
+    assert_eq!(h.task.await.unwrap().unwrap(), Exit::UnlinkFailed);
+}
+
+#[tokio::test(start_paused = true)]
+async fn events_are_spooled_while_an_unlink_waits() {
+    let mut h = silent();
+    h.say(Command::Hello { acked: 0 }).await;
+    h.say(Command::Unlink).await;
+    h.wa.asked.notified().await;
+    h.events.send(vec![state(1)]).await.unwrap();
     assert_eq!(
-        tokio::time::timeout(Duration::from_secs(60), h.task)
-            .await
-            .expect("the logout gives up")
-            .unwrap()
-            .unwrap(),
-        Exit::SessionEnded
+        h.next().await.expect("read during the unlink").event,
+        state(1)
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_logout_heard_while_unlinking_ends_the_session() {
+    let mut h = silent();
+    h.say(Command::Unlink).await;
+    h.wa.asked.notified().await;
+    h.events.send(vec![logged_out()]).await.unwrap();
+    assert_eq!(h.exit().await, Exit::SessionEnded);
+}
+
+#[tokio::test(start_paused = true)]
+async fn stdin_closing_while_unlinking_keeps_the_session() {
+    let mut h = silent();
+    h.say(Command::Unlink).await;
+    let Helper { stdin, task, .. } = h;
+    drop(stdin);
+    assert_eq!(task.await.unwrap().unwrap(), Exit::UnlinkFailed);
 }
 
 #[tokio::test]

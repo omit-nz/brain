@@ -17,12 +17,13 @@ use tokio::task::{Id, JoinSet};
 
 /// How many downloads run at once; more wait their turn.
 const DOWNLOADS: usize = 4;
-/// How long an unlink waits for the library to say goodbye before the session ends anyway.
-const LOGOUT_WAIT: Duration = Duration::from_secs(10);
+/// How long an unlink waits for WhatsApp to take it, under the 30 s brain gives the helper.
+const UNLINK_WAIT: Duration = Duration::from_secs(25);
 
 /// What the helper needs of the WhatsApp client.
 pub trait Wa: Send + Sync + 'static {
-    fn logout(&self) -> impl Future<Output = ()> + Send;
+    /// Asks WhatsApp to drop this device: true only when it did.
+    fn unlink(&self) -> impl Future<Output = bool> + Send;
     fn download(
         &self,
         kind: DownloadKind,
@@ -47,6 +48,9 @@ pub enum Exit {
     /// The session is over: unlinked, logged out, locked or replaced. Its credentials are dead,
     /// so the caller deletes them.
     SessionEnded,
+    /// WhatsApp did not take the unlink, so the phone still lists this device and the session
+    /// stays.
+    UnlinkFailed,
 }
 
 /// Events for the spool, in arrival order. `stored` hears once they are spooled, which is
@@ -82,6 +86,8 @@ pub async fn run<W: Wa>(
 ) -> io::Result<Exit> {
     let mut commands = Reader::default();
     let mut hello = false;
+    // The unlink in flight, on a task of its own so events are still spooled.
+    let mut unlinking: JoinSet<bool> = JoinSet::new();
     let mut fetching: JoinSet<Event> = JoinSet::new();
     // Each running download's message, so one whose task fails still answers.
     let mut running: HashMap<Id, (String, String)> = HashMap::new();
@@ -128,8 +134,10 @@ pub async fn run<W: Wa>(
                     }
                     return Ok(if ended {
                         Exit::SessionEnded
-                    } else {
+                    } else if unlinking.is_empty() {
                         Exit::StdinClosed
+                    } else {
+                        Exit::UnlinkFailed
                     });
                 };
                 match decode::<Command>(&line) {
@@ -142,10 +150,11 @@ pub async fn run<W: Wa>(
                         continue;
                     }
                     Ok(Command::Unlink) => {
-                        if tokio::time::timeout(LOGOUT_WAIT, wa.logout()).await.is_err() {
-                            log::warn!("the logout did not finish; the session ends anyway");
-                        }
-                        return Ok(Exit::SessionEnded);
+                        let wa = wa.clone();
+                        unlinking.spawn(async move {
+                            tokio::time::timeout(UNLINK_WAIT, wa.unlink()).await == Ok(true)
+                        });
+                        continue;
                     }
                     Ok(Command::Download { chat_id, id, kind, media }) => {
                         waiting.push_back(Want { chat_id, id, kind, media });
@@ -156,6 +165,14 @@ pub async fn run<W: Wa>(
                         continue;
                     }
                 }
+            }
+            Some(taken) = unlinking.join_next() => {
+                return Ok(if matches!(taken, Ok(true)) {
+                    Exit::SessionEnded
+                } else {
+                    log::warn!("WhatsApp did not take the unlink; the session stays");
+                    Exit::UnlinkFailed
+                });
             }
             Some(done) = fetching.join_next_with_id(), if !fetching.is_empty() => {
                 let event = match done {
