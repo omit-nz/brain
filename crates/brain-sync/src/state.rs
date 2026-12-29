@@ -113,6 +113,26 @@ impl State {
         }
     }
 
+    /// The last entry of `log` this computer wrote and finished recording, 0 before any.
+    pub(crate) fn sent(&self, log: Id) -> Result<u64> {
+        let seq: Option<i64> = self
+            .conn
+            .query_row("SELECT sent FROM logs WHERE log = ?1", [log.hex()], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        seq.map_or(Ok(0), count)
+    }
+
+    /// Says what `sent` answers, on a log whose high water is held.
+    pub(crate) fn set_sent(&self, log: Id, seq: u64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE logs SET sent = max(sent, ?2) WHERE log = ?1",
+            params![log.hex(), int(seq)?],
+        )?;
+        Ok(())
+    }
+
     /// Raises the high-water mark to `head`; a head no higher is not recorded, and a different hash
     /// at the sequence already held is not recorded either, with no signal. Whether a head is a
     /// fork is for the caller to judge before it asks: it compares `high_water` with the head and

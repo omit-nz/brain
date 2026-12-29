@@ -945,7 +945,8 @@ fn a_computer_removed_while_saves_went_on_still_learns_it() {
     w.first.sync(&w.relay).unwrap();
     w.second.sync(&w.relay).unwrap();
     hostile::let_second_go(&w);
-    w.first.push(&w.relay, &[put(1, "a.md", "one")]).unwrap();
+    let (note, blob) = w.blob(1, "one", &w.key);
+    w.write(&w.first, vec![note], vec![blob], |_| {});
 
     let pulled = w.second.pull_log(&w.relay, ORG);
 

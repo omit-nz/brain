@@ -126,6 +126,7 @@ pub(super) fn push(
         if changes.is_empty() {
             return Ok(pushed);
         }
+        writer.read_team()?;
         // Until an owner's computer begins an epoch without it, or takes it off the folder.
         if replay.key_is_out(writer.team.as_ref()) {
             return Err(SyncError::Conflict);
@@ -140,7 +141,7 @@ pub(super) fn push(
 
 /// The changes are made on the head, so nothing another computer wrote may be unapplied before
 /// it: `Conflict` sends the caller to pull and apply first. This computer's own entries past the
-/// cursor are what it has just pushed.
+/// cursor pass only where it recorded them: one it died before recording is unread like any other.
 fn nothing_unread(state: &State, relay: &Relay<'_>) -> Result<(), SyncError> {
     let cursor = state.cursor(relay.log).map_err(store)?;
     let high = state.high_water(relay.log).map_err(store)?;
@@ -149,10 +150,11 @@ fn nothing_unread(state: &State, relay: &Relay<'_>) -> Result<(), SyncError> {
     };
     let (unread, _) = Chain::new(relay, cursor, Some(high)).batch(relay)?;
     let own = relay.access.key.verifying_key().to_bytes();
+    let sent = state.sent(relay.log).map_err(store)?;
     let reached = unread.last().is_some_and(|entry| entry.seq >= high.seq);
     // What follows the high water nobody of the log signed, or `on_log` had stopped at it.
     let mut held = unread.iter().take_while(|entry| entry.seq <= high.seq);
-    if !reached || held.any(|entry| entry.author != own) {
+    if !reached || held.any(|entry| entry.author != own || entry.seq > sent) {
         return Err(SyncError::Conflict);
     }
     Ok(())
@@ -269,6 +271,12 @@ impl Writer<'_> {
                 .raise_high_water(self.relay.log, head)
                 .map_err(store)?;
             self.head = head;
+            // A control entry leaves no file to record.
+            if control {
+                self.state
+                    .set_sent(self.relay.log, head.seq)
+                    .map_err(store)?;
+            }
         }
         Ok(())
     }
@@ -289,8 +297,26 @@ impl Writer<'_> {
         Ok(Some(seq))
     }
 
-    /// The next entry of a commit, a `NewEpoch`. A save writes one too, and may not have read who
-    /// the team let go, so the team log is read first.
+    /// Reads who the team has let go since its log was last pulled here, so that nothing is
+    /// sealed with a key one of them holds. None to read on the team log, or for a partner.
+    fn read_team(&mut self) -> Result<(), SyncError> {
+        if self.team.is_none() {
+            return Ok(());
+        }
+        let org = self.keys.org;
+        let Relay {
+            transport, access, ..
+        } = *self.relay;
+        match super::pull_control(self.state, transport, access, org, self.keys) {
+            // The caller's own reading of the team log says what a removal means.
+            Err(SyncError::Removed) => return Err(SyncError::Conflict),
+            read => read?,
+        };
+        self.team = super::pull::team(self.state, self.keys)?;
+        Ok(())
+    }
+
+    /// The next entry of a commit, a `NewEpoch`.
     fn new_epoch(&mut self, replay: &mut Replay<'_>, epoch: u32) -> Result<Entry, SyncError> {
         let ours = replay.epoch().ok_or(SyncError::Conflict)?;
         let old = replay.key(ours).ok_or(SyncError::Conflict)?;
@@ -301,17 +327,7 @@ impl Writer<'_> {
         } else {
             Op::Folder(FolderOp::NewEpoch { epoch })
         };
-        if self.team.is_some() {
-            let Relay {
-                transport, access, ..
-            } = *self.relay;
-            match super::pull_control(self.state, transport, access, org, self.keys) {
-                // The caller's own reading of the team log says what a removal means.
-                Err(SyncError::Removed) => return Err(SyncError::Conflict),
-                read => read?,
-            };
-            self.team = super::pull::team(self.state, self.keys)?;
-        }
+        self.read_team()?;
         let to = recipients(&op, replay.roster.as_ref(), self.team.as_ref())?;
         let clear = Clear::new(org.0, log.0, epoch, &new, Some((ours, old)), &to)
             .map_err(|_| SyncError::Conflict)?;
@@ -478,6 +494,9 @@ impl Writer<'_> {
         match sent {
             Ok(()) => {
                 self.record(&ready[..taken], &seqs)?;
+                self.state
+                    .set_sent(self.relay.log, self.head.seq)
+                    .map_err(store)?;
                 pushed.seqs.extend(seqs);
             }
             Err(SyncError::Refused(413)) if ready.len() == 1 => {

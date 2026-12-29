@@ -4,11 +4,15 @@ use super::hostile::{FEW, in_batches, made_up};
 use super::*;
 
 /// The relay, but for the reads of what follows these sequences.
+/// Lies about the folder's log alone.
 struct Lying<'a>(&'a Relay, Vec<(u64, Page)>);
 
 impl Transport for Lying<'_> {
     fn send(&self, req: Request) -> Result<Response, Offline> {
-        let asked = |after: &u64| req.path.ends_with(&format!("entries?after={after}"));
+        let asked = |after: &u64| {
+            let asked = format!("l/{}/entries?after={after}", FOLDER.hex());
+            req.path.ends_with(&asked)
+        };
         match self.1.iter().find(|(after, _)| asked(after)) {
             Some((_, page)) => Ok(reply(200, page.to_bytes())),
             None => self.0.send(req),

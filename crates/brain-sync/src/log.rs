@@ -180,8 +180,9 @@ pub struct Pushed {
 /// Seals and sends `changes`. `Conflict` on a 409 or a new epoch, never resealing by itself. A
 /// change the relay answers 413 to on its own is named in `Pushed::left_out` and the rest are
 /// committed, so that 413 is not `Refused(413)`. It is `Conflict` too while a computer removed from
-/// the folder, or let go by the team as its log was last pulled here, may hold the folder's key. A
-/// partner reads no team log, so for one only the folder's own removals count.
+/// the folder, or let go by the team, may hold the folder's key. The team log is read for that
+/// before anything is sealed, so only a removal that lands between that read and the commit is
+/// missed. A partner reads no team log, so for one only the folder's own removals count.
 pub fn push(
     state: &State,
     transport: &dyn Transport,

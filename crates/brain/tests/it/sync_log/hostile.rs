@@ -78,6 +78,51 @@ fn an_end_that_no_member_signed_is_not_kept_and_forks_nothing() {
     }
 }
 
+/// The team log is read by the save itself: the last pull may be from before the removal.
+#[test]
+fn nothing_is_sealed_where_the_team_let_a_computer_go_since_the_last_pull() {
+    let w = World::new();
+    w.first.sync(&w.relay).unwrap();
+    let_second_go(&w);
+
+    let pushed = w.first.push(&w.relay, &[put(1, "a.md", "one")]);
+
+    assert_eq!(pushed.unwrap_err(), SyncError::Conflict);
+    assert!(!sent_a_blob(&w));
+}
+
+/// Else a second save of the same new file, made before a pull, gives it a second id.
+#[test]
+fn a_save_after_a_death_before_its_record_waits_for_a_pull() {
+    let w = World::new();
+    w.first.sync(&w.relay).unwrap();
+    let db = w.first._dir.path().join(brain_index::files::SYNC);
+    let db = Connection::open(db).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER die BEFORE INSERT ON files BEGIN SELECT RAISE(ABORT, 'died'); END",
+    )
+    .unwrap();
+    let pushed = w.first.push(&w.relay, &[put(1, "a.md", "one")]);
+    assert!(matches!(pushed, Err(SyncError::Store(_))), "{pushed:?}");
+    db.execute_batch("DROP TRIGGER die").unwrap();
+
+    let again = w.first.push(&w.relay, &[put(2, "a.md", "one")]);
+
+    assert_eq!(again.unwrap_err(), SyncError::Conflict);
+    assert_eq!(w.entries(FOLDER).len(), 2);
+}
+
+/// A catch up leaves no file to record, and is this computer's own all the same.
+#[test]
+fn a_new_epoch_this_computer_wrote_needs_no_pull_before_the_next_save() {
+    let w = World::new();
+    w.first.sync(&w.relay).unwrap();
+    raise_alone(&w, FOLDER, 2);
+    w.first.push(&w.relay, &[]).unwrap();
+
+    w.first.push(&w.relay, &[put(1, "a.md", "one")]).unwrap();
+}
+
 /// Else its wraps are tried by every reader on every pull.
 #[test]
 fn an_operation_that_lists_a_blob_is_not_taken() {
@@ -493,7 +538,7 @@ fn a_control_entry_held_past_the_high_water_is_not_served_as_another() {
     assert_eq!(pulled(revoke).unwrap().cursor, 2);
 }
 
-/// A save that begins an epoch reads the team log's control entries first, and no file of it.
+/// A save reads the team log's control entries first, and no file of it.
 #[test]
 fn a_team_log_cut_short_of_a_held_entry_stops_the_save_that_reads_it() {
     let w = World::new();

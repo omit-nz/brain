@@ -37,3 +37,7 @@ INSERT INTO files_held(log, file, path, version, body_hash, replaces_hash, body,
     SELECT log, file, path, version, body_hash, replaces_hash, body, origin, written FROM files;
 DROP TABLE files;
 ALTER TABLE files_held RENAME TO files;
+
+-- The last entry this computer wrote and recorded, so that one it died before recording is pulled
+-- like any other computer's.
+ALTER TABLE logs ADD COLUMN sent INTEGER NOT NULL DEFAULT 0;
