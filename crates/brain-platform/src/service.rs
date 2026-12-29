@@ -1,9 +1,11 @@
 //! The daemon as a launchd agent: macOS only in Phase 1. Elsewhere starting and stopping are
-//! unsupported, and an update finds no agent to restart.
+//! unsupported, and an update finds no agent to restart. Also which processes are a brain's
+//! daemon, and ending one, so that an install leaves one daemon.
 
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
 use crate::fs::{Privacy, create_dir_private, write_atomic};
 
@@ -27,8 +29,13 @@ pub const HOW_TO_START: &str = if SUPPORTED {
     "run brain daemon in a terminal"
 };
 
+/// How often a load launchd refuses is asked, and how long apart: a job booted out a moment ago
+/// may still be ending.
+const LOADS: u32 = 20;
+const LOAD_APART: Duration = Duration::from_millis(250);
+
 /// What precedes `BRAIN_HOME` in the property list, written by `plist` and read back by
-/// `Launchctl::check_login_item`.
+/// `Launchctl::item_home`.
 const HOME_KEY: &str = "<key>BRAIN_HOME</key>\n    <string>";
 
 fn xml(s: &str) -> String {
@@ -145,29 +152,75 @@ impl Launchctl {
     /// so a scratch brain would otherwise become what starts at their next login. Their own brain,
     /// with no `BRAIN_HOME`, may always take it back.
     fn check_login_item(&self) -> io::Result<()> {
-        let Some(brain_home) = &self.brain_home else {
+        if self.brain_home.is_none() {
             return Ok(());
-        };
+        }
+        match self.item_home()? {
+            Some(theirs) if !self.is_mine(theirs.as_deref()) => {
+                Err(io::Error::other(AnotherBrains(format!(
+                    "the login item {} belongs to another brain, so it is left as it is; run `brain daemon` in a terminal for this one",
+                    self.home.join(agent()).display()
+                ))))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// The `BRAIN_HOME` the login item names, as it is written there: `None` with no login item,
+    /// `Some(None)` for one with none.
+    fn item_home(&self) -> io::Result<Option<Option<String>>> {
         let path = self.home.join(agent());
         let found = match std::fs::read_to_string(&path) {
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
             read => {
                 read.map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))?
             }
         };
-        let mine = xml(&brain_home.to_string_lossy());
-        let theirs = found
+        let home = found
             .split_once(HOME_KEY)
             .and_then(|(_, rest)| rest.split_once("</string>"));
-        // As paths, so a trailing slash or `.` is the same brain.
-        if theirs.is_some_and(|(theirs, _)| Path::new(theirs) == Path::new(&mine)) {
-            Ok(())
-        } else {
-            Err(io::Error::other(AnotherBrains(format!(
-                "the login item {} belongs to another brain, so it is left as it is; run `brain daemon` in a terminal for this one",
-                path.display()
-            ))))
+        Ok(Some(home.map(|(home, _)| home.to_string())))
+    }
+
+    /// Whether `theirs`, as a login item writes it, names this brain's `BRAIN_HOME`: as paths, so
+    /// a trailing slash or `.` is the same brain.
+    fn is_mine(&self, theirs: Option<&str>) -> bool {
+        let mine = self
+            .brain_home
+            .as_ref()
+            .map(|home| xml(&home.to_string_lossy()));
+        theirs.map(Path::new) == mine.as_deref().map(Path::new)
+    }
+
+    /// Whether the login item here is this very brain's and may be changed: the one under its
+    /// `BRAIN_HOME`, or, for a brain with none, one with none. An error where there is a login
+    /// item this brain may not change.
+    pub fn has_own_item(&self) -> io::Result<bool> {
+        if !self.home.join(agent()).try_exists()? {
+            return Ok(false);
         }
+        self.check_owner()?;
+        Ok(self
+            .item_home()?
+            .is_some_and(|theirs| self.is_mine(theirs.as_deref())))
+    }
+
+    /// Whether launchd answers for this login, so that a job booted out can be loaded again.
+    pub fn reaches_login(&self) -> io::Result<bool> {
+        Ok(self.run(&["print", &domain()?]).is_ok())
+    }
+
+    /// Whether launchd has the agent loaded.
+    pub fn is_loaded(&self) -> io::Result<bool> {
+        Ok(self
+            .run(&["print", &format!("{}/{LABEL}", domain()?)])
+            .is_ok())
+    }
+
+    /// Unloads the agent, leaving it enabled.
+    pub fn boot_out(&self) -> io::Result<()> {
+        self.check_owner()?;
+        self.run(&["bootout", &format!("{}/{LABEL}", domain()?)])
     }
 
     /// Writes the agent and loads it, replacing any agent loaded before, and lets it start at
@@ -181,12 +234,21 @@ impl Launchctl {
         let service = format!("{domain}/{LABEL}");
         self.run(&["enable", &service])?;
         let _ = self.run(&["bootout", &service]);
-        self.run(&["bootstrap", &domain, &self.home.join(&rel).to_string_lossy()])
-            .map_err(|e| {
-                io::Error::other(format!(
-                    "{e}. If this ran outside your desktop login (a background or SSH session, or one started before you last logged in), run `brain start` in a new Terminal window"
-                ))
-            })
+        let path = self.home.join(&rel);
+        let load = ["bootstrap", &domain, &path.to_string_lossy()];
+        let mut loaded = self.run(&load);
+        for _ in 1..LOADS {
+            if loaded.is_ok() {
+                break;
+            }
+            std::thread::sleep(LOAD_APART);
+            loaded = self.run(&load);
+        }
+        loaded.map_err(|e| {
+            io::Error::other(format!(
+                "{e}. If this ran outside your desktop login (a background or SSH session, or one started before you last logged in), run `brain start` in a new Terminal window"
+            ))
+        })
     }
 
     /// Unloads the agent and keeps it from starting at the next login.
@@ -205,10 +267,10 @@ impl Launchctl {
             return Ok(false);
         }
         self.check_owner()?;
-        let service = format!("{}/{LABEL}", domain()?);
-        if self.run(&["print", &service]).is_err() {
+        if !self.is_loaded()? {
             return Ok(false);
         }
+        let service = format!("{}/{LABEL}", domain()?);
         self.run(&["kickstart", "-k", &service])
             .map_err(|e| io::Error::other(format!("{e}; `brain start` tries again")))?;
         Ok(true)
@@ -227,6 +289,52 @@ impl Launchctl {
         }
     }
 }
+
+/// The `brain daemon` processes of the brain whose daemon lock is `lock`, the one holding it and
+/// any waiting for it: those that have it open to write, as only a daemon does (a look at whether
+/// one runs opens it to read), with `daemon` in their command line. Releases up to 0.14 record no
+/// process id, so the open files are asked. `lsof` and `ps` as macOS has them.
+pub fn daemons(lock: &Path) -> io::Result<Vec<u32>> {
+    // It exits 1 where nothing has the file open, so only its output is read.
+    let open = Command::new("/usr/sbin/lsof")
+        .args(["-n", "-P", "-w", "-F", "pa", "--"])
+        .arg(lock)
+        .output()?;
+    let (mut pid, mut writers) = (None, Vec::new());
+    for line in String::from_utf8_lossy(&open.stdout).lines() {
+        match line.split_at_checked(1) {
+            Some(("p", of)) => pid = Some(of.to_string()),
+            Some(("a", "u" | "w")) => writers.extend(pid.clone()),
+            _ => {}
+        }
+    }
+    let ps = Command::new("/bin/ps")
+        .args(["-ww", "-o", "pid=,command=", "-p", &writers.join(",")])
+        .output()?;
+    Ok(String::from_utf8_lossy(&ps.stdout)
+        .lines()
+        .filter_map(|line| {
+            let mut words = line.split_whitespace();
+            let pid = words.next()?.parse().ok()?;
+            words.any(|word| word == "daemon").then_some(pid)
+        })
+        .collect())
+}
+
+/// Asks the process `pid` to end, or with `force` ends it. One that does not end shows in
+/// `daemons`, so nothing is said here.
+#[cfg(unix)]
+pub fn end(pid: u32, force: bool) {
+    use rustix::process::{Pid, Signal, kill_process};
+    let signal = if force { Signal::KILL } else { Signal::TERM };
+    if let Some(pid) = i32::try_from(pid).ok().and_then(Pid::from_raw) {
+        let _ = kill_process(pid, signal);
+    }
+}
+
+/// Nothing outside Unix asks brain to end a daemon.
+#[cfg(not(unix))]
+pub fn end(_pid: u32, _force: bool) {}
 
 fn unsupported() -> io::Result<()> {
     if SUPPORTED {

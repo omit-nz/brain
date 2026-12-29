@@ -48,6 +48,9 @@ mod setup;
 mod setup_window;
 mod share;
 mod slips;
+// launchd and `lsof`, so macOS alone.
+#[cfg(target_os = "macos")]
+mod take_over;
 mod tls;
 mod tutorial;
 mod update;

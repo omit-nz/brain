@@ -20,10 +20,19 @@ check() {
   fi
 }
 
-# Runs the script in a fresh home; leaves its exit code in $code and its stderr in $home/err.
+# Runs the script in a fresh home; leaves its exit code in $code, its stdout in $home/out and its
+# stderr in $home/err.
 run() {
   code=0
-  HOME="$home" sh "$script" 2>"$home/err" || code=$?
+  HOME="$home" sh "$script" >"$home/out" 2>"$home/err" || code=$?
+}
+
+# Puts a stand-in that runs $1 where the package puts brain.
+install_brain() {
+  dir="$home/Library/Application Support/nz.omit.brain/bin/brain-current"
+  mkdir -p "$dir"
+  printf '#!/bin/sh\n%s\n' "$1" >"$dir/brain"
+  chmod +x "$dir/brain"
 }
 
 count() { grep -c -F "$marker" "$1" || true; }
@@ -113,6 +122,35 @@ else
   check "unreadable profile: left as it was" "$(cat "$home/.zprofile")" 'export FOO=1'
 fi
 chmod 600 "$home/.zprofile"
+rm -rf "$home"
+
+home=$(mktemp -d)
+run
+check "no brain in place: says nothing" "$(cat "$home/out" "$home/err")" ''
+rm -rf "$home"
+
+home=$(mktemp -d)
+# shellcheck disable=SC2016
+install_brain 'echo "$* in $(pwd)" >>"$HOME/asked"'
+run
+check "installed brain: exits 0" "$code" 0
+check "installed brain: asked once to take over, from /" "$(cat "$home/asked" 2>/dev/null)" 'take-over in /'
+check "installed brain with nothing to do: says nothing" "$(cat "$home/out" "$home/err")" ''
+rm -rf "$home"
+
+home=$(mktemp -d)
+# shellcheck disable=SC2016
+install_brain 'echo "${TMPDIR:-none}" >"$HOME/tmpdir"'
+TMPDIR=/installer-only run
+check "installed brain: not handed the installer's TMPDIR" "$(cat "$home/tmpdir" 2>/dev/null)" none
+rm -rf "$home"
+
+home=$(mktemp -d)
+install_brain 'echo "brain: no" >&2; exit 1'
+run
+check "failed take-over: exits 0" "$code" 0
+check "failed take-over: said" "$(grep -c "brain.pkg: brain's daemon was not restarted" "$home/err")" 1
+check "failed take-over: brain is still linked" "$(test -L "$home/.local/bin/brain" && echo yes)" yes
 rm -rf "$home"
 
 home=$(mktemp -d)

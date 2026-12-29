@@ -222,6 +222,47 @@ jobs:
       # The release's signing script, against stub Apple tools; it needs macOS's packaging tools.
       - if: matrix.os == 'macos-15'
         run: bash scripts/sign-macos.test.sh
+      # The package over a running brain leaves one daemon: a new process, running the installed
+      # file. First over a daemon run in a terminal, then over the one the runner's own launchd
+      # runs. The payload gets the runtime here, since a daemon the installer starts has none named.
+      - if: matrix.os == 'macos-15' && steps.queue.outputs.proved != 'true'
+        name: Install brain.pkg over a running brain
+        run: |
+          set -euo pipefail
+          trap 'tail -n 60 /var/log/install.log; cat "$HOME/Library/Logs/brain/daemon.log"' ERR
+          release="$RUNNER_TEMP/brain-0.0.1"
+          cp "$ORT_DYLIB_PATH" "$release/lib/"
+          scripts/build-pkg.sh "$release" 0.0.2 "$RUNNER_TEMP/brain-again.pkg"
+          data="$HOME/Library/Application Support/nz.omit.brain"
+          exe="$data/bin/brain-current/brain"
+          # A build outside the install starts no daemon of its own.
+          mkdir "$RUNNER_TEMP/vault"
+          target/debug/brain init --me ci --vault "$RUNNER_TEMP/vault"
+
+          install_over() {
+            old=$(/usr/sbin/lsof -t -- "$data/daemon.lock")
+            installer -pkg "$RUNNER_TEMP/brain-again.pkg" -target CurrentUserHomeDirectory
+            new=$(/usr/sbin/lsof -t -- "$data/daemon.lock")
+            echo "daemon before: $old, after: $new"
+            [[ "$new" =~ ^[0-9]+$ ]]
+            [ "$new" != "$old" ]
+            maps=$(/usr/sbin/lsof -a -p "$new" -d txt -F i)
+            grep -qx "i$(stat -f %i "$exe")" <<<"$maps"
+          }
+
+          mkfifo "$RUNNER_TEMP/daemon.err"
+          BRAIN_TEST_EMBEDDER=1 "$exe" daemon 2>"$RUNNER_TEMP/daemon.err" &
+          exec 3<"$RUNNER_TEMP/daemon.err"
+          grep -qm1 '^pass 1:' <&3
+          cat <&3 >/dev/null &
+          install_over
+
+          kill "$new"
+          "$exe" start
+          grep -qm1 '^pass 1:' < <(tail -n +1 -F "$HOME/Library/Logs/brain/daemon.log")
+          install_over
+          launchctl print "gui/$(id -u)/nz.omit.brain" | grep -E "pid = $new$" >/dev/null
+          "$exe" stop
 
   # Linux's two full test runs, built once here and split over the shards.
   linux-build:

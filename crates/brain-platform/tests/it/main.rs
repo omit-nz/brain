@@ -621,6 +621,21 @@ fn the_accounts_home_is_the_user_databases() {
     );
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn a_home_that_is_not_the_accounts_boots_nothing_out() {
+    let home = tempfile::tempdir().unwrap();
+    let account = tempfile::tempdir().unwrap();
+    let agent = brain_platform::service::Launchctl {
+        program: home.path().join("no-launchctl"),
+        home: home.path().into(),
+        account_home: Some(account.path().into()),
+        brain_home: None,
+    };
+    let e = agent.boot_out().unwrap_err().to_string();
+    assert!(e.contains("this account's home folder is"), "{e}");
+}
+
 /// The account's own home folder and no login item, which macOS would let change the daemon.
 #[cfg(not(target_os = "macos"))]
 #[test]
@@ -632,7 +647,13 @@ fn whose_the_daemon_is_cannot_be_asked_outside_macos() {
         account_home: Some(home.path().into()),
         brain_home: None,
     };
-    for refused in [agent.check_owner(), agent.start(""), agent.stop()] {
+    let refused = [
+        agent.check_owner(),
+        agent.start(""),
+        agent.stop(),
+        agent.boot_out(),
+    ];
+    for refused in refused {
         let e = refused.unwrap_err();
         assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
     }
