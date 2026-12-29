@@ -15,6 +15,11 @@ const SECRET: &str = "[SECRET]";
 const CARD: &str = "[CARD]";
 const CODE: &str = "[CODE]";
 
+/// The most of a title or address that is read. The time a scan takes grows with the square of
+/// the length, and a longer one is hidden whole: a cut could leave half a secret too short to
+/// read as one.
+const LIMIT: usize = 8 * 1024;
+
 type Span = (Range<usize>, &'static str);
 
 /// What an address in a title is blanked with before the scan: neither a space nor a word, so a
@@ -64,14 +69,17 @@ const QUOTES: &[(char, char)] = &[('"', '"'), ('\'', '\''), ('“', '”'), ('�
 /// Whether `scrub_title` hides this title whole because an address in it is glued to text before
 /// it. It keeps no count: a caller that counts such titles calls this, and keeps only the number.
 pub fn glued_address(s: &str) -> bool {
-    find_urls(s).is_none()
+    s.len() <= LIMIT && find_urls(s).is_none()
 }
 
 /// A window title with what reads as a secret, a card number or a one-time code replaced by a
 /// label, and each address in it cut as `scrub_url` cuts one. The title is read whole, its
 /// addresses blanked, so a word before an address still names a code after it. A title with an
-/// address glued to text before it is hidden whole.
+/// address glued to text before it, or longer than `LIMIT`, is hidden whole.
 pub fn scrub_title(s: &str) -> String {
+    if s.len() > LIMIT {
+        return SECRET.to_string();
+    }
     let Some(urls) = find_urls(s) else {
         return SECRET.to_string();
     };
@@ -83,16 +91,26 @@ pub fn scrub_title(s: &str) -> String {
         .iter()
         .map(|(r, label)| (r.clone(), label.to_string()))
         .collect();
-    // A finding that starts in an address and runs past it takes the whole address, or what the
-    // address keeps of it would print.
-    let crossed = |u: &Range<usize>| {
-        found
-            .iter()
-            .any(|(r, _)| u.contains(&r.start) && r.end > u.end)
-    };
-    spans.extend(urls.into_iter().map(|u| match crossed(&u) {
-        true => (u, SECRET.into()),
-        false => (u.clone(), scrub_url(&s[u])),
+    spans.extend(urls.into_iter().map(|u| {
+        let kept = scrub_url(&s[u.clone()]);
+        // A finding that runs past the address, or that what the address keeps would print, as a
+        // code after its word, takes the whole address. What a query holds is never kept.
+        let query = u.start + s[u.clone()].find(['?', '#']).unwrap_or(u.len());
+        // What the address reads as on its own counts only right after its host, as in
+        // `https://otp.example.com/482913`: deeper, a host named `code` would take every
+        // pull request's number.
+        let own: Vec<usize> = scan(&s[u.clone()])
+            .into_iter()
+            .map(|(r, _)| u.start + r.start)
+            .collect();
+        let after_words =
+            |at: usize| !own.contains(&at) || s[u.start..at].matches('/').count() == 3;
+        let shows = found.iter().any(|(r, _)| {
+            let held = r.start.max(u.start)..r.end.min(query);
+            (u.contains(&r.start) && r.end > u.end)
+                || (held.start < held.end && after_words(r.start) && kept.contains(&s[held]))
+        });
+        (u, if shows { SECRET.into() } else { kept })
     }));
     // The sort is stable: of two equal spans the scan's label, pushed first, stands over the address.
     spans.sort_by_key(|(r, _)| (r.start, Reverse(r.end)));
@@ -364,7 +382,8 @@ fn dense_runs(s: &str, spans: &mut Vec<Span>) {
 
 fn assignments(s: &str, spans: &mut Vec<Span>) {
     for (i, _) in s.match_indices(['=', ':']) {
-        // Quotes escaped in JSON written into a string, `{\"password\": \"x\"}`, are quotes too.
+        // Quotes escaped in JSON written into a string, `{\"password\": \"x\"}`, open a value too.
+        // The closing `\"` reads as part of it, so the rest of the line goes, an accepted cost.
         let name_end = s[..i]
             .trim_end_matches(|c: char| inline_space(c) || c == BLANK || c == '\\' || is_quote(c))
             .len();

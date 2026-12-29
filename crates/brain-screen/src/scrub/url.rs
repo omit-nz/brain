@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use super::{BLANK, SECRET, scan, starts_word};
+use super::{BLANK, LIMIT, SECRET, scan, starts_word};
 
 /// The top level media types (RFC 6838), which a `data:` page may give without a subtype.
 const MEDIA_TYPES: &[&str] = &[
@@ -24,8 +24,13 @@ const URL_KEYWORDS: &[&str] = &[
 /// An address cut to its scheme, host and path: no userinfo, query or fragment, and the path ends
 /// before a segment that reads as a token, or after one that names a reset, login or invite. A
 /// `data:` or `javascript:` address is page content, not a place, so it keeps its scheme alone.
+/// One longer than `LIMIT` is hidden whole.
 pub fn scrub_url(url: &str) -> String {
-    // A space before the address is none of it, and `view-source:` may have spaces after it.
+    if url.len() > LIMIT {
+        return SECRET.to_string();
+    }
+    // A space before the address is none of it, and `view-source:` may have spaces before a
+    // `data:` or `javascript:` page; before any other address a space hides it.
     let url = url.trim_start();
     let lower = url.to_ascii_lowercase();
     let mut bare = lower.as_str();
@@ -137,7 +142,8 @@ fn decoded(segment: &str) -> String {
         match (c, byte) {
             (b'+', _) => out.push(b' '),
             (b'%', Some(x)) if x != b'/' => {
-                out.push(x);
+                // A line break would part a code from its word.
+                out.push(if x == b'\n' { b' ' } else { x });
                 b.nth(1);
             }
             _ => out.push(c),
