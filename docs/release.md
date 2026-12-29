@@ -136,7 +136,7 @@ brain 0.9.0 wakes a Claude Code session on each new post in a room it joined, wi
 
 Paste this as the first paragraph under "What and why" in the pull request that sets its version, so `scripts/release-notes.sh` publishes it:
 
-On a Mac, installing this update with brain.pkg or `scripts/install.sh` restarts brain's daemon. A daemon that updates itself restarts too. `brain update` from an earlier release restarts only one that starts at login on a Mac, and says so; stop and start any other by hand, such as one you run in a terminal with `brain daemon`, on a Mac as well as on Linux or Windows. One still running from before the update posts a post held with `--replaces` without saying what it replaces, so the older post is never marked overtaken.
+On a Mac, installing this update with brain.pkg or `scripts/install.sh` restarts brain's daemon. A daemon that updates itself restarts too. `brain update` from an earlier release restarts only one that starts at login on a Mac, and says so; stop and start any other by hand, such as one you run in a terminal with `brain daemon`, on a Mac as well as on Linux or Windows. One still running from before the update posts a post held with `--replaces` without saying what it replaces, so the older post is never marked overtaken. On a Mac, an installed brain on a line slower than about 2 Mbit/s times out downloading the first release that holds Brain.app; it keeps working as it is, and brain.pkg or `scripts/install.sh` installs that release.
 
 ## The signing key
 

@@ -1044,3 +1044,10 @@ fn a_lock_that_cannot_be_opened_is_named() {
     let err = update::run(source, &trusting(&[public(&key(1))]), &current, "0.1.0").unwrap_err();
     assert!(format!("{err:#}").contains("update.lock"), "{err:#}");
 }
+
+/// The first release with `Brain.app` is about 74 MB, over ten minutes on a 1 Mbit/s line.
+#[test]
+fn a_slow_line_still_gets_the_release() {
+    let at_one_mbit = std::time::Duration::from_secs(74 * 8);
+    assert!(update::Source::timeout(&update::GitHub) >= at_one_mbit * 5 / 4);
+}

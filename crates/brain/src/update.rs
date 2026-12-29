@@ -41,8 +41,8 @@ const TEAM_ID: &str = include_str!("keys/team_id").trim_ascii();
 /// so no other program signed by the team passes as brain.
 const IDENTIFIER: &str = "nz.omit.brain";
 
-/// A release archive is tens of megabytes; five minutes is under 1 Mbit/s for it.
-const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(300);
+/// A release archive is about 74 MB, ten minutes at 1 Mbit/s; fifteen leaves half as much again.
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(900);
 
 /// The release listing is a few kilobytes.
 const LIST_TIMEOUT: Duration = Duration::from_secs(30);
