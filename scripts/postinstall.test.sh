@@ -153,6 +153,34 @@ check "failed take-over: said" "$(grep -c "brain.pkg: brain's daemon was not res
 check "failed take-over: brain is still linked" "$(test -L "$home/.local/bin/brain" && echo yes)" yes
 rm -rf "$home"
 
+# Puts a stand-in in the app bundle beside the root one, each saying which of them ran.
+install_bundle() {
+  # shellcheck disable=SC2016
+  install_brain 'echo "root $*" >>"$HOME/ran"'
+  inside="$1/Contents/MacOS/brain"
+  mkdir -p "$1/Contents/MacOS"
+  # shellcheck disable=SC2016
+  printf '#!/bin/sh\necho "bundle $*" >>"$HOME/ran"\n' >"$inside"
+  chmod +x "$inside"
+}
+
+home=$(mktemp -d)
+current="$home/Library/Application Support/nz.omit.brain/bin/brain-current"
+install_bundle "$current/Brain.app"
+run
+check "a bundle: its brain takes over" "$(cat "$home/ran" 2>/dev/null)" 'bundle take-over'
+check "a bundle: the link names its brain" "$(readlink "$home/.local/bin/brain")" "$current/Brain.app/Contents/MacOS/brain"
+rm -rf "$home"
+
+home=$(mktemp -d)
+current="$home/Library/Application Support/nz.omit.brain/bin/brain-current"
+install_bundle "$home/elsewhere.app"
+ln -s "$home/elsewhere.app" "$current/Brain.app"
+run
+check "a Brain.app that is a link: the root brain takes over" "$(cat "$home/ran" 2>/dev/null)" 'root take-over'
+check "a Brain.app that is a link: the link names the root brain" "$(readlink "$home/.local/bin/brain")" "$current/brain"
+rm -rf "$home"
+
 home=$(mktemp -d)
 printf '%s\n' "$marker" >"$home/.zprofile"
 run

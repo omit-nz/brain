@@ -8,7 +8,13 @@
 # no daemon running and no login item loaded it starts nothing: the daemon starts when
 # `brain setup` or `brain init` sets up the notes folder.
 set -eu
-brain="$HOME/Library/Application Support/nz.omit.brain/bin/brain-current/brain"
+current="$HOME/Library/Application Support/nz.omit.brain/bin/brain-current"
+# A release with an app bundle is run from it, as `update::program` has it. A Brain.app that is a
+# link is not the release's.
+brain="$current/brain"
+if [ -d "$current/Brain.app" ] && [ ! -L "$current/Brain.app" ]; then
+  brain="$current/Brain.app/Contents/MacOS/brain"
+fi
 mkdir -p "$HOME/.local/bin"
 ln -sfn "$brain" "$HOME/.local/bin/brain"
 
