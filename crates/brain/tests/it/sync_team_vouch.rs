@@ -8,7 +8,9 @@ use brain_sync::SyncError;
 use brain_sync::team;
 use brain_wire::{Entry, Id, Listed, Page, Right};
 
-use crate::sync_log::{Computer, World, commit, get, listed, now_ms, opened, signed_entry};
+use crate::sync_log::{
+    Computer, World, commit, folder_at, get, listed, now_ms, opened, signed_entry,
+};
 use crate::sync_team::*;
 
 const LOG: Id = Id([0x77; 16]);
@@ -101,7 +103,7 @@ fn assert_not_offered(t: &Team3) {
     reads(&t.world, bea, LOG).unwrap();
     assert_eq!(team::offered(&party(&t.world, bea)).unwrap(), []);
     let here = tempfile::tempdir().unwrap();
-    let taken = team::accept(&bea.state, &bea.keys, LOG, here.path());
+    let taken = team::accept(&bea.state, &bea.keys, LOG, folder_at(here.path()));
     assert_eq!(taken, Err(SyncError::Refused(404)));
     assert_eq!(bea.state.folder(LOG).unwrap(), None);
 }
@@ -185,7 +187,7 @@ fn a_former_owners_folder_is_offered_once_an_owner_of_now_has_taken_it() {
         let owner = party(w, &w.first);
         assert!(is_offered(w, &w.first));
         let here = tempfile::tempdir().unwrap();
-        team::accept(&w.first.state, &w.first.keys, LOG, here.path()).unwrap();
+        team::accept(&w.first.state, &w.first.keys, LOG, folder_at(here.path())).unwrap();
         team::owner_pass(&owner).unwrap();
         for bea in [&t.bea, &bea3] {
             reads(w, bea, LOG).unwrap();
@@ -261,7 +263,7 @@ fn a_folder_is_never_taken_with_no_yes_kept() {
         "CREATE TRIGGER cut BEFORE INSERT ON folders BEGIN SELECT RAISE(ABORT, 'cut'); END",
     )
     .unwrap();
-    assert!(team::accept(state, keys, log, dir.path()).is_err());
+    assert!(team::accept(state, keys, log, folder_at(dir.path())).is_err());
     assert!(state.consent(log).unwrap().is_some());
     assert_eq!(team::offered(&party(w, &t.bea)).unwrap().len(), 1);
 }
@@ -338,7 +340,7 @@ fn a_folder_whose_wipe_runs_is_neither_offered_nor_taken() {
     state.start_wipe(log, 1).unwrap();
     assert_eq!(team::offered(&party(w, &t.bea)).unwrap(), []);
     let here = tempfile::tempdir().unwrap();
-    let taken = team::accept(state, keys, log, here.path());
+    let taken = team::accept(state, keys, log, folder_at(here.path()));
     assert_eq!(taken, Err(SyncError::Refused(409)));
 }
 
@@ -354,7 +356,12 @@ fn an_owners_computer_nobody_has_confirmed_shares_nothing() {
     };
     by_hand(w, TeamOp::Change(added), &[new.device()]);
     let dir = tempfile::tempdir().unwrap();
-    let shared = team::share(&party(w, &new), dir.path(), "plans", &["Bea".into()]);
+    let shared = team::share(
+        &party(w, &new),
+        folder_at(dir.path()),
+        "plans",
+        &["Bea".into()],
+    );
     assert_eq!(shared, Err(SyncError::Refused(403)));
 }
 
@@ -368,10 +375,16 @@ fn a_share_with_more_people_than_one_entry_lists_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let before = posts(&w.relay);
     // This computer and the kit take two of the hundred places.
-    let shared = team::share(&party(w, &w.first), dir.path(), "plans", &names);
+    let shared = team::share(&party(w, &w.first), folder_at(dir.path()), "plans", &names);
     assert_eq!(shared, Err(SyncError::Refused(400)));
     assert_eq!(posts(&w.relay), before);
-    team::share(&party(w, &w.first), dir.path(), "plans", &names[1..]).unwrap();
+    team::share(
+        &party(w, &w.first),
+        folder_at(dir.path()),
+        "plans",
+        &names[1..],
+    )
+    .unwrap();
 }
 
 /// What a former owner's computer writes before a pass takes it out is no owner's word, and what
@@ -390,7 +403,7 @@ fn a_grant_made_by_a_computer_already_let_go_is_never_stood_for() {
     let mut made = ByHand::new(w, &w.second, members);
     reads(w, &w.first, LOG).unwrap();
     let here = tempfile::tempdir().unwrap();
-    team::accept(&w.first.state, &w.first.keys, LOG, here.path()).unwrap();
+    team::accept(&w.first.state, &w.first.keys, LOG, folder_at(here.path())).unwrap();
     let [late, again] = [30, 31].map(|n| teammate(w, n));
     add(w, [30; 16], "Late", &late);
     add(w, [31; 16], "Again", &again);
@@ -449,7 +462,13 @@ fn an_owner_the_pass_listed_is_not_offered_the_folder_once_a_member() {
     assert!(is_offered(w, &t.cy));
     // And one they shared while an owner, which no other owner has taken.
     let dir = tempfile::tempdir().unwrap();
-    let theirs = team::share(&party(w, &t.cy), dir.path(), "theirs", &["Bea".into()]).unwrap();
+    let theirs = team::share(
+        &party(w, &t.cy),
+        folder_at(dir.path()),
+        "theirs",
+        &["Bea".into()],
+    )
+    .unwrap();
     reads(w, &t.bea, theirs).unwrap();
     assert_eq!(team::offered(&party(w, &t.bea)).unwrap().len(), 1);
 
@@ -549,7 +568,7 @@ fn a_folder_taken_as_a_member_is_no_owners_word_later() {
     ByHand::new(w, &w.second, members);
     reads(w, &t.bea, LOG).unwrap();
     let here = tempfile::tempdir().unwrap();
-    team::accept(&t.bea.state, &t.bea.keys, LOG, here.path()).unwrap();
+    team::accept(&t.bea.state, &t.bea.keys, LOG, folder_at(here.path())).unwrap();
     let_go(w, &w.second);
     let role = Role::Owner;
     by_hand(

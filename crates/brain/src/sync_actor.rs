@@ -77,7 +77,8 @@ pub fn hooked(read: Option<(Dirs, Arc<String>)>) {
 }
 
 /// Marks the note at `rel` as it now stands, when sync could come to carry it: it is in a synced
-/// folder, or in the inbox it may be kept from. No other path is written down. A mark is a label
+/// folder, or in the inbox it may be kept from. A folder `sync.db` holds of another vault counts
+/// by its path here, so a note no pass of this vault carries can be marked too. A mark is a label
 /// on a later change, so failing to keep one is silent and never fails the write it is about.
 pub fn mark(dirs: &Dirs, vault: &Vault, rel: &Path) {
     let _ = try_mark(dirs, vault, rel);
@@ -89,17 +90,20 @@ fn try_mark(dirs: &Dirs, vault: &Vault, rel: &Path) -> Result<()> {
         return Ok(());
     }
     let state = State::open_for_mark(&db)?;
-    if !under(rel, &vault.layout.inbox) && !synced(&state, &vault.root.join(rel))? {
+    if !under(rel, &vault.layout.inbox) && !synced(&state, &vault.root, &vault.root.join(rel))? {
         return Ok(());
     }
     let bytes = std::fs::read(vault.root.join(rel))?;
     state.record_agent_write(&rel_key(rel), Sha256::digest(bytes).into())
 }
 
-fn synced(state: &State, path: &Path) -> Result<bool> {
+/// Whether `path` is in a synced folder. Which vault a row is of is not asked, which would take
+/// the index and more than the hook's time: each is looked for in this one, and a mark is only a
+/// label.
+fn synced(state: &State, root: &Path, path: &Path) -> Result<bool> {
     let path = path.canonicalize()?;
-    Ok(state.folders()?.iter().any(|(_, folder)| {
-        folder
+    Ok(state.folders()?.iter().any(|(_, place)| {
+        root.join(&place.path)
             .canonicalize()
             .is_ok_and(|folder| path.starts_with(folder))
     }))

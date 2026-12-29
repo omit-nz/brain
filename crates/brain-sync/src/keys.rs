@@ -4,6 +4,7 @@
 use std::io;
 
 use brain_platform::dirs::Dirs;
+use brain_platform::secret;
 use brain_seal::{DeviceSeed, Folder, Team};
 use brain_wire::Id;
 use ed25519_dalek::SigningKey;
@@ -52,8 +53,7 @@ impl Secrets for SystemSecrets<'_> {
     }
 
     fn load(&self, name: &str) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
-        let _ = name;
-        todo!("Task 9")
+        secret::load(self.0, name)
     }
 
     fn forget(&self, name: &str) -> io::Result<()> {
@@ -150,12 +150,47 @@ impl Keys {
     /// The keys held, or none. A computer in no team has none, and a seed copied from another
     /// computer is refused here.
     pub fn load(secrets: &dyn Secrets) -> io::Result<Option<Keys>> {
-        let _ = secrets;
-        todo!("Task 9")
+        let Some(held) = secrets.load(KEYS_ITEM)? else {
+            return Ok(None);
+        };
+        Keys::decode(&held)?
+            .made_on(secret::machine_hash())
+            .map(Some)
+    }
+
+    /// These keys, unless the machine they name is not this one.
+    fn made_on(self, this: [u8; 32]) -> io::Result<Keys> {
+        if self.machine != this {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "these keys were copied from another computer: join again",
+            ));
+        }
+        Ok(self)
     }
 
     pub fn forget(secrets: &dyn Secrets) -> io::Result<()> {
         let _ = secrets;
         todo!("Task 9")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keys_copied_from_another_computer_are_refused() {
+        let keys = || Keys {
+            seed: DeviceSeed::from_bytes(&[1; 32]),
+            org: Id([2; 16]),
+            genesis: [3; 32],
+            inviter: [4; 32],
+            machine: [5; 32],
+            relay: "https://relay.example".into(),
+        };
+        assert!(keys().made_on([5; 32]).is_ok());
+        let refused = keys().made_on([6; 32]).err().expect("refused");
+        assert_eq!(refused.kind(), io::ErrorKind::PermissionDenied);
     }
 }

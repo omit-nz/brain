@@ -1,14 +1,15 @@
 //! `brain_sync::pass` for two computers that share a folder, against the relay run in process.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+use brain_platform::fs::dir_id;
 use brain_sync::folder::Judged;
 use brain_sync::log::MOST;
 use brain_sync::pass::{SyncPass, Unsent, Work};
-use brain_sync::{Access, Keys, Offline, Transport};
+use brain_sync::{Access, Keys, Offline, Transport, VaultFolder};
 use brain_wire::{Code, Method, Request, Response, Wire};
 use sha2::{Digest, Sha256};
 
@@ -49,7 +50,12 @@ impl<'a> Home<'a> {
         fs::create_dir_all(vault.join("team")).unwrap();
         let vault = vault.canonicalize().unwrap();
         let folder = vault.join("team");
-        computer.state.set_folder(FOLDER, &folder).unwrap();
+        let at = VaultFolder {
+            vault: "v",
+            root: &vault,
+            path: Path::new("team"),
+        };
+        computer.state.set_folder(FOLDER, at).unwrap();
         let keys = Keys::decode(&computer.keys.encode().unwrap()).unwrap();
         let access = Access {
             key: keys.seed.access(ORG.0),
@@ -64,11 +70,14 @@ impl<'a> Home<'a> {
             keys,
             access,
             db: computer.dir().join(brain_index::files::SYNC),
+            folder_id: dir_id(&vault).unwrap(),
             vault,
+            vault_id: "v".into(),
             save: "0-inbox".into(),
             judge: Box::new(|_, _| Judged::Clear),
             most: MOST,
             say: |said| eprintln!("{said}"),
+            said: Default::default(),
         };
         Home { pass, folder }
     }

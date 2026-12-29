@@ -37,7 +37,7 @@ pub fn local_changes(
     judge: Judge<'_>,
 ) -> Result<Changed, FolderError> {
     let shared = shared(vault, folder)?;
-    mapped(state, log, &shared)?;
+    mapped(state, log, vault, &shared)?;
     let files = state.files(log)?;
     if state.cursor(log)? == 0 && !files.iter().any(|row| row.written) {
         return Ok(Changed {
@@ -407,8 +407,14 @@ fn row_of<'a>(
 }
 
 /// `log` is written into and sent from its own folder alone.
-pub(super) fn mapped(state: &State, log: Id, shared: &Shared) -> Result<(), FolderError> {
-    let at = state.folder(log)?.and_then(|at| at.canonicalize().ok());
+pub(super) fn mapped(
+    state: &State,
+    log: Id,
+    vault: &Vault,
+    shared: &Shared,
+) -> Result<(), FolderError> {
+    let held = state.folder(log)?;
+    let at = held.and_then(|held| vault.root.join(held.path).canonicalize().ok());
     if at.as_ref() != Some(&shared.at) {
         return Err(anyhow::anyhow!("the folder is not the one this log is").into());
     }

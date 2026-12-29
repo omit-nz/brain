@@ -3,7 +3,8 @@
 use brain_seal::{
     Clear, Device, DeviceSeed, Folder, Op, Position, Proposable, SignedOp, Team, TeamOp,
 };
-use brain_sync::Keys;
+use brain_sync::testing::MemorySecrets;
+use brain_sync::{Keys, Secrets};
 use brain_wire::Id;
 
 fn keys(relay: &str) -> Keys {
@@ -157,4 +158,17 @@ fn a_removed_computer_still_finds_its_id_in_the_team() {
         team.apply(&op, &position, &clear, hash, author).unwrap();
         assert_eq!(mine.device_in_team(&team), Some([2; 16]));
     }
+}
+
+#[test]
+fn a_computer_in_no_team_holds_no_keys() {
+    assert!(Keys::load(&MemorySecrets::default()).unwrap().is_none());
+}
+
+#[test]
+fn an_item_that_is_not_keys_is_said_to_be_so() {
+    let secrets = MemorySecrets::default();
+    secrets.store("keys", b"not keys").unwrap();
+    let refused = Keys::load(&secrets).err().expect("refused");
+    assert_eq!(refused.kind(), std::io::ErrorKind::InvalidData);
 }

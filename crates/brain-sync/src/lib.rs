@@ -22,6 +22,6 @@ pub mod wipe;
 pub use folder::FolderError;
 pub use keys::{Access, Keys, Secrets, SystemSecrets};
 pub use log::{Applied, Local, Pulled, Pushed, SkipReason, Skipped, SyncError, pull, push};
-pub use state::{FileRow, Intent, Origin, State, WipeRecord};
+pub use state::{FileRow, Intent, Origin, Place, State, VaultFolder, WipeRecord};
 pub use transport::{Offline, Pushes, Transport};
 pub use waiter::{Timer, Waiter, Woken};

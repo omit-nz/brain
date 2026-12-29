@@ -57,7 +57,7 @@ pub fn apply(
     here: &Here,
 ) -> Result<Arrived, FolderError> {
     let shared = shared(vault, folder)?;
-    mapped(state, log, &shared)?;
+    mapped(state, log, vault, &shared)?;
     // A later grant waits for the wipe of the removal before it, which would delete what it brings.
     if state.wipe(log)?.is_some() {
         return Err(anyhow::anyhow!("a wipe of this folder has not finished").into());
@@ -1181,6 +1181,7 @@ mod tests {
     use super::{Applied, Arrived, Here, Intent, Origin, Pulled, State, apply, sha};
     use crate::folder::{Judged, local_changes};
     use crate::log::Local;
+    use crate::state::VaultFolder;
 
     type Edit = Box<dyn FnOnce()>;
 
@@ -1215,7 +1216,12 @@ mod tests {
             let vault = Vault::open(&dir.path().join("vault")).unwrap();
             let state = State::open(&dir.path().join("sync.db")).unwrap();
             let folder = vault.root.join("team");
-            state.set_folder(LOG, &folder).unwrap();
+            let at = VaultFolder {
+                vault: "v",
+                root: &vault.root,
+                path: Path::new("team"),
+            };
+            state.set_folder(LOG, at).unwrap();
             let here = Here {
                 save: "team/saved".into(),
                 computer: "Desk".into(),

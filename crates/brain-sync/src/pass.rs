@@ -1,13 +1,15 @@
 //! What the sync threads run: the team log, then each shared folder pulled, applied, read and
 //! pushed.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use anyhow::{Context, Result, ensure};
+use brain_index::vaults::mark_problem;
 use brain_note::{Vault, rel_key};
-use brain_platform::fs::is_folder;
+use brain_platform::fs::{DirId, dir_id, is_folder};
 use brain_seal::ActorKind;
 use brain_wire::{Head, Id, Request, Response};
 use sha2::{Digest, Sha256};
@@ -31,6 +33,10 @@ pub struct Work {
     pub moved: BTreeMap<Id, Head>,
 }
 
+/// What a failure is said of, beside a folder's path: the pass itself, or the team.
+const PASS: &str = "";
+const TEAM: &str = "the team";
+
 /// A pass that did not finish, so its work is still to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Unsent;
@@ -43,6 +49,10 @@ pub struct SyncPass<T> {
     /// `sync.db`, opened for each pass.
     pub db: PathBuf,
     pub vault: PathBuf,
+    /// The identity of the folder at `vault` when this was made, none where the system gives none.
+    pub folder_id: Option<DirId>,
+    /// The vault's id: a pass runs the folders `sync.db` holds of it and no other.
+    pub vault_id: String,
     /// The save folder, relative to the vault, which is never sent.
     pub save: PathBuf,
     /// What the index says of a text, by its path in the vault and the hash of its bytes: only one
@@ -52,17 +62,41 @@ pub struct SyncPass<T> {
     pub most: Most,
     /// Told what a pass could not do.
     pub say: fn(&str),
+    /// The failures said, by what each was said of, until that goes through, so that a save does
+    /// not say them again.
+    pub said: Mutex<BTreeSet<(String, String)>>,
 }
 
-/// Sends nothing once the threads are told to end.
+/// Sends nothing once the threads are told to end, once sync is off or left on this computer, or
+/// once another folder is at the vault's path.
 struct Until<'a, T> {
     transport: &'a T,
     stop: &'a AtomicBool,
+    db: &'a Path,
+    vault: &'a Path,
+    folder_id: Option<DirId>,
+    vault_id: &'a str,
+}
+
+impl<T> Until<'_, T> {
+    /// Whether the pass is to end, which is no failure to tell of: told to, sync is off or its
+    /// `sync.db` gone, by whichever process, or another folder is at the vault's path, one whose
+    /// `.brain` does not name this vault among them. What cannot be asked of `sync.db` ends it
+    /// too, and the next pass says why where it cannot open it.
+    fn ends(&self) -> bool {
+        let off = State::open_for_mark(self.db).and_then(|state| state.is_off());
+        // Nothing at the path is a vault that is away, not another folder. Where the system gives
+        // no identity, only `.brain` says which folder this is.
+        let another = dir_id(self.vault).is_ok_and(|now| now != self.folder_id)
+            || mark_problem(self.vault, self.vault_id).is_some();
+        self.stop.load(Ordering::SeqCst) || another || !matches!(off, Ok(false))
+    }
 }
 
 impl<T: Transport> Transport for Until<'_, T> {
     fn send(&self, req: Request) -> Result<Response, Offline> {
-        if self.stop.load(Ordering::SeqCst) {
+        // Asked of every request, so of a commit too.
+        if self.ends() {
             return Err(Offline);
         }
         self.transport.send(req)
@@ -76,46 +110,75 @@ impl<T: Transport> SyncPass<T> {
         let relay = Until {
             transport: &self.transport,
             stop,
+            db: &self.db,
+            vault: &self.vault,
+            folder_id: self.folder_id,
+            vault_id: &self.vault_id,
         };
         match self.pass(work, &relay) {
-            Ok(true) => Ok(()),
-            Ok(false) => Err(Unsent),
+            Ok(done) => {
+                self.went_through(PASS);
+                if done { Ok(()) } else { Err(Unsent) }
+            }
             Err(e) => {
                 if !stop.load(Ordering::SeqCst) {
-                    (self.say)(&format!("sync: {e:#}"));
+                    self.failed(PASS, format!("sync: {e:#}"));
                 }
                 Err(Unsent)
             }
         }
     }
 
+    fn said(&self) -> MutexGuard<'_, BTreeSet<(String, String)>> {
+        self.said.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Says a failure of `what` that was not said since that last went through.
+    fn failed(&self, what: &str, line: String) {
+        let key = (what.to_string(), line);
+        if !self.said().contains(&key) {
+            (self.say)(&key.1);
+            self.said().insert(key);
+        }
+    }
+
+    /// Forgets what was said of `what`, so that its next failure is news.
+    fn went_through(&self, what: &str) {
+        self.said().retain(|(of, _)| of != what);
+    }
+
     /// Whether everything asked for was done. One folder that fails holds back no other.
     fn pass(&self, work: &Work, relay: &Until<'_, T>) -> Result<bool> {
-        // Gone once the team is left: opening it would make it again.
-        if !self.db.try_exists()? {
+        // Gone once the team is left, and never made again here.
+        let Some(state) = State::open_existing(&self.db)? else {
             return Ok(true);
-        }
-        let state = State::open(&self.db)?;
+        };
         if state.is_off()? {
             return Ok(true);
         }
         let mut done = true;
-        if work.full || work.team || work.moved.contains_key(&self.keys.org) {
-            done = self.told(relay, None, self.team_log(&state, relay));
+        let asked = work.full || work.team || work.moved.contains_key(&self.keys.org);
+        if asked {
+            done = self.told(relay, TEAM, self.team_log(&state, relay));
             // With the team log unread there is nothing to bring the folders in step with.
             if done {
-                done = self.told(relay, None, self.owners(&state, relay));
+                done = self.told(relay, TEAM, self.owners(&state, relay));
             }
         }
-        let folders = state.folders()?;
+        let folders = state.folders_of(&self.vault_id)?;
         // A head of a log with no folder here: read once, so that the folder can be offered.
         for log in work.moved.keys() {
             let mapped = folders.iter().any(|(held, _)| held == log);
             if *log != self.keys.org && !mapped && state.control(*log)?.is_empty() {
-                done &= self.told(relay, None, self.learn(&state, relay, *log));
+                done &= self.told(relay, TEAM, self.learn(&state, relay, *log));
             }
         }
-        for (log, folder) in folders {
+        // Only here, so that a pushed log that fails beside a team log that does not stays said.
+        if asked && done {
+            self.went_through(TEAM);
+        }
+        for (log, path) in folders {
+            let folder = self.vault.join(path);
             if relay.stop.load(Ordering::SeqCst) {
                 return Ok(false);
             }
@@ -126,23 +189,28 @@ impl<T: Transport> SyncPass<T> {
                 if let Err(e) = &synced
                     && refused(e)
                 {
-                    done &= self.told(relay, None, self.team_log(&state, relay));
+                    done &= self.told(relay, TEAM, self.team_log(&state, relay));
                 }
                 let synced = synced.map(|sent| done &= sent);
-                done &= self.told(relay, Some(&folder), synced);
+                let what = folder.display().to_string();
+                let through = self.told(relay, &what, synced);
+                // A pass that read none of its files has not gone through it.
+                if through && reads {
+                    self.went_through(&what);
+                }
+                done &= through;
             }
         }
         Ok(done)
     }
 
     /// Says what failed, unless it failed because the threads are ending.
-    fn told(&self, relay: &Until<'_, T>, folder: Option<&Path>, done: Result<()>) -> bool {
+    fn told(&self, relay: &Until<'_, T>, what: &str, done: Result<()>) -> bool {
         let Err(e) = done else { return true };
-        if relay.stop.load(Ordering::SeqCst) {
+        if relay.ends() {
             return false;
         }
-        let what = folder.map_or_else(|| "the team".into(), |f| f.display().to_string());
-        (self.say)(&format!("sync: {what}: {e:#}"));
+        self.failed(what, format!("sync: {what}: {e:#}"));
         false
     }
 
@@ -197,6 +265,10 @@ impl<T: Transport> SyncPass<T> {
                 tries += 1;
                 continue;
             }
+            // Told to end while the files came down: what they brought is left for the next pass.
+            if relay.ends() {
+                return Ok(false);
+            }
             let here = Here {
                 save: self.save.clone(),
                 computer: self.computer(state)?,
@@ -217,6 +289,11 @@ impl<T: Transport> SyncPass<T> {
             if !reads {
                 all_done(state, log, false)?;
                 return Ok(true);
+            }
+            // Asked again: applying a pull takes a while, and what is read next must be of the
+            // vault this pass was made for.
+            if relay.ends() {
+                return Ok(false);
             }
             // Each question opens the index, so a stop is not made to wait for them all.
             let judge = |path: &Path, text: [u8; 32]| match relay.stop.load(Ordering::SeqCst) {

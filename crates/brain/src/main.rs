@@ -52,12 +52,13 @@ mod sync;
 #[cfg(feature = "team-sync")]
 #[allow(dead_code)] // `actor_of` and `record_agent_write`, which nothing calls yet
 mod sync_actor;
+mod sync_door;
 #[cfg(feature = "team-sync")]
-#[allow(dead_code)] // until Task 11 calls it
 mod sync_http;
 #[cfg(feature = "team-sync")]
-#[allow(dead_code)] // until Task 11 calls it
 mod sync_judge;
+#[cfg(feature = "team-sync")]
+mod sync_run;
 #[cfg(feature = "team-sync")]
 #[allow(dead_code)] // until Task 12 calls it
 mod sync_verify;

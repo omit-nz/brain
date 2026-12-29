@@ -19,7 +19,8 @@ use brain_wire::{
 use ed25519_dalek::SigningKey;
 
 use crate::sync_log::{
-    Computer, ORG, Relay, World, commit, get, now_ms, opened, put, raise_alone, send,
+    Computer, ORG, Relay, World, commit, folder_at, get, now_ms, opened, place_at, put,
+    raise_alone, send,
 };
 
 pub(crate) const BEA: [u8; 16] = [5; 16];
@@ -229,7 +230,7 @@ pub(crate) fn share(t: &Team3, people: &[&str]) -> (Id, tempfile::TempDir) {
     let people: Vec<String> = people.iter().map(|p| p.to_string()).collect();
     let log = team::share(
         &party(&t.world, &t.world.first),
-        dir.path(),
+        folder_at(dir.path()),
         "plans",
         &people,
     )
@@ -335,8 +336,8 @@ fn a_shared_folder_lists_the_owners_the_kit_and_every_computer_of_the_people_nam
     assert_eq!(right_of(w, log, &t.bea2), Some(Right::Write));
     assert_eq!(right_of(w, log, &t.cy), None);
     assert_eq!(
-        w.first.state.folder(log).unwrap().as_deref(),
-        Some(dir.path())
+        w.first.state.folder(log).unwrap(),
+        Some(place_at(dir.path()))
     );
     assert_eq!(access(w, log).epoch, 1);
 }
@@ -347,14 +348,19 @@ fn a_share_naming_no_one_known_or_made_by_a_member_sends_nothing() {
     let w = &t.world;
     let dir = tempfile::tempdir().unwrap();
     let before = posts(&w.relay);
-    let nobody = team::share(&party(w, &w.first), dir.path(), "plans", &["Zed".into()]);
+    let nobody = team::share(
+        &party(w, &w.first),
+        folder_at(dir.path()),
+        "plans",
+        &["Zed".into()],
+    );
     assert!(nobody.is_err());
     assert_eq!(posts(&w.relay), before);
 
     let bea = &t.bea;
     bea.pull_log(&w.relay, ORG).unwrap();
     let before = posts(&w.relay);
-    let by_member = team::share(&party(w, bea), dir.path(), "plans", &[]);
+    let by_member = team::share(&party(w, bea), folder_at(dir.path()), "plans", &[]);
     assert!(by_member.is_err());
     assert_eq!(posts(&w.relay), before);
 }
@@ -367,7 +373,12 @@ fn a_folder_already_shared_is_neither_shared_nor_taken_again() {
     let (first, dir) = share(&t, &["Bea"]);
     let before = posts(&w.relay);
     let inside = dir.path().join("sub");
-    let again = team::share(&party(w, &w.first), &inside, "more", &["Bea".into()]);
+    let again = team::share(
+        &party(w, &w.first),
+        folder_at(&inside),
+        "more",
+        &["Bea".into()],
+    );
     assert_eq!(again, Err(SyncError::Refused(409)));
     assert_eq!(posts(&w.relay), before, "nothing was made on the relay");
 
@@ -376,8 +387,8 @@ fn a_folder_already_shared_is_neither_shared_nor_taken_again() {
     reads(w, &t.bea, first).unwrap();
     reads(w, &t.bea, second).unwrap();
     let here = tempfile::tempdir().unwrap();
-    team::accept(state, keys, first, here.path()).unwrap();
-    let taken = team::accept(state, keys, second, here.path());
+    team::accept(state, keys, first, folder_at(here.path())).unwrap();
+    let taken = team::accept(state, keys, second, folder_at(here.path()));
     assert_eq!(taken, Err(SyncError::Refused(409)));
     assert_eq!(state.consent(second).unwrap(), None);
 }
@@ -393,19 +404,27 @@ fn a_granted_folder_is_offered_until_it_is_accepted_and_to_no_one_else() {
     assert_eq!(offered, vec![(log, "plans".to_string())]);
 
     let here = tempfile::tempdir().unwrap();
-    team::accept(&t.bea.state, &t.bea.keys, log, here.path()).unwrap();
+    team::accept(&t.bea.state, &t.bea.keys, log, folder_at(here.path())).unwrap();
     assert_eq!(
-        t.bea.state.folder(log).unwrap().as_deref(),
-        Some(here.path())
+        t.bea.state.folder(log).unwrap(),
+        Some(place_at(here.path()))
     );
     assert!(t.bea.state.consent(log).unwrap().is_some());
     assert!(team::offered(&party(w, &t.bea)).unwrap().is_empty());
     // Taken again to the same place it is where it was; to another it is refused.
-    team::accept(&t.bea.state, &t.bea.keys, log, here.path()).unwrap();
+    team::accept(&t.bea.state, &t.bea.keys, log, folder_at(here.path())).unwrap();
     let elsewhere = tempfile::tempdir().unwrap();
-    assert!(team::accept(&t.bea.state, &t.bea.keys, log, elsewhere.path()).is_err());
+    assert!(team::accept(&t.bea.state, &t.bea.keys, log, folder_at(elsewhere.path())).is_err());
     // A log never read here is not taken.
-    assert!(team::accept(&t.bea.state, &t.bea.keys, Id([3; 16]), elsewhere.path()).is_err());
+    assert!(
+        team::accept(
+            &t.bea.state,
+            &t.bea.keys,
+            Id([3; 16]),
+            folder_at(elsewhere.path())
+        )
+        .is_err()
+    );
 
     // Cy was not named: the log does not open to Cy, and nothing is offered.
     assert!(reads(w, &t.cy, log).is_err());
@@ -701,10 +720,10 @@ fn a_commit_whose_reply_is_lost_still_makes_the_team_and_the_folder_once() {
     };
     let mut p = party(w, &w.first);
     p.transport = &lossy;
-    let log = team::share(&p, dir.path(), "plans", &["Bea".into()]).unwrap();
+    let log = team::share(&p, folder_at(dir.path()), "plans", &["Bea".into()]).unwrap();
     assert_eq!(
-        w.first.state.folder(log).unwrap().as_deref(),
-        Some(dir.path())
+        w.first.state.folder(log).unwrap(),
+        Some(place_at(dir.path()))
     );
     assert_eq!(right_of(w, log, &t.bea), Some(Right::Write));
 }
@@ -743,7 +762,12 @@ fn a_share_refuses_a_person_no_computer_reaches() {
     };
     by_hand(w, TeamOp::Change(unconfirmed), &[waiting.device()]);
     let before = posts(&w.relay);
-    let shared = team::share(&party(w, &w.first), dir.path(), "plans", &["Dee".into()]);
+    let shared = team::share(
+        &party(w, &w.first),
+        folder_at(dir.path()),
+        "plans",
+        &["Dee".into()],
+    );
     assert_eq!(shared, Err(SyncError::Refused(412)));
     assert_eq!(posts(&w.relay), before);
 }
@@ -770,7 +794,7 @@ fn a_folder_only_a_former_owners_computer_vouches_for_is_not_offered() {
     w.second.sync(&w.relay).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let by = party(w, &w.second);
-    let log = team::share(&by, dir.path(), "plans", &["Bea".into()]).unwrap();
+    let log = team::share(&by, folder_at(dir.path()), "plans", &["Bea".into()]).unwrap();
     let device = w.second.id;
     by_hand(w, TeamOp::Change(Proposable::RemoveDevice { device }), &[]);
 
@@ -778,7 +802,7 @@ fn a_folder_only_a_former_owners_computer_vouches_for_is_not_offered() {
     let (state, keys) = (&t.bea.state, &t.bea.keys);
     let here = tempfile::tempdir().unwrap();
     assert_eq!(team::offered(&party(w, &t.bea)).unwrap(), []);
-    let taken = team::accept(state, keys, log, here.path());
+    let taken = team::accept(state, keys, log, folder_at(here.path()));
     assert_eq!(taken, Err(SyncError::Refused(404)));
     assert_eq!(state.folder(log).unwrap(), None);
 
@@ -789,11 +813,11 @@ fn a_folder_only_a_former_owners_computer_vouches_for_is_not_offered() {
     assert_eq!(team::offered(&party(w, &t.bea)).unwrap(), []);
     // An owner who takes it gives theirs.
     let owners = tempfile::tempdir().unwrap();
-    team::accept(&w.first.state, &w.first.keys, log, owners.path()).unwrap();
+    team::accept(&w.first.state, &w.first.keys, log, folder_at(owners.path())).unwrap();
     team::owner_pass(&party(w, &w.first)).unwrap();
     reads(w, &t.bea, log).unwrap();
     assert_eq!(team::offered(&party(w, &t.bea)).unwrap().len(), 1);
-    team::accept(state, keys, log, here.path()).unwrap();
+    team::accept(state, keys, log, folder_at(here.path())).unwrap();
 }
 
 #[test]
