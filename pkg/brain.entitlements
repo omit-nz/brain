@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- The bundle's brain alone reads its keychain group; the provisioning profile allows it.
+<!-- The keychain group: its items can be read by programs our team signs that carry a provisioning
+     profile and claim this group, and by no other. No other program of ours may claim it.
      apple-events lets it ask to automate a browser, which the hardened runtime otherwise
      refuses unasked. scripts/sign-macos.sh fills in the team. -->
 <plist version="1.0">
