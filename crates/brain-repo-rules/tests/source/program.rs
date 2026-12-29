@@ -251,4 +251,8 @@ fn every_reader_of_the_binary_path_uses_program() {
         caught(UPDATE_RS, "exe_name(); current_exe()"),
         Vec::<String>::new()
     );
+    assert_eq!(
+        caught(BRIDGE_RS, "std::env::current_exe()"),
+        Vec::<String>::new()
+    );
 }

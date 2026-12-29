@@ -62,12 +62,17 @@ fn unxml(s: &str) -> String {
         .replace("&amp;", "&")
 }
 
-/// The key that makes macOS charge the login item to Brain.app, for a program inside it.
+/// The key that makes macOS charge the login item to Brain.app.
+fn tie() -> String {
+    format!("<key>AssociatedBundleIdentifiers</key>\n  <string>{LABEL}</string>")
+}
+
+/// `tie`, for a program inside Brain.app.
 fn association(program: &Path) -> Option<String> {
     program
         .parent()
         .is_some_and(|d| d.ends_with("Brain.app/Contents/MacOS"))
-        .then(|| format!("<key>AssociatedBundleIdentifiers</key>\n  <string>{LABEL}</string>"))
+        .then(tie)
 }
 
 /// The agent's property list: runs `exe daemon` at login and again after a crash, never after a
@@ -154,35 +159,30 @@ fn agent() -> PathBuf {
     Path::new("Library/LaunchAgents").join(format!("{LABEL}.plist"))
 }
 
-/// Points `~/.local/bin/brain` and the login item of `home` at `to`, where each runs `from`, a
-/// resolved path; anything that runs something else is left. launchd reads the item again at the
-/// next login or `brain start`. `usable` is asked only when something runs `from`, and nothing
-/// moves unless it says yes: `Ok(false)`. A step that fails does not keep the other back.
-pub fn repoint(
-    home: &Path,
-    from: &Path,
-    to: &Path,
-    usable: impl FnOnce() -> bool,
-) -> io::Result<bool> {
-    let runs_from = |path: &Path| path.canonicalize().is_ok_and(|p| p == from);
+/// Points `~/.local/bin/brain` and the login item of `home` at `to`, where each runs `from`;
+/// anything that runs something else is left. launchd reads the item again at the next login or
+/// `brain start`. A step that fails does not keep the other back.
+pub fn repoint(home: &Path, from: &Path, to: &Path) -> io::Result<()> {
+    // `from` may be gone, as a release with no bundle leaves it, so it is matched as written too.
+    let runs_from = |path: &Path| {
+        path == from
+            || path
+                .canonicalize()
+                .is_ok_and(|p| from.canonicalize().is_ok_and(|from| p == from))
+    };
     let link = home.join(".local/bin/brain");
-    let linked = is_link(&link) && runs_from(&link);
+    let linked =
+        is_link(&link) && (runs_from(&link) || std::fs::read_link(&link).is_ok_and(|t| t == from));
+    let link_moved = if linked { relink(&link, to) } else { Ok(()) };
     let rel = agent();
     let item = match std::fs::read_to_string(home.join(&rel)) {
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
-        read => read.map(|found| moved_item(&found, to, runs_from)),
+        Err(e) if e.kind() == ErrorKind::NotFound => None,
+        read => moved_item(&read?, to, runs_from),
     };
-    if !linked && matches!(item, Ok(None)) {
-        return Ok(true);
-    }
-    if !usable() {
-        return Ok(false);
-    }
-    let link_moved = if linked { relink(&link, to) } else { Ok(()) };
-    if let Some(item) = item? {
+    if let Some(item) = item {
         write_atomic(home, &rel, item.as_bytes(), Privacy::Normal)?;
     }
-    link_moved.map(|()| true)
+    link_moved
 }
 
 /// The login item `found` pointed at `to`, when its program is one `runs_from` knows.
@@ -198,10 +198,12 @@ fn moved_item(found: &str, to: &Path, runs_from: impl Fn(&Path) -> bool) -> Opti
         &format!("<string>{}</string>", xml(&to.to_string_lossy())),
         1,
     );
+    // Brain's own tie to Brain.app follows the program, into a bundle or out of one.
+    let arguments = "<key>ProgramArguments</key>";
+    moved = moved.replacen(&format!("{}\n  {arguments}", tie()), arguments, 1);
     if !moved.contains("<key>AssociatedBundleIdentifiers</key>")
         && let Some(key) = association(to)
     {
-        let arguments = "<key>ProgramArguments</key>";
         moved = moved.replacen(arguments, &format!("{key}\n  {arguments}"), 1);
     }
     Some(moved)

@@ -112,8 +112,7 @@ fn start_names_the_bundle_binary_in_the_login_item() {
         s.h.home
             .path()
             .join("data/bin/brain-current/Brain.app/Contents/MacOS");
-    fs::create_dir_all(&macos).unwrap();
-    fs::write(macos.join("brain"), "bundle").unwrap();
+    super::connect::script(&macos.join("brain"), "exit 0");
     let out = s.brain(&["start"]);
     assert!(out.status.success(), "{}", said(&out));
     let agent = s
@@ -169,18 +168,18 @@ fn the_launch_agent_runs_program() {
     s.h.init();
     let current = s.h.home.path().join("data/bin/brain-current");
     let inside = current.join("Brain.app/Contents/MacOS");
-    fs::create_dir_all(&inside).unwrap();
-    fs::write(inside.join("brain"), "binary new").unwrap();
+    super::connect::script(&inside.join("brain"), "exit 0");
     assert!(s.brain(&["start"]).status.success());
     let agent = s
         .user
         .path()
         .join("Library/LaunchAgents/nz.omit.brain.plist");
     let plist = fs::read_to_string(agent).unwrap();
-    assert!(
-        plist.contains("Brain.app/Contents/MacOS/brain</string>"),
-        "{plist}"
+    let arguments = format!(
+        "<key>ProgramArguments</key>\n  <array>\n    <string>{}</string>\n    <string>daemon</string>\n  </array>",
+        inside.join("brain").display()
     );
+    assert!(plist.contains(&arguments), "{plist}");
     assert!(
         plist.contains("<key>AssociatedBundleIdentifiers</key>\n  <string>nz.omit.brain</string>"),
         "{plist}"
@@ -1226,4 +1225,53 @@ fn take_over_does_nothing_outside_macos() {
     assert!(out.status.success());
     assert!(out.stdout.is_empty() && out.stderr.is_empty(), "{out:?}");
     assert!(s.stub.calls().is_empty());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn the_login_item_names_the_root_binary_over_a_bundle_that_does_not_run() {
+    let s = Setup::new(true);
+    s.h.init();
+    let current = s.h.home.path().join("data/bin/brain-current");
+    super::connect::script(&current.join("Brain.app/Contents/MacOS/brain"), "exit 1");
+    let out = s.brain(&["start"]);
+    assert!(out.status.success(), "{}", said(&out));
+    let agent = s
+        .user
+        .path()
+        .join("Library/LaunchAgents/nz.omit.brain.plist");
+    let plist = fs::read_to_string(agent).unwrap();
+    let root = format!("<string>{}</string>", current.join("brain").display());
+    assert!(plist.contains(&root), "{plist}");
+}
+
+/// A release whose bundle does not run is run from its root binary, and a link an earlier release
+/// left in the bundle goes there too.
+#[cfg(unix)]
+#[test]
+fn an_update_runs_the_root_binary_of_a_release_whose_bundle_does_not_run() {
+    let s = Setup::new(true);
+    scratch_agent(&s);
+    fs::create_dir_all(s.h.home.path().join("data/claude-plugin")).unwrap();
+    let current = s.h.home.path().join("data/bin/brain-current");
+    let link = s.user.path().join(".local/bin/brain");
+    fs::create_dir_all(link.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(current.join("Brain.app/Contents/MacOS/brain"), &link).unwrap();
+    let releases = tempfile::tempdir().unwrap();
+    let calls = s.stub.dir.path().join("calls");
+    let root = format!("#!/bin/sh\necho \"root $*\" >> '{}'\n", calls.display());
+    let k = key(7);
+    bundle_archive(
+        releases.path(),
+        "9.9.9",
+        std::slice::from_ref(&k),
+        root.as_bytes(),
+        b"#!/bin/sh\nexit 1\n",
+    );
+    let hex: String = public(&k).iter().map(|b| format!("{b:02x}")).collect();
+    let out = update_from(&s, releases.path(), &hex);
+    assert!(out.status.success(), "{}", said(&out));
+    let ran = s.stub.calls();
+    assert!(ran.iter().any(|c| c == "root plugin-refresh"), "{ran:?}");
+    assert_eq!(fs::read_link(&link).unwrap(), current.join("brain"));
 }

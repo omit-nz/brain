@@ -240,8 +240,7 @@ fn a_login_item_moved_outside_a_bundle_is_not_tied_to_one() {
     let b = Bridged::new();
     b.installed_bare(&b.root());
     let to = b.home().join("elsewhere/brain");
-    let moved = brain_platform::service::repoint(&b.home(), &b.root(), &to, || true).unwrap();
-    assert!(moved);
+    brain_platform::service::repoint(&b.home(), &b.root(), &to).unwrap();
     let item = fs::read_to_string(b.agent()).unwrap();
     assert!(item.contains(&to.display().to_string()), "{item}");
     assert!(!item.contains("AssociatedBundleIdentifiers"), "{item}");
@@ -253,8 +252,13 @@ fn a_link_that_cannot_move_does_not_keep_the_login_item_back() {
     b.installed_bare(&b.root());
     let folder = b.link().parent().unwrap().to_path_buf();
     fs::set_permissions(&folder, fs::Permissions::from_mode(0o555)).unwrap();
-    b.run(&b.root(), &["--version"], "");
+    let out = crate::confined(&b.root(), &b.home())
+        .arg("--version")
+        .output()
+        .unwrap();
     fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("could not point the link"), "{said}");
     let agent = fs::read_to_string(b.agent()).unwrap();
     assert!(agent.contains(&b.inside().display().to_string()), "{agent}");
 }
@@ -388,4 +392,117 @@ fn assemble(release: &Path) -> std::process::Output {
         .arg("9.9.9")
         .output()
         .unwrap()
+}
+
+/// A door registered with the root path keeps working where the bundle cannot run, also with no
+/// link and no login item to move.
+#[test]
+fn a_door_runs_on_beside_a_bundle_that_does_not_run() {
+    let b = Bridged::new().with_bundle();
+    fs::write(b.inside(), "#!/bin/sh\nexit 1\n").unwrap();
+    let said = b.run(&b.root(), &["--version"], "");
+    assert!(said.starts_with("brain "), "{said}");
+}
+
+/// The link and the login item follow the brain that is run: back to the root one, with no tie to
+/// a bundle left in the item.
+#[test]
+fn a_link_and_login_item_into_a_bundle_that_does_not_run_come_back_to_the_root() {
+    for gone in [false, true] {
+        let b = Bridged::new().with_bundle();
+        b.installed_bare(&b.inside());
+        fs::write(
+            b.agent(),
+            brain_platform::service::plist(&b.inside(), Path::new("/log"), None),
+        )
+        .unwrap();
+        if gone {
+            fs::remove_file(b.inside()).unwrap();
+        } else {
+            fs::write(b.inside(), "#!/bin/sh\nexit 1\n").unwrap();
+        }
+        b.run(&b.root(), &["--version"], "");
+        assert_eq!(fs::read_link(b.link()).unwrap(), b.root(), "{gone}");
+        let item = fs::read_to_string(b.agent()).unwrap();
+        let root = format!("<string>{}</string>", b.root().display());
+        assert!(item.contains(&root), "{gone}: {item}");
+        assert!(!item.contains("AssociatedBundleIdentifiers"), "{item}");
+    }
+}
+
+/// An updater from before the bundle installs a `Brain.app` it never checked, so nothing of one
+/// that is not signed as an update must be is run.
+// Only macOS checks signatures.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_bundle_that_is_not_signed_as_an_update_is_never_run() {
+    let b = Bridged::new().with_bundle();
+    let ran = b.home().join("ran");
+    fs::write(
+        b.inside(),
+        format!("#!/bin/sh\ntouch '{}'\n", ran.display()),
+    )
+    .unwrap();
+    b.installed_bare(&b.root());
+    let out = crate::confined(&b.root(), &b.home())
+        .env("BRAIN_TEST_BUNDLE_SIGNED", "1")
+        .arg("--version")
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{said}");
+    assert!(String::from_utf8_lossy(&out.stdout).starts_with("brain "));
+    assert!(said.contains("is not used"), "{said}");
+    assert!(!ran.exists(), "the unsigned bundle was run");
+    assert_eq!(fs::read_link(b.link()).unwrap(), b.root());
+}
+
+/// Only the release folder's `brain` has a bundle's brain to become.
+#[test]
+fn only_the_root_brain_is_bridged() {
+    let b = Bridged::new().with_bundle();
+    let other = b.current().join("other");
+    fs::copy(crate::built(), &other).unwrap();
+    let said = b.run(&other, &["--version"], "");
+    assert!(said.starts_with("brain "), "{said}");
+}
+
+/// A home reached through a link is written into the link and the login item as it is spelled.
+#[test]
+fn a_link_written_through_a_linked_folder_moves_too() {
+    let b = Bridged::new().with_bundle();
+    let alias = b.home().join("alias");
+    symlink(b.current(), &alias).unwrap();
+    b.installed_bare(&alias.join("brain"));
+    b.run(&b.root(), &["--version"], "");
+    assert_eq!(fs::read_link(b.link()).unwrap(), b.inside());
+    let item = fs::read_to_string(b.agent()).unwrap();
+    assert!(item.contains(&b.inside().display().to_string()), "{item}");
+}
+
+/// What sits at `~/.local/bin/brain` and is no link is the person's, even where it resolves to
+/// the root brain.
+#[test]
+fn a_binary_that_is_no_link_is_not_replaced() {
+    let b = Bridged::new().with_bundle();
+    let bin = b.link().parent().unwrap().to_path_buf();
+    fs::create_dir_all(bin.parent().unwrap()).unwrap();
+    symlink(b.current(), &bin).unwrap();
+    b.run(&b.root(), &["--version"], "");
+    assert!(!fs::symlink_metadata(b.root()).unwrap().is_symlink());
+}
+
+/// A machine that never started brain at login has no login item, and nothing is said of one.
+#[test]
+fn a_link_with_no_login_item_moves_quietly() {
+    let b = Bridged::new().with_bundle();
+    b.installed_bare(&b.root());
+    fs::remove_file(b.agent()).unwrap();
+    let out = crate::confined(&b.root(), &b.home())
+        .stdin(Stdio::null())
+        .arg("--version")
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stderr), "");
+    assert_eq!(fs::read_link(b.link()).unwrap(), b.inside());
 }

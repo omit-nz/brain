@@ -1402,6 +1402,34 @@ pub(crate) fn assert_runs_9_9_9(h: &Home, mut d: Reaped, releases: &std::path::P
     );
 }
 
+/// The release's bundle does not run, so the daemon becomes its root binary, and the link an
+/// earlier release left in the bundle goes there too.
+#[cfg(unix)]
+#[test]
+fn the_daemon_runs_the_root_binary_of_a_release_whose_bundle_does_not_run() {
+    let (h, exe) = installed_home();
+    let link = h.user.path().join(".local/bin/brain");
+    std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+    let current = exe.parent().unwrap();
+    std::os::unix::fs::symlink(current.join("Brain.app/Contents/MacOS/brain"), &link).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let k = super::update::key(7);
+    super::update::bundle_archive(
+        dir.path(),
+        "9.9.9",
+        std::slice::from_ref(&k),
+        b"#!/bin/sh\necho \"brain 9.9.9 $*\" > \"$BRAIN_HOME/started\"\n",
+        b"#!/bin/sh\nexit 1\n",
+    );
+    let hex: String = super::update::public(&k)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let d = updating_daemon(&h, &exe, dir.path(), &hex);
+    assert_runs_9_9_9(&h, d, dir.path());
+    assert_eq!(std::fs::read_link(&link).unwrap(), exe);
+}
+
 #[test]
 fn the_daemon_refuses_an_unsigned_release_and_keeps_running() {
     let (h, exe) = installed_home();

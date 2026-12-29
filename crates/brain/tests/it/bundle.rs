@@ -5,6 +5,22 @@ use std::path::{Path, PathBuf};
 
 use brain::update;
 
+/// A script at `path` that does `body`.
+#[cfg(unix)]
+fn script(path: &Path, body: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// The bundle's brain of an install under `bin`.
+#[cfg(unix)]
+fn inside(bin: &Path) -> PathBuf {
+    update::install_dir(bin)
+        .join("Brain.app/Contents/MacOS")
+        .join(update::exe_name())
+}
+
 /// An install folder under `bin`, with an app bundle in it when `bundled`.
 fn install(bin: &Path, bundled: bool) {
     let current = update::install_dir(bin);
@@ -14,16 +30,46 @@ fn install(bin: &Path, bundled: bool) {
     }
 }
 
+// A script stands in for the bundle's brain.
+#[cfg(unix)]
 #[test]
 fn program_is_the_bundle_binary_when_there_is_a_bundle() {
     let bin = tempfile::tempdir().unwrap();
     install(bin.path(), true);
-    assert_eq!(
-        update::program(bin.path()),
-        update::install_dir(bin.path())
-            .join("Brain.app/Contents/MacOS")
-            .join(update::exe_name())
-    );
+    script(&inside(bin.path()), "exit 0");
+    assert_eq!(update::program(bin.path()), inside(bin.path()));
+}
+
+/// A door starts often and within a hook's budget, so a bundle is asked once, and a new file at
+/// its path is asked again. One that was refused is asked at every start.
+#[cfg(unix)]
+#[test]
+fn a_bundle_is_asked_once_and_a_new_one_again() {
+    let bin = tempfile::tempdir().unwrap();
+    install(bin.path(), true);
+    let log = bin.path().join("asked");
+    let asked = || fs::read_to_string(&log).map_or(0, |text| text.lines().count());
+    let body = |code: u8| format!("echo \"$*\" >> '{}'\nexit {code}", log.display());
+    let inside = inside(bin.path());
+    let root = update::install_dir(bin.path()).join(update::exe_name());
+
+    script(&inside, &body(0));
+    assert_eq!(update::program(bin.path()), inside);
+    assert_eq!(update::program(bin.path()), inside);
+    assert_eq!(asked(), 1);
+
+    // Written over in place, and longer, so the file's stamp changes on a coarse clock too.
+    script(&inside, &body(10));
+    assert_eq!(update::program(bin.path()), root);
+    assert_eq!(asked(), 2);
+
+    // As a swap leaves it: another file under the same path.
+    let next = bin.path().join("next");
+    script(&next, &body(1));
+    fs::rename(&next, &inside).unwrap();
+    assert_eq!(update::program(bin.path()), root);
+    assert_eq!(update::program(bin.path()), root);
+    assert_eq!(asked(), 4);
 }
 
 #[test]
@@ -36,7 +82,8 @@ fn program_is_the_root_binary_without_one() {
     );
 }
 
-/// The brain that is missing is what is wrong, so `update` names it, not a folder around it.
+/// The brain that is missing is what is wrong, so `update` names it, not a folder around it. A
+/// bundle with no brain is not used, so the one missing is the root one.
 #[test]
 fn update_names_the_brain_that_is_missing() {
     for bundled in [false, true] {
@@ -44,12 +91,7 @@ fn update_names_the_brain_that_is_missing() {
         let bin = user.path().join("brain-home").join("data").join("bin");
         install(&bin, bundled);
         let current = update::install_dir(&bin);
-        let folder = if bundled {
-            current.join("Brain.app").join("Contents/MacOS")
-        } else {
-            current
-        };
-        let missing = folder.join(update::exe_name());
+        let missing = current.join(update::exe_name());
         let out = crate::confined(&crate::built(), user.path())
             // A build with no release key asks GitHub nothing.
             .env("BRAIN_TEST_RELEASE_KEY", "0".repeat(64))
@@ -59,6 +101,7 @@ fn update_names_the_brain_that_is_missing() {
         assert_eq!(out.status.code(), Some(1));
         let said = String::from_utf8_lossy(&out.stderr);
         assert!(said.contains(&missing.display().to_string()), "{said}");
+        assert_eq!(said.contains("Brain.app is not used"), bundled, "{said}");
     }
 }
 
@@ -72,6 +115,13 @@ fn program_refuses_a_bundle_that_is_a_link() {
     install(bin.path(), false);
     let elsewhere = tempfile::tempdir().unwrap();
     fs::create_dir_all(elsewhere.path().join("Contents/MacOS")).unwrap();
+    script(
+        &elsewhere
+            .path()
+            .join("Contents/MacOS")
+            .join(update::exe_name()),
+        "exit 0",
+    );
     std::os::unix::fs::symlink(
         elsewhere.path(),
         update::install_dir(bin.path()).join("Brain.app"),
@@ -83,8 +133,7 @@ fn program_refuses_a_bundle_that_is_a_link() {
     );
 }
 
-/// `take-over` and the login item take `update::program`, which picks any `Brain.app` that is a
-/// folder, so the package leaves none whose brain does not run.
+/// The package leaves no `Brain.app` whose brain does not run.
 // Unix only: the package is macOS's, and its script needs `sh`.
 #[cfg(unix)]
 #[test]
@@ -99,7 +148,7 @@ fn after_the_package_a_bundle_whose_brain_does_not_run_is_not_the_program() {
     let current = update::install_dir(&bin);
     let brains = [
         (current.join("brain"), "exit 0"),
-        (update::program(&bin), "exit 137"),
+        (inside(&bin), "exit 137"),
     ];
     for (path, body) in &brains {
         fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
@@ -163,7 +212,7 @@ fn the_runtime_is_found_in_frameworks_inside_a_bundle() {
     let root = tempfile::tempdir().unwrap();
     let bin = root.path().join("bin");
     install(&bin, true);
-    let program = update::program(&bin);
+    let program = inside(&bin);
     fs::copy(crate::built(), &program).unwrap();
     let runtime = runtime_in(&update::install_dir(&bin).join("Brain.app/Contents/Frameworks"));
     let link = root.path().join("brain");

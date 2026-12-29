@@ -414,3 +414,31 @@ fn a_helper_app_a_later_release_adds_is_taken() {
         assert_eq!(update_to(next.path()), "", "{folder}");
     }
 }
+
+/// A made-up release, installed as `brain-current`, whose bundle brain is the one under test, so
+/// that it runs.
+fn installed_release(identifier: &str) -> (tempfile::TempDir, PathBuf) {
+    let built = release(identifier, |contents| {
+        let brain = contents.join("MacOS/brain");
+        fs::remove_file(&brain).unwrap();
+        fs::copy(crate::built(), &brain).unwrap();
+    });
+    let bin = tempfile::tempdir().unwrap();
+    let current = update::install_dir(bin.path());
+    fs::rename(built.path(), &current).unwrap();
+    (bin, current)
+}
+
+/// The gate before a bundle is first run asks what an update asks, of the whole release folder,
+/// and a pass kept for one question does not answer another.
+#[test]
+fn a_bundle_is_approved_only_when_it_meets_what_an_update_asks() {
+    let (_bin, signed) = installed_release("nz.test.brain");
+    let inside = signed.join("Brain.app/Contents/MacOS/brain");
+    assert_eq!(update::approved(&signed, Some(&asked())).unwrap(), inside);
+
+    let (_bin, other) = installed_release("nz.test.other");
+    update::approved(&other, None).unwrap();
+    let said = update::approved(&other, Some(&asked())).unwrap_err();
+    assert!(said.contains("Developer ID"), "{said}");
+}

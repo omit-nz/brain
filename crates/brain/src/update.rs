@@ -23,7 +23,7 @@ use self_update::{Release, ReleaseAsset, ReleaseSource};
 mod bridge;
 mod bundle;
 
-pub use bridge::enter_bundle;
+pub use bridge::{approved, enter_bundle, settle};
 
 /// The macOS app bundle a release folder may hold.
 const BUNDLE: &str = "Brain.app";
@@ -66,19 +66,17 @@ pub fn install_dir(bin: &Path) -> PathBuf {
     bin.join("brain-current")
 }
 
-/// The installed brain: the app bundle's binary when the install holds one, else the one at its
-/// root. Every path brain writes or runs for itself comes from here.
+/// The installed brain: the app bundle's binary when the install holds one that may be run
+/// (`approved`), else the one at its root. Every path brain writes or runs for itself comes from
+/// here.
 pub fn program(bin: &Path) -> PathBuf {
-    installed_binary(bin, exe_name())
+    bridge::chosen(&install_dir(bin))
 }
 
-/// A binary of the install, inside its app bundle when it holds one, else at its root.
-fn installed_binary(bin: &Path, name: String) -> PathBuf {
-    let install = install_dir(bin);
-    match installed_bundle(&install) {
-        Some(bundle) => bundle.join("Contents/MacOS").join(name),
-        None => install.join(name),
-    }
+/// The two brains a release folder may hold: the one at its root, and its app bundle's.
+fn brains(release: &Path) -> (PathBuf, PathBuf) {
+    let inside = release.join(BUNDLE).join("Contents/MacOS");
+    (release.join(exe_name()), inside.join(exe_name()))
 }
 
 /// The app bundle of `install`, when it holds one. A `Brain.app` that is a link is not the

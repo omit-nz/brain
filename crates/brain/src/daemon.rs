@@ -716,7 +716,7 @@ pub fn run(dirs: &Dirs, clock: Arc<dyn Clock>, from_dir: Option<&Path>) -> anyho
         }
     };
     eprintln!("installed brain {v}; starting it");
-    let exe = update::program(&dirs.bin);
+    let exe = update::settle(&dirs.bin);
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     let started = hand_over(host, control, daemon, || process::replace(&exe, &args));
     Err(anyhow::Error::new(started).context(format!("starting {}", exe.display())))

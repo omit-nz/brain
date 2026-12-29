@@ -2554,7 +2554,7 @@ fn update(dirs: &Dirs, check: bool, source: impl update::Source + Clone) -> anyh
         println!("brain {version} is the newest release.");
     } else {
         println!("brain {installed} installed over {version}.");
-        let new = update::program(&dirs.bin);
+        let new = update::settle(&dirs.bin);
         if plugin::any_written(dirs)
             && let Err(e) = run_new(&new, "plugin-refresh")
         {

@@ -333,6 +333,30 @@ fn a_copy_outside_the_install_hands_over_to_the_installed_brain() {
 }
 
 #[test]
+fn a_hand_over_passes_over_a_bundle_that_does_not_run() {
+    let h = Home::new();
+    let root = install(&h);
+    let current = root.parent().unwrap();
+    script(&current.join("Brain.app/Contents/MacOS/brain"), "exit 1");
+    let out = h
+        .brain()
+        .args(["mcp", "--door", "claude-desktop", "--hand-over"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        fs::read_to_string(h.home.path().join("argv"))
+            .unwrap()
+            .trim(),
+        "mcp --door claude-desktop"
+    );
+}
+
+#[test]
 fn hand_over_without_an_install_says_how_to_install() {
     let h = Home::new();
     let out = h
