@@ -1,6 +1,6 @@
 use crate::{LID, ME, PHONE, at, edit, numbered, revoke, said};
 use brain_chats::Store;
-use brain_whatsapp_wire::proto::{Body, ConnState, Envelope, Event, MediaKind, Member};
+use brain_whatsapp_wire::proto::{Body, ChatRef, ConnState, Envelope, Event, MediaKind, Member};
 
 struct Fx {
     dir: tempfile::TempDir,
@@ -672,4 +672,141 @@ fn a_delete_that_arrives_through_a_merge_takes_the_held_edit() {
         phone: PHONE.into(),
     }]);
     assert!(!f.on_disk("quokkadraft"));
+}
+
+const TEAM: &str = "120363000000000009@g.us";
+
+fn in_team(id: &str, member: &str, words: &str) -> Event {
+    let mut event = said(TEAM, id, words);
+    if let Event::Message { sender, .. } = &mut event {
+        *sender = at(member);
+    }
+    event
+}
+
+fn admin_delete(id: &str, admin: &str, whose: &str) -> Event {
+    let mut event = revoke(TEAM, id, admin);
+    if let Event::Revoke { author, .. } = &mut event {
+        *author = Some(whose.into());
+    }
+    event
+}
+
+#[test]
+fn an_admins_delete_removes_the_members_words() {
+    let mut f = Fx::new();
+    f.apply(vec![in_team("a", PHONE, "quokkasecret")]);
+    f.apply(vec![admin_delete("a", ME, PHONE)]);
+    assert!(f.words().is_empty());
+    assert!(!f.on_disk("quokkasecret"));
+}
+
+#[test]
+fn an_admins_delete_that_comes_first_removes_the_words_on_arrival() {
+    let mut f = Fx::new();
+    f.apply(vec![admin_delete("a", ME, PHONE)]);
+    f.apply(vec![in_team("a", PHONE, "quokkasecret")]);
+    assert!(f.words().is_empty());
+    assert!(!f.on_disk("quokkasecret"));
+}
+
+#[test]
+fn an_admins_delete_counts_however_the_group_is_named() {
+    let upper = at(&TEAM.to_uppercase());
+    let only_alt = ChatRef {
+        jid: String::new(),
+        alt: Some(TEAM.into()),
+    };
+    for named in [upper, only_alt] {
+        let mut f = Fx::new();
+        let mut delete = admin_delete("a", ME, PHONE);
+        if let Event::Revoke { chat, .. } = &mut delete {
+            *chat = named.clone();
+        }
+        f.apply(vec![in_team("a", PHONE, "quokkasecret"), delete]);
+        assert!(f.words().is_empty(), "{named:?}");
+    }
+}
+
+#[test]
+fn a_merge_that_brings_a_newer_edit_drops_an_older_held_one() {
+    const NEW: &str = "64215550199@s.whatsapp.net";
+    let mut f = Fx::new();
+    f.apply(vec![
+        said(PHONE, "a", "first"),
+        // From an id not known to be theirs, so it is held.
+        edit(PHONE, "a", LID, "quokkadraft", 1_700_000_000_100),
+        said(NEW, "a", "first"),
+        edit(NEW, "a", NEW, "mended", 1_700_000_000_900),
+    ]);
+    assert!(f.on_disk("quokkadraft"));
+    f.apply(vec![Event::NumberChanged {
+        old: PHONE.into(),
+        new: NEW.into(),
+        new_lid: None,
+    }]);
+    assert_eq!(f.words(), ["mended"]);
+    assert!(!f.on_disk("quokkadraft"));
+}
+
+#[test]
+fn an_author_named_outside_a_group_gives_no_right_to_delete() {
+    let mut f = Fx::new();
+    let mut forged = revoke(PHONE, "a", ME);
+    if let Event::Revoke { author, .. } = &mut forged {
+        *author = Some(PHONE.into());
+    }
+    f.apply(vec![said(PHONE, "a", "kept"), forged]);
+    assert_eq!(f.words(), ["kept"]);
+}
+
+#[test]
+fn words_a_reader_kept_in_the_log_go_at_the_next_open() {
+    let mut f = Fx::new();
+    f.apply(vec![said(PHONE, "a", "quokkasecret")]);
+    let other = rusqlite::Connection::open(f.dir.path().join(brain_chats::FILE)).unwrap();
+    other.execute_batch("BEGIN").unwrap();
+    other
+        .query_row("SELECT count(*) FROM messages", [], |_| Ok(()))
+        .unwrap();
+    f.apply(vec![revoke(PHONE, "a", PHONE)]);
+    // The reader lets go but stays connected, so closing the store leaves the log as it is.
+    other.execute_batch("COMMIT").unwrap();
+    let Fx { dir, store } = f;
+    drop(store);
+    let store = Store::open(dir.path()).unwrap();
+    let f = Fx { dir, store };
+    assert!(!f.on_disk("quokkasecret"));
+    drop(other);
+}
+
+#[test]
+fn an_obeyed_edit_leaves_no_older_held_edit() {
+    let mut f = Fx::new();
+    f.apply(vec![said(PHONE, "a", "first")]);
+    // From an id not yet known to be theirs, so it is held.
+    f.apply(vec![edit(
+        PHONE,
+        "a",
+        LID,
+        "quokkadraft",
+        1_700_000_000_100,
+    )]);
+    assert!(f.on_disk("quokkadraft"));
+    f.apply(vec![edit(PHONE, "a", PHONE, "mended", 1_700_000_000_900)]);
+    assert_eq!(f.words(), ["mended"]);
+    assert!(!f.on_disk("quokkadraft"));
+}
+
+#[test]
+fn a_second_delete_of_a_deleted_message_holds_nothing() {
+    let mut f = Fx::new();
+    f.apply(vec![said(PHONE, "a", "gone")]);
+    f.apply(vec![revoke(PHONE, "a", PHONE)]);
+    f.apply(vec![revoke(PHONE, "a", LID)]);
+    let other = rusqlite::Connection::open(f.dir.path().join(brain_chats::FILE)).unwrap();
+    let held: u32 = other
+        .query_row("SELECT count(*) FROM held", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(held, 0);
 }

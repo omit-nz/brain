@@ -11,7 +11,7 @@ use whatsapp_rust::Jid;
 use whatsapp_rust::proto_helpers::MessageExt;
 use whatsapp_rust::wacore::download::Downloadable;
 use whatsapp_rust::wacore::types::events::{ConnectFailureReason, Event};
-use whatsapp_rust::wacore::types::message::MessageInfo;
+use whatsapp_rust::wacore::types::message::{EditAttribute, MessageInfo};
 use whatsapp_rust::wacore::types::presence::ReceiptType;
 use whatsapp_rust::wacore_binary::jid::JidExt;
 use whatsapp_rust::waproto::whatsapp as wa;
@@ -24,6 +24,10 @@ pub struct Incoming<'a> {
     pub at_ms: i64,
     pub push_name: Option<String>,
     pub message: &'a wa::Message,
+    /// The envelope says the sender acted as the group's admin.
+    pub admin: bool,
+    /// The envelope or history's copy says it was sent to disappear.
+    pub timed: bool,
 }
 
 impl<'a> Incoming<'a> {
@@ -49,6 +53,8 @@ impl<'a> Incoming<'a> {
             at_ms: info.timestamp.timestamp_millis(),
             push_name: Some(info.push_name.clone()).filter(|n| !n.is_empty()),
             message,
+            admin: info.edit == EditAttribute::AdminRevoke,
+            timed: info.ephemeral_expiration.is_some_and(|s| s > 0),
         }
     }
 
@@ -67,11 +73,17 @@ impl<'a> Incoming<'a> {
                 alt: None,
             }
         } else {
-            match key.participant.as_deref().or(m.participant.as_deref()) {
+            let named = [key.participant.as_deref(), m.participant.as_deref()]
+                .into_iter()
+                .flatten()
+                .find(|p| !p.is_empty());
+            match named {
                 Some(p) => ChatRef {
                     jid: plain(p),
                     alt: None,
                 },
+                // A group is not a person, so a line that names none has no sender.
+                None if chat.jid.ends_with("@g.us") => return None,
                 None => chat.clone(),
             }
         };
@@ -84,6 +96,10 @@ impl<'a> Incoming<'a> {
             at_ms: seconds.saturating_mul(1000),
             push_name: m.push_name.clone().filter(|n| !n.is_empty()),
             message: m.message.as_option()?,
+            admin: false,
+            timed: m.ephemeral_duration.is_some_and(|s| s > 0)
+                || m.ephemeral_start_timestamp.is_some_and(|s| s > 0)
+                || m.ephemeral_expiration_timestamp.is_some_and(|s| s > 0),
         })
     }
 }
@@ -133,13 +149,24 @@ pub fn event(e: &Event, me: Option<&Jid>) -> Vec<proto::Event> {
         Event::StreamReplaced(_) => state(ConnState::LoggedOut {
             reason: "replaced".into(),
         }),
+        Event::PairingQrCodesExhausted(_) => state(ConnState::Offline),
+        Event::ClientOutdated(_) => state(ConnState::Refused {
+            reason: "outdated".into(),
+        }),
+        // The library asks again by itself after some failures, and those are not refusals.
+        Event::ConnectFailure(f) if !f.reason.should_reconnect() => state(ConnState::Refused {
+            reason: "failed".into(),
+        }),
         Event::TemporaryBan(b) => state(ConnState::Banned {
             for_ms: b.expire.num_milliseconds(),
         }),
         Event::HistorySync(lazy) => {
-            let mut out = state(ConnState::Syncing {
-                progress: lazy.progress(),
-            });
+            // A chunk without a progress says nothing of where syncing stands, and saying
+            // "syncing" would leave brain there until the next connection.
+            let mut out = match lazy.progress() {
+                Some(n) => state(ConnState::Syncing { progress: Some(n) }),
+                None => Vec::new(),
+            };
             match lazy.get() {
                 Some(h) => out.extend(crate::history::events(h, me)),
                 None => log::warn!("a history chunk did not decode"),
@@ -196,6 +223,24 @@ pub(crate) fn lid_pn(a: &str, b: &str) -> Option<proto::Event> {
     })
 }
 
+/// Whether the sender meant these words to go: a disappearing message, or one to view once.
+/// Judged by each message's own marks, since a chat's setting changes halfway.
+fn disappears(m: &wa::Message) -> bool {
+    // Our own other device's message arrives wrapped once more.
+    let sent = m
+        .device_sent_message
+        .as_option()
+        .and_then(|d| d.message.as_option());
+    // The base is peeled once, so a wrapper under an edit is still on it.
+    let base = m.get_base_message();
+    m.is_ephemeral()
+        || sent.is_some_and(MessageExt::is_ephemeral)
+        || base.is_ephemeral()
+        || m.is_view_once()
+        || base.is_view_once()
+        || base.get_ephemeral_expiration().is_some()
+}
+
 pub fn message(m: &Incoming, history: bool) -> Vec<proto::Event> {
     // A status post or a broadcast list is not a chat.
     if m.chat.jid.ends_with("@broadcast") {
@@ -209,6 +254,7 @@ pub fn message(m: &Incoming, history: bool) -> Vec<proto::Event> {
         .into_iter()
         .collect();
     let base = m.message.get_base_message();
+    let gone = m.timed || disappears(m.message);
     let chat = m.chat.clone();
     let target = |key: &wa::MessageKey| key.id.clone();
     if let Some(p) = base.protocol_message.as_option() {
@@ -216,18 +262,38 @@ pub fn message(m: &Incoming, history: bool) -> Vec<proto::Event> {
             return out;
         };
         match p.r#type {
-            Some(Type::REVOKE) => out.push(proto::Event::Revoke {
-                chat,
-                id,
-                sender: m.sender.jid.clone(),
-                at_ms: m.at_ms,
-            }),
-            Some(Type::MESSAGE_EDIT) => {
-                let text = p
-                    .edited_message
+            Some(Type::REVOKE) => {
+                // An admin's delete names the member whose message it was.
+                let author = p
+                    .key
                     .as_option()
-                    .and_then(|e| e.get_base_message().text_content());
-                if let Some(text) = text {
+                    .filter(|k| m.admin && chat.jid.ends_with("@g.us") && k.from_me != Some(true))
+                    .and_then(|k| k.participant.as_deref())
+                    .filter(|p| !p.is_empty())
+                    .map(plain);
+                out.push(proto::Event::Revoke {
+                    chat,
+                    id,
+                    sender: m.sender.jid.clone(),
+                    author,
+                    at_ms: m.at_ms,
+                });
+            }
+            Some(Type::MESSAGE_EDIT) => {
+                let edited = p.edited_message.as_option();
+                // Words marked to go are passed on nowhere, and those they replaced go too.
+                if gone || edited.is_some_and(disappears) {
+                    out.push(proto::Event::Revoke {
+                        chat,
+                        id,
+                        sender: m.sender.jid.clone(),
+                        author: None,
+                        at_ms: m.at_ms,
+                    });
+                } else if let Some(text) = edited
+                    .map(MessageExt::get_base_message)
+                    .and_then(|e| e.text_content().or_else(|| e.get_caption()))
+                {
                     out.push(proto::Event::Edit {
                         chat,
                         id,
@@ -282,6 +348,17 @@ pub fn message(m: &Incoming, history: bool) -> Vec<proto::Event> {
     } else {
         return out;
     };
+    // Its words are stored nowhere. The delete takes an edit of it that carried no mark.
+    if gone {
+        out.push(proto::Event::Revoke {
+            chat,
+            id: m.id.clone(),
+            sender: m.sender.jid.clone(),
+            author: None,
+            at_ms: m.at_ms,
+        });
+        return out;
+    }
     out.push(proto::Event::Message {
         chat,
         id: m.id.clone(),
