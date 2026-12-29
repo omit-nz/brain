@@ -2,6 +2,8 @@
 
 > **For agentic workers:** Execute this plan task by task with the skill chosen at handoff. Steps use checkbox (`- [ ]`) syntax for tracking.
 
+**Lost scratch (2026-12-24):** The review reports of this plan and its task ledger were restored after the scratch folder was deleted by mistake. Ledger lines added after the first pass of the final review are gone: the commits and the pull request are the record.
+
 **Goal:** `names.toml` with `files` and `git` sources, `brain names check` for one text, and rooms checking the same sources.
 
 **Architecture:** `brain-names` gains a source loader that puts every file of every source into one matcher, and `brain` gains a `names` command dispatched before the CLI parser, as `people` is. The room guard calls the same loader at the word edge. Two matching gaps left from the first pull request are closed in the matcher.

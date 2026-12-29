@@ -2,8 +2,8 @@
 //! of an entry holds junk of the right shape: the roster counts wraps and cannot open them.
 
 use brain_seal::{
-    Clear, Device, DeviceSeed, Id, IdentityKey, Op, Position, Proposable, Refused, Role, SignedOp,
-    Team, TeamOp, WrapPublic,
+    Act, ActorKind, Change, Changes, Clear, Device, DeviceSeed, Id, IdentityKey, Op, Position,
+    Proposable, Refused, Role, SignedOp, Team, TeamOp, WrapPublic,
 };
 use sha2::{Digest, Sha256};
 
@@ -68,7 +68,22 @@ pub fn change(proposable: Proposable) -> TeamOp {
     TeamOp::Change(proposable)
 }
 
-/// The wraps a `NewEpoch` to `n` recipients carries, with a back link from `from`.
+/// A batch of one change by `by`.
+pub fn batch(by: u8) -> Changes {
+    Changes {
+        device: pc(by).device.id,
+        at_ms: 1,
+        changes: vec![Change {
+            actor: ActorKind::Agent,
+            act: Act::Delete {
+                file: [1; 16],
+                base: 1,
+            },
+        }],
+    }
+}
+
+/// A clear part of `wraps` wraps, with a back link from `from`.
 pub fn clear(wraps: usize, from: Option<u32>) -> Clear {
     Clear {
         wraps: vec![vec![7; 8]; wraps],

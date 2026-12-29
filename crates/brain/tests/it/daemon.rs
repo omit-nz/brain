@@ -7,7 +7,7 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read};
 use std::path::PathBuf;
 use std::process::{Child, ExitStatus, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use brain_index::activity::Activity;
@@ -18,11 +18,12 @@ use serde_json::{Value, json};
 use super::Home;
 use super::import::link_dir;
 use super::mcp::Mcp;
+use super::provider_import::chatgpt_zip;
 
 const LIMIT: Duration = Duration::from_secs(20);
 
 /// A child that ends with whoever holds it, so a test that fails leaves no daemon watching.
-struct Reaped(Child);
+pub(crate) struct Reaped(Child);
 
 impl std::ops::Deref for Reaped {
     type Target = Child;
@@ -48,6 +49,10 @@ impl Drop for Reaped {
 pub(crate) struct Daemon {
     child: Reaped,
     stderr: Arc<Mutex<String>>,
+    /// Told of each line, and of the end.
+    heard: Arc<Condvar>,
+    /// Set once the whole of stderr has been read.
+    ended: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// Where ll-core would stage a runtime it fetched. It makes the folder before it asks for anything.
@@ -56,7 +61,7 @@ pub(crate) fn ort_dir(h: &Home) -> PathBuf {
 }
 
 impl Daemon {
-    fn start(h: &Home) -> Daemon {
+    pub(crate) fn start(h: &Home) -> Daemon {
         Daemon::start_with(h, &[])
     }
 
@@ -74,18 +79,36 @@ impl Daemon {
         Daemon::spawn(h, &[], env)
     }
 
+    /// `start_with`, with one variable the test harness sets left unset.
+    #[cfg(not(target_os = "macos"))]
+    pub(crate) fn start_without(h: &Home, unset: &str, env: &[(&str, &str)]) -> Daemon {
+        Daemon::spawn_without(h, &[], env, Some(unset))
+    }
+
     /// `brain --now <now> daemon`: a daemon whose clock stands at `now`.
     pub(crate) fn start_at(h: &Home, now: &str, env: &[(&str, &str)]) -> Daemon {
         Daemon::spawn(h, &["--now", now], env)
     }
 
     fn spawn(h: &Home, before: &[&str], env: &[(&str, &str)]) -> Daemon {
+        Daemon::spawn_without(h, before, env, None)
+    }
+
+    fn spawn_without(
+        h: &Home,
+        before: &[&str],
+        env: &[(&str, &str)],
+        unset: Option<&str>,
+    ) -> Daemon {
         crate::seed_models_for_runtime(h.home.path(), env);
         let mut cmd = crate::confined(&crate::built(), h.user.path());
         // With no runtime to load a model in, the test embedder and its word-overlap reranker
         // stand in, so no daemon test fetches the runtime or the model.
         if !env.iter().any(|(k, _)| *k == "ORT_DYLIB_PATH") {
             cmd.env("BRAIN_TEST_EMBEDDER", "1");
+        }
+        if let Some(unset) = unset {
+            cmd.env_remove(unset);
         }
         let mut child = cmd
             .args(before)
@@ -104,17 +127,42 @@ impl Daemon {
             .unwrap();
         let stderr = Arc::new(Mutex::new(String::new()));
         let sink = stderr.clone();
+        let heard = Arc::new(Condvar::new());
+        let tells = heard.clone();
         let pipe = child.stderr.take().unwrap();
+        let ended = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let at_end = ended.clone();
         std::thread::spawn(move || {
             for line in BufReader::new(pipe).lines().map_while(Result::ok) {
                 let mut s = sink.lock().unwrap();
                 s.push_str(&line);
                 s.push('\n');
+                tells.notify_all();
             }
+            let _s = sink.lock().unwrap();
+            at_end.store(true, std::sync::atomic::Ordering::SeqCst);
+            tells.notify_all();
         });
         Daemon {
             child: Reaped(child),
             stderr,
+            heard,
+            ended,
+        }
+    }
+
+    /// Waits for the line that makes `said` true of all it has printed, woken by each line. One
+    /// that ends without it fails the test. What it says meanwhile is printed, for a test the
+    /// runner ends.
+    pub(crate) fn hears(&self, what: &str, said: impl Fn(&str) -> bool) {
+        let mut printed = self.stderr.lock().unwrap();
+        let mut shown = 0;
+        while !said(&printed) {
+            eprint!("{}", &printed[shown..]);
+            shown = printed.len();
+            let ended = self.ended.load(std::sync::atomic::Ordering::SeqCst);
+            assert!(!ended, "the daemon ended without {what}:\n{printed}");
+            printed = self.heard.wait(printed).unwrap();
         }
     }
 
@@ -220,6 +268,17 @@ impl Daemon {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+
+    /// Stops the daemon and gives all it wrote to stderr, read to the end.
+    pub(crate) fn kill_for_log(&mut self) -> String {
+        self.kill();
+        until(
+            "the end of stderr",
+            || self.ended.load(std::sync::atomic::Ordering::SeqCst),
+            || self.stderr(),
+        );
+        self.stderr()
+    }
 }
 
 /// The passes a daemon's stderr holds once they stop coming.
@@ -320,6 +379,16 @@ fn found(h: &Home, query: &str) -> Vec<String> {
         .collect();
     paths.sort();
     paths
+}
+
+/// Whether the one hit for `words` is `path`, holding those words. A hit's path alone also
+/// matches an older copy of the note that shares some of the words.
+fn holds(h: &Home, path: &str, words: &str) -> bool {
+    let hits: Value = h.json(&["search", "--json", "--limit", "1000", words]);
+    match hits["hits"].as_array().unwrap().as_slice() {
+        [hit] => hit["path"] == path && hit["snippet"].as_str().unwrap().contains(words),
+        _ => false,
+    }
 }
 
 #[test]
@@ -503,7 +572,7 @@ fn a_note_saved_in_two_steps_ends_up_whole() {
     h.put("a.md", &note_with_id(1, "emptied then written"));
     until(
         "the written note",
-        || found(&h, "emptied then written") == vec!["a.md"],
+        || holds(&h, "a.md", "emptied then written"),
         || d.stderr(),
     );
     fs::rename(h.vault.path().join("a.md"), h.vault.path().join("a.md~")).unwrap();
@@ -511,7 +580,7 @@ fn a_note_saved_in_two_steps_ends_up_whole() {
     h.put("a.md", &note_with_id(1, "restored afterwards"));
     until(
         "the note written back",
-        || found(&h, "restored afterwards") == vec!["a.md"],
+        || holds(&h, "a.md", "restored afterwards"),
         || d.stderr(),
     );
     assert_eq!(notes(&h), 1);
@@ -726,12 +795,35 @@ fn import_leaves_indexing_to_a_running_daemon() {
         ])
     };
     let out = import();
-    assert!(out.contains("brain's daemon will index them"), "{out}");
+    assert!(
+        out.contains("brain's daemon will index what was written"),
+        "{out}"
+    );
+    assert!(!out.contains("brain index"), "{out}");
     wait_for_notes(&h, &d, 2);
     fs::write(src.path().join("one.md"), "first source note, edited\n").unwrap();
     let again = import();
     assert!(again.contains("0 new, 1 updated"), "{again}");
     assert!(again.contains("0 conflicts"), "{again}");
+}
+
+/// The daemon holds the writer lock for as long as it runs, so the lock alone is no sign of another
+/// command.
+#[test]
+fn a_provider_import_leaves_indexing_to_a_running_daemon() {
+    let h = Home::new();
+    h.init();
+    let src = tempfile::tempdir().unwrap();
+    let zip = chatgpt_zip(src.path());
+    let d = Daemon::start(&h);
+    d.wait_for_passes(1);
+    let out = h.run(&["import", "chatgpt", zip.to_str().unwrap()]);
+    assert!(
+        out.contains("brain's daemon will index what was written"),
+        "{out}"
+    );
+    assert!(!out.contains("brain index"), "{out}");
+    wait_for_notes(&h, &d, 1);
 }
 
 /// A folder of notes moved in from outside the vault: Windows reports only the folder's arrival.
@@ -810,13 +902,16 @@ fn a_save_during_a_routine_pass_is_no_deaf_watch() {
 }
 
 /// An error of the watcher's own, waiting when a routine pass finds a save, is no word that the
-/// watch hears.
+/// watch hears. It is counted once, though the watch that sent it is closed.
 #[test]
 fn a_watch_error_does_not_stand_for_a_heard_save() {
     let h = Home::new();
     h.init();
-    let d = Daemon::start_with(
+    // One time for the daemon and for the count of the day, so no midnight comes between them.
+    let now = "2026-11-25T03:00:00Z";
+    let d = Daemon::start_at(
         &h,
+        now,
         &[
             ("BRAIN_TEST_DEAF_WATCH", "1"),
             ("BRAIN_TEST_WATCH_ERROR", "1"),
@@ -824,13 +919,28 @@ fn a_watch_error_does_not_stand_for_a_heard_save() {
         ],
     );
     d.wait_for_passes(1);
-    h.put("n.md", &note_with_id(1, "a note about pelicans"));
+    // A pass that caught the note created and not yet written would be a miss of its own, with an
+    // error of its own.
+    put_whole(&h, "n.md", note_with_id(1, "a note about pelicans"));
     wait_for_notes(&h, &d, 1);
     until(
         "the watch to be opened again",
         || d.stderr().contains("watching the notes folder again"),
         || d.stderr(),
     );
+    // By then the turn that closed the watch is over.
+    until(
+        "the pass after the new watch",
+        || d.passes() >= 3,
+        || d.stderr(),
+    );
+    let usage = h.run(&["--now", now, "usage"]);
+    let counted: Vec<_> = usage
+        .lines()
+        .filter(|l| l.contains("error_watch"))
+        .collect();
+    assert_eq!(counted.len(), 1, "{usage}");
+    assert_eq!(counted[0].split_whitespace().last(), Some("1"), "{usage}");
 }
 
 /// A watch the system dropped (its event service restarted) reports nothing, and only the routine
@@ -873,6 +983,54 @@ fn a_watch_that_reports_one_save_to_no_one_is_opened_again_once() {
         "{}",
         d.stderr()
     );
+}
+
+/// Once a watch has missed a save, the new one may be as deaf, so the next save is found in
+/// seconds: well before the 60 s that is the soonest routine pass while no save was missed, and
+/// here the usual one is ten minutes away. The bound is wide, since the wait grows with what a
+/// pass costs. The line said at the miss names no note.
+#[test]
+fn a_save_after_a_missed_one_is_found_in_seconds() {
+    let h = Home::new();
+    h.init();
+    fs::create_dir(h.vault.path().join("birds")).unwrap();
+    let d = Daemon::start_with(
+        &h,
+        &[
+            ("BRAIN_TEST_DEAF_WATCH", "1"),
+            ("BRAIN_TEST_BACKSTOP_MS", "600000"),
+        ],
+    );
+    d.wait_for_passes(1);
+    put_whole(&h, "birds/n.md", note_with_id(1, "a note about pelicans"));
+    // A share request gets a pass at once, which finds the note no event reported. This one says
+    // nothing, so it opens no window.
+    let requests = h.home.path().join("data/requests");
+    fs::create_dir_all(&requests).unwrap();
+    fs::write(requests.join("share.json"), "{}").unwrap();
+    let missed = || {
+        d.stderr()
+            .lines()
+            .find(|l| l.contains("watching the notes folder again"))
+            .map(str::to_owned)
+    };
+    until("the first miss", || missed().is_some(), || d.stderr());
+    // The pass after the new watch, so the second save is left to a routine one.
+    until("the pass after it", || d.passes() >= 3, || d.stderr());
+    put_whole(&h, "m.md", note_with_id(2, "a note about herons"));
+    let saved = Instant::now();
+    while notes(&h) < 2 {
+        assert!(
+            saved.elapsed() < Duration::from_secs(50),
+            "the second save was not found:\n{}",
+            d.stderr()
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let line = missed().unwrap();
+    assert!(line.contains("0 in the root, 1 in a subfolder"), "{line}");
+    assert!(line.contains("had received nothing in the"), "{line}");
+    assert!(!line.contains("birds") && !line.contains(".md"), "{line}");
 }
 
 /// The pass that first indexes the notes finds them with no event, and no watch had been open
@@ -1100,6 +1258,36 @@ fn status_says_whether_the_daemon_runs() {
     assert!(h.run(&["status"]).contains("daemon: running"));
 }
 
+/// A delete of the notes folder takes `.brain` like any file, at times before the notes, and the
+/// daemon passes over what is left while the delete is under way. Writing the mark back then leaves
+/// a folder that cannot be removed.
+#[test]
+fn a_delete_under_way_is_not_given_the_mark_back() {
+    let h = Home::new();
+    h.init();
+    h.put("a.md", "quokka\n");
+    h.run(&["index"]);
+    let d = Daemon::watching(&h);
+    d.wait_for_passes(1);
+    let root = h.vault.path();
+    // The delete, held open before its last step: the mark first, then everything else.
+    fs::remove_file(root.join(".brain")).unwrap();
+    for entry in fs::read_dir(root).unwrap() {
+        let at = entry.unwrap().path();
+        if at.is_dir() {
+            fs::remove_dir_all(at).unwrap();
+        } else {
+            fs::remove_file(at).unwrap();
+        }
+    }
+    until(
+        "a pass over what the delete left",
+        || d.stderr().contains(", 1 removed"),
+        || d.stderr(),
+    );
+    fs::remove_dir(root).unwrap();
+}
+
 // The daemon's own updates. Each home's install holds a copy of this build, so a daemon run from
 // there is the install; the releases are signed locally and trusted through BRAIN_TEST_RELEASE_KEY.
 
@@ -1116,7 +1304,7 @@ fn installed_home() -> (Home, std::path::PathBuf) {
 
 /// A release folder with 9.9.9 signed by `signer`, and the hex of the key the daemon trusts. The
 /// release's brain writes the arguments it was started with to `started` in the brain home.
-fn releases(signer: u8) -> (tempfile::TempDir, String) {
+pub(crate) fn releases(signer: u8) -> (tempfile::TempDir, String) {
     let dir = tempfile::tempdir().unwrap();
     super::update::archive_holding(
         dir.path(),
@@ -1129,7 +1317,7 @@ fn releases(signer: u8) -> (tempfile::TempDir, String) {
 }
 
 /// `exe daemon --from-dir releases`, its stderr in the home's `daemon.err`.
-fn updating_daemon(
+pub(crate) fn updating_daemon(
     h: &Home,
     exe: &std::path::Path,
     releases: &std::path::Path,
@@ -1168,7 +1356,7 @@ fn a_dropped_updating_daemon_is_ended() {
 }
 
 /// Waits up to 60 s for `line` in the daemon's stderr, and returns all of it.
-fn stderr_with(h: &Home, line: &str) -> String {
+pub(crate) fn stderr_with(h: &Home, line: &str) -> String {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     loop {
         let err = std::fs::read_to_string(h.home.path().join("daemon.err")).unwrap_or_default();
@@ -1194,7 +1382,7 @@ fn the_daemon_installs_a_newer_release_and_runs_it_in_its_place() {
 /// Waits for the daemon `d` to install 9.9.9 from `releases` and become it, in the same process
 /// and with the same arguments.
 #[cfg(unix)]
-fn assert_runs_9_9_9(h: &Home, mut d: Reaped, releases: &std::path::Path) {
+pub(crate) fn assert_runs_9_9_9(h: &Home, mut d: Reaped, releases: &std::path::Path) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     let status = loop {
         if let Some(s) = d.try_wait().unwrap() {
@@ -1846,18 +2034,38 @@ fn the_daemon_names_a_copy_it_kept_when_its_source_went() {
     );
 }
 
-/// A daemon setup cannot restart, as one run by hand, goes on running the code it started with.
+/// The line setup and init say of a running brain: what an install starts or restarts, else
+/// one run by hand, else how to run one. Exactly one, from one place.
+const RUNNING: &str = "A brain is already running";
+const RUN_ONE: &str = "run `brain daemon`";
+
+/// A daemon run by hand that setup or init cannot restart goes on running the code it started
+/// with, and is said to run once.
 #[test]
-fn setup_says_to_restart_a_daemon_it_did_not() {
+fn setup_again_beside_a_daemon_run_by_hand_says_it_runs_once() {
     let h = Home::new();
     h.init();
-    let line = "was not restarted";
-    let said = h.run(&["setup", "--auto"]);
-    assert!(!said.contains(line), "{said}");
     let d = Daemon::start(&h);
     d.wait_for_passes(1);
-    let said = h.run(&["setup", "--auto"]);
-    assert!(said.contains(line), "{said}");
+    for init in [false, true] {
+        let said = set_up_by_hand(&h, init);
+        assert_eq!(said.matches(RUNNING).count(), 1, "{said}");
+        assert!(!said.contains(RUN_ONE), "{said}");
+        assert!(!said.contains("restart"), "{said}");
+    }
+}
+
+/// With none running, setup again says once how to run one, and nothing of a running brain.
+#[test]
+fn setup_again_with_no_daemon_says_how_to_run_one() {
+    let h = Home::new();
+    h.init();
+    for init in [false, true] {
+        let said = set_up_by_hand(&h, init);
+        assert_eq!(said.matches(RUN_ONE).count(), 1, "{said}");
+        assert!(!said.contains(RUNNING), "{said}");
+        assert!(!said.contains("restart"), "{said}");
+    }
 }
 
 /// Following becomes a default of setup, never of an update: nothing but a setup run starts it.
@@ -2700,4 +2908,464 @@ fn a_tick_held_up_costs_the_daemon_no_cpu() {
     std::thread::sleep(Duration::from_secs(3));
     let used = cpu_seconds(d.child.id()) - before;
     assert!(used < 1.0, "{used} CPU seconds in 3: {}", d.stderr());
+}
+
+// Views before setup: the host and the control endpoint start once, before the daemon's notes.
+
+/// What the daemon's control endpoint says of its views, or nothing while it does not answer.
+fn ask_views(h: &Home) -> Option<brain::web::Views> {
+    use brain_platform::ipc;
+    let wait = Duration::from_secs(5);
+    let data = h.home.path().join("data");
+    let mut stream = ipc::connect(&data, ipc::CONTROL, wait, wait).ok()?;
+    ipc::write_frame(&mut stream, br#"{"views":null}"#).ok()?;
+    brain::web::read_answer(&ipc::read_frame(&mut stream).ok()?)
+}
+
+/// Once they are started: a daemon says that it waits for setup, or its first pass, only after.
+pub(crate) fn views_of(h: &Home, d: &Daemon) -> brain::web::Views {
+    d.hears("a line after its views", |said| {
+        said.lines()
+            .any(|l| l.starts_with("waiting for setup") || l.starts_with("pass "))
+    });
+    ask_views(h).unwrap_or_else(|| panic!("no answer: {}", d.stderr()))
+}
+
+pub(crate) fn port_of(h: &Home, d: &Daemon) -> u16 {
+    match views_of(h, d) {
+        brain::web::Views::On(port) => port,
+        off => panic!("{off:?}: {}", d.stderr()),
+    }
+}
+
+/// The whole answer to a `GET` of `path`.
+pub(crate) fn fetch(port: u16, path: &str) -> String {
+    use std::io::{Read, Write};
+    let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    write!(
+        stream,
+        "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"
+    )
+    .unwrap();
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).unwrap();
+    answer
+}
+
+fn waits_for_setup(d: &Daemon) {
+    until(
+        "the wait line",
+        || d.stderr().contains("waiting for setup"),
+        || d.stderr(),
+    );
+}
+
+#[test]
+fn the_daemon_serves_views_before_setup() {
+    let h = Home::new();
+    let d = Daemon::start(&h);
+    let page = fetch(port_of(&h, &d), "/status");
+    assert!(page.starts_with("HTTP/1.1 200"), "{page}");
+    assert!(page.contains("brain is running on this computer"), "{page}");
+    assert!(!h.home.path().join("config/config.toml").exists());
+    waits_for_setup(&d);
+}
+
+#[test]
+fn the_daemon_opens_the_notes_once_setup_writes_the_config() {
+    let h = Home::new();
+    let d = Daemon::start(&h);
+    waits_for_setup(&d);
+    let writer = h
+        .home
+        .path()
+        .join("data")
+        .join(brain_index::files::WRITER_LOCK);
+    assert!(
+        !brain_platform::fs::Lock::is_held(&writer),
+        "a waiting daemon holds the writer's lock"
+    );
+    h.put("a.md", &note_with_id(1, "indexed by init"));
+    h.init();
+    h.put("b.md", &note_with_id(2, "indexed by the daemon"));
+    wait_for_notes(&h, &d, 2);
+}
+
+#[test]
+fn the_host_outlives_a_change_of_notes_folder() {
+    let h = Home::new();
+    h.init();
+    let d = Daemon::start(&h);
+    d.wait_for_passes(1);
+    let port = port_of(&h, &d);
+    let other = tempfile::tempdir().unwrap();
+    h.init_at(other.path());
+    until(
+        "a pass after the start over",
+        || {
+            let said = d.stderr();
+            let after = said.split_once("the vault has changed");
+            after.is_some_and(|(_, after)| after.lines().any(|l| l.starts_with("pass ")))
+        },
+        || d.stderr(),
+    );
+    assert_eq!(port_of(&h, &d), port);
+    assert!(fetch(port, "/status").starts_with("HTTP/1.1 200"));
+}
+
+/// Private before the daemon waits for `daemon.lock`, so before anything is written in it.
+#[cfg(unix)]
+#[test]
+fn the_daemon_makes_the_data_folder_private_before_setup() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = Home::new();
+    let data = h.home.path().join("data");
+    fs::create_dir_all(&data).unwrap();
+    fs::set_permissions(&data, fs::Permissions::from_mode(0o755)).unwrap();
+    let held =
+        brain_platform::fs::Lock::acquire(&data.join(brain_index::files::DAEMON_LOCK)).unwrap();
+    let d = Daemon::start(&h);
+    until(
+        "the wait line",
+        || d.stderr().contains("waiting for another brain writer"),
+        || d.stderr(),
+    );
+    let mode = fs::metadata(&data).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o700, "{}", d.stderr());
+    drop(held);
+    views_of(&h, &d);
+}
+
+/// `brain setup` or `brain init` as a person runs it in a terminal, from this build.
+fn set_up_by_hand(h: &Home, init: bool) -> String {
+    let vault = h.vault.path().to_str().unwrap();
+    let args: &[&str] = if init {
+        &["init", "--me", "riley", "--vault", vault]
+    } else {
+        &[
+            "setup", "--auto", "--usage", "off", "--me", "riley", "--vault", vault,
+        ]
+    };
+    h.run(args)
+}
+
+/// Where setup cannot start the daemon, it says one runs, which goes on and takes the config.
+#[test]
+fn setup_beside_a_running_daemon_says_so() {
+    for init in [false, true] {
+        let h = Home::new();
+        let mut d = Daemon::start(&h);
+        waits_for_setup(&d);
+        let said = set_up_by_hand(&h, init);
+        assert_eq!(said.matches(RUNNING).count(), 1, "{said}");
+        assert!(!said.contains(RUN_ONE), "{said}");
+        assert!(!said.contains("restart"), "{said}");
+        assert!(d.child.try_wait().unwrap().is_none(), "{}", d.stderr());
+        d.wait_for_passes(1);
+    }
+}
+
+/// From the install, setup starts the agent always: a daemon in a terminal leaves no login item.
+#[cfg(target_os = "macos")]
+#[test]
+fn setup_beside_a_terminal_daemon_still_makes_the_login_item() {
+    for init in [false, true] {
+        let h = Home::new();
+        let current = h.home.path().join("data/bin/brain-current");
+        fs::create_dir_all(current.join("lib")).unwrap();
+        let exe = current.join(brain::update::exe_name());
+        fs::copy(crate::built(), &exe).unwrap();
+        let d = Daemon::start(&h);
+        waits_for_setup(&d);
+        let vault = h.vault.path().to_str().unwrap();
+        let args: &[&str] = if init {
+            &["init", "--me", "riley", "--vault", vault]
+        } else {
+            &[
+                "setup", "--auto", "--usage", "off", "--me", "riley", "--vault", vault,
+            ]
+        };
+        let stub = super::service::Stub::new();
+        let out = crate::confined(&exe, h.user.path())
+            .args(args)
+            .env("BRAIN_HOME", h.home.path())
+            .env("BRAIN_LAUNCHCTL", stub.path())
+            .env_remove("ORT_DYLIB_PATH")
+            .env_remove("LL_MODELS_DIR")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let calls = stub.calls();
+        assert!(
+            calls.iter().any(|c| c.starts_with("bootstrap ")),
+            "{args:?}: {calls:?}"
+        );
+        // One line on the daemon: the start, and nothing after it of a brain not restarted.
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(said.matches("starts at every login").count(), 1, "{said}");
+        assert!(
+            !said.contains(RUNNING) && !said.contains("restart"),
+            "{said}"
+        );
+    }
+}
+
+/// A second daemon waits for `daemon.lock` before it binds anything, so the endpoint stays the
+/// first one's until that one ends.
+#[test]
+fn a_second_daemon_leaves_the_firsts_views_alone() {
+    let h = Home::new();
+    let mut first = Daemon::start(&h);
+    let port = port_of(&h, &first);
+    let opened = control(&h, r#"{"open":"status"}"#);
+    let file = PathBuf::from(opened["file"].as_str().unwrap());
+    let second = Daemon::start(&h);
+    until(
+        "the wait line",
+        || second.stderr().contains("waiting for another brain writer"),
+        || second.stderr(),
+    );
+    assert_eq!(port_of(&h, &first), port);
+    assert!(
+        file.exists(),
+        "a waiting daemon took the first's launch file"
+    );
+    first.kill();
+    // Its views come next, and the system may give them the first's port.
+    until(
+        "the first's launch file to go",
+        || !file.exists(),
+        || second.stderr(),
+    );
+    let page = fetch(port_of(&h, &second), "/status");
+    assert!(page.starts_with("HTTP/1.1 200"), "{page}");
+}
+
+/// A control endpoint that cannot bind is logged, and the daemon goes on to its notes.
+#[cfg(unix)]
+#[test]
+fn the_daemon_runs_on_when_the_control_endpoint_cannot_bind() {
+    let h = Home::new();
+    h.init();
+    let taken = h.home.path().join("data/control.sock");
+    fs::create_dir_all(&taken).unwrap();
+    fs::write(taken.join("kept"), "").unwrap();
+    let d = Daemon::start(&h);
+    d.wait_for_passes(1);
+    assert!(
+        d.stderr().contains("the control endpoint did not start"),
+        "{}",
+        d.stderr()
+    );
+}
+
+/// An unreadable config is no missing one: the daemon says why and ends, as it did before setup
+/// could be waited for.
+#[test]
+fn a_daemon_over_a_config_it_cannot_read_says_so_and_ends() {
+    let h = Home::new();
+    h.init();
+    fs::write(h.home.path().join("config/config.toml"), "not [toml").unwrap();
+    let mut d = Daemon::start(&h);
+    let ended = d.child.wait().unwrap();
+    assert!(!ended.success());
+    d.hears("the reason", |said| said.contains("config.toml"));
+    assert!(!d.stderr().contains("waiting for setup"), "{}", d.stderr());
+}
+
+#[test]
+fn the_daemon_runs_on_when_the_web_host_cannot_bind() {
+    let h = Home::new();
+    h.init();
+    let d = Daemon::start_with(&h, &[("BRAIN_TEST_NO_LISTEN", "1")]);
+    d.wait_for_passes(1);
+    h.put("a.md", &note_with_id(1, "indexed with views off"));
+    wait_for_notes(&h, &d, 1);
+    assert!(
+        d.stderr()
+            .contains("views are off: the web host could not listen"),
+        "{}",
+        d.stderr()
+    );
+}
+
+/// The loopback TCP ports process `pid` listens on, read from `/proc`.
+#[cfg(target_os = "linux")]
+fn listening(pid: u32) -> Vec<u16> {
+    let sockets: std::collections::HashSet<String> = fs::read_dir(format!("/proc/{pid}/fd"))
+        .unwrap()
+        .filter_map(|e| fs::read_link(e.ok()?.path()).ok())
+        .filter_map(|l| {
+            let l = l.to_str()?.strip_prefix("socket:[")?.strip_suffix(']')?;
+            Some(l.to_string())
+        })
+        .collect();
+    fs::read_to_string(format!("/proc/{pid}/net/tcp"))
+        .unwrap()
+        .lines()
+        .skip(1)
+        .filter_map(|line| {
+            let f: Vec<&str> = line.split_whitespace().collect();
+            let (address, port) = f.get(1)?.split_once(':')?;
+            let listens = f.get(3) == Some(&"0A") && sockets.contains(*f.get(9)?);
+            (listens && address == "0100007F").then(|| u16::from_str_radix(port, 16).ok())?
+        })
+        .collect()
+}
+
+/// With no control endpoint nobody can learn the web host's port, so it does not listen on.
+#[cfg(target_os = "linux")]
+#[test]
+fn with_no_control_endpoint_the_web_host_is_stopped_too() {
+    // What the test reads is there: a daemon with its endpoint listens on the port it names.
+    let h = Home::new();
+    let d = Daemon::start(&h);
+    let port = port_of(&h, &d);
+    assert!(listening(d.child.id()).contains(&port));
+
+    let h = Home::new();
+    // A folder where the control socket goes, which a bind cannot replace.
+    fs::create_dir_all(h.home.path().join("data/control.sock/kept")).unwrap();
+    let mut d = Daemon::start(&h);
+    until(
+        "the endpoint's failure said",
+        || d.stderr().contains("the control endpoint did not start"),
+        || d.stderr(),
+    );
+    assert!(
+        d.stderr().contains("the web host is stopped too"),
+        "{}",
+        d.stderr()
+    );
+    assert_eq!(listening(d.child.id()), Vec::<u16>::new(), "{}", d.stderr());
+    assert!(
+        d.child.try_wait().is_ok_and(|e| e.is_none()),
+        "the daemon ended"
+    );
+}
+
+#[test]
+fn brain_status_says_why_views_are_off() {
+    let h = Home::new();
+    h.init();
+    assert!(!h.run(&["status"]).contains("views:"));
+    // A daemon whose views are on says nothing of them; `brain open` opens them.
+    let healthy = Daemon::start(&h);
+    healthy.wait_for_passes(1);
+    views_of(&h, &healthy);
+    let said = h.run(&["status"]);
+    assert!(said.contains("daemon: running"), "{said}");
+    assert!(!said.contains("views:"), "{said}");
+    drop(healthy);
+    let d = Daemon::start_with(&h, &[("BRAIN_TEST_NO_LISTEN", "1")]);
+    d.wait_for_passes(1);
+    views_of(&h, &d);
+    let said = h.run(&["status"]);
+    assert!(
+        said.contains("views: off, the web host could not listen: a test asked for no listener"),
+        "{said}"
+    );
+}
+
+// Sessions with a real daemon.
+
+/// What the daemon's control endpoint answers `message`.
+fn control(h: &Home, message: &str) -> Value {
+    use brain_platform::ipc;
+    let wait = Duration::from_secs(5);
+    let data = h.home.path().join("data");
+    let mut stream = ipc::connect(&data, ipc::CONTROL, wait, wait).unwrap();
+    ipc::write_frame(&mut stream, message.as_bytes()).unwrap();
+    serde_json::from_slice(&ipc::read_frame(&mut stream).unwrap()).unwrap()
+}
+
+/// The whole answer to a `POST` of `body` to `path`.
+pub(crate) fn post_to(port: u16, path: &str, extra: &str, body: &str) -> String {
+    use std::io::{Read, Write};
+    let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    write!(
+        stream,
+        "POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: {}\r\n{extra}\r\n{body}",
+        body.len()
+    )
+    .unwrap();
+    let mut answer = String::new();
+    let _ = stream.read_to_string(&mut answer);
+    answer
+}
+
+#[test]
+fn a_session_ends_when_the_daemon_stops() {
+    let h = Home::new();
+    let mut first = Daemon::start(&h);
+    let port = port_of(&h, &first);
+    let opened = control(&h, r#"{"open":"status"}"#);
+    let page = fs::read_to_string(opened["file"].as_str().unwrap()).unwrap();
+    let code = page.split("#c=").nth(1).unwrap().split('"').next().unwrap();
+    let answer = post_to(port, "/session", "", code);
+    assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+    let session: Value = serde_json::from_str(answer.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+    let (token, proof) = (
+        session["token"].as_str().unwrap(),
+        session["proof"].as_str().unwrap(),
+    );
+    let bearer = format!("Authorization: Bearer {token}\r\n");
+    assert!(post_to(port, "/alive", &bearer, "").starts_with("HTTP/1.1 200"));
+    let log = first.kill_for_log();
+    for secret in [code, token, proof] {
+        assert!(!log.contains(secret), "a secret reached the log: {log}");
+    }
+    let second = Daemon::start(&h);
+    let port = port_of(&h, &second);
+    assert!(post_to(port, "/alive", &bearer, "").starts_with("HTTP/1.1 401"));
+}
+
+#[test]
+fn a_daemon_start_removes_old_launch_files_and_nothing_else() {
+    let h = Home::new();
+    let web = h.home.path().join("data/web");
+    fs::create_dir_all(&web).unwrap();
+    let hex = "0123456789abcdef0123456789abcdef";
+    let old = web.join(format!("open-{hex}.html"));
+    let kept = [
+        format!("open-{hex}.txt"),
+        "open-0123.html".to_string(),
+        // Other digits than the old file's, so a disk that ignores case holds both.
+        format!("open-{}.html", "A".repeat(32)),
+        "notes.html".to_string(),
+    ];
+    for name in [&old.file_name().unwrap().to_string_lossy().into_owned()]
+        .into_iter()
+        .chain(&kept)
+    {
+        fs::write(web.join(name), "a page").unwrap();
+    }
+    let folder = web.join(format!("open-{}.html", "1".repeat(32)));
+    fs::create_dir(&folder).unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let target = elsewhere.path().join("open-target.html");
+    fs::write(&target, "not brain's").unwrap();
+    #[cfg(unix)]
+    let link = {
+        let link = web.join(format!("open-{}.html", "2".repeat(32)));
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        link
+    };
+    let d = Daemon::start(&h);
+    views_of(&h, &d);
+    assert!(!old.exists(), "{}", d.stderr());
+    for name in &kept {
+        assert!(web.join(name).exists(), "{name}");
+    }
+    assert!(folder.is_dir());
+    assert!(target.exists());
+    #[cfg(unix)]
+    assert!(
+        fs::symlink_metadata(&link).is_ok(),
+        "a link was followed or taken"
+    );
 }

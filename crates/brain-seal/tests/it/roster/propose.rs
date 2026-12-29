@@ -20,7 +20,7 @@ fn withdraw(proposals: &[[u8; 32]]) -> TeamOp {
     }
 }
 
-/// `TeamLog::two_owners` with Bo's computer confirmed, and a third owner when asked.
+/// `TeamLog::two_owners`, and a third owner when asked.
 fn owners(third: bool) -> TeamLog {
     let mut log = TeamLog::two_owners();
     if third {
@@ -98,12 +98,24 @@ fn an_unconfirmed_computer_approves_nothing() {
 }
 
 #[test]
+fn an_approval_wraps_to_a_computer_it_also_removes() {
+    let mut log = owners(false);
+    let passing = propose(&[add(CY, &pc(4)), remove(&pc(4))]);
+    let asked = log.ok(&pc(1), passing, 0);
+    assert_eq!(log.send(&pc(2), approve(&[asked]), 0), refused("wraps"));
+    log.ok(&pc(2), approve(&[asked]), 1);
+    assert!(!has(&log, 4));
+}
+
+#[test]
 fn the_kit_approves_only_where_no_other_owner_can() {
     let mut log = owners(false);
     let asked = log.ok(&pc(1), propose(&[add(CY, &pc(4))]), 0);
     assert_eq!(log.send(&pc(99), approve(&[asked]), 1), refused("approver"));
     let both = log.ok(&pc(1), propose(&[add(BO, &pc(5))]), 0);
     log.ok(&pc(99), approve(&[both]), 1);
+    let pending: Vec<_> = log.team.pending().iter().map(|p| p.hash).collect();
+    assert_eq!(pending, [asked]);
 }
 
 #[test]
@@ -288,9 +300,24 @@ fn the_subject_cannot_withdraw_a_new_kit_that_travels_with_their_removal() {
 fn an_owner_who_is_not_a_subject_withdraws_and_the_proposer_drops_its_own() {
     let mut log = owners(false);
     let asked = log.ok(&pc(1), propose(&[add(CY, &pc(4))]), 0);
-    log.ok(&pc(2), withdraw(&[asked]), 0);
     let own = log.ok(&pc(2), propose(&[add(BO, &pc(5))]), 0);
+    log.ok(&pc(2), withdraw(&[asked]), 0);
+    let pending: Vec<_> = log.team.pending().iter().map(|p| p.hash).collect();
+    assert_eq!(pending, [own]);
     log.ok(&pc(2), withdraw(&[own]), 0);
+    assert!(log.team.pending().is_empty());
+}
+
+#[test]
+fn proposals_withdrawn_together_are_dropped_all_or_none() {
+    let mut log = owners(false);
+    let theirs = log.ok(&pc(1), propose(&[add(CY, &pc(4))]), 0);
+    let about_bo = log.ok(&pc(1), propose(&[remove(&pc(2))]), 0);
+    let both = withdraw(&[theirs, about_bo]);
+    assert_eq!(log.send(&pc(2), both, 0), refused("withdrawer"));
+    assert_eq!(log.team.pending().len(), 2);
+    log.ok(&pc(1), withdraw(&[theirs, about_bo]), 0);
+    assert!(log.team.pending().is_empty());
 }
 
 #[test]
@@ -394,5 +421,17 @@ fn proposals_are_few_and_small() {
         log.send(&pc(1), propose(std::slice::from_ref(&one)), 0),
         refused("proposal")
     );
-    log.ok(&pc(2), propose(&[one]), 0);
+    log.ok(&pc(2), propose(std::slice::from_ref(&one)), 0);
+    // The bound is a computer's, not its person's.
+    log.ok(&pc(99), change(add(ADA, &pc(4))), 1);
+    log.ok(&pc(4), propose(&[one]), 0);
+}
+
+#[test]
+fn a_proposal_about_its_proposer_is_withdrawn_from_their_other_computer() {
+    let mut log = owners(false);
+    log.ok(&pc(99), change(add(ADA, &pc(4))), 1);
+    let asked = log.ok(&pc(1), propose(&[add(ADA, &pc(5))]), 0);
+    log.ok(&pc(4), withdraw(&[asked]), 0);
+    assert!(log.team.pending().is_empty());
 }

@@ -143,11 +143,21 @@ impl Money {
             if let Some(sync) = synced {
                 anyhow::bail!(
                     "brain's data folder is inside {sync}, which is synced off this computer: \
-                     money records stay on it, so set BRAIN_HOME to a folder outside it first"
+                     money records stay on it, so set BRAIN_HOME to a folder outside it"
                 );
             }
         }
         Ok(())
+    }
+
+    /// Whether the live record holds any transaction, in any account. The daily copies and kept
+    /// stores are not looked at.
+    pub fn holds_records(&self) -> anyhow::Result<bool> {
+        Ok(self
+            .conn
+            .query_row("SELECT EXISTS(SELECT 1 FROM money_transactions)", [], |r| {
+                r.get(0)
+            })?)
     }
 
     /// Whether the person's assistant may read money's totals: only on its own yes, and only
@@ -158,7 +168,7 @@ impl Money {
 
     /// Keeps the person's answer on the assistant reading totals. A yes is refused unless
     /// money is on, checked in the same change that keeps it, so an off between the window and
-    /// the yes wins. Off reaches every copy, so a restored record never turns it back on.
+    /// the yes wins. Off holds after a restore, as `set_switch` says.
     pub fn set_assistant(&self, on: bool) -> anyhow::Result<()> {
         if !on {
             return self.off(&[ASSISTANT]);
@@ -196,8 +206,9 @@ impl Money {
     }
 
     /// Keeps the person's answer. Off takes the assistant's yes with it, in one statement, so
-    /// money on again does not bring it back, and both reach every copy, so a restored record
-    /// never turns either back on. What was imported stays until it is removed.
+    /// money on again does not bring it back, and both reach every copy. A record restored from a
+    /// copy takes them from the lost record, and waits for a new yes to each where that does not
+    /// read whole or is gone. What was imported stays until it is removed.
     pub fn set_switch(&self, on: bool) -> anyhow::Result<()> {
         if !on {
             return self.off(&[SWITCH, ASSISTANT]);

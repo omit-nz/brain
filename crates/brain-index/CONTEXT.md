@@ -16,6 +16,8 @@ The brain crates it builds on, as its `Cargo.toml` names them: `brain-names`, `b
 
 The index keeps in `meta` (`unread`) the path and title of a note that left search while its file could not be read, so a model's write by that name still meets it. A pass drops one once its file is read again or is gone (a moved file is gone from its path), and all of them when the index becomes another vault's.
 
+`cc` is a build dependency that no code here uses. `aws-lc-sys` turns its `parallel` on in a whole-workspace build, and naming it here turns it on for this crate and each one above, so `-p` finds the OpenSSL already compiled. `brain-repo-rules` fails without it.
+
 ## Outputs
 
 Its public API in `src/lib.rs`, for the crates above it; a change there is a change to each of them.

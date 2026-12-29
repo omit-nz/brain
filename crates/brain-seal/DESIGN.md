@@ -366,48 +366,58 @@ stricter about places: one entry out of position stops it whole.
   other entry has the log's epoch, which starts at 1.
 - `back link`: a `NewEpoch`, and no other entry, has a back link, and it links the log's epoch.
 - `wraps`: the clear part holds as many wraps as the operation has new recipients. A wrap names no
-  one, so a reader counts them and cannot see whom each is for: that the key goes to those listed and
-  to no one removed is up to the computer that writes the entry. A `NewEpoch` of a team log wraps
-  to every computer not removed and to the recovery kit; a genesis to the kit and the first
-  computer; adding a computer or replacing the kit to the new one.
+  one, so a reader counts them and cannot see whom each is for: that the key goes to those listed
+  and to no one removed is up to the computer that writes the entry. A `NewEpoch` of a team log
+  wraps to every computer not removed and to the recovery kit; a genesis to the kit and the first
+  computer; adding a computer or replacing the kit to the new one. An `Approve` has one for each
+  computer its proposals add and each kit they bring in, one they also remove or replace included.
 
 Who may write:
 
 - `not an owner`: a member writes nothing.
-- An owner, for every rule here, is a person with the role and a confirmed computer. The relay
-  list gives Admin to a confirmed owner computer and Read to one not yet confirmed.
+- An owner is a person with the role and a confirmed computer, for every rule here but where one
+  says the role alone counts. The relay list gives Admin to a confirmed owner computer, Read to
+  every other one, Recover to the kit, and to each removed one a removal up to the entry that
+  removed it (`until_seq`).
 - `recovery key`: the kit only adds a computer to a person with the role of owner, one with no
   confirmed computer left included, replaces itself and approves. It is never removed, only replaced.
-- `second yes`: with two or more owners (as above), adding a computer, a
-  new kit, a change of who is an owner and the removal of another owner's computer are not written
-  alone, unless the kit signs them. An adder takes back its unconfirmed computer alone.
+- `second yes`: with two or more owners (as above), adding a computer, a new kit, a change of who is
+  an owner and the removal of another owner's computer are not written alone. Only the kit writes
+  the first two alone. The computer that added one not yet confirmed takes it back alone. For a
+  change of who is an owner and for a removal the role alone counts, with or without a confirmed
+  computer. Setting the role of owner is not written alone even on one who has it.
 - `unconfirmed`: a computer nobody has confirmed writes nothing, so whoever was added cannot
   remove its adder or replace the kit before it is vouched for.
-- `confirm`: a confirmed owner computer confirms another. The first computer and those the kit adds
-  are born confirmed.
-- `listed`: no id or key is listed twice, or again after it was removed.
+- `confirm`: a confirmed owner computer confirms one not yet confirmed. The first computer and those
+  the kit adds are born confirmed.
+- A computer added for a person the team does not have makes them a member, under the name given.
+  One added for a person it has changes neither their role nor their name.
+- `listed`: no id or key is listed twice, or again after it was removed or replaced.
 - `wrap key`: a key can be wrapped to every computer and kit listed, here and in a folder: its
   ML-KEM half reads as a key and its X25519 half is not of small order. Else brain could make no
   `NewEpoch` while it is listed.
 - `full`, `unknown computer`, `unknown person`, `last owner`: 200 computers at most, and 8 more that
-  only the recovery kit adds, since it lets an owner back in and can remove no one; a removal or a
-  role names one the team has; and the last owner is neither demoted nor left without a computer.
+  only a change the recovery kit writes itself adds, not one it approves, since it lets an owner
+  back in and can remove no one; a removal or a role names one the team has; and the last owner is
+  neither demoted nor left without a computer.
+- One removed, and a kit replaced, holds the team's key until a `NewEpoch` follows.
 
 A second yes:
 
-- `proposal`: a `Propose` holds at least one change, each possible now, and is named by its entry's
-  hash. An `Approve` or a `Withdraw` names pending ones, each once, and takes all or none, made
-  in the order named. A proposal also lapses when one of its changes can no longer be made.
-  It also lapses when its proposer is no longer an owner's computer, and an `Approve` is
-  refused where that is so when its turn comes. It holds at most 32 changes,
-  and one computer has at most 8 pending.
+- `proposal`: a `Propose` holds at least one change, each possible now after those before it, and is
+  named by its entry's hash. An `Approve` or a `Withdraw` names at least one pending one, each once,
+  and takes all or none, made in the order named. A proposal also lapses when one of its changes can
+  no longer be made. It also lapses when its proposer is no longer an owner's computer, and an
+  `Approve` is refused where that is so when its turn comes. It holds at most 32 changes, and one
+  computer has at most 8 pending.
 - `approver`: a computer of an owner who did not propose it and whom none of its changes
   is about, or the recovery kit where the team has no such owner. Each proposal of an `Approve` is
   judged when its turn comes, as if it had an entry of its own: who signed it and who sent it must
   still have the right. A proposal whose changes are about each
   of the other owners is left to the kit, so a second yes does not hold back an owner who has
   the kit too.
-- `withdrawer`: the proposer, or an owner whom none of its changes is about.
+- `withdrawer`: the owner who proposed it, from whichever computer of theirs, or an owner whom
+  none of its changes is about.
 - A computer added by an approved proposal is unconfirmed, and its adder is the proposer.
 
 A folder log follows the rules above for `position`, `signature`, `author`, `epoch` and `back link`, and takes
@@ -442,10 +452,16 @@ no view of the team log after its first entry.
   Only the relay does, by refusing the requests of a computer past its date.
 - A folder lists at most 400 computers that are not revoked (`full`), and 8 more that a recovery key
   grants or that are one, so a `NewEpoch` fits one entry. A recovery key that an admin
-  makes an ordinary computer takes a computer's place, or is refused (`full`).
+  makes an ordinary computer takes a computer's place, or is refused (`full`). Any other `Grant`
+  to a computer listed and not revoked takes no new place and is never `full`.
+- A `Revoke` names a computer listed and not revoked (`unknown computer`), and leaves it removed
+  up to this entry, with no end date.
 - A `Grant` to a listed computer replaces its right and has no wrap. To a new or revoked one it has
   one. A computer's keys never change under its id (`listed`).
-- A `NewEpoch` wraps to every computer not revoked.
+- A `NewEpoch` wraps to every computer not revoked. One of those that the team has let go, a
+  computer it removed or a kit it replaced, gets no wrap from a writer who reads the team log: a
+  second wrap to a listed computer the team has not let go takes its place, and where there is none
+  the writer writes no `NewEpoch`.
 - A batch of changes is taken from a computer with `Write` or `Admin` (`not a writer`), in an entry
   that computer sent (`author`), under the log's epoch, with an empty clear part.
 

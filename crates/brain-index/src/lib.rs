@@ -78,6 +78,8 @@ pub struct Index {
     floors: bool,
     /// The data folder, whose copies a pass scrubs of what it forgets.
     data: PathBuf,
+    /// The folder a pass of this index last saw a `.brain` in, or wrote one in.
+    marked: Option<Box<reindex::Marked>>,
 }
 
 /// The views every reader selects from, made again when the gate changes.
@@ -147,6 +149,7 @@ impl Index {
             hidden,
             floors,
             data: data.to_path_buf(),
+            marked: None,
         };
         index.load_floored()?;
         Ok(index)

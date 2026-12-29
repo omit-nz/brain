@@ -9,7 +9,7 @@
 use brain_platform::fs::is_folder;
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use brain_note::mark::{self, Mark};
@@ -17,7 +17,7 @@ use brain_note::sharing::Sharing;
 use brain_note::{
     Audience, Disclosure, Entry, Layout, Note, Place, Skip, Vault, any_held_from, rel_key,
 };
-use brain_platform::fs::{FileId, file_id};
+use brain_platform::fs::{DirId, FileId, dir_id, file_id};
 use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
@@ -49,10 +49,42 @@ pub struct Reindexed {
     pub changed: usize,
     pub moved: usize,
     pub removed: usize,
+    /// How many notes the four above are of, in the vault's root and in a folder of it: one moved
+    /// and changed counts once, where it is now.
+    pub in_root: usize,
+    pub in_folders: usize,
     pub skipped: Vec<(String, Skip)>,
     /// Records owed a purge, gone or no longer shared, until `Store::mark_purged` says it was
     /// done: whatever was kept of their text elsewhere should go.
     pub gone: Vec<Uuid>,
+}
+
+impl Reindexed {
+    /// The changes the pass found. A note moved and changed is two.
+    pub fn found(&self) -> usize {
+        self.added + self.changed + self.moved + self.removed
+    }
+
+    fn count_place(&mut self, path: &str) {
+        if path.contains('/') {
+            self.in_folders += 1;
+        } else {
+            self.in_root += 1;
+        }
+    }
+}
+
+/// A folder by its path and identity, so one made again where another was is not the same. Where
+/// `dir_id` gives none (as on exFAT, FAT, SMB, NFS and WebDAV) the path is all there is: one made
+/// again under a running brain compares equal, and is marked only at the next start. Boxed, as an
+/// `Index` is held by value.
+#[derive(PartialEq)]
+pub(crate) struct Marked(PathBuf, Option<DirId>);
+
+impl Marked {
+    fn at(root: &Path) -> Box<Marked> {
+        Box::new(Marked(root.to_path_buf(), dir_id(root).ok().flatten()))
+    }
 }
 
 /// The `meta` key of the names of notes that left search while their files could not be read: a
@@ -482,6 +514,7 @@ impl Index {
             } else {
                 tx.execute("UPDATE store.notes SET missed = 1 WHERE id = ?1", [&id])?;
                 out.removed += 1;
+                out.count_place(&rec.path);
             }
         }
         for &(r, _) in &moves {
@@ -490,6 +523,7 @@ impl Index {
                 [records[r].id.to_string()],
             )?;
         }
+        let mut moved_notes = HashSet::new();
         for &(r, s) in &moves {
             let (rec, to) = (&records[r], &seen[s].path);
             let id = rec.id.to_string();
@@ -509,6 +543,8 @@ impl Index {
             if rec.path != place {
                 history(&tx, &id, &at, "moved", Some(&rec.path), Some(to))?;
                 out.moved += 1;
+                out.count_place(to);
+                moved_notes.insert(r);
             }
         }
         for id in &unworded {
@@ -635,10 +671,14 @@ impl Index {
                         let now = shown_as(&seen[c.seen].path, own_disclosure(note));
                         show(&tx, &c.id, now.as_deref())?;
                         out.added += 1;
+                        out.count_place(&seen[c.seen].path);
                     }
                     Some(&r) => {
                         if records[r].file_hash != note.hash {
                             out.changed += 1;
+                            if !moved_notes.contains(&r) {
+                                out.count_place(&seen[c.seen].path);
+                            }
                         }
                         update(&tx, &records[r], note, file, today, &at)?;
                     }
@@ -743,36 +783,48 @@ impl Index {
         )?;
         tx.commit()?;
         if let Some(mark) = remark {
+            self.marked = Some(Marked::at(root));
+            brain_platform::fs::wait_at_gate("BRAIN_TEST_REMARK_GATE");
             // Best effort: a mark that stays as it was is said by `mark`.
-            let _ = mark::write(root, &mark);
+            let _ = mark::rewrite(root, &mark);
         }
         Ok((vault, source))
     }
 
     /// Writes the vault's mark when the folder has none, and says what is wrong with one that is
-    /// there: it is never repaired, and never stops a pass.
-    fn mark(&self, root: &Path, vault: &str) -> anyhow::Result<Option<String>> {
-        if !matches!(mark::read(root), Ok(None)) {
+    /// there: it is never repaired, and never stops a pass. A folder this index has last seen a
+    /// good mark in, or has written one in, is not given one again: a delete of the folder takes
+    /// `.brain` like any file, and writing it back leaves a folder that cannot be removed.
+    fn mark(&mut self, root: &Path, vault: &str) -> anyhow::Result<Option<String>> {
+        let here = Marked::at(root);
+        let read = mark::read(root);
+        if !matches!(read, Ok(None)) {
+            // A mark that cannot be read is for the person to take out, and then one is written.
+            self.marked = read.is_ok().then_some(here);
             return Ok(vaults::mark_problem(root, vault));
+        }
+        if self.marked.as_ref() == Some(&here) {
+            return Ok(None);
         }
         let made: bool = self.conn.query_row(
             "SELECT made FROM store.vaults WHERE id = ?1",
             [vault],
             |r| r.get(0),
         )?;
-        let written = mark::write(
-            root,
-            &Mark {
-                id: vault.parse()?,
-                made,
-            },
-        );
-        Ok(written.err().map(|e| {
-            format!(
+        let mark = Mark {
+            id: vault.parse()?,
+            made,
+        };
+        Ok(match mark::write(root, &mark) {
+            Ok(()) => {
+                self.marked = Some(here);
+                None
+            }
+            Err(e) => Some(format!(
                 "brain could not write .brain in {}: {e}; it goes on without it",
                 root.display()
-            )
-        }))
+            )),
+        })
     }
 
     /// Makes the index the vault's, dropping every row of another vault in the same transaction

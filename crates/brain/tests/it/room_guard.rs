@@ -268,6 +268,60 @@ fn a_names_toml_that_cannot_be_used_holds_guarded_rooms_only() {
     }
 }
 
+#[test]
+fn a_gone_name_refuses_guarded_rooms_only() {
+    let (h, list) = both("Zorblat Widgets\n");
+    let (ok, said) = post(&h, "bot-inbox", &["a job"]);
+    assert!(ok, "{said}");
+    fs::write(list, "Ysolde\n").unwrap();
+    let said = refused_again(&h, "bot-inbox");
+    assert!(said.contains("is gone"), "{said}");
+    assert!(!said.contains("names-seen"), "{said}");
+    assert!(h.home.path().join("data/requests/names").is_file());
+    let (ok, told) = post(&h, "squads", &["a job"]);
+    assert!(ok, "{told}");
+    let status = h.run(&["status"]);
+    assert!(
+        status.contains("no post goes into them: 1 name"),
+        "{status}"
+    );
+    assert_eq!(
+        status.matches("waits for your answer").count(),
+        1,
+        "{status}"
+    );
+    fs::write(h.home.path().join("data/names-seen"), "other").unwrap();
+    let status = h.run(&["status"]);
+    assert!(
+        status.contains("no post goes into them: what brain remembers"),
+        "{status}"
+    );
+}
+
+#[test]
+fn a_memory_with_no_names_toml_refuses() {
+    let (h, _) = both("Zorblat Widgets\n");
+    let (ok, said) = post(&h, "bot-inbox", &["a job"]);
+    assert!(ok, "{said}");
+    fs::remove_file(h.home.path().join("config/names.toml")).unwrap();
+    let said = refused_again(&h, "bot-inbox");
+    assert!(said.contains("names.toml is missing"), "{said}");
+    assert!(!said.contains("names-seen"), "{said}");
+    let (ok, told) = post(&h, "squads", &["a job"]);
+    assert!(ok, "{told}");
+    let status = h.run(&["status"]);
+    assert!(status.contains("names.toml is missing"), "{status}");
+}
+
+/// A refusal in a room that holds a post already.
+fn refused_again(h: &Home, room: &str) -> String {
+    let had = held(h, room);
+    let (ok, said) = post(h, room, &["a job"]);
+    assert!(!ok && said.contains("refused: "), "{said}");
+    assert_eq!(held(h, room), had);
+    said
+}
+
 #[cfg(unix)]
 #[test]
 fn a_dangling_names_toml_is_a_file_that_cannot_be_used() {
@@ -451,4 +505,23 @@ fn a_status_line_of_the_guard_holds_no_control_character() {
     guard(&h, &["bot-inbox"], &[&odd]);
     let status = h.run(&["status"]);
     assert!(status.contains("zor blat"), "{status}");
+}
+
+#[test]
+fn a_record_name_refuses_a_guarded_post() {
+    let h = home();
+    guard(&h, &["bot-inbox"], &[]);
+    let text = "[[source]]\nrecords = true\n";
+    fs::write(h.home.path().join("config/names.toml"), text).unwrap();
+    brain_hours::Hours::open(&h.home.path().join("data"))
+        .unwrap()
+        .client_add(&brain_hours::Client {
+            id: "zorblat".into(),
+            name: "Zorblat Widgets".into(),
+            active: false,
+        })
+        .unwrap();
+    let said = refused(&h, "bot-inbox", &[NAMED]);
+    assert!(said.contains("records = true"), "{said}");
+    assert!(!said.to_lowercase().contains("zorblat"), "{said}");
 }

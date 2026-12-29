@@ -467,6 +467,21 @@ fn an_index_that_cannot_be_updated_still_leaves_the_report() {
     assert!(why.contains("brain index"), "{why}");
 }
 
+/// Another brain command holds the writer lock and no daemon runs, so nothing indexes the notes
+/// until the person runs `brain index`.
+#[test]
+fn clearing_beside_another_writer_says_to_run_brain_index() {
+    let i = stamped();
+    let _writer = Lock::acquire(&i.h.home.path().join("data/writer.lock")).unwrap();
+    let said = i.clear(&["--apply"]);
+    assert!(said.contains("2 review dates cleared"), "{said}");
+    assert!(
+        said.contains("run `brain index` once the other brain command finishes"),
+        "{said}"
+    );
+    assert!(!said.contains("brain's daemon"), "{said}");
+}
+
 /// No import ran on a day still to come, so naming one could only take a date set by hand.
 #[test]
 fn a_day_still_to_come_is_refused() {
