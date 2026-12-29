@@ -250,13 +250,17 @@ impl Brain {
 
     /// The one daemon left, having checked that it runs the file installed now.
     fn the_one_new_daemon(&self) -> u32 {
+        self.the_one_daemon_of(&self.exe())
+    }
+
+    fn the_one_daemon_of(&self, exe: &Path) -> u32 {
         let holders = self.holders();
         assert_eq!(holders.len(), 1, "{holders:?}");
         let out = Command::new("/usr/sbin/lsof")
             .args(["-a", "-p", &holders[0].to_string(), "-d", "txt", "-F", "i"])
             .output()
             .unwrap();
-        let installed = format!("i{}", fs::metadata(self.exe()).unwrap().ino());
+        let installed = format!("i{}", fs::metadata(exe).unwrap().ino());
         let maps = String::from_utf8(out.stdout).unwrap();
         assert!(
             maps.lines().any(|l| l == installed),
@@ -421,6 +425,25 @@ fn a_terminal_daemon_and_one_waiting_behind_it_give_way_to_one_new_daemon() {
     let new = b.the_one_new_daemon();
     assert!(![holding.pid(), waiting.pid()].contains(&new));
     assert!(b.calls().is_empty(), "{:?}", b.calls());
+}
+
+/// With an app bundle the daemon started by itself is the bundle's binary. The root one here is no
+/// brain, so a daemon started from it would not come up.
+#[test]
+fn a_bundle_install_gets_a_daemon_of_the_bundles_binary() {
+    let b = Brain::new();
+    let _old = b.daemon();
+    let inside = b
+        .exe()
+        .with_file_name("Brain.app")
+        .join("Contents/MacOS/brain");
+    fs::create_dir_all(inside.parent().unwrap()).unwrap();
+    fs::copy(crate::built(), &inside).unwrap();
+    fs::remove_file(b.exe()).unwrap();
+    executable(&b.exe(), b"#!/bin/sh\nexit 1\n");
+    let out = b.command(&inside).arg("take-over").output().unwrap();
+    restarted(&out);
+    b.the_one_daemon_of(&inside);
 }
 
 #[test]
