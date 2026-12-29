@@ -83,14 +83,19 @@ fn plain(text: &str) -> String {
 
 /// `text` made plain, without what does not show and without accents, in lower case.
 fn fold(text: &str) -> String {
+    fold_as(text, plain, false)
+}
+
+/// `text` in `form`, without what does not show, in lower case, with its accents kept or not.
+fn fold_as(text: &str, form: fn(&str) -> String, keep_accents: bool) -> String {
     let shown = UNSEEN.replace_all(text, "");
     // A mark on no letter, such as one after a space or a digit, is dropped too.
     let mut drops = true;
-    let lower: String = plain(&shown)
+    let lower: String = form(&shown)
         .chars()
         .filter(|&c| {
             if is_combining_mark(c) {
-                return !drops;
+                return keep_accents || !drops;
             }
             drops = !c.is_alphabetic() || ACCENTED.is_match(c.encode_utf8(&mut [0; 4]));
             true
@@ -101,7 +106,8 @@ fn fold(text: &str) -> String {
         .collect();
     let mut out = String::with_capacity(lower.len());
     for c in lower.chars() {
-        match plain_letter(c) {
+        // With accents kept, a letter is only the same as itself in another case or form.
+        match plain_letter(c).filter(|_| !keep_accents) {
             Some(plain) => out.push_str(plain),
             None => out.push(c),
         }
@@ -197,6 +203,17 @@ pub(crate) fn fold_str(entry: &str) -> String {
     fold(entry)
 }
 
+/// The compatibility form of `entry` folded, with every accent kept.
+pub(crate) fn fold_compatible_keeping_accents(entry: &str) -> String {
+    fold_as(entry, |text| text.nfkd().collect(), true)
+}
+
+/// `entry` made plain as a text is, with every accent kept: a sign that would become letters
+/// stays a sign.
+pub(crate) fn fold_keeping_accents(entry: &str) -> String {
+    fold_as(entry, plain, true)
+}
+
 /// The lines of `bytes`, decoded.
 fn lines_of(bytes: &[u8]) -> Vec<String> {
     bytes.split(|&b| b == b'\n').map(decode).collect()
@@ -261,12 +278,17 @@ pub(crate) fn variants(text: &[u8]) -> Result<Vec<Folded>, &'static str> {
     if text.len() > MOST_BYTES {
         return Err(TOO_LONG);
     }
+    Ok(readings(text))
+}
+
+/// `variants` of a text made from one already found short enough, which may run longer.
+pub(crate) fn readings(text: &[u8]) -> Vec<Folded> {
     let mut out = vec![folded(&lines_of(text))];
     let second = folded(&decoded(text));
     if second != out[0] {
         out.push(second);
     }
-    Ok(out)
+    out
 }
 
 #[cfg(test)]

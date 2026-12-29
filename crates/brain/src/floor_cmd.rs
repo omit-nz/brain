@@ -16,6 +16,7 @@ use brain_note::floor::{self, FILE, Floor, Tier};
 use brain_note::norm::{normalise, within};
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::{Privacy, is_folder, is_link, write_atomic};
+use brain_platform::process::shell_word;
 
 use crate::callers::{self, name};
 use crate::config::Config;
@@ -318,19 +319,6 @@ pub fn accept(
     Ok(())
 }
 
-/// A folder as a word of a command a person may paste: quoted where a shell would read it as more
-/// than a name.
-fn word(folder: &str) -> String {
-    let plain = folder
-        .chars()
-        .all(|c| c.is_alphanumeric() || "-_./".contains(c));
-    if plain {
-        folder.to_string()
-    } else {
-        format!("'{}'", folder.replace('\'', r"'\''"))
-    }
-}
-
 /// What `brain status` says of floors that are not what the person accepted: which, and the
 /// command that settles it, to the person; to anyone else only how many.
 pub fn status_lines(index: &Index, person: bool) -> anyhow::Result<Vec<String>> {
@@ -354,7 +342,7 @@ pub fn status_lines(index: &Index, person: bool) -> anyhow::Result<Vec<String>> 
             };
             // A folder's name is a tool's to choose, so it is never a line of its own.
             let folder = folder.replace(char::is_control, " ");
-            let (name, arg) = (label(&folder), word(label(&folder)));
+            let (name, arg) = (label(&folder), shell_word(label(&folder)));
             let differs = format!("floor of {name} differs from the one you accepted");
             let unaccepted =
                 format!("floor of {name} is not one you accepted, so it reads as owner only");
