@@ -14,10 +14,6 @@ on:
 permissions:
   contents: read
 
-env:
-  # Panics still name their line, and a debug build without the rest is smaller to link and cache.
-  CARGO_PROFILE_DEV_DEBUG: line-tables-only
-
 concurrency:
   group: ci-${{ github.event_name }}-${{ github.ref }}
   # A cancelled job saves no compile cache, and pushes to main are what save it.

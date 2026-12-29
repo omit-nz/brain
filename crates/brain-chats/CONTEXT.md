@@ -6,7 +6,7 @@ The brain crates it builds on, as its `Cargo.toml` names them: `brain-index`, `b
 
 ## Process
 
-Chats linked into brain. `messages.db` in the data folder is the lasting copy of what was said and holds which chats the person picked. The reader's events are stored in order, once, with the cursor in the same transaction, so brain acks only what it stored. An edit or a delete leaves the earlier words in neither the database nor its log. Two ids of one person become one chat, picked if either was. Nothing calls it yet: what runs the reader comes with the daemon wiring. Nothing searches the chats.
+Chats linked into brain. `messages.db` in the data folder is the lasting copy of what was said and holds which chats the person picked. The reader's events are stored in order, once, with the cursor in the same transaction, so brain acks only what it stored. An edit or a delete leaves the earlier words in neither the database nor its log; what a reader in the way or a full disk kept goes at a later batch or the next open. Two ids of one person become one chat, picked if either was. Nothing calls it yet: what runs the reader comes with the daemon wiring. Nothing searches the chats.
 
 @../../processes/databases.md
 

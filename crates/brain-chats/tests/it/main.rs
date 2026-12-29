@@ -41,6 +41,7 @@ pub fn revoke(chat: &str, id: &str, by: &str) -> Event {
         chat: at(chat),
         id: id.into(),
         sender: by.into(),
+        author: None,
         at_ms: 1_700_000_001_000,
     }
 }

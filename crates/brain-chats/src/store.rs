@@ -9,7 +9,7 @@ use brain_whatsapp_wire::proto::Envelope;
 use rusqlite::{Connection, params};
 
 /// Nothing here can be read again from anywhere else, so it is kept as `Full`.
-const MIGRATIONS: &Migrations = &Migrations {
+pub(crate) const MIGRATIONS: &Migrations = &Migrations {
     namespace: "chats",
     steps: &[("0001_chats", include_str!("../migrations/0001_chats.sql"))],
 };
@@ -70,8 +70,11 @@ impl Link {
 impl Store {
     /// The store in the data folder `data`, made if it is not there.
     pub fn open(data: &Path) -> anyhow::Result<Store> {
+        let conn = db::open(&data.join(crate::FILE), MIGRATIONS, Durability::Full)?;
+        // A run that ended with a reader in the way left removed words in the log.
+        crate::ingest::scrub(&conn, crate::ingest::vacuum);
         Ok(Store {
-            conn: db::open(&data.join(crate::FILE), MIGRATIONS, Durability::Full)?,
+            conn,
             clock: Arc::new(SystemClock),
         })
     }

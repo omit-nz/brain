@@ -508,3 +508,36 @@ fn a_spool_that_is_not_a_file_is_refused_unread() {
     assert!(made.success());
     assert!(Spool::open(&p).is_err());
 }
+
+#[test]
+fn a_line_that_only_just_fits_still_fits_once_renumbered() {
+    use brain_whatsapp_wire::line::{MAX_LINE, encode};
+    let edit = |len: usize| Event::Edit {
+        chat: brain_whatsapp_wire::proto::ChatRef {
+            jid: "a@g.us".into(),
+            alt: None,
+        },
+        id: "A".into(),
+        sender: "b@lid".into(),
+        text: "x".repeat(len),
+        at_ms: 1,
+    };
+    let bare = encode(&brain_whatsapp_wire::proto::Envelope {
+        seq: 1,
+        event: edit(0),
+    })
+    .len();
+    for spare in [0, 40] {
+        let d = tempfile::tempdir().unwrap();
+        let mut spool = Spool::open(&d.path().join("s")).unwrap();
+        let taken = spool.append(&[edit(MAX_LINE - bare - spare)]);
+        let moved = spool.hello((1 << 60) - 1).unwrap();
+        for e in &moved {
+            assert!(encode(e).len() <= MAX_LINE, "spare {spare}");
+        }
+        assert!(
+            spare == 0 || taken.is_ok(),
+            "an ordinary long line is taken"
+        );
+    }
+}

@@ -673,8 +673,9 @@ if [ -z "${CI_YML:-}${HISTORY_YML:-}" ]; then
       GITLEAKS: planted/' \
     's/^  gitleaks:$/&\
     env: {"GITLEAKS": planted}/' \
-    's/^env:$/&\
-  GITLEAKS: planted/' \
+    's/^jobs:$/env:\
+  GITLEAKS: planted\
+&/' \
     's/^      - name: gitleaks$/      - run: echo GITLEAKS=planted >>"$GITHUB_ENV"\
 &/' \
     's/^      - name: gitleaks$/      - run: cat planted >>"$GITHUB_ENV"\
