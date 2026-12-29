@@ -66,6 +66,8 @@ A listing is permanent: the registry keeps every version, and none can be edited
 read -rs MCP_GITHUB_TOKEN && export MCP_GITHUB_TOKEN
 mcp-publisher login github
 mcp-publisher status --status deleted io.github.omit-nz/brain <version>
+mcp-publisher logout
+unset MCP_GITHUB_TOKEN
 ```
 
 Any workflow in any `omit-nz` repository that may ask for an OIDC token can publish under `io.github.omit-nz/`, so the conditions on `registry.yml` prevent mistakes and are not a security boundary.

@@ -23,7 +23,8 @@ asset=$(jq -e --arg n "$bundle" '.assets[] | select(.name == $n)' <<<"$latest") 
 # tag's newest, on the commit the tag names now, since a tag made again has older ones.
 commit=$(gh api "repos/$GITHUB_REPOSITORY/commits/tags/$tag" --jq .sha)
 runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/release.yml/runs?branch=$tag&event=push&per_page=1")
-jq -es --arg c "$commit" '.[0].workflow_runs[0] | .conclusion == "success" and .head_sha == $c' \
+jq -es --arg c "$commit" --arg t "$tag" \
+  '.[0].workflow_runs[0] | .conclusion == "success" and .head_sha == $c and .head_branch == $t' \
   <<<"$runs" >/dev/null 2>&1 ||
   die "the release run of $tag did not pass"
 
