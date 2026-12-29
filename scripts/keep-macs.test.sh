@@ -136,8 +136,9 @@ noted() {
   done
   echo "{\"artifacts\":[$list]}" >"$work/artifacts.json"
 }
-# run <id> <status> <conclusion> [event] [path], at its first attempt.
+# run <id> <status> <conclusion> [event] [path], at its first attempt, with no job unless jobs named some.
 run() {
+  [ -f "$work/jobs.$1" ] || jobs "$1"
   echo "{\"id\":$1,\"status\":\"$2\",\"conclusion\":\"$3\",\"event\":\"${4:-pull_request}\",\"path\":\"${5:-.github/workflows/ci.yml}\",\"head_sha\":\"s1\",\"run_attempt\":1,\"run_started_at\":\"2026-01-01T00:00:00Z\",\"head_branch\":\"b\",\"head_repository\":{\"full_name\":\"fork/r\"}}" >"$work/run.$1"
 }
 # listed <id> [branch] [repository]: one entry of a commit's runs.
@@ -248,6 +249,33 @@ jobs 2 "$(mac "$first" completed failure '' 'Set up job')" "$(job ubuntu-24.04 i
 jobs 3 "$(mac "$first" completed timed_out '')" "$(job ubuntu-24.04 in_progress)"
 jobs 4 "$(mac "$first" completed failure '')" "$(job ubuntu-24.04 in_progress)"
 check "a run whose first macOS test gets no second try waits for no Mac" 0 "4" "" "" "[4]"
+
+reset
+queue 1
+runs in_progress 1
+jobs 1 "$(mac "$first" completed cancelled '')" "$(mac "$second" completed success r)" "$(job macos-26 queued)"
+check "a run whose second macOS test passed is not cancelled for a meet that waits" 0 "" "" "" ""
+reset
+queue 0
+noted keep-macs-1-1
+jobs 1 "$(mac "$first" completed cancelled '')" "$(mac "$second" completed success r)" "$(job macos-26 completed cancelled)"
+run 1 completed cancelled
+newest 1
+check "a noted run whose second macOS test passed is not rerun, and its note is dropped" 0 "" "" "100" ""
+reset
+queue 0
+noted keep-macs-1-1
+jobs 1 "$(mac "$first" completed cancelled '')" "$(mac "$second" completed cancelled '')"
+run 1 completed cancelled
+newest 1
+check "a noted run whose second macOS test got no runner is rerun" 0 "" "1" "100" ""
+reset
+queue 0
+noted keep-macs-1-1
+run 1 completed cancelled
+rm "$work/jobs.1"
+newest 1
+check "a noted run whose jobs cannot be read keeps its note and fails" 1 "" "" "" ""
 
 reset
 queue 1
