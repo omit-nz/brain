@@ -165,18 +165,18 @@ fn zlib(data: &[u8]) -> Vec<u8> {
     out
 }
 
-fn lazy_at(raw: &[u8], size: usize, progress: u32) -> Event {
+fn lazy_at(raw: &[u8], size: usize, progress: Option<u32>) -> Event {
     Event::HistorySync(Box::new(LazyHistorySync::new(
         Bytes::from(zlib(raw)),
         size,
         0,
         Some(1),
-        Some(progress),
+        progress,
     )))
 }
 
 fn lazy(raw: &[u8], size: usize) -> Event {
-    lazy_at(raw, size, 40)
+    lazy_at(raw, size, Some(40))
 }
 
 #[test]
@@ -194,6 +194,13 @@ fn a_history_sync_event_reports_progress_then_its_chats() {
         vec![syncing],
         "a chunk that won't decode still reports its progress"
     );
+}
+
+#[test]
+fn a_history_chunk_without_progress_says_nothing_of_syncing() {
+    let raw = sync().encode_to_vec();
+    let got = map::event(&lazy_at(&raw, raw.len(), None), Some(&jid(ME)));
+    assert_eq!(got, want());
 }
 
 #[test]
@@ -253,7 +260,7 @@ fn messages_sent_in_one_second_keep_their_order() {
 #[test]
 fn the_last_history_chunk_ends_the_sync() {
     let raw = wa::HistorySync::default().encode_to_vec();
-    let got = map::event(&lazy_at(&raw, raw.len(), 100), Some(&jid(ME)));
+    let got = map::event(&lazy_at(&raw, raw.len(), Some(100)), Some(&jid(ME)));
     assert_eq!(
         got.last(),
         Some(&P::State {
@@ -275,4 +282,39 @@ fn a_group_without_its_members_keeps_the_ones_brain_knows() {
         &history::events(&h, Some(&jid(ME)))[..],
         [P::Chat { members: None, .. }]
     ));
+}
+
+#[test]
+fn a_group_line_with_no_sender_is_left_out() {
+    for participant in [None, Some("")] {
+        let line = web(GROUP, "A", 100, false, participant);
+        let group = chat(GROUP);
+        assert!(Incoming::history(&group, &line, Some(&jid(ME))).is_none());
+    }
+}
+
+#[test]
+fn an_empty_participant_on_the_key_leaves_the_lines_own() {
+    let mut line = web(GROUP, "A", 100, false, Some(""));
+    line.participant = Some(ANA.into());
+    let group = chat(GROUP);
+    let got = Incoming::history(&group, &line, Some(&jid(ME))).expect("it has a sender");
+    assert_eq!(got.sender, chat(ANA));
+}
+
+#[test]
+fn a_history_copy_that_was_timed_is_not_kept() {
+    let marks: [fn(&mut wa::WebMessageInfo); 3] = [
+        |m| m.ephemeral_duration = Some(86_400),
+        |m| m.ephemeral_start_timestamp = Some(100),
+        |m| m.ephemeral_expiration_timestamp = Some(86_500),
+    ];
+    for mark in marks {
+        let mut line = web(ANA, "quokkasecret", 100, false, None);
+        mark(&mut line);
+        let ana = chat(ANA);
+        let copy = Incoming::history(&ana, &line, Some(&jid(ME))).unwrap();
+        let got = map::message(&copy, true);
+        assert!(matches!(&got[..], [P::Revoke { .. }]), "{got:?}");
+    }
 }

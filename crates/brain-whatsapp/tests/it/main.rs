@@ -1,3 +1,4 @@
+mod client;
 mod guards;
 mod history;
 mod live;

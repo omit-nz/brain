@@ -10,11 +10,12 @@ use whatsapp_rust::chrono::{TimeZone, Utc};
 use whatsapp_rust::download::MediaType;
 use whatsapp_rust::wacore::net::DisconnectReason;
 use whatsapp_rust::wacore::types::events::{
-    BatchOrigin, ConnectFailureReason, Connected, ContactNumberChanged, Disconnected, Event,
-    InboundMessage, LoggedOut, MessageBatch, PairSuccess, PairingQrCode,
-    QrScannedWithoutMultidevice, Receipt, StreamReplaced, TempBanReason, TemporaryBan,
+    BatchOrigin, ClientOutdated, ConnectFailure, ConnectFailureReason, Connected,
+    ContactNumberChanged, Disconnected, Event, InboundMessage, LoggedOut, MessageBatch,
+    PairSuccess, PairingQrCode, PairingQrCodesExhausted, QrScannedWithoutMultidevice, Receipt,
+    StreamReplaced, TempBanReason, TemporaryBan,
 };
-use whatsapp_rust::wacore::types::message::{MessageInfo, MessageSource};
+use whatsapp_rust::wacore::types::message::{EditAttribute, MessageInfo, MessageSource};
 use whatsapp_rust::wacore::types::presence::ReceiptType;
 use whatsapp_rust::waproto::buffa::MessageField;
 use whatsapp_rust::waproto::whatsapp as wa;
@@ -355,6 +356,7 @@ fn an_edit_a_revoke_and_a_reaction_map() {
             chat: ana.clone(),
             id: "3EB0FIRST".into(),
             sender: ANA_LID.into(),
+            author: None,
             at_ms: 1_700_000_000_000,
         }
     );
@@ -722,4 +724,338 @@ fn a_batch_the_durability_hook_stored_maps_to_nothing() {
         map::event(&Event::Messages(batch), Some(&me())).is_empty(),
         "the hook already spooled it"
     );
+}
+
+#[test]
+fn an_outdated_client_and_a_failed_connection_map_to_refused() {
+    let refused = |reason: &str| {
+        vec![P::State {
+            state: ConnState::Refused {
+                reason: reason.into(),
+            },
+        }]
+    };
+    let outdated = Event::ClientOutdated(ClientOutdated::builder().build());
+    assert_eq!(map::event(&outdated, None), refused("outdated"));
+    let failed = |reason| {
+        map::event(
+            &Event::ConnectFailure(ConnectFailure::builder().reason(reason).build()),
+            None,
+        )
+    };
+    assert_eq!(
+        failed(ConnectFailureReason::BadUserAgent),
+        refused("failed")
+    );
+    for retried in [
+        ConnectFailureReason::ServiceUnavailable,
+        ConnectFailureReason::InternalServerError,
+    ] {
+        assert!(failed(retried).is_empty(), "the library asks again");
+    }
+}
+
+#[test]
+fn used_up_link_codes_map_to_offline() {
+    let used_up = Event::PairingQrCodesExhausted(
+        PairingQrCodesExhausted::builder()
+            .disconnected(true)
+            .build(),
+    );
+    assert_eq!(
+        map::event(&used_up, None),
+        vec![P::State {
+            state: ConnState::Offline
+        }]
+    );
+}
+
+/// A delete of `author`'s message in the group, as Ana sends it.
+fn group_delete(edit: EditAttribute, author: &str) -> Vec<P> {
+    delete_in(GROUP, false, edit, author)
+}
+
+fn delete_in(chat: &str, own: bool, edit: EditAttribute, author: &str) -> Vec<P> {
+    let mut info = from_ana("3EB0DEL");
+    info.source.chat = jid(chat);
+    info.source.is_group = chat == GROUP;
+    info.edit = edit;
+    let m = wa::Message {
+        protocol_message: MessageField::some(wa::message::ProtocolMessage {
+            key: MessageField::some(wa::MessageKey {
+                remote_jid: Some(chat.into()),
+                from_me: Some(own),
+                id: Some("3EB0FIRST".into()),
+                participant: Some(author.into()),
+            }),
+            r#type: Some(wa::message::protocol_message::Type::REVOKE),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    live(&info, &m)
+}
+
+fn author_of(events: &[P]) -> Option<&str> {
+    match events.last() {
+        Some(P::Revoke { author, .. }) => author.as_deref(),
+        other => panic!("no delete: {other:?}"),
+    }
+}
+
+#[test]
+fn an_admins_delete_names_the_author() {
+    let device = "900000000000003:4@lid";
+    let got = group_delete(EditAttribute::AdminRevoke, device);
+    assert_eq!(author_of(&got), Some("900000000000003@lid"));
+}
+
+#[test]
+fn a_delete_that_is_not_an_admins_names_no_author() {
+    let member = "900000000000003@lid";
+    let got = group_delete(EditAttribute::SenderRevoke, member);
+    assert_eq!(author_of(&got), None);
+    let admin = EditAttribute::AdminRevoke;
+    let own = delete_in(GROUP, true, admin.clone(), member);
+    assert_eq!(
+        author_of(&own),
+        None,
+        "an admin's own line is theirs already"
+    );
+    let direct = delete_in(ANA_LID, false, admin, member);
+    assert_eq!(author_of(&direct), None, "a 1:1 chat has no admin");
+}
+
+#[test]
+fn an_admins_delete_with_an_empty_participant_names_no_author() {
+    let got = group_delete(EditAttribute::AdminRevoke, "");
+    assert_eq!(author_of(&got), None);
+}
+
+#[test]
+fn a_caption_edit_maps_to_an_edit() {
+    let caption = Some("kia ora koe".to_string());
+    for edited in [
+        wa::Message {
+            image_message: MessageField::some(wa::message::ImageMessage {
+                caption: caption.clone(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+        wa::Message {
+            video_message: MessageField::some(wa::message::VideoMessage {
+                caption: caption.clone(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+        wa::Message {
+            document_message: MessageField::some(wa::message::DocumentMessage {
+                caption: caption.clone(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+    ] {
+        let m = wa::Message {
+            protocol_message: MessageField::some(wa::message::ProtocolMessage {
+                key: MessageField::some(wa::MessageKey {
+                    id: Some("3EB0FIRST".into()),
+                    ..Default::default()
+                }),
+                r#type: Some(wa::message::protocol_message::Type::MESSAGE_EDIT),
+                edited_message: MessageField::some(edited),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        match live(&from_ana("3EB0E"), &m).last() {
+            Some(P::Edit { text, .. }) => assert_eq!(text, "kia ora koe"),
+            other => panic!("no edit: {other:?}"),
+        }
+    }
+}
+
+fn timed(t: &str) -> wa::Message {
+    wa::Message {
+        extended_text_message: MessageField::some(wa::message::ExtendedTextMessage {
+            text: Some(t.into()),
+            context_info: MessageField::some(wa::ContextInfo {
+                expiration: Some(86_400),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+
+fn wrapped(m: wa::Message) -> MessageField<wa::message::FutureProofMessage> {
+    MessageField::some(wa::message::FutureProofMessage {
+        message: MessageField::some(m),
+    })
+}
+
+fn ephemeral(m: wa::Message) -> wa::Message {
+    wa::Message {
+        ephemeral_message: wrapped(m),
+        ..Default::default()
+    }
+}
+
+fn edited(m: wa::Message) -> wa::Message {
+    wa::Message {
+        edited_message: wrapped(m),
+        ..Default::default()
+    }
+}
+
+/// No event may carry `word`, whatever its kind.
+fn carries(events: &[P], word: &str) -> bool {
+    format!("{events:?}").contains(word)
+}
+
+#[test]
+fn a_disappearing_message_maps_to_its_pair_and_a_delete() {
+    let pair = P::LidPn {
+        lid: ANA_LID.into(),
+        phone: ANA.into(),
+    };
+    let delete = P::Revoke {
+        chat: ChatRef {
+            jid: ANA_LID.into(),
+            alt: Some(ANA.into()),
+        },
+        id: "3EB0GONE".into(),
+        sender: ANA_LID.into(),
+        author: None,
+        at_ms: 1_700_000_000_000,
+    };
+    let own_device = wa::Message {
+        device_sent_message: MessageField::some(wa::message::DeviceSentMessage {
+            message: MessageField::some(ephemeral(text("quokkasecret"))),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let view_once = wa::Message {
+        view_once_message_v2: wrapped(wa::Message {
+            image_message: MessageField::some(wa::message::ImageMessage {
+                caption: Some("quokkasecret".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let own_view_once = wa::Message {
+        device_sent_message: MessageField::some(wa::message::DeviceSentMessage {
+            message: MessageField::some(view_once.clone()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    for (what, m) in [
+        ("own device view once", own_view_once),
+        ("wrapper", ephemeral(text("quokkasecret"))),
+        ("expiration", timed("quokkasecret")),
+        (
+            "wrapper under an edit",
+            edited(ephemeral(text("quokkasecret"))),
+        ),
+        ("own device", own_device),
+        ("view once", view_once),
+    ] {
+        assert_eq!(
+            live(&from_ana("3EB0GONE"), &m),
+            [pair.clone(), delete.clone()],
+            "{what}"
+        );
+    }
+    let mut info = from_ana("3EB0GONE");
+    info.ephemeral_expiration = Some(86_400);
+    assert_eq!(
+        live(&info, &text("quokkasecret")),
+        [pair, delete],
+        "the envelope alone says it"
+    );
+}
+
+#[test]
+fn an_edit_of_a_disappearing_message_carries_no_words() {
+    let edit = |edited| wa::Message {
+        protocol_message: MessageField::some(wa::message::ProtocolMessage {
+            key: MessageField::some(wa::MessageKey {
+                id: Some("3EB0GONE".into()),
+                ..Default::default()
+            }),
+            r#type: Some(wa::message::protocol_message::Type::MESSAGE_EDIT),
+            edited_message: MessageField::some(edited),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    // The old words go too: a delete of the edited message, by the one who edited it.
+    let want = [
+        P::LidPn {
+            lid: ANA_LID.into(),
+            phone: ANA.into(),
+        },
+        P::Revoke {
+            chat: ChatRef {
+                jid: ANA_LID.into(),
+                alt: Some(ANA.into()),
+            },
+            id: "3EB0GONE".into(),
+            sender: ANA_LID.into(),
+            author: None,
+            at_ms: 1_700_000_000_000,
+        },
+    ];
+    for (what, m) in [
+        ("the edit is wrapped", ephemeral(edit(text("quokkasecret")))),
+        ("its new words are timed", edit(timed("quokkasecret"))),
+        (
+            "its new words are wrapped",
+            edit(ephemeral(text("quokkasecret"))),
+        ),
+        (
+            "its new words are wrapped under an edit",
+            edit(edited(ephemeral(text("quokkasecret")))),
+        ),
+        (
+            "its new words are view once under an edit",
+            edit(edited(wa::Message {
+                view_once_message_v2: wrapped(text("quokkasecret")),
+                ..Default::default()
+            })),
+        ),
+    ] {
+        assert_eq!(live(&from_ana("3EB0E"), &m), want, "{what}");
+    }
+    let mut info = from_ana("3EB0E");
+    info.ephemeral_expiration = Some(86_400);
+    assert_eq!(
+        live(&info, &edit(text("quokkasecret"))),
+        want,
+        "the envelope alone says it"
+    );
+}
+
+#[test]
+fn a_reply_carries_none_of_what_it_quotes() {
+    let reply = wa::Message {
+        extended_text_message: MessageField::some(wa::message::ExtendedTextMessage {
+            text: Some("sounds good".into()),
+            context_info: MessageField::some(wa::ContextInfo {
+                quoted_message: MessageField::some(ephemeral(timed("quokkasecret"))),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let got = live(&from_ana("3EB0R"), &reply);
+    assert!(carries(&got, "sounds good") && !carries(&got, "quokkasecret"));
 }

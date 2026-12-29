@@ -107,6 +107,7 @@ fn events() -> Vec<Event> {
             chat: chat(),
             id: "M1".into(),
             sender: "64211111111@s.whatsapp.net".into(),
+            author: None,
             at_ms: 5_000,
         },
         Event::Reaction {
