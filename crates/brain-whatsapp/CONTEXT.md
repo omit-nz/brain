@@ -1,0 +1,17 @@
+# brain-whatsapp
+
+## Inputs
+
+The brain crates it builds on, as its `Cargo.toml` names them: `brain-platform` and `brain-whatsapp-wire`.
+
+## Process
+
+The WhatsApp reader, a program of its own: `brain-whatsapp --data-dir <dir>`. It is a linked device, holds the session in the data directory, spools what WhatsApp delivers and talks over its stdin and stdout. It acks a message to WhatsApp only once the message is in the spool. It downloads a file only when asked, and only to a path built from parts it checked. It sends no message. A second reader on one directory exits 2. Nothing from a message reaches its log. Nothing runs it yet.
+
+## Outputs
+
+The `brain-whatsapp` program, and the protocol in `brain-whatsapp-wire`.
+
+## Check
+
+`scripts/test.sh -p brain-whatsapp`

@@ -337,6 +337,40 @@ fn a_key_listed_after_its_cut_is_seen_by_an_owner_as_removed() {
     assert!(marked());
 }
 
+/// Where `marks` say key `n` ends, lowest first.
+fn removals(marks: &[KeyAt], n: u8) -> Vec<u64> {
+    let of_key = marks.iter().filter(|m| m.key == public(n));
+    let mut ends: Vec<_> = of_key.map(|m| m.until_seq).collect();
+    ends.sort();
+    ends
+}
+
+/// It is refused at 0, below what its new row says, and an owner sees both.
+#[test]
+fn an_ending_or_recovery_key_a_folder_removes_is_seen_by_an_owner_as_it_is_refused() {
+    let ending = Listed {
+        not_after: Some(NOW + 10),
+        ..listed(2, Right::Read)
+    };
+    for before in [ending, listed(2, Right::Recover)] {
+        let all = Team::new();
+        let write_list = |version, second| {
+            let access = Some(write(version, 1, &[listed(1, Right::Admin), second]));
+            assert_eq!(all.folder.commit(1, Vec::new(), access), 200);
+        };
+        write_list(1, before);
+        all.deliver();
+        all.remove();
+        all.deliver();
+        write_list(2, listed(2, all.folder.removed(1)));
+        assert_eq!(writes(&all.folder, 2), 403);
+        let marks = receipts(&all.folder, 1);
+        assert_eq!(removals(&marks.removed, 2), [0, 1]);
+        let refused = marks.first_refused.iter().map(|m| (m.key, m.until_seq));
+        assert_eq!(refused.collect::<Vec<_>>(), [(public(2), 0)]);
+    }
+}
+
 /// Its row had ended before the removal, so it read nothing there when it left.
 #[test]
 fn a_key_whose_row_had_ended_when_it_was_removed_keeps_nothing() {
@@ -859,6 +893,18 @@ fn a_member_listed_to_recover_is_cut_and_told_only_where_it_recovers() {
     all.team_write(3, &[listed(2, Right::Read)]);
     all.deliver();
     assert_eq!(writes(&all.folder, 2), 200);
+}
+
+/// The team log says of itself what a folder says: it is refused at 0, below what its row says.
+#[test]
+fn a_recovery_key_the_team_removes_is_seen_by_an_owner_as_it_is_refused() {
+    let all = Team::new();
+    all.team_write(1, &[listed(2, Right::Recover)]);
+    all.team_write(2, &[listed(2, all.team.removed(3))]);
+    assert_eq!(writes(&all.team, 2), 403);
+    let marks = receipts(&all.team, 1);
+    assert_eq!(removals(&marks.first_refused, 2), [0]);
+    assert_eq!(removals(&marks.removed, 2), [0, 3]);
 }
 
 #[test]

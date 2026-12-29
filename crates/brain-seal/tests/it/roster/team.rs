@@ -32,12 +32,11 @@ fn an_operation_the_roster_does_not_authorise_is_refused() {
     );
 }
 
-#[test]
-fn a_key_or_an_id_listed_once_is_never_listed_again() {
-    let mut log = TeamLog::new();
+/// Computer 4 with any one of `old`'s id and keys is not added.
+fn one_field_of_is_refused(log: &mut TeamLog, old: &Pc) {
     for copy in 0..4 {
         let mut new = pc(4).device;
-        let old = pc(1).device;
+        let old = old.device.clone();
         match copy {
             0 => new.id = old.id,
             1 => new.identity = old.identity,
@@ -51,9 +50,17 @@ fn a_key_or_an_id_listed_once_is_never_listed_again() {
         });
         assert_eq!(log.send(&pc(1), op, 1), refused("listed"), "{copy}");
     }
+}
+
+#[test]
+fn a_key_or_an_id_listed_once_is_never_listed_again() {
+    let mut log = TeamLog::new();
+    one_field_of_is_refused(&mut log, &pc(1));
     assert_eq!(log.send(&pc(1), change(kit(&pc(1))), 1), refused("listed"));
     log.ok(&pc(1), change(kit(&pc(98))), 1);
     assert_eq!(log.send(&pc(1), change(kit(&pc(99))), 1), refused("listed"));
+    // Nor any one field of the replaced kit.
+    one_field_of_is_refused(&mut log, &pc(99));
 }
 
 #[test]
@@ -104,6 +111,9 @@ fn with_two_owners_some_changes_are_not_written_alone() {
         (change(add(CY, &pc(4))), 1),
         (change(kit(&pc(98))), 1),
         (change(role(CY, Role::Owner)), 0),
+        // Setting the role of owner waits even where it changes nothing.
+        (change(role(BO, Role::Owner)), 0),
+        (change(role(ADA, Role::Owner)), 0),
         (change(role(BO, Role::Member)), 0),
         (change(role(ADA, Role::Member)), 0),
         (change(remove(&pc(2))), 0),
@@ -117,6 +127,19 @@ fn with_two_owners_some_changes_are_not_written_alone() {
     assert!(log.team.computers().iter().all(|c| c.confirmed));
     log.ok(&pc(1), change(remove(&pc(5))), 0);
     log.ok(&pc(99), change(kit(&pc(98))), 1);
+}
+
+/// For a change of who is an owner and for a removal the role alone counts.
+#[test]
+fn an_owner_with_no_confirmed_computer_is_not_demoted_or_removed_from_alone() {
+    let mut log = TeamLog::new();
+    log.join(BO, &pc(2));
+    log.ok(&pc(1), change(add(CY, &pc(3))), 1);
+    log.ok(&pc(1), change(role(CY, Role::Owner)), 0);
+    log.ok(&pc(1), change(role(BO, Role::Owner)), 0);
+    for op in [role(CY, Role::Member), remove(&pc(3))] {
+        assert_eq!(log.send(&pc(2), change(op), 0), refused("second yes"));
+    }
 }
 
 #[test]
@@ -183,18 +206,20 @@ fn a_computer_or_kit_no_key_can_be_wrapped_to_is_refused() {
     }
 }
 
+/// Computer 3 under an id and keys of its own for each `n`, to fill a team with.
+fn many(n: usize) -> Pc {
+    let mut new = pc(3);
+    let tag = u16::try_from(n).unwrap().to_be_bytes();
+    new.device.id[..2].copy_from_slice(&tag);
+    new.device.identity.ed25519[..2].copy_from_slice(&tag);
+    new.device.wrap.0[1152..1154].copy_from_slice(&tag);
+    new.device.access[..2].copy_from_slice(&tag);
+    new
+}
+
 #[test]
 fn the_two_hundred_and_first_device_is_refused() {
     let mut log = TeamLog::new();
-    let many = |n: usize| {
-        let mut new = pc(3);
-        let tag = u16::try_from(n).unwrap().to_be_bytes();
-        new.device.id[..2].copy_from_slice(&tag);
-        new.device.identity.ed25519[..2].copy_from_slice(&tag);
-        new.device.wrap.0[1152..1154].copy_from_slice(&tag);
-        new.device.access[..2].copy_from_slice(&tag);
-        new
-    };
     for n in 1..MOST_DEVICES {
         log.ok(&pc(1), change(add(CY, &many(n + 1000))), 1);
     }
@@ -202,8 +227,60 @@ fn the_two_hundred_and_first_device_is_refused() {
         log.send(&pc(1), change(add(CY, &many(2000))), 1),
         refused("full")
     );
-    log.ok(&pc(1), change(remove(&many(1001))), 0);
+    // An owner who lost every computer is let back in by the kit, which can take none out.
+    for n in 3000..3008 {
+        log.ok(&pc(99), change(add(ADA, &many(n))), 1);
+    }
+    assert_eq!(
+        log.send(&pc(99), change(add(ADA, &many(4000))), 1),
+        refused("full")
+    );
+    for n in 1001..1009 {
+        log.ok(&pc(1), change(remove(&many(n))), 0);
+        assert_eq!(
+            log.send(&pc(1), change(add(CY, &many(2000))), 1),
+            refused("full")
+        );
+    }
+    log.ok(&pc(1), change(remove(&many(1009))), 0);
     log.ok(&pc(1), change(add(CY, &many(2000))), 1);
+}
+
+/// The most is judged at each computer added, so one taken out first makes no room past it.
+#[test]
+fn past_the_most_one_computer_is_not_proposed_in_place_of_another() {
+    let mut log = TeamLog::new();
+    log.join(BO, &pc(2));
+    for n in 2..MOST_DEVICES {
+        log.ok(&pc(1), change(add(CY, &many(n + 1000))), 1);
+    }
+    log.ok(&pc(99), change(add(ADA, &many(3000))), 1);
+    log.ok(&pc(1), change(role(BO, Role::Owner)), 0);
+    let ops = vec![remove(&many(1002)), add(CY, &many(2000))];
+    assert_eq!(
+        log.send(&pc(1), TeamOp::Propose { ops }, 0),
+        refused("full")
+    );
+}
+
+/// Each proposal fits alone. Approved together, the second adds to a full team before it removes.
+#[test]
+fn an_approval_is_refused_where_one_of_its_adds_finds_the_team_full() {
+    let mut log = TeamLog::new();
+    log.join(BO, &pc(2));
+    for n in 3..MOST_DEVICES {
+        log.ok(&pc(1), change(add(CY, &many(n + 1000))), 1);
+    }
+    log.ok(&pc(1), change(role(BO, Role::Owner)), 0);
+    let mut propose = |ops| log.ok(&pc(1), TeamOp::Propose { ops }, 0);
+    let one = propose(vec![add(CY, &many(2000))]);
+    let other = propose(vec![add(CY, &many(2001)), remove(&many(1003))]);
+    let both = TeamOp::Approve {
+        proposals: vec![one, other],
+    };
+    assert_eq!(log.send(&pc(2), both, 2), refused("full"));
+    let proposals = vec![other];
+    log.ok(&pc(2), TeamOp::Approve { proposals }, 1);
 }
 
 /// Between being added and being confirmed a computer could be anyone's: it writes nothing.
@@ -219,6 +296,13 @@ fn an_unconfirmed_computer_writes_nothing() {
         (change(add(ADA, &pc(5))), 1),
         (change(role(CY, Role::Owner)), 0),
         (TeamOp::NewEpoch { epoch: 2 }, 4),
+        (
+            TeamOp::Propose {
+                ops: vec![add(CY, &pc(5))],
+            },
+            0,
+        ),
+        (TeamOp::Withdraw { proposals: vec![] }, 0),
     ];
     for (op, wraps) in ops {
         assert_eq!(log.send(&pc(4), op, wraps), refused("unconfirmed"));
