@@ -40,8 +40,10 @@ const LONG_HELD_BACK: &[&str] = &[
     "95,163,728,404.61",
     "9516372840461",
     "73918264058.37",
+    "73,918,264,058.37",
     "7391826405837",
     "62847391505.29",
+    "62,847,391,505.29",
     "6284739150529",
 ];
 
@@ -150,6 +152,10 @@ fn a_figure_is_found_in_a_table_and_in_a_log() {
         ["6284739150529"]
     );
     assert_eq!(long_held(b"paid 73918264058.37 to"), ["73918264058.37"]);
+    assert_eq!(
+        long_held(b"paid 73,918,264,058.37 to"),
+        ["73,918,264,058.37"]
+    );
 }
 
 /// Every file under `dir`, but brain's own record and its copies.
@@ -193,6 +199,15 @@ fn no_figure_in_any_log_or_note() {
     let (_, failed) = m.text("money", json!({}));
     assert!(!failed);
     drop(m);
+
+    let record: Vec<u8> = ["", "-wal"]
+        .iter()
+        .flat_map(|end| fs::read(format!("{}{end}", h.store_db().display())).unwrap_or_default())
+        .collect();
+    let kept = long_held(&record);
+    for cents in ["9516372840461", "7391826405837", "6284739150529"] {
+        assert!(kept.contains(&cents), "{cents} is not in the record");
+    }
 
     let mut found = Vec::new();
     files_outside_the_record(h.home.path(), &mut found);
