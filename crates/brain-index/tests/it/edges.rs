@@ -1,7 +1,11 @@
 use std::fs;
 
+use brain_index::db::PlainTarget;
 use brain_index::{Index, db};
 
+use super::migrations::at_gate;
+#[cfg(unix)]
+use super::migrations::at_gates;
 use super::{Fixture, ID_A};
 
 const ID_B: &str = "0195f2e0-0000-7000-8000-00000000000b";
@@ -15,6 +19,321 @@ fn skipped_rows(f: &Fixture) -> Vec<(String, String)> {
         .unwrap()
         .map(|r| r.unwrap())
         .collect()
+}
+
+/// Set once an open has answered read only, before it is tried again.
+const READ_ONLY_GATE: &str = "BRAIN_TEST_READ_ONLY_OPEN_GATE";
+
+/// What `open` gives while a handle that shares only reading holds `db`, as the rename another
+/// opener is in the middle of does, let go once the open has answered read only.
+#[cfg(windows)]
+fn while_held<T: Send>(db: &std::path::Path, open: impl FnOnce() -> T + Send) -> T {
+    while_held_seeing(db, open, || {})
+}
+
+/// `while_held`, doing `seen` while the open waits to try again.
+#[cfg(windows)]
+fn while_held_seeing<T: Send>(
+    db: &std::path::Path,
+    open: impl FnOnce() -> T + Send,
+    seen: impl FnOnce(),
+) -> T {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_SHARE_READ: u32 = 1;
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(db)
+        .unwrap();
+    at_gate(READ_ONLY_GATE, open, || {
+        seen();
+        drop(held);
+    })
+}
+
+/// SQLite on Windows opens a file it cannot open for writing as read only and says nothing.
+#[cfg(windows)]
+#[test]
+fn a_database_briefly_held_against_writing_is_not_opened_read_only() {
+    const WRITE: &str = "UPDATE meta SET value = value WHERE key = 'schema_version'";
+    let f = Fixture::new();
+    let db = f.db();
+    fs::create_dir_all(db.parent().unwrap()).unwrap();
+    fs::write(&db, "").unwrap();
+    let (normal, steps) = (db::Durability::Normal, db::INDEX_MIGRATIONS);
+    let made = while_held(&db, || db::open(&db, steps, normal)).unwrap();
+    made.execute(WRITE, []).unwrap();
+    drop(made);
+    let existing = while_held(&db, || db::open_existing(&db, steps, normal)).unwrap();
+    existing.unwrap().execute(WRITE, []).unwrap();
+    let wait = std::time::Duration::from_secs(5);
+    let current = while_held(&db, || db::open_current(&db, steps, normal, wait)).unwrap();
+    current.execute(WRITE, []).unwrap();
+    drop(current);
+    let copy = while_held(&db, || db::open_copy(&db)).unwrap();
+    copy.execute(WRITE, []).unwrap();
+    drop(copy);
+    let other = f.db().with_file_name("other.db");
+    let other = db::open(&other, steps, normal).unwrap();
+    let logs = ["-wal", "-shm"].map(|end| format!("{}{end}", db.display()));
+    let mut logs_kept = false;
+    let attach = || {
+        db::attach(&other, &db, "held", steps).unwrap();
+        other
+    };
+    let other = while_held_seeing(&db, attach, || {
+        logs_kept = logs.iter().all(|log| std::path::Path::new(log).exists());
+    });
+    assert!(
+        logs_kept,
+        "letting go of the read only attach took its logs"
+    );
+    other
+        .execute(&WRITE.replace("meta", "held.meta"), [])
+        .unwrap();
+    drop(other);
+    // Last of the plain ones: a scrub keeps no log at its last close.
+    let scrubbed = while_held(&db, || db::open_plain_for_scrub(&db)).unwrap();
+    let PlainTarget::Open(scrubbed) = scrubbed else {
+        panic!("not opened");
+    };
+    scrubbed.execute(WRITE, []).unwrap();
+    let keyed = db.with_file_name("keyed.db");
+    let key = [0x5a; 32];
+    drop(db::open_keyed(&keyed, steps, &key).unwrap());
+    let again = while_held(&keyed, || db::open_keyed(&keyed, steps, &key)).unwrap();
+    again.execute(WRITE, []).unwrap();
+}
+
+/// A database made, then set to `mode`; `None` where the mode does not stop a write, as for root,
+/// which writes whatever the mode says.
+#[cfg(unix)]
+fn with_mode(f: &Fixture, mode: u32) -> Option<std::path::PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    let db = f.db();
+    drop(db::open(&db, db::INDEX_MIGRATIONS, db::Durability::Normal).unwrap());
+    fs::set_permissions(&db, fs::Permissions::from_mode(mode)).unwrap();
+    if fs::OpenOptions::new().write(true).open(&db).is_ok() {
+        eprintln!("this user writes a file of mode {mode:o}, so it cannot stand for one held");
+        return None;
+    }
+    Some(db)
+}
+
+#[cfg(unix)]
+fn set_mode(of: &std::path::Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(of, fs::Permissions::from_mode(mode)).unwrap();
+}
+
+/// Whether this process holds the file at `path` open.
+#[cfg(unix)]
+fn held_open(path: &std::path::Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let file = fs::metadata(path).unwrap().ino();
+    // `/dev/fd` lists this process's open files. On macOS only the file number matches.
+    fs::read_dir("/dev/fd")
+        .unwrap()
+        .flatten()
+        .any(|fd| fs::metadata(fd.path()).is_ok_and(|m| m.ino() == file))
+}
+
+/// What `open` gives of `db`, read only when it starts and made writable once it has seen that.
+#[cfg(unix)]
+fn once_writable<T: Send>(db: &std::path::Path, open: impl FnOnce() -> T + Send) -> T {
+    at_gate(READ_ONLY_GATE, open, || set_mode(db, 0o600))
+}
+
+/// A database read only when it is opened, made writable a moment later, is opened writable.
+#[cfg(unix)]
+#[test]
+fn a_database_that_turns_writable_is_opened_writable() {
+    let f = Fixture::new();
+    let Some(db) = with_mode(&f, 0o400) else {
+        return;
+    };
+    let copy = once_writable(&db, || db::open_copy(&db)).unwrap();
+    copy.execute(
+        "UPDATE meta SET value = value WHERE key = 'schema_version'",
+        [],
+    )
+    .unwrap();
+}
+
+/// A scrub waits for a database that is read only for a moment, as `open_copy` does, and holds
+/// nothing while it waits: Windows renames or deletes no file that is held open.
+#[cfg(unix)]
+#[test]
+fn a_scrub_waits_for_a_database_that_turns_writable() {
+    let f = Fixture::new();
+    let Some(db) = with_mode(&f, 0o400) else {
+        return;
+    };
+    let seen = fs::File::open(&db).unwrap();
+    assert!(held_open(&db), "this look misses an open file");
+    drop(seen);
+    let mut held = false;
+    let opened = at_gate(
+        READ_ONLY_GATE,
+        || db::open_plain_for_scrub(&db),
+        || {
+            held = held_open(&db);
+            set_mode(&db, 0o600);
+        },
+    )
+    .unwrap();
+    assert!(!held, "held open while it waited");
+    let PlainTarget::Open(copy) = opened else {
+        panic!("not opened");
+    };
+    copy.execute(
+        "UPDATE meta SET value = value WHERE key = 'schema_version'",
+        [],
+    )
+    .unwrap();
+}
+
+/// One that stays read only is still handed to the scrub, which may have nothing to take.
+#[cfg(unix)]
+#[test]
+fn a_scrub_is_handed_a_database_that_stays_read_only() {
+    let f = Fixture::new();
+    let Some(db) = with_mode(&f, 0o400) else {
+        return;
+    };
+    let opened = db::open_plain_for_scrub(&db).unwrap();
+    assert!(matches!(opened, PlainTarget::Open(_)));
+}
+
+/// The names of what is attached to `conn`, its own database first.
+fn attached(conn: &rusqlite::Connection) -> Vec<String> {
+    let mut st = conn
+        .prepare("SELECT name FROM pragma_database_list WHERE name <> 'temp' ORDER BY seq")
+        .unwrap();
+    st.query_map([], |r| r.get(0))
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect()
+}
+
+/// A database refused for what a look after the `ATTACH` found is not left attached.
+#[test]
+fn an_attach_refused_once_attached_lets_the_database_go() {
+    let f = Fixture::new();
+    let behind = f.data.path().join("behind.db");
+    rusqlite::Connection::open(&behind)
+        .unwrap()
+        .execute_batch("CREATE TABLE zorblat(x)")
+        .unwrap();
+    let conn = db::open_memory().unwrap();
+
+    let e = db::attach(&conn, &behind, "held", db::INDEX_MIGRATIONS).unwrap_err();
+
+    assert!(e.is::<brain_index::store::Updating>(), "{e:#}");
+    assert_eq!(attached(&conn), ["main"]);
+}
+
+/// The one already attached under a name is not the refused call's to let go.
+#[test]
+fn an_attach_refused_for_its_name_leaves_the_database_that_has_it() {
+    let f = Fixture::new();
+    let db = f.db();
+    drop(db::open(&db, db::INDEX_MIGRATIONS, db::Durability::Normal).unwrap());
+    let conn = db::open_memory().unwrap();
+    db::attach(&conn, &db, "held", db::INDEX_MIGRATIONS).unwrap();
+
+    let e = db::attach(&conn, &db, "held", db::INDEX_MIGRATIONS).unwrap_err();
+
+    assert!(format!("{e:#}").contains("already in use"), "{e:#}");
+    assert_eq!(attached(&conn), ["main", "held"]);
+}
+
+/// Where `attach` stops: after its look at the file, then each time it is to ask again.
+#[cfg(unix)]
+const ATTACH_STOPS: [&str; 2] = ["BRAIN_TEST_OPEN_EXISTING_GATE", READ_ONLY_GATE];
+
+/// SQLite refuses the `ATTACH` itself when there is a journal to roll back in a database it
+/// cannot write, and that is asked again too.
+#[cfg(unix)]
+#[test]
+fn an_attach_refused_as_read_only_is_asked_again() {
+    let f = Fixture::new();
+    let Some(db) = with_mode(&f, 0o400) else {
+        return;
+    };
+    set_mode(&db, 0o600);
+    let writer = rusqlite::Connection::open(&db).unwrap();
+    writer
+        .execute_batch(
+            "PRAGMA journal_mode = DELETE; PRAGMA cache_size = 1;
+             CREATE TABLE bulk(x); INSERT INTO bulk VALUES (zeroblob(100000));
+             BEGIN; UPDATE bulk SET x = zeroblob(100001);",
+        )
+        .unwrap();
+    // What a writer cut here leaves.
+    let cut = db.with_file_name("cut.db");
+    fs::copy(&db, &cut).unwrap();
+    fs::copy(
+        format!("{}-journal", db.display()),
+        format!("{}-journal", cut.display()),
+    )
+    .unwrap();
+    drop(writer);
+
+    let conn = at_gates(
+        &ATTACH_STOPS,
+        || {
+            let conn = db::open_memory().unwrap();
+            db::attach(&conn, &cut, "cut", db::INDEX_MIGRATIONS).unwrap();
+            conn
+        },
+        // Read only once `attach` has looked at it, which makes it owner-only, and writable
+        // again once it has been refused.
+        |stop| set_mode(&cut, if stop == 0 { 0o400 } else { 0o600 }),
+    );
+    let held: i64 = conn
+        .query_row("SELECT length(x) FROM cut.bulk", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(held, 100_000, "the journal was not rolled back");
+}
+
+/// One that `ATTACH` itself opens read only is let go and asked again, its logs left there.
+#[cfg(unix)]
+#[test]
+fn an_attach_that_opens_read_only_is_asked_again() {
+    let f = Fixture::new();
+    let Some(db) = with_mode(&f, 0o400) else {
+        return;
+    };
+    let mut logs = false;
+    let conn = at_gates(
+        &ATTACH_STOPS,
+        || {
+            let conn = db::open_memory().unwrap();
+            db::attach(&conn, &db, "held", db::INDEX_MIGRATIONS).unwrap();
+            conn
+        },
+        |stop| {
+            if stop == 0 {
+                set_mode(&db, 0o400);
+                return;
+            }
+            let beside = ["-wal", "-shm"]
+                .map(|end| std::path::PathBuf::from(format!("{}{end}", db.display())));
+            logs = beside.iter().all(|log| log.exists());
+            // SQLite gave the emptied log the mode of the database, which a handle that holds
+            // the database on Windows would not.
+            for file in beside.iter().chain([&db]).filter(|file| file.exists()) {
+                set_mode(file, 0o600);
+            }
+        },
+    );
+    assert!(logs, "letting it go took its logs");
+    conn.execute(
+        "UPDATE held.meta SET value = value WHERE key = 'schema_version'",
+        [],
+    )
+    .unwrap();
 }
 
 #[cfg(unix)]
@@ -93,7 +412,7 @@ fn racing_openers_share_one_migrated_index() {
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(v, "4");
+    assert_eq!(v, "5");
 }
 
 /// A changed note waits for a vector of its new text; the old text's vector is kept, so changing

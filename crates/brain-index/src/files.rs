@@ -11,6 +11,8 @@ pub const BRAIN_MADE: &str = "brain.made";
 /// There while a fence of `BRAIN`'s may be missing from its copy in `CACHE`, which is then not
 /// trusted to hold them all.
 pub const MIRROR_OWED: &str = "mirror.owed";
+/// Team sync's state, in a file of its own so a release before it keeps working on the folder.
+pub const SYNC: &str = "sync.db";
 /// Where the stores of a release before `BRAIN` are kept once folded into it, never deleted.
 pub const LEGACY_ARCHIVE: &str = "legacy-pre-brain-db";
 /// The store of a release before `BRAIN`'s: a writer's start makes nothing over it.
@@ -41,6 +43,11 @@ pub const TRUTH: [&str; 4] = [STORE, HOURS, TRANSCRIPTS, ACTIVITY];
 pub const WRITER_LOCK: &str = "writer.lock";
 /// Held by the daemon alone, for as long as it serves.
 pub const DAEMON_LOCK: &str = "daemon.lock";
+/// The process id of the last daemon that opened the store, or started to wait for setup, which
+/// `brain take-over` waits for.
+pub const DAEMON_UP: &str = "daemon.up";
+/// Held by `brain take-over` while it runs, so that two never start a daemon each.
+pub const TAKE_OVER_LOCK: &str = "take-over.lock";
 
 /// The folder of what brain records of the screen.
 pub const SCREEN_DIR: &str = "screen";

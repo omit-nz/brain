@@ -4,6 +4,66 @@ use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::Path;
 use std::process::Command;
+use std::thread::JoinHandle;
+
+/// Starts `program` with `args`, its standard streams on nothing, so it outlives the process that
+/// started it and holds no pipe of it; on Unix in a process group of its own, so a signal to the
+/// starter's group does not reach it. It keeps the user, the login session, the environment less
+/// the variables `unset` names, and the working folder. A thread reaps it while this process lives, and has finished once the
+/// program has ended; once this process is gone, the system does.
+pub fn detach(program: &Path, args: &[&OsStr], unset: &[OsString]) -> io::Result<JoinHandle<()>> {
+    let mut c = Command::new(program);
+    for name in unset {
+        c.env_remove(name);
+    }
+    c.args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut c, 0);
+    let mut child = c.spawn()?;
+    Ok(std::thread::spawn(move || {
+        let _ = child.wait();
+    }))
+}
+
+/// `text` as one word for a POSIX shell: in single quotes, each `'` closed, escaped and reopened.
+pub fn posix_word(text: &str) -> String {
+    format!("'{}'", text.replace('\'', r"'\''"))
+}
+
+/// `text` as one word of a command a person types on this system. One no shell would read as more
+/// than a name is as it is, so it works in cmd too; any other is quoted for PowerShell on Windows,
+/// else for a POSIX shell.
+pub fn shell_word(text: &str) -> String {
+    let plain = |c: char| c.is_alphanumeric() || "-_./".contains(c);
+    if !text.is_empty() && text.chars().all(plain) {
+        text.to_string()
+    } else if cfg!(windows) {
+        powershell_word(text)
+    } else {
+        posix_word(text)
+    }
+}
+
+/// Whether PowerShell ends a single quoted string at `c`: at a typographic single quote as at the
+/// plain one.
+pub fn powershell_quote(c: char) -> bool {
+    c == '\'' || ('\u{2018}'..='\u{201B}').contains(&c)
+}
+
+/// `text` as one word for PowerShell, which reads a quote mark that is doubled as itself.
+fn powershell_word(text: &str) -> String {
+    let mut word = String::from("'");
+    for c in text.chars() {
+        word.push(c);
+        if powershell_quote(c) {
+            word.push(c);
+        }
+    }
+    word + "'"
+}
 
 /// Runs `program` with `args` in place of this process, so whoever started this one (an AI app
 /// speaking MCP over stdin and stdout) talks to `program` directly. On Unix the process image is
@@ -105,6 +165,13 @@ fn on_path(program: &OsStr, path: &OsStr, exts: &[&str]) -> OsString {
     program.to_os_string()
 }
 
+/// Every file and folder this process makes from now on is its owner's alone, a library's among
+/// them. Windows takes a folder's ACL instead, so there it does nothing.
+pub fn private_umask() {
+    #[cfg(unix)]
+    rustix::process::umask(rustix::fs::Mode::RWXG | rustix::fs::Mode::RWXO);
+}
+
 #[cfg(test)]
 mod tool_tests {
     use super::*;
@@ -173,5 +240,36 @@ mod tool_tests {
             .unwrap();
         assert!(status.success());
         assert!(std::fs::read_to_string(said).unwrap().contains("mcp add"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_word_is_quoted_for_each_shell() {
+        let label = "ana\u{2019}s $home 'x'";
+        assert_eq!(posix_word(label), "'ana\u{2019}s $home '\\''x'\\'''");
+        assert_eq!(powershell_word(label), "'ana\u{2019}\u{2019}s $home ''x'''");
+        let here = if cfg!(windows) {
+            powershell_word(label)
+        } else {
+            posix_word(label)
+        };
+        assert_eq!(shell_word(label), here);
+    }
+
+    /// A plain word is typed as it is, so it is the same in every shell, cmd among them.
+    #[test]
+    fn a_plain_word_is_not_quoted() {
+        for plain in ["everyday", "-spare", "0-inbox/caf\u{e9}_2.x"] {
+            assert_eq!(shell_word(plain), plain);
+        }
+        assert_eq!(shell_word("joint savings"), "'joint savings'");
+        assert_eq!(shell_word(""), "''");
+        for read in ["o'brien", "a;b", "$x", "a b"] {
+            assert_ne!(shell_word(read), read);
+        }
     }
 }

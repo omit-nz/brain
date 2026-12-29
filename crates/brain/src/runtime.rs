@@ -23,8 +23,8 @@ pub fn prepare(dirs: &Dirs) {
         })
         .map(|libs| libs.join(runtime_name()))
         .filter(|lib| lib.is_file());
-    // SAFETY: `main` calls this first, before any thread exists, and `set_var` is unsound only
-    // while another thread reads the environment.
+    // SAFETY: `main` calls this before any thread exists, and `set_var` is unsound only while
+    // another thread reads the environment.
     unsafe {
         std::env::set_var("LL_MODELS_DIR", &dirs.models);
         if let Some(lib) = &bundled {
@@ -40,4 +40,31 @@ fn in_app(contents: &Path) -> bool {
         .parent()
         .and_then(Path::extension)
         .is_some_and(|ext| ext == "app")
+}
+
+/// `brain mcp --home <dir>` and `brain hook ... --home <dir>`: an app that starts either without
+/// the variables of the person's shell still gets the brain it was connected to. Set as the
+/// variable, so everything that reads it agrees.
+pub fn home_from_args() {
+    let mut args = std::env::args_os().skip(1);
+    if !args
+        .next()
+        .is_some_and(|first| first == "mcp" || first == "hook")
+    {
+        return;
+    }
+    while let Some(arg) = args.next() {
+        let home = if arg == "--home" {
+            args.next()
+        } else {
+            arg.to_str()
+                .and_then(|arg| arg.strip_prefix("--home="))
+                .map(Into::into)
+        };
+        if let Some(home) = home {
+            // SAFETY: `main` calls this before any thread exists, as it does `prepare`.
+            unsafe { std::env::set_var("BRAIN_HOME", home) };
+            return;
+        }
+    }
 }

@@ -120,7 +120,9 @@ pub struct Code {
 pub fn release_trust() -> Trust {
     match test_key() {
         Some(key) => Trust {
-            keys: vec![key],
+            // The placeholder is no key here either: a test daemon run from its install would
+            // otherwise ask GitHub for a release and replace the build under test.
+            keys: Vec::from_iter((key != [0; 32]).then_some(key)),
             code: None,
         },
         None => shipped_trust(),

@@ -11,6 +11,7 @@ use anyhow::Context;
 use brain_note::floor::floors_enabled;
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::{Privacy, create_dir_private, write_atomic};
+use brain_platform::process::powershell_quote;
 
 use crate::callers::digest;
 use crate::connect;
@@ -73,7 +74,7 @@ pub fn quotable(exe: &Path) -> anyhow::Result<&str> {
 fn quotable_in(exe: &Path, windows: bool) -> anyhow::Result<&str> {
     let path = exe.to_str().context("brain's path is not UTF-8")?;
     // The hook command quotes the path for a shell, which a single quote would end.
-    let ends = |c: char| c == '\'' || (windows && ('\u{2018}'..='\u{201B}').contains(&c));
+    let ends = |c: char| c == '\'' || (windows && powershell_quote(c));
     if let Some(quote) = path.chars().find(|&c| ends(c)) {
         let name = if quote == '\'' {
             "a single quote".to_string()

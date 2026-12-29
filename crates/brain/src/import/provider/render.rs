@@ -1,7 +1,7 @@
 //! The note a conversation or a memory list becomes. Pure: the text and the path depend on the
 //! input alone, never on the clock, the time zone or the machine.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use brain_note::{Frontmatter, Kind, Split};
 use sha2::{Digest, Sha256};
@@ -15,13 +15,18 @@ const PART_BYTES: usize = 1_500_000;
 /// whose body no longer hashes to it was edited by the person and is left alone.
 pub(super) const MADE: &str = "import_hash";
 
+/// What the note for an export's own memory is called, after the provider.
+const EXPORT_MEMORY: &str = "export-memory";
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct Rendered {
     pub rel: PathBuf,
+    /// Where the first note of its conversation goes: `rel` itself unless this is a later part.
+    pub first: PathBuf,
     pub text: String,
 }
 
-pub(super) fn sha(bytes: &[u8]) -> String {
+pub(crate) fn sha(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
         .iter()
         .map(|b| format!("{b:02x}"))
@@ -30,7 +35,7 @@ pub(super) fn sha(bytes: &[u8]) -> String {
 
 /// A note's id that the same provider id always gives, so a second import never gives a copy a
 /// new one and no index has to write into it.
-fn id_of(seed: &str) -> String {
+pub(crate) fn id_of(seed: &str) -> String {
     let digest = Sha256::digest(seed.as_bytes());
     let bytes: [u8; 16] = digest[..16].try_into().expect("sha256 is 32 bytes");
     uuid::Builder::from_random_bytes(bytes)
@@ -53,7 +58,12 @@ fn one_line(text: &str) -> String {
     }
 }
 
-fn note(id: &str, fields: &[(&str, &str)], me: &str, body: &str) -> anyhow::Result<String> {
+pub(crate) fn note(
+    id: &str,
+    fields: &[(&str, &str)],
+    me: &str,
+    body: &str,
+) -> anyhow::Result<String> {
     let mut fm = Frontmatter::new_with("id", id, "\n").map_err(|_| anyhow::anyhow!("id"))?;
     for (k, v) in fields {
         fm.set(k, v).map_err(|_| anyhow::anyhow!("{k}"))?;
@@ -76,6 +86,21 @@ fn note(id: &str, fields: &[(&str, &str)], me: &str, body: &str) -> anyhow::Resu
     fm.set(MADE, &hash)
         .map_err(|_| anyhow::anyhow!("frontmatter"))?;
     Ok(split.render())
+}
+
+/// Where part `n` of the conversation whose first note is `first` goes.
+fn part_rel(first: &Path, n: usize) -> PathBuf {
+    let stem = first.file_stem().unwrap_or_default().to_string_lossy();
+    first.with_file_name(format!("{stem}-{n}.md"))
+}
+
+/// The first note of the conversation `rel` would be a later part of, and which part, by its name
+/// alone. The first note is part 1 and has no number.
+pub(super) fn first_of(rel: &Path) -> Option<(PathBuf, usize)> {
+    let (stem, n) = rel.file_stem()?.to_str()?.rsplit_once('-')?;
+    let n = n.parse().ok().filter(|n| *n >= 2)?;
+    let first = rel.with_file_name(format!("{stem}.md"));
+    (part_rel(&first, n) == rel).then_some((first, n))
 }
 
 /// Cuts `text` into pieces of at most `max` bytes, at a line end when there is one.
@@ -106,7 +131,7 @@ pub fn conversation(
     conversation_in_parts(provider, c, me, PART_BYTES)
 }
 
-fn conversation_in_parts(
+pub(super) fn conversation_in_parts(
     provider: Provider,
     c: &Conversation,
     me: &str,
@@ -116,11 +141,13 @@ fn conversation_in_parts(
     let seed = format!("{}\0{}", provider.slug(), c.id);
     let digest = sha(seed.as_bytes());
     let started = c.started.and_then(day);
-    let name = format!(
-        "{}-{}",
-        started.as_deref().unwrap_or("undated"),
-        &digest[..16]
-    );
+    let first = PathBuf::from("ai-history")
+        .join(provider.slug())
+        .join(format!(
+            "{}-{}.md",
+            started.as_deref().unwrap_or("undated"),
+            &digest[..16]
+        ));
     let mut turns = String::new();
     for m in &c.messages {
         let who = match m.who {
@@ -158,15 +185,14 @@ fn conversation_in_parts(
             } else {
                 format!("# {shown}\n\n(continued)\n\n{part}")
             };
-            let (file, id) = if n == 1 {
-                (name.clone(), id_of(&seed))
+            let (rel, id) = if n == 1 {
+                (first.clone(), id_of(&seed))
             } else {
-                (format!("{name}-{n}"), id_of(&format!("{seed}\0{n}")))
+                (part_rel(&first, n), id_of(&format!("{seed}\0{n}")))
             };
             Ok(Rendered {
-                rel: PathBuf::from("ai-history")
-                    .join(provider.slug())
-                    .join(format!("{file}.md")),
+                rel,
+                first: first.clone(),
                 text: note(&id, &fields, me, &body)?,
             })
         })
@@ -177,26 +203,78 @@ fn conversation_in_parts(
 /// as they pasted them.
 pub fn memory(provider: Provider, pasted: &str, me: &str) -> anyhow::Result<Rendered> {
     let title = format!("{} memory and instructions", provider.assistant());
+    memory_note(
+        provider,
+        "memory",
+        &title,
+        "copied from its settings page",
+        pasted,
+        None,
+        me,
+    )
+}
+
+/// The note for the memory `provider`'s own export carries. Its own file and id, so a later
+/// export never writes over the words the person pasted. `at` is the time the export itself
+/// gives, so an older export leaves the memory a newer one wrote.
+pub fn export_memory(
+    provider: Provider,
+    text: &str,
+    at: Option<i64>,
+    me: &str,
+) -> anyhow::Result<Rendered> {
+    let title = format!("{} memory from its export", provider.assistant());
+    memory_note(
+        provider,
+        EXPORT_MEMORY,
+        &title,
+        "as its data export holds it",
+        text,
+        at,
+        me,
+    )
+}
+
+fn memory_rel(provider: Provider, name: &str) -> PathBuf {
+    PathBuf::from("ai-history")
+        .join(provider.slug())
+        .join(format!("{}-{name}.md", provider.slug()))
+}
+
+/// Where the note for the memory `provider`'s own export carries goes.
+pub fn export_memory_rel(provider: Provider) -> PathBuf {
+    memory_rel(provider, EXPORT_MEMORY)
+}
+
+fn memory_note(
+    provider: Provider,
+    name: &str,
+    title: &str,
+    from: &str,
+    text: &str,
+    at: Option<i64>,
+    me: &str,
+) -> anyhow::Result<Rendered> {
     let body = format!(
-        "# {title}\n\nWhat {} keeps about this person, copied from its settings page.\n\n{}\n",
+        "# {title}\n\nWhat {} keeps about this person, {from}.\n\n{}\n",
         provider.assistant(),
-        pasted.trim()
+        text.trim()
     );
-    let id = id_of(&format!("{}\0memory", provider.slug()));
+    let id = id_of(&format!("{}\0{name}", provider.slug()));
+    let modified = at.and_then(day);
+    let mut fields = vec![
+        ("title", title),
+        ("kind", Kind::Knowledge.as_str()),
+        ("source", provider.slug()),
+    ];
+    if let Some(d) = modified.as_deref() {
+        fields.push(("modified", d));
+    }
+    let rel = memory_rel(provider, name);
     Ok(Rendered {
-        rel: PathBuf::from("ai-history")
-            .join(provider.slug())
-            .join(format!("{}-memory.md", provider.slug())),
-        text: note(
-            &id,
-            &[
-                ("title", &title),
-                ("kind", Kind::Knowledge.as_str()),
-                ("source", provider.slug()),
-            ],
-            me,
-            &body,
-        )?,
+        first: rel.clone(),
+        rel,
+        text: note(&id, &fields, me, &body)?,
     })
 }
 
@@ -317,5 +395,16 @@ mod tests {
             )
             .unwrap()
         );
+    }
+
+    #[test]
+    fn a_later_part_is_numbered_from_two() {
+        let named = |n: &str| first_of(Path::new(&format!("ai-history/chatgpt/x-{n}.md")));
+        for n in ["0", "1", "02", "two"] {
+            assert!(named(n).is_none(), "{n}");
+        }
+        for n in ["2", "10"] {
+            assert!(named(n).is_some(), "{n}");
+        }
     }
 }
