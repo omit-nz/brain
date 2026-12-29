@@ -1,9 +1,11 @@
 //! The daemon as a launchd agent: macOS only in Phase 1. Elsewhere starting and stopping are
-//! unsupported, and an update finds no agent to restart.
+//! unsupported, and an update finds no agent to restart. Also which processes are a brain's
+//! daemon, and ending one, so that an install leaves one daemon.
 
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
 use crate::fs::{Privacy, create_dir_private, write_atomic};
 
@@ -27,8 +29,23 @@ pub const HOW_TO_START: &str = if SUPPORTED {
     "run brain daemon in a terminal"
 };
 
+/// How often a load launchd refuses is asked, and how long apart: a job booted out a moment ago
+/// may still be ending.
+const LOADS: u32 = 20;
+const LOAD_APART: Duration = Duration::from_millis(250);
+
+/// `LOAD_APART`. A debug build takes `BRAIN_TEST_LOAD_APART_MS` instead when that is set, so a
+/// test of a refused load waits for nothing; release builds never read it.
+fn load_apart() -> Duration {
+    std::env::var("BRAIN_TEST_LOAD_APART_MS")
+        .ok()
+        .filter(|_| cfg!(debug_assertions))
+        .and_then(|ms| ms.parse().ok())
+        .map_or(LOAD_APART, Duration::from_millis)
+}
+
 /// What precedes `BRAIN_HOME` in the property list, written by `plist` and read back by
-/// `Launchctl::check_login_item`.
+/// `Launchctl::item_home`.
 const HOME_KEY: &str = "<key>BRAIN_HOME</key>\n    <string>";
 
 fn xml(s: &str) -> String {
@@ -93,6 +110,24 @@ impl std::fmt::Display for AnotherBrains {
 
 impl std::error::Error for AnotherBrains {}
 
+/// Why the daemon is left alone: this brain does not run in the account's own home.
+#[derive(Debug)]
+struct NotTheAccounts(String);
+
+impl std::fmt::Display for NotTheAccounts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NotTheAccounts {}
+
+/// Whether the login item was refused because it is not this brain's to change, rather than
+/// because it could not be read.
+pub fn is_refusal(e: &io::Error) -> bool {
+    is_another_brains(e) || e.get_ref().is_some_and(|e| e.is::<NotTheAccounts>())
+}
+
 /// Whether `start`, `stop` or a restart was refused because the login item is another brain's, for
 /// a caller whose reader is not to be told of files and commands.
 pub fn is_another_brains(e: &io::Error) -> bool {
@@ -131,17 +166,17 @@ impl Launchctl {
         let Some(own) = own.filter(|home| !home.as_os_str().is_empty()) else {
             return Err(io::Error::new(
                 ErrorKind::NotFound,
-                format!(
+                NotTheAccounts(format!(
                     "this account's own home folder cannot be found, so the daemon was left as it is{RUN_BY_HAND} for this brain"
-                ),
+                )),
             ));
         };
         if self.home != own {
-            return Err(io::Error::other(format!(
+            return Err(io::Error::other(NotTheAccounts(format!(
                 "HOME is {}, and this account's home folder is {}; brain compares the two as written, and macOS starts login items from the account's home folder only, so the daemon was left as it is{RUN_BY_HAND} for this brain",
                 self.home.display(),
                 own.display()
-            )));
+            ))));
         }
         self.check_login_item()
     }
@@ -150,29 +185,75 @@ impl Launchctl {
     /// so a scratch brain would otherwise become what starts at their next login. Their own brain,
     /// with no `BRAIN_HOME`, may always take it back.
     fn check_login_item(&self) -> io::Result<()> {
-        let Some(brain_home) = &self.brain_home else {
+        if self.brain_home.is_none() {
             return Ok(());
-        };
+        }
+        match self.item_home()? {
+            Some(theirs) if !self.is_mine(theirs.as_deref()) => {
+                Err(io::Error::other(AnotherBrains(format!(
+                    "the login item {} belongs to another brain, so it is left as it is{RUN_BY_HAND} for this one",
+                    self.home.join(agent()).display()
+                ))))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// The `BRAIN_HOME` the login item names, as it is written there: `None` with no login item,
+    /// `Some(None)` for one with none.
+    fn item_home(&self) -> io::Result<Option<Option<String>>> {
         let path = self.home.join(agent());
         let found = match std::fs::read_to_string(&path) {
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
             read => {
                 read.map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))?
             }
         };
-        let mine = xml(&brain_home.to_string_lossy());
-        let theirs = found
+        let home = found
             .split_once(HOME_KEY)
             .and_then(|(_, rest)| rest.split_once("</string>"));
-        // As paths, so a trailing slash or `.` is the same brain.
-        if theirs.is_some_and(|(theirs, _)| Path::new(theirs) == Path::new(&mine)) {
-            Ok(())
-        } else {
-            Err(io::Error::other(AnotherBrains(format!(
-                "the login item {} belongs to another brain, so it is left as it is{RUN_BY_HAND} for this one",
-                path.display()
-            ))))
+        Ok(Some(home.map(|(home, _)| home.to_string())))
+    }
+
+    /// Whether `theirs`, as a login item writes it, names this brain's `BRAIN_HOME`: as paths, so
+    /// a trailing slash or `.` is the same brain.
+    fn is_mine(&self, theirs: Option<&str>) -> bool {
+        let mine = self
+            .brain_home
+            .as_ref()
+            .map(|home| xml(&home.to_string_lossy()));
+        theirs.map(Path::new) == mine.as_deref().map(Path::new)
+    }
+
+    /// Whether the login item here is this very brain's and may be changed: the one under its
+    /// `BRAIN_HOME`, or, for a brain with none, one with none. An error where there is a login
+    /// item this brain may not change.
+    pub fn has_own_item(&self) -> io::Result<bool> {
+        if !self.home.join(agent()).try_exists()? {
+            return Ok(false);
         }
+        self.check_owner()?;
+        Ok(self
+            .item_home()?
+            .is_some_and(|theirs| self.is_mine(theirs.as_deref())))
+    }
+
+    /// Whether launchd answers for this login, so that a job booted out can be loaded again.
+    pub fn reaches_login(&self) -> io::Result<bool> {
+        Ok(self.run(&["print", &domain()?]).is_ok())
+    }
+
+    /// Whether launchd has the agent loaded.
+    pub fn is_loaded(&self) -> io::Result<bool> {
+        Ok(self
+            .run(&["print", &format!("{}/{LABEL}", domain()?)])
+            .is_ok())
+    }
+
+    /// Unloads the agent, leaving it enabled.
+    pub fn boot_out(&self) -> io::Result<()> {
+        self.check_owner()?;
+        self.run(&["bootout", &format!("{}/{LABEL}", domain()?)])
     }
 
     /// Writes the agent and loads it, replacing any agent loaded before, and lets it start at
@@ -186,12 +267,21 @@ impl Launchctl {
         let service = format!("{domain}/{LABEL}");
         self.run(&["enable", &service])?;
         let _ = self.run(&["bootout", &service]);
-        self.run(&["bootstrap", &domain, &self.home.join(&rel).to_string_lossy()])
-            .map_err(|e| {
-                io::Error::other(format!(
-                    "{e}. If this ran outside your desktop login (a background or SSH session, or one started before you last logged in), run `brain start` in a new Terminal window"
-                ))
-            })
+        let path = self.home.join(&rel);
+        let load = ["bootstrap", &domain, &path.to_string_lossy()];
+        let mut loaded = self.run(&load);
+        for _ in 1..LOADS {
+            if loaded.is_ok() {
+                break;
+            }
+            std::thread::sleep(load_apart());
+            loaded = self.run(&load);
+        }
+        loaded.map_err(|e| {
+            io::Error::other(format!(
+                "{e}. If this ran outside your desktop login (a background or SSH session, or one started before you last logged in), run `brain start` in a new Terminal window"
+            ))
+        })
     }
 
     /// Unloads the agent and keeps it from starting at the next login.
@@ -210,10 +300,10 @@ impl Launchctl {
             return Ok(false);
         }
         self.check_owner()?;
-        let service = format!("{}/{LABEL}", domain()?);
-        if self.run(&["print", &service]).is_err() {
+        if !self.is_loaded()? {
             return Ok(false);
         }
+        let service = format!("{}/{LABEL}", domain()?);
         self.run(&["kickstart", "-k", &service])
             .map_err(|e| io::Error::other(format!("{e}; `brain start` tries again")))?;
         Ok(true)
@@ -232,6 +322,80 @@ impl Launchctl {
         }
     }
 }
+
+/// The `brain daemon` processes of the brain whose daemon lock is `lock`, the one holding it and
+/// any waiting for it: those that have it open to write, as only a daemon does (a look at whether
+/// one runs opens it to read), with `daemon` in their command line. Releases up to 0.14 record no
+/// process id, so the open files are asked. `lsof` and `ps` as macOS has them.
+pub fn daemons(lock: &Path) -> io::Result<Vec<u32>> {
+    daemons_by(
+        Command::new("/usr/sbin/lsof"),
+        Command::new("/bin/ps"),
+        lock,
+    )
+}
+
+/// `daemons`, asking the `lsof` and `ps` given.
+fn daemons_by(mut lsof: Command, mut ps: Command, lock: &Path) -> io::Result<Vec<u32>> {
+    // `lsof` calls a file that is not there an error.
+    if !lock.try_exists()? {
+        return Ok(Vec::new());
+    }
+    let open = found(lsof.args(["-n", "-P", "-w", "-F", "pa", "--"]).arg(lock))?;
+    let (mut pid, mut writers) = (None, Vec::new());
+    for line in open.lines() {
+        match line.split_at_checked(1) {
+            Some(("p", of)) => pid = Some(of.to_string()),
+            Some(("a", "u" | "w")) => writers.extend(pid.clone()),
+            _ => {}
+        }
+    }
+    // And `ps` an empty list.
+    if writers.is_empty() {
+        return Ok(Vec::new());
+    }
+    let listed = found(ps.args(["-ww", "-o", "pid=,command=", "-p", &writers.join(",")]))?;
+    Ok(listed
+        .lines()
+        .filter_map(|line| {
+            let mut words = line.split_whitespace();
+            let pid = words.next()?.parse().ok()?;
+            words.any(|word| word == "daemon").then_some(pid)
+        })
+        .collect())
+}
+
+/// What `command`, an `lsof` or a `ps`, printed. Both exit 1 and say nothing where they find
+/// nothing. Any other failure is an error: read as nothing found, a daemon still running would be
+/// taken for gone.
+fn found(command: &mut Command) -> io::Result<String> {
+    let out = command.output()?;
+    let nothing = out.status.code() == Some(1) && out.stderr.is_empty();
+    if !out.status.success() && !nothing {
+        return Err(io::Error::other(format!(
+            "{} failed ({}): {}",
+            command.get_program().to_string_lossy(),
+            out.status,
+            String::from_utf8_lossy(&out.stderr).trim()
+        )));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// Asks the process `pid` to end, or with `force` ends it. One that does not end shows in
+/// `daemons`, so nothing is said here.
+#[cfg(unix)]
+pub fn end(pid: u32, force: bool) {
+    use rustix::process::{Pid, Signal, kill_process};
+    let signal = if force { Signal::KILL } else { Signal::TERM };
+    if let Some(pid) = i32::try_from(pid).ok().and_then(Pid::from_raw) {
+        let _ = kill_process(pid, signal);
+    }
+}
+
+/// Nothing outside Unix asks brain to end a daemon.
+#[cfg(not(unix))]
+pub fn end(_pid: u32, _force: bool) {}
 
 fn unsupported() -> io::Result<()> {
     if SUPPORTED {
@@ -278,4 +442,63 @@ fn domain() -> io::Result<String> {
 #[cfg(not(target_os = "macos"))]
 fn domain() -> io::Result<String> {
     unsupported().map(|()| String::new())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    /// A stand-in for `lsof` or `ps` that runs the shell `body`, whatever it is asked.
+    fn stand_in(body: &str) -> Command {
+        let mut c = Command::new("/bin/sh");
+        c.args(["-c", body, "stand-in"]);
+        c
+    }
+
+    /// Asks the stand-ins about a lock file that is there: this test binary serves as one.
+    fn asking(lsof: &str, ps: &str) -> io::Result<Vec<u32>> {
+        let lock = std::env::current_exe().unwrap();
+        daemons_by(stand_in(lsof), stand_in(ps), &lock)
+    }
+
+    const ONE_WRITER: &str = "printf 'p7\\nf3\\nau\\n'";
+
+    #[test]
+    fn the_writers_that_say_daemon_are_named() {
+        let found = asking(ONE_WRITER, "echo '    7 /x/brain daemon'");
+        assert_eq!(found.unwrap(), [7]);
+    }
+
+    #[test]
+    fn an_lsof_that_fails_is_not_read_as_no_daemon() {
+        for failing in ["echo 'lsof: no' >&2; exit 1", "exit 2", "kill -KILL $$"] {
+            let found = asking(failing, "exit 0");
+            assert!(found.is_err(), "{failing}: {found:?}");
+        }
+    }
+
+    #[test]
+    fn a_ps_that_fails_is_not_read_as_no_daemon() {
+        for failing in ["echo 'ps: no' >&2; exit 1", "exit 2"] {
+            let found = asking(ONE_WRITER, failing);
+            assert!(found.is_err(), "{failing}: {found:?}");
+        }
+    }
+
+    /// Both exit 1 and say nothing where they find nothing: the lock open by no one, or a writer
+    /// gone before `ps` was asked.
+    #[test]
+    fn finding_nothing_is_no_daemon() {
+        let found = asking("exit 1", "echo 'ps: asked about no one' >&2; exit 1");
+        assert_eq!(found.unwrap(), [0u32; 0]);
+        let found = asking(ONE_WRITER, "exit 1");
+        assert_eq!(found.unwrap(), [0u32; 0]);
+    }
+
+    #[test]
+    fn with_no_lock_file_no_one_is_asked() {
+        let none = Path::new("/nonexistent/daemon.lock");
+        let found = daemons_by(Command::new(none), Command::new(none), none);
+        assert_eq!(found.unwrap(), [0u32; 0]);
+    }
 }

@@ -54,6 +54,9 @@ mod share;
 mod slips;
 #[cfg(feature = "team-sync")]
 mod sync_log;
+// launchd and `lsof`, so macOS alone.
+#[cfg(target_os = "macos")]
+mod take_over;
 mod throwaway;
 mod tls;
 mod tutorial;

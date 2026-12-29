@@ -352,6 +352,9 @@ enum Command {
     /// Bring the Claude Code plugin up to this release; `update` runs the new brain with it.
     #[command(hide = true)]
     PluginRefresh,
+    /// Leave one daemon, running this install; the installer and `update` run it (macOS).
+    #[command(hide = true)]
+    TakeOver,
     /// What brain's Claude Code plugin starts in each session: one line a post in each room the
     /// session joined, which wakes it.
     #[command(hide = true)]
@@ -1231,6 +1234,7 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             Ok(())
         }
         Command::PluginRefresh => plugin::refresh(dirs),
+        Command::TakeOver => crate::take_over::run(dirs),
         Command::Feed {
             from: FeedFrom::Zernio { action },
         } => match action {
@@ -2480,6 +2484,12 @@ pub(crate) fn start(dirs: &Dirs) -> anyhow::Result<PathBuf> {
     {
         daemon::writer_index(dirs, &Vault::open(&config.vault)?, SystemClock.now())?;
     }
+    load_daemon(dirs)
+}
+
+/// Writes the login item of the installed brain and loads it. Returns the daemon's log.
+pub(crate) fn load_daemon(dirs: &Dirs) -> anyhow::Result<PathBuf> {
+    let exe = update::install_dir(&dirs.bin).join(update::exe_name());
     let agent = launchctl()?;
     let log = agent.home.join("Library/Logs/brain/daemon.log");
     agent.start(&service::plist(&exe, &log, agent.brain_home.as_deref()))?;
@@ -2494,14 +2504,24 @@ pub(crate) fn started(log: &Path) -> String {
     )
 }
 
-/// Only the new release holds the new plugin files, so it is the one that writes them.
-fn refresh_with(new: &Path) -> anyhow::Result<()> {
+/// Runs `command` of the release just installed: only it holds the new plugin files and code.
+fn run_new(new: &Path, command: &str) -> anyhow::Result<()> {
     let status = std::process::Command::new(new)
-        .arg("plugin-refresh")
+        .arg(command)
         .status()
         .with_context(|| format!("running {}", new.display()))?;
     anyhow::ensure!(status.success(), "{} failed ({status})", new.display());
     Ok(())
+}
+
+/// Whether the release at `new` has `take-over`.
+fn takes_over(new: &Path) -> bool {
+    std::process::Command::new(new)
+        .args(["take-over", "--help"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
 }
 
 fn update(dirs: &Dirs, check: bool, source: impl update::Source + Clone) -> anyhow::Result<()> {
@@ -2533,8 +2553,9 @@ fn update(dirs: &Dirs, check: bool, source: impl update::Source + Clone) -> anyh
         println!("brain {version} is the newest release.");
     } else {
         println!("brain {installed} installed over {version}.");
+        let new = current.join(update::exe_name());
         if plugin::any_written(dirs)
-            && let Err(e) = refresh_with(&current.join(update::exe_name()))
+            && let Err(e) = run_new(&new, "plugin-refresh")
         {
             eprintln!(
                 "{}",
@@ -2542,13 +2563,23 @@ fn update(dirs: &Dirs, check: bool, source: impl update::Source + Clone) -> anyh
             );
         }
         // The new release is in place either way, so a daemon left as it was is only said.
-        match launchctl().and_then(|agent| Ok(agent.restart_if_loaded()?)) {
-            Ok(true) => println!("restarted the daemon"),
-            Ok(false) => {}
-            Err(e) => eprintln!(
+        let restarted = if service::SUPPORTED && takes_over(&new) {
+            run_new(&new, "take-over")
+        } else {
+            // A release from before `take-over`, as a rollback installs: restarted from here.
+            launchctl()
+                .and_then(|agent| Ok(agent.restart_if_loaded()?))
+                .map(|restarted| {
+                    if restarted {
+                        println!("restarted the daemon");
+                    }
+                })
+        };
+        if let Err(e) = restarted {
+            eprintln!(
                 "{}",
                 terminal(&format!("brain's daemon did not restart: {e:#}"))
-            ),
+            );
         }
     }
     Ok(())
