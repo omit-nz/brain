@@ -979,13 +979,40 @@ fn an_edit_of_a_disappearing_message_carries_no_words() {
         }),
         ..Default::default()
     };
+    // The old words go too: a delete of the edited message, by the one who edited it.
+    let want = [
+        P::LidPn {
+            lid: ANA_LID.into(),
+            phone: ANA.into(),
+        },
+        P::Revoke {
+            chat: ChatRef {
+                jid: ANA_LID.into(),
+                alt: Some(ANA.into()),
+            },
+            id: "3EB0GONE".into(),
+            sender: ANA_LID.into(),
+            author: None,
+            at_ms: 1_700_000_000_000,
+        },
+    ];
     for (what, m) in [
         ("the edit is wrapped", ephemeral(edit(text("quokkasecret")))),
         ("its new words are timed", edit(timed("quokkasecret"))),
+        (
+            "its new words are wrapped",
+            edit(ephemeral(text("quokkasecret"))),
+        ),
     ] {
-        let got = live(&from_ana("3EB0E"), &m);
-        assert!(!carries(&got, "quokkasecret"), "{what}: {got:?}");
+        assert_eq!(live(&from_ana("3EB0E"), &m), want, "{what}");
     }
+    let mut info = from_ana("3EB0E");
+    info.ephemeral_expiration = Some(86_400);
+    assert_eq!(
+        live(&info, &edit(text("quokkasecret"))),
+        want,
+        "the envelope alone says it"
+    );
 }
 
 #[test]

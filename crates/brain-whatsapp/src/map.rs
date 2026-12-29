@@ -272,13 +272,20 @@ pub fn message(m: &Incoming, history: bool) -> Vec<proto::Event> {
                 });
             }
             Some(Type::MESSAGE_EDIT) => {
-                let text = p
-                    .edited_message
-                    .as_option()
-                    .filter(|e| !gone && !disappears(e))
+                let edited = p.edited_message.as_option();
+                // Words marked to go are passed on nowhere, and those they replaced go too.
+                if gone || edited.is_some_and(disappears) {
+                    out.push(proto::Event::Revoke {
+                        chat,
+                        id,
+                        sender: m.sender.jid.clone(),
+                        author: None,
+                        at_ms: m.at_ms,
+                    });
+                } else if let Some(text) = edited
                     .map(MessageExt::get_base_message)
-                    .and_then(|e| e.text_content().or_else(|| e.get_caption()));
-                if let Some(text) = text {
+                    .and_then(|e| e.text_content().or_else(|| e.get_caption()))
+                {
                     out.push(proto::Event::Edit {
                         chat,
                         id,
