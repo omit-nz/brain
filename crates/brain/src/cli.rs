@@ -2539,12 +2539,20 @@ fn update(dirs: &Dirs, check: bool, source: impl update::Source + Clone) -> anyh
         return Ok(());
     }
     let current = update::install_dir(&dirs.bin);
-    anyhow::ensure!(
-        update::program(&dirs.bin).is_file(),
-        "no install at {}; brain updates only an installed brain, so {} first",
-        current.display(),
-        service::HOW_TO_INSTALL
-    );
+    if !update::program(&dirs.bin).is_file() {
+        match update::app(&dirs.bin) {
+            Some(app) => anyhow::bail!(
+                "{} holds no brain, so brain cannot update it; {} again",
+                app.display(),
+                service::HOW_TO_INSTALL
+            ),
+            None => anyhow::bail!(
+                "no install at {}; brain updates only an installed brain, so {} first",
+                current.display(),
+                service::HOW_TO_INSTALL
+            ),
+        }
+    }
     looking();
     let trust = update::release_trust();
     let newer = update::newer(|| source.clone(), &trust, &current, version)?;
