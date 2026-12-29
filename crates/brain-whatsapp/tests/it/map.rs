@@ -827,6 +827,12 @@ fn a_delete_that_is_not_an_admins_names_no_author() {
 }
 
 #[test]
+fn an_admins_delete_with_an_empty_participant_names_no_author() {
+    let got = group_delete(EditAttribute::AdminRevoke, "");
+    assert_eq!(author_of(&got), None);
+}
+
+#[test]
 fn a_caption_edit_maps_to_an_edit() {
     let caption = Some("kia ora koe".to_string());
     for edited in [
@@ -898,6 +904,13 @@ fn ephemeral(m: wa::Message) -> wa::Message {
     }
 }
 
+fn edited(m: wa::Message) -> wa::Message {
+    wa::Message {
+        edited_message: wrapped(m),
+        ..Default::default()
+    }
+}
+
 /// No event may carry `word`, whatever its kind.
 fn carries(events: &[P], word: &str) -> bool {
     format!("{events:?}").contains(word)
@@ -947,6 +960,10 @@ fn a_disappearing_message_maps_to_its_pair_and_a_delete() {
         ("own device view once", own_view_once),
         ("wrapper", ephemeral(text("quokkasecret"))),
         ("expiration", timed("quokkasecret")),
+        (
+            "wrapper under an edit",
+            edited(ephemeral(text("quokkasecret"))),
+        ),
         ("own device", own_device),
         ("view once", view_once),
     ] {
@@ -1002,6 +1019,17 @@ fn an_edit_of_a_disappearing_message_carries_no_words() {
         (
             "its new words are wrapped",
             edit(ephemeral(text("quokkasecret"))),
+        ),
+        (
+            "its new words are wrapped under an edit",
+            edit(edited(ephemeral(text("quokkasecret")))),
+        ),
+        (
+            "its new words are view once under an edit",
+            edit(edited(wa::Message {
+                view_once_message_v2: wrapped(text("quokkasecret")),
+                ..Default::default()
+            })),
         ),
     ] {
         assert_eq!(live(&from_ana("3EB0E"), &m), want, "{what}");

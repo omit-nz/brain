@@ -73,8 +73,11 @@ impl<'a> Incoming<'a> {
                 alt: None,
             }
         } else {
-            let named = key.participant.as_deref().or(m.participant.as_deref());
-            match named.filter(|p| !p.is_empty()) {
+            let named = [key.participant.as_deref(), m.participant.as_deref()]
+                .into_iter()
+                .flatten()
+                .find(|p| !p.is_empty());
+            match named {
                 Some(p) => ChatRef {
                     jid: plain(p),
                     alt: None,
@@ -228,10 +231,14 @@ fn disappears(m: &wa::Message) -> bool {
         .device_sent_message
         .as_option()
         .and_then(|d| d.message.as_option());
+    // The base is peeled once, so a wrapper under an edit is still on it.
+    let base = m.get_base_message();
     m.is_ephemeral()
         || sent.is_some_and(MessageExt::is_ephemeral)
+        || base.is_ephemeral()
         || m.is_view_once()
-        || m.get_base_message().get_ephemeral_expiration().is_some()
+        || base.is_view_once()
+        || base.get_ephemeral_expiration().is_some()
 }
 
 pub fn message(m: &Incoming, history: bool) -> Vec<proto::Event> {
@@ -262,6 +269,7 @@ pub fn message(m: &Incoming, history: bool) -> Vec<proto::Event> {
                     .as_option()
                     .filter(|k| m.admin && chat.jid.ends_with("@g.us") && k.from_me != Some(true))
                     .and_then(|k| k.participant.as_deref())
+                    .filter(|p| !p.is_empty())
                     .map(plain);
                 out.push(proto::Event::Revoke {
                     chat,

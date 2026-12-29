@@ -294,6 +294,15 @@ fn a_group_line_with_no_sender_is_left_out() {
 }
 
 #[test]
+fn an_empty_participant_on_the_key_leaves_the_lines_own() {
+    let mut line = web(GROUP, "A", 100, false, Some(""));
+    line.participant = Some(ANA.into());
+    let group = chat(GROUP);
+    let got = Incoming::history(&group, &line, Some(&jid(ME))).expect("it has a sender");
+    assert_eq!(got.sender, chat(ANA));
+}
+
+#[test]
 fn a_history_copy_that_was_timed_is_not_kept() {
     let marks: [fn(&mut wa::WebMessageInfo); 3] = [
         |m| m.ephemeral_duration = Some(86_400),

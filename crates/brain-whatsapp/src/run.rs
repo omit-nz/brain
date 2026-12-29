@@ -97,13 +97,16 @@ pub async fn run<W: Wa>(
         let out = tokio::select! {
             batch = events.recv() => {
                 let Ok(Batch { events: batch, stored }) = batch else {
+                    if taken(&mut unlinking) {
+                        return Ok(Exit::SessionEnded);
+                    }
                     return Err(io::Error::other("the WhatsApp client stopped"));
                 };
                 let ended = ends(&batch);
                 let out = match append(&mut spool, &batch) {
                     Ok(out) => out,
                     // Dead credentials go even when the spool cannot say why.
-                    Err(_) if ended => return Ok(Exit::SessionEnded),
+                    Err(_) if ended || taken(&mut unlinking) => return Ok(Exit::SessionEnded),
                     Err(e) => return Err(e),
                 };
                 if let Some(s) = stored {
@@ -122,8 +125,9 @@ pub async fn run<W: Wa>(
                 let Some(line) = read? else {
                     let asked = !unlinking.is_empty();
                     // An unlink answered as the pipe closed may not be joined yet.
-                    let taken = matches!(unlinking.try_join_next(), Some(Ok(true)));
-                    return Ok(if drain(&events, &mut spool)? || taken {
+                    let taken = taken(&mut unlinking);
+                    let ended = drain(&events, &mut spool);
+                    return Ok(if taken || ended? {
                         Exit::SessionEnded
                     } else if asked {
                         Exit::UnlinkFailed
@@ -140,6 +144,8 @@ pub async fn run<W: Wa>(
                         spool.ack(seq)?;
                         continue;
                     }
+                    // A second one would be refused once the first removed the device.
+                    Ok(Command::Unlink) if !unlinking.is_empty() => continue,
                     Ok(Command::Unlink) => {
                         let wa = wa.clone();
                         unlinking.spawn(async move {
@@ -195,6 +201,11 @@ pub async fn run<W: Wa>(
             write(&mut stdout, &out).await?;
         }
     }
+}
+
+/// Whether an unlink has been answered, and WhatsApp took it: the credentials are dead then.
+fn taken(unlinking: &mut JoinSet<bool>) -> bool {
+    matches!(unlinking.try_join_next(), Some(Ok(true)))
 }
 
 /// Spools what the library already reported, before the helper goes: true when any of it says

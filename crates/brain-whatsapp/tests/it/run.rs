@@ -616,6 +616,103 @@ async fn an_unlink_answered_as_stdin_closes_keeps_its_answer() {
     }
 }
 
+/// The spool is made to fail by a file size limit, which only a process of its own can take.
+#[cfg(unix)]
+#[test]
+fn a_taken_unlink_ends_the_session_though_the_spool_fails() {
+    let out = std::process::Command::new("sh")
+        .args(["-c", "trap '' XFSZ; ulimit -f 1; exec \"$0\" \"$@\""])
+        .arg(std::env::current_exe().unwrap())
+        .args(["run::in_a_full_spool", "--exact", "--ignored"])
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success() && said.contains("1 passed"), "{said}");
+}
+
+/// The answer, the batch and the closed pipe arrive together, so it is met many times over.
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "run by a_taken_unlink_ends_the_session_though_the_spool_fails"]
+async fn in_a_full_spool() {
+    let big = Event::Paired {
+        jid: "1".repeat(8192),
+    };
+    for closes in [false, true] {
+        for _ in 0..64 {
+            let h = start(Fake::default());
+            let Helper {
+                dir: _dir,
+                events,
+                mut stdin,
+                task,
+                wa,
+                ..
+            } = h;
+            let (queue, batch) = (events.0.clone(), big.clone());
+            stdin.write_all(&encode(&Command::Unlink)).await.unwrap();
+            let held = Arc::new(Mutex::new(Some(stdin)));
+            let pipe = held.clone();
+            *wa.meanwhile.lock().unwrap() = Some(Box::new(move || {
+                queue.try_send(vec![batch].into()).unwrap();
+                if closes {
+                    drop(pipe.lock().unwrap().take());
+                }
+            }));
+            assert_eq!(task.await.unwrap().unwrap(), Exit::SessionEnded);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_client_that_stops_as_an_unlink_is_taken_ends_the_session() {
+    for _ in 0..64 {
+        let h = start(Fake::default());
+        let events = h.events.0.clone();
+        *h.wa.meanwhile.lock().unwrap() = Some(Box::new(move || {
+            events.close();
+        }));
+        let mut h = h;
+        h.say(Command::Unlink).await;
+        assert_eq!(h.exit().await, Exit::SessionEnded);
+    }
+}
+
+/// Takes the first unlink when told to, and refuses any after it: the device is gone by then.
+#[derive(Default)]
+struct Once {
+    asked: AtomicBool,
+    answer: Arc<tokio::sync::Notify>,
+}
+
+impl Wa for Once {
+    async fn unlink(&self) -> bool {
+        if self.asked.swap(true, Ordering::SeqCst) {
+            return false;
+        }
+        self.answer.notified().await;
+        true
+    }
+
+    async fn download(&self, _: DownloadKind, _: &MediaRef) -> Result<Vec<u8>, Fetch> {
+        Err(Fetch::Gone)
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_second_unlink_is_ignored_while_one_is_out() {
+    let wa = Once::default();
+    let answer = wa.answer.clone();
+    let (_dir, mut h) = start_with(wa);
+    for c in [Command::Unlink, Command::Unlink] {
+        h.stdin.write_all(&encode(&c)).await.unwrap();
+    }
+    // The paused clock moves only once run has read both and is idle.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    answer.notify_one();
+    assert_eq!(h._task.await.unwrap().unwrap(), Exit::SessionEnded);
+}
+
 #[tokio::test(start_paused = true)]
 async fn stdin_closing_while_unlinking_keeps_the_session() {
     let mut h = silent();
