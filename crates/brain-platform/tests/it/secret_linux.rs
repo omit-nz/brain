@@ -66,6 +66,7 @@ fn a_secret_service_keeps_secrets_and_a_locked_one_is_refused() {
     assert_throwaway();
     crate::secret::round_trip();
     crate::secret::two_folders();
+    crate::secret::a_key_v0141_kept();
 
     let home = tempfile::tempdir().unwrap();
     let dirs = Dirs::from_home(home.path());

@@ -379,6 +379,7 @@ mod tests {
                 rooms: Default::default(),
                 hours: Default::default(),
                 rerank: Default::default(),
+                feed: Default::default(),
                 guard: Default::default(),
             })
         })

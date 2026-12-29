@@ -1,6 +1,6 @@
 //! Secrets live in the system's own store, through this one interface: the Keychain on macOS, the
 //! Credential Manager on Windows and the Secret Service on Linux. A release build never falls back
-//! to a file: with no store, `store` and `load` refuse.
+//! to a file: with no store, every call refuses.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -9,7 +9,9 @@ use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 use crate::dirs::Dirs;
+use carry::Items;
 
+mod carry;
 #[cfg(any(target_os = "linux", test))]
 mod deadline;
 #[cfg(any(windows, target_os = "linux", target_os = "macos", test))]
@@ -30,34 +32,101 @@ use macos as system;
 #[cfg(windows)]
 use windows as system;
 
-/// The service every item is kept under. The account name carries a hash of the data folder, so a
-/// scratch `BRAIN_HOME` never reads the real seed.
+/// The service sync's items are kept under. The account name carries a hash of the data folder, so
+/// a scratch `BRAIN_HOME` never reads the real seed.
 pub const SERVICE: &str = "nz.omit.brain.sync";
 
-/// On Linux a `store` or `forget` that was given up on can still take effect, once the window it
-/// waited on is answered.
-pub fn store(dirs: &Dirs, name: &str, secret: &[u8]) -> io::Result<()> {
-    #[cfg(debug_assertions)]
-    if file::asked() {
-        return file::store(dirs, name, secret);
+/// The service a feed's keys are kept under, apart from sync's, so neither can read or replace
+/// the other's item, even under the same name.
+pub const FEED_SERVICE: &str = "nz.omit.brain.feed";
+
+/// Which of brain's services an item lives under.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Service {
+    Sync,
+    Feed,
+}
+
+impl Service {
+    pub fn name(self) -> &'static str {
+        match self {
+            Service::Sync => SERVICE,
+            Service::Feed => FEED_SERVICE,
+        }
     }
-    system::store(&account(dirs, name), secret)
+}
+
+pub fn store(dirs: &Dirs, name: &str, secret: &[u8]) -> io::Result<()> {
+    store_in(Service::Sync, dirs, name, secret)
 }
 
 pub fn load(dirs: &Dirs, name: &str) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
-    #[cfg(debug_assertions)]
-    if file::asked() {
-        return file::load(dirs, name);
-    }
-    system::load(&account(dirs, name))
+    load_in(Service::Sync, dirs, name)
 }
 
 pub fn forget(dirs: &Dirs, name: &str) -> io::Result<()> {
+    forget_in(Service::Sync, dirs, name)
+}
+
+/// On Linux a store or forget that was given up on can still take effect, once the window it
+/// waited on is answered.
+pub fn store_in(service: Service, dirs: &Dirs, name: &str, secret: &[u8]) -> io::Result<()> {
     #[cfg(debug_assertions)]
     if file::asked() {
-        return file::forget(dirs, name);
+        return file::store(service, dirs, name, secret);
     }
-    system::forget(&account(dirs, name))
+    System(service).store(&account(dirs, name), secret)
+}
+
+pub fn load_in(
+    service: Service,
+    dirs: &Dirs,
+    name: &str,
+) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
+    #[cfg(debug_assertions)]
+    if file::asked() {
+        return file::load(service, dirs, name);
+    }
+    let released = released_account(service, dirs, name);
+    carry::load(&System(service), &account(dirs, name), released.as_deref())
+}
+
+pub fn forget_in(service: Service, dirs: &Dirs, name: &str) -> io::Result<()> {
+    #[cfg(debug_assertions)]
+    if file::asked() {
+        return file::forget(service, dirs, name);
+    }
+    let released = released_account(service, dirs, name);
+    carry::forget(&System(service), &account(dirs, name), released.as_deref())
+}
+
+/// This system's store, for one service.
+struct System(Service);
+
+impl Items for System {
+    fn store(&self, account: &str, secret: &[u8]) -> io::Result<()> {
+        system::store(self.0, account, secret)
+    }
+
+    fn load(&self, account: &str) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
+        system::load(self.0, account)
+    }
+
+    fn forget(&self, account: &str) -> io::Result<()> {
+        system::forget(self.0, account)
+    }
+}
+
+/// The account a released brain (v0.14.1) kept this item under, where it kept one: a feed's key
+/// alone. Its hash is of the folder's path as spelled.
+fn released_account(service: Service, dirs: &Dirs, name: &str) -> Option<String> {
+    (service == Service::Feed).then(|| {
+        let folder: String = Sha256::digest(dirs.data.to_string_lossy().as_bytes())[..8]
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        format!("{name}.{folder}")
+    })
 }
 
 /// A hash of this machine's id. A seed whose stored hash is not this one was copied here.
@@ -103,6 +172,8 @@ mod system {
 
     use zeroize::Zeroizing;
 
+    use super::Service;
+
     fn refused() -> io::Error {
         io::Error::new(
             io::ErrorKind::Unsupported,
@@ -110,15 +181,18 @@ mod system {
         )
     }
 
-    pub(super) fn store(_account: &str, _secret: &[u8]) -> io::Result<()> {
+    pub(super) fn store(_service: Service, _account: &str, _secret: &[u8]) -> io::Result<()> {
         Err(refused())
     }
 
-    pub(super) fn load(_account: &str) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
+    pub(super) fn load(
+        _service: Service,
+        _account: &str,
+    ) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
         Err(refused())
     }
 
-    pub(super) fn forget(_account: &str) -> io::Result<()> {
+    pub(super) fn forget(_service: Service, _account: &str) -> io::Result<()> {
         Err(refused())
     }
 

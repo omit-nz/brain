@@ -26,11 +26,15 @@ mod mcp;
 mod meetings;
 mod memory_trim;
 mod misses;
+mod money;
+mod names;
+mod no_ai_door;
 mod offer;
 mod people_cli;
 mod post_write;
 mod provider_import;
 mod record;
+mod remote;
 mod resolve;
 mod room;
 mod room_guard;
@@ -39,13 +43,20 @@ mod scheduled;
 mod service;
 mod sessions;
 mod setup;
+// The windows in the tests are shell scripts.
+#[cfg(unix)]
+mod setup_window;
 mod share;
 mod slips;
+#[cfg(feature = "team-sync")]
+mod sync_log;
 mod tls;
 mod tutorial;
 mod update;
 mod usage;
 mod vault;
+mod work_cmd;
+mod work_open;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -104,10 +115,18 @@ pub(crate) fn confined(program: &Path, user: &Path) -> std::process::Command {
         .env("USERPROFILE", user)
         .env("BRAIN_HOME", user.join("brain-home"))
         .env("BRAIN_LAUNCHCTL", user.join("no-launchctl"))
+        // The made-up home is the account's own, or `brain start` would refuse it.
+        .env("BRAIN_TEST_ACCOUNT_HOME", user)
         // No test opens an app of whoever runs it.
         .env("BRAIN_OPEN", user.join("no-open"))
+        // Nor a real window: a test that asks names its stand-in.
+        .env("BRAIN_TEST_DIALOG", "")
         // Nor the `agy` of whoever runs them.
         .env("BRAIN_AGY", user.join("no-agy"))
+        // Nor a ChatGPT app installed on this computer.
+        .env("BRAIN_APPLICATIONS", user.join("no-apps"))
+        // Nor ask a browser of whoever runs them for its address.
+        .env("BRAIN_OSASCRIPT", user.join("no-osascript"))
         // Nor the session of a Claude Code that is running the tests.
         .env_remove("CLAUDE_CODE_SESSION_ID");
     c
@@ -177,8 +196,8 @@ impl Home {
         c
     }
 
-    /// A clearing run held once its first records are saved and before it writes a note. It goes
-    /// on once the file returned is removed.
+    /// A clearing run held once its first records are saved and before it writes a note, or a
+    /// provider import held before it reads one. It goes on once the file returned is removed.
     fn held(&self, args: &[&str]) -> (std::process::Child, std::path::PathBuf) {
         let gate = self.home.path().join("gate");
         fs::write(&gate, "").unwrap();
@@ -187,6 +206,7 @@ impl Home {
             .command()
             .args(args)
             .env("BRAIN_TEST_CLEAR_GATE", &gate)
+            .env("BRAIN_TEST_PROVIDER_GATE", &gate)
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .spawn()
@@ -289,6 +309,21 @@ impl Home {
         self.share(Some(""));
     }
 
+    /// The path in the vault of the post whose id `room post` said on its first line.
+    fn post_path(&self, said: &str) -> String {
+        let id = format!("id: {}", said.lines().next().unwrap());
+        for room in fs::read_dir(self.vault.path().join("rooms")).unwrap() {
+            for file in fs::read_dir(room.unwrap().path()).unwrap() {
+                let at = file.unwrap().path();
+                if fs::read_to_string(&at).unwrap().lines().any(|l| l == id) {
+                    let rel = at.strip_prefix(self.vault.path()).unwrap();
+                    return rel.to_string_lossy().replace('\\', "/");
+                }
+            }
+        }
+        panic!("no post has the id in {said}");
+    }
+
     fn json(&self, args: &[&str]) -> Value {
         serde_json::from_str(&self.run(args)).unwrap()
     }
@@ -330,10 +365,13 @@ pub(crate) fn seed_models(home: &Path, shared: Option<&Path>) {
 pub(crate) fn seed_models_from_env(home: &Path) {
     seed_models(
         home,
-        std::env::var_os("LL_MODELS_DIR")
-            .map(PathBuf::from)
-            .as_deref(),
+        named_folder(std::env::var_os("LL_MODELS_DIR")).as_deref(),
     );
+}
+
+/// The folder a variable names, and none when it is set to nothing.
+fn named_folder(value: Option<std::ffi::OsString>) -> Option<PathBuf> {
+    value.filter(|v| !v.is_empty()).map(PathBuf::from)
 }
 
 /// What a search says, on stderr, when it could not load a model and matched words only.
@@ -359,6 +397,14 @@ pub(crate) fn seed_models_for_runtime(home: &Path, env: &[(&str, &str)]) {
     }
 }
 
+/// Set to nothing is not set: the empty path would be read as the folder the tests run in.
+#[test]
+fn a_models_variable_set_to_nothing_names_no_folder() {
+    assert_eq!(named_folder(Some("".into())), None);
+    assert_eq!(named_folder(Some("a".into())), Some(PathBuf::from("a")));
+    assert_eq!(named_folder(None), None);
+}
+
 #[test]
 fn a_shared_models_folder_is_linked_into_a_home() {
     let shared = tempfile::tempdir().unwrap();
@@ -375,6 +421,16 @@ fn a_shared_models_folder_is_linked_into_a_home() {
         b"model"
     );
     assert_eq!(fs::read(seeded.join("tokenizer.json")).unwrap(), b"tokens");
+}
+
+/// The script CI stages the model with fetches the revision ll-core reads: with another, every home
+/// finds the wrong bytes and downloads its own.
+#[test]
+fn the_staged_model_is_the_one_ll_core_reads() {
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/fetch-models.sh");
+    let script = fs::read_to_string(script).unwrap();
+    let pinned = script.lines().find_map(|l| l.strip_prefix("revision="));
+    assert_eq!(pinned, Some(ll_core::models::bge_small::BGE_SMALL_REVISION));
 }
 
 #[test]

@@ -7,7 +7,10 @@ use std::path::Path;
 use std::process::Command;
 
 use brain_platform::dirs::Dirs;
-use brain_platform::secret::{self, SERVICE};
+use brain_platform::secret::{self, FEED_SERVICE, SERVICE, Service};
+use keyring_core::Entry;
+use keyring_core::api::CredentialStoreApi;
+use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 type Loaded = io::Result<Option<Zeroizing<Vec<u8>>>>;
@@ -23,6 +26,87 @@ fn the_secret_store_keeps_its_four_signatures() {
 #[test]
 fn every_secret_lives_under_one_service() {
     assert_eq!(SERVICE, "nz.omit.brain.sync");
+}
+
+/// The test binary is not signed with a provisioning profile, as brain is not: Apple's protected
+/// store refuses both with -34018, the login keychain takes them.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_mac_keychain_keeps_and_forgets_a_feed_key() {
+    let home = tempfile::tempdir().unwrap();
+    let dirs = Dirs::from_home(home.path());
+    let name = "round-trip-test";
+
+    /// Takes the test's item out of the real login keychain however the test ends, a panic too.
+    struct Forget<'a>(&'a Dirs, &'a str);
+    impl Drop for Forget<'_> {
+        fn drop(&mut self) {
+            let _ = secret::forget_in(Service::Feed, self.0, self.1);
+        }
+    }
+
+    let forget = Forget(&dirs, name);
+    secret::store_in(Service::Feed, &dirs, name, b"not a real key").unwrap();
+    let back = secret::load_in(Service::Feed, &dirs, name).unwrap();
+    assert_eq!(
+        back.as_deref().map(Vec::as_slice),
+        Some(&b"not a real key"[..])
+    );
+    drop(forget);
+    assert!(
+        secret::load_in(Service::Feed, &dirs, name)
+            .unwrap()
+            .is_none()
+    );
+}
+
+/// The entry v0.14.1 kept a feed's key in, made as it made it: the system's store, the feed's
+/// service, and the account `name.` then eight bytes of the hash of the data folder as spelled.
+fn as_v0141_kept(dirs: &Dirs, name: &str) -> Entry {
+    #[cfg(target_os = "macos")]
+    let store = apple_native_keyring_store::keychain::Store::new().unwrap();
+    #[cfg(windows)]
+    let store = windows_native_keyring_store::Store::new().unwrap();
+    #[cfg(target_os = "linux")]
+    let store = zbus_secret_service_keyring_store::Store::new().unwrap();
+    let folder: String = Sha256::digest(dirs.data.to_string_lossy().as_bytes())[..8]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let user = format!("{name}.{folder}");
+    store.build(FEED_SERVICE, &user, None).unwrap()
+}
+
+/// A feed's key v0.14.1 kept is found, moved and, once forgotten, gone from both places. On Linux
+/// this runs in the throwaway keyring of `secret_linux`.
+pub fn a_key_v0141_kept() {
+    let at = Scratch::new();
+    let name = "carry-test";
+    let feed = || {
+        secret::load_in(Service::Feed, &at.dirs, name)
+            .unwrap()
+            .map(|held| held.to_vec())
+    };
+    let old = as_v0141_kept(&at.dirs, name);
+    old.set_secret(b"not a real key").unwrap();
+    assert_eq!(feed().as_deref(), Some(&b"not a real key"[..]));
+    assert!(
+        matches!(old.get_secret(), Err(keyring_core::Error::NoEntry)),
+        "the old item stayed"
+    );
+    assert_eq!(feed().as_deref(), Some(&b"not a real key"[..]));
+    secret::forget_in(Service::Feed, &at.dirs, name).unwrap();
+    assert_eq!(feed(), None);
+
+    old.set_secret(b"not a real key").unwrap();
+    secret::forget_in(Service::Feed, &at.dirs, name).unwrap();
+    assert_eq!(feed(), None, "a forgotten key came back");
+}
+
+#[cfg(any(target_os = "macos", windows))]
+#[test]
+fn a_feed_key_kept_by_v0141_is_carried_over() {
+    a_key_v0141_kept();
 }
 
 /// A scratch data folder whose items are forgotten on the way out, a failed test's included: on

@@ -4,14 +4,20 @@ Get brain onto your computer, then connect your AI.
 
 ## Install
 
-On a Mac (Apple silicon): download `brain.pkg` from the [releases page](https://github.com/omit-nz/brain/releases) and open it. It installs for you alone, with no admin password, and macOS checks its Developer ID signature and notarisation before it runs ([Apple says how](https://support.apple.com/en-us/102445), and `pkgutil --check-signature brain.pkg` shows both). macOS names the signer as Robin Lange (team 5BCNYRT23U), the Apple developer account omit releases under. From the next release the installer also adds `~/.local/bin` to the PATH in `~/.zprofile`, so a new Terminal window finds brain. Then:
+An app registry may offer brain as a `.mcpb` download. That file is for a Mac (Apple silicon) only and needs `brain.pkg` first; on Linux and Windows, use the steps for your system below.
 
-1. Run `brain setup`, which makes your notes folder and starts the daemon. Until a later release points brain at notes you already keep, `brain setup` and `brain init` refuse a folder, other than the one already set up, that holds notes brain did not make, or an Obsidian folder with no notes yet.
-2. For each learning-loop vault to bring in, run `brain import learning-loop --from <vault> --no-ll-config` (or `--ll-config <folder>` to keep its visibility rules). From the next release, add `--into <folder>` to give each vault its own folder, and use the same one every time; a different one copies the vault again.
+On a Mac (Apple silicon): download `brain.pkg` from the [releases page](https://github.com/omit-nz/brain/releases) and open it. It installs for you alone, with no admin password, and macOS checks its Developer ID signature and notarisation before it runs ([Apple says how](https://support.apple.com/en-us/102445), and `pkgutil --check-signature brain.pkg` shows both). macOS names the signer as Robin Lange (team 5BCNYRT23U), the Apple developer account omit releases under.
+
+Type the Terminal lines below rather than paste them if you rarely use Terminal: a recent macOS can answer a paste from a web page with "Possible malware, Paste blocked" ([Apple says why](https://support.apple.com/en-us/127377)).
+
+The steps give brain's full path, `~/.local/bin/brain`, since not every release puts that folder on your PATH. A later release adds it for you, as one line in `~/.zprofile`, which a new Terminal window reads. Then:
+
+1. In Terminal, run `~/.local/bin/brain setup`, which makes your notes folder and starts the daemon. Until a later release points brain at notes you already keep, `brain setup` and `brain init` refuse a folder, other than the one already set up, that holds notes brain did not make, or an Obsidian folder with no notes yet.
+2. For each learning-loop vault to bring in, run `~/.local/bin/brain import learning-loop --from <vault> --no-ll-config` (or `--ll-config <folder>` to keep its visibility rules). From the next release, add `--into <folder>` to give each vault its own folder, and use the same one every time; a different one copies the vault again.
 3. Connect your AI app (below), then start a new session.
-4. Run `brain status` (daemon up, index built, plugin written, note counts) and ask your AI a question your notes answer.
+4. Run `~/.local/bin/brain status` (daemon up, index built, plugin written, note counts) and ask your AI a question your notes answer.
 
-Or run `brain connect claude-code` first and then `/brain:setup` in Claude Code.
+Or run `~/.local/bin/brain connect claude-code` first and then `/brain:setup` in Claude Code.
 
 On Linux (x86_64), and for CI and scripted installs:
 
@@ -22,7 +28,7 @@ curl --proto '=https' -fsSL https://raw.githubusercontent.com/omit-nz/brain/main
 On Windows (x86_64), in PowerShell:
 
 ```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/omit-nz/brain/main/scripts/install.ps1))) 0.11.1
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/omit-nz/brain/main/scripts/install.ps1))) 0.14.0
 ```
 
 Name the version, as in the line above. It checks the archive against `SHA256SUMS` and the brain inside it checks the release signature, then the install folder goes on your user PATH. Open a new PowerShell window afterwards. It needs Windows 10 version 1803 or later on an x64 computer; close brain and any window open in its install folder before updating. Releases after 0.11.0 carry the Microsoft Visual C++ runtime brain needs; for 0.11.0 and earlier, install [the runtime](https://aka.ms/vs/17/release/vc_redist.x64.exe) first.
@@ -31,12 +37,13 @@ Then `brain update` moves you to each new release once its signature checks. [do
 
 ## Connect your AI
 
-Install and set up brain first (above), then pick your app. On a Mac, if Terminal says `command not found`, type `~/.local/bin/brain` where a card says `brain`.
+Install and set up brain first (above), then pick your app; from the next release, Claude Desktop can set brain up itself, as its card says. On a Mac or Linux, if the terminal says `command not found`, type `~/.local/bin/brain` in place of `brain`.
 
 ### Claude Desktop
 
 - **You need:** a Mac and Claude Desktop.
 - **Do this:** download `brain-<version>.mcpb` from the [releases page](https://github.com/omit-nz/brain/releases), open it and click Install.
+- **From the next release, without Terminal:** open `brain.pkg`, open `brain-<version>.mcpb` and click Install, then tell Claude "set up brain". A window on your screen says what a yes does; brain is set up only once you click "Set up brain" there, and a second window says brain sends omit one report a day of counts of its own use, never note text, titles, questions or paths: "Keep on" keeps it, "Turn off" turns it off, and `brain usage off` turns it off later.
 - **It worked when:** "brain, by omit" is listed under Settings, Extensions, and Claude can answer from your notes.
 - **Undo:** remove "brain, by omit" under Settings, Extensions.
 
@@ -49,10 +56,10 @@ Install and set up brain first (above), then pick your app. On a Mac, if Termina
 
 ### Codex
 
-- **You need:** Codex, with its `codex` command.
+- **You need:** Codex, with its `codex` command, or on a Mac the ChatGPT desktop app, which carries one (from the next release).
 - **Do this:** run `brain connect codex`, then start a new session.
 - **It worked when:** you see "Codex can now search your brain".
-- **Undo:** run `brain connect codex --remove`, then `codex mcp remove brain`.
+- **Undo:** run `brain connect codex --remove`. On 0.14.0 and earlier, also run `codex mcp remove brain`.
 
 ### ChatGPT
 
@@ -61,11 +68,19 @@ Install and set up brain first (above), then pick your app. On a Mac, if Termina
 - **It worked when:** a new chat answers a question from your notes.
 - **Undo:** stop `tunnel-client`, then remove the plugin and custom instructions in ChatGPT, delete the tunnel and key at OpenAI, and delete the saved key file.
 
+### Other apps
+
+- **You need:** a Mac or Linux, and an app that can run a local MCP server, such as Gemini CLI, Cursor, opencode or goose. This opens your whole brain to it.
+- **Do this:** follow [the steps for your app](other-tools.md#other-apps).
+- **It worked when:** the app shows a call to brain's search while it answers from your notes.
+- **Undo:** remove the `brain` server from the app, as its steps say.
+
 ### Antigravity (next release)
 
 - **You need:** Antigravity with its `agy` command, and the next brain release.
 - **Do this:** run `brain connect antigravity`, then start a new conversation.
 - **It worked when:** you see "Antigravity can now search your brain".
+- **On 0.14.0 and earlier:** [add it by hand](other-tools.md#antigravity-by-hand). No connection has been seen that way yet. To undo that, run `agy mcp remove brain`.
 - **Undo:** run `brain connect antigravity --remove`.
 
 [How each connection works](connections.md): what brain adds to each app, its hooks and tools, and Gemini CLI.

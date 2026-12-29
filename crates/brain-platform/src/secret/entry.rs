@@ -15,7 +15,17 @@ pub(super) fn refused(e: Error) -> io::Error {
     } else {
         "the secret store"
     };
-    io::Error::other(format!("{store} refused: {e}"))
+    let kind = match e {
+        Error::NoStorageAccess(_) => io::ErrorKind::PermissionDenied,
+        Error::NotSupportedByStore(_) => io::ErrorKind::Unsupported,
+        _ => io::ErrorKind::Other,
+    };
+    // A secret's bytes are never in an error.
+    let why = match &e {
+        Error::BadEncoding(_) | Error::BadDataFormat(..) => "an item it could not read".into(),
+        other => other.to_string(),
+    };
+    io::Error::new(kind, format!("{store} refused: {why}"))
 }
 
 pub(super) fn store(entry: &Entry, secret: &[u8]) -> io::Result<()> {

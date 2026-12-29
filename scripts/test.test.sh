@@ -73,7 +73,8 @@ echo a >notes.md
 check "a commit of no Rust is made" committed "$(commit notes.md)"
 check "and nothing is run for it" "" "$(ran)"
 
-for file in a.rs Cargo.toml Cargo.lock clippy.toml; do
+for file in a.rs Cargo.toml Cargo.lock clippy.toml .cargo/config.toml .cargo/config; do
+  mkdir -p "$(dirname "$file")"
   echo a >"$file"
   check "$file is committed once it passes" committed "$(commit "$file")"
   check "$file runs fmt and clippy" \
