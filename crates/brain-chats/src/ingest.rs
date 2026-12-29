@@ -168,7 +168,7 @@ fn event(tx: &Connection, e: &Event, now: i64) -> rusqlite::Result<()> {
         } => {
             // A group's admin deletes a member's message in the member's name.
             let by = match author {
-                Some(author) if chat.jid.ends_with("@g.us") => author,
+                Some(author) if jid::is_group(&chat.jid) => author,
                 _ => sender,
             };
             let Some(chat) = sight(tx, chat, now)? else {
