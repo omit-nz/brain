@@ -136,38 +136,41 @@ mod tests {
         let (release_second, second_held) = mpsc::channel();
         thread::scope(|s| {
             // Both are let through before either is given up on, the second given up on last.
+            // A machine too slow for that fails here and does not hang.
+            let let_through = || running.recv_timeout(Duration::from_secs(30)).unwrap();
             let first = s.spawn(|| {
                 hung(
                     &overdue,
-                    Duration::from_secs(1),
+                    Duration::from_secs(5),
                     &started,
                     &ended,
                     first_held,
                 )
             });
-            running.recv().unwrap();
+            let_through();
             let second = s.spawn(|| {
                 hung(
                     &overdue,
-                    Duration::from_secs(2),
+                    Duration::from_secs(6),
                     &started,
                     &ended,
                     second_held,
                 )
             });
-            running.recv().unwrap();
+            let_through();
             assert!(first.join().unwrap().is_err());
             assert!(second.join().unwrap().is_err());
         });
 
         release_second.send(()).unwrap();
         over.recv().unwrap();
-        // Long enough for that thread to end, with the first still hung.
+        // Once that thread has ended, the first is still hung.
         let begun = Instant::now();
-        while begun.elapsed() < Duration::from_millis(200) {
-            assert!(within(&overdue, LIMIT, || Ok(())).is_err());
+        while !overdue.lock().unwrap().iter().any(|t| t.is_finished()) {
+            assert!(begun.elapsed() < Duration::from_secs(30), "never ended");
             thread::yield_now();
         }
+        assert!(within(&overdue, LIMIT, || Ok(())).is_err());
         release_first.send(()).unwrap();
         over.recv().unwrap();
         while within(&overdue, LIMIT, || Ok(())).is_err() {

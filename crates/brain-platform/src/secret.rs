@@ -41,8 +41,9 @@ pub const FEED_SERVICE: &str = "nz.omit.brain.feed";
 /// Which items these are, which settles everything a lookup goes by: the service, the account, on
 /// macOS the keychain and on Linux whether the bytes are kept as hex.
 ///
-/// `Sync` and `Feed` are the form brain 0.14 wrote, and it never changes: a key kept by one
-/// release is found by the next with nothing moved. `Team` is team sync's.
+/// `Feed` is the form brain 0.14 wrote, and `Sync`, what `store`, `load` and `forget` use, is that
+/// same form under its own service. Neither changes, so a key kept by one build is found by the
+/// next with nothing moved. `Team` is team sync's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Service {
     Sync,
@@ -214,6 +215,24 @@ mod tests {
         assert_eq!(read(&["uninitialized", bare]), hash(bare));
         assert_eq!(hash_of_id([missing(), Ok(bare.into())]), hash(bare));
         assert_eq!(read(&[guid, bare]), hash(guid), "the first id is the one");
+    }
+
+    #[test]
+    fn a_released_account_is_the_folder_as_spelled() {
+        let of = |data: &str| {
+            let mut dirs = Dirs::from_home(std::path::Path::new("/"));
+            dirs.data = data.into();
+            account(Service::Feed, &dirs, "key")
+        };
+        assert_eq!(
+            of("/brain-released-form-test"),
+            "key.ad74d218f4c311f5",
+            "the form 0.14 wrote"
+        );
+        assert_ne!(
+            of("/brain-released-form-test/"),
+            of("/brain-released-form-test")
+        );
     }
 
     /// An item stored before the data folder is made is found once it is there. A Mac's temporary

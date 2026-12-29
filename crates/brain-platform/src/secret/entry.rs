@@ -102,7 +102,7 @@ mod tests {
     use keyring_core::api::{CredentialApi, CredentialStoreApi};
     use keyring_core::{Entry, Error, mock};
 
-    use super::{forget, forget_probed, load, load_probed, reachable, store};
+    use super::{forget, forget_probed, load, load_probed, reachable, refused, store};
 
     fn entry() -> Entry {
         mock::Store::new()
@@ -146,6 +146,25 @@ mod tests {
         assert_eq!(held.as_slice(), b"seed");
         forget(&entry, may_not_look).unwrap();
         assert!(load(&entry, looks).unwrap().is_none());
+    }
+
+    /// Connecting a feed tells a refused store and a missing one from any other failure by these.
+    #[test]
+    fn a_refusal_keeps_its_kind() {
+        let why = || Box::new(io::Error::other("no"));
+        for (error, kind) in [
+            (
+                Error::NoStorageAccess(why()),
+                io::ErrorKind::PermissionDenied,
+            ),
+            (
+                Error::NotSupportedByStore("no".into()),
+                io::ErrorKind::Unsupported,
+            ),
+            (Error::PlatformFailure(why()), io::ErrorKind::Other),
+        ] {
+            assert_eq!(refused(error).kind(), kind);
+        }
     }
 
     #[test]

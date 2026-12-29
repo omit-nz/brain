@@ -109,7 +109,8 @@ pub fn released_keys_are_found() {
         }
     }
 
-    // The feed's key, as 0.14.1 wrote it, and the screen store's, as `secret::store` wrote it.
+    // The feed's key, as 0.14.1 wrote it, and the screen store's, as `secret::store` writes it.
+    // Each name carries this process's id, so two runs on one machine never share an item.
     for (service, name, at) in [
         ("nz.omit.brain.feed", "zernio-key", Some(Service::Feed)),
         ("nz.omit.brain.sync", "screen", None),
@@ -126,6 +127,7 @@ pub fn released_keys_are_found() {
         let modifiers = Some(&modifiers);
         #[cfg(not(windows))]
         let modifiers = None;
+        let name = &format!("{name}-{}", std::process::id());
         let account = format!("{name}.ad74d218f4c311f5");
         let old = Forget(store.build(service, &account, modifiers).unwrap());
         old.0.set_secret(b"not a real key").unwrap();
@@ -274,15 +276,27 @@ fn with_no_store() {
     std::fs::create_dir_all(&dirs.data).unwrap();
     #[cfg(windows)]
     let anonymous = Anonymous::new();
-    let answers = [
-        secret::store_in(Service::Team, &dirs, "seed", b"not kept"),
-        secret::load_in(Service::Team, &dirs, "seed").map(drop),
-        secret::forget_in(Service::Team, &dirs, "seed"),
-    ];
+    // A Mac's test binary may use the login keychain, so only team sync's items have no store
+    // there.
+    let services: &[Service] = if cfg!(target_os = "macos") {
+        &[Service::Team]
+    } else {
+        &[Service::Team, Service::Feed]
+    };
+    let answers: Vec<_> = services
+        .iter()
+        .flat_map(|&service| {
+            [
+                secret::store_in(service, &dirs, "seed", b"not kept"),
+                secret::load_in(service, &dirs, "seed").map(drop),
+                secret::forget_in(service, &dirs, "seed"),
+            ]
+        })
+        .collect();
     #[cfg(windows)]
     drop(anonymous);
-    for (call, answer) in ["store", "load", "forget"].into_iter().zip(answers) {
-        assert!(answer.is_err(), "{call} was answered with no store");
+    for (n, answer) in answers.into_iter().enumerate() {
+        assert!(answer.is_err(), "call {n} was answered with no store");
     }
     assert_eq!(files_under(home.path()), 0, "a secret went to a file");
 }

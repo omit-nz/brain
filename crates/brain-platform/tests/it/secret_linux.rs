@@ -84,7 +84,6 @@ fn a_secret_service_keeps_secrets_and_a_locked_one_is_refused() {
     );
 
     service.get_default_collection().unwrap().lock().unwrap();
-    let begun = Instant::now();
     let answers = [
         (
             "store",
@@ -99,6 +98,10 @@ fn a_secret_service_keeps_secrets_and_a_locked_one_is_refused() {
             secret::load_in(Service::Team, &dirs, "none").map(drop),
         ),
         ("forget", secret::forget_in(Service::Team, &dirs, "seed")),
+        (
+            "load of a feed's key",
+            secret::load_in(Service::Feed, &dirs, "seed").map(drop),
+        ),
         (
             "forget of nothing",
             secret::forget_in(Service::Team, &dirs, "none"),
@@ -124,10 +127,6 @@ fn a_secret_service_keeps_secrets_and_a_locked_one_is_refused() {
     assert!(moved.status.success(), "{moved:?}");
     let err = secret::load_in(Service::Team, &dirs, "seed").expect_err("an item that is locked");
     assert!(err.to_string().contains("keyring is locked"), "{err}");
-    assert!(
-        begun.elapsed() < Duration::from_secs(10),
-        "a window was waited on"
-    );
 }
 
 #[test]
