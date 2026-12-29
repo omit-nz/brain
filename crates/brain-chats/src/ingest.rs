@@ -156,12 +156,18 @@ fn event(tx: &Connection, e: &Event, now: i64) -> rusqlite::Result<()> {
             chat,
             id,
             sender,
+            author,
             at_ms,
         } => {
+            // A group's admin deletes a member's message in the member's name.
+            let by = match author {
+                Some(author) if chat.jid.ends_with("@g.us") => author,
+                _ => sender,
+            };
             let Some(chat) = sight(tx, chat, now)? else {
                 return Ok(());
             };
-            revoke(tx, &chat, id, sender, *at_ms)?;
+            revoke(tx, &chat, id, by, *at_ms)?;
         }
         Event::LidPn { lid, phone } => pair(tx, lid, phone, now)?,
         Event::NumberChanged { old, new, new_lid } => {

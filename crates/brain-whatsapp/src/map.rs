@@ -11,7 +11,7 @@ use whatsapp_rust::Jid;
 use whatsapp_rust::proto_helpers::MessageExt;
 use whatsapp_rust::wacore::download::Downloadable;
 use whatsapp_rust::wacore::types::events::{ConnectFailureReason, Event};
-use whatsapp_rust::wacore::types::message::MessageInfo;
+use whatsapp_rust::wacore::types::message::{EditAttribute, MessageInfo};
 use whatsapp_rust::wacore::types::presence::ReceiptType;
 use whatsapp_rust::wacore_binary::jid::JidExt;
 use whatsapp_rust::waproto::whatsapp as wa;
@@ -24,6 +24,8 @@ pub struct Incoming<'a> {
     pub at_ms: i64,
     pub push_name: Option<String>,
     pub message: &'a wa::Message,
+    /// The envelope says the sender acted as the group's admin.
+    pub admin: bool,
 }
 
 impl<'a> Incoming<'a> {
@@ -49,6 +51,7 @@ impl<'a> Incoming<'a> {
             at_ms: info.timestamp.timestamp_millis(),
             push_name: Some(info.push_name.clone()).filter(|n| !n.is_empty()),
             message,
+            admin: info.edit == EditAttribute::AdminRevoke,
         }
     }
 
@@ -67,11 +70,14 @@ impl<'a> Incoming<'a> {
                 alt: None,
             }
         } else {
-            match key.participant.as_deref().or(m.participant.as_deref()) {
+            let named = key.participant.as_deref().or(m.participant.as_deref());
+            match named.filter(|p| !p.is_empty()) {
                 Some(p) => ChatRef {
                     jid: plain(p),
                     alt: None,
                 },
+                // A group is not a person, so a line that names none has no sender.
+                None if chat.jid.ends_with("@g.us") => return None,
                 None => chat.clone(),
             }
         };
@@ -84,6 +90,7 @@ impl<'a> Incoming<'a> {
             at_ms: seconds.saturating_mul(1000),
             push_name: m.push_name.clone().filter(|n| !n.is_empty()),
             message: m.message.as_option()?,
+            admin: false,
         })
     }
 }
@@ -227,17 +234,28 @@ pub fn message(m: &Incoming, history: bool) -> Vec<proto::Event> {
             return out;
         };
         match p.r#type {
-            Some(Type::REVOKE) => out.push(proto::Event::Revoke {
-                chat,
-                id,
-                sender: m.sender.jid.clone(),
-                at_ms: m.at_ms,
-            }),
+            Some(Type::REVOKE) => {
+                // An admin's delete names the member whose message it was.
+                let author = p
+                    .key
+                    .as_option()
+                    .filter(|k| m.admin && chat.jid.ends_with("@g.us") && k.from_me != Some(true))
+                    .and_then(|k| k.participant.as_deref())
+                    .map(plain);
+                out.push(proto::Event::Revoke {
+                    chat,
+                    id,
+                    sender: m.sender.jid.clone(),
+                    author,
+                    at_ms: m.at_ms,
+                });
+            }
             Some(Type::MESSAGE_EDIT) => {
                 let text = p
                     .edited_message
                     .as_option()
-                    .and_then(|e| e.get_base_message().text_content());
+                    .map(MessageExt::get_base_message)
+                    .and_then(|e| e.text_content().or_else(|| e.get_caption()));
                 if let Some(text) = text {
                     out.push(proto::Event::Edit {
                         chat,

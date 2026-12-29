@@ -48,11 +48,14 @@ pub enum Event {
         text: String,
         at_ms: i64,
     },
-    /// A delete for everyone, by `sender`.
+    /// A delete for everyone, by `sender`. `author` is whose message it was, set only when
+    /// `sender` deleted it as the group's admin.
     Revoke {
         chat: ChatRef,
         id: String,
         sender: String,
+        #[serde(default)]
+        author: Option<String>,
         at_ms: i64,
     },
     /// `emoji` is `None` when the sender took the reaction back.

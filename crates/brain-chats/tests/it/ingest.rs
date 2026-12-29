@@ -673,3 +673,50 @@ fn a_delete_that_arrives_through_a_merge_takes_the_held_edit() {
     }]);
     assert!(!f.on_disk("quokkadraft"));
 }
+
+const TEAM: &str = "120363000000000009@g.us";
+
+fn in_team(id: &str, member: &str, words: &str) -> Event {
+    let mut event = said(TEAM, id, words);
+    if let Event::Message { sender, .. } = &mut event {
+        *sender = at(member);
+    }
+    event
+}
+
+fn admin_delete(id: &str, admin: &str, whose: &str) -> Event {
+    let mut event = revoke(TEAM, id, admin);
+    if let Event::Revoke { author, .. } = &mut event {
+        *author = Some(whose.into());
+    }
+    event
+}
+
+#[test]
+fn an_admins_delete_removes_the_members_words() {
+    let mut f = Fx::new();
+    f.apply(vec![in_team("a", PHONE, "quokkasecret")]);
+    f.apply(vec![admin_delete("a", ME, PHONE)]);
+    assert!(f.words().is_empty());
+    assert!(!f.on_disk("quokkasecret"));
+}
+
+#[test]
+fn an_admins_delete_that_comes_first_removes_the_words_on_arrival() {
+    let mut f = Fx::new();
+    f.apply(vec![admin_delete("a", ME, PHONE)]);
+    f.apply(vec![in_team("a", PHONE, "quokkasecret")]);
+    assert!(f.words().is_empty());
+    assert!(!f.on_disk("quokkasecret"));
+}
+
+#[test]
+fn an_author_named_outside_a_group_gives_no_right_to_delete() {
+    let mut f = Fx::new();
+    let mut forged = revoke(PHONE, "a", ME);
+    if let Event::Revoke { author, .. } = &mut forged {
+        *author = Some(PHONE.into());
+    }
+    f.apply(vec![said(PHONE, "a", "kept"), forged]);
+    assert_eq!(f.words(), ["kept"]);
+}

@@ -283,3 +283,12 @@ fn a_group_without_its_members_keeps_the_ones_brain_knows() {
         [P::Chat { members: None, .. }]
     ));
 }
+
+#[test]
+fn a_group_line_with_no_sender_is_left_out() {
+    for participant in [None, Some("")] {
+        let line = web(GROUP, "A", 100, false, participant);
+        let group = chat(GROUP);
+        assert!(Incoming::history(&group, &line, Some(&jid(ME))).is_none());
+    }
+}

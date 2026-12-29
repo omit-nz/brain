@@ -15,7 +15,7 @@ use whatsapp_rust::wacore::types::events::{
     PairSuccess, PairingQrCode, PairingQrCodesExhausted, QrScannedWithoutMultidevice, Receipt,
     StreamReplaced, TempBanReason, TemporaryBan,
 };
-use whatsapp_rust::wacore::types::message::{MessageInfo, MessageSource};
+use whatsapp_rust::wacore::types::message::{EditAttribute, MessageInfo, MessageSource};
 use whatsapp_rust::wacore::types::presence::ReceiptType;
 use whatsapp_rust::waproto::buffa::MessageField;
 use whatsapp_rust::waproto::whatsapp as wa;
@@ -356,6 +356,7 @@ fn an_edit_a_revoke_and_a_reaction_map() {
             chat: ana.clone(),
             id: "3EB0FIRST".into(),
             sender: ANA_LID.into(),
+            author: None,
             at_ms: 1_700_000_000_000,
         }
     );
@@ -767,4 +768,105 @@ fn used_up_link_codes_map_to_offline() {
             state: ConnState::Offline
         }]
     );
+}
+
+/// A delete of `author`'s message in the group, as Ana sends it.
+fn group_delete(edit: EditAttribute, author: &str) -> Vec<P> {
+    delete_in(GROUP, false, edit, author)
+}
+
+fn delete_in(chat: &str, own: bool, edit: EditAttribute, author: &str) -> Vec<P> {
+    let mut info = from_ana("3EB0DEL");
+    info.source.chat = jid(chat);
+    info.source.is_group = chat == GROUP;
+    info.edit = edit;
+    let m = wa::Message {
+        protocol_message: MessageField::some(wa::message::ProtocolMessage {
+            key: MessageField::some(wa::MessageKey {
+                remote_jid: Some(chat.into()),
+                from_me: Some(own),
+                id: Some("3EB0FIRST".into()),
+                participant: Some(author.into()),
+            }),
+            r#type: Some(wa::message::protocol_message::Type::REVOKE),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    live(&info, &m)
+}
+
+fn author_of(events: &[P]) -> Option<&str> {
+    match events.last() {
+        Some(P::Revoke { author, .. }) => author.as_deref(),
+        other => panic!("no delete: {other:?}"),
+    }
+}
+
+#[test]
+fn an_admins_delete_names_the_author() {
+    let device = "900000000000003:4@lid";
+    let got = group_delete(EditAttribute::AdminRevoke, device);
+    assert_eq!(author_of(&got), Some("900000000000003@lid"));
+}
+
+#[test]
+fn a_delete_that_is_not_an_admins_names_no_author() {
+    let member = "900000000000003@lid";
+    let got = group_delete(EditAttribute::SenderRevoke, member);
+    assert_eq!(author_of(&got), None);
+    let admin = EditAttribute::AdminRevoke;
+    let own = delete_in(GROUP, true, admin.clone(), member);
+    assert_eq!(
+        author_of(&own),
+        None,
+        "an admin's own line is theirs already"
+    );
+    let direct = delete_in(ANA_LID, false, admin, member);
+    assert_eq!(author_of(&direct), None, "a 1:1 chat has no admin");
+}
+
+#[test]
+fn a_caption_edit_maps_to_an_edit() {
+    let caption = Some("kia ora koe".to_string());
+    for edited in [
+        wa::Message {
+            image_message: MessageField::some(wa::message::ImageMessage {
+                caption: caption.clone(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+        wa::Message {
+            video_message: MessageField::some(wa::message::VideoMessage {
+                caption: caption.clone(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+        wa::Message {
+            document_message: MessageField::some(wa::message::DocumentMessage {
+                caption: caption.clone(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+    ] {
+        let m = wa::Message {
+            protocol_message: MessageField::some(wa::message::ProtocolMessage {
+                key: MessageField::some(wa::MessageKey {
+                    id: Some("3EB0FIRST".into()),
+                    ..Default::default()
+                }),
+                r#type: Some(wa::message::protocol_message::Type::MESSAGE_EDIT),
+                edited_message: MessageField::some(edited),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        match live(&from_ana("3EB0E"), &m).last() {
+            Some(P::Edit { text, .. }) => assert_eq!(text, "kia ora koe"),
+            other => panic!("no edit: {other:?}"),
+        }
+    }
 }
