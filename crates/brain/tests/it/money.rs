@@ -30,8 +30,8 @@ const HELD_BACK: &[&str] = &[
     "9215",
 ];
 
-/// The same of `mapped-long.csv`, whose figures are too long for an id, a time or a hash to hold
-/// one by chance.
+/// The same of `mapped-long.csv`, and the net the tool gives of it. These figures are too long for
+/// an id, a time or a hash to hold one by chance.
 const LONG_HELD_BACK: &[&str] = &[
     "EXAMPLE WIDGETS",
     "COFFEE CART",
@@ -45,6 +45,9 @@ const LONG_HELD_BACK: &[&str] = &[
     "62847391505.29",
     "62,847,391,505.29",
     "6284739150529",
+    "41601927170.05",
+    "41,601,927,170.05",
+    "4160192717005",
 ];
 
 /// Set up, with money turned on as a yes in the window does, and the assistant let read its
@@ -118,24 +121,29 @@ fn holds(text: &str) -> Vec<&'static str> {
         .collect()
 }
 
-/// Which of `LONG_HELD_BACK` a file's bytes hold, as text or as SQLite stores a whole number of
-/// their size: six bytes, the highest first.
+/// Which of `LONG_HELD_BACK` a file's bytes hold, as text in any case or as SQLite stores a whole
+/// number of their size: six bytes, the highest first.
 fn long_held(bytes: &[u8]) -> Vec<&'static str> {
-    let has = |what: &[u8]| bytes.windows(what.len()).any(|w| w == what);
+    let said = |word: &str| {
+        bytes
+            .windows(word.len())
+            .any(|w| w.eq_ignore_ascii_case(word.as_bytes()))
+    };
+    let stored = |n: i64| bytes.windows(6).any(|w| w == &n.to_be_bytes()[2..]);
     LONG_HELD_BACK
         .iter()
         .copied()
-        .filter(|word| {
-            has(word.as_bytes())
-                || word
-                    .parse::<i64>()
-                    .is_ok_and(|n| [n, -n].iter().any(|n| has(&n.to_be_bytes()[2..])))
-        })
+        .filter(|word| said(word) || word.parse().is_ok_and(|n: i64| stored(n) || stored(-n)))
         .collect()
 }
 
 #[test]
 fn a_figure_is_found_in_a_table_and_in_a_log() {
+    // Outside these a whole number, or its negative, is not six bytes in SQLite.
+    let six_bytes = (1_i64 << 31) + 1..1 << 47;
+    for n in LONG_HELD_BACK.iter().filter_map(|w| w.parse().ok()) {
+        assert!(six_bytes.contains(&n), "{n}");
+    }
     let dir = tempfile::tempdir().unwrap();
     let table = |name: &str, value: &dyn rusqlite::ToSql| {
         let path = dir.path().join(name);
@@ -152,6 +160,7 @@ fn a_figure_is_found_in_a_table_and_in_a_log() {
         ["6284739150529"]
     );
     assert_eq!(long_held(b"paid 73918264058.37 to"), ["73918264058.37"]);
+    assert_eq!(long_held(b"invoice example widgets"), ["EXAMPLE WIDGETS"]);
     assert_eq!(
         long_held(b"paid 73,918,264,058.37 to"),
         ["73,918,264,058.37"]
@@ -196,8 +205,9 @@ fn no_figure_in_any_log_or_note() {
     assert_eq!(long_held(&out.stderr), Vec::<&str>::new());
     grocer(&h);
     let mut m = Mcp::start(&h);
-    let (_, failed) = m.text("money", json!({}));
+    let (said, failed) = m.text("money", json!({}));
     assert!(!failed);
+    assert_eq!(long_held(said.as_bytes()), ["4160192717005"]);
     drop(m);
 
     let record: Vec<u8> = ["", "-wal"]
