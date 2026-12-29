@@ -30,6 +30,21 @@ const HELD_BACK: &[&str] = &[
     "9215",
 ];
 
+/// The same of `mapped-long.csv`, whose figures are too long for an id, a time or a hash to hold
+/// one by chance.
+const LONG_HELD_BACK: &[&str] = &[
+    "EXAMPLE WIDGETS",
+    "COFFEE CART",
+    "SAMPLE GROCER",
+    "95163728404.61",
+    "95,163,728,404.61",
+    "9516372840461",
+    "73918264058.37",
+    "7391826405837",
+    "62847391505.29",
+    "6284739150529",
+];
+
 /// Set up, with money turned on as a yes in the window does, and the assistant let read its
 /// totals as a yes in its own window does.
 fn on() -> Home {
@@ -68,9 +83,13 @@ fn grocer(h: &Home) {
 }
 
 fn import(h: &Home) -> std::process::Output {
+    import_mapped(h, "mapped-everyday.csv")
+}
+
+fn import_mapped(h: &Home, name: &str) -> std::process::Output {
     h.brain()
         .args(["money", "import"])
-        .arg(fixture("mapped-everyday.csv"))
+        .arg(fixture(name))
         .args([
             "--account",
             "everyday",
@@ -97,6 +116,42 @@ fn holds(text: &str) -> Vec<&'static str> {
         .collect()
 }
 
+/// Which of `LONG_HELD_BACK` a file's bytes hold, as text or as SQLite stores a whole number of
+/// their size: six bytes, the highest first.
+fn long_held(bytes: &[u8]) -> Vec<&'static str> {
+    let has = |what: &[u8]| bytes.windows(what.len()).any(|w| w == what);
+    LONG_HELD_BACK
+        .iter()
+        .copied()
+        .filter(|word| {
+            has(word.as_bytes())
+                || word
+                    .parse::<i64>()
+                    .is_ok_and(|n| [n, -n].iter().any(|n| has(&n.to_be_bytes()[2..])))
+        })
+        .collect()
+}
+
+#[test]
+fn a_figure_is_found_in_a_table_and_in_a_log() {
+    let dir = tempfile::tempdir().unwrap();
+    let table = |name: &str, value: &dyn rusqlite::ToSql| {
+        let path = dir.path().join(name);
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch("CREATE TABLE t(v)").unwrap();
+        conn.execute("INSERT INTO t VALUES (?1)", [value]).unwrap();
+        drop(conn);
+        long_held(&fs::read(path).unwrap())
+    };
+    assert_eq!(table("in.db", &9_516_372_840_461_i64), ["9516372840461"]);
+    assert_eq!(table("out.db", &-7_391_826_405_837_i64), ["7391826405837"]);
+    assert_eq!(
+        table("text.db", &r#"{"net":-6284739150529}"#),
+        ["6284739150529"]
+    );
+    assert_eq!(long_held(b"paid 73918264058.37 to"), ["73918264058.37"]);
+}
+
 /// Every file under `dir`, but brain's own record and its copies.
 fn files_outside_the_record(dir: &Path, out: &mut Vec<PathBuf>) {
     for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
@@ -116,7 +171,7 @@ fn files_outside_the_record(dir: &Path, out: &mut Vec<PathBuf>) {
 #[test]
 fn no_figure_in_any_log_or_note() {
     let h = on();
-    let out = import(&h);
+    let out = import_mapped(&h, "mapped-long.csv");
     let (said, err) = (
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr),
@@ -131,8 +186,8 @@ fn no_figure_in_any_log_or_note() {
          brain money remove --account=everyday takes it out, and with it everything held \
          for that account, so import its other files again after."
     );
-    assert_eq!(holds(&said), Vec::<&str>::new());
-    assert_eq!(holds(&err), Vec::<&str>::new());
+    assert_eq!(long_held(&out.stdout), Vec::<&str>::new());
+    assert_eq!(long_held(&out.stderr), Vec::<&str>::new());
     grocer(&h);
     let mut m = Mcp::start(&h);
     let (_, failed) = m.text("money", json!({}));
@@ -144,8 +199,8 @@ fn no_figure_in_any_log_or_note() {
     files_outside_the_record(h.vault.path(), &mut found);
     assert!(!found.is_empty());
     for path in found {
-        let text = String::from_utf8_lossy(&fs::read(&path).unwrap()).into_owned();
-        assert_eq!(holds(&text), Vec::<&str>::new(), "{}", path.display());
+        let bytes = fs::read(&path).unwrap();
+        assert_eq!(long_held(&bytes), Vec::<&str>::new(), "{}", path.display());
     }
 }
 
