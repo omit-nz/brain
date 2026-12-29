@@ -236,7 +236,17 @@ jobs:
           log="$HOME/Library/Logs/brain/daemon.log"
           # With -E above, for a failure inside a function too.
           trap 'tail -n 60 /var/log/install.log; tail -n 200 "$log" 2>/dev/null || true' ERR
-          trap 'git checkout -- crates/brain/src/keys/release.pub' EXIT
+          # However the step ends, it leaves no daemon or follower behind.
+          follower=
+          cleanup() {
+            git checkout -- crates/brain/src/keys/release.pub
+            if [ -n "$follower" ]; then kill "$follower" 2>/dev/null || true; fi
+            launchctl bootout "gui/$(id -u)/nz.omit.brain" 2>/dev/null || true
+            for pid in $(/usr/sbin/lsof -t -- "$data/daemon.lock" 2>/dev/null || true); do
+              kill "$pid" 2>/dev/null || true
+            done
+          }
+          trap cleanup EXIT
           head -c 32 /dev/zero >crates/brain/src/keys/release.pub
           cargo build --locked -p brain
           cp target/debug/brain "$release/"
@@ -266,6 +276,9 @@ jobs:
             [ "$new" != "$old" ]
             maps=$(/usr/sbin/lsof -a -p "$new" -d txt -F i)
             grep -qx "i$(stat -f %i "$exe")" <<<"$maps"
+            # The new daemon's own word that it opened the store: the package never fails for a
+            # take-over that did.
+            [ "$(cat "$data/daemon.up")" = "$new" ]
           }
 
           # Every daemon below starts from this build.
@@ -283,7 +296,8 @@ jobs:
           tail -n +1 -F "$log" >"$RUNNER_TEMP/daemon.log.pipe" 2>/dev/null &
           follower=$!
           grep -qm1 '^pass 1:' <"$RUNNER_TEMP/daemon.log.pipe"
-          kill "$follower"
+          # It may have ended by itself, its reader gone.
+          kill "$follower" 2>/dev/null || true
           install_over
           launchctl print "gui/$(id -u)/nz.omit.brain" | grep -E "pid = $new$" >/dev/null
           "$exe" stop
