@@ -2,6 +2,7 @@
 //! it, so they are ignored, and CI's Linux job runs them in throwaway ones.
 
 use std::collections::HashMap;
+use std::io::Read;
 use std::os::unix::net::UnixListener;
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -35,7 +36,7 @@ fn a_secret_service_that_never_answers_is_given_up_on() {
             "DBUS_SESSION_BUS_ADDRESS",
             format!("unix:path={}", socket.display()),
         )
-        .stdout(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
         .spawn()
         .unwrap();
     let begun = Instant::now();
@@ -49,7 +50,17 @@ fn a_secret_service_that_never_answers_is_given_up_on() {
         }
         std::thread::sleep(Duration::from_millis(100));
     };
-    assert!(done.success(), "{done}");
+    let mut said = String::new();
+    child
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_string(&mut said)
+        .unwrap();
+    assert!(
+        done.success() && said.contains("1 passed"),
+        "{done}: {said}"
+    );
 }
 
 #[test]

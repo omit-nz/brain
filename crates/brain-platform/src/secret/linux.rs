@@ -51,11 +51,16 @@ fn unlocked(service: Service, account: &str) -> io::Result<()> {
     let refused = |e| why(io::ErrorKind::Other, "", e);
     // With no service or no keyring there is no store brain can use, which a caller tells apart
     // from one it may not use now.
-    let absent = |what, e| why(io::ErrorKind::Unsupported, what, e);
-    let secrets = SecretService::connect(EncryptionType::Dh).map_err(|e| absent("", e))?;
+    let absent = |e| why(io::ErrorKind::Unsupported, "", e);
+    let secrets = SecretService::connect(EncryptionType::Dh).map_err(absent)?;
     let keyring = secrets
         .get_default_collection()
-        .map_err(|e| why(no_keyring(&e), "no default keyring: ", e))?;
+        .map_err(|e| match no_keyring(&e) {
+            io::ErrorKind::Unsupported => {
+                why(io::ErrorKind::Unsupported, "no default keyring: ", e)
+            }
+            _ => refused(e),
+        })?;
     let ours = HashMap::from([("service", service.name()), ("username", account)]);
     if keyring.is_locked().map_err(refused)?
         || !secrets

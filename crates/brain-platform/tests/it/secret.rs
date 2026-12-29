@@ -49,7 +49,7 @@ pub fn two_services() {
 
 #[test]
 fn two_services_never_share_a_secret() {
-    alone("two_services_in_files", Some("1"));
+    in_files("two_services_in_files");
     #[cfg(windows)]
     two_services();
 }
@@ -206,6 +206,13 @@ pub fn two_folders() {
     assert_eq!(b.load().as_deref(), Some(&b"the second folder's"[..]));
 }
 
+/// The file stand-in is a debug build's alone.
+fn in_files(child: &str) {
+    if cfg!(debug_assertions) {
+        alone(child, Some("1"));
+    }
+}
+
 /// Runs the ignored test `child` in a process of its own, with `BRAIN_TEST_SECRETS` as `asked`,
 /// and no session bus for a Secret Service to be on.
 fn alone(child: &str, asked: Option<&str>) {
@@ -227,7 +234,7 @@ fn alone(child: &str, asked: Option<&str>) {
 
 #[test]
 fn a_secret_comes_back_and_is_forgotten() {
-    alone("round_trip_in_files", Some("1"));
+    in_files("round_trip_in_files");
     // Windows always has a store a test may use; Linux's is in `secret_linux`.
     #[cfg(windows)]
     round_trip();
@@ -241,7 +248,7 @@ fn round_trip_in_files() {
 
 #[test]
 fn two_data_folders_never_share_a_secret() {
-    alone("two_folders_in_files", Some("1"));
+    in_files("two_folders_in_files");
     #[cfg(windows)]
     two_folders();
 }
