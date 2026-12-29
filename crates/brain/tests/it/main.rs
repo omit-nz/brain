@@ -52,6 +52,8 @@ mod setup;
 mod setup_window;
 mod share;
 mod slips;
+#[cfg(feature = "team-sync")]
+mod sync_log;
 mod throwaway;
 mod tls;
 mod tutorial;
