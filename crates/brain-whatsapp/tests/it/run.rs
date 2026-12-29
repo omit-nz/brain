@@ -1,4 +1,4 @@
-use brain_whatsapp::{Batch, Exit, Fetch, Wa, run};
+use brain_whatsapp::{Batch, Exit, Fetch, Wa, forward, run};
 use brain_whatsapp_wire::line::{MAX_LINE, decode, encode};
 use brain_whatsapp_wire::proto::{
     Body, ChatRef, Command, ConnState, DownloadKind, Envelope, Event, MediaRef,
@@ -673,4 +673,22 @@ async fn a_logged_out_state_the_spool_cannot_take_ends_the_session() {
     let said = String::from_utf8_lossy(&run.stdout);
     // A name that no longer matches runs nothing and succeeds.
     assert!(run.status.success() && said.contains("1 passed"), "{said}");
+}
+
+#[tokio::test]
+async fn a_client_that_stops_closes_the_events_after_the_last_of_them() {
+    let (library, rx) = async_channel::unbounded();
+    let (events, out) = async_channel::unbounded();
+    library.send(7).await.unwrap();
+    // The durability hook holds a sender too, so only closing the channel ends it.
+    let hook = events.clone();
+    forward(rx, std::future::ready(()), events, |n| vec![state(n)]).await;
+    assert_eq!(
+        out.try_recv().expect("the last one arrives").events,
+        [state(7)]
+    );
+    assert!(
+        out.is_closed() && hook.is_closed(),
+        "then the channel is closed"
+    );
 }

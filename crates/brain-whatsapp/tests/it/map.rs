@@ -10,9 +10,10 @@ use whatsapp_rust::chrono::{TimeZone, Utc};
 use whatsapp_rust::download::MediaType;
 use whatsapp_rust::wacore::net::DisconnectReason;
 use whatsapp_rust::wacore::types::events::{
-    BatchOrigin, ConnectFailureReason, Connected, ContactNumberChanged, Disconnected, Event,
-    InboundMessage, LoggedOut, MessageBatch, PairSuccess, PairingQrCode,
-    QrScannedWithoutMultidevice, Receipt, StreamReplaced, TempBanReason, TemporaryBan,
+    BatchOrigin, ClientOutdated, ConnectFailure, ConnectFailureReason, Connected,
+    ContactNumberChanged, Disconnected, Event, InboundMessage, LoggedOut, MessageBatch,
+    PairSuccess, PairingQrCode, PairingQrCodesExhausted, QrScannedWithoutMultidevice, Receipt,
+    StreamReplaced, TempBanReason, TemporaryBan,
 };
 use whatsapp_rust::wacore::types::message::{MessageInfo, MessageSource};
 use whatsapp_rust::wacore::types::presence::ReceiptType;
@@ -721,5 +722,49 @@ fn a_batch_the_durability_hook_stored_maps_to_nothing() {
     assert!(
         map::event(&Event::Messages(batch), Some(&me())).is_empty(),
         "the hook already spooled it"
+    );
+}
+
+#[test]
+fn an_outdated_client_and_a_failed_connection_map_to_refused() {
+    let refused = |reason: &str| {
+        vec![P::State {
+            state: ConnState::Refused {
+                reason: reason.into(),
+            },
+        }]
+    };
+    let outdated = Event::ClientOutdated(ClientOutdated::builder().build());
+    assert_eq!(map::event(&outdated, None), refused("outdated"));
+    let failed = |reason| {
+        map::event(
+            &Event::ConnectFailure(ConnectFailure::builder().reason(reason).build()),
+            None,
+        )
+    };
+    assert_eq!(
+        failed(ConnectFailureReason::BadUserAgent),
+        refused("failed")
+    );
+    for retried in [
+        ConnectFailureReason::ServiceUnavailable,
+        ConnectFailureReason::InternalServerError,
+    ] {
+        assert!(failed(retried).is_empty(), "the library asks again");
+    }
+}
+
+#[test]
+fn used_up_link_codes_map_to_offline() {
+    let used_up = Event::PairingQrCodesExhausted(
+        PairingQrCodesExhausted::builder()
+            .disconnected(true)
+            .build(),
+    );
+    assert_eq!(
+        map::event(&used_up, None),
+        vec![P::State {
+            state: ConnState::Offline
+        }]
     );
 }

@@ -174,13 +174,25 @@ pub enum ReceiptKind {
     rename_all_fields = "camelCase"
 )]
 pub enum ConnState {
-    Qr { code: String },
+    Qr {
+        code: String,
+    },
     Pairing,
     Connected,
-    Syncing { progress: Option<u32> },
+    Syncing {
+        progress: Option<u32>,
+    },
     Offline,
-    LoggedOut { reason: String },
-    Banned { for_ms: i64 },
+    LoggedOut {
+        reason: String,
+    },
+    Banned {
+        for_ms: i64,
+    },
+    /// WhatsApp turned the client away and the library will not ask again.
+    Refused {
+        reason: String,
+    },
 }
 
 impl ConnState {
@@ -194,6 +206,7 @@ impl ConnState {
             ConnState::Offline => "offline",
             ConnState::LoggedOut { .. } => "logged-out",
             ConnState::Banned { .. } => "banned",
+            ConnState::Refused { .. } => "refused",
         }
     }
 }

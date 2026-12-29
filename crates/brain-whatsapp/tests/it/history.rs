@@ -165,18 +165,18 @@ fn zlib(data: &[u8]) -> Vec<u8> {
     out
 }
 
-fn lazy_at(raw: &[u8], size: usize, progress: u32) -> Event {
+fn lazy_at(raw: &[u8], size: usize, progress: Option<u32>) -> Event {
     Event::HistorySync(Box::new(LazyHistorySync::new(
         Bytes::from(zlib(raw)),
         size,
         0,
         Some(1),
-        Some(progress),
+        progress,
     )))
 }
 
 fn lazy(raw: &[u8], size: usize) -> Event {
-    lazy_at(raw, size, 40)
+    lazy_at(raw, size, Some(40))
 }
 
 #[test]
@@ -194,6 +194,13 @@ fn a_history_sync_event_reports_progress_then_its_chats() {
         vec![syncing],
         "a chunk that won't decode still reports its progress"
     );
+}
+
+#[test]
+fn a_history_chunk_without_progress_says_nothing_of_syncing() {
+    let raw = sync().encode_to_vec();
+    let got = map::event(&lazy_at(&raw, raw.len(), None), Some(&jid(ME)));
+    assert_eq!(got, want());
 }
 
 #[test]
@@ -253,7 +260,7 @@ fn messages_sent_in_one_second_keep_their_order() {
 #[test]
 fn the_last_history_chunk_ends_the_sync() {
     let raw = wa::HistorySync::default().encode_to_vec();
-    let got = map::event(&lazy_at(&raw, raw.len(), 100), Some(&jid(ME)));
+    let got = map::event(&lazy_at(&raw, raw.len(), Some(100)), Some(&jid(ME)));
     assert_eq!(
         got.last(),
         Some(&P::State {

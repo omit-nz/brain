@@ -133,13 +133,24 @@ pub fn event(e: &Event, me: Option<&Jid>) -> Vec<proto::Event> {
         Event::StreamReplaced(_) => state(ConnState::LoggedOut {
             reason: "replaced".into(),
         }),
+        Event::PairingQrCodesExhausted(_) => state(ConnState::Offline),
+        Event::ClientOutdated(_) => state(ConnState::Refused {
+            reason: "outdated".into(),
+        }),
+        // The library asks again by itself after some failures, and those are not refusals.
+        Event::ConnectFailure(f) if !f.reason.should_reconnect() => state(ConnState::Refused {
+            reason: "failed".into(),
+        }),
         Event::TemporaryBan(b) => state(ConnState::Banned {
             for_ms: b.expire.num_milliseconds(),
         }),
         Event::HistorySync(lazy) => {
-            let mut out = state(ConnState::Syncing {
-                progress: lazy.progress(),
-            });
+            // A chunk without a progress says nothing of where syncing stands, and saying
+            // "syncing" would leave brain there until the next connection.
+            let mut out = match lazy.progress() {
+                Some(n) => state(ConnState::Syncing { progress: Some(n) }),
+                None => Vec::new(),
+            };
             match lazy.get() {
                 Some(h) => out.extend(crate::history::events(h, me)),
                 None => log::warn!("a history chunk did not decode"),
