@@ -1,5 +1,5 @@
 use crate::{ME, PHONE, numbered, said};
-use brain_chats::supervise::{Reader, Run, Start};
+use brain_chats::supervise::{Program, Reader, Run, Start};
 use brain_chats::{Request, Store};
 use brain_platform::clock::Clock;
 use brain_whatsapp_wire::proto::{Command, ConnState, Envelope, Event};
@@ -23,6 +23,9 @@ struct World {
     start_fails: bool,
     /// What the person asks while the reader is leaving, through a connection of its own.
     asks_meanwhile: Option<(PathBuf, Request)>,
+    /// What the reader still sends between `unlink` and leaving.
+    last_words: Vec<Envelope>,
+    forgotten: usize,
 }
 
 #[derive(Clone, Default)]
@@ -41,6 +44,11 @@ impl Start for Fake {
         }
         Ok(Box::new(self.clone()))
     }
+
+    fn forget_unsent(&mut self) -> io::Result<()> {
+        self.0.borrow_mut().forgotten += 1;
+        Ok(())
+    }
 }
 
 impl Reader for Fake {
@@ -52,11 +60,12 @@ impl Reader for Fake {
         self.0.borrow_mut().says.pop_front().unwrap_or_default()
     }
 
-    fn leave(&mut self) -> bool {
+    fn leave(&mut self) -> Option<Vec<Envelope>> {
         if let Some((dir, request)) = self.0.borrow_mut().asks_meanwhile.take() {
             Store::open(&dir).unwrap().ask(Some(request)).unwrap();
         }
-        !self.0.borrow().unlink_fails
+        let mut w = self.0.borrow_mut();
+        (!w.unlink_fails).then(|| std::mem::take(&mut w.last_words))
     }
 }
 
@@ -263,12 +272,14 @@ fn an_unlink_does_not_wait_behind_a_reader_that_ended() {
 }
 
 #[test]
-fn an_unlink_with_no_reader_installed_is_not_asked_for_ever() {
+fn an_unlink_with_no_reader_installed_waits_for_one() {
     let mut f = Fx::new();
     f.world.0.borrow_mut().there = false;
     f.ask(Request::Unlink);
     f.pass(0);
-    assert_eq!(f.run.store().link().unwrap().request, None);
+    f.world.0.borrow_mut().there = true;
+    f.pass(1);
+    assert_eq!(f.started(), 1);
 }
 
 #[test]
@@ -332,7 +343,126 @@ fn a_missing_reader_is_said_in_the_state() {
         f.pass(0);
         let link = f.run.store().link().unwrap();
         assert_eq!(link.state, "no-reader", "{request:?}");
-        let kept = (request == Request::Pair).then_some(request);
-        assert_eq!(link.request, kept);
+        assert_eq!(link.request, Some(request), "the ask waits for a reader");
     }
+}
+
+#[test]
+fn a_linked_account_with_no_reader_says_so() {
+    let mut f = Fx::new();
+    f.says(vec![Event::Paired { jid: ME.into() }], false);
+    f.ask(Request::Pair);
+    f.pass(0);
+    f.run.store().ask(None).unwrap();
+    f.world.0.borrow_mut().there = false;
+    f.pass(1);
+    assert_eq!(f.run.store().link().unwrap().state, "no-reader");
+}
+
+#[test]
+fn what_the_reader_sends_while_it_unlinks_is_stored_first() {
+    let mut f = Fx::new();
+    f.says(
+        vec![Event::Paired { jid: ME.into() }, said(PHONE, "a", "words")],
+        false,
+    );
+    f.ask(Request::Pair);
+    f.pass(0);
+    let more = (0..600).map(|n| said(PHONE, &format!("m{n}"), "late"));
+    let delete = crate::revoke(PHONE, "a", PHONE);
+    f.world.0.borrow_mut().last_words = numbered(3, more.chain([delete]).collect());
+    f.ask(Request::Unlink);
+    f.pass(1);
+    let chat = f.run.store().chats().unwrap().remove(0);
+    assert_eq!(f.run.store().messages(&chat.id).unwrap().len(), 600);
+    assert_eq!(f.world.0.borrow().forgotten, 1);
+    assert!(!f.run.store().link().unwrap().paired());
+}
+
+#[test]
+fn a_reader_turned_away_for_good_is_not_started_again_until_asked() {
+    let mut f = Fx::new();
+    f.ask(Request::Pair);
+    let refused = ConnState::Refused {
+        reason: "outdated".into(),
+    };
+    f.says(vec![Event::State { state: refused }], true);
+    f.pass(0);
+    f.pass(1000);
+    assert_eq!(f.started(), 1);
+    f.ask(Request::Unlink);
+    f.pass(1001);
+    assert_eq!(f.started(), 2);
+}
+
+#[test]
+fn a_failure_is_worth_saying_once() {
+    let mut f = Fx::new();
+    f.world.0.borrow_mut().start_fails = true;
+    f.ask(Request::Pair);
+    let mut said = 0;
+    for secs in [0, 1, 2, 3, 6] {
+        if f.run.pass(f.start + Duration::from_secs(secs)).is_err() {
+            said += usize::from(f.run.worth_saying());
+        }
+    }
+    assert_eq!(said, 1);
+}
+
+#[test]
+fn a_log_left_marked_is_tried_again_only_now_and_then() {
+    let mut f = Fx::new();
+    let other = rusqlite::Connection::open(f.dir.path().join(brain_chats::FILE)).unwrap();
+    let mark = || other.execute("UPDATE link SET scrub = 1", []).unwrap();
+    let marked = || -> bool {
+        other
+            .query_row("SELECT scrub FROM link", [], |r| r.get(0))
+            .unwrap()
+    };
+    mark();
+    f.pass(0);
+    assert!(!marked());
+    mark();
+    f.pass(1);
+    assert!(marked(), "too soon");
+    f.pass(60);
+    assert!(!marked());
+}
+
+/// This test program stands in for a reader that did not unlink: it takes no `--data-dir`, so it
+/// exits with a failure.
+#[test]
+fn a_reader_that_exits_with_a_failure_did_not_unlink() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut program = Program {
+        program: std::env::current_exe().unwrap(),
+        dir: dir.path().join("whatsapp"),
+        stopping: Arc::default(),
+    };
+    assert_eq!(program.start().unwrap().leave(), None);
+}
+
+#[test]
+fn a_scrub_that_does_not_finish_is_tried_ever_later() {
+    let mut f = Fx::new();
+    let file = f.dir.path().join(brain_chats::FILE);
+    let other = rusqlite::Connection::open(&file).unwrap();
+    let reader = rusqlite::Connection::open(&file).unwrap();
+    let marked = || -> bool {
+        other
+            .query_row("SELECT scrub FROM link", [], |r| r.get(0))
+            .unwrap()
+    };
+    other.execute("UPDATE link SET scrub = 1", []).unwrap();
+    reader.execute_batch("BEGIN").unwrap();
+    let _: i64 = reader
+        .query_row("SELECT cursor FROM link", [], |r| r.get(0))
+        .unwrap();
+    f.pass(0);
+    f.pass(30);
+    reader.execute_batch("COMMIT").unwrap();
+    f.pass(60);
+    assert!(marked(), "the wait has doubled");
+    f.pass(90);
+    assert!(!marked());
 }

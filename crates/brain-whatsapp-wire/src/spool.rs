@@ -13,6 +13,9 @@ use std::fs::File;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
+/// The spool's name in the reader's data folder.
+pub const FILE: &str = "whatsapp.spool";
+
 /// No count reaches this, so nothing above it is read back: it is damage.
 const LIMIT: u64 = 1 << 62;
 /// The highest ack taken from brain. A renumbering above it, lost spans and all, stays under

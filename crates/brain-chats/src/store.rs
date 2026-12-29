@@ -93,9 +93,13 @@ impl Store {
         Ok(crate::ingest::apply(&self.conn, batch, self.now_ms())?)
     }
 
-    /// Tries again to empty a log that still holds removed words.
-    pub(crate) fn scrub(&self) {
+    /// Tries again to empty a log that still holds removed words. False while it still does.
+    pub(crate) fn scrub(&self) -> bool {
         crate::ingest::scrub(&self.conn, crate::ingest::vacuum);
+        let due = self
+            .conn
+            .query_row("SELECT scrub FROM link", [], |r| r.get::<_, bool>(0));
+        matches!(due, Ok(false))
     }
 
     /// Whether WhatsApp's ban of the account still runs.
@@ -135,13 +139,17 @@ impl Store {
         Ok(())
     }
 
-    /// There is no reader to run. An unlink can't be done, so that ask is over and the account
-    /// stays as it is.
+    /// The account is connected, so a pair ask is done. An unlink asked meanwhile stands.
+    pub(crate) fn paired_as_asked(&mut self) -> anyhow::Result<()> {
+        self.conn
+            .execute("UPDATE link SET request = NULL WHERE request = 'pair'", [])?;
+        Ok(())
+    }
+
+    /// There is no reader to run. What the person asked stands, and waits for one.
     pub(crate) fn no_reader(&mut self) -> anyhow::Result<()> {
-        self.conn.execute(
-            "UPDATE link SET state = 'no-reader', request = nullif(request, 'unlink')",
-            [],
-        )?;
+        self.conn
+            .execute("UPDATE link SET state = 'no-reader'", [])?;
         Ok(())
     }
 
@@ -198,5 +206,24 @@ impl Store {
             })
         })?;
         Ok(messages.collect::<Result<_, _>>()?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ending_a_pair_ask_leaves_an_unlink_asked_meanwhile() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(dir.path()).unwrap();
+        for (asked, left) in [
+            (Request::Unlink, Some(Request::Unlink)),
+            (Request::Pair, None),
+        ] {
+            store.ask(Some(asked)).unwrap();
+            store.paired_as_asked().unwrap();
+            assert_eq!(store.link().unwrap().request, left);
+        }
     }
 }

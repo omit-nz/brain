@@ -7,7 +7,7 @@ use brain_whatsapp::{
     Batch, Exit, claim, detached, end_session, forward, logging, map, run, run_to_end, store_path,
 };
 use brain_whatsapp_wire::proto::{DISCONNECT_WAIT, LEAVE_WAIT};
-use brain_whatsapp_wire::spool::Spool;
+use brain_whatsapp_wire::spool::{self, Spool};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -60,7 +60,7 @@ fn main() -> ExitCode {
 }
 
 async fn helper(data_dir: &Path) -> whatsapp_rust::anyhow::Result<Exit> {
-    let spool = Spool::open(&data_dir.join("whatsapp.spool"))?;
+    let spool = Spool::open(&data_dir.join(spool::FILE))?;
     let store = SqliteStore::new(&store_path(data_dir)?).await?;
     let (events, rx) = async_channel::unbounded();
     let bot = Bot::builder()

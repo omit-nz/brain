@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 use brain_platform::fs::{append_to, create_dir_private, ensure_private_file};
 use brain_whatsapp_wire::line::{MAX_LINE, decode, encode};
 use brain_whatsapp_wire::proto::{self, Command, DISCONNECT_WAIT, Envelope, LEAVE_WAIT};
+use brain_whatsapp_wire::spool::FILE as SPOOL;
 
 use crate::store::{Request, Store};
 
@@ -39,6 +40,9 @@ const EXIT_WAIT: Duration = DISCONNECT_WAIT
     .saturating_add(SPARE);
 /// How long a reader has after `unlink`, which it answers and then leaves.
 const UNLINK_WAIT: Duration = proto::UNLINK_WAIT.saturating_add(EXIT_WAIT);
+/// How often an idle run tries again to scrub.
+const SCRUB_EVERY: Duration = Duration::from_secs(30);
+const SCRUB_CAP: Duration = Duration::from_secs(3600);
 /// A log past this is started afresh when the reader next starts.
 const LOG_MAX: u64 = 1 << 20;
 
@@ -47,13 +51,16 @@ pub trait Reader {
     fn tell(&mut self, command: &Command);
     /// The events that came within `wait` of the first, and whether the reader has ended.
     fn hear(&mut self, wait: Duration) -> (Vec<Envelope>, bool);
-    /// Waits for a reader told to unlink to go. True only when it left having done it.
-    fn leave(&mut self) -> bool;
+    /// Waits for a reader told to unlink to go. What it still sent, only when it left having
+    /// done it.
+    fn leave(&mut self) -> Option<Vec<Envelope>>;
 }
 
 pub trait Start {
     fn there(&self) -> bool;
     fn start(&mut self) -> io::Result<Box<dyn Reader>>;
+    /// Removes what an unlinked reader still holds to send, so the next account is not sent it.
+    fn forget_unsent(&mut self) -> io::Result<()>;
 }
 
 pub struct Run<S> {
@@ -64,6 +71,11 @@ pub struct Run<S> {
     retry_at: Option<Instant>,
     /// What the person asked at the last pass: a new ask does not wait, a retry of it does.
     asked: Option<Request>,
+    /// A failure has been said, and no reader has run since.
+    said: bool,
+    scrub_at: Option<Instant>,
+    /// How long after a scrub that did not finish the next one is tried.
+    scrub_wait: Duration,
 }
 
 impl<S: Start> Run<S> {
@@ -75,11 +87,19 @@ impl<S: Start> Run<S> {
             backoff: BACKOFF_START,
             retry_at: None,
             asked: None,
+            said: false,
+            scrub_at: None,
+            scrub_wait: SCRUB_EVERY,
         }
     }
 
     pub fn store(&mut self) -> &mut Store {
         &mut self.store
+    }
+
+    /// Whether the failure the last pass returned is news.
+    pub fn worth_saying(&mut self) -> bool {
+        !std::mem::replace(&mut self.said, true)
     }
 
     /// One pass at `now`; returns how long to wait before the next. A failure drops the reader,
@@ -93,9 +113,18 @@ impl<S: Start> Run<S> {
     }
 
     fn step(&mut self, now: Instant) -> anyhow::Result<Duration> {
-        self.store.scrub();
+        // Each batch scrubs too: this is for what a reader in the way or a full disk left.
+        if self.scrub_at.is_none_or(|at| now >= at) {
+            // A full disk would have the whole database rewritten each time, so ever later.
+            let (next, after) = if self.store.scrub() {
+                (SCRUB_EVERY, SCRUB_EVERY)
+            } else {
+                (self.scrub_wait, (self.scrub_wait * 2).min(SCRUB_CAP))
+            };
+            self.scrub_at = Some(now + next);
+            self.scrub_wait = after;
+        }
         let link = self.store.link()?;
-        let unlink = link.request == Some(Request::Unlink);
         if link.request.is_some() && link.request != self.asked {
             self.retry_at = None;
         }
@@ -103,7 +132,7 @@ impl<S: Start> Run<S> {
         if !self.start.there() {
             self.reader = None;
             // Said once: a pair request stands, and waits for a reader.
-            if unlink || link.request.is_some() && link.state != "no-reader" {
+            if (link.paired() || link.request.is_some()) && link.state != "no-reader" {
                 self.store.no_reader()?;
             }
             return Ok(POLL);
@@ -113,6 +142,10 @@ impl<S: Start> Run<S> {
             return Ok(POLL);
         }
         if self.reader.is_none() {
+            // Turned away for good: only a new ask, or a new daemon, tries again.
+            if link.state == "refused" && self.retry_at.is_some() {
+                return Ok(POLL);
+            }
             if self.retry_at.is_some_and(|at| now < at) {
                 return Ok(POLL);
             }
@@ -126,6 +159,9 @@ impl<S: Start> Run<S> {
             return Ok(POLL);
         };
         let (batch, ended) = reader.hear(POLL);
+        if !batch.is_empty() {
+            self.said = false;
+        }
         if let Some(last) = batch.last().map(|e| e.seq) {
             let seq = self.store.apply(&batch)?;
             reader.tell(&Command::Ack { seq });
@@ -137,8 +173,18 @@ impl<S: Start> Run<S> {
             // A reader that has ended is not there to be told: the next one is.
             Some(Request::Unlink) if !ended => {
                 reader.tell(&Command::Unlink);
-                if reader.leave() {
+                if let Some(rest) = reader.leave() {
                     self.reader = None;
+                    // Before the account goes, so a failure here leaves the unlink to be tried
+                    // again with the lines still there. A delete among them must be obeyed.
+                    for batch in rest.chunks(BATCH) {
+                        let seq = self.store.apply(batch)?;
+                        anyhow::ensure!(
+                            batch.last().is_none_or(|e| e.seq <= seq),
+                            "the chat reader skipped from event {seq}"
+                        );
+                    }
+                    self.start.forget_unsent()?;
                     self.store.forget_account()?;
                     return Ok(Duration::ZERO);
                 }
@@ -149,7 +195,7 @@ impl<S: Start> Run<S> {
             Some(Request::Pair)
                 if link.paired() && matches!(link.state.as_str(), "connected" | "syncing") =>
             {
-                self.store.ask(None)?;
+                self.store.paired_as_asked()?;
             }
             _ => {}
         }
@@ -183,6 +229,10 @@ pub struct Program {
 impl Start for Program {
     fn there(&self) -> bool {
         self.program.is_file()
+    }
+
+    fn forget_unsent(&mut self) -> io::Result<()> {
+        brain_platform::fs::remove(&self.dir.join(SPOOL))
     }
 
     fn start(&mut self) -> io::Result<Box<dyn Reader>> {
@@ -264,10 +314,12 @@ impl Reader for Running {
         gather(&self.lines, wait)
     }
 
-    fn leave(&mut self) -> bool {
+    fn leave(&mut self) -> Option<Vec<Envelope>> {
         let stopping = self.stopping.clone();
         self.wait(UNLINK_WAIT, Some(&stopping))
-            .is_some_and(|s| s.success())
+            .filter(ExitStatus::success)?;
+        // It has gone, so its pipe ends and so does this.
+        Some(self.lines.iter().collect())
     }
 }
 
@@ -378,24 +430,15 @@ impl Supervisor {
                         stopping: ending,
                     },
                 );
-                let mut said = false;
                 loop {
-                    let wait = match run.pass(Instant::now()) {
-                        Ok(wait) => {
-                            // The next failure is a new one.
-                            said = false;
-                            wait
+                    let wait = run.pass(Instant::now()).unwrap_or_else(|e| {
+                        if run.worth_saying() {
+                            eprintln!(
+                                "brain: the chat reader stopped and will be tried again: {e:#}"
+                            );
                         }
-                        Err(e) => {
-                            if !said {
-                                eprintln!(
-                                    "brain: the chat reader stopped and will be tried again: {e:#}"
-                                );
-                                said = true;
-                            }
-                            POLL
-                        }
-                    };
+                        POLL
+                    });
                     if !waits(wait) {
                         return;
                     }

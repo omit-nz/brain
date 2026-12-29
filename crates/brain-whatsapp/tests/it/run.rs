@@ -285,6 +285,43 @@ async fn a_hostile_id_writes_no_file() {
 }
 
 #[tokio::test]
+async fn what_arrives_as_an_unlink_is_taken_is_sent_to_brain() {
+    let (events, rx) = async_channel::unbounded();
+    let wa = Fake {
+        meanwhile: Mutex::new(Some(Box::new(move || {
+            for n in 0..50 {
+                events.try_send(Batch::from(vec![state(n)])).unwrap();
+            }
+        }))),
+        ..Fake::default()
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let spool = Spool::open(&dir.path().join("whatsapp.spool")).unwrap();
+    let (mut stdin, helper_in) = tokio::io::duplex(1 << 16);
+    let (helper_out, stdout) = tokio::io::duplex(1 << 22);
+    for c in [Command::Hello { acked: 0 }, Command::Unlink] {
+        stdin.write_all(&encode(&c)).await.unwrap();
+    }
+    let exit = run(
+        Arc::new(wa),
+        rx,
+        BufReader::new(helper_in),
+        helper_out,
+        spool,
+        dir.path(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(exit, Exit::SessionEnded);
+    let mut lines = BufReader::new(stdout).lines();
+    let mut sent = 0;
+    while lines.next_line().await.unwrap().is_some() {
+        sent += 1;
+    }
+    assert_eq!(sent, 50);
+}
+
+#[tokio::test]
 async fn unlink_logs_out_and_exits() {
     let mut h = start(Fake::default());
     h.say(Command::Hello { acked: 0 }).await;
