@@ -62,6 +62,11 @@ new="$work/unpacked/brain-$version"
 [ -x "$new/brain" ] || die "$name holds no brain-$version/brain"
 "$new/brain" release-verify "$work/$name" >/dev/null ||
   die "$name is not signed by the brain release key; nothing installed"
+# A release with an app bundle is run from it, so its brain is run before the install is replaced.
+if [ -d "$new/Brain.app" ] && [ ! -L "$new/Brain.app" ]; then
+  "$new/Brain.app/Contents/MacOS/brain" --version >/dev/null ||
+    die "$name holds a Brain.app with no brain that runs; nothing installed"
+fi
 
 # The new release is copied in beside the install first, so the swap is two renames on one
 # filesystem, and a failed swap puts the old install back.

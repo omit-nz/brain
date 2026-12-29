@@ -170,12 +170,38 @@ a_bundle_that_is_a_link_is_not_run() {
   local t=${FUNCNAME[0]}
   setup
   add_bundle elsewhere.app
+  # Nor asked to run: what a linked one holds decides nothing.
+  printf '#!/bin/sh\nexit 137\n' >"$box/pack/brain-$version/elsewhere.app/Contents/MacOS/brain"
   ln -s elsewhere.app "$box/pack/brain-$version/Brain.app"
   pack
   run_install "$version"
   check "$t" '[ "$status" = 0 ]'
   check "$t" "[ \"\$(readlink '$box/home/.local/bin/brain')\" = '$dest/brain' ]"
   check "$t" "[ \"\$(cat '$box/taken-over')\" = '$dest/brain' ]"
+}
+
+a_bundle_with_no_brain_that_runs_installs_nothing() {
+  local t=${FUNCNAME[0]} inside
+  for broken in missing not-executable dies; do
+    setup
+    add_bundle Brain.app
+    inside="$box/pack/brain-$version/Brain.app/Contents/MacOS/brain"
+    case $broken in
+      missing) rm "$inside" ;;
+      not-executable) chmod -x "$inside" ;;
+      dies) printf '#!/bin/sh\nexit 137\n' >"$inside" ;;
+    esac
+    pack
+    run_install "$version"
+    check "$t" '[ "$status" != 0 ]'
+    check "$t" "grep -q 'Brain.app with no brain that runs; nothing installed' '$box/out'"
+    check "$t" "[ ! -e '$box/home/.local/bin/brain' ]"
+    check "$t" "[ ! -e '$box/taken-over' ]"
+    old_install_kept "$t"
+    nothing_left_behind "$t"
+    rm -rf "$box"
+  done
+  setup
 }
 
 installs_the_newest_when_no_version_is_given() {
@@ -246,7 +272,7 @@ for t in installs_a_verified_release installs_the_newest_when_no_version_is_give
   a_failed_swap_keeps_the_old_install a_version_with_a_path_in_it_is_refused \
   every_download_stays_on_https a_release_without_take_over_installs_quietly \
   a_take_over_that_fails_is_said a_release_with_a_bundle_is_run_from_it \
-  a_bundle_that_is_a_link_is_not_run; do
+  a_bundle_that_is_a_link_is_not_run a_bundle_with_no_brain_that_runs_installs_nothing; do
   this_failed=0
   "$t"
   [ "$this_failed" = 0 ] && echo "ok $t"
