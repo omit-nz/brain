@@ -18,8 +18,7 @@ if [ -d "$current/Brain.app" ] && [ ! -L "$current/Brain.app" ]; then
 fi
 # macOS kills a brain its profile does not allow, whatever its signature says, so it is run first.
 # Where the bundle's does not, the root one beside it does the job, and the bundle is removed:
-# `update::program` takes any Brain.app folder, so `take-over` and the login item would otherwise
-# name the brain that does not run.
+# `update::program` would pass it over too, but would ask it again at every start.
 runs() { "$1" --version >/dev/null 2>&1; }
 if ! runs "$brain"; then
   if ! runs "$current/brain"; then

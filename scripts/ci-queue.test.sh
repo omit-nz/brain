@@ -126,12 +126,15 @@ done
 built=$(section jobs test | awk '/^    (  )?- /{on=0} $0 == "      - if: matrix.os == \047macos-15\047"{on=1} on')
 # shellcheck disable=SC2016
 for line in '        run: cargo build --locked -p brain' \
+  '          scripts/bundle-macos.sh "$release" 0.0.1' \
   '          scripts/build-pkg.sh "$release" 0.0.1 "$RUNNER_TEMP/brain.pkg"' \
   '          if lsbom "$RUNNER_TEMP/expanded/brain-component.pkg/Bom" | grep -q '"'"'/\._'"'"'; then' \
   '          installer -pkg "$RUNNER_TEMP/brain.pkg" -target CurrentUserHomeDirectory' \
   '          grep -q '"'"'added by brain.pkg'"'"' "$HOME/.zprofile"' \
   '          "$HOME/.local/bin/brain" --version' \
-  '          test "$("$HOME/.local/bin/brain" install-dir)" = "$HOME/Library/Application Support/nz.omit.brain/bin/brain-current"' \
+  '          current="$HOME/Library/Application Support/nz.omit.brain/bin/brain-current"' \
+  '          test "$("$HOME/.local/bin/brain" install-dir)" = "$current"' \
+  '          test "$(readlink "$HOME/.local/bin/brain")" = "$current/Brain.app/Contents/MacOS/brain"' \
   '        run: bash scripts/sign-macos.test.sh'; do
   grep -qxF "$line" <<<"$built" || { echo "the macOS test entry does not run: $line" >&2; exit 1; }
 done
