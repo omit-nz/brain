@@ -3,6 +3,7 @@ use brain_chats::supervise::{Program, Reader, Run, Start};
 use brain_chats::{Request, Store};
 use brain_platform::clock::Clock;
 use brain_whatsapp_wire::proto::{Command, ConnState, Envelope, Event};
+use brain_whatsapp_wire::spool::{self, Spool};
 use jiff::Timestamp;
 use jiff::civil::Date;
 use std::cell::RefCell;
@@ -23,8 +24,8 @@ struct World {
     start_fails: bool,
     /// What the person asks while the reader is leaving, through a connection of its own.
     asks_meanwhile: Option<(PathBuf, Request)>,
-    /// What the reader still sends between `unlink` and leaving.
-    last_words: Vec<Envelope>,
+    /// What the reader's spool holds that brain has not been sent.
+    spooled: Vec<Envelope>,
     forgotten: usize,
 }
 
@@ -45,7 +46,17 @@ impl Start for Fake {
         Ok(Box::new(self.clone()))
     }
 
+    fn unsent(&mut self, acked: u64) -> io::Result<Vec<Envelope>> {
+        let w = self.0.borrow();
+        Ok(w.spooled
+            .iter()
+            .filter(|e| e.seq > acked)
+            .cloned()
+            .collect())
+    }
+
     fn forget_unsent(&mut self) -> io::Result<()> {
+        self.0.borrow_mut().spooled.clear();
         self.0.borrow_mut().forgotten += 1;
         Ok(())
     }
@@ -60,12 +71,11 @@ impl Reader for Fake {
         self.0.borrow_mut().says.pop_front().unwrap_or_default()
     }
 
-    fn leave(&mut self) -> Option<Vec<Envelope>> {
+    fn leave(&mut self) -> bool {
         if let Some((dir, request)) = self.0.borrow_mut().asks_meanwhile.take() {
             Store::open(&dir).unwrap().ask(Some(request)).unwrap();
         }
-        let mut w = self.0.borrow_mut();
-        (!w.unlink_fails).then(|| std::mem::take(&mut w.last_words))
+        !self.0.borrow().unlink_fails
     }
 }
 
@@ -360,7 +370,7 @@ fn a_linked_account_with_no_reader_says_so() {
 }
 
 #[test]
-fn what_the_reader_sends_while_it_unlinks_is_stored_first() {
+fn what_the_spool_still_holds_is_stored_before_the_account_goes() {
     let mut f = Fx::new();
     f.says(
         vec![Event::Paired { jid: ME.into() }, said(PHONE, "a", "words")],
@@ -370,7 +380,7 @@ fn what_the_reader_sends_while_it_unlinks_is_stored_first() {
     f.pass(0);
     let more = (0..600).map(|n| said(PHONE, &format!("m{n}"), "late"));
     let delete = crate::revoke(PHONE, "a", PHONE);
-    f.world.0.borrow_mut().last_words = numbered(3, more.chain([delete]).collect());
+    f.world.0.borrow_mut().spooled = numbered(3, more.chain([delete]).collect());
     f.ask(Request::Unlink);
     f.pass(1);
     let chat = f.run.store().chats().unwrap().remove(0);
@@ -439,7 +449,7 @@ fn a_reader_that_exits_with_a_failure_did_not_unlink() {
         dir: dir.path().join("whatsapp"),
         stopping: Arc::default(),
     };
-    assert_eq!(program.start().unwrap().leave(), None);
+    assert!(!program.start().unwrap().leave());
 }
 
 #[test]
@@ -465,4 +475,79 @@ fn a_scrub_that_does_not_finish_is_tried_ever_later() {
     assert!(marked(), "the wait has doubled");
     f.pass(90);
     assert!(!marked());
+}
+
+#[test]
+fn a_spool_that_cannot_be_stored_keeps_the_unlink_and_its_lines() {
+    let mut f = Fx::new();
+    f.says(vec![Event::Paired { jid: ME.into() }], false);
+    f.ask(Request::Pair);
+    f.pass(0);
+    let other = rusqlite::Connection::open(f.dir.path().join(brain_chats::FILE)).unwrap();
+    let rename = |from: &str, to: &str| {
+        let sql = format!("ALTER TABLE {from} RENAME TO {to}");
+        other.execute_batch(&sql).unwrap();
+    };
+    rename("messages", "away");
+    f.world.0.borrow_mut().spooled = numbered(2, vec![said(PHONE, "a", "words")]);
+    f.ask(Request::Unlink);
+    assert!(f.run.pass(f.start + Duration::from_secs(1)).is_err());
+    let link = f.run.store().link().unwrap();
+    assert!(link.paired());
+    assert_eq!(link.request, Some(Request::Unlink));
+    assert_eq!(f.world.0.borrow().spooled.len(), 1);
+    rename("away", "messages");
+    f.pass(10);
+    assert!(!f.run.store().link().unwrap().paired());
+    let chat = f.run.store().chats().unwrap().remove(0);
+    assert_eq!(f.run.store().messages(&chat.id).unwrap().len(), 1);
+}
+
+#[test]
+fn an_unlink_refused_before_it_is_told_is_tried_again() {
+    let mut f = Fx::new();
+    f.says(vec![Event::Paired { jid: ME.into() }], false);
+    f.ask(Request::Pair);
+    f.pass(0);
+    let refused = || Event::State {
+        state: ConnState::Refused {
+            reason: "outdated".into(),
+        },
+    };
+    f.says(vec![refused()], true);
+    f.pass(1);
+    f.ask(Request::Unlink);
+    f.says(vec![refused()], true);
+    f.pass(2);
+    assert_eq!(f.started(), 2);
+    f.pass(3);
+    assert_eq!(f.started(), 2, "the wait still holds");
+    f.pass(100);
+    assert_eq!(f.started(), 3);
+    assert!(!f.run.store().link().unwrap().paired());
+}
+
+/// The real spool, as the reader leaves it.
+#[test]
+fn the_spool_gives_what_brain_has_not_stored_and_a_new_one_numbers_above_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut program = Program {
+        program: PathBuf::new(),
+        dir: dir.path().to_path_buf(),
+        stopping: Arc::default(),
+    };
+    let file = dir.path().join(spool::FILE);
+    assert!(program.unsent(5).unwrap().is_empty());
+    assert!(!file.exists(), "a missing spool is not made");
+    let delete = crate::revoke(PHONE, "a", PHONE);
+    Spool::open(&file)
+        .unwrap()
+        .append(&[said(PHONE, "a", "words"), delete.clone()])
+        .unwrap();
+    assert_eq!(program.unsent(1).unwrap(), numbered(2, vec![delete]));
+    program.forget_unsent().unwrap();
+    let mut next = Spool::open(&file).unwrap();
+    next.hello(603).unwrap();
+    let new = next.append(&[said(PHONE, "b", "new")]).unwrap();
+    assert_eq!(new[0].seq, 604);
 }

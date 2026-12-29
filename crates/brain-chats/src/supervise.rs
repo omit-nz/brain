@@ -5,7 +5,8 @@
 //! 2. No reader runs and the wait is over, or an unlink was just asked: start it and say what
 //!    was last stored.
 //! 3. Events came: store them, ack, and end a pair request once connected.
-//! 4. Unlink asked: tell the reader, and forget the account once it has gone well.
+//! 4. Unlink asked: tell the reader. Once it has gone well, store what its spool still holds and
+//!    forget the account.
 //! 5. The reader ended, or a pass failed: drop it and wait, twice as long each time.
 
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -20,7 +21,7 @@ use std::time::{Duration, Instant};
 use brain_platform::fs::{append_to, create_dir_private, ensure_private_file};
 use brain_whatsapp_wire::line::{MAX_LINE, decode, encode};
 use brain_whatsapp_wire::proto::{self, Command, DISCONNECT_WAIT, Envelope, LEAVE_WAIT};
-use brain_whatsapp_wire::spool::FILE as SPOOL;
+use brain_whatsapp_wire::spool::{FILE as SPOOL, Spool};
 
 use crate::store::{Request, Store};
 
@@ -51,14 +52,16 @@ pub trait Reader {
     fn tell(&mut self, command: &Command);
     /// The events that came within `wait` of the first, and whether the reader has ended.
     fn hear(&mut self, wait: Duration) -> (Vec<Envelope>, bool);
-    /// Waits for a reader told to unlink to go. What it still sent, only when it left having
-    /// done it.
-    fn leave(&mut self) -> Option<Vec<Envelope>>;
+    /// Waits for a reader told to unlink to go: true only when it left having done it, and it
+    /// has gone.
+    fn leave(&mut self) -> bool;
 }
 
 pub trait Start {
     fn there(&self) -> bool;
     fn start(&mut self) -> io::Result<Box<dyn Reader>>;
+    /// What a reader that has gone still holds to send above `acked`.
+    fn unsent(&mut self, acked: u64) -> io::Result<Vec<Envelope>>;
     /// Removes what an unlinked reader still holds to send, so the next account is not sent it.
     fn forget_unsent(&mut self) -> io::Result<()>;
 }
@@ -142,8 +145,12 @@ impl<S: Start> Run<S> {
             return Ok(POLL);
         }
         if self.reader.is_none() {
-            // Turned away for good: only a new ask, or a new daemon, tries again.
-            if link.state == "refused" && self.retry_at.is_some() {
+            // Turned away for good: only a new ask, or a new daemon, tries again. An unlink is
+            // tried until it is done.
+            if link.state == "refused"
+                && link.request != Some(Request::Unlink)
+                && self.retry_at.is_some()
+            {
                 return Ok(POLL);
             }
             if self.retry_at.is_some_and(|at| now < at) {
@@ -173,11 +180,12 @@ impl<S: Start> Run<S> {
             // A reader that has ended is not there to be told: the next one is.
             Some(Request::Unlink) if !ended => {
                 reader.tell(&Command::Unlink);
-                if let Some(rest) = reader.leave() {
+                if reader.leave() {
                     self.reader = None;
-                    // Before the account goes, so a failure here leaves the unlink to be tried
-                    // again with the lines still there. A delete among them must be obeyed.
-                    for batch in rest.chunks(BATCH) {
+                    // Leaving with success does not say brain was sent every line, so the spool
+                    // is read. Before the account goes: a failure leaves the unlink asked and the
+                    // lines there, and a delete among them must be obeyed.
+                    for batch in self.start.unsent(link.cursor)?.chunks(BATCH) {
                         let seq = self.store.apply(batch)?;
                         anyhow::ensure!(
                             batch.last().is_none_or(|e| e.seq <= seq),
@@ -229,6 +237,14 @@ pub struct Program {
 impl Start for Program {
     fn there(&self) -> bool {
         self.program.is_file()
+    }
+
+    fn unsent(&mut self, acked: u64) -> io::Result<Vec<Envelope>> {
+        let spool = self.dir.join(SPOOL);
+        if !spool.try_exists()? {
+            return Ok(Vec::new());
+        }
+        Spool::open(&spool)?.hello(acked)
     }
 
     fn forget_unsent(&mut self) -> io::Result<()> {
@@ -314,12 +330,10 @@ impl Reader for Running {
         gather(&self.lines, wait)
     }
 
-    fn leave(&mut self) -> Option<Vec<Envelope>> {
+    fn leave(&mut self) -> bool {
         let stopping = self.stopping.clone();
         self.wait(UNLINK_WAIT, Some(&stopping))
-            .filter(ExitStatus::success)?;
-        // It has gone, so its pipe ends and so does this.
-        Some(self.lines.iter().collect())
+            .is_some_and(|left| left.success())
     }
 }
 

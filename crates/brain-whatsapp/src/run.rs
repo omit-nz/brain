@@ -124,7 +124,7 @@ pub async fn run<W: Wa>(
                     let asked = !unlinking.is_empty();
                     // An unlink answered as the pipe closed may not be joined yet.
                     let taken = taken(&mut unlinking);
-                    let ended = drain(&events, &mut spool).map(|(ended, _)| ended);
+                    let ended = drain(&events, &mut spool);
                     return Ok(if taken || ended? {
                         Exit::SessionEnded
                     } else if asked {
@@ -163,18 +163,8 @@ pub async fn run<W: Wa>(
             }
             Some(taken) = unlinking.join_next() => {
                 // What is queued is spooled and answered first: the session may not outlive this.
+                // brain reads the spool once the helper has gone.
                 let ended = drain(&events, &mut spool);
-                let ended = match ended {
-                    Ok((ended, out)) => {
-                        // brain stores these before it forgets the account. A brain that has
-                        // gone is sent them from the spool by the next helper.
-                        if hello && write(&mut stdout, &out).await.is_err() {
-                            log::warn!("brain was not sent the last events");
-                        }
-                        Ok(ended)
-                    }
-                    Err(e) => Err(e),
-                };
                 // A logout already queued may be why the unlink was not taken. A taken unlink ends
                 // the session even when the spool fails.
                 return Ok(if matches!(taken, Ok(true)) || ended? {
@@ -218,17 +208,13 @@ fn taken(unlinking: &mut JoinSet<bool>) -> bool {
 }
 
 /// Spools what the library already reported, before the helper goes: whether any of it says
-/// the session is over, and the lines it made.
-fn drain(
-    events: &async_channel::Receiver<Batch>,
-    spool: &mut Spool,
-) -> io::Result<(bool, Vec<Envelope>)> {
+/// the session is over.
+fn drain(events: &async_channel::Receiver<Batch>, spool: &mut Spool) -> io::Result<bool> {
     let mut ended = false;
-    let mut out = Vec::new();
     while let Ok(b) = events.try_recv() {
         ended |= ends(&b.events);
         match append(spool, &b.events) {
-            Ok(made) => out.extend(made),
+            Ok(_) => {}
             // Dead credentials go even when the spool cannot say why.
             Err(_) if ended => break,
             Err(e) => return Err(e),
@@ -237,7 +223,7 @@ fn drain(
             let _ = s.send(());
         }
     }
-    Ok((ended, out))
+    Ok(ended)
 }
 
 /// Whether these events say the session is over.

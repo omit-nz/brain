@@ -285,7 +285,7 @@ async fn a_hostile_id_writes_no_file() {
 }
 
 #[tokio::test]
-async fn what_arrives_as_an_unlink_is_taken_is_sent_to_brain() {
+async fn what_arrives_as_an_unlink_is_taken_is_left_in_the_spool() {
     let (events, rx) = async_channel::unbounded();
     let wa = Fake {
         meanwhile: Mutex::new(Some(Box::new(move || {
@@ -298,7 +298,7 @@ async fn what_arrives_as_an_unlink_is_taken_is_sent_to_brain() {
     let dir = tempfile::tempdir().unwrap();
     let spool = Spool::open(&dir.path().join("whatsapp.spool")).unwrap();
     let (mut stdin, helper_in) = tokio::io::duplex(1 << 16);
-    let (helper_out, stdout) = tokio::io::duplex(1 << 22);
+    let (helper_out, _stdout) = tokio::io::duplex(1 << 22);
     for c in [Command::Hello { acked: 0 }, Command::Unlink] {
         stdin.write_all(&encode(&c)).await.unwrap();
     }
@@ -313,12 +313,8 @@ async fn what_arrives_as_an_unlink_is_taken_is_sent_to_brain() {
     .await
     .unwrap();
     assert_eq!(exit, Exit::SessionEnded);
-    let mut lines = BufReader::new(stdout).lines();
-    let mut sent = 0;
-    while lines.next_line().await.unwrap().is_some() {
-        sent += 1;
-    }
-    assert_eq!(sent, 50);
+    let left = Spool::open(&dir.path().join("whatsapp.spool")).unwrap();
+    assert_eq!(left.pending().len(), 50);
 }
 
 #[tokio::test]
