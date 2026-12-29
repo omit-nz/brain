@@ -115,7 +115,7 @@ If the release was listed in the MCP Registry, withdraw it there as well ([The M
 
 A release cut to roll back must keep the bundle steps: an install runs brain from `Brain.app`, so never cut it from a commit from before the app. Revert the bad change on a commit that builds it.
 
-To put one machine back on an older release, run `scripts/install.sh <older version>`.
+To put one machine back on an older release, run `scripts/install.sh <older version>`. Going back past the bundle, to a release with no `Brain.app`, leaves your AI tools' registrations naming a path that is gone, so connect each tool again (`brain connect <tool>`).
 
 After `brain import clear-review-dates`, before going back past 0.2.7, run `scripts/clearing-rollback-check.py`: it exits 1 and names the copies an older brain would take for the person's edits, and says what to do. It also refuses when it cannot look at the data folder, the records or the vault, and it needs Python 3.11 or newer.
 
