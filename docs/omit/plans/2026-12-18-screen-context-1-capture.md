@@ -341,7 +341,7 @@ Split out of T6a (walked 18 Dec) so the OS probes start before the store: `crate
 
 ### Before Task 6b: the screen key's own form
 
-`SystemKeys` calls `secret::store` and `load`: the login keychain on macOS and raw bytes on Linux, short of spec decision 1. Before the first caller lands, and after PR 367 so `secret.rs` is edited once, the screen item gets its own form: the data protection keychain on macOS (after first unlock, this device only), text on Linux (a wallet may keep only text), Windows as it is. A test per system. Feed and sync keys keep theirs.
+`SystemKeys` calls `secret::store` and `load`: the login keychain on macOS and raw bytes on Linux, short of spec decision 1. Before the first caller lands, and after PR 367 so `secret.rs` is edited once, the screen item gets its own form: the data protection keychain on macOS (after first unlock, this device only), text on Linux (a wallet may keep only text), Windows as it is. A test per system. Feed and sync keys keep theirs. PR 367's `Service::Team` already has this form; call it, or add a variant of a few lines so the screen item has a service of its own.
 
 ### Task 6b: the capture job, marks and status
 
