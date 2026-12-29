@@ -720,3 +720,54 @@ fn an_author_named_outside_a_group_gives_no_right_to_delete() {
     f.apply(vec![said(PHONE, "a", "kept"), forged]);
     assert_eq!(f.words(), ["kept"]);
 }
+
+#[test]
+fn words_a_reader_kept_in_the_log_go_at_the_next_open() {
+    let mut f = Fx::new();
+    f.apply(vec![said(PHONE, "a", "quokkasecret")]);
+    let other = rusqlite::Connection::open(f.dir.path().join(brain_chats::FILE)).unwrap();
+    other.execute_batch("BEGIN").unwrap();
+    other
+        .query_row("SELECT count(*) FROM messages", [], |_| Ok(()))
+        .unwrap();
+    f.apply(vec![revoke(PHONE, "a", PHONE)]);
+    // The reader lets go but stays connected, so closing the store leaves the log as it is.
+    other.execute_batch("COMMIT").unwrap();
+    let Fx { dir, store } = f;
+    drop(store);
+    let store = Store::open(dir.path()).unwrap();
+    let f = Fx { dir, store };
+    assert!(!f.on_disk("quokkasecret"));
+    drop(other);
+}
+
+#[test]
+fn an_obeyed_edit_leaves_no_older_held_edit() {
+    let mut f = Fx::new();
+    f.apply(vec![said(PHONE, "a", "first")]);
+    // From an id not yet known to be theirs, so it is held.
+    f.apply(vec![edit(
+        PHONE,
+        "a",
+        LID,
+        "quokkadraft",
+        1_700_000_000_100,
+    )]);
+    assert!(f.on_disk("quokkadraft"));
+    f.apply(vec![edit(PHONE, "a", PHONE, "mended", 1_700_000_000_900)]);
+    assert_eq!(f.words(), ["mended"]);
+    assert!(!f.on_disk("quokkadraft"));
+}
+
+#[test]
+fn a_second_delete_of_a_deleted_message_holds_nothing() {
+    let mut f = Fx::new();
+    f.apply(vec![said(PHONE, "a", "gone")]);
+    f.apply(vec![revoke(PHONE, "a", PHONE)]);
+    f.apply(vec![revoke(PHONE, "a", LID)]);
+    let other = rusqlite::Connection::open(f.dir.path().join(brain_chats::FILE)).unwrap();
+    let held: u32 = other
+        .query_row("SELECT count(*) FROM held", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(held, 0);
+}

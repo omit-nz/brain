@@ -47,22 +47,29 @@ pub(crate) fn apply(conn: &Connection, batch: &[Envelope], now: i64) -> rusqlite
     }
     tx.execute("UPDATE link SET cursor = ?1", [cursor as i64])?;
     tx.commit()?;
-    scrub(conn);
+    scrub(conn, vacuum);
     Ok(cursor)
 }
 
 /// Rewrites the database and empties its log, so removed words are in neither: SQLite keeps old
 /// copies in the unused space of a page. A reader in the way, or a failure, leaves the mark for
-/// the next try: the batch is stored either way.
-pub(crate) fn scrub(conn: &Connection) {
+/// the next try: the batch is stored either way. The log is emptied even when the rewrite failed,
+/// as on a full disk, since it holds older copies of its own.
+pub(crate) fn scrub(conn: &Connection, vacuum: impl FnOnce(&Connection) -> rusqlite::Result<()>) {
     let due = conn.query_row("SELECT scrub FROM link", [], |r| r.get::<_, bool>(0));
-    if matches!(due, Ok(true))
-        && conn.execute_batch("VACUUM").is_ok()
-        && matches!(db::wal_emptied(conn, "main"), Ok(true))
-    {
+    if !matches!(due, Ok(true)) {
+        return;
+    }
+    let vacuumed = vacuum(conn).is_ok();
+    let emptied = matches!(db::wal_emptied(conn, "main"), Ok(true));
+    if vacuumed && emptied {
         // Left set, the next try only does the same work again.
         let _ = conn.execute("UPDATE link SET scrub = 0", []);
     }
+}
+
+pub(crate) fn vacuum(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch("VACUUM")
 }
 
 fn kind(e: &Event) -> &'static str {
@@ -633,6 +640,12 @@ fn edit(
                  WHERE chat_id = ?1 AND wa_id = ?2",
                 params![chat, id, text, at],
             )?;
+            // An older edit held under another id has had its turn.
+            tx.execute(
+                "DELETE FROM held
+                 WHERE chat_id = ?1 AND wa_id = ?2 AND NOT deleted AND at <= ?3",
+                params![chat, id, at],
+            )?;
         }
     }
     Ok(())
@@ -643,6 +656,9 @@ fn revoke(tx: &Connection, chat: &str, id: &str, by: &str, at: i64) -> rusqlite:
     let Some(r) = row(tx, chat, id)? else {
         return hold(tx, chat, id, by, None, at);
     };
+    if r.deleted {
+        return Ok(());
+    }
     match who(tx, &r.sender, by)? {
         Who::Other => {}
         Who::Unknown => hold(tx, chat, id, by, None, at)?,
@@ -660,4 +676,26 @@ fn revoke(tx: &Connection, chat: &str, id: &str, by: &str, at: i64) -> rusqlite:
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_log_is_emptied_even_when_vacuum_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let _store = crate::Store::open(dir.path()).unwrap();
+        let path = dir.path().join(crate::FILE);
+        let conn = db::open(&path, crate::store::MIGRATIONS, db::Durability::Full).unwrap();
+        conn.execute("UPDATE link SET scrub = 1", []).unwrap();
+        let log = dir.path().join(format!("{}-wal", crate::FILE));
+        assert!(std::fs::metadata(&log).unwrap().len() > 0);
+        scrub(&conn, |_| Err(rusqlite::Error::InvalidQuery));
+        assert_eq!(std::fs::metadata(&log).unwrap().len(), 0);
+        let due: bool = conn
+            .query_row("SELECT scrub FROM link", [], |r| r.get(0))
+            .unwrap();
+        assert!(due, "the mark stays for the next try");
+    }
 }
