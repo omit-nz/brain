@@ -211,6 +211,7 @@ impl Vault {
     pub fn gives(&self, rel: &Path) -> bool {
         let mut at = self.root.clone();
         self.walks(rel)
+            && look_under(&self.root, rel).is_ok()
             && rel.components().all(|part| {
                 let listed = fs::read_dir(&at).is_ok_and(|mut found| {
                     found.any(|e| e.is_ok_and(|e| e.file_name() == part.as_os_str()))

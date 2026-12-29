@@ -850,3 +850,24 @@ fn a_pass_that_changes_no_kept_name_writes_none() {
     f.sql().execute_batch(refuse).unwrap();
     idx.reindex(&vault, now()).unwrap();
 }
+
+/// The files of the kept names are looked at once a pass, at its end.
+#[test]
+fn a_pass_with_no_missed_row_to_drop_leaves_the_kept_names_to_its_end() {
+    let f = Fixture::new();
+    f.put(OPEN, "# Marigold\n\nquokka\n");
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    fs::write(f.vault.path().join(OPEN), [0xff, 0xfe]).unwrap();
+    f.pass(&mut idx);
+    drop(idx);
+    fs::remove_file(f.vault.path().join(OPEN)).unwrap();
+    cut(&f, ("BRAIN_TEST_ABORT_AT", "store-committed"));
+    let names: String = f
+        .sql()
+        .query_row("SELECT value FROM meta WHERE key = 'unread'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert!(names.contains(OPEN), "{names}");
+}

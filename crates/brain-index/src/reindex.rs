@@ -871,7 +871,10 @@ impl Index {
             )?
             .query_map([], |r| crate::record_id(r, 0))?
             .collect::<Result<Vec<_>, _>>()?;
-        keep_unread(&tx, vault, missed.iter())?;
+        // Only a pass cut short leaves such a row; the end of this pass looks at the names anyway.
+        if !missed.is_empty() {
+            keep_unread(&tx, vault, missed.iter())?;
+        }
         tx.execute(
             "DELETE FROM main.notes WHERE NOT EXISTS (
                  SELECT 1 FROM store.notes s

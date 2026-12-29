@@ -109,6 +109,17 @@ fn a_session_starts_with_no_memory_index_and_one_line_why() {
 }
 
 #[test]
+fn a_folder_with_no_memory_index_brings_no_line() {
+    let claude = Claude::new();
+    let h = desk_in_the_notes(&claude);
+    fs::remove_file(h.vault.path().join("suppliers/desk/MEMORY.md")).unwrap();
+    newer_filter(&h, RATES);
+    leaves_search(&h, RATES);
+    let said = started(&h, &claude, Path::new("/nowhere")).unwrap_or_default();
+    assert!(!said.contains(NEWER), "{said}");
+}
+
+#[test]
 fn a_memory_index_goes_by_the_record_whatever_vault_the_index_holds() {
     let claude = Claude::new();
     let h = desk_in_the_notes(&claude);

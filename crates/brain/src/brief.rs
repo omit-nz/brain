@@ -226,10 +226,13 @@ fn index_of(folder: &Path, hook: &Value, data: &Path, refused: &Refused) -> Opti
     if loaded_already(folder, hook) {
         return None;
     }
-    // The brief says why, in a line of its own.
-    if refused
-        .get_or_init(|| brain_index::record_refusal(data))
-        .is_some()
+    let file = folder.join("MEMORY.md");
+    let absent = matches!(file.symlink_metadata(), Err(e) if e.kind() == ErrorKind::NotFound);
+    // The brief says why, in a line of its own, where there is an index to hold back.
+    if !absent
+        && refused
+            .get_or_init(|| brain_index::record_refusal(data))
+            .is_some()
     {
         return None;
     }
@@ -240,7 +243,6 @@ fn index_of(folder: &Path, hook: &Value, data: &Path, refused: &Refused) -> Opti
         );
         None
     };
-    let file = folder.join("MEMORY.md");
     if is_link(folder) || is_link(&file) {
         return skipped("a link, which brain does not follow");
     }

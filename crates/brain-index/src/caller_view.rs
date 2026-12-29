@@ -223,7 +223,11 @@ struct Row {
 }
 
 impl KeptBack {
-    fn add(&mut self, path: String, held: Option<Held>) {
+    fn add(&mut self, mut path: String, held: Option<Held>) {
+        // A walk error can name nothing, and is then about somewhere under the notes folder.
+        if path.is_empty() {
+            path.push('.');
+        }
         match held {
             None => {}
             Some(Held::Unjudged(why)) => self.unjudged.push((path, why)),
@@ -540,5 +544,20 @@ impl Index {
         h.stamped_notes = notes;
         h.stamped_paths = paths;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_a_walk_cannot_name_is_listed_as_the_notes_folder() {
+        let mut kept = KeptBack {
+            by_filter: Vec::new(),
+            unjudged: Vec::new(),
+        };
+        kept.add(String::new(), Some(Held::Unjudged(Unjudged::Unreadable)));
+        assert_eq!(kept.unjudged, [(".".to_owned(), Unjudged::Unreadable)]);
     }
 }
