@@ -72,12 +72,12 @@ fn unlocked(service: Service, account: &str) -> io::Result<()> {
     Ok(())
 }
 
-/// Sync's secrets are bytes, kept as hex digits since KDE's wallet keeps only text. A feed's key
-/// is text already, and is kept as a released brain kept it.
+/// Team sync's secrets are bytes, kept as hex digits since KDE's wallet keeps only text. The
+/// released items are kept as their bytes, as brain 0.14 kept them.
 pub(super) fn store(service: Service, account: &str, secret: &[u8]) -> io::Result<()> {
     let kept = match service {
-        Service::Sync => hex(secret),
-        Service::Feed => Zeroizing::new(secret.to_vec()),
+        Service::Team => hex(secret),
+        Service::Sync | Service::Feed => Zeroizing::new(secret.to_vec()),
     };
     on(service, account, move |item| entry::store(item, &kept))
 }
@@ -85,8 +85,8 @@ pub(super) fn store(service: Service, account: &str, secret: &[u8]) -> io::Resul
 pub(super) fn load(service: Service, account: &str) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
     let held = on(service, account, |item| entry::load(item, || Ok(())))?;
     match service {
-        Service::Sync => held.map(|text| unhex(&text)).transpose(),
-        Service::Feed => Ok(held),
+        Service::Team => held.map(|text| unhex(&text)).transpose(),
+        Service::Sync | Service::Feed => Ok(held),
     }
 }
 

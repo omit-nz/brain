@@ -332,6 +332,10 @@ matrix.os == 'ubuntu-24.04' && steps.queue.outputs.proved != 'true' => name: Scr
 matrix.os == 'ubuntu-24.04' && steps.queue.outputs.proved != 'true' => cargo nextest run -p brain-platform --locked -E "test(/^screen_/)"
 matrix.os == 'ubuntu-24.04' && steps.queue.outputs.proved != 'true' => name: Screen tests under headless GNOME
 matrix.os == 'ubuntu-24.04' && steps.queue.outputs.proved != 'true' => cargo nextest run -p brain-platform --locked -E "test(/^screen_/)"
+matrix.os == 'ubuntu-24.04' && steps.queue.outputs.proved != 'true' => run: |
+matrix.os == 'ubuntu-24.04' && steps.queue.outputs.proved != 'true' => run="cargo nextest run -p brain-platform --locked --run-ignored only --no-tests fail -E"
+matrix.os == 'ubuntu-24.04' && steps.queue.outputs.proved != 'true' => run: >
+matrix.os == 'ubuntu-24.04' && steps.queue.outputs.proved != 'true' => cargo nextest run -p brain-platform --locked --release --no-tests fail
 matrix.os != 'ubuntu-24.04' && steps.queue.outputs.proved != 'true' => run: cargo nextest run -p brain --locked --features team-sync ${{ github.event_name == 'pull_request' && '-E "test(#sync*)"' || '' }}
 matrix.os == 'ubuntu-24.04' && steps.queue.outputs.proved != 'true' => run: cargo build -p brain --locked --features team-sync
 matrix.os != 'windows-2025' && steps.queue.outputs.proved != 'true' => run: python3 -I scripts/slips-replay.test.py target/debug/brain

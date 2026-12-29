@@ -74,7 +74,7 @@ mod tests {
     #[test]
     fn a_credential_stays_on_this_computer() {
         let account = format!("never-stored/local-{}", std::process::id());
-        for service in [Service::Sync, Service::Feed] {
+        for service in [Service::Team, Service::Sync, Service::Feed] {
             store(service, &account, b"a made-up secret").unwrap();
             let held = item(service, &account).unwrap().get_attributes();
             forget(service, &account).unwrap();
@@ -88,13 +88,13 @@ mod tests {
         let absent = format!("never-stored/absent-{}", std::process::id());
         let probe = probe_account();
         for call in [
-            |a: &str| load(Service::Sync, a).map(drop),
-            |a: &str| forget(Service::Sync, a),
+            |a: &str| load(Service::Team, a).map(drop),
+            |a: &str| forget(Service::Team, a),
         ] {
-            store(Service::Sync, &probe, b"left here").unwrap();
+            store(Service::Team, &probe, b"left here").unwrap();
             call(&absent).unwrap();
             assert!(
-                load(Service::Sync, &probe).unwrap().is_none(),
+                load(Service::Team, &probe).unwrap().is_none(),
                 "no write was asked"
             );
         }

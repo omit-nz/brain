@@ -18,12 +18,16 @@ pub(super) fn asked() -> bool {
     std::env::var_os("BRAIN_TEST_SECRETS").is_some_and(|v| v == "1")
 }
 
+fn folder(service: Service) -> PathBuf {
+    Path::new(FOLDER).join(format!("{service:?}"))
+}
+
 fn item(service: Service, name: &str) -> PathBuf {
-    Path::new(FOLDER).join(service.name()).join(name)
+    folder(service).join(name)
 }
 
 pub(super) fn store(service: Service, dirs: &Dirs, name: &str, secret: &[u8]) -> io::Result<()> {
-    create_dir_private(&dirs.data.join(FOLDER).join(service.name()))?;
+    create_dir_private(&dirs.data.join(folder(service)))?;
     write_atomic(&dirs.data, &item(service, name), secret, Privacy::Private)
 }
 

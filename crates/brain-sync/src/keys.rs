@@ -4,7 +4,7 @@
 use std::io;
 
 use brain_platform::dirs::Dirs;
-use brain_platform::secret;
+use brain_platform::secret::{self, Service};
 use brain_seal::{DeviceSeed, Folder, Team};
 use brain_wire::Id;
 use ed25519_dalek::SigningKey;
@@ -48,15 +48,15 @@ pub struct SystemSecrets<'a>(pub &'a Dirs);
 
 impl Secrets for SystemSecrets<'_> {
     fn store(&self, name: &str, secret: &[u8]) -> io::Result<()> {
-        secret::store(self.0, name, secret)
+        secret::store_in(Service::Team, self.0, name, secret)
     }
 
     fn load(&self, name: &str) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
-        secret::load(self.0, name)
+        secret::load_in(Service::Team, self.0, name)
     }
 
     fn forget(&self, name: &str) -> io::Result<()> {
-        secret::forget(self.0, name)
+        secret::forget_in(Service::Team, self.0, name)
     }
 }
 

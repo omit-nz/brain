@@ -1,8 +1,8 @@
-//! The Keychain. Sync's items are in the data protection keychain, which answers only a binary
+//! The Keychain. Team sync's items are in the data protection keychain, which answers only a binary
 //! signed with a keychain access group and the provisioning profile that allows it: `Brain.app`'s.
-//! The login keychain has no access policy, so nothing of sync's falls back to it. A feed's key is
-//! in the login keychain, where a released brain put it: a bare program may use it, and an item's
-//! access list trusts the signed brain that wrote it, so a later release reads it with no window.
+//! The login keychain has no access policy, so nothing of team sync's falls back to it. The
+//! released items are in the login keychain: a bare program may use it, and an item's access list
+//! trusts the signed brain that wrote it, so a later release reads it with no window.
 
 use std::collections::HashMap;
 use std::io;
@@ -15,17 +15,17 @@ use zeroize::Zeroizing;
 
 use super::{Service, entry};
 
-/// Sync's items are read after first unlock, since the daemon syncs while the screen is locked,
-/// and on this device only, so none is in a backup restored elsewhere. The store is the
+/// Team sync's items are read after first unlock, since the daemon syncs while the screen is
+/// locked, and on this device only, so none is in a backup restored elsewhere. The store is the
 /// unsynchronised one.
 fn item(service: Service, account: &str) -> io::Result<Entry> {
     match service {
-        Service::Sync => {
+        Service::Team => {
             let policy = HashMap::from([("access-policy", "after-first-unlock-this-device-only")]);
             protected::Store::new()
                 .and_then(|store| store.build(service.name(), account, Some(&policy)))
         }
-        Service::Feed => {
+        Service::Sync | Service::Feed => {
             keychain::Store::new().and_then(|store| store.build(service.name(), account, None))
         }
     }

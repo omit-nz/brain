@@ -9,9 +9,7 @@ use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 use crate::dirs::Dirs;
-use carry::Items;
 
-mod carry;
 #[cfg(any(target_os = "linux", test))]
 mod deadline;
 #[cfg(any(windows, target_os = "linux", target_os = "macos", test))]
@@ -32,25 +30,30 @@ use macos as system;
 #[cfg(windows)]
 use windows as system;
 
-/// The service sync's items are kept under. The account name carries a hash of the data folder, so
-/// a scratch `BRAIN_HOME` never reads the real seed.
+/// The service of the items `store`, `load` and `forget` keep, and of team sync's. The account name
+/// carries a hash of the data folder, so a scratch `BRAIN_HOME` never reads the real one.
 pub const SERVICE: &str = "nz.omit.brain.sync";
 
-/// The service a feed's keys are kept under, apart from sync's, so neither can read or replace
+/// The service a feed's keys are kept under, apart from the others, so neither can read or replace
 /// the other's item, even under the same name.
 pub const FEED_SERVICE: &str = "nz.omit.brain.feed";
 
-/// Which of brain's services an item lives under.
+/// Which items these are, which settles everything a lookup goes by: the service, the account, on
+/// macOS the keychain and on Linux whether the bytes are kept as hex.
+///
+/// `Sync` and `Feed` are the form brain 0.14 wrote, and it never changes: a key kept by one
+/// release is found by the next with nothing moved. `Team` is team sync's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Service {
     Sync,
     Feed,
+    Team,
 }
 
 impl Service {
     pub fn name(self) -> &'static str {
         match self {
-            Service::Sync => SERVICE,
+            Service::Sync | Service::Team => SERVICE,
             Service::Feed => FEED_SERVICE,
         }
     }
@@ -75,7 +78,7 @@ pub fn store_in(service: Service, dirs: &Dirs, name: &str, secret: &[u8]) -> io:
     if file::asked() {
         return file::store(service, dirs, name, secret);
     }
-    System(service).store(&account(dirs, name), secret)
+    system::store(service, &account(service, dirs, name), secret)
 }
 
 pub fn load_in(
@@ -87,8 +90,7 @@ pub fn load_in(
     if file::asked() {
         return file::load(service, dirs, name);
     }
-    let released = released_account(service, dirs, name);
-    carry::load(&System(service), &account(dirs, name), released.as_deref())
+    system::load(service, &account(service, dirs, name))
 }
 
 pub fn forget_in(service: Service, dirs: &Dirs, name: &str) -> io::Result<()> {
@@ -96,37 +98,7 @@ pub fn forget_in(service: Service, dirs: &Dirs, name: &str) -> io::Result<()> {
     if file::asked() {
         return file::forget(service, dirs, name);
     }
-    let released = released_account(service, dirs, name);
-    carry::forget(&System(service), &account(dirs, name), released.as_deref())
-}
-
-/// This system's store, for one service.
-struct System(Service);
-
-impl Items for System {
-    fn store(&self, account: &str, secret: &[u8]) -> io::Result<()> {
-        system::store(self.0, account, secret)
-    }
-
-    fn load(&self, account: &str) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
-        system::load(self.0, account)
-    }
-
-    fn forget(&self, account: &str) -> io::Result<()> {
-        system::forget(self.0, account)
-    }
-}
-
-/// The account a released brain (v0.14.1) kept this item under, where it kept one: a feed's key
-/// alone. Its hash is of the folder's path as spelled.
-fn released_account(service: Service, dirs: &Dirs, name: &str) -> Option<String> {
-    (service == Service::Feed).then(|| {
-        let folder: String = Sha256::digest(dirs.data.to_string_lossy().as_bytes())[..8]
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
-        format!("{name}.{folder}")
-    })
+    system::forget(service, &account(service, dirs, name))
 }
 
 /// A hash of this machine's id. A seed whose stored hash is not this one was copied here.
@@ -134,13 +106,21 @@ pub fn machine_hash() -> [u8; 32] {
     system::machine_hash()
 }
 
-/// The data folder's hash and the item's name. The folder is resolved, so every spelling of it
-/// names the same items.
-fn account(dirs: &Dirs, name: &str) -> String {
-    let data = resolved(&dirs.data);
-    let folder = Sha256::digest(data.as_os_str().as_encoded_bytes());
-    let folder: String = folder[..16].iter().map(|b| format!("{b:02x}")).collect();
-    format!("{folder}/{name}")
+/// The item's name and the data folder's hash. Team sync's folder is resolved, so every spelling
+/// of it names the same items. The released form hashes the folder as spelled.
+fn account(service: Service, dirs: &Dirs, name: &str) -> String {
+    let hex = |bytes: &[u8]| -> String { bytes.iter().map(|b| format!("{b:02x}")).collect() };
+    match service {
+        Service::Sync | Service::Feed => {
+            let folder = Sha256::digest(dirs.data.to_string_lossy().as_bytes());
+            format!("{name}.{}", hex(&folder[..8]))
+        }
+        Service::Team => {
+            let data = resolved(&dirs.data);
+            let folder = Sha256::digest(data.as_os_str().as_encoded_bytes());
+            format!("{}/{name}", hex(&folder[..16]))
+        }
+    }
 }
 
 /// The hash of the first of these that reads as an id, or nothing where none does.
@@ -205,7 +185,7 @@ mod system {
 mod tests {
     use sha2::{Digest, Sha256};
 
-    use super::{account, hash_of_id};
+    use super::{Service, account, hash_of_id};
     use crate::dirs::Dirs;
 
     /// A constant in place of a missing id would let a seed copied between two machines that
@@ -242,9 +222,9 @@ mod tests {
     fn an_account_is_the_same_before_and_after_its_folder_is_made() {
         let home = tempfile::tempdir().unwrap();
         let dirs = Dirs::from_home(home.path());
-        let before = account(&dirs, "seed");
+        let before = account(Service::Team, &dirs, "seed");
         crate::fs::create_dir_private(&dirs.data).unwrap();
-        assert_eq!(account(&dirs, "seed"), before);
+        assert_eq!(account(Service::Team, &dirs, "seed"), before);
     }
 
     #[cfg(target_os = "macos")]
@@ -255,7 +235,7 @@ mod tests {
         let of = |data: &str| {
             let mut dirs = Dirs::from_home(Path::new("/"));
             dirs.data = PathBuf::from(data);
-            account(&dirs, "seed")
+            account(Service::Team, &dirs, "seed")
         };
         let plain = of("/private/tmp");
         for spelled in ["/tmp", "/private//tmp", "/private/./tmp", "/private/tmp/"] {

@@ -10,7 +10,6 @@ use brain_platform::dirs::Dirs;
 use brain_platform::secret::{self, FEED_SERVICE, SERVICE, Service};
 use keyring_core::Entry;
 use keyring_core::api::CredentialStoreApi;
-use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 type Loaded = io::Result<Option<Zeroizing<Vec<u8>>>>;
@@ -24,8 +23,41 @@ fn the_secret_store_keeps_its_four_signatures() {
 }
 
 #[test]
-fn every_secret_lives_under_one_service() {
+fn sync_and_the_feed_have_services_of_their_own() {
     assert_eq!(SERVICE, "nz.omit.brain.sync");
+    assert_eq!(FEED_SERVICE, "nz.omit.brain.feed");
+}
+
+/// Team sync, the released items and the feed keep an item of one name apart.
+pub fn two_services() {
+    let at = Scratch::new();
+    let of = |service| {
+        secret::load_in(service, &at.dirs, "seed")
+            .unwrap()
+            .map(|held| held.to_vec())
+    };
+    let all = [Service::Team, Service::Sync, Service::Feed];
+    for (n, service) in all.into_iter().enumerate() {
+        secret::store_in(service, &at.dirs, "seed", &[n as u8]).unwrap();
+    }
+    for (n, service) in all.into_iter().enumerate() {
+        assert_eq!(of(service), Some(vec![n as u8]), "{service:?}");
+        secret::forget_in(service, &at.dirs, "seed").unwrap();
+        assert_eq!(of(service), None, "{service:?}");
+    }
+}
+
+#[test]
+fn two_services_never_share_a_secret() {
+    alone("two_services_in_files", Some("1"));
+    #[cfg(windows)]
+    two_services();
+}
+
+#[test]
+#[ignore = "run by two_services_never_share_a_secret"]
+fn two_services_in_files() {
+    two_services();
 }
 
 /// The test binary is not signed with a provisioning profile, as brain is not: Apple's protected
@@ -60,53 +92,60 @@ fn the_mac_keychain_keeps_and_forgets_a_feed_key() {
     );
 }
 
-/// The entry v0.14.1 kept a feed's key in, made as it made it: the system's store, the feed's
-/// service, and the account `name.` then eight bytes of the hash of the data folder as spelled.
-fn as_v0141_kept(dirs: &Dirs, name: &str) -> Entry {
-    #[cfg(target_os = "macos")]
-    let store = apple_native_keyring_store::keychain::Store::new().unwrap();
-    #[cfg(windows)]
-    let store = windows_native_keyring_store::Store::new().unwrap();
-    #[cfg(target_os = "linux")]
-    let store = zbus_secret_service_keyring_store::Store::new().unwrap();
-    let folder: String = Sha256::digest(dirs.data.to_string_lossy().as_bytes())[..8]
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    let user = format!("{name}.{folder}");
-    store.build(FEED_SERVICE, &user, None).unwrap()
-}
+/// The items a released brain kept, written here as it wrote them, every part of the lookup a plain
+/// value: the service, the account (`name.` then eight bytes of the SHA-256 of the data folder's
+/// path as spelled), the login keychain on macOS, and the bytes as they are. On Linux this runs in
+/// the throwaway keyring of `secret_linux`.
+pub fn released_keys_are_found() {
+    // A folder no install has, and the first eight bytes of the SHA-256 of its path.
+    let mut dirs = Dirs::from_home(Path::new("/nowhere"));
+    dirs.data = "/brain-released-form-test".into();
 
-/// A feed's key v0.14.1 kept is found, moved and, once forgotten, gone from both places. On Linux
-/// this runs in the throwaway keyring of `secret_linux`.
-pub fn a_key_v0141_kept() {
-    let at = Scratch::new();
-    let name = "carry-test";
-    let feed = || {
-        secret::load_in(Service::Feed, &at.dirs, name)
-            .unwrap()
-            .map(|held| held.to_vec())
-    };
-    let old = as_v0141_kept(&at.dirs, name);
-    old.set_secret(b"not a real key").unwrap();
-    assert_eq!(feed().as_deref(), Some(&b"not a real key"[..]));
-    assert!(
-        matches!(old.get_secret(), Err(keyring_core::Error::NoEntry)),
-        "the old item stayed"
-    );
-    assert_eq!(feed().as_deref(), Some(&b"not a real key"[..]));
-    secret::forget_in(Service::Feed, &at.dirs, name).unwrap();
-    assert_eq!(feed(), None);
+    /// Takes the item out of the real store however the test ends.
+    struct Forget(Entry);
+    impl Drop for Forget {
+        fn drop(&mut self) {
+            let _ = self.0.delete_credential();
+        }
+    }
 
-    old.set_secret(b"not a real key").unwrap();
-    secret::forget_in(Service::Feed, &at.dirs, name).unwrap();
-    assert_eq!(feed(), None, "a forgotten key came back");
+    // The feed's key, as 0.14.1 wrote it, and the screen store's, as `secret::store` wrote it.
+    for (service, name, at) in [
+        ("nz.omit.brain.feed", "zernio-key", Some(Service::Feed)),
+        ("nz.omit.brain.sync", "screen", None),
+    ] {
+        #[cfg(target_os = "macos")]
+        let store = apple_native_keyring_store::keychain::Store::new().unwrap();
+        #[cfg(windows)]
+        let store = windows_native_keyring_store::Store::new().unwrap();
+        #[cfg(target_os = "linux")]
+        let store = zbus_secret_service_keyring_store::Store::new().unwrap();
+        #[cfg(windows)]
+        let modifiers = std::collections::HashMap::from([("persistence", "Local")]);
+        #[cfg(windows)]
+        let modifiers = Some(&modifiers);
+        #[cfg(not(windows))]
+        let modifiers = None;
+        let account = format!("{name}.ad74d218f4c311f5");
+        let old = Forget(store.build(service, &account, modifiers).unwrap());
+        old.0.set_secret(b"not a real key").unwrap();
+
+        let found = match at {
+            Some(service) => secret::load_in(service, &dirs, name),
+            None => secret::load(&dirs, name),
+        };
+        assert_eq!(
+            found.unwrap().as_deref().map(Vec::as_slice),
+            Some(&b"not a real key"[..]),
+            "{name}"
+        );
+    }
 }
 
 #[cfg(any(target_os = "macos", windows))]
 #[test]
-fn a_feed_key_kept_by_v0141_is_carried_over() {
-    a_key_v0141_kept();
+fn keys_a_released_brain_kept_are_found() {
+    released_keys_are_found();
 }
 
 /// A scratch data folder whose items are forgotten on the way out, a failed test's included: on
@@ -124,7 +163,7 @@ impl Scratch {
     }
 
     fn load(&self) -> Option<Vec<u8>> {
-        secret::load(&self.dirs, "seed")
+        secret::load_in(Service::Team, &self.dirs, "seed")
             .unwrap()
             .map(|held| held.to_vec())
     }
@@ -132,7 +171,9 @@ impl Scratch {
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        let _ = secret::forget(&self.dirs, "seed");
+        for service in [Service::Team, Service::Sync, Service::Feed] {
+            let _ = secret::forget_in(service, &self.dirs, "seed");
+        }
     }
 }
 
@@ -144,21 +185,21 @@ fn seed() -> Vec<u8> {
 pub fn round_trip() {
     let at = Scratch::new();
     assert_eq!(at.load(), None);
-    secret::forget(&at.dirs, "seed").expect("forgetting what was never stored");
-    secret::store(&at.dirs, "seed", b"an older one").unwrap();
-    secret::store(&at.dirs, "seed", &seed()).unwrap();
+    secret::forget_in(Service::Team, &at.dirs, "seed").expect("forgetting what was never stored");
+    secret::store_in(Service::Team, &at.dirs, "seed", b"an older one").unwrap();
+    secret::store_in(Service::Team, &at.dirs, "seed", &seed()).unwrap();
     assert_eq!(at.load(), Some(seed()));
-    secret::forget(&at.dirs, "seed").unwrap();
+    secret::forget_in(Service::Team, &at.dirs, "seed").unwrap();
     assert_eq!(at.load(), None);
 }
 
 pub fn two_folders() {
     let (a, b) = (Scratch::new(), Scratch::new());
-    secret::store(&a.dirs, "seed", b"the first folder's").unwrap();
+    secret::store_in(Service::Team, &a.dirs, "seed", b"the first folder's").unwrap();
     assert_eq!(b.load(), None);
-    secret::store(&b.dirs, "seed", b"the second folder's").unwrap();
+    secret::store_in(Service::Team, &b.dirs, "seed", b"the second folder's").unwrap();
     assert_eq!(a.load().as_deref(), Some(&b"the first folder's"[..]));
-    secret::forget(&a.dirs, "seed").unwrap();
+    secret::forget_in(Service::Team, &a.dirs, "seed").unwrap();
     assert_eq!(a.load(), None);
     assert_eq!(b.load().as_deref(), Some(&b"the second folder's"[..]));
 }
@@ -234,9 +275,9 @@ fn with_no_store() {
     #[cfg(windows)]
     let anonymous = Anonymous::new();
     let answers = [
-        secret::store(&dirs, "seed", b"not kept"),
-        secret::load(&dirs, "seed").map(drop),
-        secret::forget(&dirs, "seed"),
+        secret::store_in(Service::Team, &dirs, "seed", b"not kept"),
+        secret::load_in(Service::Team, &dirs, "seed").map(drop),
+        secret::forget_in(Service::Team, &dirs, "seed"),
     ];
     #[cfg(windows)]
     drop(anonymous);
