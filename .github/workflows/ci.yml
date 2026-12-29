@@ -219,9 +219,6 @@ jobs:
           grep -q 'added by brain.pkg' "$HOME/.zprofile"
           "$HOME/.local/bin/brain" --version
           test "$("$HOME/.local/bin/brain" install-dir)" = "$HOME/Library/Application Support/nz.omit.brain/bin/brain-current"
-      # The release's signing script, against stub Apple tools; it needs macOS's packaging tools.
-      - if: matrix.os == 'macos-15'
-        run: bash scripts/sign-macos.test.sh
       # The package over a running brain leaves one daemon: a new process, running the installed
       # file. First over a daemon run in a terminal, then over the one the runner's own launchd
       # runs. The payload gets the runtime here, since a daemon the installer starts has none named.
@@ -229,21 +226,33 @@ jobs:
       # version can be behind the newest, and an installed daemon would replace itself mid-step.
       - if: matrix.os == 'macos-15' && steps.queue.outputs.proved != 'true'
         name: Install brain.pkg over a running brain
+        # The step's waits have no timer of their own: this ends one that never ends.
+        timeout-minutes: 15
         run: |
-          set -euo pipefail
-          trap 'tail -n 60 /var/log/install.log; cat "$HOME/Library/Logs/brain/daemon.log"' ERR
+          set -Eeuo pipefail
           release="$RUNNER_TEMP/brain-0.0.1"
+          data="$HOME/Library/Application Support/nz.omit.brain"
+          exe="$data/bin/brain-current/brain"
+          log="$HOME/Library/Logs/brain/daemon.log"
+          # With -E above, for a failure inside a function too.
+          trap 'tail -n 60 /var/log/install.log; tail -n 200 "$log" 2>/dev/null || true' ERR
+          trap 'git checkout -- crates/brain/src/keys/release.pub' EXIT
           head -c 32 /dev/zero >crates/brain/src/keys/release.pub
           cargo build --locked -p brain
           cp target/debug/brain "$release/"
           cp "$ORT_DYLIB_PATH" "$release/lib/"
           scripts/build-pkg.sh "$release" 0.0.2 "$RUNNER_TEMP/brain-again.pkg"
-          data="$HOME/Library/Application Support/nz.omit.brain"
-          exe="$data/bin/brain-current/brain"
           # A build outside the install starts no daemon of its own.
           mkdir "$RUNNER_TEMP/vault"
           target/debug/brain init --me ci --vault "$RUNNER_TEMP/vault"
           target/debug/brain usage off
+          # The daemons the installer and launchd start have none of this job's environment, so the
+          # cached model goes where they look, and none fetches the larger reranker for Core ML.
+          model=bge-small-en-v1.5
+          mkdir -p "$data/models/$model"
+          cp "$LL_MODELS_DIR/$model/model_quantized.onnx" "$LL_MODELS_DIR/$model/tokenizer.json" \
+            "$data/models/$model/"
+          printf '\n[rerank]\nbackend = "cpu"\n' >>"$data/config.toml"
 
           install_again() {
             installer -pkg "$RUNNER_TEMP/brain-again.pkg" -target CurrentUserHomeDirectory
@@ -270,10 +279,17 @@ jobs:
 
           kill "$new"
           "$exe" start
-          grep -qm1 '^pass 1:' < <(tail -n +1 -F "$HOME/Library/Logs/brain/daemon.log")
+          mkfifo "$RUNNER_TEMP/daemon.log.pipe"
+          tail -n +1 -F "$log" >"$RUNNER_TEMP/daemon.log.pipe" 2>/dev/null &
+          follower=$!
+          grep -qm1 '^pass 1:' <"$RUNNER_TEMP/daemon.log.pipe"
+          kill "$follower"
           install_over
           launchctl print "gui/$(id -u)/nz.omit.brain" | grep -E "pid = $new$" >/dev/null
           "$exe" stop
+      # The release's signing script, against stub Apple tools; it needs macOS's packaging tools.
+      - if: matrix.os == 'macos-15'
+        run: bash scripts/sign-macos.test.sh
 
   # Linux's two full test runs, built once here and split over the shards.
   linux-build:
