@@ -40,7 +40,11 @@ fn announced(s: &str, run: &Range<usize>, chain: usize) -> bool {
     let followed = after.get(..2).is_some_and(|p| p.eq_ignore_ascii_case("is"))
         && after[2..].chars().next().is_some_and(inline_space)
         && mentions_code(after.split(not_word));
-    before || followed
+    // A subject may lead with its code: `482913 - Your Verification Code`.
+    let leads = s[..chain].trim().is_empty()
+        && after.starts_with(['-', '\u{2013}', '\u{2014}', '(', '['])
+        && mentions_code(after.split(not_word));
+    before || followed || leads
 }
 
 pub(super) fn codes(s: &str, spans: &mut Vec<Span>) {

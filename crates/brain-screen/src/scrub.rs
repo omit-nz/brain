@@ -325,14 +325,31 @@ fn is_named(core: &[u8]) -> bool {
     let mixed =
         |p: &&[u8]| p.iter().any(u8::is_ascii_digit) && p.iter().any(u8::is_ascii_alphabetic);
     let parts = core.split(sep).filter(|p| !p.is_empty()).count();
-    // Each capital opens at least two lower case letters with a vowel among them, as a word has
-    // and `KqzVbn` has not.
+    // Each capital opens a word, two lower case letters or more with a vowel among the three or a
+    // `y`, but for a run of them that ends the part, `s` or not, as in `OpenAI`, `GraphQL`, `iOS`
+    // and `CPUs`. `KqzVbn` does neither. Before the first capital stands nothing, `i`, `e` or a
+    // word, as `mac`.
+    let vowel = |c: &u8| b"aeiouy".contains(&c.to_ascii_lowercase());
     let camel = |word: &[u8]| {
-        word.split(u8::is_ascii_uppercase)
-            .enumerate()
-            .all(|(i, low)| {
-                (low.len() >= 2 && low.iter().any(|c| b"aeiouy".contains(c)))
-                    || (i == 0 && low.is_empty())
+        let capitals: Vec<u8> = word
+            .iter()
+            .copied()
+            .filter(u8::is_ascii_uppercase)
+            .collect();
+        let mut tails: Vec<&[u8]> = word.split(u8::is_ascii_uppercase).collect();
+        let head = tails.remove(0);
+        if let [.., b"", b"s"] = tails[..] {
+            tails.pop();
+        }
+        let run = tails.iter().rev().take_while(|t| t.is_empty()).count();
+        let words = if run >= 2 {
+            &tails[..tails.len() - run]
+        } else {
+            &tails[..]
+        };
+        (matches!(head, b"" | b"i" | b"e") || (head.len() >= 2 && head.iter().any(vowel)))
+            && words.iter().zip(&capitals).all(|(low, capital)| {
+                *low == b"y" || (low.len() >= 2 && (vowel(capital) || low.iter().any(vowel)))
             })
     };
     core.iter().any(sep)

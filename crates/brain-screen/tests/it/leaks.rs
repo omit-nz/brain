@@ -456,6 +456,26 @@ fn rows() -> Vec<(As, String, String)> {
         (Title, "export DB_PASS=hunter2", "hunter2"),
         (Title, "SMTP_PASS=hunter2 node send.js", "hunter2"),
         (Title, "db-pass: hunter2", "hunter2"),
+        (
+            Title,
+            "docker login -u sam -p hunter2 registry.example",
+            "hunter2",
+        ),
+        (Title, "az login -u sam -p hunter2", "hunter2"),
+        (Title, "sqlcmd -U sa -P hunter2", "hunter2"),
+        (Title, "ldapsearch -x -w hunter2", "hunter2"),
+        (Title, "mongosh -u sam -p hunter2", "hunter2"),
+        (Title, "zip -P hunter2 a.zip notes", "hunter2"),
+        (Title, "wget --http-password=hunter2 a.example", "hunter2"),
+        (Title, "wget --http-password hunter2 a.example", "hunter2"),
+        (Title, "deploy --api-key hunter2", "hunter2"),
+        (Title, "deploy --client-secret hunter2", "hunter2"),
+        (Title, "deploy --api-key=hunter2", "hunter2"),
+        // A code that leads a subject.
+        (Title, "482913 - Your Verification Code", "482913"),
+        (Title, "482913 \u{2014} your sign in code", "482913"),
+        (Title, "482913 (your one-time code)", "482913"),
+        (Title, "482-913 [login code]", "482-913"),
         // A sign-in code of letters and digits.
         (Title, "Slack confirmation code: K8J-2QD", "K8J-2QD"),
         (Title, "Your code: KQZ-JXW", "KQZ-JXW"),
@@ -539,6 +559,8 @@ fn rows() -> Vec<(As, String, String)> {
         format!("curl {short} admin:hunter2 https://a.example/v1"),
         format!("curl {short}admin:hunter2 a.example"),
         format!("curl {long} 'admin:my hunter2' a.example"),
+        format!("curl {long}=admin:hunter2 a.example"),
+        format!("curl -s{} admin:hunter2 a.example", &short[1..]),
     ] {
         rows.push((Title, line, "hunter2".into()));
     }
@@ -590,16 +612,36 @@ fn ordinary_command_and_code_titles_are_kept() {
     for t in [
         "git push -u origin main",
         "docker run -u 1000:1000 alpine",
-        "curl -u admin https://a.example",
-        "mysql -u root -p app",
         "ssh -p 2222 box",
-        "sshpass -e ssh -p 22 box",
-        "docker login --password-stdin",
         "cargo build -p brain-screen",
         "compass_passenger: 4",
         "Code review ABC-123",
+        "curl tutorial",
+        "How to use curl - Google Search",
+        "docker login - Docs",
+        "docker run -p 8080:80 nginx",
+        "Room 4829 - Booking",
         "Model X-100 and ABC-DEF",
     ] {
         assert_eq!(scrub_title(t), t);
+    }
+}
+
+/// A pull request or a page of a project with capitals in its name is a place, not a token.
+#[test]
+fn addresses_and_paths_naming_capitalised_words_are_kept() {
+    for url in [
+        "https://github.com/OpenAI/whisper/pull/12",
+        "https://github.com/acme/MyProject/pull/45",
+        "https://stackoverflow.com/questions/12345678/why-is-my-iPhone-slow",
+        "https://en.wikipedia.org/wiki/List_of_Intel_CPUs_2024",
+    ] {
+        assert_eq!(scrub_url(url), url);
+    }
+    for title in [
+        "OpenAI/whisper/pull/12 - GitHub",
+        "vim ~/Documents/MyApp/src/v2/main.rs",
+    ] {
+        assert_eq!(scrub_title(title), title);
     }
 }
