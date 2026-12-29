@@ -6,8 +6,9 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use x11rb::connection::Connection as _;
+use x11rb::errors::{ConnectionError, ParseError};
 use x11rb::protocol::xproto::{AtomEnum, GetPropertyReply, MAPPING_NOTIFY_EVENT, Setup};
-use x11rb::rust_connection::{DefaultStream, RustConnection};
+use x11rb::rust_connection::{DefaultStream, RustConnection, Stream as _};
 
 use super::{Atoms, Server, Timed, X11, app_id, old_name, resolve};
 use crate::fs::{Privacy, create_new};
@@ -24,7 +25,7 @@ fn a_slow_host_lookup_ends_by_the_deadline() {
         let _ = release.recv();
         Ok(Vec::new())
     };
-    let found = resolve(slow, Instant::now() + Duration::from_millis(200));
+    let found = resolve(slow, Instant::now() + Duration::from_millis(1));
     assert_eq!(found.unwrap_err().kind(), ErrorKind::TimedOut);
     drop(held);
 }
@@ -118,7 +119,7 @@ fn a_window_named_otherwise_is_gated_by_the_desktop_id_it_was_started_under() {
 
 /// A process inherits its desktop id from what started it.
 #[test]
-fn an_inherited_desktop_id_never_ungates_or_renames_a_window() {
+fn an_inherited_desktop_id_never_ungates_a_window() {
     // An app run from a terminal keeps its own name.
     let terminal = started("org.kde.konsole");
     assert_eq!(
@@ -133,6 +134,55 @@ fn an_inherited_desktop_id_never_ungates_or_renames_a_window() {
     );
     // A window with neither half has no name to keep, and a terminal's is not its own.
     assert_eq!(app_id("", "", terminal.path()), None);
+}
+
+/// The id of a gated app is inherited too: a window the catalogue does not know, started from
+/// one, is read as it, which errs toward gating.
+#[test]
+fn a_gated_parents_desktop_id_names_an_unknown_child() {
+    let mail = started("org.gnome.Evolution");
+    assert_eq!(
+        app_id("gimp", "Gimp", mail.path()).as_deref(),
+        Some("org.gnome.Evolution")
+    );
+}
+
+/// A window renamed by its program, as `thunderbird --class work` run from a terminal, is still
+/// gated by the command it runs.
+#[test]
+fn a_renamed_window_is_gated_by_its_command() {
+    for command in ["thunderbird", "firefox"] {
+        let dir = started("org.kde.konsole");
+        let line = format!("{command}\n");
+        create_new(
+            dir.path(),
+            Path::new("comm"),
+            line.as_bytes(),
+            Privacy::Normal,
+        )
+        .unwrap();
+        assert_eq!(app_id("work", "work", dir.path()).as_deref(), Some(command));
+    }
+}
+
+#[test]
+fn the_half_of_a_class_that_gates_wins() {
+    let dir = plain();
+    assert_eq!(
+        app_id("evolution", "gnome-terminal-server", dir.path()).as_deref(),
+        Some("evolution")
+    );
+}
+
+#[test]
+fn an_app_under_its_own_x11_class_is_gated() {
+    let dir = plain();
+    for class in ["LibreWolf", "Mullvad Browser", "waterfox", "Tor Browser"] {
+        let kind = kind_of(class, class, dir.path());
+        assert!(matches!(kind, Some(AppKind::Browser(_))), "{class}");
+    }
+    let pass = kind_of("Proton Pass", "Proton Pass", dir.path());
+    assert_eq!(pass, Some(AppKind::Password));
 }
 
 #[test]
@@ -168,7 +218,49 @@ fn an_old_title_is_read_by_its_type() {
 /// connection was made by is past.
 #[test]
 fn a_read_takes_the_events_off_the_connection() {
-    let (client, mut server) = UnixStream::pair().unwrap();
+    let (x11, mut server, made) = on_a_pair();
+    let mut event = [0; 32];
+    event[0] = MAPPING_NOTIFY_EVENT;
+    server.write_all(&event.repeat(3)).unwrap();
+
+    // With no screensaver, idle asks the server nothing.
+    assert_eq!(x11.idle_secs(), None);
+    let held = x11.server.borrow();
+    let held = held.as_ref().unwrap();
+    assert!(held.conn.poll_for_event().unwrap().is_none());
+    assert!(!held.broken.get());
+    assert!(held.conn.stream().deadline.get() > made);
+}
+
+/// x11rb reads until nothing waits, so a server that never stops sending is ended by the
+/// deadline of the read itself: past it, not even what waits is read.
+#[test]
+fn a_read_past_its_deadline_takes_nothing() {
+    let (x11, mut server, made) = on_a_pair();
+    server.write_all(&[0; 32]).unwrap();
+    let held = x11.server.borrow();
+    let stream = held.as_ref().unwrap().conn.stream();
+    stream.deadline.set(made);
+    let read = stream.read(&mut [0; 32], &mut Vec::new());
+    assert_eq!(read.unwrap_err().kind(), ErrorKind::TimedOut);
+}
+
+#[test]
+fn a_reply_that_does_not_parse_leaves_the_connection() {
+    let (x11, _server, _) = on_a_pair();
+    let held = x11.server.borrow();
+    let held = held.as_ref().unwrap();
+    let parse = ConnectionError::ParseError(ParseError::InvalidValue);
+    assert_eq!(held.ok::<(), _>(Err(parse)), None);
+    assert!(!held.broken.get());
+    assert_eq!(held.ok::<(), _>(Err(ConnectionError::UnknownError)), None);
+    assert!(held.broken.get());
+}
+
+/// A backend on one end of a socket pair, with no screensaver, the other end, and when its
+/// connection was made, which its first deadline is.
+fn on_a_pair() -> (X11, UnixStream, Instant) {
+    let (client, server) = UnixStream::pair().unwrap();
     let (inner, _) = DefaultStream::from_unix_stream(client).unwrap();
     let made = Instant::now();
     let deadline = Cell::new(made);
@@ -196,15 +288,5 @@ fn a_read_takes_the_events_off_the_connection() {
         })),
         failed: Cell::new(false),
     };
-    let mut event = [0; 32];
-    event[0] = MAPPING_NOTIFY_EVENT;
-    server.write_all(&event.repeat(3)).unwrap();
-
-    // With no screensaver, idle asks the server nothing.
-    assert_eq!(x11.idle_secs(), None);
-    let held = x11.server.borrow();
-    let held = held.as_ref().unwrap();
-    assert!(held.conn.poll_for_event().unwrap().is_none());
-    assert!(!held.broken.get());
-    assert!(held.conn.stream().deadline.get() > made);
+    (x11, server, made)
 }

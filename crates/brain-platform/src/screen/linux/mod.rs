@@ -50,7 +50,7 @@ impl fmt::Display for Unavailable {
             Unavailable::AccessibilityOff => "the desktop's accessibility switch is off",
             Unavailable::NoLogind => "logind does not know this session, so its lock can't be read",
             Unavailable::NoIdleSignal => {
-                "neither GNOME's idle monitor nor logind says how long this session has been idle"
+                "nothing here says how long this session has been idle: not GNOME's idle monitor, logind or the X screensaver extension"
             }
         })
     }
@@ -130,9 +130,9 @@ impl LinuxProbe {
             Session::None => return Err(Unavailable::NoDisplay),
             Session::X11 => {
                 let display = var("DISPLAY").ok_or(Unavailable::NoDisplay)?;
-                Some(Box::new(
-                    X11::connect(&display).ok_or(Unavailable::NoDisplay)?,
-                ))
+                let x11 = X11::connect(&display).ok_or(Unavailable::NoDisplay)?;
+                x11.idle_secs().ok_or(Unavailable::NoIdleSignal)?;
+                Some(Box::new(x11))
             }
             Session::Wayland => None,
         };
@@ -164,6 +164,12 @@ impl LinuxProbe {
         let (_, window) = self.window.as_ref()?;
         Some((tree, window.as_ref()?))
     }
+}
+
+/// Whether no one can say that a window of this app is private: no browser on Linux is known
+/// yet to say so.
+fn private_unknown(id: &str) -> bool {
+    matches!(app_kind(Os::Linux, id), Some(AppKind::Browser(_)))
 }
 
 /// The session bus, where the desktop's accessibility launcher is, at the address `var` names
@@ -229,11 +235,11 @@ impl Probe for LinuxProbe {
         self.logind.as_ref().is_none_or(Logind::locked)
     }
 
-    /// No browser on Linux is known yet to say whether a window is private.
     fn privacy(&mut self, app: &Frontmost) -> Privacy {
-        match app_kind(Os::Linux, &app.bundle_id) {
-            Some(AppKind::Browser(_)) => Privacy::Unknown,
-            _ => Privacy::Normal,
+        if private_unknown(&app.bundle_id) {
+            Privacy::Unknown
+        } else {
+            Privacy::Normal
         }
     }
 

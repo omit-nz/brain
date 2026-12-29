@@ -17,7 +17,7 @@ use std::time::Instant;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType, connect, socket_with};
 use x11rb::connection::{Connection as _, RequestConnection as _};
-use x11rb::errors::ReplyError;
+use x11rb::errors::{ConnectionError, ReplyError};
 use x11rb::properties::WmClass;
 use x11rb::protocol::res::{self, ClientIdMask, ClientIdSpec, ConnectionExt as _};
 use x11rb::protocol::screensaver::{self, ConnectionExt as _};
@@ -27,8 +27,8 @@ use x11rb::reexports::x11rb_protocol::xauth::get_auth;
 use x11rb::rust_connection::{DefaultStream, PollMode, RustConnection, Stream};
 use x11rb::utils::RawFdContainer;
 
-use super::{Backend, Front, TIMEOUT, cgroup};
-use crate::screen::{AppKind, Frontmost, Os, app_kind};
+use super::{Backend, Front, TIMEOUT, cgroup, private_unknown};
+use crate::screen::{Frontmost, Os, app_kind};
 
 x11rb::atom_manager! {
     Atoms: AtomsCookie {
@@ -136,7 +136,11 @@ impl Server {
         let name = screensaver::X11_EXTENSION_NAME;
         let screensaver = conn.extension_information(name).ok()?.is_some();
         let name = res::X11_EXTENSION_NAME;
-        let x_resource = conn.extension_information(name).ok()?.is_some();
+        // Asking which process a client is came in 1.2 of the extension.
+        let x_resource = conn.extension_information(name).ok()?.is_some() && {
+            let had = conn.res_query_version(1, 2).ok()?.reply().ok()?;
+            (had.server_major, had.server_minor) >= (1, 2)
+        };
         Some(Server {
             conn,
             root,
@@ -147,10 +151,14 @@ impl Server {
         })
     }
 
-    /// The value of `r`; an error of the connection, not of the request, marks it broken.
+    /// The value of `r`; an error of the connection, not of the request, marks it broken. A
+    /// reply that does not parse, as a `WM_CLASS` of another type, was read whole, so the
+    /// connection stands.
     fn ok<T, E: Into<ReplyError>>(&self, r: Result<T, E>) -> Option<T> {
         r.map_err(|e| {
-            if let ReplyError::ConnectionError(_) = e.into() {
+            if let ReplyError::ConnectionError(e) = e.into()
+                && !matches!(e, ConnectionError::ParseError(_))
+            {
                 self.broken.set(true);
             }
         })
@@ -210,12 +218,9 @@ impl Server {
         let class = self.ok(class?.reply())??;
         let process = Path::new("/proc").join(pid.to_string());
         let id = app_id(text(class.instance()), text(class.class()), &process)?;
-        let title = title
-            .and_then(|c| self.ok(c.reply()))
-            .map(|r| text(&r.value).to_owned());
-        let old_title = old_title
-            .and_then(|c| self.ok(c.reply()))
-            .and_then(|r| old_name(&r, atoms.UTF8_STRING));
+        // A window with no title answers with an empty one, so an error is a failed read.
+        let title = Some(text(&self.ok(title?.reply())?.value).to_owned());
+        let old_title = old_name(&self.ok(old_title?.reply())?, atoms.UTF8_STRING);
         let title = [title, old_title]
             .into_iter()
             .flatten()
@@ -232,28 +237,31 @@ impl Server {
     }
 }
 
-/// The app's id: the half of its `WM_CLASS` the catalogue knows, the class first, so a
-/// sensitive app named in either half is gated by its kind. Where it knows neither, the desktop
-/// id the process in the `/proc` folder `process` was started under, if the window is gated by
-/// that one, else the class. `None` too where neither half is known and the cgroup can't be
-/// read: the class is no stand in for the desktop id the catalogue would gate the app by.
+/// The app's id: the half of its `WM_CLASS` that gates it, else the half the catalogue knows,
+/// the class first of two alike. Where it knows neither, the desktop id the process in the
+/// `/proc` folder `process` was started under, or else its command's name, if the window is
+/// gated by that one, else the class. `None` too where neither half is known and the cgroup
+/// can't be read: the class is no stand in for the desktop id the catalogue would gate the app
+/// by.
 fn app_id(instance: &str, class: &str, process: &Path) -> Option<String> {
     let mut named = [class, instance].into_iter().filter(|id| !id.is_empty());
-    if let Some(id) = named.clone().find(|id| app_kind(Os::Linux, id).is_some()) {
+    let known = |id: &&str| app_kind(Os::Linux, id).is_some();
+    let half = named.clone().find(|id| gates(id));
+    if let Some(id) = half.or_else(|| named.clone().find(known)) {
         return Some(id.to_owned());
     }
     let started = cgroup::started_as(process).ok()?;
     started
         .filter(|id| gates(id))
+        .or_else(|| cgroup::command(process).filter(|name| gates(name)))
         .or_else(|| named.next().map(str::to_owned))
 }
 
 /// Whether the catalogue gates this app's windows before the person has said anything: it is
-/// off by default, or a browser, none of which can say yet that a window is private. A process
-/// inherits its desktop id from what started it, so only such an id is taken over its class.
+/// off by default, or one that can't say a window is private. A process inherits its desktop
+/// id from what started it, so only such an id is taken over its class.
 fn gates(id: &str) -> bool {
-    app_kind(Os::Linux, id)
-        .is_some_and(|kind| !kind.on_by_default() || matches!(kind, AppKind::Browser(_)))
+    private_unknown(id) || app_kind(Os::Linux, id).is_some_and(|kind| !kind.on_by_default())
 }
 
 /// The UTF-8 in `bytes` up to the first byte that is not, as a title cut at its limit ends.
@@ -372,7 +380,10 @@ impl Stream for Timed {
         }
     }
 
+    /// x11rb reads until nothing waits, with no [`poll`](Stream::poll) between, so a server
+    /// that never stops sending is ended here.
     fn read(&self, buf: &mut [u8], fds: &mut Vec<RawFdContainer>) -> io::Result<usize> {
+        left(self.deadline.get())?;
         self.inner.read(buf, fds)
     }
 

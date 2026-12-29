@@ -11,6 +11,13 @@ pub(super) fn started_as(process: &Path) -> io::Result<Option<String>> {
     Ok(cgroup.lines().find_map(desktop_id))
 }
 
+/// The name of the command the process in `process` runs, as its `comm` says it.
+pub(super) fn command(process: &Path) -> Option<String> {
+    let name = fs::read_to_string(process.join("comm")).ok()?;
+    let name = name.trim_end_matches('\n');
+    (!name.is_empty()).then(|| name.to_owned())
+}
+
 /// The desktop id in one line of `/proc/<pid>/cgroup`, where a desktop that starts its apps
 /// the systemd way puts each in a unit of its own: `app-<launcher>-<id>-<random>.scope` or
 /// `app-<launcher>-<id>@<random>.service`, the launcher optional and a dash in the id

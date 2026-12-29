@@ -3,7 +3,6 @@
 //! desktop id that process was started under. Idle comes from GNOME's idle monitor, or from
 //! logind's hint where GNOME is absent.
 
-use std::fs;
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -72,9 +71,7 @@ impl Wayland {
         if let Some(id) = cgroup::started_as(&dir).ok()? {
             return Some(id);
         }
-        let name = fs::read_to_string(dir.join("comm")).ok()?;
-        let name = name.trim_end_matches('\n');
-        (!name.is_empty()).then(|| name.to_owned())
+        cgroup::command(&dir)
     }
 }
 
