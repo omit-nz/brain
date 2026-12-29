@@ -8,5 +8,6 @@ Rules a test cannot hold. What a test can hold lives in `crates/brain-repo-rules
 
 ## Working here
 
+- **Care about the codebase.** Leave it better than you found it.
 - `scripts/test.sh` runs the tests of the checkout it is in.
 - `git config core.hooksPath .githooks`, once in a clone, checks format and lint before a commit.
