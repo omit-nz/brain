@@ -20,7 +20,10 @@ use self_update::http_client::{HttpClient, HttpResponse};
 use self_update::version::{bump_is_compatible, bump_is_greater, cmp_versions};
 use self_update::{Release, ReleaseAsset, ReleaseSource};
 
+mod bridge;
 mod bundle;
+
+pub use bridge::enter_bundle;
 
 /// The macOS app bundle a release folder may hold.
 const BUNDLE: &str = "Brain.app";
@@ -69,9 +72,7 @@ pub fn program(bin: &Path) -> PathBuf {
     installed_binary(bin, exe_name())
 }
 
-/// A binary of the install, inside its app bundle when it holds one. A `Brain.app` that is a link
-/// is not the release's bundle (a swap replaces the folder whole, never a link in it), so it is
-/// none and the binary is looked for at the root.
+/// A binary of the install, inside its app bundle when it holds one, else at its root.
 fn installed_binary(bin: &Path, name: String) -> PathBuf {
     let install = install_dir(bin);
     match installed_bundle(&install) {
@@ -80,7 +81,8 @@ fn installed_binary(bin: &Path, name: String) -> PathBuf {
     }
 }
 
-/// The app bundle of `install`, when it holds one.
+/// The app bundle of `install`, when it holds one. A `Brain.app` that is a link is not the
+/// release's bundle: a swap replaces the folder whole, never a link in it.
 pub(crate) fn installed_bundle(install: &Path) -> Option<PathBuf> {
     let bundle = install.join(BUNDLE);
     std::fs::symlink_metadata(&bundle)

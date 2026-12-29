@@ -205,6 +205,8 @@ jobs:
           release="$RUNNER_TEMP/brain-0.0.1"
           mkdir -p "$release/lib"
           cp target/debug/brain "$release/"
+          : >"$release/lib/libonnxruntime.dylib"
+          scripts/bundle-macos.sh "$release" 0.0.1
           scripts/build-pkg.sh "$release" 0.0.1 "$RUNNER_TEMP/brain.pkg"
           pkgutil --expand "$RUNNER_TEMP/brain.pkg" "$RUNNER_TEMP/expanded"
           if lsbom "$RUNNER_TEMP/expanded/brain-component.pkg/Bom" | grep -q '/\._'; then
@@ -214,7 +216,9 @@ jobs:
           installer -pkg "$RUNNER_TEMP/brain.pkg" -target CurrentUserHomeDirectory
           grep -q 'added by brain.pkg' "$HOME/.zprofile"
           "$HOME/.local/bin/brain" --version
-          test "$("$HOME/.local/bin/brain" install-dir)" = "$HOME/Library/Application Support/nz.omit.brain/bin/brain-current"
+          current="$HOME/Library/Application Support/nz.omit.brain/bin/brain-current"
+          test "$("$HOME/.local/bin/brain" install-dir)" = "$current"
+          test "$(readlink "$HOME/.local/bin/brain")" = "$current/Brain.app/Contents/MacOS/brain"
       # The package over a running brain leaves one daemon: a new process, running the installed
       # file. First over a daemon run in a terminal, then over the one the runner's own launchd
       # runs. The payload gets the runtime here, since a daemon the installer starts has none named.
@@ -228,7 +232,7 @@ jobs:
           set -Eeuo pipefail
           release="$RUNNER_TEMP/brain-0.0.1"
           data="$HOME/Library/Application Support/nz.omit.brain"
-          exe="$data/bin/brain-current/brain"
+          exe="$data/bin/brain-current/Brain.app/Contents/MacOS/brain"
           log="$HOME/Library/Logs/brain/daemon.log"
           # With -E above, for a failure inside a function too.
           trap 'tail -n 60 /var/log/install.log; tail -n 200 "$log" 2>/dev/null || true' ERR
@@ -246,7 +250,8 @@ jobs:
           head -c 32 /dev/zero >crates/brain/src/keys/release.pub
           cargo build --locked -p brain
           cp target/debug/brain "$release/"
-          cp "$ORT_DYLIB_PATH" "$release/lib/"
+          cp "$ORT_DYLIB_PATH" "$release/lib/libonnxruntime.dylib"
+          scripts/bundle-macos.sh "$release" 0.0.2
           scripts/build-pkg.sh "$release" 0.0.2 "$RUNNER_TEMP/brain-again.pkg"
           # A build outside the install starts no daemon of its own.
           mkdir "$RUNNER_TEMP/vault"

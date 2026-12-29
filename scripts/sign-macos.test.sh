@@ -370,6 +370,18 @@ a_profile_expiring_after_180_days_signs() {
   fi
 }
 
+the_root_copy_carries_no_restricted_entitlement() {
+  setup
+  if ! sign; then
+    fail "${FUNCNAME[0]}" "refused"
+  elif grep -- "codesign .*--entitlements .* $box/brain-$version/brain$" "$box/log" \
+    || ! grep -q keychain-access-groups "$box/entitlements-Brain.app" || [ -e "$box/entitlements-brain" ]; then
+    fail "${FUNCNAME[0]}" "keychain-access-groups belongs to the bundle's binaries alone"
+  else
+    echo "ok   ${FUNCNAME[0]}"
+  fi
+}
+
 a_profile_expiring_within_180_days_is_refused() {
   setup
   profile "$(date -u -v+179d +%Y-%m-%dT%H:%M:%SZ)"
@@ -403,17 +415,6 @@ the_package_installs_the_bundle_where_it_says() {
     fail "${FUNCNAME[0]}" "pkgbuild was not told to keep Brain.app in place, and macOS 15's moves it"
   else
     echo "ok   ${FUNCNAME[0]}"
-  fi
-}
-
-# CI's package job builds from a folder with no app.
-a_package_with_no_bundle_is_built() {
-  setup
-  if "$here/build-pkg.sh" "$box/brain-$version" "$version" "$box/bare.pkg" >"$box/out.txt" 2>&1 &&
-    [ -s "$box/bare.pkg" ]; then
-    echo "ok   ${FUNCNAME[0]}"
-  else
-    fail "${FUNCNAME[0]}" "refused"
   fi
 }
 
@@ -513,11 +514,11 @@ a_profile_naming_the_keychain_group_itself_signs() {
   fi
 }
 
-for t in the_package_installs_the_bundle_where_it_says a_package_with_no_bundle_is_built \
+for t in the_package_installs_the_bundle_where_it_says \
   everything_that_ships_is_readable the_bundle_brain_is_run_once_stapled \
   a_bundle_brain_that_does_not_run_fails_the_release \
   a_profile_that_does_not_allow_the_entitlements_fails_the_release \
-  a_profile_naming_the_keychain_group_itself_signs signing_is_inside_out_and_stapled a_stray_file_in_the_release_folder_fails_the_archive_check a_nested_file_that_fails_its_check_fails_the_release a_bundle_that_fails_stapler_validate_fails_the_release a_profile_that_does_not_name_the_certificate_fails_the_release a_profile_expiring_after_180_days_signs a_profile_expiring_within_180_days_is_refused a_run_with_every_secret_signs_notarises_and_staples the_keychain_is_gone_and_the_search_list_restored \
+  a_profile_naming_the_keychain_group_itself_signs signing_is_inside_out_and_stapled the_root_copy_carries_no_restricted_entitlement a_stray_file_in_the_release_folder_fails_the_archive_check a_nested_file_that_fails_its_check_fails_the_release a_bundle_that_fails_stapler_validate_fails_the_release a_profile_that_does_not_name_the_certificate_fails_the_release a_profile_expiring_after_180_days_signs a_profile_expiring_within_180_days_is_refused a_run_with_every_secret_signs_notarises_and_staples the_keychain_is_gone_and_the_search_list_restored \
   each_missing_secret_fails_before_anything_is_signed another_teams_identity_fails_the_release \
   a_refused_notarisation_fails_the_release; do
   "$t"

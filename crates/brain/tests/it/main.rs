@@ -1,3 +1,5 @@
+#[cfg(unix)]
+mod bridge;
 mod brief;
 mod bundle;
 // Made-up bundles are signed with codesign.

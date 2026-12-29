@@ -5,6 +5,8 @@ use super::{Source, mentions, repo_sources, src};
 
 const UPDATE_RS: &str = "crates/brain/src/update.rs";
 const RUNTIME_RS: &str = "crates/brain/src/runtime.rs";
+/// The bridge asks where this binary is, to find the `Brain.app` beside it.
+const BRIDGE_RS: &str = "crates/brain/src/update/bridge.rs";
 const MCP_RS: &str = "crates/brain/src/mcp.rs";
 const SETUP_WINDOW_RS: &str = "crates/brain/src/setup_window.rs";
 
@@ -95,7 +97,7 @@ fn path_readers(sources: &[Source]) -> Vec<String> {
         // The runtime library sits beside this process, a room watch runs this process, and the
         // setup window starts itself and runs setup with its own binary, before any install too.
         let own = match s.path.as_str() {
-            RUNTIME_RS => String::new(),
+            RUNTIME_RS | BRIDGE_RS => String::new(),
             MCP_RS => without_fn(&text, "watch_command"),
             SETUP_WINDOW_RS => without_fn(&without_fn(&text, "detach"), "brain"),
             _ => text,

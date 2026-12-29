@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Builds brain.pkg, unsigned, from a release folder (brain and lib/, as in a release archive).
+# Builds brain.pkg, unsigned, from a release folder (brain, lib/ and Brain.app, as in a macOS
+# release archive).
 # The package installs into the current person's home: the folder becomes brain-current in brain's
 # data folder, and pkg/scripts/postinstall links ~/.local/bin/brain to it and puts ~/.local/bin on
 # the PATH in ~/.zprofile (scripts/postinstall.test.sh). scripts/sign-macos.sh
@@ -20,6 +21,7 @@ case $version in
   *) echo "a version looks like 1.2.3, got $version" >&2; exit 2 ;;
 esac
 test -x "$release/brain"
+test -d "$release/Brain.app" || { echo "$release holds no Brain.app; run scripts/bundle-macos.sh first" >&2; exit 2; }
 
 here=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d "${TMPDIR:-/tmp}/brain-pkg.XXXXXX")
@@ -40,7 +42,6 @@ chmod 755 "$here/pkg/scripts/postinstall"
 # older package's, unless it is told not to. Either leaves the brain-current beside it without the
 # Brain.app of its release.
 pkgbuild --analyze --root "$work/payload" "$work/components.plist" >/dev/null
-# A folder with no bundle, as CI builds, gives an empty list.
 i=0
 while plutil -extract "$i" xml1 -o /dev/null "$work/components.plist" 2>/dev/null; do
   plutil -replace "$i.BundleIsRelocatable" -bool NO "$work/components.plist"
