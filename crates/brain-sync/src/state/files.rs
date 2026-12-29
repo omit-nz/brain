@@ -44,7 +44,8 @@ pub struct Intent {
     pub version: u64,
     /// What is being written.
     pub body_hash: [u8; 32],
-    /// What the file held when the intent was recorded, none when there was no file.
+    /// What the file held when the intent was recorded that a write may go over: none when there was
+    /// no file, or when it held the person's own text, which was copied.
     pub replaces_hash: Option<[u8; 32]>,
     /// The plaintext merge base.
     pub body: Option<Vec<u8>>,
@@ -63,6 +64,29 @@ pub struct FileRow {
     pub origin: Origin,
     /// False from the intent until the file is on disk.
     pub written: bool,
+    /// The log has a newer text of it that this computer left out, so no text here is put over
+    /// that one.
+    pub behind: bool,
+}
+
+impl FileRow {
+    /// Whether its file is gone from here and the row stays only for the name the log has for it:
+    /// one behind the log is cleared of its text when a pass finds it gone.
+    pub(crate) fn kept_for_its_name(&self) -> bool {
+        self.behind && self.body.is_none()
+    }
+}
+
+/// What the log last said of a file that this computer could not do yet.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Word {
+    pub seq: u64,
+    pub at_ms: u64,
+    pub deleted: bool,
+    /// The path of its last put or move, empty for a delete.
+    pub path: String,
+    /// The body of its last put, none where the log only moved it.
+    pub body: Option<Vec<u8>>,
 }
 
 impl State {
@@ -71,14 +95,32 @@ impl State {
     ///
     /// - Unwritten: merged. The row takes the new intent and stays unwritten. Refusing it would
     ///   leave the row of a crashed pass holding the cursor for good. `replaces_hash` is taken too,
-    ///   so it must be what the caller has just read on disk: the crashed write may have landed.
+    ///   so it must be what the caller has just read on disk, or none where that is the person's own:
+    ///   the crashed write may have landed.
     /// - Written, and the intent is of a later version: the file is about to be written again.
     /// - Written, and the intent is of the same version, path and text: it has landed, and the row
     ///   stays as it is.
     /// - Written, and the intent is of an older version, or of another path or text at the same
     ///   one: refused, and none of the batch is recorded.
+    ///
+    /// A row recorded so says what the log says, and is behind it no longer.
     pub fn intend(&self, log: Id, rows: &[Intent]) -> Result<()> {
-        self.write(|tx| put_rows(tx, log, rows))
+        self.write(|tx| put_rows(tx, log, rows, false))
+    }
+
+    /// `intend` for a row that takes no newer text from the log, such as one recorded again where
+    /// its file now is: a row behind stays so.
+    pub(crate) fn rerecord(&self, log: Id, rows: &[Intent]) -> Result<()> {
+        self.write(|tx| put_rows(tx, log, rows, true))
+    }
+
+    /// Marks the row of `file`, where it has one, as behind the log.
+    pub(crate) fn fall_behind(&self, log: Id, file: Id) -> Result<()> {
+        self.conn.execute(
+            "UPDATE files SET behind = 1 WHERE log = ?1 AND file = ?2",
+            [log.hex(), file.hex()],
+        )?;
+        Ok(())
     }
 
     /// Marks a file's row unwritten before the file is moved away, so that a death in between
@@ -102,35 +144,77 @@ impl State {
     /// read the entries raises the high water before `apply` calls this. A pass of control entries
     /// alone has no file to mark: it moves the cursor with `written(log, &[], Some(seq))`.
     pub fn written(&self, log: Id, files: &[Id], cursor: Option<u64>) -> Result<()> {
-        self.written_with(log, &[], files, cursor)
+        self.write(|tx| {
+            mark_written(tx, log, files)?;
+            cursor.map_or(Ok(()), |seq| set_cursor(tx, log, seq))
+        })
     }
 
-    /// `written`, with `rows` recorded again in the same transaction, so that no death leaves one
-    /// of them rewritten and not marked.
+    /// The end of a pass, in one transaction, so that no death leaves a part of it: `rows` are
+    /// recorded again as `intend` does, the rows of `back` as `rerecord` does, `files` marked
+    /// written, `waiting` takes the place of all that waited in `log`, and the cursor moves to
+    /// `cursor`.
     pub(crate) fn written_with(
         &self,
         log: Id,
         rows: &[Intent],
+        back: &[Intent],
         files: &[Id],
-        cursor: Option<u64>,
+        waiting: &[(Id, Word)],
+        cursor: u64,
     ) -> Result<()> {
         self.write(|tx| {
-            put_rows(tx, log, rows)?;
-            let mut mark =
-                tx.prepare("UPDATE files SET written = 1 WHERE log = ?1 AND file = ?2")?;
-            for file in files {
-                let marked = mark.execute(params![log.hex(), file.hex()])?;
-                ensure!(
-                    marked == 1,
-                    "no row for file {} to mark written",
-                    file.hex()
-                );
+            put_rows(tx, log, rows, false)?;
+            put_rows(tx, log, back, true)?;
+            mark_written(tx, log, files)?;
+            tx.execute("DELETE FROM waiting WHERE log = ?1", [log.hex()])?;
+            let mut keep = tx.prepare(
+                "INSERT INTO waiting(log, file, seq, at_ms, deleted, path, body)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            )?;
+            for (file, word) in waiting {
+                keep.execute(params![
+                    log.hex(),
+                    file.hex(),
+                    int(word.seq)?,
+                    int(word.at_ms)?,
+                    word.deleted,
+                    word.path,
+                    word.body,
+                ])?;
             }
-            if let Some(seq) = cursor {
-                set_cursor(tx, log, seq)?;
-            }
-            Ok(())
+            set_cursor(tx, log, cursor)
         })
+    }
+
+    /// What `log` said that this computer could not do yet, in the order it was said.
+    pub fn waiting(&self, log: Id) -> Result<Vec<(Id, Word)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT file, seq, at_ms, deleted, path, body FROM waiting
+             WHERE log = ?1 ORDER BY seq, file",
+        )?;
+        let rows = stmt.query_map([log.hex()], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+            ))
+        })?;
+        rows.map(|row| {
+            let (file, seq, at_ms, deleted, path, body) = row?;
+            let word = Word {
+                seq: count(seq)?,
+                at_ms: count(at_ms)?,
+                deleted,
+                path,
+                body,
+            };
+            Ok((id(&file)?, word))
+        })
+        .collect()
     }
 
     pub fn file(&self, log: Id, file: Id) -> Result<Option<FileRow>> {
@@ -184,6 +268,15 @@ impl State {
         Ok(())
     }
 
+    /// Gives a file's row the text its file holds as merge base again, once it was cleared.
+    pub(crate) fn keep_merge_base(&self, log: Id, file: Id, body: &[u8]) -> Result<()> {
+        self.conn.execute(
+            "UPDATE files SET body = ?3 WHERE log = ?1 AND file = ?2",
+            params![log.hex(), file.hex(), body],
+        )?;
+        Ok(())
+    }
+
     /// Notes that brain's own hook or capture wrote `path` with this hash. A path has one mark:
     /// a later write replaces it.
     pub fn record_agent_write(&self, path: &str, hash: [u8; 32]) -> Result<()> {
@@ -218,8 +311,22 @@ impl State {
     }
 }
 
-/// Records `rows` as not yet written, by the rule `State::intend` gives.
-fn put_rows(tx: &Transaction<'_>, log: Id, rows: &[Intent]) -> Result<()> {
+fn mark_written(tx: &Transaction<'_>, log: Id, files: &[Id]) -> Result<()> {
+    let mut mark = tx.prepare("UPDATE files SET written = 1 WHERE log = ?1 AND file = ?2")?;
+    for file in files {
+        let marked = mark.execute(params![log.hex(), file.hex()])?;
+        ensure!(
+            marked == 1,
+            "no row for file {} to mark written",
+            file.hex()
+        );
+    }
+    Ok(())
+}
+
+/// Records `rows` as not yet written, by the rule `State::intend` gives. `keeps` leaves a row that
+/// is behind the log so.
+fn put_rows(tx: &Transaction<'_>, log: Id, rows: &[Intent], keeps: bool) -> Result<()> {
     let mut put = tx.prepare(
         "INSERT INTO files
          (log, file, path, version, body_hash, replaces_hash, body, origin, written)
@@ -227,7 +334,8 @@ fn put_rows(tx: &Transaction<'_>, log: Id, rows: &[Intent]) -> Result<()> {
          ON CONFLICT(log, file) DO UPDATE SET
              path = excluded.path, version = excluded.version,
              body_hash = excluded.body_hash, replaces_hash = excluded.replaces_hash,
-             body = excluded.body, origin = excluded.origin, written = 0
+             body = excluded.body, origin = excluded.origin, written = 0,
+             behind = behind AND ?9
          WHERE written = 0 OR excluded.version > version",
     )?;
     let mut landed = tx.prepare(
@@ -244,6 +352,7 @@ fn put_rows(tx: &Transaction<'_>, log: Id, rows: &[Intent]) -> Result<()> {
             row.replaces_hash,
             row.body,
             row.origin.name(),
+            keeps,
         ])?;
         ensure!(
             recorded == 1
@@ -262,7 +371,8 @@ fn put_rows(tx: &Transaction<'_>, log: Id, rows: &[Intent]) -> Result<()> {
 }
 
 const SELECT_FILE: &str =
-    "SELECT log, file, path, version, body_hash, replaces_hash, body, origin, written FROM files";
+    "SELECT log, file, path, version, body_hash, replaces_hash, body, origin, written, behind
+     FROM files";
 
 type Raw = (
     String,
@@ -273,6 +383,7 @@ type Raw = (
     Option<Vec<u8>>,
     Option<Vec<u8>>,
     String,
+    bool,
     bool,
 );
 
@@ -287,6 +398,7 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Raw> {
         r.get(6)?,
         r.get(7)?,
         r.get(8)?,
+        r.get(9)?,
     ))
 }
 
@@ -294,7 +406,8 @@ impl TryFrom<Raw> for FileRow {
     type Error = anyhow::Error;
 
     fn try_from(raw: Raw) -> Result<FileRow> {
-        let (log, file, path, version, body_hash, replaces_hash, body, origin, written) = raw;
+        let (log, file, path, version, body_hash, replaces_hash, body, origin, written, behind) =
+            raw;
         Ok(FileRow {
             log: id(&log)?,
             file: id(&file)?,
@@ -305,6 +418,7 @@ impl TryFrom<Raw> for FileRow {
             body,
             origin: Origin::parse(&origin)?,
             written,
+            behind,
         })
     }
 }

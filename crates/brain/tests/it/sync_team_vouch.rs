@@ -248,18 +248,20 @@ fn a_recovery_key_that_cannot_be_revoked_does_not_keep_a_computer_in() {
     assert_eq!(epochs_opened_by(w, LOG, &t.bea), [1, 2]);
 }
 
-/// Taking the folder is cut short by a path `sync.db` cannot hold.
-#[cfg(unix)]
+/// Taking the folder is cut short just where it is mapped.
 #[test]
 fn a_folder_is_never_taken_with_no_yes_kept() {
-    use std::os::unix::ffi::OsStrExt;
     let t = team3();
     let w = &t.world;
-    let (log, _dir) = share(&t, &["Bea"]);
+    let (log, dir) = share(&t, &["Bea"]);
     reads(w, &t.bea, log).unwrap();
     let (state, keys) = (&t.bea.state, &t.bea.keys);
-    let bad = std::path::Path::new(std::ffi::OsStr::from_bytes(b"/tmp/\xff"));
-    assert!(team::accept(state, keys, log, bad).is_err());
+    let db = rusqlite::Connection::open(t.bea.dir().join("sync.db")).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER cut BEFORE INSERT ON folders BEGIN SELECT RAISE(ABORT, 'cut'); END",
+    )
+    .unwrap();
+    assert!(team::accept(state, keys, log, dir.path()).is_err());
     assert!(state.consent(log).unwrap().is_some());
     assert_eq!(team::offered(&party(w, &t.bea)).unwrap().len(), 1);
 }

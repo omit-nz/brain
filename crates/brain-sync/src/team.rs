@@ -36,7 +36,7 @@ const KIT_NAME: &str = "recovery-kit";
 const BAD_INPUT: SyncError = SyncError::Refused(400);
 const NOT_ALLOWED: SyncError = SyncError::Refused(403);
 const NO_SUCH: SyncError = SyncError::Refused(404);
-/// A folder already mapped elsewhere, or whose wipe still runs.
+/// A folder already mapped elsewhere, or that holds or is inside another one, or whose wipe still runs.
 const TAKEN: SyncError = SyncError::Refused(409);
 /// A person with no confirmed computer, whom a share would not reach.
 const NOT_YET: SyncError = SyncError::Refused(412);
@@ -321,6 +321,10 @@ fn is_owners(team: &Team, device: brain_seal::Id) -> bool {
 pub fn share(p: &Party<'_>, path: &Path, name: &str, people: &[String]) -> Result<Id, SyncError> {
     let team = read_team(p)?;
     let me = owner_computer(&team, p.keys).ok_or(NOT_ALLOWED)?;
+    let log = Id(random_id());
+    if p.state.is_taken(log, path).map_err(store)? {
+        return Err(TAKEN);
+    }
     let mut everyone = team.people();
     // Of people of one name, only one has a computer.
     everyone.retain(|p| team.computers().iter().any(|c| c.person == p.id));
@@ -380,7 +384,6 @@ pub fn share(p: &Party<'_>, path: &Path, name: &str, people: &[String]) -> Resul
     members.truncate(MOST_CREATED);
 
     let org = p.keys.org;
-    let log = Id(random_id());
     let key = EpochKey::random();
     let identity = p.keys.seed.identity(org.0);
     let op = Op::Folder(FolderOp::Create {
@@ -539,6 +542,7 @@ pub fn accept(state: &State, keys: &Keys, log: Id, path: &Path) -> Result<(), Sy
     match state.folder(log).map_err(store)? {
         Some(held) if held == path => return Ok(()),
         Some(_) => return Err(TAKEN),
+        None if state.is_taken(log, path).map_err(store)? => return Err(TAKEN),
         None => {}
     }
     let team = log::team(state, keys)?;

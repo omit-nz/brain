@@ -1,3 +1,4 @@
+mod fs_batch;
 mod fs_frozen;
 mod ipc;
 #[cfg(target_os = "linux")]

@@ -118,6 +118,7 @@ pub(super) fn push(
     relay: &Relay<'_>,
     keys: &Keys,
     changes: &[Local],
+    may_go: &dyn Fn(Id) -> bool,
 ) -> Result<Pushed, SyncError> {
     on_log(state, relay, keys, &mut |writer, replay| {
         nothing_unread(state, relay)?;
@@ -136,7 +137,7 @@ pub(super) fn push(
         let epoch = replay.epoch().ok_or(SyncError::Conflict)?;
         let key = replay.key(epoch).ok_or(SyncError::Conflict)?;
         let ready = writer.upload(key, epoch, changes, &mut pushed.left_out)?;
-        writer.commit(key, epoch, &ready, &mut pushed)?;
+        writer.commit(key, epoch, ready, may_go, &mut pushed)?;
         Ok(pushed)
     })
 }
@@ -277,7 +278,33 @@ fn nothing() -> Pushed {
     Pushed {
         seqs: Vec::new(),
         left_out: Vec::new(),
+        held_back: Vec::new(),
     }
+}
+
+/// Takes out of the `MOST_CHANGES` of `ready` that start at `from` each put that may no longer go,
+/// and names its file in `held_back`. A move cannot be taken out alone, as a later change may take
+/// the name it leaves: it is `Conflict`, so the caller reads the folder afresh. A delete says no
+/// text, so it is not asked.
+fn ask(
+    ready: &mut Vec<Ready<'_>>,
+    from: usize,
+    may_go: &dyn Fn(Id) -> bool,
+    held_back: &mut Vec<Id>,
+) -> Result<(), SyncError> {
+    let mut at = from;
+    while at < ready.len() && at < from + MOST_CHANGES {
+        let Ready { local, change, .. } = &ready[at];
+        if matches!(change.act, Act::Delete { .. }) || may_go(local.file) {
+            at += 1;
+        } else if local.moved {
+            return Err(SyncError::Conflict);
+        } else {
+            held_back.push(local.file);
+            ready.remove(at);
+        }
+    }
+    Ok(())
 }
 
 /// The act a local change is, and the body it seals. A delete or a move of a file never synced
@@ -577,22 +604,25 @@ impl Writer<'_> {
 
     /// Commits `ready` in entries of up to `MOST_CHANGES`, as many entries to a commit as it
     /// holds. What the relay finds too large is halved, and one change too large on its own is
-    /// left out.
+    /// left out. `may_go` is asked of the changes of each entry right before it is made.
     fn commit(
         &mut self,
         key: &EpochKey,
         epoch: u32,
-        ready: &[Ready<'_>],
+        mut ready: Vec<Ready<'_>>,
+        may_go: &dyn Fn(Id) -> bool,
         pushed: &mut Pushed,
     ) -> Result<(), SyncError> {
-        if ready.is_empty() {
-            return Ok(());
-        }
         let start = self.head;
         let mut entries: Vec<Entry> = Vec::new();
         let mut size = 0;
         let mut taken = 0;
-        for chunk in ready.chunks(MOST_CHANGES) {
+        loop {
+            ask(&mut ready, taken, may_go, &mut pushed.held_back)?;
+            let chunk = &ready[taken..ready.len().min(taken + MOST_CHANGES)];
+            if chunk.is_empty() {
+                break;
+            }
             let entry = self.changes_entry(key, epoch, chunk);
             let bytes = entry.to_bytes().len();
             // Room for the commit's own count and flag.
@@ -613,6 +643,9 @@ impl Writer<'_> {
         }
         // Each entry was chained onto the one before; the head moves for good once it is taken.
         self.head = start;
+        if ready.is_empty() {
+            return Ok(());
+        }
         let seqs: Vec<u64> = entries.iter().map(|e| e.seq).collect();
         let sent = if entries.is_empty() {
             Err(SyncError::Refused(413))
@@ -633,14 +666,14 @@ impl Writer<'_> {
                 return Ok(());
             }
             Err(SyncError::Refused(413)) => {
-                let (left, right) = ready.split_at(ready.len() / 2);
-                self.commit(key, epoch, left, pushed)?;
-                return self.commit(key, epoch, right, pushed);
+                let right = ready.split_off(ready.len() / 2);
+                self.commit(key, epoch, ready, may_go, pushed)?;
+                return self.commit(key, epoch, right, may_go, pushed);
             }
             Err(error) => return Err(error),
         }
         if taken < ready.len() {
-            self.commit(key, epoch, &ready[taken..], pushed)?;
+            self.commit(key, epoch, ready.split_off(taken), may_go, pushed)?;
         }
         Ok(())
     }
@@ -704,7 +737,8 @@ impl Writer<'_> {
             }
         }
         let files: Vec<Id> = rows.iter().map(|row| row.file).collect();
-        self.state.intend(log, &rows).map_err(store)?;
+        // What was sent takes nothing from the log: a note moved while behind it still is.
+        self.state.rerecord(log, &rows).map_err(store)?;
         self.state.written(log, &files, None).map_err(store)
     }
 }

@@ -359,6 +359,29 @@ fn a_share_naming_no_one_known_or_made_by_a_member_sends_nothing() {
     assert_eq!(posts(&w.relay), before);
 }
 
+/// One folder is one log: a second share of it, or taking another log into it, is refused.
+#[test]
+fn a_folder_already_shared_is_neither_shared_nor_taken_again() {
+    let t = team3();
+    let w = &t.world;
+    let (first, dir) = share(&t, &["Bea"]);
+    let before = posts(&w.relay);
+    let inside = dir.path().join("sub");
+    let again = team::share(&party(w, &w.first), &inside, "more", &["Bea".into()]);
+    assert_eq!(again, Err(SyncError::Refused(409)));
+    assert_eq!(posts(&w.relay), before, "nothing was made on the relay");
+
+    let (second, _dir) = share(&t, &["Bea"]);
+    let (state, keys) = (&t.bea.state, &t.bea.keys);
+    reads(w, &t.bea, first).unwrap();
+    reads(w, &t.bea, second).unwrap();
+    let here = tempfile::tempdir().unwrap();
+    team::accept(state, keys, first, here.path()).unwrap();
+    let taken = team::accept(state, keys, second, here.path());
+    assert_eq!(taken, Err(SyncError::Refused(409)));
+    assert_eq!(state.consent(second).unwrap(), None);
+}
+
 #[test]
 fn a_granted_folder_is_offered_until_it_is_accepted_and_to_no_one_else() {
     let t = team3();
@@ -915,6 +938,7 @@ fn a_removal_a_relay_cut_in_half_is_given_its_new_key_by_the_next_pass() {
         log,
         &owner.keys,
         &late,
+        &|_| true,
     );
     assert_eq!(sent.unwrap().seqs.len(), 1);
     let before = posts(&w.relay);
@@ -1047,6 +1071,7 @@ fn both_are_out(t: &Team3, log: Id, cut_after: usize) {
         log,
         &owner.keys,
         &late,
+        &|_| true,
     )
     .unwrap();
     for computer in [&t.bea, &t.bea2] {
@@ -1147,7 +1172,17 @@ fn a_missing_key_written_by_a_save_goes_to_no_one_the_team_let_go() {
     let w = &t.world;
     let by = &w.first;
     let files = [put(1, "a.md", "one")];
-    let save = || push(&by.state, &w.relay, &by.access, log, &by.keys, &files);
+    let save = || {
+        push(
+            &by.state,
+            &w.relay,
+            &by.access,
+            log,
+            &by.keys,
+            &files,
+            &|_| true,
+        )
+    };
     assert_eq!(save(), Err(SyncError::Conflict));
     assert_eq!(epochs_opened_by(w, log, by), [1, 2]);
     team::owner_pass(&party(w, by)).unwrap();

@@ -210,6 +210,10 @@ impl Computer {
         }
     }
 
+    pub(crate) fn dir(&self) -> &std::path::Path {
+        self._dir.path()
+    }
+
     pub(crate) fn device(&self) -> Device {
         Device {
             id: self.id,
@@ -260,6 +264,7 @@ impl Computer {
             FOLDER,
             &self.keys,
             changes,
+            &|_| true,
         )
     }
 }

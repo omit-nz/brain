@@ -1,0 +1,425 @@
+//! What the judge says by the time of a commit: `brain_sync::pass` for a computer that shares a
+//! folder, with a relay that keeps what it is sent and checks none of it.
+
+use std::collections::HashMap;
+use std::fs;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+use brain_seal::{ActorKind, MOST_CHANGES};
+use brain_sync::folder::{Judged, OwnedJudge};
+use brain_sync::log::MOST;
+use brain_sync::pass::{SyncPass, Unsent, Work};
+use brain_sync::team::{self, Party};
+use brain_sync::{Access, Keys, Local, Offline, State, Transport, push};
+use brain_wire::{
+    AccessState, Blobs, Code, Commit, Entry, Got, Id, Method, Page, Request, Response, Stored,
+    Ticket, Want, Wire,
+};
+use ed25519_dalek::SigningKey;
+use sha2::{Digest, Sha256};
+
+type Hook = Box<dyn FnOnce() + Send>;
+
+#[derive(Default)]
+struct Relay {
+    logs: Mutex<HashMap<String, Vec<Entry>>>,
+    access: Mutex<HashMap<String, AccessState>>,
+    blobs: Mutex<HashMap<[u8; 32], Vec<u8>>>,
+    /// Run at the next upload of blobs: after a pass has judged and before it commits.
+    at_upload: Mutex<Option<Hook>>,
+    /// An upload of blobs with a longer body is answered 413; 0 for none.
+    most_bytes: AtomicUsize,
+}
+
+impl Relay {
+    fn entries(&self) -> usize {
+        self.logs.lock().unwrap().values().map(Vec::len).sum()
+    }
+}
+
+struct To(Arc<Relay>);
+
+impl Transport for To {
+    fn send(&self, req: Request) -> Result<Response, Offline> {
+        let (_, at) = req.path.split_once("/l/").unwrap();
+        let (log, what) = at.split_once('/').unwrap();
+        let body = match (req.method, what) {
+            (Method::Post, "b") => {
+                if let Some(run) = self.0.at_upload.lock().unwrap().take() {
+                    run();
+                }
+                let most = self.0.most_bytes.load(Ordering::SeqCst);
+                if most != 0 && req.body.len() > most {
+                    let body = Code::TooLarge.to_bytes();
+                    return Ok(Response { status: 413, body });
+                }
+                let blobs = Blobs::from_bytes(&req.body).unwrap().blobs;
+                let hashes = blobs.iter().map(|blob| Sha256::digest(blob).into());
+                let hashes: Vec<[u8; 32]> = hashes.collect();
+                let held = hashes.iter().copied().zip(blobs);
+                self.0.blobs.lock().unwrap().extend(held);
+                Stored { hashes }.to_bytes()
+            }
+            (Method::Post, "b/get") => {
+                let held = self.0.blobs.lock().unwrap();
+                let wanted = Want::from_bytes(&req.body).unwrap().hashes;
+                let blobs = wanted.iter().map(|hash| held[hash].clone()).collect();
+                let omitted = Vec::new();
+                Got { blobs, omitted }.to_bytes()
+            }
+            (Method::Post, "entries") => {
+                let commit = Commit::from_bytes(&req.body).unwrap();
+                let mut logs = self.0.logs.lock().unwrap();
+                logs.entry(log.into()).or_default().extend(commit.entries);
+                if let Some(write) = commit.access {
+                    let state = AccessState {
+                        version: write.replaces + 1,
+                        epoch: write.epoch,
+                        keys: write.keys,
+                    };
+                    self.0.access.lock().unwrap().insert(log.into(), state);
+                }
+                Vec::new()
+            }
+            (Method::Get, "access") => self.0.access.lock().unwrap()[log].to_bytes(),
+            _ => {
+                let after = what.strip_prefix("entries?after=").unwrap();
+                let after: usize = after.parse().unwrap();
+                let logs = self.0.logs.lock().unwrap();
+                let held = logs.get(log).map_or(&[][..], Vec::as_slice);
+                let entries = held.iter().skip(after).cloned().collect();
+                let more = false;
+                Page { entries, more }.to_bytes()
+            }
+        };
+        Ok(Response { status: 200, body })
+    }
+}
+
+/// A computer's vault with the shared folder `team` in it.
+struct Home {
+    pass: SyncPass<To>,
+    folder: PathBuf,
+    _dir: tempfile::TempDir,
+}
+
+impl Home {
+    fn new(relay: &Arc<Relay>, keys: &Keys, ticket: &str) -> Home {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("vault/team")).unwrap();
+        let vault = dir.path().join("vault").canonicalize().unwrap();
+        let folder = vault.join("team");
+        let keys = Keys::decode(&keys.encode().unwrap()).unwrap();
+        let access = Access {
+            key: keys.seed.access(keys.org.0),
+            ticket: ticket.into(),
+        };
+        let pass = SyncPass {
+            transport: To(Arc::clone(relay)),
+            keys,
+            access,
+            db: dir.path().join("sync.db"),
+            vault,
+            save: "0-inbox".into(),
+            judge: Box::new(|_, _| Judged::Clear),
+            most: MOST,
+            say: |said| eprintln!("{said}"),
+        };
+        Home {
+            pass,
+            folder,
+            _dir: dir,
+        }
+    }
+
+    fn state(&self) -> State {
+        State::open(&self.pass.db).unwrap()
+    }
+
+    fn run(&self) -> Result<(), Unsent> {
+        let work = Work {
+            full: true,
+            ..Work::default()
+        };
+        self.pass.run(&work, &AtomicBool::new(false))
+    }
+
+    fn write(&self, name: &str, body: &str) {
+        fs::write(self.folder.join(name), body).unwrap();
+    }
+
+    fn read(&self, name: &str) -> String {
+        fs::read_to_string(self.folder.join(name)).unwrap()
+    }
+
+    fn files(&self) -> Vec<String> {
+        let entries = fs::read_dir(&self.folder).unwrap();
+        let mut found: Vec<String> = entries
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        found.sort();
+        found
+    }
+}
+
+/// A computer that shares `team` with its team, and a second with its keys and nothing else,
+/// which gets what any other computer of the folder would.
+fn world() -> (Arc<Relay>, Home, Home) {
+    let relay = Arc::new(Relay::default());
+    let ticket = Ticket {
+        org: Id([9; 16]),
+        not_after_ms: u64::MAX,
+    };
+    let ticket = ticket.sign(&SigningKey::from_bytes(&[1; 32]));
+    let founding = team::found("https://relay.invalid", &ticket, "Desk", "Ana").unwrap();
+    let keys = founding.keys();
+    let first = Home::new(&relay, &keys, &ticket);
+    let state = first.state();
+    founding.commit(&first.pass.transport, &state).unwrap();
+    let party = Party {
+        transport: &first.pass.transport,
+        state: &state,
+        access: &first.pass.access,
+        keys: &first.pass.keys,
+    };
+    let log = team::share(&party, &first.folder, "plans", &[]).unwrap();
+    let second = Home::new(&relay, &keys, &ticket);
+    second.state().set_folder(log, &second.folder).unwrap();
+    (relay, first, second)
+}
+
+/// Clear of everything until blobs are uploaded, and from then on `Held` of the note `name`.
+fn held_after_upload(relay: &Relay, name: &'static str) -> OwnedJudge {
+    let uploaded = Arc::new(AtomicBool::new(false));
+    let seen = Arc::clone(&uploaded);
+    *relay.at_upload.lock().unwrap() = Some(Box::new(move || seen.store(true, Ordering::SeqCst)));
+    Box::new(
+        move |path, _| match uploaded.load(Ordering::SeqCst) && path.ends_with(name) {
+            true => Judged::Held,
+            false => Judged::Clear,
+        },
+    )
+}
+
+fn hash(body: &str) -> [u8; 32] {
+    Sha256::digest(body).into()
+}
+
+#[test]
+fn a_note_held_by_the_time_of_the_commit_stays_and_the_others_go() {
+    let (relay, mut first, second) = world();
+    first.write("open.md", "open\n");
+    first.write("private.md", "private\n");
+    first.pass.judge = held_after_upload(&relay, "private.md");
+
+    let ran = first.run();
+    second.run().unwrap();
+    assert_eq!(second.files(), ["open.md"]);
+    assert_eq!(ran, Err(Unsent));
+
+    first.run().unwrap();
+    second.run().unwrap();
+    assert_eq!(second.files(), ["open.md"]);
+}
+
+/// The new note has the name the moved one left, but for its case.
+#[test]
+fn a_move_held_by_the_time_of_the_commit_leaves_no_two_files_of_one_name() {
+    let (relay, mut first, second) = world();
+    first.write("a.md", "one\n");
+    first.run().unwrap();
+    second.run().unwrap();
+    fs::rename(first.folder.join("a.md"), first.folder.join("b.md")).unwrap();
+    first.write("A.md", "new\n");
+    first.pass.judge = held_after_upload(&relay, "b.md");
+
+    first.run().unwrap();
+    second.run().unwrap();
+
+    // The sender's own name for it: with the move left out alone the log would have held both.
+    assert_eq!(first.files(), ["A (2).md", "b.md"]);
+    assert_eq!(second.files(), ["A (2).md", "a.md"]);
+    assert_eq!(second.read("A (2).md"), "new\n");
+    assert_eq!(second.read("a.md"), "one\n");
+}
+
+#[test]
+fn a_note_edited_during_the_upload_holds_back_no_other() {
+    let (relay, mut first, second) = world();
+    first.write("a.md", "one\n");
+    first.write("b.md", "other\n");
+    // As brain's judge: it has read what the disk holds now, and no other text.
+    let vault = first.pass.vault.clone();
+    first.pass.judge = Box::new(move |path, text| {
+        let read = fs::read_to_string(vault.join(path)).is_ok_and(|held| hash(&held) == text);
+        match read {
+            true => Judged::Clear,
+            false => Judged::NotYet,
+        }
+    });
+    let note = first.folder.join("a.md");
+    *relay.at_upload.lock().unwrap() = Some(Box::new(move || fs::write(note, "two\n").unwrap()));
+
+    let ran = first.run();
+    second.run().unwrap();
+    assert_eq!(second.files(), ["b.md"]);
+    assert_eq!(ran, Err(Unsent));
+
+    first.run().unwrap();
+    second.run().unwrap();
+    assert_eq!(second.read("a.md"), "two\n");
+}
+
+/// Neither one held back nor one the relay would not take has been sent.
+#[test]
+fn a_note_of_an_agent_that_did_not_go_keeps_its_mark() {
+    let (relay, mut first, _) = world();
+    let big = "much ".repeat(20_000);
+    let notes = [
+        ("a.md", "one\n"),
+        ("b.md", "two\n"),
+        ("big.md", big.as_str()),
+    ];
+    let state = first.state();
+    for (name, body) in notes {
+        first.write(name, body);
+        let path = format!("team/{name}");
+        state.record_agent_write(&path, hash(body)).unwrap();
+    }
+    first.pass.judge = held_after_upload(&relay, "a.md");
+    relay.most_bytes.store(20_000, Ordering::SeqCst);
+
+    let ran = first.run();
+
+    let marked = notes.map(|(name, body)| {
+        let path = format!("team/{name}");
+        state.is_agent_write(&path, hash(body)).unwrap()
+    });
+    assert_eq!(marked, [true, false, true]);
+    assert_eq!(ran, Err(Unsent));
+}
+
+#[test]
+fn a_delete_goes_with_no_leave_of_the_judge() {
+    let (relay, mut first, second) = world();
+    first.write("a.md", "one\n");
+    first.write("b.md", "two\n");
+    first.run().unwrap();
+    second.run().unwrap();
+    fs::remove_file(first.folder.join("a.md")).unwrap();
+    first.write("c.md", "three\n");
+    first.pass.judge = held_after_upload(&relay, "c.md");
+
+    let ran = first.run();
+    second.run().unwrap();
+
+    assert_eq!(second.files(), ["b.md"]);
+    assert_eq!(ran, Err(Unsent));
+}
+
+#[test]
+fn an_edit_and_a_move_the_judge_still_clears_go() {
+    let (relay, first, second) = world();
+    first.write("a.md", "one\n");
+    first.write("b.md", "two\n");
+    first.run().unwrap();
+    second.run().unwrap();
+    first.write("a.md", "edited\n");
+    fs::rename(first.folder.join("b.md"), first.folder.join("c.md")).unwrap();
+    let before = relay.entries();
+
+    first.run().unwrap();
+    assert_eq!(relay.entries(), before + 1);
+    second.run().unwrap();
+
+    assert_eq!(second.files(), ["a.md", "c.md"]);
+    assert_eq!(second.read("a.md"), "edited\n");
+}
+
+/// The paths are long, so that the entries of one push do not fit in one commit.
+#[test]
+fn a_long_push_asks_again_before_each_commit() {
+    let (relay, first, _) = world();
+    let state = first.state();
+    let (log, _) = state.folders().unwrap().remove(0);
+    let long = "a".repeat(2000);
+    let changes: Vec<Local> = (0..1200u128)
+        .map(|n| Local {
+            file: Id(n.to_be_bytes()),
+            base: None,
+            path: format!("{n}{long}.md"),
+            body: Some(b"x".to_vec()),
+            moved: false,
+            actor: ActorKind::Unrecorded,
+        })
+        .collect();
+    let before = relay.entries();
+    let asked = AtomicUsize::new(0);
+    // Yes until a commit has landed.
+    let may_go = |_| {
+        asked.fetch_add(1, Ordering::SeqCst);
+        relay.entries() == before
+    };
+
+    let pushed = push(
+        &state,
+        &first.pass.transport,
+        &first.pass.access,
+        log,
+        &first.pass.keys,
+        &changes,
+        &may_go,
+    )
+    .unwrap();
+
+    assert!(!pushed.seqs.is_empty());
+    assert!(!pushed.held_back.is_empty());
+    assert_eq!(relay.entries() - before, pushed.seqs.len());
+    let sent = state.files(log).unwrap().len();
+    assert_eq!(sent + pushed.held_back.len(), changes.len());
+    // Each is asked for the commit it goes into, and those of the one entry that did not fit the
+    // first commit are asked once more.
+    assert!(asked.load(Ordering::SeqCst) <= changes.len() + MOST_CHANGES);
+}
+
+static SAID: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+#[test]
+fn the_only_note_held_back_makes_no_entry_and_says_nothing() {
+    let (relay, mut first, _) = world();
+    first.write("a.md", "one\n");
+    first.pass.judge = held_after_upload(&relay, "a.md");
+    first.pass.say = |said| SAID.lock().unwrap().push(said.into());
+    let before = relay.entries();
+
+    let ran = first.run();
+
+    assert_eq!(relay.entries(), before);
+    assert_eq!(*SAID.lock().unwrap(), Vec::<String>::new());
+    assert_eq!(ran, Err(Unsent));
+}
+
+#[test]
+fn a_stop_ends_the_judging() {
+    let (_, mut first, _) = world();
+    first.write("a.md", "one\n");
+    first.write("b.md", "two\n");
+    let stop = Arc::new(AtomicBool::new(false));
+    let asked = Arc::new(AtomicUsize::new(0));
+    let (ends, counts) = (Arc::clone(&stop), Arc::clone(&asked));
+    first.pass.judge = Box::new(move |_, _| {
+        counts.fetch_add(1, Ordering::SeqCst);
+        ends.store(true, Ordering::SeqCst);
+        Judged::Clear
+    });
+    let work = Work {
+        full: true,
+        ..Work::default()
+    };
+
+    assert_eq!(first.pass.run(&work, &stop), Err(Unsent));
+
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+}

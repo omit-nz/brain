@@ -1,13 +1,15 @@
 //! The log, folder and merge interfaces as the plan freezes them: names and signatures. The
 //! behaviour comes with Tasks 7, 8, 9 and 15, and nothing here calls it.
 
+use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
 use brain_note::Vault;
 use brain_seal::Change;
 use brain_sync::folder::{
-    Conflict, Excluded, FolderError, apply, excluded, local_changes, safe_path,
+    Arrived, Changed, Conflict, Excluded, FolderError, Here, Judge, LeftOut, Why, apply, excluded,
+    local_changes, safe_path,
 };
 use brain_sync::keys::{Access, Keys, Secrets, SystemSecrets};
 use brain_sync::merge::merge;
@@ -19,17 +21,24 @@ use brain_wire::{Id, Refused};
 
 type Pulling = Result<Pulled, SyncError>;
 type Pushing = Result<Pushed, SyncError>;
-type Applying = Result<Vec<Conflict>, FolderError>;
+type PushFn =
+    fn(&State, &dyn Transport, &Access, Id, &Keys, &[Local], &dyn Fn(Id) -> bool) -> Pushing;
+type Applying = Result<Arrived, FolderError>;
+type Reading = Result<Changed, FolderError>;
 
 #[test]
 fn a_log_is_pulled_and_pushed_through_a_transport() {
     let _: fn(&State, &dyn Transport, &Access, Id, &Keys) -> Pulling = pull;
-    let _: fn(&State, &dyn Transport, &Access, Id, &Keys, &[Local]) -> Pushing = push;
-    // A push says which entries it made and which files the relay would not take. Every field is
-    // named, so a third does not compile here until it is placed.
+    let _: PushFn = push;
+    // A push says which entries it made, which files the relay would not take and which might no
+    // longer go. Every field is named, so a fourth does not compile here until it is placed.
     let _ = |pushed: Pushed| {
-        let Pushed { seqs, left_out } = pushed;
-        let _: (Vec<u64>, Vec<Id>) = (seqs, left_out);
+        let Pushed {
+            seqs,
+            left_out,
+            held_back,
+        } = pushed;
+        let _: (Vec<u64>, Vec<Id>, Vec<Id>) = (seqs, left_out, held_back);
     };
 }
 
@@ -94,10 +103,52 @@ fn a_ninth_way_for_a_sync_to_fail_does_not_compile_until_it_is_placed() {
 
 #[test]
 fn a_folder_is_read_and_written_by_its_keepers() {
-    let _: fn(&State, &Vault, &Path) -> Result<Vec<Local>, FolderError> = local_changes;
-    let _: fn(&State, &Vault, &Path, Id, &Pulled) -> Applying = apply;
+    let _ = |here: Here| -> (PathBuf, String) {
+        let Here { save, computer } = here;
+        (save, computer)
+    };
+    fn is_value<T: Clone + std::fmt::Debug + Eq>() {}
+    is_value::<Here>();
+    let _: fn(&State, &Vault, &Path, Id, &Here, Judge<'_>) -> Reading = local_changes;
+    let _: fn(&State, &Vault, &Path, Id, &Pulled, &Here) -> Applying = apply;
     let _: fn(&str) -> Result<PathBuf, Refused> = safe_path;
     let _: fn(&Vault, &Path, &Path, &[u8]) -> Option<Excluded> = excluded;
+}
+
+#[test]
+fn a_pass_says_what_it_left_out_and_why() {
+    fn is_value<T: Clone + std::fmt::Debug + Eq>() {}
+    is_value::<LeftOut>();
+    is_value::<Changed>();
+    is_value::<Arrived>();
+    fn is_copy<T: Copy + std::fmt::Debug + Eq>() {}
+    is_copy::<Why>();
+    let _ = |changed: Changed| {
+        let Changed {
+            changes,
+            left_out,
+            asked,
+        } = changed;
+        let _: (Vec<Local>, Vec<LeftOut>) = (changes, left_out);
+        let _: HashMap<Id, (PathBuf, [u8; 32])> = asked;
+    };
+    let _ = |arrived: Arrived| {
+        let Arrived {
+            conflicts,
+            left_out,
+        } = arrived;
+        let _: (Vec<Conflict>, Vec<LeftOut>) = (conflicts, left_out);
+    };
+    let _ = |left_out: LeftOut| {
+        let LeftOut { path, why } = left_out;
+        let _: (PathBuf, Why) = (path, why);
+    };
+    let _ = |why: Why| match why {
+        Why::Excluded(excluded) => {
+            let _: Excluded = excluded;
+        }
+        Why::Held | Why::NotRead | Why::Unreadable | Why::CannotWrite => (),
+    };
 }
 
 #[test]

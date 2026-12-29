@@ -10,6 +10,7 @@ use super::read::Chain;
 use super::relay::{PARALLEL, Relay};
 use super::replay::{Replay, Roster, Step};
 use super::{Applied, Pulled, SkipReason, Skipped, SyncError, store};
+use crate::folder::safe_path;
 use crate::keys::Keys;
 use crate::state::State;
 
@@ -432,7 +433,14 @@ fn open_run(
                     if let Some(change) = applied[at].as_mut() {
                         change.body = Some(body);
                     }
-                    drop_puts(&mut applied, puts.remove(&file));
+                    // One with a path no folder can hold is not applied, so the one before is.
+                    let taken = match &written.change.act {
+                        Act::Put { path, .. } => safe_path(path).is_ok(),
+                        _ => true,
+                    };
+                    if taken {
+                        drop_puts(&mut applied, puts.remove(&file));
+                    }
                 }
                 None => {
                     applied[at] = None;

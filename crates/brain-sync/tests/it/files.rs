@@ -51,6 +51,7 @@ fn an_intent_is_unwritten_until_it_is_marked() {
             body: Some(b"text".to_vec()),
             origin: Origin::Received,
             written: false,
+            behind: false,
         }
     );
     let b = state.file(LOG, FILE_2).unwrap().unwrap();
