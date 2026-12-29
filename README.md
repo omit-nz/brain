@@ -21,7 +21,7 @@ Your notes, in a folder on your own computer.
 1. One fact, one note: a price, a client, a decision.
 2. brain keeps the folder searchable.
 3. Claude is told to search it before it answers or writes about your work.
-4. When a chat settles something worth keeping, Claude offers to save it. Nothing is saved without your yes.
+4. When a chat settles something worth keeping, Claude offers to save it as a note.
 
 When no note answers a question, brain says so.
 
