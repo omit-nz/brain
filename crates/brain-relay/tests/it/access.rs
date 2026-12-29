@@ -1,7 +1,9 @@
 //! Who is answered: a signed request by a listed key, once.
 
 use brain_relay::{Route, What, handle};
-use brain_wire::{AccessState, Code, Listed, Method, Right, SIGNATURE_HEADER, Wire};
+use brain_wire::{
+    AccessState, Code, JoinDone, JoinReveal, Listed, Method, Right, SIGNATURE_HEADER, Wire,
+};
 
 use crate::support::{FOLDER, Log, NOW, ORG, body, listed, public, status};
 
@@ -54,7 +56,6 @@ fn every_route_refuses_the_unsigned_and_the_unlisted() {
         (What::GetRemoved, Method::Get, "/removed"),
         (What::Socket, Method::Get, "/socket"),
         (What::GetJoinList, Method::Get, "/join"),
-        (What::PostJoin, Method::Post, "/join"),
         (What::PostRecovery, Method::Post, "/recovery"),
         (What::GetRecovery, Method::Get, "/recovery"),
         (What::GetJoin(1), Method::Get, "/join/1"),
@@ -65,7 +66,13 @@ fn every_route_refuses_the_unsigned_and_the_unlisted() {
         (What::PostRefuse(1), Method::Post, "/join/1/refuse"),
         (What::HoldJoin(1), Method::Post, "/join/1/hold"),
     ] {
-        let mut req = log.request(9, method, tail, Vec::new());
+        // A joiner's steps are read before its request is looked for.
+        let sent = match what {
+            What::PostReveal(_) => JoinReveal { sealed: vec![1] }.to_bytes(),
+            What::PostDone(_) => JoinDone { proof: vec![1] }.to_bytes(),
+            _ => Vec::new(),
+        };
+        let mut req = log.request(9, method, tail, sent);
         let then = log.serve(what, &req).unwrap();
         assert_eq!(status(&then), 403, "{tail}");
         assert_eq!(Code::from_bytes(&body(then)).unwrap(), Code::Unlisted);
@@ -76,21 +83,12 @@ fn every_route_refuses_the_unsigned_and_the_unlisted() {
 }
 
 #[test]
-fn joining_and_recovery_are_refused_to_an_admin_until_they_are_written() {
+fn recovery_is_refused_to_an_admin_until_it_is_written() {
     let log = Log::new(ORG);
     log.seed(&[listed(1, Right::Admin)]);
     for (what, method, tail) in [
-        (What::PostJoin, Method::Post, "/join"),
-        (What::GetJoinList, Method::Get, "/join"),
         (What::PostRecovery, Method::Post, "/recovery"),
         (What::GetRecovery, Method::Get, "/recovery"),
-        (What::GetJoin(1), Method::Get, "/join/1"),
-        (What::PostChallenge(1), Method::Post, "/join/1/challenge"),
-        (What::PostReveal(1), Method::Post, "/join/1/reveal"),
-        (What::PostWelcome(1), Method::Post, "/join/1/welcome"),
-        (What::PostDone(1), Method::Post, "/join/1/done"),
-        (What::PostRefuse(1), Method::Post, "/join/1/refuse"),
-        (What::HoldJoin(1), Method::Post, "/join/1/hold"),
     ] {
         let then = log.call(1, what, method, tail, Vec::new());
         assert_eq!(status(&then), 403, "{tail}");

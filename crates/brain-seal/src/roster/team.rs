@@ -417,7 +417,7 @@ impl Team {
 
     /// Refuses a computer for `person`, called `name` if new, whose name is that of someone else
     /// with a computer, capitals aside: people are named, not numbered, when a folder is shared.
-    fn name_is_free(&self, person: Id, name: &str) -> Result<(), Refused> {
+    pub fn name_is_free(&self, person: Id, name: &str) -> Result<(), Refused> {
         let held = self.people.iter().find(|p| p.id == person);
         let name = held.map_or(name, |p| p.name.as_str()).to_lowercase();
         let taken = self.people.iter().any(|p| {
@@ -459,7 +459,7 @@ impl Team {
     }
 
     /// The owners: people with the role and a confirmed computer to use it from.
-    fn owners(&self) -> usize {
+    pub fn owners(&self) -> usize {
         self.people
             .iter()
             .filter(|p| p.role == Role::Owner)

@@ -49,6 +49,8 @@ mod setup_window;
 mod share;
 mod slips;
 #[cfg(feature = "team-sync")]
+mod sync_join;
+#[cfg(feature = "team-sync")]
 mod sync_log;
 #[cfg(feature = "team-sync")]
 mod sync_pass;

@@ -13,12 +13,9 @@ use brain_wire::{Head, Id, Request, Response};
 use sha2::{Digest, Sha256};
 
 use crate::folder::{Arrived, Changed, Here, Judged, OwnedJudge, Why, apply, local_changes};
-use crate::log::{self, Local, Most, Pushed, SyncError, pull, pull_within, push};
+use crate::log::{self, Local, Most, Pushed, SyncError, TRIES, pull, pull_within, push};
 use crate::team::{Party, owner_pass};
 use crate::{Access, FolderError, Keys, Offline, State, Transport};
-
-/// How many times a folder is pulled and pushed again after the log moved on under it.
-const TRIES: u32 = 5;
 
 /// What one pass is asked to do.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

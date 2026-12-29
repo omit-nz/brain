@@ -1,14 +1,20 @@
 //! What a person reads and types: the recovery kit's text, the two codes of a join, and the names
 //! a computer and a person carry. No secret here prints. `DESIGN.md` writes down every byte.
 
+use std::fmt;
+
 use data_encoding::BASE32_NOPAD;
 use sha2::{Digest, Sha256};
-use zeroize::{Zeroize, Zeroizing};
+use subtle::ConstantTimeEq;
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
-use crate::codec::{Reader, Writer};
-use crate::keys::framed;
-use crate::{Device, DeviceSeed, Error, Id, Result, WrapPublic};
+use crate::codec::{Canonical, Reader, Writer};
+use crate::keys::{framed, random};
+use crate::{Device, DeviceSeed, Error, Id, JoinSeed, Result, WrapPublic};
 
+const COMMIT: &[u8] = b"brain join commit v1";
+const APPROVE: &[u8] = b"brain join approve v1";
+const FINISH: &[u8] = b"brain join finish v1";
 const KIT: &[u8] = b"brain kit v1";
 
 /// The version of the kit's layout, the only one there is.
@@ -17,9 +23,13 @@ const KIT_VERSION: u8 = 1;
 /// The bytes of the kit's check.
 const CHECK: usize = 4;
 
-/// The hash of a kit's body, which holds the seed.
-fn digest(body: &[u8]) -> [u8; 32] {
-    Sha256::digest(&*Zeroizing::new(framed(KIT, body))).into()
+/// Room for any `Device` the team holds, a reply key, a name and two numbers, so the buffer a
+/// number is written to never moves and leaves a copy behind.
+pub(crate) const SECRET_ROOM: usize = 8192;
+
+/// SHA-256 over the framed body, which may hold a number that is still secret.
+fn digest(domain: &[u8], body: &[u8]) -> [u8; 32] {
+    Sha256::digest(&*Zeroizing::new(framed(domain, body))).into()
 }
 
 /// A dash as a keyboard types it, or as an editor rewrites it.
@@ -28,7 +38,7 @@ fn dash(c: char) -> bool {
 }
 
 /// What was typed, with whitespace and dashes gone and lower case read as upper case. 0, 1 and 8
-/// are in no kit, so each reads as the letter it is mistaken for: O, I and B. L is in the
+/// are in no code or kit, so each reads as the letter it is mistaken for: O, I and B. L is in the
 /// alphabet, so it reads as itself.
 fn ungrouped(typed: &str) -> Zeroizing<String> {
     let mut out = Zeroizing::new(String::with_capacity(typed.len()));
@@ -88,7 +98,7 @@ impl RecoveryCode {
             .bytes(self.relay.as_bytes())
             .bytes(self.ticket.as_bytes());
         let mut bytes = Zeroizing::new(w.into_bytes());
-        let check = digest(&bytes);
+        let check = digest(KIT, &bytes);
         bytes.extend_from_slice(&check[..CHECK]);
         let plain = Zeroizing::new(BASE32_NOPAD.encode(&bytes));
         Zeroizing::new(grouped(&plain))
@@ -103,7 +113,7 @@ impl RecoveryCode {
         );
         let at = bytes.len().checked_sub(CHECK).ok_or(Error::Malformed)?;
         let (body, check) = bytes.split_at(at);
-        if digest(body)[..CHECK] != *check {
+        if digest(KIT, body)[..CHECK] != *check {
             return Err(Error::Malformed);
         }
         let mut r = Reader::new(body);
@@ -127,19 +137,35 @@ impl RecoveryCode {
 }
 
 /// A code one side shows and the other types.
+#[derive(Zeroize, ZeroizeOnDrop)]
 pub struct JoinCode {
-    _text: String,
+    text: String,
 }
 
 impl JoinCode {
+    fn of(domain: &[u8], body: &[u8]) -> JoinCode {
+        let hash = Zeroizing::new(digest(domain, body));
+        let plain = Zeroizing::new(BASE32_NOPAD.encode(&hash[..5]));
+        JoinCode {
+            text: grouped(&plain),
+        }
+    }
+
     pub fn text(&self) -> &str {
-        todo!("Task 6")
+        &self.text
+    }
+
+    /// The one spelling a `done` signs: the eight characters with no dash.
+    pub(crate) fn normalised(&self) -> Zeroizing<String> {
+        ungrouped(&self.text)
     }
 
     /// Whether what a person typed is this code, ignoring case, spaces and dashes.
     pub fn matches(&self, typed: &str) -> bool {
-        let _ = typed;
-        todo!("Task 6")
+        ungrouped(typed)
+            .as_bytes()
+            .ct_eq(self.normalised().as_bytes())
+            .into()
     }
 }
 
@@ -150,36 +176,94 @@ pub struct JoinCodes {
     pub finish: JoinCode,
 }
 
-/// A number each side of a join picks. Its width and how it is made are Task 10's, so nothing
-/// outside this crate can make or read one yet.
-pub struct Number {
-    _layout: (),
+/// A number each side of a join picks: 32 bytes. It is secret until the two codes are typed.
+#[derive(Clone, Zeroize, ZeroizeOnDrop)]
+pub struct Number([u8; 32]);
+
+/// Compared in constant time.
+impl PartialEq for Number {
+    fn eq(&self, other: &Number) -> bool {
+        self.0.ct_eq(&other.0).into()
+    }
+}
+
+impl Eq for Number {}
+
+impl fmt::Debug for Number {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Number(..)")
+    }
+}
+
+impl Number {
+    pub fn random() -> Number {
+        Number(random())
+    }
+
+    /// The approver's number for request `request`, which it makes again after a restart from the
+    /// one seed it keeps.
+    pub fn for_request(approver: &JoinSeed, org: Id, log: Id, request: u64) -> Number {
+        Number(*approver.number(org, log, request))
+    }
+
+    pub fn from_bytes(bytes: &[u8]) -> Result<Number> {
+        Ok(Number(bytes.try_into().map_err(|_| Error::Malformed)?))
+    }
+
+    pub fn to_bytes(&self) -> Zeroizing<[u8; 32]> {
+        Zeroizing::new(self.0)
+    }
+}
+
+impl Canonical for Number {
+    fn write(&self, w: &mut Writer) {
+        w.raw(&self.0);
+    }
+
+    fn read(r: &mut Reader) -> Result<Self> {
+        Ok(Number(r.array()?))
+    }
 }
 
 /// What a joining computer commits to before it learns the approver's number: the `Device` it
-/// will reveal, the reply key its reveal is sealed to, the name the person went by before, if any,
-/// and its own number.
+/// will reveal, the reply key its challenge is sealed to, the name the person went by before, if
+/// any, and its own number.
 pub fn commit(
     device: &Device,
     reply: &WrapPublic,
     old_name: Option<&str>,
     number: &Number,
 ) -> [u8; 32] {
-    let _ = (device, reply, old_name, number);
-    todo!("Task 6")
+    let mut w = Writer::with_capacity(SECRET_ROOM);
+    device.write(&mut w);
+    reply.write(&mut w);
+    w.option(old_name.as_ref(), |w, name| {
+        w.bytes(name.as_bytes());
+    });
+    number.write(&mut w);
+    digest(COMMIT, &Zeroizing::new(w.into_bytes()))
 }
 
-/// The two codes, each covering the organisation, the new computer's keys, the reply key and
-/// both numbers.
-pub fn join_codes(
+/// The two codes, each covering the organisation, the new computer's keys, the reply key its
+/// challenge is sealed to and both numbers.
+pub(crate) fn join_codes(
     org: Id,
     joiner: &Device,
     reply: &WrapPublic,
     number_new: &Number,
     number_approver: &Number,
 ) -> JoinCodes {
-    let _ = (org, joiner, reply, number_new, number_approver);
-    todo!("Task 6")
+    let mut w = Writer::with_capacity(SECRET_ROOM);
+    w.raw(&org);
+    joiner.write(&mut w);
+    reply.write(&mut w);
+    number_new.write(&mut w);
+    number_approver.write(&mut w);
+    let body = Zeroizing::new(w.into_bytes());
+    JoinCodes {
+        approve: JoinCode::of(APPROVE, &body),
+        finish: JoinCode::of(FINISH, &body),
+    }
 }
 
 /// A computer's name as the team holds it: lower case letters, digits and dashes, at most 30,
