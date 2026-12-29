@@ -3,8 +3,8 @@
 
 use brain_seal::{
     Anchor, BackCtx, Canonical, Clear, DeviceSeed, EpochKey, Folder, FolderOp, Held,
-    IdentityPublic, Logged, Op, Payload, Person, Position, Refused, Role, Sealed, SignedChanges,
-    SignedOp, Team, TeamOp, log_keys, open_back_link, open_payload,
+    IdentityPublic, Logged, Op, Payload, Position, Refused, Sealed, SignedChanges, SignedOp, Team,
+    TeamOp, log_keys, open_back_link, open_payload,
 };
 use brain_wire::{Entry, Head, Id};
 
@@ -393,18 +393,16 @@ impl<'a> Replay<'a> {
         }
     }
 
-    /// Whether this computer is a confirmed one of an owner's, which alone reads the access list and catches the
-    /// log's epoch up to it.
+    /// Whether this computer is an Admin of the log, as the relay is told, which alone reads the
+    /// access list and catches the log's epoch up to it.
     pub fn is_admin(&self, keys: &Keys) -> bool {
         match &self.roster {
             None => false,
-            Some(Roster::Team(team)) => keys.device_in_team(team).is_some_and(|mine| {
-                let person = team.computers().into_iter().find(|c| c.device.id == mine);
-                person.is_some_and(|c| {
-                    let owner = |p: &Person| p.id == c.person && p.role == Role::Owner;
-                    c.confirmed && team.people().iter().any(owner)
-                })
-            }),
+            Some(Roster::Team(team)) => {
+                let mine = keys.seed.access(keys.org.0).verifying_key().to_bytes();
+                let list = team.access_list();
+                list.iter().any(|l| l.key == mine && l.right == Held::Admin)
+            }
             Some(Roster::Folder(folder)) => keys.device_in_folder(folder).is_some_and(|mine| {
                 folder
                     .members()

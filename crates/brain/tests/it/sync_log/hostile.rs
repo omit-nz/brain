@@ -1,5 +1,7 @@
 //! What a relay that breaks its rules, or a computer the team let go, cannot make of a log here.
 
+use brain_sync::team::{Party, owner_pass};
+
 use super::*;
 
 /// An entry after `last` that `by` signs with its access key and seals under a key of its own.
@@ -110,6 +112,89 @@ fn a_save_after_a_death_before_its_record_waits_for_a_pull() {
 
     assert_eq!(again.unwrap_err(), SyncError::Conflict);
     assert_eq!(w.entries(FOLDER).len(), 2);
+    w.first.sync(&w.relay).unwrap();
+    w.first.push(&w.relay, &[put(3, "b.md", "two")]).unwrap();
+}
+
+/// A control entry written after the death says nothing of the file that was never recorded.
+#[test]
+fn a_control_commit_after_a_death_does_not_pass_over_the_unrecorded_file() {
+    let w = World::new();
+    w.first.sync(&w.relay).unwrap();
+    let db = w.first._dir.path().join(brain_index::files::SYNC);
+    let db = Connection::open(db).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER die BEFORE INSERT ON files BEGIN SELECT RAISE(ABORT, 'died'); END",
+    )
+    .unwrap();
+    let pushed = w.first.push(&w.relay, &[put(1, "a.md", "one")]);
+    assert!(matches!(pushed, Err(SyncError::Store(_))), "{pushed:?}");
+    db.execute_batch("DROP TRIGGER die").unwrap();
+    // The owner pass catches the folder up, which writes a control entry.
+    raise_alone(&w, FOLDER, 2);
+    owner_pass(&Party {
+        transport: &w.relay,
+        state: &w.first.state,
+        access: &w.first.access,
+        keys: &w.first.keys,
+    })
+    .unwrap();
+    assert!(w.entries(FOLDER).len() > 2);
+
+    let again = w.first.push(&w.relay, &[put(2, "a.md", "one")]);
+
+    assert_eq!(again.unwrap_err(), SyncError::Conflict);
+}
+
+/// A relay that refuses the team log alone.
+struct NoTeamLog<'a>(&'a Relay);
+
+impl Transport for NoTeamLog<'_> {
+    fn send(&self, req: Request) -> Result<Response, Offline> {
+        match route(&req).expect("a path of the relay's").log == ORG {
+            true => Ok(reply(403, Vec::new())),
+            false => self.0.send(req),
+        }
+    }
+}
+
+/// The folder's own requests were answered, so nothing of it is stopped.
+#[test]
+fn a_refused_team_log_does_not_count_against_the_folder_that_reads_it() {
+    let w = World::new();
+    let by = &w.first;
+    by.sync(&w.relay).unwrap();
+    by.state.set_folder(FOLDER, by._dir.path()).unwrap();
+    let relay = NoTeamLog(&w.relay);
+    let changes = [put(1, "a.md", "one")];
+
+    for _ in 0..6 {
+        let pushed = push(&by.state, &relay, &by.access, FOLDER, &by.keys, &changes);
+        assert_eq!(pushed.unwrap_err(), SyncError::Conflict);
+    }
+
+    assert_eq!(by.state.stopped(FOLDER).unwrap(), None);
+    by.push(&w.relay, &changes).unwrap();
+}
+
+/// Another writer of sync.db can take a sequence between the check and the insert.
+#[test]
+fn a_control_entry_taken_while_it_is_kept_is_forked_and_raises_nothing() {
+    let w = World::new();
+    let by = &w.second;
+    let db = by._dir.path().join(brain_index::files::SYNC);
+    let db = Connection::open(db).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER other BEFORE INSERT ON control BEGIN
+             INSERT OR IGNORE INTO control(log, seq, entry) VALUES (NEW.log, NEW.seq, x'00');
+         END",
+    )
+    .unwrap();
+
+    let pulled = by.pull_log(&w.relay, ORG);
+
+    assert_eq!(pulled.unwrap_err(), SyncError::Forked);
+    assert_eq!(by.state.high_water(ORG).unwrap(), None);
 }
 
 /// A catch up leaves no file to record, and is this computer's own all the same.

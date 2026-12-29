@@ -253,7 +253,8 @@ pub(crate) fn listed(
 
 /// The changes are made on the head, so nothing another computer wrote may be unapplied before
 /// it: `Conflict` sends the caller to pull and apply first. This computer's own entries past the
-/// cursor pass only where it recorded them: one it died before recording is unread like any other.
+/// cursor pass only where they are held control entries, which leave no file, or it recorded them:
+/// one it died before recording is unread like any other.
 fn nothing_unread(state: &State, relay: &Relay<'_>) -> Result<(), SyncError> {
     let cursor = state.cursor(relay.log).map_err(store)?;
     let high = state.high_water(relay.log).map_err(store)?;
@@ -264,9 +265,11 @@ fn nothing_unread(state: &State, relay: &Relay<'_>) -> Result<(), SyncError> {
     let own = relay.access.key.verifying_key().to_bytes();
     let sent = state.sent(relay.log).map_err(store)?;
     let reached = unread.last().is_some_and(|entry| entry.seq >= high.seq);
+    let control = state.control(relay.log).map_err(store)?;
+    let unrecorded = |entry: &Entry| entry.seq > sent && !control.contains(entry);
     // What follows the high water nobody of the log signed, or `on_log` had stopped at it.
-    let mut held = unread.iter().take_while(|entry| entry.seq <= high.seq);
-    if !reached || held.any(|entry| entry.author != own || entry.seq > sent) {
+    let mut seen = unread.iter().take_while(|entry| entry.seq <= high.seq);
+    if !reached || seen.any(|entry| entry.author != own || unrecorded(entry)) {
         return Err(SyncError::Conflict);
     }
     Ok(())
@@ -383,12 +386,6 @@ impl Writer<'_> {
                 .raise_high_water(self.relay.log, head)
                 .map_err(store)?;
             self.head = head;
-            // A control entry leaves no file to record.
-            if control {
-                self.state
-                    .set_sent(self.relay.log, head.seq)
-                    .map_err(store)?;
-            }
         }
         Ok(())
     }
@@ -420,8 +417,9 @@ impl Writer<'_> {
             transport, access, ..
         } = *self.relay;
         match super::pull_control(self.state, transport, access, org, self.keys) {
-            // The caller's own reading of the team log says what a removal means.
-            Err(SyncError::Removed) => return Err(SyncError::Conflict),
+            // The caller's own reading of the team log says what these mean. Passed on from
+            // here, a refusal would be counted against the folder.
+            Err(SyncError::Removed | SyncError::Refused(_)) => return Err(SyncError::Conflict),
             read => read?,
         };
         self.team = super::pull::team(self.state, self.keys)?;

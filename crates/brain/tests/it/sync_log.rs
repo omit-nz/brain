@@ -58,7 +58,8 @@ pub(crate) struct Relay {
     /// Every blob hash asked for.
     pub(crate) wanted: Mutex<Vec<[u8; 32]>>,
     /// Holds each blob request until this many are in flight at once, then a moment more for one
-    /// too many.
+    /// too many. Nothing marks that no more are coming, so the moment is a fixed wait. It can miss
+    /// a build that sends too many on a loaded machine, and can never fail a right one.
     gather: AtomicUsize,
     /// How many blob requests are in flight, and the most there have been.
     in_flight: (Mutex<(usize, usize)>, Condvar),
