@@ -8,9 +8,9 @@ through this file. Either way brain gets a home folder, store and client config 
 `confined` in crates/brain/tests/it/main.rs gives the tests. Nothing starts unless each of them is
 inside the system's temporary folder.
 
-A debug build also opens no window and no app of whoever runs it. A released brain can: only a debug
-build reads BRAIN_OPEN, BRAIN_TEST_DIALOG and BRAIN_OSASCRIPT. Any build reads BRAIN_LAUNCHCTL,
-BRAIN_AGY and BRAIN_APPLICATIONS.
+A debug build also opens no window, app or browser of whoever runs it. A released brain can: only a
+debug build reads BRAIN_OPEN, BRAIN_BROWSER, BRAIN_TEST_DIALOG and BRAIN_OSASCRIPT. Any build reads
+BRAIN_LAUNCHCTL, BRAIN_AGY and BRAIN_APPLICATIONS.
 
 The check is here, and not only in brain, because a live check may start a released brain. A debug
 build looks again for itself (crates/brain-platform/src/throwaway.rs), by the folder named in MARK.
@@ -87,6 +87,7 @@ def settings(brain_home, user):
         "BRAIN_HOME": str(brain_home),
         "BRAIN_LAUNCHCTL": str(user / "no-launchctl"),
         "BRAIN_OPEN": str(user / "no-open"),
+        "BRAIN_BROWSER": str(user / "no-browser"),
         "BRAIN_AGY": str(user / "no-agy"),
         "BRAIN_APPLICATIONS": str(user / "no-apps"),
         "BRAIN_OSASCRIPT": str(user / "no-osascript"),
