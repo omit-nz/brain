@@ -104,6 +104,23 @@ fn a_test_hook_outside_the_temporary_folder_is_refused() {
     refused(&out, "set HOME");
 }
 
+/// `--home` names the store as `BRAIN_HOME` does, so the guard looks at it too.
+#[test]
+fn a_test_brain_given_a_home_outside_the_temporary_folder_is_refused() {
+    let r = Run::new();
+    for command in [&["mcp"][..], &["hook", "prompt"]] {
+        let out = crate::confined(&crate::built(), &r.user())
+            .env(MARK, r.temp.path())
+            .args(command)
+            .arg("--home")
+            .arg(r.outside.path())
+            .output()
+            .unwrap();
+        refused(&out, "set BRAIN_HOME");
+        assert_eq!(fs::read_dir(r.outside.path()).unwrap().count(), 0);
+    }
+}
+
 /// A test that starts brain by hand, past `confined`, is found by what nextest sets.
 #[test]
 fn a_brain_a_test_starts_without_the_harness_is_refused() {
@@ -178,7 +195,9 @@ fn the_harness_refuses_a_temporary_folder_that_is_or_holds_a_home() {
     let scratch = tempfile::tempdir().unwrap();
     let asked = |temp: &Path, home: &Path| {
         let mut c = std::process::Command::new(std::env::current_exe().unwrap());
-        c.args(["throwaway::temp_child", "--exact", "--ignored"]);
+        c.args(["throwaway::temp_child", "--exact", "--ignored"])
+            // With it the child's panic is not in the output read here.
+            .env_remove("RUST_TEST_NOCAPTURE");
         for name in ["TMPDIR", "TMP", "TEMP"] {
             c.env(name, temp);
         }

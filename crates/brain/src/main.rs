@@ -75,6 +75,9 @@ fn main() -> ExitCode {
     // First of all, while this is the only thread and no database is open: a hook opens the trace
     // store before any of brain's own, and not through `db`.
     brain_index::db::install_system_calls();
+    // Before the guard, which looks at the folder it names, and the hook, which reads that folder as
+    // soon as it is taken. It only reads the arguments and sets a variable.
+    runtime::home_from_args();
     // Before a hook too: its exit of 0 would hide the refusal.
     if cfg!(debug_assertions)
         && let Err(e) = brain_platform::throwaway::check()
@@ -82,8 +85,6 @@ fn main() -> ExitCode {
         eprintln!("brain: {e:#}");
         return ExitCode::from(1);
     }
-    // Before the hook, which reads the folder as soon as it is taken.
-    runtime::home_from_args();
     // A hook, the call recorder's questions about people and a guard's about names are taken
     // before anything that could exit another way or load a model.
     let mut args = std::env::args_os().skip(1);
