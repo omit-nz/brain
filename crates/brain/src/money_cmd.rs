@@ -5,9 +5,12 @@
 use std::path::Path;
 
 use anyhow::{Context, bail};
+use brain_index::scrub::ScrubError;
+use brain_index::store::{MONEY_RESTORED, Store};
 use brain_money::{Amount, FEWEST, Folded, Mapping, Money, Pending, Switch};
 use brain_platform::dialog::{self, Answer, Ask};
 use brain_platform::dirs::Dirs;
+use brain_platform::process::shell_word;
 use serde_json::json;
 
 use crate::mcp::REPLY_BYTES;
@@ -35,9 +38,10 @@ pub fn on(dirs: &Dirs) -> anyhow::Result<String> {
         })
     };
     if money.switch()? == Switch::On {
-        return on(&money);
+        let told = answered(dirs);
+        return with_notice(not_synced(&money).and_then(|()| on(&money)), told);
     }
-    money.must_not_sync()?;
+    not_synced(&money)?;
     anyhow::ensure!(
         dialog::can_ask(),
         "money turns on only with your yes in a window, and this computer cannot open one"
@@ -52,7 +56,42 @@ pub fn on(dirs: &Dirs) -> anyhow::Result<String> {
         return Ok(UNCHANGED.into());
     }
     money.set_switch(true)?;
-    on(&money)
+    with_notice(on(&money), answered(dirs))
+}
+
+/// Takes back the notice that money waits for a new yes, for a door that has not said it: the
+/// person has answered.
+fn answered(dirs: &Dirs) -> anyhow::Result<()> {
+    Store::open(&dirs.data)?.withdraw(MONEY_RESTORED)
+}
+
+/// `said`, and after it, as a failure, that `answered` could not take the notice back.
+fn with_notice(said: anyhow::Result<String>, told: anyhow::Result<()>) -> anyhow::Result<String> {
+    let Err(why) = told else { return said };
+    let said = said.unwrap_or_else(|e| format!("{e:#}"));
+    bail!(
+        "{said}\nAny notice that money waits for a new yes could not be taken back; run this again \
+         to finish: {why:#}"
+    )
+}
+
+/// Refuses in a synced folder, and where records are held says how to take them out of it.
+fn not_synced(money: &Money) -> anyhow::Result<()> {
+    let Err(e) = money.must_not_sync() else {
+        return Ok(());
+    };
+    if !money.holds_records()? {
+        return Err(e);
+    }
+    let state = match money.switch()? {
+        Switch::On => "still on",
+        _ => "off",
+    };
+    bail!(
+        "Money is {state}, and any records you imported are in a synced folder now. First run \
+         brain money remove --all, which takes them out of brain's files there, though the sync \
+         service may keep older versions of its own. Then move brain: {e}"
+    )
 }
 
 /// `brain money assistant on`: a window of its own, asked only while money is on; only a yes
@@ -64,10 +103,10 @@ pub fn assistant_on(dirs: &Dirs) -> anyhow::Result<String> {
             "money is off: your assistant can read its totals only once money is on (brain money on)"
         );
     }
+    not_synced(&money)?;
     if money.assistant()? {
         return Ok("money: your assistant can read totals".into());
     }
-    money.must_not_sync()?;
     anyhow::ensure!(
         dialog::can_ask(),
         "your assistant reads money totals only with your yes in a window, and this computer cannot open one"
@@ -87,13 +126,57 @@ pub fn assistant_on(dirs: &Dirs) -> anyhow::Result<String> {
 
 /// `brain money assistant off`: here and in every daily copy.
 pub fn assistant_off(dirs: &Dirs) -> anyhow::Result<String> {
-    Money::open(&dirs.data)?.set_assistant(false)?;
-    Ok("money: your assistant can no longer read totals".into())
+    let money = open_to_change(dirs)?;
+    match money.set_assistant(false) {
+        Ok(()) => Ok("money: your assistant can no longer read totals".into()),
+        // As in `off`: a copy missed is told by the failure's kind, and is off here.
+        Err(e) if e.is::<ScrubError>() => Err(e),
+        Err(e) => match money.assistant() {
+            Ok(true) => bail!(
+                "Your assistant can still read money totals, because that could not be turned \
+                 off; run this again: {e}"
+            ),
+            Ok(false) => bail!(
+                "Your assistant cannot read money totals, but this off could not be written, so \
+                 brain's copies were not looked at; run this again to finish: {e}"
+            ),
+            Err(_) => Err(e),
+        },
+    }
 }
 
 pub fn off(dirs: &Dirs) -> anyhow::Result<String> {
-    Money::open(&dirs.data)?.set_switch(false)?;
-    Ok("money: off; nothing more is imported, your assistant reads no totals, and what was imported stays until you remove it".into())
+    let money = open_to_change(dirs)?;
+    let off = match money.set_switch(false) {
+        // The failure's kind, never its words, says how far the off got. A copy missed: it was
+        // written here, whatever a yes in another window has made the switch since, so the notice
+        // goes before that is said. Else nothing was written and the notice stays, and the switch
+        // says what money is.
+        Err(e) if e.is::<ScrubError>() => Err(e),
+        Err(e) => match money.switch() {
+            Ok(Switch::On) => bail!(
+                "Money is still on, because it could not be turned off; run this again: {e}"
+            ),
+            Ok(_) => bail!(
+                "Money is off, but this off could not be written, so brain's copies were not \
+                 looked at and any notice that money waits for a new yes stays; run this again to \
+                 finish: {e}"
+            ),
+            Err(_) => return Err(e),
+        },
+        Ok(()) => Ok("money: off; nothing more is imported, your assistant reads no totals, and what was imported stays until you remove it".into()),
+    };
+    with_notice(off, answered(dirs))
+}
+
+/// The store, for a change that waits for another brain process. A test that holds it sets a
+/// short wait; release builds never do.
+fn open_to_change(dirs: &Dirs) -> anyhow::Result<Money> {
+    let money = Money::open(&dirs.data)?;
+    if let Some(wait) = crate::daemon::test_ms("BRAIN_TEST_BUSY_MS") {
+        money.set_busy(wait)?;
+    }
+    Ok(money)
 }
 
 /// The columns an import names, by their header text, when a layout is not yet known.
@@ -182,7 +265,7 @@ pub fn import(
     if money.switch()? != Switch::On {
         return Err(brain_money::Off.into());
     }
-    money.must_not_sync()?;
+    not_synced(&money)?;
     let mapping = columns.mapping()?;
     let bytes = std::fs::read(file).with_context(|| format!("reading {}", file.display()))?;
     let done = money.import(&bytes, mapping, account, now_ms)?;
@@ -208,9 +291,9 @@ pub fn import(
             "\nEvery date in this file would also read with the month first, which the file \
              cannot tell: check one against your bank. brain reads the day before the month, \
              or the year first, only, so a file with the month first cannot be imported yet. \
-             If this one is, brain money remove --account \"{}\" takes it out, and with it \
+             If this one is, brain money remove --account={} takes it out, and with it \
              everything held for that account, so import its other files again after.",
-            done.account
+            shell_word(&done.account)
         ));
     }
     Ok(said)
@@ -218,11 +301,7 @@ pub fn import(
 
 /// `brain money remove`: typed by the person, so it is their say; every copy is scrubbed too.
 pub fn remove(dirs: &Dirs, account: Option<&str>, all: bool) -> anyhow::Result<String> {
-    let money = Money::open(&dirs.data)?;
-    // A test holding a reader sets a short wait; release builds never do.
-    if let Some(wait) = crate::daemon::test_ms("BRAIN_TEST_BUSY_MS") {
-        money.set_busy(wait)?;
-    }
+    let money = open_to_change(dirs)?;
     let removed = match (account, all) {
         (Some(account), false) => money.remove(Some(account))?,
         (None, true) => money.remove(None)?,
@@ -261,7 +340,7 @@ pub fn tool(dirs: &Dirs, from: Option<&str>, to: Option<&str>) -> anyhow::Result
     if !money.assistant()? {
         return Ok("money's totals are not for an assistant: the person has not said yes to that in a window".into());
     }
-    let reply = |months: &[Folded], left_out: &[String], older: usize| {
+    let reply = |months: &[Folded], left_out: &[String], too_long: &[&str], older: usize| {
         let mut said = json!({
             "months": months,
             "left_out": left_out,
@@ -270,16 +349,26 @@ pub fn tool(dirs: &Dirs, from: Option<&str>, to: Option<&str>) -> anyhow::Result
             "lines": "never given to an assistant; brain shows no transaction lines yet; they are in the person's own bank export",
         });
         if older > 0 {
+            let (months, them) = if older == 1 {
+                ("month", "it")
+            } else {
+                ("months", "them")
+            };
             said["older"] = format!(
-                "{older} older months did not fit in this reply: ask for them with from and to"
+                "{older} older {months} did not fit in this reply: ask for {them} with from and to"
             )
             .into();
+        }
+        if !too_long.is_empty() {
+            let named = too_long.join(", ");
+            said["too_long"] = format!("too long for one reply, so not given: {named}; ask for other months with from and to").into();
         }
         serde_json::to_string(&said)
     };
     // The newest months that fit, each whole in every currency it holds.
-    let mut room = REPLY_BYTES - reply(&[], &[], usize::MAX)?.len();
-    let (mut months, mut left_out, mut older) = (Vec::new(), Vec::new(), 0);
+    let empty = REPLY_BYTES - reply(&[], &[], &[""], usize::MAX)?.len();
+    let mut room = empty;
+    let (mut months, mut left_out, mut too_long, mut older) = (vec![], vec![], vec![], 0);
     let totals = money.months(from, to)?;
     for month in totals.chunk_by(|a, b| a.period == b.period).rev() {
         let (mut shown, mut small) = (Vec::new(), Vec::new());
@@ -291,13 +380,21 @@ pub fn tool(dirs: &Dirs, from: Option<&str>, to: Option<&str>) -> anyhow::Result
         }
         // Each list's brackets stand for the comma before it.
         let size = serde_json::to_string(&(&shown, &small))?.len();
+        // One that no reply has room for is named instead, and takes the room of its name.
+        let name = month[0].period.as_str();
+        let too_big = size > empty;
+        let size = if too_big { name.len() + 2 } else { size };
         if older > 0 || size > room {
             older += 1;
             continue;
         }
         room -= size;
+        if too_big {
+            too_long.push(name);
+            continue;
+        }
         months.splice(0..0, shown);
         left_out.splice(0..0, small);
     }
-    Ok(reply(&months, &left_out, older)?)
+    Ok(reply(&months, &left_out, &too_long, older)?)
 }

@@ -192,8 +192,6 @@ pub(crate) fn run_pull(
     clock: &dyn brain_platform::clock::Clock,
     week: Option<jiff::civil::Date>,
 ) -> anyhow::Result<()> {
-    use crate::daemon::{self, writer_index};
-
     let now = clock.now();
     let http = client::Http::new()?;
     let pace = client::RealPace(std::time::Instant::now());
@@ -210,20 +208,31 @@ pub(crate) fn run_pull(
         &jiff::tz::TimeZone::system(),
         week,
         &mut io::stdout(),
-        &mut |vault, locked, out| {
-            if locked {
-                let r = writer_index(dirs, vault, now).and_then(|mut ix| ix.reindex(vault, now))?;
-                daemon::forget(dirs, &r, now);
-            } else {
-                writeln!(out, "brain's daemon will index it")?;
-            }
-            Ok(())
-        },
+        &mut |vault, locked, out| index_pulled(dirs, now, vault, locked, out),
     )
 }
 
+/// Has the index read a note a pull wrote, or says who will.
+fn index_pulled(
+    dirs: &Dirs,
+    now: jiff::Timestamp,
+    vault: &brain_note::Vault,
+    locked: bool,
+    out: &mut dyn Write,
+) -> anyhow::Result<()> {
+    use crate::daemon::{self, writer_index};
+
+    if locked {
+        let r = writer_index(dirs, vault, now).and_then(|mut ix| ix.reindex(vault, now))?;
+        daemon::forget(dirs, &r, now);
+    } else {
+        writeln!(out, "{}", daemon::who_indexes(dirs))?;
+    }
+    Ok(())
+}
+
 /// What `index` is given once a note is new or updated: the vault, whether brain holds the writer lock
-/// (else the daemon does and will index it), and where to say so.
+/// (else another brain command or the daemon does), and where to say so.
 pub(crate) type Index<'a> =
     dyn FnMut(&brain_note::Vault, bool, &mut dyn Write) -> anyhow::Result<()> + 'a;
 

@@ -248,22 +248,58 @@ pub(crate) fn at_gate<T: Send>(
     open: impl FnOnce() -> T + Send,
     meanwhile: impl FnOnce(),
 ) -> T {
-    let gates = tempfile::tempdir().unwrap();
-    let gate = gates.path().join("open");
-    std::fs::write(&gate, b"").unwrap();
+    let mut meanwhile = Some(meanwhile);
+    at_gates(&[var], open, |_| meanwhile.take().unwrap()())
+}
+
+/// Lets a run through every gate it has not passed, so a step that fails at one fails the test
+/// rather than leaves the run waiting.
+struct LetThrough<'a>(&'a [std::path::PathBuf]);
+
+impl Drop for LetThrough<'_> {
+    fn drop(&mut self) {
+        for gate in self.0 {
+            // In this order: a run only ever renames a gate to its `.waiting`.
+            let _ = std::fs::remove_file(gate);
+            let _ = std::fs::remove_file(gate.with_extension("waiting"));
+        }
+    }
+}
+
+/// `at_gate`, for a run that stops at each gate `vars` names, in that order: `meanwhile` is told
+/// which it waits at. A run that ends before it reaches one fails the test rather than hangs it.
+pub(crate) fn at_gates<T: Send>(
+    vars: &[&'static str],
+    open: impl FnOnce() -> T + Send,
+    mut meanwhile: impl FnMut(usize),
+) -> T {
+    let dir = tempfile::tempdir().unwrap();
+    let gates: Vec<_> = (0..vars.len())
+        .map(|stop| dir.path().join(format!("gate{stop}")))
+        .collect();
+    for gate in &gates {
+        std::fs::write(gate, b"").unwrap();
+    }
     std::thread::scope(|scope| {
+        let _through = LetThrough(&gates);
         // Gated on the opening thread alone: other tests share this process under `cargo test`.
         let opening = scope.spawn(|| {
-            let _gated = brain_platform::fs::gate_this_thread(var, &gate);
+            let _gated: Vec<_> = vars
+                .iter()
+                .zip(&gates)
+                .map(|(var, gate)| brain_platform::fs::gate_this_thread(var, gate))
+                .collect();
             open()
         });
-        let waiting = gate.with_extension("waiting");
-        while !waiting.exists() {
-            assert!(!opening.is_finished(), "the open never reached its gate");
-            std::thread::sleep(std::time::Duration::from_millis(10));
+        for (stop, gate) in gates.iter().enumerate() {
+            let waiting = gate.with_extension("waiting");
+            while !waiting.exists() {
+                assert!(!opening.is_finished(), "the open never reached gate {stop}");
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            meanwhile(stop);
+            std::fs::remove_file(&waiting).unwrap();
         }
-        meanwhile();
-        std::fs::remove_file(&waiting).unwrap();
         opening.join().unwrap()
     })
 }
