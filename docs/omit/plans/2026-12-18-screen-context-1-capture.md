@@ -389,6 +389,7 @@ Added 24 Dec (scrub follow up): a title with text glued in front of an address (
 | `today_and_tomorrow_turn_at_four` | `forget --today` at 03:59 and 04:01; `pause --until tomorrow` |
 | `screen_on_refuses_until_ready` | `READY` false: `on` says it is not released and writes nothing; `screen` absent from help |
 | `screen_metadata_never_leaves` | a canary title, address and app name through capture; every MCP tool, every hook, and every command enumerated from the CLI's own definition, `state` included; a byte scan of the whole test `HOME` (data, temp, `Library/Logs/brain`) |
+| `on_is_refused_outside_the_app_bundle` | macOS: a `brain` not run from `Brain.app` refuses `on` and writes nothing, so no store is made under a key the bundle may not find later (a signed test build, 29 Dec: a root `brain` cannot read the bundle's protected keychain key). Check against the code first |
 
 - [ ] Step 1 to 3 as T1a.
 
