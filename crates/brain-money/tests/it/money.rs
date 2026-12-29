@@ -174,6 +174,64 @@ fn off_until_the_yes() {
     assert_eq!(done.added, 5);
 }
 
+/// One purchase of `description` on one day, imported into `account`: how many records it added.
+fn bought(money: &Money, account: &str, description: &str) -> usize {
+    let file = format!("Date,Description,Amount\n02/11/2026,{description},-10.00\n");
+    let done = money.import(file.as_bytes(), Some(everyday()), account, NOW);
+    done.unwrap().added
+}
+
+/// A size is no card number: two payees that differ only there are two, so a purchase of the
+/// second, in a later file of the same day, is added.
+#[test]
+fn a_size_in_a_description_tells_two_payees_apart() {
+    let (_data, money) = made();
+    for (first, second) in [
+        ("6x330", "4x500"),
+        ("2x40", "2X60"),
+        ("90x45x18", "90x45x36"),
+    ] {
+        let of = |size: &str| bought(&money, first, &format!("TIMBER {size} YARD"));
+        assert_eq!((of(first), of(second), of(second)), (1, 1, 0), "{second}");
+    }
+}
+
+/// A masked card number is left out wherever a bank prints it, in each form, so the same purchase
+/// printed another way is held already.
+#[test]
+fn a_masked_card_is_left_out_wherever_it_stands() {
+    let (_data, money) = made();
+    for card in [
+        "9999-****-****-0000",
+        "****0000",
+        "999999******0000",
+        "xxxx-xxxx-xxxx-0000",
+        "XXXXXXXXXXXX0000",
+        "9999 **** **** 0000",
+    ] {
+        // Printed in groups, its digits stand apart and stay, as they would beside any word.
+        let plain = if card.contains(' ') { "9999 0000" } else { "" };
+        assert_eq!(bought(&money, card, &format!("COFFEE {plain} CART")), 1);
+        assert_eq!(
+            bought(&money, card, &format!("COFFEE {card} CART")),
+            0,
+            "{card}"
+        );
+        if plain.is_empty() {
+            assert_eq!(
+                bought(&money, card, &format!("{card} COFFEE CART")),
+                0,
+                "{card}"
+            );
+            assert_eq!(
+                bought(&money, card, &format!("COFFEE CART {card}")),
+                0,
+                "{card}"
+            );
+        }
+    }
+}
+
 #[test]
 fn duplicate_import_counts_once() {
     let (data, money) = made();
@@ -568,15 +626,18 @@ fn small_bucket_folds_into_other() {
     assert_eq!(FEWEST, 3);
 }
 
+/// A synced folder is known by the start of its name, in any case.
 #[test]
 fn money_lives_outside_a_synced_folder() {
     let root = tempfile::tempdir().unwrap();
-    let data = root.path().join("Dropbox (Personal)").join("brain");
-    fs::create_dir_all(&data).unwrap();
-    let money = made_at(&data);
-    let refused = money.set_switch(true).unwrap_err();
-    assert!(format!("{refused}").contains("synced"), "{refused}");
-    assert_eq!(money.switch().unwrap(), Switch::Unasked);
+    for name in ["Dropbox (Personal)", "dropbox (work)"] {
+        let data = root.path().join(name).join("brain");
+        fs::create_dir_all(&data).unwrap();
+        let money = made_at(&data);
+        let refused = money.set_switch(true).unwrap_err();
+        assert!(format!("{refused}").contains("synced"), "{refused}");
+        assert_eq!(money.switch().unwrap(), Switch::Unasked);
+    }
 }
 
 /// brain's data folder, its copies folder and `brain.db` are the owner's alone.
@@ -719,6 +780,30 @@ fn a_repeated_id_with_another_amount_is_refused_not_dropped() {
     assert_eq!(amounts(data.path()), [-550]);
 }
 
+/// A row that cannot be written fails the import whole, which says so before why: no row is kept,
+/// and no mapping.
+#[test]
+fn a_row_that_cannot_be_written_keeps_nothing() {
+    let (data, money) = made();
+    Connection::open(data.path().join(files::BRAIN))
+        .unwrap()
+        .execute_batch("CREATE UNIQUE INDEX one ON money_transactions(amount)")
+        .unwrap();
+    let file = b"Date,Description,Amount\n01/11/2026,SHOP,-5.50\n02/11/2026,CAFE,-5.50\n";
+    let refused = money
+        .import(file, Some(everyday()), "everyday", NOW)
+        .unwrap_err();
+    assert_eq!(
+        format!("{refused:#}"),
+        "line 3: this row could not be written; nothing was kept: UNIQUE constraint failed: \
+         money_transactions.amount"
+    );
+    for table in ["money_transactions", "money_layouts"] {
+        let held = format!("SELECT count(*) FROM {table}");
+        assert_eq!(count(data.path(), &held), 0, "{table}");
+    }
+}
+
 /// Money turned on, then brain's data folder found inside a synced one: an import is refused.
 #[test]
 fn import_is_refused_once_the_data_folder_is_synced() {
@@ -802,8 +887,7 @@ fn an_account_label_matches_whatever_its_case() {
     );
 }
 
-/// A data folder that is a link into a synced folder, or a synced folder's name in another
-/// case, is refused as the synced folder is.
+/// A data folder that is a link into a synced folder is refused as the synced folder is.
 #[cfg(unix)]
 #[test]
 fn a_linked_folder_into_a_synced_one_is_refused() {
@@ -815,9 +899,6 @@ fn a_linked_folder_into_a_synced_one_is_refused() {
     let money = made_at(&home.join("brain"));
     let refused = money.set_switch(true).unwrap_err();
     assert!(format!("{refused}").contains("synced"), "{refused}");
-    let lower = root.path().join("dropbox (work)").join("brain");
-    fs::create_dir_all(&lower).unwrap();
-    assert!(made_at(&lower).set_switch(true).is_err());
 }
 
 /// Two rows of 0.00 and one payment: the payment would be the month's net, so rows of nothing
@@ -1131,6 +1212,86 @@ fn a_file_is_read_before_the_write_lock_is_taken() {
         .import(b"\xFF\xFEa\x00", Some(everyday()), "everyday", NOW)
         .unwrap_err();
     assert!(format!("{refused}").contains("UTF-16"), "{refused:#}");
+}
+
+/// A rule with no words, which only another hand could have written, places nothing.
+#[test]
+fn a_rule_with_no_words_places_nothing() {
+    let (data, money) = made();
+    let file = fixture("mapped-everyday.csv");
+    money
+        .import(&file, Some(everyday()), "everyday", NOW)
+        .unwrap();
+    let plain = placed(&money);
+    Connection::open(data.path().join(files::BRAIN))
+        .unwrap()
+        .execute(
+            "INSERT INTO money_rules(words, category) VALUES (' - ', 'none')",
+            [],
+        )
+        .unwrap();
+    assert_eq!(placed(&money), plain);
+}
+
+/// Says a loop is done once it goes out of scope.
+struct Stop<'a>(&'a std::sync::atomic::AtomicBool);
+
+impl Drop for Stop<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// A month's totals, and a week's numbers with their months, are each read from one moment of the
+/// record, while another hand changes a rule and the rows it places together, over and over.
+#[test]
+fn totals_and_numbers_are_each_of_one_moment() {
+    let (data, money) = made();
+    let row = |words: &str| {
+        format!(
+            "INSERT INTO money_transactions(account, day, currency, amount, description, matched,
+             layout, imported_ms) VALUES ('a', '2026-12-21', 'NZD', -100, '{words}', '{words}',
+             'l', 0);"
+        )
+    };
+    let clear = "BEGIN IMMEDIATE; DELETE FROM money_rules; DELETE FROM money_transactions;";
+    let turn = |words: &str, rows: usize| {
+        format!(
+            "{clear} INSERT INTO money_rules(words, category) VALUES ('{words}', 'c'); {} COMMIT;",
+            row(words).repeat(rows)
+        )
+    };
+    let (one, two) = (turn("shop", 1), turn("mall", 2));
+    let path = data.path().join(files::BRAIN);
+    let done = std::sync::atomic::AtomicBool::new(false);
+    let relaxed = std::sync::atomic::Ordering::Relaxed;
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            let hand = Connection::open(&path).unwrap();
+            hand.execute_batch("PRAGMA synchronous = OFF").unwrap();
+            while !done.load(relaxed) {
+                hand.execute_batch(&one).unwrap();
+                hand.execute_batch(&two).unwrap();
+            }
+        });
+        // Ends the writer however this ends, a panic too, so the scope never waits for it.
+        let _stop = Stop(&done);
+        let mut torn = Vec::new();
+        for _ in 0..3_000 {
+            for month in money.months(None, None).unwrap() {
+                if month.categories.iter().any(|c| c.category.is_none()) {
+                    torn.push("months");
+                }
+            }
+            let numbers = money.numbers(date(2026, 12, 21)).unwrap();
+            let count = |t: &[Totals]| t.iter().map(|t| t.flow.count).sum::<i64>();
+            if count(&numbers.totals) != count(&numbers.months) {
+                torn.push("numbers");
+            }
+        }
+        torn.dedup();
+        assert_eq!(torn, Vec::<&str>::new());
+    });
 }
 
 /// Runs `work` on its own `Money` in another thread while a second connection holds the write

@@ -108,21 +108,27 @@ pub(crate) fn after_cut(
     if !store::made(db)? {
         return Ok(listed);
     }
-    let Some(at) = applied(db, key)?
-        .filter(|a| !a.restored)
-        .map(|a| a.head_seq)
-    else {
+    let Some(until_seq) = cut_to(db, key, listed.as_ref())? else {
         return Ok(listed);
     };
-    Ok(Some(match listed {
-        None if at == 0 => return Ok(None),
-        Some(Right::Recover) => Right::Recover,
-        Some(right @ Right::Removed { until_seq, .. }) if until_seq <= at => right,
-        _ => Right::Removed {
-            until_seq: at,
-            hash: hashes.at(at, || store::hash_at(db, at))?,
-        },
-    }))
+    let hash = hashes.at(until_seq, || store::hash_at(db, until_seq))?;
+    Ok(Some(Right::Removed { until_seq, hash }))
+}
+
+/// The last entry a cut leaves `key` listed as `listed`, none where no cut lowers what that says.
+fn cut_to(db: &dyn Sql, key: &[u8; 32], listed: Option<&Right>) -> Result<Option<u64>> {
+    let applied = applied(db, key)?.filter(|a| !a.restored);
+    Ok(applied.map(|a| a.head_seq).filter(|at| lowers(*at, listed)))
+}
+
+/// Whether a cut at `at` lowers what a key listed as `listed` may read.
+fn lowers(at: u64, listed: Option<&Right>) -> bool {
+    match listed {
+        None => at > 0,
+        Some(Right::Recover) => false,
+        Some(Right::Removed { until_seq, .. }) => *until_seq > at,
+        Some(_) => true,
+    }
 }
 
 /// What a commit owes, written in its transaction: on the team log the cuts and uncuts its new
@@ -150,27 +156,30 @@ pub(crate) fn committed(
             db.exec(sql, &[store::int(least), store::blob(&row.key)])?;
         }
     }
-    if route.log != route.org {
-        if before.is_some() {
-            note_listed_since(db, now_ms)?;
-        }
-        return owe_report(db, route.org, route.log);
-    }
     if let Some(before) = before {
-        team_changed(db, now_ms, route.org, before)?;
+        if route.log == route.org {
+            team_changed(db, now_ms, route.org, before)?;
+        }
+        note_listed_since(db, now_ms)?;
+    }
+    if route.log != route.org {
+        return owe_report(db, route.org, route.log);
     }
     let report = report(db, route.log)?;
     take_report(db, &report)
 }
 
-/// Records each key the new list makes a member though its cut is here: it reads no further than
-/// the cut, so an owner sees it as removed, as `cut` records one listed before the cut came.
+/// Records each key the new list says something of though its cut is here, as removed where it is
+/// refused: it reads no further than the cut, whatever its row, and an owner sees that.
 fn note_listed_since(db: &dyn Sql, now_ms: u64) -> Result<()> {
     for row in db.exec("SELECT key, head_seq FROM cut WHERE restored = 0", &[])? {
-        let key = store::as_array(&row[0])?;
+        let (key, at) = (store::as_array(&row[0])?, store::as_u64(&row[1])?);
         let listed = store::listed(db, &key)?;
-        if listed.is_some_and(|l| live(&l, now_ms) && is_member(Some(&l.right))) {
-            store::note_removed(db, now_ms, &key, store::as_u64(&row[1])?)?;
+        if listed.as_ref().is_some_and(|listed| !live(listed, now_ms)) {
+            continue;
+        }
+        if lowers(at, listed.as_ref().map(|l| &l.right)) {
+            store::note_removed(db, now_ms, &key, at)?;
         }
     }
     Ok(())

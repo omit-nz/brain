@@ -1713,6 +1713,106 @@ fn a_secret_outside_the_release_environment_is_found() {
     assert!(secrets_stay_in_release(top).is_err());
 }
 
+/// `registry.yml` as it is held, without the checkout's commit, which a version bump moves.
+const REGISTRY_WORKFLOW: &str = r#"
+name: registry
+on:
+  release:
+    types: [released]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The latest release, such as v0.8.0
+        required: true
+permissions:
+  contents: read
+jobs:
+  list:
+    if: github.repository == 'omit-nz/brain' && (github.event_name == 'release' || github.ref == 'refs/heads/main')
+    concurrency:
+      group: registry-${{ github.event.release.tag_name || inputs.tag }}-${{ github.event_name == 'release' || github.ref == 'refs/heads/main' }}
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+      attestations: read
+      id-token: write
+    env:
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+    steps:
+      - uses: actions/checkout@PIN
+        with:
+          persist-credentials: false
+      - name: The entry, from the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/registry-entry.sh "$TAG" "$RUNNER_TEMP/server.json"
+      - name: The publisher
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl --retry 5 --retry-all-errors --proto '=https' --proto-redir '=https' -fsSL -o publisher.tgz \
+            https://github.com/modelcontextprotocol/registry/releases/download/v1.8.41/mcp-publisher_linux_amd64.tar.gz
+          echo "19c312e8ca959461cdcd66dd64439a0cbfba0ba0ad546faf9ab2b69d66955821  publisher.tgz" | sha256sum -c -
+          tar -xzf publisher.tgz mcp-publisher
+      - name: Publish
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/mcp-publisher" login github-oidc
+          "$RUNNER_TEMP/mcp-publisher" publish --skip-existing "$RUNNER_TEMP/server.json"
+"#;
+
+/// A registry listing is permanent, so the whole workflow that writes one is held: a change to it
+/// is a change here too. Comments are free.
+fn is_the_held_registry_workflow(workflow: &str) -> Result<(), String> {
+    let checkout = "uses: actions/checkout@";
+    let pin: String = workflow
+        .split_once(checkout)
+        .ok_or("no checkout")?
+        .1
+        .chars()
+        .take_while(|c| !c.is_whitespace())
+        .collect();
+    if pin.len() != 40 || !pin.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(format!("the checkout is not pinned to a commit: {pin}"));
+    }
+    let found = workflow.replacen(&format!("{checkout}{pin}"), &format!("{checkout}PIN"), 1);
+    let load = |text: &str| YamlLoader::load_from_str(text).map_err(|e| e.to_string());
+    if load(&found)? != load(REGISTRY_WORKFLOW)? {
+        return Err("registry.yml is not the workflow held here".into());
+    }
+    Ok(())
+}
+
+#[test]
+fn the_registry_workflow_is_held_whole() {
+    let workflow = fs::read_to_string(root().join(".github/workflows/registry.yml"))
+        .unwrap()
+        .replace("\r\n", "\n");
+    assert_eq!(is_the_held_registry_workflow(&workflow), Ok(()));
+    let commented = workflow.replacen("jobs:\n", "# a note\njobs:\n", 1);
+    assert_eq!(is_the_held_registry_workflow(&commented), Ok(()));
+    let publish = "      - name: Publish\n";
+    for (from, to) in [
+        ("github.repository == 'omit-nz/brain' && ", ""),
+        ("[released]", "[published]"),
+        ("cancel-in-progress: false", "cancel-in-progress: true"),
+        (
+            publish,
+            "      - name: Publish\n        continue-on-error: true\n",
+        ),
+        (publish, "      - run: true\n      - name: Publish\n"),
+        ("jobs:\n", "env:\n  BASH_ENV: x\njobs:\n"),
+        ("sha256sum -c -", "true"),
+        ("actions/checkout@", "actions/checkout@v5 # "),
+    ] {
+        let planted = workflow.replacen(from, to, 1);
+        assert_ne!(planted, workflow, "{from:?} is not in registry.yml");
+        assert!(is_the_held_registry_workflow(&planted).is_err(), "{to:?}");
+    }
+}
+
 /// Every `.rs` file under `dir`, as (path, text).
 fn rust_files(dir: &Path, out: &mut Vec<(PathBuf, String)>) {
     for entry in fs::read_dir(dir).unwrap() {
@@ -2544,6 +2644,7 @@ fn confined_isolates_external_binaries() {
         "BRAIN_LAUNCHCTL",
         "BRAIN_OPEN",
         "BRAIN_AGY",
+        "BRAIN_APPLICATIONS",
         "BRAIN_TEST_DIALOG",
         "BRAIN_OSASCRIPT",
     ] {
@@ -2635,6 +2736,7 @@ fn nothing_a_person_reads_holds_a_dash_or_an_emoji() {
         "CODING_STANDARDS.md",
         "VISION.md",
         "mcpb/manifest.json",
+        "registry/server.json",
     ]
     .iter()
     .map(|page| root().join(page))
@@ -4025,6 +4127,65 @@ const BRAIN_DB_MIGRATIONS: &[&str] = &[
     "crates/brain-work/migrations/brain_work",
 ];
 
+/// The one step that makes a table again, to drop a CHECK it no longer asks, and the statements of
+/// it that do more than add. It keeps every row, which an upgrade test over a graph in use holds
+/// it to.
+const REMADE: (&str, [&str; 3]) = (
+    "crates/brain-work/migrations/brain_work/0002_waits.sql",
+    [
+        "PRAGMA defer_foreign_keys = ON;",
+        "DROP TABLE work_nodes;",
+        "DROP TABLE work_nodes_kept;",
+    ],
+);
+
+/// Whether the step at `path` does more than add, past what it is let by name, each once.
+fn removes_unasked(path: &Path, sql: &str) -> bool {
+    let (step, statements) = REMADE;
+    let lets: &[&str] = if path.ends_with(step) {
+        &statements
+    } else {
+        &[]
+    };
+    let once = |rest: String, statement: &&str| rest.replacen(statement, "", 1);
+    removes_told(&lets.iter().fold(sql.to_string(), once))
+}
+
+#[test]
+fn only_the_named_step_may_make_a_table_again() {
+    let dir = "crates/brain-work/migrations/brain_work";
+    let waits = root().join(dir).join("0002_waits.sql");
+    let sql = fs::read_to_string(&waits).unwrap();
+    assert!(removes_told(&sql));
+    assert!(!removes_unasked(&waits, &sql));
+    // The same statements in any other step.
+    for other in [
+        "crates/brain-work/migrations/brain_work/0003_waits.sql",
+        "crates/brain-work/migrations/brain_work/10002_waits.sql",
+        "crates/brain-money/migrations/brain_money/0002_waits.sql",
+    ] {
+        assert!(removes_unasked(&root().join(other), &sql), "{other}");
+    }
+    // Anything more in the step itself, a statement it is let said twice too.
+    for more in [
+        "DELETE FROM records;",
+        "DROP TABLE work_moves_old;",
+        "DROP TABLE work_nodes;",
+        "DROP TABLE work_nodes_kept;",
+    ] {
+        let grown = format!("{sql}\n{more}");
+        assert!(removes_unasked(&waits, &grown), "{more}");
+    }
+    // Another table made again.
+    let edges = "CREATE TABLE work_edges_kept AS SELECT * FROM work_edges;
+        DROP TABLE work_edges;
+        CREATE TABLE work_edges(id TEXT PRIMARY KEY);
+        INSERT INTO work_edges SELECT * FROM work_edges_kept;
+        DROP TABLE work_edges_kept;";
+    let next = root().join(dir).join("0003_edges.sql");
+    assert!(removes_unasked(&next, edges));
+}
+
 #[test]
 fn store_migrations_only_add() {
     for dir in BRAIN_DB_MIGRATIONS {
@@ -4033,7 +4194,7 @@ fn store_migrations_only_add() {
             let path = entry.unwrap().path();
             let sql = fs::read_to_string(&path).unwrap();
             assert!(
-                !removes_told(&sql),
+                !removes_unasked(&path, &sql),
                 "{} removes what was told",
                 path.display()
             );
