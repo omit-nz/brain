@@ -345,6 +345,16 @@ jobs:
         with:
           name: attestation
           path: dist
+      # An install runs brain from the app once a release has held one, and a release without it
+      # takes that program away. No earlier release is read, so none that cannot be read lets one
+      # through.
+      - name: The Mac archive holds Brain.app
+        run: |
+          set -euo pipefail
+          version=${GITHUB_REF_NAME#v}
+          tar -tzf "dist/brain-$version-aarch64-apple-darwin.tar.gz" |
+            grep -Fx "brain-$version/Brain.app/Contents/MacOS/brain" >/dev/null ||
+            { echo "the Mac archive holds no Brain.app with its brain, and every release must" >&2; exit 1; }
       - name: SHA256SUMS and release.json
         run: |
           set -euo pipefail

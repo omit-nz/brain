@@ -2733,6 +2733,67 @@ fn a_release_starts_on_the_last_releases_data() {
     assert_eq!(starts_on_the_last_releases_data(&workflow), Ok(()));
 }
 
+/// The Mac archive must hold the app before a release is drafted: an install runs brain from the
+/// app once a release has held one. No earlier release is read, so none that cannot be read lets
+/// one through. The step's own script is run over made up archives.
+#[cfg(unix)]
+#[test]
+fn a_release_without_the_app_is_not_drafted() {
+    const APP_BRAIN: &str = "Brain.app/Contents/MacOS/brain";
+    let workflow = fs::read_to_string(root().join(".github/workflows/release.yml")).unwrap();
+    let docs = YamlLoader::load_from_str(&workflow).unwrap();
+    let steps = docs[0]["jobs"]["draft"]["steps"].as_vec().unwrap();
+    let first = |wanted: &str| {
+        steps
+            .iter()
+            .position(|s| s["run"].as_str().is_some_and(|run| run.contains(wanted)))
+            .unwrap_or_else(|| panic!("no step of the draft job holds {wanted}"))
+    };
+    let check = first(APP_BRAIN);
+    assert!(check < first("gh release create"));
+    let step = &steps[check];
+    assert!(step["if"].is_badvalue() && step["continue-on-error"].is_badvalue());
+
+    let passes = |held: &[&str]| {
+        let dir = tempfile::tempdir().unwrap();
+        let release = dir.path().join("pack/brain-1.2.3");
+        fs::create_dir_all(dir.path().join("dist")).unwrap();
+        for file in held {
+            let file = release.join(file);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, "x").unwrap();
+        }
+        if !held.is_empty() {
+            let packed = std::process::Command::new("tar")
+                .args([
+                    "-czf",
+                    "dist/brain-1.2.3-aarch64-apple-darwin.tar.gz",
+                    "-C",
+                    "pack",
+                    "brain-1.2.3",
+                ])
+                .current_dir(dir.path())
+                .status()
+                .unwrap();
+            assert!(packed.success());
+        }
+        std::process::Command::new("bash")
+            .args(["-c", step["run"].as_str().unwrap()])
+            .env("GITHUB_REF_NAME", "v1.2.3")
+            .current_dir(dir.path())
+            .output()
+            .unwrap()
+            .status
+            .success()
+    };
+    assert!(passes(&["brain", APP_BRAIN]));
+    assert!(!passes(&["brain"]));
+    assert!(!passes(&["brain", "Brain.app/Contents/Info.plist"]));
+    assert!(!passes(&["brain", "Brain.app/Contents/MacOS/brain-tray"]));
+    // No archive to read at all.
+    assert!(!passes(&[]));
+}
+
 #[test]
 fn a_release_that_skips_the_upgrade_check_is_found() {
     let workflow = fs::read_to_string(root().join(".github/workflows/release.yml")).unwrap();
