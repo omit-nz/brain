@@ -424,12 +424,15 @@ fn show_to_a_piped_caller_answers_alike_after_a_change_of_case() {
     let asked = |when: &str| {
         let out = printed(&piped(&h, &["show", renamed])).1;
         assert!(!out.contains("quokka"), "{when}: {out}");
-        let (ok, out, err) = printed(&at_terminal(&h, &["show", renamed]));
-        assert!(ok && out == "quokka\n", "{when}: {out}{err}");
     };
     asked("with the index");
+    // The person's index still has the old spelling, which only a case-blind disk opens.
+    let err = printed(&at_terminal(&h, &["show", renamed])).2;
+    assert!(!err.contains(NEWER), "{err}");
     fs::remove_file(h.index_db()).unwrap();
     asked("with the record alone");
+    let (ok, out, err) = printed(&at_terminal(&h, &["show", renamed]));
+    assert!(ok && out == "quokka\n", "{out}{err}");
 }
 
 #[cfg(unix)]
