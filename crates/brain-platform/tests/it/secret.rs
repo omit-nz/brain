@@ -28,7 +28,7 @@ fn sync_and_the_feed_have_services_of_their_own() {
     assert_eq!(FEED_SERVICE, "nz.omit.brain.feed");
 }
 
-/// Team sync, the released items and the feed keep an item of one name apart.
+/// Team sync, `store`'s items and the feed keep an item of one name apart.
 pub fn two_services() {
     let at = Scratch::new();
     let of = |service| {
@@ -92,8 +92,8 @@ fn the_mac_keychain_keeps_and_forgets_a_feed_key() {
     );
 }
 
-/// The items a released brain kept, written here as it wrote them, every part of the lookup a plain
-/// value: the service, the account (`name.` then eight bytes of the SHA-256 of the data folder's
+/// Items in the form brain 0.14 wrote a feed's key, which `store` uses too, every part of the
+/// lookup a plain value: the service, the account (`name.` then eight bytes of the SHA-256 of the data folder's
 /// path as spelled), the login keychain on macOS, and the bytes as they are. On Linux this runs in
 /// the throwaway keyring of `secret_linux`.
 pub fn released_keys_are_found() {

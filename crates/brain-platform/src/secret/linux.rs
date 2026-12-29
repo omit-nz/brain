@@ -73,7 +73,7 @@ fn unlocked(service: Service, account: &str) -> io::Result<()> {
 }
 
 /// Team sync's secrets are bytes, kept as hex digits since KDE's wallet keeps only text. The
-/// released items are kept as their bytes, as brain 0.14 kept them.
+/// `Sync` and `Feed` items are kept as their bytes, as brain 0.14 kept a feed's key.
 pub(super) fn store(service: Service, account: &str, secret: &[u8]) -> io::Result<()> {
     let kept = match service {
         Service::Team => hex(secret),

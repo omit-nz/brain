@@ -1,8 +1,8 @@
 //! The Keychain. Team sync's items are in the data protection keychain, which answers only a binary
 //! signed with a keychain access group and the provisioning profile that allows it: `Brain.app`'s.
 //! The login keychain has no access policy, so nothing of team sync's falls back to it. The
-//! released items are in the login keychain: a bare program may use it, and an item's access list
-//! trusts the signed brain that wrote it, so a later release reads it with no window.
+//! `Sync` and `Feed` items are in the login keychain: a bare program may use it, and an item's
+//! access list trusts the signed brain that wrote it, so a later release reads it with no window.
 
 use std::collections::HashMap;
 use std::io;
