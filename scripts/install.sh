@@ -6,7 +6,9 @@
 # Downloads the archive for this machine and SHA256SUMS over HTTPS, checks the archive against
 # SHA256SUMS, unpacks it, and has the brain it holds check the archive's signature against the
 # release key built into it. Only then does the release folder replace the install, and
-# ~/.local/bin/brain link to it. docs/release.md says what this first install trusts.
+# ~/.local/bin/brain link to it. On macOS the installed brain then takes over from a daemon
+# already running; on Linux, restart brain's daemon yourself. docs/release.md says what this
+# first install trusts.
 # macOS on Apple silicon and Linux x86_64; Windows installs arrive in Phase 3.
 set -euo pipefail
 
@@ -83,6 +85,12 @@ fi
 mkdir -p "$HOME/.local/bin"
 ln -sfn "$dest/brain" "$HOME/.local/bin/brain"
 "$dest/brain" --version
+# A daemon still running is the release just replaced. A release from before `take-over`, which
+# an older version number installs, has no such command and is left as it was.
+if "$dest/brain" take-over --help >/dev/null 2>&1; then
+  "$dest/brain" take-over ||
+    echo "install.sh: brain is installed, but its daemon was not restarted" >&2
+fi
 case ":$PATH:" in
   *":$HOME/.local/bin:"*) ;;
   *) echo "Add $HOME/.local/bin to your PATH to run brain." ;;

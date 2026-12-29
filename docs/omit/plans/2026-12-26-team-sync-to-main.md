@@ -102,11 +102,11 @@ Every task runs the same steps:
 
 **Files:** the join codes of `crates/brain-seal/src/codes.rs`, `src/join.rs`, `crates/brain-relay/src/join.rs`, `crates/brain-sync/src/join.rs`, `crates/brain/tests/it/sync_join.rs`. About 1,700 and 2,300.
 
-### Task 7a: Windows and the Keychain
+### Task 7a: Windows
 
-**Files:** `crates/brain-platform/src/dialog.rs`, `src/fs.rs`, `src/secret/`. About 1,000 and 1,000.
+**Files:** `crates/brain-platform/src/dialog.rs`, and the machine hash of `src/secret.rs`. About 800 and 1,000.
 
-**Proof:** the key is stored and read back in the Keychain, and a question whose window cannot open is an error, never a yes.
+**Proof:** a question whose window cannot open is an error, never a yes.
 
 ### Task 7b: Two homes on one Mac
 
@@ -120,13 +120,13 @@ Every task runs the same steps:
 
 ### Task 8: The deployed relay
 
-**Files:** `crates/brain-relay/src/shell.rs`, `src/front.rs`, `feat/sync-relay-carry:crates/brain-relay/src/edge.rs` and `carry.rs` beside it, `wrangler.toml`. About 1,500 in all. Holds #342.
+**Files:** the Worker shell as a crate of its own above `brain-relay`, since a crate brain links may not build as a `cdylib`; `crates/brain-relay/src/front.rs`, `feat/sync-relay-carry:crates/brain-relay/src/edge.rs` and `carry.rs` beside it, `wrangler.toml`. About 1,500 in all. Holds #342.
 
 **Proof:** two homes share a folder through staging, and the stored objects and tables show nothing readable.
 
 ### Task 9: The signed app
 
-**Files:** `pkg/`, `scripts/sign-macos.sh`, `.github/workflows/release.yml`, `crates/brain/src/update.rs`, `src/update/bundle.rs`. About 400 and 700. This one changes the default build, so it stands alone. It does not hold up Task 10, which can use an app signed from its branch.
+**Files:** `pkg/`, `scripts/sign-macos.sh`, `.github/workflows/release.yml`, `crates/brain/src/update.rs`, `src/update/bundle.rs`. About 400 and 700. With it the store of team sync's keys: the data protection keychain, which answers only the signed app and is in no backup, taken from #367. A feed's key stays in the login keychain, so `secret.rs` picks the store by service. This one changes the default build, so it stands alone. It does not hold up Task 10, which can use an app signed from its branch.
 
 **Fixes:** the signing check starts the bundled brain, so a wrong profile fails there and not on a person's Mac; the installer package is not relocatable.
 
@@ -136,8 +136,24 @@ Every task runs the same steps:
 - [ ] On two Macs: create, invite, join, share, accept, then a save each way.
 - [ ] Record both screens, and the relay's stored bytes for that note.
 
+### The order after the video
+
+Decided on 27 December 2026. Each is used and stress tested on the maintainer's own computers before anyone outside the project hears of it:
+
+1. Team sync to release: the tasks below.
+2. Partner grants: a person of another organisation is given a folder. Who, which folder, read or write and until when are plain settings, with no fixed shape. Task 14.
+3. A person's own computers, with their private notes, under a rule of its own so that nothing private ends up in a shared folder.
+4. brain's own record between those computers.
+
+**Before the first real log is written**, since a log's rules are dear to change afterwards: a log can say that it needs a newer brain. An owner's computer writes it, one format at a time, and a brain that does not know that format stops there, says it has to be updated, and changes nothing. Without it an older brain skips an entry it does not know and reads on, and two brains disagree on who is listed. test: `a_brain_that_knows_an_older_format_stops_and_changes_nothing`
+
 ### After the video, before any release with team sync
 
+- **Task 10d, stress.** Right after the video, and automated. Before anyone outside the project hears of team sync, each with a shown result, against a local relay in the sandbox or on CI:
+  - A new computer reads a folder log of over 100,000 entries and 256 MiB.
+  - Ten computers write one folder at once, with the network cut and back, and all end with the same notes.
+  - The app is killed in the middle of a send and of a pull, and nothing is lost or sent twice.
+  - Every fault the reads and attacks found is listed beside the test that failed before its mend.
 - **Task 10b, the way in.** From making a team to the first shared note, in windows and in the menu bar item. A design with each window's words first, then code on the maintainer's yes. No one outside the project makes a team before it is in:
   - Approving shows which computer asks, since when and for which invite, before anything is added, and says what is proven (the code) and what the computer only claims (its name).
   - Copying an invite leaves it open. One not used yet can be copied again until it is used or runs out.
@@ -149,17 +165,12 @@ Every task runs the same steps:
   - The kit's window promises recovery only once restoring from the kit works, and that comes before anyone outside the project makes a team.
   - The menu bar item makes and copies an invite, shows who waits for approval and accepts a folder. It says whether this computer is up to date, when it last synced and with whom each folder is shared. The commands stay.
 - **Task 10c, no terminal.** The installed brain runs team sync by itself and comes back after a restart or a crash, on every system a team runs on. Task 19b of the plan of 18 December.
-- **Task 10d, stress.** Before anyone outside the project makes a team, each with a shown result, against a local relay in the sandbox or on CI:
-  - A new computer reads a folder log of over 100,000 entries and 256 MiB.
-  - Ten computers write one folder at once, with the network cut and back, and all end with the same notes.
-  - The app is killed in the middle of a send and of a pull, and nothing is lost or sent twice.
-  - Every fault the reads and attacks found is listed beside the test that failed before its mend.
 - **Task 11, removal.** `remove.rs`, `wipe.rs`, receipts; about 600 and 1,500. Holds #350. Release condition: what the docs say of a removed computer's copies is what the code does, with a test.
 - **Task 12, key stores on Windows and Linux.** #367, then #439.
 - **Task 13, owner rules.** `feat/sync-owner-rules-2`, after its cold read is folded in. Cut the same way when its turn comes.
 - **Task 13b, managing a team.** One place in the menu bar item, no terminal: who is in the team, their computers and folders; invite, approve, remove a computer or a person, take someone out of a folder, make someone an owner. It starts from what a person wants to do, works with the keyboard alone and with a screen reader, and tells nothing by colour alone; someone who has not seen it walks the pictures before they are shown. On top of Tasks 11 and 13. Pictures first, then code on the maintainer's yes.
 - **Before anyone outside the project makes a team:** Tasks 7b, 10b, 10c, 10d, 11, 13 with restoring from the kit and removing a lost owner's computer, and 13b.
-- **Task 14, signed mandates: a client shares one folder.** Five pieces: a join on a folder's own log; a read grant with an end date chosen in the window; how that computer learns of a change; a click that takes it back and rotates the key; one test from invite to nothing new arriving. The window says that the reader sees the folder's whole history, deleted notes too.
+- **Task 14, partner grants: a folder shared outside the organisation.** Five pieces: a join on a folder's own log; a grant to read or to write, with an end date or none, chosen in the window; how that computer learns of a change; a click that takes it back and rotates the key; one test from invite to nothing new arriving. The window says that the reader sees the folder's whole history, deleted notes too.
 
 ## Review Focus
 

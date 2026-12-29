@@ -77,6 +77,7 @@ zip.workspace = true
 [dev-dependencies]
 brain-relay = { path = "../brain-relay", features = ["testing"] }
 brain-platform = { path = "../brain-platform", features = ["count-syncs"] }
+brain-sync = { path = "../brain-sync", features = ["testing"] }
 # The unit tests' pipes.
 tokio = { workspace = true, features = ["io-util"] }
 assert_cmd.workspace = true

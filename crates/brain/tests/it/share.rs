@@ -807,8 +807,9 @@ fn a_request_that_cannot_be_released_after_its_window_opened_is_said_twice() {
     fs::set_permissions(requests(&h), fs::Permissions::from_mode(0o555)).unwrap();
     fs::remove_file(&waiting).unwrap();
     wait_said(&d, "Permission denied");
-    fs::set_permissions(requests(&h), fs::Permissions::from_mode(0o755)).unwrap();
+    // Ended first: still running, it would take the request itself once it may let go of it.
     drop(d);
+    fs::set_permissions(requests(&h), fs::Permissions::from_mode(0o755)).unwrap();
     let d = asking(&h, &stub, &[]);
     wait_said(&d, "was lost when brain stopped");
 }
