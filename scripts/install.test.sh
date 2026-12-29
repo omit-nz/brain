@@ -143,6 +143,41 @@ a_take_over_that_fails_is_said() {
   check "$t" "cmp -s '$dest/brain' '$box/pack/brain-$version/brain'"
 }
 
+# Adds an app bundle to the fake release: at `$1` in it, holding the same stub as the root.
+add_bundle() {
+  mkdir -p "$box/pack/brain-$version/$1/Contents/MacOS"
+  cp "$box/pack/brain-$version/brain" "$box/pack/brain-$version/$1/Contents/MacOS/brain"
+}
+
+pack() {
+  tar -czf "$box/release/$name" -C "$box/pack" "brain-$version"
+  (cd "$box/release" && sha "$name" >SHA256SUMS)
+}
+
+a_release_with_a_bundle_is_run_from_it() {
+  local t=${FUNCNAME[0]}
+  setup
+  add_bundle Brain.app
+  pack
+  run_install "$version"
+  local inside="$dest/Brain.app/Contents/MacOS/brain"
+  check "$t" '[ "$status" = 0 ]'
+  check "$t" "[ \"\$(readlink '$box/home/.local/bin/brain')\" = '$inside' ]"
+  check "$t" "[ \"\$(cat '$box/taken-over')\" = '$inside' ]"
+}
+
+a_bundle_that_is_a_link_is_not_run() {
+  local t=${FUNCNAME[0]}
+  setup
+  add_bundle elsewhere.app
+  ln -s elsewhere.app "$box/pack/brain-$version/Brain.app"
+  pack
+  run_install "$version"
+  check "$t" '[ "$status" = 0 ]'
+  check "$t" "[ \"\$(readlink '$box/home/.local/bin/brain')\" = '$dest/brain' ]"
+  check "$t" "[ \"\$(cat '$box/taken-over')\" = '$dest/brain' ]"
+}
+
 installs_the_newest_when_no_version_is_given() {
   local t=${FUNCNAME[0]}
   setup
@@ -210,7 +245,8 @@ for t in installs_a_verified_release installs_the_newest_when_no_version_is_give
   a_checksum_mismatch_installs_nothing an_unsigned_archive_installs_nothing \
   a_failed_swap_keeps_the_old_install a_version_with_a_path_in_it_is_refused \
   every_download_stays_on_https a_release_without_take_over_installs_quietly \
-  a_take_over_that_fails_is_said; do
+  a_take_over_that_fails_is_said a_release_with_a_bundle_is_run_from_it \
+  a_bundle_that_is_a_link_is_not_run; do
   this_failed=0
   "$t"
   [ "$this_failed" = 0 ] && echo "ok $t"

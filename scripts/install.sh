@@ -82,13 +82,19 @@ if ! mv "$stage/brain" "$dest"; then
   die "could not move the new release into place; nothing changed"
 fi
 
+# A release with an app bundle is run from it, as `update::program` has it. A Brain.app that is a
+# link is not the release's.
+brain=$dest/brain
+if [ -d "$dest/Brain.app" ] && [ ! -L "$dest/Brain.app" ]; then
+  brain=$dest/Brain.app/Contents/MacOS/brain
+fi
 mkdir -p "$HOME/.local/bin"
-ln -sfn "$dest/brain" "$HOME/.local/bin/brain"
-"$dest/brain" --version
+ln -sfn "$brain" "$HOME/.local/bin/brain"
+"$brain" --version
 # A daemon still running is the release just replaced. A release from before `take-over`, which
 # an older version number installs, has no such command and is left as it was.
-if "$dest/brain" take-over --help >/dev/null 2>&1; then
-  "$dest/brain" take-over ||
+if "$brain" take-over --help >/dev/null 2>&1; then
+  "$brain" take-over ||
     echo "install.sh: brain is installed, but its daemon was not restarted" >&2
 fi
 case ":$PATH:" in
