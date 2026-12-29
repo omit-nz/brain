@@ -6,7 +6,7 @@ set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 sh "$here/../scripts/no-dashes.sh" --staged
 
-built='(\.rs|(^|/)(Cargo\.toml|Cargo\.lock|clippy\.toml|rustfmt\.toml|rust-toolchain\.toml))$'
+built='(\.rs|(^|/)(Cargo\.toml|Cargo\.lock|clippy\.toml|rustfmt\.toml|rust-toolchain\.toml)|^\.cargo/config(\.toml)?)$'
 if git diff --cached --name-only | grep -qE "$built"; then
   cargo fmt --all --check
   cargo clippy --workspace --all-targets --locked -- -D warnings

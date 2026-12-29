@@ -2,18 +2,25 @@
 //! window text, so there is no scrub of it here.
 
 mod codes;
+mod command;
 mod url;
 
 use std::cmp::Reverse;
 use std::ops::Range;
 
 use codes::codes;
-use url::find_urls;
+use command::commands;
 pub use url::scrub_url;
+use url::{blanked, find_urls};
 
 const SECRET: &str = "[SECRET]";
 const CARD: &str = "[CARD]";
 const CODE: &str = "[CODE]";
+
+/// The most of a title or address that is read. The time a scan takes grows with the square of
+/// the length, and a longer one is hidden whole: a cut could leave half a secret too short to
+/// read as one.
+const LIMIT: usize = 8 * 1024;
 
 type Span = (Range<usize>, &'static str);
 
@@ -56,40 +63,59 @@ const ASSIGNED_NAMES: &[&str] = &[
     "-key",
 ];
 
+/// Names that end a variable, as `DB_PASS`; anywhere else in a name they are part of a word.
+const ASSIGNED_ENDS: &[&str] = &["_pass", "-pass"];
+
 /// What may join a card's groups besides a space: a `-` or a `.`.
 const CARD_MARKS: &[char] = &['-', '.'];
 
 const QUOTES: &[(char, char)] = &[('"', '"'), ('\'', '\''), ('“', '”'), ('‘', '’')];
 
+/// Whether `scrub_title` hides this title whole because an address in it is glued to text before
+/// it. It keeps no count: a caller that counts such titles calls this, and keeps only the number.
+pub fn glued_address(s: &str) -> bool {
+    s.len() <= LIMIT && find_urls(s).is_none()
+}
+
 /// A window title with what reads as a secret, a card number or a one-time code replaced by a
 /// label, and each address in it cut as `scrub_url` cuts one. The title is read whole, its
-/// addresses blanked, so a word before an address still names a code after it.
+/// addresses blanked, so a word before an address still names a code after it. A title with an
+/// address glued to text before it, or longer than `LIMIT`, is hidden whole.
 pub fn scrub_title(s: &str) -> String {
-    let urls = find_urls(s);
-    let mut blanked = s.to_string();
-    for url in &urls {
-        // Blanked with a byte that is neither a space nor a word, so a value that was an address
-        // still ends where the address did.
-        blanked.replace_range(url.clone(), &BLANK.to_string().repeat(url.len()));
+    if s.len() > LIMIT {
+        return SECRET.to_string();
     }
+    let Some(urls) = find_urls(s) else {
+        return SECRET.to_string();
+    };
     // The title is scanned as it is too: a key's armour holds a space, so no address holds it,
     // and a token glued to an address is split by the blanking.
     let mut found = scan(s);
-    scan_text(&blanked, &mut found);
+    scan_text(&blanked(s, &urls), &mut found);
     let mut spans: Vec<(Range<usize>, String)> = found
-        .into_iter()
-        .map(|(r, label)| (r, label.to_string()))
+        .iter()
+        .map(|(r, label)| (r.clone(), label.to_string()))
         .collect();
     spans.extend(urls.into_iter().map(|u| {
-        // What `@` or `/` glues to a scheme goes with it, a secret if it changes the read.
-        let glued = &s[..u.start];
-        let from = glued.strip_suffix(['@', '/']).map_or(u.start, |head| {
-            head.trim_end_matches(|c: char| !c.is_whitespace()).len()
+        let kept = scrub_url(&s[u.clone()]);
+        // A finding that runs past the address, or that what the address keeps would print, as a
+        // code after its word, takes the whole address. What a query holds is never kept.
+        let query = u.start + s[u.clone()].find(['?', '#']).unwrap_or(u.len());
+        // What the address reads as on its own counts only right after its host, as in
+        // `https://otp.example.com/482913`: deeper, a host named `code` would take every
+        // pull request's number.
+        let own: Vec<usize> = scan(&s[u.clone()])
+            .into_iter()
+            .map(|(r, _)| u.start + r.start)
+            .collect();
+        let after_words =
+            |at: usize| !own.contains(&at) || s[u.start..at].matches('/').count() == 3;
+        let shows = found.iter().any(|(r, _)| {
+            let held = r.start.max(u.start)..r.end.min(query);
+            (u.contains(&r.start) && r.end > u.end)
+                || (held.start < held.end && after_words(r.start) && kept.contains(&s[held]))
         });
-        match scrub_url(&s[from..u.end]) {
-            r if r == scrub_url(&s[u.clone()]) => (from..u.end, r),
-            _ => (from..u.end, SECRET.into()),
-        }
+        (u, if shows { SECRET.into() } else { kept })
     }));
     // The sort is stable: of two equal spans the scan's label, pushed first, stands over the address.
     spans.sort_by_key(|(r, _)| (r.start, Reverse(r.end)));
@@ -123,6 +149,7 @@ fn scan_text(s: &str, spans: &mut Vec<Span>) {
     assignments(s, spans);
     bearers(s, spans);
     codes(s, spans);
+    commands(s, spans);
 }
 
 fn private_keys(s: &str, spans: &mut Vec<Span>) {
@@ -289,14 +316,44 @@ fn entropy(b: &[u8]) -> f64 {
 }
 
 /// A path, a branch or a dated file name: separated parts, each a word of one case after its
-/// first letter, a number, or a word then a number. A random token is not.
+/// first letter or in capitalised words (`QuietHarbor`), a number, or a word then a number. A
+/// random token is not, though one made only of capitalised words with vowels reads as a name.
 fn is_named(core: &[u8]) -> bool {
     let sep = |c: &u8| matches!(c, b'-' | b'_' | b'/');
-    // `Xk92-Qp47-Lm83` is a token in groups: most of its parts mix letters and digits.
+    // `Xk92-Qp47-Lm83` is a token in groups: most of its parts mix letters and digits. Empty
+    // parts, from doubled separators, are no parts.
     let mixed =
         |p: &&[u8]| p.iter().any(u8::is_ascii_digit) && p.iter().any(u8::is_ascii_alphabetic);
+    let parts = core.split(sep).filter(|p| !p.is_empty()).count();
+    // Each capital opens a word, two lower case letters or more with a vowel among the three or a
+    // `y`, but for a run of them that ends the part, `s` or not, as in `OpenAI`, `GraphQL`, `iOS`
+    // and `CPUs`. `KqzVbn` does neither. Before the first capital stands nothing, `i`, `e` or a
+    // word, as `mac`.
+    let vowel = |c: &u8| b"aeiouy".contains(&c.to_ascii_lowercase());
+    let camel = |word: &[u8]| {
+        let capitals: Vec<u8> = word
+            .iter()
+            .copied()
+            .filter(u8::is_ascii_uppercase)
+            .collect();
+        let mut tails: Vec<&[u8]> = word.split(u8::is_ascii_uppercase).collect();
+        let head = tails.remove(0);
+        if let [.., b"", b"s"] = tails[..] {
+            tails.pop();
+        }
+        let run = tails.iter().rev().take_while(|t| t.is_empty()).count();
+        let words = if run >= 2 {
+            &tails[..tails.len() - run]
+        } else {
+            &tails[..]
+        };
+        (matches!(head, b"" | b"i" | b"e") || (head.len() >= 2 && head.iter().any(vowel)))
+            && words.iter().zip(&capitals).all(|(low, capital)| {
+                *low == b"y" || (low.len() >= 2 && (vowel(capital) || low.iter().any(vowel)))
+            })
+    };
     core.iter().any(sep)
-        && core.split(sep).filter(mixed).count() * 2 <= core.split(sep).count()
+        && core.split(sep).filter(mixed).count() * 2 <= parts
         && core.split(sep).all(|part| {
             let letters = part.iter().take_while(|c| c.is_ascii_alphabetic()).count();
             let (word, number) = part.split_at(letters);
@@ -304,6 +361,7 @@ fn is_named(core: &[u8]) -> bool {
                 && word.get(1..).is_none_or(|tail| {
                     tail.iter().all(u8::is_ascii_lowercase)
                         || word.iter().all(u8::is_ascii_uppercase)
+                        || camel(word)
                 })
         })
 }
@@ -347,62 +405,68 @@ fn dense_runs(s: &str, spans: &mut Vec<Span>) {
 
 fn assignments(s: &str, spans: &mut Vec<Span>) {
     for (i, _) in s.match_indices(['=', ':']) {
+        // Quotes escaped in JSON written into a string, `{\"password\": \"x\"}`, open a value too.
+        // The closing `\"` reads as part of it, so the rest of the line goes, an accepted cost.
         let name_end = s[..i]
-            .trim_end_matches(|c: char| inline_space(c) || c == BLANK || is_quote(c))
+            .trim_end_matches(|c: char| inline_space(c) || c == BLANK || c == '\\' || is_quote(c))
             .len();
         let name_start = s[..name_end]
             .trim_end_matches(|c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
             .len();
         let name = s[name_start..name_end].to_ascii_lowercase();
-        if !ASSIGNED_NAMES.iter().any(|k| name.contains(k)) {
+        let assigned = ASSIGNED_NAMES.iter().any(|k| name.contains(k))
+            || ASSIGNED_ENDS.iter().any(|k| name.ends_with(k));
+        if !assigned {
             continue;
         }
         // `==`, `:=` and `=>` are one operator: the value starts after all of it.
         let after = s[i + 1..].trim_start_matches(['=', '>']);
-        let value = s.len() - after.trim_start_matches(inline_space).len();
-        let Some(first) = s[value..].chars().next() else {
-            continue;
-        };
-        let (start, end) = match QUOTES.iter().find(|&&(o, _)| o == first) {
-            Some(&(_, close)) => {
-                let inner = value + first.len_utf8();
-                // A quote after a backslash is part of the value.
-                let mut escaped = false;
-                let end = s[inner..].char_indices().find(|&(_, c)| {
-                    let ends = c == '\n' || (c == close && !escaped);
-                    escaped = c == '\\' && !escaped;
-                    ends
-                });
-                (inner, end.map_or(s.len(), |(k, _)| inner + k))
-            }
+        let value = s.len()
+            - after
+                .trim_start_matches(|c| inline_space(c) || c == '\\')
+                .len();
+        let (start, end) = quoted(s, value).unwrap_or_else(|| {
             // An address as the value may be only the start of it, as in `password:
             // https://a.com/login hunter2`, so the next word with a letter or digit goes too.
-            None => {
-                let word_end = |from: usize| {
-                    s[from..]
-                        .find(char::is_whitespace)
-                        .map_or(s.len(), |k| from + k)
-                };
-                let mut end = word_end(value);
-                if s[value..end].contains(BLANK) {
-                    loop {
-                        let next = s.len() - s[end..].trim_start_matches(inline_space).len();
-                        if next == end {
-                            break;
-                        }
-                        end = word_end(next);
-                        if s[next..end].chars().any(char::is_alphanumeric) {
-                            break;
-                        }
+            let word_end = |from: usize| {
+                s[from..]
+                    .find(char::is_whitespace)
+                    .map_or(s.len(), |k| from + k)
+            };
+            let mut end = word_end(value);
+            if s[value..end].contains(BLANK) {
+                loop {
+                    let next = s.len() - s[end..].trim_start_matches(inline_space).len();
+                    if next == end {
+                        break;
+                    }
+                    end = word_end(next);
+                    if s[next..end].chars().any(char::is_alphanumeric) {
+                        break;
                     }
                 }
-                (value, end)
             }
-        };
+            (value, end)
+        });
         if end > start {
             spans.push((start..end, SECRET));
         }
     }
+}
+
+/// What the quote at `at` holds, to its close or the end of its line.
+fn quoted(s: &str, at: usize) -> Option<(usize, usize)> {
+    let first = s[at..].chars().next()?;
+    let &(_, close) = QUOTES.iter().find(|&&(o, _)| o == first)?;
+    let inner = at + first.len_utf8();
+    // A quote after a backslash is part of the value.
+    let mut escaped = false;
+    let end = s[inner..].char_indices().find(|&(_, c)| {
+        let ends = c == '\n' || (c == close && !escaped);
+        escaped = c == '\\' && !escaped;
+        ends
+    });
+    Some((inner, end.map_or(s.len(), |(k, _)| inner + k)))
 }
 
 /// A space within a line: any whitespace but a line break, so a no break or thin space too. Every

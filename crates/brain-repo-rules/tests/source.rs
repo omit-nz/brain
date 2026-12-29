@@ -14,10 +14,16 @@ const LAYERS: &[&str] = &[
     "brain-seal",
     "brain-wire",
     "brain-platform",
+    "brain-whatsapp-wire",
+    "brain-whatsapp",
+    "brain-names",
     "brain-note",
     "brain-index",
+    "brain-chats",
     "brain-hours",
     "brain-screen",
+    "brain-money",
+    "brain-work",
     "brain-release",
     "brain-serve",
     "brain-reflex",
@@ -680,22 +686,22 @@ fn brain_seal_depends_on_no_brain_crate() {
     }
 }
 
-/// `brain-seal`'s `testing` feature seals with a chosen nonce, which a release must never do. It
-/// is turned on in a dev-dependency alone: not in another kind of dependency, not forwarded by a
-/// feature, and not by one of `brain-seal`'s own features.
+/// `brain-seal`'s `testing` feature seals with a chosen nonce, and `brain-relay`'s links a cipher,
+/// which a release must never do. Each brain crate's is turned on in a dev-dependency alone: not in
+/// another kind of dependency, not forwarded by a feature, and not by one of its own features.
 fn testing_outside_dev_dependencies(manifests: &[(String, toml::Table)]) -> Vec<String> {
     let mut out = Vec::new();
     for (name, m) in manifests {
         let mut names = Vec::new();
         for (kind, key, package, spec) in dependency_specs(m) {
-            if package != SEAL {
+            if !package.starts_with("brain") {
                 continue;
             }
             names.push(key);
             let features = spec.get("features").and_then(|f| f.as_array());
             let on = features.is_some_and(|f| f.iter().any(|f| f.as_str() == Some("testing")));
             if on && kind != "dev-dependencies" {
-                out.push(format!("{name} turns {SEAL}'s testing on in its {kind}"));
+                out.push(format!("{name} turns {package}'s testing on in its {kind}"));
             }
         }
         let features = m.get("features").and_then(|f| f.as_table());
@@ -710,11 +716,9 @@ fn testing_outside_dev_dependencies(manifests: &[(String, toml::Table)]) -> Vec<
                     .strip_suffix("/testing")
                     .map(|dep| dep.trim_end_matches('?'))
                     .is_some_and(|dep| names.contains(&dep));
-                let own = name == SEAL && item == "testing";
+                let own = name.starts_with("brain") && item == "testing";
                 if forwarded || own {
-                    out.push(format!(
-                        "{name}: feature {feature} turns {SEAL}'s testing on"
-                    ));
+                    out.push(format!("{name}: feature {feature} turns on {item}"));
                 }
             }
         }
@@ -723,7 +727,7 @@ fn testing_outside_dev_dependencies(manifests: &[(String, toml::Table)]) -> Vec<
 }
 
 #[test]
-fn brain_seal_testing_is_for_dev_dependencies_alone() {
+fn a_testing_feature_is_for_dev_dependencies_alone() {
     let mut manifests = repo_manifests();
     let workspace: toml::Table = fs::read_to_string(root().join("Cargo.toml"))
         .unwrap()
@@ -758,6 +762,9 @@ fn brain_seal_testing_is_for_dev_dependencies_alone() {
          [features]\nsync = [\"seal/testing\"]\n"
             .into(),
         "[features]\ndefault = [\"testing\"]\ntesting = []\n".into(),
+        "[dependencies]\nbrain-relay = { path = \"../brain-relay\", features = [\"testing\"] }\n"
+            .into(),
+        "[dependencies]\nbrain = { path = \"../brain\", features = [\"testing\"] }\n".into(),
     ] {
         let seal = text.contains("testing = []");
         let name = if seal { SEAL } else { "brain-sync" };
@@ -766,6 +773,11 @@ fn brain_seal_testing_is_for_dev_dependencies_alone() {
             1,
             "{text}"
         );
+    }
+    for name in ["brain", "brain-relay"] {
+        let own = "[features]\ndefault = [\"testing\"]\n";
+        let found = testing_outside_dev_dependencies(&[manifest(name, own)]);
+        assert_eq!(found.len(), 1, "{name}");
     }
     let workspace =
         "[dependencies]\nbrain-seal = { path = \"crates/brain-seal\", features = [\"testing\"] }\n";
@@ -906,10 +918,12 @@ fn the_folder_scan_catches_a_case_sensitive_compare() {
 }
 
 const USAGE_RS: &str = "crates/brain/src/usage.rs";
+/// The read only client of the person's own Zernio account: GETs to Zernio's hosts alone.
+const ZERNIO_RS: &str = "crates/brain/src/zernio/client.rs";
 
 /// No code calls a model: no API host or endpoint, no file that names the `claude` program (by
 /// name, by a path ending in it, or as its npm package) and a flag that prints an answer, and no
-/// HTTP client but the usage report's. A model stage comes only with the person's yes in a
+/// HTTP client but the usage report's and the Zernio feed's. A model stage comes only with the person's yes in a
 /// window, so the first one fails here until its own spec moves this rule. It reads text: a name
 /// in one file and its flag in another get past it, which `http_clients` does not need to care
 /// about, since a crate with no client reaches no host.
@@ -928,8 +942,11 @@ fn model_doors(sources: &[Source]) -> Vec<String> {
         {
             out.push(format!("{}: runs claude to print an answer", s.path));
         }
-        if s.path != USAGE_RS && s.text.contains("reqwest") {
-            out.push(format!("{}: an HTTP client outside {USAGE_RS}", s.path));
+        if ![USAGE_RS, ZERNIO_RS].contains(&s.path.as_str()) && s.text.contains("reqwest") {
+            out.push(format!(
+                "{}: an HTTP client outside {USAGE_RS} and {ZERNIO_RS}",
+                s.path
+            ));
         }
     }
     out
@@ -1004,6 +1021,140 @@ fn no_source_reaches_ll_cores_runtime_download() {
     }
     let fine = "use ll_core::models::bge_small::{BgeSmallProvider, ensure_model};";
     assert_eq!(ll_runtime_fetches(&planted(fine)), Vec::<String>::new());
+}
+
+/// A test that loads one of ll-core's own models asks brain for the runtime first, as the product
+/// does: the first session makes ONNX Runtime's environment, and ort's own leaves telemetry on.
+fn unasked_models(files: &[(String, String)]) -> Vec<String> {
+    let unasked_in = |text: &str| {
+        let code: String = text
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        let imported = code.contains("use ll_core::rerank::rerank")
+            || code.split("use ll_core::{").skip(1).any(|group| {
+                group
+                    .split(';')
+                    .next()
+                    .is_some_and(|g| g.contains("rerank::rerank"))
+            });
+        code.split("#[test]").any(|test| {
+            let first = |calls: &[&str]| calls.iter().filter_map(|c| test.find(c)).min();
+            let model = first(&[
+                "rerank::rerank(",
+                "rerank::rerank_with_report(",
+                "BgeSmallProvider::from_files",
+                "bge_small::load(",
+                if imported {
+                    " rerank("
+                } else {
+                    "rerank::rerank("
+                },
+            ]);
+            let asked = first(&["embed::runtime(", "rerank::local("]);
+            model.is_some_and(|model| asked.is_none_or(|asked| asked > model))
+        })
+    };
+    files
+        .iter()
+        .filter(|(_, text)| unasked_in(text))
+        .map(|(path, _)| path.clone())
+        .collect()
+}
+
+/// The test code of the crate at `dir`: all of `tests/`, and each file of `src/` from where its
+/// tests begin.
+fn test_code(dir: &Path) -> Vec<(PathBuf, String)> {
+    let mut out = Vec::new();
+    for folder in ["tests", "src"] {
+        let mut files = Vec::new();
+        rs_files(&dir.join(folder), &mut files);
+        for file in files {
+            let text = fs::read_to_string(&file).unwrap();
+            let from = match folder {
+                "tests" => Some(0),
+                _ => ["#[cfg(test)]", "#[test]"]
+                    .iter()
+                    .filter_map(|mark| text.find(mark))
+                    .min(),
+            };
+            if let Some(from) = from {
+                out.push((file, text[from..].to_string()));
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn a_test_module_under_src_is_test_code() {
+    let dir = tempfile::tempdir().unwrap();
+    for (path, text) in [
+        ("tests/a.rs", "fn helper() {}"),
+        ("src/plain.rs", "fn product() {}"),
+        ("src/x.rs", "fn product() {}\n#[cfg(test)]\nmod tests {}"),
+        ("src/x/tests.rs", "use a::b;\n#[test]\nfn t() {}"),
+    ] {
+        let path = dir.path().join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    let mut read: Vec<String> = test_code(dir.path()).into_iter().map(|f| f.1).collect();
+    read.sort();
+    assert_eq!(
+        read,
+        [
+            "#[cfg(test)]\nmod tests {}",
+            "#[test]\nfn t() {}",
+            "fn helper() {}"
+        ]
+    );
+}
+
+#[test]
+fn a_test_asks_for_the_runtime_before_ll_cores_models() {
+    let root = root();
+    let tests: Vec<(String, String)> = crate_dirs()
+        .into_iter()
+        // This file plants the calls it looks for.
+        .filter(|(name, _)| name != "brain-repo-rules")
+        .flat_map(|(_, dir)| test_code(&dir))
+        .map(|(file, text)| {
+            let path = file.strip_prefix(&root).unwrap().display().to_string();
+            (path, text)
+        })
+        .collect();
+    assert!(!tests.is_empty(), "no test sources found");
+    assert_eq!(unasked_models(&tests), Vec::<String>::new());
+    let planted = |text: &str| [("t.rs".to_string(), text.to_string())];
+    let rerank = "ll_core::rerank::rerank(q, &docs, 1);";
+    let from_files = "BgeSmallProvider::from_files(m, t);";
+    for unasked in [
+        format!("#[test]\nfn a() {{ {rerank} }}"),
+        format!("#[test]\nfn a() {{ {from_files} }}"),
+        format!("#[test]\nfn a() {{ {rerank} embed::runtime().unwrap(); }}"),
+        "use ll_core::rerank::rerank;\n#[test]\nfn a() { rerank(q, &d, 1); }".to_string(),
+        format!("#[test]\nfn a() {{\n    // embed::runtime()\n    {rerank}\n}}"),
+        "#[test]\nfn a() { bge_small::load(); }".to_string(),
+        "#[test]\nfn a() { ll_core::rerank::rerank_with_report(q, &d, 1); }".to_string(),
+        "use ll_core::rerank;\n#[test]\nfn a() { rerank::rerank(q, &d, 1); }".to_string(),
+        "use ll_core::{rerank::rerank};\n#[test]\nfn a() { rerank(q, &d, 1); }".to_string(),
+        // Another test's ask is in another process.
+        format!("#[test]\nfn a() {{ rerank::local(); }}\n#[test]\nfn b() {{ {rerank} }}"),
+    ] {
+        assert_eq!(unasked_models(&planted(&unasked)).len(), 1, "{unasked}");
+    }
+    for asked in [
+        format!("#[test]\nfn a() {{ embed::runtime().unwrap(); {rerank} }}"),
+        format!("#[test]\nfn a() {{ rerank::local().unwrap(); {from_files} }}"),
+    ] {
+        assert_eq!(
+            unasked_models(&planted(&asked)),
+            Vec::<String>::new(),
+            "{asked}"
+        );
+    }
 }
 
 const EMBED_RS: &str = "crates/brain-index/src/embed.rs";
@@ -1141,10 +1292,11 @@ fn models_load_in_their_two_homes() {
 }
 
 /// Crates that speak HTTP as a client.
-const HTTP_CLIENTS: [&str; 8] = [
+const HTTP_CLIENTS: [&str; 9] = [
     "reqwest",
     "ureq",
     "hyper",
+    "hyper-util",
     "isahc",
     "attohttpc",
     "minreq",
@@ -1154,9 +1306,22 @@ const HTTP_CLIENTS: [&str; 8] = [
 
 /// Only `brain` lists an HTTP client, and only the one its usage report is held to, by its name
 /// or renamed, in its own manifest or the workspace's table. A client another dependency brings
-/// along (self_update's, in `brain`) is not read here.
+/// along (self_update's, in `brain`) is not read here. `hyper` or `hyper-util` with its defaults
+/// off and no client feature, asked for where it is listed, in the workspace's table or by a
+/// feature of the crate's own, is a server only (`brain remote`'s), so it is not a client. Under
+/// another name it is one: `hyper_clients` would not read what it reaches.
 fn http_clients(workspace: &toml::Table, manifests: &[(String, toml::Table)]) -> Vec<String> {
-    fn listed(workspace: &toml::Table, table: &toml::Table, out: &mut Vec<String>) {
+    /// Whether the feature `asked` of hyper or hyper-util can turn a client on: `full` does, and
+    /// `default` may come to.
+    fn client(asked: &str) -> bool {
+        asked.contains("client") || asked == "full" || asked == "default"
+    }
+    fn listed(
+        workspace: &toml::Table,
+        table: &toml::Table,
+        own: &[&str],
+        out: &mut Vec<(String, bool)>,
+    ) {
         for (key, value) in table {
             let Some(inner) = value.as_table() else {
                 continue;
@@ -1170,19 +1335,43 @@ fn http_clients(workspace: &toml::Table, manifests: &[(String, toml::Table)]) ->
                         _ => spec,
                     };
                     let package = declared.get("package").and_then(toml::Value::as_str);
-                    package.unwrap_or(dep).to_string()
+                    let package = package.unwrap_or(dep);
+                    let defaults =
+                        |s: &toml::Value| s.get("default-features").and_then(toml::Value::as_bool);
+                    let asked = [declared, spec].into_iter().flat_map(|s| {
+                        let features = s.get("features").and_then(toml::Value::as_array);
+                        features.into_iter().flatten().filter_map(|f| f.as_str())
+                    });
+                    let forwarded = own.iter().filter_map(|f| {
+                        let (of, feature) = f.split_once('/')?;
+                        (of.trim_end_matches('?') == dep).then_some(feature)
+                    });
+                    // Not renamed: the scan of the sources reads these two names alone.
+                    let server_only = ["hyper", "hyper-util"].contains(&package)
+                        && package == dep
+                        && defaults(declared) == Some(false)
+                        && defaults(spec) != Some(true)
+                        && !asked.chain(forwarded).any(client);
+                    (package.to_string(), server_only)
                 }));
             } else {
-                listed(workspace, inner, out);
+                listed(workspace, inner, own, out);
             }
         }
     }
     let mut out = Vec::new();
     for (name, m) in manifests {
         let mut deps = Vec::new();
-        listed(workspace, m, &mut deps);
-        for dep in deps.iter().filter(|d| HTTP_CLIENTS.contains(&d.as_str())) {
-            if name != "brain" || dep != "reqwest" {
+        let own = m.get("features").and_then(toml::Value::as_table);
+        let own: Vec<&str> = (own.into_iter().flat_map(|t| t.values()))
+            .filter_map(toml::Value::as_array)
+            .flatten()
+            .filter_map(toml::Value::as_str)
+            .collect();
+        listed(workspace, m, &own, &mut deps);
+        for (dep, server_only) in deps {
+            let listed = HTTP_CLIENTS.contains(&dep.as_str());
+            if listed && (name != "brain" || !(dep == "reqwest" || server_only)) {
                 out.push(format!("{name}: lists the HTTP client {dep}"));
             }
         }
@@ -1217,11 +1406,199 @@ fn only_brain_lists_an_http_client() {
         manifest("brain-index", "[dependencies]\nweb.workspace = true"),
     ];
     assert_eq!(http_clients(&workspace, &planted).len(), 6);
-    let kept = [manifest(
-        "brain",
-        "[dependencies]\nreqwest.workspace = true\nserde = \"1\"",
-    )];
+    // Listed as brain lists them: a server, with the workspace's table giving the features.
+    let workspace: toml::Table = "reqwest = \"0.13\"\nhyper = { version = \"1\", default-features = false, features = [\"server\"] }\nhyper-util = { version = \"0.1\", default-features = false, features = [\"tokio\"] }"
+        .parse()
+        .unwrap();
+    let servers = "[dependencies]\nreqwest.workspace = true\nserde = \"1\"\nhyper.workspace = true\nhyper-util.workspace = true";
+    let kept = [manifest("brain", servers)];
     assert_eq!(http_clients(&workspace, &kept), Vec::<String>::new());
+    // No other crate lists even a server.
+    let elsewhere = [manifest("brain-hours", servers)];
+    assert_eq!(http_clients(&workspace, &elsewhere).len(), 3);
+    for package in ["hyper", "hyper-util"] {
+        // A default feature is whatever a later release puts in it.
+        let by_default = format!(
+            "[dependencies]\n{package} = {{ version = \"1\", default-features = false, features = [\"default\"] }}"
+        );
+        assert_eq!(
+            http_clients(&workspace, &[manifest("brain", &by_default)]),
+            [format!("brain: lists the HTTP client {package}")],
+        );
+        // Under another name its client side would pass the scan of the sources.
+        let renamed = format!(
+            "[dependencies]\nweb = {{ package = \"{package}\", version = \"1\", default-features = false, features = [\"server\"] }}"
+        );
+        assert_eq!(
+            http_clients(&workspace, &[manifest("brain", &renamed)]),
+            [format!("brain: lists the HTTP client {package}")],
+            "{renamed}"
+        );
+        for asked in [
+            "{ version = \"1\", features = [\"server\"] }",
+            "{ version = \"1\", default-features = false, features = [\"server\", \"client\"] }",
+            "{ version = \"1\", default-features = false, features = [\"client-legacy\"] }",
+            "{ version = \"1\", default-features = false, features = [\"full\"] }",
+            "{ workspace = true, features = [\"client-proxy\"] }",
+            "{ workspace = true, default-features = true }",
+            "{ workspace = true }\n[features]\nout = [\"DEP?/client\"]",
+        ] {
+            let text = format!("[dependencies]\n{package} = {asked}").replace("DEP", package);
+            assert_eq!(
+                http_clients(&workspace, &[manifest("brain", &text)]),
+                [format!("brain: lists the HTTP client {package}")],
+                "{text}"
+            );
+        }
+    }
+}
+
+/// `text` with each comment, line or block (nested too), as one space. What a string or a
+/// character literal holds is kept, so a `//` in an address cuts nothing.
+fn without_comments(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let at = |i: usize| chars.get(i).copied();
+    let in_name = |c: char| c.is_alphanumeric() || c == '_';
+    let mut out = String::new();
+    let mut i = 0;
+    while let Some(c) = at(i) {
+        let from = i;
+        match c {
+            '/' if at(i + 1) == Some('/') => {
+                while at(i).is_some_and(|c| c != '\n') {
+                    i += 1;
+                }
+                out.push(' ');
+                continue;
+            }
+            '/' if at(i + 1) == Some('*') => {
+                let mut depth = 1;
+                i += 2;
+                while depth > 0 && at(i).is_some() {
+                    match (at(i), at(i + 1)) {
+                        (Some('/'), Some('*')) => (depth, i) = (depth + 1, i + 2),
+                        (Some('*'), Some('/')) => (depth, i) = (depth - 1, i + 2),
+                        _ => i += 1,
+                    }
+                }
+                out.push(' ');
+                continue;
+            }
+            // A raw string, `br` and `cr` among them: it ends at a quote and as many `#`.
+            'r' if i == 0 || !in_name(chars[i - 1]) || "bc".contains(chars[i - 1]) => {
+                let hashes = (i + 1..).take_while(|&j| at(j) == Some('#')).count();
+                i += 1;
+                if at(i + hashes) == Some('"') {
+                    i += hashes + 1;
+                    while at(i).is_some()
+                        && !(at(i) == Some('"') && (1..=hashes).all(|n| at(i + n) == Some('#')))
+                    {
+                        i += 1;
+                    }
+                    i += hashes + 1;
+                }
+            }
+            '"' => {
+                i += 1;
+                while at(i).is_some_and(|c| c != '"') {
+                    i += if at(i) == Some('\\') { 2 } else { 1 };
+                }
+                i += 1;
+            }
+            // A character, not a lifetime: escaped, or one long.
+            '\'' if at(i + 1) == Some('\\') => {
+                i += 3;
+                while at(i).is_some_and(|c| c != '\'') {
+                    i += 1;
+                }
+                i += 1;
+            }
+            '\'' if at(i + 2) == Some('\'') => i += 3,
+            _ => i += 1,
+        }
+        out.extend(&chars[from..i.min(chars.len())]);
+    }
+    out
+}
+
+/// No source reaches the client side of hyper or hyper-util. The manifests alone cannot say so:
+/// `reqwest` turns the client features on for the whole build. A glob or another name for either
+/// crate would hide the reach, so those are refused too.
+fn hyper_clients(sources: &[Source]) -> Vec<String> {
+    let reaches = |text: &str, krate: &str| {
+        let grouped = text.match_indices(&format!("{krate}::{{")).any(|(at, _)| {
+            // `foo_hyper::{` is another crate's.
+            if text[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_') {
+                return false;
+            }
+            let group = text[at..].split(';').next().unwrap_or_default();
+            ["client", "self as", "*"].iter().any(|n| names(group, n))
+        });
+        grouped
+            || ["::client", "::*", " as "]
+                .iter()
+                .any(|n| names(text, &format!("{krate}{n}")))
+    };
+    sources
+        .iter()
+        .filter(|s| {
+            // However it is spaced or broken into lines, comments aside.
+            let code = without_comments(&s.text);
+            let mut text = code.split_whitespace().collect::<Vec<_>>().join(" ");
+            for (spaced, tight) in [(" ::", "::"), (":: ", "::")] {
+                text = text.replace(spaced, tight);
+            }
+            // A raw identifier names the same module.
+            text = text.replace("r#", "");
+            reaches(&text, "hyper") || reaches(&text, "hyper_util")
+        })
+        .map(|s| format!("{}: reaches a hyper client", s.path))
+        .collect()
+}
+
+#[test]
+fn no_source_reaches_a_hyper_client() {
+    assert_eq!(hyper_clients(&repo_sources()), Vec::<String>::new());
+    let planted = |text| [src("brain", "crates/brain/src/a.rs", text)];
+    for reaching in [
+        "let c = hyper::client::conn::http1::handshake(io).await?;",
+        "use hyper_util::client::legacy::Client;",
+        "use hyper_util::r#client::legacy::Client;",
+        "use r#hyper::{client};",
+        "use ::hyper ::\n    client::conn;",
+        "use hyper::{\n    Method,\n    client::conn::http1,\n};",
+        "use hyper_util::{rt::{TokioIo, TokioTimer}, client::legacy::Client};",
+        "use hyper::*;",
+        "use hyper as web;",
+        "use hyper_util::{self as util, rt::TokioIo};",
+        "use hyper::{\n    // The server's; and\n    client::conn::http1,\n};",
+        "use hyper::{\n    Method, // the server's; only\n    client::conn::http1,\n};",
+        "use hyper::{Method, /* a; /* nested; */ b; */ client::conn::http1};",
+        "use hyper::/* between */client::conn;",
+        "let u = \"http://a.example\"; use hyper::client::conn;",
+        "let q = '\"'; let l: &'a str = r#\"/*\"#; use hyper::client::conn;",
+    ] {
+        assert_eq!(hyper_clients(&planted(reaching)).len(), 1, "{reaching}");
+    }
+    let fine = "use hyper::{Method, body::Bytes};\nuse hyper_util::rt::{TokioIo, TokioTimer};\nhyper::server::conn::http1::Builder::new();\nlet client = other::client::new();\nuse foo_hyper::{client};";
+    assert_eq!(hyper_clients(&planted(fine)), Vec::<String>::new());
+    let said =
+        "/// Built on hyper as a server only.\n    //! Never hyper::client.\n// Nor hyper_util::*.";
+    assert_eq!(hyper_clients(&planted(said)), Vec::<String>::new());
+    for said in [
+        "let a = 1; // Never hyper::client.",
+        "use hyper::{\n    Method, // not client\n    body::Bytes,\n};",
+        "/* hyper::*\n   hyper as web */ let b = 2;",
+        "use hyper::{Method /* no client, /* nor */ self as */};",
+        "let q = '\"'; // hyper::client",
+        "let e = \"\\\"\"; /* hyper::client */",
+    ] {
+        assert_eq!(
+            hyper_clients(&planted(said)),
+            Vec::<String>::new(),
+            "{said}"
+        );
+    }
 }
 
 #[test]
@@ -1297,6 +1674,8 @@ const RELEASED: &[(&str, &[&str])] = &[
     ("sessions", &[]),
     ("activity", &[]),
     ("hours", &[]),
+    ("money", &[]),
+    ("work", &[]),
     ("sessions_cache", &[]),
     ("verdicts", &[]),
 ];
@@ -1808,4 +2187,237 @@ fn the_migration_scan_catches_a_renamed_moved_or_mismatched_step() {
             .iter()
             .any(|f| f == "sessions_cache: declared 2 times")
     );
+}
+
+/// The top module of a file of the brain crate; none for a crate root, whose own tests have no module.
+fn top_module(path: &str) -> Option<&str> {
+    let inside = path
+        .strip_prefix("crates/brain/src/")
+        .or_else(|| path.strip_prefix("crates/brain/tests/it/"))?;
+    let top = inside.split('/').next()?;
+    let top = top.strip_suffix(".rs").unwrap_or(top);
+    (!matches!(top, "main" | "lib")).then_some(top)
+}
+
+/// Every line of code outside the `sync` modules that asks for the `team-sync` feature, a test or not,
+/// but for the one shape a `sync` module is declared by in src/main.rs and tests/it/main.rs. ci.yml
+/// runs `test(#sync*)` alone on a pull request's macOS and Windows, so a test the feature adds anywhere
+/// else would first run there in the queue. Production code is refused on purpose: work that gates the
+/// daemon, the hooks or the MCP server must look at that filter again. This catches the plain gate only.
+/// Deliberate ways around it are not covered: the queue runs every test, so one this misses still runs
+/// there.
+fn unfiltered_sync_tests(files: &[(String, String)]) -> Vec<String> {
+    let mut out = Vec::new();
+    for (path, text) in files {
+        if top_module(path).is_some_and(|m| m.starts_with("sync")) {
+            continue;
+        }
+        let lines: Vec<_> = text.lines().collect();
+        for (at, line) in lines.iter().enumerate() {
+            let root = ["crates/brain/src/main.rs", "crates/brain/tests/it/main.rs"];
+            let declares = root.contains(&path.as_str())
+                && *line == "#[cfg(feature = \"team-sync\")]"
+                && declares_sync_module(&lines[at + 1..]);
+            let comment = line.trim_start().starts_with("//");
+            if line.contains("feature = \"team-sync\"") && !comment && !declares {
+                out.push(format!("{path}:{}: {}", at + 1, line.trim()));
+            }
+        }
+    }
+    out
+}
+
+/// Whether `lines` open with `mod sync...;`, below one `#[allow(dead_code)]` at most.
+fn declares_sync_module(lines: &[&str]) -> bool {
+    let allow = lines
+        .first()
+        .and_then(|l| l.strip_prefix("#[allow(dead_code)]"))
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(" //"));
+    lines
+        .get(usize::from(allow))
+        .and_then(|l| l.strip_prefix("mod sync")?.strip_suffix(';'))
+        .is_some_and(|name| name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+}
+
+/// Whether src/main.rs declares a `sync` module, and has a gate for each. `unfiltered_sync_tests` lets a
+/// gate stand there only on such a module.
+fn gates_every_sync_module(main: &str) -> bool {
+    let modules = main.lines().filter(|l| l.starts_with("mod sync")).count();
+    let gates = main
+        .lines()
+        .filter(|l| *l == "#[cfg(feature = \"team-sync\")]");
+    modules > 0 && gates.count() == modules
+}
+
+/// Targets only the `team-sync` feature builds. The filter reads a test's name, not its target's, so
+/// each is refused whatever it is called.
+fn sync_only_targets(manifest: &toml::Table) -> Vec<String> {
+    let mut out = Vec::new();
+    for kind in ["bin", "test", "example", "bench"] {
+        let targets = manifest.get(kind).and_then(|t| t.as_array());
+        for target in targets.into_iter().flatten() {
+            let needs = target.get("required-features").and_then(|f| f.as_array());
+            if needs.is_some_and(|f| f.iter().any(|f| f.as_str() == Some("team-sync"))) {
+                let name = target.get("name").and_then(|n| n.as_str());
+                out.push(format!("{kind} {}", name.unwrap_or("")));
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn every_team_sync_test_is_named_sync() {
+    let root = root();
+    let mut found = Vec::new();
+    rs_files(&root.join("crates/brain"), &mut found);
+    let files: Vec<_> = found
+        .iter()
+        .map(|f| {
+            let rel: Vec<_> = f.strip_prefix(&root).unwrap().iter().collect();
+            let rel: Vec<_> = rel.iter().map(|c| c.to_string_lossy()).collect();
+            (rel.join("/"), fs::read_to_string(f).unwrap())
+        })
+        .collect();
+    let main = files.iter().find(|(p, _)| p == "crates/brain/src/main.rs");
+    assert!(gates_every_sync_module(&main.unwrap().1));
+    assert_eq!(unfiltered_sync_tests(&files), Vec::<String>::new());
+    let manifest = fs::read_to_string(root.join("crates/brain/Cargo.toml")).unwrap();
+    assert_eq!(
+        sync_only_targets(&manifest.parse().unwrap()),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn a_team_sync_test_by_another_name_is_refused() {
+    let gate = "#[cfg(feature = \"team-sync\")]\n";
+    let found = |path: &str, text: &str| {
+        unfiltered_sync_tests(&[(format!("crates/brain/{path}"), text.to_string())])
+    };
+    for (path, text) in [
+        ("src/main.rs", format!("{gate}mod team;")),
+        ("src/main.rs", format!("{gate}pub(super) mod team;")),
+        ("src/main.rs", format!("{gate}pub mod sync_run;")),
+        ("src/main.rs", format!("{gate}mod sync_run {{}}")),
+        ("src/main.rs", format!("{gate}mod sync_a; mod team;")),
+        ("src/main.rs", format!("{gate}\nmod sync_run;")),
+        ("src/main.rs", format!("{gate}#[test]\nmod sync_run;")),
+        (
+            "src/main.rs",
+            format!("{gate}#[allow(dead_code)] fn a() {{}}\nmod sync_run;"),
+        ),
+        ("src/main.rs", gate.into()),
+        (
+            "src/main.rs",
+            "mod tests {\n    #[cfg(feature = \"team-sync\")]\n    mod sync_cases;\n}".into(),
+        ),
+        ("src/main.rs", format!("\u{e9}{gate}mod sync_run;")),
+        (
+            "src/main.rs",
+            "\u{e9}[cfg(feature = \"team-sync\")]\nmod sync_run;".into(),
+        ),
+        ("src/lib.rs", format!("{gate}mod sync_run;")),
+        ("tests/it/main.rs", format!("{gate}pub mod sync_run;")),
+        (
+            "tests/it/main.rs",
+            format!("{gate}// why\n#[allow(dead_code)]\npub(crate) mod team;"),
+        ),
+        ("src/mcp.rs", format!("{gate}mod sync_tests {{}}")),
+        (
+            "src/mcp.rs",
+            "#[cfg(all(test, feature = \"team-sync\"))]\nmod tests {}".into(),
+        ),
+        ("src/daemon.rs", format!("{gate}let mut sync = run();")),
+        (
+            "tests/it/team.rs",
+            "#![cfg(feature = \"team-sync\")]".into(),
+        ),
+    ] {
+        assert_eq!(found(path, &text).len(), 1, "{path}: {text}");
+    }
+    for text in [
+        format!("{gate}#[test]\nfn a() {{}}"),
+        format!("#[test]\n{gate}fn a() {{}}"),
+        format!("{gate}#[tokio::test(flavor = \"multi_thread\")]\nasync fn a() {{}}"),
+        format!("#[test]\n#[ignore]\n{gate}fn a() {{}}"),
+        format!("#[test]\n// why\n{gate}fn a() {{}}"),
+        format!("#[test] // why\n\n{gate}fn a() {{}}"),
+        format!("#[tokio::test(\n    flavor = \"multi_thread\"\n)]\n{gate}async fn a() {{}}"),
+        "#[cfg_attr(not(feature = \"team-sync\"), ignore)]\n#[test]\nfn a() {}".into(),
+        "#[cfg(not(feature = \"team-sync\"))]\n#[test]\nfn a() {}".into(),
+        "#[test]\nfn a() {\n    if cfg!(feature = \"team-sync\") {}\n}".into(),
+        "#[test]\nfn a() {\n    #[cfg(feature = \"team-sync\")]\n    {\n        b();\n    }\n}"
+            .into(),
+        "#[test]\nfn a() {\n    #[cfg(feature = \"team-sync\")]\n    fn b() {}\n    b();\n}".into(),
+    ] {
+        assert_eq!(found("tests/it/mcp.rs", &text).len(), 1, "{text}");
+    }
+    assert_eq!(
+        found(
+            "src/mcp.rs",
+            "mod a;\n\n    if cfg!(feature = \"team-sync\") {}"
+        ),
+        ["crates/brain/src/mcp.rs:3: if cfg!(feature = \"team-sync\") {}"]
+    );
+
+    for (path, text) in [
+        (
+            "src/main.rs",
+            format!("#![allow(dead_code)]\n{gate}mod sync;"),
+        ),
+        (
+            "src/main.rs",
+            format!("{gate}#[allow(dead_code)]\nmod sync_run;\n{gate}mod sync_http;"),
+        ),
+        (
+            "src/main.rs",
+            format!("{gate}#[allow(dead_code)] // until it is called\nmod sync_run;"),
+        ),
+        ("tests/it/main.rs", format!("{gate}mod sync_run;")),
+        (
+            "src/mcp.rs",
+            "/// Off without `feature = \"team-sync\"`.\n// feature = \"team-sync\"".into(),
+        ),
+        ("tests/it/mcp.rs", "const A: &str = \"team-sync\";".into()),
+        (
+            "tests/it/sync/actions.rs",
+            format!("{gate}#[test]\nfn a() {{}}"),
+        ),
+        (
+            "tests/it/sync/actions.rs",
+            "#[test]\nfn a() {\n    if cfg!(feature = \"team-sync\") {}\n}".into(),
+        ),
+    ] {
+        assert_eq!(found(path, &text), Vec::<String>::new(), "{path}: {text}");
+    }
+}
+
+#[test]
+fn a_sync_module_with_no_gate_is_refused() {
+    let gate = "#[cfg(feature = \"team-sync\")]\n";
+    assert!(gates_every_sync_module(&format!(
+        "{gate}mod sync;\nmod team;\n{gate}mod sync_run;"
+    )));
+    for text in [
+        "mod sync;".into(),
+        format!("{gate}mod sync;\nmod sync_run;"),
+        "mod team;".into(),
+    ] {
+        assert!(!gates_every_sync_module(&text), "{text}");
+    }
+}
+
+#[test]
+fn a_target_only_team_sync_builds_is_refused() {
+    let targets = |text: &str| sync_only_targets(&text.parse().unwrap());
+    assert_eq!(
+        targets("[[test]]\nname = \"sync\"\nrequired-features = [\"team-sync\"]"),
+        ["test sync"]
+    );
+    assert_eq!(
+        targets("[[bin]]\nname = \"b\"\nrequired-features = [\"x\", \"team-sync\"]"),
+        ["bin b"]
+    );
+    assert!(targets("[[test]]\nname = \"it\"\nrequired-features = [\"x\"]").is_empty());
 }

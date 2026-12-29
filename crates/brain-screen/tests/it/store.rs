@@ -461,7 +461,7 @@ fn a_store_that_cannot_be_read_is_paused_and_off() {
 fn the_store_has_no_text_link_client_or_change_table() {
     let o = open();
     let tables: Vec<String> = raw(&o)
-        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
         .unwrap()
         .query_map([], |r| r.get(0))
         .unwrap()
@@ -694,4 +694,22 @@ fn a_whole_ipv6_address_is_kept_as_a_site() {
         names: vec![],
     };
     assert!(o.store.set_never(&part).is_err());
+}
+
+#[test]
+fn an_id_a_delete_freed_is_never_used_again() {
+    let o = open();
+    let raw = raw(&o);
+    let first = o.store.open_segment(&segment("a", "", 100)).unwrap();
+    raw.execute("DELETE FROM screen_segments", []).unwrap();
+    assert!(o.store.open_segment(&segment("b", "", 200)).unwrap() > first);
+
+    let purge = || {
+        raw.execute("INSERT INTO screen_purges (requested_at) VALUES (1)", [])
+            .unwrap();
+        raw.last_insert_rowid()
+    };
+    let first = purge();
+    raw.execute("DELETE FROM screen_purges", []).unwrap();
+    assert!(purge() > first);
 }

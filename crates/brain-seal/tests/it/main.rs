@@ -5,6 +5,7 @@ mod keys;
 mod payload;
 mod receipt;
 mod refused;
+mod roster;
 mod seal;
 mod support;
 mod wrap;

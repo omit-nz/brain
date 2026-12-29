@@ -29,8 +29,8 @@ fn known_prefixes_are_secrets() {
         assert_eq!(scrub_title(t), "[SECRET]");
     }
     assert_eq!(
-        scrub_title("see ~/dev/task-runner-notes.md"),
-        "see ~/dev/task-runner-notes.md"
+        scrub_title("see ~/dev/task-runner-notes-for-the-week.md"),
+        "see ~/dev/task-runner-notes-for-the-week.md"
     );
 }
 
@@ -131,16 +131,17 @@ fn one_time_codes_need_a_code_word_nearby() {
 #[test]
 fn urls_inside_text_are_scrubbed_as_urls() {
     assert_eq!(
-        scrub_title("open https://u:p@a.com/reset/8d7f6a?token=x now."),
-        "open https://a.com/reset now."
+        scrub_title("open https://u:p@a.example/reset/8d7f6a?token=x now."),
+        "open https://a.example/reset now."
     );
+    // Glued to `DATABASE_URL=`, the address hides the title whole.
     assert_eq!(
         scrub_title("DATABASE_URL=postgres://omit:hunter2@localhost:5432/omit"),
-        "DATABASE_URL=postgres://localhost:5432/omit"
+        "[SECRET]"
     );
     assert_eq!(
-        scrub_title("see https://a.com/docs/a/b/c/d/e"),
-        "see https://a.com/docs/a/b/c/d/e"
+        scrub_title("see https://a.example/docs/a/b/c/d/e"),
+        "see https://a.example/docs/a/b/c/d/e"
     );
 }
 
@@ -221,43 +222,53 @@ fn userinfo_with_delimiters_never_leaks() {
         "postgres://db"
     );
     assert_eq!(scrub_title("postgres://u:pa?ss@db/app"), "postgres://db");
-    assert_eq!(
-        scrub_url("postgres://admin:/ss@db/app"),
-        "postgres://db/app"
-    );
+    // A name then an empty port reads as a host as much as `a.example:?k=y@x` does.
+    assert_eq!(scrub_url("postgres://admin:/ss@db/app"), "[SECRET]");
     assert_eq!(
         scrub_url("postgres://admin:p/ss@x@y/app"),
         "postgres://y/app"
     );
     assert_eq!(
-        scrub_url("https://medium.com/@user/post"),
-        "https://medium.com/@user/post"
+        scrub_url("https://medium.example/@user/post"),
+        "https://medium.example/@user/post"
     );
-    assert_eq!(scrub_url("https://a.com:8080/@x"), "https://a.com:8080/@x");
+    assert_eq!(
+        scrub_url("https://a.example:8080/@x"),
+        "https://a.example:8080/@x"
+    );
     assert_eq!(scrub_url("postgres://admin:p/ss@"), "[SECRET]");
 }
 
 #[test]
 fn compound_token_segments_cut() {
     assert_eq!(
-        scrub_url("https://a.com/reset-password/8d7f6a9b-1c2d-4e5f-8a9b-0c1d2e3f4a5b"),
-        "https://a.com/reset-password"
+        scrub_url("https://a.example/reset-password/8d7f6a9b-1c2d-4e5f-8a9b-0c1d2e3f4a5b"),
+        "https://a.example/reset-password"
     );
     assert_eq!(
-        scrub_url("https://a.com/accept-invite/k3j4"),
-        "https://a.com/accept-invite"
+        scrub_url("https://a.example/accept-invite/k3j4"),
+        "https://a.example/accept-invite"
     );
     assert_eq!(
-        scrub_url("https://a.com/auth/magic_link/k3j4"),
-        "https://a.com/auth/magic_link"
+        scrub_url("https://a.example/auth/magic_link/k3j4"),
+        "https://a.example/auth/magic_link"
     );
-    assert_eq!(scrub_url("https://a.com/login/x"), "https://a.com/login");
-    assert_eq!(scrub_url("https://a.com/token/x"), "https://a.com/token");
     assert_eq!(
-        scrub_url("https://a.com/account/x"),
-        "https://a.com/account/x"
+        scrub_url("https://a.example/login/x"),
+        "https://a.example/login"
     );
-    assert_eq!(scrub_url("https://a.com/email/x"), "https://a.com/email/x");
+    assert_eq!(
+        scrub_url("https://a.example/token/x"),
+        "https://a.example/token"
+    );
+    assert_eq!(
+        scrub_url("https://a.example/account/x"),
+        "https://a.example/account/x"
+    );
+    assert_eq!(
+        scrub_url("https://a.example/email/x"),
+        "https://a.example/email/x"
+    );
 }
 
 #[test]
@@ -289,38 +300,41 @@ fn more_provider_prefixes() {
 #[test]
 fn urls() {
     assert_eq!(
-        scrub_url("https://user:pw@a.com/p?token=x#f"),
-        "https://a.com/p"
+        scrub_url("https://user:pw@a.example/p?token=x#f"),
+        "https://a.example/p"
     );
     assert_eq!(
-        scrub_url("https://a.com/reset/8d7f6a/confirm"),
-        "https://a.com/reset"
+        scrub_url("https://a.example/reset/8d7f6a/confirm"),
+        "https://a.example/reset"
     );
     assert_eq!(
-        scrub_url("https://a.com/auth/callback/xyz"),
-        "https://a.com/auth/callback"
+        scrub_url("https://a.example/auth/callback/xyz"),
+        "https://a.example/auth/callback"
     );
     assert_eq!(
-        scrub_url("https://a.com/s/Xk29fQpL7mZt4RwB8nVc"),
-        "https://a.com/s"
+        scrub_url("https://a.example/s/Xk29fQpL7mZt4RwB8nVc"),
+        "https://a.example/s"
     );
     assert_eq!(
-        scrub_url("https://a.com/docs/getting-started"),
-        "https://a.com/docs/getting-started"
+        scrub_url("https://a.example/docs/getting-started"),
+        "https://a.example/docs/getting-started"
     );
     assert_eq!(
-        scrub_url("https://a.com/Xk29fQpL7mZt4RwB8nVc"),
-        "https://a.com"
-    );
-    assert_eq!(scrub_url("https://a.com/docs/"), "https://a.com/docs/");
-    assert_eq!(scrub_url("https://a.com?x=1"), "https://a.com");
-    assert_eq!(
-        scrub_url("https://a.com/p;jsessionid=ABC"),
-        "https://a.com/p"
+        scrub_url("https://a.example/Xk29fQpL7mZt4RwB8nVc"),
+        "https://a.example"
     );
     assert_eq!(
-        scrub_url("https://a.com/order/4111111111111111"),
-        "https://a.com/order"
+        scrub_url("https://a.example/docs/"),
+        "https://a.example/docs/"
+    );
+    assert_eq!(scrub_url("https://a.example?x=1"), "https://a.example");
+    assert_eq!(
+        scrub_url("https://a.example/p;jsessionid=ABC"),
+        "https://a.example/p"
+    );
+    assert_eq!(
+        scrub_url("https://a.example/order/4111111111111111"),
+        "https://a.example/order"
     );
     assert_eq!(
         scrub_url("file:///Users/sam/notes.md"),
@@ -404,29 +418,30 @@ fn urls_cut_inside_a_password_still_hide_it() {
         "postgres://db/app\nnext line @ here"
     );
     assert_eq!(
-        scrub_title("see http://a.com:80 \n mail me@x.com"),
-        "see http://a.com:80 \n mail me@x.com"
+        scrub_title("see http://a.example:80 \n mail me@x.example"),
+        "see http://a.example:80 \n mail me@x.example"
     );
 }
 
 #[test]
-fn numeric_password_before_a_delimiter_still_routes_via_the_last_at() {
-    assert_eq!(scrub_url("postgres://u:123/x@host"), "postgres://host");
-    assert_eq!(scrub_url("postgres://u:5432#x@db/app"), "postgres://db");
-    assert_eq!(scrub_url("postgres://u:5432?x@db"), "postgres://db");
+fn numeric_password_before_a_delimiter_hides_the_address() {
+    // A clean host before the first `/`, `?` or `#` leaves no telling a password from a path.
+    assert_eq!(scrub_url("postgres://u:123/x@host"), "[SECRET]");
+    assert_eq!(scrub_url("postgres://u:5432#x@db/app"), "[SECRET]");
+    assert_eq!(scrub_url("postgres://u:5432?x@db"), "[SECRET]");
     assert_eq!(
-        scrub_url("https://a.com:8080/users/@bob/x"),
-        "https://a.com:8080/users/@bob/x"
+        scrub_url("https://a.example:8080/users/@bob/x"),
+        "https://a.example:8080/users/@bob/x"
     );
 }
 
 #[test]
 fn log_lines_with_a_later_email_are_left_alone() {
     for line in [
-        "GET http://localhost:8080/login 200 user=alice@corp.com",
-        "Local:   http://localhost:5173/   by sam@x.com",
-        "http://[::1]:8080/x me@x.com",
-        "see http://localhost:3000 and mail me@x.com",
+        "GET http://localhost:8080/login 200 user=alice@corp.example",
+        "Local:   http://localhost:5173/   by sam@x.example",
+        "http://[::1]:8080/x me@x.example",
+        "see http://localhost:3000 and mail me@x.example",
         "GET http://localhost:5173/@vite/client 200",
     ] {
         assert_eq!(scrub_title(line), line);
@@ -436,7 +451,7 @@ fn log_lines_with_a_later_email_are_left_alone() {
 #[test]
 fn an_at_after_a_query_or_fragment_past_a_path_hides_the_address() {
     for url in [
-        "http://localhost:3000/p?next=me@x.com/hunter2",
+        "http://localhost:3000/p?next=me@x.example/hunter2",
         "http://localhost:3000/p?email=bob@example.com/Sam-Doe-private",
         "http://localhost:3000/p?k=y@hunter2",
         "http://localhost:3000/p#k=y@hunter2",
@@ -453,18 +468,18 @@ fn userinfo_before_a_scheme_is_dropped_and_the_host_checked() {
 }
 
 #[test]
-fn round_five_shapes_read_as_expected() {
+fn values_and_headers_around_an_address_read_as_expected() {
     for (title, want) in [
         (
-            "password: https://a.com/login - hunter2",
+            "password: https://a.example/login - hunter2",
             "password: [SECRET]",
         ),
         (
-            "password: https://a.com/login - hunter2 saved",
+            "password: https://a.example/login - hunter2 saved",
             "password: [SECRET] saved",
         ),
         (
-            "password: https://a.com/login -\u{a0}hunter2",
+            "password: https://a.example/login -\u{a0}hunter2",
             "password: [SECRET]",
         ),
         ("Your code is 482\u{2009}913", "Your code is [CODE]"),
@@ -473,15 +488,15 @@ fn round_five_shapes_read_as_expected() {
             "Your code is 482\u{a0}\u{a0}913",
         ),
         (
-            r#"const authorizationHeader = "Basic dXNlcjpwYXNz""#,
+            r#"const authorizationHeader = "Basic opensesame""#,
             r#"const authorizationHeader = "Basic [SECRET]""#,
         ),
         (
-            "password: (https://a.com/login) hunter2",
+            "password: (https://a.example/login) hunter2",
             "password: [SECRET]",
         ),
         (
-            "password: https://a.com/login -\nkeep",
+            "password: https://a.example/login -\nkeep",
             "password: [SECRET]\nkeep",
         ),
         (
@@ -505,15 +520,15 @@ fn round_five_shapes_read_as_expected() {
         ("data:text/plain; charset=utf-8,hunter2", "data:"),
         ("data:TEXT,hunter2 words", "data:"),
         ("data:x;BASE64,aGVsbG8= x", "data:"),
-        ("javascript:x\nsee a.com", "javascript:x\nsee a.com"),
+        ("javascript:x\nsee a.example", "javascript:x\nsee a.example"),
         ("javascript:x\nf(1)", "javascript:x\nf(1)"),
         ("javascript:a.b", "javascript:"),
         (
-            r#"headers["Authorization"] = "Basic dXNlcjpwYXNz""#,
+            r#"headers["Authorization"] = "Basic opensesame""#,
             r#"headers["Authorization"] = "Basic [SECRET]""#,
         ),
         (
-            "Authorization header: Basic dXNlcjpwYXNz",
+            "Authorization header: Basic opensesame",
             "Authorization header: Basic [SECRET]",
         ),
         (
@@ -535,17 +550,18 @@ fn round_five_shapes_read_as_expected() {
 
 #[test]
 fn an_email_after_a_port_url_with_no_whitespace_is_read_as_userinfo() {
-    let got = scrub_title(r#"{"url":"http://localhost:3000","email":"a@b.com"}"#);
-    assert_eq!(got, r#"{"url":"http://b.com"}"#);
-    assert!(!got.contains("a@b.com"));
+    assert_eq!(
+        scrub_title(r#"see http://localhost:3000","email":"a@b.example""#),
+        r#"see http://b.example""#
+    );
 }
 
 #[test]
 fn a_slash_before_the_at_is_a_path_only_after_a_clean_host() {
     for line in [
         "GET http://localhost:5173/@vite/client 200",
-        "https://a.com:8080/@x",
-        "https://a.com:8080/users/@bob/x",
+        "https://a.example:8080/@x",
+        "https://a.example:8080/users/@bob/x",
     ] {
         assert_eq!(scrub_title(line), line);
     }
@@ -554,7 +570,7 @@ fn a_slash_before_the_at_is_a_path_only_after_a_clean_host() {
         ("pa\"ss/", "postgres://db.internal:5432/app"),
         ("hunter2/", "postgres://db.internal:5432/app"),
         ("p/ss/", "postgres://db.internal:5432/app"),
-        ("9#'X/", "postgres://db.internal:5432"),
+        ("9#'X/", "[SECRET]"),
     ] {
         let got = scrub_title(&format!("x postgres://admin:{pw}@db.internal:5432/app y"));
         assert_eq!(got, format!("x {want} y"), "{pw}");
@@ -562,16 +578,13 @@ fn a_slash_before_the_at_is_a_path_only_after_a_clean_host() {
     for (line, want) in [
         (
             "x postgres://admin:12/x\"y/@db.internal:5432/app y",
-            "x postgres://db.internal:5432/app y",
+            "x [SECRET] y",
         ),
-        ("x postgres://admin:9/p'ss/@db y", "x postgres://db y"),
+        ("x postgres://admin:9/p'ss/@db y", "x [SECRET] y"),
     ] {
         assert_eq!(scrub_title(line), want, "{line}");
     }
-    assert_eq!(
-        scrub_url("postgres://admin:12/x\"y/@db/app"),
-        "postgres://db/app"
-    );
+    assert_eq!(scrub_url("postgres://admin:12/x\"y/@db/app"), "[SECRET]");
 }
 
 #[test]
@@ -647,26 +660,26 @@ fn every_listed_word_redacts() {
         "reset", "magic", "verify", "invite", "callback", "oauth", "confirm", "token", "login",
     ] {
         assert_eq!(
-            scrub_url(&format!("https://a.com/{word}/k3j4")),
-            format!("https://a.com/{word}"),
+            scrub_url(&format!("https://a.example/{word}/k3j4")),
+            format!("https://a.example/{word}"),
             "{word}"
         );
     }
     assert_eq!(
-        scrub_url("https://a.com/about/k3j4"),
-        "https://a.com/about/k3j4"
+        scrub_url("https://a.example/about/k3j4"),
+        "https://a.example/about/k3j4"
     );
 }
 
 #[test]
 fn a_code_word_before_an_address_still_hides_the_code() {
     assert_eq!(
-        scrub_title("Your code for https://acme.example is 482913"),
-        "Your code for https://acme.example is [CODE]"
+        scrub_title("Your code for https://acme.example/auth/login is 482913"),
+        "Your code for https://acme.example/auth/login is [CODE]"
     );
     assert_eq!(
-        scrub_title("see https://a.com/x?token=y and room 4821"),
-        "see https://a.com/x and room 4821"
+        scrub_title("see https://a.example/x?token=y and room 4821"),
+        "see https://a.example/x and room 4821"
     );
 }
 
@@ -683,29 +696,22 @@ fn a_data_or_script_address_keeps_its_scheme_alone() {
 #[test]
 fn a_secret_running_into_an_address_is_still_hidden() {
     assert_eq!(
-        scrub_title("password=\"hunter2 https://a.com\" saved"),
+        scrub_title("password=\"hunter2 https://a.example\" saved"),
         "password=\"[SECRET]\" saved"
     );
+    // An address glued to `password="` hides the title whole.
+    assert_eq!(scrub_title("password=\"abc://hunter2\""), "[SECRET]");
+    assert_eq!(scrub_title("password=\"abc://hunter2\" saved"), "[SECRET]");
     assert_eq!(
-        scrub_title("password=\"abc://hunter2\""),
-        "password=\"[SECRET]\""
-    );
-    assert_eq!(
-        scrub_title("password=\"abc://hunter2\" saved"),
-        "password=\"[SECRET]\" saved"
-    );
-    assert_eq!(
-        scrub_title("password=\"https://a.com hunter2\""),
-        "password=\"[SECRET]\""
+        scrub_title("password=\"https://a.example hunter2\""),
+        "[SECRET]"
     );
     let begin = armour("BEGIN", "");
-    let title = format!("{begin}\nMIIEvQIBADANBgkq\nhttps://a.com/x tail");
-    let kept = scrub_title(&title);
-    assert!(!kept.contains("MIIEvQ"), "{kept}");
-    assert!(!kept.contains("PRIVATE"), "{kept}");
+    let title = format!("{begin}\nMIIEvQIBADANBgkq\nhttps://a.example/x tail");
+    assert_eq!(scrub_title(&title), "[SECRET]");
     assert_eq!(
-        scrub_title("see https://a.com/token=sk_live_abcd here"),
-        "see https://a.com here"
+        scrub_title("see https://a.example/token=sk_live_abcd here"),
+        "see https://a.example here"
     );
 }
 
@@ -734,7 +740,7 @@ fn an_at_inside_a_password_never_ends_the_userinfo() {
         assert_eq!(got, format!("x {want} y"), "{pw}");
     }
     // A later `@` in a query must not turn what follows it into the host.
-    assert!(!scrub_url("https://u:p@a.com/x?k=y@hunter2").contains("hunter2"));
+    assert_eq!(scrub_url("https://u:p@a.example/x?k=y@hunter2"), "[SECRET]");
 }
 
 #[test]
@@ -746,8 +752,8 @@ fn a_keyword_segment_holding_a_secret_is_cut() {
         "token_secret=hunter2".into(),
     ] {
         assert_eq!(
-            scrub_url(&format!("https://a.com/{seg}")),
-            "https://a.com",
+            scrub_url(&format!("https://a.example/{seg}")),
+            "https://a.example",
             "{seg}"
         );
     }
@@ -755,12 +761,15 @@ fn a_keyword_segment_holding_a_secret_is_cut() {
 
 #[test]
 fn only_a_scheme_is_kept_as_one() {
-    assert_eq!(scrub_url("a.com/p?k=hunter2&next=https://b.com"), "a.com/p");
+    assert_eq!(
+        scrub_url("a.example/p?k=hunter2&next=https://b.example"),
+        "a.example/p"
+    );
     for t in [
-        "4111-1111-1111-1111.https://a.com".to_string(),
-        format!("{}.https://a.com", api_key()),
-        format!("{}://a.com", api_key()),
-        format!("{}.https://a.com", jwt()),
+        "4111-1111-1111-1111.https://a.example".to_string(),
+        format!("{}.https://a.example", api_key()),
+        format!("{}://a.example", api_key()),
+        format!("{}.https://a.example", jwt()),
     ] {
         assert_eq!(scrub_title(&t), "[SECRET]", "{t}");
     }
@@ -775,7 +784,8 @@ fn brackets_hold_an_ipv6_address_or_the_url_goes() {
     for (url, want) in [
         ("postgres://[admin:hunter2]/app", "[SECRET]"),
         ("postgres://[admin:pa ss]/x", "[SECRET]"),
-        ("postgres://[user:hunter2]/@db/app", "postgres://db/app"),
+        // A bracket before the `/` reads as a host, so the address goes whole.
+        ("postgres://[user:hunter2]/@db/app", "[SECRET]"),
         ("http://[::1]:/x", "[SECRET]"),
     ] {
         assert_eq!(scrub_url(url), want, "{url}");
@@ -788,13 +798,11 @@ fn brackets_hold_an_ipv6_address_or_the_url_goes() {
 
 #[test]
 fn a_blanked_address_is_still_a_value() {
-    assert_eq!(scrub_title("password=abc://hunter2"), "password=[SECRET]");
+    // Glued to `password=`, the address hides the title whole.
+    assert_eq!(scrub_title("password=abc://hunter2"), "[SECRET]");
+    assert_eq!(scrub_title("password=abc://hunter2 next"), "[SECRET]");
     assert_eq!(
-        scrub_title("password=abc://hunter2 next"),
-        "password=[SECRET]"
-    );
-    assert_eq!(
-        scrub_title("token: https://a.com/docs Dashboard"),
+        scrub_title("token: https://a.example/docs Dashboard"),
         "token: [SECRET]"
     );
 }
@@ -873,7 +881,7 @@ fn a_bracketed_host_keeps_its_bracket() {
         "see http://[::1] now",
         "see (http://[::1]) now",
         "see http://[2001:db8::1].",
-        "[https://a.com]",
+        "[https://a.example]",
     ] {
         assert_eq!(scrub_title(t), t);
     }
@@ -882,20 +890,20 @@ fn a_bracketed_host_keeps_its_bracket() {
 #[test]
 fn an_address_shaped_secret_is_hidden_and_words_still_reach_across_an_address() {
     for (title, want) in [
-        ("password=abc://hunter2", "password=[SECRET]"),
+        ("password=abc://hunter2", "[SECRET]"),
         ("password: abc://hunter2", "password: [SECRET]"),
-        ("password=abc://hunter2 saved", "password=[SECRET]"),
+        ("password=abc://hunter2 saved", "[SECRET]"),
         (
             "Authorization: Bearer abc://hunter2",
             "Authorization: Bearer [SECRET]",
         ),
         (
-            "secret https://a.com: hunter2",
-            "secret https://a.com: [SECRET]",
+            "secret https://a.example: hunter2",
+            "secret https://a.example: [SECRET]",
         ),
         (
-            "482913 https://a.com is your code",
-            "[CODE] https://a.com is your code",
+            "482913 https://a.example is your code",
+            "[CODE] https://a.example is your code",
         ),
     ] {
         assert_eq!(scrub_title(title), want, "{title}");
@@ -905,17 +913,16 @@ fn an_address_shaped_secret_is_hidden_and_words_still_reach_across_an_address() 
 #[test]
 fn a_closing_smart_quote_is_not_part_of_an_address() {
     for (title, want) in [
+        // A quote opens the address, but `password=` is glued before it: hidden whole.
+        ("password=\u{201c}abc://hunter2\u{201d} saved", "[SECRET]"),
+        ("password=\u{2018}abc://hunter2\u{2019} saved", "[SECRET]"),
         (
-            "password=\u{201c}abc://hunter2\u{201d} saved",
-            "password=\u{201c}[SECRET]\u{201d} saved",
+            "see \u{2018}https://a.example\u{2019} now",
+            "see \u{2018}https://a.example\u{2019} now",
         ),
         (
-            "password=\u{2018}abc://hunter2\u{2019} saved",
-            "password=\u{2018}[SECRET]\u{2019} saved",
-        ),
-        (
-            "see \u{201c}https://a.com\u{201d} now",
-            "see \u{201c}https://a.com\u{201d} now",
+            "see \u{201c}https://a.example\u{201d} now",
+            "see \u{201c}https://a.example\u{201d} now",
         ),
     ] {
         assert_eq!(scrub_title(title), want, "{title}");
@@ -929,9 +936,7 @@ fn a_key_after_a_page_in_the_address_is_still_hidden() {
     let begin = armour("BEGIN", "");
     for page in ["data:text/plain,a", "javascript:void(0)"] {
         let title = format!("{page} {begin}\nMIIEsecretbodyline");
-        let kept = scrub_title(&title);
-        assert!(!kept.contains("MIIEsecret"), "{kept}");
-        assert!(!kept.contains("PRIVATE"), "{kept}");
+        assert_eq!(scrub_title(&title), "[SECRET]", "{page}");
     }
 }
 
@@ -939,19 +944,19 @@ fn a_key_after_a_page_in_the_address_is_still_hidden() {
 fn a_basic_token_under_its_header_is_hidden_however_it_is_written() {
     for (title, want) in [
         (
-            r#"{"Authorization": "Basic dXNlcjpwYXNz"}"#,
+            r#"{"Authorization": "Basic opensesame"}"#,
             r#"{"Authorization": "Basic [SECRET]"}"#,
         ),
         (
-            r#"Authorization: "Basic dXNlcjpwYXNz""#,
+            r#"Authorization: "Basic opensesame""#,
             r#"Authorization: "Basic [SECRET]""#,
         ),
         (
-            "Authorization=Basic dXNlcjpwYXNz",
+            "Authorization=Basic opensesame",
             "Authorization=Basic [SECRET]",
         ),
         (
-            "-H Authorization:'Basic dXNlcjpwYXNz'",
+            "-H Authorization:'Basic opensesame'",
             "-H Authorization:'Basic [SECRET]'",
         ),
         ("Basic abc12345", "Basic [SECRET]"),
@@ -988,8 +993,8 @@ fn only_an_address_shaped_page_is_one() {
         assert_eq!(scrub_title(t), t);
     }
     assert_eq!(
-        scrub_title("https://a.com/?u=data:x,y - Chrome"),
-        "https://a.com/ - Chrome"
+        scrub_title("https://a.example/?u=data:x,y - Chrome"),
+        "https://a.example/ - Chrome"
     );
     assert_eq!(scrub_title("data:text/plain,a\nnext"), "data:\nnext");
     assert_eq!(scrub_title("data:,hello world\nnext"), "data:\nnext");
@@ -1005,16 +1010,16 @@ fn any_prefix_before_the_slashes_has_its_host_checked() {
 }
 
 /// An address as the value may be only its start: the word after it goes too, so
-/// `password: https://a.com/login hunter2` keeps nothing of the password. A quoted value ends at
+/// `password: https://a.example/login hunter2` keeps nothing of the password. A quoted value ends at
 /// its quote.
 #[test]
 fn the_word_after_an_address_value_goes_with_it() {
     assert_eq!(
-        scrub_title("password: https://a.com/login hunter2"),
+        scrub_title("password: https://a.example/login hunter2"),
         "password: [SECRET]"
     );
     assert_eq!(
-        scrub_title("password=\"abc://hunter2\" saved"),
+        scrub_title("password=\"see https://a.example/x\" saved"),
         "password=\"[SECRET]\" saved"
     );
 }
@@ -1029,24 +1034,24 @@ fn a_quoted_bearer_or_basic_token_is_hidden() {
         ),
         (r#"Bearer \"abc123def456\""#, r#"Bearer \"[SECRET]""#),
         (
-            r#"Authorization: Basic "dXNlcjpwYXNz""#,
+            r#"Authorization: Basic "opensesame""#,
             r#"Authorization: Basic "[SECRET]""#,
         ),
         (r#"Basic "dXNlcjpwYXNz1""#, r#"Basic "[SECRET]""#),
         (
-            r#".header("Authorization", "Basic dXNlcjpwYXNz")"#,
+            r#".header("Authorization", "Basic opensesame")"#,
             r#".header("Authorization", "Basic [SECRET]")"#,
         ),
         (
-            "'Authorization' => 'Basic dXNlcjpwYXNz'",
+            "'Authorization' => 'Basic opensesame'",
             "'Authorization' => 'Basic [SECRET]'",
         ),
         (
-            r#"{\"Authorization\": \"Basic dXNlcjpwYXNz\"}"#,
+            r#"{\"Authorization\": \"Basic opensesame\"}"#,
             r#"{\"Authorization\": \"Basic [SECRET]"}"#,
         ),
         (
-            "Authorization - Basic dXNlcjpwYXNz",
+            "Authorization - Basic opensesame",
             "Authorization - Basic [SECRET]",
         ),
     ] {
@@ -1201,4 +1206,61 @@ fn a_port_after_a_secret_sounding_host_is_kept() {
     ] {
         assert_eq!(scrub_url(url), url);
     }
+}
+
+#[test]
+fn a_title_or_address_past_the_length_limit_is_hidden_whole() {
+    let at_the_limit = "a ".repeat(4096);
+    assert_eq!(scrub_title(&at_the_limit), at_the_limit);
+    let over = format!("{at_the_limit}a");
+    assert_eq!(scrub_title(&over), "[SECRET]");
+    let address = format!("https://a.example/{}", "a/".repeat(4087));
+    assert_eq!(address.len(), 8192);
+    assert_eq!(scrub_url(&address), address);
+    assert_eq!(scrub_url(&format!("{address}a")), "[SECRET]");
+    // Hidden for its length, so not counted as a glued address.
+    let glued = format!("{over}https://a.example");
+    assert!(!brain_screen::glued_address(&glued));
+    let glued = format!("{}seehttps://a.example", "a ".repeat(4086));
+    assert_eq!(glued.len(), 8192);
+    assert!(brain_screen::glued_address(&glued));
+    assert!(!brain_screen::glued_address(&format!("a{glued}")));
+}
+
+#[test]
+fn every_media_type_alone_opens_a_page() {
+    for media in [
+        "application",
+        "audio",
+        "font",
+        "image",
+        "message",
+        "model",
+        "multipart",
+        "text",
+        "video",
+    ] {
+        let title = format!("data:{media},Sekrit9x");
+        assert_eq!(scrub_title(&title), "data:", "{media}");
+    }
+}
+
+#[test]
+fn every_scheme_is_one_and_a_word_run_into_it_is_not() {
+    for scheme in [
+        "http", "https", "ftp", "sftp", "ssh", "ws", "wss", "file", "git",
+    ] {
+        let alone = format!("{scheme}://h.example");
+        assert!(!brain_screen::glued_address(&alone), "{alone}");
+        let run_in = format!("see{alone}");
+        assert!(brain_screen::glued_address(&run_in), "{run_in}");
+    }
+}
+
+/// Deeper than right after its host, what an address reads as on its own counts for nothing, so
+/// a host named `code` keeps its numbers.
+#[test]
+fn a_number_deep_under_a_host_named_code_is_kept() {
+    let t = "https://code.a.example/team/repo/pull/48291";
+    assert_eq!(scrub_title(t), t);
 }

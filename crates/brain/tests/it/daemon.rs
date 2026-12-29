@@ -4,9 +4,9 @@
 //! watches any.
 
 use std::fs;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::path::PathBuf;
-use std::process::{Child, Stdio};
+use std::process::{Child, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 use super::Home;
 use super::import::link_dir;
 use super::mcp::Mcp;
+use super::provider_import::chatgpt_zip;
 
 const LIMIT: Duration = Duration::from_secs(20);
 
@@ -74,18 +75,36 @@ impl Daemon {
         Daemon::spawn(h, &[], env)
     }
 
+    /// `start_with`, with one variable the test harness sets left unset.
+    #[cfg(not(target_os = "macos"))]
+    pub(crate) fn start_without(h: &Home, unset: &str, env: &[(&str, &str)]) -> Daemon {
+        Daemon::spawn_without(h, &[], env, Some(unset))
+    }
+
     /// `brain --now <now> daemon`: a daemon whose clock stands at `now`.
     pub(crate) fn start_at(h: &Home, now: &str, env: &[(&str, &str)]) -> Daemon {
         Daemon::spawn(h, &["--now", now], env)
     }
 
     fn spawn(h: &Home, before: &[&str], env: &[(&str, &str)]) -> Daemon {
+        Daemon::spawn_without(h, before, env, None)
+    }
+
+    fn spawn_without(
+        h: &Home,
+        before: &[&str],
+        env: &[(&str, &str)],
+        unset: Option<&str>,
+    ) -> Daemon {
         crate::seed_models_for_runtime(h.home.path(), env);
         let mut cmd = crate::confined(&crate::built(), h.user.path());
         // With no runtime to load a model in, the test embedder and its word-overlap reranker
         // stand in, so no daemon test fetches the runtime or the model.
         if !env.iter().any(|(k, _)| *k == "ORT_DYLIB_PATH") {
             cmd.env("BRAIN_TEST_EMBEDDER", "1");
+        }
+        if let Some(unset) = unset {
+            cmd.env_remove(unset);
         }
         let mut child = cmd
             .args(before)
@@ -322,6 +341,16 @@ fn found(h: &Home, query: &str) -> Vec<String> {
     paths
 }
 
+/// Whether the one hit for `words` is `path`, holding those words. A hit's path alone also
+/// matches an older copy of the note that shares some of the words.
+fn holds(h: &Home, path: &str, words: &str) -> bool {
+    let hits: Value = h.json(&["search", "--json", "--limit", "1000", words]);
+    match hits["hits"].as_array().unwrap().as_slice() {
+        [hit] => hit["path"] == path && hit["snippet"].as_str().unwrap().contains(words),
+        _ => false,
+    }
+}
+
 #[test]
 fn the_daemon_indexes_a_new_note() {
     let h = Home::new();
@@ -503,7 +532,7 @@ fn a_note_saved_in_two_steps_ends_up_whole() {
     h.put("a.md", &note_with_id(1, "emptied then written"));
     until(
         "the written note",
-        || found(&h, "emptied then written") == vec!["a.md"],
+        || holds(&h, "a.md", "emptied then written"),
         || d.stderr(),
     );
     fs::rename(h.vault.path().join("a.md"), h.vault.path().join("a.md~")).unwrap();
@@ -511,7 +540,7 @@ fn a_note_saved_in_two_steps_ends_up_whole() {
     h.put("a.md", &note_with_id(1, "restored afterwards"));
     until(
         "the note written back",
-        || found(&h, "restored afterwards") == vec!["a.md"],
+        || holds(&h, "a.md", "restored afterwards"),
         || d.stderr(),
     );
     assert_eq!(notes(&h), 1);
@@ -726,12 +755,35 @@ fn import_leaves_indexing_to_a_running_daemon() {
         ])
     };
     let out = import();
-    assert!(out.contains("brain's daemon will index them"), "{out}");
+    assert!(
+        out.contains("brain's daemon will index what was written"),
+        "{out}"
+    );
+    assert!(!out.contains("brain index"), "{out}");
     wait_for_notes(&h, &d, 2);
     fs::write(src.path().join("one.md"), "first source note, edited\n").unwrap();
     let again = import();
     assert!(again.contains("0 new, 1 updated"), "{again}");
     assert!(again.contains("0 conflicts"), "{again}");
+}
+
+/// The daemon holds the writer lock for as long as it runs, so the lock alone is no sign of another
+/// command.
+#[test]
+fn a_provider_import_leaves_indexing_to_a_running_daemon() {
+    let h = Home::new();
+    h.init();
+    let src = tempfile::tempdir().unwrap();
+    let zip = chatgpt_zip(src.path());
+    let d = Daemon::start(&h);
+    d.wait_for_passes(1);
+    let out = h.run(&["import", "chatgpt", zip.to_str().unwrap()]);
+    assert!(
+        out.contains("brain's daemon will index what was written"),
+        "{out}"
+    );
+    assert!(!out.contains("brain index"), "{out}");
+    wait_for_notes(&h, &d, 1);
 }
 
 /// A folder of notes moved in from outside the vault: Windows reports only the folder's arrival.
@@ -810,13 +862,16 @@ fn a_save_during_a_routine_pass_is_no_deaf_watch() {
 }
 
 /// An error of the watcher's own, waiting when a routine pass finds a save, is no word that the
-/// watch hears.
+/// watch hears. It is counted once, though the watch that sent it is closed.
 #[test]
 fn a_watch_error_does_not_stand_for_a_heard_save() {
     let h = Home::new();
     h.init();
-    let d = Daemon::start_with(
+    // One time for the daemon and for the count of the day, so no midnight comes between them.
+    let now = "2026-11-25T03:00:00Z";
+    let d = Daemon::start_at(
         &h,
+        now,
         &[
             ("BRAIN_TEST_DEAF_WATCH", "1"),
             ("BRAIN_TEST_WATCH_ERROR", "1"),
@@ -824,13 +879,28 @@ fn a_watch_error_does_not_stand_for_a_heard_save() {
         ],
     );
     d.wait_for_passes(1);
-    h.put("n.md", &note_with_id(1, "a note about pelicans"));
+    // A pass that caught the note created and not yet written would be a miss of its own, with an
+    // error of its own.
+    put_whole(&h, "n.md", note_with_id(1, "a note about pelicans"));
     wait_for_notes(&h, &d, 1);
     until(
         "the watch to be opened again",
         || d.stderr().contains("watching the notes folder again"),
         || d.stderr(),
     );
+    // By then the turn that closed the watch is over.
+    until(
+        "the pass after the new watch",
+        || d.passes() >= 3,
+        || d.stderr(),
+    );
+    let usage = h.run(&["--now", now, "usage"]);
+    let counted: Vec<_> = usage
+        .lines()
+        .filter(|l| l.contains("error_watch"))
+        .collect();
+    assert_eq!(counted.len(), 1, "{usage}");
+    assert_eq!(counted[0].split_whitespace().last(), Some("1"), "{usage}");
 }
 
 /// A watch the system dropped (its event service restarted) reports nothing, and only the routine
@@ -873,6 +943,54 @@ fn a_watch_that_reports_one_save_to_no_one_is_opened_again_once() {
         "{}",
         d.stderr()
     );
+}
+
+/// Once a watch has missed a save, the new one may be as deaf, so the next save is found in
+/// seconds: well before the 60 s that is the soonest routine pass while no save was missed, and
+/// here the usual one is ten minutes away. The bound is wide, since the wait grows with what a
+/// pass costs. The line said at the miss names no note.
+#[test]
+fn a_save_after_a_missed_one_is_found_in_seconds() {
+    let h = Home::new();
+    h.init();
+    fs::create_dir(h.vault.path().join("birds")).unwrap();
+    let d = Daemon::start_with(
+        &h,
+        &[
+            ("BRAIN_TEST_DEAF_WATCH", "1"),
+            ("BRAIN_TEST_BACKSTOP_MS", "600000"),
+        ],
+    );
+    d.wait_for_passes(1);
+    put_whole(&h, "birds/n.md", note_with_id(1, "a note about pelicans"));
+    // A share request gets a pass at once, which finds the note no event reported. This one says
+    // nothing, so it opens no window.
+    let requests = h.home.path().join("data/requests");
+    fs::create_dir_all(&requests).unwrap();
+    fs::write(requests.join("share.json"), "{}").unwrap();
+    let missed = || {
+        d.stderr()
+            .lines()
+            .find(|l| l.contains("watching the notes folder again"))
+            .map(str::to_owned)
+    };
+    until("the first miss", || missed().is_some(), || d.stderr());
+    // The pass after the new watch, so the second save is left to a routine one.
+    until("the pass after it", || d.passes() >= 3, || d.stderr());
+    put_whole(&h, "m.md", note_with_id(2, "a note about herons"));
+    let saved = Instant::now();
+    while notes(&h) < 2 {
+        assert!(
+            saved.elapsed() < Duration::from_secs(50),
+            "the second save was not found:\n{}",
+            d.stderr()
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let line = missed().unwrap();
+    assert!(line.contains("0 in the root, 1 in a subfolder"), "{line}");
+    assert!(line.contains("had received nothing in the"), "{line}");
+    assert!(!line.contains("birds") && !line.contains(".md"), "{line}");
 }
 
 /// The pass that first indexes the notes finds them with no event, and no watch had been open
@@ -1098,6 +1216,36 @@ fn status_says_whether_the_daemon_runs() {
     d.wait_for_passes(1);
     assert_eq!(h.json(&["status", "--json"])["daemon"], true);
     assert!(h.run(&["status"]).contains("daemon: running"));
+}
+
+/// A delete of the notes folder takes `.brain` like any file, at times before the notes, and the
+/// daemon passes over what is left while the delete is under way. Writing the mark back then leaves
+/// a folder that cannot be removed.
+#[test]
+fn a_delete_under_way_is_not_given_the_mark_back() {
+    let h = Home::new();
+    h.init();
+    h.put("a.md", "quokka\n");
+    h.run(&["index"]);
+    let d = Daemon::watching(&h);
+    d.wait_for_passes(1);
+    let root = h.vault.path();
+    // The delete, held open before its last step: the mark first, then everything else.
+    fs::remove_file(root.join(".brain")).unwrap();
+    for entry in fs::read_dir(root).unwrap() {
+        let at = entry.unwrap().path();
+        if at.is_dir() {
+            fs::remove_dir_all(at).unwrap();
+        } else {
+            fs::remove_file(at).unwrap();
+        }
+    }
+    until(
+        "a pass over what the delete left",
+        || d.stderr().contains(", 1 removed"),
+        || d.stderr(),
+    );
+    fs::remove_dir(root).unwrap();
 }
 
 // The daemon's own updates. Each home's install holds a copy of this build, so a daemon run from
@@ -2339,15 +2487,205 @@ fn a_pass_that_cannot_tell_the_folder_is_the_vault_is_said_by_status_once() {
         || d.stderr().contains("looks like your vault moved"),
         || d.stderr(),
     );
+    // What status says on stderr names a mark it could not write.
+    let out = h.brain().arg("status").output().unwrap();
+    let (said, told) = (
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    assert!(out.status.success(), "{told}");
+    assert_eq!(
+        said.matches("looks like your vault moved").count(),
+        1,
+        "{said}\n{told}"
+    );
+    // Two retries later, each failing the same way, it is not said again.
+    std::thread::sleep(Duration::from_secs(14));
+    let again = h.run(&["status"]);
+    assert!(
+        !again.contains("looks like your vault moved"),
+        "{again}\nthe first status said on stderr: {told}"
+    );
+}
+
+/// The daemon's first turn makes the day's copy of the store straight after the pass that failed,
+/// holding the store's write throughout, and here it is held there while `status` marks the doubt
+/// it printed. A session start made meanwhile gives up its own mark after its short wait. Status
+/// waits, so the next one does not say the doubt again.
+#[test]
+fn a_doubt_status_marks_while_the_daemon_copies_the_store_is_not_said_again() {
+    let (h, root) = movable();
+    h.run(&["index"]);
+    unmarked_copy_named_by_the_config(&h, &root);
+    let copying = h.user.path().join("copy-gate");
+    fs::write(&copying, "").unwrap();
+    let d = Daemon::start_with(&h, &[("BRAIN_TEST_COPY_GATE", copying.to_str().unwrap())]);
+    let copy_held = copying.with_extension("waiting");
+    // The line is said before the copy, but a thread of the harness reads it off the pipe.
+    until(
+        "the copy after the failed pass",
+        || copy_held.exists() && d.stderr().contains("looks like your vault moved"),
+        || d.stderr(),
+    );
+    // The copy holds the store's write: another writer is refused at once.
+    let other = rusqlite::Connection::open(h.store_db()).unwrap();
+    other.busy_timeout(Duration::ZERO).unwrap();
+    let refused = other
+        .execute_batch("BEGIN IMMEDIATE")
+        .expect_err("the daemon is held at the copy with no write held");
+    assert_eq!(
+        refused.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::DatabaseBusy),
+        "{refused}"
+    );
+    drop(other);
+    let (status, mark_held) = status_held_at_mark(&h, &[]);
+    // A session start gives up its mark of the same notice once its short wait is over. It runs
+    // before status marks, so however long it takes is not part of status's wait.
+    let session = doubt_session_start(&h, &root);
+    assert!(session.contains("looks like your vault moved"), "{session}");
+    fs::remove_file(&mark_held).unwrap();
+    // Status now marks while the copy still holds the store, for longer than a session start's
+    // 100 ms and far less than status's own wait.
+    let probe = rusqlite::Connection::open(h.store_db()).unwrap();
+    probe.busy_timeout(Duration::from_millis(300)).unwrap();
+    let still = probe
+        .execute_batch("BEGIN IMMEDIATE")
+        .expect_err("the copy let go of the store");
+    assert_eq!(
+        still.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::DatabaseBusy),
+        "{still}"
+    );
+    drop(probe);
+    fs::remove_file(&copy_held).unwrap();
+    let (exit, said, told) = ended(status);
+    assert!(exit.success(), "{told}");
+    assert!(said.contains("looks like your vault moved"), "{said}");
+    let again = h.run(&["status"]);
+    assert!(
+        !again.contains("looks like your vault moved"),
+        "{again}\nthe first status said on stderr: {told}"
+    );
+    // The mark the session start gave up was not written, and status's is not the session's.
+    let next = doubt_session_start(&h, &root);
+    assert!(next.contains("looks like your vault moved"), "{next}");
+}
+
+/// A store another writer holds past the wait of the first mark leaves every notice status
+/// printed to be said again, and status waits once, not once for each. Status's wait is cut to
+/// 300 ms here, so the test does not sit out the five seconds it waits for real.
+#[test]
+fn status_gives_up_its_marks_at_the_first_one_the_store_refuses() {
+    let (h, _) = movable();
+    h.run(&["index"]);
+    let store = brain_index::store::Store::open(&h.home.path().join("data")).unwrap();
+    store
+        .raise(brain_index::store::MOVED, "your vault moved to the copy")
+        .unwrap();
+    store
+        .raise(
+            brain_index::store::DOUBT,
+            "the copy looks like your vault moved",
+        )
+        .unwrap();
+    drop(store);
+    let (status, mark_held) = status_held_at_mark(&h, &[("BRAIN_TEST_STATUS_WAIT_MS", "300")]);
+    let held = rusqlite::Connection::open(h.store_db()).unwrap();
+    held.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let marking_from = Instant::now();
+    fs::remove_file(&mark_held).unwrap();
+    let (exit, said, told) = ended(status);
+    let marked_in = marking_from.elapsed();
+    held.execute_batch("COMMIT").unwrap();
+    assert!(exit.success(), "{told}");
+    // Well under the five seconds it waits for real, and one wait, not one for each notice.
+    assert!(marked_in < Duration::from_secs(3), "{marked_in:?}");
+    assert!(said.contains("your vault moved to the copy"), "{said}");
+    assert!(said.contains("looks like your vault moved"), "{said}");
+    let refused = told.lines().filter(|l| l.contains("database is locked"));
+    assert_eq!(refused.count(), 1, "{told}");
+    let again = h.run(&["status"]);
+    assert!(again.contains("your vault moved to the copy"), "{again}");
+    assert!(again.contains("looks like your vault moved"), "{again}");
+}
+
+/// A pass that fails the same way again is held while it reads the folder, and `status` is run
+/// twice meanwhile: the first marks the notice said, so the second does not say it.
+#[test]
+fn a_doubt_said_by_status_while_a_pass_reads_the_folder_is_not_said_again() {
+    let (h, root) = movable();
+    h.run(&["index"]);
+    unmarked_copy_named_by_the_config(&h, &root);
+    let gate = h.user.path().join("overlap-gate");
+    let d = Daemon::start_with(&h, &[("BRAIN_TEST_OVERLAP_GATE", gate.to_str().unwrap())]);
+    until(
+        "the failed pass",
+        || d.stderr().contains("looks like your vault moved"),
+        || d.stderr(),
+    );
+    fs::write(&gate, "").unwrap();
+    let waiting = gate.with_extension("waiting");
+    until(
+        "the retry held reading the folder",
+        || waiting.exists(),
+        || d.stderr(),
+    );
     let said = h.run(&["status"]);
     assert_eq!(
         said.matches("looks like your vault moved").count(),
         1,
         "{said}"
     );
-    // Two retries later, each failing the same way, it is not said again.
-    std::thread::sleep(Duration::from_secs(14));
-    assert!(!h.run(&["status"]).contains("looks like your vault moved"));
+    let again = h.run(&["status"]);
+    fs::remove_file(&waiting).unwrap();
+    assert!(!again.contains("looks like your vault moved"), "{again}");
+}
+
+/// `brain status`, held before it marks what it printed until the file returned is removed. It is
+/// at that mark when this returns.
+fn status_held_at_mark(h: &Home, env: &[(&str, &str)]) -> (Reaped, PathBuf) {
+    let marking = h.user.path().join("mark-gate");
+    fs::write(&marking, "").unwrap();
+    let mut status = h
+        .command()
+        .arg("status")
+        .env("BRAIN_TEST_STATUS_MARK_GATE", &marking)
+        .envs(env.iter().copied())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map(Reaped)
+        .unwrap();
+    let waiting = marking.with_extension("waiting");
+    let started = Instant::now();
+    while !waiting.exists() {
+        if status.try_wait().unwrap().is_some() {
+            panic!("status ended before its mark: {:?}", ended(status));
+        }
+        if started.elapsed() >= LIMIT {
+            let _ = status.kill();
+            panic!("status never reached its mark: {:?}", ended(status));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    (status, waiting)
+}
+
+/// How `child` ended, with what it printed to stdout and to stderr.
+fn ended(mut child: Reaped) -> (ExitStatus, String, String) {
+    // Both pipes at once: a child that fills one while the other is read never ends.
+    let stderr = child.stderr.take().unwrap();
+    let told = std::thread::spawn(move || lossy(stderr));
+    let said = lossy(child.stdout.take().unwrap());
+    (child.wait().unwrap(), said, told.join().unwrap())
+}
+
+/// All of `pipe`, whatever bytes a path in it holds.
+fn lossy(mut pipe: impl Read) -> String {
+    let mut bytes = Vec::new();
+    pipe.read_to_end(&mut bytes).unwrap();
+    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 /// What a session is given at its start, with its folder at `cwd`.

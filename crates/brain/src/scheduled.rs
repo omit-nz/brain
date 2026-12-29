@@ -7,7 +7,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
-use brain_note::{COPY_OF, Vault, mark};
+use brain_note::{COPY_OF, SUPERSEDES, Vault, mark};
 use brain_platform::fs::{Lock, Privacy, create_dir_private, create_new, is_folder, write_atomic};
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
@@ -44,6 +44,9 @@ pub(crate) struct Held {
     pub text: String,
     /// `Kind::name`.
     pub kind: Option<String>,
+    /// The id of the post it replaces; a file held before this was asked for has none.
+    #[serde(default)]
+    pub replaces: Option<String>,
     pub at: Timestamp,
     /// The session that held it: the post is from that session, never from the daemon's.
     pub session: Option<String>,
@@ -105,6 +108,10 @@ pub(crate) fn late_line(at: Timestamp, tz: &TimeZone) -> String {
     format!("\n(posted late: it was due {})", local(at, tz))
 }
 
+/// What gets a vault without its `.brain` marked again: a running brain writes none it has seen.
+const RESTART: &str = "restart brain (`brain stop` then `brain start` on macOS; elsewhere end \
+     `brain daemon` and run it again)";
+
 /// What one scheduling asks for.
 pub(crate) struct Ask<'a> {
     pub room: &'a str,
@@ -114,6 +121,8 @@ pub(crate) struct Ask<'a> {
     pub text: &'a str,
     pub title: Option<&'a str>,
     pub kind: Option<Kind>,
+    /// The id of the post in `room` it replaces.
+    pub replaces: Option<&'a str>,
     pub at: &'a str,
 }
 
@@ -130,6 +139,9 @@ pub(crate) fn draft(
     let mut keys = Vec::new();
     if let Some(kind) = &held.kind {
         keys.push((Kind::KEY, kind.clone()));
+    }
+    if let Some(id) = &held.replaces {
+        keys.push((SUPERSEDES, id.clone()));
     }
     keys.push((
         SCHEDULED_FOR,
@@ -160,12 +172,15 @@ pub(crate) fn schedule(
     anyhow::ensure!(!ask.text.trim().is_empty(), "a post is empty");
     room::check_room(ask.room)?;
     room::check_author(ask.author, ask.me)?;
+    let replaces = ask
+        .replaces
+        .map(|id| room::replaced(vault, ask.room, id))
+        .transpose()?;
     let at = parse_at(ask.at, now, tz)?;
     let mark = match mark::read(&vault.root) {
         Ok(Some(m)) => m,
         Ok(None) => anyhow::bail!(
-            "{} has no .brain yet, so a held post could not tell this vault from another; run \
-             brain index once",
+            "{} has no .brain, so a held post could not tell this vault from another; {RESTART}",
             vault.root.display()
         ),
         Err(e) => anyhow::bail!("the vault's .brain cannot be read: {e}"),
@@ -177,6 +192,7 @@ pub(crate) fn schedule(
         title: ask.title.map(str::to_string),
         text: ask.text.to_string(),
         kind: ask.kind.map(|k| k.name().to_string()),
+        replaces,
         at,
         session: crate::push::session(),
         vault: mark.id,
@@ -338,7 +354,7 @@ fn post_one(
     match mark::read(vault_root) {
         Ok(Some(m)) if m.id == held.vault => {}
         Ok(Some(_)) => return Ok(false),
-        Ok(None) => return Err("the vault has no .brain".to_string()),
+        Ok(None) => return Err(format!("the vault has no .brain; {RESTART}")),
         Err(e) => return Err(format!("the vault's .brain cannot be read: {e}")),
     }
     let vault = Vault::open(vault_root).map_err(|e| format!("{e:#}"))?;

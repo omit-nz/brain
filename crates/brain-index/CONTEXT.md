@@ -1,0 +1,25 @@
+# brain-index
+
+## Inputs
+
+The brain crates it builds on, as its `Cargo.toml` names them: `brain-names`, `brain-note`, `brain-platform`, `brain-report`.
+
+## Process
+
+@../../processes/databases.md
+@../../processes/people.md
+@../../processes/writer-lock.md
+@../../processes/transcripts.md
+@../../processes/rooms.md
+
+`records.rs` is the write door for records that keep a version: `write` makes one batch in one transaction, refusing a change made from any version but the current one, and `undo` takes a batch back with a new batch of its inverses, unless a later batch touched one of its records. The door logs to `batches` and `changes` in `brain.db` and touches no record's own table: the crate that owns one gives it an `Applier`. `brain-work` calls it.
+
+`cc` is a build dependency that no code here uses. `aws-lc-sys` turns its `parallel` on in a whole-workspace build, and naming it here turns it on for this crate and each one above, so `-p` finds the OpenSSL already compiled. `brain-repo-rules` fails without it.
+
+## Outputs
+
+Its public API in `src/lib.rs`, for the crates above it; a change there is a change to each of them.
+
+## Check
+
+`scripts/test.sh -p brain-index`
