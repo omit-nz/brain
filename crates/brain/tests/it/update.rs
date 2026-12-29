@@ -777,6 +777,7 @@ fn both(requirement: &str) -> update::Code {
         runtime: requirement.to_string(),
         tray: requirement.to_string(),
         library: requirement.to_string(),
+        team: requirement.to_string(),
     }
 }
 
@@ -797,6 +798,7 @@ fn the_shipped_trust_on_macos_asks_for_brains_developer_id() {
         format!(r#"identifier "nz.omit.brain" and {DEVELOPER_ID}"#)
     );
     assert_eq!(code.runtime, DEVELOPER_ID);
+    assert_eq!(code.team, DEVELOPER_ID);
     for (asked, id) in [(&code.tray, "tray"), (&code.library, "runtime")] {
         assert_eq!(
             *asked,
@@ -935,6 +937,7 @@ fn a_brain_with_another_identifier_is_refused() {
         runtime: "anchor apple".to_string(),
         tray: brain.to_string(),
         library: brain.to_string(),
+        team: "anchor apple".to_string(),
     };
     let (root, err) = update_to(
         &apple_signed(),

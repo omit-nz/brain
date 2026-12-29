@@ -22,6 +22,11 @@ fn status_warns_30_days_before_the_profile_lapses() {
         assert_eq!(said.is_some(), warns, "{expires}: {said:?}");
     }
 
+    // A bundle that does not say when is said too.
+    fs::remove_file(resources.join("profile-expires")).unwrap();
+    let said = status_profile::warning(install.path(), today).unwrap_or_default();
+    assert!(said.contains("cannot read"), "no date file: {said:?}");
+
     // A date that cannot be read is said, not passed over.
     for damaged in ["", "soon\n"] {
         fs::write(resources.join("profile-expires"), damaged).unwrap();
@@ -75,4 +80,21 @@ fn status_warns_30_days_before_the_profile_lapses() {
     assert!(!said.contains("Shared"), "not the other path: {said}");
     assert!(said.contains("lapses on 2000-01-01"), "{said}");
     assert!(run(&["status", "--json"]).contains("lapses on 2000-01-01"));
+}
+
+/// brain runs nothing from a `Brain.app` that is a link, so its profile says nothing.
+// Unix only: a Windows release holds no Brain.app, and making a link there needs a privilege.
+#[cfg(unix)]
+#[test]
+fn a_bundle_that_is_a_link_is_no_bundle() {
+    let elsewhere = tempfile::tempdir().unwrap();
+    let resources = elsewhere.path().join("Contents/Resources");
+    fs::create_dir_all(&resources).unwrap();
+    fs::write(resources.join("profile-expires"), "2000-01-01\n").unwrap();
+    let install = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(elsewhere.path(), install.path().join("Brain.app")).unwrap();
+    assert_eq!(
+        status_profile::warning(install.path(), date(2026, 12, 19)),
+        None
+    );
 }

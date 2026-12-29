@@ -67,3 +67,23 @@ fn a_changed_resource_inside_a_nested_bundle_is_refused() {
     fs::write(&word, "changed after").unwrap();
     assert!(codesign::check(&bundle, ask).is_err());
 }
+
+#[test]
+fn the_identifier_is_what_the_file_was_signed_with() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("program");
+    fs::copy("/usr/bin/true", &file).unwrap();
+    sign(&file, "nz.test.program");
+    assert_eq!(
+        codesign::identifier(&file),
+        Ok("nz.test.program".to_string())
+    );
+    let out = Command::new("/usr/bin/codesign")
+        .arg("--remove-signature")
+        .arg(&file)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let unsigned = codesign::identifier(&file).unwrap_err();
+    assert!(unsigned.contains("not signed"), "{unsigned}");
+}

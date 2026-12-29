@@ -65,7 +65,8 @@ new="$work/unpacked/brain-$version"
 # A release with an app bundle is run from it, so its brain is run before the install is replaced.
 if [ -d "$new/Brain.app" ] && [ ! -L "$new/Brain.app" ]; then
   "$new/Brain.app/Contents/MacOS/brain" --version >/dev/null ||
-    die "$name holds a Brain.app with no brain that runs; nothing installed"
+    die "$name holds a Brain.app with no brain that runs; nothing installed
+Your install is as it was. Run install.sh again with an older version number, or report this at https://github.com/$repo/issues."
 fi
 
 # The new release is copied in beside the install first, so the swap is two renames on one

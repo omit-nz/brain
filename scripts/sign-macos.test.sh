@@ -10,6 +10,8 @@
 # The tests are called from a list, which the linter reads as unused functions.
 # shellcheck disable=SC2317,SC2329
 set -euo pipefail
+# The release folder comes from the build job as its runner makes it, whatever this shell's umask.
+umask 022
 
 here=$(cd "$(dirname "$0")" && pwd)
 version=9.9.9
@@ -23,8 +25,7 @@ failed=0
 setup() {
   box=$(mktemp -d "${TMPDIR:-/tmp}/sign-test.XXXXXX")
   mkdir -p "$box/bin" "$box/brain-$version/lib"
-  printf 'brain' >"$box/brain-$version/brain"
-  chmod 755 "$box/brain-$version/brain"
+  stub_brain 'exit 0'
   printf 'runtime' >"$box/brain-$version/lib/libonnxruntime.dylib"
   identity_team=$team
   notary=Accepted
@@ -32,10 +33,22 @@ setup() {
   refused_staple=
   export MACOS_APP_CERT_P12=YXBw MACOS_APP_CERT_PASSWORD=app-pw MACOS_INSTALLER_CERT_P12=aW5z \
     MACOS_INSTALLER_CERT_PASSWORD=ins-pw NOTARY_KEY_P8=p8 NOTARY_KEY_ID=kid NOTARY_ISSUER_ID=iss
+  # What a Developer ID profile allows: the app's own id, its team and the team's keychain groups.
+  profile_app="$team.nz.omit.brain"
+  profile_team=$team
+  profile_group="$team.*"
   # A made-up signing certificate, and a profile that names it and lapses in 2044.
   openssl req -x509 -newkey rsa:2048 -nodes -days 400 -subj /CN=made-up \
     -keyout "$box/key.pem" -out "$box/cert.pem" 2>/dev/null
   profile 2044-12-13T00:00:00Z
+}
+
+# A brain that logs how it is run and then does $1.
+stub_brain() {
+  # The stub expands these when it runs.
+  # shellcheck disable=SC2016
+  printf '#!/bin/sh\necho "ran $0 $*" >>"%s/log"\n%s\n' "$box" "$1" >"$box/brain-$version/brain"
+  chmod 755 "$box/brain-$version/brain"
 }
 
 # MACOS_PROVISION_PROFILE as a made-up profile lapsing at $1. `security cms -D` is stubbed, so
@@ -44,7 +57,12 @@ profile() {
   MACOS_PROVISION_PROFILE=$(printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?>' '<plist version="1.0"><dict>' \
     "<key>ExpirationDate</key><date>$1</date>" '<key>DeveloperCertificates</key><array>' \
     "<data>$(openssl x509 -in "$box/cert.pem" -outform DER | base64 | tr -d '\n')</data>" \
-    '</array></dict></plist>' | base64 | tr -d '\n')
+    '</array><key>Entitlements</key><dict>' \
+    "<key>com.apple.application-identifier</key><string>$profile_app</string>" \
+    "<key>com.apple.developer.team-identifier</key><string>$profile_team</string>" \
+    '<key>keychain-access-groups</key><array>' \
+    "${profile_group:+<string>$profile_group</string>}" \
+    '</array></dict></dict></plist>' | base64 | tr -d '\n')
   export MACOS_PROVISION_PROFILE
 }
 
@@ -69,6 +87,11 @@ EOF
 echo "codesign \$*" >>"$box/log"
 # A check named in refused_check fails, as on a file that is signed wrong.
 if [ "\$1" = --verify ]; then case "\${@: -1}" in ${refused_check:-none}) exit 1 ;; esac; fi
+# Signing a bundle writes its seal, under the caller's umask as codesign does.
+for last; do :; done
+if [ "\$1" = --force ] && [ -d "\$last" ]; then
+  mkdir -p "\$last/Contents/_CodeSignature" && echo sealed >"\$last/Contents/_CodeSignature/CodeResources"
+fi
 # What was handed to --entitlements is read before the run's folder is gone.
 while [ \$# -gt 1 ]; do
   if [ "\$1" = --entitlements ]; then cp "\$2" "$box/entitlements-\$(basename "\${@: -1}")"; fi
@@ -93,6 +116,18 @@ EOF
 #!/usr/bin/env bash
 echo "pkgutil \$*" >>"$box/log"
 echo "   1. Developer ID Installer: Someone ($identity_team)"
+EOF
+  # The real pkgbuild; what it is told about bundles is kept, since macOS 27 relocates none
+  # unasked and an older one does.
+  cat >"$box/bin/pkgbuild" <<EOF
+#!/usr/bin/env bash
+echo "pkgbuild \$*" >>"$box/log"
+previous=
+for argument; do
+  if [ "\$previous" = --component-plist ]; then cp "\$argument" "$box/components.plist"; fi
+  previous=\$argument
+done
+exec /usr/bin/pkgbuild "\$@"
 EOF
   chmod 755 "$box/bin/"*
 }
@@ -120,13 +155,14 @@ listing() {
 
 # Everything a release with no tray holds, as `listing` gives it: the root brain and lib/ that an
 # installed brain knowing no bundle reads, and Brain.app beside them. CodeResources is the stub
-# stapler's ticket.
+# stapler's ticket, _CodeSignature the stub codesign's seal.
 released() {
   local v="brain-$version" c="brain-$version/Brain.app/Contents"
   printf '%s\n' "$v/" "$v/brain" "$v/lib/" "$v/lib/libonnxruntime.dylib" "$v/Brain.app/" "$c/" \
     "$c/CodeResources" "$c/Info.plist" "$c/embedded.provisionprofile" "$c/Frameworks/" \
     "$c/Frameworks/libonnxruntime.dylib" "$c/MacOS/" "$c/MacOS/brain" "$c/Resources/" \
-    "$c/Resources/profile-expires" | LC_ALL=C sort | tr '\n' ' '
+    "$c/Resources/profile-expires" "$c/_CodeSignature/" "$c/_CodeSignature/CodeResources" |
+    LC_ALL=C sort | tr '\n' ' '
 }
 
 archive_holds_the_release() {
@@ -348,7 +384,138 @@ a_profile_expiring_within_180_days_is_refused() {
   fi
 }
 
-for t in signing_is_inside_out_and_stapled a_stray_file_in_the_release_folder_fails_the_archive_check a_nested_file_that_fails_its_check_fails_the_release a_bundle_that_fails_stapler_validate_fails_the_release a_profile_that_does_not_name_the_certificate_fails_the_release a_profile_expiring_after_180_days_signs a_profile_expiring_within_180_days_is_refused a_run_with_every_secret_signs_notarises_and_staples the_keychain_is_gone_and_the_search_list_restored \
+# Installer must put Brain.app where the package says: not over another copy it finds, and not
+# leaving a newer one in place under an older brain beside it.
+the_package_installs_the_bundle_where_it_says() {
+  setup
+  local info="$box/expanded/brain-component.pkg/PackageInfo"
+  if ! sign; then
+    fail "${FUNCNAME[0]}" "refused"
+  elif ! pkgutil --expand "$box/out/brain.pkg" "$box/expanded" 2>/dev/null; then
+    fail "${FUNCNAME[0]}" "brain.pkg is not a package"
+  elif ! grep -q '<bundle .*id="nz.omit.brain"' "$info"; then
+    fail "${FUNCNAME[0]}" "the package knows of no Brain.app"
+  elif grep -q '<bundle .*id=' <<<"$(sed -n '/<relocate>/,/<\/relocate>/p' "$info")"; then
+    fail "${FUNCNAME[0]}" "Installer may move Brain.app to wherever it finds another copy"
+  elif grep -q '<bundle .*id=' <<<"$(sed -n '/<bundle-version>/,/<\/bundle-version>/p' "$info")"; then
+    fail "${FUNCNAME[0]}" "Installer may keep a newer Brain.app over this package's"
+  elif [ "$(plutil -extract 0.BundleIsRelocatable raw -o - "$box/components.plist" 2>/dev/null)" != false ]; then
+    fail "${FUNCNAME[0]}" "pkgbuild was not told to keep Brain.app in place, and macOS 15's moves it"
+  else
+    echo "ok   ${FUNCNAME[0]}"
+  fi
+}
+
+# CI's package job builds from a folder with no app.
+a_package_with_no_bundle_is_built() {
+  setup
+  if "$here/build-pkg.sh" "$box/brain-$version" "$version" "$box/bare.pkg" >"$box/out.txt" 2>&1 &&
+    [ -s "$box/bare.pkg" ]; then
+    echo "ok   ${FUNCNAME[0]}"
+  else
+    fail "${FUNCNAME[0]}" "refused"
+  fi
+}
+
+# The script runs under umask 077, so what codesign and the stapler write comes out private.
+everything_that_ships_is_readable() {
+  setup
+  printf 'tray' >"$box/brain-$version/brain-tray"
+  chmod 700 "$box/brain-$version/brain-tray"
+  if ! sign; then
+    fail "${FUNCNAME[0]}" "refused"
+    return
+  fi
+  local private payload
+  private=$(tar -tvzf "$box/out/brain-$version-aarch64-apple-darwin.tar.gz" |
+    grep -Ev '^(drwxr-xr-x|-rw-r--r--|-rwxr-xr-x) ' || true)
+  pkgutil --expand "$box/out/brain.pkg" "$box/expanded" 2>/dev/null
+  payload=$(lsbom -p fm "$box/expanded/brain-component.pkg/Bom" | grep '/brain-current' || true)
+  if [ -n "$private" ]; then
+    fail "${FUNCNAME[0]}" "the archive holds what others cannot read: $private"
+  elif [ -z "$payload" ]; then
+    fail "${FUNCNAME[0]}" "the package's payload could not be listed"
+  elif grep -Evq $'\t(40755|100644|100755)$' <<<"$payload"; then
+    fail "${FUNCNAME[0]}" "the package installs what others cannot read: $payload"
+  else
+    echo "ok   ${FUNCNAME[0]}"
+  fi
+}
+
+# A signature, notarisation and stapling all pass a bundle macOS kills at launch, so it is run.
+the_bundle_brain_is_run_once_stapled() {
+  setup
+  if ! sign; then
+    fail "${FUNCNAME[0]}" "refused"
+    return
+  fi
+  local app="$box/brain-$version/Brain.app" staple ran
+  staple=$(at "xcrun stapler staple $app$")
+  ran=$(at "ran $app/Contents/MacOS/brain --version$")
+  if [ -z "$staple" ] || [ -z "$ran" ] || ! [ "$staple" -lt "$ran" ]; then
+    fail "${FUNCNAME[0]}" "the bundle's brain was not run after stapling (staple=$staple ran=$ran)"
+  else
+    echo "ok   ${FUNCNAME[0]}"
+  fi
+}
+
+# No asset may be left where a release could take it from.
+no_asset() {
+  [ ! -e "$box/out/brain.pkg" ] && [ ! -e "$box/out/brain-$version-aarch64-apple-darwin.tar.gz" ]
+}
+
+a_bundle_brain_that_does_not_run_fails_the_release() {
+  setup
+  # shellcheck disable=SC2016
+  stub_brain 'case $0 in */Contents/MacOS/brain) exit 137 ;; esac'
+  if sign; then
+    fail "${FUNCNAME[0]}" "released a bundle whose brain does not run"
+  elif ! no_asset; then
+    fail "${FUNCNAME[0]}" "an asset was made after the refusal"
+  else
+    echo "ok   ${FUNCNAME[0]}"
+  fi
+}
+
+a_profile_that_does_not_allow_the_entitlements_fails_the_release() {
+  local wrong
+  for wrong in app team group no-group; do
+    setup
+    case $wrong in
+      app) profile_app="$team.nz.omit.other" ;;
+      team) profile_team=AAAAAAAAAA ;;
+      group) profile_group="$team.nz.omit.other" ;;
+      no-group) profile_group= ;;
+    esac
+    profile 2044-12-13T00:00:00Z
+    if sign; then
+      fail "${FUNCNAME[0]}" "released with the profile's $wrong wrong"
+    elif ! grep -q "the provisioning profile does not allow" "$box/out.txt"; then
+      fail "${FUNCNAME[0]}" "the refusal for $wrong does not say why"
+    elif ! no_asset; then
+      fail "${FUNCNAME[0]}" "an asset was made after the refusal ($wrong)"
+    else
+      echo "ok   ${FUNCNAME[0]} $wrong"
+    fi
+  done
+}
+
+a_profile_naming_the_keychain_group_itself_signs() {
+  setup
+  profile_group="$team.nz.omit.brain"
+  profile 2044-12-13T00:00:00Z
+  if sign; then
+    echo "ok   ${FUNCNAME[0]}"
+  else
+    fail "${FUNCNAME[0]}" "refused a profile that names the group"
+  fi
+}
+
+for t in the_package_installs_the_bundle_where_it_says a_package_with_no_bundle_is_built \
+  everything_that_ships_is_readable the_bundle_brain_is_run_once_stapled \
+  a_bundle_brain_that_does_not_run_fails_the_release \
+  a_profile_that_does_not_allow_the_entitlements_fails_the_release \
+  a_profile_naming_the_keychain_group_itself_signs signing_is_inside_out_and_stapled a_stray_file_in_the_release_folder_fails_the_archive_check a_nested_file_that_fails_its_check_fails_the_release a_bundle_that_fails_stapler_validate_fails_the_release a_profile_that_does_not_name_the_certificate_fails_the_release a_profile_expiring_after_180_days_signs a_profile_expiring_within_180_days_is_refused a_run_with_every_secret_signs_notarises_and_staples the_keychain_is_gone_and_the_search_list_restored \
   each_missing_secret_fails_before_anything_is_signed another_teams_identity_fails_the_release \
   a_refused_notarisation_fails_the_release; do
   "$t"

@@ -30,10 +30,25 @@ payload="$work/payload/Library/Application Support/nz.omit.brain/bin/brain-curre
 mkdir -p "$payload"
 # No extended attributes, so the payload carries no ._ AppleDouble twins.
 ditto --noextattr --noqtn "$release" "$payload"
+# Made above under the caller's umask, which ditto leaves. The folders over it are the home's own,
+# and are left as they are.
+chmod 755 "$payload"
 export COPYFILE_DISABLE=1
 chmod 755 "$here/pkg/scripts/postinstall"
 
-pkgbuild --quiet --root "$work/payload" --identifier nz.omit.brain --version "$version" \
+# Installer moves a bundle to wherever it finds another copy of it, and keeps a newer copy over an
+# older package's, unless it is told not to. Either leaves the brain-current beside it without the
+# Brain.app of its release.
+pkgbuild --analyze --root "$work/payload" "$work/components.plist" >/dev/null
+# A folder with no bundle, as CI builds, gives an empty list.
+i=0
+while plutil -extract "$i" xml1 -o /dev/null "$work/components.plist" 2>/dev/null; do
+  plutil -replace "$i.BundleIsRelocatable" -bool NO "$work/components.plist"
+  plutil -replace "$i.BundleIsVersionChecked" -bool NO "$work/components.plist"
+  i=$((i + 1))
+done
+pkgbuild --quiet --root "$work/payload" --component-plist "$work/components.plist" \
+  --identifier nz.omit.brain --version "$version" \
   --install-location / --scripts "$here/pkg/scripts" "$work/brain-component.pkg"
 sed "s/version=\"0.0.0\"/version=\"$version\"/" "$here/pkg/distribution.xml" >"$work/distribution.xml"
 productbuild --quiet --distribution "$work/distribution.xml" --package-path "$work" "$out"

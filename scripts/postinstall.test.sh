@@ -1,6 +1,7 @@
 #!/bin/sh
-# Tests for pkg/scripts/postinstall: it links brain and puts ~/.local/bin on the PATH in
-# ~/.zprofile, once, and never fails the install. Each case runs it with a home of its own.
+# Tests for pkg/scripts/postinstall: it links a brain that runs and puts ~/.local/bin on the PATH
+# in ~/.zprofile, once; with no brain that runs it changes neither and fails the install. Each case
+# runs it with a home of its own.
 # These live here and not in pkg/scripts/, which build-pkg.sh packs whole into brain.pkg.
 #
 # Usage: sh scripts/postinstall.test.sh
@@ -27,17 +28,23 @@ run() {
   HOME="$home" sh "$script" >"$home/out" 2>"$home/err" || code=$?
 }
 
-# Puts a stand-in that runs $1 where the package puts brain.
+# Puts a stand-in where the package puts brain: asked its version it answers, else it runs $1.
 install_brain() {
   dir="$home/Library/Application Support/nz.omit.brain/bin/brain-current"
   mkdir -p "$dir"
-  printf '#!/bin/sh\n%s\n' "$1" >"$dir/brain"
+  printf '#!/bin/sh\n[ "$*" != --version ] || exit 0\n%s\n' "$1" >"$dir/brain"
   chmod +x "$dir/brain"
+}
+
+# A home as the package leaves it: a brain in place that runs.
+fresh_home() {
+  home=$(mktemp -d)
+  install_brain 'exit 0'
 }
 
 count() { grep -c -F "$marker" "$1" || true; }
 
-home=$(mktemp -d)
+fresh_home
 run
 check "fresh home: exits 0" "$code" 0
 check "fresh home: one PATH line" "$(count "$home/.zprofile")" 1
@@ -46,7 +53,7 @@ check "fresh home: the line written" "$(cat "$home/.zprofile")" 'export PATH="$H
 check "fresh home: brain is linked" "$(test -L "$home/.local/bin/brain" && echo yes)" yes
 rm -rf "$home"
 
-home=$(mktemp -d)
+fresh_home
 printf 'alias ll="ls -l"' >"$home/.zprofile"
 run
 check "no trailing newline: exits 0" "$code" 0
@@ -54,46 +61,46 @@ check "no trailing newline: the alias keeps its own line" "$(sed -n 1p "$home/.z
 check "no trailing newline: the PATH line is its own line" "$(sed -n 2p "$home/.zprofile" | grep -c -F "$marker")" 1
 rm -rf "$home"
 
-home=$(mktemp -d)
+fresh_home
 # shellcheck disable=SC2016
 printf '# export PATH="$HOME/.local/bin:$PATH"\n' >"$home/.zprofile"
 run
 check "a commented-out PATH line: the PATH line is added" "$(count "$home/.zprofile")" 1
 rm -rf "$home"
 
-home=$(mktemp -d)
+fresh_home
 : >"$home/.zprofile"
 run
 check "an empty profile: no blank line before the PATH line" "$(sed -n 1p "$home/.zprofile" | grep -c -F "$marker")" 1
 rm -rf "$home"
 
-home=$(mktemp -d)
+fresh_home
 printf 'export FOO=1\n' >"$home/.zprofile"
 run
 check "a profile ending in a newline: no blank line added" "$(sed -n 2p "$home/.zprofile" | grep -c -F "$marker")" 1
 rm -rf "$home"
 
-home=$(mktemp -d)
+fresh_home
 run
 run
 check "second run: still one PATH line" "$(count "$home/.zprofile")" 1
 check "second run: exits 0" "$code" 0
 rm -rf "$home"
 
-home=$(mktemp -d)
+fresh_home
 printf 'alias lb="ls ~/.local/bin"\n' >"$home/.zprofile"
 run
 check "an alias that mentions .local/bin: the PATH line is added" "$(count "$home/.zprofile")" 1
 rm -rf "$home"
 
-home=$(mktemp -d)
+fresh_home
 # shellcheck disable=SC2016
 printf 'export PATH="$HOME/.local/bin:$PATH"\n' >"$home/.zprofile"
 run
 check "a PATH line the person wrote: nothing is added" "$(count "$home/.zprofile")" 0
 rm -rf "$home"
 
-home=$(mktemp -d)
+fresh_home
 printf 'export FOO=1\n' >"$home/.zprofile"
 chmod 444 "$home/.zprofile"
 if [ "$(id -u)" -eq 0 ]; then
@@ -108,7 +115,7 @@ fi
 chmod 644 "$home/.zprofile"
 rm -rf "$home"
 
-home=$(mktemp -d)
+fresh_home
 printf 'export FOO=1\n' >"$home/.zprofile"
 chmod 200 "$home/.zprofile"
 if [ "$(id -u)" -eq 0 ]; then
@@ -122,11 +129,6 @@ else
   check "unreadable profile: left as it was" "$(cat "$home/.zprofile")" 'export FOO=1'
 fi
 chmod 600 "$home/.zprofile"
-rm -rf "$home"
-
-home=$(mktemp -d)
-run
-check "no brain in place: says nothing" "$(cat "$home/out" "$home/err")" ''
 rm -rf "$home"
 
 home=$(mktemp -d)
@@ -160,8 +162,23 @@ install_bundle() {
   inside="$1/Contents/MacOS/brain"
   mkdir -p "$1/Contents/MacOS"
   # shellcheck disable=SC2016
-  printf '#!/bin/sh\necho "bundle $*" >>"$HOME/ran"\n' >"$inside"
+  printf '#!/bin/sh\n[ "$*" != --version ] || exit 0\necho "bundle $*" >>"$HOME/ran"\n' >"$inside"
   chmod +x "$inside"
+}
+
+# Leaves the brain at $1 unable to run, as $2 says.
+spoil() {
+  case $2 in
+    missing) rm "$1" ;;
+    not-executable) chmod -x "$1" ;;
+    dies) printf '#!/bin/sh\nexit 137\n' >"$1" ;;
+  esac
+}
+
+# A link from an earlier install.
+earlier_link() {
+  mkdir -p "$home/.local/bin"
+  ln -s /earlier/brain "$home/.local/bin/brain"
 }
 
 home=$(mktemp -d)
@@ -173,19 +190,38 @@ check "a bundle: the link names its brain" "$(readlink "$home/.local/bin/brain")
 check "a bundle: says nothing" "$(cat "$home/out" "$home/err")" ''
 rm -rf "$home"
 
-for broken in missing not-executable; do
+for broken in missing not-executable dies; do
   home=$(mktemp -d)
   current="$home/Library/Application Support/nz.omit.brain/bin/brain-current"
   install_bundle "$current/Brain.app"
-  case $broken in
-    missing) rm "$current/Brain.app/Contents/MacOS/brain" ;;
-    not-executable) chmod -x "$current/Brain.app/Contents/MacOS/brain" ;;
-  esac
+  spoil "$current/Brain.app/Contents/MacOS/brain" "$broken"
   run
   check "a bundle's brain $broken: exits 0" "$code" 0
-  check "a bundle's brain $broken: said" "$(grep -c "brain.pkg: $current/Brain.app holds no brain that can run" "$home/err" || true)" 1
+  check "a bundle's brain $broken: the link names the root brain" "$(readlink "$home/.local/bin/brain")" "$current/brain"
+  check "a bundle's brain $broken: the root brain takes over" "$(cat "$home/ran" 2>/dev/null)" 'root take-over'
+  check "a bundle's brain $broken: said" "$(grep -c "brain.pkg: the brain in $current/Brain.app does not run, so brain runs from $current/brain instead" "$home/err" || true)" 1
+  rm -rf "$home"
+
+  home=$(mktemp -d)
+  current="$home/Library/Application Support/nz.omit.brain/bin/brain-current"
+  install_bundle "$current/Brain.app"
+  spoil "$current/Brain.app/Contents/MacOS/brain" "$broken"
+  spoil "$current/brain" "$broken"
+  earlier_link
+  run
+  check "neither brain runs ($broken): fails the install" "$code" 1
+  check "neither brain runs ($broken): the link is as it was" "$(readlink "$home/.local/bin/brain")" /earlier/brain
+  check "neither brain runs ($broken): nothing takes over" "$(cat "$home/ran" 2>/dev/null)" ''
+  check "neither brain runs ($broken): said" "$(grep -c 'brain.pkg: the brain just installed does not run' "$home/err" || true)" 1
+  check "neither brain runs ($broken): the profile is as it was" "$(test -e "$home/.zprofile" && echo there)" ''
   rm -rf "$home"
 done
+
+home=$(mktemp -d)
+run
+check "no brain in place: fails the install" "$code" 1
+check "no brain in place: links nothing" "$(test -L "$home/.local/bin/brain" && echo there)" ''
+rm -rf "$home"
 
 home=$(mktemp -d)
 current="$home/Library/Application Support/nz.omit.brain/bin/brain-current"

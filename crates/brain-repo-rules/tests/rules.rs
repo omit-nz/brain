@@ -3505,12 +3505,98 @@ fn the_release_checks_what_an_update_checks() {
         ("scripts/sign-macos.sh", "tray"),
         ("scripts/sign-macos.sh", "runtime"),
         (".github/workflows/release.yml", "tray"),
+        (".github/workflows/release.yml", "runtime"),
     ] {
         assert!(
             checks(file, id),
             "{file} does not check the bundle's {id} as an update does"
         );
     }
+}
+
+/// A signature and a notarisation pass a bundle macOS will not start, so the release runs the brain
+/// in the archive it ships, and takes no tray that is a link. The step's own script is run over a
+/// made up release, with Apple's tools and gh stood in.
+#[cfg(unix)]
+#[test]
+fn a_release_whose_bundle_does_not_start_or_links_its_tray_is_not_passed() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let workflow = fs::read_to_string(root().join(".github/workflows/release.yml")).unwrap();
+    let docs = YamlLoader::load_from_str(&workflow).unwrap();
+    let step = docs[0]["jobs"]["verify"]["steps"]
+        .as_vec()
+        .unwrap()
+        .iter()
+        .filter_map(|s| s["run"].as_str())
+        .find(|run| run.contains("stapler validate brain.pkg"))
+        .expect("the verify job checks Apple's signatures");
+
+    let passes = |brain: &str, tray: fn(&Path)| {
+        let dir = tempfile::tempdir().unwrap();
+        let script = |path: &Path, body: &str| {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        let team = dir.path().join("crates/brain/src/keys/team_id");
+        fs::create_dir_all(team.parent().unwrap()).unwrap();
+        fs::write(team, "TEAM").unwrap();
+        let bin = dir.path().join("bin");
+        script(&bin.join("codesign"), "exit 0");
+        script(&bin.join("gh"), "exit 0");
+        script(&bin.join("xcrun"), "exit 0");
+        script(
+            &bin.join("pkgutil"),
+            "echo 'Developer ID Installer: Someone (TEAM)'",
+        );
+        script(
+            &bin.join("spctl"),
+            "echo 'source=Notarized Developer ID' >&2",
+        );
+        let programs = dir
+            .path()
+            .join("assets/signed/brain-1.2.3/Brain.app/Contents/MacOS");
+        script(&programs.join("brain"), brain);
+        tray(&programs.join("brain-tray"));
+        let path = std::env::var("PATH").unwrap();
+        std::process::Command::new("bash")
+            .args(["-c", step])
+            .env("PATH", format!("{}:{path}", bin.display()))
+            .env("GITHUB_REF_NAME", "v1.2.3")
+            .env("GITHUB_REPOSITORY", "owner/repository")
+            .env("RUNNER_TEMP", dir.path())
+            .current_dir(dir.path())
+            .output()
+            .unwrap()
+            .status
+            .success()
+    };
+    let none: fn(&Path) = |_| {};
+    let starts = r#"[ "$*" = --version ]"#;
+    assert!(passes(starts, none));
+    assert!(passes(starts, |tray| fs::write(tray, "tray").unwrap()));
+    assert!(!passes("exit 137", none));
+    assert!(!passes(starts, |tray| symlink("nowhere", tray).unwrap()));
+    assert!(!passes(starts, |tray| symlink("brain", tray).unwrap()));
+}
+
+/// The check by hand runs the brain the package links, not the copy beside it, and a release cut
+/// to roll back keeps the bundle, since an install runs brain from it.
+#[test]
+fn the_release_doc_keeps_the_bundle_in_view() {
+    let doc = fs::read_to_string(root().join("docs/release.md")).unwrap();
+    assert!(doc.contains(
+        r#""$HOME/Library/Application Support/nz.omit.brain/bin/brain-current/Brain.app/Contents/MacOS/brain" --version"#
+    ));
+    let (_, back) = doc.split_once("\n## Rolling back\n").unwrap();
+    let back = back
+        .split_once("\n## ")
+        .map_or(back, |(section, _)| section);
+    assert!(
+        back.contains("Brain.app"),
+        "rolling back says nothing of the app"
+    );
 }
 
 /// SQLCipher's licence asks a binary release to carry its notice, so what a release packs brain

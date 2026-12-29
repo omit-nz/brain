@@ -195,6 +195,7 @@ a_bundle_with_no_brain_that_runs_installs_nothing() {
     run_install "$version"
     check "$t" '[ "$status" != 0 ]'
     check "$t" "grep -q 'Brain.app with no brain that runs; nothing installed' '$box/out'"
+    check "$t" "grep -q '^Your install is as it was\. ' '$box/out'"
     check "$t" "[ ! -e '$box/home/.local/bin/brain' ]"
     check "$t" "[ ! -e '$box/taken-over' ]"
     old_install_kept "$t"

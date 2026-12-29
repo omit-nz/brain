@@ -18,19 +18,31 @@ pub fn developer_id(team: &str) -> String {
 /// Whether `file` is signed as `requirement` asks (`codesign --verify --strict --deep -R`), and,
 /// for a bundle, whether everything it seals is unchanged; the error is codesign's own reason.
 pub fn check(file: &Path, requirement: &str) -> Result<(), String> {
+    let asked = format!("-R={requirement}");
+    codesign(&["--verify", "--strict", "--deep", &asked], file).map(drop)
+}
+
+/// The identifier `file` is signed with (`codesign --display`): what its signature claims, which
+/// proves nothing until `check` asks for it. The error is codesign's own reason.
+pub fn identifier(file: &Path) -> Result<String, String> {
+    codesign(&["--display", "--verbose"], file)?
+        .lines()
+        .find_map(|line| line.strip_prefix("Identifier="))
+        .map(str::to_string)
+        .ok_or_else(|| "codesign names no identifier".to_string())
+}
+
+/// What codesign says of `file` on standard error, where it writes findings and failures alike.
+fn codesign(args: &[&str], file: &Path) -> Result<String, String> {
     let out = std::process::Command::new("/usr/bin/codesign")
-        .args([
-            "--verify",
-            "--strict",
-            "--deep",
-            &format!("-R={requirement}"),
-        ])
+        .args(args)
         .arg(file)
         .output()
         .map_err(|e| format!("codesign could not run: {e}"))?;
+    let said = String::from_utf8_lossy(&out.stderr).trim().to_string();
     if out.status.success() {
-        Ok(())
+        Ok(said)
     } else {
-        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+        Err(said)
     }
 }

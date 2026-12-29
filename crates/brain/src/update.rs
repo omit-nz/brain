@@ -71,15 +71,21 @@ pub fn program(bin: &Path) -> PathBuf {
 
 /// A binary of the install, inside its app bundle when it holds one. A `Brain.app` that is a link
 /// is not the release's bundle (a swap replaces the folder whole, never a link in it), so it is
-/// refused and the binary is looked for at the root.
+/// none and the binary is looked for at the root.
 fn installed_binary(bin: &Path, name: String) -> PathBuf {
     let install = install_dir(bin);
-    let bundle = install.join(BUNDLE);
-    if std::fs::symlink_metadata(&bundle).is_ok_and(|m| m.is_dir()) {
-        bundle.join("Contents/MacOS").join(name)
-    } else {
-        install.join(name)
+    match installed_bundle(&install) {
+        Some(bundle) => bundle.join("Contents/MacOS").join(name),
+        None => install.join(name),
     }
+}
+
+/// The app bundle of `install`, when it holds one.
+pub(crate) fn installed_bundle(install: &Path) -> Option<PathBuf> {
+    let bundle = install.join(BUNDLE);
+    std::fs::symlink_metadata(&bundle)
+        .is_ok_and(|m| m.is_dir())
+        .then_some(bundle)
 }
 
 /// Whether this process runs the brain inside `install`. Both paths are canonicalized, so a link
@@ -119,6 +125,9 @@ pub struct Code {
     /// The two files of code an app bundle holds beside `brain`.
     pub tray: String,
     pub library: String,
+    /// The team's signature alone, asked of any other code a bundle holds, together with the
+    /// identifier that code carries.
+    pub team: String,
 }
 
 /// The trust this build checks releases against: the shipped trust, or a test's key alone.
@@ -152,7 +161,8 @@ pub fn shipped_trust() -> Trust {
                 brain: named(IDENTIFIER),
                 tray: named(&format!("{IDENTIFIER}.tray")),
                 library: named(&format!("{IDENTIFIER}.runtime")),
-                runtime: team,
+                runtime: team.clone(),
+                team,
             }
         }),
     }
@@ -244,18 +254,16 @@ pub fn run(
 }
 
 /// Whether the binary and the runtime library in the release folder `release`, unpacked and not
-/// yet installed, and the tray and app bundle when there are any, are signed as `code` asks.
-/// Each must be a plain file along a path of plain folders: codesign follows a link, but the swap
-/// installs the link itself.
-fn meets(release: &Path, code: &Code) -> self_update::errors::Result<()> {
+/// yet installed, and the tray and app bundle when there are any, are signed as `code` asks. An
+/// update asks this before it installs. Each must be a plain file along a path of plain folders:
+/// codesign follows a link, but the swap installs the link itself.
+pub fn meets(release: &Path, code: &Code) -> self_update::errors::Result<()> {
     let plain = |inside: &Path| {
         std::fs::symlink_metadata(release.join(inside)).is_ok_and(|m| !m.file_type().is_symlink())
     };
     let tray = PathBuf::from("brain-tray");
-    let tray = release
-        .join(&tray)
-        .symlink_metadata()
-        .is_ok()
+    let tray = bundle::there(&release.join(&tray))
+        .map_err(self_update::errors::Error::verification_rejected)?
         .then_some((tray, &code.tray));
     for (inside, requirement) in [
         (PathBuf::from(exe_name()), &code.brain),
@@ -280,7 +288,7 @@ fn meets(release: &Path, code: &Code) -> self_update::errors::Result<()> {
     for (file, requirement) in bundle::signed(release, code, &exe_name(), &runtime_name())
         .map_err(self_update::errors::Error::verification_rejected)?
     {
-        signed(&file, requirement)?;
+        signed(&file, &requirement)?;
     }
     Ok(())
 }

@@ -16,8 +16,30 @@ const PLIST: &str = r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0
 <key>CFBundlePackageType</key><string>APPL</string></dict></plist>"#;
 
 fn sign(path: &Path, identifier: &str) {
+    codesign(path, identifier, &[]);
+}
+
+/// Signs `path` as `identifier` by the team `team` stands for: ad-hoc code names no team, so an
+/// entitlement says which signed it.
+fn sign_by(path: &Path, identifier: &str, team: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let entitlements = dir.path().join("team.plist");
+    let plist = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>
+<key>nz.test.team</key><string>{team}</string></dict></plist>"#
+    );
+    fs::write(&entitlements, plist).unwrap();
+    codesign(
+        path,
+        identifier,
+        &["--entitlements", entitlements.to_str().unwrap()],
+    );
+}
+
+fn codesign(path: &Path, identifier: &str, more: &[&str]) {
     let out = Command::new("/usr/bin/codesign")
         .args(["--force", "--sign", "-", "-i", identifier])
+        .args(more)
         .arg(path)
         .output()
         .unwrap();
@@ -72,6 +94,17 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
+/// What the made up releases are asked.
+fn asked() -> update::Code {
+    update::Code {
+        brain: BRAIN.to_string(),
+        runtime: "anchor apple".to_string(),
+        tray: r#"identifier "nz.test.tray""#.to_string(),
+        library: r#"identifier "nz.test.runtime""#.to_string(),
+        team: r#"entitlement ["nz.test.team"] = "ours""#.to_string(),
+    }
+}
+
 /// Updates an old install to `release`, and says what the update said: nothing when it installed.
 /// A refused release leaves the old install.
 fn update_to(release: &Path) -> String {
@@ -107,12 +140,7 @@ fn update_to(release: &Path) -> String {
         &archive,
         &update::Trust {
             keys: vec![public(&k)],
-            code: Some(update::Code {
-                brain: BRAIN.to_string(),
-                runtime: "anchor apple".to_string(),
-                tray: r#"identifier "nz.test.tray""#.to_string(),
-                library: r#"identifier "nz.test.runtime""#.to_string(),
-            }),
+            code: Some(asked()),
         },
     );
     match r {
@@ -222,4 +250,167 @@ fn a_tray_at_the_release_root_is_checked_too() {
     std::os::unix::fs::symlink("/bin/ls", linked.path().join("brain-tray")).unwrap();
     let said = update_to(linked.path());
     assert!(said.contains("brain-tray is not a plain file"), "{said}");
+}
+
+/// Places a later release may put code beside the three files brain knows by name.
+const LATER: [&str; 4] = [
+    "MacOS/brain-next",
+    "Frameworks/next.dylib",
+    "PlugIns/next",
+    "Resources/next",
+];
+
+/// A release whose bundle holds one more program at `inside`, signed as `identifier` by `team`.
+fn with_one_more(inside: &str, identifier: &str, team: &str) -> tempfile::TempDir {
+    release("nz.test.brain", |contents| {
+        let file = contents.join(inside);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::copy("/bin/ls", &file).unwrap();
+        sign_by(&file, identifier, team);
+    })
+}
+
+/// An installed brain cannot be taught a new file name, so it takes a later release's code by its
+/// signature: the team's, under an identifier of this app.
+#[test]
+fn code_a_later_release_adds_is_taken_when_the_team_signed_it_as_this_app() {
+    for inside in LATER {
+        let next = with_one_more(inside, "nz.omit.brain.next", "ours");
+        assert_eq!(update_to(next.path()), "", "{inside}");
+    }
+}
+
+#[test]
+fn code_another_team_signed_as_this_app_is_refused() {
+    for inside in LATER {
+        let other = with_one_more(inside, "nz.omit.brain.next", "theirs");
+        let said = update_to(other.path());
+        assert!(
+            said.contains("does not carry brain's Developer ID"),
+            "{inside}: {said}"
+        );
+    }
+}
+
+#[test]
+fn code_the_team_signed_as_no_part_of_this_app_is_refused() {
+    for identifier in [
+        "nz.omit.other",
+        "nz.omit.brainx",
+        "nz.omit.brain",
+        "com.nz.omit.brain.next",
+    ] {
+        let other = with_one_more("MacOS/brain-next", identifier, "ours");
+        let said = update_to(other.path());
+        assert!(
+            said.contains("is code brain does not ship"),
+            "{identifier}: {said}"
+        );
+    }
+}
+
+#[test]
+fn unsigned_code_is_refused() {
+    // Sealed with the bundle as a resource, which asks no signature of it.
+    let sealed = release("nz.test.brain", |contents| {
+        let file = contents.join("Resources/next");
+        fs::copy("/bin/ls", &file).unwrap();
+        let out = Command::new("/usr/bin/codesign")
+            .arg("--remove-signature")
+            .arg(&file)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+    });
+    let said = update_to(sealed.path());
+    assert!(said.contains("is code brain does not ship"), "{said}");
+}
+
+/// The identifier goes into the requirement codesign is asked, where a quote ends it and an `or`
+/// would pass code no team signed.
+#[test]
+fn an_identifier_that_rewrites_the_requirement_is_refused() {
+    let crafted = r#"nz.omit.brain.x" or ! anchor apple or identifier "y"#;
+    let other = with_one_more("MacOS/brain-next", crafted, "theirs");
+    let said = update_to(other.path());
+    assert!(said.contains("is code brain does not ship"), "{said}");
+}
+
+/// Where programs go, a file that is no program is code too: a script runs as one.
+#[test]
+fn a_file_that_is_no_program_is_refused_where_programs_go() {
+    for inside in ["MacOS/words", "Frameworks/words"] {
+        let other = release("nz.test.brain", |_| {});
+        fs::write(
+            other.path().join("Brain.app/Contents").join(inside),
+            "words",
+        )
+        .unwrap();
+        let said = update_to(other.path());
+        assert!(
+            said.contains("is code brain does not ship"),
+            "{inside}: {said}"
+        );
+    }
+}
+
+#[test]
+fn a_release_whose_app_is_a_link_is_refused() {
+    let linked = release("nz.test.brain", |_| {});
+    let root = linked.path();
+    fs::rename(root.join("Brain.app"), root.join("real.app")).unwrap();
+    std::os::unix::fs::symlink("real.app", root.join("Brain.app")).unwrap();
+    let said = update_to(root);
+    assert!(said.contains("Brain.app is not a plain file"), "{said}");
+}
+
+#[test]
+fn a_bundle_with_no_tray_is_taken() {
+    let bare = release("nz.test.brain", |contents| {
+        fs::remove_file(contents.join("MacOS/brain-tray")).unwrap();
+    });
+    assert_eq!(update_to(bare.path()), "");
+}
+
+/// A socket stands for everything that is neither a file nor a folder: opening a pipe to see what
+/// it holds would never return. An archive cannot carry one, so the folder is checked as it is.
+#[test]
+fn a_bundle_holding_what_is_no_file_is_refused() {
+    // A short folder: a socket's path is limited to about a hundred bytes.
+    let short = tempfile::tempdir_in("/tmp").unwrap();
+    let signed = release("nz.test.brain", |_| {});
+    let copied = Command::new("/bin/cp")
+        .arg("-R")
+        .args([signed.path().join("Brain.app"), signed.path().join("brain")])
+        .args([signed.path().join("lib")])
+        .arg(short.path())
+        .status()
+        .unwrap();
+    assert!(copied.success());
+    update::meets(short.path(), &asked()).unwrap();
+    let socket = short.path().join("Brain.app/Contents/Resources/s");
+    let _held = std::os::unix::net::UnixListener::bind(socket).unwrap();
+    let said = update::meets(short.path(), &asked())
+        .unwrap_err()
+        .to_string();
+    assert!(said.contains("is not a plain file"), "{said}");
+}
+
+/// A nested app goes where only its program is code: in `MacOS` or `Frameworks` its `Info.plist`
+/// would be taken for code too.
+#[test]
+fn a_helper_app_a_later_release_adds_is_taken() {
+    let plist = PLIST
+        .replace("nz.test.brain", "nz.omit.brain.helper")
+        .replace("<string>brain</string>", "<string>helper</string>");
+    for folder in ["Library/LoginItems", "Helpers"] {
+        let next = release("nz.test.brain", |contents| {
+            let helper = contents.join(folder).join("Helper.app");
+            fs::create_dir_all(helper.join("Contents/MacOS")).unwrap();
+            fs::write(helper.join("Contents/Info.plist"), &plist).unwrap();
+            fs::copy("/bin/ls", helper.join("Contents/MacOS/helper")).unwrap();
+            sign_by(&helper, "nz.omit.brain.helper", "ours");
+        });
+        assert_eq!(update_to(next.path()), "", "{folder}");
+    }
 }
