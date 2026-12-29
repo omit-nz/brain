@@ -199,7 +199,8 @@ struct Sums {
 
 impl Money {
     /// The totals of each period and currency from `from` to `to`, days inclusive, oldest first;
-    /// `period` names the period a day is in.
+    /// `period` names the period a day is in. What it reads is of one moment inside the
+    /// transaction its public callers open.
     fn totals(
         &self,
         from: &str,
@@ -257,13 +258,24 @@ impl Money {
     /// Each whole month from `from` to `to` (both `2026-11`, either open) that holds a record,
     /// by currency, with its categories.
     pub fn months(&self, from: Option<&str>, to: Option<&str>) -> anyhow::Result<Vec<Totals>> {
+        let _one_moment = self.conn.unchecked_transaction()?;
+        self.months_in(from, to)
+    }
+
+    fn months_in(&self, from: Option<&str>, to: Option<&str>) -> anyhow::Result<Vec<Totals>> {
         let from = from.map(month).transpose()?.unwrap_or("0000-00");
-        let to = format!("{}-99", to.map(month).transpose()?.unwrap_or("9999-99"));
-        self.totals(from, &to, |day| day.to_string()[..7].to_string())
+        let to = to.map(month).transpose()?.unwrap_or("9999-99");
+        if from > to {
+            bail!("from {from} is later than to {to}: give the earlier month as from");
+        }
+        self.totals(from, &format!("{to}-99"), |day| {
+            day.to_string()[..7].to_string()
+        })
     }
 
     /// The weekly numbers for a dashboard, for the week holding `today`, a calendar day.
     pub fn numbers(&self, today: Date) -> anyhow::Result<Numbers> {
+        let _one_moment = self.conn.unchecked_transaction()?;
         let back = i64::from(today.weekday().to_monday_zero_offset());
         let monday = today.checked_sub(back.days())?;
         let sunday = monday.checked_add(6.days())?;
@@ -272,7 +284,7 @@ impl Money {
         // would leave this one out.
         let first = today.first_of_month().checked_sub(11.months())?;
         let months = self
-            .months(Some(&first.to_string()[..7]), Some(&today.to_string()[..7]))?
+            .months_in(Some(&first.to_string()[..7]), Some(&today.to_string()[..7]))?
             .into_iter()
             .map(|m| Totals {
                 categories: Vec::new(),

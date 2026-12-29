@@ -5,14 +5,15 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 
 use brain_platform::dirs::Dirs;
-use brain_platform::fs::{Privacy, create_dir_private, remove, write_atomic};
+use brain_platform::fs::{Lock, Privacy, create_dir_private, remove, write_atomic};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
 use super::tests::{API, Fake, FakeSecrets, P1_NUMBERS, fake, test_key};
 use super::tests_key::home;
-use super::{Source, pull_and_save};
+use super::{Source, index_pulled, pull_and_save};
 use crate::config::Config;
+use crate::import::provider::{Provider, export_memory};
 
 const QUOTA: &str = r#"{"details":{"quotaExhausted":true,"resetsAt":"2026-12-22T00:00:00Z"}}"#;
 
@@ -96,6 +97,23 @@ fn a_pull_says_what_it_read_and_what_it_wrote() {
         assert!(ran.said.contains(line), "{line:?} not in {}", ran.said);
     }
     assert_eq!(ran.indexed, [true], "{}", ran.said);
+}
+
+/// Only a conversation is written in parts, so a dated note saved under a part's name here says
+/// nothing of the week.
+#[test]
+fn a_dated_file_named_like_a_part_stops_no_pull() {
+    let home = Home::new(true);
+    let folder = home.note().parent().unwrap().to_path_buf();
+    create_dir_private(folder.parent().unwrap()).unwrap();
+    create_dir_private(&folder).unwrap();
+    let dated = export_memory(Provider::ChatGpt, "a dated note", Some(1_767_398_400), "me");
+    let text = dated.unwrap().text;
+    let name = std::path::Path::new("2026-W51-2.md");
+    write_atomic(&folder, name, text.as_bytes(), Privacy::Normal).unwrap();
+    let ran = home.pull(&full());
+    assert!(ran.said.contains("2026-W51.md: written"), "{}", ran.said);
+    assert_eq!(std::fs::read_to_string(folder.join(name)).unwrap(), text);
 }
 
 #[test]
@@ -373,4 +391,26 @@ fn a_pull_with_no_accounts_ticked_never_opens_the_store() {
     let e = ran.result.unwrap_err().to_string();
     assert!(e.contains("Zernio is not connected yet"), "{e}");
     assert_eq!(home.secrets.loads.get(), 0);
+}
+
+/// What a pull says of its new note when it does not hold the writer lock.
+fn said_unlocked(home: &Home) -> String {
+    let vault = brain_note::Vault::open(&home.dir.path().join("vault")).unwrap();
+    let mut out = Vec::new();
+    index_pulled(&home.dirs, Timestamp::UNIX_EPOCH, &vault, false, &mut out).unwrap();
+    String::from_utf8(out).unwrap()
+}
+
+#[test]
+fn a_pull_says_who_indexes_its_note_by_whether_a_daemon_runs() {
+    let home = Home::new(true);
+    let said = said_unlocked(&home);
+    assert!(said.contains("with no daemon running"), "{said}");
+    let daemon = home.dirs.data.join(brain_index::files::DAEMON_LOCK);
+    let _running = Lock::acquire(&daemon).unwrap();
+    let said = said_unlocked(&home);
+    assert!(
+        said.contains("brain's daemon will index what was written"),
+        "{said}"
+    );
 }

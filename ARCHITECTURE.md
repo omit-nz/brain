@@ -8,7 +8,7 @@ Each crate depends only on the crates below it.
 - `brain-seal`: all the cryptography of team sync, in one crate that depends on no other part of brain. Contract: `crates/brain-seal/CONTEXT.md`.
 - `brain-wire`: what a computer and the team sync relay both check and neither decrypts. Contract: `crates/brain-wire/CONTEXT.md`.
 - `brain-platform`: everything that touches the operating system. Platform-specific code lives there and nowhere else. Contract: `crates/brain-platform/CONTEXT.md`.
-- `brain-names`: the one name matcher. Contract: `crates/brain-names/CONTEXT.md`.
+- `brain-names`: the one name matcher: which lines of a text name an entry of a list, and the memory of the names it has seen. Contract: `crates/brain-names/CONTEXT.md`.
 - `brain-note`: one note. Frontmatter that round-trips byte for byte, the one function that decides what a note may disclose, who the person's choice lets read it (`Sharing`), the vault's own id file `.brain` (`Mark`), ids, wikilinks, the vault walk and the promote gate. Contract: `crates/brain-note/CONTEXT.md`.
 - `brain-index`: brain's own record of the notes, the SQLite index beside it, embeddings and hybrid search. Contract: `crates/brain-index/CONTEXT.md`.
 - `brain-release`: a release of approved notes for a knowledge service (designed, `docs/omit/specs/2026-12-06-knowledge-service-design.md`): the signed manifest, and the one set of rules for taking a release. No files, network or clock. Only `brain-serve` calls it. Contract: `crates/brain-release/CONTEXT.md`.
@@ -17,6 +17,9 @@ Each crate depends only on the crates below it.
 - `brain-money`: money read from the person's bank CSV exports, in `brain.db` beside the notes, above `brain-index`. Contract: `crates/brain-money/CONTEXT.md`.
 - `brain-work`: the work graph, in `brain.db` beside the notes, above `brain-index`. Contract: `crates/brain-work/CONTEXT.md`.
 - `brain-serve`: a knowledge service's core, above `brain-release` and `brain-index`. A verified release is cut into one Markdown file a passage and indexed in a folder of its own (`Built`), and a question is answered by `brain_index`'s search over that folder with the cross-encoder judging; `brain-serve` holds no ranking. The passage a hit names is read from the release's own cut, never from the index, so an answer is word for word from one release. A question over 120 tokens or a limit outside 1 to 10 is refused here, so every door refuses alike. Nothing calls it yet. Contract: `crates/brain-serve/CONTEXT.md`.
+- `brain-whatsapp-wire`: the WhatsApp reader's protocol and spool. Contract: `crates/brain-whatsapp-wire/CONTEXT.md`.
+- `brain-whatsapp`: the reader, a program that sends nothing. Contract: `crates/brain-whatsapp/CONTEXT.md`.
+- `brain-chats`: chats in `messages.db`. Contract: `crates/brain-chats/CONTEXT.md`.
 - `brain-reflex`: the reflex engine. It runs the reflexes at a hook point, writes each verdict to `cache.db`, and records every run in `traces.db` with the published `omit-agent-trace` crate. A reflex reads the outside only through its `Cx`, so a recorded run replays with nothing read again. Every reflex ships in shadow. Beside the reflexes, a hook point can have standing context, which judges nothing and is traced the same way: a session starts with the notes due for review and the memory indexes the person named. See `docs/traces.md`. Contract: `crates/brain-reflex/CONTEXT.md`.
 - `brain-sync`: the client of team sync, above `brain-index`, `brain-note`, `brain-platform`, `brain-seal` and `brain-wire`. Contract: `crates/brain-sync/CONTEXT.md`.
 - `brain-relay`: the relay of team sync: it checks a signed request against a log's access list and stores what it is given, which is only ciphertext it cannot read. Contract: `crates/brain-relay/CONTEXT.md`.
@@ -27,7 +30,7 @@ Each crate depends only on the crates below it.
 
 ## Processes
 
-`processes/databases.md`, loaded with `brain-index`, `brain`, `brain-hours`, `brain-money`, `brain-sync`, `brain-reflex`, `brain-serve`.
+`processes/databases.md`, loaded with `brain-index`, `brain`, `brain-chats`, `brain-hours`, `brain-money`, `brain-sync`, `brain-reflex`, `brain-serve`.
 
 `processes/hours.md`, loaded with `brain`, `brain-hours`.
 
@@ -51,4 +54,4 @@ CI builds and tests on macOS, Linux and Windows, on GitHub-hosted runners only. 
 
 On a pull request macOS and Windows run every test of the shipped build and, of the `team-sync` build, only the feature's own, in modules named `sync...`. Linux and the merge queue run every test of both, as does a push to main, less what the queue passed on that commit (`scripts/queue-proved.sh`).
 
-`brain start` and `brain stop` run the daemon as a launchd agent, so they work on macOS only in Phase 1; on Linux and Windows they say so, `brain daemon` runs by hand, and an update finds no agent to restart. Their launchd tests run on macOS only, against a `launchctl` stub named by `BRAIN_LAUNCHCTL`; `start_outside_macos_says_so` runs on the other two.
+`brain start`, `brain stop` and an update's restart change the launchd agent, on macOS only and only when `HOME` is the account's home in the user database (debug: `BRAIN_TEST_ACCOUNT_HOME`). On Linux and Windows start and stop say so, and `brain daemon` runs by hand. Launchd tests run on macOS only, on a stub in `BRAIN_LAUNCHCTL`.

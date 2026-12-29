@@ -40,6 +40,7 @@ use crate::meetings;
 use crate::memory_trim;
 use crate::misses;
 use crate::money_cmd;
+use crate::names_seen;
 use crate::offer;
 use crate::open;
 use crate::out::terminal;
@@ -233,6 +234,10 @@ enum Command {
         /// The session has had its brief from the server this one takes over from.
         #[arg(long, hide = true)]
         no_brief: bool,
+        /// The folder of the brain to serve, as `BRAIN_HOME` names it. `main` has applied it
+        /// before this is parsed.
+        #[arg(long, hide = true)]
+        home: Option<PathBuf>,
     },
     /// Connect an AI tool to the installed brain.
     Connect {
@@ -1122,7 +1127,15 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             hand_over,
             name,
             no_brief,
+            home,
         } => {
+            // `main` reads it only where `mcp` comes first; anywhere else it would be dropped and
+            // another brain served.
+            anyhow::ensure!(
+                home.is_none_or(|home| std::env::var_os("BRAIN_HOME")
+                    .is_some_and(|set| set == home.as_os_str())),
+                "--home goes after `mcp`, with `mcp` as the first word"
+            );
             let door_name = door
                 .to_possible_value()
                 .expect("every door has a name")
@@ -1327,7 +1340,11 @@ pub(crate) fn restart_daemon(dirs: &Dirs) -> bool {
         start_daemon(dirs);
         return false;
     }
-    let restarted = launchctl().and_then(|agent| Ok(agent.restart_if_loaded()?));
+    let restarted = launchctl().and_then(|agent| {
+        // Asked even with no login item here, or the reply would offer a `brain start` that refuses.
+        agent.check_owner()?;
+        Ok(agent.restart_if_loaded()?)
+    });
     match &restarted {
         Ok(true) => println!("brain's daemon restarted."),
         Ok(false) => println!(
@@ -2411,11 +2428,12 @@ fn floor(dirs: &Dirs, action: FloorAction) -> anyhow::Result<()> {
 }
 
 /// `launchctl` as `BRAIN_LAUNCHCTL` names it, so a test can hand brain a stub.
-fn launchctl() -> anyhow::Result<Launchctl> {
+pub(crate) fn launchctl() -> anyhow::Result<Launchctl> {
     Ok(Launchctl {
         program: std::env::var_os("BRAIN_LAUNCHCTL")
             .map_or_else(|| PathBuf::from("/bin/launchctl"), PathBuf::from),
         home: std::env::home_dir().context("no home folder for the launch agent")?,
+        account_home: service::account_home(),
         brain_home: std::env::var_os("BRAIN_HOME").map(PathBuf::from),
     })
 }
@@ -2816,6 +2834,9 @@ fn status(
         Err(e) => lines.push(sessions::unreadable(e)),
     }
     lines.extend(config.out_of_bounds());
+    if !config.guard.has_rules() {
+        lines.extend(names_seen::status_lines(&dirs.config, &dirs.data));
+    }
     lines.extend(config.guard.status());
     // Only what `connect` wrote can be seen, not whether Claude Code still runs it.
     if !plugin::any_written(dirs) {
@@ -2971,9 +2992,7 @@ fn import_learning_loop(
             import::say_not_rekeyed(&e);
         }
     } else {
-        println!(
-            "brain's daemon will index them; with no daemon running, run `brain index` once the other brain command finishes\n"
-        );
+        println!("{}\n", daemon::who_indexes(dirs));
     }
     println!(
         "{}",
@@ -3116,7 +3135,7 @@ fn clear_review_dates(
                 .into(),
         );
     } else if a.apply && writer.is_none() {
-        lines.push("brain's daemon will index them".into());
+        lines.push(daemon::who_indexes(dirs).into());
     }
     // Only one error can end the run, so the index's trouble is said in the report when the
     // clearing stopped as well.
@@ -3152,9 +3171,15 @@ mod tests {
     ];
     const COMMANDS: &str = include_str!("../../../docs/commands.md");
 
-    /// Spans that name an installed extension, which clap does not know.
-    const EXTENSIONS: &[&str] = &["brain meet"];
-    /// Whether `span` runs an extension, whose own arguments clap does not know either.
+    /// Spans that name a command clap does not know: an installed extension, and `brain names`,
+    /// which `main` takes before the command line is parsed.
+    const EXTENSIONS: &[&str] = &[
+        "brain meet",
+        "brain names accept",
+        "brain names check",
+        "brain names status",
+    ];
+    /// Whether `span` runs one of them, whose own arguments clap does not know either.
     fn runs_an_extension(span: &str) -> bool {
         EXTENSIONS
             .iter()
