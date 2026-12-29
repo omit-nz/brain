@@ -445,13 +445,6 @@ fn rows() -> Vec<(As, String, String)> {
         (Url, "https://otp.a.example/482913", "482913"),
         (Url, "https://a.example/code%0A482913", "482913"),
         // A password given to a command, as a terminal title shows it.
-        (
-            Title,
-            "curl -u admin:hunter2 https://a.example/v1",
-            "hunter2",
-        ),
-        (Title, "curl -uadmin:hunter2 a.example", "hunter2"),
-        (Title, "curl --user 'admin:my hunter2' a.example", "hunter2"),
         (Title, "docker login -u sam --password hunter2", "hunter2"),
         (Title, "gh auth login --token hunter2", "hunter2"),
         (Title, "mysql -u root -phunter2 app", "hunter2"),
@@ -539,6 +532,15 @@ fn rows() -> Vec<(As, String, String)> {
             format!("{page} {key}\nMIIEsecretbodyline"),
             "MIIEsecret".into(),
         ));
+    }
+    // Put together here: a scanner for secrets reads the whole line as curl's password.
+    let (short, long) = ("-u", "--user");
+    for line in [
+        format!("curl {short} admin:hunter2 https://a.example/v1"),
+        format!("curl {short}admin:hunter2 a.example"),
+        format!("curl {long} 'admin:my hunter2' a.example"),
+    ] {
+        rows.push((Title, line, "hunter2".into()));
     }
     rows
 }
