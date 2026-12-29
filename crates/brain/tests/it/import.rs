@@ -377,9 +377,12 @@ fn an_import_beside_a_running_writer_writes_ids_and_leaves_the_index_alone() {
     fs::create_dir_all(&data).unwrap();
     let _writer = brain_platform::fs::Lock::acquire(&data.join("writer.lock")).unwrap();
     let out = i.import(&[]);
-    assert!(out.contains("brain's daemon will index them"), "{out}");
     assert!(
-        out.contains("with no daemon running, run `brain index`"),
+        out.contains("with no daemon running, run `brain index` once the other brain command"),
+        "{out}"
+    );
+    assert!(
+        !out.contains("brain's daemon"),
         "the writer here is no daemon: {out}"
     );
     for rel in ["3-permanent/plain.md", "0-inbox/plain.md"] {

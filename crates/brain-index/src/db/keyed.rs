@@ -7,7 +7,7 @@ use anyhow::{Context, anyhow};
 use rusqlite::{Connection, ErrorCode};
 use zeroize::Zeroizing;
 
-use super::{Durability, Migrations, connect, open_file, settle};
+use super::{Durability, Migrations, connect, settle};
 
 /// The length of a raw key, in bytes.
 const KEY_BYTES: usize = 32;
@@ -20,7 +20,7 @@ pub fn open_keyed(path: &Path, migrations: &Migrations, key: &[u8]) -> anyhow::R
         "a key is {KEY_BYTES} bytes, not {}",
         key.len()
     );
-    let conn = connect(path, open_file)?;
+    let conn = connect(path)?;
     unlock(&conn, key).with_context(|| format!("unlocking {}", path.display()))?;
     settle(conn, path, migrations, Durability::Normal)
 }

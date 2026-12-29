@@ -58,6 +58,14 @@ pub(crate) struct Node {
     pub gapped: bool,
 }
 
+/// The folded form of a line that is an entry. Its list's point is cut once folded, so a full width
+/// sign or one behind an unseen character is cut too.
+pub(crate) fn entry_form(line: &str) -> Option<String> {
+    let folded = fold_str(line);
+    let folded = unbulleted(&folded);
+    (!RULE.is_match(&folded)).then(|| folded.into_owned())
+}
+
 /// The entries of one list.
 pub struct Names {
     /// The trie, its root first.
@@ -100,13 +108,10 @@ impl Names {
 
     /// Adds one entry, a `#` at its start and all, and whether it is one.
     pub(crate) fn add_entry(&mut self, entry: &str) -> bool {
-        // Cut once folded, so a full width sign or one behind an unseen character is cut too.
-        let folded = fold_str(entry);
-        let folded = unbulleted(&folded);
-        if RULE.is_match(&folded) {
+        let Some(form) = entry_form(entry) else {
             return false;
-        }
-        self.add(&parts(&folded));
+        };
+        self.add(&parts(&form));
         self.entries.push(entry.to_string());
         true
     }

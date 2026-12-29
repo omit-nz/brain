@@ -763,6 +763,26 @@ fn a_corrupt_optional_file_is_set_aside() {
     assert!(said[0].1.contains("activity.db"), "{said:?}");
 }
 
+/// The integrity check only reads, so a corrupt file that cannot be written is still set aside.
+#[cfg(unix)]
+#[test]
+fn a_corrupt_file_that_cannot_be_written_is_set_aside() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    drop(old(&f, "store.db", 3));
+    let activity = f.data.path().join("activity.db");
+    fs::write(&activity, "not a database ".repeat(400)).unwrap();
+    fs::set_permissions(&activity, fs::Permissions::from_mode(0o400)).unwrap();
+    if fs::OpenOptions::new().write(true).open(&activity).is_ok() {
+        eprintln!("this user writes a file of mode 400, so it cannot stand for one held");
+        return;
+    }
+
+    drop(run(&f));
+
+    assert_eq!(copies::set_aside(f.data.path(), "activity.db").len(), 1);
+}
+
 #[test]
 fn a_corrupt_file_with_daily_copies_is_left_to_be_restored() {
     for copied in [false, true] {
@@ -788,6 +808,93 @@ fn a_corrupt_file_with_daily_copies_is_left_to_be_restored() {
             assert_eq!(copies::set_aside(f.data.path(), "hours.db").len(), 1);
         }
     }
+}
+
+/// A notice that cannot be written keeps the file it is about for a later start.
+#[cfg(unix)]
+#[test]
+fn a_read_only_brain_db_keeps_an_unreadable_verdicts_file_in_place() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    drop(old(&f, "store.db", 3));
+    let held = run(&f);
+    let verdicts = f.data.path().join("verdicts.db");
+    let garbage = "not a database ".repeat(400).into_bytes();
+    fs::write(&verdicts, &garbage).unwrap();
+    let brain = f.data.path().join(files::BRAIN);
+    fs::set_permissions(&brain, fs::Permissions::from_mode(0o400)).unwrap();
+    if fs::OpenOptions::new().write(true).open(&brain).is_ok() {
+        eprintln!("this user writes a file of mode 400, so it cannot stand for one held");
+        return;
+    }
+
+    let err = format!(
+        "{:#}",
+        fold::retire(f.data.path(), held, now()).unwrap_err()
+    );
+
+    assert!(err.contains("cannot be opened for writing"), "{err}");
+    assert!(err.contains(&brain.display().to_string()), "{err}");
+    assert!(err.contains("verdicts.db cannot be read"), "{err}");
+    assert_eq!(fs::read(&verdicts).unwrap(), garbage);
+    assert!(copies::set_aside(f.data.path(), "verdicts.db").is_empty());
+}
+
+/// A `brain.db` that cannot be written fails the fold, and the error says which file.
+#[cfg(unix)]
+#[test]
+fn a_fold_into_a_read_only_brain_db_names_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    drop(old(&f, "store.db", 3));
+    drop(run(&f));
+    drop(old(&f, "activity.db", 2));
+    let brain = f.data.path().join(files::BRAIN);
+    let mode = |m| fs::set_permissions(&brain, fs::Permissions::from_mode(m)).unwrap();
+    mode(0o400);
+    if fs::OpenOptions::new().write(true).open(&brain).is_ok() {
+        eprintln!("this user writes a file of mode 400, so it cannot stand for one held");
+        return;
+    }
+    mode(0o600);
+
+    // Read only once the fold has made it owner-only, which it has by its first legacy open.
+    let folded = crate::migrations::at_gate(
+        "BRAIN_TEST_OPEN_EXISTING_GATE",
+        || run_at(f.data.path()).map(drop),
+        || mode(0o400),
+    );
+    let err = format!("{:#}", folded.unwrap_err());
+
+    assert!(err.contains("cannot be opened for writing"), "{err}");
+    assert!(
+        err.contains(&format!("opening {}", brain.display())),
+        "{err}"
+    );
+}
+
+/// A link at `brain.db` is not an absent one: the notice has nowhere to go, so the file stays.
+#[cfg(unix)]
+#[test]
+fn a_linked_brain_db_keeps_an_unreadable_verdicts_file_in_place() {
+    let f = Fixture::new();
+    let verdicts = f.data.path().join("verdicts.db");
+    let garbage = "not a database ".repeat(400).into_bytes();
+    fs::write(&verdicts, &garbage).unwrap();
+    let brain = f.data.path().join(files::BRAIN);
+    std::os::unix::fs::symlink(f.data.path().join("gone"), &brain).unwrap();
+
+    let err = format!(
+        "{:#}",
+        fold::retire(f.data.path(), Held::default(), now()).unwrap_err()
+    );
+
+    assert!(
+        err.contains(&format!("{} is a link", brain.display())),
+        "{err}"
+    );
+    assert_eq!(fs::read(&verdicts).unwrap(), garbage);
+    assert!(copies::set_aside(f.data.path(), "verdicts.db").is_empty());
 }
 
 /// What an older release wrote may hold a no that cannot be read, so sharing stops.
@@ -1620,6 +1727,66 @@ fn a_fold_with_a_cache_leaves_the_note_that_the_copy_is_owed() {
     drop(run(&f));
 
     assert!(f.data.path().join(files::MIRROR_OWED).exists());
+}
+
+/// The fold holds `brain.db` meanwhile, so it does not wait long on a cache it cannot write.
+#[test]
+fn a_fold_does_not_wait_out_a_locked_cache() {
+    let f = Fixture::new();
+    drop(old(&f, "store.db", 3));
+    mirror_of(&f, MARKED);
+    let writer = open(&f.data.path().join(files::CACHE));
+    writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+
+    let started = std::time::Instant::now();
+    drop(run(&f));
+
+    let took = started.elapsed();
+    assert!(took < Duration::from_secs(4), "the fold took {took:?}");
+}
+
+#[test]
+fn a_fold_takes_the_mark_from_a_cache_it_can_write() {
+    let f = Fixture::new();
+    drop(old(&f, "store.db", 3));
+    mirror_of(&f, MARKED);
+
+    drop(run(&f));
+
+    let cache = open(&f.data.path().join(files::CACHE));
+    assert_eq!(column(&cache, "SELECT value FROM fence_meta"), [""; 0]);
+}
+
+#[test]
+fn a_fold_takes_the_mark_from_a_cache_behind_this_brain() {
+    let f = Fixture::new();
+    drop(old(&f, "store.db", 3));
+    mirror_of(&f, MARKED);
+    open(&f.data.path().join(files::CACHE))
+        .execute_batch("DELETE FROM schema_migrations WHERE namespace = 'sessions_cache'")
+        .unwrap();
+
+    drop(run(&f));
+
+    let cache = open(&f.data.path().join(files::CACHE));
+    assert_eq!(column(&cache, "SELECT value FROM fence_meta"), [""; 0]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_fold_makes_a_read_only_brain_db_owner_writable() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    drop(old(&f, "store.db", 3));
+    drop(run(&f));
+    drop(old(&f, "activity.db", 2));
+    let brain = f.data.path().join(files::BRAIN);
+    fs::set_permissions(&brain, fs::Permissions::from_mode(0o400)).unwrap();
+
+    drop(run(&f));
+
+    let mode = fs::metadata(&brain).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
 }
 
 /// The rows of each fence's copy beside the words, its mark aside.

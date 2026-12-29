@@ -322,6 +322,145 @@ fn a_rebound_vault_with_its_mark_removed_is_still_found() {
     assert!(m.at("new").join(".brain").is_file());
 }
 
+/// Takes `.brain` out of `folder`, as a delete of the folder does before or after its notes.
+fn unmark(folder: &std::path::Path) {
+    fs::remove_file(folder.join(".brain")).unwrap();
+}
+
+#[test]
+fn a_running_brain_does_not_write_back_a_mark_it_found() {
+    let m = Moved::new(2);
+    let vault = brain_note::Vault::open(&m.at("old")).unwrap();
+    // One index for the passes, as the daemon keeps.
+    let mut running = m.f.index();
+    running.reindex(&vault, crate::now()).unwrap();
+    unmark(&vault.root);
+    let pass = running.reindex(&vault, crate::now()).unwrap();
+    assert!(!vault.root.join(".brain").exists());
+    assert_eq!(pass.mark_problem, None);
+    // The next start writes it, as it does for a folder indexed before there were marks.
+    m.pass("old");
+    assert!(vault.root.join(".brain").is_file());
+}
+
+#[test]
+fn a_running_brain_does_not_write_back_a_mark_it_wrote() {
+    let m = Moved::new(2);
+    let vault = brain_note::Vault::open(&m.at("old")).unwrap();
+    unmark(&vault.root);
+    let mut running = m.f.index();
+    running.reindex(&vault, crate::now()).unwrap();
+    assert!(vault.root.join(".brain").is_file());
+    unmark(&vault.root);
+    running.reindex(&vault, crate::now()).unwrap();
+    assert!(!vault.root.join(".brain").exists());
+}
+
+/// A pass over a mark that cannot be read says so, and once the person takes it out, as it says
+/// to, the same index writes a new one.
+fn takes_out_a_bad_mark(running: &mut brain_index::Index, vault: &brain_note::Vault, bad: &str) {
+    fs::write(vault.root.join(".brain"), bad).unwrap();
+    let said = running.reindex(vault, crate::now()).unwrap().mark_problem;
+    let said = said.expect("the mark cannot be read");
+    assert!(said.contains("brain cannot read .brain in"), "{said}");
+    assert!(said.contains("fix it or take it out"), "{said}");
+    unmark(&vault.root);
+    running.reindex(vault, crate::now()).unwrap();
+    assert!(vault.root.join(".brain").is_file());
+}
+
+#[test]
+fn a_mark_that_cannot_be_read_is_replaced_once_taken_out() {
+    let m = Moved::new(2);
+    let vault = brain_note::Vault::open(&m.at("old")).unwrap();
+    takes_out_a_bad_mark(&mut m.f.index(), &vault, "not a mark\n");
+}
+
+/// As a sync conflict does to a mark under a running brain.
+#[test]
+fn a_mark_gone_bad_after_it_was_read_is_replaced_once_taken_out() {
+    let m = Moved::new(2);
+    let vault = brain_note::Vault::open(&m.at("old")).unwrap();
+    let mut running = m.f.index();
+    running.reindex(&vault, crate::now()).unwrap();
+    let conflict = "<<<<<<< here\nmade = true\n=======\nmade = false\n>>>>>>> there\n";
+    takes_out_a_bad_mark(&mut running, &vault, conflict);
+}
+
+#[test]
+fn a_folder_made_again_where_one_was_is_marked() {
+    let m = Moved::new(2);
+    let vault = brain_note::Vault::open(&m.at("old")).unwrap();
+    let mut running = m.f.index();
+    running.reindex(&vault, crate::now()).unwrap();
+    // Made while the first is still there, so the two cannot share an identity.
+    m.rename("old", "aside");
+    fs::create_dir(&vault.root).unwrap();
+    fs::remove_dir_all(m.at("aside")).unwrap();
+    fs::write(vault.root.join("new.md"), "a new note\n").unwrap();
+    running.reindex(&vault, crate::now()).unwrap();
+    // Where the file system gives a folder no identity, only the next start marks it.
+    let known = brain_platform::fs::dir_id(&vault.root).unwrap().is_some();
+    assert_eq!(vault.root.join(".brain").is_file(), known);
+}
+
+#[test]
+fn a_renamed_folder_is_marked_where_it_now_is() {
+    let m = Moved::new(2);
+    let old = brain_note::Vault::open(&m.at("old")).unwrap();
+    let mut running = m.f.index();
+    running.reindex(&old, crate::now()).unwrap();
+    m.rename("old", "new");
+    unmark(&m.at("new"));
+    let new = brain_note::Vault::open(&m.at("new")).unwrap();
+    running.reindex(&new, crate::now()).unwrap();
+    assert!(new.root.join(".brain").is_file());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_mark_that_could_not_be_written_is_tried_again() {
+    use std::os::unix::fs::PermissionsExt;
+    let m = Moved::new(2);
+    let vault = brain_note::Vault::open(&m.at("old")).unwrap();
+    unmark(&vault.root);
+    let mode = |mode| fs::set_permissions(&vault.root, fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o555);
+    let mut running = m.f.index();
+    let said = running.reindex(&vault, crate::now()).unwrap().mark_problem;
+    mode(0o755);
+    let said = said.expect("the write was refused");
+    assert!(said.contains("could not write .brain"), "{said}");
+    running.reindex(&vault, crate::now()).unwrap();
+    assert!(vault.root.join(".brain").is_file());
+}
+
+/// A copy of a folder is marked anew, over the mark it came with. A delete that takes that mark
+/// meanwhile is not undone.
+#[test]
+fn a_mark_taken_while_a_copy_is_marked_anew_stays_gone() {
+    let m = Moved::new(2);
+    m.copy("old", "copy");
+    let gate = m.f.data.path().join("remark-gate");
+    fs::write(&gate, "").unwrap();
+    let waiting = gate.with_extension("waiting");
+    let copy = m.at("copy");
+    std::thread::scope(|s| {
+        let pass = s.spawn(|| {
+            let _held = brain_platform::fs::gate_this_thread("BRAIN_TEST_REMARK_GATE", &gate);
+            m.try_pass("copy")
+        });
+        while !waiting.exists() {
+            assert!(!pass.is_finished(), "the pass never came to mark the copy");
+            std::thread::yield_now();
+        }
+        unmark(&copy);
+        fs::remove_file(&waiting).unwrap();
+        pass.join().unwrap().unwrap();
+    });
+    assert!(!copy.join(".brain").exists());
+}
+
 #[test]
 fn a_copy_beside_its_original_is_a_vault_of_its_own() {
     let m = Moved::new(2);

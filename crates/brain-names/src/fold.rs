@@ -208,6 +208,12 @@ pub(crate) fn fold_compatible_keeping_accents(entry: &str) -> String {
     fold_as(entry, |text| text.nfkd().collect(), true)
 }
 
+/// `entry` made plain as a text is, with every accent kept: a sign that would become letters
+/// stays a sign.
+pub(crate) fn fold_keeping_accents(entry: &str) -> String {
+    fold_as(entry, plain, true)
+}
+
 /// The lines of `bytes`, decoded.
 fn lines_of(bytes: &[u8]) -> Vec<String> {
     bytes.split(|&b| b == b'\n').map(decode).collect()
