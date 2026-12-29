@@ -493,6 +493,24 @@ fn a_control_entry_held_past_the_high_water_is_not_served_as_another() {
     assert_eq!(pulled(revoke).unwrap().cursor, 2);
 }
 
+/// A save that begins an epoch reads the team log's control entries first, and no file of it.
+#[test]
+fn a_team_log_cut_short_of_a_held_entry_stops_the_save_that_reads_it() {
+    let w = World::new();
+    w.first.sync(&w.relay).unwrap();
+    let last = w.entries(ORG).pop().unwrap();
+    let removal = Op::Team(TeamOp::Change(Proposable::RemoveDevice {
+        device: w.second.id,
+    }));
+    let removal = w.control(&last, removal, &w.first, &w.first, &[]);
+    assert!(w.first.state.put_control(&removal).unwrap());
+    raise_alone(&w, FOLDER, 2);
+
+    let pushed = w.first.push(&w.relay, &[put(1, "a.md", "one")]);
+
+    assert_eq!(pushed.unwrap_err(), SyncError::Forked);
+}
+
 /// The relay can check neither the inner signature nor what a member wrote under an old key.
 #[test]
 fn a_change_with_a_bad_signature_or_an_old_epoch_applies_nothing() {
