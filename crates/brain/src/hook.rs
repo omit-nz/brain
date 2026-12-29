@@ -126,16 +126,14 @@ pub fn main(args: Vec<OsString>) -> ExitCode {
             within(w, format, move || antigravity(point))
         }
         (Format::Antigravity, Some("stop")) => within("stop", format, antigravity_stop),
-        (Format::Antigravity, Some("post-write")) => within("post-write", format, || {
-            post_write::stage_antigravity(&Dirs::resolve()?, &payload()?)?;
-            Ok((None, None))
+        (Format::Antigravity, Some("post-write")) => post_write_hook(format, |dirs, payload| {
+            post_write::stage_antigravity(dirs, payload)?;
+            Ok(None)
         }),
         // Nothing here records anything yet, and a hook that did not speak is no failure.
         (Format::Antigravity, _) => within("unknown", format, || Ok((None, None))),
         // Not a point of the reflex engine: it records nothing.
-        (Format::ClaudeCode, Some("post-write")) => {
-            within("post-write", format, || Ok((post_write()?, None)))
-        }
+        (Format::ClaudeCode, Some("post-write")) => post_write_hook(format, post_write::say),
         (Format::ClaudeCode, word) => match word.and_then(Point::parse) {
             Some(point) => within(point.as_str(), format, move || Ok((run(point)?, None))),
             None => ExitCode::SUCCESS,
@@ -190,9 +188,24 @@ fn payload() -> std::io::Result<String> {
     Ok(payload)
 }
 
-fn post_write() -> anyhow::Result<Option<String>> {
-    let dirs = Dirs::resolve()?;
-    post_write::say(&dirs, &payload()?)
+/// A post-write hook of either tool. `check` is held to the budget. The note the payload names is
+/// marked for team sync whatever becomes of the check, so the payload is handed back before it.
+fn post_write_hook(
+    format: Format,
+    check: fn(&Dirs, &str) -> anyhow::Result<Option<String>>,
+) -> ExitCode {
+    let (read, got) = mpsc::channel();
+    let code = within("post-write", format, move || {
+        let (dirs, payload) = (Dirs::resolve()?, Arc::new(payload()?));
+        let _ = read.send((dirs.clone(), Arc::clone(&payload)));
+        Ok((check(&dirs, &payload)?, None))
+    });
+    // Without team sync there is nothing to mark.
+    let _ = &got;
+    // Only a payload the budget ran out on is waited for, and a stdin left open is given up.
+    #[cfg(feature = "team-sync")]
+    crate::sync_actor::hooked(got.recv_timeout(BUDGET * 4).ok());
+    code
 }
 
 fn run(point: Point) -> anyhow::Result<Option<String>> {

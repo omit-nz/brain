@@ -15,6 +15,7 @@ mod renamed;
 mod same_name;
 mod state;
 mod support;
+mod threads;
 mod traits;
 mod waiter;
 mod waiting;

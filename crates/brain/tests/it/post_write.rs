@@ -6,6 +6,7 @@ use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
+use std::time::{Duration, Instant};
 
 use brain_platform::clock::{Clock, SystemClock};
 use serde_json::{Value, json};
@@ -327,6 +328,7 @@ fn post_write_over_its_budget_says_nothing() {
     h.put("a.md", &format!("a {EM} b\n"));
     let payload = created(&h.vault.path().join("a.md"));
     said(&post(&h, &payload));
+    let started = Instant::now();
     // Held open, so the read of the payload never ends.
     let mut child = crate::confined(&crate::built(), h.user.path())
         .args(["hook", "post-write"])
@@ -339,8 +341,10 @@ fn post_write_over_its_budget_says_nothing() {
     let mut stdin = child.stdin.take().unwrap();
     stdin.write_all(payload.as_bytes()).unwrap();
     let out = child.wait_with_output().unwrap();
+    let took = started.elapsed();
     drop(stdin);
     quiet(&out);
+    assert!(took < Duration::from_secs(3), "{took:?}");
     assert!(
         String::from_utf8_lossy(&out.stderr).contains("hook post-write ran over its 250 ms"),
         "{out:?}"

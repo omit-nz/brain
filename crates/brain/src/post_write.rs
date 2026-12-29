@@ -1,6 +1,7 @@
 //! `brain hook post-write`: what a `Write` or an `Edit` put wrong in a note, said to the AI that
 //! made it with the fix. The file is already saved, so nothing here can refuse it. Not a reflex:
-//! nothing is recorded, because the payload holds whole files, most of them not notes.
+//! nothing is recorded, because the payload holds whole files, most of them not notes. With team
+//! sync, `sync_actor` marks the note's path and hash once the words are out.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -84,7 +85,7 @@ pub fn say(dirs: &Dirs, payload: &str) -> anyhow::Result<Option<String>> {
 }
 
 /// Where `path` is in the vault, when it is a note the walk would read and no memory copy.
-fn note_at(vault: &Vault, path: &Path) -> Option<PathBuf> {
+pub(crate) fn note_at(vault: &Vault, path: &Path) -> Option<PathBuf> {
     if is_link(path) {
         return None;
     }
@@ -224,13 +225,13 @@ fn arg(args: &Value, key: &str) -> Option<Value> {
     }
 }
 
-fn text_arg(args: &Value, keys: &[&str]) -> Option<String> {
+pub(crate) fn text_arg(args: &Value, keys: &[&str]) -> Option<String> {
     keys.iter()
         .find_map(|k| args.get(k)?.as_str().map(str::to_string))
 }
 
 /// A path as a tool may quote it.
-fn unquote(path: &str) -> String {
+pub(crate) fn unquote(path: &str) -> String {
     serde_json::from_str::<String>(path).unwrap_or_else(|_| path.to_string())
 }
 

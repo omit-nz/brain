@@ -1528,6 +1528,8 @@ impl Server {
                 corrects: None,
             };
             let w = capture::write(&vault, &me, s.clock.today(), config.review_days(), &c)?;
+            #[cfg(feature = "team-sync")]
+            crate::sync_actor::mark(&s.dirs, &vault, w.rel.as_ref());
             s.withdraw(&w);
             usage::count(
                 &s.activity,
@@ -1560,6 +1562,8 @@ impl Server {
                 &a.target,
                 &correction,
             )?;
+            #[cfg(feature = "team-sync")]
+            crate::sync_actor::mark(&s.dirs, &vault, w.rel.as_ref());
             s.withdraw(&w);
             usage::count(
                 &s.activity,
@@ -1595,6 +1599,8 @@ impl Server {
                 config.review_days(),
                 &a.target,
             )?;
+            #[cfg(feature = "team-sync")]
+            crate::sync_actor::mark(&s.dirs, &vault, note.path.as_ref());
             Ok(format!(
                 "Confirmed: {}. brain asks again on {review}.",
                 fence_ref(note.note, &note.path, &note.title, None)

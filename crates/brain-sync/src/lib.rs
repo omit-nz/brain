@@ -14,6 +14,7 @@ pub mod state;
 pub mod team;
 #[cfg(feature = "testing")]
 pub mod testing;
+pub mod threads;
 mod transport;
 mod waiter;
 pub mod wipe;

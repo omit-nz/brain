@@ -204,3 +204,30 @@ fn a_quoted_title_is_searched_as_written() {
     let v = h.json(&["search", "--json", "zebra"]);
     assert_eq!(v["hits"][0]["title"], "say \"hi\": now", "{v}");
 }
+
+#[test]
+fn a_computer_in_no_team_gets_no_sync_db_from_any_write() {
+    let h = Home::new();
+    h.init();
+    h.put("plans/plan.md", "---\nowner: riley\n---\nmonday\n");
+    h.run(&["index"]);
+    let note = h.vault.path().join("plans/plan.md");
+    let payload = serde_json::json!({"tool_name": "Write", "tool_input": {"file_path": note},
+        "tool_response": {"type": "create", "originalFile": null, "structuredPatch": []}});
+    h.brain()
+        .args(["hook", "post-write"])
+        .write_stdin(payload.to_string())
+        .assert()
+        .success();
+    let added = h.run(&["add", "kept for all"]);
+    h.run(&["confirm", "plans/plan.md"]);
+    h.run(&["correct", "plans/plan.md", "tuesday"]);
+    h.run(&["inbox", "keep", added.trim(), "--to", "permanent"]);
+    assert!(
+        !h.home
+            .path()
+            .join("data")
+            .join(brain_index::files::SYNC)
+            .exists()
+    );
+}

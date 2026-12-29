@@ -1021,6 +1021,8 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             };
             let days = config.review_days();
             let w = capture::write(&vault, &config.me, clock.today(), days, &c)?;
+            #[cfg(feature = "team-sync")]
+            crate::sync_actor::mark(dirs, &vault, w.rel.as_ref());
             println!("{}", terminal(&w.rel));
             let cli = Some(Door::Cli);
             usage::count(&dirs.data, clock.today(), Event::CaptureWritten, cli);
@@ -1033,6 +1035,8 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             let idx = reader(dirs, &config, asking)?;
             let days = config.review_days();
             let (w, _) = capture::correct(&vault, &idx, &config.me, today, days, &target, &text)?;
+            #[cfg(feature = "team-sync")]
+            crate::sync_actor::mark(dirs, &vault, w.rel.as_ref());
             println!("{}", terminal(&w.rel));
             usage::count(&dirs.data, today, Event::Correction, Some(Door::Cli));
             Ok(())
@@ -1049,6 +1053,8 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             let today = clock.today();
             let (note, review) =
                 capture::confirm(dirs, &vault, &idx, &config.me, today, days, &target)?;
+            #[cfg(feature = "team-sync")]
+            crate::sync_actor::mark(dirs, &vault, note.path.as_ref());
             let said = format!("Confirmed: {}. brain asks again on {review}.", note.path);
             println!("{}", terminal(&said));
             Ok(())
@@ -1247,7 +1253,11 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             let (result, event) = match action {
                 None => return inbox::list(&vault),
                 Some(InboxAction::Keep { target, to }) => {
-                    (inbox::keep(&vault, &target, to), Event::CaptureKept)
+                    let kept = inbox::keep(&vault, &target, to).map(|_moved| {
+                        #[cfg(feature = "team-sync")]
+                        crate::sync_actor::moved(dirs, &vault, &_moved.0, &_moved.1);
+                    });
+                    (kept, Event::CaptureKept)
                 }
                 Some(InboxAction::Skip { target }) => {
                     (inbox::skip(&vault, &target), Event::CaptureSkipped)

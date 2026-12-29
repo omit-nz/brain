@@ -916,13 +916,15 @@ fn the_folder_scan_catches_a_case_sensitive_compare() {
 const USAGE_RS: &str = "crates/brain/src/usage.rs";
 /// The read only client of the person's own Zernio account: GETs to Zernio's hosts alone.
 const ZERNIO_RS: &str = "crates/brain/src/zernio/client.rs";
+/// Team sync's client of its relay, built only with `team-sync`.
+const SYNC_HTTP_RS: &str = "crates/brain/src/sync_http.rs";
 
 /// No code calls a model: no API host or endpoint, no file that names the `claude` program (by
 /// name, by a path ending in it, or as its npm package) and a flag that prints an answer, and no
-/// HTTP client but the usage report's and the Zernio feed's. A model stage comes only with the person's yes in a
-/// window, so the first one fails here until its own spec moves this rule. It reads text: a name
-/// in one file and its flag in another get past it, which `http_clients` does not need to care
-/// about, since a crate with no client reaches no host.
+/// HTTP client but the usage report's, the Zernio feed's and team sync's. A model stage comes only
+/// with the person's yes in a window, so the first one fails here until its own spec moves this
+/// rule. It reads text: a name in one file and its flag in another get past it, which
+/// `http_clients` does not need to care about, since a crate with no client reaches no host.
 fn model_doors(sources: &[Source]) -> Vec<String> {
     let mut out = Vec::new();
     for s in sources {
@@ -938,14 +940,97 @@ fn model_doors(sources: &[Source]) -> Vec<String> {
         {
             out.push(format!("{}: runs claude to print an answer", s.path));
         }
-        if ![USAGE_RS, ZERNIO_RS].contains(&s.path.as_str()) && s.text.contains("reqwest") {
+        let clients = [USAGE_RS, ZERNIO_RS, SYNC_HTTP_RS];
+        if !clients.contains(&s.path.as_str()) && s.text.contains("reqwest") {
             out.push(format!(
-                "{}: an HTTP client outside {USAGE_RS} and {ZERNIO_RS}",
-                s.path
+                "{}: an HTTP client outside {}",
+                s.path,
+                clients.join(", ")
             ));
         }
     }
     out
+}
+
+/// Where team sync may wait with a timeout, and the fake of it.
+const SYNC_WAITS: [&str; 2] = [
+    "crates/brain-sync/src/waiter.rs",
+    "crates/brain-sync/src/testing.rs",
+];
+
+/// A sync thread waits through `Waiter`, so an idle computer wakes on no timer and a test can
+/// count every wake: no sync source sleeps or receives with a timeout of its own, and only the
+/// socket, for its handshake, puts one on a read. It reads the text above a file's test modules.
+fn sync_waits(sources: &[Source]) -> Vec<String> {
+    let mut out = Vec::new();
+    for s in sources {
+        let sync = s.path.starts_with("crates/brain-sync/src/")
+            || s.path.starts_with("crates/brain/src/sync");
+        if !sync || SYNC_WAITS.contains(&s.path.as_str()) {
+            continue;
+        }
+        let code = s
+            .text
+            .split("#[cfg(test)]\nmod ")
+            .next()
+            .unwrap_or_default();
+        for call in [
+            "sleep(",
+            "recv_timeout",
+            "recv_deadline",
+            "wait_timeout",
+            "wait_deadline",
+            "park_timeout",
+            "set_read_timeout",
+        ] {
+            if code.contains(call) && !(call == "set_read_timeout" && s.path == SYNC_HTTP_RS) {
+                out.push(format!("{}: {call} outside Waiter", s.path));
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn sync_threads_wait_only_through_the_waiter() {
+    assert_eq!(sync_waits(&repo_sources()), Vec::<String>::new());
+}
+
+#[test]
+fn the_wait_scan_catches_a_sleep_poll() {
+    let planted = [
+        src(
+            "brain-sync",
+            "crates/brain-sync/src/threads.rs",
+            "loop { thread::sleep(SECOND); poll(); }",
+        ),
+        src(
+            "brain",
+            "crates/brain/src/sync_actor.rs",
+            "rx.recv_timeout(SECOND)",
+        ),
+        // A test-only item above the code hides nothing under it.
+        src(
+            "brain-sync",
+            "crates/brain-sync/src/log.rs",
+            "#[cfg(test)]\nuse x;\nfn f() { tcp.set_read_timeout(SECOND) }",
+        ),
+    ];
+    assert_eq!(sync_waits(&planted).len(), 3);
+    let kept = [
+        src("brain-sync", SYNC_WAITS[0], "condvar.wait_timeout_while()"),
+        src(
+            "brain",
+            SYNC_HTTP_RS,
+            "fn f() { tcp.set_read_timeout(None) }\n#[cfg(test)]\nmod tests { fn f() { thread::sleep(SECOND); } }",
+        ),
+        src(
+            "brain",
+            "crates/brain/src/daemon.rs",
+            "thread::sleep(RETRY)",
+        ),
+    ];
+    assert_eq!(sync_waits(&kept), Vec::<String>::new());
 }
 
 /// brain scores pairs with its own reranker, so no source reaches ll-core's, by its path or in a
@@ -1652,6 +1737,11 @@ fn no_model_endpoint_in_sources() {
             "Command::new(\"claude\").args([\"mcp\", \"add\"])",
         ),
         src("brain", USAGE_RS, "reqwest::blocking::Client::builder()"),
+        src(
+            "brain",
+            SYNC_HTTP_RS,
+            "reqwest::blocking::Client::builder()",
+        ),
     ];
     assert_eq!(model_doors(&kept), Vec::<String>::new());
 }
@@ -2196,10 +2286,12 @@ fn top_module(path: &str) -> Option<&str> {
 }
 
 /// Every line of code outside the `sync` modules that asks for the `team-sync` feature, a test or not,
-/// but for the one shape a `sync` module is declared by in src/main.rs and tests/it/main.rs. ci.yml
-/// runs `test(#sync*)` alone on a pull request's macOS and Windows, so a test the feature adds anywhere
-/// else would first run there in the queue. Production code is refused on purpose: work that gates the
-/// daemon, the hooks or the MCP server must look at that filter again. This catches the plain gate only.
+/// but for the one shape a `sync` module is declared by in src/main.rs and tests/it/main.rs, and for
+/// a gate in `src` on one mark of an agent's write, as `marks_a_write` reads it: the tests of those
+/// are in tests/it/sync.rs. ci.yml runs `test(#sync*)` alone on a pull request's macOS and Windows,
+/// so a test the feature adds anywhere else would first run there in the queue. Production code is
+/// refused on purpose: work that gates the daemon, the hooks or the MCP server must look at that
+/// filter again. This catches the plain gate only.
 /// Deliberate ways around it are not covered: the queue runs every test, so one this misses still runs
 /// there.
 fn unfiltered_sync_tests(files: &[(String, String)]) -> Vec<String> {
@@ -2214,13 +2306,26 @@ fn unfiltered_sync_tests(files: &[(String, String)]) -> Vec<String> {
             let declares = root.contains(&path.as_str())
                 && *line == "#[cfg(feature = \"team-sync\")]"
                 && declares_sync_module(&lines[at + 1..]);
+            let calls = path.starts_with("crates/brain/src/")
+                && line.trim_start() == "#[cfg(feature = \"team-sync\")]"
+                && lines
+                    .get(at + 1)
+                    .is_some_and(|next| marks_a_write(next.trim_start()));
             let comment = line.trim_start().starts_with("//");
-            if line.contains("feature = \"team-sync\"") && !comment && !declares {
+            if line.contains("feature = \"team-sync\"") && !comment && !declares && !calls {
                 out.push(format!("{path}:{}: {}", at + 1, line.trim()));
             }
         }
     }
     out
+}
+
+/// Whether `line` is one statement that calls one of the marks of `sync_actor`.
+fn marks_a_write(line: &str) -> bool {
+    let call = line.strip_prefix("crate::sync_actor::");
+    let marks = ["mark(", "moved(", "hooked("];
+    call.is_some_and(|call| marks.iter().any(|mark| call.starts_with(mark)))
+        && line.find(';') == Some(line.len() - 1)
 }
 
 /// Whether `lines` open with `mod sync...;`, below one `#[allow(dead_code)]` at most.
@@ -2325,6 +2430,22 @@ fn a_team_sync_test_by_another_name_is_refused() {
             "#[cfg(all(test, feature = \"team-sync\"))]\nmod tests {}".into(),
         ),
         ("src/daemon.rs", format!("{gate}let mut sync = run();")),
+        ("src/daemon.rs", format!("{gate}crate::team::run();")),
+        ("src/daemon.rs", format!("{gate}crate::sync_run::run()")),
+        ("src/daemon.rs", format!("{gate}crate::sync_run::run();")),
+        (
+            "src/daemon.rs",
+            format!("{gate}crate::sync_actor::record_agent_write(a);"),
+        ),
+        (
+            "src/daemon.rs",
+            format!("{gate}crate::sync_actor::mark(a); run();"),
+        ),
+        (
+            "src/daemon.rs",
+            "#[cfg(not(feature = \"team-sync\"))]\ncrate::sync_run::run();".into(),
+        ),
+        ("tests/it/team.rs", format!("{gate}crate::sync_run::run();")),
         (
             "tests/it/team.rs",
             "#![cfg(feature = \"team-sync\")]".into(),
@@ -2376,6 +2497,18 @@ fn a_team_sync_test_by_another_name_is_refused() {
             "/// Off without `feature = \"team-sync\"`.\n// feature = \"team-sync\"".into(),
         ),
         ("tests/it/mcp.rs", "const A: &str = \"team-sync\";".into()),
+        (
+            "src/mcp.rs",
+            "    #[cfg(feature = \"team-sync\")]\n    crate::sync_actor::mark(a);".into(),
+        ),
+        (
+            "src/cli.rs",
+            format!("{gate}crate::sync_actor::moved(a, b);"),
+        ),
+        (
+            "src/hook.rs",
+            format!("{gate}crate::sync_actor::hooked(a);"),
+        ),
         (
             "tests/it/sync/actions.rs",
             format!("{gate}#[test]\nfn a() {{}}"),
