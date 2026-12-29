@@ -4,6 +4,7 @@ mod ingest;
 mod jid;
 mod merge;
 mod store;
+pub mod supervise;
 
 pub use store::{Chat, Link, Message, Request, Store};
 

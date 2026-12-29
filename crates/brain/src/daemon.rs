@@ -688,6 +688,18 @@ pub fn run(dirs: &Dirs, clock: Arc<dyn Clock>, from_dir: Option<&Path>) -> anyho
         .context(format!("starting {}", exe.display())))
 }
 
+/// Runs the chat reader beside brain, when one is installed there. A failure to start its thread
+/// is said and costs the daemon nothing else.
+fn chats(dirs: &Dirs) -> Option<brain_chats::supervise::Supervisor> {
+    let exe = std::env::current_exe().ok()?;
+    let program = exe.with_file_name(format!("brain-whatsapp{}", std::env::consts::EXE_SUFFIX));
+    // The reader is another process, so it is given the folder whole.
+    std::path::absolute(&dirs.data)
+        .and_then(|data| brain_chats::supervise::Supervisor::spawn(data, program))
+        .inspect_err(|e| eprintln!("brain: the chat reader could not be run: {e}"))
+        .ok()
+}
+
 /// The daemon's work, holding the writer lock and the vault watcher, which it lets go of when it
 /// returns: with the version it installed, or with nothing when the config names another vault.
 fn serve(
@@ -705,6 +717,8 @@ fn serve(
     // The daemon's own first: it runs while it waits for the writer's.
     let _daemon = wait_for(&dirs.data.join(brain_index::files::DAEMON_LOCK))?;
     let _lock = wait_for(&writer_lock(dirs))?;
+    // Held until this returns, before the daemon's lock goes, so no two daemons run a reader.
+    let _chats = chats(dirs);
     // A vault on a disk not yet mounted at login is waited for, not exited on, so launchd never
     // restarts the daemon into the same failure every few seconds.
     let root = Config::load(dirs)?.vault;

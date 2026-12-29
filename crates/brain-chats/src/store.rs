@@ -93,6 +93,16 @@ impl Store {
         Ok(crate::ingest::apply(&self.conn, batch, self.now_ms())?)
     }
 
+    /// Tries again to empty a log that still holds removed words.
+    pub(crate) fn scrub(&self) {
+        crate::ingest::scrub(&self.conn, crate::ingest::vacuum);
+    }
+
+    /// Whether WhatsApp's ban of the account still runs.
+    pub(crate) fn banned(&self, link: &Link) -> bool {
+        link.banned_until.is_some_and(|until| until > self.now_ms())
+    }
+
     pub fn link(&self) -> anyhow::Result<Link> {
         Ok(self.conn.query_row(
             "SELECT cursor, state, self_jid, banned_until, qr, progress, request FROM link",
@@ -125,11 +135,21 @@ impl Store {
         Ok(())
     }
 
-    /// The account is no longer linked. What was said stays.
+    /// There is no reader to run. An unlink can't be done, so that ask is over and the account
+    /// stays as it is.
+    pub(crate) fn no_reader(&mut self) -> anyhow::Result<()> {
+        self.conn.execute(
+            "UPDATE link SET state = 'no-reader', request = nullif(request, 'unlink')",
+            [],
+        )?;
+        Ok(())
+    }
+
+    /// The account is no longer linked. What was said stays, and so does a new pair request.
     pub fn forget_account(&mut self) -> anyhow::Result<()> {
         self.conn.execute(
             "UPDATE link SET self_jid = NULL, state = 'unpaired', qr = NULL, progress = NULL,
-               banned_until = NULL, request = NULL",
+               banned_until = NULL, request = nullif(request, 'unlink')",
             [],
         )?;
         Ok(())

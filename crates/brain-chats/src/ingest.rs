@@ -9,6 +9,7 @@ use brain_whatsapp_wire::proto::{Body, ChatRef, ConnState, Envelope, Event, Medi
 use rusqlite::{
     Connection, ErrorCode, OptionalExtension, Transaction, TransactionBehavior, params,
 };
+use std::time::Duration;
 
 /// Stores `batch` and returns the cursor to ack. Envelopes at or below the cursor are replays. A
 /// gap ends the batch, unless a `Lost` envelope announces it. An envelope that breaks a
@@ -55,17 +56,47 @@ pub(crate) fn apply(conn: &Connection, batch: &[Envelope], now: i64) -> rusqlite
 /// copies in the unused space of a page. A reader in the way, or a failure, leaves the mark for
 /// the next try: the batch is stored either way. The log is emptied even when the rewrite failed,
 /// as on a full disk, since it holds older copies of its own.
+///
+/// With a reader in the way nothing is rewritten, since each rewrite would add the whole database
+/// to a log that can't be emptied. The mark stays too when another connection wrote meanwhile:
+/// what it removed may have come after the rewrite.
 pub(crate) fn scrub(conn: &Connection, vacuum: impl FnOnce(&Connection) -> rusqlite::Result<()>) {
+    let version = || conn.query_row("PRAGMA data_version", [], |r| r.get::<_, i64>(0));
+    let Ok(before) = version() else {
+        return;
+    };
     let due = conn.query_row("SELECT scrub FROM link", [], |r| r.get::<_, bool>(0));
-    if !matches!(due, Ok(true)) {
+    if !matches!(due, Ok(true)) || !emptied_at_once(conn) {
         return;
     }
     let vacuumed = vacuum(conn).is_ok();
     let emptied = matches!(db::wal_emptied(conn, "main"), Ok(true));
     if vacuumed && emptied {
-        // Left set, the next try only does the same work again.
-        let _ = conn.execute("UPDATE link SET scrub = 0", []);
+        // Left set, the next try only does the same work again. Read under the write lock, so
+        // nothing is written between the look and the clearing.
+        let _ = Transaction::new_unchecked(conn, TransactionBehavior::Immediate).and_then(|tx| {
+            if version()? == before {
+                tx.execute("UPDATE link SET scrub = 0", [])?;
+            }
+            tx.commit()
+        });
     }
+}
+
+/// Empties the log if nothing is in the way now, without the wait a busy database gets.
+fn emptied_at_once(conn: &Connection) -> bool {
+    let waited = conn.query_row("PRAGMA busy_timeout", [], |r| r.get::<_, i64>(0));
+    let Ok(waited) = waited else {
+        return false;
+    };
+    if conn.busy_timeout(Duration::ZERO).is_err() {
+        return false;
+    }
+    let emptied = matches!(db::wal_emptied(conn, "main"), Ok(true));
+    let restored = conn
+        .busy_timeout(Duration::from_millis(waited.unsigned_abs()))
+        .is_ok();
+    emptied && restored
 }
 
 pub(crate) fn vacuum(conn: &Connection) -> rusqlite::Result<()> {
@@ -712,5 +743,61 @@ mod tests {
             .query_row("SELECT scrub FROM link", [], |r| r.get(0))
             .unwrap();
         assert!(due, "the mark stays for the next try");
+    }
+
+    fn marked(dir: &std::path::Path) -> Connection {
+        let _store = crate::Store::open(dir).unwrap();
+        let conn = again(dir);
+        conn.execute("UPDATE link SET scrub = 1", []).unwrap();
+        conn
+    }
+
+    fn again(dir: &std::path::Path) -> Connection {
+        let path = dir.join(crate::FILE);
+        db::open(&path, crate::store::MIGRATIONS, db::Durability::Full).unwrap()
+    }
+
+    fn due(conn: &Connection) -> bool {
+        conn.query_row("SELECT scrub FROM link", [], |r| r.get(0))
+            .unwrap()
+    }
+
+    /// A rewrite behind an open read would only grow the log by the whole database, each time.
+    #[test]
+    fn nothing_is_rewritten_while_a_reader_is_in_the_way() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = marked(dir.path());
+        let reader = again(dir.path());
+        reader.execute_batch("BEGIN").unwrap();
+        assert!(due(&reader), "the read is open");
+        let mut rewrites = 0;
+        scrub(&conn, |_| {
+            rewrites += 1;
+            Ok(())
+        });
+        assert_eq!(rewrites, 0);
+        assert!(due(&conn), "the mark stays for the next try");
+        reader.execute_batch("COMMIT").unwrap();
+        scrub(&conn, |c| {
+            rewrites += 1;
+            vacuum(c)
+        });
+        assert_eq!(rewrites, 1);
+        assert!(!due(&conn));
+    }
+
+    #[test]
+    fn a_mark_set_by_another_connection_meanwhile_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = marked(dir.path());
+        let other = again(dir.path());
+        scrub(&conn, |c| {
+            vacuum(c)?;
+            other.execute("UPDATE link SET scrub = 1, cursor = cursor + 1", [])?;
+            Ok(())
+        });
+        assert!(due(&conn), "what the other removed is not scrubbed yet");
+        scrub(&conn, vacuum);
+        assert!(!due(&conn));
     }
 }

@@ -4,22 +4,20 @@
 
 use brain_platform::fs::{Privacy, write_atomic};
 use brain_whatsapp_wire::line::{MAX_LINE, decode, encode};
-use brain_whatsapp_wire::proto::{Command, ConnState, DownloadKind, Envelope, Event, MediaRef};
+use brain_whatsapp_wire::proto::{
+    Command, ConnState, DownloadKind, Envelope, Event, MediaRef, UNLINK_WAIT,
+};
 use brain_whatsapp_wire::spool::Spool;
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::io;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::task::{Id, JoinSet};
 
 /// How many downloads run at once; more wait their turn.
 const DOWNLOADS: usize = 4;
-/// How long an unlink waits for WhatsApp to take it. brain must allow the helper this, then up to
-/// 10 s to disconnect and 5 s to leave.
-const UNLINK_WAIT: Duration = Duration::from_secs(25);
 
 /// What the helper needs of the WhatsApp client.
 pub trait Wa: Send + Sync + 'static {
@@ -371,6 +369,7 @@ fn save(data_dir: &Path, path: &Path, bytes: &[u8]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     #[tokio::test(start_paused = true)]
     async fn a_line_too_long_is_never_held_whole() {

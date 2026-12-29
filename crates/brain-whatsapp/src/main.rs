@@ -6,20 +6,15 @@ use brain_whatsapp::map::Incoming;
 use brain_whatsapp::{
     Batch, Exit, claim, detached, end_session, forward, logging, map, run, run_to_end, store_path,
 };
+use brain_whatsapp_wire::proto::{DISCONNECT_WAIT, LEAVE_WAIT};
 use brain_whatsapp_wire::spool::Spool;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::time::Duration;
 use whatsapp_rust::bot::Bot;
 use whatsapp_rust::types::durability_hook::{InboundDurabilityHook, InboundMessage};
 use whatsapp_rust::wacore::types::events::ChannelEventHandler;
 use whatsapp_rust_sqlite_storage::SqliteStore;
-
-/// How long leaving waits for what still runs before an ended session is deleted anyway.
-const LEAVE_WAIT: Duration = Duration::from_secs(5);
-/// How long leaving waits for the client to say goodbye to WhatsApp.
-const DISCONNECT_WAIT: Duration = Duration::from_secs(10);
 
 fn main() -> ExitCode {
     logging::init();
