@@ -2,12 +2,13 @@
 # Signs a macOS release folder with omit's Developer ID and makes the two assets people install
 # from: the update archive and brain.pkg. The folder gets Brain.app beside its root brain and
 # lib/, which stay for an installed brain that knows no bundle: the bundle's brain carries the
-# keychain entitlement and the provisioning profile, the root copy neither. Everything is signed
-# inside out with the hardened runtime and notarised, the bundle stapled, held to what its profile
-# allows and its brain run; the archive packs those bytes; brain.pkg holds the same folder, signed
-# with the Developer ID Installer identity, notarised and stapled. Every identity must be omit's
-# team (crates/brain/src/keys/team_id), and the files must meet what an installed brain asks of an
-# update (the_release_checks_what_an_update_checks keeps the two the same).
+# keychain entitlement and the provisioning profile, the root copy neither. The bundle's
+# entitlements are first held to what the profile allows. Everything is then signed inside out
+# with the hardened runtime and notarised, the bundle stapled and its brain run; the archive packs
+# those bytes; brain.pkg holds the same folder, signed with the Developer ID Installer identity,
+# notarised and stapled. Every identity must be omit's team (crates/brain/src/keys/team_id), and
+# the files must meet what an installed brain asks of an update
+# (the_release_checks_what_an_update_checks keeps the two the same).
 #
 # Usage: scripts/sign-macos.sh <release-folder> <version> <out-dir>
 # The release folder is named brain-<version> and holds brain and lib/libonnxruntime.dylib, and
@@ -62,6 +63,35 @@ security cms -D -i "$work/brain.provisionprofile" >"$work/profile.plist"
 expires=$(plutil -extract ExpirationDate raw -o - "$work/profile.plist")
 if ! [[ $expires > $(date -u -v+180d +%Y-%m-%dT%H:%M:%SZ) ]]; then
   echo "the provisioning profile expires $expires, within 180 days; make a new one" >&2
+  exit 1
+fi
+
+# macOS kills a program whose entitlements its profile does not allow, which neither codesign nor
+# notarisation asks. So the profile is compared with what the bundle is to be signed with, before
+# anything is. A profile may allow a value by a trailing *, as a Developer ID profile does its
+# keychain groups.
+sed "s/__TEAM__/$team/g" "$here/pkg/brain.entitlements" >"$work/brain.entitlements"
+allows() {
+  local allowed
+  allowed=$(plutil -extract "Entitlements.$1" raw -o - "$work/profile.plist" 2>/dev/null) || return 1
+  # Unquoted, to match the *.
+  # shellcheck disable=SC2053
+  [[ $2 == $allowed ]]
+}
+allows_group() {
+  local i=0
+  while plutil -extract "Entitlements.keychain-access-groups.$i" raw -o - "$work/profile.plist" >/dev/null 2>&1; do
+    if allows "keychain-access-groups.$i" "$1"; then return 0; fi
+    i=$((i + 1))
+  done
+  return 1
+}
+entitled() { plutil -extract "$1" raw -o - "$work/brain.entitlements"; }
+appid='com\.apple\.application-identifier'
+teamid='com\.apple\.developer\.team-identifier'
+if ! allows "$appid" "$(entitled "$appid")" || ! allows "$teamid" "$(entitled "$teamid")" ||
+  ! allows_group "$(entitled keychain-access-groups.0)"; then
+  echo "the provisioning profile does not allow the bundle's entitlements, so the bundle would not start: make one for App ID nz.omit.brain of team $team" >&2
   exit 1
 fi
 
@@ -133,7 +163,6 @@ cp "$lib" "$contents/Frameworks/libonnxruntime.dylib"
 cp "$release/brain" "$contents/MacOS/brain"
 sign -i nz.omit.brain "$release/brain"
 sed "s/0\.0\.0/$version/g" "$here/pkg/Info.plist" >"$contents/Info.plist"
-sed "s/__TEAM__/$team/g" "$here/pkg/brain.entitlements" >"$work/brain.entitlements"
 cp "$work/brain.provisionprofile" "$contents/embedded.provisionprofile"
 printf '%s\n' "${expires%%T*}" >"$contents/Resources/profile-expires"
 sign -i nz.omit.brain.runtime "$contents/Frameworks/libonnxruntime.dylib"
@@ -152,33 +181,7 @@ ditto -c -k --keepParent "$release" "$work/notarise.zip"
 notarise "$work/notarise.zip"
 xcrun stapler staple "$bundle"
 xcrun stapler validate "$bundle"
-
-# macOS kills a program whose entitlements its profile does not allow, which neither codesign nor
-# notarisation asks. So the profile is compared with what was signed, and the bundle's brain run.
-# A profile may allow a value by a trailing *, as a Developer ID profile does its keychain groups.
-allows() {
-  local allowed
-  allowed=$(plutil -extract "Entitlements.$1" raw -o - "$work/profile.plist" 2>/dev/null) || return 1
-  # Unquoted, to match the *.
-  # shellcheck disable=SC2053
-  [[ $2 == $allowed ]]
-}
-allows_group() {
-  local i=0
-  while plutil -extract "Entitlements.keychain-access-groups.$i" raw -o - "$work/profile.plist" >/dev/null 2>&1; do
-    if allows "keychain-access-groups.$i" "$1"; then return 0; fi
-    i=$((i + 1))
-  done
-  return 1
-}
-entitled() { plutil -extract "$1" raw -o - "$work/brain.entitlements"; }
-appid='com\.apple\.application-identifier'
-teamid='com\.apple\.developer\.team-identifier'
-if ! allows "$appid" "$(entitled "$appid")" || ! allows "$teamid" "$(entitled "$teamid")" ||
-  ! allows_group "$(entitled keychain-access-groups.0)"; then
-  echo "the provisioning profile does not allow the bundle's entitlements, so the bundle would not start: make one for App ID nz.omit.brain of team $team" >&2
-  exit 1
-fi
+# The profile allows what was signed; only a run shows that macOS does.
 "$contents/MacOS/brain" --version
 
 # This ran under umask 077, and codesign and the stapler write new files: what ships is readable.

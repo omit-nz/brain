@@ -267,7 +267,7 @@ signing_is_inside_out_and_stapled() {
   fi
   local app="$box/brain-$version/Brain.app" signed="codesign --force --options runtime --timestamp .*--sign .*"
   local lib tray bundle zip staple root
-  lib=$(at "$signed $app/Contents/Frameworks/libonnxruntime.dylib$")
+  lib=$(at "$signed -i nz.omit.brain.runtime $app/Contents/Frameworks/libonnxruntime.dylib$")
   tray=$(at "$signed -i nz.omit.brain.tray --entitlements .* $app/Contents/MacOS/brain-tray$")
   bundle=$(at "$signed --entitlements .* $app$")
   zip=$(at "xcrun notarytool submit .*notarise.zip ")
@@ -492,6 +492,8 @@ a_profile_that_does_not_allow_the_entitlements_fails_the_release() {
       fail "${FUNCNAME[0]}" "released with the profile's $wrong wrong"
     elif ! grep -q "the provisioning profile does not allow" "$box/out.txt"; then
       fail "${FUNCNAME[0]}" "the refusal for $wrong does not say why"
+    elif grep -Eq "^codesign --force|^xcrun notarytool" "$box/log"; then
+      fail "${FUNCNAME[0]}" "signed or notarised first ($wrong)"
     elif ! no_asset; then
       fail "${FUNCNAME[0]}" "an asset was made after the refusal ($wrong)"
     else

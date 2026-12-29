@@ -83,6 +83,40 @@ fn program_refuses_a_bundle_that_is_a_link() {
     );
 }
 
+/// `take-over` and the login item take `update::program`, which picks any `Brain.app` that is a
+/// folder, so the package leaves none whose brain does not run.
+// Unix only: the package is macOS's, and its script needs `sh`.
+#[cfg(unix)]
+#[test]
+fn after_the_package_a_bundle_whose_brain_does_not_run_is_not_the_program() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let user = tempfile::tempdir().unwrap();
+    let bin = user
+        .path()
+        .join("Library/Application Support/nz.omit.brain/bin");
+    install(&bin, true);
+    let current = update::install_dir(&bin);
+    let brains = [
+        (current.join("brain"), "exit 0"),
+        (update::program(&bin), "exit 137"),
+    ];
+    for (path, body) in &brains {
+        fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../pkg/scripts/postinstall");
+
+    let status = std::process::Command::new("sh")
+        .arg(script)
+        .env("HOME", user.path())
+        .status()
+        .unwrap();
+
+    assert!(status.success());
+    assert_eq!(update::program(&bin), current.join(update::exe_name()));
+}
+
 /// The runtime library brain started as `program` reports, run with no library named for it.
 fn runtime_found(program: &Path) -> Option<PathBuf> {
     let user = tempfile::tempdir().unwrap();

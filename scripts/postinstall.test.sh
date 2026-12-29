@@ -199,7 +199,8 @@ for broken in missing not-executable dies; do
   check "a bundle's brain $broken: exits 0" "$code" 0
   check "a bundle's brain $broken: the link names the root brain" "$(readlink "$home/.local/bin/brain")" "$current/brain"
   check "a bundle's brain $broken: the root brain takes over" "$(cat "$home/ran" 2>/dev/null)" 'root take-over'
-  check "a bundle's brain $broken: said" "$(grep -c "brain.pkg: the brain in $current/Brain.app does not run, so brain runs from $current/brain instead" "$home/err" || true)" 1
+  check "a bundle's brain $broken: said" "$(grep -c "brain.pkg: the brain in $current/Brain.app did not run, so the app was removed and brain runs from $current/brain" "$home/err" || true)" 1
+  check "a bundle's brain $broken: the app is removed" "$(test -e "$current/Brain.app" && echo there)" ''
   rm -rf "$home"
 
   home=$(mktemp -d)
@@ -214,8 +215,29 @@ for broken in missing not-executable dies; do
   check "neither brain runs ($broken): nothing takes over" "$(cat "$home/ran" 2>/dev/null)" ''
   check "neither brain runs ($broken): said" "$(grep -c 'brain.pkg: the brain just installed does not run' "$home/err" || true)" 1
   check "neither brain runs ($broken): the profile is as it was" "$(test -e "$home/.zprofile" && echo there)" ''
+  check "neither brain runs ($broken): the app is left" "$(test -d "$current/Brain.app" && echo there)" there
   rm -rf "$home"
 done
+
+# An app that cannot be removed would still be the one picked, so nothing is linked or restarted.
+home=$(mktemp -d)
+current="$home/Library/Application Support/nz.omit.brain/bin/brain-current"
+install_bundle "$current/Brain.app"
+spoil "$current/Brain.app/Contents/MacOS/brain" dies
+earlier_link
+mkdir "$home/no-rm"
+printf '#!/bin/sh\nexit 1\n' >"$home/no-rm/rm"
+chmod +x "$home/no-rm/rm"
+# Not on the call's own line: a shell may keep that PATH afterwards, and rm with it.
+usual=$PATH
+PATH="$home/no-rm:$PATH"
+run
+PATH=$usual
+check "an app that cannot be removed: fails the install" "$code" 1
+check "an app that cannot be removed: the link is as it was" "$(readlink "$home/.local/bin/brain")" /earlier/brain
+check "an app that cannot be removed: nothing takes over" "$(cat "$home/ran" 2>/dev/null)" ''
+check "an app that cannot be removed: said" "$(grep -c "brain.pkg: could not remove $current/Brain.app" "$home/err" || true)" 1
+rm -rf "$home"
 
 home=$(mktemp -d)
 run

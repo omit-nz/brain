@@ -2,12 +2,12 @@
 # Runs as the person installing, with HOME their own, since the package installs into their home
 # only. Links brain into ~/.local/bin through the link scripts/install.sh makes, and puts that
 # folder on the PATH in ~/.zprofile (once, unless a PATH line for it is already there), so a new
-# Terminal finds brain. Only a brain that runs is linked; with none the install fails and the link
-# is left as it was. A profile that cannot be changed is said and left: the install never fails for
-# it. Last, the brain just installed takes over from a daemon already running (`brain take-over`,
-# which limits itself to a minute), so no restart of the Mac is needed. With no daemon running and
-# no login item loaded it starts nothing: the daemon starts when
-# `brain setup` or `brain init` sets up the notes folder.
+# Terminal finds brain. Only a brain that runs is linked, and a Brain.app whose brain does not is
+# removed; with none the install fails and the link is left as it was. A profile that cannot be
+# changed is said and left: the install never fails for it. Last, the brain just installed takes
+# over from a daemon already running (`brain take-over`, which limits itself to a minute), so no
+# restart of the Mac is needed. With no daemon running and no login item loaded it starts nothing:
+# the daemon starts when `brain setup` or `brain init` sets up the notes folder.
 set -eu
 current="$HOME/Library/Application Support/nz.omit.brain/bin/brain-current"
 # A release with an app bundle is run from it, as `update::program` has it. A Brain.app that is a
@@ -17,14 +17,20 @@ if [ -d "$current/Brain.app" ] && [ ! -L "$current/Brain.app" ]; then
   brain="$current/Brain.app/Contents/MacOS/brain"
 fi
 # macOS kills a brain its profile does not allow, whatever its signature says, so it is run first.
-# Where the bundle's does not, the root one beside it does the job.
+# Where the bundle's does not, the root one beside it does the job, and the bundle is removed:
+# `update::program` takes any Brain.app folder, so `take-over` and the login item would otherwise
+# name the brain that does not run.
 runs() { "$1" --version >/dev/null 2>&1; }
 if ! runs "$brain"; then
   if ! runs "$current/brain"; then
     printf 'brain.pkg: the brain just installed does not run, so ~/.local/bin/brain was left as it was; download brain.pkg again and reinstall.\n' >&2
     exit 1
   fi
-  printf 'brain.pkg: the brain in %s does not run, so brain runs from %s instead; download brain.pkg again and reinstall.\n' "$current/Brain.app" "$current/brain" >&2
+  if ! rm -rf "$current/Brain.app"; then
+    printf 'brain.pkg: could not remove %s, whose brain does not run, so ~/.local/bin/brain was left as it was; remove it and reinstall brain.pkg.\n' "$current/Brain.app" >&2
+    exit 1
+  fi
+  printf 'brain.pkg: the brain in %s did not run, so the app was removed and brain runs from %s; download brain.pkg again and reinstall.\n' "$current/Brain.app" "$current/brain" >&2
   brain="$current/brain"
 fi
 mkdir -p "$HOME/.local/bin"

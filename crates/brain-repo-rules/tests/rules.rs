@@ -3599,6 +3599,23 @@ fn the_release_doc_keeps_the_bundle_in_view() {
     );
 }
 
+/// The keychain store is chosen for the brain with no entitlements, and the bundle's brain has
+/// some, so the words beside the choice name them.
+#[test]
+fn the_keychain_comment_knows_the_bundles_entitlements() {
+    let manifest = fs::read_to_string(root().join("crates/brain-platform/Cargo.toml")).unwrap();
+    let said = manifest
+        .lines()
+        .filter_map(|l| l.strip_prefix('#'))
+        .map(str::trim)
+        .collect::<Vec<_>>()
+        .join(" ");
+    let entitled = fs::read_to_string(root().join("pkg/brain.entitlements")).unwrap();
+    assert!(entitled.contains("keychain-access-groups"));
+    assert!(said.contains("pkg/brain.entitlements"), "{said}");
+    assert!(!said.contains("and no entitlements"), "{said}");
+}
+
 /// SQLCipher's licence asks a binary release to carry its notice, so what a release packs brain
 /// into takes it: the archive, which the package is built from, and the `.mcpb`.
 fn packs_the_notice(workflow: &str) -> Result<(), String> {

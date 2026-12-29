@@ -32,8 +32,9 @@ sha2 = { workspace = true, optional = true }
 [target.'cfg(target_os = "macos")'.dependencies]
 # The login keychain (`keychain`), not Apple's protected data store (`protected`): that one needs an
 # app signed with a provisioning profile and refuses a command-line tool with -34018 (a required
-# entitlement is missing). brain is signed with a Developer ID and no entitlements, so a keychain
-# item's access list trusts the signed brain that wrote it.
+# entitlement is missing). The bundle's brain has a profile and `pkg/brain.entitlements`, but the
+# root brain beside it, which an install with no app runs, has neither. Both are signed with a
+# Developer ID, and a keychain item's access list trusts the signed brain that wrote it.
 apple-native-keyring-store = { version = "1.0.3", features = ["keychain"], optional = true }
 # The account's own home folder from the user database, which `std` gives only where `HOME` is unset.
 nix = { version = "0.32", features = ["user"] }
