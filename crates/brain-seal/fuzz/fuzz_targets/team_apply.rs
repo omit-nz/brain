@@ -71,7 +71,8 @@ fn proposable(change: &Change, listed: &[Id]) -> Proposable {
     match *change {
         Change::Add(person, n, one) => Proposable::AddDevice {
             person: [person % 4; 16],
-            name: n.to_string(),
+            // A few ask for the name of the first person.
+            name: (if person < 240 { n } else { 0 }).to_string(),
             device: POOL.with_one(POOL.device(n), one),
         },
         Change::Remove(n) => Proposable::RemoveDevice {
@@ -104,7 +105,7 @@ impl Start {
     fn new() -> Start {
         let genesis = Op::Team(TeamOp::Genesis {
             person: [0; 16],
-            name: String::new(),
+            name: 0.to_string(),
             recovery: POOL.device(5),
             first: POOL.device(0),
         });
@@ -115,7 +116,7 @@ impl Start {
         let roster = Roster {
             people: vec![Person {
                 id: [0; 16],
-                name: String::new(),
+                name: 0.to_string(),
                 role: Role::Owner,
             }],
             computers: vec![Computer {
@@ -266,7 +267,7 @@ impl Start {
         let add = |person, tag| {
             TeamOp::Change(Proposable::AddDevice {
                 person: [person; 16],
-                name: String::new(),
+                name: person.to_string(),
                 device: POOL.filler(tag),
             })
         };
@@ -588,6 +589,14 @@ impl Roster {
         }
         if self.owners().is_empty() {
             return Err("no owner left");
+        }
+        // No two people who have a computer have one name.
+        let has_one = |p: &&Person| self.computers.iter().any(|c| c.person == p.id);
+        let named = self.people.iter().filter(has_one).map(|p| p.name.as_str());
+        let mut names: Vec<&str> = named.collect();
+        names.sort_unstable();
+        if names.windows(2).any(|two| two[0] == two[1]) {
+            return Err("a name twice");
         }
         Ok(())
     }

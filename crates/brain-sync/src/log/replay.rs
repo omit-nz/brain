@@ -26,7 +26,7 @@ struct Listed {
 }
 
 /// What an entry turned out to be.
-pub(super) enum Step {
+pub(crate) enum Step {
     /// A control entry the log's state took.
     Control,
     Changes(SignedChanges),
@@ -35,17 +35,31 @@ pub(super) enum Step {
     Held,
 }
 
+/// Who let one computer into a folder.
+#[derive(Clone, Copy)]
+pub(crate) struct ListedBy {
+    pub device: brain_seal::Id,
+    /// The entry it has been listed since. One revoked and granted again has a new one.
+    pub since: u64,
+    /// The access key that sent the entry which lists it so. None where that says nothing of who
+    /// let it in: the owner pass, made unasked, grants each owner's computer as an admin.
+    pub by: Option<[u8; 32]>,
+}
+
 /// The keys a log gives this computer and the state read so far.
-pub(super) struct Replay<'a> {
+pub(crate) struct Replay<'a> {
     anchor: Anchor<'a>,
     keys: Vec<(u32, EpochKey)>,
     pub roster: Option<Roster>,
     /// The last entry a computer the log lists has signed, whatever became of what it holds. Its
     /// signature is over every entry before it; one after it nobody of the log vouches for.
     pub vouched: Option<Head>,
+    /// Who listed each computer of a folder. A `Grant` counts that lists one anew, or again just as
+    /// it was; one that only changes a right says nothing of who let the computer in.
+    pub listed_by: Vec<ListedBy>,
 }
 
-pub(super) fn position(entry: &Entry) -> Position {
+pub(crate) fn position(entry: &Entry) -> Position {
     Position {
         org: entry.org.0,
         log: entry.log.0,
@@ -98,6 +112,7 @@ impl<'a> Replay<'a> {
                 keys,
                 roster: None,
                 vouched: None,
+                listed_by: Vec::new(),
             })),
             Err(Refused::NotYet) => Ok(None),
             Err(Refused::Rule(_)) => Err(SyncError::Forked),
@@ -152,15 +167,53 @@ impl<'a> Replay<'a> {
             return Step::Skip(SkipReason::AuthorRefused);
         }
         let (position, hash, author) = (position(entry), entry.hash(), entry.author);
+        let lists = self.lists_whom(op, entry);
         let applied = match &mut self.roster {
             Some(Roster::Team(team)) => team.apply(op, &position, clear, hash, author),
             Some(Roster::Folder(folder)) => folder.apply(op, &position, clear, hash, author),
             None => self.first(op, &position, clear, hash, author),
         };
         match applied {
-            Ok(()) => Step::Control,
+            Ok(()) => {
+                let again = |held: &ListedBy| lists.iter().any(|l| l.device == held.device);
+                self.listed_by.retain(|held| !again(held));
+                self.listed_by.extend(lists);
+                Step::Control
+            }
             Err(Refused::NotYet) => Step::Held,
             Err(Refused::Rule(_)) => Step::Skip(SkipReason::AuthorRefused),
+        }
+    }
+
+    /// The computers `op`, which `entry` holds, lists in a folder, as `listed_by` counts them.
+    fn lists_whom(&self, op: &SignedOp, entry: &Entry) -> Vec<ListedBy> {
+        let anew = |device, by| ListedBy {
+            device,
+            since: entry.seq,
+            by,
+        };
+        match &op.op {
+            Op::Folder(FolderOp::Create { members, .. }) => {
+                let by = Some(entry.author);
+                members.iter().map(|m| anew(m.device, by)).collect()
+            }
+            Op::Folder(FolderOp::Grant { member }) => {
+                let Some(Roster::Folder(folder)) = &self.roster else {
+                    return Vec::new();
+                };
+                let members = folder.members();
+                let held = members.iter().find(|m| m.device == member.device);
+                let by = (member.right != Held::Admin).then_some(entry.author);
+                match held.filter(|m| is_listed(m.right)) {
+                    None => vec![anew(member.device, by)],
+                    Some(held) if held == member => {
+                        let listed = self.listed_by.iter().find(|l| l.device == member.device);
+                        listed.map(|l| ListedBy { by, ..*l }).into_iter().collect()
+                    }
+                    Some(_) => Vec::new(),
+                }
+            }
+            _ => Vec::new(),
         }
     }
 

@@ -8,7 +8,7 @@ use crate::{Clear, Id, IdentityPublic, Position, Refused, SignedChanges, SignedO
 
 /// The most members a `Create` lists: each is about 4.5 KB of its entry, record and wrap, and the
 /// relay takes no entry over 524288 bytes. The rest are granted one an entry.
-const MOST_CREATED: usize = 100;
+pub const MOST_CREATED: usize = 100;
 
 /// The most computers a folder lists at once, but for the `KIT_PLACES`. A `NewEpoch` wraps to each
 /// in one entry, 1173 bytes a wrap, so past both the folder could no longer rotate and a `Revoke`
@@ -270,6 +270,12 @@ impl Folder {
         let recipients = usize::from(!is_listed(held));
         self.members[at] = member.clone();
         Ok(recipients)
+    }
+
+    /// Whether a `Grant` of `member` fits the folder: a key it ever listed under another id can
+    /// never be listed again, and a full folder lists no one new.
+    pub fn can_list(&self, member: &Member) -> bool {
+        self.clone().grant(Held::Admin, member).is_ok()
     }
 
     fn has_kit(&self) -> bool {

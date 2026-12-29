@@ -615,6 +615,27 @@ fn entry(
     entry
 }
 
+/// The entry after `before`, or the first of `log`: `op` signed and sent by `by` under `key`.
+pub(crate) fn signed_entry(
+    by: &Computer,
+    log: Id,
+    before: Option<&Entry>,
+    key: &EpochKey,
+    op: Op,
+    clear: Clear,
+) -> Entry {
+    let position = Position {
+        org: ORG.0,
+        log: log.0,
+        seq: before.map_or(1, |e| e.seq + 1),
+        prev: before.map_or([0; 32], Entry::hash),
+        epoch: before.map_or(1, |e| e.epoch),
+    };
+    let identity = by.keys.seed.identity(ORG.0);
+    let op = SignedOp::new(op, by.id, &identity, &position, &clear);
+    entry(by, position, Vec::new(), key, clear, |_| Sealed::Op(op))
+}
+
 /// The operation and clear part of an entry `entry` made.
 pub(crate) fn opened(key: &EpochKey, entry: &Entry) -> (SignedOp, Clear) {
     let payload = Payload::from_bytes(&entry.payload).unwrap();
