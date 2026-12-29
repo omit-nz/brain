@@ -8,8 +8,9 @@
 # no daemon running and no login item loaded it starts nothing: the daemon starts when
 # `brain setup` or `brain init` sets up the notes folder.
 set -eu
+brain="$HOME/Library/Application Support/nz.omit.brain/bin/brain-current/brain"
 mkdir -p "$HOME/.local/bin"
-ln -sfn "$HOME/Library/Application Support/nz.omit.brain/bin/brain-current/brain" "$HOME/.local/bin/brain"
+ln -sfn "$brain" "$HOME/.local/bin/brain"
 
 profile="$HOME/.zprofile"
 # shellcheck disable=SC2016
@@ -32,7 +33,6 @@ if ! (
   printf 'brain.pkg: could not update %s; add ~/.local/bin to PATH manually.\n' "$profile" >&2
 fi
 
-brain="$HOME/Library/Application Support/nz.omit.brain/bin/brain-current/brain"
 if [ -x "$brain" ]; then
   # From / and with no TMPDIR: a daemon it starts keeps both, and the installer's own folders go
   # when it is done. With no BRAIN_HOME: the package puts the person's own brain in place.

@@ -376,11 +376,15 @@ fn a_failed_restart_says_what_tries_again() {
 fn an_update_says_when_the_new_release_cannot_take_over() {
     let s = Setup::new(true);
     let releases = tempfile::tempdir().unwrap();
-    let hex = newer_script(&s, releases.path(), 3);
+    let then = "[ \"$*\" != 'take-over --help' ] || exit 0\necho 'take-over: no' >&2\nexit 3";
+    let hex = script_release(&s, releases.path(), then);
     let out = update_from(&s, releases.path(), &hex);
     let said = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "{said}");
     assert!(said.contains("brain's daemon did not restart"), "{said}");
+    // What the new release said of it, and no restart from here over its failure.
+    assert!(said.contains("take-over: no"), "{said}");
+    assert_eq!(s.stub.calls(), ["take-over --help", "take-over"]);
 }
 
 /// A scratch brain run from its own install, beside the person's login item.
@@ -787,6 +791,8 @@ fn update_has_the_new_release_write_the_plugin() {
     assert!(out.status.success());
     let calls = s.stub.calls();
     assert_eq!(calls.first().map(String::as_str), Some("plugin-refresh"));
+    #[cfg(target_os = "macos")]
+    assert!(calls[1..].iter().any(|c| c == "take-over"), "{calls:?}");
 }
 
 #[cfg(unix)]
@@ -866,17 +872,33 @@ fn an_update_in_a_home_with_no_login_item_restarts_no_daemon() {
 fn update_has_the_new_release_take_over_the_daemon() {
     let s = Setup::new(true);
     let releases = tempfile::tempdir().unwrap();
-    let hex = newer_script(&s, releases.path(), 0);
+    let ran = s.stub.dir.path().join("ran");
+    let then = format!(
+        "[ \"$*\" != take-over ] || {{ echo \"$0\" >'{}'; echo 'from take-over'; }}",
+        ran.display()
+    );
+    let hex = script_release(&s, releases.path(), &then);
     let out = update_from(&s, releases.path(), &hex);
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(out.status.success(), "{stdout}");
     assert!(stdout.contains("9.9.9 installed"), "{stdout}");
-    let asked: &[&str] = if cfg!(target_os = "macos") {
-        &["take-over --help", "take-over"]
+    let installed =
+        s.h.home
+            .path()
+            .join("data/bin/brain-current")
+            .join(brain::update::exe_name());
+    let script = fs::read_to_string(&installed).unwrap();
+    assert!(script.contains(&then), "{script}");
+    if cfg!(target_os = "macos") {
+        assert_eq!(s.stub.calls(), ["take-over --help", "take-over"]);
+        assert_eq!(
+            fs::read_to_string(ran).unwrap().trim(),
+            installed.to_str().unwrap()
+        );
+        assert!(stdout.contains("from take-over"), "{stdout}");
     } else {
-        &[]
-    };
-    assert_eq!(s.stub.calls(), asked);
+        assert!(s.stub.calls().is_empty(), "{:?}", s.stub.calls());
+    }
 }
 
 #[test]

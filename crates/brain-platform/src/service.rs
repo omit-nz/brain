@@ -34,6 +34,16 @@ pub const HOW_TO_START: &str = if SUPPORTED {
 const LOADS: u32 = 20;
 const LOAD_APART: Duration = Duration::from_millis(250);
 
+/// `LOAD_APART`. A debug build takes `BRAIN_TEST_LOAD_APART_MS` instead when that is set, so a
+/// test of a refused load waits for nothing; release builds never read it.
+fn load_apart() -> Duration {
+    std::env::var("BRAIN_TEST_LOAD_APART_MS")
+        .ok()
+        .filter(|_| cfg!(debug_assertions))
+        .and_then(|ms| ms.parse().ok())
+        .map_or(LOAD_APART, Duration::from_millis)
+}
+
 /// What precedes `BRAIN_HOME` in the property list, written by `plist` and read back by
 /// `Launchctl::item_home`.
 const HOME_KEY: &str = "<key>BRAIN_HOME</key>\n    <string>";
@@ -259,7 +269,7 @@ impl Launchctl {
             if loaded.is_ok() {
                 break;
             }
-            std::thread::sleep(LOAD_APART);
+            std::thread::sleep(load_apart());
             loaded = self.run(&load);
         }
         loaded.map_err(|e| {

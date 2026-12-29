@@ -8,11 +8,14 @@ use std::thread::JoinHandle;
 
 /// Starts `program` with `args`, its standard streams on nothing, so it outlives the process that
 /// started it and holds no pipe of it; on Unix in a process group of its own, so a signal to the
-/// starter's group does not reach it. It keeps the user, the login session, the environment and
-/// the working folder. A thread reaps it while this process lives, and has finished once the
+/// starter's group does not reach it. It keeps the user, the login session, the environment less
+/// the variables `unset` names, and the working folder. A thread reaps it while this process lives, and has finished once the
 /// program has ended; once this process is gone, the system does.
-pub fn detach(program: &Path, args: &[&OsStr]) -> io::Result<JoinHandle<()>> {
+pub fn detach(program: &Path, args: &[&OsStr], unset: &[OsString]) -> io::Result<JoinHandle<()>> {
     let mut c = Command::new(program);
+    for name in unset {
+        c.env_remove(name);
+    }
     c.args(args)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())

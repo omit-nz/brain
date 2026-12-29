@@ -1325,11 +1325,25 @@ fn a_detached_programs_thread_finishes_only_once_it_has_ended() {
             .unwrap()
             .success()
     );
-    let script = format!("echo $$ >'{}'", pipe.display());
-    let program =
-        brain_platform::process::detach(Path::new("/bin/sh"), &["-c".as_ref(), script.as_ref()])
-            .unwrap();
+    let go = dir.path().join("go");
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&go)
+            .status()
+            .unwrap()
+            .success()
+    );
+    // Stays, once it has named itself, until this test writes to `go`.
+    let script = format!("echo $$ >'{}'; read x <'{}'", pipe.display(), go.display());
+    let program = brain_platform::process::detach(
+        Path::new("/bin/sh"),
+        &["-c".as_ref(), script.as_ref()],
+        &[],
+    )
+    .unwrap();
     let pid = std::fs::read_to_string(&pipe).unwrap();
+    assert!(!program.is_finished());
+    std::fs::write(&go, "\n").unwrap();
     program.join().unwrap();
     // Waited for, so no process of that id is left, not even one that has exited.
     let left = std::process::Command::new("/bin/kill")

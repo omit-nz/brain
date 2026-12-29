@@ -14,7 +14,7 @@ A line typed without being shown (`console::read_line_hidden`) puts the terminal
 
 `service::daemons` names a brain's `brain daemon` processes, the one holding `daemon.lock` and any waiting, by who has that file open to write and says `daemon` in its command line (`lsof` and `ps`, macOS; either one failing is an error, never no daemon), and `service::end` sends one `SIGTERM` or `SIGKILL`.
 
-`process::detach` starts a program with its standard streams on nothing, on Unix in a process group of its own, and returns a thread that finishes when the program does. `process::shell_word` quotes a word for the command a person is told to type on their system.
+`process::detach` starts a program with its standard streams on nothing, on Unix in a process group of its own, with the caller's environment less the variables named, and returns a thread that finishes when the program does. `process::shell_word` quotes a word for the command a person is told to type on their system.
 
 ## Outputs
 

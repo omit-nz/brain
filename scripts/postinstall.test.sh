@@ -140,7 +140,7 @@ rm -rf "$home"
 
 home=$(mktemp -d)
 # shellcheck disable=SC2016
-install_brain 'echo "${TMPDIR:-none} ${BRAIN_HOME:-none}" >"$HOME/handed"'
+install_brain 'echo "${TMPDIR-none} ${BRAIN_HOME-none}" >"$HOME/handed"'
 TMPDIR=/installer-only BRAIN_HOME=/another-brain run
 check "installed brain: handed neither the installer's TMPDIR nor another BRAIN_HOME" "$(cat "$home/handed" 2>/dev/null)" 'none none'
 rm -rf "$home"
@@ -149,7 +149,7 @@ home=$(mktemp -d)
 install_brain 'echo "brain: no" >&2; exit 1'
 run
 check "failed take-over: exits 0" "$code" 0
-check "failed take-over: said" "$(grep -c "brain.pkg: brain's daemon was not restarted" "$home/err")" 1
+check "failed take-over: said" "$(grep -c "brain.pkg: brain's daemon was not restarted" "$home/err" || true)" 1
 check "failed take-over: brain is still linked" "$(test -L "$home/.local/bin/brain" && echo yes)" yes
 rm -rf "$home"
 

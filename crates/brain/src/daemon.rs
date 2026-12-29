@@ -668,6 +668,17 @@ fn update_self(dirs: &Dirs, clock: &dyn Clock, from_dir: Option<&Path>) -> Optio
 /// Runs the daemon until it installs a newer release, then runs that release in its place with
 /// the same arguments: the same process under launchd, and the same terminal elsewhere.
 pub fn run(dirs: &Dirs, clock: Arc<dyn Clock>, from_dir: Option<&Path>) -> anyhow::Result<()> {
+    // The daemon's own lock first, for as long as it serves: it runs while it waits for the
+    // writer's.
+    let daemon = wait_for(&dirs.data.join(brain_index::files::DAEMON_LOCK))?;
+    // An update restarts the daemon, which is when an installed plugin learns the new release.
+    // An editor can take seconds to answer, so this comes after the lock a daemon is known by.
+    if let Err(e) = plugin::refresh(dirs) {
+        eprintln!(
+            "{}",
+            terminal(&format!("an editor plugin was not updated: {e:#}"))
+        );
+    }
     // A `brain init` over another folder ends one service and starts the next on that vault.
     let v = loop {
         if let Some(v) = serve(dirs, &clock, from_dir)? {
@@ -675,10 +686,20 @@ pub fn run(dirs: &Dirs, clock: Arc<dyn Clock>, from_dir: Option<&Path>) -> anyho
         }
     };
     eprintln!("installed brain {v}; starting it");
+    // Let go first: where the new release runs beside this process, it takes the lock.
+    drop(daemon);
     let exe = update::install_dir(&dirs.bin).join(update::exe_name());
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     Err(anyhow::Error::new(process::replace(&exe, &args))
         .context(format!("starting {}", exe.display())))
+}
+
+fn wait_for(path: &Path) -> anyhow::Result<Lock> {
+    if let Some(lock) = Lock::try_acquire(path)? {
+        return Ok(lock);
+    }
+    eprintln!("waiting for another brain writer to finish");
+    Ok(Lock::acquire(path)?)
 }
 
 /// The daemon's work, holding the writer lock and the vault watcher, which it lets go of when it
@@ -688,23 +709,6 @@ fn serve(
     clock: &Arc<dyn Clock>,
     from_dir: Option<&Path>,
 ) -> anyhow::Result<Option<String>> {
-    let wait_for = |path: &Path| -> anyhow::Result<Lock> {
-        if let Some(lock) = Lock::try_acquire(path)? {
-            return Ok(lock);
-        }
-        eprintln!("waiting for another brain writer to finish");
-        Ok(Lock::acquire(path)?)
-    };
-    // The daemon's own first: it runs while it waits for the writer's.
-    let _daemon = wait_for(&dirs.data.join(brain_index::files::DAEMON_LOCK))?;
-    // An update restarts the daemon, which is when an installed plugin learns the new release.
-    // An editor can take seconds to answer, so this comes after the lock a daemon is known by.
-    if let Err(e) = plugin::refresh(dirs) {
-        eprintln!(
-            "{}",
-            terminal(&format!("an editor plugin was not updated: {e:#}"))
-        );
-    }
     let _lock = wait_for(&writer_lock(dirs))?;
     // A vault on a disk not yet mounted at login is waited for, not exited on, so launchd never
     // restarts the daemon into the same failure every few seconds.

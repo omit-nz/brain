@@ -43,6 +43,8 @@ pub const WRITER_LOCK: &str = "writer.lock";
 pub const DAEMON_LOCK: &str = "daemon.lock";
 /// The process id of the last daemon that opened the store, which `brain take-over` waits for.
 pub const DAEMON_UP: &str = "daemon.up";
+/// Held by `brain take-over` while it runs, so that two never start a daemon each.
+pub const TAKE_OVER_LOCK: &str = "take-over.lock";
 
 /// The folder of what brain records of the screen.
 pub const SCREEN_DIR: &str = "screen";

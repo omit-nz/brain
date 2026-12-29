@@ -193,7 +193,7 @@ fn chosen(dirs: &Dirs) -> Result<(String, PathBuf), String> {
 
 /// This brain, started with `args` and detached from this process.
 fn detach(args: &[&OsStr]) -> std::io::Result<()> {
-    brain_platform::process::detach(&std::env::current_exe()?, args).map(drop)
+    brain_platform::process::detach(&std::env::current_exe()?, args, &[]).map(drop)
 }
 
 /// `brain setup-window`: the window, under the name and folder it chooses itself, and setup on
