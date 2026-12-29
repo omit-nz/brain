@@ -225,12 +225,17 @@ jobs:
       # The package over a running brain leaves one daemon: a new process, running the installed
       # file. First over a daemon run in a terminal, then over the one the runner's own launchd
       # runs. The payload gets the runtime here, since a daemon the installer starts has none named.
+      # The build gets the placeholder release key, with which it asks for no release: main's
+      # version can be behind the newest, and an installed daemon would replace itself mid-step.
       - if: matrix.os == 'macos-15' && steps.queue.outputs.proved != 'true'
         name: Install brain.pkg over a running brain
         run: |
           set -euo pipefail
           trap 'tail -n 60 /var/log/install.log; cat "$HOME/Library/Logs/brain/daemon.log"' ERR
           release="$RUNNER_TEMP/brain-0.0.1"
+          head -c 32 /dev/zero >crates/brain/src/keys/release.pub
+          cargo build --locked -p brain
+          cp target/debug/brain "$release/"
           cp "$ORT_DYLIB_PATH" "$release/lib/"
           scripts/build-pkg.sh "$release" 0.0.2 "$RUNNER_TEMP/brain-again.pkg"
           data="$HOME/Library/Application Support/nz.omit.brain"
@@ -238,10 +243,14 @@ jobs:
           # A build outside the install starts no daemon of its own.
           mkdir "$RUNNER_TEMP/vault"
           target/debug/brain init --me ci --vault "$RUNNER_TEMP/vault"
+          target/debug/brain usage off
 
+          install_again() {
+            installer -pkg "$RUNNER_TEMP/brain-again.pkg" -target CurrentUserHomeDirectory
+          }
           install_over() {
             old=$(/usr/sbin/lsof -t -- "$data/daemon.lock")
-            installer -pkg "$RUNNER_TEMP/brain-again.pkg" -target CurrentUserHomeDirectory
+            install_again
             new=$(/usr/sbin/lsof -t -- "$data/daemon.lock")
             echo "daemon before: $old, after: $new"
             [[ "$new" =~ ^[0-9]+$ ]]
@@ -250,6 +259,8 @@ jobs:
             grep -qx "i$(stat -f %i "$exe")" <<<"$maps"
           }
 
+          # Every daemon below starts from this build.
+          install_again
           mkfifo "$RUNNER_TEMP/daemon.err"
           BRAIN_TEST_EMBEDDER=1 "$exe" daemon 2>"$RUNNER_TEMP/daemon.err" &
           exec 3<"$RUNNER_TEMP/daemon.err"
