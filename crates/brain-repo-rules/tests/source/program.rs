@@ -6,6 +6,7 @@ use super::{Source, mentions, repo_sources, src};
 const UPDATE_RS: &str = "crates/brain/src/update.rs";
 const RUNTIME_RS: &str = "crates/brain/src/runtime.rs";
 const MCP_RS: &str = "crates/brain/src/mcp.rs";
+const SETUP_WINDOW_RS: &str = "crates/brain/src/setup_window.rs";
 
 /// `text` without the body of its top-level function `name`; rustfmt closes one at column 0.
 fn without_fn(text: &str, name: &str) -> String {
@@ -16,6 +17,24 @@ fn without_fn(text: &str, name: &str) -> String {
         .find("\n}")
         .map_or(text.len(), |at| start + at + 2);
     format!("{}{}", &text[..start], &text[end..])
+}
+
+/// `text` without its inline `#[cfg(test)] mod <name> { ... }` blocks, `cfg(all(test, ..))` ones
+/// among them; rustfmt closes one at column 0.
+fn without_test_mods(text: &str) -> String {
+    let mut out = String::new();
+    let mut lines = text.lines();
+    let mut gated = false;
+    while let Some(line) = lines.next() {
+        if gated && line.starts_with("mod ") && line.ends_with('{') {
+            lines.by_ref().find(|line| *line == "}");
+        } else {
+            out.push_str(line);
+            out.push('\n');
+        }
+        gated = line.starts_with("#[cfg(test)]") || line.starts_with("#[cfg(all(test,");
+    }
+    out
 }
 
 /// Whether the file at `path` is a module only tests build: every declaration of it by a parent is
@@ -61,22 +80,25 @@ fn path_readers(sources: &[Source]) -> Vec<String> {
         .iter()
         .filter(|s| s.path != UPDATE_RS && !test_only(sources, &s.path))
     {
+        let text = without_test_mods(&s.text);
         for name in ["exe_name", "EXE_SUFFIX"] {
-            if mentions(&s.text, name) {
+            if mentions(&text, name) {
                 out.push(format!("{}: {name}", s.path));
             }
         }
-        let squashed: String = s.text.split_whitespace().collect();
+        let squashed: String = text.split_whitespace().collect();
         for join in [r#"join("brain")"#, r#"join("brain.exe")"#] {
             if squashed.contains(join) {
                 out.push(format!("{}: {join}", s.path));
             }
         }
-        // The runtime library sits beside this process, and a room watch runs this process.
+        // The runtime library sits beside this process, a room watch runs this process, and the
+        // setup window starts itself and runs setup with its own binary, before any install too.
         let own = match s.path.as_str() {
             RUNTIME_RS => String::new(),
-            MCP_RS => without_fn(&s.text, "watch_command"),
-            _ => s.text.clone(),
+            MCP_RS => without_fn(&text, "watch_command"),
+            SETUP_WINDOW_RS => without_fn(&without_fn(&text, "detach"), "brain"),
+            _ => text,
         };
         if mentions(&own, "current_exe") {
             out.push(format!("{}: current_exe", s.path));
@@ -131,6 +153,35 @@ fn every_reader_of_the_binary_path_uses_program() {
     assert_eq!(caught(MCP_RS, beside), [format!("{MCP_RS}: current_exe")]);
     let watch = "fn watch_command() {\n    current_exe();\n}\n";
     assert_eq!(caught(MCP_RS, watch), Vec::<String>::new());
+    let window = "fn detach() {\n    current_exe();\n}\nfn brain() {\n    current_exe();\n}\n";
+    assert_eq!(caught(SETUP_WINDOW_RS, window), Vec::<String>::new());
+    let other = format!("{window}fn run() {{\n    current_exe();\n}}\n");
+    assert_eq!(
+        caught(SETUP_WINDOW_RS, &other),
+        [format!("{SETUP_WINDOW_RS}: current_exe")]
+    );
+    assert_eq!(caught(path, window), [format!("{path}: current_exe")]);
+    let body =
+        "mod tests {\n    fn this() {\n        current_exe();\n        exe_name();\n    }\n}\n";
+    for gate in ["#[cfg(test)]", "#[cfg(all(test, unix))]"] {
+        assert_eq!(
+            caught(path, &format!("{gate}\n{body}")),
+            Vec::<String>::new(),
+            "{gate}"
+        );
+        assert_eq!(
+            caught(
+                path,
+                &format!("{gate}\n{body}fn run() {{\n    current_exe();\n}}\n")
+            ),
+            [format!("{path}: current_exe")],
+            "{gate}"
+        );
+    }
+    assert_eq!(
+        caught(path, body),
+        [format!("{path}: exe_name"), format!("{path}: current_exe")]
+    );
     let parent = "crates/brain-platform/src/screen/windows/mod.rs";
     let tests = "crates/brain-platform/src/screen/windows/tests.rs";
     let in_tests = |declared: &str| {
