@@ -1,27 +1,50 @@
 # The check of the daemon's loop
 
-**On main, 29 December 2026.** Branch `speed/loop-work-check-main` has the check and the session listing fix on main. The check is red there without the fix and green with it, and no limit was raised. A four-core Linux machine, debug build, 2,201 notes and 1,600 sessions, 80,201 notes and 7,500 sessions at full size:
+**On main, 29 December 2026.** Branch `speed/loop-work-check-main` has the check and the session listing fix on main. The check is red there with the sessions read back on the loop and green with the fix. A four-core Linux machine, debug build, 3,001 notes in 2,015 folders, 1,600 sessions, 1,000 projects and 1,000 memories; 81,001 notes and 7,500 sessions at full size:
 
-| Biggest turn, on files and on the databases | Without the fix | With the fix | Allowed | With the fix, full size |
+| Biggest turn, on files and on the databases | Sessions on the loop | With the fix | Allowed | With the fix, full size |
 |---|---|---|---|---|
-| No pass and no look at the followed memory | 9,228 to 9,231 and 3,401 to 3,468, red | 9 and none | 150 and 100 | 9 and none |
-| A look | not reached | 10,492 and 89 | 10,700 and 200 | 10,491 and 89 |
-| A pass | not reached | 9,532 | 9,767 | none seen |
-| A pass and a look | 29,340, red | 20,120 | 20,317 | 192,280, of 192,477 allowed |
-| Runs | 3, all red | 5, all green | | 1, green, 3 min 31 s |
+| No pass and no look at the followed memory | 12,227 and 3,400, red | 10 and none | 300 and 100 | 10 and none |
+| A look | not reached | 28,092 and 87 | 28,600 and 200 | 28,092 and 87 |
+| A pass | not reached | 16,143 | 16,677 | none seen |
+| A pass and a look | 56,551, red | 44,331 | 44,977 | 215,481, of 216,127 allowed |
+| Took | 12 s | 20 s | | 4 min |
 
-"Not reached" is a turn the check failed before it judged. The full size was not run without the fix here.
+"Not reached" is a turn the check failed before it judged. The full size was not run with the sessions on the loop here.
 
-Main changed two things the check reads, and the check was mended for both:
+**The daemon marks its turns.** Until this version the check worked out where a turn begins from the order of the loop's system calls. Main broke that twice, and the check then saw no turn and hung. Now a debug build with `BRAIN_TEST_LOOKS` set writes a line as each thing begins, and a release build has none of it:
 
-- The index is in `cache.db` now. The check waited for `index-2.db` to be opened, so it saw no turn and nextest stopped it at 120 s. It takes the name from `brain_index::files` now.
-- `Vault::open` first asks whether the folder is a link, with the same call the loop looks for the folder with. A job that waits, reads the config and opens the vault for each thing would have been cut into small turns. A look with the links of its path read right after it is `Vault::open`'s, and begins no turn. `a_job_that_waits_or_reads_the_config_for_each_thing_is_one_turn` holds it.
+| Mark | Where in `daemon.rs` |
+|---|---|
+| `looked: turn` | the top of `serve`'s loop, and nowhere else |
+| `looked: pass` | in `pass`, right before the notes are read |
+| `looked: memory` | in `follow_memory`, right before the look itself |
+
+- `told` writes each mark in one call, and each fits in the 16 bytes `strace` shows. One in pieces is no mark: put back to `eprintln!`, no turn was seen and the check said so after 45 s.
+- `strace` sees the loop's thread alone, so a mark made on another thread gives no allowance. With the look moved to a thread and one call for each of 1,000 projects left in its place, the check was red: 1,027 calls where 300 are allowed.
+- A job that, for each of 400 things, waited, read the config and opened the vault was one turn, and red: 3,610 calls where 300 are allowed.
+
+**The room was doubled.** `SLACK`, the fixed calls a turn may make, went from 150 to 300, since one kind of turn had only 197 to spare. The fault made over 9,000 calls. Every number of things in the check is now over 900, the most that `SLACK` gives any turn, and the build fails if one is not. So a job that makes one call for each note, folder, session, project or memory is over the bound in every kind of turn, which was not so for memories before.
+
+| Turn | Spare on files | Spare on the databases |
+|---|---|---|
+| No pass and no look | 290 | 100 |
+| A look | 508 | 113 |
+| A pass | 534 | not bound |
+| A pass and a look | 646 | not bound |
+
+**When it is red.** The message names the calls and the two ways out:
+
+- If the calls grow with the notes or the sessions, move the job off the loop.
+- If they do not, raise the fixed room: `SLACK` for files or `PAGES` for databases, in `crates/brain/tests/it/loop_work.rs`. Keep three times `SLACK` under the size of the check, or raise the size with it.
+
+**It never waits without bound.** It fails when no turn ends in 30 s and 5 ms more for each note, 45 s here, and says how many turns it saw. It also gives up after 60 turns without what it waits for. A whole run takes 14.
 
 SQLite still makes no more than 4 calls a try for a lock on main. That was seen in one trace of a small vault with both databases' write locks held by another program.
 
 **Hosted runs.** One was made of the old branch merged with the fix, at `62b6f41407` (run 52151826234). Its Ubuntu job was green: the check passed in 11.2 s, among 3,010 tests that all passed. None has been made of this branch on main.
 
-**The rest of this report is the old branch's**, `speed/loop-work-check` from v0.14.0, measured on 27 December 2026 on a four-core Linux machine, debug build. "This branch", "this commit" and the line numbers below are its own. What was tried there and not again on main: the made up jobs, each rule taken out in turn but for the new one, the check run while the databases' locks were held, the check beside other load, and ten times a PR's size.
+**The rest of this report is the old branch's**, `speed/loop-work-check` from v0.14.0, measured on 27 December 2026 on a four-core Linux machine, debug build. "This branch", "this commit", the line numbers, the 150 calls and the sizes below are its own. What it says of how the check works is brought up to date. What was tried there and not again on main: most of the made up jobs, most of the rules taken out in turn, the check run while the databases' locks were held, and ten times a PR's size.
 
 **The old branch is red, since v0.14.0 has no session listing fix.** The same code merged with the fix, `fix/daemon-sessions-off-loop` at `ae1400717266`, passes.
 
@@ -36,18 +59,18 @@ SQLite still makes no more than 4 calls a try for a lock on main. That was seen 
 
 ## What it is
 
-`crates/brain/tests/it/loop_work.rs`. It makes a vault and a session tree, runs `brain daemon` under `strace`, and saves a note, a session and another note while it runs. It counts every call that names a file or uses an open one: open, stat, read, write, close, `fstat`, `fcntl`. A big file is read in more calls than a small one, so a count grows with the size of the files as well as with their number. The files here are all small. `strace` runs without `-f`, so it sees the daemon's first thread and no other. That thread is `serve`'s loop. Nothing was added to the daemon.
+`crates/brain/tests/it/loop_work.rs`. It makes a vault and a session tree, runs `brain daemon` under `strace`, and saves a note, a session and another note while it runs. It counts every call that names a file or uses an open one: open, stat, read, write, close, `fstat`, `fcntl`. A big file is read in more calls than a small one, so a count grows with the size of the files as well as with their number. The files here are all small. `strace` runs without `-f`, so it sees the daemon's first thread and no other. That thread is `serve`'s loop.
 
-A turn begins where `serve` reads the config and at once looks whether the notes folder is there (`daemon.rs:657` and `daemon.rs:662`), and either waited for an event before that or looks next for a share request, which it does each second. A call on no file between those, such as a wait for a lock another thread holds, does not hide where the turn begins. Before this commit one did, and that turn and the one before it were taken as one. A wait with a time does part them, since `serve` waits for an event only between its turns. A job that only waits, or only reads the config and looks for the folder, for each thing it does stays one turn. Quick turns with no wait between them can count as one, with what all of them do.
+A turn begins at the daemon's own mark, as said above, so a job on the loop is one turn whatever it does for each thing.
 
-A turn may make 150 calls on files, and 150 more for each pass and each look at the followed memory in it, plus what grows in those two:
+A turn may make 300 calls on files (150 on the old branch), and 300 more for each pass and each look at the followed memory in it, plus what grows in those two:
 
 - a pass: 2 calls a note and 5 a folder;
 - a look at the followed memory: 8 calls a project and 20 a memory.
 
-Those four numbers are exact for what grows. The rest of each job is a fixed number of calls that the 150 covers, so a turn's count is a little over what the four numbers give:
+Those four numbers are exact for what grows. The rest of each job is a fixed number of calls that the 300 covers, so a turn's count is a little over what the four numbers give:
 
-| With the fix, on files | By the four numbers | Counted | Allowed |
+| On the old branch, on files | By the four numbers | Counted | Allowed then |
 |---|---|---|---|
 | A look, 800 projects and 200 memories | 10,400 | 10,505 | 10,700 |
 | A pass and a look, 2,201 notes | 19,867 | 20,188 | 20,317 |
@@ -56,22 +79,13 @@ Those four numbers are exact for what grows. The rest of each job is a fixed num
 
 All of them should only ever go down.
 
-The margins are tight. What is spare is the allowance less the count, on files unless it says so:
+A change that adds more calls than a turn has to spare turns the check red, whether or not they grow.
 
-| Turn | Spare, 2,201 notes |
-|---|---|
-| No pass and no look | 142 |
-| A look | 195, and 75 on the databases |
-| A pass | 223 |
-| A pass and a look | 129 |
+A look is counted by its mark, which is made on the thread that looks. The memory trimmer's turn gives no allowance, so the look's allowance goes when the look leaves the loop.
 
-A change that adds more calls than that to a turn turns the check red, whether or not they grow. The spare was wider before files and databases had an allowance each.
+The check also waits for the trimmer's turn, to know that a look was due. `strace` has no `-f` here, so it sees that turn only while the trimmer runs on the loop's own thread, the daemon's first. The look itself can be on any thread. A change that moves the trimmer off the loop too leaves the check waiting for a turn it cannot see. It fails closed: with the check made blind to the trimmer, it gave up after 60 turns, in 56 s. Whoever makes that change has to give the check another sign that a look was due.
 
-A look is counted when the loop opens the session folders while it holds the import lock, which is what the look itself does. The memory trimmer's turn gives no allowance, so the look's allowance goes when the look leaves the loop.
-
-The check also waits for the trimmer's turn, to know that a look was due. `strace` has no `-f` here, so it sees that turn only while the trimmer runs on the loop's own thread, the daemon's first. The look itself can be on any thread. A change that moves the trimmer off the loop too leaves the check waiting for a turn it cannot see. It fails closed: it goes red at its cap of 1,000 turns or at nextest's 120 s, whichever is first, and never passes. That was tried, and nextest stopped it at 120 s. Whoever makes that change has to give the check another sign that a look was due.
-
-A turn with no pass may also make 100 calls on brain's own databases, and 100 more for a look. A look makes 125 and any other turn makes none. The two allowances together are the 250 that files and databases shared before. Neither is wider, but for the calls of a try for a lock that was refused, which are not counted.
+A turn with no pass may also make 100 calls on brain's own databases, and 100 more for a look. A look makes 125 and any other turn makes none. The calls of a try for a lock that was refused are not counted.
 
 Another program can hold a database's lock, so SQLite can be refused it and try again. Each try is up to 4 calls, one of them refused with `EAGAIN`, and then a sleep. The check takes those calls back out only when one of the calls since the last sleep was refused, no more than 4 for each try, and for up to 60 tries in a turn, which is as often as SQLite tries in its five seconds. A job that sleeps after calls that were not refused has them all counted. One that made 232 calls on a database in an idle turn, 4 for each of 58 short sleeps, turned the check red.
 
@@ -86,11 +100,11 @@ The check was run with the fix while each database's write lock was taken over a
 
 With threads of the daemon holding them for 0.4 s and leaving 5 ms between, beside four other runs of the check, the daemon hardly moved and nextest stopped the check at 120 s. That is a red with no fault in the loop.
 
-Nothing is timed. The daemon's printed lines and `strace`'s turns come by two pipes, and the lines can be far ahead. `strace` has a pipe of its own, and what the daemon prints on its standard output goes nowhere, so neither can break up the other. The check never takes a line as proof that a turn was judged. After the line that says the new session was read, it saves another note and reads turns until the one that opened that note, and one more. That note was saved after the line, so every turn up to the line comes before it. The note counts as read only when that very file, at the top of the notes, was opened and the open succeeded. The check then goes on to the next turn with a look and no pass. It gives up after 1,000 turns.
+No turn is judged by time. The daemon's printed lines and `strace`'s turns come by two pipes, and the lines can be far ahead. `strace` has a pipe of its own, and what the daemon prints on its standard output goes nowhere, so neither can break up the other. The check never takes a line as proof that a turn was judged. After the line that says the new session was read, it saves another note and reads turns until the one that opened that note, and one more. That note was saved after the line, so every turn up to the line comes before it. The note counts as read only when that very file, at the top of the notes, was opened and the open succeeded. The check then goes on to the next turn with a look and no pass. It gives up after 60 turns.
 
-A turn over its bound with no pass and no look fails the check at once. One with either is kept, because a later turn with neither names the job better. It is printed when it is kept, and it is what the check fails with however it ends: at its end, with no wait for more turns, at 1,000 turns, or when the daemon ends. If nextest stops the check, the printed one is still in the output. nextest's own limit is the only clock.
+A turn over its bound with no pass and no look fails the check at once. One with either is kept, because a later turn with neither names the job better. It is printed when it is kept, and it is what the check fails with however it ends: at its end, with no wait for more turns, at 60 turns, when no turn comes in time, or when the daemon ends. If nextest stops the check, the printed one is still in the output.
 
-Tests with turns and `strace` lines put in order by hand hold these rules. None starts a daemon, so none depends on load. Each rule the first version of the check lacked has a test that fails when that rule is taken out. These were taken out one at a time, and each turned the tests named red. The first five were tried for the commit before this one, the rest for this one:
+Tests with turns and `strace` lines put in order by hand hold these rules. None starts a daemon, so none depends on load. These rules were taken out one at a time on the old branch, and each turned the tests named red. The rules of how the order of calls was read are gone, with their tests:
 
 | Taken out | Red |
 |---|---|
@@ -101,22 +115,19 @@ Tests with turns and `strace` lines put in order by hand hold these rules. None 
 | That a sleep, or a call on a file, ends what was refused | the same, for each of the two |
 | `strace`'s own pipe | `nothing_the_daemon_prints_is_in_the_trace` |
 | The real paths of the three folders | `folders_behind_a_link_are_known_by_their_real_paths` |
-| That the config, or the look for the folder, stays over a call on no file, each alone | `a_call_on_no_file_does_not_hide_where_a_turn_begins` |
-| That a wait with a time does not leave it standing | `a_job_that_waits_or_reads_the_config_for_each_thing_is_one_turn` |
-| That the check ends with the turn it kept, with no wait for more (put back as it was) | `a_pass_over_its_bound_is_said_with_no_turn_after_it` hangs, and was stopped after 10 s |
+| That the check ends with the turn it kept, with no wait for more (put back as it was) | `a_pass_over_its_bound_is_said_with_no_turn_after_it` hung then, and now fails after 30 s |
 | That it says that turn when the daemon ends | `a_pass_over_its_bound_is_said_when_the_daemon_ends` |
-| That it says that turn at 1,000 turns | `a_pass_over_its_bound_is_said_when_the_check_gives_up` |
+| That it says that turn when it has seen too many turns | `a_pass_over_its_bound_is_said_when_the_check_gives_up` |
 | That a database is in brain's own folder, and named below it | `a_database_is_one_of_brains_own`, for each of the two |
 | Either wait set past the longest run | `no_routine_pass_comes_while_the_check_can_run` |
 | That the note's open succeeded, that the name is the whole one, and that it is in the notes | `a_saved_note_is_read_only_when_that_file_opened`, for each of the three |
 | That no more than 4 calls are taken out for a try | `a_lock_sqlite_tries_again_for_is_not_counted` |
-| That the import lock was given, not only asked for | `only_the_look_at_the_followed_memory_is_counted_as_one` |
 
 That a kept turn is printed at once has no test. It was seen in the output of the red runs.
 
 ## Why it catches a new job
 
-The bound is on the thread, not on a list of jobs. The PR run has 2,000 notes in 800 folders and 1,600 sessions in 800 projects, so a job that makes one call for each note, folder, session or project goes over.
+The bound is on the thread, not on a list of jobs. The PR run has 2,000 notes in 1,000 folders, 1,600 sessions, 1,000 projects and 1,000 memories, so a job that makes one call for each of any of these goes over.
 
 It must run while the check looks. The check sees a job that:
 
@@ -124,9 +135,9 @@ It must run while the check looks. The check sees a job that:
 - runs in every turn, after a save, or after a new session is read;
 - has an interval that a `BRAIN_TEST_` variable sets and the check sets short. Today those are the session reading, the look at the followed memory, the held room posts, the slips, the bridge of the hours and the recheck of gaps.
 
-A new job with a timer of its own whose first run comes after its interval never runs here, and the check says nothing of it. Give such a job a `BRAIN_TEST_` interval and set it in `Watched::start`.
+A new job with a timer of its own whose first run comes after its interval never runs here, and the check says nothing of it. Give such a job a `BRAIN_TEST_` interval and set it in `daemon` in `loop_work.rs`.
 
-Made up jobs were added to the daemon with the fix to try it, and each turned the check red:
+Made up jobs were added to the old branch's daemon with the fix to try it, and each turned the check red:
 
 | Job added to the loop | Calls on files | Allowed |
 |---|---|---|
@@ -140,7 +151,7 @@ Made up jobs were added to the daemon with the fix to try it, and each turned th
 | A second walk of the notes, only in a turn that has a pass | 27,454 | 20,317 |
 | One call for each of 200 memories, only in a turn that has a look | 20,388 | 20,317, in a turn with a pass and a look |
 
-One that did not: one call for each of 200 memories, only in a turn with a pass and no look. It made 9,744 calls where 9,767 are allowed, and the check stayed green.
+One that did not: one call for each of 200 memories, only in a turn with a pass and no look. It made 9,744 calls where 9,767 were allowed, and the check stayed green. The check has 1,000 memories now, more than a pass has to spare.
 
 The failure names the calls, the folder they were in and one path. On v0.14.0 it says, shortened:
 
@@ -176,13 +187,12 @@ Two more jobs on the loop do not grow but wait on the network: sending usage (`d
 - Work that is only processor time.
 - Most database work. In a turn with a pass the database calls are printed and not bound. In other turns they are counted, but a page SQLite already holds makes no call.
 - A job with a timer of its own that no `BRAIN_TEST_` variable sets, when its first run is not at the start.
-- A job that, for each thing it does, waits with a timeout, reads the config and then looks for the notes folder. That is what a turn of the loop does, so each would be taken for a turn.
 - The first 60 times in a turn that a job is refused a lock on a database and then sleeps. They are taken for SQLite's tries, up to 4 calls each.
 - The loop waiting for another thread. A job moved to a thread and joined at once would pass.
 - macOS and Windows. It runs on Linux only, so code for one of those alone is not checked.
 - Jobs it does not start: a share window, following a moved vault, the memory trim, hours, an update, sending usage, the first embed.
-- A routine pass. One that finds nothing prints nothing, so its turn would read as over the bound. The check sets both waits that bring one, `BRAIN_TEST_BACKSTOP_MS` and `BRAIN_TEST_RETRIES_EVERY_MS`, to two hours to keep it out. The longest run may take 20 minutes. It is the same code as the passes counted.
-- A job that makes fewer calls than are spare in its turn. 200 one-call memory jobs do not fit in the spare of a look (195) or of a pass and a look (129), and the check sees them there. They do fit in the 223 of a pass with no look. Quick turns taken as one have the spare of each together.
+- A routine pass. Its turn has a pass's room, and a job in it could hide there. The check sets both waits that bring one, `BRAIN_TEST_BACKSTOP_MS` and `BRAIN_TEST_RETRIES_EVERY_MS`, to two hours to keep it out. The longest run may take 20 minutes. It is the same code as the passes counted.
+- A job that makes fewer calls than are spare in its turn, in the table at the top.
 - One very big folder read by names alone, which takes few calls.
 
 It needs `strace` and a machine that allows tracing. Without `strace` it fails and says to install it.
@@ -191,7 +201,7 @@ It needs `strace` and a machine that allows tracing. Without `strace` it fails a
 
 | Run | Notes | Sessions | Projects | Biggest turn with a pass and a look, on files | Whole check |
 |---|---|---|---|---|---|
-| Every PR | 2,201 | 1,600 | 800 | 20,188 | 11 to 15 s |
+| Every PR, then | 2,201 | 1,600 | 800 | 20,188 | 11 to 15 s |
 | Ten times that | 22,001 | 16,000 | 8,000 | 198,756 | 1 min 27 s |
 | Full | 80,201 | 7,500 | 800 | 192,349 | 3 min 30 s |
 | Ten times the full run | 800,000 | 75,000 | 8,000 | about 1.9 million | about 30 min |
@@ -241,7 +251,7 @@ With the temporary folder behind a link, the commit before this one saw no turn 
 
 The commit before this one had 28 green runs with the fix built by hand, and 7 red without it.
 
-What could still turn it red with no fault: a slower computer that reaches 120 s, locks held so long that the daemon stalls, or a turn that does some small new thing more often than it has spare. The smallest spare on files is 129, in a turn with a pass and a look. On the databases it is 75 for a look and 100 for an idle turn. A hosted runner has run it once, green.
+What could still turn it red with no fault: a slower computer that reaches nextest's 120 s or takes 45 s over one turn, locks held so long that the daemon stalls, or a turn that does some small new thing more often than it has spare. The spare is in the table at the top. A hosted runner has run it once, green.
 
 ## The fix's own tests
 
