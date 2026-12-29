@@ -578,19 +578,66 @@ fn the_daemon_reads_sessions_in_batches_and_goes_on_indexing() {
     until("the new note indexed", || notes(&h) == 1, || d.stderr());
 }
 
-/// A daemon whose first session reading is held, the file it waits on, and the gate it was held
-/// at: made again, it holds the next reading too.
-fn held_reading(h: &Home, every_ms: &str) -> (Daemon, PathBuf, PathBuf) {
-    let gate = h.user.path().join("sessions-gate");
-    fs::write(&gate, "").unwrap();
-    let waiting = gate.with_extension("waiting");
-    let env = [
-        ("BRAIN_TEST_SESSIONS_EVERY_MS", every_ms),
-        ("BRAIN_TEST_SESSIONS_GATE", gate.to_str().unwrap()),
-    ];
-    let d = Daemon::start_with(h, &env);
-    until("the held reading", || waiting.exists(), || d.stderr());
-    (d, waiting, gate)
+/// What a reading says as it begins.
+const READING: &str = "looked: sessions gave way";
+
+/// A daemon whose first session reading is held at a gate, and that says each turn of its loop and
+/// each look for requests, ten a second.
+struct Held {
+    d: Daemon,
+    gate: PathBuf,
+    /// There while a reading is held.
+    waiting: PathBuf,
+}
+
+impl Held {
+    fn start(h: &Home, every_ms: &str, env: &[(&str, &str)]) -> Held {
+        let gate = h.user.path().join("sessions-gate");
+        fs::write(&gate, "").unwrap();
+        let waiting = gate.with_extension("waiting");
+        let own = [
+            ("BRAIN_TEST_SESSIONS_EVERY_MS", every_ms),
+            ("BRAIN_TEST_SESSIONS_GATE", gate.to_str().unwrap()),
+            ("BRAIN_TEST_REQUEST_EVERY_MS", "100"),
+            ("BRAIN_TEST_LOOKS", "1"),
+        ];
+        let d = Daemon::start_with(h, &[&own, env].concat());
+        let held = Held { d, gate, waiting };
+        held.wait_for_reading(1);
+        held
+    }
+
+    fn stderr(&self) -> String {
+        self.d.stderr()
+    }
+
+    fn said(&self, what: &str) -> usize {
+        self.stderr().matches(what).count()
+    }
+
+    fn let_go(&self) {
+        fs::remove_file(&self.waiting).unwrap();
+    }
+
+    /// Waits until the `n`th reading is held. Each says a line as it begins, so all that was said
+    /// before it is in too.
+    fn wait_for_reading(&self, n: usize) {
+        until(
+            &format!("reading {n} held"),
+            || self.said(READING) >= n && self.waiting.exists(),
+            || self.stderr(),
+        );
+    }
+
+    /// Lets the held reading go and holds the next one. Gives the time between the two.
+    fn next(&self) -> Duration {
+        fs::write(&self.gate, "").unwrap();
+        let n = self.said(READING) + 1;
+        let let_go = std::time::Instant::now();
+        self.let_go();
+        self.wait_for_reading(n);
+        let_go.elapsed()
+    }
 }
 
 /// The processor time `d` has used.
@@ -611,46 +658,59 @@ fn cpu_time(d: &Daemon) -> Duration {
 fn a_new_note_is_found_while_a_session_reading_is_held() {
     let h = ready();
     session(&h, "-work-kiln", "s1", &glaze("s1", "celadon"));
-    let (d, waiting, _) = held_reading(&h, "100");
+    let held = Held::start(&h, "100", &[]);
     fs::write(h.vault.path().join("kiln.md"), "the kiln log\n").unwrap();
-    until("the new note indexed", || notes(&h) == 1, || d.stderr());
-    assert!(waiting.exists(), "{}", d.stderr());
-    fs::remove_file(&waiting).unwrap();
+    until("the new note indexed", || notes(&h) == 1, || held.stderr());
+    assert!(held.waiting.exists(), "{}", held.stderr());
+    held.let_go();
     until(
         "the held session read",
         || exchanges(&h) == 1,
-        || d.stderr(),
+        || held.stderr(),
     );
     session(&h, "-work-kiln", "s2", &glaze("s2", "tenmoku"));
-    until("the next reading", || exchanges(&h) == 2, || d.stderr());
+    until("the next reading", || exchanges(&h) == 2, || held.stderr());
 }
 
 #[test]
 fn one_session_reading_runs_at_a_time_and_the_next_waits_from_its_end() {
     let h = ready();
     session(&h, "-work-kiln", "s1", &glaze("s1", "celadon"));
-    let (d, waiting, gate) = held_reading(&h, "3000");
-    d.wait_for_passes(1);
+    let held = Held::start(&h, "3000", &[]);
+    held.d.wait_for_passes(1);
     #[cfg(target_os = "macos")]
-    let before = cpu_time(&d);
-    // The held reading outlasts the whole wait between two.
-    std::thread::sleep(Duration::from_secs(3));
+    let before = cpu_time(&held.d);
+    // The held reading outlasts the whole wait between two: looks come no sooner than 100 ms apart.
+    let (looks, turns) = ("looked: poll", "looked: turn");
+    let from = (held.said(looks), held.said(turns));
+    until(
+        "three seconds of looks",
+        || held.said(looks) > from.0 + 31,
+        || held.stderr(),
+    );
     // Waiting for it spins no loop.
+    let stderr = held.stderr();
+    let since = |what: &str, from: usize| stderr.matches(what).count() - from;
+    let (looked, turned) = (since(looks, from.0), since(turns, from.1));
+    assert!(
+        turned <= 2 * looked + 20,
+        "{turned} turns, {looked} looks\n{stderr}"
+    );
     #[cfg(target_os = "macos")]
     {
-        let spent = cpu_time(&d) - before;
-        assert!(spent < Duration::from_secs(1), "{spent:?}\n{}", d.stderr());
+        let spent = cpu_time(&held.d) - before;
+        assert!(spent < Duration::from_secs(1), "{spent:?}\n{stderr}");
     }
     // No second reading began beside it.
-    assert_eq!(exchanges(&h), 0, "{}", d.stderr());
-    fs::write(&gate, "").unwrap();
-    let let_go = std::time::Instant::now();
-    fs::remove_file(&waiting).unwrap();
-    until("the next reading", || waiting.exists(), || d.stderr());
-    let apart = let_go.elapsed();
-    assert!(apart >= Duration::from_secs(3), "{apart:?}\n{}", d.stderr());
+    assert_eq!(exchanges(&h), 0, "{}", held.stderr());
+    let apart = held.next();
+    assert!(
+        apart >= Duration::from_secs(3),
+        "{apart:?}\n{}",
+        held.stderr()
+    );
     // The one before read its session: one that failed has not ended well.
-    assert_eq!(exchanges(&h), 1, "{}", d.stderr());
+    assert_eq!(exchanges(&h), 1, "{}", held.stderr());
 }
 
 /// What `serve` began it waits for before it starts over or restarts on a new version, or a
@@ -658,27 +718,39 @@ fn one_session_reading_runs_at_a_time_and_the_next_waits_from_its_end() {
 #[test]
 fn a_daemon_starting_over_waits_for_its_session_reading() {
     let h = ready();
-    let (d, waiting, _) = held_reading(&h, "100");
+    session(&h, "-work-kiln", "s1", &glaze("s1", "celadon"));
+    let held = Held::start(&h, "100", &[]);
     let next = tempfile::tempdir().unwrap();
     h.init_at(next.path());
     fs::write(next.path().join("kiln.md"), "the kiln log\n").unwrap();
+    let after = || {
+        let said = held.stderr();
+        let over = said.split_once("starting over");
+        over.map(|(_, after)| after.to_string()).unwrap_or_default()
+    };
+    // It waits, or it is at work on the new vault already.
+    let turn = "looked: turn";
     until(
-        "the change seen",
-        || d.stderr().contains("starting over"),
-        || d.stderr(),
+        "the daemon at a stand, or going on",
+        || after().contains("looked: waiting for the sessions") || after().contains(turn),
+        || held.stderr(),
     );
-    std::thread::sleep(Duration::from_secs(3));
-    let passes = d.passes();
-    fs::write(next.path().join("glaze.md"), "the glaze log\n").unwrap();
-    std::thread::sleep(Duration::from_secs(3));
-    assert_eq!(d.passes(), passes, "{}", d.stderr());
-    fs::remove_file(&waiting).unwrap();
+    assert!(!after().contains(turn), "{}", held.stderr());
+    held.let_go();
     // Not `notes`: the status of an index still being rebuilt is no JSON.
     let indexed = || {
         let out = h.brain().args(["status", "--json"]).output().unwrap();
-        serde_json::from_slice::<serde_json::Value>(&out.stdout).is_ok_and(|s| s["notes"] == 2)
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).is_ok_and(|s| s["notes"] == 1)
     };
-    until("the new vault indexed", indexed, || d.stderr());
+    until(
+        "the new vault indexed",
+        || after().contains(turn) && indexed(),
+        || held.stderr(),
+    );
+    // The reading had ended before the first turn over the new vault.
+    let after = after();
+    let read = after.find("sessions: read 1 session file");
+    assert!(read.is_some() && read < after.find(turn), "{after}");
 }
 
 #[test]
@@ -687,21 +759,46 @@ fn a_session_reading_that_stops_part_way_is_tried_again_later() {
     session(&h, "-work-kiln", "s1", &glaze("s1", "celadon"));
     let broken = h.user.path().join("sessions-broken");
     fs::write(&broken, "").unwrap();
-    let env = [
-        ("BRAIN_TEST_SESSIONS_EVERY_MS", "5000"),
-        ("BRAIN_TEST_SESSIONS_PANIC", broken.to_str().unwrap()),
-    ];
-    let d = Daemon::start_with(&h, &env);
-    let stopped = || {
-        d.stderr()
-            .matches("a session reading a test stops part-way")
-            .count()
-    };
-    until("the reading that stops", || stopped() > 0, || d.stderr());
-    std::thread::sleep(Duration::from_secs(2));
-    assert_eq!(stopped(), 1, "{}", d.stderr());
+    let env = [("BRAIN_TEST_SESSIONS_PANIC", broken.to_str().unwrap())];
+    let held = Held::start(&h, "3000", &env);
+    // Counted from before it stops, so a slow computer only makes it longer.
+    let apart = held.next();
+    let stopped = held.said("a session reading a test stops part-way");
+    assert_eq!(stopped, 1, "{}", held.stderr());
+    assert!(
+        apart >= Duration::from_secs(3),
+        "{apart:?}\n{}",
+        held.stderr()
+    );
     fs::remove_file(&broken).unwrap();
-    until("the next reading", || exchanges(&h) == 1, || d.stderr());
+    held.let_go();
+    until("the next reading", || exchanges(&h) == 1, || held.stderr());
+}
+
+#[test]
+fn a_session_reading_that_stops_part_way_is_said_and_forgets_nothing_said() {
+    let h = ready();
+    put(
+        &antigravity_home(&h).join("conversation_summaries.db"),
+        "not a database, though it is named as one and long enough to be opened",
+    );
+    conversation(&h, "a1", &filled(ANTIGRAVITY, "a1", "/work/kiln"));
+    let broken = h.user.path().join("sessions-broken");
+    let env = [("BRAIN_TEST_SESSIONS_PANIC", broken.to_str().unwrap())];
+    let held = Held::start(&h, "100", &env);
+    let failure = "sessions: could not read";
+    held.next();
+    assert_eq!(held.said(failure), 1, "{}", held.stderr());
+    fs::write(&broken, "").unwrap();
+    held.next();
+    held.next();
+    let stopped = held.said("a session reading a test stops part-way");
+    assert_eq!(stopped, 2, "{}", held.stderr());
+    fs::remove_file(&broken).unwrap();
+    held.next();
+    assert_eq!(held.said(failure), 1, "{}", held.stderr());
+    let line = "sessions: the reading stopped part-way\n";
+    assert_eq!(held.said(line), 1, "{}", held.stderr());
 }
 
 /// `count` sessions over folders of long names, read into the store.

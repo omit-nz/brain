@@ -169,13 +169,15 @@ pub fn private_umask() {
 
 /// Puts the calling thread behind the work a person waits on. Utility, not background: a
 /// background thread on a busy Mac barely runs, and one holding a database's write lock would
-/// hold up that work instead. Elsewhere this does nothing.
-pub fn give_way() {
+/// hold up that work instead. Says whether the system took it: elsewhere this does nothing.
+pub fn give_way() -> bool {
     // SAFETY: changes only the calling thread's priority and takes no pointer.
     #[cfg(target_os = "macos")]
-    unsafe {
-        libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0);
-    }
+    return unsafe {
+        libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0) == 0
+    };
+    #[cfg(not(target_os = "macos"))]
+    false
 }
 
 #[cfg(all(test, target_os = "macos"))]

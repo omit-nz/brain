@@ -404,6 +404,20 @@ fn recheck_runs_at_most_hourly() {
     assert_eq!(rechecks, 1, "{}", d.stderr());
 }
 
+/// Each thread that gives way says so, and whether the system lowered it, which only macOS does.
+#[test]
+fn the_reading_of_sessions_and_the_recheck_give_way() {
+    let h = Home::new();
+    h.init();
+    h.put("a.md", &note_with_id(1, "a note about pelicans"));
+    let d = Daemon::start_with(&h, &[("BRAIN_TEST_LOOKS", "1")]);
+    let lowered = cfg!(target_os = "macos");
+    for job in ["sessions", "recheck"] {
+        let line = format!("looked: {job} gave way: {lowered}\n");
+        until(&line, || d.stderr().contains(&line), || d.stderr());
+    }
+}
+
 #[test]
 fn the_daemon_catches_up_after_a_burst_an_atomic_save_and_a_folder_rename() {
     let h = Home::new();
