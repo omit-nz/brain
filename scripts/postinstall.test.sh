@@ -170,7 +170,22 @@ install_bundle "$current/Brain.app"
 run
 check "a bundle: its brain takes over" "$(cat "$home/ran" 2>/dev/null)" 'bundle take-over'
 check "a bundle: the link names its brain" "$(readlink "$home/.local/bin/brain")" "$current/Brain.app/Contents/MacOS/brain"
+check "a bundle: says nothing" "$(cat "$home/out" "$home/err")" ''
 rm -rf "$home"
+
+for broken in missing not-executable; do
+  home=$(mktemp -d)
+  current="$home/Library/Application Support/nz.omit.brain/bin/brain-current"
+  install_bundle "$current/Brain.app"
+  case $broken in
+    missing) rm "$current/Brain.app/Contents/MacOS/brain" ;;
+    not-executable) chmod -x "$current/Brain.app/Contents/MacOS/brain" ;;
+  esac
+  run
+  check "a bundle's brain $broken: exits 0" "$code" 0
+  check "a bundle's brain $broken: said" "$(grep -c "brain.pkg: $current/Brain.app holds no brain that can run" "$home/err" || true)" 1
+  rm -rf "$home"
+done
 
 home=$(mktemp -d)
 current="$home/Library/Application Support/nz.omit.brain/bin/brain-current"

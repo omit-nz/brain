@@ -14,6 +14,8 @@ current="$HOME/Library/Application Support/nz.omit.brain/bin/brain-current"
 brain="$current/brain"
 if [ -d "$current/Brain.app" ] && [ ! -L "$current/Brain.app" ]; then
   brain="$current/Brain.app/Contents/MacOS/brain"
+  [ -x "$brain" ] ||
+    printf 'brain.pkg: %s holds no brain that can run; download brain.pkg again and reinstall.\n' "$current/Brain.app" >&2
 fi
 mkdir -p "$HOME/.local/bin"
 ln -sfn "$brain" "$HOME/.local/bin/brain"
