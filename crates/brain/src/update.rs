@@ -63,21 +63,23 @@ pub fn install_dir(bin: &Path) -> PathBuf {
     bin.join("brain-current")
 }
 
-/// The install's app bundle, when it holds one. A `Brain.app` that is a link is not the release's
-/// bundle (a swap replaces the folder whole, never a link in it).
-pub fn app(bin: &Path) -> Option<PathBuf> {
-    let app = install_dir(bin).join(BUNDLE);
-    std::fs::symlink_metadata(&app)
-        .is_ok_and(|m| m.is_dir())
-        .then_some(app)
-}
-
 /// The installed brain: the app bundle's binary when the install holds one, else the one at its
 /// root. Every path brain writes or runs for itself comes from here.
 pub fn program(bin: &Path) -> PathBuf {
-    app(bin)
-        .map_or_else(|| install_dir(bin), |app| app.join("Contents/MacOS"))
-        .join(exe_name())
+    installed_binary(bin, exe_name())
+}
+
+/// A binary of the install, inside its app bundle when it holds one. A `Brain.app` that is a link
+/// is not the release's bundle (a swap replaces the folder whole, never a link in it), so it is
+/// refused and the binary is looked for at the root.
+fn installed_binary(bin: &Path, name: String) -> PathBuf {
+    let install = install_dir(bin);
+    let bundle = install.join(BUNDLE);
+    if std::fs::symlink_metadata(&bundle).is_ok_and(|m| m.is_dir()) {
+        bundle.join("Contents/MacOS").join(name)
+    } else {
+        install.join(name)
+    }
 }
 
 /// Whether this process runs the brain inside `install`. Both paths are canonicalized, so a link

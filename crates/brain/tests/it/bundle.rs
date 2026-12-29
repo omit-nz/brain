@@ -36,25 +36,30 @@ fn program_is_the_root_binary_without_one() {
     );
 }
 
-/// What is broken is the app, so `update` names it, not the install folder around it.
+/// The brain that is missing is what is wrong, so `update` names it, not a folder around it.
 #[test]
-fn update_names_the_bundle_that_holds_no_brain() {
-    let user = tempfile::tempdir().unwrap();
-    let bin = user.path().join("brain-home").join("data").join("bin");
-    install(&bin, true);
-    let app = update::install_dir(&bin).join("Brain.app");
-    let out = crate::confined(&crate::built(), user.path())
-        // A build with no release key asks GitHub nothing.
-        .env("BRAIN_TEST_RELEASE_KEY", "0".repeat(64))
-        .arg("update")
-        .output()
-        .unwrap();
-    assert_eq!(out.status.code(), Some(1));
-    let said = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        said.contains(&format!("{} holds no brain", app.display())),
-        "{said}"
-    );
+fn update_names_the_brain_that_is_missing() {
+    for bundled in [false, true] {
+        let user = tempfile::tempdir().unwrap();
+        let bin = user.path().join("brain-home").join("data").join("bin");
+        install(&bin, bundled);
+        let current = update::install_dir(&bin);
+        let folder = if bundled {
+            current.join("Brain.app").join("Contents/MacOS")
+        } else {
+            current
+        };
+        let missing = folder.join(update::exe_name());
+        let out = crate::confined(&crate::built(), user.path())
+            // A build with no release key asks GitHub nothing.
+            .env("BRAIN_TEST_RELEASE_KEY", "0".repeat(64))
+            .arg("update")
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(said.contains(&missing.display().to_string()), "{said}");
+    }
 }
 
 /// A program refuses a `Brain.app` that is a link, so a planted link cannot point brain's own
