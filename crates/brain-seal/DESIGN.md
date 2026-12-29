@@ -396,6 +396,8 @@ Who may write:
 - `wrap key`: a key can be wrapped to every computer and kit listed, here and in a folder: its
   ML-KEM half reads as a key and its X25519 half is not of small order. Else brain could make no
   `NewEpoch` while it is listed.
+- `name`: no two people who have a computer have one name, whatever the capitals. A person with
+  none left keeps no name from another.
 - `full`, `unknown computer`, `unknown person`, `last owner`: 200 computers at most, and 8 more that
   only a change the recovery kit writes itself adds, not one it approves, since it lets an owner
   back in and can remove no one; a removal or a role names one the team has; and the last owner is
@@ -522,6 +524,33 @@ receipt.signature = 017e4ac4bdffb792ddcc1748c428e0843cacd5cb202816f7accb6073bc18
 receipt.signed.length = 0d73
 receipt.signed.start = 515151515151515151515151515151513333333333333333333333333333333300000000000000090100000000000003e8000000030000000200000001000000
 receipt.signed.sha256 = 117ea9106ed204326554c47a6951d8780c0e6897d5add655c2ed9a0bb45919a4
+```
+
+## The recovery kit
+
+```text
+kit body = version (1 byte, value 1) | seed (32) | organisation (16) | genesis hash (32)
+           | relay address (string) | ticket (string)
+kit bytes = kit body | first 4 bytes of SHA-256(framed("brain kit v1", kit body))
+```
+
+`string` is a u32 length and UTF-8 bytes, and `framed(domain, body)` is one byte of the domain's
+length, the domain and the body.
+
+The text is the kit in base32 (RFC 4648, upper case, no padding) in groups of four with dashes
+between, the last group possibly shorter. Reading it removes whitespace and dashes, reads lower case
+as upper case and 0, 1 and 8 as O, I and B, since none of the three is in the alphabet, and refuses
+any other character, nonzero trailing bits, another version, a check that does not hold, an empty
+relay address and any byte left over. L is in the alphabet, so it is never read as I. A dash is
+U+002D, U+2010 to U+2015 or U+2212, since an editor rewrites one as another. The check finds a typing
+mistake; it is no defence against a kit someone else made.
+
+The vector is built by `vector-tools/gen_kit_vector.py`. The kit's seed is `device_seed`, its
+organisation `22`, its genesis hash `61`, its relay `https://relay.example` and its ticket
+`dGlja2V0.c2lnbmF0dXJl`. The text is written as the hex of its ASCII spelling.
+
+```text
+kit = 414541512d454159452d415544412d4f43414a2d424946512d5944494f2d423449422d434551542d43514b522d4d4659592d44454e422d574841352d445950532d414952432d454952432d454952432d454952432d454952432d454952432d454954422d4d4651572d43594c422d4d4651572d43594c422d4d4651572d43594c422d4d4651572d43594c422d4d4651572d43594c422d4d4651572d43594c422d4d4541412d414141562d4e4232482d493444542d484958532d363454462d4e5251582d534c54462d504251572d3234444d2d4d5541412d414141562d4d5244572d593254422d474a4c442d414c54442d474a57472d3459544e2d495959472d4957434b2d4e5245492d3344595a
 ```
 
 ## Joining

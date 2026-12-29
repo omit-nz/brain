@@ -1102,3 +1102,34 @@ fn a_recovery_key_dropped_after_a_removal_reads_nothing() {
     assert_eq!(all.folder.commit(1, Vec::new(), without), 200);
     assert_eq!(reads(&all.folder, 3), Err(403));
 }
+
+/// A list past its most leaves out who was removed longest ago.
+#[test]
+fn a_removed_key_a_list_leaves_out_stays_shut_out() {
+    let all = Team::new();
+    all.remove();
+    all.deliver();
+    all.team_write(2, &[]);
+    all.deliver();
+    let seen = reads(&all.team, 2);
+    assert_eq!(writes(&all.team, 2), 403);
+    assert_eq!(writes(&all.folder, 2), 403);
+    assert_eq!(
+        seen,
+        Ok(2),
+        "it still reads up to its removal, and so learns of it"
+    );
+
+    let folder = Team::new().folder;
+    let with = |version, others: &[Listed]| {
+        let keys = [&[listed(1, Right::Admin)], others].concat();
+        assert_eq!(
+            folder.commit(1, Vec::new(), Some(write(version, 1, &keys))),
+            200
+        );
+    };
+    with(1, &[listed(2, folder.removed(1))]);
+    with(2, &[]);
+    assert_eq!(writes(&folder, 2), 403);
+    assert_eq!(reads(&folder, 2), Err(403));
+}
