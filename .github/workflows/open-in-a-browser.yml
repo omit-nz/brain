@@ -1,0 +1,707 @@
+name: open-in-a-browser
+
+# `brain open` with the real browser and the real launchctl, on machines that are thrown away after.
+# On a branch that is never merged. It runs on a push to the one branch below and on nothing else.
+on:
+  push:
+    branches: [check/open-in-a-browser-run]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: open-in-a-browser
+  cancel-in-progress: false
+
+jobs:
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 45
+    defaults: &defaults
+      run:
+        shell: bash
+    env: &env
+      LL_MODEL_CACHE_DIR: ${{ github.workspace }}/.model-cache
+      LL_MODELS_DIR: ${{ github.workspace }}/.model-cache/models
+    steps:
+      # These steps are ci.yml's, in its order. The model cache is read and never saved, and there is no
+      # compile cache: main's holds a debug build.
+      - &checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - &toolchain
+        name: Toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - &cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: .model-cache
+          key: ll-core-models-0.2.3-bge-small-${{ hashFiles('scripts/fetch-models.sh', 'crates/brain-index/build.rs') }}
+          restore-keys: ll-core-models-0.2.3-bge-small
+      - &models
+        name: Models
+        run: scripts/fetch-models.sh "$LL_MODELS_DIR"
+      # A release build reads no stand in: `debug::var` gives none.
+      - &build
+        name: Release build
+        run: cargo build --release --locked -p brain
+
+      # ci.yml's step, with the release build and the runtime a release archive carries.
+      - name: Build, check and install brain.pkg
+        id: installed
+        run: |
+          set -euo pipefail
+          release="$RUNNER_TEMP/brain-0.0.1"
+          mkdir -p "$release/lib"
+          cp target/release/brain "$release/"
+          scripts/fetch-ort.sh aarch64-apple-darwin "$release/lib"
+          scripts/build-pkg.sh "$release" 0.0.1 "$RUNNER_TEMP/brain.pkg"
+          pkgutil --expand "$RUNNER_TEMP/brain.pkg" "$RUNNER_TEMP/expanded"
+          if lsbom "$RUNNER_TEMP/expanded/brain-component.pkg/Bom" | grep -q '/\._'; then
+            echo "the payload carries ._ files" >&2
+            exit 1
+          fi
+          installer -pkg "$RUNNER_TEMP/brain.pkg" -target CurrentUserHomeDirectory
+          grep -q 'added by brain.pkg' "$HOME/.zprofile"
+          "$HOME/.local/bin/brain" --version
+          test "$("$HOME/.local/bin/brain" install-dir)" = "$HOME/Library/Application Support/nz.omit.brain/bin/brain-current"
+
+      # main says it is 0.9.0, older than the newest release, so the installed daemon would put that
+      # release in its own place at its first look and this build would be gone. Its look fails instead.
+      - name: No update during the check
+        id: ready
+        run: |
+          set -euo pipefail
+          printf '127.0.0.1 api.github.com\n::1 api.github.com\n' | sudo tee -a /etc/hosts >/dev/null
+          sudo dscacheutil -flushcache
+          sudo killall -HUP mDNSResponder || true
+          for _ in $(seq 30); do
+            curl -s --max-time 5 -o /dev/null https://api.github.com/ || exit 0
+            sleep 1
+          done
+          echo "api.github.com still answers" >&2
+          exit 1
+
+      - &helper
+        name: The check's helper
+        id: helper
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/evidence"
+          cat >"$RUNNER_TEMP/check.py" <<'PY'
+          """One step of the check: check.py <step> [<name of its files>]. Every wait is for a thing, with a limit."""
+          import ctypes
+          import hashlib
+          import json
+          import os
+          import re
+          import signal
+          import subprocess
+          import sys
+          import time
+          from pathlib import Path
+
+          MAC = sys.platform == "darwin"
+          TEMP = Path(os.environ["RUNNER_TEMP"])
+          EVIDENCE = TEMP / "evidence"
+          STATE = TEMP / "check-state.json"
+          BRAIN = os.environ.get("CHECK_BRAIN") or str(Path.home() / ".local/bin/brain")
+          NOTES = Path.home() / "made-up-notes"
+          LABEL = "nz.omit.brain"
+          OPENED = "page is open in your browser."
+          problems: list[str] = []
+          # A window's title may hold what the runner's own encoding has not.
+          sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+
+
+          def say(line):
+              print(redacted(str(line)), flush=True)
+
+
+          def wrong(line):
+              problems.append(line)
+              say(f"WRONG: {line}")
+
+
+          def redacted(text):
+              # A code, a session's token and its proof are each 64 hex digits.
+              return re.sub(r"[0-9a-fA-F]{40,}", "<code taken out>", text)
+
+
+          def keep(name, text):
+              (EVIDENCE / name).write_text(redacted(text), encoding="utf-8", errors="replace")
+
+
+          def run(*args, limit=60):
+              """What a program says and its exit code; None for one that did not end or start."""
+              try:
+                  out = subprocess.run(
+                      args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=limit
+                  )
+              except (subprocess.TimeoutExpired, OSError) as e:
+                  return None, f"{args[0]}: {e}"
+              return out.returncode, out.stdout.decode("utf-8", "replace")
+
+
+          def until(limit, look):
+              """The first thing `look` gives, asked again until `limit` seconds have passed."""
+              end = time.monotonic() + limit
+              while True:
+                  last = time.monotonic() >= end
+                  got = look()
+                  if got or last:
+                      return got
+                  time.sleep(0.2)
+
+
+          def powershell(command, limit=60):
+              return run("powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", command, limit=limit)
+
+
+          def processes():
+              """Every process, as (id, program, command line)."""
+              if MAC:
+                  found = []
+                  for line in run("ps", "-axww", "-o", "pid=,command=")[1].splitlines():
+                      pid, _, command = line.strip().partition(" ")
+                      if pid.isdigit():
+                          found.append((int(pid), command, command))
+                  return found
+              said = powershell(
+                  "[Console]::OutputEncoding = [Text.Encoding]::UTF8; "
+                  "ConvertTo-Json -Compress @(Get-CimInstance Win32_Process | Select-Object ProcessId, ExecutablePath, CommandLine)"
+              )[1]
+              return [
+                  (p["ProcessId"], p["ExecutablePath"] or "", p["CommandLine"] or "")
+                  for p in json.loads(said[said.index("[") :])
+              ]
+
+
+          def daemons():
+              if MAC:
+                  return [pid for pid, _, line in processes() if line.endswith("/brain daemon")]
+              return [
+                  pid
+                  for pid, program, line in processes()
+                  if program.lower().endswith("\\brain.exe") and line.split()[-1:] == ["daemon"]
+              ]
+
+
+          def agent():
+              """What the real launchctl says of brain's agent, or None when it has none."""
+              code, said = run("/bin/launchctl", "print", f"gui/{os.getuid()}/{LABEL}")
+              return said if code == 0 else None
+
+
+          def windows():
+              """Every window on the screen with its owner and title: (process id, owner, title, handle)."""
+              if MAC:
+                  ask = (
+                      "ObjC.import('Cocoa'); ObjC.import('CoreGraphics');"
+                      "var all = ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(1, 0)));"
+                      "JSON.stringify(all.filter(w => w.kCGWindowLayer === 0).map(w =>"
+                      " [w.kCGWindowOwnerPID, w.kCGWindowOwnerName || '', w.kCGWindowName || '', 0]))"
+                  )
+                  code, said = run("/usr/bin/osascript", "-l", "JavaScript", "-e", ask)
+                  if code != 0:
+                      say(f"the windows could not be read: {said}")
+                      return []
+                  return [tuple(w) for w in json.loads(said.strip().splitlines()[-1])]
+              from ctypes import wintypes
+
+              user = ctypes.WinDLL("user32")
+              kind = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+              user.EnumWindows.argtypes = [kind, wintypes.LPARAM]
+              user.IsWindowVisible.argtypes = [wintypes.HWND]
+              user.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+              user.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+              found = []
+
+              def each(handle, _):
+                  if user.IsWindowVisible(handle):
+                      title = ctypes.create_unicode_buffer(512)
+                      user.GetWindowTextW(handle, title, 512)
+                      pid = wintypes.DWORD()
+                      user.GetWindowThreadProcessId(handle, ctypes.byref(pid))
+                      if title.value:
+                          found.append((pid.value, title.value, handle))
+                  return True
+
+              user.EnumWindows(kind(each), 0)
+              owners = {pid: program for pid, program, _ in processes()} if found else {}
+              return [(pid, owners.get(pid, ""), title, handle) for pid, title, handle in found]
+
+
+          def brains_page():
+              """The browser's window whose title is the page's own, `brain`, which the launch file has not."""
+              ours = ("brain", "terminal", "iterm2", "brain.exe", "powershell.exe", "pwsh.exe", "cmd.exe")
+              ours += ("conhost.exe", "windowsterminal.exe", "openconsole.exe", "python.exe", "python3.exe")
+              for window in windows():
+                  owner = re.split(r"[\\/]", window[1])[-1].lower()
+                  if re.match(r"brain(\W|$)", window[2]) and owner not in ours:
+                      return window
+              return None
+
+
+          def picture(name):
+              """The whole screen, as it is."""
+              file = EVIDENCE / f"{name}.png"
+              if MAC:
+                  code, said = run("/usr/sbin/screencapture", "-x", str(file))
+              else:
+                  code, said = powershell(
+                      "$ErrorActionPreference = 'Stop'; Add-Type -AssemblyName System.Windows.Forms, System.Drawing; "
+                      "$s = [Windows.Forms.SystemInformation]::VirtualScreen; "
+                      "$b = New-Object Drawing.Bitmap $s.Width, $s.Height; "
+                      "$g = [Drawing.Graphics]::FromImage($b); "
+                      "$g.CopyFromScreen($s.Left, $s.Top, 0, 0, $b.Size); "
+                      f"$b.Save('{file}', [Drawing.Imaging.ImageFormat]::Png)"
+                  )
+              size = file.stat().st_size if file.exists() else 0
+              # One colour over a whole screen is a few thousand bytes.
+              if code != 0 or size < 20_000:
+                  wrong(f"no picture of the screen ({size} bytes): {said.strip()}")
+              else:
+                  say(f"picture: {file.name}, {size} bytes")
+
+
+          def browser():
+              """The program the system names for http, asked as brain asks (crates/brain-platform/src/browser.rs)."""
+              if MAC:
+                  ask = (
+                      "ObjC.import('AppKit'); var app = $.NSWorkspace.sharedWorkspace.URLForApplicationToOpenURL("
+                      "$.NSURL.URLWithString('http://127.0.0.1/')); app.isNil() ? '' : app.path.js"
+                  )
+                  app = run("/usr/bin/osascript", "-l", "JavaScript", "-e", ask)[1].strip()
+                  version = run("/usr/bin/defaults", "read", f"{app}/Contents/Info", "CFBundleShortVersionString")[1]
+                  return f"{app} {version.strip()}"
+              program = ctypes.create_unicode_buffer(1024)
+              size = ctypes.c_uint32(1024)
+              status = ctypes.WinDLL("shlwapi").AssocQueryStringW(0x1020, 2, "http", None, program, ctypes.byref(size))
+              version = powershell(f"(Get-Item -LiteralPath '{program.value}').VersionInfo.ProductVersion")[1]
+              choice = powershell(
+                  "(Get-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\http\\UserChoice').ProgId"
+              )[1]
+              return f"{program.value} {version.strip()} (status {status & 0xFFFFFFFF:#x}, chosen: {choice.strip()[:80]})"
+
+
+          def data():
+              # The install is bin/brain-current in the data folder.
+              return Path(run(BRAIN, "install-dir")[1].strip()).parents[1]
+
+
+          def daemon_log():
+              return Path.home() / "Library/Logs/brain/daemon.log" if MAC else TEMP / "daemon.log"
+
+
+          def log_text():
+              try:
+                  return daemon_log().read_text(encoding="utf-8", errors="replace")
+              except OSError:
+                  return ""
+
+
+          def terminal(name, *args, limit=100):
+              """brain at a terminal of its own, since only there it says whether the page loaded. Gives its exit code
+              (None if it had to be ended), what it said, how long it took, and how long each launch file was there."""
+              folder = data() / "web"
+              seen = {}
+
+              def look():
+                  now = time.monotonic()
+                  try:
+                      there = {f for f in os.listdir(folder) if f.startswith("open-") and f.endswith(".html")}
+                  except OSError:
+                      there = set()
+                  for f in there:
+                      seen.setdefault(f, [now, None])[1] = None
+                  for f, times in seen.items():
+                      if f not in there and times[1] is None:
+                          times[1] = now
+
+              look()
+              before = set(seen)
+              began = time.monotonic()
+              said = b""
+              if MAC:
+                  import pty
+                  import select
+
+                  master, slave = pty.openpty()
+                  child = subprocess.Popen([BRAIN, *args], stdin=slave, stdout=slave, stderr=slave, start_new_session=True)
+                  os.close(slave)
+                  ended = False
+                  while time.monotonic() - began < limit:
+                      look()
+                      if select.select([master], [], [], 0.05)[0]:
+                          try:
+                              part = os.read(master, 65536)
+                          except OSError:
+                              part = b""
+                          said += part
+                          ended = not part
+                      if ended or child.poll() is not None and not select.select([master], [], [], 0)[0]:
+                          break
+                  try:
+                      code = child.wait(timeout=5)
+                  except subprocess.TimeoutExpired:
+                      code = None
+                  text = said.decode("utf-8", "replace").replace("\r\n", "\n")
+              else:
+                  # A console window of its own: brain gets the console, not a pipe, and the window's text is read
+                  # from the console once brain has ended.
+                  script, out = TEMP / "window.ps1", TEMP / "window.json"
+                  out.unlink(missing_ok=True)
+                  words = " ".join(f"'{a}'" for a in args)
+                  script.write_text(
+                      "$raw = $Host.UI.RawUI\n"
+                      "try { $raw.BufferSize = New-Object Management.Automation.Host.Size 200, 300 } catch { }\n"
+                      f"& '{BRAIN}' {words}\n"
+                      "$code = $LASTEXITCODE\n"
+                      "$area = New-Object Management.Automation.Host.Rectangle 0, 0, ($raw.BufferSize.Width - 1), $raw.CursorPosition.Y\n"
+                      "$cells = $raw.GetBufferContents($area)\n"
+                      "$text = for ($y = 0; $y -lt $cells.GetLength(0); $y++) {\n"
+                      "  -join $(for ($x = 0; $x -lt $cells.GetLength(1); $x++) { $cells[$y, $x].Character })\n"
+                      "}\n"
+                      "$json = @{ code = $code; text = ($text | ForEach-Object { $_.TrimEnd() }) -join \"`n\" } | ConvertTo-Json\n"
+                      f"[IO.File]::WriteAllText('{out}.part', $json)\n"
+                      f"Move-Item '{out}.part' '{out}'\n",
+                      encoding="utf-8-sig",
+                  )
+                  child = subprocess.Popen(
+                      ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)],
+                      creationflags=subprocess.CREATE_NEW_CONSOLE,
+                  )
+                  while time.monotonic() - began < limit and child.poll() is None:
+                      look()
+                      time.sleep(0.05)
+                  got = json.loads(out.read_text(encoding="utf-8")) if out.exists() else {}
+                  code = got.get("code")
+                  text = got.get("text") or f"(its window gave no text; the window's shell ended with {child.poll()})"
+              took = time.monotonic() - began
+              look()
+              stayed = [end - start if end else None for f, (start, end) in seen.items() if f not in before]
+              keep(f"{name}-brain-{args[0]}.txt", text)
+              say(f"$ brain {' '.join(args)}  (exit code {code}, {took:.1f} s)")
+              say(text.rstrip())
+              return code, text, took, stayed, child
+
+
+          def end_child(child):
+              if child.poll() is None:
+                  child.kill()
+
+
+          def one_daemon(before=None):
+              """That one daemon runs, the one that ran before if one did, and that launchd says it is its own."""
+              now = daemons()
+              say(f"daemons: {now}, before: {before}")
+              if len(now) != 1:
+                  wrong(f"{len(now)} daemons run, not one")
+              if before is not None and now != before:
+                  wrong(f"the daemon is not the one that ran before: {before}, then {now}")
+              if MAC:
+                  said = agent() or ""
+                  pid = re.search(r"^\s*pid = (\d+)", said, re.M)
+                  if not re.search(r"^\s*state = running", said, re.M) or not pid or [int(pid[1])] != now:
+                      wrong(f"launchd does not say that its agent is the one daemon: {pid and pid[1]}, {now}")
+                  else:
+                      say(f"launchctl print gui/{os.getuid()}/{LABEL}: running, pid {pid[1]}")
+
+
+          def opens(name, before=None):
+              """`brain open` at a terminal, with what shows that a browser loaded the page, and the picture."""
+              code, text, took, stayed, child = terminal(name, "open")
+              # The daemon says a code is spent only once /session has taken it, which the page's own script asks for:
+              # neither the launch file nor `brain open` does. brain prints this line on that answer alone.
+              spent = OPENED in " ".join(text.split())
+              if code != 0 or not spent:
+                  wrong(f"brain open ended with {code} and did not say that the page had taken its code")
+              # And apart from what brain says: the launch file goes when its code is taken, or after a minute.
+              if len(stayed) == 1 and stayed[0] is not None and stayed[0] < 50:
+                  say(f"the launch file was there for {stayed[0]:.1f} s, so its code was taken and did not run out")
+              else:
+                  wrong(f"the launch file did not go as one whose code was taken: {stayed}")
+              page = until(20, brains_page)
+              listed = windows()
+              keep(f"{name}-windows.txt", "\n".join(f"{pid}\t{owner}\t{title}" for pid, owner, title, _ in listed))
+              if page:
+                  say(f"the page's title is in a window of {page[1]} (process {page[0]}): {page[2]!r}")
+              elif MAC and listed and not any(title for _, _, title, _ in listed):
+                  say("NOTE: macOS gives this program no window titles, so the picture alone shows which window it is")
+              else:
+                  wrong(f"no browser window has the page's title: {[w[1:3] for w in listed]}")
+              picture(name)
+              if page and not MAC:
+                  user = ctypes.WinDLL("user32")
+                  user.GetForegroundWindow.restype = ctypes.c_void_p
+                  if user.GetForegroundWindow() != page[3]:
+                      say("the browser is not in front: a second picture, with it brought to the front")
+                      user.ShowWindow(ctypes.c_void_p(page[3]), 3)
+                      user.SetForegroundWindow(ctypes.c_void_p(page[3]))
+                      until(5, lambda: user.GetForegroundWindow() == page[3])
+                      picture(f"{name}-browser-in-front")
+              end_child(child)
+              one_daemon(before)
+              if MAC:
+                  keep(f"{name}-launchctl.txt", agent() or "launchctl has no such agent")
+
+
+          def start_by_hand():
+              """Windows: what docs/install.md leaves a person to do, `brain daemon` in a window of its own."""
+              log = daemon_log()
+              if log.exists():
+                  log.replace(log.with_name(f"daemon-{int(time.time())}.log"))
+              window = subprocess.STARTUPINFO(dwFlags=subprocess.STARTF_USESHOWWINDOW, wShowWindow=7)
+              with open(log, "wb") as out:
+                  subprocess.Popen(
+                      [BRAIN, "daemon"],
+                      stdin=subprocess.DEVNULL,
+                      stdout=out,
+                      stderr=out,
+                      startupinfo=window,
+                      creationflags=subprocess.CREATE_NEW_CONSOLE,
+                  )
+              ready = r"^waiting for setup|^pass \d+:"
+              if not until(60, lambda: re.search(ready, log_text(), re.M)):
+                  wrong("the daemon started by hand did not get ready")
+
+
+          def begin(name):
+              set_here = sorted(name for name in os.environ if name.startswith("BRAIN_"))
+              if set_here:
+                  wrong(f"variables brain may read are set: {set_here}")
+              STATE.write_text(json.dumps({"hash": brain_hash()}))
+              named = browser()
+              say(f"the system's browser for http: {named}")
+              keep("0-browser.txt", named)
+              if daemons():
+                  wrong("a brain daemon runs before the check begins")
+              picture(name)
+
+
+          def brain_hash():
+              installed = data() / "bin/brain-current" / ("brain" if MAC else "brain.exe")
+              return hashlib.sha256(installed.read_bytes()).hexdigest()
+
+
+          def first(name):
+              if daemons() or MAC and agent():
+                  wrong(f"a daemon runs already: {daemons()}")
+              if MAC:
+                  opens(name)
+                  return
+              code, text, _, _, child = terminal(name, "open")
+              end_child(child)
+              picture(f"{name}-refused")
+              if code in (0, None) or "brain is not running; run `brain daemon`" not in " ".join(text.split()):
+                  wrong("with no daemon, brain open did not say to run one")
+              say("brain open starts no daemon on Windows yet, so it is started by hand, as the line says")
+              start_by_hand()
+              opens(f"{name}-by-hand")
+
+
+          def again(name):
+              before = daemons()
+              if len(before) != 1:
+                  wrong(f"{len(before)} daemons run before the open, not one")
+              opens(name, before)
+
+
+          def setup(name):
+              before, had = daemons(), len(log_text())
+              code, said = run(
+                  BRAIN, "setup", "--me", "riley", "--vault", str(NOTES),
+                  "--usage", "off", "--memory", "off", "--sessions", "off", limit=180,
+              )
+              keep(f"{name}.txt", said)
+              say(said)
+              if code != 0:
+                  wrong(f"brain setup ended with {code}")
+              line = "brain's daemon is running" if MAC else "A brain is already running"
+              if line not in said:
+                  wrong(f"setup did not say: {line}")
+              if not until(120, lambda: re.search(r"^pass \d+:", log_text()[had:], re.M)):
+                  wrong("the daemon did not read the notes folder after setup")
+              NOTES.mkdir(exist_ok=True)
+              (NOTES / "teapot.md").write_text("# The blue teapot\n\nThe blue teapot is on the top shelf.\n", encoding="utf-8")
+              (NOTES / "garden.md").write_text("# The garden\n\nThe beans were sown in October.\n", encoding="utf-8")
+              if not until(120, lambda: "teapot.md" in run(BRAIN, "search", "blue teapot")[1]):
+                  wrong("the daemon did not index the made up notes")
+              # On macOS setup starts the agent again, so the process is another one; on Windows it goes on.
+              one_daemon(None if MAC else before)
+
+
+          def stop(name):
+              if MAC:
+                  code, said = run(BRAIN, "stop")
+                  keep(f"{name}.txt", said)
+                  say(said)
+                  if code != 0:
+                      wrong(f"brain stop ended with {code}")
+              else:
+                  for pid in daemons():
+                      run("taskkill", "/F", "/PID", str(pid))
+              if not until(30, lambda: not daemons() and not (MAC and agent())):
+                  wrong(f"the daemon did not stop: {daemons()}")
+
+
+          def end(name):
+              picture(name)
+              keep("brain-status.txt", run(BRAIN, "status")[1])
+              if MAC:
+                  keep("launchctl-at-the-end.txt", agent() or "launchctl has no such agent")
+                  run(BRAIN, "stop")
+              for pid in daemons():
+                  run("taskkill", "/F", "/PID", str(pid)) if not MAC else os.kill(pid, signal.SIGKILL)
+              until(30, lambda: not daemons())
+              for log in sorted(daemon_log().parent.glob("daemon*.log")):
+                  keep(f"brain-{log.name}", log.read_text(encoding="utf-8", errors="replace"))
+              if brain_hash() != json.loads(STATE.read_text())["hash"]:
+                  wrong("the installed brain is not the one this run built: an update took its place")
+
+
+          def redact(_):
+              for file in EVIDENCE.iterdir():
+                  if file.suffix != ".png":
+                      keep(file.name, file.read_text(encoding="utf-8", errors="replace"))
+
+
+          STEPS = {"begin": begin, "first": first, "again": again, "setup": setup, "stop": stop, "end": end, "redact": redact}
+          step, name = sys.argv[1], (sys.argv[2:] or [""])[0]
+          try:
+              STEPS[step](name)
+          except Exception as e:  # Whatever went wrong, the picture below is still taken.
+              wrong(f"{type(e).__name__}: {e}")
+          if problems and name:
+              picture(f"{name}-went-wrong")
+          if name:
+              with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+                  summary.write(redacted(f"- `{name}`: {'; '.join(problems) or 'as it should be'}\n"))
+          sys.exit(1 if problems else 0)
+          PY
+
+      # Each step below runs whatever became of the one before it, and the job ends red if one failed.
+      - &begin
+        name: What is there before
+        if: ${{ !cancelled() && steps.helper.outcome == 'success' }}
+        run: python3 -I "$RUNNER_TEMP/check.py" begin 0-begin
+      - &before_first
+        name: Before setup, no daemon running
+        if: ${{ !cancelled() && steps.helper.outcome == 'success' }}
+        run: python3 -I "$RUNNER_TEMP/check.py" first 1-before-setup-first
+      - &before_again
+        name: Before setup, the daemon running
+        if: ${{ !cancelled() && steps.helper.outcome == 'success' }}
+        run: python3 -I "$RUNNER_TEMP/check.py" again 2-before-setup-again
+      - &setup
+        name: Setup, over made up notes
+        if: ${{ !cancelled() && steps.helper.outcome == 'success' }}
+        run: python3 -I "$RUNNER_TEMP/check.py" setup 3-setup
+      - &stop
+        name: Stop the daemon
+        if: ${{ !cancelled() && steps.helper.outcome == 'success' }}
+        run: python3 -I "$RUNNER_TEMP/check.py" stop 4-stop
+      - &after_first
+        name: After setup, no daemon running
+        if: ${{ !cancelled() && steps.helper.outcome == 'success' }}
+        run: python3 -I "$RUNNER_TEMP/check.py" first 5-after-setup-first
+      - &after_again
+        name: After setup, the daemon running
+        if: ${{ !cancelled() && steps.helper.outcome == 'success' }}
+        run: python3 -I "$RUNNER_TEMP/check.py" again 6-after-setup-again
+
+      # The logs, then the daemon stopped, so that every code and session is dead, then the codes out.
+      - &end
+        name: Logs, with the codes taken out
+        id: end
+        if: ${{ always() && steps.helper.outcome == 'success' }}
+        run: python3 -I "$RUNNER_TEMP/check.py" end 7-end
+      - &codes
+        name: No code is left in what is uploaded
+        id: codes
+        if: ${{ always() && steps.helper.outcome == 'success' }}
+        run: |
+          python3 -I "$RUNNER_TEMP/check.py" redact
+          if grep -rIlE '[0-9a-fA-F]{40,}' "$RUNNER_TEMP/evidence"; then
+            echo "these still hold a code, so nothing is uploaded" >&2
+            exit 1
+          fi
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: ${{ always() && steps.codes.outcome == 'success' }}
+        with:
+          name: open-in-a-browser-macos
+          path: ${{ runner.temp }}/evidence
+          retention-days: 7
+          if-no-files-found: error
+
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    defaults: *defaults
+    env: *env
+    steps:
+      - *checkout
+      - *toolchain
+      - *cache
+      - *models
+      # OpenSSL, built from source for SQLCipher, is configured by a full Perl; the one first on
+      # the path in Git's shell lacks modules it needs.
+      - name: Perl for OpenSSL
+        run: echo "OPENSSL_SRC_PERL=C:/Strawberry/perl/bin/perl.exe" >>"$GITHUB_ENV"
+      - *build
+      - name: The release folder
+        run: |
+          set -euo pipefail
+          release="$RUNNER_TEMP/brain-0.0.1"
+          mkdir -p "$release/lib"
+          cp target/release/brain.exe "$release/"
+          scripts/fetch-ort.sh x86_64-pc-windows-msvc "$release/lib"
+          python3 -I scripts/windows-runtime.py "$release"
+      # ci.yml installs nothing on Windows, and install.ps1 takes a signed release from GitHub. So this is
+      # what install.ps1 does once the archive is checked: the folder where brain says, and on the PATH.
+      - name: Install
+        id: installed
+        shell: pwsh
+        run: |
+          . ./scripts/install.ps1
+          $new = Join-Path $env:RUNNER_TEMP 'brain-0.0.1'
+          $dest = (& "$new\brain.exe" install-dir | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0 -or -not $dest) { throw 'brain did not say where to install' }
+          New-Item -ItemType Directory -Force -Path (Split-Path $dest) | Out-Null
+          Copy-Item -LiteralPath $new -Destination $dest -Recurse
+          Add-UserPath $dest
+          & "$dest\brain.exe" --version
+          if ($LASTEXITCODE -ne 0) { throw 'the installed brain does not run' }
+          "CHECK_BRAIN=$dest\brain.exe" >> $env:GITHUB_ENV
+      # As on macOS: the newest release would take this build's place.
+      - name: No update during the check
+        id: ready
+        shell: pwsh
+        run: |
+          Add-Content "$env:SystemRoot\System32\drivers\etc\hosts" "`r`n127.0.0.1 api.github.com`r`n::1 api.github.com"
+          Clear-DnsClientCache
+          foreach ($try in 1..30) {
+            curl.exe -s --max-time 5 -o NUL https://api.github.com/
+            if ($LASTEXITCODE -ne 0) { exit 0 }
+            Start-Sleep 1
+          }
+          throw 'api.github.com still answers'
+      - *helper
+      - *begin
+      - *before_first
+      - *before_again
+      - *setup
+      - *stop
+      - *after_first
+      - *after_again
+      - *end
+      - *codes
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: ${{ always() && steps.codes.outcome == 'success' }}
+        with:
+          name: open-in-a-browser-windows
+          path: ${{ runner.temp }}/evidence
+          retention-days: 7
+          if-no-files-found: error
