@@ -167,8 +167,13 @@ fn event(tx: &Connection, e: &Event, now: i64) -> rusqlite::Result<()> {
             at_ms,
         } => {
             // A group's admin deletes a member's message in the member's name.
+            // The id that names the chat, spelled as `chat_for` reads it.
+            let group = std::iter::once(&chat.jid)
+                .chain(&chat.alt)
+                .find_map(|j| normalise(j))
+                .is_some_and(|j| jid::is_group(&j));
             let by = match author {
-                Some(author) if jid::is_group(&chat.jid) => author,
+                Some(author) if group => author,
                 _ => sender,
             };
             let Some(chat) = sight(tx, chat, now)? else {
@@ -548,7 +553,9 @@ fn message(
 /// sender's. One from an id that may yet prove to be theirs stays held.
 pub(crate) fn settle(tx: &Connection, chat: &str, id: &str) -> rusqlite::Result<()> {
     let Some(Row {
-        sender, deleted, ..
+        sender,
+        deleted,
+        edited_at,
     }) = row(tx, chat, id)?
     else {
         return Ok(());
@@ -560,6 +567,14 @@ pub(crate) fn settle(tx: &Connection, chat: &str, id: &str) -> rusqlite::Result<
             [chat, id],
         )?;
         return Ok(());
+    }
+    if let Some(at) = edited_at {
+        // A merge can bring a newer edit to an older one held on the other side.
+        tx.execute(
+            "DELETE FROM held
+             WHERE chat_id = ?1 AND wa_id = ?2 AND NOT deleted AND at <= ?3",
+            params![chat, id, at],
+        )?;
     }
     let held = {
         let mut st = tx.prepare(

@@ -1,6 +1,6 @@
 use crate::{LID, ME, PHONE, at, edit, numbered, revoke, said};
 use brain_chats::Store;
-use brain_whatsapp_wire::proto::{Body, ConnState, Envelope, Event, MediaKind, Member};
+use brain_whatsapp_wire::proto::{Body, ChatRef, ConnState, Envelope, Event, MediaKind, Member};
 
 struct Fx {
     dir: tempfile::TempDir,
@@ -708,6 +708,45 @@ fn an_admins_delete_that_comes_first_removes_the_words_on_arrival() {
     f.apply(vec![in_team("a", PHONE, "quokkasecret")]);
     assert!(f.words().is_empty());
     assert!(!f.on_disk("quokkasecret"));
+}
+
+#[test]
+fn an_admins_delete_counts_however_the_group_is_named() {
+    let upper = at(&TEAM.to_uppercase());
+    let only_alt = ChatRef {
+        jid: String::new(),
+        alt: Some(TEAM.into()),
+    };
+    for named in [upper, only_alt] {
+        let mut f = Fx::new();
+        let mut delete = admin_delete("a", ME, PHONE);
+        if let Event::Revoke { chat, .. } = &mut delete {
+            *chat = named.clone();
+        }
+        f.apply(vec![in_team("a", PHONE, "quokkasecret"), delete]);
+        assert!(f.words().is_empty(), "{named:?}");
+    }
+}
+
+#[test]
+fn a_merge_that_brings_a_newer_edit_drops_an_older_held_one() {
+    const NEW: &str = "64215550199@s.whatsapp.net";
+    let mut f = Fx::new();
+    f.apply(vec![
+        said(PHONE, "a", "first"),
+        // From an id not known to be theirs, so it is held.
+        edit(PHONE, "a", LID, "quokkadraft", 1_700_000_000_100),
+        said(NEW, "a", "first"),
+        edit(NEW, "a", NEW, "mended", 1_700_000_000_900),
+    ]);
+    assert!(f.on_disk("quokkadraft"));
+    f.apply(vec![Event::NumberChanged {
+        old: PHONE.into(),
+        new: NEW.into(),
+        new_lid: None,
+    }]);
+    assert_eq!(f.words(), ["mended"]);
+    assert!(!f.on_disk("quokkadraft"));
 }
 
 #[test]
