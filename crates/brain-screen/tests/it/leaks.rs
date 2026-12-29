@@ -476,7 +476,8 @@ fn rows() -> Vec<(As, String, String)> {
         (Title, "482913 - Your Verification Code", "482913"),
         (Title, "482913 \u{2014} your sign in code", "482913"),
         (Title, "482913 (your one-time code)", "482913"),
-        (Title, "482-913 [login code]", "482-913"),
+        (Title, "482-913 [login code]", "482"),
+        (Title, "482-913 [login code]", "913"),
         // A sign-in code of letters and digits.
         (Title, "Slack confirmation code: K8J-2QD", "K8J-2QD"),
         (Title, "Your code: KQZ-JXW", "KQZ-JXW"),

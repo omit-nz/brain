@@ -674,8 +674,8 @@ fn every_listed_word_redacts() {
 #[test]
 fn a_code_word_before_an_address_still_hides_the_code() {
     assert_eq!(
-        scrub_title("Your code for https://acme.example is 482913"),
-        "Your code for https://acme.example is [CODE]"
+        scrub_title("Your code for https://acme.example/auth/login is 482913"),
+        "Your code for https://acme.example/auth/login is [CODE]"
     );
     assert_eq!(
         scrub_title("see https://a.example/x?token=y and room 4821"),
@@ -1221,6 +1221,10 @@ fn a_title_or_address_past_the_length_limit_is_hidden_whole() {
     // Hidden for its length, so not counted as a glued address.
     let glued = format!("{over}https://a.example");
     assert!(!brain_screen::glued_address(&glued));
+    let glued = format!("{}seehttps://a.example", "a ".repeat(4086));
+    assert_eq!(glued.len(), 8192);
+    assert!(brain_screen::glued_address(&glued));
+    assert!(!brain_screen::glued_address(&format!("a{glued}")));
 }
 
 #[test]
