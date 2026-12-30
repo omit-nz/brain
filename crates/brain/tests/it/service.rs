@@ -181,10 +181,8 @@ fn start_refuses_without_an_install() {
 
 #[cfg(target_os = "macos")]
 #[test]
-fn start_refuses_without_a_config_or_index() {
+fn start_refuses_without_an_index() {
     let s = Setup::new(true);
-    let out = s.brain(&["start"]);
-    assert_eq!(out.status.code(), Some(1), "no config");
     s.h.init();
     let index = s.h.index_db();
     fs::remove_file(&index).unwrap();
@@ -192,6 +190,26 @@ fn start_refuses_without_a_config_or_index() {
     let out = s.brain(&["start"]);
     assert_eq!(out.status.code(), Some(1), "an index that cannot be made");
     assert!(s.stub.calls().is_empty());
+}
+
+/// The daemon waits for setup, so `brain open` can load it before there is a config.
+#[cfg(target_os = "macos")]
+#[test]
+fn start_loads_the_agent_without_a_config() {
+    let s = Setup::new(true);
+    let out = s.brain(&["start"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let calls = s.stub.calls();
+    let bootstrap = format!("bootstrap gui/{}", uid());
+    assert!(calls.iter().any(|c| c.starts_with(&bootstrap)), "{calls:?}");
+    assert!(
+        !s.h.index_db().exists(),
+        "an index made with no notes folder"
+    );
 }
 
 #[cfg(target_os = "macos")]
@@ -571,6 +589,42 @@ fn setup_in_a_throwaway_home_starts_and_restarts_nothing() {
     a_throwaway_home_refuses(false, false, &["setup", "--me", "riley"], 0);
     a_throwaway_home_refuses(true, false, &["setup"], 0);
     a_throwaway_home_refuses(true, true, &["setup"], 0);
+}
+
+/// Beside a daemon run by hand in that home, a first setup and a later one say why they left it,
+/// that it runs, and not to run another, which would only wait for its lock.
+#[cfg(target_os = "macos")]
+#[test]
+fn setup_in_a_throwaway_home_says_its_daemon_already_runs() {
+    let vault = tempfile::tempdir().unwrap();
+    let vault = vault.path().to_str().unwrap();
+    let init = ["init", "--me", "riley", "--vault", vault];
+    for args in [&init[..], &["setup", "--me", "riley"]] {
+        for (set_up, what) in [(false, "start"), (true, "restart")] {
+            let s = Setup::new(false);
+            let account = tempfile::tempdir().unwrap();
+            let exe = installed_by_home(&s, set_up);
+            let data = exe.ancestors().nth(3).unwrap();
+            let lock = data.join(brain_index::files::DAEMON_LOCK);
+            let _daemon = brain_platform::fs::Lock::acquire(&lock).unwrap();
+            let out = by_home(&s, &exe, s.user.path(), account.path(), args);
+            let said = said(&out);
+            assert!(out.status.success(), "{said}");
+            let why = compared(s.user.path(), account.path());
+            let why = format!("brain's daemon did not {what}: {why}");
+            assert!(said.contains(&why), "{said}");
+            assert!(said.contains("was left as it is.\n"), "{said}");
+            assert!(said.contains("already running; it goes on as"), "{said}");
+            assert!(said.contains("Do not run another"), "{said}");
+            assert!(!said.contains("`brain daemon`"), "{said}");
+            assert!(!said.contains("`brain start`"), "{said}");
+            assert!(s.stub.calls().is_empty(), "{:?}", s.stub.calls());
+            // The rest of `Library` is this brain's own: its data and its install.
+            let library = s.user.path().join("Library");
+            assert!(!library.join("LaunchAgents").exists(), "{said}");
+            assert!(!library.join("Logs").exists(), "{said}");
+        }
+    }
 }
 
 #[cfg(target_os = "macos")]

@@ -54,13 +54,16 @@ atspi = { version = "0.30", default-features = false }
 zbus = { version = "5.5", default-features = false, features = ["async-io", "blocking-api"] }
 # The bound zbus puts on a call's body, for one call path whatever the body.
 serde.workspace = true
+# The window in front and idle on an X11 desktop. The pure Rust connection, so no libxcb; the
+# screensaver extension is the server's idle clock, X-Resource says which process a client is.
+x11rb = { version = "0.14", default-features = false, features = ["res", "screensaver"] }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1.1", features = ["process", "fs", "event", "net", "termios"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-native-keyring-store = { version = "1.1", default-features = false, optional = true }
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_Storage_Packaging_Appx", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Console", "Win32_System_IO", "Win32_System_LibraryLoader", "Win32_System_Pipes", "Win32_System_RemoteDesktop", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_Storage_Packaging_Appx", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Console", "Win32_System_IO", "Win32_System_LibraryLoader", "Win32_System_Pipes", "Win32_System_RemoteDesktop", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 # UI Automation is COM, which `windows-sys` has no interfaces for. 0.62 shares the `windows-core`
 # already in the lock.
 windows = { version = "0.62", default-features = false, features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Ole", "Win32_System_Variant", "Win32_UI_Accessibility"] }
@@ -80,6 +83,9 @@ windows-sys = { version = "0.61", features = ["Win32_Graphics_Gdi"] }
 # The screen tests answer as logind and the accessibility launcher do, over a socket pair.
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 zbus = { version = "5.5", default-features = false, features = ["async-io", "blocking-api", "p2p"] }
+# The X11 tests make a window and set the root's active window themselves, as a window manager would,
+# and wait for the server's idle clock by an XSync alarm.
+x11rb = { version = "0.14", default-features = false, features = ["sync"] }
 
 [[test]]
 name = "it"

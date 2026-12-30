@@ -10,6 +10,10 @@ mod confirm;
 mod connect;
 mod daemon;
 mod due;
+// Release builds read no stand in browser, so these would reach the real one. `BRAIN_LAUNCHCTL` is
+// read in every build.
+#[cfg(debug_assertions)]
+mod open;
 // Extensions in the tests are shell scripts.
 #[cfg(unix)]
 mod extension;
@@ -48,11 +52,14 @@ mod setup;
 mod setup_window;
 mod share;
 mod slips;
+#[cfg(feature = "team-sync")]
+mod sync_log;
 mod tls;
 mod tutorial;
 mod update;
 mod usage;
 mod vault;
+mod web;
 mod work_cmd;
 mod work_open;
 
@@ -117,6 +124,8 @@ pub(crate) fn confined(program: &Path, user: &Path) -> std::process::Command {
         .env("BRAIN_TEST_ACCOUNT_HOME", user)
         // No test opens an app of whoever runs it.
         .env("BRAIN_OPEN", user.join("no-open"))
+        // Nor a browser.
+        .env("BRAIN_BROWSER", user.join("no-browser"))
         // Nor a real window: a test that asks names its stand-in.
         .env("BRAIN_TEST_DIALOG", "")
         // Nor the `agy` of whoever runs them.
@@ -137,6 +146,14 @@ struct Home {
     user: tempfile::TempDir,
     /// Whether the brains this home runs have the master floors gate on, as no release does.
     floors: bool,
+}
+
+/// Writes `text` to `path` whole, under another name first, so a daemon that looks at the config
+/// meanwhile never reads it cut short.
+fn write_whole(path: &std::path::Path, text: &str) {
+    let part = path.with_extension("toml.part");
+    fs::write(&part, text).unwrap();
+    brain_platform::fs::replace_file(&part, path).unwrap();
 }
 
 impl Home {
@@ -194,8 +211,8 @@ impl Home {
         c
     }
 
-    /// A clearing run held once its first records are saved and before it writes a note. It goes
-    /// on once the file returned is removed.
+    /// A clearing run held once its first records are saved and before it writes a note, or a
+    /// provider import held before it reads one. It goes on once the file returned is removed.
     fn held(&self, args: &[&str]) -> (std::process::Child, std::path::PathBuf) {
         let gate = self.home.path().join("gate");
         fs::write(&gate, "").unwrap();
@@ -204,6 +221,7 @@ impl Home {
             .command()
             .args(args)
             .env("BRAIN_TEST_CLEAR_GATE", &gate)
+            .env("BRAIN_TEST_PROVIDER_GATE", &gate)
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .spawn()
@@ -243,11 +261,10 @@ impl Home {
         // Before `[usage]`, which `usage` replaces with all that follows it.
         let at = config.find("[usage]").unwrap();
         let (kept, usage) = config.split_at(at);
-        fs::write(
+        write_whole(
             &path,
-            format!("{kept}[setup]\nran = \"2026-01-01\"\n\n{usage}"),
-        )
-        .unwrap();
+            &format!("{kept}[setup]\nran = \"2026-01-01\"\n\n{usage}"),
+        );
     }
 
     /// Configured by `brain init`, with setup never run.
@@ -268,7 +285,7 @@ impl Home {
         let path = self.home.path().join("config/config.toml");
         let config = fs::read_to_string(&path).unwrap();
         let rest = config.split("[usage]").next().unwrap().trim_end();
-        fs::write(&path, format!("{rest}\n\n[usage]\n{table}\n")).unwrap();
+        write_whole(&path, &format!("{rest}\n\n[usage]\n{table}\n"));
     }
 
     /// The index brain answers from, in the home's data folder.
@@ -362,10 +379,13 @@ pub(crate) fn seed_models(home: &Path, shared: Option<&Path>) {
 pub(crate) fn seed_models_from_env(home: &Path) {
     seed_models(
         home,
-        std::env::var_os("LL_MODELS_DIR")
-            .map(PathBuf::from)
-            .as_deref(),
+        named_folder(std::env::var_os("LL_MODELS_DIR")).as_deref(),
     );
+}
+
+/// The folder a variable names, and none when it is set to nothing.
+fn named_folder(value: Option<std::ffi::OsString>) -> Option<PathBuf> {
+    value.filter(|v| !v.is_empty()).map(PathBuf::from)
 }
 
 /// What a search says, on stderr, when it could not load a model and matched words only.
@@ -389,6 +409,14 @@ pub(crate) fn seed_models_for_runtime(home: &Path, env: &[(&str, &str)]) {
     if env.iter().any(|(k, _)| *k == "ORT_DYLIB_PATH") {
         seed_models_from_env(home);
     }
+}
+
+/// Set to nothing is not set: the empty path would be read as the folder the tests run in.
+#[test]
+fn a_models_variable_set_to_nothing_names_no_folder() {
+    assert_eq!(named_folder(Some("".into())), None);
+    assert_eq!(named_folder(Some("a".into())), Some(PathBuf::from("a")));
+    assert_eq!(named_folder(None), None);
 }
 
 #[test]

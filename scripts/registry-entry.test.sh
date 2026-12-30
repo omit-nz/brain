@@ -53,7 +53,7 @@ release() {
   jq -n --arg d "sha256:$sum" '{tag_name: "v1.2.3", assets: [{name: "brain-1.2.3.mcpb",
     browser_download_url: "https://example.invalid/v1.2.3/brain-1.2.3.mcpb", digest: $d}]}' \
     >"$FIXTURES/latest.json"
-  echo '{"workflow_runs":[{"conclusion":"success","head_sha":"c0ffee"}]}' >"$FIXTURES/runs.json"
+  echo '{"workflow_runs":[{"conclusion":"success","head_sha":"c0ffee","head_branch":"v1.2.3"}]}' >"$FIXTURES/runs.json"
 }
 
 edit() { jq "$1" "$FIXTURES/latest.json" >"$work/edited" && mv "$work/edited" "$FIXTURES/latest.json"; }
@@ -115,12 +115,16 @@ touch "$FIXTURES/unattested"
 refuses "a bundle the release workflow did not build" v1.2.3 "not attested"
 
 release
-echo '{"workflow_runs":[{"conclusion":"failure","head_sha":"c0ffee"},{"conclusion":"success","head_sha":"c0ffee"}]}' >"$FIXTURES/runs.json"
+echo '{"workflow_runs":[{"conclusion":"failure","head_sha":"c0ffee","head_branch":"v1.2.3"},{"conclusion":"success","head_sha":"c0ffee","head_branch":"v1.2.3"}]}' >"$FIXTURES/runs.json"
 refuses "a newest release run that failed after an older pass" v1.2.3 "did not pass"
 
 release
-echo '{"workflow_runs":[{"conclusion":"success","head_sha":"0ld"}]}' >"$FIXTURES/runs.json"
+echo '{"workflow_runs":[{"conclusion":"success","head_sha":"0ld","head_branch":"v1.2.3"}]}' >"$FIXTURES/runs.json"
 refuses "a passed run of the tag before it was made again" v1.2.3 "did not pass"
+
+release
+echo '{"workflow_runs":[{"conclusion":"success","head_sha":"c0ffee","head_branch":"other"}]}' >"$FIXTURES/runs.json"
+refuses "a passed run of another ref on the same commit" v1.2.3 "did not pass"
 
 release
 edit 'del(.assets[0].browser_download_url)'

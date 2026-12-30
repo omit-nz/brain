@@ -4,7 +4,7 @@
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex, PoisonError};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context, bail};
 use brain_platform::clock::{Clock, SystemClock};
@@ -91,14 +91,15 @@ pub fn open(
     migrations: &Migrations,
     durability: Durability,
 ) -> anyhow::Result<Connection> {
-    settle(connect(path, open_writer)?, path, migrations, durability)
+    let conn = connect(path)?;
+    // Here and not in `connect`: a keyed store takes no statement before its key.
+    let kept = keep_log(&conn, "main");
+    named(&conn, path, "keeping the log of", kept)?;
+    settle(conn, path, migrations, durability)
 }
 
 /// The database at `path`, made if it is not there, owner-only either way.
-fn connect(
-    path: &Path,
-    opener: fn(&Path, OpenFlags) -> Result<Connection, Refused>,
-) -> anyhow::Result<Connection> {
+fn connect(path: &Path) -> anyhow::Result<Connection> {
     LazyLock::force(&STARTED);
     let (dir, name) = match (path.parent(), path.file_name()) {
         (Some(dir), Some(name)) => (dir, name),
@@ -106,7 +107,7 @@ fn connect(
     };
     create_dir_private(dir)?;
     ensure_private_file(dir, Path::new(name))?;
-    opened(opener(path, OpenFlags::default()), path)
+    opened(open_writable(path, OpenFlags::default(), BUSY), path)
 }
 
 /// Has SQLite make brain's system calls (`brain_platform::shared_memory`), once a process. They
@@ -146,6 +147,15 @@ struct Refused {
     system: Option<i32>,
 }
 
+impl From<rusqlite::Error> for Refused {
+    fn from(error: rusqlite::Error) -> Self {
+        Refused {
+            error,
+            system: None,
+        }
+    }
+}
+
 impl From<Refused> for rusqlite::Error {
     fn from(refused: Refused) -> Self {
         refused.error
@@ -158,10 +168,9 @@ fn open_file(path: &Path, flags: OpenFlags) -> Result<Connection, Refused> {
     Connection::open_with_flags(path, flags).map_err(refused)
 }
 
-/// `open_file`, for a writer of a database the read-only door may open: it keeps the log. Not
-/// for a keyed store, which takes no statement before its key.
-fn open_writer(path: &Path, flags: OpenFlags) -> Result<Connection, Refused> {
-    let conn = open_file(path, flags)?;
+/// `open_writable`, for a writer of a database the read-only door may open: it keeps the log.
+fn open_writer(path: &Path, flags: OpenFlags, wait: Duration) -> Result<Connection, Refused> {
+    let conn = open_writable(path, flags, wait)?;
     keep_log(&conn, "main").map_err(refused)?;
     Ok(conn)
 }
@@ -231,6 +240,59 @@ fn set_pragmas(conn: &Connection, path: &Path, durability: Durability) -> anyhow
     set("secure_delete", "ON")
 }
 
+const BUSY: Duration = Duration::from_millis(BUSY_MS);
+
+/// A test makes a file writable here, after an open of it has answered read only.
+const READ_ONLY_GATE: &str = "BRAIN_TEST_READ_ONLY_OPEN_GATE";
+
+/// What `open` gives, asked again until it gives something or `wait` has passed, which is `None`.
+/// SQLite on Windows answers a write open that fails, as while another opener renames the file
+/// into place, by opening read only and saying nothing. `None` from `open` is such an answer,
+/// already let go, so nothing is held while it waits: a held file cannot be renamed there.
+fn asked_again<T, E>(
+    wait: Duration,
+    mut open: impl FnMut() -> Result<Option<T>, E>,
+) -> Result<Option<T>, E> {
+    let started = Instant::now();
+    loop {
+        if let Some(opened) = open()? {
+            return Ok(Some(opened));
+        }
+        if started.elapsed() >= wait {
+            return Ok(None);
+        }
+        wait_at_gate(READ_ONLY_GATE);
+        std::thread::sleep(pause(wait.saturating_sub(started.elapsed())));
+    }
+}
+
+/// How long to sleep before asking again, with `left` of the wait still to go.
+fn pause(left: Duration) -> Duration {
+    left.min(Duration::from_millis(10))
+}
+
+/// `asked_again`, for what must be writable: one that never is, is an error.
+fn writable<T, E: From<rusqlite::Error>>(
+    wait: Duration,
+    open: impl FnMut() -> Result<Option<T>, E>,
+) -> Result<T, E> {
+    asked_again(wait, open)?.ok_or_else(|| {
+        rusqlite::Error::SqliteFailure(
+            ffi::Error::new(ffi::SQLITE_READONLY),
+            Some("this database cannot be opened for writing".to_owned()),
+        )
+        .into()
+    })
+}
+
+/// `open_file`, for an open that means to write.
+fn open_writable(path: &Path, flags: OpenFlags, wait: Duration) -> Result<Connection, Refused> {
+    writable(wait, || {
+        let conn = open_file(path, flags)?;
+        Ok((!conn.is_readonly("main")?).then_some(conn))
+    })
+}
+
 /// What `open` does with a database it has open: pragmas, then the schema brought up to date.
 fn settle(
     mut conn: Connection,
@@ -289,7 +351,7 @@ fn open_never_making(path: &Path) -> anyhow::Result<Option<Connection>> {
     }
     wait_at_gate(GATE);
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    match open_writer(path, flags) {
+    match open_writer(path, flags, BUSY) {
         Err(e) if gone(&e.error, path) => Ok(None),
         result => opened(result, path).map(Some),
     }
@@ -334,18 +396,28 @@ pub fn open_current(
     durability: Durability,
     busy: Duration,
 ) -> anyhow::Result<Connection> {
+    let conn = open_there(path, durability, busy)?;
+    if Applied::read_at(&conn, path, "main", migrations)?.behind() {
+        return Err(crate::store::Updating.into());
+    }
+    Ok(conn)
+}
+
+/// `open_current` whatever steps the file has run, for a change that any of its schemas takes.
+pub(crate) fn open_there(
+    path: &Path,
+    durability: Durability,
+    busy: Duration,
+) -> anyhow::Result<Connection> {
     current_there(path)?;
     wait_at_gate(GATE);
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let conn = match open_writer(path, flags) {
+    let conn = match open_writer(path, flags, busy) {
         Err(e) if gone(&e.error, path) => return Err(crate::store::Updating.into()),
         result => opened(result, path)?,
     };
     conn.busy_timeout(busy)?;
     set_pragmas(&conn, path, durability)?;
-    if Applied::read_at(&conn, path, "main", migrations)?.behind() {
-        return Err(crate::store::Updating.into());
-    }
     Ok(conn)
 }
 
@@ -375,11 +447,43 @@ pub fn attach(
 ) -> anyhow::Result<()> {
     current_there(path)?;
     wait_at_gate(GATE);
-    match conn.execute("ATTACH DATABASE ?1 AS ?2", [uri(path), schema.to_string()]) {
+    // Whether an `ATTACH` here ran, so that the name is this call's to let go.
+    let mut ran = false;
+    let ready = attach_and_look(conn, path, schema, migrations, &mut ran);
+    if ran && ready.is_err() {
+        // The first error is the one to say.
+        let _ = conn.execute("DETACH DATABASE ?1", [schema]);
+    }
+    ready
+}
+
+/// `attach`, from the `ATTACH` on: `ran` is set once SQLite has taken the name.
+fn attach_and_look(
+    conn: &Connection,
+    path: &Path,
+    schema: &str,
+    migrations: &Migrations,
+    ran: &mut bool,
+) -> anyhow::Result<()> {
+    let attached = writable(BUSY, || {
+        match conn.execute("ATTACH DATABASE ?1 AS ?2", [uri(path), schema.to_string()]) {
+            // With a journal to roll back, one that opens read only is refused outright.
+            Err(e) if e.sqlite_error_code() == Some(ErrorCode::ReadOnly) => return Ok(None),
+            result => result?,
+        };
+        *ran = true;
+        // Before the look: letting go of one that opened read only must leave its logs.
+        keep_log(conn, schema)?;
+        if !conn.is_readonly(schema)? {
+            return Ok::<_, rusqlite::Error>(Some(()));
+        }
+        conn.execute("DETACH DATABASE ?1", [schema])?;
+        Ok(None)
+    });
+    match attached {
         Err(e) if gone(&e, path) => return Err(crate::store::Updating.into()),
         result => named(conn, path, "attaching", result)?,
     };
-    named(conn, path, "keeping the log of", keep_log(conn, schema))?;
     let full = conn.pragma_update(Some(schema), "synchronous", "FULL");
     named(conn, path, "PRAGMA synchronous on", full)?;
     if Applied::read_at(conn, path, schema, migrations)?.behind() {
@@ -453,7 +557,9 @@ pub(crate) fn open_as_it_lies(path: &Path) -> anyhow::Result<Connection> {
 /// migrated, and a log beside it stays as it was found.
 pub(crate) fn quick_check(path: &Path) -> rusqlite::Result<String> {
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let conn = open_writer(path, flags)?;
+    // Not `open_writer`: it only reads, so a file that cannot be written is still checked, and
+    // with no checkpoint at close its logs stay.
+    let conn = open_file(path, flags)?;
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
     conn.query_row("PRAGMA quick_check", [], |r| r.get(0))
 }
@@ -469,9 +575,10 @@ pub fn open_read_only(path: &Path) -> anyhow::Result<Option<Connection>> {
 
 /// A daily copy opened to change in place, as it is: never made, migrated or switched to WAL,
 /// with deletes overwritten and a removed row's children removed with it. A copy another holds
-/// is waited for as long as rusqlite waits on any open, five seconds.
+/// is waited for as long as rusqlite waits on any open, five seconds, and so is one that opens
+/// only read only.
 pub fn open_copy(path: &Path) -> rusqlite::Result<Connection> {
-    let conn = open_writer(path, COPY_FLAGS)?;
+    let conn = open_writer(path, COPY_FLAGS, BUSY)?;
     conn.execute_batch(COPY_PRAGMAS)?;
     Ok(conn)
 }
@@ -490,9 +597,11 @@ pub enum PlainTarget {
 }
 
 /// Opens a copy or archived store at `path` as `open_copy` does, for a scrub after a change has
-/// committed: never made, migrated or switched to WAL.
+/// committed: never made, migrated or switched to WAL. One that opens read only is waited for
+/// as `open_copy` waits, then handed back as it is, since one that holds nothing to take out is
+/// no failure.
 pub fn open_plain_for_scrub(path: &Path) -> anyhow::Result<PlainTarget> {
-    let target = open_plain(path, COPY_FLAGS)?;
+    let target = open_plain_waiting(path, COPY_FLAGS)?;
     if let PlainTarget::Open(conn) = &target {
         let set = conn.execute_batch(COPY_PRAGMAS);
         named(conn, path, "setting the pragmas of", set)?;
@@ -501,15 +610,29 @@ pub fn open_plain_for_scrub(path: &Path) -> anyhow::Result<PlainTarget> {
 }
 
 /// Opens a kept store at `path` to read it. It may write, to play back a journal a cut write left,
-/// and leaves a log beside it where it is.
+/// so one that opens read only is waited for as a scrub waits. It leaves a log beside it where it
+/// is.
 pub(crate) fn open_plain_to_read(path: &Path) -> anyhow::Result<PlainTarget> {
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let target = open_plain(path, flags)?;
+    let target = open_plain_waiting(path, flags)?;
     if let PlainTarget::Open(conn) = &target {
         let set = conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true);
         named(conn, path, "setting up", set.map(drop))?;
     }
     Ok(target)
+}
+
+/// `open_plain`, one that opens read only asked again for `BUSY`, then handed back as it is.
+fn open_plain_waiting(path: &Path, flags: OpenFlags) -> anyhow::Result<PlainTarget> {
+    let waited = asked_again(BUSY, || {
+        let target = open_plain(path, flags)?;
+        let read_only = matches!(&target, PlainTarget::Open(conn) if conn.is_readonly("main")?);
+        anyhow::Ok((!read_only).then_some(target))
+    })?;
+    match waited {
+        Some(target) => Ok(target),
+        None => open_plain(path, flags),
+    }
 }
 
 fn open_plain(path: &Path, flags: OpenFlags) -> anyhow::Result<PlainTarget> {
@@ -863,6 +986,43 @@ fn migrate(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_database_that_stays_read_only_is_said_to_be() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let asked = Instant::now();
+        let wait = Duration::from_millis(100);
+        // Asked for read only, so every answer is, as of a file that stays held.
+        let e = open_writable(file.path(), OpenFlags::SQLITE_OPEN_READ_ONLY, wait)
+            .map_err(rusqlite::Error::from)
+            .unwrap_err();
+        assert!(
+            e.to_string().contains("cannot be opened for writing"),
+            "{e}"
+        );
+        // Said once the wait asked for has passed, and not before.
+        let took = asked.elapsed();
+        assert!(took >= wait, "gave up after {took:?}");
+    }
+
+    #[test]
+    fn a_wait_shorter_than_the_pause_is_not_stretched_to_it() {
+        let (short, long) = (Duration::from_millis(1), Duration::from_secs(1));
+        assert_eq!(pause(short), short);
+        assert_eq!(pause(long), Duration::from_millis(10));
+    }
+
+    #[test]
+    fn a_wait_for_a_writable_database_is_time_not_tries() {
+        let mut tries = 0;
+        let asked = writable(Duration::from_millis(100), || {
+            tries += 1;
+            std::thread::sleep(Duration::from_millis(50));
+            Ok::<_, rusqlite::Error>(None::<()>)
+        });
+        assert!(asked.is_err());
+        assert!(tries <= 3, "{tries} tries");
+    }
 
     #[test]
     fn a_system_error_of_none_is_not_said() {

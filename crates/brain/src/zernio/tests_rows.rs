@@ -362,8 +362,12 @@ fn a_note_with_a_total_alone_is_judged_by_it() {
             "Old\n",
         )
         .unwrap();
-        crate::import::provider::write(vault, &[crate::import::provider::Rendered { rel, text }])
-            .unwrap();
+        let first = rel.clone();
+        crate::import::provider::write(
+            vault,
+            &[crate::import::provider::Rendered { rel, first, text }],
+        )
+        .unwrap();
     };
     let p = run(&fake(), &chosen());
     for (read, kept) in [(p.read, false), (p.read + 1, true)] {
