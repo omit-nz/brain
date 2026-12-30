@@ -57,6 +57,9 @@ impl Start for Fake {
         if w.held {
             return Ok(Unsent::Held);
         }
+        if w.spooled.is_empty() {
+            return Ok(Unsent::Nothing);
+        }
         let events = w.spooled.iter().filter(|e| e.seq > acked).cloned();
         Ok(Unsent::Spool(events.collect(), None))
     }
@@ -756,4 +759,64 @@ fn a_failed_start_over_an_old_refusal_is_tried_again() {
     f.world.0.borrow_mut().start_fails = false;
     f.pass(2);
     assert_eq!(f.started(), 2);
+}
+
+/// A crash between the removal of the spool and the count going back.
+#[test]
+fn a_count_left_over_with_no_spool_goes_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut run, data) = logged_out(dir.path());
+    brain_platform::fs::remove(&data.join(spool::FILE)).unwrap();
+
+    run.pass(&Instant::now).unwrap();
+
+    assert_eq!(run.store().link().unwrap().cursor, 0);
+}
+
+/// A refusal left in the spool is sent again ahead of what came after it.
+#[test]
+fn a_refusal_that_a_later_state_overtook_does_not_stop_the_reader() {
+    let mut f = Fx::new();
+    f.ask(Request::Pair);
+    let refused = ConnState::Refused {
+        reason: "outdated".into(),
+    };
+    let connected = ConnState::Connected;
+    f.says(
+        vec![
+            Event::State { state: refused },
+            Event::State { state: connected },
+        ],
+        true,
+    );
+    f.pass(0);
+    f.pass(2);
+    assert_eq!(f.started(), 2);
+}
+
+#[test]
+fn a_pass_with_nothing_to_drain_takes_no_write_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    let program = Program {
+        program: std::env::current_exe().unwrap(),
+        dir: dir.path().join("whatsapp"),
+        stopping: Arc::default(),
+    };
+    let mut run = Run::new(Store::open(dir.path()).unwrap(), program);
+    let other = rusqlite::Connection::open(dir.path().join(brain_chats::FILE)).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+
+    run.pass(&Instant::now).unwrap();
+}
+
+/// A crash between the removal of the spool and the count going back, with a link asked at once.
+#[test]
+fn a_new_link_is_not_told_a_count_left_over_with_no_spool() {
+    let mut f = Fx::new();
+    let state = ConnState::Offline;
+    let old = vec![Event::State { state }];
+    f.run.store().apply(&numbered(1, old)).unwrap();
+    f.ask(Request::Pair);
+    f.pass(0);
+    assert_eq!(f.world.0.borrow().told, [Command::Hello { acked: 0 }]);
 }
