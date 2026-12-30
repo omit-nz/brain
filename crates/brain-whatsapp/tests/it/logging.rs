@@ -174,3 +174,21 @@ fn a_folder_that_is_not_text_is_refused() {
     let err = store_path(dir).unwrap_err();
     assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
 }
+
+#[test]
+fn a_claim_removes_the_copy_a_killed_write_left() {
+    let data = tempfile::tempdir().unwrap();
+    let copy = data.path().join(".brain-killed");
+    brain_platform::fs::write_atomic(
+        data.path(),
+        std::path::Path::new(".brain-killed"),
+        b"words",
+        brain_platform::fs::Privacy::Private,
+    )
+    .unwrap();
+
+    let held = claim(data.path()).unwrap();
+
+    assert!(held.is_some());
+    assert!(!copy.exists());
+}

@@ -14,10 +14,15 @@ const STORE: [&str; 4] = [
 ];
 
 /// Makes `data_dir` and all this process writes from here on owner only, then takes its lock.
+/// With the lock, removes what a killed write left there.
 pub fn claim(data_dir: &Path) -> io::Result<Option<Lock>> {
     brain_platform::process::private_umask();
     brain_platform::fs::create_dir_private(data_dir)?;
-    lock(data_dir)
+    let held = lock(data_dir)?;
+    if held.is_some() {
+        brain_platform::fs::remove_leftovers(data_dir)?;
+    }
+    Ok(held)
 }
 
 /// The lock on `whatsapp.lock`, or `None` when another helper holds it. Held until dropped.

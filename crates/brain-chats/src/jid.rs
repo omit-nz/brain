@@ -7,19 +7,13 @@ pub(crate) const LID: &str = "@lid";
 const GROUP: &str = "@g.us";
 
 /// An id lowercased and without its `:device` part. Broadcasts, newsletters and anything else
-/// are not chats.
+/// are not chats or people.
 pub(crate) fn normalise(raw: &str) -> Option<String> {
     let raw = raw.trim().to_lowercase();
     [PHONE, LID, GROUP].iter().find_map(|suffix| {
         let user = raw.strip_suffix(suffix)?.split(':').next()?;
         (!user.is_empty()).then(|| format!("{user}{suffix}"))
     })
-}
-
-/// Whether an id is a status post's, a broadcast list's or a newsletter's.
-pub(crate) fn is_to_many(raw: &str) -> bool {
-    let raw = raw.trim().to_lowercase();
-    raw.ends_with("@broadcast") || raw.ends_with("@newsletter")
 }
 
 pub(crate) fn is_group(jid: &str) -> bool {

@@ -22,7 +22,9 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use brain_platform::fs::{Lock, append_to, create_dir_private, ensure_private_file};
+use brain_platform::fs::{
+    Lock, append_to, create_dir_private, ensure_private_file, remove_leftovers,
+};
 use brain_whatsapp_wire::line::{MAX_LINE, decode, encode};
 use brain_whatsapp_wire::proto::{
     self, Command, ConnState, DISCONNECT_WAIT, Envelope, Event, LEAVE_WAIT,
@@ -328,6 +330,8 @@ impl Start for Program {
         let Some(lock) = Lock::try_acquire(&self.dir.join(LOCK))? else {
             return Ok(Unsent::Held);
         };
+        // With the lock no one else writes here: what a killed rewrite left holds words.
+        remove_leftovers(&self.dir)?;
         let events = Spool::open(&self.dir.join(SPOOL))?.hello(acked)?;
         Ok(Unsent::Spool(events, Some(lock)))
     }

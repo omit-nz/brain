@@ -331,6 +331,9 @@ fn persist_new(mut tmp: tempfile::NamedTempFile, path: &Path) -> io::Result<()> 
     }
 }
 
+/// How the name of every temporary file starts.
+const TEMP: &str = ".brain-";
+
 /// A temporary file beside its target, created with the mode `privacy` asks for and filled by
 /// `fill`. Windows can deny creating or writing it for a moment for no cause brain can see (a
 /// capture on CI, PR 406, 21 Dec 2026), so a denial drops the file and both are tried again, as a
@@ -342,7 +345,7 @@ fn temp_in(
     fill: impl Fn(&mut fs::File) -> io::Result<()>,
 ) -> io::Result<tempfile::NamedTempFile> {
     let mut builder = tempfile::Builder::new();
-    builder.prefix(".brain-");
+    builder.prefix(TEMP);
     let options = new_file(privacy);
     let mut tries = 0;
     loop {
@@ -665,6 +668,23 @@ pub fn remove(path: &Path) -> io::Result<()> {
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
         r => r,
     }
+}
+
+/// Removes what a write that was killed left in `dir`. A write still running has such a file
+/// too, so only for a folder the caller alone writes to. A folder that is not there holds none.
+pub fn remove_leftovers(dir: &Path) -> io::Result<()> {
+    let entries = match fs::read_dir(dir) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        r => r?,
+    };
+    for entry in entries {
+        let entry = entry?;
+        let name = entry.file_name();
+        if name.as_encoded_bytes().starts_with(TEMP.as_bytes()) && entry.file_type()?.is_file() {
+            remove(&entry.path())?;
+        }
+    }
+    Ok(())
 }
 
 /// Removes the folder at `path` only if it is empty; a folder that still holds anything, or is

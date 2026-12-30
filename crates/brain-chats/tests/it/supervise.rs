@@ -931,3 +931,28 @@ fn an_ask_made_while_the_spool_is_held_is_still_new_once_it_is_free() {
     f.pass(3);
     assert_eq!(f.started(), 2);
 }
+
+/// A kill in the middle of a rewrite of the spool leaves a copy of its words beside it.
+#[test]
+fn a_copy_a_killed_rewrite_left_goes_with_the_spool() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut run, data) = logged_out(dir.path());
+    let copy = data.join(".brain-killed");
+    brain_platform::fs::write_atomic(
+        &data,
+        std::path::Path::new(".brain-killed"),
+        b"words",
+        brain_platform::fs::Privacy::Private,
+    )
+    .unwrap();
+    let held = brain_platform::fs::Lock::try_acquire(&data.join(spool::LOCK))
+        .unwrap()
+        .unwrap();
+
+    run.pass(&Instant::now).unwrap();
+    assert!(copy.exists(), "a reader may be writing it");
+
+    drop(held);
+    run.pass(&Instant::now).unwrap();
+    assert!(!copy.exists());
+}

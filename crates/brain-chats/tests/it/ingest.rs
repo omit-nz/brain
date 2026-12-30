@@ -812,8 +812,14 @@ fn a_second_delete_of_a_deleted_message_holds_nothing() {
 }
 
 #[test]
-fn a_broadcast_is_not_filed_under_the_person_it_names() {
-    for jid in ["status@broadcast", "120000000000000001@newsletter"] {
+fn a_chat_of_a_kind_not_kept_is_not_filed_under_the_person_it_names() {
+    for jid in [
+        "status@broadcast",
+        "120000000000000001@newsletter",
+        "120000000000000001@bot",
+        "120000000000000001@hosted",
+        "120000000000000001@call",
+    ] {
         let dir = tempfile::tempdir().unwrap();
         let mut store = brain_chats::Store::open(dir.path()).unwrap();
         let mut post = crate::said(crate::PHONE, "a", "to everyone");
