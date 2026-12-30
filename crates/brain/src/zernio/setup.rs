@@ -137,6 +137,11 @@ pub(crate) fn connect(
              may not use it now. Unlock your keychain or keyring, let brain use it, and connect \
              again"
         ),
+        // Given up on, the store refuses what follows too: a key typed now would be lost.
+        Err(e) if e.kind() == io::ErrorKind::TimedOut => anyhow::bail!(
+            "{e}. No key was asked for: it could not be kept. Answer the window if one is open, \
+             and connect again"
+        ),
         Err(e) => Before::Unreadable(e.to_string()),
     };
     writeln!(

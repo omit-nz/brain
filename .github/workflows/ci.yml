@@ -119,6 +119,7 @@ jobs:
         if: matrix.os == 'ubuntu-24.04' && steps.queue.outputs.proved == 'true' && steps.rust.outputs.cache-hit != 'true'
         run: |
           cargo nextest run -p brain-platform --locked --no-run
+          cargo nextest run -p brain-platform --locked --release --no-run
           cargo build -p brain --locked --features team-sync
           cargo test --doc --workspace --locked -- --list
       - if: matrix.os != 'ubuntu-24.04' && steps.queue.outputs.proved != 'true'

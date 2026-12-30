@@ -128,7 +128,7 @@ fn account(service: Service, dirs: &Dirs, name: &str) -> String {
 #[cfg(any(windows, target_os = "linux", test))]
 fn hash_of_id(read: impl IntoIterator<Item = io::Result<String>>) -> Option<[u8; 32]> {
     read.into_iter().flatten().find_map(|text| {
-        let id = text.trim();
+        let id = text.trim_matches(|c: char| c.is_whitespace() || c == '\0');
         // A GUID or 32 hex digits. All zeros is an id nothing has set.
         let is_id = id.len() >= 32
             && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
@@ -137,13 +137,24 @@ fn hash_of_id(read: impl IntoIterator<Item = io::Result<String>>) -> Option<[u8;
     })
 }
 
-/// `path` with what there is of it resolved, so it reads the same before and after it is made.
+/// `path` made absolute, with what there is of it resolved, so it reads the same before and after
+/// it is made.
 fn resolved(path: &Path) -> PathBuf {
-    path.canonicalize()
-        .unwrap_or_else(|_| match (path.parent(), path.file_name()) {
-            (Some(parent), Some(name)) => resolved(parent).join(name),
-            _ => path.to_path_buf(),
-        })
+    let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    path.canonicalize().unwrap_or_else(|_| {
+        let Some(parent) = path.parent() else {
+            return path.clone();
+        };
+        let mut out = resolved(parent);
+        match path.file_name() {
+            Some(name) => out.push(name),
+            // With a parent and no name it ends in `..`, here past a folder not made yet.
+            None => {
+                out.pop();
+            }
+        }
+        out
+    })
 }
 
 /// brain knows no secret store on any other system.
@@ -215,6 +226,10 @@ mod tests {
         assert_eq!(read(&["uninitialized", bare]), hash(bare));
         assert_eq!(hash_of_id([missing(), Ok(bare.into())]), hash(bare));
         assert_eq!(read(&[guid, bare]), hash(guid), "the first id is the one");
+        // The registry counts the nuls a string was written with, however many.
+        for nuls in ["\0", "\0\0"] {
+            assert_eq!(read(&[&format!("{guid}{nuls}")]), hash(guid), "{nuls:?}");
+        }
     }
 
     #[test]
@@ -244,6 +259,21 @@ mod tests {
         let before = account(Service::Team, &dirs, "seed");
         crate::fs::create_dir_private(&dirs.data).unwrap();
         assert_eq!(account(Service::Team, &dirs, "seed"), before);
+    }
+
+    /// A `..` past a folder not made yet, and a folder named from the one brain was started in.
+    #[test]
+    fn an_account_does_not_go_by_how_a_folder_not_made_yet_is_named() {
+        let home = tempfile::tempdir().unwrap();
+        let of = |data: std::path::PathBuf| {
+            let mut dirs = Dirs::from_home(home.path());
+            dirs.data = data;
+            account(Service::Team, &dirs, "seed")
+        };
+        let plain = of(home.path().join("data"));
+        assert_eq!(of(home.path().join("missing/../data")), plain);
+        let here = std::env::current_dir().unwrap();
+        assert_eq!(of("brain-not-made".into()), of(here.join("brain-not-made")));
     }
 
     #[cfg(target_os = "macos")]

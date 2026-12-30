@@ -59,10 +59,8 @@ fn machine_guid() -> io::Result<String> {
     if code != 0 {
         return Err(io::Error::from_raw_os_error(code as i32));
     }
-    // The string is returned with its nul, which `bytes` counts.
-    Ok(String::from_utf16_lossy(
-        &guid[..(bytes as usize / 2).saturating_sub(1)],
-    ))
+    // `bytes` counts the string's nul, which `hash_of_id` takes off.
+    Ok(String::from_utf16_lossy(&guid[..bytes as usize / 2]))
 }
 
 #[cfg(test)]
@@ -87,6 +85,14 @@ mod tests {
     fn nothing_is_taken_to_be_missing_before_a_write_is_accepted() {
         let absent = format!("never-stored/absent-{}", std::process::id());
         let probe = probe_account();
+        /// Takes what was left there out however the test ends.
+        struct Forget<'a>(&'a str);
+        impl Drop for Forget<'_> {
+            fn drop(&mut self) {
+                let _ = forget(Service::Team, self.0);
+            }
+        }
+        let _left = Forget(&probe);
         for call in [
             |a: &str| load(Service::Team, a).map(drop),
             |a: &str| forget(Service::Team, a),

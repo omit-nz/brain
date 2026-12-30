@@ -27,8 +27,11 @@ fn item(service: Service, name: &str) -> PathBuf {
 }
 
 pub(super) fn store(service: Service, dirs: &Dirs, name: &str, secret: &[u8]) -> io::Result<()> {
+    let item = item(service, name);
+    // Asked before the folder is made: a refused name leaves nothing behind.
+    checked(&dirs.data, &item)?;
     create_dir_private(&dirs.data.join(folder(service)))?;
-    write_atomic(&dirs.data, &item(service, name), secret, Privacy::Private)
+    write_atomic(&dirs.data, &item, secret, Privacy::Private)
 }
 
 pub(super) fn load(
@@ -54,10 +57,15 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let dirs = Dirs::from_home(home.path());
         crate::fs::create_dir_private(&dirs.data).unwrap();
-        for service in [Service::Sync, Service::Feed] {
+        for service in [Service::Team, Service::Sync, Service::Feed] {
+            assert!(store(service, &dirs, "../../outside", b"not kept").is_err());
             assert!(load(service, &dirs, "../../outside").is_err());
             assert!(forget(service, &dirs, "../../outside").is_err());
         }
+        assert!(
+            !dirs.data.join(super::FOLDER).exists(),
+            "a refused store made its folder"
+        );
     }
 
     #[test]

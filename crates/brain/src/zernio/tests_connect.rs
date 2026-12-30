@@ -173,6 +173,62 @@ fn a_failed_save_after_an_unreadable_key_forgets_nothing() {
     assert!(e.contains("connect again"), "{e}");
 }
 
+/// A store given up on: it refuses what follows too, while its window is open.
+struct Unanswered;
+
+impl Secrets for Unanswered {
+    fn store(&self, _: &Key) -> io::Result<()> {
+        panic!("stored after the store had not answered")
+    }
+
+    fn load(&self) -> io::Result<Option<Key>> {
+        Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "the secret store has not answered: a window may be waiting",
+        ))
+    }
+
+    fn forget(&self) -> io::Result<()> {
+        panic!("forgot after the store had not answered")
+    }
+}
+
+/// A person who must not be asked for anything.
+struct NeverAsked;
+
+impl super::Input for NeverAsked {
+    fn key(&mut self) -> io::Result<zeroize::Zeroizing<String>> {
+        panic!("asked for a key")
+    }
+
+    fn line(&mut self) -> io::Result<String> {
+        panic!("asked for a choice")
+    }
+}
+
+#[test]
+fn no_key_is_asked_for_while_the_secret_store_has_not_answered() {
+    let (_dir, dirs) = home();
+    let t = fake();
+    let mut out = Vec::new();
+    let e = connect(
+        &dirs,
+        &t,
+        super::tests::API,
+        &t,
+        &Unanswered,
+        &mut NeverAsked,
+        &mut out,
+    )
+    .unwrap_err();
+    let e = format!("{e:#}");
+    assert!(
+        e.starts_with("the secret store has not answered: a window may be waiting. No key was"),
+        "{e}"
+    );
+    assert!(out.is_empty(), "a prompt was shown");
+}
+
 /// One log for every part of a connect, so the order they were used in can be read back.
 type Log = RefCell<Vec<String>>;
 

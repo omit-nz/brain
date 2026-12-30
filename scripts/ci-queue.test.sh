@@ -380,6 +380,7 @@ steps.queue.outputs.proved == 'true' && steps.rust.outputs.cache-hit != 'true' &
 steps.queue.outputs.proved == 'true' && steps.rust.outputs.cache-hit != 'true' && matrix.os != 'ubuntu-24.04' => cargo nextest run -p brain --locked --features team-sync --no-run
 matrix.os == 'ubuntu-24.04' && steps.queue.outputs.proved == 'true' && steps.rust.outputs.cache-hit != 'true' => name: What the lint entry's compile cache lacks
 matrix.os == 'ubuntu-24.04' && steps.queue.outputs.proved == 'true' && steps.rust.outputs.cache-hit != 'true' => cargo nextest run -p brain-platform --locked --no-run
+matrix.os == 'ubuntu-24.04' && steps.queue.outputs.proved == 'true' && steps.rust.outputs.cache-hit != 'true' => cargo nextest run -p brain-platform --locked --release --no-run
 matrix.os == 'ubuntu-24.04' && steps.queue.outputs.proved == 'true' && steps.rust.outputs.cache-hit != 'true' => cargo test --doc --workspace --locked -- --list
 matrix.os != 'ubuntu-24.04' && steps.queue.outputs.proved != 'true' => run: cargo nextest run --workspace --locked
 matrix.os == 'ubuntu-24.04' && steps.queue.outputs.proved != 'true' => name: Desktop packages
@@ -432,11 +433,22 @@ builds=$(cat <<'STEP'
         if: matrix.os == 'ubuntu-24.04' && steps.queue.outputs.proved == 'true' && steps.rust.outputs.cache-hit != 'true'
         run: |
           cargo nextest run -p brain-platform --locked --no-run
+          cargo nextest run -p brain-platform --locked --release --no-run
           cargo build -p brain --locked --features team-sync
           cargo test --doc --workspace --locked -- --list
 STEP
 )
 [[ "$test_job" == *"$builds"$'\n      - '* ]] || { echo "a reused run does not build what the lint entry's cache lacks" >&2; exit 1; }
+# The Secret Service tests are ignored ones, so only the names handed to nextest run them, each in a
+# keyring of its own, and the release build's test is named by the -E line under its command.
+# shellcheck disable=SC2016
+for line in '          run="cargo nextest run -p brain-platform --locked --run-ignored only --no-tests fail -E"' \
+  '          throwaway "printf scratch | gnome-keyring-daemon --unlock --components=secrets >/dev/null' \
+  "            \$run 'test(a_secret_service_keeps_secrets_and_a_locked_one_is_refused)'\"" \
+  "          throwaway \"\$run 'test(a_secret_service_with_no_default_keyring_is_refused)'\"" \
+  '          -E "test(a_release_build_with_no_secret_store_refuses)"'; do
+  grep -qxF -- "$line" <<<"$test_job" || { echo "the test job does not run the secret store's tests: $line" >&2; exit 1; }
+done
 for job in test linux-build linux-shard linux mac-first mac-missed mac-second mac pkg wasm semver scripts repo gitleaks; do
   [ -n "$(section jobs "$job")" ] || { echo "ci.yml has no job $job" >&2; exit 1; }
 done
@@ -561,6 +573,11 @@ if [ -z "${CI_YML:-}${HISTORY_YML:-}" ]; then
     '/^  linux-shard:$/,/^  linux:$/s/^      - run: mkdir .*/&\
       - run: echo "proved=true" >>"$GITHUB_OUTPUT"/' \
     '/^          cargo nextest run -p brain-platform --locked --no-run$/d' \
+    '/^          cargo nextest run -p brain-platform --locked --release --no-run$/d' \
+    '/^          throwaway "printf scratch /,/a_locked_one_is_refused)/d' \
+    '/^          throwaway "$run /d' \
+    '/^          -E "test(a_release_build_with_no_secret_store_refuses)"$/d' \
+    's/a_secret_service_with_no_default_keyring_is_refused)/no_such_test)/' \
     '/^          cargo build -p brain --locked --features team-sync$/d' \
     '/^          cargo test --doc --workspace --locked -- --list$/d' \
     "/^      - name: What the compile cache lacks\$/{n;s/ && matrix.os != 'ubuntu-24.04'\$//;}" \
