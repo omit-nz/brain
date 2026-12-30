@@ -14,7 +14,6 @@ private struct Screen {
     var text: [String] { rows.map { String($0.cells) } }
 
     static func columns(_ character: Character) -> Int { character.isASCII ? 1 : 2 }
-    private static func columns(_ cells: [Character]) -> Int { cells.reduce(0) { $0 + columns($1) } }
 
     mutating func write(_ text: String) {
         var rest = Substring(text)
@@ -150,4 +149,11 @@ func wideCharactersAreCutByColumns(line: String) {
         devices: [.you: String(repeating: "会議室", count: 10), .them: String(repeating: "🎧", count: 30)])
     #expect(line.reduce(0) { $0 + Screen.columns($1) } <= 79, "\(line)")
     #expect(line.contains("them silent: 🎧"))
+}
+
+@Test func aControlCharacterInADeviceNameNeverReachesTheRow() {
+    let line = statusLine(
+        elapsed: 1, peaks: [:], silent: [.you, .them],
+        devices: [.you: "Desk\nMic\r\n", .them: "\tUSB\u{1B}Out"])
+    #expect(line == "0:01  you silent: DeskMic  them silent: USBOut")
 }

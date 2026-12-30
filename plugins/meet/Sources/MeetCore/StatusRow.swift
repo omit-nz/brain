@@ -22,11 +22,13 @@ public struct StatusRow {
     }
 }
 
-/// The start of `line` that fits in `columns` terminal columns.
+/// The start of `line` that fits in `columns` terminal columns, without control characters: a device
+/// name holding a newline or an escape would break the row.
 func cut(_ line: String, columns: Int) -> String {
     var used = 0
+    let printable = String(String.UnicodeScalarView(line.unicodeScalars.filter { $0.properties.generalCategory != .control }))
     return String(
-        line.prefix {
+        printable.prefix {
             used += width(of: $0)
             return used <= columns
         })
@@ -46,10 +48,9 @@ func width(of character: Character) -> Int {
     for scalar in character.unicodeScalars {
         switch scalar.properties.generalCategory {
         case .nonspacingMark, .enclosingMark, .format:
-            // U+FE0F asks for the emoji shape of a narrow character.
+            // U+FE0F, one of these, asks for the emoji shape of a narrow character.
             continue
         default:
-            if scalar.value == 0xFE0F { continue }
             total += scalar.properties.isEmojiPresentation || wide.contains { $0.contains(scalar.value) } ? 2 : 1
         }
     }

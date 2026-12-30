@@ -27,6 +27,7 @@ final class SystemTerminal: Terminal, @unchecked Sendable {
 
     func status(_ line: String) {
         let text = lock.withLock { row.show(line, width: Self.width()) }
+        guard !text.isEmpty else { return }
         print(text, terminator: "")
         fflush(stdout)
     }
