@@ -60,6 +60,7 @@ mod sync_http;
 #[cfg(feature = "team-sync")]
 #[allow(dead_code)] // until Task 12 calls it
 mod sync_verify;
+mod take_over;
 mod tutorial;
 mod usage;
 mod wake;

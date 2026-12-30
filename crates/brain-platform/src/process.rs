@@ -4,14 +4,18 @@ use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::Path;
 use std::process::Command;
+use std::thread::JoinHandle;
 
 /// Starts `program` with `args`, its standard streams on nothing, so it outlives the process that
 /// started it and holds no pipe of it; on Unix in a process group of its own, so a signal to the
-/// starter's group does not reach it. It keeps the user, the login session, the environment and
-/// the working folder. A thread reaps it while this process lives; once this process is gone, the
-/// system does.
-pub fn detach(program: &Path, args: &[&OsStr]) -> io::Result<()> {
+/// starter's group does not reach it. It keeps the user, the login session, the environment less
+/// the variables `unset` names, and the working folder. A thread reaps it while this process lives, and has finished once the
+/// program has ended; once this process is gone, the system does.
+pub fn detach(program: &Path, args: &[&OsStr], unset: &[OsString]) -> io::Result<JoinHandle<()>> {
     let mut c = Command::new(program);
+    for name in unset {
+        c.env_remove(name);
+    }
     c.args(args)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
@@ -19,8 +23,32 @@ pub fn detach(program: &Path, args: &[&OsStr]) -> io::Result<()> {
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut c, 0);
     let mut child = c.spawn()?;
-    std::thread::spawn(move || child.wait());
-    Ok(())
+    Ok(std::thread::spawn(move || {
+        let _ = child.wait();
+    }))
+}
+
+/// Whether this process runs as the user who owns `folder`; one that is not there is no one
+/// else's. A debug build takes the user id from `BRAIN_TEST_UID`; release builds never read it.
+#[cfg(unix)]
+pub fn runs_as_owner(folder: &Path) -> io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    let user = std::env::var("BRAIN_TEST_UID")
+        .ok()
+        .filter(|_| cfg!(debug_assertions))
+        .and_then(|uid| uid.parse().ok())
+        .unwrap_or_else(|| rustix::process::geteuid().as_raw());
+    match std::fs::metadata(folder) {
+        Ok(meta) => Ok(meta.uid() == user),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(true),
+        Err(e) => Err(e),
+    }
+}
+
+/// Windows has no user ids, and nothing there asks.
+#[cfg(not(unix))]
+pub fn runs_as_owner(_folder: &Path) -> io::Result<bool> {
+    Ok(true)
 }
 
 /// `text` as one word for a POSIX shell: in single quotes, each `'` closed, escaped and reopened.

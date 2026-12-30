@@ -30,7 +30,7 @@ use brain_note::{Vault, mark, posted_at};
 use brain_platform::clock::Clock;
 use brain_platform::dialog::{self, Answer, Ask};
 use brain_platform::dirs::Dirs;
-use brain_platform::fs::{DirId, Lock, is_folder};
+use brain_platform::fs::{DirId, Lock, Privacy, is_folder, write_atomic_unsynced};
 use brain_platform::ipc;
 use brain_platform::process;
 use brain_report::Event;
@@ -690,16 +690,17 @@ fn update_self(dirs: &Dirs, clock: &dyn Clock, from_dir: Option<&Path>) -> Optio
 pub fn run(dirs: &Dirs, clock: Arc<dyn Clock>, from_dir: Option<&Path>) -> anyhow::Result<()> {
     // Private before anything is written in it: the lock, the endpoint, the store.
     brain_platform::fs::create_dir_private(&dirs.data)?;
+    // The daemon's own lock next, for as long as it serves: it is held while the daemon waits for
+    // setup, and for the writer's.
+    let daemon = wait_for(&dirs.data.join(brain_index::files::DAEMON_LOCK))?;
     // An update restarts the daemon, which is when an installed plugin learns the new release.
+    // An editor can take seconds to answer, so this comes after the lock a daemon is known by.
     if let Err(e) = plugin::refresh(dirs) {
         eprintln!(
             "{}",
             terminal(&format!("an editor plugin was not updated: {e:#}"))
         );
     }
-    // The daemon's own lock first: it is held while the daemon waits for setup, and for the
-    // writer's.
-    let daemon = wait_for(&dirs.data.join(brain_index::files::DAEMON_LOCK))?;
     // Started once, so they outlive a change of notes folder and a missing drive.
     // Only now: a launch file of a daemon still running is that daemon's.
     web::clear_launch_files(&dirs.data);
@@ -747,6 +748,20 @@ fn wait_for(path: &Path) -> anyhow::Result<Lock> {
     Ok(Lock::acquire(path)?)
 }
 
+/// Writes this process's id to `daemon.up`: what `brain take-over` takes to say the daemon has
+/// started.
+fn say_up(dirs: &Dirs) {
+    report(
+        write_atomic_unsynced(
+            &dirs.data,
+            Path::new(brain_index::files::DAEMON_UP),
+            std::process::id().to_string().as_bytes(),
+            Privacy::Private,
+        )
+        .map_err(Into::into),
+    );
+}
+
 /// Returns once there is a config, or one that cannot be read, which `serve` says; or with the
 /// version of an update it installed meanwhile, looked for once a day as `serve` does. No
 /// `writer.lock` is held meanwhile, so a `brain setup` in a terminal builds the index itself, and a
@@ -762,6 +777,8 @@ fn wait_for_config(
     while matches!(Config::find(dirs), Ok(None)) {
         if !said {
             eprintln!("waiting for setup: `brain setup` chooses your notes folder");
+            // There is no store to open yet.
+            say_up(dirs);
             said = true;
         }
         if last_update.is_none_or(|t| t.elapsed() >= UPDATE_EVERY) {
@@ -981,6 +998,8 @@ fn serve(
         Err(_) if !root.is_dir() => return Ok(None),
         started => started?,
     };
+    // Not before the store is open.
+    say_up(dirs);
     // Every session on this computer asks these two models, so none loads its own. Served until
     // this returns, which is before the daemon lock is let go.
     // One slot for the host and the rechecks, so both score on whatever scores best now.

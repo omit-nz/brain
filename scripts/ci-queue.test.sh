@@ -400,6 +400,7 @@ matrix.os == 'windows-2025' && steps.queue.outputs.proved != 'true' => run: |
 matrix.os == 'windows-2025' && steps.queue.outputs.proved != 'true' => python3 -I scripts/windows-runtime.py "$dir"
 matrix.os == 'macos-15' => run: cargo build --locked -p brain
 matrix.os == 'macos-15' => name: Build, check and install brain.pkg
+matrix.os == 'macos-15' && steps.queue.outputs.proved != 'true' => name: Install brain.pkg over a running brain
 matrix.os == 'macos-15' => run: bash scripts/sign-macos.test.sh
 ROWS
 )

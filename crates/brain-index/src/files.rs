@@ -43,6 +43,11 @@ pub const TRUTH: [&str; 4] = [STORE, HOURS, TRANSCRIPTS, ACTIVITY];
 pub const WRITER_LOCK: &str = "writer.lock";
 /// Held by the daemon alone, for as long as it serves.
 pub const DAEMON_LOCK: &str = "daemon.lock";
+/// The process id of the last daemon that opened the store, or started to wait for setup, which
+/// `brain take-over` waits for.
+pub const DAEMON_UP: &str = "daemon.up";
+/// Held by `brain take-over` while it runs, so that two never start a daemon each.
+pub const TAKE_OVER_LOCK: &str = "take-over.lock";
 
 /// The folder of what brain records of the screen.
 pub const SCREEN_DIR: &str = "screen";
