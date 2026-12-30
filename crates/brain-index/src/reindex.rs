@@ -181,6 +181,10 @@ const RECORDS_SQL: &str = "SELECT id, path, path_hashed, file_hash, words_hash, 
 const OWED_SQL: &str = "SELECT id FROM store.notes NOT INDEXED
      WHERE source = ?1 AND purge_owed_at IS NOT NULL ORDER BY id";
 
+/// The records of one source that are gone and still owed a purge. `NOT INDEXED`, as `RECORDS_SQL`.
+const GONE_OWED_SQL: &str = "SELECT id FROM store.notes NOT INDEXED
+     WHERE source = ?1 AND here = 0 AND purge_owed_at IS NOT NULL ORDER BY id";
+
 /// A file the walk found and the pass claims a record for.
 enum Found {
     /// Size and time as its record has them, its index row in place: not read.
@@ -639,17 +643,16 @@ impl Index {
             )?;
         }
         tx.commit()?;
+        // A gone note's confirmed words left the store with the write that marked it. They are
+        // followed out of the WAL and the daily copies until its purge is marked done, so a pass
+        // cut after that write is made good by the next.
+        let gone = self.ids(GONE_OWED_SQL, source)?;
         // A note's words and path leave the WAL too, not only its table.
-        if !missed.is_empty() || !unsearched.is_empty() {
+        if !missed.is_empty() || !unsearched.is_empty() || !gone.is_empty() {
             crate::db::forget_wal(&self.conn, "main")?;
             crate::db::forget_wal(&self.conn, "store")?;
             // And the copies, once the record has committed: a restore never brings them back.
-            let scrubbed: Vec<Uuid> = missed
-                .iter()
-                .filter(|&&i| records[i].missed)
-                .map(|&i| records[i].id)
-                .chain(unworded.iter().copied())
-                .collect();
+            let scrubbed = [&gone[..], &unworded].concat();
             if !scrubbed.is_empty()
                 && let Err(e) = crate::scrub::confirmed_words(&self.data, &scrubbed)
             {
@@ -757,7 +760,8 @@ impl Index {
         )?;
         tx.commit()?;
 
-        out.gone = self.gone(source)?;
+        // Those owed a purge: gone, or no longer shared.
+        out.gone = self.ids(OWED_SQL, source)?;
         self.refresh_floors(vault)?;
         Ok(out)
     }
@@ -968,9 +972,9 @@ impl Index {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// The records whose traces are owed a purge: gone, or no longer shared, and not purged yet.
-    fn gone(&self, source: i64) -> anyhow::Result<Vec<Uuid>> {
-        let mut st = self.conn.prepare(OWED_SQL)?;
+    /// The record ids `sql` gives for `source`.
+    fn ids(&self, sql: &str, source: i64) -> anyhow::Result<Vec<Uuid>> {
+        let mut st = self.conn.prepare(sql)?;
         st.query_map([source], |r| r.get::<_, String>(0))?
             .map(|id| Ok(id?.parse()?))
             .collect()

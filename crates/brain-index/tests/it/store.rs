@@ -2451,6 +2451,42 @@ fn broken_frontmatter_tells_the_record_no_owner() {
     assert!(lost.is_empty(), "nothing was told: {lost:?}");
 }
 
+/// The second miss marks a note gone and drops its confirmed words in one write. A pass cut there
+/// has emptied neither the WAL nor the daily copies.
+#[test]
+fn a_cut_pass_leaves_no_words_of_a_gone_note_behind() {
+    const WORDS: &str = "the gate code is 4411";
+    let f = Fixture::new();
+    f.put("a.md", "a note\n");
+    pass(&f);
+    let id = f.record_of("a.md").unwrap();
+    f.store()
+        .execute(
+            "INSERT INTO confirmed_words(note, title, body) VALUES (?1, 'a', ?2)",
+            [&id, WORDS],
+        )
+        .unwrap();
+    assert!(copy_on(&f, 0));
+    let copy = f
+        .data
+        .path()
+        .join(files::BRAIN_COPIES)
+        .join(copy_name(1, 0));
+    fs::remove_file(f.vault.path().join("a.md")).unwrap();
+    pass(&f);
+    cut_after_the_store(&f);
+    pass(&f);
+    let wal = format!("{}-wal", f.store_db().display());
+    for path in [copy, f.store_db(), wal.into()] {
+        let bytes = fs::read(&path).unwrap_or_default();
+        assert!(
+            !bytes.windows(WORDS.len()).any(|w| w == WORDS.as_bytes()),
+            "{}",
+            path.display()
+        );
+    }
+}
+
 fn confirmed_words(f: &Fixture, id: &str) -> (bool, Option<String>) {
     let s = f.store();
     let hash: bool = one(
