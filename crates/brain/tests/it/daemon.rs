@@ -2967,6 +2967,10 @@ fn the_daemon_serves_views_before_setup() {
     let page = fetch(port_of(&h, &d), "/status");
     assert!(page.starts_with("HTTP/1.1 200"), "{page}");
     assert!(page.contains("brain is running on this computer"), "{page}");
+    // Not everybody who has brain uses a terminal.
+    for typed in ["terminal", "command", "<code", "run ", "brain open"] {
+        assert!(!page.to_lowercase().contains(typed), "{typed:?}: {page}");
+    }
     assert!(!h.home.path().join("config/config.toml").exists());
     waits_for_setup(&d);
 }
