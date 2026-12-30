@@ -1,6 +1,8 @@
 //! Writing a log: catch its epoch up, seal each file, upload the blobs, then commit the changes and
 //! record what each accepted commit made.
 
+use std::cmp::Reverse;
+
 use brain_seal::{
     Act, Canonical, Change, Changes, Clear, EpochKey, FileCtx, FolderOp, Held, IdentityKey,
     Listing, MOST_CHANGES, MOST_EPOCH, MOST_EPOCHS_AHEAD, Op, Payload, Sealed, SignedChanges,
@@ -8,7 +10,7 @@ use brain_seal::{
 };
 use brain_wire::{
     AccessState, AccessWrite, Blobs, Commit, Entry, Head, Id, Listed, MOST_BLOB_BYTES, MOST_BLOBS,
-    MOST_ENTRY_BYTES, Right, SUITE, Stored, Wire,
+    MOST_ENTRY_BYTES, MOST_KEYS, Right, SUITE, Stored, Wire,
 };
 use sha2::{Digest, Sha256};
 
@@ -16,7 +18,7 @@ use super::read::Chain;
 use super::recipients::recipients;
 use super::relay::{PARALLEL, Relay, now_ms};
 use super::replay::{Replay, Roster, Step, position};
-use super::{Local, Pushed, SyncError, store};
+use super::{Local, Make, Pushed, SyncError, store};
 use crate::keys::Keys;
 use crate::state::{Intent, Origin, State};
 
@@ -43,7 +45,7 @@ struct Writer<'a> {
     team: Option<Team>,
 }
 
-/// What a push does with a log read and found writable.
+/// What a push or a control commit does with a log read and found writable.
 type Run<'a, T> = dyn FnMut(&mut Writer<'_>, &mut Replay<'_>) -> Result<T, SyncError> + 'a;
 
 /// Reads what is held of the log, and runs `run` where this computer is listed on it and nobody the
@@ -139,6 +141,90 @@ pub(super) fn push(
     })
 }
 
+/// Appends the control operations `make` names and the access list the log's state then leaves, in
+/// one commit, or sends nothing where it names none and the relay holds that list already. `make`
+/// sees the state the first is made on, and says what each is. `rotate`, for a
+/// removal, ends the same commit with a `NewEpoch` and raises the relay's epoch with it, so no
+/// computer it removes is given a later key or left listed. Any other commit starts with one where
+/// a computer already gone holds the key, so nothing more is sealed to that.
+pub(super) fn control(
+    state: &State,
+    relay: &Relay<'_>,
+    keys: &Keys,
+    rotate: bool,
+    make: &Make<'_>,
+) -> Result<(), SyncError> {
+    on_log(state, relay, keys, &mut |writer, replay| {
+        if !replay.is_admin(keys) {
+            return Err(SyncError::Refused(403));
+        }
+        writer.catch_up(replay)?;
+        let ops = make(replay.roster.as_ref().ok_or(SyncError::Conflict)?)?;
+        let ours = replay.epoch().ok_or(SyncError::Conflict)?;
+        let listed: AccessState = relay.get("access")?;
+        if listed.epoch != ours {
+            return Err(SyncError::Conflict);
+        }
+        let start = writer.head;
+        let mut entries = Vec::new();
+        // The relay takes a raise of one a commit, and no more.
+        let next = ours.checked_add(1).ok_or(SyncError::Refused(400))?;
+        let mut epoch = ours;
+        if !rotate && replay.left_in_epoch() {
+            epoch = next;
+            entries.push(writer.new_epoch(replay, epoch)?);
+        }
+        for op in ops {
+            entries.push(writer.operation(replay, epoch, op)?);
+        }
+        if rotate {
+            epoch = next;
+            entries.push(writer.new_epoch(replay, epoch)?);
+        }
+        // Each entry was chained onto the one before; the head moves for good once they are taken.
+        writer.head = start;
+        let held = state.control(relay.log).map_err(store)?;
+        let roster = replay.roster.as_ref().ok_or(SyncError::Conflict)?;
+        let keys = access(roster, &held, &entries)?;
+        // The relay gives its list in no order. No key is in either twice.
+        let same = keys.len() == listed.keys.len() && keys.iter().all(|k| listed.keys.contains(k));
+        if entries.is_empty() && same {
+            return Ok(());
+        }
+        let write = AccessWrite {
+            replaces: listed.version,
+            epoch,
+            keys,
+        };
+        writer.send(entries, true, Some(write))
+    })
+}
+
+/// The list the relay is to hold for `roster`, with the hash of the last entry each removed key
+/// reads.
+fn access(roster: &Roster, held: &[Entry], new: &[Entry]) -> Result<Vec<Listed>, SyncError> {
+    let list = match roster {
+        Roster::Team(team) => team.access_list(),
+        Roster::Folder(folder) => folder.access_list(),
+    };
+    listed(newest(list), |seq| {
+        let last = held.iter().chain(new).find(|e| e.seq == seq);
+        last.map(Entry::hash)
+    })
+}
+
+/// `list` without the computers removed longest ago, where it is more than the relay holds. One left
+/// out is shut out all the same, by the relay for a key it does not list. One removed from this
+/// folder alone is then not told so, and not led to delete its copy.
+fn newest(mut list: Vec<Listing>) -> Vec<Listing> {
+    list.sort_by_key(|listing| match listing.right {
+        Held::Removed { until_seq } => Reverse(until_seq),
+        _ => Reverse(u64::MAX),
+    });
+    list.truncate(MOST_KEYS);
+    list
+}
+
 /// `list` as the relay holds it. `hash_at` gives the hash of the entry at a sequence.
 pub(crate) fn listed(
     list: Vec<Listing>,
@@ -167,7 +253,8 @@ pub(crate) fn listed(
 
 /// The changes are made on the head, so nothing another computer wrote may be unapplied before
 /// it: `Conflict` sends the caller to pull and apply first. This computer's own entries past the
-/// cursor pass only where it recorded them: one it died before recording is unread like any other.
+/// cursor pass only where they are held control entries, which leave no file, or it recorded them:
+/// one it died before recording is unread like any other.
 fn nothing_unread(state: &State, relay: &Relay<'_>) -> Result<(), SyncError> {
     let cursor = state.cursor(relay.log).map_err(store)?;
     let high = state.high_water(relay.log).map_err(store)?;
@@ -178,9 +265,11 @@ fn nothing_unread(state: &State, relay: &Relay<'_>) -> Result<(), SyncError> {
     let own = relay.access.key.verifying_key().to_bytes();
     let sent = state.sent(relay.log).map_err(store)?;
     let reached = unread.last().is_some_and(|entry| entry.seq >= high.seq);
+    let control = state.control(relay.log).map_err(store)?;
+    let unrecorded = |entry: &Entry| entry.seq > sent && !control.contains(entry);
     // What follows the high water nobody of the log signed, or `on_log` had stopped at it.
-    let mut held = unread.iter().take_while(|entry| entry.seq <= high.seq);
-    if !reached || held.any(|entry| entry.author != own || entry.seq > sent) {
+    let mut seen = unread.iter().take_while(|entry| entry.seq <= high.seq);
+    if !reached || seen.any(|entry| entry.author != own || unrecorded(entry)) {
         return Err(SyncError::Conflict);
     }
     Ok(())
@@ -297,12 +386,6 @@ impl Writer<'_> {
                 .raise_high_water(self.relay.log, head)
                 .map_err(store)?;
             self.head = head;
-            // A control entry leaves no file to record.
-            if control {
-                self.state
-                    .set_sent(self.relay.log, head.seq)
-                    .map_err(store)?;
-            }
         }
         Ok(())
     }
@@ -341,6 +424,23 @@ impl Writer<'_> {
         };
         self.team = super::pull::team(self.state, self.keys)?;
         Ok(())
+    }
+
+    /// The next entry of a commit, `op` under `epoch`.
+    fn operation(
+        &mut self,
+        replay: &mut Replay<'_>,
+        epoch: u32,
+        op: Op,
+    ) -> Result<Entry, SyncError> {
+        let key = replay.key(epoch).ok_or(SyncError::Conflict)?;
+        let (org, log) = (self.keys.org, self.relay.log);
+        let to = recipients(&op, replay.roster.as_ref(), self.team.as_ref())?;
+        let clear =
+            Clear::new(org.0, log.0, epoch, key, None, &to).map_err(|_| SyncError::Refused(400))?;
+        let entry = self.signed(epoch, key, op, clear);
+        self.follow(replay, &entry, SyncError::Refused(403))?;
+        Ok(entry)
     }
 
     /// The next entry of a commit, a `NewEpoch`.
@@ -604,5 +704,35 @@ impl Writer<'_> {
         let files: Vec<Id> = rows.iter().map(|row| row.file).collect();
         self.state.intend(log, &rows).map_err(store)?;
         self.state.written(log, &files, None).map_err(store)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_list_past_what_the_relay_holds_leaves_out_who_was_removed_longest_ago() {
+        let listing = |n: usize, right| Listing {
+            key: std::array::from_fn(|at| n.to_be_bytes().get(at).copied().unwrap_or(0)),
+            right,
+            not_after: None,
+        };
+        // The last entry's removals come first, and the ones still listed last.
+        let removed = (1..=MOST_KEYS).rev().map(|n| {
+            let until_seq = u64::try_from(n).unwrap();
+            listing(n, Held::Removed { until_seq })
+        });
+        let live = [Held::Admin, Held::Read, Held::Recover];
+        let live = (MOST_KEYS + 1..)
+            .zip(live)
+            .map(|(n, right)| listing(n, right));
+        let live: Vec<_> = live.collect();
+        let kept = newest(removed.chain(live.clone()).collect());
+        assert_eq!(kept.len(), MOST_KEYS);
+        assert_eq!(kept[..3], live[..]);
+        let right = |until_seq| Held::Removed { until_seq };
+        assert_eq!(kept[3].right, right(u64::try_from(MOST_KEYS).unwrap()));
+        assert_eq!(kept[MOST_KEYS - 1].right, right(4));
     }
 }

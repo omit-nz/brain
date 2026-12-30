@@ -1,6 +1,6 @@
-//! Making a team, sharing a folder with it and taking a folder a teammate shared. Nothing here
-//! asks the person: the caller has had its yes before it calls, and checks a folder's name and
-//! path itself.
+//! Making a team, sharing a folder with it, taking a folder a teammate shared, and the owner pass
+//! that keeps every folder's members in step with the team log. Nothing here asks the person: the
+//! caller has had its yes before it calls, and checks a folder's name and path itself.
 //!
 //! An input that names nothing usable (a ticket that does not read, an empty relay, a person not
 //! in the team) is `SyncError::Refused(400)` or `Refused(404)` before any request is sent, and a
@@ -25,8 +25,14 @@ use crate::log::{
 use crate::state::State;
 use crate::transport::Transport;
 
+mod pass;
+
+pub(crate) use pass::folder_pass;
+pub use pass::owner_pass;
+
 /// The name the recovery kit's computer has in the team log.
 const KIT_NAME: &str = "recovery-kit";
+
 const BAD_INPUT: SyncError = SyncError::Refused(400);
 const NOT_ALLOWED: SyncError = SyncError::Refused(403);
 const NO_SUCH: SyncError = SyncError::Refused(404);
@@ -309,8 +315,9 @@ fn is_owners(team: &Team, device: brain_seal::Id) -> bool {
 
 /// Makes a folder log for the folder at `path`, named `name`, granting every computer of each of
 /// `people` (person names as the team log holds them) besides the owners, in one commit, and maps
-/// it to `path` here. Returns the new log. A `Create` holds at most 100 computers: past that the
-/// rest are left out. More people than one `Create` holds a computer of are refused.
+/// it to `path` here. Returns the new log. A `Create` holds at most 100 computers: past that this
+/// call grants the rest after it, and what it cannot is left to the next owner pass. More people
+/// than one `Create` holds a computer of are refused.
 pub fn share(p: &Party<'_>, path: &Path, name: &str, people: &[String]) -> Result<Id, SyncError> {
     let team = read_team(p)?;
     let me = owner_computer(&team, p.keys).ok_or(NOT_ALLOWED)?;
@@ -369,6 +376,7 @@ pub fn share(p: &Party<'_>, path: &Path, name: &str, people: &[String]) -> Resul
         return Err(BAD_INPUT);
     }
     members.extend(rest);
+    let past_the_cap = members.len() > MOST_CREATED;
     members.truncate(MOST_CREATED);
 
     let org = p.keys.org;
@@ -408,6 +416,10 @@ pub fn share(p: &Party<'_>, path: &Path, name: &str, people: &[String]) -> Resul
     let let_in: Vec<_> = folder.members().iter().map(|m| (m.device, 1)).collect();
     p.state.set_let_in(log, &let_in).map_err(store)?;
     p.state.set_folder(log, path).map_err(store)?;
+    // The folder stands and is mapped: a grant that fails here is made by the next owner pass.
+    if past_the_cap {
+        let _ = folder_pass(p, log);
+    }
     Ok(log)
 }
 

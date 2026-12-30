@@ -267,6 +267,20 @@ impl State {
         })
     }
 
+    pub(crate) fn let_in(&self, log: Id) -> Result<Vec<(brain_seal::Id, u64)>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT device, since FROM let_in WHERE log = ?1")?;
+        let rows = stmt.query_map([log.hex()], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+        })?;
+        rows.map(|row| {
+            let (device, since) = row?;
+            Ok((id(&device)?.0, count(since)?))
+        })
+        .collect()
+    }
+
     pub fn forget_folder(&self, log: Id) -> Result<()> {
         self.conn
             .execute("DELETE FROM folders WHERE log = ?1", [log.hex()])?;
