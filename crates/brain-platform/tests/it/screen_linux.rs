@@ -1,6 +1,6 @@
 //! The Linux base of the screen probe: which session this is, the accessibility tree, logind,
-//! and the backend that is a stub until the X11 and Wayland probes fill it. Every missing
-//! source keeps capture off.
+//! and a stub backend in place of the X11 and Wayland probes, which have tests of their own.
+//! Every missing source keeps capture off.
 
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -11,7 +11,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use brain_platform::screen::linux::{
-    Atspi, Backend, Found, Front, LinuxProbe, Logind, Node, Role, Session, State, StateSet, Stub,
+    Atspi, Backend, Found, Front, LinuxProbe, Logind, Node, Role, Session, State, StateSet,
     TIMEOUT, Unavailable, find, holds, holds_password, session,
 };
 use brain_platform::screen::{Frontmost, Privacy, Probe};
@@ -25,6 +25,19 @@ fn env(vars: &[(&str, &str)]) -> impl Fn(&str) -> Option<OsString> {
         .map(|(k, v)| ((*k).to_owned(), OsString::from(v)))
         .collect();
     move |k| vars.get(k).cloned()
+}
+
+/// A backend that reads nothing, so every window is gated.
+struct Stub;
+
+impl Backend for Stub {
+    fn front(&mut self) -> Option<Front> {
+        None
+    }
+
+    fn idle_secs(&self) -> Option<u64> {
+        None
+    }
 }
 
 #[test]
@@ -135,9 +148,11 @@ fn fake_session(enabled: bool, address: &str) -> Connection {
 fn no_accessibility_bus_keeps_capture_off() {
     let dir = tempfile::tempdir().unwrap();
     let nowhere = format!("unix:path={}", dir.path().join("bus").display());
+    // A Wayland session, whose backend is built after the bus, so the display is not what is
+    // missing: the X11 backend connects to its display before the bus is asked for.
     let display = [
-        ("XDG_SESSION_TYPE", "x11"),
-        ("DISPLAY", ":0"),
+        ("XDG_SESSION_TYPE", "wayland"),
+        ("WAYLAND_DISPLAY", "wayland-0"),
         ("DBUS_SESSION_BUS_ADDRESS", nowhere.as_str()),
     ];
     assert_eq!(
@@ -145,7 +160,10 @@ fn no_accessibility_bus_keeps_capture_off() {
         Some(Unavailable::NoAccessibilityBus)
     );
     let runtime = dir.path().to_str().unwrap();
-    let no_address = [("DISPLAY", ":0"), ("XDG_RUNTIME_DIR", runtime)];
+    let no_address = [
+        ("WAYLAND_DISPLAY", "wayland-0"),
+        ("XDG_RUNTIME_DIR", runtime),
+    ];
     assert_eq!(
         LinuxProbe::open_with(env(&no_address)).err(),
         Some(Unavailable::NoAccessibilityBus)

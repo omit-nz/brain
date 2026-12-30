@@ -14,7 +14,7 @@ use jiff::tz::TimeZone;
 use rusqlite::Connection;
 
 use crate::config::Config;
-use crate::out::terminal;
+use crate::out::{one_line, terminal};
 use crate::{callers, push, room, scheduled};
 
 /// The author of the posts that nudge.
@@ -356,11 +356,6 @@ fn print_wrote(outcome: &Outcome) {
             outcome.node, outcome.batch.0
         ))
     );
-}
-
-/// Text from a node on one line, so none can pass for another line of the reply.
-pub(crate) fn one_line(text: &str) -> String {
-    terminal(text).replace(['\n', '\t'], " ")
 }
 
 fn when(ms: i64, tz: &TimeZone) -> String {

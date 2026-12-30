@@ -5,12 +5,28 @@
 # nothing, leaves its run alone, so a real failure is never rerun. Two reruns of a lost runner at most
 # (an attempt where any job ended another way is not counted), only of its branch's newest run, only
 # while its pull request is open, and only of a run made in the last day.
+# An attempt whose mac-second passed is left alone, whatever else it lost: --failed would take mac-first again and
+# throw a green check away. The price: a Linux or Windows job that got no runner in it is rerun by hand.
 # Every finished ci or release run asks again. The token has 1,000 calls an hour, shared with
 # release.yml, so a held Mac ends the ask before anything else is read.
 set -eu
 
 repo=repos/$GITHUB_REPOSITORY
 ci=$repo/actions/workflows/ci.yml/runs
+
+# The two macOS tests by the names GitHub gives them: it adds the matrix's value once a job starts, and leaves it
+# out of one that was skipped, or cancelled before it was asked for.
+names='def mac_first: .name | IN("mac-first (macos-15)", "mac-first");
+  def mac_second: .name | IN("mac-second (macos-15)", "mac-second");'
+
+# How many Mac jobs a run has still to go. A run whose mac-first never got a runner asks for a Mac again in
+# mac-second, which is not listed until mac-missed has looked. That is asked as "never" in mac-second-try.sh asks
+# it, since its answer starts mac-second.
+# shellcheck disable=SC2016  # the filter's own name, not the shell's
+to_go="$names"'([.jobs[] | select(mac_second)] == []) as $unasked
+  | [.jobs[] | select((.status != "completed" and any(.labels[]; startswith("macos")))
+      or ($unasked and mac_first and .status == "completed" and (.conclusion == "cancelled" or .conclusion == "failure")
+        and (.runner_name // "") == "" and (.steps // []) == []))] | length'
 
 # Prints a run that comes before any rerun, if there is one: a run with a Mac job still to go. A job is
 # listed only once what it needs is done, and a run just asked for or just rerun lists none, or only its
@@ -29,8 +45,7 @@ holder() {
       -q '.workflow_runs[] | if .event == "merge_group" or .path == ".github/workflows/release.yml" then "first:\(.id)" else .id end') || return 1
     for other in $live; do
       case $other in first:*) echo "${other#first:}"; return 0 ;; esac
-      macs=$(gh api "$repo/actions/runs/$other/jobs?per_page=100" \
-        -q '[.jobs[] | select(.status != "completed" and any(.labels[]; startswith("macos")))] | length') || return 1
+      macs=$(gh api "$repo/actions/runs/$other/jobs?per_page=100" -q "$to_go") || return 1
       [ "$macs" = 0 ] || { echo "$other"; return 0; }
     done
   done
@@ -47,11 +62,16 @@ lost_job() {
 }
 
 # The jobs that did not end well, each as its attempt and its id, or "ran" if it had a runner. The Linux
-# pkg is left out: it only reports how the test matrix ended, and is rerun with it. So is the check that
-# waits for the Linux shards, known by its name and its step: on a branch from before them that name is the
-# tests. Neither is left out without a runner: then it is a job that was lost itself.
-unwell='.jobs[] | select(.conclusion != "success" and .conclusion != "skipped" and (.name != "pkg" or (.runner_name // "") == "" or .labels != ["ubuntu-24.04"])
-    and (.name != "test (ubuntu-24.04)" or (.runner_name // "") == "" or ([.steps[]?.name] | index("Every Linux shard passed") | not)))
+# pkg is left out: it only reports how the test jobs ended, and is rerun with them. So are the checks that
+# wait for the Linux shards and for the macOS test, known by their names and their steps: on a branch from
+# before them those names are the tests. None is left out without a runner: then it is a job that was lost
+# itself. A mac-first that got no runner is left out when mac-second passed in the same attempt: nothing is lost.
+# shellcheck disable=SC2016  # the filter's own name, not the shell's
+unwell="$names"'[.jobs[] | select(mac_second and .conclusion == "success") | .run_attempt] as $made_good
+  | .jobs[] | select(.conclusion != "success" and .conclusion != "skipped" and (.name != "pkg" or (.runner_name // "") == "" or .labels != ["ubuntu-24.04"])
+    and (.name != "test (ubuntu-24.04)" or (.runner_name // "") == "" or ([.steps[]?.name] | index("Every Linux shard passed") | not))
+    and (.name != "test (macos-15)" or (.runner_name // "") == "" or ([.steps[]?.name] | index("The macOS test passed") | not))
+    and ((mac_first | not) or (.runner_name // "") != "" or (.run_attempt | IN($made_good[]) | not)))
   | "\(.run_attempt) \(if (.runner_name // "") == "" then .id else "ran" end)"'
 
 # 0: there are such jobs, and every one lost its runner. 1: not so. 2: could not be read.
@@ -64,7 +84,8 @@ all_lost() {
 }
 
 unacquired() {
-  jobs=$(gh api "$repo/actions/runs/$1/jobs?per_page=100" -q "$unwell") || return 2
+  jobs=$(gh api "$repo/actions/runs/$1/jobs?per_page=100" \
+    -q "$names"'select(any(.jobs[]; mac_second and .conclusion == "success") | not) | '"$unwell") || return 2
   # shellcheck disable=SC2046  # one word a job
   all_lost $(printf '%s\n' "$jobs" | awk '{ print $2 }')
 }
