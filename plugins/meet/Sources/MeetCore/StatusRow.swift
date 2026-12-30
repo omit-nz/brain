@@ -1,8 +1,13 @@
 /// The row rewritten in place while recording, as the text to write to the terminal.
 public struct StatusRow {
     private var last: String?
+    private let rewraps: Bool
 
-    public init() {}
+    /// `terminalProgram` is TERM_PROGRAM. xterm.js, which VS Code and Cursor name `vscode`, never
+    /// rewraps the line the cursor is on, and the row is always that line.
+    public init(terminalProgram: String? = nil) {
+        rewraps = terminalProgram != "vscode"
+    }
 
     /// What shows `line` as one row in a window `width` columns wide, nil without a window.
     public mutating func show(_ line: String, width: Int?) -> String {
@@ -25,10 +30,10 @@ public struct StatusRow {
         return redraw(cut(row, columns: width - 1), width: width) + "\n"
     }
 
-    /// A window made smaller has wrapped the row standing there and left the cursor on its last
-    /// part, so clearing starts that many rows up.
+    /// A terminal that rewraps has wrapped the row standing in a window made smaller and left the
+    /// cursor on its last part, so clearing starts that many rows up.
     private func redraw(_ row: String, width: Int) -> String {
-        let above = last.map { rows($0, width: width) - 1 } ?? 0
+        let above = rewraps ? last.map { rows($0, width: width) - 1 } ?? 0 : 0
         return "\r" + (above > 0 ? "\u{1B}[\(above)A" : "") + "\u{1B}[J" + row
     }
 }

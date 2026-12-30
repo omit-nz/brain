@@ -7,7 +7,7 @@ final class SystemTerminal: Terminal, @unchecked Sendable {
     private let lock = NSLock()
     private var sources: [DispatchSourceSignal] = []
     private var continuation: AsyncStream<Key>.Continuation?
-    private var row = StatusRow()
+    private var row = StatusRow(terminalProgram: ProcessInfo.processInfo.environment["TERM_PROGRAM"])
     private static let signals = [SIGINT, SIGHUP, SIGTERM]
 
     var interactive: Bool { isatty(STDIN_FILENO) == 1 }

@@ -8,8 +8,13 @@ private struct Screen {
     private var row = 0
     private var column = 0
     var width: Int
+    /// False as in xterm.js, which cuts the cursor's line at the new width and wraps only the others.
+    private let rewrapsCursorLine: Bool
 
-    init(width: Int) { self.width = width }
+    init(width: Int, rewrapsCursorLine: Bool = true) {
+        self.width = width
+        self.rewrapsCursorLine = rewrapsCursorLine
+    }
 
     var text: [String] { rows.map { String($0.cells) } }
 
@@ -60,7 +65,8 @@ private struct Screen {
         column = 0
         for (index, line) in lines.enumerated() {
             if index > 0 { move(continues: false) }
-            write(String(line))
+            let cursorLine = index == lines.count - 1
+            write(cursorLine && !rewrapsCursorLine ? cut(String(line), columns: width) : String(line))
         }
     }
 }
@@ -96,6 +102,28 @@ private let later = "0:02  you silent: MacBook Pro Micropho  them silent: MacBoo
     screen.write("Transcribing...")
     #expect(screen.text == [String(long.prefix(29)), "Transcribing..."])
     #expect(status.end(width: 30) == "")
+}
+
+/// VS Code and Cursor.
+@Test func aTerminalThatKeepsTheCursorLineKeepsWhatIsAboveTheRow() {
+    var status = StatusRow(terminalProgram: "vscode")
+    var screen = Screen(width: 80, rewrapsCursorLine: false)
+    screen.write("Sample warning.\nRecording.\n")
+    screen.write(status.show(long, width: 80))
+    screen.resize(30)
+    screen.write(status.show(later, width: 30))
+    #expect(screen.text == ["Sample warning.", "Recording.", String(later.prefix(29))])
+}
+
+@Test func aLineSaidAfterSuchATerminalShrankKeepsWhatIsAboveTheRow() {
+    var status = StatusRow(terminalProgram: "vscode")
+    var screen = Screen(width: 80, rewrapsCursorLine: false)
+    screen.write("Recording.\n")
+    screen.write(status.show(long, width: 80))
+    screen.resize(30)
+    screen.write(status.end(width: 30))
+    screen.write("Transcribing...")
+    #expect(screen.text == ["Recording.", String(long.prefix(29)), "Transcribing..."])
 }
 
 @Test func aRowThatSaysTheSameIsNotWrittenAgain() {
