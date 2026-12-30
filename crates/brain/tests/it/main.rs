@@ -58,6 +58,8 @@ mod slips;
 mod sync_log;
 #[cfg(feature = "team-sync")]
 mod sync_team;
+#[cfg(feature = "team-sync")]
+mod sync_team_vouch;
 // launchd and `lsof`, so macOS alone.
 #[cfg(target_os = "macos")]
 mod take_over;

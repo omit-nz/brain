@@ -14,7 +14,7 @@ pub(crate) use relay::Relay;
 pub use relay::{MOST, Most};
 pub(crate) use replay::position;
 
-use brain_seal::{ActorKind, Change};
+use brain_seal::{ActorKind, Change, Team};
 use brain_wire::Id;
 
 use crate::keys::{Access, Keys};
@@ -214,6 +214,11 @@ pub(crate) fn push_within(
         most,
     };
     counted(state, log, || push::push(state, &relay, keys, changes))
+}
+
+/// The team log as held, once read.
+pub(crate) fn team(state: &State, keys: &Keys) -> Result<Option<Team>, SyncError> {
+    pull::team(state, keys)
 }
 
 /// `sync.db` could not be read or written: said as that, with every cause.

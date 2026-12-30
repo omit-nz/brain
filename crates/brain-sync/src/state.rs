@@ -1,7 +1,8 @@
 //! `sync.db`: what team sync cannot read again from anywhere else, in its own file so a release
 //! before this one keeps working on the same data folder. Never rebuilt: a log's high-water mark
 //! and applied cursor, the control entries, which folder a log is, a row for each synced file with
-//! its merge base, and the person's yes, the wipe and the refusals that must outlive a restart.
+//! its merge base, the person's yes, who an owner let into a folder, and the wipe and the refusals
+//! that must outlive a restart.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -19,6 +20,7 @@ pub const MIGRATIONS: &Migrations = &Migrations {
             "0002_state_machines",
             include_str!("../migrations/0002_state_machines.sql"),
         ),
+        ("0003_let_in", include_str!("../migrations/0003_let_in.sql")),
     ],
 };
 
@@ -252,6 +254,19 @@ impl State {
         .collect()
     }
 
+    /// Replaces who an owner let into the folder `log`, each with the entry it is listed since.
+    pub(crate) fn set_let_in(&self, log: Id, devices: &[(brain_seal::Id, u64)]) -> Result<()> {
+        self.write(|tx| {
+            tx.execute("DELETE FROM let_in WHERE log = ?1", [log.hex()])?;
+            let mut put =
+                tx.prepare("INSERT INTO let_in(log, device, since) VALUES (?1, ?2, ?3)")?;
+            for (device, since) in devices {
+                put.execute(params![log.hex(), Id(*device).hex(), int(*since)?])?;
+            }
+            Ok(())
+        })
+    }
+
     pub fn forget_folder(&self, log: Id) -> Result<()> {
         self.conn
             .execute("DELETE FROM folders WHERE log = ?1", [log.hex()])?;
@@ -262,7 +277,7 @@ impl State {
     /// which keeps the control entries its receipt is sealed with.
     pub fn forget_files(&self, log: Id) -> Result<()> {
         self.write(|tx| {
-            for table in ["files", "folders"] {
+            for table in ["files", "folders", "let_in"] {
                 tx.execute(&format!("DELETE FROM {table} WHERE log = ?1"), [log.hex()])?;
             }
             Ok(())

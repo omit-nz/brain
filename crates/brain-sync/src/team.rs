@@ -1,12 +1,17 @@
-//! Making a team. Nothing here asks the person: the caller has had its yes before it calls.
+//! Making a team and sharing a folder with it. Nothing here asks the person: the caller has had
+//! its yes before it calls, and checks a folder's name and path itself.
 //!
-//! An input that names nothing usable (a ticket that does not read, an empty relay) is
-//! `SyncError::Refused(400)` before any request is sent.
+//! An input that names nothing usable (a ticket that does not read, an empty relay, a person not
+//! in the team) is `SyncError::Refused(400)` or `Refused(404)` before any request is sent, and a
+//! computer that may not do what it asks is `Refused(403)`.
+
+use std::path::Path;
 
 use brain_seal::codes::{RecoveryCode, check_name, computer_name};
 use brain_seal::{
-    Canonical, Clear, Device, DeviceSeed, EpochKey, Listing, Op, Payload, Position, Sealed,
-    SignedOp, Team, TeamOp, seal_payload,
+    Anchor, Canonical, Clear, Device, DeviceSeed, EpochKey, Folder, FolderOp, Held, Listing,
+    MOST_CREATED, Member, Op, Payload, Person, Position, Role, Sealed, SignedOp, Team, TeamOp,
+    seal_payload,
 };
 use brain_wire::{AccessWrite, Commit, Entry, Head, Id, Listed, Page, SUITE, Ticket};
 use ed25519_dalek::SigningKey;
@@ -20,6 +25,19 @@ use crate::transport::Transport;
 /// The name the recovery kit's computer has in the team log.
 const KIT_NAME: &str = "recovery-kit";
 const BAD_INPUT: SyncError = SyncError::Refused(400);
+const NOT_ALLOWED: SyncError = SyncError::Refused(403);
+const NO_SUCH: SyncError = SyncError::Refused(404);
+/// A person with no confirmed computer, whom a share would not reach.
+const NOT_YET: SyncError = SyncError::Refused(412);
+
+/// What a team call works on: the transport, `sync.db`, the access this computer presents and its
+/// keys.
+pub struct Party<'a> {
+    pub transport: &'a dyn Transport,
+    pub state: &'a State,
+    pub access: &'a Access,
+    pub keys: &'a Keys,
+}
 
 /// A team made on this computer and not yet sent: its seed, its recovery kit and its first entry.
 /// Nothing leaves the computer until `commit`. No `Debug`: it holds the seed and the kit.
@@ -47,6 +65,18 @@ fn device(seed: &DeviceSeed, org: Id, computer: String) -> Device {
         identity: seed.identity(org.0).public(),
         wrap: seed.wrap_key(org.0).1,
         access: seed.access(org.0).verifying_key().to_bytes(),
+    }
+}
+
+fn member(device: &Device, right: Held) -> Member {
+    Member {
+        device: device.id,
+        computer: device.computer.clone(),
+        identity: device.identity.clone(),
+        wrap: device.wrap.clone(),
+        access: device.access,
+        right,
+        not_after: None,
     }
 }
 
@@ -239,4 +269,139 @@ impl Founding {
         };
         send_first(state, &relay, self.genesis.clone(), self.listed.clone())
     }
+}
+
+/// Reads the team log to its head and takes it as applied: it has no files.
+pub(crate) fn read_team(p: &Party<'_>) -> Result<Team, SyncError> {
+    let org = p.keys.org;
+    loop {
+        let pulled = log::pull(p.state, p.transport, p.access, org, p.keys)?;
+        p.state
+            .written(org, &[], Some(pulled.cursor))
+            .map_err(store)?;
+        if !pulled.more {
+            break;
+        }
+    }
+    log::team(p.state, p.keys)?.ok_or(SyncError::Conflict)
+}
+
+/// This computer's id, where it is a confirmed computer of an owner.
+pub(crate) fn owner_computer(team: &Team, keys: &Keys) -> Option<brain_seal::Id> {
+    let mine = keys.device_in_team(team)?;
+    is_owners(team, mine).then_some(mine)
+}
+
+/// Whether `device` is a confirmed computer of someone who is an owner now.
+fn is_owners(team: &Team, device: brain_seal::Id) -> bool {
+    let computers = team.computers();
+    let computer = computers.iter().find(|c| c.device.id == device);
+    computer.is_some_and(|c| {
+        let owner = |p: &Person| p.id == c.person && p.role == Role::Owner;
+        c.confirmed && team.people().iter().any(owner)
+    })
+}
+
+/// Makes a folder log for the folder at `path`, named `name`, granting every computer of each of
+/// `people` (person names as the team log holds them) besides the owners, in one commit, and maps
+/// it to `path` here. Returns the new log. A `Create` holds at most 100 computers: past that the
+/// rest are left out. More people than one `Create` holds a computer of are refused.
+pub fn share(p: &Party<'_>, path: &Path, name: &str, people: &[String]) -> Result<Id, SyncError> {
+    let team = read_team(p)?;
+    let me = owner_computer(&team, p.keys).ok_or(NOT_ALLOWED)?;
+    let mut everyone = team.people();
+    // Of people of one name, only one has a computer.
+    everyone.retain(|p| team.computers().iter().any(|c| c.person == p.id));
+    let mut named = Vec::new();
+    for wanted in people {
+        let person = everyone.iter().find(|p| p.name == *wanted).ok_or(NO_SUCH)?;
+        let reached = team
+            .computers()
+            .iter()
+            .any(|c| c.confirmed && c.person == person.id);
+        if !reached {
+            return Err(NOT_YET);
+        }
+        if !named.contains(&person.id) {
+            named.push(person.id);
+        }
+    }
+    let computers: Vec<_> = team
+        .computers()
+        .into_iter()
+        .filter(|c| c.confirmed && c.device.id != me)
+        .collect();
+    let role = |person| everyone.iter().find(|p| p.id == person).map(|p| p.role);
+    let mine = team.computers().into_iter().find(|c| c.device.id == me);
+    let mine = mine.ok_or(SyncError::Removed)?;
+    // This computer, the kit, one computer of each person named, then the rest, so that past the
+    // cap each person named still has a computer listed for the owner pass to follow.
+    let mut members = vec![
+        member(&mine.device, Held::Admin),
+        member(team.kit(), Held::Recover),
+    ];
+    let mut rest = Vec::new();
+    for c in &computers {
+        let owner = role(c.person) == Some(Role::Owner);
+        if !owner && !named.contains(&c.person) {
+            continue;
+        }
+        let right = if owner { Held::Admin } else { Held::Write };
+        let first_of_theirs = !owner
+            && !members.iter().any(|m| {
+                computers
+                    .iter()
+                    .any(|o| o.device.id == m.device && o.person == c.person)
+            });
+        if first_of_theirs {
+            members.push(member(&c.device, right));
+        } else {
+            rest.push(member(&c.device, right));
+        }
+    }
+    // One person left out would never be told.
+    if members.len() > MOST_CREATED {
+        return Err(BAD_INPUT);
+    }
+    members.extend(rest);
+    members.truncate(MOST_CREATED);
+
+    let org = p.keys.org;
+    let log = Id(random_id());
+    let key = EpochKey::random();
+    let identity = p.keys.seed.identity(org.0);
+    let op = Op::Folder(FolderOp::Create {
+        name: name.into(),
+        members,
+    });
+    let to = log::recipients(&op, None, Some(&team))?;
+    let clear = Clear::new(org.0, log.0, 1, &key, None, &to).map_err(|_| BAD_INPUT)?;
+    let mut signed = None;
+    let entry = first_entry(org, log, &p.access.key, &key, clear, |at, clear| {
+        let op = SignedOp::new(op, me, &identity, at, clear);
+        signed = Some((op.clone(), clear.clone()));
+        op
+    });
+    let (op, clear) = signed.expect("the entry was signed");
+    let folder = Folder::create(
+        &op,
+        &position(&entry),
+        &clear,
+        entry.hash(),
+        entry.author,
+        &Anchor::Team(&team),
+    )
+    .map_err(|_| BAD_INPUT)?;
+    let relay = Relay {
+        transport: p.transport,
+        access: p.access,
+        org,
+        log,
+        most: MOST,
+    };
+    send_first(p.state, &relay, entry, first_list(folder.access_list())?)?;
+    let let_in: Vec<_> = folder.members().iter().map(|m| (m.device, 1)).collect();
+    p.state.set_let_in(log, &let_in).map_err(store)?;
+    p.state.set_folder(log, path).map_err(store)?;
+    Ok(log)
 }
