@@ -110,6 +110,8 @@ jobs:
           NOTES = Path.home() / "made-up-notes"
           LABEL = "nz.omit.brain"
           OPENED = "page is open in your browser."
+          # What the page says (crates/brain/web/status.html), to be found in the picture.
+          PAGE = "brain is running on this computer. This page shows its status once that view is built."
           problems: list[str] = []
           # A window's title may hold what the runner's own encoding has not.
           sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -117,6 +119,15 @@ jobs:
 
           def say(line):
               print(redacted(str(line)), flush=True)
+
+
+          said_once: set[str] = set()
+
+
+          def say_once(line):
+              if line not in said_once:
+                  said_once.add(line)
+                  say(line)
 
 
           def wrong(line):
@@ -195,13 +206,14 @@ jobs:
 
 
           def windows():
-              """Every window on the screen with its owner and title: (process id, owner, title, handle)."""
+              """Every window on the screen, the front one first: (process id, owner, title, handle, layer). macOS puts
+              the menu bar and alerts in layers above 0."""
               if MAC:
                   ask = (
                       "ObjC.import('Cocoa'); ObjC.import('CoreGraphics');"
                       "var all = ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(1, 0)));"
-                      "JSON.stringify(all.filter(w => w.kCGWindowLayer === 0).map(w =>"
-                      " [w.kCGWindowOwnerPID, w.kCGWindowOwnerName || '', w.kCGWindowName || '', 0]))"
+                      "JSON.stringify(all.map(w => [w.kCGWindowOwnerPID,"
+                      " w.kCGWindowOwnerName || '', w.kCGWindowName || '', 0, w.kCGWindowLayer]))"
                   )
                   code, said = run("/usr/bin/osascript", "-l", "JavaScript", "-e", ask)
                   if code != 0:
@@ -230,7 +242,7 @@ jobs:
 
               user.EnumWindows(kind(each), 0)
               owners = {pid: program for pid, program, _ in processes()} if found else {}
-              return [(pid, owners.get(pid, ""), title, handle) for pid, title, handle in found]
+              return [(pid, owners.get(pid, ""), title, handle, 0) for pid, title, handle in found]
 
 
           def brains_page():
@@ -239,13 +251,13 @@ jobs:
               ours += ("conhost.exe", "windowsterminal.exe", "openconsole.exe", "python.exe", "python3.exe")
               for window in windows():
                   owner = re.split(r"[\\/]", window[1])[-1].lower()
-                  if re.match(r"brain(\W|$)", window[2]) and owner not in ours:
+                  if window[4] == 0 and re.match(r"brain(\W|$)", window[2]) and owner not in ours:
                       return window
               return None
 
 
-          def picture(name):
-              """The whole screen, as it is."""
+          def picture(name, quiet=False):
+              """The whole screen, as it is. Gives whether there is one."""
               file = EVIDENCE / f"{name}.png"
               if MAC:
                   code, said = run("/usr/sbin/screencapture", "-x", str(file))
@@ -261,19 +273,163 @@ jobs:
               size = file.stat().st_size if file.exists() else 0
               # One colour over a whole screen is a few thousand bytes.
               if code != 0 or size < 20_000:
+                  if quiet:
+                      return False
                   wrong(f"no picture of the screen ({size} bytes): {said.strip()}")
               else:
-                  say(f"picture: {file.name}, {size} bytes")
+                  if not quiet:
+                      say(f"picture: {file.name}, {size} bytes")
+                  return True
+              return False
+
+
+          def words_in(name):
+              """The words in the picture itself, read by the system's own text recognition, or None where that does not
+              work: it fails, or has read no word in any picture yet, the one from before the first open among them."""
+              file = EVIDENCE / f"{name}.png"
+              if MAC:
+                  code, said = run(
+                      "/usr/bin/osascript", "-l", "JavaScript", "-e",
+                      "ObjC.import('Foundation'); ObjC.import('Vision');"
+                      "function run(argv) {"
+                      " var asks = $.VNRecognizeTextRequest.alloc.init; var url = $.NSURL.fileURLWithPath(argv[0]);"
+                      " var handler = $.VNImageRequestHandler.alloc.initWithURLOptions(url, $({}));"
+                      " handler.performRequestsError($([asks]), null);"
+                      " return asks.results.js.map(r => r.topCandidates(1).js[0].string.js).join('\\n'); }",
+                      str(file),
+                  )
+              else:
+                  code, said = powershell(
+                      "$ErrorActionPreference = 'Stop'; [Console]::OutputEncoding = [Text.Encoding]::UTF8; "
+                      "Add-Type -AssemblyName System.Runtime.WindowsRuntime; "
+                      "$null = [Windows.Storage.StorageFile, Windows.Storage, ContentType = WindowsRuntime]; "
+                      "$null = [Windows.Graphics.Imaging.BitmapDecoder, Windows.Graphics, ContentType = WindowsRuntime]; "
+                      "$null = [Windows.Graphics.Imaging.SoftwareBitmap, Windows.Graphics, ContentType = WindowsRuntime]; "
+                      "$null = [Windows.Storage.Streams.IRandomAccessStream, Windows.Storage.Streams, ContentType = WindowsRuntime]; "
+                      "$null = [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType = WindowsRuntime]; "
+                      "$null = [Windows.Media.Ocr.OcrResult, Windows.Foundation, ContentType = WindowsRuntime]; "
+                      "$task = @([WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and "
+                      "$_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]; "
+                      "function Wait($asked, $kind) { $t = $task.MakeGenericMethod($kind).Invoke($null, @($asked)); "
+                      "if (-not $t.Wait(30000)) { throw 'no answer' }; $t.Result }; "
+                      "$engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages(); "
+                      "if (-not $engine) { throw 'Windows has no text recognition for its language' }; "
+                      f"$file = Wait ([Windows.Storage.StorageFile]::GetFileFromPathAsync('{file}')) ([Windows.Storage.StorageFile]); "
+                      "$stream = Wait ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) "
+                      "([Windows.Storage.Streams.IRandomAccessStream]); "
+                      "$decoder = Wait ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) "
+                      "([Windows.Graphics.Imaging.BitmapDecoder]); "
+                      "$bitmap = Wait ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap]); "
+                      "(Wait ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])).Text"
+                  )
+              if code != 0:
+                  say_once(f"the words in {name}.png could not be read: {said.strip()[:300]}")
+                  return None
+              keep(f"{name}-words.txt", said)
+              works = any(f.read_text(encoding="utf-8", errors="replace").strip() for f in EVIDENCE.glob("*-words.txt"))
+              return said if works else None
+
+
+          def in_front(handle):
+              """Windows: whether the page's text is in the window's accessibility tree and is what lies on top of the
+              screen at its place, so nothing covers it. None where the tree has no such text."""
+              code, said = powershell(
+                  "$ErrorActionPreference = 'Stop'; Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, WindowsBase; "
+                  "$el = [Windows.Automation.AutomationElement]; $walk = [Windows.Automation.TreeWalker]::RawViewWalker; "
+                  f"$window = $el::FromHandle([IntPtr]{handle}); "
+                  f"$is = New-Object Windows.Automation.PropertyCondition $el::NameProperty, '{PAGE}'; "
+                  "$text = $window.FindFirst([Windows.Automation.TreeScope]::Descendants, $is); "
+                  "if (-not $text) { 'no text'; exit }; "
+                  "$at = $text.Current.BoundingRectangle; "
+                  "$top = $el::FromPoint((New-Object Windows.Point ($at.X + $at.Width / 2), ($at.Y + $at.Height / 2))); "
+                  # The one on top may be the text, a part of it or what holds it, below the window itself.
+                  "foreach ($pair in @(@($text, $top), @($top, $text))) { $one = $pair[0]; "
+                  "while ($one -and -not [Windows.Automation.Automation]::Compare($one, $window)) { "
+                  "if ([Windows.Automation.Automation]::Compare($one, $pair[1])) { 'in front'; exit }; "
+                  "$one = $walk.GetParent($one) } }; "
+                  "'covered by: ' + $top.Current.Name"
+              )
+              said = said.strip()
+              say_once(f"the window's accessibility tree: {said}")
+              if code != 0 or said == "no text":
+                  return None
+              return said == "in front"
+
+
+          def letters(text):
+              return re.sub(r"[^a-z]", "", text.lower())
+
+
+          def holds_page(name, page):
+              """Whether the picture holds brain's page: True, False, or None where nothing here can say."""
+              said = words_in(name)
+              # A letter or two may be read wrong, and a line may end anywhere.
+              parts = [letters(p) for p in ("running on this computer", "once that view is built", "To open it again, run")]
+              found = said is not None and sum(part in letters(said) for part in parts) >= 1
+              if found:
+                  return True
+              front = in_front(page[3]) if page and not MAC else None
+              if front is None:
+                  return None if said is None else False
+              return front
+
+
+          def bring_to_front(page):
+              if MAC:
+                  # An alert of the system's own lies over every window until it is answered.
+                  run("/usr/bin/killall", "UserNotificationCenter")
+                  run("/usr/bin/open", "-a", default_app())
+                  return
+              user = ctypes.WinDLL("user32")
+              user.GetForegroundWindow.restype = ctypes.c_void_p
+              # Windows lets a program in the background put no window in front, but a window made large from small goes there.
+              for shown in (6, 3):
+                  user.ShowWindow(ctypes.c_void_p(page[3]), shown)
+              user.SetForegroundWindow(ctypes.c_void_p(page[3]))
+              until(5, lambda: user.GetForegroundWindow() == page[3])
+
+
+          def held_within(limit, name, page):
+              """What the picture of now holds, taken again until it holds the page."""
+              held = [False]
+
+              def look():
+                  held[0] = holds_page(name, page) if picture(name, quiet=True) else False
+                  return held[0]
+
+              until(limit, look)
+              return held[0]
+
+
+          def picture_of_page(name, page):
+              """The picture after an open, and if it does not come to hold the page, a second one with the browser brought
+              to the front."""
+              held = held_within(10, name, page)
+              if held is False and page:
+                  say(f"{name}.png does not hold brain's page: a second one, with the browser brought to the front")
+                  name = f"{name}-browser-in-front"
+                  bring_to_front(page)
+                  held = held_within(10, name, page)
+              if held is None:
+                  say(f"NOTE: nothing here can read {name}.png, so it is left to the eye whether it holds brain's page")
+              elif held:
+                  say(f"brain's page is in {name}.png, by its own words")
+              else:
+                  wrong(f"no picture holds brain's page; the last is {name}.png")
+
+
+          def default_app():
+              ask = (
+                  "ObjC.import('AppKit'); var app = $.NSWorkspace.sharedWorkspace.URLForApplicationToOpenURL("
+                  "$.NSURL.URLWithString('http://127.0.0.1/')); app.isNil() ? '' : app.path.js"
+              )
+              return run("/usr/bin/osascript", "-l", "JavaScript", "-e", ask)[1].strip()
 
 
           def browser():
               """The program the system names for http, asked as brain asks (crates/brain-platform/src/browser.rs)."""
               if MAC:
-                  ask = (
-                      "ObjC.import('AppKit'); var app = $.NSWorkspace.sharedWorkspace.URLForApplicationToOpenURL("
-                      "$.NSURL.URLWithString('http://127.0.0.1/')); app.isNil() ? '' : app.path.js"
-                  )
-                  app = run("/usr/bin/osascript", "-l", "JavaScript", "-e", ask)[1].strip()
+                  app = default_app()
                   version = run("/usr/bin/defaults", "read", f"{app}/Contents/Info", "CFBundleShortVersionString")[1]
                   return f"{app} {version.strip()}"
               program = ctypes.create_unicode_buffer(1024)
@@ -425,23 +581,14 @@ jobs:
                   wrong(f"the launch file did not go as one whose code was taken: {stayed}")
               page = until(20, brains_page)
               listed = windows()
-              keep(f"{name}-windows.txt", "\n".join(f"{pid}\t{owner}\t{title}" for pid, owner, title, _ in listed))
+              keep(f"{name}-windows.txt", "\n".join(f"{w[0]}\t{w[1]}\t{w[2]}\tlayer {w[4]}" for w in listed))
               if page:
                   say(f"the page's title is in a window of {page[1]} (process {page[0]}): {page[2]!r}")
-              elif MAC and listed and not any(title for _, _, title, _ in listed):
+              elif MAC and any(w[4] == 0 for w in listed) and not any(w[2] for w in listed if w[4] == 0):
                   say("NOTE: macOS gives this program no window titles, so the picture alone shows which window it is")
               else:
                   wrong(f"no browser window has the page's title: {[w[1:3] for w in listed]}")
-              picture(name)
-              if page and not MAC:
-                  user = ctypes.WinDLL("user32")
-                  user.GetForegroundWindow.restype = ctypes.c_void_p
-                  if user.GetForegroundWindow() != page[3]:
-                      say("the browser is not in front: a second picture, with it brought to the front")
-                      user.ShowWindow(ctypes.c_void_p(page[3]), 3)
-                      user.SetForegroundWindow(ctypes.c_void_p(page[3]))
-                      until(5, lambda: user.GetForegroundWindow() == page[3])
-                      picture(f"{name}-browser-in-front")
+              picture_of_page(name, page)
               end_child(child)
               one_daemon(before)
               if MAC:
@@ -478,7 +625,38 @@ jobs:
               keep("0-browser.txt", named)
               if daemons():
                   wrong("a brain daemon runs before the check begins")
+              if picture(name):
+                  said = words_in(name)
+                  say(f"words read in it: {0 if said is None else len(said.split())}")
+
+
+          def first_start(name):
+              """macOS: no setting turns off what a browser shows at its very first start, so it is started once with no
+              page, that is pictured, and it is ended again."""
+              app = default_app()
+              program = Path(app).stem
+              mine = lambda: [pid for pid, line, _ in processes() if f"/{program}.app/Contents/MacOS/{program}" in line]
+              run("/usr/bin/open", "-a", app)
+              if not until(60, lambda: any(w[1] == program and w[4] == 0 for w in windows())):
+                  say(f"NOTE: {program} showed no window at its first start")
+              # What it shows may come in parts: the picture is of a screen that has come to rest.
+              last = [b""]
+
+              def rests():
+                  before, last[0] = last[0], (EVIDENCE / f"{name}.png").read_bytes() if picture(name, quiet=True) else b""
+                  return last[0] and before == last[0]
+
+              until(20, rests)
               picture(name)
+              if not mine():
+                  wrong(f"{program} started once and no process of it is found: its first start may still be to come")
+              keep(f"{name}-windows.txt", "\n".join(f"{w[0]}\t{w[1]}\t{w[2]}\tlayer {w[4]}" for w in windows()))
+              for how in (signal.SIGTERM, signal.SIGKILL):
+                  for pid in mine():
+                      os.kill(pid, how)
+                  if until(10, lambda: not mine()):
+                      return
+              wrong(f"{program} did not end after its first start")
 
 
           def brain_hash():
@@ -568,7 +746,7 @@ jobs:
                       keep(file.name, file.read_text(encoding="utf-8", errors="replace"))
 
 
-          STEPS = {"begin": begin, "first": first, "again": again, "setup": setup, "stop": stop, "end": end, "redact": redact}
+          STEPS = {"begin": begin, "first-start": first_start, "first": first, "again": again, "setup": setup, "stop": stop, "end": end, "redact": redact}
           step, name = sys.argv[1], (sys.argv[2:] or [""])[0]
           try:
               STEPS[step](name)
@@ -587,6 +765,10 @@ jobs:
         name: What is there before
         if: ${{ !cancelled() && steps.helper.outcome == 'success' }}
         run: python3 -I "$RUNNER_TEMP/check.py" begin 0-begin
+      # What a browser shows at its very first start lies over the page. macOS has no policy for Safari's.
+      - name: The browser's first start
+        if: ${{ !cancelled() && steps.helper.outcome == 'success' }}
+        run: python3 -I "$RUNNER_TEMP/check.py" first-start 0-browser-first-start
       - &before_first
         name: Before setup, no daemon running
         if: ${{ !cancelled() && steps.helper.outcome == 'success' }}
@@ -688,6 +870,18 @@ jobs:
             Start-Sleep 1
           }
           throw 'api.github.com still answers'
+      # Edge's welcome page lay over brain's page in every picture of the first run. This is Edge's own
+      # policy, on this machine alone.
+      - name: No welcome page in Edge
+        shell: pwsh
+        run: |
+          $key = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge'
+          if (-not (Test-Path $key)) { New-Item -Path $key -Force | Out-Null }
+          New-ItemProperty -Path $key -Name HideFirstRunExperience -PropertyType DWord -Value 1 -Force | Out-Null
+          reg query 'HKLM\SOFTWARE\Policies\Microsoft\Edge' /v HideFirstRunExperience
+          if ((Get-ItemPropertyValue $key HideFirstRunExperience) -ne 1) { throw 'the policy is not set' }
+          # One that Windows started ahead of time may not have read it.
+          Get-Process msedge -ErrorAction Ignore | Stop-Process -Force
       - *helper
       - *begin
       - *before_first
