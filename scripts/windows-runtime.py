@@ -3,8 +3,10 @@
 
 brain.exe and lib/onnxruntime.dll must be in it. They have the Visual C++ runtime linked in
 (.cargo/config.toml, build-ort.sh), so no part of it is packed or has to be installed. A program or
-library that loads a DLL not in WINDOWS below cannot start on such a machine, even when the DLL is packed beside it:
-a folder that ships one is refused too.
+library here that imports a DLL Windows does not bring, by WINDOWS and WINDOWS_SETS below, is
+refused even when that DLL is packed beside brain.exe, where Windows would load it. An extra DLL that
+nothing here imports, and that imports only what Windows brings, passes this script, and
+check-notices.py is what refuses it.
 
 Usage: windows-runtime.py <folder holding brain.exe>
 """

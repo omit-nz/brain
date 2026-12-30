@@ -111,6 +111,8 @@ def checkout(box, tree, ours, sources, build, model, clarified="", other=None):
     put(root / "registry/sqlcipher-src", {"LICENSE": MIT, "Cargo.toml": ""} | SQLCIPHER)
     packages = [
         {"name": "brain", "version": "9.9.9", "source": None, "manifest_path": f"{root}/crates/brain/Cargo.toml"},
+        {"name": "objc2", "version": "1.0.0", "source": "registry", "manifest_path": f"{root}/registry/objc2/Cargo.toml"},
+        {"name": "objc2-foundation", "version": "1.0.0", "source": "registry", "manifest_path": f"{root}/registry/objc2-foundation/Cargo.toml"},
         {"name": "one", "version": "1.0.0", "source": "registry", "manifest_path": f"{root}/registry/one/Cargo.toml"},
         {"name": "sqlcipher-src", "version": "4.0.0", "source": "registry", "manifest_path": f"{root}/registry/sqlcipher-src/Cargo.toml"},
         {"name": "two-src", "version": "2.0.0", "source": "registry", "manifest_path": f"{root}/registry/two-src/Cargo.toml"},
@@ -237,13 +239,17 @@ refused("a symlink in a folder is refused", files(without(LINUX, "brain"), more=
 # The Python that macOS brings is 3.9: no match, and no tomllib.
 try:
     parsed = ast.parse(SCRIPT.read_text(), feature_version=(3, 9))
-    passed.append("tomllib" not in {name.name for node in ast.walk(parsed) if isinstance(node, ast.Import) for name in node.names})
+    imported = {name.name for node in ast.walk(parsed) if isinstance(node, ast.Import) for name in node.names}
+    imported |= {node.module for node in ast.walk(parsed) if isinstance(node, ast.ImportFrom)}
+    passed.append("tomllib" not in imported)
 except SyntaxError:
     passed.append(False)
 print(("ok   " if passed[-1] else "FAIL ") + "it runs with the Python macOS brings")
 
 ONE = "one v1.0.0|MIT\n"
 passes("a crate the notices list passes", crates(ONE))
+# What cargo tree prints for a crate with a license-file and no licence field.
+refused("a crate with no licence field is refused", crates("one v1.0.0|\n"), "not what an empty licence field asks")
 TWO = "two v2.0.0|MIT\n"
 refused("a crate only the second target has is refused", crates(ONE, other=(ONE + TWO, "")), "two 2.0.0 (MIT) is compiled in")
 refused("a source crate only its build uses is refused", crates(ONE, other=(ONE, "two-src v2.0.0|MIT\n")), "two-src 2.0.0 (MIT) is compiled in")
@@ -413,6 +419,11 @@ holds("NOTICE does not name LibTomCrypt, which is not compiled in", "tomcrypt" n
 header = (SCRIPT.parent.parent / "about.hbs").read_text().splitlines()[0]
 holds("the crates' notices do not call every crate compiled in", (script["CRATES"], header.split(",")[0]) in script["BRAIN"] and "compiled into" not in header)
 
+# The crates compiled in are asked of about.toml's targets alone.
+about, release = (SCRIPT.parent.parent.joinpath(f).read_text("utf-8") for f in ("about.toml", ".github/workflows/release.yml"))
+targets = set(re.findall(r'"([^"]+)"', re.search(r"^targets = \[(.*?)\]", about, re.M | re.S)[1]))
+released = set(re.findall(r"target=([\w-]+); exe=", release))
+holds("about.toml names every target a release is built for", targets == released)
 refused("a listing that links to another crate is refused", crates(ONE, OURS | {"THIRD-PARTY-CRATES.txt": OURS["THIRD-PARTY-CRATES.txt"].replace("crates/one", "crates/other")}), "one 1.0.0 (MIT) is compiled in")
 passes("two crates under one licence are both listed", crates(ONE + TWO, OURS | {"THIRD-PARTY-CRATES.txt": OURS["THIRD-PARTY-CRATES.txt"].replace(CRATE, CRATE + "  two 2.0.0  https://crates.io/crates/two/2.0.0\n")}))
 refused("a checkout with no NOTICE is refused", crates(ONE, without(OURS, "NOTICE"), model=model), "NOTICE does not say 'who/model'")

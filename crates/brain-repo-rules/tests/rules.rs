@@ -3500,9 +3500,9 @@ fn a_release_that_skips_the_shipped_step_check_is_found() {
     assert!(checks_every_shipped_step(&workflow, &renamed).is_err());
 }
 
-/// A release is verified only when every crate built in and every asset a person gets has passed
-/// the notice check, and the Windows archive the check of what it loads, in a step that cannot be
-/// passed over.
+/// A release is verified only when every archive holds the folder the installers look for, every
+/// crate built in and every asset a person gets has passed the notice check, and the Windows archive
+/// the check of what it loads, in a step that cannot be passed over.
 fn ships_what_it_may(workflow: &str) -> Result<(), String> {
     let docs = YamlLoader::load_from_str(workflow).map_err(|e| e.to_string())?;
     let job = &docs[0]["jobs"]["verify"];
@@ -3517,6 +3517,7 @@ fn ships_what_it_may(workflow: &str) -> Result<(), String> {
         return Err("the verify job can be passed over".into());
     }
     for check in [
+        "for archive in *.tar.gz; do\n  ../target/release/brain release-verify \"$archive\"\n  tar -tzf \"$archive\" | grep -Fx \"brain-$version/NOTICE\" >/dev/null\ndone\n",
         "python3 -I ../scripts/check-notices.py crates\n",
         "python3 -I ../scripts/check-notices.py files ./*.tar.gz ./*.mcpb \\\n  \"pkg/brain-component.pkg/Payload/Library/Application Support/nz.omit.brain/bin/brain-current\"\n",
         "tar -xzf \"brain-$version-x86_64-pc-windows-msvc.tar.gz\" -C windows\npython3 -I ../scripts/windows-runtime.py \"windows/brain-$version\"\n",
@@ -3542,6 +3543,15 @@ fn a_release_ships_what_it_may() {
 fn a_release_that_skips_a_check_of_what_ships_is_found() {
     let workflow = fs::read_to_string(root().join(".github/workflows/release.yml")).unwrap();
     for (from, to) in [
+        (
+            "brain-$version/NOTICE\" >/dev/null\n",
+            "brain-$version/NOTICE\" >/dev/null || true\n",
+        ),
+        ("brain-$version/NOTICE\"", "NOTICE\""),
+        (
+            "for archive in *.tar.gz; do",
+            "for archive in *-darwin.tar.gz; do",
+        ),
         (
             "check-notices.py crates\n",
             "check-notices.py crates || true\n",

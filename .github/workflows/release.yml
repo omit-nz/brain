@@ -405,8 +405,10 @@ jobs:
           shasum -a 256 -c SHA256SUMS
           test "$(ls -- *.tar.gz | wc -l | tr -d ' ')" = 3
           version=${GITHUB_REF_NAME#v}
+          # install.sh and install.ps1 look for this folder; check-notices.py takes one by any name.
           for archive in *.tar.gz; do
             ../target/release/brain release-verify "$archive"
+            tar -tzf "$archive" | grep -Fx "brain-$version/NOTICE" >/dev/null
           done
           test -f "brain-$version.mcpb"
           # Every crate built in, and every file a person gets, has its notice.

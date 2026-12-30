@@ -496,6 +496,17 @@ if grep -E '^ +(- )?(if|continue-on-error):' <<<"$required"; then
   echo "a step of the scripts job can be passed over" >&2
   exit 1
 fi
+# cargo-about is built from source, which takes over a minute, so the job keeps the built tool under
+# the version crate-notices.sh installs, and restores it before that script looks for it.
+about=$(sed -n 's/^version=//p' scripts/crate-notices.sh)
+# shellcheck disable=SC2016  # the ${{ }} is the workflow's, not the shell's
+kept='      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: target/cargo-about-'$about'
+          key: cargo-about-'$about'-${{ runner.os }}
+      - run: scripts/crate-notices.sh check'
+[[ "$(section jobs scripts | grep -v '^ *$')" == *"$kept"* ]] \
+  || { echo "the scripts job does not keep the built cargo-about under its version" >&2; exit 1; }
 
 # The title check needs a pull request's title, so it is that event's alone.
 grep -q "if: github.event_name == 'pull_request'" "$ci" || { echo "the title check is not held to pull_request" >&2; exit 1; }
@@ -570,6 +581,8 @@ if [ -z "${CI_YML:-}${HISTORY_YML:-}" ]; then
     's/^      - run: scripts\/crate-notices.sh check$/&\
         if: false/' \
     's/^      - run: scripts\/crate-notices.sh check$/& || true/' \
+    's/^          path: target\/cargo-about-.*/          path: target/' \
+    's/^          key: cargo-about-.*/          key: cargo-about-${{ runner.os }}/' \
     '/^          scripts\/pack-release.sh "\$target" /d' \
     '/^          scripts\/pack-release.sh aarch64-apple-darwin /d' \
     '/^          python3 -I scripts\/check-notices.py files /d' \

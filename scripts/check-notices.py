@@ -174,7 +174,8 @@ def plain(text):
 
 
 def ways(expression):
-    """The sets of licences that each meet a crate's licence expression. "/" is how OR was written."""
+    """The sets of licences that each meet a crate's licence expression. "/" is how OR was written.
+    An empty one offers nothing to choose from, so no set meets it."""
     tokens = re.findall(r"[()]|[\w.+-]+", expression.replace("/", " OR "))
 
     def either():
@@ -201,7 +202,7 @@ def ways(expression):
             del tokens[:2]
         return [frozenset([token])]
 
-    return either() if tokens else [frozenset()]
+    return either() if tokens else []
 
 
 def sections(text):
@@ -286,7 +287,7 @@ def crates():
         else:
             under = listed[name, version]
             if not any(way <= under for way in ways(licence)):
-                wrong.append(f"{name} {version} is listed under {sorted(under)}, which is not what {licence} asks")
+                wrong.append(f"{name} {version} is listed under {sorted(under)}, which is not what {licence or 'an empty licence field'} asks")
         # The MPL asks that whoever gets the binary is told where the source is. A choice that has
         # it leaves it out only when the notices show another was taken.
         if any(l.startswith("MPL") for l in under or set().union(*ways(licence))):
