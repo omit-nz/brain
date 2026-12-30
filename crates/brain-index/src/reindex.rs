@@ -59,6 +59,9 @@ pub struct Reindexed {
     /// Records owed a purge, gone or no longer shared, until `Store::mark_purged` says it was
     /// done: whatever was kept of their text elsewhere should go.
     pub gone: Vec<Uuid>,
+    /// Those of `gone` whose confirmed words may still stand in the log or a copy: their purge is
+    /// not done, so a later pass tries again.
+    pub unscrubbed: Vec<Uuid>,
 }
 
 impl Reindexed {
@@ -650,13 +653,18 @@ impl Index {
         // A note's words and path leave the WAL too, not only its table.
         if !missed.is_empty() || !unsearched.is_empty() || !gone.is_empty() {
             crate::db::forget_wal(&self.conn, "main")?;
-            crate::db::forget_wal(&self.conn, "store")?;
+            let emptied = crate::db::wal_emptied(&self.conn, "store")?;
             // And the copies, once the record has committed: a restore never brings them back.
             let scrubbed = [&gone[..], &unworded].concat();
+            let mut clean = emptied;
             if !scrubbed.is_empty()
                 && let Err(e) = crate::scrub::confirmed_words(&self.data, &scrubbed)
             {
                 eprintln!("brain: could not finish scrubbing daily copies: {e:#}");
+                clean = false;
+            }
+            if !clean {
+                out.unscrubbed = gone;
             }
         }
 
