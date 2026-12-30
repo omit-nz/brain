@@ -291,8 +291,7 @@ fn brain_open_with_no_view_opens_status() {
     let out = open(&h, &[], 30_000, &[]);
     assert!(out.status.success(), "{}", said(&out));
     let (file, _) = handed(&h);
-    // The page says how to open it again.
-    assert!(fetch(port, "/status").contains("<code>brain open</code>"));
+    assert!(fetch(port, "/status").contains("You can close this page."));
     let page = fs::read_to_string(file).unwrap();
     assert!(
         page.contains(&format!("http://127.0.0.1:{port}/status#c=")),
