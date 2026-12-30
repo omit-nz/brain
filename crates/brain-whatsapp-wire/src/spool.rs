@@ -15,6 +15,8 @@ use std::path::{Path, PathBuf};
 
 /// The spool's name in the reader's data folder.
 pub const FILE: &str = "whatsapp.spool";
+/// The lock beside it, held by the reader while it runs and by whoever else takes the spool.
+pub const LOCK: &str = "whatsapp.lock";
 
 /// No count reaches this, so nothing above it is read back: it is damage.
 const LIMIT: u64 = 1 << 62;

@@ -139,6 +139,13 @@ impl Store {
         Ok(())
     }
 
+    /// The reader's spool is gone, and its count with it.
+    pub(crate) fn rewind(&mut self) -> anyhow::Result<()> {
+        self.conn
+            .execute("UPDATE link SET cursor = 0 WHERE cursor != 0", [])?;
+        Ok(())
+    }
+
     /// The account is connected, so a pair ask is done. An unlink asked meanwhile stands.
     pub(crate) fn paired_as_asked(&mut self) -> anyhow::Result<()> {
         self.conn

@@ -1,14 +1,15 @@
 //! The run of the reader, inside the daemon, which is the one process that runs it. A pass takes
 //! the first of these that holds:
 //!
-//! 1. Not linked and nothing asked: run nothing, store what a reader's spool holds and remove it.
-//!    Not installed or banned: run nothing.
-//! 2. No reader runs and the wait is over, or an unlink was just asked: start it and say what
+//! 1. Not linked and nothing asked: run nothing. Once no reader holds the spool, store what it
+//!    holds and remove it. Not installed or banned: run nothing.
+//! 2. No reader runs and the wait is over, or something new was just asked: start it and say what
 //!    was last stored.
 //! 3. Events came: store them, ack, and end a pair request once connected.
 //! 4. Unlink asked: tell the reader. Once it has gone well, store what its spool still holds,
 //!    remove it and forget the account.
-//! 5. The reader ended, or a pass failed: drop it and wait, twice as long each time.
+//! 5. The reader ended, or a pass failed: drop it and wait to start one, twice as long each time.
+//!    A spool with no account that could not be stored is tried again at the next pass.
 
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -19,10 +20,12 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use brain_platform::fs::{append_to, create_dir_private, ensure_private_file};
+use brain_platform::fs::{Lock, append_to, create_dir_private, ensure_private_file};
 use brain_whatsapp_wire::line::{MAX_LINE, decode, encode};
-use brain_whatsapp_wire::proto::{self, Command, DISCONNECT_WAIT, Envelope, LEAVE_WAIT};
-use brain_whatsapp_wire::spool::{FILE as SPOOL, Spool};
+use brain_whatsapp_wire::proto::{
+    self, Command, ConnState, DISCONNECT_WAIT, Envelope, Event, LEAVE_WAIT,
+};
+use brain_whatsapp_wire::spool::{FILE as SPOOL, LOCK, Spool};
 
 use crate::store::{Request, Store};
 
@@ -62,9 +65,18 @@ pub trait Start {
     fn there(&self) -> bool;
     fn start(&mut self) -> io::Result<Box<dyn Reader>>;
     /// What a reader that has gone still holds to send above `acked`.
-    fn unsent(&mut self, acked: u64) -> io::Result<Vec<Envelope>>;
+    fn unsent(&mut self, acked: u64) -> io::Result<Unsent>;
     /// Removes what an unlinked reader still holds to send, so the next account is not sent it.
     fn forget_unsent(&mut self) -> io::Result<()>;
+}
+
+pub enum Unsent {
+    /// A reader still runs, and may be writing it.
+    Held,
+    /// There is no spool.
+    Nothing,
+    /// What the spool holds, with the lock that keeps a reader off it until it is removed.
+    Spool(Vec<Envelope>, Option<Lock>),
 }
 
 pub struct Run<S> {
@@ -77,6 +89,8 @@ pub struct Run<S> {
     asked: Option<Request>,
     /// A failure has been said, and no reader has run since.
     said: bool,
+    /// A reader of this run said WhatsApp turned it away, and nothing new has been asked since.
+    refused: bool,
     scrub_at: Option<Instant>,
     /// How long after a scrub that did not finish the next one is tried.
     scrub_wait: Duration,
@@ -92,6 +106,7 @@ impl<S: Start> Run<S> {
             retry_at: None,
             asked: None,
             said: false,
+            refused: false,
             scrub_at: None,
             scrub_wait: SCRUB_EVERY,
         }
@@ -111,28 +126,29 @@ impl<S: Start> Run<S> {
     pub fn pass(&mut self, clock: &dyn Fn() -> Instant) -> anyhow::Result<Duration> {
         let done = self.step(clock);
         if done.is_err() {
-            self.ended(clock());
+            self.ended(clock);
         }
         done
     }
 
     fn step(&mut self, clock: &dyn Fn() -> Instant) -> anyhow::Result<Duration> {
-        let now = clock();
         // Each batch scrubs too: this is for what a reader in the way or a full disk left.
-        if self.scrub_at.is_none_or(|at| now >= at) {
+        if self.scrub_at.is_none_or(|at| clock() >= at) {
             // A full disk would have the whole database rewritten each time, so ever later.
             let (next, after) = if self.store.scrub() {
                 (SCRUB_EVERY, SCRUB_EVERY)
             } else {
                 (self.scrub_wait, (self.scrub_wait * 2).min(SCRUB_CAP))
             };
-            self.scrub_at = Some(now + next);
+            self.scrub_at = Some(clock() + next);
             self.scrub_wait = after;
         }
+        let now = clock();
         let link = self.store.link()?;
         if link.request.is_some() && link.request != self.asked {
             self.retry_at = None;
             self.backoff = BACKOFF_START;
+            self.refused = false;
         }
         self.asked = link.request;
         if !link.paired() && link.request.is_none() {
@@ -157,10 +173,7 @@ impl<S: Start> Run<S> {
         if self.reader.is_none() {
             // Turned away for good: only a new ask, or a new daemon, tries again. An unlink is
             // tried until it is done.
-            if link.state == "refused"
-                && link.request != Some(Request::Unlink)
-                && self.retry_at.is_some()
-            {
+            if self.refused && link.request != Some(Request::Unlink) {
                 return Ok(POLL);
             }
             if self.retry_at.is_some_and(|at| now < at) {
@@ -181,6 +194,14 @@ impl<S: Start> Run<S> {
         }
         if let Some(last) = batch.last().map(|e| e.seq) {
             let seq = self.store.apply(&batch)?;
+            self.refused |= batch.iter().any(|e| {
+                matches!(
+                    e.event,
+                    Event::State {
+                        state: ConnState::Refused { .. }
+                    }
+                )
+            });
             reader.tell(&Command::Ack { seq });
             // A new reader is told what was stored and sends again from there.
             anyhow::ensure!(seq >= last, "the chat reader skipped from event {seq}");
@@ -195,11 +216,12 @@ impl<S: Start> Run<S> {
                     // Leaving with success does not say brain was sent every line, so the spool
                     // is read. Before the account goes: a failure leaves the unlink asked and the
                     // lines there, and a delete among them must be obeyed.
-                    self.drain(link.cursor)?;
-                    self.store.forget_account()?;
-                    return Ok(Duration::ZERO);
+                    if self.drain(link.cursor)? {
+                        self.store.forget_account()?;
+                        return Ok(Duration::ZERO);
+                    }
                 }
-                self.ended(clock());
+                self.ended(clock);
                 return Ok(POLL);
             }
             // Not before the account is known, or nothing would keep the reader running.
@@ -211,29 +233,41 @@ impl<S: Start> Run<S> {
             _ => {}
         }
         if ended {
-            self.ended(clock());
+            self.ended(clock);
             return Ok(POLL);
         }
         Ok(Duration::ZERO)
     }
 
-    /// Stores what a reader that has gone still holds above `acked`, then removes it.
-    fn drain(&mut self, acked: u64) -> anyhow::Result<()> {
-        for batch in self.start.unsent(acked)?.chunks(BATCH) {
-            let seq = self.store.apply(batch)?;
-            anyhow::ensure!(
-                batch.last().is_none_or(|e| e.seq <= seq),
-                "the chat reader skipped from event {seq}"
-            );
+    /// Stores what a reader that has gone still holds above `acked`, then removes it. False
+    /// while a reader still holds it. With no spool left, the next one numbers from the start,
+    /// so the count goes back with it, or a new reader's first events would read as stored.
+    fn drain(&mut self, acked: u64) -> anyhow::Result<bool> {
+        match self.start.unsent(acked)? {
+            Unsent::Held => return Ok(false),
+            Unsent::Nothing => {}
+            Unsent::Spool(events, _lock) => {
+                for batch in events.chunks(BATCH) {
+                    let seq = self.store.apply(batch)?;
+                    anyhow::ensure!(
+                        batch.last().is_none_or(|e| e.seq <= seq),
+                        "the chat reader skipped from event {seq}"
+                    );
+                }
+                self.start.forget_unsent()?;
+            }
         }
-        self.start.forget_unsent()?;
-        Ok(())
+        self.store.rewind()?;
+        Ok(true)
     }
 
     /// Drops the reader. The wait doubles to its cap, and starts over after a run longer than
     /// the cap.
-    fn ended(&mut self, now: Instant) {
-        let started = self.reader.take().map_or(now, |(_, started)| started);
+    fn ended(&mut self, clock: &dyn Fn() -> Instant) {
+        let started = self.reader.take().map(|(_, started)| started);
+        // Asked only now: a reader that hangs is given its time to leave as it is dropped.
+        let now = clock();
+        let started = started.unwrap_or(now);
         if now.saturating_duration_since(started) > BACKOFF_CAP {
             self.backoff = BACKOFF_START;
         }
@@ -255,12 +289,18 @@ impl Start for Program {
         self.program.is_file()
     }
 
-    fn unsent(&mut self, acked: u64) -> io::Result<Vec<Envelope>> {
+    fn unsent(&mut self, acked: u64) -> io::Result<Unsent> {
         let spool = self.dir.join(SPOOL);
+        // Looked for first: a person who never linked gets no folder and no lock file.
         if !spool.try_exists()? {
-            return Ok(Vec::new());
+            return Ok(Unsent::Nothing);
         }
-        Spool::open(&spool)?.hello(acked)
+        // A daemon that was ended by a signal leaves its reader running for a while.
+        let Some(lock) = Lock::try_acquire(&self.dir.join(LOCK))? else {
+            return Ok(Unsent::Held);
+        };
+        let events = Spool::open(&spool)?.hello(acked)?;
+        Ok(Unsent::Spool(events, Some(lock)))
     }
 
     fn forget_unsent(&mut self) -> io::Result<()> {
@@ -495,7 +535,6 @@ impl Drop for Supervisor {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use brain_whatsapp_wire::proto::Event;
 
     fn line(seq: u64) -> Vec<u8> {
         encode(&Envelope {

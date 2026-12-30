@@ -1,5 +1,5 @@
 use crate::{ME, PHONE, numbered, said};
-use brain_chats::supervise::{Program, Reader, Run, Start};
+use brain_chats::supervise::{Program, Reader, Run, Start, Unsent};
 use brain_chats::{Request, Store};
 use brain_platform::clock::Clock;
 use brain_whatsapp_wire::proto::{Command, ConnState, Envelope, Event};
@@ -30,6 +30,9 @@ struct World {
     /// How far into the run the clock is.
     elapsed: Duration,
     leave_takes: Duration,
+    drop_takes: Duration,
+    /// Another reader holds the spool.
+    held: bool,
 }
 
 #[derive(Clone, Default)]
@@ -46,16 +49,16 @@ impl Start for Fake {
         if w.start_fails {
             return Err(io::Error::other("no such program"));
         }
-        Ok(Box::new(self.clone()))
+        Ok(Box::new(Running(self.clone())))
     }
 
-    fn unsent(&mut self, acked: u64) -> io::Result<Vec<Envelope>> {
+    fn unsent(&mut self, acked: u64) -> io::Result<Unsent> {
         let w = self.0.borrow();
-        Ok(w.spooled
-            .iter()
-            .filter(|e| e.seq > acked)
-            .cloned()
-            .collect())
+        if w.held {
+            return Ok(Unsent::Held);
+        }
+        let events = w.spooled.iter().filter(|e| e.seq > acked).cloned();
+        Ok(Unsent::Spool(events.collect(), None))
     }
 
     fn forget_unsent(&mut self) -> io::Result<()> {
@@ -65,20 +68,30 @@ impl Start for Fake {
     }
 }
 
-impl Reader for Fake {
+struct Running(Fake);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let mut w = self.0.0.borrow_mut();
+        let takes = w.drop_takes;
+        w.elapsed += takes;
+    }
+}
+
+impl Reader for Running {
     fn tell(&mut self, command: &Command) {
-        self.0.borrow_mut().told.push(command.clone());
+        self.0.0.borrow_mut().told.push(command.clone());
     }
 
     fn hear(&mut self, _: Duration) -> (Vec<Envelope>, bool) {
-        self.0.borrow_mut().says.pop_front().unwrap_or_default()
+        self.0.0.borrow_mut().says.pop_front().unwrap_or_default()
     }
 
     fn leave(&mut self) -> bool {
-        if let Some((dir, request)) = self.0.borrow_mut().asks_meanwhile.take() {
+        if let Some((dir, request)) = self.0.0.borrow_mut().asks_meanwhile.take() {
             Store::open(&dir).unwrap().ask(Some(request)).unwrap();
         }
-        let mut w = self.0.borrow_mut();
+        let mut w = self.0.0.borrow_mut();
         let takes = w.leave_takes;
         w.elapsed += takes;
         !w.unlink_fails
@@ -547,14 +560,18 @@ fn the_spool_gives_what_brain_has_not_stored_and_a_new_one_numbers_above_it() {
         stopping: Arc::default(),
     };
     let file = dir.path().join(spool::FILE);
-    assert!(program.unsent(5).unwrap().is_empty());
+    assert!(matches!(program.unsent(5).unwrap(), Unsent::Nothing));
     assert!(!file.exists(), "a missing spool is not made");
     let delete = crate::revoke(PHONE, "a", PHONE);
     Spool::open(&file)
         .unwrap()
         .append(&[said(PHONE, "a", "words"), delete.clone()])
         .unwrap();
-    assert_eq!(program.unsent(1).unwrap(), numbered(2, vec![delete]));
+    let Unsent::Spool(left, lock) = program.unsent(1).unwrap() else {
+        panic!("the spool is not held");
+    };
+    assert_eq!(left, numbered(2, vec![delete]));
+    drop(lock);
     program.forget_unsent().unwrap();
     let mut next = Spool::open(&file).unwrap();
     next.hello(603).unwrap();
@@ -562,14 +579,12 @@ fn the_spool_gives_what_brain_has_not_stored_and_a_new_one_numbers_above_it() {
     assert_eq!(new[0].seq, 604);
 }
 
-/// The phone ended the session: the reader left its last events in the spool with no ack. They
-/// are stored and the file goes, also by a daemon started since.
-#[test]
-fn a_spool_left_with_no_account_is_stored_and_removed() {
-    let dir = tempfile::tempdir().unwrap();
-    let data = dir.path().join("whatsapp");
+/// A linked account whose phone ended the session: three events stored, and a delete left in the
+/// spool with no ack.
+fn logged_out(dir: &std::path::Path) -> (Run<Program>, PathBuf) {
+    let data = dir.join("whatsapp");
     brain_platform::fs::create_dir_private(&data).unwrap();
-    let mut store = Store::open(dir.path()).unwrap();
+    let mut store = Store::open(dir).unwrap();
     let logged_out = Event::State {
         state: ConnState::LoggedOut {
             reason: "removed".into(),
@@ -581,23 +596,70 @@ fn a_spool_left_with_no_account_is_stored_and_removed() {
         logged_out,
     ];
     store.apply(&numbered(1, first)).unwrap();
-    let file = data.join(spool::FILE);
-    let mut left = Spool::open(&file).unwrap();
+    let mut left = Spool::open(&data.join(spool::FILE)).unwrap();
     left.hello(3).unwrap();
     left.append(&[crate::revoke(PHONE, "a", PHONE)]).unwrap();
-    drop(left);
     let program = Program {
         program: std::env::current_exe().unwrap(),
-        dir: data,
+        dir: data.clone(),
         stopping: Arc::default(),
     };
-    let mut run = Run::new(store, program);
+    (Run::new(store, program), data)
+}
+
+fn words_of(run: &mut Run<Program>) -> usize {
+    let chat = run.store().chats().unwrap().remove(0);
+    run.store().messages(&chat.id).unwrap().len()
+}
+
+/// The phone ended the session: the reader left its last events in the spool with no ack. They
+/// are stored and the file goes, also by a daemon started since.
+#[test]
+fn a_spool_left_with_no_account_is_stored_and_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut run, data) = logged_out(dir.path());
 
     run.pass(&Instant::now).unwrap();
 
-    assert!(!file.exists());
-    let chat = run.store().chats().unwrap().remove(0);
-    assert!(run.store().messages(&chat.id).unwrap().is_empty());
+    assert!(!data.join(spool::FILE).exists());
+    assert_eq!(words_of(&mut run), 0);
+}
+
+#[test]
+fn a_spool_a_reader_still_holds_is_left_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut run, data) = logged_out(dir.path());
+    let held = brain_platform::fs::Lock::try_acquire(&data.join(spool::LOCK))
+        .unwrap()
+        .unwrap();
+
+    run.pass(&Instant::now).unwrap();
+    assert!(data.join(spool::FILE).exists());
+    assert_eq!(words_of(&mut run), 1);
+
+    drop(held);
+    run.pass(&Instant::now).unwrap();
+    assert!(!data.join(spool::FILE).exists());
+    assert_eq!(words_of(&mut run), 0);
+}
+
+/// The next spool numbers from the start, and a new reader may have written to it before it has
+/// heard how far brain is.
+#[test]
+fn a_new_link_after_a_logout_loses_none_of_its_first_events() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut run, data) = logged_out(dir.path());
+    run.pass(&Instant::now).unwrap();
+
+    // More than brain had counted: fewer would be renumbered above it.
+    let events: Vec<Event> = (0..6)
+        .map(|n| said(PHONE, &format!("n{n}"), "new"))
+        .collect();
+    let mut next = Spool::open(&data.join(spool::FILE)).unwrap();
+    next.append(&events).unwrap();
+    let sent = next.hello(run.store().link().unwrap().cursor).unwrap();
+
+    assert_eq!(sent.len(), 6);
 }
 
 #[test]
@@ -646,5 +708,52 @@ fn the_growing_wait_counts_from_when_a_slow_unlink_gave_up() {
     f.pass(32);
     assert_eq!(f.started(), 1, "the wait runs from second 31");
     f.pass(33);
+    assert_eq!(f.started(), 2);
+}
+
+#[test]
+fn the_growing_wait_counts_from_when_a_slow_reader_was_gone() {
+    let mut f = Fx::new();
+    f.world.0.borrow_mut().drop_takes = Duration::from_secs(20);
+    f.ask(Request::Pair);
+    f.says(Vec::new(), true);
+    f.pass(0);
+    f.pass(21);
+    assert_eq!(f.started(), 1, "the wait runs from second 20");
+    f.pass(22);
+    assert_eq!(f.started(), 2);
+}
+
+#[test]
+fn an_unlink_stays_asked_while_another_reader_holds_the_spool() {
+    let mut f = Fx::new();
+    f.says(vec![Event::Paired { jid: ME.into() }], false);
+    f.ask(Request::Pair);
+    f.pass(0);
+    f.world.0.borrow_mut().held = true;
+    f.ask(Request::Unlink);
+    f.pass(1);
+    let link = f.run.store().link().unwrap();
+    assert!(link.paired());
+    assert_eq!(link.request, Some(Request::Unlink));
+    f.world.0.borrow_mut().held = false;
+    f.pass(100);
+    assert!(!f.run.store().link().unwrap().paired());
+}
+
+/// "refused" left in the store by an earlier run says nothing about this one.
+#[test]
+fn a_failed_start_over_an_old_refusal_is_tried_again() {
+    let mut f = Fx::new();
+    let refused = ConnState::Refused {
+        reason: "outdated".into(),
+    };
+    let old = vec![Event::State { state: refused }];
+    f.run.store().apply(&numbered(1, old)).unwrap();
+    f.ask(Request::Pair);
+    f.world.0.borrow_mut().start_fails = true;
+    assert!(f.try_pass(0).is_err());
+    f.world.0.borrow_mut().start_fails = false;
+    f.pass(2);
     assert_eq!(f.started(), 2);
 }

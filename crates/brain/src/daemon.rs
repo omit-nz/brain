@@ -966,13 +966,14 @@ impl Drop for Control {
 /// is said and costs the daemon nothing else.
 fn chats(dirs: &Dirs) -> Option<brain_chats::supervise::Supervisor> {
     // macOS names the link brain was started through, and the reader is beside the real file.
-    let exe = std::env::current_exe()
+    std::env::current_exe()
         .and_then(std::fs::canonicalize)
-        .ok()?;
-    let program = exe.with_file_name(format!("brain-whatsapp{}", std::env::consts::EXE_SUFFIX));
-    // The reader is another process, so it is given the folder whole.
-    std::path::absolute(&dirs.data)
-        .and_then(|data| brain_chats::supervise::Supervisor::spawn(data, program))
+        .and_then(|exe| {
+            let name = format!("brain-whatsapp{}", std::env::consts::EXE_SUFFIX);
+            // The reader is another process, so it is given the folder whole.
+            let data = std::path::absolute(&dirs.data)?;
+            brain_chats::supervise::Supervisor::spawn(data, exe.with_file_name(name))
+        })
         .inspect_err(|e| eprintln!("brain: the chat reader could not be run: {e}"))
         .ok()
 }
