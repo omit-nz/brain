@@ -580,6 +580,7 @@ dependencies = [
  "brain-platform",
  "getrandom 0.3.4",
  "hmac",
+ "idna",
  "regex",
  "serde",
  "serde_json",
@@ -617,6 +618,7 @@ dependencies = [
  "atspi",
  "brain-platform",
  "directories",
+ "idna",
  "jiff 0.2.46",
  "keyring-core",
  "memmap2",
@@ -711,6 +713,16 @@ dependencies = [
 [[package]]
 name = "brain-screen"
 version = "0.9.0"
+dependencies = [
+ "anyhow",
+ "brain-index",
+ "brain-platform",
+ "getrandom 0.3.4",
+ "rusqlite",
+ "serde_json",
+ "tempfile",
+ "zeroize",
+]
 
 [[package]]
 name = "brain-seal"
