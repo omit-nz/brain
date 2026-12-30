@@ -177,3 +177,58 @@ On the merge commit, as an ordinary user, with ONNX Runtime and the embedding mo
 ### The release note changes
 
 The note above says the daemon stays in the background until the next login or `brain start`. That is no longer so for every update: `brain take-over`, which the package and `install.sh` run, writes the login item anew and loads it, where it is this brain's and loaded. It still holds for an update the daemon installs itself, and for `brain update` run from a release before `take-over`. This was read, not run.
+
+## On main with 500, 485, 418 and 367
+
+The same branch, made ahead of time on 30 December 2026: it stood at `6eb929ce`, and main at `3ca80065` was merged in. The merge commit is `b8b23d4a`. It holds the merge and one resolution, nothing else.
+
+**The check holds, and no limit was raised.** Nothing it names came with 485, 418, 367 or 500: it was green in all eight runs. Each kind of turn makes as many calls on files as before.
+
+### The conflict
+
+One, as `git merge-tree` had shown: `crates/brain-platform/Cargo.toml`.
+
+| What | Chosen | Why |
+|---|---|---|
+| The keychain features | Main's comment and main's `apple-native-keyring-store` line, with `protected` | Team sync's secrets need it. |
+| `libc` on macOS | One line, `libc = "0.2"`, where main has its own, after `objc2-foundation` | Lowering a thread's priority in `process.rs` needs it without the `secret` feature. Git had left both lines in the file, one of them outside the conflict. |
+| `secret` | `dep:libc` is out | Only an optional dependency can be named so. |
+
+Everything else is as git merged it. The merge commit differs from git's own merge in that file alone. `Cargo.lock` needed no edit: every build ran with `--locked`.
+
+### The loop
+
+| Most calls in a turn, on files and on the databases | Before this merge | After | Allowed |
+|---|---|---|---|
+| No pass, no look | 10 and none | 10 and none | 300 and 100 |
+| A look | 28,092 and 87 | 28,092 and 87 | 28,600 and 200 |
+| A pass | 16,143 and 788 | 16,143 and 793 | 16,677, not bound |
+| A pass and a look | 44,331 and 2,267 | 44,331 and 2,261 | 44,977, not bound |
+| Before the loop | 260 and 6,157 | 260 and 6,154 | not bound |
+
+"After" is the most of the six runs that were read. A turn with a pass alone was seen in two of them. "Before" is from the table of the merge above, not run again.
+
+### What was run
+
+On the merge commit, on a four-core Linux machine. The tests ran as an ordinary user, with ONNX Runtime and the embedding model; the rest ran as root.
+
+| Run | Result |
+|---|---|
+| `cargo fmt --all --check` | clean |
+| `cargo clippy --workspace --all-targets --locked -- -D warnings`, without and with `--features team-sync` | clean |
+| `cargo nextest run --workspace --locked` | 5,697 passed, none failed, 26 skipped |
+| `cargo nextest run -p brain --locked --features team-sync` | 2,739 passed, none failed, 3 skipped |
+| The loop work check | green once in each of the two runs above, and in 6 more: with and without `team-sync`, one alone in 20 s and one pair side by side in 25 to 26 s |
+| `ci-queue`, `install-strace`, `keep-macs`, `mac-second-try`, `queue-proved`, `requeue-unacquired` and `rerun-unacquired` `.test.sh`, those of every script either side touched | passed |
+| `cargo clippy -p brain-platform` for macOS, from Linux: all targets, and the library alone without `secret` | clean |
+| `shellcheck` 0.12.0, on the files CI names | two warnings, SC2337, in `release-key.sh` and `sign-macos.sh`, which this merge does not touch. CI's own version was not asked. |
+
+The skipped tests are marked `ignore` on one side or the other. The merge took out no test: each one of this branch's that is gone was taken out or renamed on main.
+
+### What was not run
+
+- Anything on macOS or Windows. The clippy for macOS checks types and lints; it links and runs nothing, so the `libc` line has not been seen working there.
+- A release build, the doc tests, the wasm build, a hosted run, and the check at full size.
+- The check with the sessions read back on the loop, which shows that it still goes red.
+- The ignored tests, and the screen tests under Xvfb and GNOME with a real accessibility bus and keyring, as CI's lint job runs them.
+- The other script tests, whose scripts neither side touched.
