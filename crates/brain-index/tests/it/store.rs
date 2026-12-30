@@ -2523,6 +2523,19 @@ fn a_refused_copy_is_scrubbed_by_a_later_pass() {
     assert!(!says_words(&copy_of(&f)));
 }
 
+/// A kept store SQLite cannot read is named for the person to delete. No retry would read it, so
+/// it does not hold the purge.
+#[test]
+fn an_unreadable_kept_store_does_not_hold_the_purge() {
+    let f = about_to_go();
+    let kept = f.data.path().join(format!("{}.unreadable-1", files::BRAIN));
+    fs::write(&kept, "no database").unwrap();
+    let done = pass(&f);
+    assert_eq!(done.gone.len(), 1);
+    assert!(done.unscrubbed.is_empty());
+}
+
+#[cfg(debug_assertions)]
 #[test]
 fn a_log_a_reader_holds_is_not_marked_clean() {
     let f = about_to_go();
