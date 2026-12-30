@@ -67,6 +67,8 @@ serde.workspace = true
 x11rb = { version = "0.14", default-features = false, features = ["res", "screensaver"] }
 
 [target.'cfg(unix)'.dependencies]
+# The account's own home folder from the user database, which `std` gives only where `HOME` is unset.
+nix = { version = "0.32", features = ["user"] }
 rustix = { version = "1.1", features = ["process", "fs", "event", "net", "termios"] }
 
 [target.'cfg(windows)'.dependencies]
