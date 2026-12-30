@@ -5488,6 +5488,17 @@ fn the_directory_bundle_is_what_brain_ships() {
     let manifest = &YamlLoader::load_from_str(&manifest).unwrap()[0];
     assert_eq!(manifest["name"].as_str(), Some("brain-by-omit"));
     assert!(manifest["version"].is_badvalue(), "a version goes stale");
+    // The manifest can declare hooks and servers inline, so its keys are held too.
+    let keys: Vec<_> = manifest
+        .as_hash()
+        .unwrap()
+        .keys()
+        .filter_map(Yaml::as_str)
+        .collect();
+    assert_eq!(
+        keys,
+        ["name", "description", "author", "license", "repository"]
+    );
 
     // Exactly these files: an added hook or skill would run on the computers of everyone who has it.
     let mut shipped = Vec::new();
