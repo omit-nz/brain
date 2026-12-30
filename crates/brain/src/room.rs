@@ -168,7 +168,8 @@ fn nobody_line(names: &[String]) -> Option<String> {
     (!names.is_empty()).then(|| format!("Reached nobody: {}.", names.join(", ")))
 }
 
-/// Said of a post held for a time, while whoever wrote it is there to hear it.
+/// Said of a post held for a time, while whoever wrote it is there to hear it. Worked out before
+/// the hold is written: a failure after it would have the caller hold the same post twice.
 pub(crate) fn unreached(
     vault: &Vault,
     data: &Path,
@@ -176,13 +177,17 @@ pub(crate) fn unreached(
     me: &str,
     text: &str,
 ) -> anyhow::Result<Option<String>> {
+    let recipients = asks::recipients(text, me);
+    if recipients.is_empty() {
+        return Ok(None);
+    }
     let readers = asks::Readers::load(vault, data)?;
-    let names: Vec<String> = asks::recipients(text, me)
+    let names: Vec<String> = recipients
         .into_iter()
         .map(|(name, _)| name)
         .filter(|name| reaches_nobody(&readers.of(data, name), name, room))
         .collect();
-    Ok(nobody_line(&names))
+    Ok((!names.is_empty()).then(|| format!("Reaches nobody yet: {}.", names.join(", "))))
 }
 
 /// Writes `text` as a post by `author` into `room`, and a copy of it into the room each
@@ -366,7 +371,7 @@ fn open_askers(
             && home != room
             && check_room(&home).is_ok()
             && refuse_link(vault, &folder(&home)).is_ok()
-            && asks::addressees(ask, me).contains(&author)
+            && asks::asked(ask, me).contains(&author)
             && vault.root.join(folder(&home)).is_dir()
             && !askers.iter().any(|(a, _)| *a == asker)
         {

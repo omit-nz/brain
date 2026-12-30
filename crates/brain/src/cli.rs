@@ -2019,6 +2019,7 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
             let author = author.unwrap_or_else(|| config.me.clone());
             let text = post_text(text)?;
             let tz = jiff::tz::TimeZone::system();
+            let unreached = room::unreached(&vault, &dirs.data, &name, &config.me, &text)?;
             let held = scheduled::schedule(
                 &vault,
                 &dirs.data,
@@ -2037,7 +2038,7 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
                 },
             )?;
             println!("held {} for {}", held.id, scheduled::local(held.at, &tz));
-            if let Some(line) = room::unreached(&vault, &dirs.data, &name, &config.me, &text)? {
+            if let Some(line) = unreached {
                 println!("{}", terminal(&line));
             }
             if !daemon::running(dirs) {

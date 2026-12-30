@@ -2286,7 +2286,7 @@ fn a_held_post_says_who_it_reaches_not_and_reaches_the_copied() {
             "For bo, cc ana, zed: done.",
         ],
     );
-    assert!(out.contains("Reached nobody: zed."), "{out}");
+    assert!(out.contains("Reaches nobody yet: zed."), "{out}");
     let daemon = super::daemon::Daemon::start_at(
         &h,
         "2026-12-06T05:16:00Z",
@@ -2297,4 +2297,37 @@ fn a_held_post_says_who_it_reaches_not_and_reaches_the_copied() {
         || in_room(&h, "lane-ana").len() == 2,
         || daemon.stderr(),
     );
+}
+
+#[test]
+fn a_held_post_whose_readers_cannot_be_read_is_not_held() {
+    let h = home();
+    let readers = h.home.path().join("data/room-readers");
+    let _ = fs::remove_dir_all(&readers);
+    fs::write(&readers, "not a folder").unwrap();
+    let post = |text: &str| {
+        let out = h
+            .brain()
+            .args([
+                "--now",
+                ASKED,
+                "room",
+                "post",
+                "--at",
+                "2026-12-06T05:15:00Z",
+                text,
+            ])
+            .output()
+            .unwrap();
+        (
+            out.status.success(),
+            h.home.path().join("data/room-scheduled"),
+        )
+    };
+    let (ok, held) = post("For bo: done.");
+    assert!(!ok);
+    assert!(files(&held).is_empty());
+    let (ok, held) = post("done.");
+    assert!(ok, "a post for nobody reads no readers");
+    assert_eq!(files(&held).len(), 1);
 }

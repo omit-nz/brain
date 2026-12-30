@@ -1908,6 +1908,22 @@ fn room_post_names_the_room_it_copied_to() {
 }
 
 #[test]
+fn room_post_says_who_it_reaches_not() {
+    let h = indexed(&[]);
+    let mut bo = Mcp::start_with(&h, &[("TZ", "UTC")]);
+    for (args, said) in [
+        (json!({"text": "For zed: a job"}), "Reached nobody: zed."),
+        (
+            json!({"text": "For zed: a job", "at": "2099-01-01T09:00:00Z"}),
+            "Reaches nobody yet: zed.",
+        ),
+    ] {
+        let (text, err) = bo.text("room_post", args);
+        assert!(!err && text.contains(said), "{text}");
+    }
+}
+
+#[test]
 fn a_room_post_reaches_another_reader_once() {
     let h = indexed(&[]);
     let mut manager = Mcp::start_as(&h, "manager");

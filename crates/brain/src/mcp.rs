@@ -1682,6 +1682,7 @@ impl Server {
                 .unwrap_or_else(|| s.name.as_deref().unwrap_or(&me));
             if let Some(at) = &a.at {
                 let tz = jiff::tz::TimeZone::system();
+                let unreached = room::unreached(&vault, &s.data, name, &me, &a.text)?;
                 let held = scheduled::schedule(
                     &vault,
                     &s.data,
@@ -1704,7 +1705,7 @@ impl Server {
                     held.id,
                     scheduled::local(held.at, &tz)
                 );
-                if let Some(line) = room::unreached(&vault, &s.data, name, &me, &a.text)? {
+                if let Some(line) = unreached {
                     reply.push_str(&format!("\n{line}"));
                 }
                 if !daemon::running(&s.dirs) {

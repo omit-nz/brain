@@ -465,6 +465,14 @@ fn a_named_watch_under_a_suffixed_name_keeps_a_post_for_it() {
 }
 
 #[test]
+fn a_named_watch_under_a_suffixed_name_keeps_a_post_that_copies_it() {
+    let h = home();
+    post(&h, "writer", "For ana, cc bo: a job");
+    let w = Watch::start(&h, &["--as", "bo [c4e2a9]", "--named"], &[]);
+    assert!(w.next(BOUND).unwrap().contains("For ana, cc bo"));
+}
+
+#[test]
 fn a_named_watch_keeps_a_slip_for_an_earlier_session_of_its_name() {
     let h = home();
     put(
