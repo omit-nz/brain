@@ -9,12 +9,11 @@ use std::process::Output;
 use serde_json::{Value, json};
 
 use super::Home;
-use super::newer_record::{NEWER, UNREAD};
 
 const DIARY: &str = "retainers/diary.md";
-const LATE: &str = "retainers/late.md";
+pub(crate) const LATE: &str = "retainers/late.md";
 const BIG: &str = "retainers/big.md";
-const OPEN: &str = "retainers/open.md";
+pub(crate) const OPEN: &str = "retainers/open.md";
 
 /// Has the config name `vault` as the notes folder.
 pub(crate) fn point_at(h: &Home, vault: &Path) {
@@ -285,154 +284,6 @@ fn a_file_name_takes_no_later_line_with_it() {
                   suppliers/e  (not UTF-8 text)\n    \
                   suppliers/y.md  (not UTF-8 text)\n";
     assert!(out.ends_with(listed), "{out:?}");
-}
-
-/// A piped caller is read no file while the record holds a list brain cannot judge, however the
-/// path is written. The person at a terminal reads it.
-#[test]
-fn show_reads_a_piped_caller_no_file_while_a_list_in_the_record_is_beyond_judging() {
-    let h = Home::new();
-    h.init();
-    let lists = [
-        ("garbled", "nonsense", UNREAD),
-        ("mixed", "[\"another\",\"no-ai\"]", NEWER),
-        ("other", "[\"another\"]", NEWER),
-    ];
-    for (name, ..) in lists {
-        h.put(&format!("suppliers/{name}.md"), "quokka\n");
-    }
-    h.put(OPEN, "quokka open\n");
-    h.put(LATE, "quokka late #no-ai\n");
-    h.run(&["index"]);
-    // A list brain can judge leaves the words to speak, and they hold no tag now.
-    h.put(LATE, "quokka late\n");
-    let record = h.home.path().join("data").join(brain_index::files::BRAIN);
-    let set = |name: &str, filters: &str| {
-        for db in [&h.index_db(), &record] {
-            let rows = rusqlite::Connection::open(db).unwrap().execute(
-                "UPDATE notes SET filters = ?1 WHERE path = ?2",
-                rusqlite::params![filters, format!("suppliers/{name}.md")],
-            );
-            assert_eq!(rows.unwrap(), 1, "{name}");
-        }
-    };
-    for (name, filters, why) in lists {
-        set(name, filters);
-        for path in [
-            format!("suppliers/{name}.md"),
-            format!("suppliers//{name}.md"),
-            format!("suppliers/./{name}.md"),
-        ] {
-            let (ok, out, err) = printed(&piped(&h, &["show", &path]));
-            assert!(!ok && out.is_empty(), "{path}: {out}");
-            assert_eq!(err, format!("brain: {why}\n"), "{path}");
-            let (ok, out, err) = printed(&at_terminal(&h, &["show", &path]));
-            assert!(ok && out == "quokka\n", "{path}: {out}{err}");
-        }
-        set(name, "[]");
-    }
-    for (path, words) in [(OPEN, "quokka open\n"), (LATE, "quokka late\n")] {
-        let (ok, out, err) = printed(&piped(&h, &["show", path]));
-        assert!(ok && out == words, "{path}: {out}{err}");
-    }
-    // With no index to ask, and nothing in the record, the file's words are all there is.
-    fs::remove_file(h.index_db()).unwrap();
-    let (ok, out, err) = printed(&piped(&h, &["show", OPEN]));
-    assert!(ok && out == "quokka open\n", "{out}{err}");
-}
-
-/// Has the row of `rel` in the database `db` name a filter no brain knows.
-fn name_another_filter(db: &Path, rel: &str) {
-    let rows = rusqlite::Connection::open(db).unwrap().execute(
-        "UPDATE notes SET filters = '[\"another\"]' WHERE path = ?1",
-        [rel],
-    );
-    assert_eq!(rows.unwrap(), 1, "{rel}");
-}
-
-/// Marks the database `db` as one a newer brain has written.
-fn made_newer(db: &Path, namespace: &str) {
-    let rows = rusqlite::Connection::open(db).unwrap().execute(
-        "INSERT INTO schema_migrations(namespace, id, applied_at)
-         VALUES (?1, '9999_newer', '2026-12-27T00:00:00Z')",
-        [namespace],
-    );
-    assert_eq!(rows.unwrap(), 1);
-}
-
-const OTHER: &str = "suppliers/other.md";
-
-/// With no index to ask, `show` asks the record for a piped caller.
-#[test]
-fn show_to_a_piped_caller_with_no_index_goes_by_the_record() {
-    let h = Home::new();
-    h.init();
-    h.put(OTHER, "quokka\n");
-    h.put(OPEN, "quokka open\n");
-    h.run(&["index"]);
-    let record = h.home.path().join("data").join(brain_index::files::BRAIN);
-    name_another_filter(&record, OTHER);
-    let shown = |path: &str| printed(&piped(&h, &["show", path])).1;
-    let asked = |when: &str| {
-        for path in [OTHER, OPEN] {
-            let (ok, out, err) = printed(&piped(&h, &["show", path]));
-            assert!(!ok && out.is_empty(), "{when}: {out}");
-            assert_eq!(err, format!("brain: {NEWER}\n"), "{when}: {path}");
-        }
-        let (ok, out, err) = printed(&at_terminal(&h, &["show", OTHER]));
-        assert!(ok && out == "quokka\n", "{when}: {out}{err}");
-    };
-    made_newer(&h.index_db(), "index");
-    asked("a newer index");
-    fs::remove_file(h.index_db()).unwrap();
-    asked("no index");
-    made_newer(&record, "store");
-    asked("a newer record");
-    // A record from before it held a list holds none.
-    rusqlite::Connection::open(&record)
-        .unwrap()
-        .execute_batch("ALTER TABLE notes DROP COLUMN filters")
-        .unwrap();
-    assert_eq!(shown(OTHER), "quokka\n");
-    // One that is there and cannot be read says no.
-    for side in ["-wal", "-shm"] {
-        let mut beside = record.clone().into_os_string();
-        beside.push(side);
-        let _ = fs::remove_file(beside);
-    }
-    fs::write(&record, "not a database\n".repeat(100)).unwrap();
-    let (ok, out, err) = printed(&piped(&h, &["show", OPEN]));
-    assert!(!ok && out.is_empty(), "{out}");
-    assert_eq!(err, format!("brain: {UNREAD}\n"));
-    // With none at all, the file's words are all there is.
-    fs::remove_file(&record).unwrap();
-    assert_eq!(shown(OPEN), "quokka open\n");
-}
-
-#[test]
-fn show_to_a_piped_caller_answers_alike_after_a_change_of_case() {
-    let h = Home::new();
-    h.init();
-    h.put(OTHER, "quokka\n");
-    h.run(&["index"]);
-    let record = h.home.path().join("data").join(brain_index::files::BRAIN);
-    for db in [&h.index_db(), &record] {
-        name_another_filter(db, OTHER);
-    }
-    let renamed = "suppliers/Other.md";
-    fs::rename(h.vault.path().join(OTHER), h.vault.path().join(renamed)).unwrap();
-    let asked = |when: &str| {
-        let out = printed(&piped(&h, &["show", renamed])).1;
-        assert!(!out.contains("quokka"), "{when}: {out}");
-    };
-    asked("with the index");
-    // The person's index still has the old spelling, which only a case-blind disk opens.
-    let err = printed(&at_terminal(&h, &["show", renamed])).2;
-    assert!(!err.contains(NEWER), "{err}");
-    fs::remove_file(h.index_db()).unwrap();
-    asked("with the record alone");
-    let (ok, out, err) = printed(&at_terminal(&h, &["show", renamed]));
-    assert!(ok && out == "quokka\n", "{out}{err}");
 }
 
 #[cfg(unix)]
