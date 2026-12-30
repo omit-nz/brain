@@ -64,6 +64,43 @@ fn a_key_or_an_id_listed_once_is_never_listed_again() {
 }
 
 #[test]
+fn two_people_with_a_computer_never_have_one_name() {
+    let named = |person, name: &str, pc: &Pc| {
+        change(brain_seal::Proposable::AddDevice {
+            person,
+            name: name.into(),
+            device: pc.device.clone(),
+        })
+    };
+    let mut log = TeamLog::new();
+    assert_eq!(
+        log.send(&pc(1), named(CY, "Ada", &pc(3)), 1),
+        refused("name")
+    );
+    log.ok(&pc(1), named(CY, "Cy", &pc(3)), 1);
+    // Nor one that only its capitals tell apart.
+    assert_eq!(
+        log.send(&pc(1), named(BO, "cY", &pc(4)), 1),
+        refused("name")
+    );
+    assert_eq!(
+        log.send(&pc(1), named(BO, "Cy", &pc(4)), 1),
+        refused("name")
+    );
+    // Cy's own second computer is no second Cy.
+    log.ok(&pc(1), named(CY, "Cy", &pc(4)), 1);
+
+    // With no computer left the name is free, and then it is the other's.
+    log.ok(&pc(1), change(remove(&pc(3))), 0);
+    log.ok(&pc(1), change(remove(&pc(4))), 0);
+    log.ok(&pc(1), named(BO, "Cy", &pc(5)), 1);
+    assert_eq!(
+        log.send(&pc(1), named(CY, "Cy", &pc(6)), 1),
+        refused("name")
+    );
+}
+
+#[test]
 fn a_removed_computer_stays_listed_as_removed() {
     let mut log = TeamLog::new();
     log.join(CY, &pc(3));
