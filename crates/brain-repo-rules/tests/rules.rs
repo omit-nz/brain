@@ -2561,13 +2561,18 @@ fn only_main_rs_names_cargo_bin() {
     assert_eq!(names(&stray), ["crates/brain/tests/it/x.rs"]);
 }
 
-/// No test runs the tools of whoever runs it, or opens a window on their screen: the helper that
-/// starts brain points each at a name that is not there, and sets no window to stand in.
+/// No test and no live check runs the tools of whoever runs it, opens a window on their screen or
+/// reads their clients' folders: what starts brain for either points each at a name that is not
+/// there, sets no window to stand in, and names the one folder brain may run in.
 #[test]
-fn confined_isolates_external_binaries() {
+fn both_harnesses_isolate_external_binaries() {
     let main = fs::read_to_string(root().join("crates/brain/tests/it/main.rs")).unwrap();
     let confined = main.split("fn confined").nth(1).expect("fn confined");
     let body = confined.split("\n}\n").next().unwrap();
+    assert!(body.contains("throwaway::MARK"));
+    let script = fs::read_to_string(root().join("scripts/throwaway.py")).unwrap();
+    let mark = format!("\nMARK = \"{}\"\n", brain_platform::throwaway::MARK);
+    assert!(script.contains(&mark), "{mark}");
     for var in [
         "BRAIN_LAUNCHCTL",
         "BRAIN_OPEN",
@@ -2576,9 +2581,41 @@ fn confined_isolates_external_binaries() {
         "BRAIN_APPLICATIONS",
         "BRAIN_TEST_DIALOG",
         "BRAIN_OSASCRIPT",
+        "CODEX_HOME",
+        "CLAUDE_CONFIG_DIR",
     ] {
-        assert!(body.contains(&format!("\"{var}\"")), "{var}");
+        let named = format!("\"{var}\"");
+        assert!(body.contains(&named), "confined: {var}");
+        assert!(script.contains(&named), "throwaway.py: {var}");
     }
+}
+
+/// No live check but through `throwaway.py` names a home for brain, so none makes one the guard has
+/// not checked. A released brain has no guard of its own, and a debug one asks only when told. It
+/// reads text, so a name built at run time is not seen. Tests of the scripts are not read.
+#[test]
+fn no_script_but_throwaway_py_sets_brain_home() {
+    let sets = |text: &str| {
+        let text = text.replace('\'', "\"");
+        ["BRAIN_HOME=", "BRAIN_HOME\":", "BRAIN_HOME\"] ="]
+            .iter()
+            .any(|set| text.contains(set))
+    };
+    let found: Vec<_> = fs::read_dir(root().join("scripts"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| {
+            let name = path.to_string_lossy();
+            (name.ends_with(".py") || name.ends_with(".sh")) && !name.contains(".test.")
+        })
+        .filter(|path| sets(&fs::read_to_string(path).unwrap()))
+        .map(|path| path.file_name().unwrap().to_string_lossy().to_string())
+        .collect();
+    assert_eq!(found, ["throwaway.py"]);
+    for text in ["BRAIN_HOME=\"$work\" brain", "env['BRAIN_HOME'] = home"] {
+        assert!(sets(text), "{text}");
+    }
+    assert!(!sets("os.environ.get(\"BRAIN_HOME\")"));
 }
 
 /// The pages under `root` beyond the crates' sources: every Markdown file under `docs` at any

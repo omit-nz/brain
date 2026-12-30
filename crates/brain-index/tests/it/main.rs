@@ -742,3 +742,28 @@ fn records_come_in_rowid_order() {
 fn accept(idx: &Index, vault: &Vault, folder: &str) -> anyhow::Result<()> {
     idx.accept_floor(vault, folder, &idx.floor_file(vault, folder)?)
 }
+
+/// ll-core keeps what it downloads in `.learning-loop` in the home folder when neither is set, so a
+/// test that loads a model would write there.
+#[test]
+fn a_model_a_test_loads_is_kept_out_of_the_home_folder() {
+    // Links followed in the part that is there, for a folder that is not made yet.
+    let real = |dir: &Path| {
+        let there = |p: &Path| Some(p.canonicalize().ok()?.join(dir.strip_prefix(p).ok()?));
+        dir.ancestors()
+            .find_map(there)
+            .unwrap_or_else(|| dir.to_path_buf())
+    };
+    let theirs = real(&std::env::home_dir().unwrap().join(".learning-loop"));
+    for name in ["LL_MODELS_DIR", "LL_ORT_DIR"] {
+        let dir = std::env::var_os(name).filter(|dir| !dir.is_empty());
+        let dir = PathBuf::from(dir.unwrap_or_else(|| {
+            panic!("{name} is not set: run the tests with cargo, which reads .cargo/config.toml")
+        }));
+        assert!(
+            !real(&dir).starts_with(&theirs),
+            "{name} is {}",
+            dir.display()
+        );
+    }
+}
