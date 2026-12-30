@@ -15,21 +15,18 @@ final class SystemAudio {
     /// capture device's rate moves, after which what arrives no longer fits the format read here.
     func start(into track: TrackWriter, listening: DispatchQueue, changed: @escaping @Sendable () -> Void) throws -> String {
         let output = try defaultDevice(kAudioHardwarePropertyDefaultOutputDevice)
-        guard let outputUID = string(output, kAudioDevicePropertyDeviceUID) else {
-            throw AudioError(what: "reading the output device", status: kAudioHardwareBadDeviceError)
-        }
         let description = CATapDescription(stereoGlobalTapButExcludeProcesses: ownProcessObject().map { [$0] } ?? [])
         description.uuid = UUID()
         description.isPrivate = true
         description.muteBehavior = .unmuted
         try check(AudioHardwareCreateProcessTap(description, &tap), "creating the system audio tap")
 
+        // The tap alone: with the output device in it, a headset brings its microphone as a second
+        // stream, and the person's words would be taken for the call's.
         let composition: [String: Any] = [
             kAudioAggregateDeviceNameKey: "brain meet",
             kAudioAggregateDeviceUIDKey: "nz.omit.brain.meet.\(UUID().uuidString)",
             kAudioAggregateDeviceIsPrivateKey: true,
-            kAudioAggregateDeviceMainSubDeviceKey: outputUID,
-            kAudioAggregateDeviceSubDeviceListKey: [[kAudioSubDeviceUIDKey: outputUID]],
             kAudioAggregateDeviceTapListKey: [[kAudioSubTapUIDKey: description.uuid.uuidString, kAudioSubTapDriftCompensationKey: true]],
             kAudioAggregateDeviceTapAutoStartKey: true,
         ]
