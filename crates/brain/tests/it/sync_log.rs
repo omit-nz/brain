@@ -58,7 +58,8 @@ pub(crate) struct Relay {
     /// Every blob hash asked for.
     pub(crate) wanted: Mutex<Vec<[u8; 32]>>,
     /// Holds each blob request until this many are in flight at once, then a moment more for one
-    /// too many.
+    /// too many. Nothing marks that no more are coming, so the moment is a fixed wait. It can miss
+    /// a build that sends too many on a loaded machine, and can never fail a right one.
     gather: AtomicUsize,
     /// How many blob requests are in flight, and the most there have been.
     in_flight: (Mutex<(usize, usize)>, Condvar),
@@ -613,6 +614,27 @@ fn entry(
     .to_bytes();
     entry.sign(&by.access.key);
     entry
+}
+
+/// The entry after `before`, or the first of `log`: `op` signed and sent by `by` under `key`.
+pub(crate) fn signed_entry(
+    by: &Computer,
+    log: Id,
+    before: Option<&Entry>,
+    key: &EpochKey,
+    op: Op,
+    clear: Clear,
+) -> Entry {
+    let position = Position {
+        org: ORG.0,
+        log: log.0,
+        seq: before.map_or(1, |e| e.seq + 1),
+        prev: before.map_or([0; 32], Entry::hash),
+        epoch: before.map_or(1, |e| e.epoch),
+    };
+    let identity = by.keys.seed.identity(ORG.0);
+    let op = SignedOp::new(op, by.id, &identity, &position, &clear);
+    entry(by, position, Vec::new(), key, clear, |_| Sealed::Op(op))
 }
 
 /// The operation and clear part of an entry `entry` made.

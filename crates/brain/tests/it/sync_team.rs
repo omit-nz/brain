@@ -1,17 +1,18 @@
-//! `brain_sync::team` against the relay's own logic, run in process: a team made from nothing and a
-//! folder shared with some of it.
+//! `brain_sync::team` against the relay's own logic, run in process: a team made from nothing, a
+//! folder shared with some of it and taken on a teammate's computer.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use brain_seal::codes::RecoveryCode;
 use brain_seal::{
-    Anchor, Canonical, Device, Held, Logged, Op, Payload, Position, Proposable, Sealed, Team,
-    TeamOp, log_keys, open_payload,
+    Anchor, Canonical, Clear, Device, EpochKey, FolderOp, Held, Logged, Op, Payload, Position,
+    Proposable, Sealed, SignedOp, Team, TeamOp, WrapPublic, log_keys, open_payload, seal_payload,
 };
 use brain_sync::team::{self, Party};
-use brain_sync::{Offline, State, SyncError, Transport};
+use brain_sync::{Offline, State, SyncError, Transport, pull};
 use brain_wire::{
-    AccessState, Code, Entry, Id, Listed, Method, Page, Request, Response, Right, Ticket, Wire,
+    AccessState, Code, Entry, Id, Listed, Method, Page, Request, Response, Right, SUITE, Ticket,
+    Wire,
 };
 use ed25519_dalek::SigningKey;
 
@@ -232,6 +233,13 @@ pub(crate) fn share(t: &Team3, people: &[&str]) -> (Id, tempfile::TempDir) {
     (log, dir)
 }
 
+/// Reads the team log then `log` on `by`, as the daemon does when the socket names it.
+pub(crate) fn reads(world: &World, by: &Computer, log: Id) -> Result<(), SyncError> {
+    let team = by.pull_log(&world.relay, ORG)?;
+    by.state.written(ORG, &[], Some(team.cursor)).unwrap();
+    pull(&by.state, &world.relay, &by.access, log, &by.keys).map(drop)
+}
+
 #[test]
 fn founding_sends_nothing_until_commit_and_the_kit_is_in_no_file() {
     let relay = Relay::default();
@@ -277,6 +285,8 @@ fn founding_sends_nothing_until_commit_and_the_kit_is_in_no_file() {
         ..founder
     };
     read.pull_log(&relay, ORG).unwrap();
+    let held = brain_sync::team::offered(&party_on(&relay, &read)).unwrap();
+    assert!(held.is_empty(), "a new team has no folder");
     let page: Page = get(&relay, &read, ORG, "entries?after=0");
     assert_eq!(page.entries.len(), 1);
     let listed: AccessState = get(&relay, &read, ORG, "access");
@@ -343,6 +353,159 @@ fn a_share_naming_no_one_known_or_made_by_a_member_sends_nothing() {
     let by_member = team::share(&party(w, bea), dir.path(), "plans", &[]);
     assert!(by_member.is_err());
     assert_eq!(posts(&w.relay), before);
+}
+
+#[test]
+fn a_granted_folder_is_offered_until_it_is_accepted_and_to_no_one_else() {
+    let t = team3();
+    let w = &t.world;
+    let (log, _dir) = share(&t, &["Bea"]);
+
+    reads(w, &t.bea, log).unwrap();
+    let offered = team::offered(&party(w, &t.bea)).unwrap();
+    assert_eq!(offered, vec![(log, "plans".to_string())]);
+
+    let here = tempfile::tempdir().unwrap();
+    team::accept(&t.bea.state, &t.bea.keys, log, here.path()).unwrap();
+    assert_eq!(
+        t.bea.state.folder(log).unwrap().as_deref(),
+        Some(here.path())
+    );
+    assert!(t.bea.state.consent(log).unwrap().is_some());
+    assert!(team::offered(&party(w, &t.bea)).unwrap().is_empty());
+    // Taken again to the same place it is where it was; to another it is refused.
+    team::accept(&t.bea.state, &t.bea.keys, log, here.path()).unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    assert!(team::accept(&t.bea.state, &t.bea.keys, log, elsewhere.path()).is_err());
+    // A log never read here is not taken.
+    assert!(team::accept(&t.bea.state, &t.bea.keys, Id([3; 16]), elsewhere.path()).is_err());
+
+    // Cy was not named: the log does not open to Cy, and nothing is offered.
+    assert!(reads(w, &t.cy, log).is_err());
+    assert!(team::offered(&party(w, &t.cy)).unwrap().is_empty());
+}
+
+/// The keys of `log` as the first computer reads them.
+fn keys_of(world: &World, log: Id) -> Vec<(u32, EpochKey)> {
+    keys_opened_by(world, log, &world.first)
+}
+
+/// The keys of `log` that `computer` can open from every entry the log holds.
+fn keys_opened_by(world: &World, log: Id, computer: &Computer) -> Vec<(u32, EpochKey)> {
+    let page: Page = get(&world.relay, &world.first, log, "entries?after=0");
+    let read: Vec<(Vec<u8>, Payload)> = page
+        .entries
+        .iter()
+        .map(|e| (e.header_bytes(), Payload::from_bytes(&e.payload).unwrap()))
+        .collect();
+    let logged: Vec<Logged> = page
+        .entries
+        .iter()
+        .zip(&read)
+        .map(|(entry, (header, payload))| Logged {
+            position: position(entry),
+            hash: entry.hash(),
+            author: entry.author,
+            header,
+            payload,
+        })
+        .collect();
+    let team = team(world);
+    let anchor = match log {
+        ORG => Anchor::Pinned(computer.keys.genesis),
+        _ => Anchor::Team(&team),
+    };
+    log_keys(&logged, &computer.keys.seed, ORG.0, &anchor).unwrap()
+}
+
+/// Revokes `computer` from `log` alone, as the first computer, by hand.
+pub(crate) fn revoke_from_folder(world: &World, log: Id, computer: &Computer) {
+    let gone = computer.access.key.verifying_key().to_bytes();
+    let op = FolderOp::Revoke {
+        device: computer.id,
+    };
+    folder_by_hand(world, log, op, &[], |keys, made| {
+        for listed in keys.iter_mut().filter(|l| l.key == gone) {
+            listed.right = Right::Removed {
+                until_seq: made.seq,
+                hash: made.hash(),
+            };
+        }
+    });
+}
+
+/// Writes one folder operation as the first computer, its key wrapped to `to`, `list` changing
+/// the relay's list of keys to match.
+pub(crate) fn folder_by_hand(
+    world: &World,
+    log: Id,
+    op: FolderOp,
+    to: &[WrapPublic],
+    list: impl Fn(&mut Vec<Listed>, &Entry),
+) {
+    folder_by_hand_of(world, log, &world.first, op, to, list);
+}
+
+/// `folder_by_hand`, by `by`.
+pub(crate) fn folder_by_hand_of(
+    world: &World,
+    log: Id,
+    by: &Computer,
+    op: FolderOp,
+    to: &[WrapPublic],
+    list: impl Fn(&mut Vec<Listed>, &Entry),
+) {
+    let page: Page = get(&world.relay, by, log, "entries?after=0");
+    let before = page.entries.last().unwrap();
+    let keys = keys_of(world, log);
+    let (epoch, key) = keys.iter().max_by_key(|(epoch, _)| *epoch).unwrap();
+    let position = Position {
+        org: ORG.0,
+        log: log.0,
+        seq: before.seq + 1,
+        prev: before.hash(),
+        epoch: *epoch,
+    };
+    let clear = if to.is_empty() {
+        Clear::default()
+    } else {
+        Clear::new(ORG.0, log.0, *epoch, key, None, to).unwrap()
+    };
+    let op = SignedOp::new(
+        Op::Folder(op),
+        by.id,
+        &by.keys.seed.identity(ORG.0),
+        &position,
+        &clear,
+    );
+    let mut made = Entry {
+        suite: SUITE,
+        org: ORG,
+        log,
+        seq: position.seq,
+        prev: position.prev,
+        epoch: position.epoch,
+        author: by.access.key.verifying_key().to_bytes(),
+        blobs: Vec::new(),
+        payload: Vec::new(),
+        signature: [0; 64],
+    };
+    let plain = Sealed::Op(op).to_bytes();
+    made.payload = Payload {
+        sealed: seal_payload(key, &made.header_bytes(), &plain),
+        clear,
+    }
+    .to_bytes();
+    made.sign(&by.access.key);
+    let now = access(world, log);
+    let mut keys = now.keys;
+    list(&mut keys, &made);
+    commit(
+        &world.relay,
+        by,
+        vec![made],
+        Some((now.version, now.epoch, keys)),
+    );
 }
 
 /// The relay, losing the reply to the first commit it takes.

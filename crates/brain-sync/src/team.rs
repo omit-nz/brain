@@ -1,5 +1,6 @@
-//! Making a team and sharing a folder with it. Nothing here asks the person: the caller has had
-//! its yes before it calls, and checks a folder's name and path itself.
+//! Making a team, sharing a folder with it and taking a folder a teammate shared. Nothing here
+//! asks the person: the caller has had its yes before it calls, and checks a folder's name and
+//! path itself.
 //!
 //! An input that names nothing usable (a ticket that does not read, an empty relay, a person not
 //! in the team) is `SyncError::Refused(400)` or `Refused(404)` before any request is sent, and a
@@ -18,7 +19,9 @@ use ed25519_dalek::SigningKey;
 use zeroize::Zeroizing;
 
 use crate::keys::{Access, Keys};
-use crate::log::{self, MOST, Relay, SyncError, position};
+use crate::log::{
+    self, ListedBy, MOST, Relay, Replay, Roster, SyncError, is_known, is_listed, now_ms, position,
+};
 use crate::state::State;
 use crate::transport::Transport;
 
@@ -27,6 +30,8 @@ const KIT_NAME: &str = "recovery-kit";
 const BAD_INPUT: SyncError = SyncError::Refused(400);
 const NOT_ALLOWED: SyncError = SyncError::Refused(403);
 const NO_SUCH: SyncError = SyncError::Refused(404);
+/// A folder already mapped elsewhere, or whose wipe still runs.
+const TAKEN: SyncError = SyncError::Refused(409);
 /// A person with no confirmed computer, whom a share would not reach.
 const NOT_YET: SyncError = SyncError::Refused(412);
 
@@ -404,4 +409,135 @@ pub fn share(p: &Party<'_>, path: &Path, name: &str, people: &[String]) -> Resul
     p.state.set_let_in(log, &let_in).map_err(store)?;
     p.state.set_folder(log, path).map_err(store)?;
     Ok(log)
+}
+
+/// The folder `log` as the control entries held here say it is, judged against the team log, or
+/// behind a pin for a partner, with who listed each of its computers. None where it does not open
+/// to this computer.
+fn read_folder(
+    state: &State,
+    keys: &Keys,
+    team: Option<&Team>,
+    log: Id,
+) -> Option<(Folder, Vec<ListedBy>)> {
+    let held = state.control(log).ok()?;
+    let held: Vec<&Entry> = held.iter().collect();
+    let anchor = match team {
+        Some(team) => Anchor::Team(team),
+        None => Anchor::Pinned(keys.genesis),
+    };
+    let mut replay = Replay::new(&held, &keys.seed, keys.org, anchor).ok()??;
+    for entry in held {
+        replay.step(entry);
+    }
+    let Some(Roster::Folder(folder)) = replay.roster else {
+        return None;
+    };
+    keys.device_in_folder(&folder)?;
+    Some((*folder, replay.listed_by))
+}
+
+/// Whether an owner of now listed `device`. It goes by the access key that sent the entry, which
+/// nobody else can sign with: a folder's admin can list keys of its own under any id.
+fn vouched(team: &Team, listed_by: &[ListedBy], device: brain_seal::Id) -> bool {
+    let listed = listed_by.iter().find(|l| l.device == device);
+    listed.and_then(|l| l.by).is_some_and(|access| {
+        let computers = team.computers();
+        let sender = computers.iter().find(|c| c.device.access == access);
+        sender.is_some_and(|c| is_owners(team, c.device.id))
+    })
+}
+
+/// Each computer `folder` lists, with the entry it has been listed since.
+fn listings(folder: &Folder, listed_by: &[ListedBy]) -> Vec<(brain_seal::Id, u64)> {
+    let members = folder.members();
+    let since = |m: &Member| listed_by.iter().find(|l| l.device == m.device);
+    let listed = members.iter().filter(|m| is_listed(m.right));
+    listed
+        .filter_map(|m| Some((m.device, since(m)?.since)))
+        .collect()
+}
+
+/// The folder `log` where this computer may take it: it is listed, by an owner of now, and so far
+/// the folder lists nobody but the team's own computers and its kit. A computer the team let go can
+/// still make a folder a relay will serve, and would hold its key. An owner is offered every folder
+/// of the team's own: their yes is what vouches for one whose maker has gone. A partner has no team
+/// log and trusts the folder's first entry by its hash.
+fn offer(
+    state: &State,
+    keys: &Keys,
+    team: Option<&Team>,
+    log: Id,
+) -> Option<(Folder, Vec<ListedBy>)> {
+    let (folder, listed_by) = read_folder(state, keys, team, log)?;
+    let ours = team.is_none_or(|team| {
+        let mine = keys.device_in_folder(&folder);
+        let members = folder.members();
+        let mut listed = members.iter().filter(|m| is_listed(m.right));
+        listed.all(|m| is_known(team, m))
+            && (owner_computer(team, keys).is_some()
+                || mine.is_some_and(|mine| vouched(team, &listed_by, mine)))
+    });
+    (ours && lists_still(&folder, keys)).then_some((folder, listed_by))
+}
+
+/// Whether `folder` lists this computer and has not removed it.
+fn lists_still(folder: &Folder, keys: &Keys) -> bool {
+    let mine = keys.device_in_folder(folder);
+    folder
+        .members()
+        .iter()
+        .any(|m| Some(m.device) == mine && is_listed(m.right))
+}
+
+/// The folder logs this computer is granted and has no folder for yet, each with its name. A log
+/// is known here once the daemon has pulled it, which it does for every log the socket names.
+pub fn offered(p: &Party<'_>) -> Result<Vec<(Id, String)>, SyncError> {
+    let org = p.keys.org;
+    let team = log::team(p.state, p.keys)?;
+    let mut offered = Vec::new();
+    for log in p.state.logs().map_err(store)? {
+        if log == org || p.state.folder(log).map_err(store)?.is_some() {
+            continue;
+        }
+        // A grant after a removal waits until that removal's wipe is over.
+        if p.state.wipe(log).map_err(store)?.is_some() {
+            continue;
+        }
+        if let Some((folder, _)) = offer(p.state, p.keys, team.as_ref(), log) {
+            offered.push((log, folder.name().to_string()));
+        }
+    }
+    Ok(offered)
+}
+
+/// Takes a folder a teammate shared into `path` here, and records the person's yes, which is also
+/// their consent to the wipe of what it received should this computer be removed. A log not read
+/// here, or that `offered` would not name, is `Refused(404)`. One already in another folder, or
+/// whose wipe still runs and would delete what the folder receives, is `Refused(409)`.
+pub fn accept(state: &State, keys: &Keys, log: Id, path: &Path) -> Result<(), SyncError> {
+    let held = state.control(log).map_err(store)?;
+    // The team log is read here too, and is no folder.
+    if held.first().is_none_or(|e| e.log == e.org) {
+        return Err(NO_SUCH);
+    }
+    if state.wipe(log).map_err(store)?.is_some() {
+        return Err(TAKEN);
+    }
+    match state.folder(log).map_err(store)? {
+        Some(held) if held == path => return Ok(()),
+        Some(_) => return Err(TAKEN),
+        None => {}
+    }
+    let team = log::team(state, keys)?;
+    let (folder, listed_by) = offer(state, keys, team.as_ref(), log).ok_or(NO_SUCH)?;
+    // An owner who takes a folder says yes to everyone it lists.
+    if team.is_some_and(|team| owner_computer(&team, keys).is_some()) {
+        let let_in = listings(&folder, &listed_by);
+        state.set_let_in(log, &let_in).map_err(store)?;
+    }
+    // The yes first: a death between the two leaves a folder still offered, and none taken with no
+    // yes kept.
+    state.record_consent(log, now_ms()).map_err(store)?;
+    state.set_folder(log, path).map_err(store)
 }
