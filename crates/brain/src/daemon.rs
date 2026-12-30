@@ -965,7 +965,10 @@ impl Drop for Control {
 /// Runs the chat reader beside brain, when one is installed there. A failure to start its thread
 /// is said and costs the daemon nothing else.
 fn chats(dirs: &Dirs) -> Option<brain_chats::supervise::Supervisor> {
-    let exe = std::env::current_exe().ok()?;
+    // macOS names the link brain was started through, and the reader is beside the real file.
+    let exe = std::env::current_exe()
+        .and_then(std::fs::canonicalize)
+        .ok()?;
     let program = exe.with_file_name(format!("brain-whatsapp{}", std::env::consts::EXE_SUFFIX));
     // The reader is another process, so it is given the folder whole.
     std::path::absolute(&dirs.data)

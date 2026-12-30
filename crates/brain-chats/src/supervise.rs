@@ -1,12 +1,13 @@
 //! The run of the reader, inside the daemon, which is the one process that runs it. A pass takes
 //! the first of these that holds:
 //!
-//! 1. Not installed, banned, or not linked and nothing asked: run nothing.
+//! 1. Not linked and nothing asked: run nothing, store what a reader's spool holds and remove it.
+//!    Not installed or banned: run nothing.
 //! 2. No reader runs and the wait is over, or an unlink was just asked: start it and say what
 //!    was last stored.
 //! 3. Events came: store them, ack, and end a pair request once connected.
-//! 4. Unlink asked: tell the reader. Once it has gone well, store what its spool still holds and
-//!    forget the account.
+//! 4. Unlink asked: tell the reader. Once it has gone well, store what its spool still holds,
+//!    remove it and forget the account.
 //! 5. The reader ended, or a pass failed: drop it and wait, twice as long each time.
 
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -105,17 +106,18 @@ impl<S: Start> Run<S> {
         !std::mem::replace(&mut self.said, true)
     }
 
-    /// One pass at `now`; returns how long to wait before the next. A failure drops the reader,
-    /// which sends again what was not acked.
-    pub fn pass(&mut self, now: Instant) -> anyhow::Result<Duration> {
-        let done = self.step(now);
+    /// One pass; returns how long to wait before the next. A failure drops the reader, which
+    /// sends again what was not acked. `clock` is asked again after anything that can take long.
+    pub fn pass(&mut self, clock: &dyn Fn() -> Instant) -> anyhow::Result<Duration> {
+        let done = self.step(clock);
         if done.is_err() {
-            self.ended(now);
+            self.ended(clock());
         }
         done
     }
 
-    fn step(&mut self, now: Instant) -> anyhow::Result<Duration> {
+    fn step(&mut self, clock: &dyn Fn() -> Instant) -> anyhow::Result<Duration> {
+        let now = clock();
         // Each batch scrubs too: this is for what a reader in the way or a full disk left.
         if self.scrub_at.is_none_or(|at| now >= at) {
             // A full disk would have the whole database rewritten each time, so ever later.
@@ -130,17 +132,25 @@ impl<S: Start> Run<S> {
         let link = self.store.link()?;
         if link.request.is_some() && link.request != self.asked {
             self.retry_at = None;
+            self.backoff = BACKOFF_START;
         }
         self.asked = link.request;
+        if !link.paired() && link.request.is_none() {
+            // It has gone before its spool is read. A phone that ends the session leaves the
+            // last lines there, with words that may since have been deleted.
+            self.reader = None;
+            self.drain(link.cursor)?;
+            return Ok(POLL);
+        }
         if !self.start.there() {
             self.reader = None;
             // Said once: a pair request stands, and waits for a reader.
-            if (link.paired() || link.request.is_some()) && link.state != "no-reader" {
+            if link.state != "no-reader" {
                 self.store.no_reader()?;
             }
             return Ok(POLL);
         }
-        if self.store.banned(&link) || !link.paired() && link.request.is_none() {
+        if self.store.banned(&link) {
             self.reader = None;
             return Ok(POLL);
         }
@@ -185,18 +195,11 @@ impl<S: Start> Run<S> {
                     // Leaving with success does not say brain was sent every line, so the spool
                     // is read. Before the account goes: a failure leaves the unlink asked and the
                     // lines there, and a delete among them must be obeyed.
-                    for batch in self.start.unsent(link.cursor)?.chunks(BATCH) {
-                        let seq = self.store.apply(batch)?;
-                        anyhow::ensure!(
-                            batch.last().is_none_or(|e| e.seq <= seq),
-                            "the chat reader skipped from event {seq}"
-                        );
-                    }
-                    self.start.forget_unsent()?;
+                    self.drain(link.cursor)?;
                     self.store.forget_account()?;
                     return Ok(Duration::ZERO);
                 }
-                self.ended(now);
+                self.ended(clock());
                 return Ok(POLL);
             }
             // Not before the account is known, or nothing would keep the reader running.
@@ -208,10 +211,23 @@ impl<S: Start> Run<S> {
             _ => {}
         }
         if ended {
-            self.ended(now);
+            self.ended(clock());
             return Ok(POLL);
         }
         Ok(Duration::ZERO)
+    }
+
+    /// Stores what a reader that has gone still holds above `acked`, then removes it.
+    fn drain(&mut self, acked: u64) -> anyhow::Result<()> {
+        for batch in self.start.unsent(acked)?.chunks(BATCH) {
+            let seq = self.store.apply(batch)?;
+            anyhow::ensure!(
+                batch.last().is_none_or(|e| e.seq <= seq),
+                "the chat reader skipped from event {seq}"
+            );
+        }
+        self.start.forget_unsent()?;
+        Ok(())
     }
 
     /// Drops the reader. The wait doubles to its cap, and starts over after a run longer than
@@ -445,7 +461,7 @@ impl Supervisor {
                     },
                 );
                 loop {
-                    let wait = run.pass(Instant::now()).unwrap_or_else(|e| {
+                    let wait = run.pass(&Instant::now).unwrap_or_else(|e| {
                         if run.worth_saying() {
                             eprintln!(
                                 "brain: the chat reader stopped and will be tried again: {e:#}"

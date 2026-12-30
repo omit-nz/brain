@@ -148,8 +148,10 @@ impl Store {
 
     /// There is no reader to run. What the person asked stands, and waits for one.
     pub(crate) fn no_reader(&mut self) -> anyhow::Result<()> {
-        self.conn
-            .execute("UPDATE link SET state = 'no-reader'", [])?;
+        self.conn.execute(
+            "UPDATE link SET state = 'no-reader', qr = NULL, progress = NULL",
+            [],
+        )?;
         Ok(())
     }
 

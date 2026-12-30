@@ -27,6 +27,9 @@ struct World {
     /// What the reader's spool holds that brain has not been sent.
     spooled: Vec<Envelope>,
     forgotten: usize,
+    /// How far into the run the clock is.
+    elapsed: Duration,
+    leave_takes: Duration,
 }
 
 #[derive(Clone, Default)]
@@ -75,7 +78,10 @@ impl Reader for Fake {
         if let Some((dir, request)) = self.0.borrow_mut().asks_meanwhile.take() {
             Store::open(&dir).unwrap().ask(Some(request)).unwrap();
         }
-        !self.0.borrow().unlink_fails
+        let mut w = self.0.borrow_mut();
+        let takes = w.leave_takes;
+        w.elapsed += takes;
+        !w.unlink_fails
     }
 }
 
@@ -119,9 +125,13 @@ impl Fx {
     }
 
     fn pass(&mut self, secs: u64) {
-        self.run
-            .pass(self.start + Duration::from_secs(secs))
-            .unwrap();
+        self.try_pass(secs).unwrap();
+    }
+
+    fn try_pass(&mut self, secs: u64) -> anyhow::Result<Duration> {
+        self.world.0.borrow_mut().elapsed = Duration::from_secs(secs);
+        let (start, world) = (self.start, self.world.clone());
+        self.run.pass(&move || start + world.0.borrow().elapsed)
     }
 
     fn started(&self) -> usize {
@@ -242,7 +252,7 @@ fn a_start_that_fails_is_counted_once() {
     f.world.0.borrow_mut().start_fails = true;
     f.ask(Request::Pair);
     for (secs, started) in [(0, 1), (2, 2), (6, 3)] {
-        assert!(f.run.pass(f.start + Duration::from_secs(secs)).is_err());
+        assert!(f.try_pass(secs).is_err());
         assert_eq!(f.started(), started);
     }
 }
@@ -264,7 +274,7 @@ fn a_skipped_event_starts_the_reader_again() {
     f.ask(Request::Pair);
     let late = numbered(3, vec![said(PHONE, "a", "late")]);
     f.world.0.borrow_mut().says.push_back((late, false));
-    assert!(f.run.pass(f.start).is_err());
+    assert!(f.try_pass(0).is_err());
     f.pass(2);
     assert_eq!(f.started(), 2);
 }
@@ -412,7 +422,7 @@ fn a_failure_is_worth_saying_once() {
     f.ask(Request::Pair);
     let mut said = 0;
     for secs in [0, 1, 2, 3, 6] {
-        if f.run.pass(f.start + Duration::from_secs(secs)).is_err() {
+        if f.try_pass(secs).is_err() {
             said += usize::from(f.run.worth_saying());
         }
     }
@@ -491,7 +501,7 @@ fn a_spool_that_cannot_be_stored_keeps_the_unlink_and_its_lines() {
     rename("messages", "away");
     f.world.0.borrow_mut().spooled = numbered(2, vec![said(PHONE, "a", "words")]);
     f.ask(Request::Unlink);
-    assert!(f.run.pass(f.start + Duration::from_secs(1)).is_err());
+    assert!(f.try_pass(1).is_err());
     let link = f.run.store().link().unwrap();
     assert!(link.paired());
     assert_eq!(link.request, Some(Request::Unlink));
@@ -550,4 +560,91 @@ fn the_spool_gives_what_brain_has_not_stored_and_a_new_one_numbers_above_it() {
     next.hello(603).unwrap();
     let new = next.append(&[said(PHONE, "b", "new")]).unwrap();
     assert_eq!(new[0].seq, 604);
+}
+
+/// The phone ended the session: the reader left its last events in the spool with no ack. They
+/// are stored and the file goes, also by a daemon started since.
+#[test]
+fn a_spool_left_with_no_account_is_stored_and_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("whatsapp");
+    brain_platform::fs::create_dir_private(&data).unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    let logged_out = Event::State {
+        state: ConnState::LoggedOut {
+            reason: "removed".into(),
+        },
+    };
+    let first = vec![
+        Event::Paired { jid: ME.into() },
+        said(PHONE, "a", "words"),
+        logged_out,
+    ];
+    store.apply(&numbered(1, first)).unwrap();
+    let file = data.join(spool::FILE);
+    let mut left = Spool::open(&file).unwrap();
+    left.hello(3).unwrap();
+    left.append(&[crate::revoke(PHONE, "a", PHONE)]).unwrap();
+    drop(left);
+    let program = Program {
+        program: std::env::current_exe().unwrap(),
+        dir: data,
+        stopping: Arc::default(),
+    };
+    let mut run = Run::new(store, program);
+
+    run.pass(&Instant::now).unwrap();
+
+    assert!(!file.exists());
+    let chat = run.store().chats().unwrap().remove(0);
+    assert!(run.store().messages(&chat.id).unwrap().is_empty());
+}
+
+#[test]
+fn a_new_ask_starts_the_growing_wait_over() {
+    let mut f = Fx::new();
+    f.ask(Request::Pair);
+    for secs in [0, 2, 6, 14, 30] {
+        f.says(Vec::new(), true);
+        f.pass(secs);
+    }
+    f.run.store().ask(None).unwrap();
+    f.pass(31);
+    f.ask(Request::Pair);
+    f.says(Vec::new(), true);
+    f.pass(32);
+    f.pass(34);
+    assert_eq!(f.started(), 7);
+}
+
+#[test]
+fn a_missing_reader_leaves_no_link_code_behind() {
+    let mut f = Fx::new();
+    f.ask(Request::Pair);
+    let state = ConnState::Qr {
+        code: "made up".into(),
+    };
+    f.says(vec![Event::State { state }], false);
+    f.pass(0);
+    assert!(f.run.store().link().unwrap().qr.is_some());
+    f.world.0.borrow_mut().there = false;
+    f.pass(1);
+    let link = f.run.store().link().unwrap();
+    assert_eq!((link.qr, link.progress), (None, None));
+}
+
+#[test]
+fn the_growing_wait_counts_from_when_a_slow_unlink_gave_up() {
+    let mut f = Fx::new();
+    f.says(vec![Event::Paired { jid: ME.into() }], false);
+    f.ask(Request::Pair);
+    f.pass(0);
+    f.world.0.borrow_mut().unlink_fails = true;
+    f.world.0.borrow_mut().leave_takes = Duration::from_secs(30);
+    f.ask(Request::Unlink);
+    f.pass(1);
+    f.pass(32);
+    assert_eq!(f.started(), 1, "the wait runs from second 31");
+    f.pass(33);
+    assert_eq!(f.started(), 2);
 }

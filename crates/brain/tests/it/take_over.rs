@@ -525,6 +525,50 @@ fn a_take_over_leaves_one_daemon_and_one_chat_reader() {
     assert_ne!(b.the_one_new_daemon(), old.pid());
 }
 
+/// A daemon started through a link, as `~/.local/bin/brain` is, finds the reader beside the
+/// file the link points to.
+#[test]
+fn a_daemon_started_through_a_link_runs_the_reader_beside_the_real_file() {
+    let b = Brain::new();
+    let link = b.stub.path().join("brain-link");
+    std::os::unix::fs::symlink(b.exe(), &link).unwrap();
+    let started = b.stub.path().join("reader-started");
+    executable(
+        &b.exe().with_file_name("brain-whatsapp"),
+        format!(
+            "{}: >'{}'\nwhile read line; do :; done\n",
+            b.script(),
+            started.display()
+        )
+        .as_bytes(),
+    );
+    brain_chats::Store::open(&b.data())
+        .unwrap()
+        .ask(Some(brain_chats::Request::Pair))
+        .unwrap();
+    let _daemon = Reaped(
+        b.command(&link)
+            .arg("daemon")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let state = || {
+        brain_chats::Store::open(&b.data())
+            .unwrap()
+            .link()
+            .unwrap()
+            .state
+    };
+    super::daemon::until(
+        "the reader to be run or missed",
+        || started.exists() || state() == "no-reader",
+        state,
+    );
+    assert!(started.exists(), "{}", state());
+}
+
 #[test]
 fn a_stopped_daemon_stays_stopped() {
     let b = Brain::new();
