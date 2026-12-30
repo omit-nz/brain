@@ -375,3 +375,18 @@ fn of_rows_all_spelled_otherwise_one_that_holds_the_note_speaks_for_it() {
         [("suppliers/Other.md".to_owned(), Unjudged::UnknownFilter)]
     );
 }
+
+/// On a disk that tells case apart, a new file is not held by the row of one still beside it.
+#[test]
+fn a_file_borrows_no_row_whose_own_file_is_there() {
+    let f = Fixture::new();
+    f.put("suppliers/Rate.md", "quokka #no-ai\n");
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    if f.vault.path().join("suppliers/rate.md").exists() {
+        return;
+    }
+    f.put("suppliers/rate.md", "quokka\n");
+    let kept = idx.kept_back(&f.vault()).unwrap();
+    assert_eq!(kept.by_filter[0].1, ["suppliers/Rate.md"]);
+}

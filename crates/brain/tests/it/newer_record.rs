@@ -247,6 +247,11 @@ fn show_to_a_piped_caller_with_no_index_goes_by_the_record() {
         .unwrap()
         .execute_batch("ALTER TABLE notes DROP COLUMN filters")
         .unwrap();
+    asked("a newer record with no list");
+    rusqlite::Connection::open(&record)
+        .unwrap()
+        .execute("DELETE FROM schema_migrations WHERE id = '9999_newer'", [])
+        .unwrap();
     assert_eq!(shown(OTHER), "quokka\n");
     // One that is there and cannot be read says no.
     for side in ["-wal", "-shm"] {
@@ -276,8 +281,9 @@ fn show_to_a_piped_caller_answers_alike_after_a_change_of_case() {
     let renamed = "suppliers/Other.md";
     fs::rename(h.vault.path().join(OTHER), h.vault.path().join(renamed)).unwrap();
     let asked = |when: &str| {
-        let out = printed(&piped(&h, &["show", renamed])).1;
-        assert!(!out.contains("quokka"), "{when}: {out}");
+        let (ok, out, err) = printed(&piped(&h, &["show", renamed]));
+        assert!(!ok && out.is_empty(), "{when}: {out}");
+        assert_eq!(err, format!("brain: {NEWER}\n"), "{when}");
     };
     asked("with the index");
     // The person's index still has the old spelling, which only a case-blind disk opens.
@@ -297,4 +303,41 @@ fn made_newer(db: &Path, namespace: &str) {
         [namespace],
     );
     assert_eq!(rows.unwrap(), 1);
+}
+
+/// This brain's own pass reads a note a newer one held again, and must not unhold it.
+#[test]
+fn a_pass_keeps_the_filter_names_it_does_not_know() {
+    for (list, kept_as) in [
+        ("[\"another\",\"no-ai\"]", "[\"another\"]"),
+        ("nonsense", "nonsense"),
+    ] {
+        let h = Home::new();
+        h.init();
+        h.put(OTHER, "quokka\n");
+        h.run(&["index"]);
+        let data = h.home.path().join("data");
+        for file in [brain_index::files::BRAIN, brain_index::files::CACHE] {
+            let rows = rusqlite::Connection::open(data.join(file))
+                .unwrap()
+                .execute(
+                    "UPDATE notes SET filters = ?1 WHERE path = ?2",
+                    [list, OTHER],
+                );
+            assert_eq!(rows.unwrap(), 1, "{file}");
+        }
+        // Rules of another release: every note is read again.
+        rusqlite::Connection::open(h.index_db())
+            .unwrap()
+            .execute("UPDATE meta SET value = '0' WHERE key = 'rules'", [])
+            .unwrap();
+        h.run(&["index"]);
+        for file in [brain_index::files::BRAIN, brain_index::files::CACHE] {
+            assert_eq!(kept(&h, file, OTHER), [kept_as], "{file}");
+        }
+        let (_, out, err) = printed(&piped(&h, &["search", "quokka", "--json"]));
+        assert!(!out.contains(OTHER), "{out}{err}");
+        let (ok, out, _) = printed(&piped(&h, &["show", OTHER]));
+        assert!(!ok && out.is_empty(), "{out}");
+    }
 }

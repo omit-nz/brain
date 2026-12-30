@@ -782,6 +782,12 @@ fn use_wal(conn: &Connection, path: &Path) -> anyhow::Result<()> {
     bail!("this database stayed locked for {BUSY_MS} ms while switching to WAL")
 }
 
+/// Refuses, as `Newer`, a database holding a step of `migrations`' namespace this brain does not
+/// know.
+pub(crate) fn check_known(conn: &Connection, migrations: &Migrations) -> anyhow::Result<()> {
+    Applied::read(conn, "main", migrations).map(drop)
+}
+
 /// Which of a namespace's steps have run in a database, as one reading of it.
 struct Applied {
     /// Whether the file names its steps; one from before names holds only a count in `meta`.

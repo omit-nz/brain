@@ -835,6 +835,10 @@ fn a_pass_that_changes_no_kept_name_writes_none() {
     f.put(OPEN, "# Marigold\n\nquokka\n");
     let mut idx = f.index();
     let refuse = "CREATE TRIGGER unread_written BEFORE INSERT ON meta WHEN NEW.key = 'unread'
+                  BEGIN SELECT RAISE(ABORT, 'unread written'); END;
+                  CREATE TRIGGER unread_changed BEFORE UPDATE ON meta WHEN NEW.key = 'unread'
+                  BEGIN SELECT RAISE(ABORT, 'unread written'); END;
+                  CREATE TRIGGER unread_dropped BEFORE DELETE ON meta WHEN OLD.key = 'unread'
                   BEGIN SELECT RAISE(ABORT, 'unread written'); END";
     let vault = f.vault();
     // With none to keep, none is written.
@@ -843,7 +847,9 @@ fn a_pass_that_changes_no_kept_name_writes_none() {
     idx.reindex(&vault, now()).unwrap();
     // With one kept, the same list is left as it is.
     f.sql()
-        .execute_batch("DROP TRIGGER unread_written")
+        .execute_batch(
+            "DROP TRIGGER unread_written; DROP TRIGGER unread_changed; DROP TRIGGER unread_dropped",
+        )
         .unwrap();
     fs::write(f.vault.path().join(OPEN), [0xff, 0xfe]).unwrap();
     f.pass(&mut idx);
@@ -870,4 +876,32 @@ fn a_pass_with_no_missed_row_to_drop_leaves_the_kept_names_to_its_end() {
         })
         .unwrap();
     assert!(names.contains(OPEN), "{names}");
+}
+
+/// What a newer brain held back is not shown as shared again by this one's read of it.
+#[test]
+fn a_read_of_a_note_a_newer_brain_held_shows_it_shared_no_more() {
+    let f = Fixture::new();
+    f.put(OPEN, "quokka\n");
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    f.share(Some(""));
+    f.pass(&mut idx);
+    let newer = "UPDATE notes SET filters = '[\"another\"]'";
+    f.store().execute(newer, []).unwrap();
+    f.sql()
+        .execute_batch(&format!(
+            "{newer}; UPDATE meta SET value = '0' WHERE key = 'rules'"
+        ))
+        .unwrap();
+    f.pass(&mut idx);
+    let (shown, owed): (Option<String>, bool) = f
+        .store()
+        .query_row(
+            "SELECT shown_under, purge_owed_at IS NOT NULL FROM notes",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((shown, owed), (None, true));
 }

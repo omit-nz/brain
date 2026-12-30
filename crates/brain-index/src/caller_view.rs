@@ -119,8 +119,11 @@ fn row_held(filters: Option<&str>) -> Option<Held> {
     })
 }
 
+/// The rows no filter is recorded to hold, as a `WHERE` of a table with `filters`.
+pub(crate) const NOT_HELD: &str = "filters IS NULL OR NOT filtered(filters)";
+
 /// Whether the filters kept with a row hold its note from a model.
-fn filtered(filters: Option<&str>) -> bool {
+pub(crate) fn filtered(filters: Option<&str>) -> bool {
     row_held(filters).is_some()
 }
 
@@ -227,16 +230,16 @@ impl Index {
     /// file could not be read, whether it is a room post and whether it corrects a note. Left out
     /// are the notes above the caller's floors and those a filter is recorded to hold.
     pub(crate) fn every_name(&self) -> anyhow::Result<Vec<(String, String, bool, bool)>> {
-        let mut st = self.conn.prepare(
+        let mut st = self.conn.prepare(&format!(
             "SELECT path, title, path LIKE 'rooms/%', corrects FROM (
                  SELECT note, path, title, corrects IS NOT NULL AS corrects FROM main.notes
-                 WHERE filters IS NULL OR NOT filtered(filters)
+                 WHERE {NOT_HELD}
                  UNION ALL
                  SELECT value ->> '$.note', value ->> '$.path', value ->> '$.title',
                         value ->> '$.corrects'
                  FROM json_each((SELECT value FROM main.meta WHERE key = ?1)))
-             WHERE NOT hidden(path, note)",
-        )?;
+             WHERE NOT hidden(path, note)"
+        ))?;
         let names = st
             .query_map([crate::reindex::UNREAD], |r| {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))

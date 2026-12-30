@@ -113,3 +113,12 @@ fn asking_does_not_checkpoint_the_record() {
     assert_eq!(record_refusal(&data(&f)), Some(NEWER));
     assert!(held() == before, "the record changed");
 }
+
+#[cfg(unix)]
+#[test]
+fn a_link_to_no_record_refuses() {
+    let dir = tempfile::tempdir().unwrap();
+    let record = dir.path().join(brain_index::files::BRAIN);
+    std::os::unix::fs::symlink(dir.path().join("nowhere"), &record).unwrap();
+    assert_eq!(record_refusal(dir.path()), Some(UNREAD));
+}

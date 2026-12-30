@@ -7,7 +7,7 @@ use std::path::Path;
 
 use anyhow::Context;
 use brain_note::norm::normalise;
-use brain_note::{Entry, FILTERS, Filter, Skip, Vault, rel_key};
+use brain_note::{Entry, FILTERS, Filter, Skip, Vault, filter_named, rel_key};
 use rusqlite::OptionalExtension;
 
 use super::{Held, Hidden, judge_file, row_held};
@@ -61,13 +61,18 @@ fn refusal_in(record: &Path) -> anyhow::Result<Option<&'static str>> {
     // A record from before the column keeps no list.
     let columns = conn.prepare("SELECT * FROM notes")?;
     if columns.column_index("filters").is_err() {
-        return Ok(None);
+        // Unless it is a newer brain's, which may keep them elsewhere.
+        return match crate::db::check_known(&conn, crate::store::MIGRATIONS) {
+            Ok(()) => Ok(None),
+            Err(e) if e.is::<crate::db::Newer>() => Ok(Some(NEWER_RECORD)),
+            Err(e) => Err(e),
+        };
     }
     let mut st = conn.prepare("SELECT DISTINCT filters FROM notes WHERE filters != '[]'")?;
     let mut rows = st.query([])?;
     while let Some(row) = rows.next()? {
         let names: Vec<String> = serde_json::from_str(&row.get::<_, String>(0)?)?;
-        if names.iter().any(|n| FILTERS.iter().all(|f| f.name != n)) {
+        if names.iter().any(|n| filter_named(n).is_none()) {
             return Ok(Some(NEWER_RECORD));
         }
     }
@@ -189,8 +194,11 @@ impl Index {
             let path = rel_key(&rel);
             // Its own row, or where it has none, one spelled otherwise that holds it.
             let there = rows.get(&normalise(&rel)).map_or(&[][..], Vec::as_slice);
-            let row = (there.iter().find(|r| r.path == path))
-                .or_else(|| (there.iter()).find(|r| row_held(r.filters.as_deref()).is_some()));
+            let row = (there.iter().find(|r| r.path == path)).or_else(|| {
+                there.iter().find(|r| {
+                    row_held(r.filters.as_deref()).is_some() && !vault.gives(Path::new(&r.path))
+                })
+            });
             let held = match (closed, row) {
                 (Some(why), _) => Some(Held::Unjudged(why)),
                 (None, Some(row)) => judge.kept(&path, row.filters.as_deref(), row.made),

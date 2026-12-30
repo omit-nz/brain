@@ -732,6 +732,18 @@ fn show_reads_a_model_no_file_a_pass_would_leave_out() {
     // Nor one asked for under a name the walk does not give it.
     let respelled = "wor\u{212a}ing-memory/-work/keyed.md";
     assert_eq!(shown(&h, respelled), shown(&h, "Kumquat"));
+    // The Kelvin sign names no file on every disk, so plain case too, over words with no key.
+    h.put("_archive/old.md", &format!("the {SECRET}\n"));
+    h.put("working-memory/-work/plain.md", &format!("the {SECRET}\n"));
+    for rel in [
+        "_ARCHIVE/old.md",
+        "WORKING-MEMORY/-work/plain.md",
+        #[cfg(windows)]
+        "_archive\\old.md",
+    ] {
+        let told = said(&piped(&h, &["show", rel]));
+        assert!(!told.contains(SECRET), "{rel}: {told}");
+    }
     // A note no pass has read yet is one a pass would take.
     h.put("retainers/new.md", "new words\n");
     let told = said(&piped(&h, &["show", "retainers/new.md"]));

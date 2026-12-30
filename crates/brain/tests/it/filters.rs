@@ -307,16 +307,20 @@ fn a_file_name_in_json_holds_no_control_character() {
     assert_eq!(told["unjudged"]["files"][0]["path"], "suppliers/ef.md");
 }
 
-/// Every file of the folder `dir` and its bytes, but for the two SQLite keeps beside a database
-/// while it is open.
+/// Every file of the folder `dir` and its bytes, a database's log among them where it holds any,
+/// but for the `-shm` SQLite works in, which a read changes.
 fn held_in(dir: &Path, into: &mut BTreeMap<PathBuf, Vec<u8>>) {
     for entry in fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
         let name = path.to_string_lossy();
         if path.is_dir() {
             held_in(&path, into);
-        } else if !name.ends_with("-wal") && !name.ends_with("-shm") {
-            into.insert(path.clone(), fs::read(&path).unwrap());
+        } else if !name.ends_with("-shm") {
+            let bytes = fs::read(&path).unwrap();
+            // A reader leaves an empty log where there was none.
+            if !(name.ends_with("-wal") && bytes.is_empty()) {
+                into.insert(path.clone(), bytes);
+            }
         }
     }
 }

@@ -15,7 +15,8 @@ use std::time::UNIX_EPOCH;
 use brain_note::mark::{self, Mark};
 use brain_note::sharing::Sharing;
 use brain_note::{
-    Audience, Disclosure, Entry, Layout, Note, Place, Skip, Vault, any_held_from, rel_key,
+    Audience, Disclosure, Entry, Layout, Note, Place, Skip, Vault, any_held_from, filter_named,
+    rel_key,
 };
 use brain_platform::fs::{DirId, FileId, dir_id, file_id};
 use jiff::Timestamp;
@@ -26,6 +27,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+use crate::caller_view::{NOT_HELD, filtered};
 use crate::embed::{RECIPE, input};
 use crate::identity::{Held, Seen, Step, claim, hashed_path};
 use crate::vaults::Recognised;
@@ -118,10 +120,10 @@ fn keep_unread<'a>(
         Some(list) => serde_json::from_str(list)?,
         None => Vec::new(),
     };
-    let mut row = tx.prepare(
+    let mut row = tx.prepare(&format!(
         "SELECT path, title, corrects IS NOT NULL FROM main.notes
-         WHERE note = ?1 AND (filters IS NULL OR NOT filtered(filters))",
-    )?;
+         WHERE note = ?1 AND ({NOT_HELD})"
+    ))?;
     for id in leaving {
         let note = id.to_string();
         let found = row.query_row([&note], |r| {
@@ -164,15 +166,15 @@ struct Record {
     ids: Vec<Uuid>,
     /// The shared folder it was last shown shared under.
     shown: Option<String>,
-    /// Whether it holds what the filters matched in its bytes.
-    judged: bool,
+    /// The filters kept of its bytes, none where no pass has read them under any.
+    filters: Option<String>,
 }
 
 /// Every record of one source, in rowid order, which `claim` breaks ties by. `NOT INDEXED`: the
 /// path index would filter nothing here and sort every record through a temporary file.
 const RECORDS_SQL: &str = "SELECT id, path, path_hashed, file_hash, words_hash, volume, file_id,
          birth_ns, here, missed, size, mtime_ns, line_owner, line_confirmed, line_review,
-         line_status, shown_under, filters IS NOT NULL
+         line_status, shown_under, CAST(filters AS BLOB)
      FROM store.notes NOT INDEXED WHERE source = ?1 ORDER BY rowid";
 
 /// The records of one source owed a purge. `NOT INDEXED`, as `RECORDS_SQL`.
@@ -206,6 +208,20 @@ pub(crate) fn stat_of(m: &fs::Metadata) -> std::io::Result<(i64, i64)> {
 
 pub(crate) fn sha256(text: &str) -> [u8; 32] {
     Sha256::digest(text.as_bytes()).into()
+}
+
+/// The list a record and its row keep of a note read now, which matched `matched`: those, and
+/// every name of the list `had` that this brain does not know, so that it never unholds what a
+/// newer one held. A list that cannot be read stays as it is.
+fn kept_list(matched: &[&str], had: Option<&str>) -> String {
+    let had = had.unwrap_or("[]");
+    let Ok(names) = serde_json::from_str::<Vec<String>>(had) else {
+        return had.to_owned();
+    };
+    let unknown = (names.iter())
+        .map(String::as_str)
+        .filter(|name| filter_named(name).is_none());
+    serde_json::json!(matched.iter().copied().chain(unknown).collect::<Vec<_>>()).to_string()
 }
 
 /// What the note says it discloses: one a filter holds from a model is shared with no one, whatever
@@ -372,7 +388,7 @@ impl Index {
             // W4.
             if let Some(i) = at
                 && rules_current
-                && records[i].judged
+                && records[i].filters.is_some()
                 && records[i].size == size
                 && records[i].mtime_ns == mtime_ns
                 && indexed.contains(&(records[i].id.to_string(), key.clone()))
@@ -560,6 +576,11 @@ impl Index {
             let r = &records[record_of[&c.id]];
             let path = &seen[c.seen].path;
             let own = match &found[c.seen] {
+                Found::Read { note, .. }
+                    if filtered(Some(&kept_list(&note.filters, r.filters.as_deref()))) =>
+                {
+                    Disclosure::Private
+                }
                 Found::Read { note, .. } => own_disclosure(note),
                 Found::Unread => indexed_before
                     .get(&c.id.to_string())
@@ -680,7 +701,8 @@ impl Index {
                                 out.count_place(&seen[c.seen].path);
                             }
                         }
-                        update(&tx, &records[r], note, file, today, &at)?;
+                        let list = kept_list(&note.filters, records[r].filters.as_deref());
+                        update(&tx, &records[r], note, &list, file, today, &at)?;
                     }
                 }
             }
@@ -697,7 +719,9 @@ impl Index {
                     continue;
                 };
                 let row = (c.id, *place, *size, *mtime_ns);
-                index_row(&tx, row, &seen[c.seen].path, note, model.as_deref())?;
+                let had = (record_of.get(&c.id)).and_then(|&r| records[r].filters.as_deref());
+                let list = kept_list(&note.filters, had);
+                index_row(&tx, row, &seen[c.seen].path, note, &list, model.as_deref())?;
                 written += 1;
                 if abort_after == Some(written) {
                     std::process::abort();
@@ -919,7 +943,8 @@ impl Index {
                     lines: [r.get(12)?, r.get(13)?, r.get(14)?, r.get(15)?],
                     ids: Vec::new(),
                     shown: r.get(16)?,
-                    judged: r.get(17)?,
+                    filters: (r.get::<_, Option<Vec<u8>>>(17)?)
+                        .map(|list| String::from_utf8_lossy(&list).into_owned()),
                 },
             ))
         })?;
@@ -1101,6 +1126,7 @@ fn update(
     tx: &Transaction<'_>,
     rec: &Record,
     n: &Note,
+    filters: &str,
     (size, mtime_ns, file): (i64, i64, Option<FileId>),
     today: Date,
     at: &str,
@@ -1124,7 +1150,7 @@ fn update(
             &words[..],
             said,
             said_from,
-            serde_json::json!(n.filters).to_string(),
+            filters,
             id
         ],
     )?;
@@ -1245,6 +1271,7 @@ fn index_row(
     (note, place, size, mtime_ns): (Uuid, Place, i64, i64),
     path: &str,
     n: &Note,
+    filters: &str,
     model: Option<&str>,
 ) -> anyhow::Result<()> {
     let text = text_hash(n);
@@ -1286,7 +1313,7 @@ fn index_row(
             model,
             RECIPE,
             crate::recent::stem(path),
-            serde_json::json!(n.filters).to_string(),
+            filters,
         ],
         |r| r.get(0),
     )?;
