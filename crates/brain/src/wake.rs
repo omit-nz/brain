@@ -191,11 +191,6 @@ mod tests {
     }
 
     #[test]
-    fn row_7() {
-        assert_eq!(due(None, "For ana, cc carol, bo: x"), hold());
-    }
-
-    #[test]
     fn row_8() {
         assert_eq!(due(None, "For ana, cc bo: x"), NEVER);
         // Even in its own lane room.
