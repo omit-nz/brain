@@ -7,7 +7,7 @@ final class SystemTerminal: Terminal, @unchecked Sendable {
     private let lock = NSLock()
     private var sources: [DispatchSourceSignal] = []
     private var continuation: AsyncStream<Key>.Continuation?
-    private var statusShown = false
+    private var row = StatusRow()
     private static let signals = [SIGINT, SIGHUP, SIGTERM]
 
     var interactive: Bool { isatty(STDIN_FILENO) == 1 }
@@ -26,13 +26,21 @@ final class SystemTerminal: Terminal, @unchecked Sendable {
     }
 
     func status(_ line: String) {
-        lock.withLock { statusShown = true }
-        print("\r\u{1B}[2K\(line)", terminator: "")
+        let text = lock.withLock { row.show(line, width: Self.width()) }
+        print(text, terminator: "")
         fflush(stdout)
     }
 
     private func clearStatus() {
-        if lock.withLock({ let shown = statusShown; statusShown = false; return shown }) { print("") }
+        let text = lock.withLock { row.end(width: Self.width()) }
+        print(text, terminator: "")
+    }
+
+    /// The window's columns, nil when the output is not a window.
+    private static func width() -> Int? {
+        var size = winsize()
+        guard ioctl(STDOUT_FILENO, TIOCGWINSZ, &size) == 0, size.ws_col > 0 else { return nil }
+        return Int(size.ws_col)
     }
 
     func keys() -> AsyncStream<Key> {
