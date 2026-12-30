@@ -24,6 +24,8 @@ struct World {
     start_fails: bool,
     /// What the person asks while the reader is leaving, through a connection of its own.
     asks_meanwhile: Option<(PathBuf, Request)>,
+    /// A reader has made its spool and it has not been removed.
+    spool: bool,
     /// What the reader's spool holds that brain has not been sent.
     spooled: Vec<Envelope>,
     forgotten: usize,
@@ -49,7 +51,13 @@ impl Start for Fake {
         if w.start_fails {
             return Err(io::Error::other("no such program"));
         }
+        w.spool = true;
         Ok(Box::new(Running(self.clone())))
+    }
+
+    fn has_spool(&self) -> io::Result<bool> {
+        let w = self.0.borrow();
+        Ok(w.spool || !w.spooled.is_empty())
     }
 
     fn unsent(&mut self, acked: u64) -> io::Result<Unsent> {
@@ -66,6 +74,7 @@ impl Start for Fake {
 
     fn forget_unsent(&mut self) -> io::Result<()> {
         self.0.borrow_mut().spooled.clear();
+        self.0.borrow_mut().spool = false;
         self.0.borrow_mut().forgotten += 1;
         Ok(())
     }
@@ -653,6 +662,8 @@ fn a_new_link_after_a_logout_loses_none_of_its_first_events() {
     let dir = tempfile::tempdir().unwrap();
     let (mut run, data) = logged_out(dir.path());
     run.pass(&Instant::now).unwrap();
+    run.store().ask(Some(Request::Pair)).unwrap();
+    run.pass(&Instant::now).unwrap();
 
     // More than brain had counted: fewer would be renumbered above it.
     let events: Vec<Event> = (0..6)
@@ -761,18 +772,6 @@ fn a_failed_start_over_an_old_refusal_is_tried_again() {
     assert_eq!(f.started(), 2);
 }
 
-/// A crash between the removal of the spool and the count going back.
-#[test]
-fn a_count_left_over_with_no_spool_goes_back() {
-    let dir = tempfile::tempdir().unwrap();
-    let (mut run, data) = logged_out(dir.path());
-    brain_platform::fs::remove(&data.join(spool::FILE)).unwrap();
-
-    run.pass(&Instant::now).unwrap();
-
-    assert_eq!(run.store().link().unwrap().cursor, 0);
-}
-
 /// A refusal left in the spool is sent again ahead of what came after it.
 #[test]
 fn a_refusal_that_a_later_state_overtook_does_not_stop_the_reader() {
@@ -819,4 +818,65 @@ fn a_new_link_is_not_told_a_count_left_over_with_no_spool() {
     f.ask(Request::Pair);
     f.pass(0);
     assert_eq!(f.world.0.borrow().told, [Command::Hello { acked: 0 }]);
+}
+
+/// A spool that was drained took its numbering with it, whether or not the account stayed.
+#[test]
+fn a_linked_reader_with_no_spool_is_told_to_count_from_nothing() {
+    let mut f = Fx::new();
+    let paired = vec![Event::Paired { jid: ME.into() }];
+    f.run.store().apply(&numbered(1, paired)).unwrap();
+    let first = numbered(1, vec![said(PHONE, "a", "first")]);
+    f.world.0.borrow_mut().says.push_back((first, false));
+    f.pass(0);
+    assert_eq!(
+        f.world.0.borrow().told,
+        [Command::Hello { acked: 0 }, Command::Ack { seq: 1 }]
+    );
+    assert_eq!(f.run.store().chats().unwrap().len(), 1);
+}
+
+fn refused() -> Event {
+    Event::State {
+        state: ConnState::Refused {
+            reason: "outdated".into(),
+        },
+    }
+}
+
+#[test]
+fn a_refusal_only_the_spool_heard_stops_the_reader() {
+    let mut f = Fx::new();
+    f.ask(Request::Pair);
+    f.says(Vec::new(), true);
+    f.pass(0);
+    f.world.0.borrow_mut().spooled = numbered(1, vec![refused()]);
+    f.pass(1000);
+    assert_eq!(f.started(), 1);
+}
+
+#[test]
+fn an_old_refusal_in_the_spool_does_not_block_a_new_ask() {
+    let mut f = Fx::new();
+    f.world.0.borrow_mut().spooled = numbered(1, vec![refused()]);
+    f.ask(Request::Pair);
+    f.pass(0);
+    assert_eq!(f.started(), 1);
+}
+
+#[test]
+fn a_batch_that_fails_each_time_is_worth_saying_once() {
+    let mut f = Fx::new();
+    f.ask(Request::Pair);
+    let other = rusqlite::Connection::open(f.dir.path().join(brain_chats::FILE)).unwrap();
+    other
+        .execute_batch("ALTER TABLE messages RENAME TO away")
+        .unwrap();
+    let mut said = 0;
+    for secs in [0, 2, 6] {
+        f.says(vec![crate::said(PHONE, "a", "words")], false);
+        assert!(f.try_pass(secs).is_err());
+        said += usize::from(f.run.worth_saying());
+    }
+    assert_eq!(said, 1);
 }

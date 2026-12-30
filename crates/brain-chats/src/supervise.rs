@@ -5,7 +5,8 @@
 //!    what it holds and remove it. With nothing asked, or the spool held, run nothing. Not
 //!    installed or banned: run nothing.
 //! 2. No reader runs and the wait is over, or something new was just asked: start it and say what
-//!    was last stored. After WhatsApp turned one away, only a new ask or an unlink starts one.
+//!    was last stored, which is nothing when there is no spool. After WhatsApp turned one away,
+//!    only a new ask or an unlink starts one.
 //! 3. Events came: store them, ack, and end a pair request once connected.
 //! 4. Unlink asked: tell the reader. Once it has gone well, store what its spool still holds,
 //!    remove it and forget the account.
@@ -65,6 +66,8 @@ pub trait Reader {
 pub trait Start {
     fn there(&self) -> bool;
     fn start(&mut self) -> io::Result<Box<dyn Reader>>;
+    /// Whether there is a spool. Without one the next reader numbers from 1.
+    fn has_spool(&self) -> io::Result<bool>;
     /// What a reader that has gone still holds to send above `acked`.
     fn unsent(&mut self, acked: u64) -> io::Result<Unsent>;
     /// Removes what an unlinked reader still holds to send, so the next account is not sent it.
@@ -146,21 +149,29 @@ impl<S: Start> Run<S> {
         }
         let now = clock();
         let mut link = self.store.link()?;
+        let drains = !link.paired() && (link.request.is_none() || self.reader.is_none());
+        if drains {
+            // It has gone before its spool is read. A phone that ends the session leaves the
+            // last lines there, with words that may since have been deleted.
+            self.reader = None;
+            if !self.drain(link.cursor)? {
+                // What is asked stays new for the pass that gets the spool.
+                if link.request.is_none() {
+                    self.asked = None;
+                }
+                return Ok(POLL);
+            }
+            link = self.store.link()?;
+        }
+        // After the drain, so a new ask also clears a refusal that only the spool heard.
         if link.request.is_some() && link.request != self.asked {
             self.retry_at = None;
             self.backoff = BACKOFF_START;
             self.refused = false;
         }
         self.asked = link.request;
-        if !link.paired() && (link.request.is_none() || self.reader.is_none()) {
-            // It has gone before its spool is read. A phone that ends the session leaves the
-            // last lines there, with words that may since have been deleted. A new reader is
-            // started only after, so the count it is told fits its spool.
-            self.reader = None;
-            if !self.drain(link.cursor)? || link.request.is_none() {
-                return Ok(POLL);
-            }
-            link = self.store.link()?;
+        if drains && link.request.is_none() {
+            return Ok(POLL);
         }
         if !self.start.there() {
             self.reader = None;
@@ -183,30 +194,27 @@ impl<S: Start> Run<S> {
             if self.retry_at.is_some_and(|at| now < at) {
                 return Ok(POLL);
             }
+            // With no spool the reader numbers from 1, so the count goes back first, or its
+            // first events would read as stored.
+            let mut acked = link.cursor;
+            if acked != 0 && !self.start.has_spool()? {
+                self.store.rewind()?;
+                acked = 0;
+            }
             // `pass` counts a failed start.
             self.reader = Some((self.start.start()?, now));
             if let Some((reader, _)) = &mut self.reader {
-                reader.tell(&Command::Hello { acked: link.cursor });
+                reader.tell(&Command::Hello { acked });
             }
         }
         let Some((reader, _)) = &mut self.reader else {
             return Ok(POLL);
         };
         let (batch, ended) = reader.hear(POLL);
-        if !batch.is_empty() {
-            self.said = false;
-        }
         if let Some(last) = batch.last().map(|e| e.seq) {
-            let seq = self.store.apply(&batch)?;
-            // The last state stored is the one that holds: an old refusal is sent again ahead of
-            // what came after it.
-            let state = batch.iter().rev().find_map(|e| match &e.event {
-                Event::State { state } if e.seq <= seq => Some(state),
-                _ => None,
-            });
-            if let Some(state) = state {
-                self.refused = matches!(state, ConnState::Refused { .. });
-            }
+            let seq = store(&mut self.store, &mut self.refused, &batch)?;
+            // Only once stored: a batch that fails at every try is said once.
+            self.said = false;
             reader.tell(&Command::Ack { seq });
             // A new reader is told what was stored and sends again from there.
             anyhow::ensure!(seq >= last, "the chat reader skipped from event {seq}");
@@ -245,17 +253,14 @@ impl<S: Start> Run<S> {
     }
 
     /// Stores what a reader that has gone still holds above `acked`, then removes it. False
-    /// while a reader still holds it. With no spool left, the next one numbers from the start,
-    /// so the count goes back with it, or a new reader's first events would read as stored.
+    /// while a reader still holds it.
     fn drain(&mut self, acked: u64) -> anyhow::Result<bool> {
         match self.start.unsent(acked)? {
             Unsent::Held => return Ok(false),
-            // Nothing to write, so no write lock is taken on the passes of a person not linked.
-            Unsent::Nothing if acked == 0 => return Ok(true),
             Unsent::Nothing => {}
             Unsent::Spool(events, _lock) => {
                 for batch in events.chunks(BATCH) {
-                    let seq = self.store.apply(batch)?;
+                    let seq = store(&mut self.store, &mut self.refused, batch)?;
                     anyhow::ensure!(
                         batch.last().is_none_or(|e| e.seq <= seq),
                         "the chat reader skipped from event {seq}"
@@ -264,7 +269,6 @@ impl<S: Start> Run<S> {
                 self.start.forget_unsent()?;
             }
         }
-        self.store.rewind()?;
         Ok(true)
     }
 
@@ -283,6 +287,20 @@ impl<S: Start> Run<S> {
     }
 }
 
+/// Stores a batch and returns the sequence number to ack. The last state stored says whether
+/// WhatsApp turned the reader away: an old refusal is sent again ahead of what came after it.
+fn store(store: &mut Store, refused: &mut bool, batch: &[Envelope]) -> anyhow::Result<u64> {
+    let seq = store.apply(batch)?;
+    let state = batch.iter().rev().find_map(|e| match &e.event {
+        Event::State { state } if e.seq <= seq => Some(state),
+        _ => None,
+    });
+    if let Some(state) = state {
+        *refused = matches!(state, ConnState::Refused { .. });
+    }
+    Ok(seq)
+}
+
 /// The reader as a program: `program --data-dir <dir>`, its log beside its session.
 pub struct Program {
     pub program: PathBuf,
@@ -296,17 +314,20 @@ impl Start for Program {
         self.program.is_file()
     }
 
+    fn has_spool(&self) -> io::Result<bool> {
+        self.dir.join(SPOOL).try_exists()
+    }
+
     fn unsent(&mut self, acked: u64) -> io::Result<Unsent> {
-        let spool = self.dir.join(SPOOL);
         // Looked for first: a person who never linked gets no folder and no lock file.
-        if !spool.try_exists()? {
+        if !self.has_spool()? {
             return Ok(Unsent::Nothing);
         }
         // A daemon that was ended by a signal leaves its reader running for a while.
         let Some(lock) = Lock::try_acquire(&self.dir.join(LOCK))? else {
             return Ok(Unsent::Held);
         };
-        let events = Spool::open(&spool)?.hello(acked)?;
+        let events = Spool::open(&self.dir.join(SPOOL))?.hello(acked)?;
         Ok(Unsent::Spool(events, Some(lock)))
     }
 
