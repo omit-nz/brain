@@ -43,7 +43,10 @@ final class SystemAudio {
 
         try check(
             AudioDeviceCreateIOProcIDWithBlock(&procedure, aggregate, queue) { _, input, inputTime, _, _ in
-                guard let buffer = AVAudioPCMBuffer(pcmFormat: format, bufferListNoCopy: input, deallocator: nil) else { return }
+                guard let buffer = AVAudioPCMBuffer(pcmFormat: format, bufferListNoCopy: input, deallocator: nil) else {
+                    track.unusable(hostTime: inputTime.pointee.mHostTime)
+                    return
+                }
                 track.write(buffer, hostTime: inputTime.pointee.mHostTime)
             }, "reading the capture device")
         try check(AudioDeviceStart(aggregate, procedure), "starting the system audio")

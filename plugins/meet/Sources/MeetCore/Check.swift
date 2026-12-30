@@ -11,6 +11,8 @@ private final class Levels: @unchecked Sendable {
             switch event {
             case .level(let side, let peak): peaks[side, default: []].append(peak)
             case .device(let side, let name): devices[side] = name
+            // Six seconds is too short to tell a wrong rate, and unusable buffers show as silent.
+            case .garbled: break
             case .started: break
             }
         }

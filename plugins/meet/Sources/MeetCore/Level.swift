@@ -11,6 +11,8 @@ public enum CaptureEvent: Sendable {
     case started(Side, offset: TimeInterval)
     /// The device a side is listening to, at the start and after every change.
     case device(Side, String)
+    /// What arrives for a side stopped fitting what it is said to be, or fits again.
+    case garbled(Side, Bool)
 }
 
 /// Both sides of a call, each to its own file.
