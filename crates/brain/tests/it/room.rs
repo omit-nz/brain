@@ -2272,25 +2272,26 @@ fn a_copied_reader_gone_quiet_is_posted_to_and_said() {
 fn a_held_post_says_who_it_reaches_not_and_reaches_the_copied() {
     let h = home();
     reads(&h, "lane-ana", "ana", "2026-12-06T04:44:29Z");
-    use brain_platform::clock::{Clock, SystemClock};
-    let soon = SystemClock
-        .now()
-        .checked_add(jiff::SignedDuration::from_secs(3))
-        .unwrap()
-        .to_string();
-    let out = h.run(&[
-        "room",
-        "post",
-        "--room",
-        "lane-bo",
-        "--as",
-        "bo",
-        "--at",
-        &soon,
-        "For bo, cc ana, zed: done.",
-    ]);
+    let out = room(
+        &h,
+        ASKED,
+        &[
+            "post",
+            "--room",
+            "lane-bo",
+            "--as",
+            "bo",
+            "--at",
+            "2026-12-06T05:15:00Z",
+            "For bo, cc ana, zed: done.",
+        ],
+    );
     assert!(out.contains("Reached nobody: zed."), "{out}");
-    let daemon = super::daemon::Daemon::start_with(&h, &[("BRAIN_TEST_SCHEDULED_EVERY_MS", "100")]);
+    let daemon = super::daemon::Daemon::start_at(
+        &h,
+        "2026-12-06T05:16:00Z",
+        &[("BRAIN_TEST_SCHEDULED_EVERY_MS", "100")],
+    );
     super::daemon::until(
         "the copy",
         || in_room(&h, "lane-ana").len() == 2,
