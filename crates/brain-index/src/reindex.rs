@@ -615,7 +615,11 @@ impl Index {
 
         let tx = self.conn.transaction()?;
         let leaving = missed.iter().map(|&i| &records[i].id).chain(&unsearched);
+        // Read and then written: the index's write is had first, so another writer is waited for.
+        // Not `brain.db`'s too, so `BEGIN IMMEDIATE` is not used.
+        tx.execute("UPDATE main.meta SET value = value WHERE 0", [])?;
         keep_unread(&tx, vault, leaving)?;
+        brain_platform::fs::wait_at_gate("BRAIN_TEST_UNREAD_READ_GATE");
         // A moved note's row goes too: what it discloses was read at its old path, and the batches
         // write it again.
         let moved = moves.iter().map(|&(r, _)| &records[r].id);
