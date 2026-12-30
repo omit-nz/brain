@@ -385,6 +385,7 @@ fn no_source_file_names_the_notes_table_outside_the_files_that_own_it() {
         "brain-index/src/upgrade.rs",
         "brain-index/src/store.rs",
         "brain-index/src/caller_view.rs",
+        "brain-index/src/caller_view/kept_back.rs",
         "brain-index/src/search.rs",
     ];
     let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");

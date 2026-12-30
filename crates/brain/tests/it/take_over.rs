@@ -981,6 +981,31 @@ fn the_word_of_an_earlier_daemon_is_gone_before_a_new_one_starts() {
 }
 
 #[test]
+fn take_over_runs_only_as_the_owner_of_the_data_folder() {
+    for uid in ["0", "4294967294"] {
+        let b = Brain::new();
+        b.own_login_item();
+        let mut old = b.daemon();
+        let out = b
+            .command(&b.exe())
+            .arg("take-over")
+            .env("BRAIN_TEST_UID", uid)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "{uid}: {}", said(&out));
+        assert!(
+            said(&out).contains("only the owner of"),
+            "{uid}: {}",
+            said(&out)
+        );
+        assert!(old.running());
+        assert_eq!(b.holders(), [old.pid()]);
+        assert!(b.calls().is_empty(), "{:?}", b.calls());
+        assert!(!b.data().join("take-over.lock").exists());
+    }
+}
+
+#[test]
 fn a_second_take_over_leaves_the_daemon_to_the_first() {
     let b = Brain::new();
     let mut old = b.daemon();

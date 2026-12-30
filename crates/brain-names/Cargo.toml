@@ -12,6 +12,8 @@ anyhow.workspace = true
 brain-platform = { path = "../brain-platform" }
 getrandom.workspace = true
 hmac = "0.13"
+# A stored host outside ASCII, back in letters from the `xn--` form.
+idna = "1"
 regex.workspace = true
 serde.workspace = true
 sha2.workspace = true

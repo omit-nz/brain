@@ -4,9 +4,11 @@
 //! answering gates the window.
 
 mod atspi;
+mod cgroup;
 mod logind;
 pub mod session;
 mod wayland;
+mod x11;
 
 use std::ffi::OsString;
 use std::fmt;
@@ -23,6 +25,7 @@ pub use self::atspi::{
 pub use self::logind::Logind;
 pub use self::session::Session;
 pub use self::wayland::Wayland;
+pub use self::x11::X11;
 pub use ::atspi::{Role, State, StateSet};
 
 use super::{AppKind, Frontmost, Os, Privacy, Probe, app_kind};
@@ -47,7 +50,7 @@ impl fmt::Display for Unavailable {
             Unavailable::AccessibilityOff => "the desktop's accessibility switch is off",
             Unavailable::NoLogind => "logind does not know this session, so its lock can't be read",
             Unavailable::NoIdleSignal => {
-                "neither GNOME's idle monitor nor logind says how long this session has been idle"
+                "nothing here says how long this session has been idle: not GNOME's idle monitor, logind or the X screensaver extension"
             }
         })
     }
@@ -66,19 +69,6 @@ pub trait Backend: Send {
     fn front(&mut self) -> Option<Front>;
     /// Seconds since the last input; `None` when the session gives no idle signal.
     fn idle_secs(&self) -> Option<u64>;
-}
-
-/// A backend that reads nothing, so every window is gated.
-pub struct Stub;
-
-impl Backend for Stub {
-    fn front(&mut self) -> Option<Front> {
-        None
-    }
-
-    fn idle_secs(&self) -> Option<u64> {
-        None
-    }
 }
 
 pub struct LinuxProbe {
@@ -119,17 +109,19 @@ impl LinuxProbe {
         kind: Session,
         var: impl Fn(&str) -> Option<OsString>,
     ) -> Result<LinuxProbe, Unavailable> {
-        // The one check for a session with no display, before any bus is asked; the backend is
-        // built once the bus, the tree and logind it shares are open. X11 is a stub until Task
-        // 9x builds it.
-        type Open = fn(&Connection, &Atspi, &Logind) -> Result<Box<dyn Backend>, Unavailable>;
-        let backend: Open = match kind {
+        // The one check for a session with no display, before any bus is asked. X11's backend
+        // connects to its display here too, so an X11 display that can't be reached is
+        // `NoDisplay` whatever the bus; Wayland's is built once the bus, the tree and logind it
+        // shares are open.
+        let x11: Option<Box<dyn Backend>> = match kind {
             Session::None => return Err(Unavailable::NoDisplay),
-            Session::X11 => |_, _, _| Ok(Box::new(Stub)),
-            Session::Wayland => |session, tree, logind| {
-                let wayland = Wayland::open(tree.clone(), session, Some(logind.clone()))?;
-                Ok(Box::new(wayland))
-            },
+            Session::X11 => {
+                let display = var("DISPLAY").ok_or(Unavailable::NoDisplay)?;
+                let x11 = X11::connect(&display).ok_or(Unavailable::NoDisplay)?;
+                x11.idle_secs().ok_or(Unavailable::NoIdleSignal)?;
+                Some(Box::new(x11))
+            }
+            Session::Wayland => None,
         };
         let session = session_bus(&var).ok_or(Unavailable::NoAccessibilityBus)?;
         let tree = Atspi::on_session(&session)?;
@@ -137,7 +129,10 @@ impl LinuxProbe {
             .ok()
             .filter(Logind::answers)
             .ok_or(Unavailable::NoLogind)?;
-        let backend = backend(&session, &tree, &logind)?;
+        let backend = match x11 {
+            Some(x11) => x11,
+            None => Box::new(Wayland::open(tree.clone(), &session, Some(logind.clone()))?),
+        };
         Ok(LinuxProbe::new(backend, Some(tree), Some(logind)))
     }
 
@@ -156,6 +151,12 @@ impl LinuxProbe {
         let (_, window) = self.window.as_ref()?;
         Some((tree, window.as_ref()?))
     }
+}
+
+/// Whether no one can say that a window of this app is private: no browser on Linux is known
+/// yet to say so.
+fn private_unknown(id: &str) -> bool {
+    matches!(app_kind(Os::Linux, id), Some(AppKind::Browser(_)))
 }
 
 /// The session bus, where the desktop's accessibility launcher is, at the address `var` names
@@ -221,11 +222,11 @@ impl Probe for LinuxProbe {
         self.logind.as_ref().is_none_or(Logind::locked)
     }
 
-    /// No browser on Linux is known yet to say whether a window is private.
     fn privacy(&mut self, app: &Frontmost) -> Privacy {
-        match app_kind(Os::Linux, &app.bundle_id) {
-            Some(AppKind::Browser(_)) => Privacy::Unknown,
-            _ => Privacy::Normal,
+        if private_unknown(&app.bundle_id) {
+            Privacy::Unknown
+        } else {
+            Privacy::Normal
         }
     }
 

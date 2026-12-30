@@ -4200,3 +4200,36 @@ fn a_note_gone_before_the_tag_was_kept_is_held_back_from_a_model() {
         0
     );
 }
+
+/// Another write met between what the index's write of a pass reads and what it changes waits
+/// for it: the pass does not fail.
+#[test]
+fn a_write_that_meets_a_pass_is_waited_for() {
+    let f = Fixture::new();
+    f.put("a.md", "quokka\n");
+    pass(&f);
+    // A missed note gives that write a row to delete.
+    fs::remove_file(f.vault.path().join("a.md")).unwrap();
+
+    let gate = f.data.path().join("unread-gate");
+    fs::write(&gate, "").unwrap();
+    let waiting = gate.with_extension("waiting");
+    let mut idx = f.index();
+    let passed = std::thread::scope(|s| {
+        let pass = s.spawn(|| {
+            let _held = brain_platform::fs::gate_this_thread("BRAIN_TEST_UNREAD_READ_GATE", &gate);
+            idx.reindex(&f.vault(), SystemClock.now())
+        });
+        while !waiting.exists() {
+            assert!(!pass.is_finished(), "the pass never reached the gate");
+            std::thread::yield_now();
+        }
+        let other = f.sql();
+        other.busy_timeout(std::time::Duration::ZERO).unwrap();
+        // Refused while the pass holds the write, which is as it should be.
+        let _ = other.execute("INSERT INTO meta(key, value) VALUES ('other', '1')", []);
+        fs::remove_file(&waiting).unwrap();
+        pass.join().unwrap()
+    });
+    passed.unwrap();
+}
