@@ -70,6 +70,8 @@ check("a folder that loads only what Windows brings passes", done.returncode == 
 # What reading the screen loads: windows, the session, UI Automation and its strings.
 screen = ["combase.dll", "OLEAUT32.dll", "propsys.dll", "RPCRT4.dll", "USER32.dll", "WTSAPI32.dll"]
 check("a brain.exe that reads the screen passes", run(screen).returncode == 0)
+# `brain open` asks Windows which program opens a web page.
+check("a brain.exe that opens a page passes", run(["SHLWAPI.dll"]).returncode == 0)
 refused("the C runtime of an older Windows is refused", run(["msvcrt.dll"]), "brain.exe loads msvcrt.dll")
 for name in RUNTIME:
     refused(f"brain.exe loading {name} is refused", run([name]), f"brain.exe loads {name}")

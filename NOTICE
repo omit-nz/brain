@@ -11,8 +11,10 @@ Each release archive, brain.pkg and the .mcpb hold brain, which builds in:
 - option-ext 0.2.0, by Simon Ochsenreither, under the Mozilla Public License 2.0, the text in
   THIRD-PARTY-CRATES.txt. Its source code is at https://crates.io/crates/option-ext/0.2.0 and
   https://github.com/soc/option-ext. brain does not change it.
-- objc2, objc2-encode and objc2-foundation, by Mads Marquart, under the MIT License, the text in
-  THIRD-PARTY-CRATES.txt. Their source, at https://github.com/madsmtm/objc2, holds no copyright line.
+- objc2, objc2-encode and objc2-foundation, under the MIT License, the text in
+  THIRD-PARTY-CRATES.txt. They began as Steven Sheldon's objc, objc-encode and objc-foundation.
+  Copyright (c) Steven Sheldon. Copyright 2026 Mads Marquart.
+  https://github.com/madsmtm/objc2
 - the Rust standard library, under the licences in COPYRIGHT-library.html.
 - SQLCipher, by Zetetic LLC, for its keyed stores, under the licence below. It carries SQLite, which
   is in the public domain (https://www.sqlite.org/copyright.html), and is built with OpenSSL, below.

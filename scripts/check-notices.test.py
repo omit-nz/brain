@@ -397,8 +397,9 @@ for name in (
 holds("another crate with none is refused", bare("one"))
 holds("one of them taken under another licence is refused", bare("objc2-core-services", "MIT"))
 holds("one of them that now has a file is read as any other", bare("objc2-core-services", needed={Path("x/NOTICE"): "x"}))
-# MIT's text names a holder, and these publish no file and no line that does, so NOTICE names the author.
-AUTHOR = "objc2, objc2-encode and objc2-foundation, by Mads Marquart"
+# MIT's text names a holder, and these publish no file and no line that does, so NOTICE names both: who
+# wrote the crates they began as, and who upstream names now.
+AUTHOR = "Copyright (c) Steven Sheldon. Copyright 2026 Mads Marquart."
 for name in ("objc2", "objc2-encode", "objc2-foundation"):
     for notice, want, label in (
         (AUTHOR, [], "passes with its author in NOTICE"),

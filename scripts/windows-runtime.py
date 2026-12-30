@@ -31,6 +31,7 @@ WINDOWS = {
     "rpcrt4.dll",
     "setupapi.dll",
     "shell32.dll",
+    "shlwapi.dll",
     "user32.dll",
     "userenv.dll",
     "ws2_32.dll",

@@ -94,14 +94,14 @@ SAYS = {
     "Zlib": r"provided 'as-is', without any express or implied",
 }
 # Published under MIT alone, whose text names a holder, with no licence file and no copyright line
-# in their source either: NOTICE names their author.
+# in what was published: NOTICE names the holders.
 NO_LINE = ("objc2", "objc2-encode", "objc2-foundation")
 # cargo-about's line for the holder where it has MIT's standard text alone.
 TEMPLATE = "Copyright (c) <year> <copyright holders>"
 # A licence with no file in the crate that carries it, and the words of ours that stand for it. The
 # blessing is how SQLite's authors give it to the public domain, in place of a licence.
 SAID_BY = {("sqlcipher-src", "blessing"): ("NOTICE", "public domain (https://www.sqlite.org/copyright.html)")}
-SAID_BY |= {(name, "MIT"): ("NOTICE", "objc2, objc2-encode and objc2-foundation, by Mads Marquart") for name in NO_LINE}
+SAID_BY |= {(name, "MIT"): ("NOTICE", "Copyright (c) Steven Sheldon. Copyright 2026 Mads Marquart.") for name in NO_LINE}
 # The files below the root that hold a licence the crate names as its own, for a crate cargo-about does
 # not read. For any other, about.toml names them.
 FILES = {
