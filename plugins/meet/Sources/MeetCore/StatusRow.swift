@@ -1,40 +1,24 @@
 /// The row rewritten in place while recording, as the text to write to the terminal.
 public struct StatusRow {
     private var last: String?
-    private let rewraps: Bool
 
-    /// `terminalProgram` is TERM_PROGRAM. xterm.js, which VS Code and Cursor name `vscode`, never
-    /// rewraps the line the cursor is on, and the row is always that line.
-    public init(terminalProgram: String? = nil) {
-        rewraps = terminalProgram != "vscode"
-    }
+    public init() {}
 
-    /// What shows `line` as one row in a window `width` columns wide, nil without a window.
+    /// What shows `line` as one row in a window `width` columns wide, nil without a window. Only the
+    /// cursor's row is cleared: terminals differ on whether a row wraps when its window is made
+    /// smaller, so moving up could erase what was said. A piece of the old row may stay behind.
     public mutating func show(_ line: String, width: Int?) -> String {
-        guard let width else {
-            last = line
-            return "\r\u{1B}[2K\(line)"
-        }
         // The last column stays free: some terminals wrap as soon as it is written.
-        let row = cut(line, columns: width - 1)
-        if row == last { return "" }
-        defer { last = row }
-        return redraw(row, width: width)
+        let row = width.map { cut(line, columns: $0 - 1) } ?? line
+        if width != nil && row == last { return "" }
+        last = row
+        return "\r\u{1B}[2K\(row)"
     }
 
     /// What leaves the row behind, before anything else goes on the screen.
-    public mutating func end(width: Int?) -> String {
-        guard let row = last else { return "" }
+    public mutating func end() -> String {
         defer { last = nil }
-        guard let width, rows(row, width: width) > 1 else { return "\n" }
-        return redraw(cut(row, columns: width - 1), width: width) + "\n"
-    }
-
-    /// A terminal that rewraps has wrapped the row standing in a window made smaller and left the
-    /// cursor on its last part, so clearing starts that many rows up.
-    private func redraw(_ row: String, width: Int) -> String {
-        let above = rewraps ? last.map { rows($0, width: width) - 1 } ?? 0 : 0
-        return "\r" + (above > 0 ? "\u{1B}[\(above)A" : "") + "\u{1B}[J" + row
+        return last == nil ? "" : "\n"
     }
 }
 
@@ -46,21 +30,6 @@ func cut(_ line: String, columns: Int) -> String {
             used += width(of: $0)
             return used <= columns
         })
-}
-
-/// How many rows a terminal `width` columns wide gives `line`.
-private func rows(_ line: String, width columns: Int) -> Int {
-    var rows = 1
-    var used = 0
-    for character in line {
-        let next = width(of: character)
-        if used + next > columns && used > 0 {
-            rows += 1
-            used = 0
-        }
-        used += next
-    }
-    return rows
 }
 
 /// East Asian wide and fullwidth characters, which take two columns.

@@ -8,13 +8,8 @@ private struct Screen {
     private var row = 0
     private var column = 0
     var width: Int
-    /// False as in xterm.js, which cuts the cursor's line at the new width and wraps only the others.
-    private let rewrapsCursorLine: Bool
 
-    init(width: Int, rewrapsCursorLine: Bool = true) {
-        self.width = width
-        self.rewrapsCursorLine = rewrapsCursorLine
-    }
+    init(width: Int) { self.width = width }
 
     var text: [String] { rows.map { String($0.cells) } }
 
@@ -31,13 +26,12 @@ private struct Screen {
                 rest.removeFirst()
                 let count = rest.prefix { $0.isNumber }
                 rest.removeFirst(count.count)
-                switch rest.removeFirst() {
-                case "A": row = max(0, row - (Int(count) ?? 1))
-                case "J":
-                    rows.removeSubrange((row + 1)...)
-                    rows[row].cells = Array(rows[row].cells.prefix(column))
-                case "K": rows[row].cells = []
-                case let other: Issue.record("unknown escape \(other)")
+                // Clearing the cursor's row is all the status row may do: a cursor move fails the test.
+                let last = rest.removeFirst()
+                if count == "2" && last == "K" {
+                    rows[row].cells = []
+                } else {
+                    Issue.record("escape \(count)\(last)")
                 }
             default:
                 if column + Self.columns(next) > width { move(continues: true) }
@@ -65,8 +59,7 @@ private struct Screen {
         column = 0
         for (index, line) in lines.enumerated() {
             if index > 0 { move(continues: false) }
-            let cursorLine = index == lines.count - 1
-            write(cursorLine && !rewrapsCursorLine ? cut(String(line), columns: width) : String(line))
+            write(String(line))
         }
     }
 }
@@ -82,48 +75,32 @@ private let later = "0:02  you silent: MacBook Pro Micropho  them silent: MacBoo
     #expect(screen.text == [String(later.prefix(39))])
 }
 
-@Test func aWindowMadeSmallerLeavesOneRowAndWhatWasAboveIt() {
+/// Terminals differ on whether the row standing there wraps, so the cursor never moves up: a piece
+/// of the old row may stay behind, and no line said before is ever cleared.
+@Test func aWindowMadeSmallerKeepsEveryLineSaidAndThenAddsNoRow() {
     var status = StatusRow()
     var screen = Screen(width: 80)
-    screen.write("Recording.\n")
-    screen.write(status.show(long, width: 80))
-    screen.resize(30)
-    #expect(screen.text.count == 4)
-    screen.write(status.show(later, width: 30))
-    #expect(screen.text == ["Recording.", String(later.prefix(29))])
-}
-
-@Test func aLineSaidAfterTheWindowShrankLeavesTheRowAsOneRow() {
-    var status = StatusRow()
-    var screen = Screen(width: 80)
-    screen.write(status.show(long, width: 80))
-    screen.resize(30)
-    screen.write(status.end(width: 30))
-    screen.write("Transcribing...")
-    #expect(screen.text == [String(long.prefix(29)), "Transcribing..."])
-    #expect(status.end(width: 30) == "")
-}
-
-/// VS Code and Cursor.
-@Test func aTerminalThatKeepsTheCursorLineKeepsWhatIsAboveTheRow() {
-    var status = StatusRow(terminalProgram: "vscode")
-    var screen = Screen(width: 80, rewrapsCursorLine: false)
     screen.write("Sample warning.\nRecording.\n")
     screen.write(status.show(long, width: 80))
     screen.resize(30)
-    screen.write(status.show(later, width: 30))
-    #expect(screen.text == ["Sample warning.", "Recording.", String(later.prefix(29))])
+    let rows = screen.text.count
+    for second in 10..<20 {
+        let line = "0:\(second)" + long.dropFirst(4)
+        screen.write(status.show(line, width: 30))
+        #expect(screen.text.count == rows)
+        #expect(screen.text.last == String(line.prefix(29)))
+    }
+    #expect(Array(screen.text.prefix(2)) == ["Sample warning.", "Recording."])
 }
 
-@Test func aLineSaidAfterSuchATerminalShrankKeepsWhatIsAboveTheRow() {
-    var status = StatusRow(terminalProgram: "vscode")
-    var screen = Screen(width: 80, rewrapsCursorLine: false)
-    screen.write("Recording.\n")
+@Test func aLineSaidGoesBelowTheRow() {
+    var status = StatusRow()
+    var screen = Screen(width: 80)
     screen.write(status.show(long, width: 80))
-    screen.resize(30)
-    screen.write(status.end(width: 30))
+    screen.write(status.end())
     screen.write("Transcribing...")
-    #expect(screen.text == ["Recording.", String(long.prefix(29)), "Transcribing..."])
+    #expect(screen.text == [long, "Transcribing..."])
+    #expect(status.end() == "")
 }
 
 @Test func aRowThatSaysTheSameIsNotWrittenAgain() {
@@ -133,7 +110,7 @@ private let later = "0:02  you silent: MacBook Pro Micropho  them silent: MacBoo
     // The second differs only past the edge of the window.
     #expect(status.show(long + "!", width: 30) == "")
     // Something was said in between, so the same row goes on a new line.
-    _ = status.end(width: 30)
+    _ = status.end()
     #expect(status.show(long, width: 30) != "")
 }
 
@@ -141,8 +118,8 @@ private let later = "0:02  you silent: MacBook Pro Micropho  them silent: MacBoo
     var status = StatusRow()
     #expect(status.show(long, width: nil) == "\r\u{1B}[2K\(long)")
     #expect(status.show(long, width: nil) == "\r\u{1B}[2K\(long)")
-    #expect(status.end(width: nil) == "\n")
-    #expect(status.end(width: nil) == "")
+    #expect(status.end() == "\n")
+    #expect(status.end() == "")
 }
 
 @Test(arguments: [
