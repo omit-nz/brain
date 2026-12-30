@@ -17,6 +17,7 @@ mod open;
 // Extensions in the tests are shell scripts.
 #[cfg(unix)]
 mod extension;
+mod filters;
 mod follow;
 mod gaps;
 mod hook;
@@ -32,6 +33,7 @@ mod memory_trim;
 mod misses;
 mod money;
 mod names;
+mod newer_record;
 mod no_ai_door;
 mod offer;
 mod people_cli;

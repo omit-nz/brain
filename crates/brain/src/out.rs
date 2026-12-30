@@ -64,6 +64,12 @@ pub fn terminal(text: &str) -> String {
     out
 }
 
+/// `terminal` for text that takes one line, such as a name, so that none can pass for another
+/// line of the reply or take one with it.
+pub fn one_line(text: &str) -> String {
+    terminal(text).replace(['\n', '\t'], " ")
+}
+
 /// A control sequence: parameter and intermediate bytes, then one final byte.
 fn skip_csi(chars: &mut Peekable<Chars<'_>>) {
     for c in chars.by_ref() {

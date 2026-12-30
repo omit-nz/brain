@@ -412,7 +412,7 @@ fn a_verdict_the_record_took_and_the_row_did_not_is_mended() {
 }
 
 /// The record loses its verdict before the row does, each in its own database's write: a pass cut
-/// between the two has said nothing to the row, and the next takes the row down.
+/// between the two has said nothing to the row, and the next clears the row's verdict.
 #[cfg(unix)]
 #[test]
 fn a_row_loses_its_verdict_in_a_write_after_the_records() {
@@ -477,6 +477,27 @@ fn a_cut_pass_keeps_the_row_of_a_note_still_unreadable() {
     assert_eq!(row, None, "the row holds no verdict");
     idx.as_model().unwrap();
     assert_eq!(found(&idx), Vec::<String>::new());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_cut_pass_keeps_the_name_of_a_note_that_left_search_unread() {
+    let f = Fixture::new();
+    f.put("suppliers/newer/rate.md", "quokka\n");
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    drop(idx);
+    let folder = f.vault.path().join("suppliers/newer");
+    fs::remove_dir_all(&folder).unwrap();
+    std::os::unix::fs::symlink(f.vault.path().join("nowhere"), &folder).unwrap();
+    cut(&f, ("BRAIN_TEST_ABORT_AT", "store-committed"));
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    assert!(found(&idx).is_empty());
+    assert_eq!(
+        idx.all_going_by("rate").unwrap(),
+        ["suppliers/newer/rate.md"]
+    );
 }
 
 /// A vault whose path another took is at none, so no file is looked for, and least of all under
@@ -570,6 +591,7 @@ fn what_cannot_be_read_as_a_note_is_held_back_unread() {
     fs::write(at("bytes.md"), [0xff, 0xfe, b'a', 0]).unwrap();
     symlink(at("plain.md"), at("to-plain.md")).unwrap();
     fs::create_dir(at("folder")).unwrap();
+    symlink(at("folder"), at("to-folder.md")).unwrap();
     // A file that cannot be opened; root opens any, so there it says nothing.
     fs::write(at("locked.md"), "words\n").unwrap();
     let mode = std::os::unix::fs::PermissionsExt::from_mode(0o000);
@@ -587,6 +609,7 @@ fn what_cannot_be_read_as_a_note_is_held_back_unread() {
         ("plain.md", false),
         ("to-plain.md", false),
         ("folder", false),
+        ("to-folder.md", true),
         ("missing.md", false),
     ] {
         let (tx, rx) = std::sync::mpsc::channel();
@@ -741,4 +764,189 @@ fn a_hit_on_a_tagged_note_says_it_is_private_in_a_shared_folder() {
         .collect();
     said.sort();
     assert_eq!(said, [(HELD.into(), "private"), (OPEN.into(), "shared")]);
+}
+
+/// The index keeps the name of a note that left search unread only while its file is there and
+/// cannot be read, and only for the vault it was read in.
+#[test]
+fn a_name_kept_for_an_unread_note_goes_once_it_is_read_or_gone() {
+    let f = Fixture::new();
+    let file = f.vault.path().join(OPEN);
+    let mut idx = f.index();
+    let kept = |f: &Fixture| -> bool {
+        let holding = f.sql().query_row(
+            "SELECT count(*) FROM meta WHERE instr(value, 'Marigold') > 0",
+            [],
+            |r| r.get::<_, i64>(0),
+        );
+        holding.unwrap() > 0
+    };
+    let unread = |f: &Fixture, idx: &mut Index| {
+        f.put(OPEN, "# Marigold\n\nquokka\n");
+        f.pass(idx);
+        assert!(!kept(f), "a note that is read has its row");
+        fs::write(&file, [0xff, 0xfe]).unwrap();
+        f.pass(idx);
+        assert!(kept(f));
+        // The pass after finds no row to take the name from, and keeps it all the same.
+        f.pass(idx);
+        assert!(kept(f));
+    };
+    unread(&f, &mut idx);
+    f.put(OPEN, "quokka read again\n");
+    f.pass(&mut idx);
+    assert!(!kept(&f), "read again");
+    unread(&f, &mut idx);
+    fs::remove_file(&file).unwrap();
+    f.pass(&mut idx);
+    assert!(!kept(&f), "gone");
+    unread(&f, &mut idx);
+    let other = Fixture::new();
+    // A file of the same path there, which cannot be read either.
+    other.put(OPEN, "");
+    fs::write(other.vault.path().join(OPEN), [0xff, 0xfe]).unwrap();
+    let other_vault = brain_note::Vault::open(other.vault.path()).unwrap();
+    idx.reindex(&other_vault, now()).unwrap();
+    assert!(!kept(&f), "another vault");
+}
+
+/// A note the last pass could not judge keeps its name too when it then leaves search.
+#[test]
+fn a_note_with_no_verdict_keeps_its_name_when_it_leaves_search() {
+    let f = Fixture::new();
+    f.put(OPEN, "# Marigold\n\nquokka\n");
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    // As a pass that could not read the note leaves both.
+    for conn in [f.sql(), f.store()] {
+        conn.execute("UPDATE notes SET filters = NULL WHERE path = ?1", [OPEN])
+            .unwrap();
+    }
+    fs::write(f.vault.path().join(OPEN), [0xff, 0xfe]).unwrap();
+    f.pass(&mut idx);
+    idx.as_model().unwrap();
+    assert_eq!(idx.all_going_by("Marigold").unwrap(), [OPEN]);
+}
+
+/// A pass that changes nothing of the names kept for unread notes does not write them again.
+#[test]
+fn a_pass_that_changes_no_kept_name_writes_none() {
+    let f = Fixture::new();
+    f.put(OPEN, "# Marigold\n\nquokka\n");
+    let mut idx = f.index();
+    let refuse = "CREATE TRIGGER unread_written BEFORE INSERT ON meta WHEN NEW.key = 'unread'
+                  BEGIN SELECT RAISE(ABORT, 'unread written'); END;
+                  CREATE TRIGGER unread_changed BEFORE UPDATE ON meta WHEN NEW.key = 'unread'
+                  BEGIN SELECT RAISE(ABORT, 'unread written'); END;
+                  CREATE TRIGGER unread_dropped BEFORE DELETE ON meta WHEN OLD.key = 'unread'
+                  BEGIN SELECT RAISE(ABORT, 'unread written'); END";
+    let vault = f.vault();
+    // With none to keep, none is written.
+    f.pass(&mut idx);
+    f.sql().execute_batch(refuse).unwrap();
+    idx.reindex(&vault, now()).unwrap();
+    // With one kept, the same list is left as it is.
+    f.sql()
+        .execute_batch(
+            "DROP TRIGGER unread_written; DROP TRIGGER unread_changed; DROP TRIGGER unread_dropped",
+        )
+        .unwrap();
+    fs::write(f.vault.path().join(OPEN), [0xff, 0xfe]).unwrap();
+    f.pass(&mut idx);
+    f.sql().execute_batch(refuse).unwrap();
+    idx.reindex(&vault, now()).unwrap();
+}
+
+/// The files of the kept names are looked at once a pass, at its end.
+#[test]
+fn a_pass_with_no_missed_row_to_drop_leaves_the_kept_names_to_its_end() {
+    let f = Fixture::new();
+    f.put(OPEN, "# Marigold\n\nquokka\n");
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    fs::write(f.vault.path().join(OPEN), [0xff, 0xfe]).unwrap();
+    f.pass(&mut idx);
+    drop(idx);
+    fs::remove_file(f.vault.path().join(OPEN)).unwrap();
+    cut(&f, ("BRAIN_TEST_ABORT_AT", "store-committed"));
+    let names: String = f
+        .sql()
+        .query_row("SELECT value FROM meta WHERE key = 'unread'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert!(names.contains(OPEN), "{names}");
+}
+
+/// What a newer brain held back is not shown as shared again by this one's read of it.
+#[test]
+fn a_read_of_a_note_a_newer_brain_held_shows_it_shared_no_more() {
+    for list in ["[\"another\"]", "nonsense"] {
+        let f = Fixture::new();
+        f.put(OPEN, "quokka\n");
+        let mut idx = f.index();
+        f.pass(&mut idx);
+        f.share(Some(""));
+        f.pass(&mut idx);
+        let newer = format!("UPDATE notes SET filters = '{list}'");
+        f.store().execute(&newer, []).unwrap();
+        f.sql()
+            .execute_batch(&format!(
+                "{newer}; UPDATE meta SET value = '0' WHERE key = 'rules'"
+            ))
+            .unwrap();
+        // The pass that reads it again, the next, which finds it unchanged, and one into an
+        // index built anew, which has only the record to take the list from.
+        for pass in ["read", "unchanged", "built anew"] {
+            if pass == "built anew" {
+                drop(idx);
+                fs::remove_file(f.db()).unwrap();
+                idx = f.index();
+            }
+            f.pass(&mut idx);
+            let none = Vec::<String>::new();
+            assert_eq!(
+                super::sharing::shared(&idx, "quokka"),
+                none,
+                "{list}: {pass}"
+            );
+            let row: String = f
+                .sql()
+                .query_row("SELECT filters FROM notes", [], |r| r.get(0))
+                .unwrap();
+            let (kept, shown, owed): (String, Option<String>, bool) = f
+                .store()
+                .query_row(
+                    "SELECT filters, shown_under, purge_owed_at IS NOT NULL FROM notes",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .unwrap();
+            assert_eq!(
+                (row.as_str(), kept.as_str(), shown, owed),
+                (list, list, None, true),
+                "{list}: {pass}"
+            );
+        }
+    }
+}
+
+/// A list that is no text, as damage leaves one, cannot be read: it holds its note and stops no
+/// pass.
+#[test]
+fn a_list_that_is_no_text_holds_its_note_and_stops_no_pass() {
+    let f = Fixture::new();
+    f.put(OPEN, "quokka\n");
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    let damaged = "UPDATE notes SET filters = x'00'";
+    f.store().execute(damaged, []).unwrap();
+    f.sql().execute(damaged, []).unwrap();
+    fs::write(f.vault.path().join(OPEN), [0xff, 0xfe]).unwrap();
+    f.pass(&mut idx);
+    let vault = brain_note::Vault::open(f.vault.path()).unwrap();
+    let held: Vec<String> = (idx.kept_back(&vault).unwrap().unjudged.into_iter())
+        .map(|(path, _)| path)
+        .collect();
+    assert_eq!(held, [OPEN]);
 }

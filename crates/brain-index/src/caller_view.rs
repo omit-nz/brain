@@ -13,11 +13,18 @@ use std::sync::{Arc, RwLock};
 
 use brain_note::floor::{Caller, Tier, caller_satisfies};
 use brain_note::norm::{normalise, within};
-use brain_note::{Audience, Split, any_held_from, held_from, look_under, read_file};
+use brain_note::{
+    Audience, FILTERS, Filter, Skip, Split, any_held_from, held_from, look_under, matching,
+    read_file,
+};
 use rusqlite::functions::FunctionFlags;
+use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OptionalExtension};
 
 use crate::Index;
+
+mod kept_back;
+pub use kept_back::{KeptBack, Unjudged, record_refusal};
 
 /// What the registered scalars judge by, set by `as_model` and `as_caller`.
 #[derive(Default)]
@@ -46,67 +53,117 @@ struct Model {
 
 pub(crate) type Shared = Arc<RwLock<Hidden>>;
 
+/// Why a note is kept from a model.
+enum Held {
+    /// The filters that matched it.
+    By(Vec<&'static Filter>),
+    /// brain could not judge it.
+    Unjudged(Unjudged),
+}
+
 impl Hidden {
-    /// Whether a filter keeps the note at `path` from the caller, by its row: the filters that
+    /// Why the note at `path` is kept from the caller, by its row: the filters that
     /// matched, and the size and time of the bytes they read. A row they hold is kept. One they do
     /// not speaks only for those very bytes, read under these rules, so what is written since the
     /// last pass holds at once; any other is judged by the file.
-    fn kept_back(
+    fn kept(
         &self,
         path: &str,
         filters: Option<&str>,
         made: (Option<i64>, Option<i64>),
-    ) -> bool {
-        let Some(model) = &self.model else {
-            return false;
-        };
-        if filtered(filters) {
-            return true;
+    ) -> Option<Held> {
+        let model = self.model.as_ref()?;
+        if let held @ Some(_) = row_held(filters) {
+            return held;
         }
         let Some(root) = self.asked.as_ref().or(model.root.as_ref()) else {
-            return true;
+            return Some(Held::Unjudged(Unjudged::Unreadable));
         };
         // A row whose file is gone or cannot be looked at, is a folder or a link now, or is behind
         // a linked folder is in doubt: a filter may have come to match it before it went. Every row
         // of no filter that a query meets comes here.
-        let Ok((at, meta)) = look_under(root, Path::new(path)) else {
-            return true;
+        let now = (look_under(root, Path::new(path)).ok())
+            .filter(|(_, meta)| meta.is_file())
+            .and_then(|(at, meta)| Some((at, crate::reindex::stat_of(&meta).ok()?)));
+        let Some((at, now)) = now else {
+            return Some(Held::Unjudged(Unjudged::Unreadable));
         };
-        if !meta.is_file() {
-            return true;
+        if model.rules_now && made == (Some(now.0), Some(now.1)) {
+            return None;
         }
-        let Ok(now) = crate::reindex::stat_of(&meta) else {
-            return true;
-        };
-        !(model.rules_now && made == (Some(now.0), Some(now.1))) && words_held(&at)
+        judge_words(&at)
     }
 }
 
-/// Whether a filter holds the words of the file at `at` from a model, or may: it does where they
-/// cannot be read as a note's, so a file gone or replaced since it was looked at holds too.
-fn words_held(at: &Path) -> bool {
-    read_file(at).map_or(true, |text| {
-        held_from(&Split::parse(&text), Audience::Model)
+/// Why the filters kept with a row hold its note from a model. None are kept for a row no pass
+/// has read under them, which every filter holds, as it does a list that cannot be read.
+fn row_held(filters: Option<&str>) -> Option<Held> {
+    let Some(names) = filters else {
+        return Some(Held::Unjudged(Unjudged::NoVerdict));
+    };
+    // The list of nearly every row, told without parsing it.
+    if names == "[]" {
+        return None;
+    }
+    let Ok(names) = serde_json::from_str::<Vec<String>>(names) else {
+        return Some(Held::Unjudged(Unjudged::BadList));
+    };
+    any_held_from(&names, Audience::Model).then(|| {
+        let by: Vec<_> = (FILTERS.iter())
+            .filter(|f| f.from == Audience::Model && names.iter().any(|n| n == f.name))
+            .collect();
+        if by.is_empty() {
+            Held::Unjudged(Unjudged::UnknownFilter)
+        } else {
+            Held::By(by)
+        }
     })
 }
 
-/// Whether the filters kept with a row hold its note from a model. None are kept for a row no pass
-/// has read under them, which every filter holds, as it does a list that cannot be read.
-fn filtered(filters: Option<&str>) -> bool {
-    filters.is_none_or(|names| {
-        // The list of nearly every row, told without parsing it.
-        names != "[]"
-            && serde_json::from_str::<Vec<String>>(names)
-                .map_or(true, |names| any_held_from(&names, Audience::Model))
-    })
+/// The rows no filter is recorded to hold, as a `WHERE` of a table with `filters`.
+pub(crate) const NOT_HELD: &str = "filters IS NULL OR NOT filtered(filters)";
+
+/// A row's list of filters as SQL holds it. A value that is no text, or no UTF-8, is a list that
+/// cannot be read, so it holds its note and is no error.
+fn list_of(value: ValueRef<'_>) -> Option<&str> {
+    (value != ValueRef::Null).then(|| value.as_str().unwrap_or_default())
+}
+
+/// Whether the filters kept with a row hold its note from a model.
+pub(crate) fn filtered(filters: Option<&str>) -> bool {
+    row_held(filters).is_some()
 }
 
 /// Whether a filter holds the file at `at` from a model, or may: one that is there and cannot be
-/// read as a note's words is held back (`read_file`), a link to nothing among them. Nothing at `at`
-/// holds no words, so it is not, and nor is a folder.
+/// read as a note's words is held back (`read_file`), a link to nothing or to a folder among them.
+/// Nothing at `at` holds no words, so it is not, and nor is a folder.
 pub fn file_held(at: &Path) -> bool {
-    let gone = std::fs::symlink_metadata(at).is_err_and(|e| e.kind() == ErrorKind::NotFound);
-    !gone && !at.is_dir() && words_held(at)
+    judge_file(at).is_some()
+}
+
+/// Why `file_held` holds the file at `at`.
+fn judge_file(at: &Path) -> Option<Held> {
+    match std::fs::symlink_metadata(at) {
+        Err(e) if e.kind() == ErrorKind::NotFound => None,
+        Ok(meta) if meta.is_dir() => None,
+        _ => judge_words(at),
+    }
+}
+
+/// Why a filter holds the words of the file at `at` from a model, or may: it does where they cannot
+/// be read as a note's, so a file gone or replaced since it was looked at holds too.
+fn judge_words(at: &Path) -> Option<Held> {
+    let text = match read_file(at) {
+        Ok(text) => text,
+        Err(Skip::TooLarge(_)) => return Some(Held::Unjudged(Unjudged::TooLarge)),
+        Err(Skip::NotUtf8) => return Some(Held::Unjudged(Unjudged::NotUtf8)),
+        Err(_) => return Some(Held::Unjudged(Unjudged::Unreadable)),
+    };
+    let split = Split::parse(&text);
+    let by: Vec<_> = matching(&split)
+        .filter(|f| f.from == Audience::Model)
+        .collect();
+    (!by.is_empty()).then_some(Held::By(by))
 }
 
 /// Whether `path` is under one of `folders` or is one of `paths`, both held in normal form.
@@ -140,11 +197,11 @@ pub(crate) fn attach(conn: &Connection, state: &Shared) -> rusqlite::Result<()> 
         let h = s.read().unwrap_or_else(|e| e.into_inner());
         // Borrowed: the person's rows are let by with nothing copied.
         let path = ctx.get_raw(0).as_str()?;
-        let filters = ctx.get_raw(1).as_str_or_null()?;
-        Ok(h.kept_back(path, filters, (ctx.get(2)?, ctx.get(3)?)))
+        let filters = list_of(ctx.get_raw(1));
+        Ok(h.kept(path, filters, (ctx.get(2)?, ctx.get(3)?)).is_some())
     })?;
     conn.create_scalar_function("filtered", 1, FunctionFlags::SQLITE_UTF8, |ctx| {
-        Ok(filtered(ctx.get_raw(0).as_str_or_null()?))
+        Ok(filtered(list_of(ctx.get_raw(0))))
     })?;
     Ok(())
 }
@@ -176,14 +233,24 @@ impl Index {
         Ok(false)
     }
 
-    /// The path and title of every indexed note, whether it is a room post and whether it
-    /// corrects a note, whether or not the caller may be shown it.
+    /// The path and title of every indexed note, and of every note that left search while its
+    /// file could not be read, whether it is a room post and whether it corrects a note. Left out
+    /// are the notes above the caller's floors and those a filter is recorded to hold.
     pub(crate) fn every_name(&self) -> anyhow::Result<Vec<(String, String, bool, bool)>> {
-        let mut st = self.conn.prepare(
-            "SELECT path, title, path LIKE 'rooms/%', corrects IS NOT NULL FROM main.notes",
-        )?;
+        let mut st = self.conn.prepare(&format!(
+            "SELECT path, title, path LIKE 'rooms/%', corrects FROM (
+                 SELECT note, path, title, corrects IS NOT NULL AS corrects FROM main.notes
+                 WHERE {NOT_HELD}
+                 UNION ALL
+                 SELECT value ->> '$.note', value ->> '$.path', value ->> '$.title',
+                        value ->> '$.corrects'
+                 FROM json_each((SELECT value FROM main.meta WHERE key = ?1)))
+             WHERE NOT hidden(path, note)"
+        ))?;
         let names = st
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+            .query_map([crate::reindex::UNREAD], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })?
             .collect::<Result<_, _>>()?;
         Ok(names)
     }
@@ -205,6 +272,13 @@ impl Index {
 
     /// From now on this index answers a model, which is shown nothing the filters hold from one.
     pub fn as_model(&self) -> anyhow::Result<()> {
+        let model = self.model()?;
+        self.hidden.write().unwrap_or_else(|e| e.into_inner()).model = Some(model);
+        Ok(())
+    }
+
+    /// What a row of this index is judged against for a model.
+    fn model(&self) -> anyhow::Result<Model> {
         let root: Option<String> = self
             .conn
             .query_row(
@@ -218,13 +292,11 @@ impl Index {
             .conn
             .prepare("SELECT 1 FROM main.meta WHERE key = 'rules' AND value = ?1")?
             .exists([brain_note::RULES.to_string()])?;
-        let model = Model {
+        Ok(Model {
             // A vault whose path another took is at none.
             root: root.filter(|p| !p.is_empty()).map(PathBuf::from),
             rules_now,
-        };
-        self.hidden.write().unwrap_or_else(|e| e.into_inner()).model = Some(model);
-        Ok(())
+        })
     }
 
     /// Whether a model is asking.
