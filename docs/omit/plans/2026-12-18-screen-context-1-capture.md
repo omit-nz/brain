@@ -343,6 +343,8 @@ Split out of T6a (walked 18 Dec) so the OS probes start before the store: `crate
 
 `SystemKeys` calls `secret::store` and `load`: the login keychain on macOS and raw bytes on Linux, short of spec decision 1. Before the first caller lands, and after PR 367 so `secret.rs` is edited once, the screen item gets its own form: the data protection keychain on macOS (after first unlock, this device only), text on Linux (a wallet may keep only text), Windows as it is. A test per system. Feed and sync keys keep theirs. PR 367's `Service::Team` already has this form; call it, or add a variant of a few lines so the screen item has a service of its own.
 
+The macOS half also waits for the signed bundle (#283, #289, #292) to be on main. The data protection keychain answers only a binary signed with the keychain access group and its provisioning profile (`secret/macos.rs`), so before then a bare `brain` could not open the screen store. PR 367 is on main.
+
 ### Task 6b: the capture job, marks and status
 
 **Files:**
