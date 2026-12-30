@@ -22,7 +22,7 @@ use crate::daemon::test_ms;
 
 /// How long a daemon has to end when asked, and again once killed.
 const WAIT: Duration = Duration::from_secs(5);
-/// How long the new daemon is watched for its store to open before it is left still starting.
+/// How long the new daemon is watched for it to say it is up before it is left still starting.
 const START: Duration = Duration::from_secs(20);
 /// The longest all of it takes, whatever hangs: an installer waits on it.
 const LIMIT: Duration = Duration::from_secs(60);
@@ -48,6 +48,12 @@ pub fn run(dirs: &Dirs) -> anyhow::Result<()> {
     if !service::SUPPORTED {
         return Ok(());
     }
+    // Before the lock is made: a daemon or a file of another user's would stand in the person's way.
+    ensure!(
+        process::runs_as_owner(&dirs.data)?,
+        "brain's daemon was left as it is, as only the owner of {} may restart it; restart this Mac to finish the update",
+        dirs.data.display()
+    );
     let stage = Arc::new(Mutex::new(Stage::Untouched));
     give_up_after(LIMIT, Arc::clone(&stage));
     let Some(_only) = Lock::try_acquire(&dirs.data.join(brain_index::files::TAKE_OVER_LOCK))?
@@ -162,7 +168,7 @@ fn start_new(
         eprintln!(
             "{}",
             terminal(&format!(
-                "brain's daemon was started by itself, as its login item was not loaded again: {e:#}"
+                "brain's daemon is being started by itself, as its login item was not loaded again: {e:#}"
             ))
         );
     }
@@ -202,8 +208,8 @@ enum Start {
     Gone,
 }
 
-/// Watches for up to `wait` for a daemon that runs to have said, in `up`, that it opened the
-/// store. `child` is the daemon's process where this one started it.
+/// Watches for up to `wait` for a daemon that runs to have said, in `up`, that it is up: its
+/// store open, or waiting for setup. `child` is the daemon's process where this one started it.
 fn watch(
     mut daemons: impl FnMut() -> io::Result<Vec<u32>>,
     up: impl Fn() -> Option<u32>,

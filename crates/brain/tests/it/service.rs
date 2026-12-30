@@ -548,7 +548,16 @@ fn a_refused_bootstrap_says_where_to_run_it_from() {
         "#!/bin/sh\n[ \"$1\" != bootstrap ] || { echo 'Bootstrap failed: 5: Input/output error' >&2; exit 5; }\n",
     )
     .unwrap();
-    let out = s.brain(&["start"]);
+    let out =
+        s.h.brain()
+            .env("HOME", s.user.path())
+            .env("BRAIN_TEST_ACCOUNT_HOME", s.user.path())
+            .env("BRAIN_LAUNCHCTL", s.stub.path())
+            // A load always refused costs the test no wait.
+            .env("BRAIN_TEST_LOAD_APART_MS", "0")
+            .arg("start")
+            .output()
+            .unwrap();
     let said = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(1), "{said}");
     assert!(said.contains("Input/output error"), "{said}");

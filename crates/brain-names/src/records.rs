@@ -322,11 +322,20 @@ fn may_name(host: &str) -> bool {
     well_formed(host) && host.parse::<IpAddr>().is_err() && long_enough(host) && !free_mail(host)
 }
 
-/// The bare host a stored domain also gives. None where more than the host is stored: the host
+/// The bare host a stored domain also gives, one outside ASCII both in letters, as a text writes
+/// it, and in the `xn--` form a browser has. None where more than the host is stored: the host
 /// may then be one many share, and the client only what stands under it.
-fn bare_host(stored: &str) -> Option<String> {
-    let (host, more) = host_of(stored)?;
-    (!more && may_name(&host) && host != stored.to_lowercase()).then_some(host)
+fn bare_hosts(stored: &str) -> impl Iterator<Item = String> {
+    let host = host_of(stored).and_then(|(host, more)| (!more && may_name(&host)).then_some(host));
+    let written = stored.to_lowercase();
+    host.into_iter()
+        .flat_map(|host| {
+            let letters = idna::domain_to_unicode(&host).0;
+            let ascii = (letters != host).then_some(host);
+            [Some(letters), ascii]
+        })
+        .flatten()
+        .filter(move |host| *host != written)
 }
 
 /// How many domains of `records` are guarded only as written: no host is read from them, or more
@@ -358,7 +367,7 @@ pub(crate) fn by_value(records: &[Record]) -> Vec<(String, Vec<String>)> {
         let as_written = |value: &String| (value.clone(), vec![value.clone()]);
         for stored in &record.domains {
             let mut given = vec![stored.clone()];
-            given.extend(bare_host(stored));
+            given.extend(bare_hosts(stored));
             values.push((stored.clone(), given));
         }
         values.extend(record.contacts.iter().flat_map(|written| contact(written)));
@@ -473,6 +482,16 @@ mod tests {
             "https://www.gmail.com/",
         ] {
             assert_eq!(of_domain(written), [written], "{written}");
+        }
+    }
+
+    #[test]
+    fn a_host_outside_ascii_is_listed_in_letters_and_as_a_browser_has_it() {
+        for written in ["https://www.bücher.example/", "www.bücher.example"] {
+            let given = of_domain(written);
+            for host in ["bücher.example", "xn--bcher-kva.example"] {
+                assert!(given.iter().any(|e| e == host), "{written}: {given:?}");
+            }
         }
     }
 

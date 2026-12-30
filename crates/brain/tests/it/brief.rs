@@ -10,6 +10,7 @@ use omit_agent_trace::{Kind, Run, Store};
 use serde_json::{Value, json};
 
 use super::Home;
+use super::newer_record::{NEWER, UNREAD};
 
 pub(crate) fn note(n: usize, extra: &str) -> String {
     format!("---\nid: 0195f2e0-0000-7000-8000-{n:012x}\nowner: riley\n{extra}\n---\nbody {n}\n")
@@ -79,7 +80,7 @@ fn hook(h: &Home, point: &str, claude: &Claude, cwd: &Path) -> std::process::Out
 }
 
 /// What the session was given at its start.
-fn started(h: &Home, claude: &Claude, cwd: &Path) -> Option<String> {
+pub(crate) fn started(h: &Home, claude: &Claude, cwd: &Path) -> Option<String> {
     let out = hook(h, "session-start", claude, cwd);
     if out.stdout.is_empty() {
         return None;
@@ -92,6 +93,60 @@ fn started(h: &Home, claude: &Claude, cwd: &Path) -> Option<String> {
             .unwrap()
             .to_string(),
     )
+}
+
+/// A brain whose session starts show a memory folder inside its notes folder, indexed.
+pub(crate) fn desk_in_the_notes(claude: &Claude) -> Home {
+    let h = brain(&[]);
+    h.put(
+        "suppliers/desk/MEMORY.md",
+        "- [rates](rates.md): the day rate\n",
+    );
+    h.put("suppliers/desk/rates.md", "rates\n");
+    let path = h.home.path().join("config/config.toml");
+    let config = fs::read_to_string(&path).unwrap();
+    let desk = json!(h.vault.path().join("suppliers/desk"));
+    let named = config.replace("indexes = []", &format!("indexes = [{desk}]"));
+    assert_ne!(named, config);
+    fs::write(&path, named).unwrap();
+    h.run(&["index"]);
+    let said = started(&h, claude, Path::new("/nowhere")).unwrap();
+    assert!(said.contains("the day rate"), "{said}");
+    h
+}
+
+#[test]
+fn a_memory_index_in_the_notes_folder_goes_by_the_record_with_no_index() {
+    let claude = Claude::new();
+    let h = desk_in_the_notes(&claude);
+    let said = || started(&h, &claude, Path::new("/nowhere")).unwrap_or_default();
+    let data = h.home.path().join("data");
+    fs::remove_file(data.join(brain_index::files::CACHE)).unwrap();
+    assert!(said().contains("the day rate"));
+    let record = data.join(brain_index::files::BRAIN);
+    let keeps = |filters: &str| {
+        let rows = rusqlite::Connection::open(&record).unwrap().execute(
+            "UPDATE notes SET filters = ?1 WHERE path = 'suppliers/desk/rates.md'",
+            [filters],
+        );
+        assert_eq!(rows.unwrap(), 1);
+    };
+    keeps("[\"another\"]");
+    let told = said();
+    assert!(!told.contains("the day rate"), "{told}");
+    assert!(told.contains(NEWER), "{told}");
+    keeps("[]");
+    assert!(said().contains("the day rate"));
+    // A record that is there and cannot be read says no.
+    for side in ["-wal", "-shm"] {
+        let mut beside = record.clone().into_os_string();
+        beside.push(side);
+        let _ = fs::remove_file(beside);
+    }
+    fs::write(&record, "not a database\n".repeat(100)).unwrap();
+    let told = said();
+    assert!(!told.contains("the day rate"), "{told}");
+    assert!(told.contains(UNREAD), "{told}");
 }
 
 #[test]

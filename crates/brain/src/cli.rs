@@ -29,6 +29,7 @@ use crate::clients_cmd;
 use crate::config::Config;
 use crate::connect;
 use crate::daemon::{self, writer_lock};
+use crate::filters_cmd;
 use crate::floor_cmd;
 use crate::gaps;
 use crate::hours_bridge;
@@ -314,6 +315,12 @@ enum Command {
     Share {
         /// A folder in your notes (`.` for all of them), or `off`.
         folder: String,
+    },
+    /// What each filter keeps back from AI models, and what brain could not judge. Told only to
+    /// you at a terminal.
+    Filters {
+        #[arg(long)]
+        json: bool,
     },
     /// Open brain's page in your browser, or the page named. It shows brain's status once that view
     /// is built.
@@ -1205,6 +1212,7 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
         Command::Share { folder } => share_folder(dirs, &folder, clock.now()),
         Command::Open { page } => crate::launch::run(dirs, page.as_deref()),
         Command::Status { json } => status(dirs, clock.now(), json, asking),
+        Command::Filters { json } => filters_cmd::run(dirs, json, asking),
         Command::Update { check, from_dir } => match from_dir {
             Some(dir) => update(dirs, check, update::LocalDir(dir)),
             None => update(dirs, check, update::GitHub),
@@ -2369,9 +2377,12 @@ fn show(dirs: &Dirs, clock: &dyn Clock, target: &str, asking: Option<&str>) -> a
     // the person that is also a file brain cannot read out, since saying why names it. The bytes
     // read out are what is judged, so what the index has not seen is met here.
     let read_out = |path: &str| -> anyhow::Result<Option<String>> {
-        match vault.read(Path::new(path)) {
+        let rel = Path::new(path);
+        match vault.read(rel) {
             Ok(text) => {
-                let may = person || !held_from(&Split::parse(&text), Audience::Model);
+                let may = person
+                    || !held_from(&Split::parse(&text), Audience::Model)
+                        && vault.left_out(rel, &text).is_none();
                 Ok(may.then_some(text))
             }
             Err(why) if person => anyhow::bail!("cannot show {path}: {why:?}"),
@@ -2395,9 +2406,19 @@ fn show(dirs: &Dirs, clock: &dyn Clock, target: &str, asking: Option<&str>) -> a
             {
                 return Err(e);
             }
-            let file = vault.root.join(target).symlink_metadata();
             let every_floor = matches!(asker, callers::Asker::Person | callers::Asker::Model);
-            if !every_floor || !file.is_ok_and(|m| !m.is_dir()) {
+            if !every_floor {
+                return Err(e);
+            }
+            // Asked of the record as a whole, before the file is looked at, so that the line says
+            // nothing of the file.
+            if !person && let Some(why) = brain_index::record_refusal(&dirs.data) {
+                anyhow::bail!("{why}");
+            }
+            let file = vault.root.join(target).symlink_metadata();
+            // A model is read out a file only under a name a pass would take it by.
+            let named = person || vault.gives_asked(Path::new(target));
+            if !named || !file.is_ok_and(|m| !m.is_dir()) {
                 return Err(e);
             }
             // What the asker may not have answers as the miss does.

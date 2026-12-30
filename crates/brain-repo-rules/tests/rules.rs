@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -495,9 +496,13 @@ fn nextest_builds(step: &Yaml) -> bool {
         .any(|call| !runs_an_archive(call))
 }
 
+/// The two tries of the macOS test.
+const MAC_TESTS: [&str; 2] = ["mac-first", "mac-second"];
+
 /// Each ci job that compiles Rust restores the compile cache before it does, and only a push to
 /// main saves it: a branch's copy would evict main's, the one every pull request and the queue can
 /// read. A cancelled job saves nothing, so a later push to main does not cancel an earlier one.
+/// The test job and the two macOS jobs run the same steps and name one cache between them.
 fn compiles_from_the_cache(workflow: &str) -> Result<(), String> {
     let docs = YamlLoader::load_from_str(workflow).map_err(|e| e.to_string())?;
     let ci = &docs[0];
@@ -525,11 +530,19 @@ fn compiles_from_the_cache(workflow: &str) -> Result<(), String> {
                 if at.len() != 40 || !at.bytes().all(|b| b.is_ascii_hexdigit()) {
                     return Err(format!("{name} takes the cache action at a moving ref"));
                 }
-                let with = step["with"].as_hash().filter(|with| with.len() == 1);
+                let shares = name == "test" || MAC_TESTS.contains(&name);
+                let with = step["with"]
+                    .as_hash()
+                    .filter(|with| with.len() == 1 + usize::from(shares));
                 if with.is_none() || step["with"]["save-if"].as_str() != Some(SAVE_FROM_MAIN) {
                     return Err(format!("{name} may set save-if to main and nothing else"));
                 }
-                if !step["if"].is_badvalue() || !job["if"].is_badvalue() {
+                if shares && step["with"]["shared-key"].as_str() != Some("test") {
+                    return Err(format!("{name} does not share the test job's cache"));
+                }
+                // scripts/ci-queue.test.sh holds the conditions of the two macOS jobs. On main the first always runs.
+                let may_wait = MAC_TESTS.contains(&name) || job["if"].is_badvalue();
+                if !step["if"].is_badvalue() || !may_wait {
                     return Err(format!("{name} may skip its cache on main"));
                 }
                 cached = true;
@@ -602,6 +615,8 @@ fn ci_compiles_from_a_cache_only_main_writes() {
         ("no cache", cache, "uses: someone/else@"),
         ("a branch saves", save, "save-if: true\n"),
         ("another input", save, "save-if: ${{ github.ref == 'refs/heads/main' }}\n          lookup-only: true\n"),
+        ("a cache for each macOS job", "          shared-key: test\n", ""),
+        ("another job's cache", "shared-key: test\n", "shared-key: linux-build\n"),
         ("a skipped step", cache, "if: false\n        uses: Swatinem/rust-cache@"),
         ("a skipped step in wasm", wasm_cache, "- if: false\n        uses: Swatinem/rust-cache@"),
         ("a skipped job", "  wasm:\n", "  wasm:\n    if: github.event_name == 'pull_request'\n"),
@@ -1318,32 +1333,41 @@ fn a_reused_linux_run_is_proved_by_every_linux_job() {
     }
 }
 
-/// Both scripts leave the check that waits for the shards out by its name and its step's. With another
-/// name on either, that check counts as a real failure, and a lost shard is never rerun or put back.
-fn reruns_know_the_waiting_check(workflow: &str, script: &str) -> Result<(), String> {
+/// Both scripts leave the checks that wait for the shards and for the macOS test out by their names and their
+/// last steps'. With another name on either, that check counts as a real failure, and a lost job is never
+/// rerun or put back.
+fn reruns_know_the_waiting_checks(workflow: &str, script: &str) -> Result<(), String> {
     let docs = YamlLoader::load_from_str(workflow).map_err(|e| e.to_string())?;
-    let check = &docs[0]["jobs"]["linux"];
-    let name = check["name"]
-        .as_str()
-        .ok_or("the waiting check has no name")?;
-    let step = check["steps"][0]["name"]
-        .as_str()
-        .ok_or("the waiting check's step has no name")?;
-    for wanted in [format!("\"{name}\""), format!("index(\"{step}\")")] {
-        if !script.contains(&wanted) {
-            return Err(format!("the script does not look for `{wanted}`"));
+    for (job, required) in [("linux", "test (ubuntu-24.04)"), ("mac", "test (macos-15)")] {
+        let check = &docs[0]["jobs"][job];
+        // The macOS check takes another name on a draft, and the required one otherwise.
+        let named = check["name"].as_str().is_some_and(|name| {
+            name == required || name.ends_with(&format!(" || '{required}' }}}}"))
+        });
+        if !named {
+            return Err(format!("{job} does not report {required}"));
+        }
+        let step = check["steps"]
+            .as_vec()
+            .and_then(|steps| steps.last())
+            .and_then(|step| step["name"].as_str())
+            .ok_or(format!("{job}'s last step has no name"))?;
+        for wanted in [format!("\"{required}\""), format!("index(\"{step}\")")] {
+            if !script.contains(&wanted) {
+                return Err(format!("the script does not look for `{wanted}`"));
+            }
         }
     }
     Ok(())
 }
 
 #[test]
-fn reruns_find_the_waiting_check_by_its_step() {
+fn reruns_find_the_waiting_checks_by_their_steps() {
     let workflow = fs::read_to_string(root().join(".github/workflows/ci.yml")).unwrap();
     for file in ["rerun-unacquired.sh", "requeue-unacquired.sh"] {
         let script = fs::read_to_string(root().join("scripts").join(file)).unwrap();
         assert_eq!(
-            reruns_know_the_waiting_check(&workflow, &script),
+            reruns_know_the_waiting_checks(&workflow, &script),
             Ok(()),
             "{file}"
         );
@@ -1358,19 +1382,177 @@ fn reruns_find_the_waiting_check_by_its_step() {
                 "\"test (ubuntu-24.04)\"",
                 "    name: tests",
             ),
+            (
+                "The macOS test passed",
+                "The macOS test passed",
+                "macOS passed",
+            ),
+            ("|| 'test (macos-15)'", "\"test (macos-15)\"", "|| 'mac'"),
         ] {
             let in_ci = planted(&workflow, in_ci, to);
             let in_script = planted(&script, in_script, to);
             assert!(
-                reruns_know_the_waiting_check(&in_ci, &script).is_err(),
+                reruns_know_the_waiting_checks(&in_ci, &script).is_err(),
                 "{file}: {to}"
             );
             assert!(
-                reruns_know_the_waiting_check(&workflow, &in_script).is_err(),
+                reruns_know_the_waiting_checks(&workflow, &in_script).is_err(),
                 "{file}: {to}"
             );
         }
     }
+}
+
+/// The scripts that hold the two macOS tests' names, each with what stands before and after its copy of the
+/// rule that says mac-first never got a runner, if it holds one. queue-proved.sh asks of any job whether it
+/// had a runner, in words of its own.
+const MAC_NAME_COPIES: [(&str, Option<(&str, &str)>); 5] = [
+    (
+        "rerun-unacquired.sh",
+        Some((
+            "mac_first and .status == \"completed\" and ",
+            "))] | length",
+        )),
+    ),
+    (
+        "keep-macs.sh",
+        Some((
+            "mac_first and .status == \"completed\" and ",
+            ")) as $again",
+        )),
+    ),
+    (
+        "mac-second-try.sh",
+        Some((
+            "or .[0].status != \"completed\" then \"unsure\" else .[0] | ",
+            " end'",
+        )),
+    ),
+    ("requeue-unacquired.sh", None),
+    ("queue-proved.sh", None),
+];
+
+/// What stands between the one `before` in `text` and the next `after`.
+fn between<'a>(text: &'a str, before: &str, after: &str) -> Result<&'a str, String> {
+    let mut parts = text.split(before).skip(1);
+    match (parts.next(), parts.next()) {
+        (Some(rest), None) => rest
+            .split_once(after)
+            .map(|(copy, _)| copy)
+            .ok_or(format!("no `{after}` after `{before}`")),
+        _ => Err(format!("not one `{before}`")),
+    }
+}
+
+/// Each script asks GitHub by itself, so each holds its own copy of the names GitHub gives the two macOS tests
+/// and of the rule for a first one that got no runner. A copy that differs has two scripts disagree about one
+/// run. `scripts` is every script that is no test, by its file name.
+fn the_mac_copies_agree(scripts: &BTreeMap<String, String>) -> Result<(), String> {
+    let mut names: BTreeMap<(&str, String), &str> = BTreeMap::new();
+    let mut rules: BTreeMap<String, &str> = BTreeMap::new();
+    for (file, script) in scripts {
+        // A copy may break its lines where it likes.
+        let code: Vec<&str> = script
+            .lines()
+            .filter(|line| !line.trim_start().starts_with('#'))
+            .flat_map(str::split_whitespace)
+            .collect();
+        let code = code.join(" ");
+        let known = MAC_NAME_COPIES.iter().find(|(name, _)| name == file);
+        let mut held = false;
+        for job in MAC_TESTS {
+            // A filter's list, IN("mac-first (macos-15)", "mac-first"), or queue-proved.sh's, a|b.
+            let lists = code
+                .split("IN(\"")
+                .skip(1)
+                .filter_map(|rest| rest.split_once("\")"))
+                .map(|(list, _)| list.replace("\", \"", "|"));
+            let lines = code
+                .split('\'')
+                .filter(|quoted| quoted.contains('|') && quoted.starts_with("mac-"))
+                .map(str::to_owned);
+            for list in lists.chain(lines) {
+                let of_job: Vec<&str> = list.split('|').filter(|n| n.starts_with(job)).collect();
+                if !of_job.is_empty() {
+                    held = true;
+                    names.insert((job, of_job.join("|")), file);
+                }
+            }
+        }
+        match known {
+            None if held || code.contains("mac_first") => {
+                return Err(format!("{file} holds a copy and is not in the list"));
+            }
+            Some(_) if !held => return Err(format!("{file} holds no copy of the names")),
+            Some((_, Some((before, after)))) => {
+                let rule = between(&code, before, after).map_err(|e| format!("{file}: {e}"))?;
+                rules.insert(rule.to_owned(), file);
+            }
+            _ => {}
+        }
+    }
+    if let Some((gone, _)) = MAC_NAME_COPIES
+        .iter()
+        .find(|(name, _)| !scripts.contains_key(*name))
+    {
+        return Err(format!("no {gone}"));
+    }
+    if names.len() != MAC_TESTS.len() {
+        return Err(format!("the copies of the names differ: {names:?}"));
+    }
+    if rules.len() != 1 {
+        return Err(format!("the copies of the rule differ: {rules:?}"));
+    }
+    Ok(())
+}
+
+#[test]
+fn the_copies_of_the_mac_names_and_of_the_lost_first_try_agree() {
+    let scripts: BTreeMap<String, String> = fs::read_dir(root().join("scripts"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter_map(|path| {
+            let name = path.file_name()?.to_str()?.to_owned();
+            (name.ends_with(".sh") && !name.ends_with(".test.sh"))
+                .then(|| (name, fs::read_to_string(&path).unwrap()))
+        })
+        .collect();
+    assert_eq!(the_mac_copies_agree(&scripts), Ok(()));
+    let differs = |file: &str, from: &str, to: &str| {
+        let mut changed = scripts.clone();
+        changed.insert(file.into(), planted(&scripts[file], from, to));
+        assert!(
+            the_mac_copies_agree(&changed).is_err(),
+            "{file}: {from} to {to}"
+        );
+    };
+    for (file, rule) in MAC_NAME_COPIES {
+        for job in MAC_TESTS {
+            // mac-second-try.sh asks about the first alone.
+            if scripts[file].contains(&format!("{job} (macos-15)")) {
+                differs(
+                    file,
+                    &format!("{job} (macos-15)"),
+                    &format!("{job} (macos-26)"),
+                );
+            }
+        }
+        if rule.is_some() {
+            for (from, to) in [
+                (
+                    ".conclusion == \"failure\")",
+                    ".conclusion == \"timed_out\")",
+                ),
+                (" and (.steps // []) == []", ""),
+                ("(.runner_name // \"\") == \"\" and (.steps", "(.steps"),
+            ] {
+                differs(file, from, to);
+            }
+        }
+    }
+    let mut one_more = scripts.clone();
+    one_more.insert("new.sh".into(), scripts["requeue-unacquired.sh"].clone());
+    assert!(the_mac_copies_agree(&one_more).is_err());
 }
 
 /// A release is built from nothing: no cache a branch or an earlier run wrote reaches what ships.
@@ -3022,7 +3204,8 @@ const PINNED_FILES: &str =
     "-${{ hashFiles('scripts/fetch-models.sh', 'crates/brain-index/build.rs') }}";
 
 /// The test job builds into `.model-cache` and alone saves it. Every other job that builds brain,
-/// or runs its tests or a release of it, first restores that copy. Only a run on main saves a cache a tag or
+/// or runs its tests or a release of it, first restores that copy. The two macOS jobs are the test job's own
+/// steps, which `scripts/ci-queue.test.sh` holds. Only a run on main saves a cache a tag or
 /// another branch can read, and release.yml never runs there; a job that saved under that key would
 /// leave bge-small out.
 fn takes_the_saved_models(ci: &str, release: &str) -> Result<(), String> {
@@ -3055,7 +3238,7 @@ fn takes_the_saved_models(ci: &str, release: &str) -> Result<(), String> {
     for (file, docs) in [("ci", &ci), ("release", &release)] {
         for (name, job) in docs[0]["jobs"].as_hash().ok_or("no jobs")? {
             let name = name.as_str().unwrap_or_default();
-            if (file, name) == ("ci", "test") {
+            if file == "ci" && (name == "test" || MAC_TESTS.contains(&name)) {
                 continue;
             }
             let steps = steps(job);
@@ -3777,7 +3960,7 @@ fn the_help_command_text_names_at_most_one_command() {
 
 /// The key rule as of `RULES`: what `rule_pin` read when the two were last looked at together.
 const RULE_PIN: (u32, &str) = (
-    16,
+    17,
     "0fd5c27308e2680db1ed68523962877043b3bf70215647c396b903766cc76ec8",
 );
 
