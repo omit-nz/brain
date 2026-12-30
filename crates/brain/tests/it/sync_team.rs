@@ -2,7 +2,7 @@
 //! folder shared with some of it, taken on a teammate's computer, and the owner pass that keeps
 //! each folder's members in step with the team log.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use brain_seal::codes::RecoveryCode;
 use brain_seal::{
@@ -11,14 +11,16 @@ use brain_seal::{
     seal_payload,
 };
 use brain_sync::team::{self, Party};
-use brain_sync::{Offline, State, SyncError, Transport, pull};
+use brain_sync::{Access, Offline, State, SyncError, Transport, pull, push};
 use brain_wire::{
-    AccessState, Code, Entry, Id, Listed, Method, Page, Request, Response, Right, SUITE, Ticket,
-    Wire,
+    AccessState, AccessWrite, Code, Commit, Entry, Id, Listed, Method, Page, Request, Response,
+    Right, SIGNATURE_HEADER, SUITE, Ticket, Wire, sign_request,
 };
 use ed25519_dalek::SigningKey;
 
-use crate::sync_log::{Computer, ORG, Relay, World, commit, get, now_ms, opened};
+use crate::sync_log::{
+    Computer, ORG, Relay, World, commit, get, now_ms, opened, put, raise_alone, send,
+};
 
 pub(crate) const BEA: [u8; 16] = [5; 16];
 pub(crate) const CY: [u8; 16] = [8; 16];
@@ -737,6 +739,40 @@ fn a_share_reaches_the_person_who_has_a_name_now() {
     assert_eq!(right_of(w, log, &t.cy), None);
 }
 
+/// The team has let the computer that made it go, and no owner has written in it since.
+#[test]
+fn a_folder_only_a_former_owners_computer_vouches_for_is_not_offered() {
+    let t = team3();
+    let w = &t.world;
+    w.second.sync(&w.relay).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let by = party(w, &w.second);
+    let log = team::share(&by, dir.path(), "plans", &["Bea".into()]).unwrap();
+    let device = w.second.id;
+    by_hand(w, TeamOp::Change(Proposable::RemoveDevice { device }), &[]);
+
+    reads(w, &t.bea, log).unwrap();
+    let (state, keys) = (&t.bea.state, &t.bea.keys);
+    let here = tempfile::tempdir().unwrap();
+    assert_eq!(team::offered(&party(w, &t.bea)).unwrap(), []);
+    let taken = team::accept(state, keys, log, here.path());
+    assert_eq!(taken, Err(SyncError::Refused(404)));
+    assert_eq!(state.folder(log).unwrap(), None);
+
+    // An owner's pass takes the computer out of it, and is nobody's word for the folder.
+    reads(w, &w.first, log).unwrap();
+    team::owner_pass(&party(w, &w.first)).unwrap();
+    reads(w, &t.bea, log).unwrap();
+    assert_eq!(team::offered(&party(w, &t.bea)).unwrap(), []);
+    // An owner who takes it gives theirs.
+    let owners = tempfile::tempdir().unwrap();
+    team::accept(&w.first.state, &w.first.keys, log, owners.path()).unwrap();
+    team::owner_pass(&party(w, &w.first)).unwrap();
+    reads(w, &t.bea, log).unwrap();
+    assert_eq!(team::offered(&party(w, &t.bea)).unwrap().len(), 1);
+    team::accept(state, keys, log, here.path()).unwrap();
+}
+
 #[test]
 fn an_unconfirmed_computer_is_given_no_key() {
     let t = team3();
@@ -806,6 +842,359 @@ fn a_rotation_writes_a_new_key_the_removed_computer_cannot_open() {
     assert_eq!(keys_of(w, log).len(), 2, "both epochs open to the owner");
 }
 
+/// The relay, keeping the removals of the first commit to `log` that has one and losing the new key
+/// sent with them, then answering that it failed.
+struct HalfARemoval<'a> {
+    relay: &'a Relay,
+    by: &'a Access,
+    log: Id,
+    done: AtomicBool,
+}
+
+impl Transport for HalfARemoval<'_> {
+    fn send(&self, mut req: Request) -> Result<Response, Offline> {
+        let ours = req.path.ends_with(&format!("{}/entries", self.log.hex()));
+        if req.method != Method::Post || !ours || self.done.load(Ordering::SeqCst) {
+            return self.relay.send(req);
+        }
+        let mut commit = Commit::from_bytes(&req.body).unwrap();
+        let new_key = commit.entries.pop().unwrap();
+        let access = commit.access.as_mut().unwrap();
+        assert_eq!(
+            new_key.epoch, access.epoch,
+            "a removal ends with its new key"
+        );
+        access.epoch -= 1;
+        req.body = commit.to_bytes();
+        let signature = sign_request(&self.by.key, &req, now_ms(), [7; 16]);
+        req.headers.retain(|(name, _)| name != SIGNATURE_HEADER);
+        req.headers.push((SIGNATURE_HEADER.into(), signature));
+        assert_eq!(self.relay.send(req).unwrap().status, 200, "a commit");
+        self.done.store(true, Ordering::SeqCst);
+        Ok(Response {
+            status: 500,
+            body: Vec::new(),
+        })
+    }
+}
+
+#[test]
+fn a_removal_a_relay_cut_in_half_is_given_its_new_key_by_the_next_pass() {
+    let t = team3();
+    let w = &t.world;
+    let owner = &w.first;
+    let (log, _dir) = share(&t, &["Bea"]);
+    team::owner_pass(&party(w, owner)).unwrap();
+    let remove = Proposable::RemoveDevice { device: t.bea2.id };
+    by_hand(w, TeamOp::Change(remove), &[]);
+    let half = HalfARemoval {
+        relay: &w.relay,
+        by: &owner.access,
+        log,
+        done: AtomicBool::new(false),
+    };
+    let mut p = party(w, owner);
+    p.transport = &half;
+    assert!(team::owner_pass(&p).is_err());
+    assert!(half.done.load(Ordering::SeqCst));
+    assert_eq!(
+        access(w, log).epoch,
+        1,
+        "the removal stands, with no new key"
+    );
+
+    // The relay is honest again.
+    team::owner_pass(&party(w, owner)).unwrap();
+    assert_eq!(epochs_opened_by(w, log, &t.bea2), [1]);
+    assert_eq!(epochs_opened_by(w, log, &t.bea), [1, 2]);
+    let late = [put(1, "late.md", "after the removal")];
+    let sent = push(
+        &owner.state,
+        &w.relay,
+        &owner.access,
+        log,
+        &owner.keys,
+        &late,
+    );
+    assert_eq!(sent.unwrap().seqs.len(), 1);
+    let before = posts(&w.relay);
+    team::owner_pass(&party(w, owner)).unwrap();
+    assert_eq!(posts(&w.relay), before, "one new key, and no more");
+}
+
+/// The second removal ends with the new key both need, so its commit does not start with one too.
+#[test]
+fn a_removal_after_one_cut_in_half_makes_one_new_key_for_both() {
+    let t = team3();
+    let w = &t.world;
+    let (log, _dir) = share(&t, &["Bea", "Cy"]);
+    revoke_from_folder(w, log, &t.bea2);
+    for device in [t.bea2.id, t.cy.id] {
+        by_hand(w, TeamOp::Change(Proposable::RemoveDevice { device }), &[]);
+    }
+    assert_eq!(access(w, log).epoch, 1);
+
+    team::owner_pass(&party(w, &w.first)).unwrap();
+    assert_eq!(access(w, log).epoch, 2);
+    assert_eq!(epochs_opened_by(w, log, &t.bea), [1, 2]);
+    for gone in [&t.bea2, &t.cy] {
+        assert_eq!(epochs_opened_by(w, log, gone), [1]);
+        assert!(matches!(
+            right_of(w, log, gone),
+            Some(Right::Removed { .. })
+        ));
+    }
+}
+
+/// The team log's own removal, written with no new key, as a relay that lost it leaves one.
+#[test]
+fn a_removal_with_no_new_key_on_the_team_log_is_given_one_by_the_owner_pass() {
+    let t = team3();
+    let w = &t.world;
+    let remove = Proposable::RemoveDevice { device: t.bea2.id };
+    by_hand(w, TeamOp::Change(remove), &[]);
+    assert!(team(w).left_in_epoch());
+    team::owner_pass(&party(w, &w.first)).unwrap();
+    assert!(!team(w).left_in_epoch());
+    assert_eq!(epochs_opened_by(w, ORG, &t.bea2), [1]);
+    assert_eq!(epochs_opened_by(w, ORG, &t.bea), [1, 2]);
+    let before = posts(&w.relay);
+    team::owner_pass(&party(w, &w.first)).unwrap();
+    assert_eq!(posts(&w.relay), before);
+}
+
+#[test]
+fn a_persons_new_computer_is_given_no_more_than_their_other_one_has() {
+    let t = team3();
+    let w = &t.world;
+    let (log, _dir) = share(&t, &["Cy"]);
+    team::owner_pass(&party(w, &w.first)).unwrap();
+    let end = Some(now_ms() + 86_400_000);
+    let member = Member {
+        not_after: end,
+        ..t.cy.member(Held::Read)
+    };
+    let key = member.access;
+    let lists = |keys: &mut Vec<Listed>, _: &Entry| {
+        for listed in keys.iter_mut().filter(|l| l.key == key) {
+            listed.right = Right::Read;
+            listed.not_after = end;
+        }
+    };
+    folder_by_hand(w, log, FolderOp::Grant { member }, &[], lists);
+    let cy2 = teammate(w, 9);
+    add(w, CY, "Cy", &cy2);
+    team::owner_pass(&party(w, &w.first)).unwrap();
+    let key = cy2.access.key.verifying_key().to_bytes();
+    let listed = access(w, log).keys.into_iter().find(|l| l.key == key);
+    let listed = listed.expect("the new computer is listed");
+    assert_eq!((listed.right, listed.not_after), (Right::Read, end));
+}
+
+/// The relay, taking the first `most` commits to `log` and out of reach for every one after them.
+pub(crate) struct CutAfter<'a> {
+    relay: &'a Relay,
+    log: Id,
+    most: usize,
+    commits: AtomicUsize,
+}
+
+impl<'a> CutAfter<'a> {
+    pub(crate) fn new(relay: &'a Relay, log: Id, most: usize) -> CutAfter<'a> {
+        let commits = AtomicUsize::new(0);
+        CutAfter {
+            relay,
+            log,
+            most,
+            commits,
+        }
+    }
+}
+
+impl Transport for CutAfter<'_> {
+    fn send(&self, req: Request) -> Result<Response, Offline> {
+        let commit = req.method == Method::Post
+            && req.path.ends_with(&format!("{}/entries", self.log.hex()));
+        if commit && self.commits.fetch_add(1, Ordering::SeqCst) >= self.most {
+            return Err(Offline);
+        }
+        self.relay.send(req)
+    }
+}
+
+#[test]
+fn an_epoch_raised_with_no_key_is_finished_by_the_next_pass() {
+    let t = team3();
+    let w = &t.world;
+    let (log, _dir) = share(&t, &["Bea"]);
+    team::owner_pass(&party(w, &w.first)).unwrap();
+    raise_alone(w, log, 2);
+    assert_eq!(keys_of(w, log).len(), 1, "no entry holds the new key");
+
+    team::owner_pass(&party(w, &w.first)).unwrap();
+    assert_eq!(keys_of(w, log).len(), 2);
+}
+
+/// That neither of Bea's computers reads `log`, though it goes on under a new key.
+fn both_are_out(t: &Team3, log: Id, cut_after: usize) {
+    let w = &t.world;
+    let owner = &w.first;
+    let late = [put(1, "late.md", "after the removal")];
+    push(
+        &owner.state,
+        &w.relay,
+        &owner.access,
+        log,
+        &owner.keys,
+        &late,
+    )
+    .unwrap();
+    for computer in [&t.bea, &t.bea2] {
+        let read = pull(
+            &computer.state,
+            &w.relay,
+            &computer.access,
+            log,
+            &computer.keys,
+        );
+        let said = format!("computer {} cut after {cut_after}", computer.id[0]);
+        assert_eq!(read, Err(SyncError::Removed), "{said}");
+        let right = right_of(w, log, computer);
+        assert!(matches!(right, Some(Right::Removed { .. })), "{said}");
+    }
+    assert_eq!(access(w, log).epoch, 2, "one new key for the whole removal");
+}
+
+#[test]
+fn an_owner_pass_cut_short_leaves_no_removed_computer_receiving() {
+    for most in [1, 2] {
+        let t = team3();
+        let w = &t.world;
+        let (log, _dir) = share(&t, &["Bea"]);
+        team::owner_pass(&party(w, &w.first)).unwrap();
+        for computer in [&t.bea, &t.bea2] {
+            reads(w, computer, log).unwrap();
+            let device = computer.id;
+            by_hand(w, TeamOp::Change(Proposable::RemoveDevice { device }), &[]);
+        }
+        let cut = CutAfter::new(&w.relay, log, most);
+        let mut p = party(w, &w.first);
+        p.transport = &cut;
+        let _ = team::owner_pass(&p);
+        both_are_out(&t, log, most);
+    }
+}
+
+/// The epochs of `log` whose key `computer` can open.
+pub(crate) fn epochs_opened_by(world: &World, log: Id, computer: &Computer) -> Vec<u32> {
+    let keys = keys_opened_by(world, log, computer);
+    keys.into_iter().map(|(epoch, _)| epoch).collect()
+}
+
+/// Replaces the team's recovery kit, in the team log alone, and returns the new one.
+fn replaces_the_kit(world: &World) -> Computer {
+    let kit = teammate(world, 13);
+    let device = kit.device();
+    let replace = Proposable::ReplaceRecovery { device };
+    by_hand(world, TeamOp::Change(replace), &[kit.device()]);
+    kit
+}
+
+/// A folder that still lists a computer and a kit the team has let go, its epoch raised on the
+/// relay with no key in the log.
+fn raised_with_two_let_go() -> (Team3, Id, Computer) {
+    let t = team3();
+    let w = &t.world;
+    let (log, _dir) = share(&t, &["Bea"]);
+    team::owner_pass(&party(w, &w.first)).unwrap();
+    let device = t.bea2.id;
+    by_hand(w, TeamOp::Change(Proposable::RemoveDevice { device }), &[]);
+    let new_kit = replaces_the_kit(w);
+    raise_alone(w, log, 2);
+    (t, log, new_kit)
+}
+
+#[test]
+fn a_missing_key_written_by_a_control_commit_goes_to_no_one_the_team_let_go() {
+    let (t, log, new_kit) = raised_with_two_let_go();
+    let w = &t.world;
+    // Stopped after the missing key, before anyone is revoked.
+    let cut = CutAfter::new(&w.relay, log, 1);
+    let mut p = party(w, &w.first);
+    p.transport = &cut;
+    let _ = team::owner_pass(&p);
+    assert_eq!(epochs_opened_by(w, log, &w.first), [1, 2]);
+    assert_eq!(right_of(w, log, &t.bea2), Some(Right::Write), "listed yet");
+    for gone in [&t.bea2, &w.kit] {
+        assert_eq!(epochs_opened_by(w, log, gone), [1]);
+    }
+
+    team::owner_pass(&party(w, &w.first)).unwrap();
+    for gone in [&t.bea2, &w.kit] {
+        assert_eq!(epochs_opened_by(w, log, gone), [1]);
+        let right = right_of(w, log, gone);
+        assert!(matches!(right, Some(Right::Removed { .. })), "{right:?}");
+    }
+    for kept in [&t.bea, &new_kit] {
+        assert_eq!(epochs_opened_by(w, log, kept), [1, 2, 3]);
+    }
+}
+
+/// The save itself waits until the owner pass has taken them out.
+#[test]
+fn a_missing_key_written_by_a_save_goes_to_no_one_the_team_let_go() {
+    let (t, log, _new_kit) = raised_with_two_let_go();
+    let w = &t.world;
+    let by = &w.first;
+    let files = [put(1, "a.md", "one")];
+    let save = || push(&by.state, &w.relay, &by.access, log, &by.keys, &files);
+    assert_eq!(save(), Err(SyncError::Conflict));
+    assert_eq!(epochs_opened_by(w, log, by), [1, 2]);
+    team::owner_pass(&party(w, by)).unwrap();
+    save().unwrap();
+    for gone in [&t.bea2, &w.kit] {
+        assert_eq!(epochs_opened_by(w, log, gone), [1]);
+    }
+    let read = pull(&t.bea.state, &w.relay, &t.bea.access, ORG, &t.bea.keys).unwrap();
+    t.bea.state.written(ORG, &[], Some(read.cursor)).unwrap();
+    let read = pull(&t.bea.state, &w.relay, &t.bea.access, log, &t.bea.keys).unwrap();
+    assert_eq!(read.applied.len(), 1);
+}
+
+#[test]
+fn a_replaced_kit_is_given_no_new_key_when_a_computer_goes_with_it() {
+    let t = team3();
+    let w = &t.world;
+    let (log, _dir) = share(&t, &["Bea"]);
+    team::owner_pass(&party(w, &w.first)).unwrap();
+    let epochs = |computer: &Computer| epochs_opened_by(w, log, computer);
+    assert_eq!(epochs(&w.kit), [1]);
+    let device = t.bea2.id;
+    by_hand(w, TeamOp::Change(Proposable::RemoveDevice { device }), &[]);
+    let new_kit = replaces_the_kit(w);
+
+    // Stopped after its first commit, which must be the one that gives out no new key.
+    let cut = CutAfter::new(&w.relay, log, 1);
+    let mut p = party(w, &w.first);
+    p.transport = &cut;
+    let _ = team::owner_pass(&p);
+    assert_eq!(epochs(&w.kit), [1], "the old kit opens no new key");
+    assert_eq!(right_of(w, log, &new_kit), Some(Right::Recover));
+    assert_eq!(access(w, log).epoch, 1);
+
+    // The next pass takes out the computer and the old kit at once.
+    team::owner_pass(&party(w, &w.first)).unwrap();
+    assert_eq!(epochs(&w.kit), [1], "the old kit opens no new key");
+    assert_eq!(access(w, log).epoch, 2, "one new key for both");
+    let ends = [&t.bea2, &w.kit].map(|gone| match right_of(w, log, gone) {
+        Some(Right::Removed { until_seq, .. }) => until_seq,
+        right => panic!("still listed: {right:?}"),
+    });
+    assert_eq!(ends[0].abs_diff(ends[1]), 1, "one commit: {ends:?}");
+    assert_eq!(epochs(&new_kit), [1, 2]);
+    assert_eq!(epochs(&t.bea), [1, 2]);
+}
+
 /// The relay, answering the first commit to `log` as one made on a head it has moved past.
 struct OneConflict<'a> {
     relay: &'a Relay,
@@ -825,6 +1214,54 @@ impl Transport for OneConflict<'_> {
         }
         self.relay.send(req)
     }
+}
+
+#[test]
+fn an_owner_pass_refused_as_late_pulls_again_and_commits() {
+    for on_team in [true, false] {
+        let t = team3();
+        let w = &t.world;
+        let (log, _dir) = share(&t, &["Bea"]);
+        team::owner_pass(&party(w, &w.first)).unwrap();
+        let remove = Proposable::RemoveDevice { device: t.bea2.id };
+        by_hand(w, TeamOp::Change(remove), &[]);
+        let late = OneConflict {
+            relay: &w.relay,
+            log: if on_team { ORG } else { log },
+            done: AtomicBool::new(false),
+        };
+        let mut p = party(w, &w.first);
+        p.transport = &late;
+        team::owner_pass(&p).unwrap();
+        assert!(late.done.load(Ordering::SeqCst));
+        assert!(!team(w).left_in_epoch());
+        assert!(matches!(
+            right_of(w, log, &t.bea2),
+            Some(Right::Removed { .. })
+        ));
+    }
+}
+
+#[test]
+fn a_grant_whose_reply_is_lost_is_not_made_twice() {
+    let t = team3();
+    let w = &t.world;
+    let (log, _dir) = share(&t, &["Bea"]);
+    team::owner_pass(&party(w, &w.first)).unwrap();
+    let bea3 = teammate(w, 10);
+    add(w, BEA, "Bea", &bea3);
+    let lossy = LosesAReply {
+        relay: &w.relay,
+        lost: AtomicBool::new(false),
+    };
+    let mut p = party(w, &w.first);
+    p.transport = &lossy;
+    let _ = team::owner_pass(&p);
+    team::owner_pass(&party(w, &w.first)).unwrap();
+    assert_eq!(right_of(w, log, &bea3), Some(Right::Write));
+    let before = posts(&w.relay);
+    team::owner_pass(&party(w, &w.first)).unwrap();
+    assert_eq!(posts(&w.relay), before);
 }
 
 /// Adds `computers`, confirmed, many entries a commit, each for the person `whose` says.
@@ -883,4 +1320,129 @@ pub(crate) fn add_many(
             Some((now.version, now.epoch, keys)),
         );
     }
+}
+
+#[test]
+fn a_folder_shared_with_over_a_hundred_computers_reaches_every_one() {
+    let t = team3();
+    let w = &t.world;
+    let many: Vec<Computer> = (100..200).map(|n| teammate(w, n)).collect();
+    add_many(w, &many, |_| ([30; 16], "Eli".into()));
+    let (log, _dir) = share(&t, &["Eli"]);
+    for computer in &many {
+        assert_eq!(right_of(w, log, computer), Some(Right::Write));
+    }
+}
+
+#[test]
+fn an_owner_pass_sees_a_grant_it_has_not_pulled_and_revokes_it() {
+    let t = team3();
+    let w = &t.world;
+    let (log, _dir) = share(&t, &["Bea"]);
+    w.second.sync(&w.relay).unwrap();
+    reads(w, &w.second, log).unwrap();
+    let bea3 = teammate(w, 10);
+    add(w, BEA, "Bea", &bea3);
+    team::owner_pass(&party(w, &w.first)).unwrap();
+    assert_eq!(right_of(w, log, &bea3), Some(Right::Write));
+    let remove = Proposable::RemoveDevice { device: bea3.id };
+    by_hand(w, TeamOp::Change(remove), &[]);
+
+    team::owner_pass(&party(w, &w.second)).unwrap();
+    assert!(matches!(
+        right_of(w, log, &bea3),
+        Some(Right::Removed { .. })
+    ));
+}
+
+/// Lists `device` with `right` in `log`, as an owner's computer that has been taken over would.
+pub(crate) fn slip_in(world: &World, log: Id, device: Device, right: Held) {
+    let (key, wrap) = (device.access, device.wrap.clone());
+    let listed = match right {
+        Held::Recover => Right::Recover,
+        _ => Right::Write,
+    };
+    let grant = FolderOp::Grant {
+        member: Member {
+            device: device.id,
+            computer: device.computer,
+            identity: device.identity,
+            wrap: device.wrap,
+            access: device.access,
+            right,
+            not_after: None,
+        },
+    };
+    folder_by_hand(world, log, grant, &[wrap], |keys, _| {
+        keys.push(Listed {
+            key,
+            right: listed,
+            not_after: None,
+        });
+    });
+}
+
+#[test]
+fn a_key_the_team_never_knew_is_taken_out_and_given_no_new_key() {
+    let t = team3();
+    let w = &t.world;
+    let (log, _dir) = share(&t, &["Bea"]);
+    let (computer, kit, posing) = (teammate(w, 14), teammate(w, 15), teammate(w, 16));
+    slip_in(w, log, computer.device(), Held::Write);
+    slip_in(w, log, kit.device(), Held::Recover);
+    // Its own keys under the id of a computer the team does know.
+    let mut device = posing.device();
+    device.id = t.cy.id;
+    slip_in(w, log, device, Held::Write);
+
+    team::owner_pass(&party(w, &w.first)).unwrap();
+    for unknown in [&computer, &kit, &posing] {
+        let right = right_of(w, log, unknown);
+        assert!(matches!(right, Some(Right::Removed { .. })), "{right:?}");
+        assert_eq!(epochs_opened_by(w, log, unknown), [1]);
+    }
+    assert_eq!(right_of(w, log, &w.kit), Some(Right::Recover));
+    assert_eq!(epochs_opened_by(w, log, &t.bea), [1, 2]);
+}
+
+/// A list can be written with no entry that says so.
+#[test]
+fn a_key_only_the_relay_lists_is_taken_off_its_list() {
+    let t = team3();
+    let w = &t.world;
+    let (log, _dir) = share(&t, &["Bea"]);
+    let unknown = teammate(w, 14);
+    let mut now = access(w, log);
+    now.keys.push(Listed {
+        key: unknown.access.key.verifying_key().to_bytes(),
+        right: Right::Write,
+        not_after: None,
+    });
+    let write = Commit {
+        entries: Vec::new(),
+        access: Some(AccessWrite {
+            replaces: now.version,
+            epoch: now.epoch,
+            keys: now.keys,
+        }),
+    };
+    let body = write.to_bytes();
+    let reply = send(&w.relay, &w.first, log, "entries", Method::Post, body);
+    assert_eq!(reply.status, 200);
+    assert_eq!(right_of(w, log, &unknown), Some(Right::Write));
+
+    team::owner_pass(&party(w, &w.first)).unwrap();
+    assert_eq!(right_of(w, log, &unknown), None);
+    assert_eq!(right_of(w, log, &t.bea), Some(Right::Write));
+}
+
+#[test]
+fn an_owner_pass_fetches_no_file() {
+    let t = team3();
+    let w = &t.world;
+    w.second.sync(&w.relay).unwrap();
+    w.second.push(&w.relay, &[put(1, "a.md", "one")]).unwrap();
+    w.relay.wanted.lock().unwrap().clear();
+    team::owner_pass(&party(w, &w.first)).unwrap();
+    assert!(w.relay.wanted.lock().unwrap().is_empty());
 }
