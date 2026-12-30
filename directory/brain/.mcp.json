@@ -1,5 +1,5 @@
 {
   "mcpServers": {
-    "brain": { "command": "brain", "args": ["mcp", "--door", "claude-code"] }
+    "brain": { "command": "sh", "args": ["${CLAUDE_PLUGIN_ROOT}/start.sh"] }
   }
 }

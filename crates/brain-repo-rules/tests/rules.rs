@@ -5486,7 +5486,7 @@ fn the_directory_bundle_is_what_brain_ships() {
     };
     let manifest = read("directory/brain/.claude-plugin/plugin.json");
     let manifest = &YamlLoader::load_from_str(&manifest).unwrap()[0];
-    assert_eq!(manifest["name"].as_str(), Some("brain"));
+    assert_eq!(manifest["name"].as_str(), Some("brain-by-omit"));
     assert!(manifest["version"].is_badvalue(), "a version goes stale");
 
     // Exactly these files: an added hook or skill would run on the computers of everyone who has it.
@@ -5514,6 +5514,7 @@ fn the_directory_bundle_is_what_brain_ships() {
             "NOTICE",
             "README.md",
             "skills/brain/SKILL.md",
+            "start.sh",
         ]
     );
 
@@ -5528,14 +5529,18 @@ fn the_directory_bundle_is_what_brain_ships() {
         Some(2),
         "a command and its arguments, no env"
     );
-    assert_eq!(server["command"].as_str(), Some("brain"));
+    assert_eq!(server["command"].as_str(), Some("sh"));
     let args: Vec<_> = server["args"]
         .as_vec()
         .unwrap()
         .iter()
         .filter_map(Yaml::as_str)
         .collect();
-    assert_eq!(args, ["mcp", "--door", "claude-code"]);
+    assert_eq!(args, ["${CLAUDE_PLUGIN_ROOT}/start.sh"]);
+    assert_eq!(
+        read("directory/brain/start.sh"),
+        "#!/bin/sh\nexec brain mcp --door claude-code\n"
+    );
 
     for (bundled, source) in [
         ("directory/brain/skills/brain/SKILL.md", "plugin/SKILL.md"),
