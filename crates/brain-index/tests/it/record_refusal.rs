@@ -122,3 +122,40 @@ fn a_link_to_no_record_refuses() {
     std::os::unix::fs::symlink(dir.path().join("nowhere"), &record).unwrap();
     assert_eq!(record_refusal(dir.path()), Some(UNREAD));
 }
+
+/// Closing any handle on a file drops every POSIX lock the process holds on it, so asking reads
+/// the record through SQLite alone: whoever here has it open keeps another process off it.
+#[cfg(unix)]
+#[test]
+fn asking_leaves_this_processs_lock_on_the_record() {
+    let f = recorded();
+    let held = f.store();
+    held.execute_batch("BEGIN; SELECT count(*) FROM notes")
+        .unwrap();
+    assert_eq!(record_refusal(&data(&f)), None);
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["record_refusal::exclusive_child", "--exact", "--ignored"])
+        .env("BRAIN_TEST_RECORD", f.store_db())
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&child.stdout);
+    assert!(
+        child.status.success() && said.contains("1 passed"),
+        "{said}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "run by asking_leaves_this_processs_lock_on_the_record"]
+fn exclusive_child() {
+    let record = std::env::var_os("BRAIN_TEST_RECORD").unwrap();
+    let conn = rusqlite::Connection::open(record).unwrap();
+    conn.busy_timeout(std::time::Duration::ZERO).unwrap();
+    let taken = conn.execute_batch("PRAGMA locking_mode = EXCLUSIVE; SELECT count(*) FROM notes");
+    assert_eq!(
+        taken.err().and_then(|e| e.sqlite_error_code()),
+        Some(rusqlite::ErrorCode::DatabaseBusy),
+        "another process took the record from under this one"
+    );
+}

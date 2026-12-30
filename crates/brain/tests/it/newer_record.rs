@@ -308,13 +308,16 @@ fn made_newer(db: &Path, namespace: &str) {
 /// This brain's own pass reads a note a newer one held again, and must not unhold it.
 #[test]
 fn a_pass_keeps_the_filter_names_it_does_not_know() {
-    for (list, kept_as) in [
-        ("[\"another\",\"no-ai\"]", "[\"another\"]"),
-        ("nonsense", "nonsense"),
+    const OPEN: &str = "retainers/open.md";
+    const UNREAD: &str = "brain cannot read the record of your notes";
+    for (list, kept_as, why) in [
+        ("[\"another\",\"no-ai\"]", "[\"another\"]", NEWER),
+        ("nonsense", "nonsense", UNREAD),
     ] {
         let h = Home::new();
         h.init();
         h.put(OTHER, "quokka\n");
+        h.put(OPEN, "quokka open\n");
         h.run(&["index"]);
         let data = h.home.path().join("data");
         for file in [brain_index::files::BRAIN, brain_index::files::CACHE] {
@@ -331,13 +334,23 @@ fn a_pass_keeps_the_filter_names_it_does_not_know() {
             .unwrap()
             .execute("UPDATE meta SET value = '0' WHERE key = 'rules'", [])
             .unwrap();
-        h.run(&["index"]);
-        for file in [brain_index::files::BRAIN, brain_index::files::CACHE] {
-            assert_eq!(kept(&h, file, OTHER), [kept_as], "{file}");
+        // Then an index built anew, which has only the record to take the list from.
+        for index in ["kept", "built anew"] {
+            if index == "built anew" {
+                fs::remove_file(h.index_db()).unwrap();
+            }
+            h.run(&["index"]);
+            for file in [brain_index::files::BRAIN, brain_index::files::CACHE] {
+                assert_eq!(kept(&h, file, OTHER), [kept_as], "{index}: {file}");
+            }
+            let (_, out, err) = printed(&piped(&h, &["search", "quokka", "--json"]));
+            assert!(
+                !out.contains(OTHER) && out.contains(OPEN),
+                "{index}: {out}{err}"
+            );
+            let (ok, out, err) = printed(&piped(&h, &["show", OTHER]));
+            assert!(!ok && out.is_empty(), "{index}: {out}");
+            assert!(err.contains(why), "{index}: {err}");
         }
-        let (_, out, err) = printed(&piped(&h, &["search", "quokka", "--json"]));
-        assert!(!out.contains(OTHER), "{out}{err}");
-        let (ok, out, _) = printed(&piped(&h, &["show", OTHER]));
-        assert!(!ok && out.is_empty(), "{out}");
     }
 }

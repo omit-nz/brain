@@ -2413,7 +2413,7 @@ fn show(dirs: &Dirs, clock: &dyn Clock, target: &str, asking: Option<&str>) -> a
             }
             let file = vault.root.join(target).symlink_metadata();
             // A model is read out a file only under a name a pass would take it by.
-            let named = person || vault.gives(Path::new(target));
+            let named = person || vault.gives_asked(Path::new(target));
             if !named || !file.is_ok_and(|m| !m.is_dir()) {
                 return Err(e);
             }

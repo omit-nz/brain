@@ -51,11 +51,14 @@ pub fn record_refusal(data: &Path) -> Option<&'static str> {
 }
 
 fn refusal_in(record: &Path) -> anyhow::Result<Option<&'static str>> {
-    if std::fs::symlink_metadata(record).is_err_and(|e| e.kind() == ErrorKind::NotFound) {
-        return Ok(None);
+    match std::fs::symlink_metadata(record) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        // A link is not followed.
+        Ok(found) if !found.is_file() => return Ok(Some(UNREAD_RECORD)),
+        _ => {}
     }
     // It may be a newer brain's, so it is not checkpointed on close.
-    let PlainTarget::Open(conn) = crate::db::open_plain_to_read(record)? else {
+    let PlainTarget::Open(conn) = crate::db::open_held_to_read(record)? else {
         return Ok(Some(UNREAD_RECORD));
     };
     // A record from before the column keeps no list.

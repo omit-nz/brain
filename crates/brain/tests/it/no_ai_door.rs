@@ -10,6 +10,7 @@ use brain_platform::clock::{Clock, SystemClock};
 use serde_json::{Value, json};
 
 use super::Home;
+use super::filters::{at_terminal, piped};
 use super::mcp::Mcp;
 
 const SECRET: &str = "quokkasecret";
@@ -58,20 +59,6 @@ fn search(m: &mut Mcp, word: &str) -> String {
     let (text, err) = m.text("search_my_brain", json!({"query": word}));
     assert!(!err, "{text}");
     text
-}
-
-/// `brain args` with no terminal: a tool's shell.
-fn piped(h: &Home, args: &[&str]) -> Output {
-    let mut c = h.command();
-    c.args(args).stdin(Stdio::null());
-    c.output().unwrap()
-}
-
-/// `brain args` run by the person at a terminal.
-fn at_terminal(h: &Home, args: &[&str]) -> Output {
-    let mut c = h.command();
-    c.args(args).env("BRAIN_TEST_TERMINAL", "1");
-    c.output().unwrap()
 }
 
 /// What `brain args` prints for the person at a terminal.
@@ -732,6 +719,12 @@ fn show_reads_a_model_no_file_a_pass_would_leave_out() {
     // Nor one asked for under a name the walk does not give it.
     let respelled = "wor\u{212a}ing-memory/-work/keyed.md";
     assert_eq!(shown(&h, respelled), shown(&h, "Kumquat"));
+    #[cfg(windows)]
+    {
+        let keyed = "working-memory\\-work\\keyed.md";
+        let told = said(&piped(&h, &["show", keyed]));
+        assert!(!told.contains(SECRET), "{told}");
+    }
     // The Kelvin sign names no file on every disk, so plain case too, over words with no key.
     h.put("_archive/old.md", &format!("the {SECRET}\n"));
     h.put("working-memory/-work/plain.md", &format!("the {SECRET}\n"));
@@ -1018,4 +1011,16 @@ fn an_index_is_in_no_brief_while_a_memory_is_in_another_encoding() {
             assert!(!brief.contains("MEMORY.md"), "{case}: {brief}");
         }
     }
+}
+
+/// A Mac opens one file by either form of an accented name, and a model types the composed one.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_model_is_read_a_new_note_whose_name_is_held_decomposed() {
+    let h = released();
+    h.put(OPEN, "# Plain\n\nwords\n");
+    h.run(&["index"]);
+    h.put("retainers/cafe\u{301}.md", "new words\n");
+    let told = said(&piped(&h, &["show", "retainers/caf\u{e9}.md"]));
+    assert!(told.contains("new words"), "{told}");
 }

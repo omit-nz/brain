@@ -383,3 +383,11 @@ fn a_file_behind_a_linked_folder_is_not_one_the_walk_gives() {
     assert!(vault.gives(std::path::Path::new("suppliers/rate.md")));
     assert!(!vault.gives(std::path::Path::new("linked/rate.md")));
 }
+
+#[test]
+fn a_folder_named_like_a_note_is_not_one_the_walk_gives() {
+    let vault = tempfile::tempdir().unwrap();
+    std::fs::create_dir(vault.path().join("rates.md")).unwrap();
+    let vault = brain_note::Vault::open(vault.path()).unwrap();
+    assert!(!vault.gives(std::path::Path::new("rates.md")));
+}

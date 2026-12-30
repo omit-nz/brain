@@ -1,12 +1,14 @@
 //! A vault: the folder of notes and the walk over it. The walk never follows a link and says why
 //! it skipped what it skipped, so a note that is not indexed is never a silent mystery.
 
+use std::ffi::OsStr;
 use std::fs;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, bail};
 use brain_platform::fs::is_link;
+use unicode_normalization::UnicodeNormalization;
 
 use crate::disclosure::{Place, holds_secret, is_withheld};
 
@@ -209,12 +211,26 @@ impl Vault {
     /// Whether the walk gives a file at `rel` under this very name, each part spelled as its
     /// folder lists it.
     pub fn gives(&self, rel: &Path) -> bool {
+        self.gives_by(rel, |listed, part| listed == part)
+    }
+
+    /// `gives` for a name as someone typed it: a composed name also finds the file its folder
+    /// lists decomposed, which a Mac opens by either.
+    pub fn gives_asked(&self, rel: &Path) -> bool {
+        self.gives_by(rel, |listed, part| {
+            listed == part
+                || (listed.to_str().zip(part.to_str()))
+                    .is_some_and(|(listed, part)| listed.nfc().eq(part.chars()))
+        })
+    }
+
+    fn gives_by(&self, rel: &Path, same: impl Fn(&OsStr, &OsStr) -> bool) -> bool {
         let mut at = self.root.clone();
         self.walks(rel)
-            && look_under(&self.root, rel).is_ok()
+            && look_under(&self.root, rel).is_ok_and(|(_, at)| at.is_file())
             && rel.components().all(|part| {
                 let listed = fs::read_dir(&at).is_ok_and(|mut found| {
-                    found.any(|e| e.is_ok_and(|e| e.file_name() == part.as_os_str()))
+                    found.any(|e| e.is_ok_and(|e| same(&e.file_name(), part.as_os_str())))
                 });
                 at.push(part);
                 listed

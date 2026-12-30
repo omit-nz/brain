@@ -881,32 +881,52 @@ fn a_pass_with_no_missed_row_to_drop_leaves_the_kept_names_to_its_end() {
 /// What a newer brain held back is not shown as shared again by this one's read of it.
 #[test]
 fn a_read_of_a_note_a_newer_brain_held_shows_it_shared_no_more() {
-    let f = Fixture::new();
-    f.put(OPEN, "quokka\n");
-    let mut idx = f.index();
-    f.pass(&mut idx);
-    f.share(Some(""));
-    f.pass(&mut idx);
-    let newer = "UPDATE notes SET filters = '[\"another\"]'";
-    f.store().execute(newer, []).unwrap();
-    f.sql()
-        .execute_batch(&format!(
-            "{newer}; UPDATE meta SET value = '0' WHERE key = 'rules'"
-        ))
-        .unwrap();
-    // The pass that reads it again, and the next, which finds it unchanged.
-    for pass in ["read", "unchanged"] {
+    for list in ["[\"another\"]", "nonsense"] {
+        let f = Fixture::new();
+        f.put(OPEN, "quokka\n");
+        let mut idx = f.index();
         f.pass(&mut idx);
-        let none = Vec::<String>::new();
-        assert_eq!(super::sharing::shared(&idx, "quokka"), none, "{pass}");
-        let (shown, owed): (Option<String>, bool) = f
-            .store()
-            .query_row(
-                "SELECT shown_under, purge_owed_at IS NOT NULL FROM notes",
-                [],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
+        f.share(Some(""));
+        f.pass(&mut idx);
+        let newer = format!("UPDATE notes SET filters = '{list}'");
+        f.store().execute(&newer, []).unwrap();
+        f.sql()
+            .execute_batch(&format!(
+                "{newer}; UPDATE meta SET value = '0' WHERE key = 'rules'"
+            ))
             .unwrap();
-        assert_eq!((shown, owed), (None, true), "{pass}");
+        // The pass that reads it again, the next, which finds it unchanged, and one into an
+        // index built anew, which has only the record to take the list from.
+        for pass in ["read", "unchanged", "built anew"] {
+            if pass == "built anew" {
+                drop(idx);
+                fs::remove_file(f.db()).unwrap();
+                idx = f.index();
+            }
+            f.pass(&mut idx);
+            let none = Vec::<String>::new();
+            assert_eq!(
+                super::sharing::shared(&idx, "quokka"),
+                none,
+                "{list}: {pass}"
+            );
+            let row: String = f
+                .sql()
+                .query_row("SELECT filters FROM notes", [], |r| r.get(0))
+                .unwrap();
+            let (kept, shown, owed): (String, Option<String>, bool) = f
+                .store()
+                .query_row(
+                    "SELECT filters, shown_under, purge_owed_at IS NOT NULL FROM notes",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .unwrap();
+            assert_eq!(
+                (row.as_str(), kept.as_str(), shown, owed),
+                (list, list, None, true),
+                "{list}: {pass}"
+            );
+        }
     }
 }
