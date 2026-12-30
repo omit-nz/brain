@@ -91,7 +91,7 @@ pub struct Run<S> {
     retry_at: Option<Instant>,
     /// What the person asked at the last pass: a new ask does not wait, a retry of it does.
     asked: Option<Request>,
-    /// A failure has been said, and no reader has run since.
+    /// A failure has been said, and no batch has been stored since.
     said: bool,
     /// A reader of this run said WhatsApp turned it away, and nothing new has been asked since.
     refused: bool,
@@ -149,6 +149,10 @@ impl<S: Start> Run<S> {
         }
         let now = clock();
         let mut link = self.store.link()?;
+        // Heard before the drain, which can fail or find the spool held.
+        if link.request.is_none() {
+            self.asked = None;
+        }
         let drains = !link.paired() && (link.request.is_none() || self.reader.is_none());
         if drains {
             // It has gone before its spool is read. A phone that ends the session leaves the
@@ -156,9 +160,6 @@ impl<S: Start> Run<S> {
             self.reader = None;
             if !self.drain(link.cursor)? {
                 // What is asked stays new for the pass that gets the spool.
-                if link.request.is_none() {
-                    self.asked = None;
-                }
                 return Ok(POLL);
             }
             link = self.store.link()?;
@@ -213,11 +214,11 @@ impl<S: Start> Run<S> {
         let (batch, ended) = reader.hear(POLL);
         if let Some(last) = batch.last().map(|e| e.seq) {
             let seq = store(&mut self.store, &mut self.refused, &batch)?;
-            // Only once stored: a batch that fails at every try is said once.
-            self.said = false;
             reader.tell(&Command::Ack { seq });
             // A new reader is told what was stored and sends again from there.
             anyhow::ensure!(seq >= last, "the chat reader skipped from event {seq}");
+            // Only once all of it is stored: a batch that fails at every try is said once.
+            self.said = false;
         }
         let link = self.store.link()?;
         match link.request {

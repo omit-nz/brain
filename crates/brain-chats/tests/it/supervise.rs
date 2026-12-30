@@ -880,3 +880,54 @@ fn a_batch_that_fails_each_time_is_worth_saying_once() {
     }
     assert_eq!(said, 1);
 }
+
+#[test]
+fn a_cancel_is_heard_even_when_the_drain_fails() {
+    let mut f = Fx::new();
+    f.ask(Request::Pair);
+    f.says(vec![refused()], true);
+    f.pass(0);
+    let other = rusqlite::Connection::open(f.dir.path().join(brain_chats::FILE)).unwrap();
+    let rename = |from: &str, to: &str| {
+        let sql = format!("ALTER TABLE {from} RENAME TO {to}");
+        other.execute_batch(&sql).unwrap();
+    };
+    rename("messages", "away");
+    f.world.0.borrow_mut().spooled = numbered(2, vec![said(PHONE, "a", "words")]);
+    f.run.store().ask(None).unwrap();
+    assert!(f.try_pass(1).is_err());
+    rename("away", "messages");
+    f.ask(Request::Pair);
+    f.pass(2);
+    assert_eq!(f.started(), 2);
+}
+
+#[test]
+fn a_batch_past_a_gap_is_worth_saying_once() {
+    let mut f = Fx::new();
+    f.ask(Request::Pair);
+    let mut times = 0;
+    for secs in [0, 2, 6] {
+        let late = numbered(3, vec![said(PHONE, "a", "late")]);
+        f.world.0.borrow_mut().says.push_back((late, false));
+        assert!(f.try_pass(secs).is_err());
+        times += usize::from(f.run.worth_saying());
+    }
+    assert_eq!(times, 1);
+}
+
+#[test]
+fn an_ask_made_while_the_spool_is_held_is_still_new_once_it_is_free() {
+    let mut f = Fx::new();
+    f.ask(Request::Pair);
+    f.says(vec![refused()], true);
+    f.pass(0);
+    f.world.0.borrow_mut().held = true;
+    f.run.store().ask(None).unwrap();
+    f.pass(1);
+    f.ask(Request::Pair);
+    f.pass(2);
+    f.world.0.borrow_mut().held = false;
+    f.pass(3);
+    assert_eq!(f.started(), 2);
+}
