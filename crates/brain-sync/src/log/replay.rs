@@ -45,7 +45,7 @@ pub(super) struct Replay<'a> {
     pub vouched: Option<Head>,
 }
 
-pub(super) fn position(entry: &Entry) -> Position {
+pub(crate) fn position(entry: &Entry) -> Position {
     Position {
         org: entry.org.0,
         log: entry.log.0,

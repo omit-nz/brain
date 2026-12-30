@@ -8,8 +8,11 @@ mod recipients;
 mod relay;
 mod replay;
 
-use relay::Relay;
+pub(crate) use push::listed;
+pub(crate) use recipients::recipients;
+pub(crate) use relay::Relay;
 pub use relay::{MOST, Most};
+pub(crate) use replay::position;
 
 use brain_seal::{ActorKind, Change};
 use brain_wire::Id;

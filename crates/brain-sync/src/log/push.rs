@@ -2,13 +2,13 @@
 //! record what each accepted commit made.
 
 use brain_seal::{
-    Act, Canonical, Change, Changes, Clear, EpochKey, FileCtx, FolderOp, IdentityKey, MOST_CHANGES,
-    MOST_EPOCH, MOST_EPOCHS_AHEAD, Op, Payload, Sealed, SignedChanges, SignedOp, Team, TeamOp,
-    seal_file, seal_payload,
+    Act, Canonical, Change, Changes, Clear, EpochKey, FileCtx, FolderOp, Held, IdentityKey,
+    Listing, MOST_CHANGES, MOST_EPOCH, MOST_EPOCHS_AHEAD, Op, Payload, Sealed, SignedChanges,
+    SignedOp, Team, TeamOp, seal_file, seal_payload,
 };
 use brain_wire::{
-    AccessState, AccessWrite, Blobs, Commit, Entry, Head, Id, MOST_BLOB_BYTES, MOST_BLOBS,
-    MOST_ENTRY_BYTES, SUITE, Stored, Wire,
+    AccessState, AccessWrite, Blobs, Commit, Entry, Head, Id, Listed, MOST_BLOB_BYTES, MOST_BLOBS,
+    MOST_ENTRY_BYTES, Right, SUITE, Stored, Wire,
 };
 use sha2::{Digest, Sha256};
 
@@ -137,6 +137,32 @@ pub(super) fn push(
         writer.commit(key, epoch, &ready, &mut pushed)?;
         Ok(pushed)
     })
+}
+
+/// `list` as the relay holds it. `hash_at` gives the hash of the entry at a sequence.
+pub(crate) fn listed(
+    list: Vec<Listing>,
+    hash_at: impl Fn(u64) -> Option<[u8; 32]>,
+) -> Result<Vec<Listed>, SyncError> {
+    list.into_iter()
+        .map(|listing| {
+            let right = match listing.right {
+                Held::Read => Right::Read,
+                Held::Write => Right::Write,
+                Held::Admin => Right::Admin,
+                Held::Recover => Right::Recover,
+                Held::Removed { until_seq } => Right::Removed {
+                    until_seq,
+                    hash: hash_at(until_seq).ok_or(SyncError::Conflict)?,
+                },
+            };
+            Ok(Listed {
+                key: listing.key,
+                right,
+                not_after: listing.not_after,
+            })
+        })
+        .collect()
 }
 
 /// The changes are made on the head, so nothing another computer wrote may be unapplied before
