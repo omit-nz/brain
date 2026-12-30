@@ -8,10 +8,12 @@ final class SystemAudio {
     private var tap = AudioObjectID(kAudioObjectUnknown)
     private var aggregate = AudioObjectID(kAudioObjectUnknown)
     private var procedure: AudioDeviceIOProcID?
+    private var listener: (queue: DispatchQueue, block: AudioObjectPropertyListenerBlock)?
     private let queue = DispatchQueue(label: "nz.omit.brain.meet.system-audio")
 
-    /// Returns the name of the output the call is heard on.
-    func start(into track: TrackWriter) throws -> String {
+    /// Returns the name of the output the call is heard on. `changed` is called on `listening` when the
+    /// capture device's rate moves, after which what arrives no longer fits the format read here.
+    func start(into track: TrackWriter, listening: DispatchQueue, changed: @escaping @Sendable () -> Void) throws -> String {
         let output = try defaultDevice(kAudioHardwarePropertyDefaultOutputDevice)
         guard let outputUID = string(output, kAudioDevicePropertyDeviceUID) else {
             throw AudioError(what: "reading the output device", status: kAudioHardwareBadDeviceError)
@@ -37,6 +39,14 @@ final class SystemAudio {
         var streamFormat = AudioStreamBasicDescription()
         var size = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
         try check(AudioObjectGetPropertyData(tap, &property, 0, nil, &size, &streamFormat), "reading the tap's format")
+        // The samples come at the capture device's rate, which a headset lowers when its microphone
+        // goes on; the tap can still tell the old one.
+        var rate = address(kAudioDevicePropertyNominalSampleRate)
+        let block: AudioObjectPropertyListenerBlock = { _, _ in changed() }
+        try check(AudioObjectAddPropertyListenerBlock(aggregate, &rate, listening, block), "watching the capture device's rate")
+        listener = (listening, block)
+        size = UInt32(MemoryLayout<Float64>.size)
+        try check(AudioObjectGetPropertyData(aggregate, &rate, 0, nil, &size, &streamFormat.mSampleRate), "reading the capture device's rate")
         guard let format = AVAudioFormat(streamDescription: &streamFormat) else {
             throw AudioError(what: "using the tap's format", status: kAudioHardwareUnsupportedOperationError)
         }
@@ -51,6 +61,11 @@ final class SystemAudio {
     }
 
     func stop() {
+        if let listener {
+            var rate = address(kAudioDevicePropertyNominalSampleRate)
+            AudioObjectRemovePropertyListenerBlock(aggregate, &rate, listener.queue, listener.block)
+            self.listener = nil
+        }
         if let procedure {
             AudioDeviceStop(aggregate, procedure)
             AudioDeviceDestroyIOProcID(aggregate, procedure)
