@@ -7,6 +7,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
+use brain_index::records::Writer;
 use brain_note::{COPY_OF, SUPERSEDES, Vault, mark};
 use brain_platform::fs::{Lock, Privacy, create_dir_private, create_new, is_folder, write_atomic};
 use jiff::tz::TimeZone;
@@ -19,6 +20,7 @@ use crate::config::Config;
 use crate::out::terminal;
 use crate::room::{self, Draft, Kind, POSTED_IN};
 use crate::room_guard::Guard;
+use crate::work_cmd;
 
 /// The folder of held posts, under brain's data folder.
 pub(crate) const HELD: &str = "room-scheduled";
@@ -448,6 +450,19 @@ fn post_one(
     if let Err(e) = original {
         missed.insert(0, format!("{e:#}"));
         return Err(missed.join("; "));
+    }
+    // Only here, once the original is in: a copy, or a look that finds it made, adds nothing.
+    if let Some(said) = work_cmd::node_for_ask(
+        data,
+        Writer::Daemon,
+        now.as_millisecond(),
+        &config.me,
+        &held.author,
+        &held.room,
+        held.id,
+        &held.text,
+    ) {
+        eprintln!("{}", terminal(&said));
     }
     // A test widens the gap between the post and its file going, which a reader can always meet.
     if let Some(gap) = crate::daemon::test_ms("BRAIN_TEST_HELD_REMOVE_MS") {

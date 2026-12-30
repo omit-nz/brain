@@ -36,6 +36,15 @@ Every command that changes a node takes `--version <n>`, the version you read fr
 `show`. If the node changed since, it is refused and shows the node as it is. Each change prints the
 node, its new version and a batch id.
 
+## Asks for you
+
+From the next release, a room post whose first line opens "For <your name>", the one brain was set
+up with, adds a queued node of yours, titled with that line. Your name must come first: a post that
+opens with another name, copies you with "cc", or names you further down adds nothing. A post held
+for a time adds its node when it is posted. The reply to whoever posted gives the node's id and the
+command that closes it. Nothing closes it by itself, so the session that asked takes it off your
+list once you have answered, with `drop`: a queued node cannot be `done`. `brain work open --owner <your name>` is the list.
+
 ## Times
 
 Times are `"YYYY-MM-DD HH:MM"` in this computer's time zone, or RFC 3339 with an offset. A due date

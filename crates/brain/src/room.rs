@@ -31,7 +31,7 @@ use sha2::{Digest, Sha256};
 use crate::asks;
 use crate::capture::slug;
 use crate::room_guard::Guard;
-use crate::slips;
+use crate::{slips, work_cmd};
 
 pub const DEFAULT_ROOM: &str = "squads";
 pub(crate) const ROOMS: &str = "rooms";
@@ -134,6 +134,8 @@ pub struct Posted {
     pub title: String,
     pub copies: Vec<String>,
     pub failed: Vec<(String, String)>,
+    /// What to say of the work node this post became.
+    pub node: Option<String>,
 }
 
 /// Whether `text` names `name`: the name in any case, with no letter or digit against either end.
@@ -234,6 +236,16 @@ pub fn post(
         .chain(replaces.as_deref().map(|id| (SUPERSEDES, id)))
         .collect();
     let mut posted = write(vault, guard, room, author, now, text, title, &own)?;
+    posted.node = work_cmd::node_for_ask(
+        data,
+        work_cmd::writer(),
+        now.as_millisecond(),
+        me,
+        author,
+        room,
+        posted.id,
+        text,
+    );
     let id = posted.id.to_string();
     for home in homes {
         // A room someone removed stays removed.
@@ -469,6 +481,7 @@ pub(crate) fn write_draft(vault: &Vault, guard: &Guard, d: &Draft) -> anyhow::Re
         match create_new(&vault.root, &rel, note.as_bytes(), Privacy::Normal) {
             Ok(()) => {
                 return Ok(Posted {
+                    node: None,
                     rel: rel_key(&rel),
                     id: d.id,
                     title,

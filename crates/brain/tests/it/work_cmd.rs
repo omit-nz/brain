@@ -824,3 +824,119 @@ fn the_upgrade_that_remakes_the_nodes_leaves_a_copy_of_them_as_they_were() {
     assert!(declared.iter().any(|s| s == "0002_waits"), "{declared:?}");
     assert_eq!(rows.len(), before.1.len());
 }
+
+/// `brain room post` into `room` by the lane `bo`, and what it printed.
+fn post(h: &Home, room: &str, text: &str) -> String {
+    let out = h
+        .brain()
+        .env("CLAUDE_CODE_SESSION_ID", "s1")
+        .args(["room", "post", "--room", room, "--as", "bo", text])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    String::from_utf8(out.stdout).unwrap()
+}
+
+/// The title, owner and state of every node.
+fn nodes(h: &Home) -> Vec<(String, String, String)> {
+    let db = db(h);
+    let mut all = db
+        .prepare("SELECT title, owner, state FROM work_nodes ORDER BY id")
+        .unwrap();
+    all.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+#[test]
+fn a_post_for_the_person_adds_one_node_and_says_how_to_close_it() {
+    let h = home();
+    let said = post(
+        &h,
+        "desk",
+        "For Riley: may the menu go out?\nIt is two pages.",
+    );
+    let title = "For Riley: may the menu go out?";
+    assert_eq!(nodes(&h), [(title.into(), "riley".into(), "queued".into())]);
+    let id: String = db(&h)
+        .query_row("SELECT id FROM work_nodes", [], |r| r.get(0))
+        .unwrap();
+    let close = format!("brain work drop {id} --version 0");
+    assert!(said.contains(&close), "{said}");
+    work(&h, &["drop", &id, "--version", "0"]);
+}
+
+#[test]
+fn only_a_post_that_opens_with_the_person_adds_a_node() {
+    let h = home();
+    for text in [
+        "For sam: the proof is in",
+        "For sam, riley: the proof is in",
+        "For sam, cc riley: the proof is in",
+        "The proof is in, riley",
+        "The proof is in.\nFor riley: may it go?",
+        "> For riley: may it go?",
+    ] {
+        let said = post(&h, "desk", text);
+        assert!(!said.contains("work node"), "{text}: {said}");
+    }
+    assert_eq!(nodes(&h), []);
+}
+
+#[test]
+fn a_post_copied_to_another_room_adds_one_node() {
+    let h = home();
+    post(&h, "lane-sam", "here");
+    h.run(&["room", "new", "--room", "lane-sam", "--as", "sam"]);
+    let said = post(&h, "desk", "For riley, sam: may the menu go out?");
+    assert!(said.contains("copied to lane-sam"), "{said}");
+    assert_eq!(nodes(&h).len(), 1);
+}
+
+#[test]
+fn a_held_post_adds_its_node_once_when_it_is_posted() {
+    let h = home();
+    let soon = SystemClock
+        .now()
+        .checked_add(jiff::SignedDuration::from_secs(3))
+        .unwrap()
+        .to_string();
+    let out = h
+        .brain()
+        .args([
+            "room", "post", "--room", "desk", "--as", "bo", "--at", &soon,
+        ])
+        .arg("For riley: may the menu go out?")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(nodes(&h), []);
+    {
+        let daemon = Daemon::start_with(&h, &[("BRAIN_TEST_SCHEDULED_EVERY_MS", "100")]);
+        until(
+            "the node to be added",
+            || !nodes(&h).is_empty(),
+            || daemon.stderr(),
+        );
+        // Looks that follow the post add nothing.
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+    assert_eq!(nodes(&h).len(), 1);
+}
+
+#[test]
+fn the_nudge_brain_posts_for_a_blocked_node_adds_no_node() {
+    let h = home();
+    let soon = SystemClock
+        .now()
+        .checked_add(jiff::SignedDuration::from_secs(3))
+        .unwrap()
+        .to_string();
+    blocked(&h, "print the menu", "riley", &soon);
+    {
+        let daemon = Daemon::start_with(&h, &[("BRAIN_TEST_SCHEDULED_EVERY_MS", "100")]);
+        until("the nudge", || held(&h) == 0, || daemon.stderr());
+    }
+    assert_eq!(nodes(&h).len(), 1);
+}

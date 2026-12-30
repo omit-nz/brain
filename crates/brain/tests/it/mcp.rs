@@ -1908,6 +1908,16 @@ fn room_post_names_the_room_it_copied_to() {
 }
 
 #[test]
+fn room_post_for_the_person_names_the_node_it_added() {
+    let h = indexed(&[]);
+    let mut bo = Mcp::start_as(&h, "bo");
+    let (text, err) = bo.text("room_post", json!({"text": "For riley: may it go?"}));
+    assert!(!err, "{text}");
+    assert!(text.contains("\nAdded work node "), "{text}");
+    assert!(text.contains("brain work drop "), "{text}");
+}
+
+#[test]
 fn a_room_post_reaches_another_reader_once() {
     let h = indexed(&[]);
     let mut manager = Mcp::start_as(&h, "manager");

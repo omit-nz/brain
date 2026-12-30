@@ -1732,6 +1732,9 @@ impl Server {
             for (to, why) in &p.failed {
                 reply.push_str(&format!("\nNot copied to {to}: {why}."));
             }
+            if let Some(said) = &p.node {
+                reply.push_str(&format!("\n{said}"));
+            }
             Ok(reply)
         })
         .await

@@ -2067,6 +2067,9 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
                 replaces.as_deref(),
             )?;
             println!("{}", p.id);
+            if let Some(said) = &p.node {
+                println!("{}", terminal(said));
+            }
             for to in &p.copies {
                 println!("{}", terminal(&format!("copied to {to}")));
             }

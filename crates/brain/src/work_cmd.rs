@@ -1,6 +1,8 @@
 //! `brain work`: the commands over the work graph. The rules are `brain_work`'s. This reads what
 //! was typed, writes through its verbs, holds the post a block asks for and prints what happened.
 
+use std::path::Path;
+
 use anyhow::Context;
 use brain_index::records::{BatchId, Writer};
 use brain_note::Vault;
@@ -15,7 +17,7 @@ use rusqlite::Connection;
 
 use crate::config::Config;
 use crate::out::{one_line, terminal};
-use crate::{callers, push, room, scheduled};
+use crate::{asks, callers, push, room, scheduled};
 
 /// The author of the posts that nudge.
 const AUTHOR: &str = "brain work";
@@ -151,12 +153,69 @@ fn date(at: Option<&str>, tz: &TimeZone) -> anyhow::Result<Option<i64>> {
         .transpose()
 }
 
-fn writer() -> Writer {
+pub(crate) fn writer() -> Writer {
     match push::session() {
         Some(session) => Writer::Agent(Some(session)),
         None if callers::at_terminal() => Writer::Person,
         None => Writer::Agent(None),
     }
+}
+
+/// The longest title an ask gives its node.
+const ASK_TITLE_CHARS: usize = 300;
+
+/// A post whose first line opens "For <me>" asks the person something, so it becomes a queued
+/// node of theirs. Returns what to tell whoever posted, or nothing for any other post. It runs
+/// after the post is written, so a node that cannot be made is said and never fails the post.
+/// brain's own nudges ask again about a node there already is.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn node_for_ask(
+    data: &Path,
+    writer: Writer,
+    now_ms: i64,
+    me: &str,
+    author: &str,
+    room: &str,
+    post: uuid::Uuid,
+    text: &str,
+) -> Option<String> {
+    if author == AUTHOR || asks::address(text).0.first() != Some(&asks::name(me)) {
+        return None;
+    }
+    let title: String = asks::first_line(text)?
+        .replace(char::is_control, " ")
+        .chars()
+        .take(ASK_TITLE_CHARS)
+        .collect();
+    let target = format!("post {post} in {room}");
+    let claim = Claim {
+        owner: Some(me),
+        target: Some(&target),
+        ..Claim::default()
+    };
+    let added = Work::open_in(data).and_then(|mut work| {
+        Ok(verbs::add(
+            work.conn(),
+            writer,
+            now_ms,
+            &title,
+            None,
+            None,
+            claim,
+        )?)
+    });
+    Some(match added {
+        Ok(Outcome {
+            node,
+            version: Some(version),
+            ..
+        }) => format!(
+            "Added work node {node} for {me}. When it is answered, close it: \
+             brain work drop {node} --version {version}"
+        ),
+        Ok(Outcome { node, .. }) => format!("Added work node {node} for {me}."),
+        Err(why) => format!("Posted, but no work node was made for {me}: {why:#}"),
+    })
 }
 
 fn by_hand() -> String {
