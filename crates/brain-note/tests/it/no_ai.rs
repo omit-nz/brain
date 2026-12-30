@@ -280,6 +280,27 @@ fn a_tag_in_the_body_is_read_whatever_is_joined_before_it() {
     assert_eq!(kept_of(&open), [""; 0]);
 }
 
+/// A double hyphen is a dash typed with two keys, so it ends the tag and begins the next word.
+#[test]
+fn a_double_hyphen_beside_the_tag_is_no_part_of_it() {
+    let held = [
+        "#no-ai--held for the client\n",
+        "#no-ai--\n",
+        "words--#no-ai\n",
+        "words---#no-ai---words\n",
+        "#a--b/no-ai\n",
+        "---\ntitle: t\n# client--no-ai--more\n---\nx\n",
+    ];
+    assert_eq!(kept_of(&held), held);
+    let open = [
+        "#no-airline--x\n",
+        "words --no-ai\n",
+        "pass--no-ai\n",
+        "#no-ai-policy\n",
+    ];
+    assert_eq!(kept_of(&open), [""; 0]);
+}
+
 /// A tag key with no space after its colon is no key to YAML, which reads the line as a string.
 #[test]
 fn a_tag_key_with_no_space_after_it_is_doubt() {
@@ -337,4 +358,36 @@ fn a_tag_in_a_tag_value_is_read_among_any_marks() {
         "---\ntags: no ai\n---\nx\n",
     ];
     assert_eq!(kept_of(&open), [""; 0]);
+}
+
+/// The default a person is told for a new note is the filter's own, and what it does with one.
+#[test]
+fn the_filter_says_a_new_note_passes_unless_tagged() {
+    let says: Vec<(&str, &str)> = brain_note::FILTERS
+        .iter()
+        .map(|f| (f.name, f.new_note))
+        .collect();
+    assert_eq!(says, [("no-ai", "a new note passes unless tagged")]);
+    assert!(!kept("A note nobody tagged.\n"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_behind_a_linked_folder_is_not_one_the_walk_gives() {
+    let vault = tempfile::tempdir().unwrap();
+    let suppliers = vault.path().join("suppliers");
+    std::fs::create_dir(&suppliers).unwrap();
+    std::fs::write(suppliers.join("rate.md"), "quokka").unwrap();
+    std::os::unix::fs::symlink(&suppliers, vault.path().join("linked")).unwrap();
+    let vault = brain_note::Vault::open(vault.path()).unwrap();
+    assert!(vault.gives(std::path::Path::new("suppliers/rate.md")));
+    assert!(!vault.gives(std::path::Path::new("linked/rate.md")));
+}
+
+#[test]
+fn a_folder_named_like_a_note_is_not_one_the_walk_gives() {
+    let vault = tempfile::tempdir().unwrap();
+    std::fs::create_dir(vault.path().join("rates.md")).unwrap();
+    let vault = brain_note::Vault::open(vault.path()).unwrap();
+    assert!(!vault.gives(std::path::Path::new("rates.md")));
 }

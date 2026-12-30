@@ -8,7 +8,15 @@ mod screen_mac;
 mod screen_probe;
 #[cfg(target_os = "linux")]
 mod screen_wayland;
+#[cfg(target_os = "linux")]
+mod screen_x11;
 mod secret;
+#[cfg(target_os = "linux")]
+mod secret_linux;
+#[cfg(target_os = "macos")]
+mod secret_macos;
+#[cfg(windows)]
+mod secret_windows;
 mod user_only;
 mod web;
 

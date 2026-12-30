@@ -19,7 +19,7 @@ fn query<'a>(text: &'a str, scope: Scope) -> Query<'a> {
     }
 }
 
-fn shared(idx: &Index, word: &str) -> Vec<String> {
+pub(super) fn shared(idx: &Index, word: &str) -> Vec<String> {
     found(idx, word, Scope::SharedOnly)
         .into_iter()
         .map(|h| h.path)

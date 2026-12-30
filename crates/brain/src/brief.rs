@@ -2,6 +2,7 @@
 //! Claude Code is given it by its session start hook; a tool with no such hook, by the first call
 //! it makes of brain's MCP server. It judges nothing, so it is not a reflex and is not shadowed.
 
+use std::cell::OnceCell;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
@@ -100,6 +101,7 @@ fn say(cx: &mut Cx<'_>) -> anyhow::Result<Option<String>> {
         Ok((folders, Vec::new()))
     })?;
     let hook = cx.hook();
+    let refused = Refused::new();
     let mut indexes = Vec::new();
     for folder in folders {
         let request = json!({
@@ -108,8 +110,8 @@ fn say(cx: &mut Cx<'_>) -> anyhow::Result<Option<String>> {
             "transcript": hook["transcript_path"],
         });
         let file = Path::new(&folder).join("MEMORY.md");
-        let text: Option<String> = cx.read("index", &request, |_| {
-            let text = index_of(Path::new(&folder), hook);
+        let text: Option<String> = cx.read("index", &request, |env| {
+            let text = index_of(Path::new(&folder), hook, &env.data, &refused);
             let sources = text
                 .iter()
                 .map(|_| format!("file:{}", file.display()))
@@ -120,7 +122,8 @@ fn say(cx: &mut Cx<'_>) -> anyhow::Result<Option<String>> {
     }
     // Read last, so nothing after it can fail the brief once it is marked as said.
     let notice: Option<String> = cx.read("notice", &Value::Null, |env| {
-        Ok((unsaid_notice(&mut opened, &env.data)?, Vec::new()))
+        let why = refused.get().copied().flatten();
+        Ok((unsaid_notice(&mut opened, &env.data, why)?, Vec::new()))
     })?;
     Ok(compose(notice, &due, &indexes))
 }
@@ -136,14 +139,20 @@ pub fn first_call(
 ) -> anyhow::Result<Option<String>> {
     let mut opened = Opened::No;
     let due = due_notes(&mut opened, data, vault, me, today)?;
+    let refused = Refused::new();
     let indexes: Vec<(String, String)> = indexes
         .iter()
         .filter_map(|folder| {
-            let text = index_of(folder, &Value::Null)?;
+            let text = index_of(folder, &Value::Null, data, &refused)?;
             Some((folder.join("MEMORY.md").display().to_string(), text))
         })
         .collect();
-    Ok(compose(unsaid_notice(&mut opened, data)?, &due, &indexes))
+    let why = refused.get().copied().flatten();
+    Ok(compose(
+        unsaid_notice(&mut opened, data, why)?,
+        &due,
+        &indexes,
+    ))
 }
 
 fn due_notes(
@@ -177,18 +186,23 @@ fn due_notes(
     Ok(Due { shown, all })
 }
 
-/// What brain has to tell a session that it has not told one, marked as told.
-fn unsaid_notice(opened: &mut Opened, data: &Path) -> anyhow::Result<Option<String>> {
-    let Some(index) = opened.get(data)? else {
-        return Ok(None);
-    };
-    let unsaid = index.notices(Door::Session)?;
-    for (kind, text) in &unsaid {
-        if let Err(e) = index.said(kind, Door::Session, text) {
-            eprintln!("{}", crate::out::terminal(&format!("brain: {e:#}")));
+/// What brain has to tell a session: why it is given no memory index, then what it has not told
+/// one, marked as told.
+fn unsaid_notice(
+    opened: &mut Opened,
+    data: &Path,
+    refused: Option<&str>,
+) -> anyhow::Result<Option<String>> {
+    let mut texts: Vec<String> = refused.map(String::from).into_iter().collect();
+    if let Some(index) = opened.get(data)? {
+        let unsaid = index.notices(Door::Session)?;
+        for (kind, text) in &unsaid {
+            if let Err(e) = index.said(kind, Door::Session, text) {
+                eprintln!("{}", crate::out::terminal(&format!("brain: {e:#}")));
+            }
         }
+        texts.extend(unsaid.into_iter().map(|(_, text)| text));
     }
-    let texts: Vec<String> = unsaid.into_iter().map(|(_, text)| text).collect();
     Ok((!texts.is_empty()).then(|| texts.join("\n\n")))
 }
 
@@ -200,12 +214,27 @@ fn compose(notice: Option<String>, due: &Due, indexes: &[(String, String)]) -> O
     Some(assemble(notice.as_deref(), due, indexes))
 }
 
+/// Why the record lets no memory index be read, asked of it once a brief, and only where there is
+/// an index to read.
+type Refused = OnceCell<Option<&'static str>>;
+
 /// The `MEMORY.md` of `folder`, unless Claude Code loads it itself for this session, or it cannot
 /// be read or a filter holds it from a model, each said on stderr. An index speaks of the memories
 /// beside it, in words brain cannot tell apart, so where a filter holds one of them, or may, none of
 /// it is given, and the brief says that alone.
-fn index_of(folder: &Path, hook: &Value) -> Option<String> {
+fn index_of(folder: &Path, hook: &Value, data: &Path, refused: &Refused) -> Option<String> {
     if loaded_already(folder, hook) {
+        return None;
+    }
+    let file = folder.join("MEMORY.md");
+    let absent = matches!(file.symlink_metadata(), Err(e)
+        if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory));
+    // The brief says why, in a line of its own, where there is an index to hold back.
+    if !absent
+        && refused
+            .get_or_init(|| brain_index::record_refusal(data))
+            .is_some()
+    {
         return None;
     }
     let skipped = |why: &str| {
@@ -215,7 +244,6 @@ fn index_of(folder: &Path, hook: &Value) -> Option<String> {
         );
         None
     };
-    let file = folder.join("MEMORY.md");
     if is_link(folder) || is_link(&file) {
         return skipped("a link, which brain does not follow");
     }
@@ -276,6 +304,7 @@ fn may_hold_one(folder: &Path) -> anyhow::Result<bool> {
                 Ok(meta) if meta.is_symlink() && !path.canonicalize()?.starts_with(&root) => {
                     return Ok(true);
                 }
+                Ok(meta) if meta.is_symlink() && path.is_dir() => continue,
                 Ok(_) => {}
                 // Gone since it was listed.
                 Err(e) if e.kind() == ErrorKind::NotFound => continue,

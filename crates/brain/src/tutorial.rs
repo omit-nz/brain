@@ -4,7 +4,7 @@
 
 use anyhow::{Context, ensure};
 use brain_index::{Index, Shown};
-use brain_note::{Entry, Place, Vault, holds_secret, is_withheld};
+use brain_note::{Entry, Place, Vault};
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::Lock;
 use jiff::civil::Date;
@@ -40,6 +40,13 @@ pub fn step(
     let reached = offer::reached(&dirs.data);
     let step = asked.unwrap_or_else(|| reached.map_or(1, |n| n.saturating_add(1).min(LAST)));
     ensure!((1..=LAST).contains(&step), "the steps are 1 to {LAST}");
+    // `still_reading` and `stands` read files straight off the disk.
+    if let Some(why) = brain_index::record_refusal(&dirs.data) {
+        return Ok(Said {
+            text: why.into(),
+            reached: None,
+        });
+    }
     let mut remember = (step < LAST).then_some(step);
     let text = match step {
         1 => {
@@ -121,10 +128,9 @@ fn still_reading(dirs: &Dirs, config: &Config, vault: &Vault) -> bool {
     // a model is never given a note a filter holds.
     notes.any(|rel| {
         !(brain_index::file_held(&vault.root.join(&rel))
-            || vault.layout.is_memory(&rel)
-                && vault
-                    .read(&rel)
-                    .is_ok_and(|raw| holds_secret(&raw) || is_withheld(&raw)))
+            || vault
+                .read(&rel)
+                .is_ok_and(|raw| vault.left_out(&rel, &raw).is_some()))
     })
 }
 

@@ -22,7 +22,7 @@ pub use disclosure::{
     Disclosure, Place, RULES, WITHHELD, disclosure, holds_secret, holds_secret_as_written,
     is_withheld,
 };
-pub use filter::{Audience, FILTERS, Filter, any_held_from, held_from, matching};
+pub use filter::{Audience, FILTERS, Filter, any_held_from, filter_named, held_from, matching};
 pub use frontmatter::{FmError, Frontmatter, Split, Value, text_of};
 pub use links::wikilinks;
 pub use no_ai::kept_from_ai;

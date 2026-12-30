@@ -15,16 +15,19 @@ use std::time::UNIX_EPOCH;
 use brain_note::mark::{self, Mark};
 use brain_note::sharing::Sharing;
 use brain_note::{
-    Audience, Disclosure, Entry, Layout, Note, Place, Skip, Vault, any_held_from, rel_key,
+    Audience, Disclosure, Entry, Layout, Note, Place, Skip, Vault, any_held_from, filter_named,
+    rel_key,
 };
 use brain_platform::fs::{DirId, FileId, dir_id, file_id};
 use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use rusqlite::{OptionalExtension, Transaction, params};
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+use crate::caller_view::{NOT_HELD, filtered};
 use crate::embed::{RECIPE, input};
 use crate::identity::{Held, Seen, Step, claim, hashed_path};
 use crate::vaults::Recognised;
@@ -86,6 +89,67 @@ impl Marked {
     }
 }
 
+/// The `meta` key of the names of notes that left search while their files could not be read: a
+/// JSON list of `Unread`.
+pub(crate) const UNREAD: &str = "unread";
+
+#[derive(Serialize, Deserialize)]
+struct Unread {
+    note: String,
+    path: String,
+    title: String,
+    corrects: bool,
+}
+
+/// Keeps the name of each row of `leaving`, before it goes, for as long as its file is there and
+/// cannot be read, so that a write by that name still meets it (`Index::all_going_by`). A row a
+/// filter is recorded to hold is passed over by every write, so its name is not kept.
+fn keep_unread<'a>(
+    tx: &Transaction<'_>,
+    vault: &Vault,
+    leaving: impl Iterator<Item = &'a Uuid>,
+) -> anyhow::Result<()> {
+    let was: Option<String> = tx
+        .query_row(
+            "SELECT value FROM main.meta WHERE key = ?1",
+            [UNREAD],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let mut names: Vec<Unread> = match &was {
+        Some(list) => serde_json::from_str(list)?,
+        None => Vec::new(),
+    };
+    let mut row = tx.prepare(&format!(
+        "SELECT path, title, corrects IS NOT NULL FROM main.notes
+         WHERE note = ?1 AND ({NOT_HELD})"
+    ))?;
+    for id in leaving {
+        let note = id.to_string();
+        let found = row.query_row([&note], |r| {
+            Ok(Unread {
+                note: note.clone(),
+                path: r.get(0)?,
+                title: r.get(1)?,
+                corrects: r.get(2)?,
+            })
+        });
+        names.extend(found.optional()?);
+    }
+    names.retain(|n| vault.unreadable(Path::new(&n.path)).is_some());
+    let now = serde_json::to_string(&names)?;
+    // Written only where it says something else, so a pass that changes nothing writes nothing.
+    if was.as_deref().unwrap_or("[]") == now {
+        return Ok(());
+    }
+    tx.execute(
+        "INSERT INTO main.meta(key, value) VALUES (?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        [UNREAD, &now],
+    )?;
+    Ok(())
+}
+
 /// A record of this vault's home source, as the store holds it.
 struct Record {
     id: Uuid,
@@ -102,15 +166,15 @@ struct Record {
     ids: Vec<Uuid>,
     /// The shared folder it was last shown shared under.
     shown: Option<String>,
-    /// Whether it holds what the filters matched in its bytes.
-    judged: bool,
+    /// The filters kept of its bytes, none where no pass has read them under any.
+    filters: Option<String>,
 }
 
 /// Every record of one source, in rowid order, which `claim` breaks ties by. `NOT INDEXED`: the
 /// path index would filter nothing here and sort every record through a temporary file.
 const RECORDS_SQL: &str = "SELECT id, path, path_hashed, file_hash, words_hash, volume, file_id,
          birth_ns, here, missed, size, mtime_ns, line_owner, line_confirmed, line_review,
-         line_status, shown_under, filters IS NOT NULL
+         line_status, shown_under, CAST(filters AS BLOB)
      FROM store.notes NOT INDEXED WHERE source = ?1 ORDER BY rowid";
 
 /// The records of one source owed a purge. `NOT INDEXED`, as `RECORDS_SQL`.
@@ -144,6 +208,20 @@ pub(crate) fn stat_of(m: &fs::Metadata) -> std::io::Result<(i64, i64)> {
 
 pub(crate) fn sha256(text: &str) -> [u8; 32] {
     Sha256::digest(text.as_bytes()).into()
+}
+
+/// The list a record and its row keep of a note read now, which matched `matched`: those, and
+/// every name of the list `had` that this brain does not know, so that it never unholds what a
+/// newer one held. A list that cannot be read stays as it is.
+fn kept_list(matched: &[&str], had: Option<&str>) -> String {
+    let had = had.unwrap_or("[]");
+    let Ok(names) = serde_json::from_str::<Vec<String>>(had) else {
+        return had.to_owned();
+    };
+    let unknown = (names.iter())
+        .map(String::as_str)
+        .filter(|name| filter_named(name).is_none());
+    serde_json::json!(matched.iter().copied().chain(unknown).collect::<Vec<_>>()).to_string()
 }
 
 /// What the note says it discloses: one a filter holds from a model is shared with no one, whatever
@@ -235,7 +313,7 @@ impl Index {
             .into_iter()
             .map(|(note, own)| (note, Disclosure::parse(&own)))
             .collect();
-        self.mend()?;
+        self.mend(vault)?;
         let records = self.records(source)?;
         let indexed: HashSet<(String, String)> = self.pairs("SELECT note, path FROM main.notes")?;
         let rules: Option<String> = self
@@ -310,7 +388,7 @@ impl Index {
             // W4.
             if let Some(i) = at
                 && rules_current
-                && records[i].judged
+                && records[i].filters.is_some()
                 && records[i].size == size
                 && records[i].mtime_ns == mtime_ns
                 && indexed.contains(&(records[i].id.to_string(), key.clone()))
@@ -335,29 +413,22 @@ impl Index {
                     }
                     out.skipped.push((key, why));
                 }
-                // W3. Working memory is where brain's copies of an assistant's memory land; one
-                // holding a secret is never searched, and the words confirmed in it go.
-                Ok(raw)
-                    if vault.layout.is_memory(&rel)
-                        && (brain_note::holds_secret(&raw) || brain_note::is_withheld(&raw)) =>
-                {
-                    if let Some(i) = at {
-                        untouched.insert(i);
-                        unsearched.push(records[i].id);
-                        unworded.push(records[i].id);
-                    }
-                    out.skipped.push((key, Skip::Credential));
-                }
-                // A room copy is its original's words again, in another room.
-                Ok(raw) if brain_note::is_room_copy(&rel, &raw) => {
-                    if let Some(i) = at {
-                        untouched.insert(i);
-                        unsearched.push(records[i].id);
-                    }
-                    out.skipped.push((key, Skip::RoomCopy));
-                }
-                // W5.
                 Ok(raw) => {
+                    // W3. Working memory is where brain's copies of an assistant's memory land;
+                    // one holding a secret is never searched, and the words confirmed in it go.
+                    // A room copy is its original's words again, in another room.
+                    if let Some(why) = vault.left_out(&rel, &raw) {
+                        if let Some(i) = at {
+                            untouched.insert(i);
+                            unsearched.push(records[i].id);
+                            if why == Skip::Credential {
+                                unworded.push(records[i].id);
+                            }
+                        }
+                        out.skipped.push((key, why));
+                        continue;
+                    }
+                    // W5.
                     let note = Note::parse(&rel, &raw, place);
                     seen.push(Seen {
                         path: key,
@@ -428,9 +499,10 @@ impl Index {
             .filter(|&i| !claimed.contains(&records[i].id) && records[i].here)
             .collect();
         let tx = self.conn.transaction()?;
-        // What the filters matched was read from bytes this pass did not take, so it says nothing
-        // of the file that is there now, at the record's path or, renamed, at another. The record
-        // and the row that stays in search both lose it; the next read writes them again.
+        // What the filters matched was read from bytes this pass did not take, so a verdict that
+        // does not hold the note says nothing of the file that is there now, at the record's path
+        // or, renamed, at another. The record and the row that stays in search both lose it; the
+        // next read writes them again. One that holds the note stays until a read says otherwise.
         let unread: HashSet<FileId> = (out.skipped.iter())
             .filter_map(|(path, _)| file_id(&vault.root.join(path)).ok().flatten())
             .collect();
@@ -440,7 +512,7 @@ impl Index {
             .collect();
         for id in &unjudged {
             tx.execute(
-                "UPDATE store.notes SET filters = NULL WHERE id = ?1 AND filters IS NOT NULL",
+                "UPDATE store.notes SET filters = NULL WHERE id = ?1 AND NOT filtered(filters)",
                 [id],
             )?;
         }
@@ -504,6 +576,11 @@ impl Index {
             let r = &records[record_of[&c.id]];
             let path = &seen[c.seen].path;
             let own = match &found[c.seen] {
+                Found::Read { note, .. }
+                    if filtered(Some(&kept_list(&note.filters, r.filters.as_deref()))) =>
+                {
+                    Disclosure::Private
+                }
                 Found::Read { note, .. } => own_disclosure(note),
                 Found::Unread => indexed_before
                     .get(&c.id.to_string())
@@ -537,6 +614,12 @@ impl Index {
         abort_at("store-committed");
 
         let tx = self.conn.transaction()?;
+        let leaving = missed.iter().map(|&i| &records[i].id).chain(&unsearched);
+        // Read and then written: the index's write is had first, so another writer is waited for.
+        // Not `brain.db`'s too, so `BEGIN IMMEDIATE` is not used.
+        tx.execute("UPDATE main.meta SET value = value WHERE 0", [])?;
+        keep_unread(&tx, vault, leaving)?;
+        brain_platform::fs::wait_at_gate("BRAIN_TEST_UNREAD_READ_GATE");
         // A moved note's row goes too: what it discloses was read at its old path, and the batches
         // write it again.
         let moved = moves.iter().map(|&(r, _)| &records[r].id);
@@ -551,7 +634,7 @@ impl Index {
         // The row loses the verdict after its record has: a pass cut between the two is mended.
         for id in &unjudged {
             tx.execute(
-                "UPDATE main.notes SET filters = NULL WHERE note = ?1 AND filters IS NOT NULL",
+                "UPDATE main.notes SET filters = NULL WHERE note = ?1 AND NOT filtered(filters)",
                 [id],
             )?;
         }
@@ -622,7 +705,8 @@ impl Index {
                                 out.count_place(&seen[c.seen].path);
                             }
                         }
-                        update(&tx, &records[r], note, file, today, &at)?;
+                        let list = kept_list(&note.filters, records[r].filters.as_deref());
+                        update(&tx, &records[r], note, &list, file, today, &at)?;
                     }
                 }
             }
@@ -639,7 +723,9 @@ impl Index {
                     continue;
                 };
                 let row = (c.id, *place, *size, *mtime_ns);
-                index_row(&tx, row, &seen[c.seen].path, note, model.as_deref())?;
+                let had = (record_of.get(&c.id)).and_then(|&r| records[r].filters.as_deref());
+                let list = kept_list(&note.filters, had);
+                index_row(&tx, row, &seen[c.seen].path, note, &list, model.as_deref())?;
                 written += 1;
                 if abort_after == Some(written) {
                     std::process::abort();
@@ -661,8 +747,9 @@ impl Index {
                 params![path, why.describe()],
             )?;
         }
-        // Every row was read under these rules, or lost above what it was read to match, and its
-        // record is read again until it can be: one file that cannot be read holds back no other.
+        // Every row was read under these rules, lost above what it was read to match, or holds its
+        // note; a record with no verdict is read again until it can be: one file that cannot be
+        // read holds back no other.
         tx.execute(
             "INSERT INTO main.meta(key, value) VALUES ('rules', ?1)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -783,6 +870,7 @@ impl Index {
         let tx = self.conn.transaction()?;
         tx.execute("DELETE FROM main.notes", [])?;
         tx.execute("DELETE FROM main.skipped", [])?;
+        tx.execute("DELETE FROM main.meta WHERE key = ?1", [UNREAD])?;
         tx.execute(
             "INSERT INTO main.meta(key, value) VALUES ('vault', ?1)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -796,14 +884,26 @@ impl Index {
     /// missed, or one at another path, with another size or time, or with another verdict of the
     /// filters. A pass cut after the store's commit leaves such rows, and this is where they mend.
     /// A record with no verdict takes its row's first, so that row stays for the person where its
-    /// note still cannot be read.
-    fn mend(&mut self) -> anyhow::Result<()> {
-        self.conn.execute(
+    /// note still cannot be read. The name of a missed record's row is kept before it goes.
+    fn mend(&mut self, vault: &Vault) -> anyhow::Result<()> {
+        let tx = self.conn.transaction()?;
+        tx.execute(
             "UPDATE main.notes SET filters = NULL WHERE filters IS NOT NULL AND EXISTS (
                  SELECT 1 FROM store.notes s WHERE s.id = main.notes.note AND s.filters IS NULL)",
             [],
         )?;
-        self.conn.execute(
+        let missed = tx
+            .prepare(
+                "SELECT n.note FROM main.notes n JOIN store.notes s ON s.id = n.note
+                 WHERE s.missed != 0",
+            )?
+            .query_map([], |r| crate::record_id(r, 0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        // Only a pass cut short leaves such a row; the end of this pass looks at the names anyway.
+        if !missed.is_empty() {
+            keep_unread(&tx, vault, missed.iter())?;
+        }
+        tx.execute(
             "DELETE FROM main.notes WHERE NOT EXISTS (
                  SELECT 1 FROM store.notes s
                  WHERE s.id = main.notes.note AND s.here = 1 AND s.missed = 0
@@ -811,6 +911,7 @@ impl Index {
                    AND s.mtime_ns = main.notes.mtime_ns AND s.filters IS main.notes.filters)",
             [],
         )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -846,7 +947,8 @@ impl Index {
                     lines: [r.get(12)?, r.get(13)?, r.get(14)?, r.get(15)?],
                     ids: Vec::new(),
                     shown: r.get(16)?,
-                    judged: r.get(17)?,
+                    filters: (r.get::<_, Option<Vec<u8>>>(17)?)
+                        .map(|list| String::from_utf8_lossy(&list).into_owned()),
                 },
             ))
         })?;
@@ -1028,6 +1130,7 @@ fn update(
     tx: &Transaction<'_>,
     rec: &Record,
     n: &Note,
+    filters: &str,
     (size, mtime_ns, file): (i64, i64, Option<FileId>),
     today: Date,
     at: &str,
@@ -1051,7 +1154,7 @@ fn update(
             &words[..],
             said,
             said_from,
-            serde_json::json!(n.filters).to_string(),
+            filters,
             id
         ],
     )?;
@@ -1172,6 +1275,7 @@ fn index_row(
     (note, place, size, mtime_ns): (Uuid, Place, i64, i64),
     path: &str,
     n: &Note,
+    filters: &str,
     model: Option<&str>,
 ) -> anyhow::Result<()> {
     let text = text_hash(n);
@@ -1213,7 +1317,7 @@ fn index_row(
             model,
             RECIPE,
             crate::recent::stem(path),
-            serde_json::json!(n.filters).to_string(),
+            filters,
         ],
         |r| r.get(0),
     )?;
