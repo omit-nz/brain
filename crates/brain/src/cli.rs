@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
@@ -9,7 +9,7 @@ use brain_index::rerank::{self, Reranker};
 use brain_index::store::{self, Updating};
 use brain_index::{Index, NOTHING_SHARED, Query, Scope, Scores, Unresolved, embed, is_gap};
 use brain_note::floor::floors_enabled;
-use brain_note::{Kind, Vault};
+use brain_note::{Audience, Kind, Split, Vault, held_from};
 use brain_platform::clock::{Clock, FixedClock, SystemClock};
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::Lock;
@@ -29,6 +29,7 @@ use crate::clients_cmd;
 use crate::config::Config;
 use crate::connect;
 use crate::daemon::{self, writer_lock};
+use crate::filters_cmd;
 use crate::floor_cmd;
 use crate::gaps;
 use crate::hours_bridge;
@@ -39,6 +40,8 @@ use crate::mcp;
 use crate::meetings;
 use crate::memory_trim;
 use crate::misses;
+use crate::money_cmd;
+use crate::names_seen;
 use crate::offer;
 use crate::open;
 use crate::out::terminal;
@@ -50,6 +53,8 @@ use crate::setup::{self, SetupArgs};
 use crate::share;
 use crate::slips;
 use crate::usage;
+use crate::work_cmd;
+use crate::zernio;
 
 #[derive(Parser)]
 #[command(
@@ -160,10 +165,21 @@ enum Command {
         #[command(subcommand)]
         action: RoomAction,
     },
+    /// The work graph: what is owed, who owns it and what it waits on.
+    Work {
+        #[command(subcommand)]
+        action: work_cmd::Action,
+    },
     /// The clients your hours are placed on: who they are, and how their work is told apart.
     Clients {
         #[command(subcommand)]
         action: Option<ClientsAction>,
+    },
+    /// For a web chat app such as claude.ai, through a tunnel you own: on, off, or whether it is
+    /// on. Not usable yet: no app can sign in or search.
+    Remote {
+        #[command(subcommand)]
+        action: Option<RemoteAction>,
     },
     /// Hours per client, kept from what is in front of you: a week's, or turn them on or off.
     Hours {
@@ -175,6 +191,12 @@ enum Command {
         /// For another program: minutes per client per day, by source, and the accuracy counts.
         #[arg(long)]
         json: bool,
+    },
+    /// Money from your bank's CSV exports, kept on this computer: turn it on, import, remove.
+    #[command(hide = true)]
+    Money {
+        #[command(subcommand)]
+        action: MoneyAction,
     },
     /// What brain counts about its own use, and whether the day's counts go to omit.
     Usage {
@@ -188,6 +210,14 @@ enum Command {
         args: SetupArgs,
         #[command(subcommand)]
         action: Option<SetupAction>,
+    },
+    /// The setup window of Claude Desktop's extension, in a process of its own, which chooses
+    /// the name and folder it shows: the setup tool starts it, the extension's copy with
+    /// `--installer`.
+    #[command(hide = true)]
+    SetupWindow {
+        #[arg(long)]
+        installer: bool,
     },
     /// Serve brain to an AI tool over MCP on stdin and stdout.
     Mcp {
@@ -205,6 +235,10 @@ enum Command {
         /// The session has had its brief from the server this one takes over from.
         #[arg(long, hide = true)]
         no_brief: bool,
+        /// The folder of the brain to serve, as `BRAIN_HOME` names it. `main` has applied it
+        /// before this is parsed.
+        #[arg(long, hide = true)]
+        home: Option<PathBuf>,
     },
     /// Connect an AI tool to the installed brain.
     Connect {
@@ -256,6 +290,11 @@ enum Command {
     },
     /// Print a note, by its id, its path in the vault, or its title.
     Show { target: String },
+    /// Read a service you use on your own account, such as Zernio for your social posts.
+    Feed {
+        #[command(subcommand)]
+        from: FeedFrom,
+    },
     /// Copy another brain's notes into this vault.
     Import {
         #[command(subcommand)]
@@ -276,6 +315,18 @@ enum Command {
     Share {
         /// A folder in your notes (`.` for all of them), or `off`.
         folder: String,
+    },
+    /// What each filter keeps back from AI models, and what brain could not judge. Told only to
+    /// you at a terminal.
+    Filters {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Open brain's page in your browser, or the page named. It shows brain's status once that view
+    /// is built.
+    Open {
+        /// The page to open; `status` when none is named.
+        page: Option<String>,
     },
     /// What the index holds.
     Status {
@@ -308,6 +359,9 @@ enum Command {
     /// Bring the Claude Code plugin up to this release; `update` runs the new brain with it.
     #[command(hide = true)]
     PluginRefresh,
+    /// Leave one daemon, running this install; the installer and `update` run it (macOS).
+    #[command(hide = true)]
+    TakeOver,
     /// What brain's Claude Code plugin starts in each session: one line a post in each room the
     /// session joined, which wakes it.
     #[command(hide = true)]
@@ -326,6 +380,28 @@ struct SearchArgs {
     /// Include room posts in search results.
     #[arg(long)]
     rooms: bool,
+}
+
+#[derive(Subcommand)]
+enum FeedFrom {
+    /// Your Zernio account: which posts went out and how they did. Read only.
+    Zernio {
+        #[command(subcommand)]
+        action: ZernioAction,
+    },
+}
+
+#[derive(Subcommand)]
+enum ZernioAction {
+    /// Paste your Zernio key (read from standard input, never an argument), check it, and tick
+    /// which accounts brain reads. Again, it replaces the key and the choice.
+    Connect,
+    /// Write a week's posts and their numbers into a note under feeds/zernio/.
+    Pull {
+        /// A day in the week to read, as 2026-12-14: the last whole week unless given.
+        #[arg(long)]
+        week: Option<jiff::civil::Date>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -427,6 +503,10 @@ enum RoomAction {
         /// kind counts as an ask.
         #[arg(long, value_enum)]
         kind: Option<room::Kind>,
+        /// The id of an earlier post in the room, by the same author, that this one replaces, as
+        /// `room post` printed it: `room read` and `room new` then mark that post overtaken.
+        #[arg(long, value_name = "ID")]
+        replaces: Option<String>,
         /// Hold it and post it at this time instead: "YYYY-MM-DD HH:MM" in this computer's time
         /// zone, or RFC 3339 with an offset. brain's daemon posts it then. To remind yourself,
         /// open the text with "For <your name>": a `--named` watch hears only posts that name
@@ -491,7 +571,23 @@ enum RoomAction {
         /// with a missing or unknown kind is an ask. With none given, every post is heard.
         #[arg(long, value_enum)]
         kind: Vec<room::Kind>,
+        /// Wake only for a post that needs the reader: hold posts until one for it has waited this
+        /// long, so those that arrive together come as one wake.
+        #[arg(long, value_name = "SECONDS", value_parser = clap::value_parser!(u32).range(1..=3600))]
+        batch: Option<u32>,
+        /// With `--batch`, whose `red` posts go through at once; give it again for more. With none
+        /// given, anyone's do.
+        #[arg(long = "red-from", value_name = "NAME", requires = "batch", value_parser = sender)]
+        red_from: Vec<String>,
     },
+}
+
+/// A sender's name, refused when nothing of it is left once read as names are compared.
+fn sender(raw: &str) -> Result<String, String> {
+    match crate::asks::name(raw).as_str() {
+        "" | "the" => Err("it names nobody".to_string()),
+        _ => Ok(raw.to_string()),
+    }
 }
 
 #[derive(Subcommand)]
@@ -530,6 +626,83 @@ enum HoursAction {
     Off,
     /// Count hours now from the capture's file the config names; the daemon does this hourly.
     Bridge,
+}
+
+#[derive(Subcommand)]
+enum RemoteAction {
+    /// Listen for your tunnel for as long as this runs.
+    On {
+        /// The public https address your own tunnel serves (host name only, port 443).
+        #[arg(long)]
+        url: String,
+        /// The port on 127.0.0.1 the tunnel forwards to.
+        #[arg(long, default_value_t = crate::remote::PORT)]
+        port: u16,
+    },
+    /// Stop serving.
+    Off,
+    /// Whether brain remote is running now.
+    Status,
+}
+
+#[derive(Subcommand)]
+enum MoneyAction {
+    /// Ask, in a window, whether to keep money records.
+    On,
+    /// Stop importing; your assistant reads no totals; what was imported stays until removed.
+    Off,
+    /// Read one bank CSV export; name its columns the first time brain meets its layout.
+    Import(Box<MoneyImport>),
+    /// Whether your AI assistant may read money's totals, asked in a window of its own.
+    Assistant {
+        #[arg(value_enum)]
+        state: Switch,
+    },
+    /// Remove records, here and from brain's daily copies.
+    Remove {
+        #[arg(long)]
+        account: Option<String>,
+        #[arg(long)]
+        all: bool,
+    },
+}
+
+#[derive(clap::Args)]
+struct MoneyImport {
+    file: PathBuf,
+    /// The label these records go under, as everyday: never the account number. Every import
+    /// names it, and a layout is mapped once for each account.
+    #[arg(long)]
+    account: String,
+    /// The date's column, by its header.
+    #[arg(long)]
+    date: Option<String>,
+    /// d/m/y, d/m/yy, d-m-y, y-m-d or y/m/d.
+    #[arg(long)]
+    date_format: Option<String>,
+    /// The signed amount's column, money in positive.
+    #[arg(long)]
+    amount: Option<String>,
+    /// The amount's column prints spending positive, as a card export does.
+    #[arg(long)]
+    spend_positive: bool,
+    /// The debit's column, in place of --amount, with --credit.
+    #[arg(long)]
+    debit: Option<String>,
+    #[arg(long)]
+    credit: Option<String>,
+    /// The description's column, by its header: given again for each further one.
+    #[arg(long)]
+    description: Vec<String>,
+    /// The column of the bank's own transaction id, where the export has one.
+    #[arg(long)]
+    id: Option<String>,
+    /// The ISO 4217 code of the file's amounts, as NZD.
+    #[arg(long)]
+    currency: Option<String>,
+    /// The column and the word by which the bank marks a row pending, as Status=Pending.
+    #[arg(long)]
+    pending: Option<String>,
 }
 
 #[derive(Subcommand)]
@@ -831,6 +1004,13 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
     let asking = asking.as_deref();
     match cli.command {
         Command::Init { me, vault } => init(dirs, me, vault),
+        Command::SetupWindow { installer } => {
+            if installer {
+                crate::setup_window::run_installer(dirs)
+            } else {
+                crate::setup_window::run(dirs)
+            }
+        }
         Command::Index => reindex(dirs, &*clock),
         Command::Hook { .. } => anyhow::bail!("`brain hook` takes no option before it"),
         Command::Daemon { from_dir } => daemon::run(dirs, clock.into(), from_dir.as_deref()),
@@ -890,6 +1070,7 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             Ok(())
         }
         Command::Room { action } => room_cmd(dirs, &*clock, action),
+        Command::Work { action } => work_cmd::run(dirs, clock.now(), action),
         Command::Listen => crate::push::listen(
             dirs,
             &*clock,
@@ -904,6 +1085,19 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             println!("{}", terminal(&said));
             Ok(())
         }
+        Command::Remote { action } => match action.unwrap_or(RemoteAction::Status) {
+            RemoteAction::On { url, port } => {
+                crate::remote::on(dirs, crate::remote::On { url, port })
+            }
+            RemoteAction::Off => {
+                println!("{}", terminal(&crate::remote::off(dirs)?));
+                Ok(())
+            }
+            RemoteAction::Status => {
+                println!("{}", terminal(&crate::remote::status(dirs)));
+                Ok(())
+            }
+        },
         Command::Hours { action, week, json } => {
             let said = match action {
                 None => hours_cmd::show(dirs, clock.now(), week.flatten().as_deref(), json)?,
@@ -914,6 +1108,11 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
                     hours_bridge::pass(dirs, &vault, clock.now())?.said()
                 }
             };
+            println!("{}", terminal(&said));
+            Ok(())
+        }
+        Command::Money { action } => {
+            let said = money(dirs, &*clock, action)?;
             println!("{}", terminal(&said));
             Ok(())
         }
@@ -944,7 +1143,15 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             hand_over,
             name,
             no_brief,
+            home,
         } => {
+            // `main` reads it only where `mcp` comes first; anywhere else it would be dropped and
+            // another brain served.
+            anyhow::ensure!(
+                home.is_none_or(|home| std::env::var_os("BRAIN_HOME")
+                    .is_some_and(|set| set == home.as_os_str())),
+                "--home goes after `mcp`, with `mcp` as the first word"
+            );
             let door_name = door
                 .to_possible_value()
                 .expect("every door has a name")
@@ -1003,13 +1210,18 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
         }
         Command::Show { target } => show(dirs, &*clock, &target, asking),
         Command::Share { folder } => share_folder(dirs, &folder, clock.now()),
+        Command::Open { page } => crate::launch::run(dirs, page.as_deref()),
         Command::Status { json } => status(dirs, clock.now(), json, asking),
+        Command::Filters { json } => filters_cmd::run(dirs, json, asking),
         Command::Update { check, from_dir } => match from_dir {
             Some(dir) => update(dirs, check, update::LocalDir(dir)),
             None => update(dirs, check, update::GitHub),
         },
         Command::Start => {
             println!("{}", terminal(&started(&start(dirs)?)));
+            if matches!(Config::find(dirs), Ok(None)) {
+                println!("It waits for `brain setup` to choose your notes folder.");
+            }
             Ok(())
         }
         Command::Stop => {
@@ -1030,6 +1242,13 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             Ok(())
         }
         Command::PluginRefresh => plugin::refresh(dirs),
+        Command::TakeOver => crate::take_over::run(dirs),
+        Command::Feed {
+            from: FeedFrom::Zernio { action },
+        } => match action {
+            ZernioAction::Connect => zernio::run_connect(dirs),
+            ZernioAction::Pull { week } => zernio::run_pull(dirs, clock.as_ref(), week),
+        },
         Command::Import {
             from: ImportFrom::LearningLoop(args),
         } => import_learning_loop(dirs, clock.today(), args),
@@ -1120,41 +1339,60 @@ fn memory_cmd(dirs: &Dirs, clock: &dyn Clock, action: MemoryAction) -> anyhow::R
     Ok(())
 }
 
-/// The installed brain starts its own daemon; a build run from anywhere else leaves it to the
-/// person, so a dev build never registers a launch agent.
-pub(crate) fn start_daemon(dirs: &Dirs) {
-    if service::SUPPORTED && update::runs_from(&update::install_dir(&dirs.bin)) {
+/// What setup and init do about the daemon once the config is written, and what they say of it: one
+/// line, or two where a refusal is said beside a daemon that runs (`say_left`). The installed brain
+/// starts its agent on a first setup and restarts it on a later one if it is loaded, so one the
+/// person stopped stays stopped. A build run from anywhere else never registers a launch agent. A
+/// daemon nothing here started or restarted, run by hand and waiting for a config or not, is said to
+/// be running, once; with none, how to run one is said instead. So too in a home whose login item is
+/// not this brain's to change, after the reason.
+pub(crate) fn after_setup(dirs: &Dirs, first: bool) {
+    let installed = service::SUPPORTED && update::runs_from(&update::install_dir(&dirs.bin));
+    if installed && first {
         match start(dirs) {
             Ok(log) => println!("{}", terminal(&started(&log))),
-            Err(e) => eprintln!(
-                "{}",
-                terminal(&format!("brain's daemon did not start: {e:#}"))
-            ),
+            Err(e) => say_left(dirs, "start", &e),
         }
+        return;
+    }
+    let restarted = if installed {
+        launchctl().and_then(|agent| {
+            // Asked even with no login item here, or the reply would offer a `brain start` that refuses.
+            agent.check_owner()?;
+            Ok(agent.restart_if_loaded()?)
+        })
     } else {
-        println!("To keep the index up to date as notes change, run `brain daemon` in a terminal.");
+        Ok(false)
+    };
+    match restarted {
+        Ok(true) => println!("brain's daemon restarted."),
+        Ok(false) if daemon::running(dirs) => println!("{ALREADY_RUNNING}"),
+        Ok(false) if installed => println!(
+            "brain's daemon is not running; `brain start` starts it, now and at every login."
+        ),
+        Ok(false) => say_run_daemon(),
+        Err(e) => say_left(dirs, "restart", &e),
     }
 }
 
-/// After a change to a brain that already had a config: restarts a daemon that is loaded and
-/// starts none, so one the person stopped stays stopped. Says whether it restarted one.
-pub(crate) fn restart_daemon(dirs: &Dirs) -> bool {
-    if !(service::SUPPORTED && update::runs_from(&update::install_dir(&dirs.bin))) {
-        start_daemon(dirs);
-        return false;
+/// Says why the daemon did not `start` or `restart`. Where the reason ends with the advice to run
+/// one by hand and one runs already, that is said in its place.
+fn say_left(dirs: &Dirs, what: &str, e: &anyhow::Error) {
+    let why = format!("brain's daemon did not {what}: {e:#}");
+    match why.rsplit_once(service::RUN_BY_HAND) {
+        Some((why, _)) if daemon::running(dirs) => {
+            eprintln!("{}", terminal(&format!("{why}.")));
+            println!("{ALREADY_RUNNING} Do not run another.");
+        }
+        _ => eprintln!("{}", terminal(&why)),
     }
-    let restarted = launchctl().and_then(|agent| Ok(agent.restart_if_loaded()?));
-    match &restarted {
-        Ok(true) => println!("brain's daemon restarted."),
-        Ok(false) => println!(
-            "brain's daemon is not running; `brain start` starts it, now and at every login."
-        ),
-        Err(e) => eprintln!(
-            "{}",
-            terminal(&format!("brain's daemon did not restart: {e:#}"))
-        ),
-    }
-    restarted.unwrap_or(false)
+}
+
+/// Said where setup cannot start or restart the daemon and one is running.
+const ALREADY_RUNNING: &str = "A brain is already running; it goes on as the release it started as until it is stopped and started again.";
+
+fn say_run_daemon() {
+    println!("To keep the index up to date as notes change, run `brain daemon` in a terminal.");
 }
 
 fn init(dirs: &Dirs, me: String, vault: Option<PathBuf>) -> anyhow::Result<()> {
@@ -1191,12 +1429,7 @@ fn init(dirs: &Dirs, me: String, vault: Option<PathBuf>) -> anyhow::Result<()> {
             vault.root.display()
         ))
     );
-    // A brain that already had a config may have a daemon the person stopped.
-    if first {
-        start_daemon(dirs);
-    } else {
-        restart_daemon(dirs);
-    }
+    after_setup(dirs, first);
     Ok(())
 }
 
@@ -1239,7 +1472,7 @@ fn reindex(dirs: &Dirs, clock: &dyn Clock) -> anyhow::Result<()> {
     if r.added + r.changed + r.removed > 0 {
         // This process ends here, so it has no earlier scores to start from.
         let scores = &mut Scores::default();
-        // No daemon runs, which is why this holds the writer lock: the models load here.
+        // This holds the writer lock, so no daemon has the models loaded: they load here.
         let reranker = rerank::local().ok().map(|r| r as &dyn Reranker);
         let filled = gaps::recheck(
             &idx,
@@ -1377,8 +1610,12 @@ fn slips_cmd(
                         k => k.to_string(),
                     };
                     let mut line = format!(
-                        "{day}  {kind}  {} asked {} in {}: {}",
-                        s.asker, s.owes, s.room, s.title
+                        "{day}  {}  {kind}  {} asked {} in {}: {}",
+                        s.state.as_str(),
+                        s.asker,
+                        s.owes,
+                        s.room,
+                        s.title
                     );
                     if let Some(what) = &s.what {
                         line.push_str(&format!("  ({what})"));
@@ -1514,7 +1751,7 @@ fn search(
     };
     let started = std::time::Instant::now();
     let reranker = rerank.then_some(&infer as &dyn Reranker);
-    let found = match idx.search(&q, Some(&infer), reranker) {
+    let mut found = match idx.search(&q, Some(&infer), reranker) {
         Err(e) if e.downcast_ref::<InferBusy>().is_some() => {
             anyhow::bail!(
                 "brain search is busy with other requests right now; try again in a moment."
@@ -1532,13 +1769,16 @@ fn search(
         }
         found => found?,
     };
+    let vault = Vault::open(&config.vault).ok();
+    if let Some(vault) = &vault {
+        room::unmark_other_authors(vault, &mut found);
+    }
     let ms = started.elapsed().as_millis();
     usage::searched(&dirs.data, clock, Door::Cli, text, &found, ms);
     let gap = is_gap(&found);
     let answers = found.hits.len();
     let hits: Vec<_> = found.hits.into_iter().chain(found.near).collect();
     // An unreadable ledger flags nothing: the notes are still worth showing.
-    let vault = Vault::open(&config.vault).ok();
     let ledger = Ledger::load(dirs).ok();
     let of = vault.as_ref().and_then(|v| VaultId::of(dirs, v).ok());
     let newer: Vec<_> = hits
@@ -1626,8 +1866,11 @@ fn search(
     Ok(())
 }
 
-/// A page's posts as lines: time, author and title, then the body indented.
+/// A page's posts as lines: time, author, id and title, what overtook it, then the body indented.
+/// A post with no id that overtook another on the page shows its path instead.
 fn post_lines(page: &room::Page) -> Vec<String> {
+    let marks = room::overtaken(&page.posts.iter().collect::<Vec<_>>());
+    let named: HashSet<&str> = marks.values().map(String::as_str).collect();
     let mut lines = Vec::new();
     for p in &page.posts {
         match &p.read {
@@ -1635,13 +1878,24 @@ fn post_lines(page: &room::Page) -> Vec<String> {
                 let kind = m
                     .kind
                     .map_or(String::new(), |k| format!("[{}]  ", k.name()));
+                let id = if !m.id.is_empty() {
+                    format!("[id {}]  ", m.id)
+                } else if named.contains(p.rel.as_str()) {
+                    format!("[path {}]  ", p.rel)
+                } else {
+                    String::new()
+                };
                 lines.push(format!(
-                    "{}  {} [{}]  {kind}{}",
+                    "{}  {} [{}]  {id}{kind}{}",
                     m.posted,
                     m.author,
                     m.session_mark(),
                     m.title
                 ));
+                // Indented less than a body, which so cannot pass for it.
+                if let Some(by) = marks.get(p.rel.as_str()) {
+                    lines.push(format!("  overtaken by {by}"));
+                }
                 lines.extend(m.body.trim_end().lines().map(|l| format!("    {l}")));
             }
             Err(why) => lines.push(format!("{}  (cannot be read: {why})", p.file)),
@@ -1650,6 +1904,47 @@ fn post_lines(page: &room::Page) -> Vec<String> {
     // Each line alone: an escape string one post leaves open must not eat the ones after it,
     // which count as shown.
     lines.iter().map(|l| terminal(l)).collect()
+}
+
+/// `brain money` and its actions.
+fn money(dirs: &Dirs, clock: &dyn Clock, action: MoneyAction) -> anyhow::Result<String> {
+    match action {
+        MoneyAction::On => money_cmd::on(dirs),
+        MoneyAction::Off => money_cmd::off(dirs),
+        MoneyAction::Import(import) => {
+            let MoneyImport {
+                file,
+                account,
+                date,
+                date_format,
+                amount,
+                spend_positive,
+                debit,
+                credit,
+                description,
+                id,
+                currency,
+                pending,
+            } = *import;
+            let columns = money_cmd::Columns {
+                date,
+                date_format,
+                amount,
+                spend_positive,
+                debit,
+                credit,
+                description,
+                id,
+                currency,
+                pending,
+            };
+            let now = clock.now().as_millisecond();
+            money_cmd::import(dirs, now, &file, &account, columns)
+        }
+        MoneyAction::Assistant { state: Switch::On } => money_cmd::assistant_on(dirs),
+        MoneyAction::Assistant { state: Switch::Off } => money_cmd::assistant_off(dirs),
+        MoneyAction::Remove { account, all } => money_cmd::remove(dirs, account.as_deref(), all),
+    }
 }
 
 fn clients_action(action: ClientsAction) -> clients_cmd::Action {
@@ -1718,6 +2013,7 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
             title,
             author,
             kind,
+            replaces,
             at: Some(at),
         } => {
             let author = author.unwrap_or_else(|| config.me.clone());
@@ -1736,6 +2032,7 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
                     text: &text,
                     title: title.as_deref(),
                     kind,
+                    replaces: replaces.as_deref(),
                     at: &at,
                 },
             )?;
@@ -1751,6 +2048,7 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
             title,
             author,
             kind,
+            replaces,
             at: None,
         } => {
             let author = author.unwrap_or_else(|| config.me.clone());
@@ -1766,8 +2064,9 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
                 &text,
                 title.as_deref(),
                 kind,
+                replaces.as_deref(),
             )?;
-            println!("{}", terminal(&p.rel));
+            println!("{}", p.id);
             for to in &p.copies {
                 println!("{}", terminal(&format!("copied to {to}")));
             }
@@ -1858,6 +2157,8 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
             peek,
             ignore,
             kind,
+            batch,
+            red_from,
         } => {
             let watching = crate::room_watch::Watching {
                 rooms: &rooms,
@@ -1867,6 +2168,10 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
                 peek,
                 ignore: &ignore,
                 kinds: &kind,
+                batch: batch.map(|seconds| crate::wake::Batch {
+                    window: jiff::SignedDuration::from_secs(seconds.into()),
+                    red_from,
+                }),
             };
             crate::room_watch::watch(
                 &vault,
@@ -2066,11 +2371,34 @@ fn due(
 fn show(dirs: &Dirs, clock: &dyn Clock, target: &str, asking: Option<&str>) -> anyhow::Result<()> {
     let config = Config::load(dirs)?;
     let vault = Vault::open(&config.vault)?;
-    let resolved = reader(dirs, &config, asking).and_then(|idx| idx.resolve(target, clock.today()));
-    let path = match resolved {
-        Ok(noted) => noted.path,
-        // The person is also shown a file they name that the index does not hold, or cannot yet.
-        // Anyone else reads only what the index shows them.
+    let asker = callers::resolve(&dirs.data, asking, callers::at_terminal());
+    let person = matches!(asker, callers::Asker::Person);
+    // The words of the file at `path`, or none where the asker may not have them: for anyone but
+    // the person that is also a file brain cannot read out, since saying why names it. The bytes
+    // read out are what is judged, so what the index has not seen is met here.
+    let read_out = |path: &str| -> anyhow::Result<Option<String>> {
+        let rel = Path::new(path);
+        match vault.read(rel) {
+            Ok(text) => {
+                let may = person
+                    || !held_from(&Split::parse(&text), Audience::Model)
+                        && vault.left_out(rel, &text).is_none();
+                Ok(may.then_some(text))
+            }
+            Err(why) if person => anyhow::bail!("cannot show {path}: {why:?}"),
+            Err(_) => Ok(None),
+        }
+    };
+    // Why the person's note cannot be read is the answer, and no other file is looked for.
+    let found = reader(dirs, &config, asking).and_then(|idx| {
+        let (_, read) =
+            idx.resolve_given(target, clock.today(), |path| read_out(path).transpose())?;
+        Ok(read)
+    });
+    let text = match found {
+        Ok(read) => read?,
+        // Whoever meets every floor is also shown a file they name that the index does not hold,
+        // or cannot yet. Anyone else reads only what the index shows them.
         Err(e) => {
             // A title two notes have is a name already taken, whatever file is called it.
             if e.downcast_ref::<Unresolved>()
@@ -2078,17 +2406,28 @@ fn show(dirs: &Dirs, clock: &dyn Clock, target: &str, asking: Option<&str>) -> a
             {
                 return Err(e);
             }
-            let asker = callers::resolve(&dirs.data, asking, callers::at_terminal());
-            let file = vault.root.join(target).symlink_metadata();
-            if !matches!(asker, callers::Asker::Person) || !file.is_ok_and(|m| !m.is_dir()) {
+            let every_floor = matches!(asker, callers::Asker::Person | callers::Asker::Model);
+            if !every_floor {
                 return Err(e);
             }
-            target.to_string()
+            // Asked of the record as a whole, before the file is looked at, so that the line says
+            // nothing of the file.
+            if !person && let Some(why) = brain_index::record_refusal(&dirs.data) {
+                anyhow::bail!("{why}");
+            }
+            let file = vault.root.join(target).symlink_metadata();
+            // A model is read out a file only under a name a pass would take it by.
+            let named = person || vault.gives_asked(Path::new(target));
+            if !named || !file.is_ok_and(|m| !m.is_dir()) {
+                return Err(e);
+            }
+            // What the asker may not have answers as the miss does.
+            match read_out(target)? {
+                Some(text) => text,
+                None => return Err(e),
+            }
         }
     };
-    let text = vault
-        .read(Path::new(&path))
-        .map_err(|why| anyhow::anyhow!("cannot show {path}: {why:?}"))?;
     print!("{}", terminal(&text));
     Ok(())
 }
@@ -2134,11 +2473,12 @@ fn floor(dirs: &Dirs, action: FloorAction) -> anyhow::Result<()> {
 }
 
 /// `launchctl` as `BRAIN_LAUNCHCTL` names it, so a test can hand brain a stub.
-fn launchctl() -> anyhow::Result<Launchctl> {
+pub(crate) fn launchctl() -> anyhow::Result<Launchctl> {
     Ok(Launchctl {
         program: std::env::var_os("BRAIN_LAUNCHCTL")
             .map_or_else(|| PathBuf::from("/bin/launchctl"), PathBuf::from),
         home: std::env::home_dir().context("no home folder for the launch agent")?,
+        account_home: service::account_home(),
         brain_home: std::env::var_os("BRAIN_HOME").map(PathBuf::from),
     })
 }
@@ -2158,12 +2498,19 @@ pub(crate) fn start(dirs: &Dirs) -> anyhow::Result<PathBuf> {
         exe.display(),
         service::HOW_TO_INSTALL
     );
-    let config = Config::load(dirs)?;
     // The daemon's first step, taken here so a failure is said now; a writer already running
-    // has taken it.
-    if let Some(_lock) = Lock::try_acquire(&writer_lock(dirs))? {
+    // has taken it. With no config the daemon waits for setup, which builds the index.
+    if let Some(config) = Config::find(dirs)?
+        && let Some(_lock) = Lock::try_acquire(&writer_lock(dirs))?
+    {
         daemon::writer_index(dirs, &Vault::open(&config.vault)?, SystemClock.now())?;
     }
+    load_daemon(dirs)
+}
+
+/// Writes the login item of the installed brain and loads it. Returns the daemon's log.
+pub(crate) fn load_daemon(dirs: &Dirs) -> anyhow::Result<PathBuf> {
+    let exe = update::install_dir(&dirs.bin).join(update::exe_name());
     let agent = launchctl()?;
     let log = agent.home.join("Library/Logs/brain/daemon.log");
     agent.start(&service::plist(&exe, &log, agent.brain_home.as_deref()))?;
@@ -2171,21 +2518,31 @@ pub(crate) fn start(dirs: &Dirs) -> anyhow::Result<PathBuf> {
     Ok(log)
 }
 
-fn started(log: &Path) -> String {
+pub(crate) fn started(log: &Path) -> String {
     format!(
         "brain's daemon is running and starts at every login; its log is {}",
         log.display()
     )
 }
 
-/// Only the new release holds the new plugin files, so it is the one that writes them.
-fn refresh_with(new: &Path) -> anyhow::Result<()> {
+/// Runs `command` of the release just installed: only it holds the new plugin files and code.
+fn run_new(new: &Path, command: &str) -> anyhow::Result<()> {
     let status = std::process::Command::new(new)
-        .arg("plugin-refresh")
+        .arg(command)
         .status()
         .with_context(|| format!("running {}", new.display()))?;
     anyhow::ensure!(status.success(), "{} failed ({status})", new.display());
     Ok(())
+}
+
+/// Whether the release at `new` has `take-over`.
+fn takes_over(new: &Path) -> bool {
+    std::process::Command::new(new)
+        .args(["take-over", "--help"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
 }
 
 fn update(dirs: &Dirs, check: bool, source: impl update::Source + Clone) -> anyhow::Result<()> {
@@ -2217,8 +2574,9 @@ fn update(dirs: &Dirs, check: bool, source: impl update::Source + Clone) -> anyh
         println!("brain {version} is the newest release.");
     } else {
         println!("brain {installed} installed over {version}.");
+        let new = current.join(update::exe_name());
         if plugin::any_written(dirs)
-            && let Err(e) = refresh_with(&current.join(update::exe_name()))
+            && let Err(e) = run_new(&new, "plugin-refresh")
         {
             eprintln!(
                 "{}",
@@ -2226,13 +2584,23 @@ fn update(dirs: &Dirs, check: bool, source: impl update::Source + Clone) -> anyh
             );
         }
         // The new release is in place either way, so a daemon left as it was is only said.
-        match launchctl().and_then(|agent| Ok(agent.restart_if_loaded()?)) {
-            Ok(true) => println!("restarted the daemon"),
-            Ok(false) => {}
-            Err(e) => eprintln!(
+        let restarted = if service::SUPPORTED && takes_over(&new) {
+            run_new(&new, "take-over")
+        } else {
+            // A release from before `take-over`, as a rollback installs: restarted from here.
+            launchctl()
+                .and_then(|agent| Ok(agent.restart_if_loaded()?))
+                .map(|restarted| {
+                    if restarted {
+                        println!("restarted the daemon");
+                    }
+                })
+        };
+        if let Err(e) = restarted {
+            eprintln!(
                 "{}",
                 terminal(&format!("brain's daemon did not restart: {e:#}"))
-            ),
+            );
         }
     }
     Ok(())
@@ -2334,8 +2702,12 @@ fn status(
             )
         })
         .collect();
-    // Marked once it is printed; if that cannot be written it is only said again.
+    // Marked once it is printed; if that cannot be written it is only said again. Each mark
+    // waits for a store another writer holds, so after one fails the rest are left to be said
+    // again rather than waited for in turn.
     let said = || {
+        // Held here, a test has another writer hold the store while status marks what it said.
+        brain_platform::fs::wait_at_gate("BRAIN_TEST_STATUS_MARK_GATE");
         for (kind, text) in &unsaid {
             // Nobody is recorded until this one is answered, so status says it each time.
             if *kind == store::FENCE_LOSS {
@@ -2343,6 +2715,7 @@ fn status(
             }
             if let Err(e) = idx.said(kind, store::Door::Status, text) {
                 eprintln!("{}", terminal(&format!("{e:#}")));
+                break;
             }
         }
     };
@@ -2477,6 +2850,11 @@ fn status(
             None => "Shared models: off".into(),
         },
     ];
+    // Asked only of a running daemon; an older one has no control endpoint and says nothing.
+    // Only what is off is said: views that are on are opened with `brain open`.
+    if let Some(brain::web::Views::Off(why)) = daemon.then(|| daemon::views(dirs)).flatten() {
+        lines.push(format!("views: off, {why}"));
+    }
     lines.push(shared_line(&config.vault, folder.as_deref()));
     lines.extend(notices.iter().map(|n| n.to_string()));
     lines.extend(aside_store_lines);
@@ -2534,6 +2912,9 @@ fn status(
         Err(e) => lines.push(sessions::unreadable(e)),
     }
     lines.extend(config.out_of_bounds());
+    if !config.guard.has_rules() {
+        lines.extend(names_seen::status_lines(&dirs.config, &dirs.data));
+    }
     lines.extend(config.guard.status());
     // Only what `connect` wrote can be seen, not whether Claude Code still runs it.
     if !plugin::any_written(dirs) {
@@ -2689,9 +3070,7 @@ fn import_learning_loop(
             import::say_not_rekeyed(&e);
         }
     } else {
-        println!(
-            "brain's daemon will index them; with no daemon running, run `brain index` once the other brain command finishes\n"
-        );
+        println!("{}\n", daemon::who_indexes(dirs));
     }
     println!(
         "{}",
@@ -2834,7 +3213,7 @@ fn clear_review_dates(
                 .into(),
         );
     } else if a.apply && writer.is_none() {
-        lines.push("brain's daemon will index them".into());
+        lines.push(daemon::who_indexes(dirs).into());
     }
     // Only one error can end the run, so the index's trouble is said in the report when the
     // clearing stopped as well.
@@ -2870,21 +3249,38 @@ mod tests {
     ];
     const COMMANDS: &str = include_str!("../../../docs/commands.md");
 
-    /// Spans that name an installed extension, which clap does not know.
-    const EXTENSIONS: &[&str] = &["brain meet"];
-    /// Whether `span` runs an extension, whose own arguments clap does not know either.
+    /// Spans that name a command clap does not know: an installed extension, and `brain names`,
+    /// which `main` takes before the command line is parsed.
+    const EXTENSIONS: &[&str] = &[
+        "brain meet",
+        "brain names accept",
+        "brain names check",
+        "brain names status",
+    ];
+    /// Whether `span` runs one of them, whose own arguments clap does not know either.
     fn runs_an_extension(span: &str) -> bool {
         EXTENSIONS
             .iter()
             .any(|e| span == *e || span.starts_with(&format!("{e} ")))
     }
 
-    /// Every `` `brain ...` `` in `text`, without the backticks.
+    /// Every `` `brain ...` `` in `text`, without the backticks, and without the folder the Mac
+    /// and Linux install link brain into, where a page gives the full path.
     fn spans(text: &str) -> impl Iterator<Item = &str> {
         text.split('`')
             .skip(1)
             .step_by(2)
+            .map(|s| s.strip_prefix("~/.local/bin/").unwrap_or(s))
             .filter(|s| s.starts_with("brain "))
+    }
+
+    /// Every span in `pages` that names no command brain has.
+    fn unknown<'a>(cli: &clap::Command, pages: &[&'a str]) -> Vec<&'a str> {
+        pages
+            .iter()
+            .flat_map(|page| spans(page))
+            .filter(|s| !runs_an_extension(s) && named(cli, s).is_none())
+            .collect()
     }
 
     /// The command `span` names, as its path; `None` when a word where a command goes is none.
@@ -2943,18 +3339,41 @@ mod tests {
     }
 
     #[test]
+    fn brain_open_names_its_argument_as_the_docs_do() {
+        let mut cli = Cli::command();
+        let help = cli
+            .find_subcommand_mut("open")
+            .unwrap()
+            .render_long_help()
+            .to_string();
+        assert!(help.contains("[PAGE]"), "{help}");
+        assert!(help.contains("The page to open"), "{help}");
+        assert!(COMMANDS.contains("`brain open <page>`"));
+        // Neither promises the status before its view is built.
+        for text in [help.as_str(), COMMANDS] {
+            assert!(text.contains("brain's status once that view is built"));
+            assert!(!text.contains("brain's status page"), "{text}");
+        }
+    }
+
+    #[test]
     fn the_docs_name_the_commands_the_cli_has() {
         let cli = Cli::command();
-        let unknown: Vec<&str> = PAGES
-            .iter()
-            .flat_map(|page| spans(page))
-            .filter(|s| !runs_an_extension(s) && named(&cli, s).is_none())
-            .collect();
-        assert_eq!(unknown, Vec::<&str>::new(), "named, and not a command");
+        assert_eq!(
+            unknown(&cli, PAGES),
+            Vec::<&str>::new(),
+            "named, and not a command"
+        );
         let listed: Vec<String> = spans(COMMANDS).filter_map(|s| named(&cli, s)).collect();
         let mut commands = Vec::new();
         runnable(&cli, "", &mut commands);
         commands.retain(|c| !listed.contains(c));
         assert_eq!(commands, Vec::<String>::new(), "a command, and not listed");
+    }
+
+    #[test]
+    fn a_command_given_by_its_full_path_is_checked() {
+        let page = "Run `~/.local/bin/brain mend`, then `~/.local/bin/brain status`.";
+        assert_eq!(unknown(&Cli::command(), &[page]), ["brain mend"]);
     }
 }

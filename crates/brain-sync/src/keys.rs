@@ -4,7 +4,7 @@
 use std::io;
 
 use brain_platform::dirs::Dirs;
-use brain_platform::secret;
+use brain_platform::secret::{self, Service};
 use brain_seal::{DeviceSeed, Folder, Team};
 use brain_wire::Id;
 use ed25519_dalek::SigningKey;
@@ -48,15 +48,15 @@ pub struct SystemSecrets<'a>(pub &'a Dirs);
 
 impl Secrets for SystemSecrets<'_> {
     fn store(&self, name: &str, secret: &[u8]) -> io::Result<()> {
-        secret::store(self.0, name, secret)
+        secret::store_in(Service::Team, self.0, name, secret)
     }
 
     fn load(&self, name: &str) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
-        secret::load(self.0, name)
+        secret::load_in(Service::Team, self.0, name)
     }
 
     fn forget(&self, name: &str) -> io::Result<()> {
-        secret::forget(self.0, name)
+        secret::forget_in(Service::Team, self.0, name)
     }
 }
 
@@ -122,8 +122,7 @@ impl Keys {
     }
 
     /// This computer's id in a team: its computers, and the ones it removed, since a removed
-    /// computer still signs its receipt. Task 3 gives `Team` a body and adds the test that goes red
-    /// when `removed()` is not chained, as only `device_among` has one now.
+    /// computer still signs its receipt.
     pub fn device_in_team(&self, team: &Team) -> Option<brain_seal::Id> {
         let computers = team.computers();
         let removed = team.removed();

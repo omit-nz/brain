@@ -1,10 +1,15 @@
+mod browser;
 mod fs_frozen;
 mod ipc;
 #[cfg(target_os = "linux")]
 mod screen_linux;
+#[cfg(target_os = "macos")]
+mod screen_mac;
 mod screen_probe;
 #[cfg(target_os = "linux")]
 mod screen_wayland;
+#[cfg(target_os = "linux")]
+mod screen_x11;
 mod secret;
 #[cfg(target_os = "linux")]
 mod secret_linux;
@@ -12,6 +17,8 @@ mod secret_linux;
 mod secret_macos;
 #[cfg(windows)]
 mod secret_windows;
+mod user_only;
+mod web;
 
 use std::cell::RefCell;
 use std::fs;
@@ -22,8 +29,8 @@ use brain_platform::clock::{Clock, FixedClock};
 use brain_platform::dirs::{Dirs, parse_brain_home};
 use brain_platform::fs::{
     DirId, Lock, Privacy, archive, create_dir_private, create_new, dir_id, ensure_private_file,
-    file_id, file_stamp, remove, rename_within, replace_file, replace_unchanged, stable_ids,
-    tighten_private_file, write_atomic,
+    file_id, file_stamp, read_in, remove, rename_within, replace_file, replace_unchanged,
+    stable_ids, tighten_private_file, write_atomic,
 };
 
 /// macOS marks a new pipe close-on-exec only after making it, and `cargo test` runs this binary's
@@ -296,6 +303,28 @@ fn link_dir(target: &Path, link: &Path) {
 }
 
 #[test]
+fn a_read_through_a_link_is_refused_and_reads_nothing_outside() {
+    let root = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    fs::write(outside.path().join("x.md"), b"outside").unwrap();
+    link_dir(outside.path(), &root.path().join("linked"));
+    let err = read_in(root.path(), Path::new("linked/x.md")).unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::InvalidInput);
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(outside.path().join("x.md"), root.path().join("l.md")).unwrap();
+        let err = read_in(root.path(), Path::new("l.md")).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::InvalidInput);
+    }
+    write_atomic(root.path(), Path::new("in.md"), b"inside", Privacy::Normal).unwrap();
+    assert_eq!(
+        read_in(root.path(), Path::new("in.md")).unwrap().unwrap(),
+        b"inside"
+    );
+    assert_eq!(read_in(root.path(), Path::new("none.md")).unwrap(), None);
+}
+
+#[test]
 fn a_write_through_a_linked_folder_is_refused() {
     let root = tempfile::tempdir().unwrap();
     let outside = tempfile::tempdir().unwrap();
@@ -304,6 +333,16 @@ fn a_write_through_a_linked_folder_is_refused() {
         write_atomic(root.path(), Path::new("linked/x.md"), b"x", Privacy::Normal).unwrap_err();
     assert_eq!(err.kind(), ErrorKind::InvalidInput);
     assert!(!outside.path().join("x.md").exists());
+}
+
+#[test]
+fn a_path_that_leaves_its_root_or_names_no_file_is_never_asked_whether_it_is_a_link() {
+    let root = tempfile::tempdir().unwrap();
+    for rel in ["../x", "a/../x", "a/..", "/x", ""] {
+        let asked = brain_platform::fs::is_link_in(root.path(), Path::new(rel));
+        assert_eq!(asked.unwrap_err().kind(), ErrorKind::InvalidInput, "{rel}");
+    }
+    assert!(!brain_platform::fs::is_link_in(root.path(), Path::new("a/x")).unwrap());
 }
 
 #[test]
@@ -578,6 +617,57 @@ fn plist_value<'a>(plist: &'a str, key: &str) -> &'a str {
         .min()
         .unwrap_or(rest.len());
     rest[..end].trim()
+}
+
+/// `id -P` prints the account's line of the user database, its home folder ninth.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_accounts_home_is_the_user_databases() {
+    let out = std::process::Command::new("id").arg("-P").output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let line = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(
+        brain_platform::service::account_home().as_deref(),
+        line.split(':').nth(8).map(Path::new)
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_home_that_is_not_the_accounts_boots_nothing_out() {
+    let home = tempfile::tempdir().unwrap();
+    let account = tempfile::tempdir().unwrap();
+    let agent = brain_platform::service::Launchctl {
+        program: home.path().join("no-launchctl"),
+        home: home.path().into(),
+        account_home: Some(account.path().into()),
+        brain_home: None,
+    };
+    let e = agent.boot_out().unwrap_err().to_string();
+    assert!(e.contains("this account's home folder is"), "{e}");
+}
+
+/// The account's own home folder and no login item, which macOS would let change the daemon.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn whose_the_daemon_is_cannot_be_asked_outside_macos() {
+    let home = tempfile::tempdir().unwrap();
+    let agent = brain_platform::service::Launchctl {
+        program: home.path().join("no-launchctl"),
+        home: home.path().into(),
+        account_home: Some(home.path().into()),
+        brain_home: None,
+    };
+    let refused = [
+        agent.check_owner(),
+        agent.start(""),
+        agent.stop(),
+        agent.boot_out(),
+    ];
+    for refused in refused {
+        let e = refused.unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
+    }
 }
 
 #[test]
@@ -1137,4 +1227,140 @@ fn a_thread_gate_guard_cannot_cross_threads() {
     let (plain, guard) = (is_send!(u8), is_send!(brain_platform::fs::ThreadGate));
     assert!(plain, "the probe sees a Send type");
     assert!(!guard);
+}
+
+/// What cutting a mapped file called `name` at `at` bytes answers, through the call brain gives
+/// SQLite for it, and what it leaves of the file's 16 bytes.
+#[cfg(windows)]
+fn cut_while_mapped(name: &str, at: u64) -> (i32, Option<i32>, Vec<u8>) {
+    use std::io::Seek;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::HANDLE;
+
+    let (called, call) = brain_platform::shared_memory::system_calls()[0];
+    assert_eq!(called, c"SetEndOfFile");
+    // SAFETY: the pointer stands in for `SetEndOfFile`, whose shape this is.
+    let call: unsafe extern "system" fn(HANDLE) -> i32 = unsafe { std::mem::transmute(call) };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(name);
+    fs::write(&path, [7u8; 16]).unwrap();
+    let mut file = fs::File::options()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .unwrap();
+    // SAFETY: the bytes are never read or written through the mapping.
+    let mapped = unsafe { memmap2::MmapMut::map_mut(&file) }.unwrap();
+    file.seek(std::io::SeekFrom::Start(at)).unwrap();
+    // SAFETY: `file` is open.
+    let answer = unsafe { call(file.as_raw_handle()) };
+    let error = std::io::Error::last_os_error().raw_os_error();
+    drop(mapped);
+    (answer, error, fs::read(&path).unwrap())
+}
+
+#[cfg(windows)]
+#[test]
+fn a_mapped_shared_memory_file_has_its_header_zeroed() {
+    let (answer, _, left) = cut_while_mapped("brain.db-shm", 0);
+    assert_eq!(answer, 1);
+    assert_eq!(left, [[0u8; 8], [7u8; 8]].concat());
+}
+
+/// Windows names are the same file in any case, and the name it gives back is the one on disk.
+#[cfg(windows)]
+#[test]
+fn a_mapped_shared_memory_file_is_known_in_any_case() {
+    let (answer, _, left) = cut_while_mapped("BRAIN.DB-SHM", 0);
+    assert_eq!(answer, 1);
+    assert_eq!(left, [[0u8; 8], [7u8; 8]].concat());
+}
+
+/// Zeroes over a file that is not built again would be a loss, so the refusal stands.
+#[cfg(windows)]
+#[test]
+fn any_other_mapped_file_is_refused_as_windows_does() {
+    use windows_sys::Win32::Foundation::ERROR_USER_MAPPED_FILE;
+
+    let (answer, error, left) = cut_while_mapped("brain.db", 0);
+    assert_eq!((answer, error), (0, Some(ERROR_USER_MAPPED_FILE as i32)));
+    assert_eq!(left, [7u8; 16]);
+}
+
+/// A cut further on keeps what is before it, so it is not the start of a new shared memory.
+#[cfg(windows)]
+#[test]
+fn a_mapped_shared_memory_file_cut_past_its_start_is_refused() {
+    use windows_sys::Win32::Foundation::ERROR_USER_MAPPED_FILE;
+
+    let (answer, error, left) = cut_while_mapped("brain.db-shm", 8);
+    assert_eq!((answer, error), (0, Some(ERROR_USER_MAPPED_FILE as i32)));
+    assert_eq!(left, [7u8; 16]);
+}
+
+#[test]
+fn a_pipe_and_a_link_are_refused_at_once() {
+    use brain_platform::input::read_regular;
+
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("file");
+    fs::write(&file, "zorblat").unwrap();
+    assert_eq!(read_regular(&file).unwrap(), b"zorblat");
+    assert!(read_regular(dir.path()).is_err());
+    #[cfg(unix)]
+    {
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        let pipe = dir.path().join("pipe");
+        let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+        assert!(made.unwrap().success());
+        for refused in [&link, &pipe] {
+            assert!(read_regular(refused).is_err(), "{refused:?}");
+        }
+    }
+    // A link takes a right the runner may not hold, and Windows has no pipe among its files.
+    #[cfg(windows)]
+    assert!(read_regular(Path::new("NUL")).is_err());
+}
+
+/// `take-over` reads a finished thread as the daemon having ended.
+#[cfg(unix)]
+#[test]
+fn a_detached_programs_thread_finishes_only_once_it_has_ended() {
+    let dir = tempfile::tempdir().unwrap();
+    let pipe = dir.path().join("pid");
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&pipe)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let go = dir.path().join("go");
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&go)
+            .status()
+            .unwrap()
+            .success()
+    );
+    // Stays, once it has named itself, until this test writes to `go`.
+    let script = format!("echo $$ >'{}'; read x <'{}'", pipe.display(), go.display());
+    let program = brain_platform::process::detach(
+        Path::new("/bin/sh"),
+        &["-c".as_ref(), script.as_ref()],
+        &[],
+    )
+    .unwrap();
+    let pid = std::fs::read_to_string(&pipe).unwrap();
+    assert!(!program.is_finished());
+    std::fs::write(&go, "\n").unwrap();
+    program.join().unwrap();
+    // Waited for, so no process of that id is left, not even one that has exited.
+    let left = std::process::Command::new("/bin/kill")
+        .args(["-0", pid.trim()])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .unwrap();
+    assert!(!left.success(), "process {pid} was not waited for");
 }

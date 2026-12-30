@@ -8,6 +8,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+brain-names = { path = "../brain-names" }
 anyhow.workspace = true
 brain-report = { path = "../brain-report" }
 jiff.workspace = true
@@ -27,12 +28,14 @@ uuid.workspace = true
 zeroize = "1"
 
 [build-dependencies]
+# Used by no code here: `-p` then finds the OpenSSL the whole workspace compiled.
+cc.workspace = true
 sha2.workspace = true
 
 [dev-dependencies]
 cpu-time = "1"
 ll-core.workspace = true
-rusqlite = { workspace = true, features = ["limits"] }
+memmap2.workspace = true
 tempfile.workspace = true
 
 [[test]]

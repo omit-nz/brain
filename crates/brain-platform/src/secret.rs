@@ -1,6 +1,6 @@
 //! Secrets live in the system's own store, through this one interface: the Keychain on macOS, the
 //! Credential Manager on Windows and the Secret Service on Linux. A release build never falls back
-//! to a file: with no store, `store` and `load` refuse.
+//! to a file: with no store, every call refuses.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -30,34 +30,76 @@ use macos as system;
 #[cfg(windows)]
 use windows as system;
 
-/// The service every item is kept under. The account name carries a hash of the data folder, so a
-/// scratch `BRAIN_HOME` never reads the real seed.
+/// The service of the items `store`, `load` and `forget` keep, and of team sync's. The account name
+/// carries a hash of the data folder, so a scratch `BRAIN_HOME` never reads the real one.
 pub const SERVICE: &str = "nz.omit.brain.sync";
 
-/// On Linux a `store` or `forget` that was given up on can still take effect, once the window it
-/// waited on is answered.
-pub fn store(dirs: &Dirs, name: &str, secret: &[u8]) -> io::Result<()> {
-    #[cfg(debug_assertions)]
-    if file::asked() {
-        return file::store(dirs, name, secret);
+/// The service a feed's keys are kept under, apart from the others, so neither can read or replace
+/// the other's item, even under the same name.
+pub const FEED_SERVICE: &str = "nz.omit.brain.feed";
+
+/// Which items these are, which settles everything a lookup goes by: the service, the account, on
+/// macOS the keychain and on Linux whether the bytes are kept as hex.
+///
+/// `Feed` is the form brain 0.14 wrote, and `Sync`, what `store`, `load` and `forget` use, is that
+/// same form under its own service. Neither changes, so a key kept by one build is found by the
+/// next with nothing moved. `Team` is team sync's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Service {
+    Sync,
+    Feed,
+    Team,
+}
+
+impl Service {
+    pub fn name(self) -> &'static str {
+        match self {
+            Service::Sync | Service::Team => SERVICE,
+            Service::Feed => FEED_SERVICE,
+        }
     }
-    system::store(&account(dirs, name), secret)
+}
+
+pub fn store(dirs: &Dirs, name: &str, secret: &[u8]) -> io::Result<()> {
+    store_in(Service::Sync, dirs, name, secret)
 }
 
 pub fn load(dirs: &Dirs, name: &str) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
-    #[cfg(debug_assertions)]
-    if file::asked() {
-        return file::load(dirs, name);
-    }
-    system::load(&account(dirs, name))
+    load_in(Service::Sync, dirs, name)
 }
 
 pub fn forget(dirs: &Dirs, name: &str) -> io::Result<()> {
+    forget_in(Service::Sync, dirs, name)
+}
+
+/// On Linux a store or forget that was given up on can still take effect, once the window it
+/// waited on is answered.
+pub fn store_in(service: Service, dirs: &Dirs, name: &str, secret: &[u8]) -> io::Result<()> {
     #[cfg(debug_assertions)]
     if file::asked() {
-        return file::forget(dirs, name);
+        return file::store(service, dirs, name, secret);
     }
-    system::forget(&account(dirs, name))
+    system::store(service, &account(service, dirs, name), secret)
+}
+
+pub fn load_in(
+    service: Service,
+    dirs: &Dirs,
+    name: &str,
+) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
+    #[cfg(debug_assertions)]
+    if file::asked() {
+        return file::load(service, dirs, name);
+    }
+    system::load(service, &account(service, dirs, name))
+}
+
+pub fn forget_in(service: Service, dirs: &Dirs, name: &str) -> io::Result<()> {
+    #[cfg(debug_assertions)]
+    if file::asked() {
+        return file::forget(service, dirs, name);
+    }
+    system::forget(service, &account(service, dirs, name))
 }
 
 /// A hash of this machine's id. A seed whose stored hash is not this one was copied here.
@@ -65,13 +107,21 @@ pub fn machine_hash() -> [u8; 32] {
     system::machine_hash()
 }
 
-/// The data folder's hash and the item's name. The folder is resolved, so every spelling of it
-/// names the same items.
-fn account(dirs: &Dirs, name: &str) -> String {
-    let data = resolved(&dirs.data);
-    let folder = Sha256::digest(data.as_os_str().as_encoded_bytes());
-    let folder: String = folder[..16].iter().map(|b| format!("{b:02x}")).collect();
-    format!("{folder}/{name}")
+/// The item's name and the data folder's hash. Team sync's folder is resolved, so every spelling
+/// of it names the same items. The released form hashes the folder as spelled.
+fn account(service: Service, dirs: &Dirs, name: &str) -> String {
+    let hex = |bytes: &[u8]| -> String { bytes.iter().map(|b| format!("{b:02x}")).collect() };
+    match service {
+        Service::Sync | Service::Feed => {
+            let folder = Sha256::digest(dirs.data.to_string_lossy().as_bytes());
+            format!("{name}.{}", hex(&folder[..8]))
+        }
+        Service::Team => {
+            let data = resolved(&dirs.data);
+            let folder = Sha256::digest(data.as_os_str().as_encoded_bytes());
+            format!("{}/{name}", hex(&folder[..16]))
+        }
+    }
 }
 
 /// The hash of the first of these that reads as an id, or nothing where none does.
@@ -103,6 +153,8 @@ mod system {
 
     use zeroize::Zeroizing;
 
+    use super::Service;
+
     fn refused() -> io::Error {
         io::Error::new(
             io::ErrorKind::Unsupported,
@@ -110,15 +162,18 @@ mod system {
         )
     }
 
-    pub(super) fn store(_account: &str, _secret: &[u8]) -> io::Result<()> {
+    pub(super) fn store(_service: Service, _account: &str, _secret: &[u8]) -> io::Result<()> {
         Err(refused())
     }
 
-    pub(super) fn load(_account: &str) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
+    pub(super) fn load(
+        _service: Service,
+        _account: &str,
+    ) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
         Err(refused())
     }
 
-    pub(super) fn forget(_account: &str) -> io::Result<()> {
+    pub(super) fn forget(_service: Service, _account: &str) -> io::Result<()> {
         Err(refused())
     }
 
@@ -131,7 +186,7 @@ mod system {
 mod tests {
     use sha2::{Digest, Sha256};
 
-    use super::{account, hash_of_id};
+    use super::{Service, account, hash_of_id};
     use crate::dirs::Dirs;
 
     /// A constant in place of a missing id would let a seed copied between two machines that
@@ -162,15 +217,33 @@ mod tests {
         assert_eq!(read(&[guid, bare]), hash(guid), "the first id is the one");
     }
 
+    #[test]
+    fn a_released_account_is_the_folder_as_spelled() {
+        let of = |data: &str| {
+            let mut dirs = Dirs::from_home(std::path::Path::new("/"));
+            dirs.data = data.into();
+            account(Service::Feed, &dirs, "key")
+        };
+        assert_eq!(
+            of("/brain-released-form-test"),
+            "key.ad74d218f4c311f5",
+            "the form 0.14 wrote"
+        );
+        assert_ne!(
+            of("/brain-released-form-test/"),
+            of("/brain-released-form-test")
+        );
+    }
+
     /// An item stored before the data folder is made is found once it is there. A Mac's temporary
     /// folder is under a link and Windows spells a resolved path its own way, so both tell.
     #[test]
     fn an_account_is_the_same_before_and_after_its_folder_is_made() {
         let home = tempfile::tempdir().unwrap();
         let dirs = Dirs::from_home(home.path());
-        let before = account(&dirs, "seed");
+        let before = account(Service::Team, &dirs, "seed");
         crate::fs::create_dir_private(&dirs.data).unwrap();
-        assert_eq!(account(&dirs, "seed"), before);
+        assert_eq!(account(Service::Team, &dirs, "seed"), before);
     }
 
     #[cfg(target_os = "macos")]
@@ -181,7 +254,7 @@ mod tests {
         let of = |data: &str| {
             let mut dirs = Dirs::from_home(Path::new("/"));
             dirs.data = PathBuf::from(data);
-            account(&dirs, "seed")
+            account(Service::Team, &dirs, "seed")
         };
         let plain = of("/private/tmp");
         for spelled in ["/tmp", "/private//tmp", "/private/./tmp", "/private/tmp/"] {

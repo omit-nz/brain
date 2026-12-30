@@ -1,6 +1,5 @@
 //! The switch that keeps secrets in files is for tests. A release build must not hold the code that
-//! reads it, so every read of its name sits in a function or a module compiled into debug builds
-//! alone.
+//! reads it, so its name is written only in files that a debug build alone compiles.
 
 use std::collections::HashSet;
 use std::fs;
@@ -38,52 +37,18 @@ fn debug_only_files(sources: &[(String, String)]) -> HashSet<String> {
     files
 }
 
-/// The lines of `source` that name the switch outside a function with `#[cfg(debug_assertions)]`
-/// directly above it or on its line. A function is a line with `fn ` in it, whatever comes before
-/// (`pub`, `async`, `unsafe`, `extern "C"`), and the read is in it while its braces are still open.
-fn release_reads(source: &str) -> Vec<usize> {
-    let lines: Vec<&str> = source.lines().map(str::trim).collect();
-    let is_function =
-        |line: &&str| !line.starts_with("//") && (line.starts_with("fn ") || line.contains(" fn "));
-    let open = |lines: &[&str]| {
-        let mut quoted = false;
-        let mut depth = 0i32;
-        for c in lines.iter().flat_map(|l| l.chars()) {
-            match c {
-                '"' => quoted = !quoted,
-                '{' if !quoted => depth += 1,
-                '}' if !quoted => depth -= 1,
-                _ => {}
-            }
-        }
-        depth > 0
-    };
-    (0..lines.len())
-        .filter(|&at| lines[at].contains(SWITCH))
-        .filter(|&at| {
-            let function = lines[..=at]
-                .iter()
-                .rposition(is_function)
-                .filter(|&f| f == at || open(&lines[f..at]));
-            !function.is_some_and(|f| {
-                lines[f].starts_with(DEBUG_ONLY) || (f > 0 && lines[f - 1] == DEBUG_ONLY)
-            })
-        })
-        .map(|at| at + 1)
-        .collect()
-}
-
-/// Each of `sources` that reads the switch in a release build, as `path:line`. A source is its path
-/// from the repo root and its text. A file only a debug build compiles may read it anywhere.
+/// Each line of `sources` that names the switch in a file a release build compiles, as
+/// `path:line`. A source is its path from the repo root and its text.
 fn release_reads_in(sources: &[(String, String)]) -> Vec<String> {
     let debug_only = debug_only_files(sources);
     sources
         .iter()
         .filter(|(path, _)| !debug_only.contains(path))
         .flat_map(|(path, text)| {
-            release_reads(text)
-                .into_iter()
-                .map(move |line| format!("{path}:{line}"))
+            (1..)
+                .zip(text.lines())
+                .filter(|(_, line)| line.contains(SWITCH))
+                .map(move |(at, _)| format!("{path}:{at}"))
         })
         .collect()
 }
@@ -178,35 +143,15 @@ fn a_release_read_of_the_switch_in_another_file_is_found() {
 }
 
 #[test]
-fn a_release_read_of_the_switch_is_found() {
+fn a_function_gate_does_not_excuse_a_file_every_build_compiles() {
     let read = "std::env::var_os(\"BRAIN_TEST_SECRETS\")";
-    let gated = format!("#[cfg(debug_assertions)]\nfn asked() {{\n    {read}\n}}\n");
-    assert!(release_reads(&gated).is_empty());
-    let gated_and_public = gated.replace("fn asked", "pub(super) fn asked");
-    assert!(release_reads(&gated_and_public).is_empty());
-
-    let at_runtime = format!("fn place() {{\n    cfg!(debug_assertions).then(|| {read});\n}}\n");
-    assert_eq!(release_reads(&at_runtime), [2]);
-    let the_wrong_build = gated.replace("cfg(debug_assertions)", "cfg(not(debug_assertions))");
-    assert_eq!(release_reads(&the_wrong_build), [3]);
-    let after_a_gated_one = format!("{gated}fn place() {{\n    {read}\n}}\n");
-    assert_eq!(release_reads(&after_a_gated_one), [6]);
-
-    for qualifier in ["async", "const", "unsafe", "pub async", "extern \"C\""] {
-        let after = format!("{gated}{qualifier} fn place() {{\n    {read}\n}}\n");
-        assert_eq!(release_reads(&after), [6], "{qualifier}");
-    }
-    let outside_any_function = format!("{gated}static OFF: bool = {read}.is_none();\n");
-    assert_eq!(release_reads(&outside_any_function), [5]);
-    let on_the_functions_line = format!("#[cfg(debug_assertions)] fn asked() {{ {read}; }}\n");
-    assert!(release_reads(&on_the_functions_line).is_empty());
-    let gated_async = gated.replace("fn asked", "async fn asked");
-    assert!(release_reads(&gated_async).is_empty());
-    let many_lines =
-        format!("#[cfg(debug_assertions)]\nfn asked(\n    a: u8,\n) -> bool {{\n    {read}\n}}\n");
-    assert!(release_reads(&many_lines).is_empty());
-    let braces_in_a_string = format!(
-        "#[cfg(debug_assertions)]\nfn a() {{ println!(\"{{{{\"); }}\nstatic X: bool = {read}.is_some();\n"
+    let after_a_comment = format!(
+        "#[cfg(debug_assertions)]\nfn a() {{\n    // the {{ form\n}}\nstatic OFF: bool = {read}.is_some();\n"
     );
-    assert_eq!(release_reads(&braces_in_a_string), [3]);
+    let sources = [("crates/a/src/lib.rs".to_string(), after_a_comment)];
+    assert_eq!(release_reads_in(&sources), ["crates/a/src/lib.rs:5"]);
+
+    let inside = format!("#[cfg(debug_assertions)]\nfn a() {{\n    {read};\n}}\n");
+    let sources = [("crates/a/src/lib.rs".to_string(), inside)];
+    assert_eq!(release_reads_in(&sources), ["crates/a/src/lib.rs:3"]);
 }

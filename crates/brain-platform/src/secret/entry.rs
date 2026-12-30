@@ -15,7 +15,17 @@ pub(super) fn refused(e: Error) -> io::Error {
     } else {
         "the secret store"
     };
-    io::Error::other(format!("{store} refused: {e}"))
+    let kind = match e {
+        Error::NoStorageAccess(_) => io::ErrorKind::PermissionDenied,
+        Error::NotSupportedByStore(_) => io::ErrorKind::Unsupported,
+        _ => io::ErrorKind::Other,
+    };
+    // A secret's bytes are never in an error.
+    let why = match &e {
+        Error::BadEncoding(_) | Error::BadDataFormat(..) => "an item it could not read".into(),
+        other => other.to_string(),
+    };
+    io::Error::new(kind, format!("{store} refused: {why}"))
 }
 
 pub(super) fn store(entry: &Entry, secret: &[u8]) -> io::Result<()> {
@@ -76,7 +86,7 @@ fn reachable(item: impl FnOnce(&str) -> io::Result<Entry>) -> io::Result<()> {
     forget(&probe, || Ok(()))
 }
 
-/// An account no secret is kept under: an account name of brain's own starts with a folder hash.
+/// An account no secret is kept under: every account of brain's own carries a folder hash.
 /// Each process has its own, so one never deletes another's between its write and its delete.
 #[cfg(any(windows, target_os = "macos", test))]
 pub(super) fn probe_account() -> String {
@@ -92,7 +102,7 @@ mod tests {
     use keyring_core::api::{CredentialApi, CredentialStoreApi};
     use keyring_core::{Entry, Error, mock};
 
-    use super::{forget, forget_probed, load, load_probed, reachable, store};
+    use super::{forget, forget_probed, load, load_probed, reachable, refused, store};
 
     fn entry() -> Entry {
         mock::Store::new()
@@ -136,6 +146,25 @@ mod tests {
         assert_eq!(held.as_slice(), b"seed");
         forget(&entry, may_not_look).unwrap();
         assert!(load(&entry, looks).unwrap().is_none());
+    }
+
+    /// Connecting a feed tells a refused store and a missing one from any other failure by these.
+    #[test]
+    fn a_refusal_keeps_its_kind() {
+        let why = || Box::new(io::Error::other("no"));
+        for (error, kind) in [
+            (
+                Error::NoStorageAccess(why()),
+                io::ErrorKind::PermissionDenied,
+            ),
+            (
+                Error::NotSupportedByStore("no".into()),
+                io::ErrorKind::Unsupported,
+            ),
+            (Error::PlatformFailure(why()), io::ErrorKind::Other),
+        ] {
+            assert_eq!(refused(error).kind(), kind);
+        }
     }
 
     #[test]

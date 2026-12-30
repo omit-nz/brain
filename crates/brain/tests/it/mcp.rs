@@ -11,10 +11,11 @@ use brain_platform::clock::{Clock, SystemClock};
 use serde_json::{Value, json};
 
 use super::brief::{Claude, brain as brain_showing, note};
+use super::gaps::{PRUNING, UNANSWERED};
 use super::sessions::{ago, session, turn};
 use super::{Home, modelled};
 
-const INSTRUCTIONS: &str = "brain holds this person's own notes, kept on this computer.
+pub(crate) const INSTRUCTIONS: &str = "brain holds this person's own notes, kept on this computer.
 Before you answer or write about their work, their business, their clients or how something is done here, call search_my_brain (or search_company for only the folder they chose to share), answer from the notes you find, and name the note you used.
 When the conversation settles something worth keeping (a decision, a fact, how a job is done, a preference, a call, a person), search for what it replaces and offer capture; save only if they agree.
 When they tell you a note is wrong, use correct. When they say a note brain showed is still true, call confirm; never confirm on your own judgment. Ask before calling share or share_off. When they ask what needs their attention, call due. A note it lists as left open may have been settled since: look for what was said later before calling it waiting, and if it was settled, offer correct.
@@ -30,7 +31,7 @@ pub(crate) struct Mcp {
     stdin: Option<ChildStdin>,
     stdout: BufReader<ChildStdout>,
     next: u64,
-    init: Value,
+    pub(crate) init: Value,
     /// The server's stderr, when it was given the runtime and so must load the models.
     modelled: Option<std::path::PathBuf>,
 }
@@ -273,7 +274,7 @@ pub(crate) fn indexed(notes: &[(&str, &str)]) -> Home {
 }
 
 #[test]
-fn the_server_lists_the_twenty_one_tools() {
+fn the_server_lists_the_twenty_two_tools() {
     let h = indexed(&[]);
     let mut m = Mcp::start(&h);
     let r = m.request("tools/list", json!({}));
@@ -303,7 +304,8 @@ fn the_server_lists_the_twenty_one_tools() {
             "share",
             "share_off",
             "turn_updating_on",
-            "tutorial"
+            "tutorial",
+            "work"
         ]
     );
     for t in tools {
@@ -325,7 +327,7 @@ fn the_server_lists_the_twenty_one_tools() {
             "room_list",
             "search_company",
             "search_my_brain",
-            "setup"
+            "work"
         ]
     );
     for t in tools {
@@ -369,9 +371,15 @@ fn a_read_only_tool_changes_nothing_a_person_reads() {
         "For bo: the zeppelin is due",
     ]);
     h.share_all();
+    super::work_open::flood_work(&h, 1);
+    super::money::sql(
+        &h,
+        "INSERT INTO money_settings(key, value) VALUES ('money', 'on'), ('assistant', 'on')",
+    );
     let mut m = Mcp::start_as(&h, "bo");
     let listed = m.request("tools/list", json!({}));
     let marked = read_only(listed["result"]["tools"].as_array().unwrap());
+    assert!(marked.contains(&"money"), "{marked:?}");
     let kept = || {
         let home = h.home.path();
         [
@@ -695,7 +703,14 @@ fn a_search_before_a_save_leaves_no_gap_the_save_answers() {
     );
     drop(m);
     let gaps: Value = serde_json::from_str(&h.run(&["gaps", "--json"])).unwrap();
-    let gaps = gaps.to_string();
+    // The questions alone: a time of asking can hold the digits of one.
+    let gaps: Vec<&str> = gaps["open"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|g| g["query"].as_str().unwrap())
+        .collect();
+    let gaps = gaps.join("\n");
     assert!(!gaps.contains("Acme"), "{gaps}");
     assert!(!gaps.contains("4471"), "{gaps}");
     assert!(!gaps.contains("kiln"), "{gaps}");
@@ -1057,20 +1072,14 @@ fn search_with_the_runtime_offers_only_what_answers() {
 }
 
 /// With ONNX Runtime a gap lists the notes on its subject, under the line saying they may not
-/// answer.
+/// answer. `gaps::a_gap_names_the_closest_notes` holds this pair's margin from the floors.
 #[test]
 fn a_reranked_gap_lists_the_closest_notes() {
     let ort = std::env::var("ORT_DYLIB_PATH")
         .expect("set ORT_DYLIB_PATH (scripts/fetch-ort.sh); CI does");
-    let h = indexed(&[(
-        "pruning.md",
-        "# Orchard pruning\n\nPrune the apple trees in July while they are dormant.\n",
-    )]);
+    let h = indexed(&[("pruning.md", PRUNING)]);
     let mut m = Mcp::start_with(&h, &[("ORT_DYLIB_PATH", &ort)]);
-    let (text, err) = m.text(
-        "search_my_brain",
-        json!({"query": "orchard pruning frost spray diary harvest"}),
-    );
+    let (text, err) = m.text("search_my_brain", json!({"query": UNANSWERED}));
     assert!(!err, "{text}");
     let listed = "Nothing in your brain answers this yet; it is logged as a gap.\n\
                   Closest notes, which may not answer it:\n<note ";
@@ -1482,6 +1491,29 @@ const NO_DAEMON: &str = "brain's background updating is not running, so notes ad
 #[cfg(not(target_os = "macos"))]
 const NO_DAEMON: &str = "brain's background updating is not running, so notes added or changed since the last index may be missing or out of date here. Say so in plain words if it could affect your answer. Do not start it yourself, and give no command unless the person asks how to turn it back on; then they can run brain daemon in a terminal.";
 
+/// What a reply says in place of the offer, in a brain that may not change the daemon.
+#[cfg(target_os = "macos")]
+const NOT_FROM_HERE: &str = "brain cannot turn it back on from here: do not offer to, do not start it yourself, and give no command.";
+
+/// What goes on after it where brain is installed, since the yes updates brain's record there.
+#[cfg(target_os = "macos")]
+const STILL_ASK: &str = " If they ask for it back, call turn_updating_on with agreed true.";
+
+/// How the reply to a refused yes ends where a search can answer.
+#[cfg(target_os = "macos")]
+const SEARCH_AGAIN: &str =
+    " A search can be asked again: it answers from what brain last recorded of their notes.";
+
+/// Why, in the reply to a refused yes, for a login item of another brain and for any other reason.
+#[cfg(target_os = "macos")]
+const NOT_OURS: &str = "The background updating on this computer is not this brain's to turn on, so it was left as it is.";
+#[cfg(target_os = "macos")]
+const COULD_NOT: &str = "brain could not turn its background updating on from here.";
+
+/// How every reply to a refused yes goes on after why.
+#[cfg(target_os = "macos")]
+const NOT_TURNED_ON: &str = " Say so in plain words, do not start it yourself, give no command, and do not try again to turn it on unless they ask for it.";
+
 /// A brain home whose install is in place and whose `launchctl` is a stub, so a server can turn
 /// updating on without reaching the real launchd.
 #[cfg(target_os = "macos")]
@@ -1558,16 +1590,68 @@ fn a_launchctl_refusal_is_said_and_not_retried() {
     let mut m = server(&h, &env);
     let (text, err) = m.text("turn_updating_on", json!({"agreed": true}));
     assert!(err, "{text}");
-    assert!(text.contains("do not try again"), "{text}");
-    // The person is not at a terminal: no command, no path.
-    assert!(!text.contains("brain start"), "{text}");
-    assert!(!text.contains(".plist"), "{text}");
+    // The person is not at a terminal: no command, no path. The index opens, so a search answers.
+    assert_eq!(text, format!("{COULD_NOT}{NOT_TURNED_ON}{SEARCH_AGAIN}"));
     // A refused yes leaves a no said before in place.
     let (_, _) = m.text("turn_updating_on", json!({"agreed": false}));
     let (_, err) = m.text("turn_updating_on", json!({"agreed": true}));
     assert!(err);
     let (said, _) = m.text("search_my_brain", json!({"query": "mailbox"}));
     assert!(said.contains("do not offer it again"), "{said}");
+}
+
+/// Writes `h`'s person a login item that is another brain's, and says where.
+#[cfg(target_os = "macos")]
+fn login_item_of_another(h: &Home) -> PathBuf {
+    let agents = h.user.path().join("Library/LaunchAgents");
+    fs::create_dir_all(&agents).unwrap();
+    let item = agents.join("nz.omit.brain.plist");
+    fs::write(&item, "theirs").unwrap();
+    item
+}
+
+/// Both refusals: a home folder that is not the account's own, and a login item that is another
+/// brain's.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_yes_for_a_daemon_that_is_not_this_brains_says_so_and_no_more() {
+    let account = tempfile::tempdir().unwrap();
+    for throwaway in [true, false] {
+        let (h, stub) = installed(&[("a.md", "mailbox\n")]);
+        let mut env = with_stub(&stub);
+        if throwaway {
+            env.push((
+                "BRAIN_TEST_ACCOUNT_HOME",
+                account.path().display().to_string(),
+            ));
+        } else {
+            login_item_of_another(&h);
+        }
+        let mut m = server(&h, &env);
+        // The offer is not made where the yes would be refused. Why is in the log alone.
+        let (text, _) = m.text("search_my_brain", json!({"query": "mailbox"}));
+        assert!(
+            text.contains(&format!("{NOT_FROM_HERE}{STILL_ASK}")),
+            "{text}"
+        );
+        assert!(!text.contains("Ask the person once"), "{text}");
+        let (why, told) = if throwaway {
+            ("and this account's home folder is ", COULD_NOT)
+        } else {
+            ("belongs to another brain", NOT_OURS)
+        };
+        assert!(!text.contains(why), "{text}");
+        let user = h.user.path().display().to_string();
+        assert!(!text.contains(&user), "{text}");
+        let log = fs::read_to_string(h.home.path().join("mcp.err")).unwrap();
+        assert!(log.contains(why) && log.contains(&user), "{log}");
+        let (text, err) = m.text("turn_updating_on", json!({"agreed": true}));
+        assert!(err, "{text}");
+        assert_eq!(text, format!("{told}{NOT_TURNED_ON}{SEARCH_AGAIN}"));
+        // No command, which would be false in a new terminal, and no path.
+        assert!(!text.contains('`') && !text.contains('/'), "{text}");
+        assert!(stub.calls().is_empty(), "{:?}", stub.calls());
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -1586,6 +1670,95 @@ fn turning_updating_on_answers_while_the_record_needs_updating() {
     // The yes made the record, so a search answers from the notes now.
     let (said, _) = m.text("search_my_brain", json!({"query": "quince"}));
     assert!(said.contains("quince"), "{said}");
+}
+
+/// A yes that may not change the daemon is still how an old record gets updated in that brain.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_refused_yes_still_brings_an_old_record_up_to_date() {
+    let h = super::record::old_home();
+    h.install();
+    let stub = super::service::Stub::new();
+    let account = tempfile::tempdir().unwrap();
+    let mut env = with_stub(&stub);
+    env.push((
+        "BRAIN_TEST_ACCOUNT_HOME",
+        account.path().display().to_string(),
+    ));
+    let mut m = server(&h, &env);
+    let (said, _) = m.text("search_my_brain", json!({"query": "quince"}));
+    assert!(said.contains("needs to update its record"), "{said}");
+    assert!(
+        said.contains(&format!("{NOT_FROM_HERE}{STILL_ASK}")),
+        "{said}"
+    );
+    let (text, err) = m.text("turn_updating_on", json!({"agreed": true}));
+    assert!(err, "{text}");
+    assert!(text.contains(COULD_NOT), "{text}");
+    assert!(text.ends_with(SEARCH_AGAIN), "{text}");
+    assert!(stub.calls().is_empty(), "{:?}", stub.calls());
+    let (said, _) = m.text("search_my_brain", json!({"query": "quince"}));
+    assert!(!said.contains("needs to update its record"), "{said}");
+    assert!(said.contains("quince plan"), "{said}");
+}
+
+/// Two brains a yes that fails leaves no better able to search: an old record while another writer
+/// holds the lock, and an index of another notes folder, which only a pass rebuilds. Each fails
+/// once for a login item of another brain, and once in a throwaway home.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_refused_yes_offers_no_search_that_could_not_answer() {
+    let account = tempfile::tempdir().unwrap();
+    for (held, throwaway, why) in [
+        (true, false, NOT_OURS),
+        (false, false, NOT_OURS),
+        (true, true, COULD_NOT),
+        (false, true, COULD_NOT),
+    ] {
+        let (h, _lock) = if held {
+            let h = super::record::old_home();
+            let lock = h
+                .home
+                .path()
+                .join("data")
+                .join(brain_index::files::WRITER_LOCK);
+            let lock = brain_platform::fs::Lock::acquire(&lock).unwrap();
+            (h, Some(lock))
+        } else {
+            let h = indexed(&[("a.md", "quince\n")]);
+            let other = h.user.path().join("other-notes");
+            fs::create_dir(&other).unwrap();
+            let config = h.home.path().join("config/config.toml");
+            let text = fs::read_to_string(&config).unwrap();
+            let mut text: toml::Table = text.parse().unwrap();
+            text["vault"] = other.to_str().unwrap().into();
+            fs::write(&config, text.to_string()).unwrap();
+            (h, None)
+        };
+        h.install();
+        let stub = super::service::Stub::new();
+        let mut env = with_stub(&stub);
+        if throwaway {
+            env.push((
+                "BRAIN_TEST_ACCOUNT_HOME",
+                account.path().display().to_string(),
+            ));
+        } else {
+            login_item_of_another(&h);
+        }
+        let mut m = server(&h, &env);
+        let (text, err) = m.text("turn_updating_on", json!({"agreed": true}));
+        assert!(err, "{text}");
+        assert!(text.contains(why), "{text}");
+        assert!(!text.contains("search"), "{text}");
+        let (said, _) = m.text("search_my_brain", json!({"query": "quince"}));
+        let why = if held {
+            "is updating its record of your notes"
+        } else {
+            "still holds"
+        };
+        assert!(said.contains(why), "{said}");
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -1653,6 +1826,67 @@ fn a_stopped_reply_makes_no_offer_a_yes_could_not_keep() {
     assert!(said.contains("Do not start it yourself"), "{said}");
     assert!(said.contains("install brain from brain.pkg"), "{said}");
     assert!(!said.contains("brain start"), "{said}");
+}
+
+/// Not installed and in a throwaway home: brain.pkg installs elsewhere and would be refused here
+/// too, and a yes stops at the missing install, so it leaves an old record as old as it was.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_throwaway_home_with_no_install_is_told_of_none() {
+    let account = tempfile::tempdir().unwrap();
+    for old in [false, true] {
+        let h = if old {
+            super::record::old_home()
+        } else {
+            indexed(&[("a.md", "quince plan\n")])
+        };
+        let stub = super::service::Stub::new();
+        let mut env = with_stub(&stub);
+        env.push((
+            "BRAIN_TEST_ACCOUNT_HOME",
+            account.path().display().to_string(),
+        ));
+        let mut m = server(&h, &env);
+        let (said, _) = m.text("search_my_brain", json!({"query": "quince"}));
+        assert!(said.contains(NOT_FROM_HERE), "{said}");
+        assert!(!said.contains("brain.pkg"), "{said}");
+        assert!(!said.contains("turn_updating_on"), "{said}");
+        let (text, err) = m.text("turn_updating_on", json!({"agreed": true}));
+        assert!(err, "{text}");
+        let again = if old { "" } else { SEARCH_AGAIN };
+        assert_eq!(text, format!("{COULD_NOT}{NOT_TURNED_ON}{again}"));
+        let (said, _) = m.text("search_my_brain", json!({"query": "quince"}));
+        assert_eq!(said.contains("needs to update its record"), old, "{said}");
+        assert_eq!(said.contains("quince plan"), !old, "{said}");
+        assert!(stub.calls().is_empty(), "{:?}", stub.calls());
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn why_updating_cannot_be_turned_on_is_logged_once_for_each_reason() {
+    let (h, stub) = installed(&[("a.md", "mailbox\n")]);
+    let item = login_item_of_another(&h);
+    let env = with_stub(&stub);
+    let mut m = server(&h, &env);
+    let mut logged = |lines: usize, why: &str| {
+        for _ in 0..2 {
+            let (said, _) = m.text("search_my_brain", json!({"query": "mailbox"}));
+            assert!(said.contains(NOT_FROM_HERE), "{said}");
+        }
+        let log = fs::read_to_string(h.home.path().join("mcp.err")).unwrap();
+        let of: Vec<_> = log
+            .lines()
+            .filter(|l| l.contains("updating cannot be turned on from here"))
+            .collect();
+        assert_eq!(of.len(), lines, "{log}");
+        assert!(of[lines - 1].contains(why), "{log}");
+    };
+    logged(1, "belongs to another brain");
+    // A login item that cannot be read.
+    fs::remove_file(&item).unwrap();
+    fs::create_dir(&item).unwrap();
+    logged(2, "nz.omit.brain.plist: ");
 }
 
 #[test]
@@ -1735,6 +1969,27 @@ fn room_post_with_at_holds_and_without_it_posts_now() {
     assert!(text.starts_with("Posted to "), "{text}");
     assert_eq!(held_posts(&h), 1);
     assert_eq!(posts_in(&h, "squads").len(), 1);
+}
+
+#[test]
+fn replaces_given_to_the_tool_with_at_is_held() {
+    let h = indexed(&[]);
+    let mut m = Mcp::start(&h);
+    m.text("room_post", json!({"text": "plan one"}));
+    let post = fs::read_to_string(&posts_in(&h, "squads")[0]).unwrap();
+    let a = post.lines().find_map(|l| l.strip_prefix("id: ")).unwrap();
+    let (text, err) = m.text(
+        "room_post",
+        json!({"text": "plan two", "replaces": a, "at": "2099-01-01T09:00:00Z"}),
+    );
+    assert!(!err, "{text}");
+    let held = fs::read_dir(h.home.path().join("data/room-scheduled"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap();
+    let held: Value = serde_json::from_str(&fs::read_to_string(held.path()).unwrap()).unwrap();
+    assert_eq!(held["replaces"], a);
 }
 
 #[test]
@@ -2207,10 +2462,18 @@ fn no_tool_can_flood_a_session() {
     }
     h.run(&["transcripts", "run"]);
     h.share_all();
+    let node = super::work_open::flood_work(&h, 60);
     let mut m = reranking(&h);
     let (company, _) = m.text("search_company", json!({"query": "quokka"}));
     assert!(company.contains("<note "), "{company}");
     let huge = "&".repeat(100_000);
+    // The money tool reads its months only once both yeses stand; its refusal of one names it.
+    super::money::sql(
+        &h,
+        "INSERT INTO money_settings(key, value) VALUES ('money', 'on'), ('assistant', 'on')",
+    );
+    let (said, failed) = m.text("money", json!({"from": huge}));
+    assert!(failed && said.starts_with("&amp;"), "{said:.300}");
     let calls = [
         ("search_my_brain", json!({"query": "quokka", "limit": 20})),
         ("search_company", json!({"query": "quokka", "limit": 20})),
@@ -2248,6 +2511,7 @@ fn no_tool_can_flood_a_session() {
             json!({"action": "add", "client": "c1", "name": huge}),
         ),
         ("clients", json!({"action": "list"})),
+        ("money", json!({"from": huge, "to": huge})),
         ("hours", json!({"action": "week", "week": huge})),
         ("hours", json!({"action": huge})),
         (
@@ -2263,6 +2527,11 @@ fn no_tool_can_flood_a_session() {
             "report_slip",
             json!({"room": "accented", "post": huge, "owes": huge, "what": huge}),
         ),
+        ("work", json!({"action": "open"})),
+        ("work", json!({"action": "open", "owner": huge})),
+        ("work", json!({"action": "show", "node": node})),
+        ("work", json!({"action": "show", "node": huge})),
+        ("work", json!({"action": huge})),
     ];
     let listed = m.request("tools/list", json!({}));
     for tool in listed["result"]["tools"].as_array().unwrap() {
@@ -2288,6 +2557,7 @@ fn no_tool_can_flood_a_session() {
             ("<note ", "</note>"),
             ("<post ", "</post>"),
             ("<session ", "</session>"),
+            ("<node ", "</node>"),
         ] {
             let opened = text
                 .split(open)
@@ -2304,12 +2574,13 @@ fn no_tool_can_flood_a_session() {
     assert!(sessions_shown > 0, "no session text was flooding anything");
 }
 
-const OFFER: &str = "brain's setup has not run on this computer. Ask the person whether to run it now: auto (recommended) or guided. In Claude Code, /brain:setup starts it; elsewhere they run `brain setup` in a terminal. If they want no more reminders, run `brain setup reminders off`. If the shell does not find brain, it is in ~/.local/bin.";
-const NOT_SET_UP: &str = "brain is not set up yet. /brain:setup or `brain setup` starts it.";
-const SET_UP: &str = "brain is set up. To change a choice, run `brain setup --guided`.";
+pub(crate) const OFFER: &str = "brain's setup has not run on this computer. Ask the person whether to run it now: auto (recommended) or guided. In Claude Code, /brain:setup starts it; elsewhere they run `brain setup` in a terminal. If they want no more reminders, run `brain setup reminders off`. If the shell does not find brain, it is in ~/.local/bin.";
+pub(crate) const NOT_SET_UP: &str =
+    "brain is not set up yet. /brain:setup or `brain setup` starts it.";
+pub(crate) const SET_UP: &str = "brain is set up. To change a choice, run `brain setup --guided`.";
 
 /// A call of each tool, with `word` wherever the tool takes words.
-fn each_tool(word: &str) -> [(&'static str, Value); 17] {
+fn each_tool(word: &str) -> [(&'static str, Value); 19] {
     [
         ("search_my_brain", json!({"query": word})),
         ("search_company", json!({"query": word})),
@@ -2319,6 +2590,7 @@ fn each_tool(word: &str) -> [(&'static str, Value); 17] {
         ("room_post", json!({"room": word, "text": word})),
         ("room_new", json!({"room": word})),
         ("room_list", json!({})),
+        ("money", json!({})),
         ("room_read", json!({"room": word, "as": "bo"})),
         ("setup", json!({})),
         ("confirm", json!({"target": "a.md"})),
@@ -2334,6 +2606,7 @@ fn each_tool(word: &str) -> [(&'static str, Value); 17] {
             "report_slip",
             json!({"room": "squads", "post": word, "owes": word}),
         ),
+        ("work", json!({"action": "open", "owner": word})),
     ]
 }
 
@@ -2360,7 +2633,7 @@ pub(crate) fn snapshot(root: &Path) -> Vec<(PathBuf, Option<Vec<u8>>)> {
     out
 }
 
-fn write_state(h: &Home, text: &str) {
+pub(crate) fn write_state(h: &Home, text: &str) {
     let data = h.home.path().join("data");
     brain_platform::fs::create_dir_private(&data).unwrap();
     fs::write(data.join("setup.json"), text).unwrap();
@@ -2894,6 +3167,34 @@ fn room_join_gives_what_is_new_then_the_watch_command() {
 }
 
 #[test]
+fn the_command_a_join_gives_carries_the_batch_in_seconds() {
+    let h = indexed(&[]);
+    let mut m = Mcp::start(&h);
+    let (text, err) = m.text("room_join", json!({"as": "lane", "batch_minutes": 5}));
+    assert!(!err, "{text}");
+    assert!(
+        watch_line(&text).ends_with(" --as='lane' --batch=300"),
+        "{text}"
+    );
+    assert!(text.contains("Posts arrive in batches"), "{text}");
+}
+
+#[test]
+fn the_post_tool_says_what_each_kind_wakes() {
+    let h = indexed(&[]);
+    let mut m = Mcp::start(&h);
+    let listed = m.request("tools/list", json!({}));
+    let tools = listed["result"]["tools"].as_array().unwrap();
+    let post = tools.iter().find(|t| t["name"] == "room_post").unwrap();
+    let said = post["inputSchema"]["properties"]["kind"]["description"]
+        .as_str()
+        .unwrap()
+        .replace('\n', " ");
+    assert!(said.contains("red and person wake at once"), "{said}");
+    assert!(said.contains("status wakes only"), "{said}");
+}
+
+#[test]
 fn room_join_reads_as_the_server_name_by_default() {
     let h = indexed(&[]);
     let mut m = Mcp::start_as(&h, "board");
@@ -3015,7 +3316,7 @@ fn report_slip_records_and_lists() {
         "bo",
         "For ana: the export is in.",
     ]);
-    let rel = posted.lines().next().unwrap().to_string();
+    let rel = h.post_path(&posted);
     let before = snapshot(h.vault.path());
     let mut m = Mcp::start(&h);
     let args = json!({"room": "lane-bo", "post": rel, "owes": "ana", "what": "never answered"});
@@ -3077,7 +3378,7 @@ fn report_slip_on_a_copy_keeps_the_ask_and_refuses_a_post_with_no_id() {
         "For ana: the export is in.",
     ]);
     assert!(posted.contains("copied to lane-ana"), "{posted}");
-    let ask = posted.lines().next().unwrap().to_string();
+    let ask = h.post_path(&posted);
     let copy_id = fs::read_dir(h.vault.path().join("rooms/lane-ana"))
         .unwrap()
         .map(|e| fs::read_to_string(e.unwrap().path()).unwrap())
@@ -3722,4 +4023,37 @@ fn calls_queued_behind_a_failing_newer_brain_start_it_no_more_than_twice() {
         );
     }
     assert_eq!(read(&dir, "spawns.count"), "2");
+}
+
+#[test]
+fn a_post_from_the_tool_carries_its_kind() {
+    let h = indexed(&[]);
+    let mut m = Mcp::start_with(&h, &[("TZ", "UTC")]);
+    let (text, err) = m.text("room_post", json!({"text": "alarm", "kind": "red"}));
+    assert!(!err, "{text}");
+    let shown = h.run(&["room", "new", "--as", "someone"]);
+    assert!(shown.contains("[red]"), "{shown}");
+
+    let (text, err) = m.text(
+        "room_post",
+        json!({"text": "later", "kind": "status", "at": "2099-01-01T09:00:00Z"}),
+    );
+    assert!(!err, "{text}");
+    let held = fs::read_dir(h.home.path().join("data/room-scheduled"))
+        .unwrap()
+        .map(|e| fs::read_to_string(e.unwrap().path()).unwrap())
+        .collect::<String>();
+    let held: Value = serde_json::from_str(&held).unwrap();
+    assert_eq!(held["kind"], "status", "{held}");
+
+    for args in [
+        json!({"text": "no", "kind": "loud"}),
+        json!({"text": "no", "kind": "loud", "at": "2099-01-01T09:00:00Z"}),
+    ] {
+        let r = m.call("room_post", args);
+        let refused = !r["error"].is_null() || r["result"]["isError"] == true;
+        assert!(refused, "{r}");
+    }
+    assert_eq!(posts_in(&h, "squads").len(), 1);
+    assert_eq!(held_posts(&h), 1);
 }

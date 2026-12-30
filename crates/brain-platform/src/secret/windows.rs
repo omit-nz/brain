@@ -12,25 +12,25 @@ use windows_sys::Win32::System::Registry::{
 };
 use zeroize::Zeroizing;
 
-use super::{SERVICE, entry, hash_of_id};
+use super::{Service, entry, hash_of_id};
 
-fn item(account: &str) -> io::Result<Entry> {
+fn item(service: Service, account: &str) -> io::Result<Entry> {
     let local = HashMap::from([("persistence", "Local")]);
     Store::new()
-        .and_then(|store| store.build(SERVICE, account, Some(&local)))
+        .and_then(|store| store.build(service.name(), account, Some(&local)))
         .map_err(entry::refused)
 }
 
-pub(super) fn store(account: &str, secret: &[u8]) -> io::Result<()> {
-    entry::store(&item(account)?, secret)
+pub(super) fn store(service: Service, account: &str, secret: &[u8]) -> io::Result<()> {
+    entry::store(&item(service, account)?, secret)
 }
 
-pub(super) fn load(account: &str) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
-    entry::load_probed(account, item)
+pub(super) fn load(service: Service, account: &str) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
+    entry::load_probed(account, |account| item(service, account))
 }
 
-pub(super) fn forget(account: &str) -> io::Result<()> {
-    entry::forget_probed(account, item)
+pub(super) fn forget(service: Service, account: &str) -> io::Result<()> {
+    entry::forget_probed(account, |account| item(service, account))
 }
 
 pub(super) fn machine_hash() -> [u8; 32] {
@@ -67,16 +67,19 @@ fn machine_guid() -> io::Result<String> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::Service;
     use super::super::entry::probe_account;
     use super::{forget, item, load, store};
 
     #[test]
     fn a_credential_stays_on_this_computer() {
         let account = format!("never-stored/local-{}", std::process::id());
-        store(&account, b"a made-up secret").unwrap();
-        let held = item(&account).unwrap().get_attributes();
-        forget(&account).unwrap();
-        assert_eq!(held.unwrap()["persistence"], "Local");
+        for service in [Service::Team, Service::Sync, Service::Feed] {
+            store(service, &account, b"a made-up secret").unwrap();
+            let held = item(service, &account).unwrap().get_attributes();
+            forget(service, &account).unwrap();
+            assert_eq!(held.unwrap()["persistence"], "Local");
+        }
     }
 
     /// Something left where the probe writes is gone once the probe has run.
@@ -84,10 +87,16 @@ mod tests {
     fn nothing_is_taken_to_be_missing_before_a_write_is_accepted() {
         let absent = format!("never-stored/absent-{}", std::process::id());
         let probe = probe_account();
-        for call in [|a: &str| load(a).map(drop), forget] {
-            store(&probe, b"left here").unwrap();
+        for call in [
+            |a: &str| load(Service::Team, a).map(drop),
+            |a: &str| forget(Service::Team, a),
+        ] {
+            store(Service::Team, &probe, b"left here").unwrap();
             call(&absent).unwrap();
-            assert!(load(&probe).unwrap().is_none(), "no write was asked");
+            assert!(
+                load(Service::Team, &probe).unwrap().is_none(),
+                "no write was asked"
+            );
         }
     }
 }

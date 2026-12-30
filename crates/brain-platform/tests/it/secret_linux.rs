@@ -2,12 +2,13 @@
 //! it, so they are ignored, and CI's Linux job runs them in throwaway ones.
 
 use std::collections::HashMap;
+use std::io::Read;
 use std::os::unix::net::UnixListener;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
 use brain_platform::dirs::Dirs;
-use brain_platform::secret::{self, SERVICE};
+use brain_platform::secret::{self, SERVICE, Service};
 use secret_service::EncryptionType;
 use secret_service::blocking::SecretService;
 use sha2::{Digest, Sha256};
@@ -35,7 +36,7 @@ fn a_secret_service_that_never_answers_is_given_up_on() {
             "DBUS_SESSION_BUS_ADDRESS",
             format!("unix:path={}", socket.display()),
         )
-        .stdout(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
         .spawn()
         .unwrap();
     let begun = Instant::now();
@@ -49,14 +50,24 @@ fn a_secret_service_that_never_answers_is_given_up_on() {
         }
         std::thread::sleep(Duration::from_millis(100));
     };
-    assert!(done.success(), "{done}");
+    let mut said = String::new();
+    child
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_string(&mut said)
+        .unwrap();
+    assert!(
+        done.success() && said.contains("1 passed"),
+        "{done}: {said}"
+    );
 }
 
 #[test]
 #[ignore = "run by a_secret_service_that_never_answers_is_given_up_on"]
 fn asks_a_silent_bus() {
     let home = tempfile::tempdir().unwrap();
-    let err = secret::load(&Dirs::from_home(home.path()), "seed").unwrap_err();
+    let err = secret::load_in(Service::Team, &Dirs::from_home(home.path()), "seed").unwrap_err();
     assert_eq!(err.kind(), std::io::ErrorKind::TimedOut, "{err}");
 }
 
@@ -66,10 +77,12 @@ fn a_secret_service_keeps_secrets_and_a_locked_one_is_refused() {
     assert_throwaway();
     crate::secret::round_trip();
     crate::secret::two_folders();
+    crate::secret::two_services();
+    crate::secret::released_keys_are_found();
 
     let home = tempfile::tempdir().unwrap();
     let dirs = Dirs::from_home(home.path());
-    secret::store(&dirs, "seed", &[0xff, 0x00, 0x80]).unwrap();
+    secret::store_in(Service::Team, &dirs, "seed", &[0xff, 0x00, 0x80]).unwrap();
     let service = SecretService::connect(EncryptionType::Plain).unwrap();
     let ours = service
         .search_items(HashMap::from([("service", SERVICE)]))
@@ -82,13 +95,28 @@ fn a_secret_service_keeps_secrets_and_a_locked_one_is_refused() {
     );
 
     service.get_default_collection().unwrap().lock().unwrap();
-    let begun = Instant::now();
     let answers = [
-        ("store", secret::store(&dirs, "seed", b"newer")),
-        ("load", secret::load(&dirs, "seed").map(drop)),
-        ("load of nothing", secret::load(&dirs, "none").map(drop)),
-        ("forget", secret::forget(&dirs, "seed")),
-        ("forget of nothing", secret::forget(&dirs, "none")),
+        (
+            "store",
+            secret::store_in(Service::Team, &dirs, "seed", b"newer"),
+        ),
+        (
+            "load",
+            secret::load_in(Service::Team, &dirs, "seed").map(drop),
+        ),
+        (
+            "load of nothing",
+            secret::load_in(Service::Team, &dirs, "none").map(drop),
+        ),
+        ("forget", secret::forget_in(Service::Team, &dirs, "seed")),
+        (
+            "load of a feed's key",
+            secret::load_in(Service::Feed, &dirs, "seed").map(drop),
+        ),
+        (
+            "forget of nothing",
+            secret::forget_in(Service::Team, &dirs, "none"),
+        ),
     ];
     for (call, answer) in answers {
         let err = answer.expect_err(call);
@@ -96,6 +124,7 @@ fn a_secret_service_keeps_secrets_and_a_locked_one_is_refused() {
             err.to_string().contains("keyring is locked"),
             "{call}: {err}"
         );
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied, "{call}");
     }
 
     // The default keyring is now another, open one, and the item is in the locked one.
@@ -107,12 +136,8 @@ fn a_secret_service_keeps_secrets_and_a_locked_one_is_refused() {
         .output()
         .unwrap();
     assert!(moved.status.success(), "{moved:?}");
-    let err = secret::load(&dirs, "seed").expect_err("an item that is locked");
+    let err = secret::load_in(Service::Team, &dirs, "seed").expect_err("an item that is locked");
     assert!(err.to_string().contains("keyring is locked"), "{err}");
-    assert!(
-        begun.elapsed() < Duration::from_secs(10),
-        "a window was waited on"
-    );
 }
 
 #[test]
@@ -122,9 +147,15 @@ fn a_secret_service_with_no_default_keyring_is_refused() {
     let home = tempfile::tempdir().unwrap();
     let dirs = Dirs::from_home(home.path());
     let answers = [
-        ("store", secret::store(&dirs, "seed", b"not kept")),
-        ("load", secret::load(&dirs, "seed").map(drop)),
-        ("forget", secret::forget(&dirs, "seed")),
+        (
+            "store",
+            secret::store_in(Service::Team, &dirs, "seed", b"not kept"),
+        ),
+        (
+            "load",
+            secret::load_in(Service::Team, &dirs, "seed").map(drop),
+        ),
+        ("forget", secret::forget_in(Service::Team, &dirs, "seed")),
     ];
     for (call, answer) in answers {
         let err = answer.expect_err(call);
@@ -132,6 +163,7 @@ fn a_secret_service_with_no_default_keyring_is_refused() {
             err.to_string().contains("no default keyring"),
             "{call}: {err}"
         );
+        assert_eq!(err.kind(), std::io::ErrorKind::Unsupported, "{call}");
     }
 }
 

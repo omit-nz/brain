@@ -2,7 +2,7 @@
 //! and reading a seed needs the signed bundle: `examples/keychain_probe.rs`.
 
 use brain_platform::dirs::Dirs;
-use brain_platform::secret;
+use brain_platform::secret::{self, Service};
 use sha2::{Digest, Sha256};
 
 #[test]
@@ -10,9 +10,9 @@ fn an_unentitled_binary_is_refused_and_never_told_there_is_no_secret() {
     let home = tempfile::tempdir().unwrap();
     let dirs = Dirs::from_home(home.path());
     for refused in [
-        secret::store(&dirs, "seed", b"not kept"),
-        secret::load(&dirs, "seed").map(drop),
-        secret::forget(&dirs, "seed"),
+        secret::store_in(Service::Team, &dirs, "seed", b"not kept"),
+        secret::load_in(Service::Team, &dirs, "seed").map(drop),
+        secret::forget_in(Service::Team, &dirs, "seed"),
     ] {
         let err = refused.expect_err("an unsigned binary reached the keychain");
         assert!(

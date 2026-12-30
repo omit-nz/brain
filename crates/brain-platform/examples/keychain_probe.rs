@@ -10,7 +10,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use brain_platform::dirs::Dirs;
-use brain_platform::secret;
+use brain_platform::secret::{self, Service};
 
 const NAME: &str = "probe";
 const SECRET: &[u8] = b"a made-up secret for the probe";
@@ -21,7 +21,7 @@ fn main() -> ExitCode {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let done = match args[..] {
         [] => round(&dirs),
-        ["keep"] => secret::store(&dirs, NAME, SECRET).map(|()| println!("kept")),
+        ["keep"] => secret::store_in(Service::Team, &dirs, NAME, SECRET).map(|()| println!("kept")),
         ["read"] => read(&dirs, Some(SECRET)),
         ["read", seconds] => match seconds.parse() {
             Ok(seconds) => {
@@ -30,7 +30,7 @@ fn main() -> ExitCode {
             }
             Err(e) => Err(std::io::Error::other(e)),
         },
-        ["forget"] => secret::forget(&dirs, NAME).map(|()| println!("forgotten")),
+        ["forget"] => secret::forget_in(Service::Team, &dirs, NAME).map(|()| println!("forgotten")),
         _ => Err(std::io::Error::other("keep, read [seconds] or forget")),
     };
     match done {
@@ -44,7 +44,7 @@ fn main() -> ExitCode {
 
 /// Reads and says what is there, and fails when that is not `want`.
 fn read(dirs: &Dirs, want: Option<&[u8]>) -> std::io::Result<()> {
-    let held = secret::load(dirs, NAME)?;
+    let held = secret::load_in(Service::Team, dirs, NAME)?;
     let held = held.as_ref().map(|held| held.as_slice());
     match held {
         Some(held) if held == SECRET => println!("read: the secret"),
@@ -59,11 +59,11 @@ fn read(dirs: &Dirs, want: Option<&[u8]>) -> std::io::Result<()> {
 }
 
 fn round(dirs: &Dirs) -> std::io::Result<()> {
-    secret::forget(dirs, NAME)?;
+    secret::forget_in(Service::Team, dirs, NAME)?;
     read(dirs, None)?;
-    secret::store(dirs, NAME, b"an older one")?;
-    secret::store(dirs, NAME, SECRET)?;
+    secret::store_in(Service::Team, dirs, NAME, b"an older one")?;
+    secret::store_in(Service::Team, dirs, NAME, SECRET)?;
     read(dirs, Some(SECRET))?;
-    secret::forget(dirs, NAME)?;
+    secret::forget_in(Service::Team, dirs, NAME)?;
     read(dirs, None)
 }

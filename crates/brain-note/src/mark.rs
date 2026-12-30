@@ -5,7 +5,7 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
-use brain_platform::fs::{Privacy, is_link, write_atomic};
+use brain_platform::fs::{Privacy, is_link, replace_unchanged, write_atomic};
 use serde::Deserialize;
 use uuid::Uuid;
 
@@ -76,6 +76,25 @@ fn conflicted(text: &str) -> bool {
 }
 
 pub fn write(root: &Path, mark: &Mark) -> io::Result<()> {
-    let text = format!("id = \"{}\"\nmade = {}\n", mark.id, mark.made);
-    write_atomic(root, Path::new(MARK), text.as_bytes(), Privacy::Normal)
+    write_atomic(
+        root,
+        Path::new(MARK),
+        text(mark).as_bytes(),
+        Privacy::Normal,
+    )
+}
+
+/// `write`, only over a file that is still there: one a delete has taken stays gone.
+pub fn rewrite(root: &Path, mark: &Mark) -> io::Result<()> {
+    replace_unchanged(
+        root,
+        Path::new(MARK),
+        |now| now.is_some(),
+        text(mark).as_bytes(),
+        Privacy::Normal,
+    )
+}
+
+fn text(mark: &Mark) -> String {
+    format!("id = \"{}\"\nmade = {}\n", mark.id, mark.made)
 }

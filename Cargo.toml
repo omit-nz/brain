@@ -5,16 +5,18 @@ members = ["crates/*"]
 [workspace.package]
 version = "0.9.0"
 edition = "2024"
-rust-version = "1.93"
+rust-version = "1.94"
 license = "Apache-2.0"
 repository = "https://github.com/omit-nz/brain"
 
 [workspace.dependencies]
+# `parallel` is on in a whole-workspace build. A crate that would compile OpenSSL without it names cc.
+cc = { version = "1", features = ["parallel"] }
 ll-core = { version = "=0.2.3", features = ["bge"] }
 ort = { version = "=2.0.0-rc.12", default-features = false, features = ["load-dynamic", "api-24"] }
 # SQLCipher's SQLite in place of the plain one, for the keyed screen store. `bundled` stays named:
 # ll-core enables it, and libsqlite3-sys builds the SQLCipher source when both are on.
-rusqlite = { version = "0.41", features = ["bundled", "bundled-sqlcipher-vendored-openssl", "functions"] }
+rusqlite = { version = "0.41", features = ["bundled", "bundled-sqlcipher-vendored-openssl", "functions", "backup", "limits"] }
 tokenizers = { version = "0.21", default-features = false, features = ["fancy-regex"] }
 uuid = { version = "1", features = ["v7", "serde"] }
 jiff = { version = "0.2", features = ["serde"] }
@@ -22,6 +24,7 @@ clap = { version = "4", features = ["derive"] }
 directories = "6"
 walkdir = "2"
 tempfile = "3"
+memmap2 = "0.9"
 anyhow = "1"
 thiserror = "2"
 serde = { version = "1", features = ["derive"] }
@@ -30,6 +33,8 @@ serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }
 omit-agent-trace = "0.1"
 toml = "0.9"
 sha2 = "0.11"
+# Bank exports: quoted fields, embedded commas, ragged preamble lines.
+csv = "1"
 globset = "0.4"
 yaml-rust2 = "0.10"
 regex = "1"
@@ -52,9 +57,37 @@ getrandom = "0.3"
 # code never names rustls; it is a dependency for this feature.
 rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "prefer-post-quantum", "std"] }
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls"] }
+# The remote connector's HTTP/1.1 server, already in the tree under reqwest; brain turns on only
+# its server side.
+hyper = { version = "1", default-features = false, features = ["server", "http1"] }
+hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
+http-body-util = "0.1"
 
 [profile.dev]
+# Panics still name their line, and a debug build without the rest is smaller to compile, link and
+# keep. For a debugger's variables, one shell can ask for CARGO_PROFILE_DEV_DEBUG=2.
+debug = "line-tables-only"
 # Incremental state is a third of each worktree's target/ and is never garbage-collected; with it
 # off sccache can cache workspace crates too. Opt back in for one shell with
 # CARGO_PROFILE_DEV_INCREMENTAL=true.
 incremental = false
+
+# What a build script links is compiled one way whichever crate is named. Left to the default, cargo
+# shares a library between a build script and a program only when both ask the same features of it,
+# which differs between `-p` and `--workspace`, and then OpenSSL and SQLCipher compile again.
+[profile.dev.build-override]
+debug = false
+
+# An unoptimised SHA-2 is about a tenth of the whole suite's processor time. Its debug assertions and
+# overflow checks stay on.
+[profile.dev.package.sha2]
+opt-level = 2
+
+# A command that looks for a secret (`holds_secret`) compiles the secret patterns, case-insensitive
+# and over all of Unicode, once per run. Unoptimised that is 0.4 s of processor time, and the tests
+# start such commands many times.
+[profile.dev.package.regex-syntax]
+opt-level = 3
+
+[profile.dev.package.regex-automata]
+opt-level = 3

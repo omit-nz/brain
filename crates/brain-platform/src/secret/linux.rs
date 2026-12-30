@@ -18,7 +18,7 @@ use zbus_secret_service_keyring_store::Store;
 use zeroize::Zeroizing;
 
 use super::deadline::{Overdue, within};
-use super::{SERVICE, entry, hash_of_id};
+use super::{Service, entry, hash_of_id};
 
 /// A service started by the first call to it has this long to come up.
 const LIMIT: Duration = Duration::from_secs(30);
@@ -27,14 +27,15 @@ static OVERDUE: Overdue = Overdue::new(Vec::new());
 
 /// What `call` makes of the account's entry, once the keyring is seen to need no window.
 fn on<T: Send + 'static>(
+    service: Service,
     account: &str,
     call: impl FnOnce(&Entry) -> io::Result<T> + Send + 'static,
 ) -> io::Result<T> {
     let account = account.to_owned();
     within(&OVERDUE, LIMIT, move || {
-        unlocked(&account)?;
+        unlocked(service, &account)?;
         let entry = Store::new()
-            .and_then(|store| store.build(SERVICE, &account, None))
+            .and_then(|store| store.build(service.name(), &account, None))
             .map_err(entry::refused)?;
         call(&entry)
     })
@@ -43,42 +44,68 @@ fn on<T: Send + 'static>(
 /// That there is a default keyring, and that neither it nor an item of this account is locked. A
 /// locked keyring may name none of its items, so this is asked even where nothing is found, and
 /// before the search, which KeePassXC can answer with a window where all it holds is locked.
-fn unlocked(account: &str) -> io::Result<()> {
-    let refused = |what: &str, e: secret_service::Error| {
-        io::Error::other(format!("the Secret Service refused: {what}{e}"))
+fn unlocked(service: Service, account: &str) -> io::Result<()> {
+    let why = |kind, what: &str, e: secret_service::Error| {
+        io::Error::new(kind, format!("the Secret Service refused: {what}{e}"))
     };
-    let service = SecretService::connect(EncryptionType::Dh).map_err(|e| refused("", e))?;
-    let keyring = service
+    let refused = |e| why(io::ErrorKind::Other, "", e);
+    // With no service or no keyring there is no store brain can use, which a caller tells apart
+    // from one it may not use now.
+    let absent = |e| why(io::ErrorKind::Unsupported, "", e);
+    let secrets = SecretService::connect(EncryptionType::Dh).map_err(absent)?;
+    let keyring = secrets
         .get_default_collection()
-        .map_err(|e| refused("no default keyring: ", e))?;
-    let ours = HashMap::from([("service", SERVICE), ("username", account)]);
-    if keyring.is_locked().map_err(|e| refused("", e))?
-        || !service
+        .map_err(|e| match no_keyring(&e) {
+            io::ErrorKind::Unsupported => {
+                why(io::ErrorKind::Unsupported, "no default keyring: ", e)
+            }
+            _ => refused(e),
+        })?;
+    let ours = HashMap::from([("service", service.name()), ("username", account)]);
+    if keyring.is_locked().map_err(refused)?
+        || !secrets
             .search_items(ours)
-            .map_err(|e| refused("", e))?
+            .map_err(refused)?
             .locked
             .is_empty()
     {
-        return Err(io::Error::other(
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
             "the keyring is locked: unlock it, then try again",
         ));
     }
     Ok(())
 }
 
-/// Kept as hex digits: KDE's wallet keeps only text.
-pub(super) fn store(account: &str, secret: &[u8]) -> io::Result<()> {
-    let text = hex(secret);
-    on(account, move |item| entry::store(item, &text))
+/// Only the service's own "no such keyring" is a store that is not there. A bus that fails on the
+/// way is not.
+fn no_keyring(e: &secret_service::Error) -> io::ErrorKind {
+    match e {
+        secret_service::Error::NoResult => io::ErrorKind::Unsupported,
+        _ => io::ErrorKind::Other,
+    }
 }
 
-pub(super) fn load(account: &str) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
-    let held = on(account, |item| entry::load(item, || Ok(())))?;
-    held.map(|text| unhex(&text)).transpose()
+/// Team sync's secrets are bytes, kept as hex digits since KDE's wallet keeps only text. The
+/// `Sync` and `Feed` items are kept as their bytes, as brain 0.14 kept a feed's key.
+pub(super) fn store(service: Service, account: &str, secret: &[u8]) -> io::Result<()> {
+    let kept = match service {
+        Service::Team => hex(secret),
+        Service::Sync | Service::Feed => Zeroizing::new(secret.to_vec()),
+    };
+    on(service, account, move |item| entry::store(item, &kept))
 }
 
-pub(super) fn forget(account: &str) -> io::Result<()> {
-    on(account, |item| entry::forget(item, || Ok(())))
+pub(super) fn load(service: Service, account: &str) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
+    let held = on(service, account, |item| entry::load(item, || Ok(())))?;
+    match service {
+        Service::Team => held.map(|text| unhex(&text)).transpose(),
+        Service::Sync | Service::Feed => Ok(held),
+    }
+}
+
+pub(super) fn forget(service: Service, account: &str) -> io::Result<()> {
+    on(service, account, |item| entry::forget(item, || Ok(())))
 }
 
 pub(super) fn machine_hash() -> [u8; 32] {
@@ -112,7 +139,17 @@ fn unhex(text: &[u8]) -> io::Result<Zeroizing<Vec<u8>>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{hex, unhex};
+    use std::io;
+
+    use super::{hex, no_keyring, unhex};
+
+    #[test]
+    fn only_no_such_keyring_reads_as_no_store() {
+        let none = secret_service::Error::NoResult;
+        assert_eq!(no_keyring(&none), io::ErrorKind::Unsupported);
+        let failed = secret_service::Error::Unavailable;
+        assert_eq!(no_keyring(&failed), io::ErrorKind::Other);
+    }
 
     #[test]
     fn text_that_is_not_a_secret_is_refused() {
