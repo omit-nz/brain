@@ -1,5 +1,6 @@
 mod invariants;
 mod verbs;
+mod wakes;
 
 use std::path::Path;
 
