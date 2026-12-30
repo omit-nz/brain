@@ -87,7 +87,8 @@ final class MacCapture: Capture, @unchecked Sendable {
 
     private func startOthers() throws {
         guard let track = tracks[.them] else { return }
-        events?(.device(.them, try others.start(into: track)))
+        let name = try others.start(into: track, listening: queue) { [weak self] in self?.restart(.them) }
+        events?(.device(.them, name))
     }
 
     private func watchDevices() {
