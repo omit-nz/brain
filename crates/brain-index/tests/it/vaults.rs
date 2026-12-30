@@ -1,9 +1,10 @@
 //! Telling a vault moved from a vault copied.
 
 use std::fs;
+use std::time::{Duration, Instant};
 
 use brain_index::HashEmbedder;
-use brain_index::store::Store;
+use brain_index::store::{Door, MOVED, Store};
 use brain_index::vaults::{Doubt, Doubted, Recognised, Row, recognise};
 use brain_note::mark::Mark;
 use brain_platform::fs::dir_id;
@@ -321,6 +322,145 @@ fn a_rebound_vault_with_its_mark_removed_is_still_found() {
     assert!(m.at("new").join(".brain").is_file());
 }
 
+/// Takes `.brain` out of `folder`, as a delete of the folder does before or after its notes.
+fn unmark(folder: &std::path::Path) {
+    fs::remove_file(folder.join(".brain")).unwrap();
+}
+
+#[test]
+fn a_running_brain_does_not_write_back_a_mark_it_found() {
+    let m = Moved::new(2);
+    let vault = brain_note::Vault::open(&m.at("old")).unwrap();
+    // One index for the passes, as the daemon keeps.
+    let mut running = m.f.index();
+    running.reindex(&vault, crate::now()).unwrap();
+    unmark(&vault.root);
+    let pass = running.reindex(&vault, crate::now()).unwrap();
+    assert!(!vault.root.join(".brain").exists());
+    assert_eq!(pass.mark_problem, None);
+    // The next start writes it, as it does for a folder indexed before there were marks.
+    m.pass("old");
+    assert!(vault.root.join(".brain").is_file());
+}
+
+#[test]
+fn a_running_brain_does_not_write_back_a_mark_it_wrote() {
+    let m = Moved::new(2);
+    let vault = brain_note::Vault::open(&m.at("old")).unwrap();
+    unmark(&vault.root);
+    let mut running = m.f.index();
+    running.reindex(&vault, crate::now()).unwrap();
+    assert!(vault.root.join(".brain").is_file());
+    unmark(&vault.root);
+    running.reindex(&vault, crate::now()).unwrap();
+    assert!(!vault.root.join(".brain").exists());
+}
+
+/// A pass over a mark that cannot be read says so, and once the person takes it out, as it says
+/// to, the same index writes a new one.
+fn takes_out_a_bad_mark(running: &mut brain_index::Index, vault: &brain_note::Vault, bad: &str) {
+    fs::write(vault.root.join(".brain"), bad).unwrap();
+    let said = running.reindex(vault, crate::now()).unwrap().mark_problem;
+    let said = said.expect("the mark cannot be read");
+    assert!(said.contains("brain cannot read .brain in"), "{said}");
+    assert!(said.contains("fix it or take it out"), "{said}");
+    unmark(&vault.root);
+    running.reindex(vault, crate::now()).unwrap();
+    assert!(vault.root.join(".brain").is_file());
+}
+
+#[test]
+fn a_mark_that_cannot_be_read_is_replaced_once_taken_out() {
+    let m = Moved::new(2);
+    let vault = brain_note::Vault::open(&m.at("old")).unwrap();
+    takes_out_a_bad_mark(&mut m.f.index(), &vault, "not a mark\n");
+}
+
+/// As a sync conflict does to a mark under a running brain.
+#[test]
+fn a_mark_gone_bad_after_it_was_read_is_replaced_once_taken_out() {
+    let m = Moved::new(2);
+    let vault = brain_note::Vault::open(&m.at("old")).unwrap();
+    let mut running = m.f.index();
+    running.reindex(&vault, crate::now()).unwrap();
+    let conflict = "<<<<<<< here\nmade = true\n=======\nmade = false\n>>>>>>> there\n";
+    takes_out_a_bad_mark(&mut running, &vault, conflict);
+}
+
+#[test]
+fn a_folder_made_again_where_one_was_is_marked() {
+    let m = Moved::new(2);
+    let vault = brain_note::Vault::open(&m.at("old")).unwrap();
+    let mut running = m.f.index();
+    running.reindex(&vault, crate::now()).unwrap();
+    // Made while the first is still there, so the two cannot share an identity.
+    m.rename("old", "aside");
+    fs::create_dir(&vault.root).unwrap();
+    fs::remove_dir_all(m.at("aside")).unwrap();
+    fs::write(vault.root.join("new.md"), "a new note\n").unwrap();
+    running.reindex(&vault, crate::now()).unwrap();
+    // Where the file system gives a folder no identity, only the next start marks it.
+    let known = brain_platform::fs::dir_id(&vault.root).unwrap().is_some();
+    assert_eq!(vault.root.join(".brain").is_file(), known);
+}
+
+#[test]
+fn a_renamed_folder_is_marked_where_it_now_is() {
+    let m = Moved::new(2);
+    let old = brain_note::Vault::open(&m.at("old")).unwrap();
+    let mut running = m.f.index();
+    running.reindex(&old, crate::now()).unwrap();
+    m.rename("old", "new");
+    unmark(&m.at("new"));
+    let new = brain_note::Vault::open(&m.at("new")).unwrap();
+    running.reindex(&new, crate::now()).unwrap();
+    assert!(new.root.join(".brain").is_file());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_mark_that_could_not_be_written_is_tried_again() {
+    use std::os::unix::fs::PermissionsExt;
+    let m = Moved::new(2);
+    let vault = brain_note::Vault::open(&m.at("old")).unwrap();
+    unmark(&vault.root);
+    let mode = |mode| fs::set_permissions(&vault.root, fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o555);
+    let mut running = m.f.index();
+    let said = running.reindex(&vault, crate::now()).unwrap().mark_problem;
+    mode(0o755);
+    let said = said.expect("the write was refused");
+    assert!(said.contains("could not write .brain"), "{said}");
+    running.reindex(&vault, crate::now()).unwrap();
+    assert!(vault.root.join(".brain").is_file());
+}
+
+/// A copy of a folder is marked anew, over the mark it came with. A delete that takes that mark
+/// meanwhile is not undone.
+#[test]
+fn a_mark_taken_while_a_copy_is_marked_anew_stays_gone() {
+    let m = Moved::new(2);
+    m.copy("old", "copy");
+    let gate = m.f.data.path().join("remark-gate");
+    fs::write(&gate, "").unwrap();
+    let waiting = gate.with_extension("waiting");
+    let copy = m.at("copy");
+    std::thread::scope(|s| {
+        let pass = s.spawn(|| {
+            let _held = brain_platform::fs::gate_this_thread("BRAIN_TEST_REMARK_GATE", &gate);
+            m.try_pass("copy")
+        });
+        while !waiting.exists() {
+            assert!(!pass.is_finished(), "the pass never came to mark the copy");
+            std::thread::yield_now();
+        }
+        unmark(&copy);
+        fs::remove_file(&waiting).unwrap();
+        pass.join().unwrap().unwrap();
+    });
+    assert!(!copy.join(".brain").exists());
+}
+
 #[test]
 fn a_copy_beside_its_original_is_a_vault_of_its_own() {
     let m = Moved::new(2);
@@ -371,6 +511,70 @@ fn a_pass_that_must_ask_changes_nothing() {
     assert_eq!(failed.downcast_ref::<Doubted>().unwrap().0, said);
     assert_eq!((m.vaults(), m.kept(), m.f.fts("note").len()), before);
     assert!(!m.at("copy").join(".brain").exists());
+}
+
+/// The person answers while a pass that must ask reads the folder: the pass takes the answer
+/// rather than asking again.
+#[test]
+fn a_pass_answered_while_it_reads_the_folder_goes_through() {
+    let m = Moved::new(4);
+    m.copy("old", "copy");
+    fs::remove_file(m.at("copy").join(".brain")).unwrap();
+    fs::remove_dir_all(m.at("old")).unwrap();
+    let gate = m.f.data.path().join("overlap-gate");
+    fs::write(&gate, "").unwrap();
+    let waiting = gate.with_extension("waiting");
+    let (store, id, copy) = (m.store(), m.id(), m.at("copy"));
+    let (answered, passed) = std::thread::scope(|s| {
+        let pass = s.spawn(|| {
+            let _held = brain_platform::fs::gate_this_thread("BRAIN_TEST_OVERLAP_GATE", &gate);
+            m.try_pass("copy")
+        });
+        while !waiting.exists() {
+            assert!(!pass.is_finished(), "the pass never read the folder");
+            std::thread::yield_now();
+        }
+        // The pass is let go before a refused answer can panic: the scope joins it.
+        let answered = store.move_vault(&id, &copy);
+        fs::remove_file(&waiting).unwrap();
+        (answered, pass.join().unwrap())
+    });
+    answered.expect("the pass holds the store's write while it reads the folder");
+    passed.unwrap();
+    assert_eq!(m.vaults().len(), 1);
+    assert_eq!(m.at_path("copy"), Some(id));
+}
+
+/// A folder no row names and none overlaps reads its notes once in a pass, though it is looked at
+/// both before the write is had and under it.
+#[test]
+fn a_new_folder_is_read_once_by_a_pass() {
+    let m = Moved::new(2);
+    fs::remove_dir_all(m.at("old")).unwrap();
+    fs::create_dir(m.at("fresh")).unwrap();
+    fs::write(m.at("fresh").join("other.md"), "other words\n").unwrap();
+    let gate = m.f.data.path().join("overlap-gate");
+    fs::write(&gate, "").unwrap();
+    let waiting = gate.with_extension("waiting");
+    let (passed, reads) = std::thread::scope(|s| {
+        let pass = s.spawn(|| {
+            let _held = brain_platform::fs::gate_this_thread("BRAIN_TEST_OVERLAP_GATE", &gate);
+            m.try_pass("fresh")
+        });
+        let mut reads = 0;
+        while !pass.is_finished() {
+            if waiting.exists() {
+                reads += 1;
+                fs::write(&gate, "").unwrap();
+                fs::remove_file(&waiting).unwrap();
+            }
+            std::thread::yield_now();
+        }
+        (pass.join().unwrap(), reads)
+    });
+    passed.unwrap();
+    assert_eq!(reads, 1, "the folder's notes were read {reads} times");
+    assert_eq!(m.vaults().len(), 2);
 }
 
 #[test]
@@ -673,4 +877,28 @@ fn a_raised_notice_is_said_once_until_its_words_change_or_it_is_withdrawn() {
     assert_eq!(said(), ["which folder, now?"]);
     store.withdraw(DOUBT).unwrap();
     assert!(said().is_empty());
+}
+
+/// A session start has five seconds in all, so its mark gives a held store up far sooner than a
+/// writer's wait.
+#[test]
+fn a_session_gives_up_its_mark_without_waiting_out_a_writer() {
+    let m = Moved::new(1);
+    let index = m.f.index();
+    let held = Connection::open(m.f.store_db()).unwrap();
+    held.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let from = Instant::now();
+    let refused = index
+        .said(MOVED, Door::Session, "moved")
+        .expect_err("the store is held");
+    let waited = from.elapsed();
+    assert_eq!(
+        refused
+            .downcast_ref::<rusqlite::Error>()
+            .and_then(rusqlite::Error::sqlite_error_code),
+        Some(rusqlite::ErrorCode::DatabaseBusy),
+        "{refused}"
+    );
+    // Under the five seconds a wait as long as any writer's would take.
+    assert!(waited < Duration::from_secs(4), "{waited:?}");
 }

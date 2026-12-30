@@ -21,7 +21,7 @@ Your notes, in a folder on your own computer.
 1. One fact, one note: a price, a client, a decision.
 2. brain keeps the folder searchable.
 3. Claude is told to search it before it answers or writes about your work.
-4. When a chat settles something worth keeping, Claude offers to save it. Nothing is saved without your yes.
+4. When a chat settles something worth keeping, Claude offers to save it as a note.
 
 When no note answers a question, brain says so.
 
@@ -51,7 +51,9 @@ Your notes, the search and the index.
 - Your notes are plain files in a folder you own. The search runs on your computer.
 - brain hands Claude what its tools and hooks return: notes a search or the due list finds, past sessions, room posts, the memory indexes you name, and your clients and hours. An AI that can read files can also open your notes folder itself.
 - omit looks at usage, never at notes. brain sends one report a day of counts of its own use, and never note text, titles, questions or paths. [docs/usage.md](docs/usage.md) lists every field and how to stop it. Sending is on by default.
+- From the next release, `brain feed zernio connect` and `brain feed zernio pull` send your Zernio key and read requests to Zernio, only when you run them. Nothing else in brain starts a pull.
 - brain downloads the model that runs its search from Hugging Face on first use, and checks GitHub for updates.
+- From the next release, brain asks Microsoft's ONNX Runtime, which runs its search models, not to report; on Windows this is a request: a start event may still be logged, and Windows tracing can switch the reporting back on, which Windows may then send under its own settings.
 
 ## What works today
 

@@ -6,8 +6,9 @@ use uuid::Uuid;
 
 use crate::dates::candidates;
 use crate::disclosure::{Disclosure, Place, disclosure, silent};
-use crate::frontmatter::{Split, Value, text_of};
+use crate::frontmatter::{Frontmatter, Split, Value, text_of};
 use crate::links::wikilinks;
+use crate::matching;
 use crate::prose::prose;
 use crate::sharing::named_private;
 use crate::vault::{Layout, POSTED, is_post};
@@ -62,6 +63,8 @@ pub struct Note {
     /// The title the note gives itself, in frontmatter or a first heading; never its file name.
     pub own_title: Option<String>,
     pub disclosure: Disclosure,
+    /// The filters that match the note, by name.
+    pub filters: Vec<&'static str>,
     /// Shared by a release before the shared folder only because its frontmatter says nothing.
     pub silent: bool,
     pub body: String,
@@ -110,6 +113,35 @@ pub fn owner(split: &Split<'_>) -> Option<String> {
     }
 }
 
+/// The frontmatter key that names what a note replaces.
+pub const SUPERSEDES: &str = "supersedes";
+
+/// What `fm` says its note supersedes, as written, one name to a line.
+pub fn supersedes_of(fm: &Frontmatter) -> Option<String> {
+    match fm.get(SUPERSEDES) {
+        Some(Value::List(v)) => Some(v.join("\n")),
+        other => text_of(other),
+    }
+}
+
+/// The day a post's `posted` moment was where the person is.
+pub fn posted_day(posted: &str) -> Option<jiff::civil::Date> {
+    let at = posted.parse::<jiff::Timestamp>().ok()?;
+    Some(at.to_zoned(TimeZone::system()).date())
+}
+
+/// When a post in a file named `20261126T080000Z-...` was posted.
+pub fn posted_at(file: &str) -> Option<jiff::Timestamp> {
+    let t = file.get(..16)?;
+    let zoned = jiff::fmt::strtime::parse("%Y%m%dT%H%M%SZ", t)
+        .ok()?
+        .to_datetime()
+        .ok()?
+        .to_zoned(TimeZone::UTC)
+        .ok()?;
+    Some(zoned.timestamp())
+}
+
 /// A vault path as stored and printed everywhere: components joined with `/` on every platform.
 pub fn rel_key(rel: &Path) -> String {
     rel.components()
@@ -140,11 +172,10 @@ impl Note {
             .file_stem()
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_default();
-        // A post's moment is read as the day it was where the person is.
         let posted = get(POSTED)
             .filter(|_| is_post(rel))
-            .and_then(|t| t.parse::<jiff::Timestamp>().ok())
-            .map(|t| (t.to_zoned(TimeZone::system()).date().to_string(), "posted"));
+            .and_then(|t| posted_day(&t))
+            .map(|d| (d.to_string(), "posted"));
         let written = posted
             .or_else(|| get("date").map(|d| (d, "date")))
             .or_else(|| get("created").map(|d| (d, "created")));
@@ -164,10 +195,6 @@ impl Note {
             status: get("status"),
         };
         let own_title = get("title").or(heading);
-        let supersedes = match fm.and_then(|f| f.get("supersedes")) {
-            Some(Value::List(v)) => Some(v.join("\n")),
-            other => text_of(other),
-        };
         let said = match place {
             Place::Kept if named_private(rel) => Place::Private,
             place => place,
@@ -178,7 +205,7 @@ impl Note {
             dates,
             said_from,
             corrects: get("corrects"),
-            supersedes,
+            supersedes: fm.and_then(supersedes_of),
             title: own_title.clone().unwrap_or(stem),
             own_title,
             tags,
@@ -192,6 +219,7 @@ impl Note {
                 .filter(|s| matches!(s.as_str(), "open" | "done")),
             lines: split.fm.is_ok().then_some(lines),
             disclosure: disclosure(&split, said),
+            filters: matching(&split).map(|f| f.name).collect(),
             silent: silent(&split, place),
             body: split.body.to_string(),
             links: wikilinks(split.body),

@@ -29,18 +29,25 @@ team-sync = [
 [dependencies]
 anyhow.workspace = true
 brain-hours = { path = "../brain-hours" }
+brain-money = { path = "../brain-money" }
 brain-index = { path = "../brain-index" }
+brain-names = { path = "../brain-names" }
 brain-note = { path = "../brain-note" }
-brain-platform = { path = "../brain-platform" }
+# The secret store holds a feed's key (Zernio).
+brain-platform = { path = "../brain-platform", features = ["secret"] }
 brain-reflex = { path = "../brain-reflex" }
 brain-report = { path = "../brain-report" }
 brain-seal = { path = "../brain-seal", optional = true }
 brain-sync = { path = "../brain-sync", optional = true }
 brain-wire = { path = "../brain-wire", optional = true }
+brain-work = { path = "../brain-work" }
 clap.workspace = true
 ed25519-dalek.workspace = true
 getrandom.workspace = true
 globset.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
 jiff.workspace = true
 ll-core.workspace = true
 notify.workspace = true
@@ -56,16 +63,22 @@ self_update.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 socket2 = { version = "0.6", features = ["all"], optional = true }
-tokio.workspace = true
+# net, signal, sync and time: the remote connector's listener, its stop on Ctrl-C and its time limits.
+tokio = { workspace = true, features = ["net", "signal", "sync", "time"] }
 toml.workspace = true
 tungstenite = { version = "0.30", optional = true }
 unicode-normalization = "0.1"
 uuid.workspace = true
+# Already in the lockfile: a pasted key is wiped from memory when dropped.
+zeroize = "1"
 zip.workspace = true
 
 [dev-dependencies]
 brain-relay = { path = "../brain-relay", features = ["testing"] }
 brain-platform = { path = "../brain-platform", features = ["count-syncs"] }
+brain-sync = { path = "../brain-sync", features = ["testing"] }
+# The unit tests' pipes.
+tokio = { workspace = true, features = ["io-util"] }
 assert_cmd.workspace = true
 flate2.workspace = true
 memmap2.workspace = true

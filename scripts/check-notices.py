@@ -93,9 +93,15 @@ SAYS = {
     "WTFPL": r"DO WHAT THE FUCK YOU WANT TO PUBLIC LICENSE",
     "Zlib": r"provided 'as-is', without any express or implied",
 }
+# Published under MIT alone, whose text names a holder, with no licence file and no copyright line
+# in their source either: NOTICE names their author.
+NO_LINE = ("objc2", "objc2-encode", "objc2-foundation")
+# cargo-about's line for the holder where it has MIT's standard text alone.
+TEMPLATE = "Copyright (c) <year> <copyright holders>"
 # A licence with no file in the crate that carries it, and the words of ours that stand for it. The
 # blessing is how SQLite's authors give it to the public domain, in place of a licence.
 SAID_BY = {("sqlcipher-src", "blessing"): ("NOTICE", "public domain (https://www.sqlite.org/copyright.html)")}
+SAID_BY |= {(name, "MIT"): ("NOTICE", "objc2, objc2-encode and objc2-foundation, by Mads Marquart") for name in NO_LINE}
 # The files below the root that hold a licence the crate names as its own, for a crate cargo-about does
 # not read. For any other, about.toml names them.
 FILES = {
@@ -112,7 +118,13 @@ PLAIN = re.compile(
 )
 # Published with no licence file at all, so the standard text of the one taken is what there is. It
 # is Apache-2.0, whose text names no holder.
-NO_FILE = {"objc2-core-foundation", "objc2-core-services"}
+NO_FILE = {
+    "objc2-app-kit",
+    "objc2-application-services",
+    "objc2-core-foundation",
+    "objc2-core-graphics",
+    "objc2-core-services",
+}
 
 
 def cargo(*args):
@@ -367,10 +379,22 @@ def models(folder, notices):
     return [f"{folder.name} builds in {m}: {w}" for m in named for w in lacking([("NOTICE", m)], notices)]
 
 
+def without_template(text):
+    """The notices with MIT's blank holder taken out of each part whose crates are all in NO_LINE."""
+    rule = "\n" + "=" * 80 + "\n"
+    parts = text.split(rule)
+    for at, part in enumerate(parts):
+        head, line, said = part.partition("\n" + "-" * 80 + "\n")
+        named = re.findall(r"^  (\S+) \S+  https://crates\.io/crates/", head, re.MULTILINE)
+        if named and set(named) <= set(NO_LINE):
+            parts[at] = head + line + said.replace(TEMPLATE, "Published with no copyright line: see NOTICE.")
+    return rule.join(parts)
+
+
 def add(notices):
     """Writes to the end of what cargo-about made the crates it does not read, those that hold the C
     brain is built from, and every file the notices must hold that it did not take."""
-    text = notices.read_text("utf-8")
+    text = without_template(notices.read_text("utf-8"))
     built, sources = compiled()
     every = {**sources, **built}
     rule, line = "=" * 80, "-" * 80

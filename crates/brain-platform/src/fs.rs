@@ -31,6 +31,15 @@ pub fn is_folder(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|m| m.is_dir())
 }
 
+/// Whether the file at `path` may be written, found by opening it to write and writing nothing.
+/// One that is not there has nothing to refuse.
+pub fn can_write(path: &Path) -> io::Result<()> {
+    match fs::OpenOptions::new().write(true).open(path) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
 /// Every entry of `dir` that is not a plain file: a folder, a link whatever it leads to, or
 /// anything else. A caller that needs a file in each folder misses none this way.
 pub fn entries_but_files(dir: &Path) -> io::Result<Vec<PathBuf>> {
@@ -45,8 +54,10 @@ pub fn entries_but_files(dir: &Path) -> io::Result<Vec<PathBuf>> {
 }
 
 /// Refuses a relative path that leaves `root` or passes through a link on the way, so a vault
-/// another app can write cannot redirect a write elsewhere.
-fn checked(root: &Path, rel: &Path) -> io::Result<PathBuf> {
+/// another app can write cannot redirect a read or a write elsewhere. `root` itself is not checked:
+/// a caller that must not start from a link checks it first. A `rel` that starts with `.` is
+/// refused as if it left `root`.
+pub fn checked(root: &Path, rel: &Path) -> io::Result<PathBuf> {
     let mut at = root.to_path_buf();
     for c in rel.components() {
         match c {
@@ -68,6 +79,18 @@ fn checked(root: &Path, rel: &Path) -> io::Result<PathBuf> {
         }
     }
     Ok(at)
+}
+
+/// Whether the file at `rel` is itself a link, asked only once no folder on the way is one, so a
+/// linked folder is an error here as it is in `read_in`, and nothing is looked at through it.
+pub fn is_link_in(root: &Path, rel: &Path) -> io::Result<bool> {
+    let (Some(parent), Some(name)) = (rel.parent(), rel.file_name()) else {
+        return Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            format!("{} names no file under its root", rel.display()),
+        ));
+    };
+    Ok(is_link(&checked(root, parent)?.join(name)))
 }
 
 /// The folder `path` goes in, made a level at a time below `root`. `root` itself is never made: a
@@ -101,6 +124,30 @@ pub fn set_modified(root: &Path, rel: &Path, at: SystemTime) -> io::Result<()> {
         open.write(true);
     }
     open.open(path)?.set_modified(at)
+}
+
+/// The bytes of the file at `rel`, or `None` when there is none, read only when no part of the
+/// path, the file included, is a link: a vault another app can write cannot point a read outside
+/// it.
+pub fn read_in(root: &Path, rel: &Path) -> io::Result<Option<Vec<u8>>> {
+    use std::io::Read;
+    let path = checked(root, rel)?;
+    let mut open = fs::File::options();
+    open.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // A link put there after the check is refused by the open itself.
+        open.custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32);
+    }
+    let mut file = match open.open(&path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    Ok(Some(bytes))
 }
 
 /// `write_atomic`, but only when `unchanged` accepts the file as it is (`None` when there is
@@ -177,6 +224,22 @@ pub fn write_atomic(root: &Path, rel: &Path, bytes: &[u8], privacy: Privacy) -> 
     write_checked(root, rel, bytes, privacy, true, |_| Ok(()))
 }
 
+/// Flushes the folder `dir` itself, so a file renamed into it is still there after a power cut.
+/// Windows gives no such call on a folder, so there it does nothing.
+pub fn sync_dir(dir: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        #[cfg(any(test, feature = "count-syncs"))]
+        SYNCS.with(|s| s.set(s.get() + 1));
+        fs::File::open(dir)?.sync_all()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = dir;
+        Ok(())
+    }
+}
+
 /// `write_atomic` without the flush to disk: the rename still lands whole or not at all, the file
 /// is as private and links are refused the same, but a crash may leave the file empty. For soft
 /// liveness stamps such as a reader's `.read`, where `asks::Readers::load` skips an empty stamp
@@ -208,17 +271,20 @@ fn write_checked(
     };
     check(&path)?;
     let parent = parent_dirs(root, &path)?;
-    let mut tmp = temp_in(parent, privacy)?;
-    tmp.write_all(bytes)?;
-    // Set on the open file, after the write: the create mode is masked by the umask, this is not.
-    if let Some(p) = existing {
-        tmp.as_file().set_permissions(p)?;
-    }
-    if sync {
-        #[cfg(any(test, feature = "count-syncs"))]
-        SYNCS.with(|s| s.set(s.get() + 1));
-        tmp.as_file().sync_all()?;
-    }
+    let tmp = temp_in(parent, privacy, |file| {
+        file.write_all(bytes)?;
+        // Set on the open file, after the write: the create mode is masked by the umask, this is
+        // not.
+        if let Some(p) = &existing {
+            file.set_permissions(p.clone())?;
+        }
+        if sync {
+            #[cfg(any(test, feature = "count-syncs"))]
+            SYNCS.with(|s| s.set(s.get() + 1));
+            file.sync_all()?;
+        }
+        Ok(())
+    })?;
     let (file, from) = tmp.keep().map_err(|e| e.error)?;
     drop(file);
     rename_when_free(&from, &path, || check(&path)).inspect_err(|_| {
@@ -231,15 +297,17 @@ fn write_checked(
 /// bytes once the second picks another.
 pub fn create_new(root: &Path, rel: &Path, bytes: &[u8], privacy: Privacy) -> io::Result<()> {
     let path = checked(root, rel)?;
-    let mut tmp = temp_in(parent_dirs(root, &path)?, privacy)?;
-    tmp.write_all(bytes)?;
-    tmp.as_file().sync_all()?;
+    let tmp = temp_in(parent_dirs(root, &path)?, privacy, |file| {
+        file.write_all(bytes)?;
+        file.sync_all()
+    })?;
     persist_new(tmp, &path)
 }
 
 /// Renames `tmp` to `path` unless a file is there (`AlreadyExists`). Windows can deny this rename
-/// for a moment with "access denied" for no cause brain can see (sixteen `brain add` processes
-/// with one title met it on CI, 10 Dec 2026), so it is tried again for up to five seconds.
+/// for a moment with "access denied" or a sharing violation for no cause brain can see (sixteen
+/// `brain add` processes with one title met it on CI, 10 Dec 2026), so it is tried again for up to
+/// five seconds.
 fn persist_new(mut tmp: tempfile::NamedTempFile, path: &Path) -> io::Result<()> {
     let mut tries = 0;
     loop {
@@ -259,30 +327,74 @@ fn persist_new(mut tmp: tempfile::NamedTempFile, path: &Path) -> io::Result<()> 
     }
 }
 
-/// A temporary file beside its target, created with the mode `privacy` asks for.
-fn temp_in(parent: &Path, privacy: Privacy) -> io::Result<tempfile::NamedTempFile> {
+/// A temporary file beside its target, created with the mode `privacy` asks for and filled by
+/// `fill`. Windows can deny creating or writing it for a moment for no cause brain can see (a
+/// capture on CI, PR 406, 21 Dec 2026), so a denial drops the file and both are tried again, as a
+/// rename is. The file is opened and filled as a plain `File`, not by `tempfile`, whose errors
+/// keep no OS code for `denied` to read.
+fn temp_in(
+    parent: &Path,
+    privacy: Privacy,
+    fill: impl Fn(&mut fs::File) -> io::Result<()>,
+) -> io::Result<tempfile::NamedTempFile> {
     let mut builder = tempfile::Builder::new();
     builder.prefix(".brain-");
-    if let Some(p) = permissions(privacy) {
-        builder.permissions(p);
+    let options = new_file(privacy);
+    let mut tries = 0;
+    loop {
+        let made = builder
+            .make_in(parent, |path| {
+                injected_at_create().and_then(|()| options.open(path))
+            })
+            .and_then(|mut tmp| fill(tmp.as_file_mut()).map(|()| tmp));
+        match made {
+            Err(e) if wait_if_denied(&e, &mut tries) => {}
+            r => return r,
+        }
     }
-    builder.tempfile_in(parent)
 }
 
-#[cfg(unix)]
-fn permissions(privacy: Privacy) -> Option<fs::Permissions> {
-    use std::os::unix::fs::PermissionsExt;
-    // open(2) masks the mode with the umask, so Normal ends up as a plain file would.
-    Some(fs::Permissions::from_mode(match privacy {
-        Privacy::Private => 0o600,
-        Privacy::Normal => 0o666,
-    }))
+/// How a temporary file is opened: a new one, never one that is there, with the mode `privacy`
+/// asks for. Windows files inherit the ACL of their folder; see `Privacy::Private`.
+fn new_file(privacy: Privacy) -> fs::OpenOptions {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // open(2) masks the mode with the umask, so Normal ends up as a plain file would.
+        options.mode(match privacy {
+            Privacy::Private => 0o600,
+            Privacy::Normal => 0o666,
+        });
+    }
+    #[cfg(not(unix))]
+    let _ = privacy;
+    options
 }
 
-/// Windows files inherit the ACL of their folder; see `Privacy::Private`.
-#[cfg(not(unix))]
-fn permissions(_: Privacy) -> Option<fs::Permissions> {
-    None
+/// Opens the file at `path`, which must be there, to write at its end only.
+pub fn append_to(path: &Path) -> io::Result<fs::File> {
+    fs::OpenOptions::new().append(true).open(path)
+}
+
+/// Writes at the end of `file`, which `append_to(path)` opened, all or nothing: what a failed
+/// write left is cut off again. The cut goes through a handle of its own, since Windows gives a
+/// handle opened to append no right to shorten its file.
+pub fn append_whole(
+    file: &mut fs::File,
+    path: &Path,
+    write: impl FnOnce(&mut fs::File) -> io::Result<()>,
+) -> io::Result<()> {
+    let len = file.metadata()?.len();
+    let Err(failed) = write(file) else {
+        return Ok(());
+    };
+    fs::OpenOptions::new()
+        .write(true)
+        .open(path)?
+        .set_len(len)?;
+    Err(failed)
 }
 
 /// Makes `rel` an owner-only file: created empty when absent, never replacing one that exists (so
@@ -291,7 +403,7 @@ fn permissions(_: Privacy) -> Option<fs::Permissions> {
 pub fn ensure_private_file(root: &Path, rel: &Path) -> io::Result<()> {
     let path = checked(root, rel)?;
     let parent = parent_dirs(root, &path)?;
-    match persist_new(temp_in(parent, Privacy::Private)?, &path) {
+    match persist_new(temp_in(parent, Privacy::Private, |_| Ok(()))?, &path) {
         Err(e) if e.kind() == ErrorKind::AlreadyExists => {
             #[cfg(unix)]
             {
@@ -471,15 +583,32 @@ fn rename_when_free(from: &Path, to: &Path, check: impl Fn() -> io::Result<()>) 
     }
 }
 
-/// Whether a Windows "access denied" is worth another try, waiting 100 ms before it, fifty at most.
-/// A unit test stands in for Windows.
+/// Whether `e` refuses permission in a way that waiting does not change. Windows also refuses a file
+/// that another process is still letting go of, so there it may pass.
+pub fn denied_for_good(e: &io::Error) -> bool {
+    !cfg!(windows) && e.kind() == ErrorKind::PermissionDenied
+}
+
+/// Whether a Windows denial is worth another try, waiting 100 ms before it, fifty at most.
 fn wait_if_denied(e: &io::Error, tries: &mut u32) -> bool {
-    if !(cfg!(windows) || cfg!(test)) || e.kind() != ErrorKind::PermissionDenied || *tries >= 50 {
+    if !denied(e) || *tries >= 50 {
         return false;
     }
     *tries += 1;
-    std::thread::sleep(std::time::Duration::from_millis(100));
+    // The unit tests count the tries; nothing they stand in for passes with time.
+    if !cfg!(test) {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
     true
+}
+
+/// Whether Windows refused a file step for now: "access denied" (os error 5), or a sharing
+/// violation (os error 32), which std gives no kind of its own, so it is known by the OS code.
+/// A unit test stands in for Windows.
+fn denied(e: &io::Error) -> bool {
+    const SHARING_VIOLATION: i32 = 32;
+    (cfg!(windows) || cfg!(test))
+        && (e.kind() == ErrorKind::PermissionDenied || e.raw_os_error() == Some(SHARING_VIOLATION))
 }
 
 /// What the OS says before a rename is tried: nothing in a build; in a unit test, the denials the
@@ -487,9 +616,42 @@ fn wait_if_denied(e: &io::Error, tries: &mut u32) -> bool {
 fn injected() -> io::Result<()> {
     #[cfg(test)]
     if tests::DENIALS.with(|d| d.replace(d.get().saturating_sub(1))) > 0 {
-        return Err(io::Error::from(ErrorKind::PermissionDenied));
+        return Err(tests::denial());
     }
     Ok(())
+}
+
+/// What the OS says before a temporary file is created: nothing in a build; in a unit test, the
+/// denials the test asked for, one per creation.
+fn injected_at_create() -> io::Result<()> {
+    #[cfg(test)]
+    if tests::CREATE_DENIALS.with(|d| d.replace(d.get().saturating_sub(1))) > 0 {
+        return Err(tests::denial());
+    }
+    Ok(())
+}
+
+/// Opens `path` without following a link at its end and without waiting for a pipe's writer.
+#[cfg(unix)]
+pub(crate) fn open_itself(path: &Path) -> io::Result<fs::File> {
+    use rustix::fs::OFlags;
+    use std::os::unix::fs::OpenOptionsExt;
+    let flags = OFlags::NOFOLLOW | OFlags::NONBLOCK;
+    fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(flags.bits() as i32)
+        .open(path)
+}
+
+/// Opens a reparse point as itself, so that it can be refused.
+#[cfg(windows)]
+pub(crate) fn open_itself(path: &Path) -> io::Result<fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+    fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
 }
 
 /// Removes the file at `path`; one already gone is no error, so processes clearing the same
@@ -497,6 +659,17 @@ fn injected() -> io::Result<()> {
 pub fn remove(path: &Path) -> io::Result<()> {
     match fs::remove_file(path) {
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+        r => r,
+    }
+}
+
+/// Removes the folder at `path` only if it is empty; a folder that still holds anything, or is
+/// not there, is left as it is.
+pub fn remove_empty_dir(path: &Path) -> io::Result<()> {
+    match fs::remove_dir(path) {
+        Err(e) if e.kind() == ErrorKind::NotFound || e.kind() == ErrorKind::DirectoryNotEmpty => {
+            Ok(())
+        }
         r => r,
     }
 }
@@ -917,6 +1090,167 @@ fn volume_and_file(path: &Path, _: &fs::Metadata) -> io::Result<(u64, u128, Stri
     ))
 }
 
+/// Makes `path`, a file or a folder, this user's alone: `0600` or `0700` on Unix; on Windows an
+/// access list of one rule, full control for this user, inheriting nothing, which a folder hands
+/// to what is made in it. A link is refused.
+pub fn lock_to_user(path: &Path) -> io::Result<()> {
+    if is_link(path) {
+        return Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            format!("{} is a link", path.display()),
+        ));
+    }
+    let folder = fs::symlink_metadata(path)?.is_dir();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = if folder { 0o700 } else { 0o600 };
+        fs::set_permissions(path, fs::Permissions::from_mode(mode))
+    }
+    #[cfg(windows)]
+    {
+        acl::lock(path, folder)
+    }
+}
+
+/// Makes the folder `path` and its parents, and makes `path` this user's alone (`lock_to_user`).
+pub fn create_dir_user_only(path: &Path) -> io::Result<()> {
+    create_dir_private(path)?;
+    lock_to_user(path)
+}
+
+/// Writes `bytes` to `name` in `dir` whole, in a file that is this user's alone from before the
+/// first byte: `dir` is locked first, so the new file takes its one rule, and the file is locked
+/// again in its own name once in place. A failure before the new file is in place leaves any file
+/// that was there as it was; if only the last lock fails, the new file is in place, still this
+/// user's alone through its folder, and the error comes back.
+pub fn write_user_only(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
+    create_dir_user_only(dir)?;
+    write_atomic(dir, Path::new(name), bytes, Privacy::Private)?;
+    lock_to_user(&dir.join(name))
+}
+
+/// The SID of the user this process runs as, in its `S-1-5-...` form.
+#[cfg(windows)]
+pub(crate) fn current_user_sid() -> io::Result<String> {
+    acl::current_user_sid()
+}
+
+#[cfg(windows)]
+mod acl {
+    use std::io;
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::Path;
+    use std::ptr::null_mut;
+
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, LocalFree};
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
+        SDDL_REVISION_1, SE_FILE_OBJECT, SetNamedSecurityInfoW,
+    };
+    use windows_sys::Win32::Security::{
+        ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl, GetTokenInformation,
+        PROTECTED_DACL_SECURITY_INFORMATION, TOKEN_QUERY, TOKEN_USER, TokenUser,
+    };
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    fn wide(s: &std::ffi::OsStr) -> Vec<u16> {
+        s.encode_wide().chain([0]).collect()
+    }
+
+    pub fn current_user_sid() -> io::Result<String> {
+        let mut token: HANDLE = null_mut();
+        // SAFETY: the pseudo handle of this process, and a valid out pointer.
+        if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let sid = (|| {
+            let mut size = 0u32;
+            // SAFETY: asks only for the size the next call needs.
+            unsafe { GetTokenInformation(token, TokenUser, null_mut(), 0, &mut size) };
+            // u64 words, so the buffer is aligned for TOKEN_USER.
+            let mut buf = vec![0u64; (size as usize).div_ceil(8)];
+            // SAFETY: `buf` holds `size` bytes.
+            if unsafe {
+                GetTokenInformation(token, TokenUser, buf.as_mut_ptr().cast(), size, &mut size)
+            } == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            // SAFETY: the call filled `buf` with a TOKEN_USER.
+            let user = unsafe { &*buf.as_ptr().cast::<TOKEN_USER>() };
+            let mut text = null_mut();
+            // SAFETY: the SID inside `buf`, which is alive for the call.
+            if unsafe { ConvertSidToStringSidW(user.User.Sid, &mut text) } == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            // SAFETY: a NUL-terminated string the call allocated, freed once read.
+            let s = unsafe {
+                let len = (0..).take_while(|&i| *text.add(i) != 0).count();
+                let s = String::from_utf16_lossy(std::slice::from_raw_parts(text, len));
+                LocalFree(text.cast());
+                s
+            };
+            Ok(s)
+        })();
+        // SAFETY: the token opened above.
+        unsafe { CloseHandle(token) };
+        sid
+    }
+
+    pub fn lock(path: &Path, folder: bool) -> io::Result<()> {
+        let inherit = if folder { "OICI" } else { "" };
+        let sddl: Vec<u16> = format!("D:P(A;{inherit};FA;;;{})", current_user_sid()?)
+            .encode_utf16()
+            .chain([0])
+            .collect();
+        let mut descriptor = null_mut();
+        // SAFETY: `sddl` is NUL-terminated and `descriptor` is a valid out pointer.
+        if unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl.as_ptr(),
+                SDDL_REVISION_1,
+                &mut descriptor,
+                null_mut(),
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        let result = (|| {
+            let (mut present, mut defaulted) = (0, 0);
+            let mut dacl: *mut ACL = null_mut();
+            // SAFETY: the descriptor made above, and valid out pointers.
+            if unsafe {
+                GetSecurityDescriptorDacl(descriptor, &mut present, &mut dacl, &mut defaulted)
+            } == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            let name = wide(path.as_os_str());
+            // SAFETY: a NUL-terminated path and the access list inside the descriptor.
+            let err = unsafe {
+                SetNamedSecurityInfoW(
+                    name.as_ptr(),
+                    SE_FILE_OBJECT,
+                    DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                    null_mut(),
+                    null_mut(),
+                    dacl,
+                    null_mut(),
+                )
+            };
+            if err != 0 {
+                return Err(io::Error::from_raw_os_error(err as i32));
+            }
+            Ok(())
+        })();
+        // SAFETY: the descriptor `ConvertStringSecurityDescriptorToSecurityDescriptorW` made.
+        unsafe { LocalFree(descriptor) };
+        result
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -948,38 +1282,121 @@ mod tests {
 
     thread_local! {
         pub(super) static DENIALS: Cell<u32> = const { Cell::new(0) };
+        pub(super) static DENIED_AS: Cell<Option<i32>> = const { Cell::new(None) };
+        pub(super) static CREATE_DENIALS: Cell<u32> = const { Cell::new(0) };
     }
 
-    /// A rename Windows denies for a moment (see `persist_new`) is waited out and lands.
+    /// Everywhere but Windows, where a refusal may pass, and of no other error.
+    #[test]
+    fn only_a_refusal_off_windows_is_for_good() {
+        let denied = ErrorKind::PermissionDenied.into();
+        assert_eq!(denied_for_good(&denied), !cfg!(windows));
+        assert!(!denied_for_good(&ErrorKind::NotFound.into()));
+    }
+
+    /// The denial a test asked for, as the OS gives it: "access denied", or the raw OS error the
+    /// test names.
+    pub(super) fn denial() -> io::Error {
+        match DENIED_AS.with(Cell::get) {
+            Some(code) => io::Error::from_raw_os_error(code),
+            None => io::Error::from(ErrorKind::PermissionDenied),
+        }
+    }
+
+    const SHARING_VIOLATION: i32 = 32;
+
+    /// Every write that goes through a temporary file beside its target.
+    const WRITES: [fn(&Path, &Path) -> io::Result<()>; 4] = [
+        |root, rel| create_new(root, rel, b"new", Privacy::Normal),
+        ensure_private_file,
+        |root, rel| write_atomic(root, rel, b"new", Privacy::Normal),
+        |root, rel| write_atomic_unsynced(root, rel, b"new", Privacy::Normal),
+    ];
+
+    /// Windows can deny creating or writing the temporary file for a moment, as it denied a
+    /// capture's on CI (PR 406, "Access is denied. (os error 5) at path ...\\.brain-6tVqLx"). The
+    /// denial, as access denied or as a sharing violation, is waited out for every write, and the
+    /// file lands.
+    #[test]
+    fn a_temp_file_denied_for_a_moment_is_tried_again() {
+        let root = tempfile::tempdir().unwrap();
+        for denied_as in [None, Some(SHARING_VIOLATION)] {
+            for (n, write) in WRITES.into_iter().enumerate() {
+                let rel = PathBuf::from(format!("{n}-{denied_as:?}.md"));
+                DENIED_AS.with(|d| d.set(denied_as));
+                CREATE_DENIALS.with(|d| d.set(3));
+                let wrote = write(root.path(), &rel);
+                assert!(wrote.is_ok(), "write {n}, {denied_as:?}: {wrote:?}");
+                assert_eq!(
+                    CREATE_DENIALS.with(Cell::get),
+                    0,
+                    "write {n} never asked the OS"
+                );
+                assert!(root.path().join(&rel).is_file());
+            }
+        }
+    }
+
+    /// A temporary file the OS refuses to create keeps its OS code, by which `denied` knows a
+    /// sharing violation. One of `tempfile`'s own errors would not.
+    #[test]
+    fn a_temp_file_not_created_keeps_its_os_code() {
+        let root = tempfile::tempdir().unwrap();
+        let gone = root.path().join("gone");
+        let os = fs::File::create_new(gone.join("x")).unwrap_err();
+        let err = temp_in(&gone, Privacy::Normal, |_| Ok(())).unwrap_err();
+        assert_eq!(err.raw_os_error(), os.raw_os_error(), "{err}");
+    }
+
+    #[test]
+    fn a_temp_file_is_never_opened_over_one_that_is_there() {
+        let root = tempfile::tempdir().unwrap();
+        let there = root.path().join("there");
+        fs::write(&there, b"first").unwrap();
+        let err = new_file(Privacy::Normal).open(&there).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::AlreadyExists, "{err}");
+    }
+
+    #[test]
+    fn a_denied_partial_write_starts_over_in_a_fresh_file() {
+        let root = tempfile::tempdir().unwrap();
+        let first = Cell::new(true);
+        let tmp = temp_in(root.path(), Privacy::Normal, |tmp| {
+            if first.replace(false) {
+                tmp.write_all(b"partial")?;
+                return Err(io::Error::from_raw_os_error(SHARING_VIOLATION));
+            }
+            tmp.write_all(b"new")
+        })
+        .unwrap();
+        assert_eq!(fs::read(tmp.path()).unwrap(), b"new");
+        drop(tmp);
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
+    }
+
+    /// A rename Windows denies for a moment (see `persist_new`), with access denied or a sharing
+    /// violation, is waited out and lands, for every write.
     #[test]
     fn a_rename_denied_for_a_moment_is_tried_again() {
         let root = tempfile::tempdir().unwrap();
-        let writes: [fn(&Path, &Path) -> io::Result<()>; 4] = [
-            |root, rel| create_new(root, rel, b"new", Privacy::Normal),
-            ensure_private_file,
-            |root, rel| write_atomic(root, rel, b"new", Privacy::Normal),
-            |root, rel| write_atomic_unsynced(root, rel, b"new", Privacy::Normal),
-        ];
-        for (n, write) in writes.into_iter().enumerate() {
-            let rel = PathBuf::from(format!("{n}.md"));
-            DENIALS.with(|d| d.set(3));
-            write(root.path(), &rel).unwrap();
-            assert_eq!(DENIALS.with(Cell::get), 0, "write {n} never asked the OS");
-            assert!(root.path().join(&rel).is_file());
+        for denied_as in [None, Some(SHARING_VIOLATION)] {
+            for (n, write) in WRITES.into_iter().enumerate() {
+                let rel = PathBuf::from(format!("{n}-{denied_as:?}.md"));
+                DENIED_AS.with(|d| d.set(denied_as));
+                DENIALS.with(|d| d.set(3));
+                let wrote = write(root.path(), &rel);
+                assert!(wrote.is_ok(), "write {n}, {denied_as:?}: {wrote:?}");
+                assert_eq!(DENIALS.with(Cell::get), 0, "write {n} never asked the OS");
+                assert!(root.path().join(&rel).is_file());
+            }
         }
     }
     /// A denial that outlasts the tries is the writer's error, and leaves no temp file behind.
     #[test]
     fn a_rename_denied_for_good_fails_and_leaves_nothing() {
         let root = tempfile::tempdir().unwrap();
-        let writes: [fn(&Path, &Path) -> io::Result<()>; 4] = [
-            |root, rel| create_new(root, rel, b"new", Privacy::Normal),
-            ensure_private_file,
-            |root, rel| write_atomic(root, rel, b"new", Privacy::Normal),
-            |root, rel| write_atomic_unsynced(root, rel, b"new", Privacy::Normal),
-        ];
         std::thread::scope(|s| {
-            for (n, write) in writes.into_iter().enumerate() {
+            for (n, write) in WRITES.into_iter().enumerate() {
                 let root = root.path();
                 s.spawn(move || {
                     DENIALS.with(|d| d.set(u32::MAX));
@@ -990,6 +1407,70 @@ mod tests {
         });
         let left: Vec<_> = fs::read_dir(root.path()).unwrap().collect();
         assert!(left.is_empty(), "{left:?}");
+    }
+
+    /// A rename Windows denies for good is the writer's error even with a file at the name: the
+    /// denial may be real, and calling the name taken would let `ensure_private_file` pass.
+    #[test]
+    fn a_rename_denied_for_good_over_a_file_is_still_the_denial() {
+        let root = tempfile::tempdir().unwrap();
+        let rel = Path::new("0.md");
+        fs::write(root.path().join(rel), b"first").unwrap();
+        for denied_as in [None, Some(SHARING_VIOLATION)] {
+            // `create_new` and `ensure_private_file`, the two that never replace a file.
+            for (n, write) in WRITES.into_iter().take(2).enumerate() {
+                DENIED_AS.with(|d| d.set(denied_as));
+                DENIALS.with(|d| d.set(51));
+                let wrote = write(root.path(), rel).map_err(|e| e.kind());
+                assert_eq!(wrote, Err(denial().kind()), "write {n}, {denied_as:?}");
+                assert_eq!(DENIALS.with(Cell::get), 0, "write {n} gave up early");
+            }
+        }
+        assert_eq!(fs::read(root.path().join(rel)).unwrap(), b"first");
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+    }
+
+    /// A temporary file Windows denies for good is the writer's error after fifty tries more.
+    #[test]
+    fn a_temp_file_denied_for_good_fails_and_leaves_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        for denied_as in [None, Some(SHARING_VIOLATION)] {
+            for (n, write) in WRITES.into_iter().enumerate() {
+                DENIED_AS.with(|d| d.set(denied_as));
+                CREATE_DENIALS.with(|d| d.set(51));
+                let wrote = write(root.path(), Path::new("0.md")).map_err(|e| e.kind());
+                assert_eq!(wrote, Err(denial().kind()), "write {n}, {denied_as:?}");
+                assert_eq!(CREATE_DENIALS.with(Cell::get), 0, "write {n} gave up early");
+            }
+        }
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
+    }
+
+    /// The error of a real no-clobber rename comes through `tempfile` with its OS code, which
+    /// `denied` needs for a sharing violation.
+    #[test]
+    fn a_rename_the_os_refuses_keeps_its_os_code() {
+        let root = tempfile::tempdir().unwrap();
+        let rel = Path::new("0.md");
+        fs::write(root.path().join(rel), b"first").unwrap();
+        let err = create_new(root.path(), rel, b"second", Privacy::Normal).unwrap_err();
+        assert!(err.raw_os_error().is_some(), "{err}");
+    }
+
+    #[test]
+    fn a_write_that_fails_halfway_is_cut_off_again() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("log");
+        fs::write(&path, "kept\n").unwrap();
+        let mut file = append_to(&path).unwrap();
+        let err = append_whole(&mut file, &path, |f| {
+            f.write_all(b"ha")?;
+            Err(ErrorKind::StorageFull.into())
+        })
+        .unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::StorageFull, "the write's own error");
+        append_whole(&mut file, &path, |f| f.write_all(b"next\n")).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "kept\nnext\n");
     }
 
     #[test]

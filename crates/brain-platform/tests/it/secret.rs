@@ -1,10 +1,15 @@
-//! The secret store's interface as the plan freezes it. These pin names and signatures only: the
-//! behaviour comes with Task 9, and none of it is called here.
+//! The secret store behind its four calls. Where a test may not use this system's store (a test
+//! binary on a Mac, a Linux machine with no Secret Service), a debug build's files stand in for it,
+//! in a process of its own so the variable that asks for them is no other test's.
 
 use std::io;
+use std::path::Path;
+use std::process::Command;
 
 use brain_platform::dirs::Dirs;
-use brain_platform::secret::{self, SERVICE};
+use brain_platform::secret::{self, FEED_SERVICE, SERVICE, Service};
+use keyring_core::Entry;
+use keyring_core::api::CredentialStoreApi;
 use zeroize::Zeroizing;
 
 type Loaded = io::Result<Option<Zeroizing<Vec<u8>>>>;
@@ -18,6 +23,319 @@ fn the_secret_store_keeps_its_four_signatures() {
 }
 
 #[test]
-fn every_secret_lives_under_one_service() {
+fn sync_and_the_feed_have_services_of_their_own() {
     assert_eq!(SERVICE, "nz.omit.brain.sync");
+    assert_eq!(FEED_SERVICE, "nz.omit.brain.feed");
+}
+
+/// Team sync, `store`'s items and the feed keep an item of one name apart.
+pub fn two_services() {
+    let at = Scratch::new();
+    let of = |service| {
+        secret::load_in(service, &at.dirs, "seed")
+            .unwrap()
+            .map(|held| held.to_vec())
+    };
+    let all = [Service::Team, Service::Sync, Service::Feed];
+    for (n, service) in all.into_iter().enumerate() {
+        secret::store_in(service, &at.dirs, "seed", &[n as u8]).unwrap();
+    }
+    for (n, service) in all.into_iter().enumerate() {
+        assert_eq!(of(service), Some(vec![n as u8]), "{service:?}");
+        secret::forget_in(service, &at.dirs, "seed").unwrap();
+        assert_eq!(of(service), None, "{service:?}");
+    }
+}
+
+#[test]
+fn two_services_never_share_a_secret() {
+    in_files("two_services_in_files");
+    #[cfg(windows)]
+    two_services();
+}
+
+#[test]
+#[ignore = "run by two_services_never_share_a_secret"]
+fn two_services_in_files() {
+    two_services();
+}
+
+/// The test binary is not signed with a provisioning profile, as brain is not: Apple's protected
+/// store refuses both with -34018, the login keychain takes them.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_mac_keychain_keeps_and_forgets_a_feed_key() {
+    let home = tempfile::tempdir().unwrap();
+    let dirs = Dirs::from_home(home.path());
+    let name = "round-trip-test";
+
+    /// Takes the test's item out of the real login keychain however the test ends, a panic too.
+    struct Forget<'a>(&'a Dirs, &'a str);
+    impl Drop for Forget<'_> {
+        fn drop(&mut self) {
+            let _ = secret::forget_in(Service::Feed, self.0, self.1);
+        }
+    }
+
+    let forget = Forget(&dirs, name);
+    secret::store_in(Service::Feed, &dirs, name, b"not a real key").unwrap();
+    let back = secret::load_in(Service::Feed, &dirs, name).unwrap();
+    assert_eq!(
+        back.as_deref().map(Vec::as_slice),
+        Some(&b"not a real key"[..])
+    );
+    drop(forget);
+    assert!(
+        secret::load_in(Service::Feed, &dirs, name)
+            .unwrap()
+            .is_none()
+    );
+}
+
+/// Items in the form brain 0.14 wrote a feed's key, which `store` uses too, every part of the
+/// lookup a plain value: the service, the account (`name.` then eight bytes of the SHA-256 of the data folder's
+/// path as spelled), the login keychain on macOS, and the bytes as they are. On Linux this runs in
+/// the throwaway keyring of `secret_linux`.
+pub fn released_keys_are_found() {
+    // A folder no install has, and the first eight bytes of the SHA-256 of its path.
+    let mut dirs = Dirs::from_home(Path::new("/nowhere"));
+    dirs.data = "/brain-released-form-test".into();
+
+    /// Takes the item out of the real store however the test ends.
+    struct Forget(Entry);
+    impl Drop for Forget {
+        fn drop(&mut self) {
+            let _ = self.0.delete_credential();
+        }
+    }
+
+    // The feed's key, as 0.14.1 wrote it, and the screen store's, as `secret::store` writes it.
+    // Each name carries this process's id, so two runs on one machine never share an item.
+    for (service, name, at) in [
+        ("nz.omit.brain.feed", "zernio-key", Some(Service::Feed)),
+        ("nz.omit.brain.sync", "screen", None),
+    ] {
+        #[cfg(target_os = "macos")]
+        let store = apple_native_keyring_store::keychain::Store::new().unwrap();
+        #[cfg(windows)]
+        let store = windows_native_keyring_store::Store::new().unwrap();
+        #[cfg(target_os = "linux")]
+        let store = zbus_secret_service_keyring_store::Store::new().unwrap();
+        #[cfg(windows)]
+        let modifiers = std::collections::HashMap::from([("persistence", "Local")]);
+        #[cfg(windows)]
+        let modifiers = Some(&modifiers);
+        #[cfg(not(windows))]
+        let modifiers = None;
+        let name = &format!("{name}-{}", std::process::id());
+        let account = format!("{name}.ad74d218f4c311f5");
+        let old = Forget(store.build(service, &account, modifiers).unwrap());
+        old.0.set_secret(b"not a real key").unwrap();
+
+        let found = match at {
+            Some(service) => secret::load_in(service, &dirs, name),
+            None => secret::load(&dirs, name),
+        };
+        assert_eq!(
+            found.unwrap().as_deref().map(Vec::as_slice),
+            Some(&b"not a real key"[..]),
+            "{name}"
+        );
+    }
+}
+
+#[cfg(any(target_os = "macos", windows))]
+#[test]
+fn keys_a_released_brain_kept_are_found() {
+    released_keys_are_found();
+}
+
+/// A scratch data folder whose items are forgotten on the way out, a failed test's included: on
+/// Windows and Linux they are in the store of whoever runs it.
+struct Scratch {
+    _home: tempfile::TempDir,
+    dirs: Dirs,
+}
+
+impl Scratch {
+    fn new() -> Scratch {
+        let home = tempfile::tempdir().unwrap();
+        let dirs = Dirs::from_home(home.path());
+        Scratch { _home: home, dirs }
+    }
+
+    fn load(&self) -> Option<Vec<u8>> {
+        secret::load_in(Service::Team, &self.dirs, "seed")
+            .unwrap()
+            .map(|held| held.to_vec())
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        for service in [Service::Team, Service::Sync, Service::Feed] {
+            let _ = secret::forget_in(service, &self.dirs, "seed");
+        }
+    }
+}
+
+/// Every byte value, so a store that keeps only text fails the round trip.
+fn seed() -> Vec<u8> {
+    (0..=255).collect()
+}
+
+pub fn round_trip() {
+    let at = Scratch::new();
+    assert_eq!(at.load(), None);
+    secret::forget_in(Service::Team, &at.dirs, "seed").expect("forgetting what was never stored");
+    secret::store_in(Service::Team, &at.dirs, "seed", b"an older one").unwrap();
+    secret::store_in(Service::Team, &at.dirs, "seed", &seed()).unwrap();
+    assert_eq!(at.load(), Some(seed()));
+    secret::forget_in(Service::Team, &at.dirs, "seed").unwrap();
+    assert_eq!(at.load(), None);
+}
+
+pub fn two_folders() {
+    let (a, b) = (Scratch::new(), Scratch::new());
+    secret::store_in(Service::Team, &a.dirs, "seed", b"the first folder's").unwrap();
+    assert_eq!(b.load(), None);
+    secret::store_in(Service::Team, &b.dirs, "seed", b"the second folder's").unwrap();
+    assert_eq!(a.load().as_deref(), Some(&b"the first folder's"[..]));
+    secret::forget_in(Service::Team, &a.dirs, "seed").unwrap();
+    assert_eq!(a.load(), None);
+    assert_eq!(b.load().as_deref(), Some(&b"the second folder's"[..]));
+}
+
+/// The file stand-in is a debug build's alone.
+fn in_files(child: &str) {
+    if cfg!(debug_assertions) {
+        alone(child, Some("1"));
+    }
+}
+
+/// Runs the ignored test `child` in a process of its own, with `BRAIN_TEST_SECRETS` as `asked`,
+/// and no session bus for a Secret Service to be on.
+fn alone(child: &str, asked: Option<&str>) {
+    let mut run = Command::new(std::env::current_exe().unwrap());
+    run.args([&format!("secret::{child}"), "--exact", "--ignored"])
+        .env_remove("BRAIN_TEST_SECRETS")
+        .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent/bus");
+    if let Some(asked) = asked {
+        run.env("BRAIN_TEST_SECRETS", asked);
+    }
+    let out = run.output().unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success() && said.contains("1 passed"),
+        "{said}\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn a_secret_comes_back_and_is_forgotten() {
+    in_files("round_trip_in_files");
+    // Windows always has a store a test may use; Linux's is in `secret_linux`.
+    #[cfg(windows)]
+    round_trip();
+}
+
+#[test]
+#[ignore = "run by a_secret_comes_back_and_is_forgotten"]
+fn round_trip_in_files() {
+    round_trip();
+}
+
+#[test]
+fn two_data_folders_never_share_a_secret() {
+    in_files("two_folders_in_files");
+    #[cfg(windows)]
+    two_folders();
+}
+
+#[test]
+#[ignore = "run by two_data_folders_never_share_a_secret"]
+fn two_folders_in_files() {
+    two_folders();
+}
+
+/// A release build does with the variable set what a debug build does without it: only `1` asks a
+/// debug build for files.
+#[test]
+fn a_release_build_with_no_secret_store_refuses() {
+    let unasked: &[Option<&str>] = if cfg!(debug_assertions) {
+        &[None, Some(""), Some("0")]
+    } else {
+        &[Some("1")]
+    };
+    for asked in unasked {
+        alone("with_no_store", *asked);
+    }
+}
+
+/// No store: a test binary has no Keychain entitlement, `alone` leaves no session bus for a
+/// Secret Service, and on Windows the thread is given a logon session that holds no credentials.
+#[test]
+#[ignore = "run by a_release_build_with_no_secret_store_refuses"]
+fn with_no_store() {
+    let home = tempfile::tempdir().unwrap();
+    let dirs = Dirs::from_home(home.path());
+    std::fs::create_dir_all(&dirs.data).unwrap();
+    #[cfg(windows)]
+    let anonymous = Anonymous::new();
+    // A Mac's test binary may use the login keychain, so only team sync's items have no store
+    // there.
+    let services: &[Service] = if cfg!(target_os = "macos") {
+        &[Service::Team]
+    } else {
+        &[Service::Team, Service::Feed]
+    };
+    let answers: Vec<_> = services
+        .iter()
+        .flat_map(|&service| {
+            [
+                secret::store_in(service, &dirs, "seed", b"not kept"),
+                secret::load_in(service, &dirs, "seed").map(drop),
+                secret::forget_in(service, &dirs, "seed"),
+            ]
+        })
+        .collect();
+    #[cfg(windows)]
+    drop(anonymous);
+    for (n, answer) in answers.into_iter().enumerate() {
+        assert!(answer.is_err(), "call {n} was answered with no store");
+    }
+    assert_eq!(files_under(home.path()), 0, "a secret went to a file");
+}
+
+fn files_under(folder: &Path) -> usize {
+    std::fs::read_dir(folder)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .map(|p| if p.is_dir() { files_under(&p) } else { 1 })
+        .sum()
+}
+
+/// This thread as the anonymous user, which has no credential set, as a network logon has none.
+#[cfg(windows)]
+struct Anonymous;
+
+#[cfg(windows)]
+impl Anonymous {
+    fn new() -> Anonymous {
+        use windows_sys::Win32::Security::ImpersonateAnonymousToken;
+        use windows_sys::Win32::System::Threading::GetCurrentThread;
+        // SAFETY: the pseudo handle of this thread needs no closing.
+        let done = unsafe { ImpersonateAnonymousToken(GetCurrentThread()) };
+        assert_ne!(done, 0, "{}", io::Error::last_os_error());
+        Anonymous
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Anonymous {
+    fn drop(&mut self) {
+        // SAFETY: it takes nothing and ends what `new` began on this thread.
+        unsafe { windows_sys::Win32::Security::RevertToSelf() };
+    }
 }

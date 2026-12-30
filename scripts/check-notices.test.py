@@ -17,6 +17,9 @@ from pathlib import Path
 
 SCRIPT = Path(__file__).with_name("check-notices.py")
 CRATE = "  one 1.0.0  https://crates.io/crates/one/1.0.0\n"
+# An archive's top folder, named here so that no line with the library's name holds a version:
+# brain-repo-rules reads one there as a pin of ONNX Runtime.
+TOP = "brain-9.9.9"
 # As much of each licence as shows which one it is.
 MIT = "Copyright (c) One\nThe above copyright notice and this permission notice shall be included in all copies\n"
 APACHE = "Apache License\nVersion 2.0, January 2004\n"
@@ -218,7 +221,7 @@ refused("a file beside the release's folder is refused", files(LINUX, "tar", mor
 for kind, name in ((tarfile.SYMTYPE, "symlink"), (tarfile.LNKTYPE, "hardlink"), (tarfile.FIFOTYPE, "pipe")):
     refused(
         f"a {name} in place of a library is refused",
-        files(without(LINUX, "lib/libonnxruntime.so"), "tar", more=[("brain-9.9.9/lib/libonnxruntime.so", kind, "brain-9.9.9/brain")]),
+        files(without(LINUX, "lib/libonnxruntime.so"), "tar", more=[(f"{TOP}/lib/libonnxruntime.so", kind, f"{TOP}/brain")]),
         "lib/libonnxruntime.so is not a plain file",
     )
     refused(
@@ -383,11 +386,27 @@ def bare(name, under="Apache-2.0", needed=()):
     return script["unsaid"](name, Path("x"), {under}, dict(needed), [], {}, {})
 
 
-for name in ("objc2-core-foundation", "objc2-core-services"):
+for name in (
+    "objc2-app-kit",
+    "objc2-application-services",
+    "objc2-core-foundation",
+    "objc2-core-graphics",
+    "objc2-core-services",
+):
     holds(f"{name}, published with no licence file, passes", not bare(name))
 holds("another crate with none is refused", bare("one"))
 holds("one of them taken under another licence is refused", bare("objc2-core-services", "MIT"))
 holds("one of them that now has a file is read as any other", bare("objc2-core-services", needed={Path("x/NOTICE"): "x"}))
+# MIT's text names a holder, and these publish no file and no line that does, so NOTICE names the author.
+AUTHOR = "objc2, objc2-encode and objc2-foundation, by Mads Marquart"
+for name in ("objc2", "objc2-encode", "objc2-foundation"):
+    for notice, want, label in (
+        (AUTHOR, [], "passes with its author in NOTICE"),
+        ("", [f"NOTICE does not say {AUTHOR!r}"], "with no author in NOTICE is refused"),
+    ):
+        wrong = script["unsaid"](name, Path("x"), {"MIT"}, {}, [], {"NOTICE": notice}, {})
+        holds(f"{name}, under MIT with no file, {label}", wrong == want)
+holds("this checkout's NOTICE names their author", AUTHOR in (SCRIPT.parent.parent / "NOTICE").read_text("utf-8"))
 holds("a licence with an exception is that licence", script["ways"]("MIT WITH x AND ISC") == [{"MIT", "ISC"}])
 holds("NOTICE does not name LibTomCrypt, which is not compiled in", "tomcrypt" not in (SCRIPT.parent.parent / "NOTICE").read_text().lower())
 header = (SCRIPT.parent.parent / "about.hbs").read_text().splitlines()[0]
@@ -413,6 +432,22 @@ passes("what cargo-about leaves out is added", done)
 passes("and the notices then pass, a long dash or not", then)
 passed.append(all(text.count(w) == 1 for w in ("  two-src 2.0.0  https://crates.io/crates/two-src/2.0.0\n", "  one 1.0.0  NOTICE\n", "One, by its authors", MIT)))
 print(("ok   " if passed[-1] else "FAIL ") + "each is there once")
+# cargo-about writes MIT's template where a crate has no file. It goes where NOTICE names the author
+# instead, and stays, to be refused, where any other crate is listed with them.
+template = "Copyright (c) <year> <copyright holders>\n"
+for also, label in (((), "of the crates NOTICE names"), (("two",),  "shared with another crate")):
+    used = "".join(f"  {n} 1.0.0  https://crates.io/crates/{n}/1.0.0\n" for n in ("objc2", "objc2-foundation", *also))
+    part = f"\n{'=' * 80}\nMIT License (MIT), used by:\n{used}{'-' * 80}\n\n{template}\n{MIT}"
+    ours = OURS | {"THIRD-PARTY-CRATES.txt": OURS["THIRD-PARTY-CRATES.txt"] + part, "NOTICE": NOTICE + AUTHOR}
+    tree = ONE + "".join(f"{n} v1.0.0|MIT\n" for n in ("objc2", "objc2-foundation", *also))
+    done, text, then = added(tree, ours, {"LICENSE": MIT})
+    passes(f"add runs over a section {label}", done)
+    if also:
+        holds(f"the template of a section {label} is kept", template in text)
+        refused(f"and a section {label} is refused", then, "no copyright line")
+    else:
+        holds(f"the template of a section {label} is taken out", template not in text and "see NOTICE" in text)
+        passes(f"and a section {label} passes", then)
 blank = OURS | {"THIRD-PARTY-CRATES.txt": OURS["THIRD-PARTY-CRATES.txt"] + "Copyright (c) <year> <owner>"}
 refused("a licence with no holder's name is refused", crates(ONE, blank), "no copyright line")
 with tempfile.TemporaryDirectory() as box:
