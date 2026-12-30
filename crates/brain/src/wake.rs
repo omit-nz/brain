@@ -52,12 +52,7 @@ pub fn due_at(
         return None;
     }
     let (to, cc) = asks::address(&m.body);
-    let everyone = |n: &String| {
-        matches!(n.as_str(), "all" | "every" | "everyone" | "everybody")
-            || n.starts_with("all ")
-            || n.starts_with("every ")
-    };
-    if to.iter().any(|n| *n == me || everyone(n)) {
+    if to.iter().any(|n| *n == me || asks::everyone(n)) {
         after(batch.window)
     } else if addressed {
         after(ASK_HOLD)

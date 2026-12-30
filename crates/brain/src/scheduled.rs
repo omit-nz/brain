@@ -375,13 +375,13 @@ fn post_one(
     // Copies before the original, each made once, so neither a kill between them nor an original
     // that fails loses or repeats one. No addressee refuses it: a reminder is most needed by one
     // who has read nothing for a while.
-    let names = asks::addressees(&held.text, &config.me);
+    let names = asks::recipients(&held.text, &config.me);
     let readers = (!names.is_empty())
         .then(|| asks::Readers::load(&vault, data))
         .transpose()
         .map_err(|e| format!("{e:#}"))?;
     let mut homes: Vec<String> = Vec::new();
-    for name in &names {
+    for (name, _) in &names {
         let readings = readers
             .as_ref()
             .map(|r| r.of(data, name))

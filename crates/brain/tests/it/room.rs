@@ -2211,3 +2211,89 @@ fn room_read_and_new_print_each_post_id() {
         }
     }
 }
+
+/// `ana` and `cy` each read their own room just before the ask, and `bo` posts `text` in its own.
+fn post_to_two_readers(h: &Home, text: &str) -> String {
+    reads(h, "lane-ana", "ana", "2026-12-06T04:44:29Z");
+    reads(h, "lane-cy", "cy", "2026-12-06T04:44:29Z");
+    room(h, ASKED, &["post", "--room", "lane-bo", "--as", "bo", text])
+}
+
+#[test]
+fn every_copied_name_gets_the_post() {
+    let h = home();
+    let out = post_to_two_readers(&h, "For bo, cc ana, cy: the menu is out.");
+    assert!(out.contains("copied to lane-ana"), "{out}");
+    assert!(out.contains("copied to lane-cy"), "{out}");
+}
+
+#[test]
+fn a_name_no_reader_has_is_said() {
+    let h = home();
+    let out = post_to_two_readers(&h, "For zed, cc the print shop: the menu is out.");
+    assert!(out.contains("Reached nobody: zed, print shop."), "{out}");
+}
+
+#[test]
+fn a_reader_of_this_room_the_person_and_every_lane_are_not_said_to_be_unreached() {
+    let h = home();
+    reads(&h, "lane-bo", "dee", "2026-12-06T04:44:29Z");
+    for text in [
+        "For dee, cc riley: the menu is out.",
+        "For every lane: hold the merges.",
+        "For bo, cc all: hold the merges.",
+    ] {
+        let out = post_to_two_readers(&h, text);
+        assert!(!out.contains("Reached nobody"), "{text}: {out}");
+    }
+}
+
+#[test]
+fn a_copied_reader_gone_quiet_is_posted_to_and_said() {
+    let h = home();
+    reads(&h, "lane-ana", "ana", "2026-12-06T01:00:00Z");
+    let out = room(
+        &h,
+        ASKED,
+        &[
+            "post",
+            "--room",
+            "lane-bo",
+            "--as",
+            "bo",
+            "For bo, cc ana: done.",
+        ],
+    );
+    assert!(out.contains("copied to lane-ana"), "{out}");
+    assert!(out.contains("ana has read nothing since"), "{out}");
+}
+
+#[test]
+fn a_held_post_says_who_it_reaches_not_and_reaches_the_copied() {
+    let h = home();
+    reads(&h, "lane-ana", "ana", "2026-12-06T04:44:29Z");
+    use brain_platform::clock::{Clock, SystemClock};
+    let soon = SystemClock
+        .now()
+        .checked_add(jiff::SignedDuration::from_secs(3))
+        .unwrap()
+        .to_string();
+    let out = h.run(&[
+        "room",
+        "post",
+        "--room",
+        "lane-bo",
+        "--as",
+        "bo",
+        "--at",
+        &soon,
+        "For bo, cc ana, zed: done.",
+    ]);
+    assert!(out.contains("Reached nobody: zed."), "{out}");
+    let daemon = super::daemon::Daemon::start_with(&h, &[("BRAIN_TEST_SCHEDULED_EVERY_MS", "100")]);
+    super::daemon::until(
+        "the copy",
+        || in_room(&h, "lane-ana").len() == 2,
+        || daemon.stderr(),
+    );
+}

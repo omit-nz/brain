@@ -1704,6 +1704,9 @@ impl Server {
                     held.id,
                     scheduled::local(held.at, &tz)
                 );
+                if let Some(line) = room::unreached(&vault, &s.data, name, &me, &a.text)? {
+                    reply.push_str(&format!("\n{line}"));
+                }
                 if !daemon::running(&s.dirs) {
                     reply.push_str("\nNothing will be posted until brain's daemon is running.");
                 }
@@ -1731,6 +1734,9 @@ impl Server {
             }
             for (to, why) in &p.failed {
                 reply.push_str(&format!("\nNot copied to {to}: {why}."));
+            }
+            for line in &p.said {
+                reply.push_str(&format!("\n{line}"));
             }
             Ok(reply)
         })

@@ -134,6 +134,8 @@ pub struct Posted {
     pub title: String,
     pub copies: Vec<String>,
     pub failed: Vec<(String, String)>,
+    /// What else whoever posted should hear: who it reached not, or who has gone quiet.
+    pub said: Vec<String>,
 }
 
 /// Whether `text` names `name`: the name in any case, with no letter or digit against either end.
@@ -156,9 +158,37 @@ fn first_line(text: &str) -> String {
     line.unwrap_or_default().chars().take(TITLE_CHARS).collect()
 }
 
+/// Whether a post in `room` can reach no reader named `name`: none has read under it, and the
+/// room is not its own.
+fn reaches_nobody(readings: &[asks::Reading], name: &str, room: &str) -> bool {
+    readings.is_empty() && !asks::everyone(name) && room != lane_room(name)
+}
+
+fn nobody_line(names: &[String]) -> Option<String> {
+    (!names.is_empty()).then(|| format!("Reached nobody: {}.", names.join(", ")))
+}
+
+/// Said of a post held for a time, while whoever wrote it is there to hear it.
+pub(crate) fn unreached(
+    vault: &Vault,
+    data: &Path,
+    room: &str,
+    me: &str,
+    text: &str,
+) -> anyhow::Result<Option<String>> {
+    let readers = asks::Readers::load(vault, data)?;
+    let names: Vec<String> = asks::recipients(text, me)
+        .into_iter()
+        .map(|(name, _)| name)
+        .filter(|name| reaches_nobody(&readers.of(data, name), name, room))
+        .collect();
+    Ok(nobody_line(&names))
+}
+
 /// Writes `text` as a post by `author` into `room`, and a copy of it into the room each
-/// addressee reads when that is not `room` (see `asks`). An addressee that has read nothing for
-/// `asks::LIVE` refuses the whole post before anything is written: nobody would see it. A copy
+/// recipient reads when that is not `room` (see `asks`). One the post is for that has read
+/// nothing for `asks::LIVE` refuses the whole post before anything is written: nobody would see
+/// it. One it only copies is posted to and said. A name no reader has is said too. A copy
 /// that cannot be made leaves the post posted and is named in `failed`, so a retry never posts
 /// twice. The post and its copies say they supersede the post `replaces` names.
 #[allow(clippy::too_many_arguments)]
@@ -180,13 +210,14 @@ pub fn post(
     check_author(author, me)?;
     let replaces = replaces.map(|id| replaced(vault, room, id)).transpose()?;
     let mut homes: Vec<String> = Vec::new();
-    let names = asks::addressees(text, me);
+    let names = asks::recipients(text, me);
     let askers = open_askers(vault, room, author, me, now);
     // Read once a post, not once an addressee; a post with none reads nothing.
     let readers = (!names.is_empty())
         .then(|| asks::Readers::load(vault, data))
         .transpose()?;
-    for name in &names {
+    let (mut nobody, mut said) = (Vec::new(), Vec::new());
+    for (name, copied) in &names {
         // An open asker hears the answer in its own lane room, and is never refused.
         if let Some((_, home)) = askers.iter().find(|(asker, _)| asker == name) {
             if !homes.contains(home) {
@@ -198,6 +229,9 @@ pub fn post(
             .as_ref()
             .map(|r| r.of(data, name))
             .unwrap_or_default();
+        if reaches_nobody(&readings, name, room) {
+            nobody.push(name.clone());
+        }
         let Some(home) = home_of(&readings, room) else {
             continue;
         };
@@ -210,11 +244,13 @@ pub fn post(
                     rooms.push(&r.room);
                 }
             }
-            anyhow::bail!(
-                "{name} has read nothing since {} (it reads {}); nobody would see this",
+            let quiet = format!(
+                "{name} has read nothing since {} (it reads {})",
                 last.strftime("%Y-%m-%dT%H:%M:%SZ"),
                 rooms.join(", ")
             );
+            anyhow::ensure!(*copied, "{quiet}; nobody would see this");
+            said.push(format!("Posted all the same: {quiet}."));
         }
         if !homes.iter().any(|h| h == home) {
             homes.push(home.to_string());
@@ -234,6 +270,7 @@ pub fn post(
         .chain(replaces.as_deref().map(|id| (SUPERSEDES, id)))
         .collect();
     let mut posted = write(vault, guard, room, author, now, text, title, &own)?;
+    posted.said = nobody_line(&nobody).into_iter().chain(said).collect();
     let id = posted.id.to_string();
     for home in homes {
         // A room someone removed stays removed.
@@ -469,6 +506,7 @@ pub(crate) fn write_draft(vault: &Vault, guard: &Guard, d: &Draft) -> anyhow::Re
         match create_new(&vault.root, &rel, note.as_bytes(), Privacy::Normal) {
             Ok(()) => {
                 return Ok(Posted {
+                    said: Vec::new(),
                     rel: rel_key(&rel),
                     id: d.id,
                     title,

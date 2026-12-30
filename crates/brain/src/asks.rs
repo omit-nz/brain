@@ -116,6 +116,26 @@ fn distinct(names: impl Iterator<Item = String>, me: &str) -> Vec<String> {
     out
 }
 
+/// Whom a post by `me`'s brain is delivered to: every name its address is for, then every one it
+/// copies, each once, with whether it is only copied. The person's own name is never one.
+pub fn recipients(body: &str, me: &str) -> Vec<(String, bool)> {
+    let me = name(me);
+    let (to, cc) = address(body);
+    let copied = cc
+        .into_iter()
+        .filter(|n| !to.contains(n))
+        .map(|n| (n, true));
+    let asked = to.iter().map(|n| (n.clone(), false));
+    asked.chain(copied).filter(|(n, _)| *n != me).collect()
+}
+
+/// Whether an address part is for whoever there is, not one reader.
+pub fn everyone(n: &str) -> bool {
+    matches!(n, "all" | "every" | "everyone" | "everybody")
+        || n.starts_with("all ")
+        || n.starts_with("every ")
+}
+
 /// A body's address split at its first "cc" or "copy to": who it is to, and who is copied.
 pub fn address(body: &str) -> (Vec<String>, Vec<String>) {
     // What follows a part's copy marker, read before the part is made a name: "lane" after one is
