@@ -894,14 +894,19 @@ fn a_read_of_a_note_a_newer_brain_held_shows_it_shared_no_more() {
             "{newer}; UPDATE meta SET value = '0' WHERE key = 'rules'"
         ))
         .unwrap();
-    f.pass(&mut idx);
-    let (shown, owed): (Option<String>, bool) = f
-        .store()
-        .query_row(
-            "SELECT shown_under, purge_owed_at IS NOT NULL FROM notes",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .unwrap();
-    assert_eq!((shown, owed), (None, true));
+    // The pass that reads it again, and the next, which finds it unchanged.
+    for pass in ["read", "unchanged"] {
+        f.pass(&mut idx);
+        let none = Vec::<String>::new();
+        assert_eq!(super::sharing::shared(&idx, "quokka"), none, "{pass}");
+        let (shown, owed): (Option<String>, bool) = f
+            .store()
+            .query_row(
+                "SELECT shown_under, purge_owed_at IS NOT NULL FROM notes",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((shown, owed), (None, true), "{pass}");
+    }
 }
