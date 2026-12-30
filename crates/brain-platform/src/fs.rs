@@ -4,6 +4,10 @@
 //! `remove_unchanged`: after a verified removal from a team, it deletes a copy of a teammate's note
 //! that sync received, and only while the file still holds the bytes sync wrote.
 
+mod backup;
+
+pub use backup::exclude_from_backup;
+
 use std::fmt;
 use std::fs;
 use std::io::{self, ErrorKind, Write};
